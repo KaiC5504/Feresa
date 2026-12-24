@@ -18,6 +18,10 @@ pub(crate) struct Prompt {
     pub text: String,
     /// How many of the owner's messages with the same text came after it.
     pub same_after: usize,
+    /// The agent never started on it, so it has no line.
+    pub unheard: bool,
+    /// The ids of the owner's messages after it.
+    pub later: Vec<String>,
 }
 
 #[derive(Debug)]
@@ -47,6 +51,11 @@ pub(crate) fn cut(
     let end = match before {
         Some(prompt) => match find(&lines, prompt) {
             Some(at) => at,
+            None if prompt.unheard => {
+                let mut later = prompt.later.iter();
+                let next = later.find_map(|uuid| line_of(&lines, uuid));
+                next.unwrap_or(lines.len())
+            }
             None => return Ok(Cut::NotFound),
         },
         None => lines.len(),
@@ -92,19 +101,20 @@ fn is_said(line: &str) -> bool {
     })
 }
 
-fn find(lines: &[&str], prompt: &Prompt) -> Option<usize> {
-    if let Some(uuid) = &prompt.uuid {
+fn line_of(lines: &[&str], uuid: &str) -> Option<usize> {
+    lines.iter().position(|line| {
         // Parsing a long conversation takes far longer than looking through it.
-        let has_it = |line: &&str| {
-            line.contains(uuid.as_str())
-                && read(line).is_some_and(|line| {
-                    line["uuid"] == uuid.as_str()
-                        || line["attachment"]["source_uuid"] == uuid.as_str()
-                })
-        };
-        if let Some(at) = lines.iter().position(has_it) {
-            return Some(at);
-        }
+        line.contains(uuid)
+            && read(line).is_some_and(|line| {
+                line["uuid"] == uuid || line["attachment"]["source_uuid"] == uuid
+            })
+    })
+}
+
+fn find(lines: &[&str], prompt: &Prompt) -> Option<usize> {
+    let by_id = prompt.uuid.as_ref().and_then(|uuid| line_of(lines, uuid));
+    if by_id.is_some() || prompt.unheard {
+        return by_id;
     }
     let same = lines.iter().enumerate().rev().filter(|(_, line)| {
         line.contains("\"user\"") && read(line).is_some_and(|line| asks(&line, &prompt.text))
@@ -163,6 +173,8 @@ mod tests {
             uuid: uuid.map(str::to_owned),
             text: text.into(),
             same_after,
+            unheard: false,
+            later: Vec::new(),
         }
     }
 
@@ -234,5 +246,22 @@ mod tests {
             cut(dir.path(), gone, None, None).unwrap(),
             Cut::NotFound
         ));
+    }
+
+    #[test]
+    fn a_message_the_agent_never_got_is_cut_at_the_next_one_it_did() {
+        let dir = tempfile::tempdir().unwrap();
+        conversation(dir.path(), &lines());
+        let unheard = |later: &[&str]| Prompt {
+            unheard: true,
+            later: later.iter().map(|id| id.to_string()).collect(),
+            ..prompt(Some("lost"), "Go on", 0)
+        };
+        let kept = |prompt: Prompt| {
+            let cut = cut(dir.path(), OLD, Some(&prompt), None).unwrap();
+            made(dir.path(), cut, "C--app").len()
+        };
+        assert_eq!(kept(unheard(&["lost too", "u3"])), 6);
+        assert_eq!(kept(unheard(&[])), 8);
     }
 }

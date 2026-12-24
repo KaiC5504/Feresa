@@ -29,6 +29,8 @@
 }
 
 .chat-row {
+  /* A margin inside must count in the height the list measures. */
+  display: flow-root;
   min-width: 0;
   padding-top: 16px;
 }

@@ -111,6 +111,11 @@ describe.each(SCALES)("waiting row at display scale %s", (scale) => {
           const read = () => {
             const row = document.querySelector<HTMLElement>('.chat-row[data-row-id="live:waiting"]');
             if (row !== null) {
+              if (seen.length === 1) {
+                // The message also folds the turn before it, which moves the rows above in that one frame.
+                observer.takeRecords();
+                shift = 0;
+              }
               const message = row.previousElementSibling as HTMLElement;
               seen.push({
                 row: row.getBoundingClientRect(),

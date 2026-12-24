@@ -337,6 +337,50 @@ async fn a_chat_and_its_files_go_back_to_a_message_and_can_return() {
 }
 
 #[tokio::test]
+async fn going_back_twice_is_undone_as_one() {
+    let mut lab = Lab::with(with_home).await;
+    let mut chat = Chat::new(&lab, true).await;
+    chat.say(&mut lab, "Start").await;
+    chat.write("a.txt", "two\n");
+    chat.done().await;
+    let second = chat.say(&mut lab, "Go on").await;
+    chat.write("a.txt", "three\n");
+    chat.write("b.txt", "b\n");
+    chat.done().await;
+    let third = chat.say(&mut lab, "And on").await;
+    chat.write("a.txt", "four\n");
+    chat.write("c.txt", "c\n");
+    chat.done().await;
+    let all = chat.items().await;
+
+    chat.rewind(&third, true, &[]).await.unwrap();
+    assert_eq!(chat.read("a.txt").as_deref(), Some("three\n"));
+    chat.rewind(&second, true, &[]).await.unwrap();
+    assert_eq!(chat.read("a.txt").as_deref(), Some("two\n"));
+    assert_eq!(chat.read("b.txt"), None);
+    let thread = chat.thread.clone();
+    let rewound = chat.shown(&thread).await.meta.rewound;
+    let whole = Rewound {
+        messages: 2,
+        files: 3,
+    };
+    assert_eq!(rewound, Some(whole));
+
+    // Also by the next core.
+    let mut lab = lab.restart().await;
+    chat.client = lab.client().await;
+    chat.undo().await.unwrap();
+    assert_eq!(chat.items().await, all);
+    assert_eq!(chat.read("a.txt").as_deref(), Some("four\n"));
+    assert_eq!(chat.read("b.txt").as_deref(), Some("b\n"));
+    assert_eq!(chat.read("c.txt").as_deref(), Some("c\n"));
+    chat.say(&mut lab, "Goes on").await;
+    let resumed = chat.agent.as_ref().unwrap().spec.resume.clone();
+    assert_eq!(resumed.as_deref(), Some(CONVERSATION));
+    lab.stop().await;
+}
+
+#[tokio::test]
 async fn before_the_first_message_claude_starts_on_a_new_conversation() {
     let mut lab = Lab::with(with_home).await;
     let mut chat = Chat::new(&lab, true).await;
@@ -387,6 +431,33 @@ async fn the_owners_own_changes_go_only_when_they_were_told() {
         &item.body,
         ItemBody::Notice { text, .. } if text.ends_with("left as they are: a.txt.")
     )));
+    lab.stop().await;
+}
+
+#[tokio::test]
+async fn a_message_that_waits_for_retry_stays_in_the_chat() {
+    let mut lab = Lab::with(with_home).await;
+    let mut chat = Chat::new(&lab, true).await;
+    let first = chat.say(&mut lab, "Start").await;
+    let thread = chat.thread.clone();
+    let waiting = chat.client.send(&thread).await;
+    // It ends, and so does each one started again for the turn.
+    drop(chat.agent.take());
+    for _ in 0..3 {
+        drop(lab.started().await);
+    }
+    loop {
+        let shown = chat.shown(&thread).await;
+        if shown.thread.status == ThreadStatus::Failed {
+            break;
+        }
+        feresa_testing::look_again().await;
+    }
+    assert_eq!(chat.check(&first).await.unwrap().messages, 1);
+    chat.rewind(&first, false, &[]).await.unwrap();
+    assert_eq!(chat.items().await, [waiting]);
+    chat.undo().await.unwrap();
+    assert_eq!(chat.items().await[0], first);
     lab.stop().await;
 }
 

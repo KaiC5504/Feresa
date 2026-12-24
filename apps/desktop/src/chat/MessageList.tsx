@@ -85,11 +85,10 @@ export function MessageList(props: {
   /** Its messages can be gone back to and its replies forked, though not while the agent works. */
   const branches = () => store.thread()?.agent === "claude";
   // Steps the reader has scrolled up to do not fold away under them as the turn ends.
+  const liveTurn = createMemo(() => [...rows().turns].find(([, turn]) => turn.live)?.[0]);
   createComputed(
-    on(store.running, (now, before) => {
-      if (!before || now || untrack(pinned)) return;
-      const last = [...untrack(rows).turns.keys()].at(-1);
-      if (last !== undefined) turnOpen(store, last)[1](true);
+    on(liveTurn, (now, before) => {
+      if (before !== undefined && now !== before && !untrack(pinned)) turnOpen(store, before)[1](true);
     }),
   );
   // Not before the snapshot: a chat's remembered meta may hold a compaction that has since ended.

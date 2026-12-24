@@ -576,9 +576,15 @@ describe.each(SCALES)("the chat at display scale %s", (scale) => {
   });
 
   it("does the same with a diff and thinking opened further up", async () => {
-    // A turn's steps are one line until opened.
+    // A finished turn is folded behind its time, and its steps are one line until opened.
     const run = page.locator(".chat-row .run-line", { hasText: "edited" }).last();
+    const folded = page.locator('.turn-line[aria-expanded="false"]').last();
     for (let i = 0; i < 20 && (await run.count()) === 0; i++) {
+      if ((await folded.count()) > 0) {
+        await folded.click();
+        await frames(page, 3);
+        continue;
+      }
       await page.evaluate(() => {
         const scroller = document.querySelector(".chat-scroll")!;
         scroller.scrollTop -= scroller.clientHeight;

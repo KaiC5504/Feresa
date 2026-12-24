@@ -7,7 +7,7 @@ pub(crate) mod transcript;
 
 use std::path::{Path, PathBuf};
 
-use feresa_protocol::{Item, SessionId, ThreadMeta};
+use feresa_protocol::{Item, ItemBody, SessionId, ThreadMeta};
 use points::Point;
 use transcript::Prompt;
 
@@ -21,6 +21,18 @@ pub(crate) struct ForkPoint {
     /// The owner's message that came after the reply.
     pub next: Option<Prompt>,
     pub files: Option<Point>,
+}
+
+/// What the owner said, for one of their messages that is not still waiting.
+pub(crate) fn owners(item: &Item) -> Option<&str> {
+    match &item.body {
+        ItemBody::UserMessage {
+            text,
+            queued: false,
+            ..
+        } if item.parent_id.is_none() => Some(text),
+        _ => None,
+    }
 }
 
 /// Where a session's copies of its files are kept.

@@ -1,10 +1,11 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use anyhow::Context;
-use feresa_protocol::{Item, ItemId, ThreadId};
+use feresa_protocol::{Item, ItemId, Rewound, ThreadId};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
 
+use super::owners;
 use super::points::{Change, Point};
 use crate::store::now_ms;
 
@@ -88,11 +89,11 @@ pub(crate) fn set_after(
     Ok(())
 }
 
-/// The ids of the messages a fork takes along; the files are the first chat's.
+/// The ids of the messages a fork takes along, at no time: the files are the first chat's.
 pub(crate) fn copy_ids(db: &Connection, from: &ThreadId, to: &ThreadId) -> anyhow::Result<()> {
     db.execute(
         "INSERT INTO points (thread_id, item_id, uuid, at_ms)
-         SELECT ?2, p.item_id, p.uuid, p.at_ms FROM points p
+         SELECT ?2, p.item_id, p.uuid, 0 FROM points p
          JOIN items i ON i.thread_id = ?2 AND i.item_id = p.item_id
          WHERE p.thread_id = ?1",
         params![from.0, to.0],
@@ -110,6 +111,53 @@ pub(crate) struct Undo {
     /// The files that went back, and all files as they were right after.
     pub changes: Vec<Change>,
     pub tree: Option<String>,
+}
+
+impl Undo {
+    pub fn rewound(&self) -> Rewound {
+        let messages = self.items.iter().filter(|item| owners(item).is_some());
+        Rewound {
+            messages: messages.count() as u32,
+            files: self.changes.len() as u32,
+        }
+    }
+
+    /// The way back over this rewind and the `first` one before it. `since` are the files that
+    /// changed between the two, which go back to what they were in between.
+    pub fn after(self, first: Undo, since: &HashSet<String>) -> Undo {
+        let (changes, tree) = match (&self.tree, &first.tree) {
+            (None, _) => (first.changes, first.tree),
+            (Some(_), None) => (self.changes, self.tree),
+            (Some(_), Some(_)) => {
+                let still = first.changes.into_iter();
+                let still = still.filter(|change| !since.contains(&change.path));
+                let mut still: HashMap<String, Change> =
+                    still.map(|change| (change.path.clone(), change)).collect();
+                let mut changes = Vec::new();
+                for change in self.changes {
+                    changes.push(match still.remove(&change.path) {
+                        Some(first) => Change {
+                            to: change.to,
+                            ..first
+                        },
+                        None => change,
+                    });
+                }
+                changes.extend(still.into_values());
+                changes.retain(|change| change.from != change.to);
+                (changes, self.tree)
+            }
+        };
+        let mut items = self.items;
+        items.extend(first.items);
+        Undo {
+            items,
+            agent_session_id: first.agent_session_id,
+            failed: first.failed,
+            changes,
+            tree,
+        }
+    }
 }
 
 pub(crate) fn undo(db: &Connection, thread: &ThreadId) -> anyhow::Result<Option<Undo>> {

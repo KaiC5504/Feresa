@@ -37,6 +37,9 @@ pub(crate) struct Change {
     pub path: String,
     pub from: Option<Blob>,
     pub to: Option<Blob>,
+    /// Its lines on disk end without a carriage return, which its blob does not tell.
+    #[serde(default)]
+    pub lf: bool,
 }
 
 impl Change {
@@ -45,6 +48,7 @@ impl Change {
             path: self.path,
             from: self.to,
             to: self.from,
+            lf: self.lf,
         }
     }
 }
@@ -107,6 +111,99 @@ impl Points {
         Ok(changes.into_iter().map(|change| change.path).collect())
     }
 
+    /// The changes toward `tree`, without those of files that git ignores now or did then: the
+    /// copies do not hold what is in such a file.
+    pub async fn known(&self, changes: Vec<Change>, tree: &str) -> anyhow::Result<Vec<Change>> {
+        let unseen = self.unseen(&changes).await?;
+        let ignored = self.ignored_in(tree, &changes).await?;
+        let (root, mut changes) = (self.workdir.clone(), changes);
+        changes.retain(|change| !unseen.contains(&change.path) && !ignored.contains(&change.path));
+        let looked = tokio::task::spawn_blocking(move || {
+            for change in changes.iter_mut().filter(|change| change.from.is_some()) {
+                let text = std::fs::read(root.join(&change.path)).unwrap_or_default();
+                change.lf = text.contains(&b'\n') && !text.windows(2).any(|two| two == b"\r\n");
+            }
+            changes
+        });
+        Ok(looked.await?)
+    }
+
+    /// The files that are there though the changes take them for missing.
+    pub async fn unseen(&self, changes: &[Change]) -> anyhow::Result<HashSet<String>> {
+        // Windows finds a file by its name in other letters too, as when only those changed.
+        let going = changes.iter().filter(|change| change.to.is_none());
+        let going: HashSet<String> = going.map(|change| change.path.to_lowercase()).collect();
+        let created = changes.iter().filter(|change| change.from.is_none());
+        let created = created.filter(|change| !going.contains(&change.path.to_lowercase()));
+        let created: Vec<String> = created.map(|change| change.path.clone()).collect();
+        let root = self.workdir.clone();
+        let there = move |path: &String| {
+            std::fs::symlink_metadata(root.join(path)).is_ok_and(|found| !found.is_dir())
+        };
+        let look = move || created.into_iter().filter(there).collect();
+        Ok(tokio::task::spawn_blocking(look).await?)
+    }
+
+    /// The files the changes delete that the ignore rules in `tree` leave out.
+    async fn ignored_in(&self, tree: &str, changes: &[Change]) -> anyhow::Result<HashSet<String>> {
+        let going = changes.iter().filter(|change| change.to.is_none());
+        let going: Vec<&str> = going.map(|change| change.path.as_str()).collect();
+        if going.is_empty() {
+            return Ok(HashSet::new());
+        }
+        let bench = self.bench(TAKE_LIMIT).await?;
+        let listed = text(bench.run(&["ls-tree", "-r", "-z", tree], &[]).await?)?;
+        let rules = listed.split_inclusive('\0').filter(|entry| {
+            let path = entry.trim_end_matches('\0').split('\t').nth(1);
+            path.is_some_and(|path| path.rsplit('/').next() == Some(".gitignore"))
+        });
+        let rules: String = rules.collect();
+        // Git reads the rules from a folder, so they get one with nothing else in it.
+        let folder = self.folder.join(format!("rules-{}", new_id()));
+        tokio::fs::create_dir(&folder)
+            .await
+            .context("making a folder for the rules")?;
+        let ignored = self.ignored_by(&bench, &rules, &folder, &going).await;
+        let _ = tokio::fs::remove_dir_all(&folder).await;
+        ignored
+    }
+
+    async fn ignored_by(
+        &self,
+        bench: &Bench,
+        rules: &str,
+        folder: &Path,
+        paths: &[&str],
+    ) -> anyhow::Result<HashSet<String>> {
+        if !rules.is_empty() {
+            let index = ["update-index", "-z", "--index-info"];
+            bench.run(&index, rules.as_bytes()).await?;
+            let into = folder.to_string_lossy().replace('\\', "/");
+            let into = format!("--prefix={into}/");
+            let write = ["checkout-index", "-a", "-f", "-q", &into];
+            bench.run(&write, &[]).await?;
+        }
+        let git_dir = text(git::run(&self.workdir, &["rev-parse", "--absolute-git-dir"]).await?)?;
+        let asked = paths.join("\0") + "\0";
+        let extra = Extra {
+            limit: TAKE_LIMIT,
+            stdin: asked.as_bytes(),
+            env: &[
+                ("GIT_DIR", git_dir.as_ref()),
+                ("GIT_WORK_TREE", folder.as_os_str()),
+            ],
+        };
+        let args = ["check-ignore", "--no-index", "-z", "--stdin"];
+        let said = git::output_with(folder, &args, &extra).await?;
+        // It ends with 1 when none is ignored.
+        if said.status.code() != Some(1) {
+            git::succeeded(&self.workdir, &args, said.status, &said.stderr)?;
+        }
+        let said = text(said.stdout)?;
+        let ignored = said.split('\0').filter(|path| !path.is_empty());
+        Ok(ignored.map(str::to_owned).collect())
+    }
+
     /// Makes each file what it is `to` be. When that fails halfway, what was done is undone first.
     pub async fn put(&self, changes: &[Change]) -> anyhow::Result<()> {
         self.all_there(changes).await?;
@@ -122,6 +219,9 @@ impl Points {
                 break;
             }
             done.push(change.back());
+        }
+        if result.is_ok() {
+            result = self.way_is_free(&written).await;
         }
         if result.is_ok() {
             result = self.write(&written).await;
@@ -169,7 +269,37 @@ impl Points {
             .with_context(|| format!("{name} cannot be deleted"))
     }
 
+    /// Git would delete whatever stands where a file or its folder has to be.
+    async fn way_is_free(&self, changes: &[Change]) -> anyhow::Result<()> {
+        let root = self.workdir.clone();
+        let paths: Vec<PathBuf> = changes
+            .iter()
+            .map(|change| root.join(&change.path))
+            .collect();
+        let look = move || {
+            for path in &paths {
+                let found = |path: &Path| std::fs::symlink_metadata(path).ok();
+                let folder = found(path).is_some_and(|it| it.is_dir());
+                anyhow::ensure!(!folder, "a folder is in the way at {}", path.display());
+                let above = path.ancestors().skip(1).take_while(|above| *above != root);
+                for above in above {
+                    let file = found(above).is_some_and(|it| !it.is_dir());
+                    anyhow::ensure!(!file, "a file is in the way at {}", above.display());
+                }
+            }
+            Ok(())
+        };
+        tokio::task::spawn_blocking(look).await?
+    }
+
     async fn write(&self, changes: &[Change]) -> anyhow::Result<()> {
+        let (lf, usual): (Vec<&Change>, Vec<&Change>) = changes.iter().partition(|it| it.lf);
+        self.write_as(&usual, &[]).await?;
+        let plain = ["-c", "core.autocrlf=false", "-c", "core.eol=lf"];
+        self.write_as(&lf, &plain).await
+    }
+
+    async fn write_as(&self, changes: &[&Change], settings: &[&str]) -> anyhow::Result<()> {
         let mut entries = Vec::new();
         for change in changes {
             if let Some(blob) = &change.to {
@@ -184,9 +314,8 @@ impl Points {
         bench
             .run(&["update-index", "-z", "--index-info"], &entries)
             .await?;
-        bench
-            .run(&["checkout-index", "-a", "-f", "-q"], &[])
-            .await?;
+        let args = [settings, &["checkout-index", "-a", "-f", "-q"]].concat();
+        bench.run(&args, &[]).await?;
         Ok(())
     }
 
@@ -284,6 +413,7 @@ fn read_changes(said: &str) -> anyhow::Result<Vec<Change>> {
             path: path.into(),
             from: blob(from_mode, from),
             to: blob(to_mode, to),
+            lf: false,
         });
     }
     Ok(changes)
@@ -442,10 +572,83 @@ mod tests {
             path: "zz".into(),
             from: blob,
             to: None,
+            lf: false,
         });
         f.points.put(&changes).await.unwrap_err();
         assert_eq!(f.read("src/a.txt").unwrap(), "three\n");
         assert_eq!(f.read("z.txt").unwrap(), "new\n");
         assert_eq!(f.read("zz/in/the.way").unwrap(), "x\n");
+    }
+
+    impl Folder {
+        async fn back_to(&self, then: &Point) -> Vec<Change> {
+            let now = self.points.take().await.unwrap();
+            let changes = self.points.changes(&now.tree, &then.tree).await.unwrap();
+            self.points.known(changes, &then.tree).await.unwrap()
+        }
+    }
+
+    #[tokio::test]
+    async fn a_file_git_ignores_now_or_did_then_stays() {
+        let f = Folder::new().await;
+        f.write("tracked.env", "old\n");
+        f.write("modules/m.js", "m\n");
+        f.write("sub/.gitignore", "own/\n");
+        f.write("sub/own/o.txt", "o\n");
+        f.git(&["add", "tracked.env"]).await;
+        f.git(&["commit", "-qm", "second"]).await;
+        let before = f.points.take().await.unwrap();
+
+        f.git(&["rm", "-q", "--cached", "tracked.env"]).await;
+        f.write(".gitignore", "*.env\nmodules/\n");
+        f.write("sub/.gitignore", "");
+        f.write("tracked.env", "the owner's\n");
+        f.write("run.log", "no longer ignored\n");
+        f.write("made.txt", "made\n");
+        let changes = f.back_to(&before).await;
+        let mut paths: Vec<_> = changes.iter().map(|it| it.path.as_str()).collect();
+        paths.sort_unstable();
+        assert_eq!(paths, [".gitignore", "made.txt", "sub/.gitignore"]);
+        f.points.put(&changes).await.unwrap();
+        assert_eq!(f.read(".gitignore").unwrap(), "*.log\n");
+        let back: Vec<Change> = changes.into_iter().map(Change::back).collect();
+        assert_eq!(f.points.unseen(&back).await.unwrap(), HashSet::new());
+        f.points.put(&back).await.unwrap();
+        assert_eq!(f.read("tracked.env").unwrap(), "the owner's\n");
+        assert_eq!(f.read("modules/m.js").unwrap(), "m\n");
+        assert_eq!(f.read("run.log").unwrap(), "no longer ignored\n");
+        assert_eq!(f.read("sub/own/o.txt").unwrap(), "o\n");
+        assert_eq!(f.read("made.txt").unwrap(), "made\n");
+    }
+
+    #[tokio::test]
+    async fn a_folder_with_ignored_files_in_a_files_place_stops_it() {
+        let f = Folder::new().await;
+        let before = f.points.take().await.unwrap();
+        std::fs::remove_file(f.path("kept.txt")).unwrap();
+        f.write("kept.txt/in.log", "ignored\n");
+        f.write("src/a.txt", "two\n");
+        let changes = f.back_to(&before).await;
+        f.points.put(&changes).await.unwrap_err();
+        assert_eq!(f.read("kept.txt/in.log").unwrap(), "ignored\n");
+        assert_eq!(f.read("src/a.txt").unwrap(), "two\n");
+    }
+
+    #[tokio::test]
+    async fn a_file_keeps_how_its_lines_end() {
+        let f = Folder::new().await;
+        f.git(&["config", "core.autocrlf", "true"]).await;
+        f.write("run.sh", "one\n");
+        f.write("win.txt", "one\r\n");
+        let before = f.points.take().await.unwrap();
+        f.write("run.sh", "two\n");
+        f.write("win.txt", "two\r\n");
+        let changes = f.back_to(&before).await;
+        f.points.put(&changes).await.unwrap();
+        let raw = |name: &str| std::fs::read_to_string(f.path(name)).unwrap();
+        assert_eq!(
+            (raw("run.sh"), raw("win.txt")),
+            ("one\n".into(), "one\r\n".into())
+        );
     }
 }

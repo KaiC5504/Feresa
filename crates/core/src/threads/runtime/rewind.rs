@@ -14,9 +14,9 @@ use super::ThreadTask;
 use crate::git;
 use crate::handlers::sessions as session_handlers;
 use crate::rewind::points::{Change, Point, Points, TAKE_LIMIT};
-use crate::rewind::store::{self as kept, Undo};
+use crate::rewind::store::{self as kept, Kept, Undo};
 use crate::rewind::transcript::{self, Cut, Prompt};
-use crate::rewind::{self, ForkPoint};
+use crate::rewind::{self, ForkPoint, owners};
 use crate::router::{blocking, conflict, internal, not_found, unavailable};
 use crate::store::{sessions, threads};
 
@@ -29,6 +29,7 @@ const NOT_FOUND: &str = "Claude's own copy of this conversation no longer has th
 struct Plan {
     changes: Vec<Change>,
     own: HashSet<String>,
+    now: Point,
     to: Point,
 }
 
@@ -38,15 +39,28 @@ enum When {
     After,
 }
 
-fn owners(item: &Item) -> Option<&str> {
-    match &item.body {
-        ItemBody::UserMessage {
-            text,
-            queued: false,
-            ..
-        } if item.parent_id.is_none() => Some(text),
-        _ => None,
-    }
+fn is_queued(item: &Item) -> bool {
+    matches!(item.body, ItemBody::UserMessage { queued: true, .. })
+}
+
+/// Whether the chat's files changed after `since`, as far as its copies tell.
+fn changed_after(since: i64, kept: impl Iterator<Item = Kept>) -> bool {
+    let mut kept: Vec<Kept> = kept.filter(|it| it.at_ms > 0).collect();
+    kept.sort_by_key(|it| it.at_ms);
+    kept.iter().enumerate().any(|(at, it)| {
+        // Without a copy at its end, its work can go on until the next message.
+        let next = kept.get(at + 1);
+        let (end, after) = match &it.after {
+            Some(after) => (it.at_ms, Some(after)),
+            None => (
+                next.map_or(i64::MAX, |next| next.at_ms),
+                next.and_then(|next| next.before.as_ref()),
+            ),
+        };
+        let same =
+            matches!((&it.before, after), (Some(before), Some(after)) if before.tree == after.tree);
+        end >= since && !same
+    })
 }
 
 impl ThreadTask {
@@ -75,12 +89,17 @@ impl ThreadTask {
         let (core, thread, points) = (self.core.clone(), self.id.clone(), self.points());
         let (off, in_turn) = (self.no_points.clone(), self.one_point.clone());
         self.taking.spawn(async move {
-            let _in_turn = in_turn.lock().await;
-            if off.load(Ordering::Relaxed) {
-                return;
-            }
-            let point = match tokio::time::timeout(TAKE_LIMIT, points.take()).await {
-                Ok(Ok(point)) => point,
+            let copy = async {
+                let _in_turn = in_turn.lock().await;
+                match off.load(Ordering::Relaxed) {
+                    true => Ok(None),
+                    false => points.take().await.map(Some),
+                }
+            };
+            // The wait for the last copy counts too: Claude Code gives a hook 30 s.
+            let point = match tokio::time::timeout(TAKE_LIMIT, copy).await {
+                Ok(Ok(Some(point))) => point,
+                Ok(Ok(None)) => return,
                 Ok(Err(err)) => {
                     tracing::warn!(thread = %thread.0, "copying the files at a message failed: {err:#}");
                     return;
@@ -127,8 +146,9 @@ impl ThreadTask {
         if self.state.meta.rewound.is_none() {
             return;
         }
-        self.set_rewound(None).await;
+        // In this order: a way back that is still kept is offered again when the chat loads.
         self.forget_undo().await;
+        self.set_rewound(None).await;
     }
 
     async fn set_rewound(&mut self, rewound: Option<Rewound>) {
@@ -165,19 +185,29 @@ impl ThreadTask {
     async fn prompt(&self, at: usize) -> Result<Prompt, RpcError> {
         let item = &self.state.items[at];
         let text = owners(item).unwrap_or_default().to_owned();
-        let after = self.state.items[at + 1..].iter();
-        let same_after = after.filter(|item| owners(item) == Some(&text)).count();
-        let (chat, id) = (self.id.clone(), item.id.clone());
-        let mut kept = self
+        let chat = self.id.clone();
+        let kept = self
             .core
             .store
             .call(move |db| kept::of(db, &chat))
             .await
             .map_err(internal)?;
+        let given = |item: &Item| kept.get(&item.id)?.uuid.clone();
+        let unheard = |item: &Item| {
+            let ItemBody::UserMessage { worked, .. } = &item.body else {
+                return false;
+            };
+            worked.is_none() && given(item).is_some()
+        };
+        let after = self.state.items[at + 1..].iter();
+        let after = after.filter(|item| owners(item).is_some());
+        let same = |item: &&Item| owners(item) == Some(&text) && !unheard(item);
         Ok(Prompt {
-            uuid: kept.remove(&id).and_then(|kept| kept.uuid),
+            same_after: after.clone().filter(same).count(),
+            later: after.filter_map(given).collect(),
+            unheard: unheard(item),
+            uuid: given(item),
             text,
-            same_after,
         })
     }
 
@@ -244,12 +274,7 @@ impl ThreadTask {
                     "Another chat of this session is at work on the files, so they stay as they are.",
                 ));
             }
-            let changed = |point: &kept::Kept| match (&point.before, &point.after) {
-                (Some(before), Some(after)) => before.tree != after.tree,
-                (None, None) => false,
-                _ => true,
-            };
-            if points.values().any(|it| it.at_ms >= since && changed(it)) {
+            if changed_after(since, points.values().cloned()) {
                 return Ok(Err(
                     "Another chat of this session has changed files since this message, so they stay as they are.",
                 ));
@@ -269,18 +294,41 @@ impl ThreadTask {
             let mut own = HashSet::new();
             for (at, kept) in points.iter().enumerate() {
                 let next = befores.get(at + 1).copied().unwrap_or(&now);
-                if let Some(after) = kept.and_then(|kept| kept.after.as_ref()) {
-                    own.extend(files.paths_changed(&after.tree, &next.tree).await?);
+                let after = kept.and_then(|kept| kept.after.as_ref());
+                // Without the copy at its end, what the last turn did cannot be told from the rest.
+                let from = after.or((at + 1 == points.len()).then_some(befores[at]));
+                if let Some(from) = from {
+                    own.extend(files.paths_changed(&from.tree, &next.tree).await?);
                 }
             }
             let to = befores[0].clone();
             let changes = files.changes(&now.tree, &to.tree).await?;
-            anyhow::Ok(Plan { changes, own, to })
+            let changes = files.known(changes, &to.tree).await?;
+            anyhow::Ok(Plan {
+                changes,
+                own,
+                now,
+                to,
+            })
         };
         Ok(planned.await.map_err(|err| {
             tracing::warn!(thread = %self.id.0, "comparing the files with a message's failed: {err:#}");
             "Git could not say what changed since this message, so the files stay as they are."
         }))
+    }
+
+    /// The plan, unless it takes changes of the owner's that they were not told of.
+    async fn told_plan(&mut self, at: usize, losing: &[String]) -> Result<Plan, RpcError> {
+        let plan = self.plan(at).await?.map_err(conflict)?;
+        let told = |path: &String| losing.contains(path);
+        let untold = |change: &&Change| plan.own.contains(&change.path) && !told(&change.path);
+        match plan.changes.iter().find(untold) {
+            Some(change) => Err(conflict(format!(
+                "{} has changed since you were asked. Look at the files again.",
+                change.path
+            ))),
+            None => Ok(plan),
+        }
     }
 
     async fn cut_before(&self, at: usize) -> Result<Option<String>, RpcError> {
@@ -306,64 +354,87 @@ impl ThreadTask {
     ) -> Result<Empty, RpcError> {
         let at = self.message_at(id)?;
         self.at_rest()?;
-        let plan = if with_files {
-            let plan = self.plan(at).await?.map_err(conflict)?;
-            let told = |path: &String| losing.contains(path);
-            let untold = |change: &&Change| plan.own.contains(&change.path) && !told(&change.path);
-            if let Some(change) = plan.changes.iter().find(untold) {
-                return Err(conflict(format!(
-                    "{} has changed since you were asked. Look at the files again.",
-                    change.path
-                )));
-            }
-            Some(plan)
-        } else {
-            None
-        };
+        if with_files {
+            self.told_plan(at, losing).await?;
+        }
         // Its last lines are in the conversation once it is gone, and it has no file open.
         self.settle().await;
+        self.at_rest()?;
         self.kill_agent().await;
         self.agent_state_ended().await;
         let agent_session_id = self.cut_before(at).await?;
+        // Again, as the files may have changed while the agent ended.
+        let plan = match with_files {
+            true => Some(self.told_plan(at, losing).await?),
+            false => None,
+        };
 
-        let messages = self.messages_from(at).len() as u32;
+        let first = self.way_back().await?;
+        let since = match (&plan, first.as_ref().and_then(|first| first.tree.as_ref())) {
+            (Some(plan), Some(tree)) => {
+                let since = self.points().paths_changed(tree, &plan.now.tree).await;
+                since.map_err(internal)?
+            }
+            _ => HashSet::new(),
+        };
         let (changes, tree) = plan.map_or((Vec::new(), None), |plan| {
             (plan.changes, Some(plan.to.tree))
         });
+        // What waits for Retry stays, as it was never part of the conversation.
+        let going = self.state.items[at..].iter();
+        let going: Vec<Item> = going.filter(|item| !is_queued(item)).cloned().collect();
+        let gone: Vec<ItemId> = going.iter().rev().map(|item| item.id.clone()).collect();
+        let failed = self.state.status == ThreadStatus::Failed;
         let undo = Undo {
-            items: self.state.items[at..].to_vec(),
+            items: going,
             agent_session_id: self.agent_session_id.clone(),
-            failed: (self.state.status == ThreadStatus::Failed).then_some(self.resumable),
+            failed: failed.then_some(self.resumable),
             changes: changes.clone(),
             tree,
         };
-        let chat = self.id.clone();
-        self.core
-            .store
-            .call(move |db| kept::set_undo(db, &chat, &undo))
-            .await
-            .map_err(internal)?;
+        let undo = match first.clone() {
+            Some(first) => undo.after(first, &since),
+            None => undo,
+        };
+        let rewound = undo.rewound();
+        self.keep_way_back(undo).await?;
         if let Err(err) = self.points().put(&changes).await {
             tracing::warn!(thread = %self.id.0, "putting the files back failed: {err:#}");
-            self.forget_undo().await;
+            match first {
+                Some(first) => self.keep_way_back(first).await?,
+                None => self.forget_undo().await,
+            }
             return Err(unavailable(format!(
                 "The files could not go back, so the chat stays as it is: {err:#}"
             )));
         }
         self.remember_session(agent_session_id).await;
-        let gone: Vec<ItemId> = self.state.items[at..]
-            .iter()
-            .rev()
-            .map(|item| item.id.clone())
-            .collect();
         for item_id in gone {
             self.emit(ThreadEvent::Removed { item_id }).await;
         }
-        self.start_over(None).await;
-        let files = changes.len() as u32;
-        self.set_rewound(Some(Rewound { messages, files })).await;
+        let waiting = failed && !self.queued().is_empty();
+        self.start_over(waiting.then_some(false)).await;
+        self.set_rewound(Some(rewound)).await;
         self.save().await;
         Ok(Empty {})
+    }
+
+    async fn way_back(&self) -> Result<Option<Undo>, RpcError> {
+        if self.state.meta.rewound.is_none() {
+            return Ok(None);
+        }
+        let id = self.id.clone();
+        let undo = self.core.store.call(move |db| kept::undo(db, &id));
+        undo.await.map_err(internal)
+    }
+
+    async fn keep_way_back(&self, undo: Undo) -> Result<(), RpcError> {
+        let id = self.id.clone();
+        let saved = self
+            .core
+            .store
+            .call(move |db| kept::set_undo(db, &id, &undo));
+        saved.await.map_err(internal)
     }
 
     async fn forget_undo(&self) {
@@ -397,13 +468,11 @@ impl ThreadTask {
 
     pub(super) async fn rewind_undo(&mut self) -> Result<Empty, RpcError> {
         self.at_rest()?;
-        let id = self.id.clone();
-        let undo = self.core.store.call(move |db| kept::undo(db, &id));
-        let undo = undo.await.map_err(internal)?;
-        let Some(undo) = undo.filter(|_| self.state.meta.rewound.is_some()) else {
+        let Some(undo) = self.way_back().await? else {
             return Err(conflict("There is nothing to undo any more."));
         };
         self.settle().await;
+        self.at_rest()?;
         self.kill_agent().await;
         self.agent_state_ended().await;
         let mut left = Vec::new();
@@ -412,9 +481,11 @@ impl ThreadTask {
             let back = async {
                 let now = files.take().await?;
                 let since = files.paths_changed(tree, &now.tree).await?;
-                let (stay, go): (Vec<Change>, _) =
-                    (undo.changes.iter().cloned()).partition(|change| since.contains(&change.path));
-                let go: Vec<Change> = go.into_iter().map(Change::back).collect();
+                let back: Vec<Change> = undo.changes.iter().cloned().map(Change::back).collect();
+                let unseen = files.unseen(&back).await?;
+                let (stay, go): (Vec<Change>, Vec<Change>) = back.into_iter().partition(|change| {
+                    since.contains(&change.path) || unseen.contains(&change.path)
+                });
                 files.put(&go).await?;
                 anyhow::Ok(stay)
             };

@@ -1,5 +1,5 @@
 import { cleanup, fireEvent } from "@solidjs/testing-library";
-import { afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { Item } from "../protocol/Item";
 import type { ItemBody } from "../protocol/ItemBody";
 import type { Worked } from "../protocol/Worked";
@@ -7,6 +7,7 @@ import { makeItem, renderChat, settle, stubLayout } from "./testing";
 
 beforeAll(stubLayout);
 afterEach(() => {
+  vi.useRealTimers();
   cleanup();
   localStorage.clear();
 });
@@ -51,6 +52,7 @@ describe("folded turns", () => {
   });
 
   it("nothing_is_folded_while_the_agent_works_and_the_time_goes_up", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
     const view = await chat([sent("u", { ms: 60_000, since_ms: Date.now() - 5_000 }), say("a"), step("c1"), say("b")], "running");
     expect(view.rows().slice(0, 5)).toEqual(["u", "turn:u", "a", "c1", "b"]);
     expect(view.line("turn:u")!.textContent).toBe("Working for 1m 5s");
@@ -136,6 +138,21 @@ describe("folded turns", () => {
     expect(view.rows()).toContain("s1");
     view.emit({ type: "upsert", item: sent("u", done(9_000)) });
     view.emit({ type: "status", status: "idle" });
+    await settle();
+    expect(view.rows()).toContain("s1");
+    expect(view.line("turn:u")!.getAttribute("aria-expanded")).toBe("true");
+  });
+
+  it("it_also_stays_open_when_the_next_message_goes_out_at_once", async () => {
+    const long = Array.from({ length: 30 }, (_, i) => say(`s${i}`));
+    const view = await chat([sent("u", { ms: 0, since_ms: Date.now() }), ...long, say("z")], "running");
+    const scroller = view.container.querySelector<HTMLElement>(".chat-scroll")!;
+    fireEvent.wheel(scroller, { deltaY: -100 });
+    scroller.scrollTop = 0;
+    fireEvent.scroll(scroller);
+    await settle();
+    view.emit({ type: "upsert", item: sent("u", done(9_000)) });
+    view.emit({ type: "upsert", item: sent("next", { ms: 0, since_ms: Date.now() }) });
     await settle();
     expect(view.rows()).toContain("s1");
     expect(view.line("turn:u")!.getAttribute("aria-expanded")).toBe("true");
