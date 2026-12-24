@@ -110,6 +110,8 @@ export class Simulators {
   private readonly claudes = new Set<string>();
   /** The commands' connections to the Mac, by this PC's port, and the simulators each was seen to use. */
   private readonly commandsUse = new Map<number, Set<string>>();
+  /** All that the watch has said, which it says once: also of a port the core has not told of yet, or tells of again. */
+  private readonly watched = new Map<number, Set<string>>();
   private watch: Ssh | undefined;
   private watchEnds: NodeJS.Timeout | undefined;
   private followed: BrowserWindow | undefined;
@@ -170,11 +172,21 @@ export class Simulators {
   /** `ports` are all the connections to the Mac that sessions' commands have now. */
   private watchCommands(ports: number[]) {
     for (const port of this.commandsUse.keys()) if (!ports.includes(port)) this.commandsUse.delete(port);
-    for (const port of ports) if (!this.commandsUse.has(port)) this.commandsUse.set(port, new Set());
+    for (const port of ports) {
+      if (!this.commandsUse.has(port)) this.commandsUse.set(port, new Set());
+      for (const udid of this.watched.get(port) ?? []) this.uses(port, udid);
+    }
     for (const [udid, one] of [...this.running]) if (one.leaving && !this.isUsed(udid)) this.leave(udid);
     clearTimeout(this.watchEnds);
     if (ports.length > 0) this.startWatch();
     else this.watchEnds = setTimeout(() => this.watch?.kill(), WATCHES_ON);
+  }
+
+  private uses(port: number, udid: string) {
+    const used = this.commandsUse.get(port);
+    if (used === undefined) return;
+    used.add(udid);
+    this.shell.emit("feresa://simulator/used", { port, udid });
   }
 
   private startWatch() {
@@ -187,16 +199,18 @@ export class Simulators {
       rest = said.pop()!;
       for (const line of said) {
         const [, port, udid] = /^used (\d+) ([0-9A-F-]{36})$/.exec(line) ?? [];
-        const used = this.commandsUse.get(Number(port));
-        if (used === undefined || udid === undefined || used.has(udid)) continue;
-        used.add(udid);
-        this.shell.emit("feresa://simulator/used", { port: Number(port), udid });
+        if (udid === undefined) continue;
+        const known = this.watched.get(Number(port)) ?? new Set();
+        if (known.has(udid)) continue;
+        this.watched.set(Number(port), known.add(udid));
+        this.uses(Number(port), udid);
       }
     });
     ssh.stderr.resume();
     ssh.stdin.end(watching.replace(/\r/g, ""));
     void ended(ssh).then(() => {
       this.watch = undefined;
+      this.watched.clear();
       if (this.commandsUse.size > 0) this.watchEnds = setTimeout(() => this.startWatch(), WATCHES_AGAIN);
     });
   }

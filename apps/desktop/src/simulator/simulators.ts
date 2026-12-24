@@ -141,9 +141,9 @@ export function createSimulators(shell: SimulatorShell, state: AppState) {
       remember((all) => all.map((one) => (one.udid === udid ? { ...one, ...what } : one)));
     },
     sizeOf: (udid: string) => used().find((one) => one.udid === udid)?.size,
-    /** Those an update would shut down. */
+    /** Those an update would take away from their tabs. */
     holding: () =>
-      [...new Map(Object.values(chosen()).flatMap((one) => (one === undefined ? [] : [[one.udid, one.name] as const]))).values()].map((title) => ({ title, why: "running" })),
+      [...new Map(Object.values(chosen()).flatMap((one) => (one === undefined ? [] : [[one.udid, one.name] as const])))].map(([udid, title]) => ({ udid, title, why: "running" })),
   };
 }
 

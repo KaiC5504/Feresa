@@ -50,9 +50,8 @@ impl BrowserUse {
     pub(crate) fn serve(&self, window: Conn) {
         let mut state = self.state();
         state.windows.retain(|known| known.id() != window.id());
-        if !state.mac.commands.is_empty() {
-            window.send::<OnMacCommands>(&state.mac);
-        }
+        // Also when there are none: it may know of some that ended while it was away.
+        window.send::<OnMacCommands>(&state.mac);
         state.windows.push(window);
     }
 

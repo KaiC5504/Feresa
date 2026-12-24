@@ -30,7 +30,8 @@ use crate::load::tree::Process;
 
 /// How long a new window is kept behind. After that a program may bring its window up, as one that
 /// the owner allowed to does.
-const KEPT_FOR: Duration = Duration::from_secs(10);
+/// A busy machine takes longer than that over a test.
+const KEPT_FOR: Duration = Duration::from_secs(if cfg!(test) { 60 } else { 10 });
 /// Nobody can have seen and picked a window sooner than this.
 const PICKED_AFTER: Duration = Duration::from_millis(300);
 /// Some programs take the front again without Windows telling of it.

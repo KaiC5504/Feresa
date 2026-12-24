@@ -109,6 +109,16 @@ it("a_command_that_uses_one_is_told_of_once_and_only_by_its_own_port", () => {
   expect(used).toEqual([{ port: 4001, udid: UDID }]);
 });
 
+it("what_the_watch_said_once_counts_for_a_port_told_of_later_or_again", () => {
+  run("simulator_watch", { ports: [4001] });
+  connections[0]!.stdout.emit("data", Buffer.from(`used 4002 ${UDID}\n`));
+  expect(used).toEqual([]);
+  run("simulator_watch", { ports: [4001, 4002] });
+  run("simulator_watch", { ports: [] });
+  run("simulator_watch", { ports: [4002] });
+  expect(used).toEqual([{ port: 4002, udid: UDID }, { port: 4002, udid: UDID }]);
+});
+
 it("the_mac_is_watched_only_around_commands_and_again_when_it_was_lost", async () => {
   run("simulator_watch", { ports: [4001] });
   connections[0]!.emit("close", 255);

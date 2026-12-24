@@ -205,7 +205,7 @@ export function createClaudeSimulators(conn: Connection, state: AppState, simula
     return placeOn({ left: 0, top: 0, width, height }, simulators.isTurned(udid), Number(x), Number(y));
   }
 
-  async function act(udid: string, task: Extract<SimulatorTask, { tool: "act" }>, begins: () => void): Promise<string> {
+  async function act(udid: string, ask: Ask, task: Extract<SimulatorTask, { tool: "act" }>, begins: () => void): Promise<string> {
     // In order, and each before the next: a lost one would leave a finger or a key down.
     const send = (order: SimulatorOrder) => void shell.order(udid, order).catch(() => {});
     const key = async (usage: number, held: number[] = []) => {
@@ -243,9 +243,15 @@ export function createClaudeSimulators(conn: Connection, state: AppState, simula
         const text = task.text ?? "";
         if (text === "") throw new Error("Give the text to type. Nothing was done.");
         const keys = [...text].map(keyOf);
-        if (keys.every((one) => one !== undefined)) for (const { usage, shift } of keys) await key(usage, shift ? [SHIFT] : []);
+        if (keys.every((one) => one !== undefined)) {
+          for (const { usage, shift } of keys) {
+            works.goOn(ask);
+            await key(usage, shift ? [SHIFT] : []);
+          }
+        }
         else {
           await shell.copy(udid, text);
+          works.goOn(ask);
           begins();
           await key(usageOf("KeyV")!, [COMMAND]);
         }
@@ -293,7 +299,7 @@ export function createClaudeSimulators(conn: Connection, state: AppState, simula
       if (task.tool === "open") text = `${one.name} (${one.system}, udid ${udid}) is ready.`;
       else if (task.tool === "act") {
         ask.begun = true;
-        text = await act(udid, task, () => (before = screen.changes()));
+        text = await act(udid, ask, task, () => (before = screen.changes()));
         if (!(await settled(udid, before))) text += " The screen did not change.";
       }
       works.goOn(ask);
@@ -315,9 +321,8 @@ export function createClaudeSimulators(conn: Connection, state: AppState, simula
   onCleanup(conn.on("mac.commands", ({ commands }) => setCommands(commands)));
   createEffect(
     on(conn.state, (now) => {
-      if (now === "open") return;
-      setCommands([]);
-      setIdle(new Set<string>());
+      // The commands go on meanwhile; the core tells of them as soon as it is back.
+      if (now !== "open") setIdle(new Set<string>());
     }),
   );
   createEffect(
@@ -339,7 +344,8 @@ export function createClaudeSimulators(conn: Connection, state: AppState, simula
         if (one === undefined || command === undefined) return;
         // At once: a tab that nothing uses yet would close, as the turn may be over.
         batch(() => {
-          if (put(command.session_id, command.thread_id, one)) setUses((all) => [...all, { ...command, udid }]);
+          if (!put(command.session_id, command.thread_id, one)) return;
+          setUses((all) => [...all.filter((use) => use.port !== port || use.udid !== udid), { ...command, udid }]);
         });
       })().catch((error: unknown) => console.warn("a simulator in use was not shown", error));
     }),
@@ -378,7 +384,9 @@ export function createClaudeSimulators(conn: Connection, state: AppState, simula
 
   createEffect(() => works.drop((work) => simulators.of(work.session)?.udid !== work.place));
   createEffect(() => {
-    const needed = new Set([...works.works().filter((work) => !work.over), ...uses().map(({ udid }) => ({ place: udid }))].map(({ place }) => place));
+    // One that went off or left its tab begins anew when it comes back: its last picture says nothing then.
+    const used = uses().filter((use) => simulators.of(use.session_id)?.udid === use.udid);
+    const needed = new Set([...works.works().filter((work) => !work.over).map(({ place }) => place), ...used.map(({ udid }) => udid)]);
     for (const udid of needed) screenOf(udid);
     for (const [udid, screen] of screens) {
       if (needed.has(udid)) continue;
@@ -426,6 +434,7 @@ export function createClaudeSimulators(conn: Connection, state: AppState, simula
 
   return {
     atWork,
+    isUsedByCommand: (udid: string) => uses().some((use) => use.udid === udid),
     previewed,
     picture,
     nameOf: (udid: string) => simulators.list()?.find((one) => one.udid === udid)?.name ?? simulators.of(previewed()?.session ?? "")?.name ?? "",

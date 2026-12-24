@@ -781,7 +781,10 @@ async fn window(running: &RunningCore, frames: &[Value]) -> Window {
     }});
     for frame in [&hello].into_iter().chain(frames) {
         ws.send(Message::text(frame.to_string())).await.unwrap();
-        let reply = next(&mut ws).await;
+        let mut reply = next(&mut ws).await;
+        while reply["event"] == OnMacCommands::NAME {
+            reply = next(&mut ws).await;
+        }
         assert!(reply["result"].is_object(), "{reply}");
     }
     ws

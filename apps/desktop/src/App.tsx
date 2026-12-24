@@ -460,7 +460,7 @@ export function App(props: {
     return state.frontTab()?.kind !== "chat" || chatStore()?.phase() === "ready" || chatStore()?.phase() === "failed";
   };
   const going = createMemo(() => movesUnderWay(devices.underWay(), state.sessions()));
-  const simulatorsStop = () => (simulators?.holding() ?? []).map(({ title }) => `The simulator “${title}” shuts down.`);
+  const simulatorsStop = () => (simulators?.holding() ?? []).filter(({ udid }) => !claudeSimulators?.isUsedByCommand(udid)).map(({ title }) => `The simulator “${title}” shuts down.`);
   const updateLoses = () => [...pages.holding(), ...(simulators?.holding() ?? [])];
   const updater =
     props.updates === undefined

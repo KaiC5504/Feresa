@@ -215,6 +215,33 @@ it("a_command_that_outlives_its_turn_opens_the_tab_too", async () => {
   await waitFor(() => expect(app.tab()).toBeUndefined());
 });
 
+it("one_whose_tab_was_closed_while_a_command_used_it_begins_anew", async () => {
+  const app = await show();
+  app.commands({});
+  app.uses(B);
+  await waitFor(() => expect(app.shell.show).toHaveBeenCalledTimes(1));
+  fireEvent.click(app.getByRole("button", { name: "Close Feresa iPhone" }));
+  await waitFor(() => expect(app.shell.rest).toHaveBeenCalledWith(B, true));
+  await app.ask({ tool: "open", simulator: B });
+  expect(app.shell.show).toHaveBeenCalledTimes(2);
+});
+
+it("typing_stops_when_the_owner_takes_over", async () => {
+  const app = await show();
+  await app.ask({ tool: "open", simulator: B });
+  const answer = app.ask({ tool: "act", action: "type", text: "a".repeat(200) });
+  await waitFor(() => expect(app.orders.length).toBeGreaterThan(2));
+  fireEvent.click(within(app.preview()!).getByRole("button", { name: "Open the simulator" }));
+  vi.spyOn(performance, "now").mockReturnValue(1e6);
+  fireEvent.click(app.getByRole("button", { name: "Take over" }));
+  expect((await answer).failed).toBe(true);
+  await new Promise((done) => setTimeout(done, 60));
+  const typed = app.orders.length;
+  await new Promise((done) => setTimeout(done, 100));
+  expect(app.orders.length).toBe(typed);
+  expect(typed).toBeLessThan(400);
+});
+
 it("a_command_never_takes_the_tab_from_the_simulator_the_owner_picked", async () => {
   const app = await show({ simulator: true, front: `simulator:${SESSION}` });
   fireEvent.click(await app.findByRole("button", { name: /iPhone 18 Pro/ }));
