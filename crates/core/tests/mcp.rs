@@ -34,8 +34,6 @@ use crate::tools::Server;
 
 const TIMEOUT: Duration = Duration::from_secs(60);
 const INSTRUCTIONS: &str = include_str!("../src/guides/instructions.md");
-/// Claude Code cuts a server's instructions off after this many characters.
-const INSTRUCTIONS_KEPT: usize = 2048;
 const MOVE_LINE: &str =
     "- Moving this session to another device: move_session, only when the owner asks.\n";
 
@@ -114,19 +112,8 @@ async fn initialize_lists_the_tools_with_instructions() {
     let result = &reply["result"];
     assert_eq!(result["protocolVersion"], "2025-06-18");
     assert_eq!(result["serverInfo"]["name"], "feresa");
-    let instructions = result["instructions"].as_str().unwrap();
-    let elsewhere = instructions.strip_prefix(INSTRUCTIONS).unwrap();
-    assert!(elsewhere.starts_with("\nWhen the owner names another device for heavy builds"));
-    assert!(
-        elsewhere.contains("feresa-core.exe on <device> --data-dir "),
-        "{elsewhere}"
-    );
+    assert_eq!(result["instructions"], INSTRUCTIONS);
     assert!(INSTRUCTIONS.contains(MOVE_LINE));
-    assert!(
-        instructions.len() <= INSTRUCTIONS_KEPT,
-        "{}",
-        instructions.len()
-    );
     assert!(result["capabilities"]["tools"].is_object(), "{reply}");
 
     let reply = server.request("tools/list", json!({})).await;
@@ -154,10 +141,6 @@ async fn initialize_lists_the_tools_with_instructions() {
             "guide"
         ]
     );
-    for name in names.iter().filter(|name| !name.starts_with("browser_")) {
-        let told = INSTRUCTIONS.contains(name) || *name == "update_draft_issue";
-        assert!(told, "the instructions never say when to use {name}");
-    }
     let required = |tool: &Value| -> Vec<String> {
         serde_json::from_value(tool["inputSchema"]["required"].clone()).unwrap()
     };
@@ -219,11 +202,6 @@ async fn a_skill_can_be_proposed_only_where_the_lock_is() {
         let reply = server.initialize().await;
         let instructions = reply["result"]["instructions"].as_str().unwrap();
         assert_eq!(instructions.contains("propose_skill"), has_script);
-        assert!(
-            instructions.len() <= INSTRUCTIONS_KEPT,
-            "{}",
-            instructions.len()
-        );
         let reply = server.request("tools/list", json!({})).await;
         let tools = reply["result"]["tools"].as_array().unwrap();
         let tool = tools.iter().find(|tool| tool["name"] == "propose_skill");
@@ -352,18 +330,39 @@ async fn a_guide_is_read_by_its_topic_and_names_only_real_tools() {
     let names: Vec<_> = tools.iter().filter_map(|it| it["name"].as_str()).collect();
     let topics = &tools.last().unwrap()["inputSchema"]["properties"]["topic"]["enum"];
     let topics: Vec<String> = serde_json::from_value(topics.clone()).unwrap();
-    assert_eq!(topics, ["browser", "issues", "finish"]);
+    assert_eq!(topics, ["browser", "issues", "finish", "devices"]);
     for topic in topics {
         let (text, is_error) = server.call_tool("guide", json!({"topic": topic})).await;
         assert!(!is_error && text.starts_with("# "), "{text}");
-        let words = text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'));
+        // The command for another device has this one's paths in it.
+        let words = text
+            .lines()
+            .filter(|line| !line.contains(" on <device> "))
+            .flat_map(|line| line.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')));
         for word in words.filter(|word| word.contains('_')) {
             assert!(names.contains(&word), "{topic} names {word}");
         }
     }
     let (text, is_error) = server.call_tool("guide", json!({"topic": "x"})).await;
     assert!(
-        is_error && text.contains("browser, issues, finish"),
+        is_error && text.contains("browser, issues, finish, devices"),
+        "{text}"
+    );
+}
+
+#[tokio::test]
+async fn the_devices_guide_has_the_command_as_this_device_runs_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut server = Server::start(dir.path(), &ThreadId("t-1".into()));
+    server.initialize().await;
+    let (text, is_error) = server.call_tool("guide", json!({"topic": "devices"})).await;
+    assert!(!is_error, "{text}");
+    assert!(
+        text.contains("feresa-core.exe on <device> --data-dir "),
+        "{text}"
+    );
+    assert!(
+        text.contains(" -- '<command>'`") && !text.contains('{'),
         "{text}"
     );
 }

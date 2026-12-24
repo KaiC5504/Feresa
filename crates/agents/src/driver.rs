@@ -32,6 +32,8 @@ pub struct ThreadStart {
     pub continue_interrupted: bool,
     /// Feresa's own MCP server, which the agent starts for itself.
     pub mcp: Option<McpLaunch>,
+    /// Feresa's rules for every chat, which its driver adds to the agent's own instructions.
+    pub rules: Option<String>,
     /// Where the agent and all it starts put their temporary files.
     pub temp: Option<PathBuf>,
     /// Its MCP server has the tool that sets the owner's list of steps.
