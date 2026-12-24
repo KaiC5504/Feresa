@@ -15,14 +15,12 @@ import type { DevicesState } from "../state/devices";
 import { Button } from "../ui/Button";
 import { Icon } from "../ui/Icon";
 import { foldersDisk } from "./foldersDisk";
-import { amountWords, fileWords, filesWords, staysWords } from "./words";
+import { amountWords, fileWords, filesWords, onTheWay, settledWords, staysWords } from "./words";
 import "../picker/FilePicker.css";
 import "./devices.css";
 
 /** Projects compared at the same time: each has git and the other device at work. */
 const AT_ONCE = 3;
-
-const onTheWay = (files: FilesSent | undefined) => files?.state.type === "sending" || files?.state.type === "placing";
 
 /** Only what cannot replace anything newer goes along unasked. */
 const goesAlong = ({ state }: LocalFile) => state === "new" || state === "newer";
@@ -30,10 +28,11 @@ const goesAlong = ({ state }: LocalFile) => state === "new" || state === "newer"
 /** What a project has here that the device lacks, a line each, and any other files last. */
 export function SendFiles(props: { device: Device; projects: Project[]; state: DevicesState; canPick: boolean }) {
   const [found, setFound] = createSignal<Record<string, LocalFiles>>({});
-  /** The files whose tick the owner has turned, by project and path. */
+  /** The files whose tick the owner has turned, each as it was when they did (`keyOf`). */
   const [turned, setTurned] = createSignal<ReadonlySet<string>>(new Set());
   const [open, setOpen] = createSignal<ReadonlySet<string>>(new Set());
   const [problem, setProblem] = createSignal<string>();
+  const [opening, setOpening] = createSignal(false);
   const latest = new Map<string, number>();
   let gone = false;
   onCleanup(() => (gone = true));
@@ -47,18 +46,20 @@ export function SendFiles(props: { device: Device; projects: Project[]; state: D
     const files = await asked.catch((error: unknown): LocalFiles => ({ ...nothing, problem: messageOf(error) }));
     if (!gone && latest.get(projectId) === mine) setFound((all) => ({ ...all, [projectId]: files }));
   }
-  async function compareAll() {
-    const left = props.projects.map((project) => project.id);
+  const met = new Set<string>();
+  async function compareAll(left: string[]) {
+    for (const one of left) met.add(one);
     const next = async () => {
       for (let one = left.shift(); one !== undefined && !gone; one = left.shift()) await compare(one);
     };
     await Promise.all(Array.from({ length: AT_ONCE }, next));
   }
-  void compareAll();
+  const ids = () => props.projects.map((project) => project.id);
+  createEffect(on(ids, (all) => void compareAll(all.filter((one) => !met.has(one)))));
   createEffect(
     on(
       () => props.device.files?.state.type,
-      (now) => now === "done" && void compareAll(),
+      (now) => now === "done" && void compareAll(ids()),
       { defer: true },
     ),
   );
@@ -68,7 +69,8 @@ export function SendFiles(props: { device: Device; projects: Project[]; state: D
     if (!next.delete(one)) next.add(one);
     return next;
   };
-  const keyOf = (project: Project, file: LocalFile) => `${project.id}|${file.path}`;
+  // With what is there, so agreeing to replace one version says nothing of the next.
+  const keyOf = (project: Project, file: LocalFile) => `${project.id}|${file.path}|${file.there ?? ""}`;
   const isTicked = (project: Project, file: LocalFile) => goesAlong(file) !== turned().has(keyOf(project, file));
 
   async function act(run: () => Promise<void>) {
@@ -84,13 +86,15 @@ export function SendFiles(props: { device: Device; projects: Project[]; state: D
     act(async () => {
       const going = files.map(({ path, there }) => (there === undefined ? { path } : { path, replaces: there }));
       await send({ type: "project", project_id: project.id }, going);
-      setTurned((all) => new Set([...all].filter((key) => !key.startsWith(`${project.id}|`))));
     });
   const sendOthers = () =>
     act(async () => {
       const [device, name] = [id(), props.device.name];
       const folders = (path?: string) => props.state.folders(device, path);
-      const [folder, setFolder] = createSignal((await folders()).path);
+      setOpening(true);
+      const first = await folders().finally(() => setOpening(false));
+      if (gone) return;
+      const [folder, setFolder] = createSignal(first.path);
       const paths = await pick("files", undefined, undefined, { to: name, disk: foldersDisk(folders), folder, setFolder });
       if (paths.length > 0) await send({ type: "folder", path: folder() }, paths.map((path) => ({ path })));
     });
@@ -113,7 +117,7 @@ export function SendFiles(props: { device: Device; projects: Project[]; state: D
                     {project.name}
                   </span>
                   <span class="send-about" data-truncate>
-                    {local() === undefined ? "Comparing…" : (local()!.problem ?? "Up to date")}
+                    {local() === undefined ? "Comparing…" : settledWords(local()!)}
                   </span>
                 </div>
               }
@@ -180,8 +184,8 @@ export function SendFiles(props: { device: Device; projects: Project[]; state: D
       <Show when={props.canPick}>
         <div class="send-row">
           <span class="send-name send-other">Anything else on this PC, to any folder there</span>
-          <Button kind="ghost" size="sm" disabled={onTheWay(props.device.files)} onClick={() => void sendOthers()}>
-            Other files…
+          <Button kind="ghost" size="sm" disabled={opening() || onTheWay(props.device.files)} onClick={() => void sendOthers()}>
+            {opening() ? "Opening…" : "Other files…"}
           </Button>
         </div>
       </Show>

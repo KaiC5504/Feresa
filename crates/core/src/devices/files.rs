@@ -26,12 +26,22 @@ pub(crate) use local::{answer, compare};
 pub(crate) use send::{send, stop};
 pub(crate) use take::{remove_unfinished, take};
 
+use super::Unreachable;
 use crate::moves::Hashes;
 use crate::moves::wire::{ProjectMarks, hash_of};
 use crate::store::prefs;
 
 /// The most files of one batch, and of one project's list.
 const MOST: usize = 2_000;
+
+/// Why a device gave no answer. One that does not know the question drops the stream.
+fn no_answer(name: &str, err: &Unreachable) -> String {
+    if err.0.kind() == io::ErrorKind::UnexpectedEof {
+        format!("Update Feresa on {name} first.")
+    } else {
+        format!("{name} did not answer.")
+    }
+}
 
 /// Asks what a project of the asking device has there of some files.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -168,4 +178,18 @@ fn are_same(
 
 pub(super) fn forget(db: &Connection, device: &DeviceId) -> anyhow::Result<()> {
     prefs::remove_all(db, &format!("{SAME}{}.", device.0))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_device_that_drops_the_question_needs_an_update() {
+        let said = |kind: io::ErrorKind| no_answer("Laptop", &Unreachable(kind.into()));
+        let dropped = said(io::ErrorKind::UnexpectedEof);
+        assert_eq!(dropped, "Update Feresa on Laptop first.");
+        let off = said(io::ErrorKind::TimedOut);
+        assert_eq!(off, "Laptop did not answer.");
+    }
 }

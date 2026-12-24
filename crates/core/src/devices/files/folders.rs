@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use feresa_protocol::{DeviceFolders, DeviceFoldersParams, DevicePlace, DevicePlaceKind, RpcError};
 
+use super::no_answer;
 use crate::Core;
 use crate::moves::wire::{Answer, Ask};
 use crate::paths;
@@ -20,9 +21,14 @@ pub(crate) async fn ask(
     match asked.await {
         Ok(Answer::Folders(folders)) => Ok(folders),
         Ok(Answer::Refused(why)) => Err(bad_request(why)),
-        _ => {
+        Ok(_) => Err(unavailable(format!(
+            "{} gave an answer that makes no sense.",
+            core.devices.name_of(&params.device_id)
+        ))),
+        Err(err) => {
+            tracing::warn!("the folders of a device got no answer: {err}");
             let name = core.devices.name_of(&params.device_id);
-            Err(unavailable(format!("{name} did not answer.")))
+            Err(unavailable(no_answer(&name, &err)))
         }
     }
 }

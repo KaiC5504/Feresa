@@ -128,7 +128,13 @@ export function DevicesPage(props: {
   // A press often removes its own button, and with it the focus the page hears Escape through.
   createEffect(
     on(
-      () => [step(), pairing()?.confirm?.confirmed_here, trouble(), unpairing()],
+      () => [
+        step(),
+        pairing()?.confirm?.confirmed_here,
+        trouble(),
+        unpairing(),
+        props.devices.devices.map((device) => device.files?.state.type).join(),
+      ],
       () =>
         queueMicrotask(() => {
           if (document.activeElement !== document.body) return;
@@ -363,7 +369,14 @@ function PhoneRows(props: { store: PhoneStore; onOpen(): void }) {
   return (
     <Show
       when={phones().length > 0}
-      fallback={<Row name="iPhone" off sub={<span>Reads and answers your agents</span>} action="Set up" />}
+      fallback={
+        <Row
+          name="iPhone"
+          off
+          sub={<span>Reads and answers your agents</span>}
+          action={props.store.status() === undefined ? "Open" : "Set up"}
+        />
+      }
     >
       <For each={phones().map((phone) => phone.id)}>
         {(id) => (

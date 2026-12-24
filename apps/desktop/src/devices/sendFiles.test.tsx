@@ -39,8 +39,8 @@ const laptop = (more: object = {}): Devices => ({
   devices: [{ id: LAPTOP, name: "Laptop", kind: "laptop", online: true, ...more }],
 });
 
-async function openPage(devices = laptop()) {
-  const conn = createFakeConnection({ ...structuredClone(fixtures), devices, localFiles: LOCAL });
+async function openPage(devices = laptop(), localFiles = LOCAL) {
+  const conn = createFakeConnection({ ...structuredClone(fixtures), devices, localFiles });
   const disk = createFakeDisk();
   const view = render(() => (
     <ConnectionContext.Provider value={conn}>
@@ -107,6 +107,58 @@ describe("sending files to a device", () => {
         { path: "local/settings.json", replaces: "theirs" },
       ],
     });
+  });
+
+  it("a_file_the_owner_unticked_stays_unticked_after_a_batch", async () => {
+    const { view, press, says, sent } = await openPage();
+    await press("Send files to Laptop");
+    await press(/^Feresa/);
+    fireEvent.click(view.getByRole("checkbox", { name: /notes\.md/ }));
+    await press("Send Feresa's files");
+    await says({ type: "stopped" });
+    await says({ type: "done", ended_ms: 0, placed: 1, notes: [] });
+    await settle();
+    await press("Send Feresa's files");
+    expect(sent().map((it) => (it as { files: unknown }).files)).toEqual([[{ path: ".env", replaces: "old" }], [{ path: ".env", replaces: "old" }]]);
+  });
+
+  it("agreeing_to_replace_one_version_says_nothing_of_the_next", async () => {
+    const theirs = structuredClone(LOCAL);
+    const { view, press, says } = await openPage(laptop(), theirs);
+    await press("Send files to Laptop");
+    await press(/^Feresa/);
+    const box = () => view.getByRole("checkbox", { name: /settings\.json/ }).getAttribute("aria-checked");
+    fireEvent.click(view.getByRole("checkbox", { name: /settings\.json/ }));
+    expect(box()).toBe("true");
+    theirs.feresa!.files[1]!.there = "changed again";
+    await says({ type: "done", ended_ms: 0, placed: 1, notes: [] });
+    await settle();
+    expect(box()).toBe("false");
+  });
+
+  it("a_project_with_only_a_key_says_the_key_stays", async () => {
+    const key = { files: [], folders: ["target"], left_out: ["app.key (a key or certificate)"] };
+    const { press } = await openPage(laptop(), { ...LOCAL, canvasalert: key });
+    await press("Send files to Laptop");
+    expect(rows()).toContain("CanvasAlertNothing to send. Never sent: app.key (a key or certificate).");
+  });
+
+  it("the_picker_stays_shut_once_the_owner_has_left", async () => {
+    const { conn, view, press } = await openPage();
+    const request = conn.request.bind(conn);
+    let answer = () => {};
+    conn.request = async (method, params) => {
+      if (method === "device.folders") await new Promise<void>((done) => (answer = done));
+      return request(method, params);
+    };
+    await press("Send files to Laptop");
+    await press("Other files…");
+    expect((view.getByRole("button", { name: "Opening…" }) as HTMLButtonElement).disabled).toBe(true);
+    await press("Close the files for Laptop");
+    answer();
+    await settle();
+    await settle();
+    expect(view.queryByRole("dialog")).toBeNull();
   });
 
   it("other_files_go_to_a_folder_picked_on_the_device", async () => {

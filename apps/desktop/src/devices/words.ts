@@ -92,6 +92,17 @@ export function staysWords({ folders, left_out }: LocalFiles): string[] {
   ];
 }
 
+/** What a project says when nothing of it needs sending. */
+export function settledWords({ problem, left_out }: LocalFiles): string {
+  if (problem !== undefined) return problem;
+  return left_out.length === 0 ? "Up to date" : `Nothing to send. ${staysWords({ files: [], folders: [], left_out })[0]}`;
+}
+
+export const onTheWay = (files: FilesSent | undefined) =>
+  files?.state.type === "sending" || files?.state.type === "placing";
+
+export const filesWhenStopped = (device: string) => `The files on their way to ${device} stop and have to be sent again.`;
+
 /** How a batch of files goes or went. */
 export function filesWords({ count, to, state }: FilesSent, device: string, now = Date.now()): string {
   const all = counted(count, "file");

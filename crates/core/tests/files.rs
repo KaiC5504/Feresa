@@ -385,11 +385,11 @@ async fn a_batch_that_is_stopped_leaves_the_other_device_as_it_was() {
     assert_eq!(two.over().await, FilesSentState::Stopped);
     GO_ON.store(true, Ordering::SeqCst);
 
-    // The next one goes through, and is the only one that arrives.
-    assert!(!two.there.join(".env").exists());
+    // The next one goes through, which it would not had the first one arrived.
+    write(&two.here, ".env", "another");
     assert_eq!(two.send(project, vec![file(".env")]).await, (1, vec![]));
-    let there = two.there.join(".env");
-    assert!(there.exists());
+    let there = std::fs::read_to_string(two.there.join(".env")).unwrap();
+    assert_eq!(there, "another");
 }
 
 #[tokio::test]

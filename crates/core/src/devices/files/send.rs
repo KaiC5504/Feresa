@@ -75,7 +75,7 @@ pub(crate) async fn send(core: &Arc<Core>, params: DeviceSendFilesParams) -> Res
             Ok((said, hashes)) => {
                 if let Some(project) = ready.project {
                     let same = said.placed.iter();
-                    let same = same.filter_map(|path| Some(hashes.get_key_value(path)?));
+                    let same = same.filter_map(|path| hashes.get_key_value(path));
                     let same = same.map(|(path, hash)| (path.clone(), hash.clone()));
                     keep_same(core, &device.id, project, same.collect()).await;
                 }
