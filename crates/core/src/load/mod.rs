@@ -9,7 +9,7 @@ mod shares;
 pub(crate) mod tree;
 pub(crate) mod warn;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::io;
 use std::path::{Component, Path, Prefix};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -22,7 +22,7 @@ use tokio::time::Instant;
 
 use crate::events::{Conn, ConnId};
 use crate::threads::Policy;
-use crate::{Core, made, runs};
+use crate::{Core, made};
 pub use family::Family;
 pub use limits::{High, Limits};
 use priority::Lowered;
@@ -33,8 +33,10 @@ pub use shares::Use;
 pub(crate) use tree::{Key, Process, Tree, as_ms, clock, open as open_process};
 use warn::{Cause, Full};
 
-/// How often the other devices are asked for their room while this one is overloaded.
-const DEVICES_EVERY: Duration = Duration::from_secs(60);
+/// How many readings in a row, ten seconds with the usual ones, say whether the PC is full, and
+/// from which average, in percent.
+const RECENT: usize = 5;
+const FULL: u32 = 98;
 const DRIVES_EVERY: Duration = Duration::from_secs(30);
 /// Counting the size of a session's folders reads every one of them.
 const FOLDERS_EVERY: Duration = Duration::from_secs(10 * 60);
@@ -112,6 +114,8 @@ struct State {
     lent: usize,
     working: HashMap<ThreadId, (SessionId, Option<Arc<Family>>)>,
     load: Option<Load>,
+    /// CPU and RAM of the last readings, in percent.
+    recent: VecDeque<(u8, u8)>,
     shares: Shares,
     /// What each session's folders take of each drive and when that was counted, only while a
     /// drive is nearly full.
@@ -143,6 +147,23 @@ impl State {
                 })
             })
             .max_by_key(|full| full.own)
+    }
+
+    fn remember(&mut self, sample: &Sample) {
+        self.recent.truncate(RECENT - 1);
+        self.recent.push_front((sample.cpu, sample.ram()));
+    }
+
+    /// What of the PC is full, as in `CPU 100%`.
+    fn filled(&self) -> Option<String> {
+        let average = |of: fn(&(u8, u8)) -> u8| {
+            let sum: u32 = self.recent.iter().map(|it| u32::from(of(it))).sum();
+            sum / (self.recent.len() as u32).max(1)
+        };
+        let all = [("CPU", average(|it| it.0)), ("RAM", average(|it| it.1))];
+        let full = all.iter().filter(|(_, percent)| *percent >= FULL);
+        let full: Vec<String> = full.map(|(name, it)| format!("{name} {it}%")).collect();
+        (!full.is_empty()).then(|| full.join(", "))
     }
 
     fn wanted(&self) -> bool {
@@ -222,8 +243,14 @@ impl LoadMonitor {
         self.state().working.remove(chat);
     }
 
-    /// What to tell a chat that causes an overload; `None` for one that does not.
-    pub fn warning(&self, chat: &ThreadId) -> Option<String> {
+    /// What of the PC has no room for another heavy command; `None` while it has.
+    pub fn full(&self) -> Option<String> {
+        self.state().filled()
+    }
+
+    /// What to tell a chat that causes an overload; `None` for one that does not. `others` says
+    /// whether another device is online.
+    pub fn warning(&self, chat: &ThreadId, others: bool) -> Option<String> {
         let state = self.state();
         let load = state.load.as_ref()?;
         let cause = |high: bool, load: u8, of: fn(&Use) -> f32| {
@@ -235,6 +262,7 @@ impl LoadMonitor {
             cause(load.cpu_high, load.cpu, |share| share.cpu),
             cause(load.ram_high, ram, |share| share.ram),
             state.full(chat),
+            others,
         )
     }
 
@@ -271,8 +299,6 @@ impl LoadMonitor {
         let mut drives: Option<(Instant, Vec<Space>)> = None;
         let mut failing = false;
         let mut counting = JoinSet::new();
-        let mut asking = JoinSet::new();
-        let mut asked: Option<Instant> = None;
         loop {
             if !self.state().wanted() {
                 limits = Limits::new(self.hold);
@@ -294,16 +320,9 @@ impl LoadMonitor {
                 Ok(sample) => {
                     failing = false;
                     limits.take(Instant::now(), &sample);
+                    self.state().remember(&sample);
                     let high = limits.high();
                     self.weigh(&source, &sample).await;
-                    // Before a limit is passed too, so the answer is there by then.
-                    let over = sample.cpu >= limits::OVER || sample.ram() >= limits::OVER;
-                    let due = asked.is_none_or(|at| at.elapsed() >= DEVICES_EVERY);
-                    if over && due && !self.state().working.is_empty() {
-                        asked = Some(Instant::now());
-                        asking.abort_all();
-                        asking.spawn(runs::look_for_room(core.clone()));
-                    }
                     if let Some(read) = &sample.drives {
                         drives = Some((Instant::now(), read.clone()));
                     }
@@ -395,6 +414,7 @@ impl LoadMonitor {
     fn forget(&self) {
         let mut state = self.state();
         state.load = None;
+        state.recent.clear();
         state.shares = Shares::default();
     }
 
@@ -491,6 +511,33 @@ mod tests {
         });
         running.stop(Stop::Handover).await;
         assert!(all(NORMAL_PRIORITY_CLASS));
+    }
+
+    #[test]
+    fn the_pc_is_full_once_its_last_readings_are() {
+        let mut state = State::default();
+        assert_eq!(state.filled(), None);
+        let mut read = |cpu: u8, ram_used: u64| {
+            state.remember(&Sample {
+                cpu,
+                threads: 1,
+                ram_used,
+                ram_total: 100,
+                drives: None,
+            });
+            state.filled()
+        };
+        assert_eq!(read(20, 50), None);
+        for _ in 0..RECENT - 1 {
+            assert_eq!(read(100, 50), None);
+        }
+        assert_eq!(read(100, 50).as_deref(), Some("CPU 100%"));
+        assert_eq!(read(94, 50).as_deref(), Some("CPU 98%"));
+        assert_eq!(read(60, 50), None);
+        for _ in 0..RECENT - 1 {
+            read(10, 99);
+        }
+        assert_eq!(read(10, 99).as_deref(), Some("RAM 99%"));
     }
 
     #[test]
