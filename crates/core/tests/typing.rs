@@ -158,7 +158,10 @@ async fn a_typed_key_shows_at_once_while_a_chat_fills_the_cpu() {
         .await;
     let session_id = session.id.clone();
     let terminal = client
-        .call::<TerminalCreate>(TerminalCreateParams { session_id })
+        .call::<TerminalCreate>(TerminalCreateParams {
+            session_id,
+            host: None,
+        })
         .await
         .id;
     let terminal_id = terminal.clone();
