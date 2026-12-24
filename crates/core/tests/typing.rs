@@ -117,7 +117,8 @@ impl Client {
     }
 }
 
-/// Without the lowering of a chat's commands the worst key takes most of a second.
+/// Without the lowering of a chat's commands the worst key takes most of a second. Run from a
+/// chat of an installed Feresa this proves nothing: that one lowers the loops itself.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "a measurement: other tests beside it would count too"]
 async fn a_typed_key_shows_at_once_while_a_chat_fills_the_cpu() {

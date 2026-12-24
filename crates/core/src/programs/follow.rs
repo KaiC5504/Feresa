@@ -46,6 +46,15 @@ pub(super) fn mac_changed() {
     MAC_CHANGED.send_replace(());
 }
 
+/// A build fills every thread, and at the same priority what the owner types in a terminal waits
+/// its turn behind it. Done for each program, as one can put itself back to normal and what it
+/// starts is then normal too.
+fn lower(process: &Process) {
+    if process.priority() == NORMAL_PRIORITY_CLASS {
+        process.set_priority(BELOW_NORMAL_PRIORITY_CLASS);
+    }
+}
+
 pub(crate) struct Follower {
     family: Arc<Family>,
     state: Mutex<State>,
@@ -355,6 +364,7 @@ impl Follower {
             Asked::new(&it.call.0, &it.command, description, None, 0)
         }));
         for (process, inside) in members {
+            lower(&process);
             if inside {
                 self.add(&mut state, process);
                 continue;
@@ -418,12 +428,7 @@ impl Follower {
         if key == agent || state.seen.contains_key(&key) {
             return;
         }
-        // A build fills every thread, and at the same priority what the owner types in a terminal
-        // waits its turn behind it. Each program is told of, so this also reaches one started by
-        // a program that put itself back to normal.
-        if process.priority() == NORMAL_PRIORITY_CLASS {
-            process.set_priority(BELOW_NORMAL_PRIORITY_CLASS);
-        }
+        lower(&process);
         let line = process.command_line().unwrap_or_default();
         let parent = process.parent();
         let known = parent
@@ -833,6 +838,29 @@ mod tests {
                 .eq(wanted)
         });
         assert_eq!(shell.priority(), ABOVE_NORMAL_PRIORITY_CLASS);
+    }
+
+    #[test]
+    fn what_ran_before_an_agent_was_followed_is_lowered_too() {
+        for job_first in [true, false] {
+            let mut agent = Agent::run(&format!("set /p x= & {NESTED}"));
+            let shell = Process::open(agent.id()).unwrap();
+            assert!(shell.set_priority(ABOVE_NORMAL_PRIORITY_CLASS));
+            // The job a core before this one made, or none.
+            let before = job_first.then(|| Family::of(agent.id()).unwrap());
+            agent.step();
+            let ping = || {
+                let mut under = Tree::read().unwrap().under(shell.key()).into_iter();
+                under.find(|it| {
+                    it.file()
+                        .is_some_and(|file| words::stem(&file).eq_ignore_ascii_case("ping"))
+                })
+            };
+            wait_until("the command runs", || ping().is_some());
+            let _follower = Follower::of(agent.id(), &[]).unwrap();
+            assert_eq!(ping().unwrap().priority(), BELOW_NORMAL_PRIORITY_CLASS);
+            drop(before);
+        }
     }
 
     #[test]
