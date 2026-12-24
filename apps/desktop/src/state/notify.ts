@@ -15,6 +15,8 @@ export function createNotifier(
   state: AppState,
   shell: Pick<AppShell, "notify" | "onToast">,
   now: () => number = Date.now,
+  /** The name of the other device a session is on. */
+  deviceOf: (sessionId: string) => string | undefined = () => undefined,
 ) {
   const lastFinished = new Map<string, number>();
   // A toast names only its chat, which may be in a session whose chats were never loaded.
@@ -38,9 +40,10 @@ export function createNotifier(
         state.thread(alert.thread_id)?.title ??
         state.sessions().find((s) => s.id === alert.session_id)?.title ??
         "Feresa";
+      const device = deviceOf(alert.session_id);
       // A notification that does not show costs only the reminder; the chat keeps its unread mark.
       shell
-        .notify({ title, body: alert.text, thread_id: alert.thread_id, kind: alert.kind, item_id: alert.item_id })
+        .notify({ title: device === undefined ? title : `${title} · ${device}`, body: alert.text, thread_id: alert.thread_id, kind: alert.kind, item_id: alert.item_id })
         .catch(() => {});
     }),
   );

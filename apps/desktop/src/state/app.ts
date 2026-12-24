@@ -5,6 +5,7 @@ import { createStandInStore, firstTitle } from "../chat/standIn";
 import { seedFirstMessage, type ThreadStore } from "../chat/threadStore";
 import { type Connection, NotConnected, RpcFailure } from "../client/connection";
 import { issuesOf, startTextFor, withSkill } from "../github/links";
+import type { StartOn } from "../devices/startOn";
 import type { AgentKind } from "../protocol/AgentKind";
 import type { DeleteCheck } from "../protocol/DeleteCheck";
 import type { FileAttachment } from "../protocol/FileAttachment";
@@ -217,6 +218,8 @@ export type SessionStart = {
   mode?: string;
   /** Starts the session from an issue or pull request, in a worktree of its own. */
   from?: GithubLink;
+  /** Starts it on another device. */
+  on?: StartOn;
   /** What the start page's pickers showed, for the chat until the core has made it. */
   meta?: ThreadMeta;
 };
@@ -290,7 +293,7 @@ const SENDS: ReadonlySet<keyof Methods> = new Set<keyof Methods>([
 
 /** How long what reaches an agent waits for a core that is away, such as through an update's swap. */
 const HOLD_MS = 10_000;
-const RECONNECTING = "Feresa's core is reconnecting. Send again once it is back.";
+const reconnecting = (whose: string) => `${whose} is reconnecting. Send again once it is back.`;
 
 /** Resolves true once `ready` holds, or false when `within` ms pass first. */
 function until(conn: Connection, ready: (state: ReturnType<Connection["state"]>) => boolean, within: number) {
@@ -312,9 +315,11 @@ function until(conn: Connection, ready: (state: ReturnType<Connection["state"]>)
  * The connection the chat is given: what would reach an agent, made while the core is away, waits
  * for it to come back and goes once, or fails after 10 s. A core that is handing over refuses with
  * `unavailable` or has already closed the connection; neither took the request, so it goes again
- * to the core that answers next.
+ * to the core that answers next. `device` names the one whose core it is, when that is another: there a
+ * lost connection does not mean that its core is gone, so what was under way may have arrived.
  */
-export function holdSends(conn: Connection): Connection {
+export function holdSends(conn: Connection, device?: () => string): Connection {
+  const failure = () => new RpcFailure("unavailable", reconnecting(device?.() ?? "Feresa's core"));
   return {
     state: conn.state,
     on: (event, handler) => conn.on(event, handler),
@@ -322,27 +327,35 @@ export function holdSends(conn: Connection): Connection {
       if (!SENDS.has(method)) return conn.request(method, params);
       const deadline = Date.now() + HOLD_MS;
       for (;;) {
-        if (!(await until(conn, (state) => state === "open", deadline - Date.now())))
-          throw new RpcFailure("unavailable", RECONNECTING);
+        if (!(await until(conn, (state) => state === "open", deadline - Date.now()))) throw failure();
         try {
           return await conn.request(method, params);
         } catch (error) {
           if (!(error instanceof RpcFailure && error.code === "unavailable")) throw error;
+          if (device !== undefined && error instanceof NotConnected)
+            throw new Error(`${device()} went away before it answered. Look in the chat whether this arrived before you send it again.`);
           // The refusing core may not have closed the connection yet; the next one answers on a new one.
-          if (!(await until(conn, (state) => state !== "open", deadline - Date.now())))
-            throw new RpcFailure("unavailable", RECONNECTING);
+          if (!(await until(conn, (state) => state !== "open", deadline - Date.now()))) throw failure();
         }
       }
     },
   };
 }
 
-/** `moves` are those under way: `arrivals` bring sessions to this device, `departures` take them from it. */
+/**
+ * `moves` are those under way: `arrivals` bring sessions to this device, `departures` take them from it.
+ * `afar` is what the owner's other devices bring: `onReread` tells of sessions whose chats have to
+ * be read again, and `make` starts a session on one of them.
+ */
 export function createAppState(
   conn: Connection,
   covered: Accessor<boolean> = () => false,
   activity: Activity = createActivity(),
   moves: { arrivals: Accessor<Move[]>; departures: Accessor<Move[]> } = { arrivals: () => [], departures: () => [] },
+  afar: {
+    onReread(handler: (sessionIds: string[]) => void): () => void;
+    make(projectId: string, on: StartOn, worktree: boolean, from?: GithubLink): Promise<{ session: Session; conn: Connection }>;
+  } = { onReread: () => () => {}, make: () => Promise.reject(new Error("No other device is paired.")) },
 ): AppState {
   const sends = holdSends(conn);
   const projects = createProjects();
@@ -845,6 +858,24 @@ export function createAppState(
     }
   }
 
+  /** As `makeWithChat`, on another device. */
+  async function makeAfar(projectId: string, on: StartOn, worktree: boolean, agent: AgentKind, from?: GithubLink) {
+    starting.add(projectId);
+    try {
+      const { session, conn: there } = await afar.make(projectId, on, worktree, from);
+      starting.add(session.id);
+      try {
+        const create = () => there.request("thread.create", { session_id: session.id, agent });
+        return { session, thread: await change("threads", create, threads.upsert) };
+      } catch (error) {
+        starting.delete(session.id);
+        throw error;
+      }
+    } finally {
+      starting.delete(projectId);
+    }
+  }
+
   // What the start page showed is set on the chat before the message, so the agent never runs on
   // picks the page did not show, whatever the core seeded the new chat with.
   async function sendFirst(threadId: string, start: SessionStart) {
@@ -899,6 +930,14 @@ export function createAppState(
     conn.on("thread.changed", (thread) => {
       journal.threads.touch(thread.id);
       threads.upsert(thread);
+    }),
+  );
+
+  onCleanup(
+    afar.onReread((ids) => {
+      for (const id of ids) threads.stale(id);
+      const selected = selectedSessionId();
+      if (selected !== undefined && ids.includes(selected)) void openSession(selected);
     }),
   );
 
@@ -1110,6 +1149,7 @@ export function createAppState(
         status: "running",
         unread: false,
         position: firstPosition(sessions.list()),
+        ...(start.on?.send === undefined ? {} : { place: { type: "moving", device: start.on.name } as const }),
         ...(start.from?.kind === "issue" ? { issue: start.from } : start.from?.kind === "pull" ? { pull: start.from } : {}),
         created_ms: now,
         updated_ms: now,
@@ -1186,7 +1226,9 @@ export function createAppState(
       const made = (async () => {
         let made: { session: Session; thread: Thread };
         try {
-          made = await makeWithChat(projectId, start.from === undefined ? [] : [start.from], start.worktree, start.agent);
+          made = await (start.on === undefined
+            ? makeWithChat(projectId, start.from === undefined ? [] : [start.from], start.worktree, start.agent)
+            : makeAfar(projectId, start.on, start.worktree, start.agent, start.from));
         } catch (error) {
           const shown = wanted().sessionId === sessionId;
           batch(() => {

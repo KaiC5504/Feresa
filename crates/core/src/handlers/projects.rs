@@ -1,11 +1,11 @@
 use std::path::Path;
 
 use feresa_protocol::{
-    DeleteCheck, Empty, MadeCheck, OnProjectChanged, OnProjectRemoved, Project, ProjectAddParams,
-    ProjectCommandsParams, ProjectId, ProjectListParams, ProjectRemoveCheckParams,
-    ProjectRemoveParams, ProjectRemoved, ProjectReorderParams, ProjectUpdateParams, RpcError,
-    Session, SetStartSettingsParams, SlashCommand, StartSettings, StartSettingsParams,
-    UntrackedEntry, UntrackedParams,
+    DeleteCheck, Empty, MadeCheck, OnProjectChanged, OnProjectRemoved, OwnWork, OwnWorkParams,
+    Project, ProjectAddParams, ProjectCommandsParams, ProjectId, ProjectListParams,
+    ProjectRemoveCheckParams, ProjectRemoveParams, ProjectRemoved, ProjectReorderParams,
+    ProjectUpdateParams, RpcError, Session, SetStartSettingsParams, SlashCommand, StartSettings,
+    StartSettingsParams, UntrackedEntry, UntrackedParams,
 };
 
 use super::sessions::{agreed_to, made_check, remember};
@@ -23,7 +23,7 @@ use crate::start_settings;
 use crate::store::projects::{self as store, NewProject};
 use crate::store::{made as made_store, sessions, threads};
 use crate::threads::Scope;
-use crate::worktrees::Losses;
+use crate::worktrees::{self, Losses};
 
 pub(super) async fn list(ctx: Ctx, _: ProjectListParams) -> Result<Vec<Project>, RpcError> {
     ctx.core
@@ -269,6 +269,22 @@ pub(super) async fn set_start_settings(
         .await
         .map_err(internal)?
         .ok_or_else(|| not_found("That project is not in Feresa."))
+}
+
+pub(super) async fn own_work(ctx: Ctx, params: OwnWorkParams) -> Result<OwnWork, RpcError> {
+    let project = ctx
+        .core
+        .store
+        .call(move |db| store::get(db, &params.project_id))
+        .await
+        .map_err(internal)?
+        .ok_or_else(|| not_found("That project is not in Feresa."))?;
+    if !project.is_git {
+        return Err(bad_request("This project folder is not a git repository."));
+    }
+    worktrees::own_work(Path::new(&project.path))
+        .await
+        .map_err(internal)
 }
 
 pub(super) async fn untracked(

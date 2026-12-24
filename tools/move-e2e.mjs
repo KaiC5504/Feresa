@@ -28,6 +28,7 @@ import {
   coreFile,
   HELPER,
   helperFile,
+  pair,
   ps,
   repo,
   runsFromInstall,
@@ -112,25 +113,6 @@ function cpuTimes(pids) {
 function checkUnpaired(device) {
   const udp = sockets(device.pid).filter((it) => it.startsWith("udp"));
   if (udp.length > 0) fail(`${device.name} never paired but has UDP sockets: ${udp.join(", ")}`);
-}
-
-async function pair(pc, laptop) {
-  for (const device of [pc, laptop]) await ask(device, "device.pair_start");
-  const { addresses } = await ask(laptop, "device.list");
-  if (addresses.some((it) => !it.startsWith("127.0.0.1:"))) fail(`the laptop is on ${addresses.join(", ")}`);
-  await ask(pc, "device.pair_address", { address: addresses[0] });
-  const digits = [];
-  for (const device of [pc, laptop]) {
-    const shown = async () => (await ask(device, "device.list")).pairing?.confirm?.digits;
-    digits.push(await until(`${device.name}'s digits`, 10_000, shown, 100));
-  }
-  if (!/^\d{6}$/.test(digits[0]) || digits[0] !== digits[1]) fail(`the digits are ${digits.join(" and ")}`);
-  for (const device of [pc, laptop]) await ask(device, "device.pair_confirm", { same: true });
-  for (const device of [pc, laptop]) {
-    const online = async () => (await ask(device, "device.list")).devices.find((it) => it.online);
-    device.other = await until(`${device.name} to be connected`, 10_000, online, 100);
-  }
-  if (pc.other.name !== "laptop" || laptop.other.name !== "pc") fail("a device has the wrong name");
 }
 
 async function checkIdle(all) {
