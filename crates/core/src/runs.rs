@@ -7,6 +7,8 @@
 //! stops the command.
 
 pub mod cli;
+mod extra;
+mod heavy;
 mod here;
 mod printed;
 mod room;
@@ -26,10 +28,11 @@ use serde::{Deserialize, Serialize};
 use tokio::io::AsyncWriteExt;
 use tokio::time::{Instant, timeout};
 
+pub(crate) use extra::{elsewhere, learn};
 pub(crate) use here::serve;
 pub(crate) use room::{keep_small, spare};
 pub(crate) use tasks::{By, show as show_tasks};
-pub(crate) use there::{look_for_room, run};
+pub(crate) use there::run;
 
 use crate::moves::wire::STANDSTILL;
 
@@ -49,6 +52,12 @@ pub struct RunLimits {
     pub look_every: Duration,
     /// How long a command that has ended still shows.
     pub shown_for: Duration,
+    /// How long a heavy command that is about to start here waits for a device to be found.
+    pub find_within: Duration,
+    /// How long a device named to one Claude is kept for that command.
+    pub named_for: Duration,
+    /// How long a device without room is not asked again.
+    pub no_room_for: Duration,
 }
 
 impl Default for RunLimits {
@@ -60,6 +69,11 @@ impl Default for RunLimits {
             kept_for: Duration::from_secs(60 * 60),
             look_every: Duration::from_secs(60),
             shown_for: Duration::from_secs(60),
+            // A chat's other calls wait meanwhile, and Claude Code goes on without an answer
+            // after 30 s.
+            find_within: Duration::from_secs(4),
+            named_for: Duration::from_secs(30),
+            no_room_for: Duration::from_secs(10),
         }
     }
 }
@@ -68,8 +82,8 @@ impl Default for RunLimits {
 pub(crate) struct Runs {
     /// One lock for each project's folder here, held while a command uses it.
     folders: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
-    /// The devices with room for a heavy command, and when they said so.
-    spare: Mutex<Option<(Instant, Vec<String>)>>,
+    /// Until when a device is not named to a Claude for a project's command.
+    kept: Mutex<HashMap<extra::With, Instant>>,
     pub(crate) tasks: Arc<tasks::Tasks>,
 }
 
