@@ -7,6 +7,7 @@ import type { MacCommand } from "../protocol/MacCommand";
 import type { PageAnswer } from "../protocol/PageAnswer";
 import type { SimulatorAsked } from "../protocol/SimulatorAsked";
 import type { SimulatorTask } from "../protocol/SimulatorTask";
+import { carry } from "../shell/carry";
 import type { AppState } from "../state/app";
 import { createButtons, later } from "./buttons";
 import { keyOf, usageOf } from "./keys";
@@ -84,16 +85,16 @@ function doing(task: SimulatorTask, name: string): string {
  */
 export function createClaudeSimulators(conn: Connection, state: AppState, simulators: Simulators, attempt: Attempt) {
   const { shell } = simulators;
-  const works = createWorks(conn, attempt, WORDS, () => {});
+  const works = createWorks("simulators", conn, attempt, WORDS, () => {});
   /** Its screen as Claude sees it, for as long as Claude uses it. */
   const screens = new Map<string, ReturnType<Simulators["view"]> & { size: { width: number; height: number } }>();
   /** Since when each has run that was started here. */
-  const started = new Map<string, number>();
+  const started = new Map<string, number>(carry("simulators started", (): [string, number][] => [...started]));
 
   const [commands, setCommands] = createSignal<MacCommand[]>([]);
   const [uses, setUses] = createSignal<Use[]>([]);
   /** Tabs that opened by themselves and the owner has not looked at yet, with the chat each opened for. */
-  const [unseen, setUnseen] = createSignal<Record<string, string>>({});
+  const [unseen, setUnseen] = createSignal<Record<string, string>>(carry("simulators unseen", (): Record<string, string> => unseen()) ?? {});
   /** The chats known to be done; any other may be at work. */
   const [idle, setIdle] = createSignal<ReadonlySet<string>>(new Set());
 
@@ -396,7 +397,9 @@ export function createClaudeSimulators(conn: Connection, state: AppState, simula
     };
   }
 
-  createEffect(() => works.drop((work) => simulators.of(work.session)?.udid !== work.place));
+  createEffect(() => {
+    if (state.lists().state === "ready") works.drop((work) => simulators.of(work.session)?.udid !== work.place);
+  });
   createEffect(() => {
     // One that went off or left its tab begins anew when it comes back: its last picture says nothing then.
     const used = uses().filter((use) => simulators.of(use.session_id)?.udid === use.udid);
@@ -415,6 +418,7 @@ export function createClaudeSimulators(conn: Connection, state: AppState, simula
     if (shown?.kind === "simulator" && unseen()[shown.id] !== undefined) setUnseen(({ [shown.id]: _, ...rest }) => rest);
   });
   createEffect(() => {
+    if (state.lists().state !== "ready") return;
     for (const [session, thread] of Object.entries(unseen())) {
       if (state.hasSimulator(session)) {
         if (!idle().has(thread) || atWork(session) !== undefined) continue;
@@ -447,6 +451,7 @@ export function createClaudeSimulators(conn: Connection, state: AppState, simula
   );
 
   return {
+    busy: works.busy,
     atWork,
     isUsedByCommand: (udid: string) => uses().some((use) => use.udid === udid),
     previewed,

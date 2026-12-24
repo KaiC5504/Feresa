@@ -145,6 +145,8 @@ pub struct Installed {
     /// The installed core program's, from `--version`.
     pub protocol: Option<u32>,
     pub schema: Option<u32>,
+    /// The program of the window that runs.
+    pub window_program: Option<String>,
     /// From the manifest of the build last swapped in.
     pub built_ms: Option<u64>,
 }
@@ -177,6 +179,8 @@ pub struct Ready {
     pub seamless: bool,
     /// The helper's file is swapped too; a running helper carries on from the old one.
     pub helper_changed: bool,
+    /// Only the interface differs from the window that runs, which can take it in as it is.
+    pub in_place: bool,
     /// The device that sent it. Such a build puts itself in once nothing runs, a new core too.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sent_from: Option<String>,
@@ -186,9 +190,10 @@ pub struct Ready {
 
 impl Ready {
     /// Whether it does no more than the page offered: a core that hands over stops nothing, so it
-    /// may go in where a restart was agreed to, never the other way.
-    pub fn fits_offer(&self, with_core: bool, seamless: bool) -> bool {
-        self.with_core == with_core && (self.seamless || !seamless)
+    /// may go in where a restart was agreed to, never the other way. The same goes for a window that
+    /// stays where a new one was agreed to.
+    pub fn fits_offer(&self, with_core: bool, seamless: bool, in_place: bool) -> bool {
+        self.with_core == with_core && (self.seamless || !seamless) && (self.in_place || !in_place)
     }
 }
 
@@ -239,6 +244,7 @@ pub fn compare(
         with_core,
         seamless: with_core && hands_over(staged, installed),
         helper_changed,
+        in_place: false,
         sent_from: staged.sent_from.clone(),
         manifest: Box::new(staged.clone()),
     })
@@ -306,7 +312,7 @@ pub fn check(
     }
     let changed =
         |name: &str, stamp: &Stamp| stamp_of(&install_dir.join(name)).ok().as_ref() != Some(stamp);
-    Ok(compare(
+    let mut verdict = compare(
         &manifest,
         installed,
         changed(DESKTOP_EXE, &manifest.desktop),
@@ -315,7 +321,15 @@ pub fn check(
             .helper
             .as_ref()
             .is_some_and(|helper| changed(HELPER_EXE, helper)),
-    ))
+    );
+    if let Verdict::Ready(ready) = &mut verdict {
+        let program = manifest
+            .window
+            .as_ref()
+            .and_then(|name| window_files::program(&window_files::folder(data_dir, name)));
+        ready.in_place = program.is_some() && program == installed.window_program;
+    }
+    Ok(verdict)
 }
 
 /// Has `core_exe` (the staged core, which knows `--backup` whatever the running one knows)
@@ -738,6 +752,7 @@ mod tests {
             running_helper_protocol: None,
             protocol: Some(protocol),
             schema: Some(9),
+            window_program: None,
             built_ms: Some(1_000),
         }
     }
@@ -885,21 +900,53 @@ mod tests {
     fn a_core_that_restarts_is_not_the_handover_the_page_offered() {
         let staged = helper_build("c", [1, 2]);
         let hands_over = ready(compare(&staged, &helper_installed(), false, true, false));
-        assert!(hands_over.fits_offer(true, true));
-        assert!(!hands_over.fits_offer(false, false));
+        assert!(hands_over.fits_offer(true, true, false));
+        assert!(!hands_over.fits_offer(false, false, false));
+        assert!(!hands_over.fits_offer(true, true, true));
         let no_helper = Installed {
             running_helper_protocol: None,
             ..helper_installed()
         };
         let restarts = ready(compare(&staged, &no_helper, false, true, false));
-        assert!(restarts.fits_offer(true, false) && !restarts.fits_offer(true, true));
+        assert!(restarts.fits_offer(true, false, false) && !restarts.fits_offer(true, true, false));
     }
 
     #[test]
     fn a_core_that_can_hand_over_goes_in_where_a_restart_was_agreed_to() {
         let staged = helper_build("c", [1, 2]);
         let hands_over = ready(compare(&staged, &helper_installed(), false, true, false));
-        assert!(hands_over.seamless && hands_over.fits_offer(true, false));
+        assert!(hands_over.seamless && hands_over.fits_offer(true, false, false));
+    }
+
+    #[test]
+    fn only_a_window_with_the_same_program_stays() {
+        let data = tempfile::tempdir().unwrap();
+        let (update, install) = (data.path().join("update"), data.path().join("install"));
+        for folder in [&update, &install] {
+            fs::create_dir_all(folder).unwrap();
+        }
+        let mut manifest = stage(&update, "window 2", "core", 2);
+        manifest.window = Some("w2".into());
+        fs::write(
+            update.join(MANIFEST),
+            serde_json::to_vec(&manifest).unwrap(),
+        )
+        .unwrap();
+        write(&install, CORE_EXE, "core");
+        let window = window_files::folder(data.path(), "w2");
+        fs::create_dir_all(&window).unwrap();
+        write(&window, DESKTOP_EXE, "");
+        let stays = |staged: &str, runs: Option<&str>| {
+            write(&window, "whole", staged);
+            let installed = Installed {
+                window_program: runs.map(str::to_owned),
+                ..installed(2)
+            };
+            ready(check(&update, &install, &installed).unwrap()).in_place
+        };
+        assert!(stays("same", Some("same")));
+        assert!(!stays("other", Some("same")));
+        assert!(!stays("", None) && !stays("same", None) && !stays("", Some("same")));
     }
 
     #[test]
@@ -1329,6 +1376,7 @@ mod tests {
                 with_core: false,
                 seamless: false,
                 helper_changed: true,
+                in_place: false,
                 sent_from: None,
                 manifest: Box::new(manifest),
             };

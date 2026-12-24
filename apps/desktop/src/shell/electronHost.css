@@ -92,10 +92,11 @@
   -webkit-app-region: drag;
 }
 
-/* A dialog, a menu or a page in full screen over the title bar takes its own clicks. */
+/* What lies over the title bar takes its own clicks. */
 [data-drag-region] :is(button, input, a, [role="tab"]),
 .dialog-scrim,
 .web-page.is-front,
+.app-update,
 :is([role="dialog"], [role="menu"]) {
   -webkit-app-region: no-drag;
 }

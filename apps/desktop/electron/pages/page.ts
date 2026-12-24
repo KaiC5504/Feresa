@@ -4,6 +4,7 @@ import type { WebContents } from "electron";
 import type { PageAction, PageState } from "../../src/browser/shell";
 import { Cdp } from "../cdp";
 import type { Page } from "../pages";
+import { type Field, fieldsOf, fillFields, fillSession, type Kept } from "./carried";
 import { type PageFiles, type PageTrips, rust } from "./native";
 import { look, listen, scrollTo, type Watched } from "./watch";
 
@@ -28,6 +29,8 @@ const whole = (url: string) => url.split("#")[0];
 export type Hears = {
   tell(state: PageState): void;
   act(page: OpenPage, action: PageAction): void;
+  /** Words that the owner typed in the window before have no field any more. */
+  lost(page: OpenPage, words: string[]): void;
 };
 
 export class OpenPage implements Page {
@@ -39,11 +42,23 @@ export class OpenPage implements Page {
   /** Those whose path the owner typed here, the only ones it may load files from. */
   readonly servers = new Set<string>();
   opener: OpenPage | undefined;
+  /** It can reach the page that opened it, which would end with the window. */
+  isPopup = false;
   /** What it was asked to load, for as long as it is blank. */
   asked: string | undefined;
   /** It stayed blank instead of loading that. */
   leftBlank = false;
   scrollDown: number | undefined;
+  /** What the owner had put into its fields in the window before this one. */
+  private fields: Field[] | undefined;
+  /** Whose they are: no other site may see them. */
+  private fieldsOf: string | undefined;
+  private isFilling = false;
+  /** Since when it owes what it holds to an update. */
+  private owesSince: number | undefined;
+  private filled: (() => void) | undefined;
+  /** Its history comes back, and the document may be one that can only be sent for again. */
+  private comesBack: string | undefined;
   downloading = false;
   gone = false;
   hung = false;
@@ -71,7 +86,7 @@ export class OpenPage implements Page {
   private icon: string | undefined;
   private nextIcon: string | undefined;
   private fetchesIcon = false;
-  private watched: Watched = { typed: false, playing: false, scroll: 0, took: false };
+  private watched: Watched = { typed: false, stuck: false, playing: false, scroll: 0, took: false };
   private askedAt: number | undefined;
   private told = "";
   private toldAt = 0;
@@ -135,6 +150,58 @@ export class OpenPage implements Page {
     this.wentLast = () => this.load(url, options);
     // It resolves once loaded, and a page that fails says so by its own event.
     void this.contents.loadURL(url, options).catch(() => {});
+  }
+
+  /** Goes on where the page of the window before was. */
+  async comeBack({ entries, index, fields, session }: Kept, url: string) {
+    this.wentLast = () => this.load(url);
+    this.fields = fields.length === 0 ? undefined : fields;
+    this.fieldsOf = new URL(url).origin;
+    this.comesBack = url;
+    if (session !== undefined) this.filled = await fillSession(this.cdp, session).catch(() => undefined);
+    await this.contents.navigationHistory.restore({ entries, index }).catch(() => {});
+  }
+
+  /** Whether it goes there afresh after all: what a form was answered with is not kept. */
+  failedToComeBack(code: number): boolean {
+    const CACHE_MISS = -400;
+    const url = this.comesBack;
+    this.comesBack = undefined;
+    if (code !== CACHE_MISS || url === undefined) return false;
+    this.load(url);
+    return true;
+  }
+
+  /** Nothing for a page that holds nothing another window could go on from. Until it answers it holds up the update, unless it hangs. */
+  async carries(): Promise<Kept | undefined> {
+    if (!this.alive || this.isBlank) return undefined;
+    const hangs = this.owesSince !== undefined && Date.now() - this.owesSince > HANGS_AFTER;
+    this.owesSince ??= Date.now();
+    // A sleeping page would not answer.
+    if (this.asleep) this.wake();
+    const held = this.gone || hangs ? undefined : await fieldsOf(this.cdp).catch(() => undefined);
+    if (!this.alive) return undefined;
+    if (!hangs) this.owesSince = undefined;
+    const { navigationHistory: history } = this.contents;
+    // Words on their way into their fields are not all there yet.
+    const fields = this.fields ?? held?.fields ?? [];
+    return { url: rust.addressTold(this.address), entries: history.getAllEntries(), index: history.getActiveIndex(), fields, session: held?.session };
+  }
+
+  private async fill() {
+    const { fields } = this;
+    if (fields === undefined || this.isFilling) return;
+    let missing: Field[] | undefined = fields;
+    if (new URL(this.shown).origin === this.fieldsOf) {
+      this.isFilling = true;
+      missing = await fillFields(this.cdp, fields).catch(() => undefined);
+      this.isFilling = false;
+      // The page went on to another document meanwhile, which is asked once it has loaded.
+      if (missing === undefined) return;
+    }
+    this.fields = undefined;
+    const words = missing.flatMap(({ value }) => (value ? [value] : []));
+    if (words.length > 0) this.hears.lost(this, words);
   }
 
   /**
@@ -209,13 +276,19 @@ export class OpenPage implements Page {
     this.icon = undefined;
     this.leaves = false;
     this.prints = false;
-    this.watched = { typed: false, playing: false, scroll: 0, took: false };
+    this.watched = { typed: false, stuck: false, playing: false, scroll: 0, took: false };
     this.trips.newDocument();
     this.files.arrive();
   }
 
   stopped() {
     this.files.stay();
+    if (!this.isBlank && !this.failed) {
+      this.comesBack = undefined;
+      this.filled?.();
+      this.filled = undefined;
+      void this.fill();
+    }
     if (!this.isBlank && this.scrollDown !== undefined && !this.failed) {
       void scrollTo(this.cdp, this.scrollDown).catch(() => {});
       this.scrollDown = undefined;
@@ -312,14 +385,14 @@ export class OpenPage implements Page {
     this.cdp.tell("Page.setWebLifecycleState", { state: "active" });
   }
 
-  /** What it would lose. A dead one has lost it; one that hangs may yet come back. */
+  /** What another window could not go on from. A dead one has lost it; one that hangs may yet come back. */
   private get holds(): PageState["holds"] {
     if (this.gone && !this.hung) return undefined;
     if (this.claude) return "claude";
     if (this.downloading) return "downloading";
     if (this.watched.playing || this.contents.isCurrentlyAudible()) return "playing";
-    if (this.watched.typed) return "typed";
-    return this.opener?.alive ? "popup" : undefined;
+    if (this.watched.stuck) return "typed";
+    return this.isPopup && this.opener?.alive ? "popup" : undefined;
   }
 
   state(): PageState {

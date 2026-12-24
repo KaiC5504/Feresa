@@ -37,6 +37,14 @@ pub async fn core_endpoint(core_exe: String, after_update: bool) -> Result<Value
     value(endpoint.await?.map_err(refused)?)
 }
 
+/// The next endpoint is of a core an update has just swapped in.
+#[napi]
+pub fn core_updated() {
+    if let Some(link) = LINK.get() {
+        link.updated();
+    }
+}
+
 /// Windows' "Hide pointer while typing" mouse setting.
 #[napi]
 pub fn hides_pointer_while_typing() -> bool {

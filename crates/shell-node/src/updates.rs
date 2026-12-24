@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-use feresa_shell::takeover::{self, Shown};
+use feresa_shell::takeover;
 use feresa_shell::updates::Updates;
 use feresa_shell::{places, update};
 use napi::Result;
@@ -44,8 +44,20 @@ pub fn updates_offered() -> Result<Value> {
 }
 
 #[napi]
-pub async fn updates_swap(with_core: bool, seamless: bool) -> Result<bool> {
-    with(move |updates| updates.swap(with_core, seamless)).await
+pub async fn updates_swap(with_core: bool, seamless: bool, in_place: bool) -> Result<bool> {
+    with(move |updates| updates.swap(with_core, seamless, in_place)).await
+}
+
+/// The folder whose interface this window takes in, as only that differs.
+#[napi]
+pub async fn updates_stay() -> Result<String> {
+    with(|updates| Ok(updates.stay()?.to_string_lossy().into_owned())).await
+}
+
+/// `shows`: the new interface is there; otherwise the one from before comes back.
+#[napi]
+pub async fn updates_stayed(shows: bool) -> Result<()> {
+    with(move |updates| updates.stayed(shows)).await
 }
 
 #[napi]
@@ -101,10 +113,16 @@ pub fn copy_place(window: i64, old: i64) {
     takeover::copy_place(window as isize, old as isize);
 }
 
-/// Shows this program's window as `old` is shown. True when that is in front.
+/// Shows this program's window as `old` is shown, straight behind it.
 #[napi]
-pub fn show_in_place(window: i64, old: i64) -> bool {
-    takeover::show_in_place(window as isize, old as isize) == Shown::Front
+pub fn show_in_place(window: i64, old: i64) {
+    takeover::show_in_place(window as isize, old as isize);
+}
+
+/// Once this program's window is drawn. True when it is to come in front, where `old` is.
+#[napi]
+pub fn is_drawn(window: i64, old: i64) -> bool {
+    takeover::is_drawn(window as isize, old as isize)
 }
 
 /// For a program that is ending: it is gone by then, whatever holds it up.

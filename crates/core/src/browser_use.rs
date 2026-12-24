@@ -10,7 +10,7 @@ use feresa_protocol::{
     OnFileAsked, OnMacCommands, OnSimulatorAsked, PageAnswer, RpcError, SessionId, SimulatorAsked,
     SimulatorUseParams, ThreadId,
 };
-use tokio::sync::oneshot;
+use tokio::sync::{Notify, oneshot};
 
 use crate::Core;
 use crate::events::{Conn, ConnId};
@@ -25,12 +25,15 @@ const WINDOW_LEFT_SIMULATOR: &str =
     "Feresa's window closed before it answered. Look at the simulator before going on.";
 const CLOSED_SIMULATOR: &str = "Feresa closed Simulator.app on the Mac, where nothing may show on the screen. A command of this chat may have opened it: if one did, take that step out of its script. The simulator runs without it: use simulator_open, then simulator_look and simulator_act.";
 const CLOSED_EMULATOR: &str = "Feresa closed an Android emulator on the Mac, where they never run. A command of this chat may have started it: if one did, take that step out of its script, and use an emulator on this PC.";
+/// An update puts the next interface or window in place within this time.
+pub(crate) const COMES_BACK_WITHIN: Duration = Duration::from_secs(10);
 /// The window gives up earlier than this.
 const WINDOW_ANSWERS_WITHIN: Duration = Duration::from_secs(50);
 
 #[derive(Default)]
 pub(crate) struct BrowserUse {
     state: Mutex<State>,
+    served: Notify,
 }
 
 #[derive(Default)]
@@ -58,6 +61,23 @@ impl BrowserUse {
         // Also when there are none: it may know of some that ended while it was away.
         window.send::<OnMacCommands>(&state.mac);
         state.windows.push(window);
+        drop(state);
+        self.served.notify_waiters();
+    }
+
+    /// Until a window serves, for as long as an update may keep it.
+    async fn comes_back(&self) {
+        let comes = async {
+            loop {
+                // Before the look, or one that comes in between would not be heard of.
+                let served = self.served.notified();
+                if self.has_window() {
+                    return;
+                }
+                served.await;
+            }
+        };
+        let _ = tokio::time::timeout(COMES_BACK_WITHIN, comes).await;
     }
 
     pub(crate) fn tell_mac(&self, now: MacCommands) {
@@ -172,6 +192,7 @@ async fn ask(
         .await
         .map_err(internal)?
         .ok_or_else(|| not_found("That chat does not exist."))?;
+    core.browser.comes_back().await;
     let (id, answered) = {
         let mut state = core.browser.state();
         let Some(window) = state.windows.last().cloned() else {

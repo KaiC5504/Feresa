@@ -10,11 +10,19 @@ import { dirname, join, relative, sep } from "node:path";
 /** Written last; a folder without it is not used. */
 const WHOLE = "whole";
 
+const INTERFACE = join("resources", "app", "page") + sep;
+
 /** The name of a packed window, which changes with anything in it. */
-export function nameOf(folder) {
+export const nameOf = (folder) => hashOf(folder, () => true);
+
+/** The same for all but the interface: a window that runs can take in one with the same program (`window_files.rs`). */
+export const programOf = (folder) => hashOf(folder, (path) => !path.startsWith(INTERFACE));
+
+function hashOf(folder, counts) {
   const all = createHash("sha256");
   const files = readdirSync(folder, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile());
   for (const path of files.map((entry) => join(entry.parentPath, entry.name)).sort()) {
+    if (!counts(relative(folder, path))) continue;
     all.update(relative(folder, path).split(sep).join("/"));
     all.update(createHash("sha256").update(readFileSync(path)).digest());
   }
@@ -40,7 +48,7 @@ export function placeWindow(from, name, dataDir) {
     if (same === undefined) copyFileSync(file, join(to, path));
     else linkSync(same, join(to, path));
   }
-  writeFileSync(join(to, WHOLE), "");
+  writeFileSync(join(to, WHOLE), programOf(from));
   return to;
 }
 

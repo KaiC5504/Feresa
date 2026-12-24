@@ -1,0 +1,54 @@
+/* Over a web page and under its menus. */
+.app-update-room {
+  position: fixed;
+  z-index: 11;
+  top: calc(anchor(--app-float top) + 8px);
+  justify-self: anchor-center;
+  position-anchor: --app-float;
+  max-width: calc(anchor-size(width) - 56px);
+}
+
+/* The outer tracks give way before the pill does, so it stays inside a window of any size. */
+.app-update-room.is-placed {
+  display: grid;
+  inset: 8px;
+  justify-self: auto;
+  max-width: none;
+  pointer-events: none;
+}
+
+/* Pulled in on the right, like a failure notice's close button, so the button sits in the pill. */
+.app-update {
+  grid-area: 2 / 2;
+  max-width: 560px;
+  padding-right: 4px;
+  cursor: grab;
+  pointer-events: auto;
+  touch-action: none;
+  user-select: none;
+}
+
+/* A button alone is the pill itself. */
+.app-update:has(> .btn:only-child) {
+  padding: 0;
+  border: 0;
+}
+
+.app-update > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.app-update > .btn {
+  flex: none;
+}
+
+.app-update.is-held,
+.app-update.is-held * {
+  cursor: grabbing;
+}
+
+.app-update.is-held {
+  box-shadow: var(--sh-focal);
+}

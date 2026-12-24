@@ -2,7 +2,7 @@
 // fake claude. It only ever stops processes it started, by pid.
 
 import { spawn, spawnSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
@@ -40,9 +40,26 @@ export async function pack() {
 
 /** The installed `feresa.exe` of a build, which starts the window placed under `name`; gives a copy of its own. */
 export function launcher(name) {
-  run("cargo build --locked -p feresa-launcher", repo, { FERESA_WINDOW: name });
-  const made = join(target, `launcher-${name}.exe`);
-  copyFileSync(join(repo, "target", "debug", "feresa-launcher.exe"), made);
+  const made = join(target, `launcher-${process.pid}-${name}.exe`);
+  // Checks run side by side, and all build theirs to the same place.
+  const turn = join(target, "launcher-turn");
+  mkdirSync(target, { recursive: true });
+  for (const until = Date.now() + 180_000; ; Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100)) {
+    try {
+      mkdirSync(turn);
+      break;
+    } catch (error) {
+      if (error.code !== "EEXIST") throw error;
+      if (Date.now() > until) fail(`another check still builds a launcher; if none runs, delete ${turn}`);
+    }
+  }
+  try {
+    run("cargo build --locked -p feresa-launcher", repo, { FERESA_WINDOW: name });
+    copyFileSync(join(repo, "target", "debug", "feresa-launcher.exe"), made);
+  } finally {
+    rmSync(turn, { recursive: true, force: true });
+  }
+  process.once("exit", () => rmSync(made, { force: true }));
   return made;
 }
 
@@ -65,6 +82,8 @@ export class App {
   isMute = true;
   /** Counts as covered by other windows, as the owner's own can be. */
   isCovered = false;
+  /** Where the window runs from. */
+  folder = packed;
 
   constructor(root) {
     this.layout = { dataDir: join(root, "data") };
@@ -79,7 +98,7 @@ export class App {
 
   spawn(env = {}, args = []) {
     this.began = Date.now();
-    this.window = spawn(join(packed, "feresa.exe"), args, {
+    this.window = spawn(join(this.folder, "feresa.exe"), args, {
       env: {
         ...process.env,
         FERESA_DATA_DIR: this.layout.dataDir,
@@ -181,6 +200,20 @@ export class App {
     }
     fail(`something still runs from ${this.root}`);
   }
+}
+
+/** The page of a window that began after `since`. Chromium writes the port it took into its folder. */
+export async function electronPage({ dataDir }, since) {
+  const file = join(dataDir, "electron", "DevToolsActivePort");
+  const portOf = () => Number(readFileSync(file, "utf8").split("\n")[0]);
+  const browser = await until("the new window's port", 60_000, () => {
+    if (statSync(file).mtimeMs < since) return undefined;
+    return chromium.connectOverCDP(`http://127.0.0.1:${portOf()}`);
+  });
+  const page = await until("the new window's page", 30_000, async () =>
+    browser.contexts().flatMap((context) => context.pages()).find((one) => one.url() === "feresa://app/"),
+  );
+  return { browser, page, port: portOf() };
 }
 
 /** Runs `work` with an app in a scratch folder, which is gone afterwards. */

@@ -29,6 +29,9 @@ export type PageState = {
   holds?: "claude" | "typed" | "playing" | "downloading" | "popup";
 };
 
+/** How far down each page is, by its id, and those that have not handed over what they hold. */
+export type Settled = { scroll: Record<string, number>; owing: string[] };
+
 /** A JPEG in base64, and the size Claude gives its places in. */
 export type PagePicture = { data: string; width: number; height: number };
 
@@ -50,7 +53,8 @@ export type PageAsk =
   | { id: number; page: string; kind: "permission"; site: string; permission: SitePermission }
   | { id: number; page: string; kind: "program"; site: string; scheme: string };
 
-export type OpenedPage = { id: string; opener: string; url: string; behind: boolean };
+/** `native` for one that keeps its opener, in a view of its own. */
+export type OpenedPage = { id: string; opener: string; url: string; behind: boolean; native?: true };
 
 export type Download = {
   id: string;
@@ -120,8 +124,8 @@ export interface BrowserShell {
   clearCookies(site: string | null): Promise<void>;
   /** Makes Feresa's extension for Chrome ready and gives its folder, for the owner to load there. */
   fromChrome(): Promise<string>;
-  /** Scroll positions, for the window an update starts; also saves the sign-ins. */
-  settle(): Promise<Record<string, number>>;
+  /** Keeps what the pages of these tabs hold for the window an update starts; also saves the sign-ins. */
+  settle(tabs: string[]): Promise<Settled>;
   /** The address of what Claude wants to open; refused when a chat may not open it. */
   address(workdir: string, written: string): Promise<string>;
   /** Does one thing for Claude in an open page, which stays live from then on, in view or not. */

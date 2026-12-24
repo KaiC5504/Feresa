@@ -2,12 +2,13 @@ import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { app, type Input, session, type Session, type WebContents, webContents, type WebPreferences } from "electron";
-import type { Area, PageAction, PageState, Rect } from "../src/browser/shell";
+import type { Area, PageAction, PageState, Rect, Settled } from "../src/browser/shell";
 import type { Cdp } from "./cdp";
 import { Downloads } from "./downloads";
 import { native } from "./native";
 import { Asking } from "./pages/asking";
 import { Boxes } from "./pages/boxes";
+import { Carried, type Kept } from "./pages/carried";
 import { contextMenu, savePage } from "./pages/menu";
 import { isFeresas, rust, type SiteZooms } from "./pages/native";
 import { OpenPage } from "./pages/page";
@@ -26,6 +27,8 @@ const ZOOMS_EVERY = 2;
 /** Often enough that a save shows at once. */
 const FILES_EVERY = 400;
 const SETTLES_WITHIN = 1_500;
+/** Of words that found no field, as much as a notice can show. */
+const MAX_LOST = 1_000;
 const FINDS_WITHIN = 1_500;
 /** The page has had the key by then. */
 const KEY_WITHIN = 100;
@@ -90,6 +93,7 @@ export class Pages {
   private readonly popups: Popups;
   private readonly downloads: Downloads;
   private readonly stores: Stores;
+  private readonly carried: Carried;
   private kept: SiteZooms | undefined;
   private readonly folder: string;
   private front: string | undefined;
@@ -105,6 +109,7 @@ export class Pages {
     const toClaude = (page: Page, text: string) => this.toClaude(page, text);
     this.asking = new Asking(shell, this.folder, pageOf, toClaude);
     this.stores = new Stores(join(this.folder, "local-storage.json"), () => this.pages.values());
+    this.carried = new Carried(join(this.folder, "carried"));
     this.boxes = new Boxes(shell, pageOf, this.stores);
     this.downloads = new Downloads(shell, this.folder, {
       pageOf,
@@ -139,6 +144,8 @@ export class Pages {
       this.isEnding = true;
     });
     shell.beforeExit(() => Promise.all([this.stores.save(), this.zooms.save(), this.downloads.rest()]));
+    // Without an update after all, only the tabs not shown yet still wait for theirs.
+    shell.beforeExit(() => shell.isReplaced || this.carried.save());
   }
 
   private get zooms() {
@@ -219,6 +226,8 @@ export class Pages {
     const page = new OpenPage(id, contents, {
       tell: (state) => shell.emit("feresa://browser/state", state),
       act: (of, action) => this.act(of, action),
+      lost: ({ contents }, words) =>
+        this.asking.notice(`${rust.addressName(contents.getURL())} has no place any more for what you typed there: ${words.join("\n").slice(0, MAX_LOST)}`),
     });
     page.opener = opener;
     this.pages.set(id, page);
@@ -246,7 +255,7 @@ export class Pages {
     contents.on("did-stop-loading", () => page.stopped());
     contents.on("did-fail-load", (_event, code, words, _url, isMainFrame) => {
       const ABORTED = -3;
-      if (!isMainFrame || code === ABORTED) return;
+      if (!isMainFrame || code === ABORTED || page.failedToComeBack(code)) return;
       arrived(true);
       this.boxes.failed(page, code, words);
       page.tell();
@@ -325,11 +334,12 @@ export class Pages {
   private async open(page: OpenPage, url: string, typed: boolean, scroll?: number) {
     page.wake();
     page.willLoad(url, scroll);
+    const kept = this.carried.take(page.id);
     const isFile = url.startsWith("file:");
     const { host } = new URL(url);
     if (isFile && typed && host !== "") page.servers.add(host);
     if (!isFile || typed || (await rust.staysHere(url))) {
-      if (page.alive && page.asked === url) this.afresh(page, () => page.load(url));
+      if (page.alive && page.asked === url) this.afresh(page, () => (!typed && kept?.url === rust.addressTold(url) ? void page.comeBack(kept, url) : page.load(url)));
     } else if (page.asked === url) {
       page.stayBlank(true);
       this.asking.notice(
@@ -474,12 +484,23 @@ export class Pages {
     this.shell.emit("feresa://browser/closed", page.id);
   }
 
-  /** Scroll positions, for the window an update starts. */
-  private async settle(): Promise<Record<string, number>> {
+  /** Keeps what the pages hold for the window an update starts, and gives how far down each is and which did not answer. */
+  private async settle(tabs: string[]): Promise<Settled> {
     this.saveZooms();
     const pages = [...this.pages.values()].filter((page) => page.alive);
-    await Promise.race([Promise.allSettled(pages.map((page) => page.look())), sleep(SETTLES_WITHIN)]);
-    return Object.fromEntries(pages.filter((page) => page.alive).map((page) => [page.id, page.scroll]));
+    const kept = new Map<string, Kept>();
+    const owing = new Set(pages);
+    const keep = async (page: OpenPage) => {
+      const looks = page.look();
+      const held = await page.carries();
+      if (held !== undefined) kept.set(page.id, held);
+      owing.delete(page);
+      await looks;
+    };
+    await Promise.race([Promise.allSettled(pages.map(keep)), sleep(SETTLES_WITHIN)]);
+    this.carried.keep(kept, tabs);
+    const scroll = Object.fromEntries(pages.filter((page) => page.alive).map((page) => [page.id, page.scroll]));
+    return { scroll, owing: [...owing].filter((page) => page.alive).map(({ id }) => id) };
   }
 
   private readonly own: Commands = {
@@ -510,7 +531,9 @@ export class Pages {
     },
     browser_still: ({ id }: { id: string }) => this.still(id),
     browser_local_pages: ({ workdir, paths }: { workdir: string; paths: string[] }) => native.localPages(workdir, paths),
-    browser_settle: () => this.settle(),
+    browser_settle: ({ tabs }: { tabs: string[] }) => this.settle(tabs),
+    /** Whether the page comes back with its history, which it can only do as the first thing it loads. */
+    browser_carries: ({ id }: { id: string }) => this.carried.has(id),
   };
   readonly commands: Commands;
 }

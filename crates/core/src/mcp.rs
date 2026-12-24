@@ -15,7 +15,7 @@ use std::cell::OnceCell;
 use std::io::{self, BufRead, Write};
 use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use feresa_protocol::{
     BrowserUse, BrowserUseParams, ClientFrame, Device, DeviceList, DraftCreate, DraftCreateParams,
@@ -36,6 +36,7 @@ use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::http::HeaderValue;
 
+use crate::browser_use::COMES_BACK_WITHIN;
 use crate::drafts::type_and_priority;
 use crate::instance::{INSTANCE_FILE, InstanceFile};
 use crate::runs::cli::spelled;
@@ -71,6 +72,8 @@ const MOVE_LINE: &str = "- Moving this session to another device";
 const BATCH_SHOWN: &str = "Shown to the owner as a card in this chat. They can untick issues and start one session and worktree for the rest, or a session each. Nothing has started yet.";
 const NO_ANSWER: &str = "Feresa did not answer in time.";
 const MOVE_ACCEPTED: &str = "The move starts when this turn ends. End your turn now.";
+const NOT_RUNNING: &str = "Feresa is not running. Open Feresa and try again.";
+const LOOK_AGAIN: Duration = Duration::from_millis(200);
 /// The core finishes what it was asked, also once nobody waits for the answer any more.
 const MOVE_UNANSWERED: &str = "Feresa has no answer yet, and the move may still start. If it does, the card in this chat shows it. Do not call move_session again for this move: tell the owner to look at the card, and end your turn now.";
 /// Answered when a client's `initialize` names no version of its own.
@@ -211,13 +214,33 @@ impl Server {
         let thread_id = self.thread_id.clone();
         if simulator {
             return Some(parse(name, arguments).and_then(|task| {
-                self.call::<SimulatorUse>(SimulatorUseParams { thread_id, task })
+                self.call_window::<SimulatorUse>(SimulatorUseParams { thread_id, task })
             }));
         }
         Some(
-            parse(name, arguments)
-                .and_then(|task| self.call::<BrowserUse>(BrowserUseParams { thread_id, task })),
+            parse(name, arguments).and_then(|task| {
+                self.call_window::<BrowserUse>(BrowserUseParams { thread_id, task })
+            }),
         )
+    }
+
+    /// `call` for what Claude does in the window, which goes on across an update: none runs for a
+    /// moment while it changes the core.
+    fn call_window<M: Method>(&self, params: M::Params) -> Result<M::Result, String>
+    where
+        M::Params: Clone,
+    {
+        let since = Instant::now();
+        // The core itself waits as long for the window before it asks.
+        let patience = self.patience + COMES_BACK_WITHIN;
+        loop {
+            match self.answer_in_time::<M>(params.clone(), patience) {
+                Some(Err(why)) if why == NOT_RUNNING && since.elapsed() < COMES_BACK_WITHIN => {
+                    std::thread::sleep(LOOK_AGAIN);
+                }
+                answer => return answer.unwrap_or_else(|| Err(NO_ANSWER.into())),
+            }
+        }
     }
 
     fn draft(&self, arguments: Value) -> Result<String, String> {
@@ -1053,7 +1076,6 @@ pub(crate) async fn call_hearing<M: Method>(
     params: M::Params,
     mut hear: impl FnMut(&str, Value),
 ) -> Result<M::Result, String> {
-    const NOT_RUNNING: &str = "Feresa is not running. Open Feresa and try again.";
     let instance = std::fs::read(data_dir.join(INSTANCE_FILE)).map_err(|_| NOT_RUNNING)?;
     let instance: InstanceFile =
         serde_json::from_slice(&instance).map_err(|_| "Feresa's core.json cannot be read.")?;

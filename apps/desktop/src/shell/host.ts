@@ -37,6 +37,8 @@ export interface UpdateReady {
   seamless: boolean;
   /** The helper's program changes too; a running helper carries on from the old one. */
   helper_changed: boolean;
+  /** Only the interface differs in the window, which then takes it in as it is, its web pages untouched. */
+  in_place?: boolean;
   /** The device that sent it. Such a build puts itself in once nothing runs, a new core too. */
   sent_from?: string;
 }
@@ -59,13 +61,18 @@ export interface UpdateShell {
    * Refused when the staged build would do more than was offered, such as restart a core that was to hand over.
    * Answers whether the build put in is seamless, which it may be where a restart was offered.
    */
-  swapUpdate(offered: Pick<UpdateReady, "with_core" | "seamless">): Promise<boolean>;
+  swapUpdate(offered: Pick<UpdateReady, "with_core" | "seamless" | "in_place">): Promise<boolean>;
   undoUpdate(): Promise<void>;
   /**
    * Starts the new window and exits this one. Taking over, the new window paints while this one
    * stays up and shows in its place before it goes; otherwise it starts once this one has gone.
    */
   relaunch(takeOver: boolean): Promise<void>;
+  /**
+   * Puts the new interface in place of this one, in this window. `handOver` comes last before this one goes, and calls
+   * it off by throwing. One that does not start gives way to this one again.
+   */
+  swapInterface(withCore: boolean, handOver: () => Promise<void>): Promise<void>;
   /** This window has reached its core, so the programs an update replaced can go. */
   updateSettled(): Promise<void>;
   /** The page shows its content, not a loading state: when a window taking over shows. */
@@ -144,6 +151,8 @@ export interface Host extends AppShell, UpdateShell, FileDrops, PickerShell {
   openExternal(url: string): Promise<void>;
   /** Windows' "Hide pointer while typing" mouse setting. */
   hidesPointerWhileTyping(): Promise<boolean>;
+  /** Stops hearing from the shell. */
+  close(): void;
 }
 
 let host: Host | undefined;
@@ -154,4 +163,10 @@ export function detectHost(): Host | undefined {
   const electron = electronShell();
   if (electron !== undefined) host = createElectronHost(electron);
   return host;
+}
+
+/** For the end of this interface: the next may be of the same script. */
+export function closeHost() {
+  host?.close();
+  host = undefined;
 }

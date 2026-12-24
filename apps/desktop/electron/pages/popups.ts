@@ -103,6 +103,7 @@ export class Popups {
     clip.setVisible(false);
     this.shell.window?.contentView.addChildView(clip);
     const page = this.drives.setUp(view.webContents, id, opener);
+    page.isPopup = true;
     if (url !== "" && url !== "about:blank") page.asked = url;
     this.views.set(page, { clip, view });
     // A page could make its own area move Feresa's window.

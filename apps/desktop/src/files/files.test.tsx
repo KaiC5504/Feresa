@@ -5,6 +5,7 @@ import { App } from "../App";
 import { makeItem, stubLayout } from "../chat/testing";
 import { ConnectionContext, NotConnected } from "../client/connection";
 import { createFakeConnection } from "../client/fake";
+import { createFakeUpdates } from "../dev/fakeUpdates";
 import { fixtures } from "../dev/fixtures";
 import type { ItemBody } from "../protocol/ItemBody";
 import { dropDraft, keptDrafts } from "./drafts";
@@ -303,6 +304,27 @@ describe("a file in a tab", () => {
     quit();
     await waitFor(() => expect(app.conn.calls.some(({ method }) => method === "core.shutdown")).toBe(true));
     expect((await keptDrafts()).map(({ path }) => path)).toEqual([FILTER]);
+  });
+
+  it.each([true, false])("holds_an_update_until_its_text_is_kept_in_place_%s", async (in_place) => {
+    const updates = createFakeUpdates();
+    const swap = vi.spyOn(updates, "swapUpdate");
+    const app = await show((seed) => seed.sessions.forEach((one) => (one.status = "idle")), undefined, { updates });
+    await app.open(FILTER);
+    const put = vi.spyOn(IDBObjectStore.prototype, "put").mockImplementation(() => {
+      throw new DOMException("full", "QuotaExceededError");
+    });
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    await app.type("// mine\n");
+    updates.stage({ app_version: "0.2.0", helper_changed: false, built_ms: 1, with_core: true, seamless: true, in_place });
+    const pill = within(document.body);
+    fireEvent.click(await pill.findByRole("button", { name: "Update" }));
+    await pill.findByText(`Update waits until “${FILTER}” is saved`);
+    expect(app.queryByRole("dialog")).toBeNull();
+    expect(swap).not.toHaveBeenCalled();
+    put.mockRestore();
+    fireEvent.keyDown(window, { code: "KeyS", key: "s", ctrlKey: true });
+    await waitFor(() => expect(swap).toHaveBeenCalled(), { timeout: 15_000 });
   });
 
   it("keeps_text_typed_in_a_file_that_was_deleted", async () => {

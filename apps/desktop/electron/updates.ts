@@ -1,16 +1,22 @@
 import { dirname, join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { app, type BrowserWindow } from "electron";
 import type { UpdateReady } from "../src/shell/host";
 import { nativeAs } from "./native";
 import type { Commands, Shell } from "./shell";
 
 const PREDECESSOR_GOES_WITHIN = 60_000;
+/** A window that nobody sees may draw nothing. */
+const DRAWN_WITHIN = 2_000;
 const BEYOND_EVERY_SCREEN = [-20_000, 100] as const;
 
 interface Native {
   updatesWatch(installDir: string, window: string | null, takingOver: boolean): void;
   updatesOffered(): UpdateReady | null;
-  updatesSwap(withCore: boolean, seamless: boolean): Promise<boolean>;
+  updatesSwap(withCore: boolean, seamless: boolean, inPlace: boolean): Promise<boolean>;
+  updatesStay(): Promise<string>;
+  updatesStayed(shows: boolean): Promise<void>;
+  coreUpdated(): void;
   updatesUndo(): Promise<void>;
   updatesRelaunch(replaced: number | null): Promise<void>;
   updatesSettled(): Promise<void>;
@@ -18,7 +24,8 @@ interface Native {
   startedAs(args: string[]): { takesOver: { pid: number; window: number } | null; after: number | null };
   waitForExit(pid: number, atMostMs: number): Promise<boolean>;
   copyPlace(window: number, old: number): void;
-  showInPlace(window: number, old: number): boolean;
+  showInPlace(window: number, old: number): void;
+  isDrawn(window: number, old: number): boolean;
   signalReady(pid: number): void;
 }
 
@@ -36,6 +43,10 @@ export const afterUpdate = started.takesOver !== null || started.after !== null;
 
 /** Offers staged builds, and takes over from the window a build replaces. */
 export class Updates {
+  /** Where the interface's files are looked for: an update puts its own first, and what still runs of the one before goes on. */
+  readonly interfaces = [join(__dirname, "page")];
+  /** The interface of an update did not start, and the one from before it is back. */
+  wentBack = false;
   /** Hears whether an update can be put in, for the tray. */
   onOffered: ((ready: UpdateReady | null) => void) | undefined;
 
@@ -74,22 +85,66 @@ export class Updates {
   readonly takeOver = started.takesOver === null ? undefined : (window: BrowserWindow) => this.show(window, started.takesOver!);
 
   private async show(window: BrowserWindow, from: { pid: number; window: number }) {
-    const isInFront = this.shell.takesPlace && native.showInPlace(this.handle()!, from.window);
-    if (isInFront && !this.shell.noFocus) window.focus();
+    if (this.shell.takesPlace) {
+      const own = this.handle()!;
+      native.showInPlace(own, from.window);
+      await Promise.race([this.drawn(window).catch(() => {}), sleep(DRAWN_WITHIN)]);
+      if (native.isDrawn(own, from.window) && !this.shell.noFocus) window.focus();
+    }
     native.signalReady(from.pid);
     await native.waitForExit(from.pid, PREDECESSOR_GOES_WITHIN);
     await native.updatesPredecessorGone();
   }
 
+  /** Its page has laid out at the window's size, and that has been drawn. */
+  private async drawn(window: BrowserWindow) {
+    const { webContents } = window;
+    const width = window.getContentBounds().width / webContents.getZoomFactor();
+    await webContents.executeJavaScript(`new Promise((done) => {
+      const look = () => (Math.abs(innerWidth - ${width}) < 2 ? requestAnimationFrame(() => requestAnimationFrame(() => done())) : requestAnimationFrame(look));
+      look();
+    })`);
+    await webContents.capturePage();
+  }
+
+  /** The window as it is, for the moment in which its interface changes. */
+  private async picture(): Promise<string | null> {
+    const { window } = this.shell;
+    if (window === undefined || !window.isVisible() || window.isMinimized()) return null;
+    const image = await window.webContents.capturePage();
+    return image.isEmpty() ? null : image.toDataURL();
+  }
+
+  private async takeIn(withCore: boolean) {
+    this.wentBack = false;
+    this.interfaces.unshift(join(await native.updatesStay(), "resources", "app", "page"));
+    if (withCore) native.coreUpdated();
+  }
+
+  private async takenIn(shows: boolean) {
+    if (!shows) {
+      this.wentBack = true;
+      if (this.interfaces.length > 1) this.interfaces.shift();
+    }
+    await native.updatesStayed(shows);
+  }
+
   private async relaunch(takeOver: boolean) {
     await native.updatesRelaunch(takeOver ? (this.handle() ?? null) : null);
+    this.shell.isReplaced = true;
     this.shell.window?.hide();
     app.quit();
   }
 
   readonly commands: Commands = {
     update_status: () => native.updatesOffered(),
-    update_swap: ({ withCore, seamless }: { withCore: boolean; seamless: boolean }) => native.updatesSwap(withCore, seamless),
+    update_swap: ({ withCore, seamless, inPlace }: { withCore: boolean; seamless: boolean; inPlace: boolean }) =>
+      native.updatesSwap(withCore, seamless, inPlace),
+    interface_picture: () => this.picture(),
+    interface_hold: () => this.shell.hold(),
+    interface_listens: () => this.shell.release(),
+    update_take_in: ({ withCore }: { withCore: boolean }) => this.takeIn(withCore),
+    update_taken_in: ({ shows }: { shows: boolean }) => this.takenIn(shows),
     update_undo: () => native.updatesUndo(),
     update_relaunch: ({ takeOver }: { takeOver: boolean }) => this.relaunch(takeOver),
     update_settled: async () => {

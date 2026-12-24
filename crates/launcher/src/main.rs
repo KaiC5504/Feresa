@@ -10,11 +10,12 @@ use std::ffi::{OsStr, OsString};
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::io::AsRawHandle;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command};
+use std::process::Command;
 use std::time::Duration;
 use std::{env, io, process, ptr};
 
 use feresa_shell::browser::from_chrome::hand_over;
+use feresa_shell::quiet::{self, Started};
 use feresa_shell::takeover::{Predecessor, ReadyEvent};
 use feresa_shell::{places, takeover, update, window_files};
 use windows_sys::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID;
@@ -67,15 +68,16 @@ fn start() -> Result<(), String> {
     open(&install, env::args().skip(1)).map(drop)
 }
 
-fn open(install: &Path, args: impl IntoIterator<Item = String>) -> Result<Child, String> {
+fn open(install: &Path, args: impl IntoIterator<Item = String>) -> Result<Started, String> {
     let exe = window_files::exe(&places::data_dir(), WINDOW);
     let mut from = OsString::from(window_files::INSTALL_DIR);
     from.push(install);
     // Not in the environment, which every program an agent runs would have as well.
-    Command::new(&exe)
-        .arg(from)
-        .args(args)
-        .spawn()
+    let args: Vec<OsString> = [from]
+        .into_iter()
+        .chain(args.into_iter().map(OsString::from))
+        .collect();
+    quiet::start(&exe, &args, 0)
         .map_err(|err| format!("Feresa's window did not start ({}): {err}", exe.display()))
 }
 
@@ -97,7 +99,7 @@ fn take_over(install: &Path, old: Predecessor) -> Result<(), String> {
         curtain.handle().to_string(),
     ];
     let failed = match open(install, args) {
-        Ok(mut child) => {
+        Ok(child) => {
             // SAFETY: a plain call with a pid.
             unsafe { AllowSetForegroundWindow(child.id()) };
             match curtain.wait_for(
@@ -107,8 +109,7 @@ fn take_over(install: &Path, old: Predecessor) -> Result<(), String> {
                 Some(0) => return Ok(()),
                 Some(_) => "it closed before it showed".to_string(),
                 None => {
-                    let _ = child.kill();
-                    let _ = child.wait();
+                    child.end();
                     "it did not show within 30 seconds".to_string()
                 }
             }

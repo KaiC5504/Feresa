@@ -1,4 +1,5 @@
 import { batch, createEffect, createSignal, onCleanup } from "solid-js";
+import { carry } from "../shell/carry";
 import { type AppState, messageOf } from "../state/app";
 import { createScreen } from "./screen";
 import type { Simulator, SimulatorShell, SimulatorState } from "./shell";
@@ -20,15 +21,23 @@ function readUsed(): UsedSimulator[] {
   }
 }
 
+type Kept = {
+  chosen: Record<string, UsedSimulator | undefined>;
+  states: Record<string, SimulatorState | undefined>;
+  ended: Record<string, string | undefined>;
+  turned: Record<string, boolean | undefined>;
+};
+
 /** Which simulator each session's tab shows, and what the Mac has. Call inside a reactive root. */
 export function createSimulators(shell: SimulatorShell, state: AppState) {
   const [list, setList] = createSignal<Simulator[]>();
   const [problem, setProblem] = createSignal<string>();
-  const [chosen, setChosen] = createSignal<Record<string, UsedSimulator | undefined>>({});
-  const [states, setStates] = createSignal<Record<string, SimulatorState | undefined>>({});
+  const kept = carry("simulators", (): Kept => ({ chosen: chosen(), states: states(), ended: ended(), turned: turned() }));
+  const [chosen, setChosen] = createSignal(kept?.chosen ?? {});
+  const [states, setStates] = createSignal(kept?.states ?? {});
   /** Why the one a session had is gone. */
-  const [ended, setEnded] = createSignal<Record<string, string | undefined>>({});
-  const [turned, setTurned] = createSignal<Record<string, boolean | undefined>>({});
+  const [ended, setEnded] = createSignal(kept?.ended ?? {});
+  const [turned, setTurned] = createSignal(kept?.turned ?? {});
   const [used, setUsed] = createSignal(readUsed());
 
   function remember(change: (all: UsedSimulator[]) => UsedSimulator[]) {
@@ -51,6 +60,7 @@ export function createSimulators(shell: SimulatorShell, state: AppState) {
   }
 
   createEffect(() => {
+    if (state.lists().state !== "ready") return;
     for (const id of Object.keys(chosen())) if (!state.hasSimulator(id)) forget(id);
   });
 
@@ -143,7 +153,7 @@ export function createSimulators(shell: SimulatorShell, state: AppState) {
     sizeOf: (udid: string) => used().find((one) => one.udid === udid)?.size,
     /** Those an update would take away from their tabs. */
     holding: () =>
-      [...new Map(Object.values(chosen()).flatMap((one) => (one === undefined ? [] : [[one.udid, one.name] as const])))].map(([udid, title]) => ({ udid, title, why: "running" })),
+      [...new Map(Object.values(chosen()).flatMap((one) => (one === undefined ? [] : [[one.udid, one.name] as const])))].map(([udid, title]) => ({ udid, title, why: "running" as const })),
   };
 }
 

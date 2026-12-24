@@ -2,6 +2,7 @@ import type { WebviewTag } from "electron";
 import { createSignal } from "solid-js";
 import type { Area, BrowserShell, Hole, OpenedPage } from "../browser/shell";
 import { freeOf } from "./freeOf";
+import { carry } from "./carry";
 import type { Host } from "./host";
 import { drawBox, type PageBox } from "./pageBox";
 import { type Bridge, createShellBrowser, createShellHost } from "./shellHost";
@@ -13,6 +14,18 @@ type Shell = Pick<Bridge, "invoke" | "listen" | "onFileDrag">;
 export const electronShell = () => (window as unknown as { feresaShell?: Shell }).feresaShell;
 
 type Kept = { box: HTMLElement; /** None for a page in a view of its own. */ view?: WebviewTag; ready: Promise<void> };
+
+/** An element that has loaded nothing hears that it is attached a moment before it knows to what. */
+async function numberOf(view: WebviewTag): Promise<number> {
+  for (;;) {
+    try {
+      return view.getWebContentsId();
+    } catch (error) {
+      if (!view.isConnected) throw error;
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+  }
+}
 
 /**
  * Each page is an element over the island, in the interface's own document, so menus and cards simply lie over it. A
@@ -27,7 +40,12 @@ function createElectronBrowser(bridge: Bridge): BrowserShell {
   let holes: Hole[] = [];
   let placed: string | undefined;
   const isNative = (id: string | undefined) => id !== undefined && pages.has(id) && pages.get(id)!.view === undefined;
-  const onScreens = new Set<string>();
+  const onScreens = new Set<string>(carry("pages on screens", (): string[] => [...onScreens]));
+  // Those an update left as they were when it changed the interface around them.
+  for (const box of document.querySelectorAll<HTMLElement>(".web-page")) {
+    const { page } = box.dataset;
+    if (page !== undefined) pages.set(page, { box, view: box.querySelector("webview") ?? undefined, ready: Promise.resolve() });
+  }
   let focused: Element | null = null;
   bridge.listen<{ ask: number; page: string; how: "look" | "give" | "check" }>("feresa://browser/focus", async ({ ask, page, how }) => {
     const view = pages.get(page)?.view;
@@ -56,7 +74,7 @@ function createElectronBrowser(bridge: Bridge): BrowserShell {
     await bridge.invoke("browser_place", place);
   }
 
-  bridge.listen<OpenedPage & { native?: true }>("feresa://browser/opened", ({ id, native }) => void made(id, native));
+  bridge.listen<OpenedPage>("feresa://browser/opened", ({ id, native }) => void made(id, native));
   bridge.listen<string>("feresa://browser/closed", (id) => remove(id));
   bridge.listen<{ page: string; box: PageBox | null }>("feresa://browser/box", ({ page, box }) => {
     const kept = pages.get(page);
@@ -76,6 +94,7 @@ function createElectronBrowser(bridge: Bridge): BrowserShell {
     if (kept !== undefined) return kept.ready;
     const box = document.createElement("div");
     box.className = "web-page";
+    box.dataset.page = id;
     if (native) {
       pages.set(id, { box, ready: Promise.resolve() });
       lay(box, last);
@@ -85,17 +104,24 @@ function createElectronBrowser(bridge: Bridge): BrowserShell {
     const view = document.createElement("webview");
     view.setAttribute("partition", "persist:pages");
     view.setAttribute("allowpopups", "");
-    view.src = "about:blank";
     // By its own `window.close()`.
     view.addEventListener("close", () => void bridge.invoke("browser_closes", { id }));
-    box.append(view);
-    const ready = new Promise<void>((resolve) => {
-      const drawn = () => {
-        view.removeEventListener("dom-ready", drawn);
-        resolve();
-      };
-      view.addEventListener("dom-ready", drawn);
-    }).then(() => bridge.invoke<void>("browser_attach", { id, contents: view.getWebContentsId() }));
+    /** One that comes back loads nothing of its own first, so it is there once it has its process. */
+    const attached = (carries: boolean) =>
+      new Promise<void>((resolve) => {
+        const isThere = carries ? "did-attach" : "dom-ready";
+        const there = () => {
+          view.removeEventListener(isThere, there);
+          resolve();
+        };
+        view.addEventListener(isThere, there);
+        view.src = carries ? "about:blank#empty" : "about:blank";
+        box.append(view);
+      });
+    const ready = bridge.invoke<boolean>("browser_carries", { id })
+      .then(attached)
+      .then(() => numberOf(view))
+      .then((contents) => bridge.invoke<void>("browser_attach", { id, contents }));
     pages.set(id, { box, view, ready });
     lay(box, last ?? { x: 0, y: 0, width: innerWidth, height: innerHeight, radius: 0 });
     document.body.append(box);
@@ -177,7 +203,13 @@ function createElectronBrowser(bridge: Bridge): BrowserShell {
   };
 }
 
-export function createElectronHost({ invoke, listen, onFileDrag }: Shell): Host {
+export function createElectronHost({ invoke, listen: hear, onFileDrag }: Shell): Host {
+  const ends: (() => void)[] = [];
+  const listen: Shell["listen"] = (event, handler) => {
+    const end = hear(event, handler);
+    ends.push(end);
+    return end;
+  };
   const [isMaximized, setMaximized] = createSignal(false);
   void invoke<boolean>("window_is_maximized").then(setMaximized);
   listen<boolean>("window", setMaximized);
@@ -192,5 +224,9 @@ export function createElectronHost({ invoke, listen, onFileDrag }: Shell): Host 
     },
     onFileDrag,
   };
-  return { ...createShellHost(bridge), browser: createElectronBrowser(bridge) };
+  return {
+    ...createShellHost(bridge),
+    browser: createElectronBrowser(bridge),
+    close: () => ends.forEach((end) => end()),
+  };
 }

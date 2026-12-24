@@ -29,7 +29,17 @@ export interface Handover {
   handedOver?: boolean;
   /** How far down each web page was, by its id. */
   scroll?: Record<string, number>;
+  /** What stood in each web page's address box and was not sent, by the page's id. */
+  typed?: Record<string, string>;
 }
+
+/** Something open that an update would take from the owner when it replaces the window. */
+export type Holding = {
+  /** The page's, while its tab is there. */
+  page?: string;
+  title: string;
+  why: "claude" | "typed" | "playing" | "downloading" | "popup" | "running" | "answers" | "unsaved";
+};
 
 const HANDOVER_KEY = "feresa.handover";
 /** Older than this, a handover is from an update that never finished, not from this start. */
@@ -42,6 +52,8 @@ const QUIET_EVERY_MS = 2_000;
 const PAGE_WAIT_MS = 10 * 60_000;
 /** How long after a sent version could not be put in place it is tried again. */
 const AGAIN_MS = 10 * 60_000;
+/** How often an update looks whether Claude still waits for a page. */
+const BUSY_LOOK_MS = 50;
 /** How long the pages get to save their sign-ins and scroll positions. */
 const SETTLE_MS = 3_000;
 
@@ -61,9 +73,9 @@ function dropHandover() {
   }
 }
 
-function asScroll(saved: unknown): Record<string, number> | undefined {
+function only<T extends "number" | "string">(type: T, saved: unknown) {
   if (saved === null || typeof saved !== "object") return undefined;
-  return Object.fromEntries(Object.entries(saved).filter(([, at]) => typeof at === "number"));
+  return Object.fromEntries(Object.entries(saved).filter(([, value]) => typeof value === type)) as Record<string, T extends "number" ? number : string>;
 }
 
 /** Read once by a window an update started; undefined for any other start. */
@@ -76,13 +88,14 @@ export function takeHandover(now = Date.now()): Handover | undefined {
   }
   dropHandover();
   if (saved === null || typeof saved !== "object") return undefined;
-  const { at, sidebarHidden, startIn, nothingStopped, handedOver, scroll } = saved as {
+  const { at, sidebarHidden, startIn, nothingStopped, handedOver, scroll, typed } = saved as {
     at?: unknown;
     sidebarHidden?: unknown;
     startIn?: unknown;
     nothingStopped?: unknown;
     handedOver?: unknown;
     scroll?: unknown;
+    typed?: unknown;
   };
   if (typeof at !== "number" || now - at > HANDOVER_FRESH_MS || at > now) return undefined;
   return {
@@ -90,7 +103,8 @@ export function takeHandover(now = Date.now()): Handover | undefined {
     startIn: typeof startIn === "string" ? startIn : undefined,
     nothingStopped: nothingStopped === true,
     handedOver: handedOver === true,
-    scroll: asScroll(scroll),
+    scroll: only("number", scroll),
+    typed: only("string", typed),
   };
 }
 
@@ -114,6 +128,10 @@ export interface Updater {
   waiting: Accessor<boolean>;
   /** A page alone has kept the update waiting long enough to offer its button, and still does. */
   heldByPages: Accessor<boolean>;
+  /** The owner pressed Update, and it goes in by itself once this is over; undefined when it waits for no page. */
+  waitsFor: Accessor<Holding | undefined>;
+  /** The staged update leaves this window, its web pages and its simulators as they are. */
+  staysInWindow(): boolean;
   /** An update that restarts the core, held until nothing runs; one that hands over, until it breaks no move. */
   waitingForQuiet: Accessor<boolean>;
   waitForQuiet(): void;
@@ -129,14 +147,23 @@ export interface Updater {
   apply(offered: UpdateReady): Promise<boolean>;
 }
 
-/** Whether what was agreed to covers `now`: a core that hands over may go in for one that restarts, never the other way. */
+/**
+ * Whether what was agreed to covers `now`: a core that hands over may go in for one that restarts, never the other way,
+ * and so may an update that leaves the window for one that replaces it.
+ */
 const covers = (agreed: UpdateReady, now: UpdateReady) =>
-  agreed.with_core === now.with_core && (now.seamless || !agreed.seamless);
+  agreed.with_core === now.with_core && (now.seamless || !agreed.seamless) && (now.in_place === true || agreed.in_place !== true);
 
 const goesInByItself = (build: UpdateReady) => !build.with_core || build.sent_from !== undefined;
 
 /** The staged programs were not put in place, so nothing has changed. */
 class NotSwapped extends Error {}
+
+/** Claude has asked something of a page since, and only this interface can answer it. */
+class Asked extends Error {}
+
+/** Something that the update would break has begun since. */
+class CalledOff extends Error {}
 
 /** What a core from before protocol 4 answers to `core.handover`. */
 function unknownMethod(error: unknown): boolean {
@@ -157,8 +184,9 @@ export function createUpdater(
     activity?: Activity;
     /** The sessions on their way to another device or from one. */
     moving?: () => Going[];
-    /** The web pages: whether one is in front, and those that would lose something. */
-    pages?: { front(): boolean; holding(): { title: string; why: string }[]; settle(): Promise<void> };
+    /** The web pages: whether one is in front, what replacing the window would take, and whether Claude waits for one. */
+    /** `settle` keeps what the pages hold for the next window, and gives those that have not handed theirs over. */
+    pages?: { front(): boolean; holding(): Holding[]; busy?(): boolean; settle(stays: boolean): Promise<Holding[]> };
     /** Something the owner has yet to read that the next window would not show. */
     unread?: () => boolean;
   } = {},
@@ -203,9 +231,27 @@ export function createUpdater(
   const breaksMove = () => moving().some((move) => !move.handing);
 
   const { pages } = options;
-  const held = createMemo(() => pages !== undefined && (pages.front() || pages.holding().length > 0));
-  /** Before any program is swapped, so an update put off after it has changed nothing. */
-  const settlePages = async () => void (pages && (await within(pages.settle(), SETTLE_MS)));
+  const inPlace = (build: UpdateReady | undefined) => build?.in_place === true && failedBuild() !== build.built_ms;
+  /** Pages notice nothing of an update inside the window, but the text of a file is in the interface that goes. */
+  const holding = () => (pages?.holding() ?? []).filter(({ why }) => why === "unsaved" || !inPlace(ready()));
+  const held = createMemo(() => holding().length > 0 || (!inPlace(ready()) && pages?.front() === true));
+  /** What a pressed update waits for. Simulators are asked about instead, as they run until they are shut down. */
+  const blocking = () => holding().find(({ why }) => why !== "running");
+  /** A page that a pressed update waits for though nothing in it is known to hold one. */
+  const [slow, setSlow] = createSignal<Holding>();
+  /**
+   * Before any program is swapped, so an update put off after it has changed nothing. False when a page has yet to hand
+   * over what it holds.
+   */
+  async function settlePages(): Promise<boolean> {
+    setSlow(undefined);
+    if (pages === undefined) return true;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const late = new Promise<never>((_, reject) => (timer = setTimeout(() => reject(new Error("The open pages and files did not hand over what they hold.")), SETTLE_MS)));
+    const [owing] = await Promise.race([pages.settle(inPlace(ready())), late]).finally(() => clearTimeout(timer));
+    setSlow(owing);
+    return owing === undefined;
+  }
 
   const [waitingForQuiet, setWaitingForQuiet] = createSignal(false);
   const [nothingRuns, setNothingRuns] = createSignal(false);
@@ -229,28 +275,47 @@ export function createUpdater(
   /** `calledOff` is asked once the programs are swapped; false when it was. */
   async function apply(offered: UpdateReady, takeOver: boolean, calledOff?: () => boolean | Promise<boolean>): Promise<boolean> {
     const { with_core: withCore } = offered;
+    const stays = takeOver && inPlace(offered);
     // A core that cannot be asked to stop would still hold the data folder when the new one starts.
     if (withCore && conn.state() !== "open")
       throw new Error("Feresa's core is not answering. Update once it is back.");
-    const seamless = await shell.swapUpdate(offered).catch((error: unknown) => {
+    const seamless = await shell.swapUpdate({ ...offered, in_place: stays }).catch((error: unknown) => {
       throw new NotSwapped(messageOf(error));
     });
     if (calledOff !== undefined && (await calledOff())) {
       await shell.undoUpdate();
       return false;
     }
-    const broke = breaksMove();
-    let handedOver = false;
-    if (withCore) {
+    async function leave() {
+      const broke = breaksMove();
+      let handedOver = false;
+      if (withCore) {
+        try {
+          if (seamless) handedOver = await handOver();
+          if (!handedOver) await conn.request("core.shutdown", {});
+        } catch (error) {
+          await shell.undoUpdate();
+          throw error;
+        }
+      }
+      leaveHandover({ ...options.keep?.(), nothingStopped: !withCore || (handedOver && !broke), handedOver });
+    }
+    if (stays) {
+      let isLeft = false;
       try {
-        if (seamless) handedOver = await handOver();
-        if (!handedOver) await conn.request("core.shutdown", {});
+        const isOff = async () => calledOff !== undefined && (await calledOff());
+        await swapInterface(withCore, isOff, async () => {
+          isLeft = true;
+          await leave();
+        });
+        return true;
       } catch (error) {
-        await shell.undoUpdate();
+        if (!isLeft) await shell.undoUpdate();
+        if (error instanceof CalledOff) return false;
         throw error;
       }
     }
-    leaveHandover({ ...options.keep?.(), nothingStopped: !withCore || (handedOver && !broke), handedOver });
+    await leave();
     try {
       await shell.relaunch(takeOver);
     } catch (error) {
@@ -258,6 +323,32 @@ export function createUpdater(
       throw error;
     }
     return true;
+  }
+
+  /** Between two things Claude asks of a page, as an answer would have nobody to give it any more. */
+  async function swapInterface(withCore: boolean, isOff: () => Promise<boolean>, leave: () => Promise<void>) {
+    let hasWaited = false;
+    try {
+      for (;;) {
+        while (pages?.busy?.()) {
+          hasWaited = true;
+          setSlow(pages.holding().find(({ why }) => why === "claude"));
+          await new Promise((resolve) => setTimeout(resolve, BUSY_LOOK_MS));
+        }
+        // The owner may have begun something in the meantime.
+        if (hasWaited && ((await isOff()) || !quiet(activity.moment()))) throw new CalledOff();
+        try {
+          return await shell.swapInterface(withCore, async () => {
+            if (pages?.busy?.()) throw new Asked();
+            await leave();
+          });
+        } catch (error) {
+          if (!(error instanceof Asked)) throw error;
+        }
+      }
+    } finally {
+      setSlow(undefined);
+    }
   }
 
   /** False when the core is too old to hand over, so it has to be stopped. */
@@ -318,9 +409,9 @@ export function createUpdater(
       if (found.with_core && Date.now() - lookedAt < QUIET_EVERY_MS) return;
       settling = true;
       lookedAt = Date.now();
-      if (await stopsNothing(found)) await settlePages();
-      else return void (settling = false);
+      const isReady = (await stopsNothing(found)) && (await settlePages().catch(() => false));
       settling = false;
+      if (!isReady) return;
       const offered = ready();
       if (applying || offered === undefined || !waiting() || !disturbsNothing()) return;
       if (offered.built_ms !== found.built_ms || !covers(found, offered)) return;
@@ -343,16 +434,50 @@ export function createUpdater(
     onCleanup(() => clearInterval(timer));
   });
 
-  const applyByHand = (offered: UpdateReady) =>
+  /** The build the owner pressed Update for, while a page holds it. */
+  const [agreedTo, setAgreedTo] = createSignal<{ build: UpdateReady; breaksMove: boolean }>();
+  createEffect(() => {
+    if (agreedTo() === undefined) return;
+    const timer = setInterval(() => {
+      const agreed = agreedTo();
+      const now = ready();
+      if (applying || agreed === undefined) return;
+      if (now === undefined || !covers(agreed.build, now)) return void setAgreedTo(undefined);
+      if (blocking() !== undefined || !quiet(activity.moment())) return;
+      if (now.with_core && !agreed.breaksMove && breaksMove()) return;
+      void attempt("Feresa could not update.", async () => {
+        await applyByHand(agreed.build, agreed.breaksMove);
+      });
+    }, LOOK_EVERY_MS);
+    onCleanup(() => clearInterval(timer));
+  });
+
+  /** `agreed`: the owner knows that it calls a move off. */
+  const applyByHand = (offered: UpdateReady, agreed = breaksMove()) =>
     once(async () => {
-      const agreed = breaksMove();
-      await settlePages();
+      const isKept = await settlePages();
       const now = ready() ?? offered;
-      if (!covers(offered, now)) return false;
+      const later = () => setAgreedTo({ build: now, breaksMove: agreed });
+      if (!covers(offered, now)) {
+        setAgreedTo(undefined);
+        return false;
+      }
+      if (!isKept || blocking() !== undefined) {
+        later();
+        return false;
+      }
+      let byMove = false;
       try {
         // A move that starts from here on was in no question the owner answered.
-        return await apply(now, failedBuild() === undefined, () => now.with_core && now.seamless && !agreed && breaksMove());
+        const wentIn = await apply(now, failedBuild() !== now.built_ms, () => {
+          byMove = now.with_core && now.seamless && !agreed && breaksMove();
+          return byMove || blocking() !== undefined;
+        });
+        if (wentIn || byMove) setAgreedTo(undefined);
+        else later();
+        return wentIn;
       } catch (error) {
+        setAgreedTo(undefined);
         // While a page holds it no automatic try follows, whose failure would lead to the plain relaunch.
         if (goesInByItself(offered) && held()) setFailedBuild(now.built_ms);
         throw error;
@@ -388,15 +513,14 @@ export function createUpdater(
       build?.seamless ? !breaksMove() && state.beingDeleted() === 0 : (await running()) === "";
     setNothingRuns(await quietFor(ready()));
     if (!nothingRuns() || held()) return;
-    await settlePages();
-    if (!(await quietFor(ready()))) return;
+    if (!(await settlePages().catch(() => false)) || !(await quietFor(ready()))) return;
     const build = ready();
     if (applying || held() || !waitingForQuiet() || build?.with_core !== true) return;
     // The swap checks files and backs up the data, long enough for an agent, a terminal or a move to start.
     const calledOff = async () => !(await quietFor(build)) || held();
     await attempt("Feresa could not update.", async () => {
       try {
-        if (await once(() => apply(build, failedBuild() === undefined, calledOff))) setWaitingForQuiet(false);
+        if (await once(() => apply(build, failedBuild() !== build.built_ms, calledOff))) setWaitingForQuiet(false);
       } catch (error) {
         if (error instanceof NotSwapped && (await refusedForItsKind(build))) return;
         setWaitingForQuiet(false);
@@ -419,6 +543,8 @@ export function createUpdater(
     ready,
     waiting,
     heldByPages,
+    waitsFor: () => (agreedTo() === undefined ? undefined : (blocking() ?? slow())),
+    staysInWindow: () => inPlace(ready()),
     waitingForQuiet,
     waitForQuiet() {
       setNothingRuns(false);
@@ -430,6 +556,7 @@ export function createUpdater(
       const status = ready();
       return status !== undefined && status.with_core && (!status.seamless || breaksMove());
     },
-    apply: applyByHand,
+    // One left waiting for a page was agreed to as it is, and asks nothing more.
+    apply: async (offered) => (await applyByHand(offered)) || agreedTo() !== undefined,
   };
 }

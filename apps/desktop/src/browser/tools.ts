@@ -1,4 +1,5 @@
 import { batch, createEffect, createRoot, createSignal, getOwner, on, onCleanup, untrack } from "solid-js";
+import { carry } from "../shell/carry";
 import type { AppState } from "../state/app";
 import type { Pages } from "./pages";
 import type { BrowserShell, Screen, ToolLevel } from "./shell";
@@ -64,11 +65,33 @@ function createPageTools(shell: BrowserShell, id: string) {
 
 export type PageTools = ReturnType<typeof createPageTools>;
 
+/** How the tools of a page stand, for the interface after this one. */
+type Kept = { open: boolean; tab: ToolTab; heeded?: string; device?: Device; turned: boolean };
+
 /** The developer tools beside each page, the screen it shows as, and picking something on it. Call inside a reactive root. */
 export function createTools(shell: BrowserShell, state: AppState, pages: Pages) {
   const all = new Map<string, { tools: PageTools; end(): void }>();
   const owner = getOwner();
   const [side, setSide] = createSignal<Side>(localStorage.getItem(SIDE_KEY) === "bottom" ? "bottom" : "right");
+
+  const kept = carry("page tools", (): Record<string, Kept> =>
+    Object.fromEntries(
+      [...all].map(([id, { tools }]) => [
+        id,
+        { open: tools.open(), tab: tools.tab(), heeded: tools.heeded(), device: tools.device(), turned: tools.turned() },
+      ]),
+    ),
+  );
+  for (const [id, { open, tab, heeded, device, turned }] of Object.entries(kept ?? {})) {
+    const tools = of(id);
+    tools.setOpen(open);
+    tools.setTab(tab);
+    tools.setHeeded(heeded);
+    tools.setDevice(device);
+    tools.setTurned(turned);
+    // Listened to anew, a page tells all it kept once more.
+    void shell.tools(id, "off").catch(() => {});
+  }
 
   function of(id: string): PageTools {
     let found = all.get(id);
@@ -101,6 +124,7 @@ export function createTools(shell: BrowserShell, state: AppState, pages: Pages) 
   createEffect(
     on(pages.front, (_, before) => {
       if (before !== undefined && all.has(before)) stopPicking(before);
+      if (state.lists().state !== "ready") return;
       for (const [id, { end }] of all) {
         if (state.hasPage(id)) continue;
         end();

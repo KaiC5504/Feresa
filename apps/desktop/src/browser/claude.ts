@@ -5,6 +5,7 @@ import type { BrowserAsked } from "../protocol/BrowserAsked";
 import type { ImageInput } from "../protocol/ImageInput";
 import type { PageAnswer } from "../protocol/PageAnswer";
 import type { PageTask } from "../protocol/PageTask";
+import { carry } from "../shell/carry";
 import type { AppState } from "../state/app";
 import { tabKey } from "../state/tabs";
 import type { Pages } from "./pages";
@@ -87,10 +88,10 @@ async function fitted({ data, width, height }: PagePicture): Promise<ImageInput>
 /** Does in the pages what the chats' Claude asks for through the core. Call inside a reactive root. */
 export function createClaudePages(shell: BrowserShell, conn: Connection, state: AppState, pages: Pages, attempt: Attempt) {
   const rest = (page: string) => void shell.rest(page).catch(() => {});
-  const works = createWorks(conn, attempt, WORDS, rest);
+  const works = createWorks("pages", conn, attempt, WORDS, rest);
   const { change, goOn, inTurn } = works;
   const [picture, setPicture] = createSignal<{ page: string; src: string }>();
-  const lastUsed = new Map<string, string>();
+  const lastUsed = new Map<string, string>(carry("pages used last", (): [string, string][] => [...lastUsed]));
 
   function find(task: PageTask, thread: string, session: string): string {
     const open = state.pagesOf(session).filter(({ url }) => url !== "");
@@ -139,12 +140,15 @@ export function createClaudePages(shell: BrowserShell, conn: Connection, state: 
   }
 
   onCleanup(conn.on("browser.asked", (asked) => works.reply(asked, (ask) => run(asked, ask))));
-  createEffect(
-    on(conn.state, (now) => {
-      if (now === "open") conn.request("browser.serve", {}).catch((error: unknown) => console.warn("the browser is not Claude's to use", error));
-    }),
-  );
-  createEffect(() => works.drop(({ place }) => !state.hasPage(place)));
+  // Not before the sessions are there, or it would find none of their pages.
+  const isReady = createMemo(() => state.lists().state === "ready");
+  createEffect(() => {
+    if (conn.state() !== "open" || !isReady()) return;
+    conn.request("browser.serve", {}).catch((error: unknown) => console.warn("the browser is not Claude's to use", error));
+  });
+  createEffect(() => {
+    if (isReady()) works.drop(({ place }) => !state.hasPage(place));
+  });
 
   const [previews, setPreviews] = createSignal(0);
   const [inView, setInView] = createSignal(!document.hidden);
@@ -174,6 +178,7 @@ export function createClaudePages(shell: BrowserShell, conn: Connection, state: 
   );
 
   return {
+    busy: works.busy,
     workIn: works.workIn,
     previewed,
     picture: () => picture()?.src,

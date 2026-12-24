@@ -155,23 +155,13 @@ try {
   await openPages(page);
   const opened = await tabs(page);
   const windowOnly = stage(layout, { desktop: true, core: false, helper: true });
-  await until("the window to see the staged build", 90_000, () => page.evaluate(async () => (await window.feresaShell.invoke("update_status")) !== null));
-  await sleep(5_000);
-  if (!running(app.pid)) throw new Error("the update went in while a page had text typed in it");
-  await tab(page, "first").click();
-  await inTheField(page, async (keyboard) => {
-    await keyboard.press("Control+A");
-    await keyboard.press("Delete");
-  });
-  await page.getByRole("tab").first().click();
-  log("a window-only update waits for what is typed in a page");
   let offered = false;
   await until("the window-only update to put itself in", 120_000, async () => {
     const gone = !running(app.pid);
-    if (!gone && (await answered(page.getByText("Update ready").count(), 0)) > 0) offered = true;
+    if (!gone && (await answered(page.getByRole("status").getByRole("button", { name: "Update", exact: true }).count(), 0)) > 0) offered = true;
     return gone;
   });
-  if (offered) throw new Error("a window-only update showed Update ready instead of putting itself in");
+  if (offered) throw new Error("a window-only update showed Update instead of putting itself in");
   leave(browser);
   ({ browser, page } = await attach(layout, PROJECT));
   const second = windowOf(layout);
@@ -182,6 +172,10 @@ try {
   if ((await page.locator("webview").count()) > 0) throw new Error("a page nobody looks at was loaded");
   await tab(page, "second").click();
   await until("the page in front", 15_000, async () => (await page.locator("webview").count()) === 1);
+  await tab(page, "first").click();
+  const words = () => page.evaluate(() => document.querySelector(".web-page.is-front webview").executeJavaScript("document.querySelector('input').value"));
+  await until("the words typed in the first page", 15_000, async () => (await answered(words(), "")) === "half done");
+  log("what was typed in a page is there again in the next window");
   await deleteSession(page);
   await until("its page to close", 15_000, async () => (await page.locator("webview").count()) === 0);
   if (coreFile(layout).pid !== firstCore || !running(firstCore)) throw new Error("the core did not survive a window-only update");
@@ -248,7 +242,7 @@ try {
     const [before, helper] = [coreFile(layout).pid, helperFile(layout).pid];
     started.add(before);
     started.add(helper);
-    await page.getByRole("status").getByText("Update ready").waitFor({ timeout: 20_000 });
+    await page.getByRole("status").getByRole("button", { name: "Update", exact: true }).waitFor({ timeout: 20_000 });
     if ((await page.getByText("Running chats restart and pick up again.").count()) > 0) {
       throw new Error("an update staged before the start was offered as a restart");
     }

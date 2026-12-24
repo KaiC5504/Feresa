@@ -9,7 +9,8 @@ use crate::update::DESKTOP_EXE;
 /// Tells the window where Feresa's own programs are.
 pub const INSTALL_DIR: &str = "--install-dir=";
 const FOLDER: &str = "window";
-/// Written last: a folder without it is still being filled.
+/// Written last: a folder without it is still being filled. It holds the name of the window's
+/// program, everything but the interface, when whoever filled the folder knew it.
 const WHOLE: &str = "whole";
 const GOING: &str = ".old";
 
@@ -24,6 +25,13 @@ pub fn exe(data_dir: &Path, name: &str) -> PathBuf {
 pub fn is_whole(data_dir: &Path, name: &str) -> bool {
     let folder = folder(data_dir, name);
     folder.join(WHOLE).is_file() && folder.join(DESKTOP_EXE).is_file()
+}
+
+/// Two builds with the same one differ in their interface alone. Unknown for an older build.
+pub fn program(folder: &Path) -> Option<String> {
+    let name = fs::read_to_string(folder.join(WHOLE)).ok()?;
+    let name = name.trim();
+    (!name.is_empty()).then(|| name.to_owned())
 }
 
 fn made(folder: &Path) -> Option<SystemTime> {

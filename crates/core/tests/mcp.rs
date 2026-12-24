@@ -31,6 +31,7 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::http::HeaderValue;
 
 use crate::tools::Server;
+use feresa_testing::pause;
 
 const LABELS: [&str; 2] = ["bug", "priority: medium"];
 const TIMEOUT: Duration = Duration::from_secs(60);
@@ -819,13 +820,19 @@ async fn a_browser_tool_is_answered_by_the_window_with_the_browser() {
     assert!(is_error && text.contains("Wrong arguments"), "{text}");
 
     let serve = json!({"id": 2, "method": BrowserServe::NAME, "params": {}});
-    let mut ws = window(&running, &[serve]).await;
     let call = json!({"name": "browser_act", "arguments": click});
     let asking = tokio::spawn(async move {
         let reply = server.request("tools/call", call.clone()).await;
         let cut_off = server.request("tools/call", call).await;
         (reply, cut_off)
     });
+    // An update keeps the window for a moment, which the call waits out.
+    pause(
+        Duration::from_millis(300),
+        "the call may as well come after the window",
+    )
+    .await;
+    let mut ws = window(&running, &[serve]).await;
     let asked = next(&mut ws).await;
     assert_eq!(asked["event"], OnBrowserAsked::NAME);
     assert_eq!(asked["data"]["thread_id"], thread.0);
