@@ -800,8 +800,11 @@ impl Mapper {
         let role = match name.as_str() {
             "AskUserQuestion" => Role::Question,
             "ExitPlanMode" => Role::Plan,
-            "TaskCreate" | "TaskUpdate" | "TaskGet" | "TaskList" | "TodoWrite" | "TodoRead"
-            | PROGRESS_TOOL => Role::Todo,
+            "TaskCreate" | "TaskUpdate" | "TaskGet" | "TaskList" | "TodoWrite" | "TodoRead" => {
+                Role::Todo
+            }
+            // The owner follows the main agent's; a subagent has the tool too.
+            PROGRESS_TOOL if parent.is_none() => Role::Todo,
             "Agent" | "Task" => Role::Subagent,
             DRAFT_TOOL => Role::Draft,
             BATCH_TOOL => Role::Batch,
@@ -2313,6 +2316,7 @@ fn describe(name: &str, input: &Value) -> (ToolKind, String, Option<String>) {
         POST_TOOL => (ToolKind::Mcp, "Posted issue".into(), None),
         MOVE_TOOL => (ToolKind::Mcp, "Move this session".into(), field("device")),
         GUIDE_TOOL => (ToolKind::Mcp, "Read Feresa's guide".into(), field("topic")),
+        PROGRESS_TOOL => (ToolKind::Mcp, "Set its steps".into(), None),
         PROGRAMS_TOOL => (ToolKind::Mcp, "Looked at what runs".into(), None),
         STOP_PROGRAM_TOOL => (ToolKind::Mcp, "Stop a program".into(), field("program")),
         PHONE_LOG_TOOL => (ToolKind::Mcp, "Read the iPhone's log".into(), field("text")),
@@ -3224,6 +3228,24 @@ mod tests {
                 _ => None,
             })
             .unwrap_or_else(|| panic!("no item {id} in {effects:?}"))
+    }
+
+    #[test]
+    fn a_subagents_steps_leave_the_owners_list_alone() {
+        let steps = serde_json::json!({"steps": ["Its", "own", "work"], "current": 1});
+        let of_agent = |line: String| {
+            let by_main = r#""parent_tool_use_id":null"#;
+            assert!(line.contains(by_main), "{line}");
+            line.replace(by_main, r#""parent_tool_use_id":"agent""#)
+        };
+        let mut mapper = in_a_turn(&[]);
+        let agent = serde_json::json!({"description": "Look", "prompt": "Look"});
+        mapper.line(&tool_use_line("agent", "Agent", agent), 1);
+        let mut effects = mapper.line(&of_agent(tool_use_line("a", PROGRESS_TOOL, steps)), 2);
+        effects.extend(mapper.line(&of_agent(tool_result_line("a", "Shown.", false)), 3));
+        let is_list = |it: &Effect| matches!(it, Effect::Event(ThreadEvent::Upsert { item }) if item.id.0 == "t-todo");
+        assert!(!effects.iter().any(is_list), "{effects:?}");
+        assert!(matches!(last_body(&effects, "a"), ItemBody::ToolStep(_)));
     }
 
     #[test]
