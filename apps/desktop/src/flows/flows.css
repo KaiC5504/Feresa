@@ -12,6 +12,13 @@
   box-shadow: var(--sh-focal);
 }
 
+/* A set to pick from can be a project's hundred labels. */
+.menu-many {
+  max-height: min(400px, calc(100vh - 16px));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
 .menu-item {
   display: flex;
   align-items: center;

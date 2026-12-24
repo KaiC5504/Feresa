@@ -1564,6 +1564,7 @@ impl ThreadTask {
             } else {
                 None
             },
+            rules: Some(crate::mcp::RULES.into()),
             temp: if self.kind == AgentKind::Claude {
                 made::open_temp(&self.core, &self.session_id).await
             } else {

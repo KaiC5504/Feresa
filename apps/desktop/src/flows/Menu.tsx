@@ -63,6 +63,7 @@ export function Menu(props: { at: Point; label: string; entries: MenuEntry[]; ma
     <div
       ref={list}
       class="menu"
+      classList={{ "menu-many": props.many === true }}
       role="menu"
       aria-label={props.label}
       style={{ left: `${props.at.x}px`, top: `${props.at.y}px` }}

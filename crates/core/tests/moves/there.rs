@@ -261,6 +261,10 @@ async fn claude_goes_on_there_with_what_it_was_given() {
     .await;
     assert_eq!(messages(&items), ["hello", &text]);
     assert_eq!(lab.told(&lab.laptop, &chat).await, ["hello", &text]);
+    let last_rules = |agents: &Starting| agents.rules.lock().unwrap().last().cloned();
+    let rules = last_rules(&lab.laptop_agents).flatten();
+    assert!(rules.is_some(), "the chat got no rules there");
+    assert_eq!(last_rules(&lab.pc_agents).flatten(), rules);
 
     let (_, items) = stored(&lab.laptop, &other).await;
     assert_eq!(messages(&items), ["hello"]);

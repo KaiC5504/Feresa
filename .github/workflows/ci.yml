@@ -189,7 +189,7 @@ jobs:
       - *restored
       - name: Clippy
         shell: cmd
-        run: node tools/ci/sources.mjs restore && cargo clippy --locked ${{ matrix.packages }} --all-targets -- -D warnings
+        run: node tools/ci/sources.mjs restore && node tools/ci/cargo.mjs clippy --locked ${{ matrix.packages }} --all-targets -- -D warnings
 
   web:
     name: web (${{ matrix.part }})

@@ -72,6 +72,8 @@ pub struct Starting {
     /// How long it takes, or `NEVER`.
     pub after_ms: AtomicU64,
     pub count: AtomicUsize,
+    /// The rules each was started with, in order.
+    pub rules: Mutex<Vec<Option<String>>>,
 }
 
 pub const NEVER: u64 = u64::MAX;
@@ -87,6 +89,7 @@ impl AgentDriver for Slow {
             mcp.command = env!("CARGO_BIN_EXE_feresa-core").into();
         }
         self.starting.count.fetch_add(1, Ordering::SeqCst);
+        self.starting.rules.lock().unwrap().push(spec.rules.clone());
         let after_ms = self.starting.after_ms.load(Ordering::SeqCst);
         let starting = self.claude.start(spec, id);
         Box::pin(async move {

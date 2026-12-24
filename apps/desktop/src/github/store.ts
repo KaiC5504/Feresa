@@ -21,7 +21,8 @@ const STARTING_ALREADY = "Another start in this project is still under way.";
 /** Something asked of the core; `value` stays from the last answer while it is asked again or fails. */
 export type Load<T> = { state: "loading" | "ready" | "failed"; value?: T; message?: string };
 
-export type ListFilter = { closed: boolean; query: string };
+/** `labels` are names of the project's labels; an item shows only when it has every one of them. */
+export type ListFilter = { closed: boolean; query: string; labels: string[] };
 
 export type List = {
   state: "loading" | "ready" | "failed";
@@ -135,7 +136,10 @@ function cache<T>() {
 }
 
 const listKey = (projectId: string, kind: GithubKind, filter: ListFilter) =>
-  `${projectId}\n${kind}\n${filter.closed}\n${filter.query}`;
+  [projectId, kind, filter.closed, filter.query, ...filter.labels].join("\n");
+/** The filter's labels and words as one GitHub search. */
+const searchOf = (filter: ListFilter) =>
+  [...filter.labels.map((name) => `label:"${name}"`), filter.query.trim()].join(" ").trim();
 const pairKey = (projectId: string, kind: GithubKind) => `${projectId}\n${kind}`;
 const itemKey = (projectId: string, number: number) => `${projectId}\n${number}`;
 
@@ -183,14 +187,14 @@ export function createGithubStore(conn: Connection) {
     setLists((now) => ({ ...now, [key]: change(now[key]) }));
 
   const filter = (projectId: string, kind: GithubKind): ListFilter =>
-    filters()[pairKey(projectId, kind)] ?? { closed: false, query: "" };
+    filters()[pairKey(projectId, kind)] ?? { closed: false, query: "", labels: [] };
 
   function askList(projectId: string, kind: GithubKind, cursor?: string) {
     const f = filter(projectId, kind);
     const key = listKey(projectId, kind, f);
     const mine = (listAsks.get(key) ?? 0) + 1;
     listAsks.set(key, mine);
-    const params = { project_id: projectId, kind, closed: f.closed, query: f.query.trim(), ...(cursor === undefined ? {} : { cursor }) };
+    const params = { project_id: projectId, kind, closed: f.closed, query: searchOf(f), ...(cursor === undefined ? {} : { cursor }) };
     if (cursor === undefined)
       setList(key, (now) => ({ items: [], total: 0, ...now, state: "loading", more: undefined, known: now?.state === "ready" || now?.known === true }));
     else setList(key, (now) => ({ items: [], total: 0, state: "ready", ...now, more: { state: "loading" } }));

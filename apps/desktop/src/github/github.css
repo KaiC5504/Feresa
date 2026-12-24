@@ -152,6 +152,7 @@
 .gh-tools {
   display: flex;
   flex: none;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
   padding: 0 20px 10px;
@@ -162,7 +163,7 @@
   flex: 1;
   align-items: center;
   gap: 8px;
-  min-width: 0;
+  min-width: 220px;
   height: 32px;
   padding: 0 12px;
   border: 1px solid var(--line);
@@ -186,6 +187,90 @@
 
 .gh-search input::placeholder {
   color: var(--text-3);
+}
+
+.gh-filter {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: 13px;
+}
+
+.gh-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: var(--r-pill);
+  background: var(--text-3);
+}
+
+.gh-filter-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  max-width: 220px;
+  height: var(--chip-h);
+  padding: 0 5px 0 12px;
+  border: 1px solid var(--line-2);
+  border-radius: var(--r-pill);
+  background: var(--surface);
+}
+
+.gh-filter-label > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.gh-filter-label button {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border-radius: var(--r-pill);
+  color: var(--text-3);
+}
+
+.gh-filter-label button:hover {
+  background: var(--tone);
+  color: var(--text);
+}
+
+.gh-filter-label .icon {
+  width: 12px;
+  height: 12px;
+}
+
+.gh-filter-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: var(--chip-h);
+  padding: 0 10px;
+  border-radius: var(--r-pill);
+  color: var(--text-3);
+}
+
+.gh-filter-button:hover:enabled,
+.gh-filter-button[aria-expanded="true"] {
+  background: var(--tone);
+  color: var(--text);
+}
+
+.gh-filter-button:disabled {
+  opacity: 0.5;
+}
+
+.gh-filter-button .icon {
+  width: 14px;
+  height: 14px;
+}
+
+.gh-filter-problem {
+  flex-basis: 100%;
 }
 
 .gh-states {

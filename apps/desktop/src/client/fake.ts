@@ -788,12 +788,17 @@ export function createFakeConnection(seed: {
     "github.meta": () => github.meta ?? { labels: [], assignees: [], default_branch: "main", viewer: viewer() },
     "github.list": ({ kind, closed, query, cursor, cached }) => {
       if (cached) return keptOr(cursor === undefined && query === "" && !closed ? github.kept?.pages?.[kind] : undefined);
+      const labels = [...query.matchAll(/label:(?:"([^"]*)"|(\S+))/g)].map((m) => m[1] ?? m[2]);
       const words = query
+        .replaceAll(/\w+:"[^"]*"/g, "")
         .toLowerCase()
         .split(/\s+/)
         .filter((w) => w !== "" && !w.includes(":"));
       const matching = pages[kind].filter(
-        (s) => (s.state === "open") !== closed && words.every((w) => s.title.toLowerCase().includes(w)),
+        (s) =>
+          (s.state === "open") !== closed &&
+          words.every((w) => s.title.toLowerCase().includes(w)) &&
+          labels.every((name) => s.labels.some((label) => label.name === name)),
       );
       const from = cursor === undefined ? 0 : Number(cursor);
       const next = from + PAGE;

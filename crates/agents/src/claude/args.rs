@@ -58,6 +58,7 @@ pub fn args(spec: &ThreadStart) -> io::Result<Vec<OsString>> {
     flag("--model", &spec.model);
     flag("--effort", &spec.effort);
     flag("--resume", &spec.resume);
+    flag("--append-system-prompt", &spec.rules);
     // Without it thinking streams as token counts with no text.
     args.push("--thinking-display".into());
     args.push("summarized".into());
@@ -214,6 +215,19 @@ mod tests {
         let plain = strings(&ThreadStart::default());
         assert_eq!(args[..plain.len()], plain[..]);
         assert_eq!(args.len(), plain.len() + 18);
+    }
+
+    #[test]
+    fn rules_are_added_to_claude_codes_own_prompt() {
+        let rules = "The owner's rules:\n- Say \"why\", in plain words.";
+        let args = strings(&ThreadStart {
+            rules: Some(rules.into()),
+            ..ThreadStart::default()
+        });
+        let at = args.iter().position(|a| a == "--append-system-prompt");
+        assert_eq!(args[at.unwrap() + 1], rules);
+        let others = strings(&ThreadStart::default());
+        assert!(!others.iter().any(|a| a.contains("system-prompt")));
     }
 
     #[test]
