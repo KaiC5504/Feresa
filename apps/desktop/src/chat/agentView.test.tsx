@@ -81,6 +81,30 @@ describe("an agent's tab", () => {
     expect(view.conn.calls.filter((c) => c.method === "thread.open")).toHaveLength(1);
   });
 
+  it("a_question_in_the_chat_under_an_agent_takes_no_keys", async () => {
+    const [shown, setShown] = createSignal<string | undefined>("a");
+    const option = (label: string) => ({ label, description: "" });
+    const prompts = [{ header: "Where", question: "Where?", multi_select: false, options: [option("Above"), option("Below")] }];
+    const view = renderChat({
+      agent: shown,
+      items: [agent("running"), makeItem("q", { type: "question", state: "pending", prompts })],
+    });
+    await settle();
+    const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+    const answers = () => view.conn.calls.filter((c) => c.method === "thread.answer_question").length;
+    // Past the moment in which keys still count as typed in the message box.
+    await pause(500);
+    (document.activeElement as HTMLElement | null)?.blur();
+    fireEvent.keyDown(document.body, { key: "1" });
+    await pause(1000);
+    expect(answers()).toBe(0);
+
+    setShown();
+    fireEvent.keyDown(document.body, { key: "1" });
+    await pause(1000);
+    expect(answers()).toBe(1);
+  });
+
   it("an_agent_before_the_loaded_items_is_fetched_with_all_its_work", async () => {
     const later = Array.from({ length: 640 }, (_, i) => makeItem(`u${i}`, { type: "assistant_text", text: `Later ${i}`, streaming: false }));
     const view = renderChat({ agent: () => "a", items: [agent("done"), step("s1"), text("t1", "All of it."), ...later] });
@@ -121,5 +145,31 @@ describe("an agent's tab", () => {
     expect(tabs()).toEqual(["Claude Code true"]);
     expect(view.queryByRole("region", { name: "Agent" })).toBeNull();
     expect(conn.calls.filter((c) => c.method === "thread.open")).toHaveLength(1);
+  });
+
+  it("goes_on_live_once_its_chats_tab_is_closed", async () => {
+    localStorage.setItem("feresa.session", "snooze");
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: 1400 });
+    const conn = createFakeConnection(structuredClone(fixtures));
+    const view = render(() => (
+      <ConnectionContext.Provider value={conn}>
+        <App />
+      </ConnectionContext.Provider>
+    ));
+    const card = await view.findByRole("region", { name: "Running" });
+    fireEvent.click(within(card).getByRole("button", { name: /^Review the change/ }));
+    fireEvent.click(view.getByRole("tab", { name: /Claude Code/ }));
+    await settle();
+    fireEvent.click(view.getByRole("button", { name: "Close Claude Code" }));
+    await settle();
+    const body: Item["body"] = { type: "assistant_text", text: "Still going.", streaming: false };
+    const item = makeItem("late", body, { parent_id: "call-review" });
+    conn.emit("thread.event", { thread_id: "snooze-claude", seq: 1, event: { type: "upsert", item } });
+    await settle();
+    within(view.getByRole("region", { name: "Agent" })).getByText("Still going.");
+
+    fireEvent.click(view.getByRole("button", { name: "Close Review the change" }));
+    await settle();
+    expect(conn.subscribed.has("snooze-claude")).toBe(false);
   });
 });

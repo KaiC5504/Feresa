@@ -494,7 +494,8 @@ export function App(props: {
     if (state.lists().state === "loading") return false;
     if (page() !== undefined || state.selectedSession() === undefined || isArriving(state.selectedSession())) return true;
     if (state.tabsLoading()?.state !== "ready") return state.tabsLoading()?.state === "failed";
-    return state.frontTab()?.kind !== "chat" || chatStore()?.phase() === "ready" || chatStore()?.phase() === "failed";
+    const front = state.frontTab()?.kind;
+    return (front !== "chat" && front !== "agent") || chatStore()?.phase() === "ready" || chatStore()?.phase() === "failed";
   };
   // What leaves another device for this one needs this one only once it arrives.
   const mine = (move: Move) => move.arriving !== undefined || hub.deviceOf(move.session_id) === undefined;
@@ -1222,7 +1223,8 @@ export function App(props: {
                             store={store}
                             shownAgent={shownAgent()?.id}
                             onOpenAgent={(id, name) => {
-                              const thread = store.thread()?.id;
+                              // The card shows from what was remembered, a moment before the chat is loaded.
+                              const thread = store.thread()?.id ?? shownChat();
                               if (thread !== undefined) state.openAgent(thread, id, name);
                             }}
                           />

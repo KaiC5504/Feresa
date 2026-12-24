@@ -1482,10 +1482,13 @@ export function createAppState(
             : undefined;
       const back = sameTab(tab, front) ? tabs.find((t) => tabKey(t) === after) : undefined;
       const before = tabs[tabs.findIndex((t) => sameTab(t, tab)) - 1];
-      tabMemory.hide(sessionId, tab, back ?? nextFront(tabs, tab, front), before);
+      const next = back ?? nextFront(tabs, tab, front);
+      tabMemory.hide(sessionId, tab, next, before);
       // Closing a chat's tab only stops this window following its events, and closing a terminal
       // that is already gone changes nothing, so a failure leaves nothing for the owner to act on.
-      if (tab.kind === "chat") conn.request("thread.close", { thread_id: tab.id }).catch(() => {});
+      // An agent of the chat left in front still follows them, and stops that itself as it goes.
+      const followed = next?.kind === "agent" && tab.kind === "chat" && next.thread === tab.id;
+      if (tab.kind === "chat" && !followed) conn.request("thread.close", { thread_id: tab.id }).catch(() => {});
       if (tab.kind === "terminal") {
         dropTerminal(tab.id);
         conn.request("terminal.close", { terminal_id: tab.id }).catch(() => {});
