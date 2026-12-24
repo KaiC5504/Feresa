@@ -5,6 +5,7 @@ import { type Connection, ConnectionContext } from "./client/connection";
 import { createFakeConnection } from "./client/fake";
 import { createWsConnection } from "./client/ws";
 import { createFakeDisk } from "./dev/fakeDisk";
+import { createFakeUpdates } from "./dev/fakeUpdates";
 import { fixtures, startPicks } from "./dev/fixtures";
 import { pick } from "./picker/request";
 import { detectHost } from "./shell/host";
@@ -21,11 +22,12 @@ const host = detectHost();
 const browser = host?.browser ?? createFakeBrowser();
 themeTooltips();
 applyStars(document.documentElement);
+const updates = host ?? createFakeUpdates();
 let connection: Connection;
 if (host === undefined) {
   const fake = createFakeConnection({ ...fixtures, ...startPicks });
   // The measured checks change what the fakes hold from the page, without mouse or keyboard.
-  Object.assign(window, { feresaFake: fake, feresaPick: pick, feresaBrowser: browser });
+  Object.assign(window, { feresaFake: fake, feresaPick: pick, feresaBrowser: browser, feresaUpdates: updates });
   connection = fake;
 } else {
   connection = createWsConnection(() => host.coreEndpoint(), "desktop");
@@ -41,7 +43,7 @@ const app = () => (
       pickFolder={pickFolder}
       disk={disk}
       shell={host}
-      updates={host}
+      updates={updates}
       browser={browser}
       simulators={host?.simulators}
     />
