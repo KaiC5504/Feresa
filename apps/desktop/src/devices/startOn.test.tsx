@@ -123,6 +123,19 @@ describe("a new session", () => {
     expect(called(laptop, "session.create_from_own")[0]?.params).toEqual({ project_id: "laptop-feresa" });
   });
 
+  it("keeps the pick while the laptop's sessions change", async () => {
+    const { laptop } = await startPage({ ownWork: { feresa: work(1) } });
+    await pick("Device", "Laptop");
+    await vi.waitFor(() => expect(chip("Starts from")).not.toBeNull());
+    await pick("Starts from", "This PC: 1 commit");
+    const asked = called(laptop, "project.own_work").length;
+    const [some] = (await laptop.request("session.list", {})) as [Session];
+    laptop.emit("session.changed", { ...some, title: "Another title" });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(chip("Starts from")?.textContent).toContain("This PC: 1 commit");
+    expect(called(laptop, "project.own_work")).toHaveLength(asked);
+  });
+
   it("takes this device's copy along by moving there before its first message", async () => {
     const { conn, laptop } = await startPage({ ownWork: { feresa: work(2, 3) } });
     await pick("Device", "Laptop");
@@ -140,6 +153,9 @@ describe("a new session", () => {
     await vi.waitFor(() => expect(called(laptop, "thread.create")).toHaveLength(1));
     expect(called(laptop, "thread.create")[0]?.params).toMatchObject({ session_id });
     expect(called(conn, "thread.create")).toEqual([]);
+    // What is left of it here goes, and the laptop's stays.
+    await vi.waitFor(() => expect(called(conn, "session.delete")[0]?.params).toEqual({ session_id, delete_branch: true }));
+    expect(called(laptop, "session.delete")).toEqual([]);
   });
 
   it("sends a missing project only after the owner agreed, to the folder shown", async () => {

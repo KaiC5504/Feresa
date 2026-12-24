@@ -63,6 +63,12 @@ const snapshotOf = (thread: Thread): ThreadSnapshot => ({
   meta: { models: [], efforts: [], modes: [], slash_commands: [], rate_limits: [], mcp_servers: [] },
 });
 
+/** What a new session on it finds on this device: work GitHub does not have, and a project only this one has. */
+export const besideAfar: Pick<Seed, "ownWork" | "projectChecks"> = {
+  ownWork: { feresa: { has_remote: true, commits: 2, files: 3 } },
+  projectChecks: { lockbox: { missing_project: { bytes: 120_000_000, folder: "C:\\Work\\Lockbox" } } },
+};
+
 /** Another device's core. */
 export function createFakeAfar(seed: Partial<Seed> = {}): FakeAfar {
   const sessions = seed.sessions ?? [

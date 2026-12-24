@@ -1,5 +1,10 @@
 //! A window that works with the sessions of another device, over the link between their cores.
 
+#![allow(
+    clippy::disallowed_methods,
+    reason = "git in a test needs no job of its own"
+)]
+
 #[path = "common/pair.rs"]
 mod pair;
 #[path = "common/played.rs"]

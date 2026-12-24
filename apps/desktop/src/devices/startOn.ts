@@ -97,6 +97,20 @@ function onceThere(hub: Hub, local: Connection, sessionId: string, deviceId: str
   return { there, stop };
 }
 
+/** Takes away what is left here of a session that was made only to move: it never had a chat, and all of it is there. */
+function clearHere(local: Connection, sessionId: string) {
+  const clear = () =>
+    local.request("session.delete", { session_id: sessionId, delete_branch: true }).then(
+      () => off(),
+      // Refused until the move is over on this side too.
+      () => {},
+    );
+  const off = local.on("move.changed", ({ session_id, phase }) => {
+    if (session_id === sessionId && phase.type === "done") void clear();
+  });
+  void clear();
+}
+
 /** Makes a session on another device, and answers once it is there. */
 export async function makeOn(
   hub: Hub,
@@ -143,5 +157,6 @@ export async function makeOn(
     await local.request("session.delete", { session_id: session.id, delete_branch: true }).catch(() => {});
     throw error;
   }
+  clearHere(local, session.id);
   return { session, conn };
 }

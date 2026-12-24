@@ -159,8 +159,11 @@ export function StartPage(props: {
   const [folder, setFolder] = createSignal("");
   const [agreed, setAgreed] = createSignal(false);
   const folderId = createUniqueId();
+  // The device is told of anew with every change of its sessions, which must not undo the picks.
+  const reached = createMemo(() => device()?.id);
+  const away = createMemo(() => device()?.away);
   createEffect(
-    on([() => device()?.id, () => device()?.away], ([id, away]) => {
+    on([reached, away], ([id, away]) => {
       setLook();
       setUnanswered();
       setPicked();

@@ -4,7 +4,7 @@ import { createFakeBrowser } from "./browser/fake";
 import { type Connection, ConnectionContext } from "./client/connection";
 import { createFakeConnection } from "./client/fake";
 import { createWsConnection } from "./client/ws";
-import { createFakeAfar } from "./dev/afar";
+import { besideAfar, createFakeAfar } from "./dev/afar";
 import { createFakeDisk } from "./dev/fakeDisk";
 import { fixtures, startPicks } from "./dev/fixtures";
 import type { Dial } from "./devices/hub";
@@ -26,12 +26,13 @@ applyStars(document.documentElement);
 let connection: Connection;
 let dial: Dial | undefined;
 if (host === undefined) {
-  const fake = createFakeConnection({ ...fixtures, ...startPicks });
+  const afar = new URLSearchParams(location.search).has("afar");
+  const fake = createFakeConnection({ ...fixtures, ...startPicks, ...(afar ? besideAfar : {}) });
   // The measured checks change what the fakes hold from the page, without mouse or keyboard.
   Object.assign(window, { feresaFake: fake, feresaPick: pick, feresaBrowser: browser });
   connection = fake;
-  if (new URLSearchParams(location.search).has("afar")) {
-    const laptop = createFakeAfar();
+  if (afar) {
+    const laptop = createFakeAfar({ ownWork: { "laptop-feresa": { has_remote: true, commits: 1, files: 0 } } });
     Object.assign(window, { feresaLaptop: laptop });
     dial = () => laptop;
   }
