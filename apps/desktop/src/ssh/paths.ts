@@ -11,7 +11,7 @@ export const isWithin = (path: string, folder: string) => path === folder || pat
 /** The folders from `root` down to `path`, both included; `path` has to be within it. */
 export function between(root: string, path: string): string[] {
   const all = [path];
-  while (all[0] !== root) all.unshift(parentOf(all[0]!));
+  while (all[0] !== root && all[0] !== "/") all.unshift(parentOf(all[0]!));
   return all;
 }
 
@@ -23,10 +23,11 @@ export function shortPath(path: string, home: string | undefined): string {
 
 /**
  * The path as one word of a shell's command. Undefined with a control character in it, which a
- * terminal would take as a key: a file's name may not press Enter.
+ * terminal would take as a key: a file's name may not press Enter. Backslashes stand outside the
+ * quotes, as fish reads them inside.
  */
 export function shellWord(path: string): string | undefined {
   if (/[\u0000-\u001f\u007f-\u009f]/.test(path)) return undefined;
   if (/^[\w@%+=:,./-]+$/.test(path)) return path;
-  return `'${path.replaceAll("'", "'\\''")}'`;
+  return `'${path.replace(/['\\]/g, (c) => `'\\${c}'`)}'`;
 }

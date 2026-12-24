@@ -172,9 +172,10 @@ export interface AppState {
   markRead(threadId: string): void;
   selectSession(sessionId: string): void;
   selectProject(projectId: string): void;
-  /** On an SSH host when one is named; it takes the place of the tab the host was picked in. */
+  /** On an SSH host when one is named, which has a tab from the start. */
   openTerminal(sessionId: string, host?: string): Promise<void>;
-  openHosts(sessionId: string): void;
+  /** The host of a tab that is still on the way to it. */
+  hostOnTheWay(id: string): string | undefined;
   openDiff(sessionId: string, path: string): void;
   /** `behind` leaves the front as it is. */
   openSimulator(sessionId: string, opts?: { behind?: boolean }): void;
@@ -363,6 +364,8 @@ export function createAppState(
   const threads = createThreads();
   const tabMemory = createTabMemory();
   const [terminals, setTerminals] = createSignal<Record<string, Terminal[]>>({});
+  const [onTheWay, setOnTheWay] = createSignal<{ id: string; sessionId: string; host: string }[]>([]);
+  let hostsAsked = 0;
   const terminalsOf = (sessionId: string) => terminals()[sessionId] ?? [];
   const journal = { projects: createJournal(), sessions: createJournal(), threads: createJournal() };
   const [lists, setLists] = createSignal<Loading>({ state: "loading" });
@@ -642,15 +645,17 @@ export function createAppState(
     });
   }
 
-  const tabsOf = (sessionId: string) =>
-    orderTabs(sessionId, threads.list(sessionId), terminalsOf(sessionId), tabMemory.entry(sessionId));
+  const tabsOf = (sessionId: string): TabRef[] => [
+    ...orderTabs(sessionId, threads.list(sessionId), terminalsOf(sessionId), tabMemory.entry(sessionId)),
+    ...onTheWay().filter((one) => one.sessionId === sessionId).map(({ id }): TabRef => ({ kind: "host", id })),
+  ];
   const frontOf = (sessionId: string): TabRef | undefined => {
     const tabs = tabsOf(sessionId);
     const wanted = tabMemory.entry(sessionId)?.front;
     const front = tabs.find((t) => wanted !== undefined && sameTab(t, parseKey(wanted)));
     if (front !== undefined) return front;
-    // Pages, the simulator and the hosts are known before the chats are: until those are in, one would load in place of the chat in front.
-    return threads.status(sessionId)?.state === "ready" ? tabs[0] : tabs.find((t) => t.kind !== "page" && t.kind !== "simulator" && t.kind !== "hosts");
+    // Pages and the simulator are known before the chats are: until those are in, one would load in place of the chat in front.
+    return threads.status(sessionId)?.state === "ready" ? tabs[0] : tabs.find((t) => t.kind !== "page" && t.kind !== "simulator");
   };
   const closedOf = (sessionId: string) => {
     const closed = new Set(tabMemory.entry(sessionId)?.closed ?? []);
@@ -665,7 +670,8 @@ export function createAppState(
     if (tab.kind === "chat") return threads.find(tab.id)?.session_id;
     if (tab.kind === "terminal") return findTerminal(tab.id)?.session_id;
     if (tab.kind === "page") return tabMemory.page(tab.id)?.sessionId;
-    if (tab.kind === "simulator" || tab.kind === "hosts") return tab.id;
+    if (tab.kind === "simulator") return tab.id;
+    if (tab.kind === "host") return onTheWay().find((one) => one.id === tab.id)?.sessionId;
     return selectedSessionId();
   };
   function findTerminal(terminalId: string) {
@@ -674,6 +680,34 @@ export function createAppState(
       if (hit !== undefined) return hit;
     }
     return undefined;
+  }
+
+  async function openOnHost(sessionId: string, host: string) {
+    const tab: TabRef = { kind: "host", id: `${++hostsAsked}` };
+    /** False when the owner closed the tab meanwhile. */
+    const arrive = (terminal?: Terminal) =>
+      batch(() => {
+        const tabs = tabsOf(sessionId);
+        if (!tabs.some((t) => sameTab(t, tab))) return false;
+        const front = frontOf(sessionId);
+        if (terminal !== undefined) upsertTerminal(terminal);
+        if (sameTab(front, tab))
+          tabMemory.setFront(sessionId, terminal === undefined ? nextFront(tabs, tab, front) : { kind: "terminal", id: terminal.id });
+        setOnTheWay((all) => all.filter((one) => one.id !== tab.id));
+        return true;
+      });
+    batch(() => {
+      setOnTheWay((all) => [...all, { id: tab.id, sessionId, host }]);
+      tabMemory.show(sessionId, tab);
+    });
+    try {
+      const terminal = await conn.request("terminal.create", { session_id: sessionId, host });
+      if (arrive(terminal)) return;
+      dropTerminal(terminal.id);
+      conn.request("terminal.close", { terminal_id: terminal.id }).catch(() => {});
+    } catch (error) {
+      if (arrive()) throw error;
+    }
   }
 
   type Fields = Record<string, unknown>;
@@ -1413,24 +1447,13 @@ export function createAppState(
 
     async openTerminal(sessionId, host) {
       if (standInSessions.has(sessionId)) return;
-      const terminal = await conn.request("terminal.create", { session_id: sessionId, ...(host === undefined ? {} : { host }) });
-      const ref: TabRef = { kind: "terminal", id: terminal.id };
-      batch(() => {
-        upsertTerminal(terminal);
-        const picker: TabRef = { kind: "hosts", id: sessionId };
-        // Whoever went on to another tab while the host was reached stays there.
-        const stays = host !== undefined && !sameTab(frontOf(sessionId), picker);
-        const front = frontOf(sessionId);
-        tabMemory.show(sessionId, ref);
-        if (host === undefined) return;
-        const tabs = tabsOf(sessionId);
-        tabMemory.hide(sessionId, picker, stays ? front : ref, tabs[tabs.findIndex((t) => sameTab(t, picker)) - 1]);
-      });
+      if (host !== undefined) return openOnHost(sessionId, host);
+      const terminal = await conn.request("terminal.create", { session_id: sessionId });
+      upsertTerminal(terminal);
+      tabMemory.show(sessionId, { kind: "terminal", id: terminal.id });
     },
 
-    openHosts(sessionId) {
-      if (!standInSessions.has(sessionId)) tabMemory.show(sessionId, { kind: "hosts", id: sessionId });
-    },
+    hostOnTheWay: (id) => onTheWay().find((one) => one.id === id)?.host,
 
     openDiff(sessionId, path) {
       tabMemory.show(sessionId, { kind: "diff", path });
@@ -1482,6 +1505,7 @@ export function createAppState(
       // Closing a chat's tab only stops this window following its events, and closing a terminal
       // that is already gone changes nothing, so a failure leaves nothing for the owner to act on.
       if (tab.kind === "chat") conn.request("thread.close", { thread_id: tab.id }).catch(() => {});
+      if (tab.kind === "host") setOnTheWay((all) => all.filter((one) => one.id !== tab.id));
       if (tab.kind === "terminal") {
         dropTerminal(tab.id);
         conn.request("terminal.close", { terminal_id: tab.id }).catch(() => {});

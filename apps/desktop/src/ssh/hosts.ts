@@ -1,4 +1,4 @@
-import { createSignal, onCleanup } from "solid-js";
+import { createEffect, createSignal, on, onCleanup } from "solid-js";
 import type { Connection } from "../client/connection";
 import type { SshTransfer } from "../protocol/SshTransfer";
 import { createHostTree, type HostTree } from "./tree";
@@ -19,7 +19,7 @@ function readUsed(): Record<string, number> {
 
 /** What the window knows of the SSH hosts, whichever tab is in front. */
 export function createHosts(conn: Connection) {
-  const [names, setNames] = createSignal<string[]>();
+  const [names, setNames] = createSignal<string[]>([]);
   const [used, setUsed] = createSignal(readUsed());
   const [transfers, setTransfers] = createSignal<SshTransfer[]>([]);
   /** By terminal, so a tab comes back the way it was left. */
@@ -57,21 +57,31 @@ export function createHosts(conn: Connection) {
     for (const timer of timers) clearTimeout(timer);
     for (const tree of trees.values()) tree.dispose();
   });
-  // Those a window before this one started.
-  void conn.request("ssh.transfers", {}).then(
-    (all) => all.forEach(take),
-    () => {},
+  const look = () => void conn.request("ssh.hosts", {}).then(setNames, () => {});
+  /** Those under way, also from before this window or this connection. */
+  async function catchUp() {
+    const before = transfers();
+    const all = await conn.request("ssh.transfers", {});
+    all.forEach(take);
+    const ended = (one: SshTransfer) => one.state === "running" && before.includes(one) && !all.some(({ id }) => id === one.id);
+    setTransfers((now) => now.filter((one) => !ended(one)));
+  }
+  createEffect(
+    on(conn.state, (state) => {
+      if (state !== "open") return;
+      look();
+      catchUp().catch(() => {});
+    }),
   );
+  // Back from the editor that may have changed the settings.
+  window.addEventListener("focus", look);
+  onCleanup(() => window.removeEventListener("focus", look));
 
   return {
-    /** The ones used last first, then as the settings have them; undefined until they are read. */
+    /** The ones used last first, then as the settings have them. */
     names: () => {
       const at = used();
-      return names()?.toSorted((a, b) => (at[b] ?? 0) - (at[a] ?? 0));
-    },
-    usedAt: (host: string): number | undefined => used()[host],
-    async look() {
-      setNames(await conn.request("ssh.hosts", {}));
+      return names().toSorted((a, b) => (at[b] ?? 0) - (at[a] ?? 0));
     },
     opened(host: string) {
       setUsed((all) => ({ ...all, [host]: Date.now() }));

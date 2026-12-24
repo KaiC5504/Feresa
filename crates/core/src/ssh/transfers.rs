@@ -89,11 +89,11 @@ pub(crate) async fn save(core: &Arc<Core>, host: &str, path: &str) -> Result<(),
         folder => folder,
     };
     let mut job = Job::new(core, host, name, folder, SshWay::Save, attrs.size);
-    let part =
-        core.config
-            .ssh
-            .downloads
-            .join(format!("{}.{}.part", local_name(name), job.transfer.id));
+    let part = core
+        .config
+        .ssh
+        .downloads
+        .join(format!("feresa-{}.part", job.transfer.id));
     let path = path.to_owned();
     tokio::spawn(async move {
         let saved = save_to(&mut job, &path, &part).await;
@@ -127,6 +127,8 @@ async fn save_to(job: &mut Job, path: &str, part: &Path) -> Result<(), Ended> {
             break;
         }
     }
+    // `write_all` answers before the disk has, and `sync_all` does not tell what became of the last one.
+    local.flush().await.map_err(here)?;
     local.sync_all().await.map_err(here)?;
     drop(local);
     let to = free_name(part, &local_name(&job.transfer.name)).await?;
@@ -249,7 +251,7 @@ pub(crate) async fn send(core: &Arc<Core>, params: SshSendParams) -> Result<SshS
     }
     for ((path, name, size), there) in files.into_iter().zip(there) {
         let mut job = Job::new(core, &host, &name, &folder, SshWay::Send, Some(size));
-        let part = join(&folder, &format!(".{name}.{}.part", job.transfer.id));
+        let part = join(&folder, &format!(".feresa-{}.part", job.transfer.id));
         tokio::spawn(async move {
             let sent = send_to(&mut job, &path, &part, there).await;
             if sent.is_err() {
@@ -307,14 +309,33 @@ async fn send_to(
     job.asked(remote.close()).await?;
     let to = join(&job.transfer.folder, &job.transfer.name);
     match there {
-        None => job.asked(sftp.rename(part, &to)).await,
+        // Not stopped halfway: nobody could say then which of the two is there.
+        None => sftp
+            .rename(part, &to)
+            .await
+            .map_err(|failure| job.failed(failure)),
         Some(old) => {
+            let new = job.asked(sftp.stat(part)).await?;
+            if let Some(owner) = old.owner
+                && new.owner != Some(owner)
+                && let Err(failure) = job.or_stopped(sftp.set_owner(part, owner)).await?
+            {
+                return Err(match failure {
+                    Failure::Gone(_) => job.failed(failure),
+                    _ => Ended::Failed(format!(
+                        "{} belongs to someone else on {}, so it was left as it is.",
+                        job.transfer.name, job.transfer.host
+                    )),
+                });
+            }
             if let Some(mode) = old.mode {
                 job.asked(sftp.set_mode(part, mode)).await?;
             }
             // Through a link, so the file it leads to is replaced and not the link.
             let to = job.asked(sftp.real_path(&to)).await?;
-            job.asked(sftp.replace(part, &to)).await
+            sftp.replace(part, &to)
+                .await
+                .map_err(|failure| job.failed(failure))
         }
     }
 }

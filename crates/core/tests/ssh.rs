@@ -83,6 +83,23 @@ async fn all_ended(client: &mut Client) {
     }
 }
 
+/// Stops the one transfer there is, once part of its file has arrived.
+async fn stop_under_way(client: &mut Client) {
+    let id = loop {
+        let under_way = client.call::<SshTransfers>(Empty {}).await.unwrap();
+        assert_eq!(under_way.len(), 1);
+        if under_way[0].done > 0 {
+            break under_way[0].id.clone();
+        }
+        look_again().await;
+    };
+    client
+        .call::<SshTransferStop>(SshTransferParams { id })
+        .await
+        .unwrap();
+    all_ended(client).await;
+}
+
 fn names(folder: &Path) -> Vec<String> {
     let mut names: Vec<_> = fs::read_dir(folder)
         .unwrap()
@@ -283,20 +300,42 @@ async fn a_stopped_transfer_leaves_nothing_behind() {
     send(&mut client, &there(host.path()), &[&big], true)
         .await
         .unwrap();
-    let under_way = client.call::<SshTransfers>(Empty {}).await.unwrap();
-    assert_eq!(under_way.len(), 1);
-    client
-        .call::<SshTransferStop>(SshTransferParams {
-            id: under_way[0].id.clone(),
-        })
-        .await
-        .unwrap();
-    all_ended(&mut client).await;
+    stop_under_way(&mut client).await;
     assert_eq!(names(host.path()), ["big.bin"]);
     assert_eq!(
         fs::read_to_string(host.path().join("big.bin")).unwrap(),
         "the old one"
     );
+
+    save(&mut client, format!("{}/big.bin", there(here.path()))).await;
+    stop_under_way(&mut client).await;
+    assert!(names(&lab.dir.path().join("downloads")).is_empty());
+    lab.stop().await;
+}
+
+/// `cmd` greets and then waits, as a host does whose `.bashrc` prints something.
+#[tokio::test]
+async fn a_host_that_talks_as_it_signs_in_says_so() {
+    let lab = Lab::with(|config| {
+        config.ssh.file_server = Some(std::env::var_os("ComSpec").unwrap().into());
+    })
+    .await;
+    let mut client = lab.client().await;
+    // Twice, as the first may not leave the host held.
+    for _ in 0..2 {
+        let home = SshFolderParams {
+            host: HOST.into(),
+            path: None,
+        };
+        let refused = client.call::<SshFolderGet>(home).await.unwrap_err();
+        assert!(
+            refused
+                .message
+                .starts_with("vps writes something as it signs in"),
+            "{}",
+            refused.message
+        );
+    }
     lab.stop().await;
 }
 

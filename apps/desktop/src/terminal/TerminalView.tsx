@@ -126,8 +126,8 @@ export function TerminalView(props: {
       });
     }
     term.onData((data) => {
-      // An older bash does not say that a command starts.
-      if (data.includes("\r")) props.onShell?.("run");
+      // An older bash does not say that a command starts, and none that Ctrl+D ends it.
+      if (/[\r\u0004]/.test(data)) props.onShell?.("run");
       send(data);
     });
     props.ref?.({

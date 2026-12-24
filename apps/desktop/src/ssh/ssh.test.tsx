@@ -1,11 +1,11 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@solidjs/testing-library";
+import { createSignal } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ConnectionContext } from "../client/connection";
 import { createFakeConnection } from "../client/fake";
 import { fixtures } from "../dev/fixtures";
 import type { FileDrag } from "../shell/host";
 import { createHosts, type Hosts } from "./hosts";
-import { HostsTab } from "./HostsTab";
 import { HostTab } from "./HostTab";
 import { between, isWithin, shellWord, shortPath } from "./paths";
 
@@ -32,15 +32,16 @@ const attempt = async (_: string, act: () => Promise<void>) => act();
 function open() {
   const conn = createFakeConnection(fixtures);
   let hosts!: Hosts;
+  const [running, setRunning] = createSignal(true);
   const view = render(() => {
     hosts = createHosts(conn);
     return (
       <ConnectionContext.Provider value={conn}>
-        <HostTab terminalId="m1" host="vps" hosts={hosts} attempt={attempt} />
+        <HostTab terminalId="m1" host="vps" running={running()} hosts={hosts} attempt={attempt} />
       </ConnectionContext.Provider>
     );
   });
-  return { ...view, conn, hosts };
+  return { ...view, conn, hosts, setRunning };
 }
 
 const row = (name: string) => screen.findByRole("button", { name });
@@ -59,6 +60,7 @@ describe("a path", () => {
   it("becomes_one_word_of_a_command_or_none", () => {
     expect(shellWord("/home/me/apps")).toBe("/home/me/apps");
     expect(shellWord("/home/me/it's $(here)")).toBe("'/home/me/it'\\''s $(here)'");
+    expect(shellWord("/home/me/a\\'; b #")).toBe("'/home/me/a'\\\\''\\''; b #'");
     for (const key of ["\r", "\n", "\u001b", "\u0003", "\u0085"]) expect(shellWord(`/home/me/a${key}b`)).toBeUndefined();
   });
 
@@ -68,6 +70,7 @@ describe("a path", () => {
     expect(isWithin("/etc", "/")).toBe(true);
     expect(between("/", "/etc/nginx")).toEqual(["/", "/etc", "/etc/nginx"]);
     expect(between("/etc", "/etc")).toEqual(["/etc"]);
+    expect(between("/home/me/", "/home/me/apps")).toEqual(["/", "/home", "/home/me", "/home/me/apps"]);
     expect(shortPath("/home/me/apps", "/home/me")).toBe("~/apps");
     expect(shortPath("/home/me2", "/home/me")).toBe("/home/me2");
   });
@@ -118,7 +121,28 @@ describe("a host's tab", () => {
     terminal.says!("cwd=/home/me");
     await waitFor(() => expect(go()).toBeTruthy());
     fireEvent.click(go()!);
-    expect(terminal.typed).toEqual(["\u0015cd /home/me/logs\r"]);
+    expect(terminal.typed).toEqual(["\u0005\u0015cd /home/me/logs\r"]);
+  });
+
+  it("offers_no_way_there_once_the_shell_has_ended", async () => {
+    const { setRunning } = open();
+    await row("logs");
+    const go = () => screen.queryByRole("button", { name: "Go to logs in the command line" });
+    terminal.says!("cwd=/home/me");
+    await waitFor(() => expect(go()).toBeTruthy());
+    setRunning(false);
+    await waitFor(() => expect(go()).toBeNull());
+  });
+
+  it("forgets_a_transfer_that_ended_with_the_core", async () => {
+    const { conn, hosts } = open();
+    const base = { host: "vps", way: "save", folder: "/home/me", done: 1, total: 2 } as const;
+    conn.emit("ssh.transfer", { ...base, id: "x1", name: "gone.bin", state: "running" });
+    conn.emit("ssh.transfer", { ...base, id: "x2", name: "failed.bin", state: "failed", message: "No room." });
+    await waitFor(() => expect(hosts.transfersOf("vps")).toHaveLength(2));
+    conn.setState("closed");
+    conn.setState("open");
+    await waitFor(() => expect(hosts.transfersOf("vps").map(({ id }) => id)).toEqual(["x2"]));
   });
 
   it("shows_a_file_over_the_command_line_until_escape", async () => {
@@ -173,22 +197,21 @@ describe("a host's tab", () => {
 });
 
 describe("the hosts to pick from", () => {
-  it("stand_with_the_last_used_first", async () => {
+  it("stand_with_the_last_used_first_and_are_read_again_when_the_window_is_back_in_front", async () => {
     localStorage.setItem("feresa.hosts", JSON.stringify({ "media-box": Date.now() - 7_200_000 }));
     const conn = createFakeConnection(fixtures);
-    const onPick = vi.fn(async () => {});
+    let hosts!: Hosts;
     render(() => {
-      const hosts = createHosts(conn);
-      return <HostsTab hosts={hosts} attempt={attempt} onPick={onPick} />;
+      hosts = createHosts(conn);
+      return <p>{hosts.names().join(" ")}</p>;
     });
-    await screen.findByText("vps");
-    const cards = screen.getAllByRole("button");
-    expect(cards.map((card) => card.textContent)).toEqual([
-      "media-boxUsed 2 hours ago",
-      "vpsNot used yet",
-      "backup-boxNot used yet",
-    ]);
-    fireEvent.click(cards[1]!);
-    expect(onPick).toHaveBeenCalledWith("vps");
+    await screen.findByText("media-box vps backup-box");
+    hosts.opened("backup-box");
+    await screen.findByText("backup-box media-box vps");
+
+    const request = conn.request.bind(conn);
+    conn.request = (method, params) => (method === "ssh.hosts" ? Promise.resolve(["new-box"] as never) : request(method, params));
+    window.dispatchEvent(new Event("focus"));
+    await screen.findByText("new-box");
   });
 });

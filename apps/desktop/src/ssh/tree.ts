@@ -141,8 +141,8 @@ export function createHostTree(conn: Connection, host: string) {
     /** The keys that take the command line to `path`; undefined while it would not take them as a command. */
     keysTo(path: string): string | undefined {
       const word = shellWord(path);
-      // Ctrl+U first, which clears what is typed there already.
-      return prompt() && word !== undefined ? `\u0015cd ${word}\r` : undefined;
+      // First Ctrl+E and Ctrl+U, which clear what is typed there already: bash clears only up to the cursor.
+      return prompt() && word !== undefined ? `\u0005\u0015cd ${word}\r` : undefined;
     },
     dispose() {
       clearTimeout(settling);

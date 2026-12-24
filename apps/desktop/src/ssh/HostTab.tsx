@@ -28,7 +28,7 @@ type Shared = {
 };
 
 /** A terminal on a host, with the host's folders beside it. */
-export function HostTab(props: { terminalId: string; host: string; hosts: Hosts; attempt: Attempt }) {
+export function HostTab(props: { terminalId: string; host: string; running: boolean; hosts: Hosts; attempt: Attempt }) {
   const conn = useConnection();
   // The tab is made anew for another terminal.
   const tree = props.hosts.treeOf(props.terminalId, props.host);
@@ -100,6 +100,11 @@ export function HostTab(props: { terminalId: string; host: string; hosts: Hosts;
       queueMicrotask(() => rows.querySelector(".host-row.is-here")?.scrollIntoView({ block: "nearest" }));
     }),
   );
+
+  // Keys would start the shell again, and arrive before its prompt.
+  createEffect(() => {
+    if (!props.running) tree.heard("run");
+  });
 
   const shared: Shared = { tree, dropAt, go, menu: openMenu };
 

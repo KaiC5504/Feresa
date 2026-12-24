@@ -145,7 +145,8 @@ impl Ssh {
         checked(host)?;
         let mut args = self.setup.settings_args();
         if self.is_unix(host).await {
-            args.extend(["-t".into(), host.into(), shell::LOGIN.into()]);
+            // `ssh` takes no command beside the one that the settings may have.
+            args.extend(["-o", "RemoteCommand=none", "-t", host, shell::LOGIN].map(Into::into));
         } else {
             args.push(host.into());
         }
@@ -414,6 +415,10 @@ fn why_gone(host: &str, said: &str) -> String {
         )
     } else if says(&["could not resolve", "name or service not known"]) {
         format!("No computer was found at the address of {host}.")
+    } else if said == sftp::TALKS {
+        format!(
+            "{host} writes something as it signs in, often from ~/.bashrc, so its folders cannot be read. It may write only when someone is at the command line."
+        )
     } else if says(&["subsystem request failed"]) {
         format!("{host} does not share its files: SFTP is off there.")
     } else if says(&[

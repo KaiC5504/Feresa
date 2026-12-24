@@ -27,7 +27,6 @@ pub fn default_backup_dir(data_dir: &Path) -> PathBuf {
     data_dir.with_file_name(name)
 }
 
-/// The bytes that are free for this program on the drive of a folder that exists.
 /// Where Windows keeps Downloads now, which can be another drive.
 #[cfg(windows)]
 pub fn downloads() -> Option<PathBuf> {
@@ -65,6 +64,7 @@ pub fn downloads() -> Option<PathBuf> {
     None
 }
 
+/// The bytes that are free for this program on the drive of a folder that exists.
 #[cfg(windows)]
 pub fn free_space(folder: &Path) -> io::Result<u64> {
     use std::os::windows::ffi::OsStrExt;

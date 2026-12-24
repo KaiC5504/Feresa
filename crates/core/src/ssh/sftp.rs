@@ -3,6 +3,7 @@
 //! <https://datatracker.ietf.org/doc/html/draft-ietf-secsh-filexfer-02>
 
 use std::collections::HashMap;
+use std::io::ErrorKind;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -13,6 +14,7 @@ use futures_util::future::BoxFuture;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::process::{Child, Command};
 use tokio::sync::{mpsc, oneshot};
+use tokio::task::JoinHandle;
 
 /// What every server takes in one read or write.
 pub(super) const CHUNK: u32 = 32 * 1024;
@@ -20,7 +22,11 @@ pub(super) const CHUNK: u32 = 32 * 1024;
 const LONGEST_REPLY: u32 = 1024 * 1024;
 /// `ssh` gives up on an address after `ConnectTimeout`; signing in comes on top.
 const CONNECT: Duration = Duration::from_secs(25);
+const LAST_WORDS: Duration = Duration::from_secs(2);
 const STDERR_KEPT: usize = 4_000;
+
+/// Why there is no connection where something else came in place of the server's greeting.
+pub(super) const TALKS: &str = "not SFTP";
 
 const INIT: u8 = 1;
 const OPEN: u8 = 3;
@@ -73,6 +79,8 @@ type Reply = (u8, Vec<u8>);
 pub(super) struct Attrs {
     pub size: Option<u64>,
     pub mode: Option<u32>,
+    /// The ids of its owner and its group.
+    pub owner: Option<(u32, u32)>,
 }
 
 impl Attrs {
@@ -136,7 +144,10 @@ impl Sftp {
         let version = match tokio::time::timeout(CONNECT, greeting).await {
             Ok(Ok(packet)) if packet.first() == Some(&VERSION) => packet,
             Err(_) => return Err(Failure::Gone("Connection timed out".to_owned())),
-            Ok(_) => return Err(Failure::Gone(said.await.unwrap_or_default())),
+            Ok(Err(err)) if err.kind() != ErrorKind::InvalidData => {
+                return Err(Failure::Gone(last_words(said).await));
+            }
+            Ok(_) => return Err(Failure::Gone(TALKS.to_owned())),
         };
         let can_replace = offers(&version[1..], POSIX_RENAME);
 
@@ -162,7 +173,7 @@ impl Sftp {
             }
             // Lets `ssh` end when it was this side that stopped reading.
             drop(stdout);
-            let said = said.await.unwrap_or_default();
+            let said = last_words(said).await;
             let mut waiting = lock(&answered);
             waiting.ended = Some(said);
             waiting.replies.clear();
@@ -303,6 +314,16 @@ impl Sftp {
         .await
     }
 
+    pub async fn set_owner(&self, path: &str, (user, group): (u32, u32)) -> Answer<()> {
+        Self::done(self.ask(SETSTAT, |packet| {
+            packet.text(path);
+            packet.u32(2);
+            packet.u32(user);
+            packet.u32(group);
+        }))
+        .await
+    }
+
     pub async fn remove(&self, path: &str) -> Answer<()> {
         Self::done(self.ask(REMOVE, |packet| packet.text(path))).await
     }
@@ -412,11 +433,17 @@ fn offers(greeting: &[u8], extension: &str) -> bool {
 async fn read_packet(from: &mut (impl AsyncRead + Unpin)) -> std::io::Result<Vec<u8>> {
     let len = from.read_u32().await?;
     if len == 0 || len > LONGEST_REPLY {
-        return Err(std::io::ErrorKind::InvalidData.into());
+        return Err(ErrorKind::InvalidData.into());
     }
     let mut packet = vec![0; len as usize];
     from.read_exact(&mut packet).await?;
     Ok(packet)
+}
+
+/// What `ssh` said last. A program it started can hold its pipe open for longer than it runs.
+async fn last_words(said: JoinHandle<String>) -> String {
+    let said = tokio::time::timeout(LAST_WORDS, said).await;
+    said.map_or_else(|_| String::new(), Result::unwrap_or_default)
 }
 
 /// The end of what `ssh` says, once it has said it all.
@@ -508,7 +535,7 @@ impl<'a> Fields<'a> {
             attrs.size = Some(self.u64()?);
         }
         if flags & 2 != 0 {
-            self.take(8)?;
+            attrs.owner = Some((self.u32()?, self.u32()?));
         }
         if flags & 4 != 0 {
             attrs.mode = Some(self.u32()?);
