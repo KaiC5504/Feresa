@@ -176,8 +176,9 @@ fn pc_card(body: &ItemBody, place: &Place) -> Option<PcCard> {
             summary,
             facts,
             still_here,
+            completed,
+            how_to_test,
             status,
-            ..
         } => {
             let (kind, label, note) = match status {
                 StepStatus::Done => (
@@ -195,7 +196,15 @@ fn pc_card(body: &ItemBody, place: &Place) -> Option<PcCard> {
             let still = still_here
                 .iter()
                 .map(|folder| format!("Still here: {folder}"));
-            let lines = facts.iter().cloned().chain(still).collect();
+            let done = completed.iter().flat_map(|one| {
+                one.done.iter().map(|line| match one.issue {
+                    Some(issue) => format!("#{issue}: {line}"),
+                    None => line.clone(),
+                })
+            });
+            let test = how_to_test.iter().map(|step| format!("To test: {step}"));
+            let facts = facts.iter().cloned();
+            let lines = done.chain(test).chain(facts).chain(still).collect();
             (
                 kind,
                 label,

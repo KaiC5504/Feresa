@@ -12,12 +12,12 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::sync::Mutex;
 
 use feresa_protocol::{
-    ASK_DELETE_TOOL, AccountKind, Approval, BATCH_TOOL, Choice, Compacted, Compacting,
-    CompletedIssue, ContextReport, ContextUse, DRAFT_TOOL, Decision, DeltaField, DiffLine,
-    FINISH_TOOL, FileChange, FileDiff, GUIDE_TOOL, Hunk, Item, ItemBody, ItemId, LineKind,
-    MOVE_TOOL, McpServer, ModelEfforts, NoticeKind, PAGE_ACT_TOOL, PAGE_LOG_TOOL, PAGE_LOOK_TOOL,
-    PAGE_OPEN_TOOL, PAGE_READ_TOOL, PAGE_RUN_TOOL, PHONE_LOG_TOOL, POST_TOOL, PROGRAMS_TOOL,
-    PROGRESS_TOOL, Question, QuestionOption, QuestionPrompt, RateLimit, RemoteControl, SKILL_TOOL,
+    ASK_DELETE_TOOL, AccountKind, Approval, BATCH_TOOL, Choice, Compacted, Compacting, Completed,
+    ContextReport, ContextUse, DRAFT_TOOL, Decision, DeltaField, DiffLine, FINISH_TOOL, FileChange,
+    FileDiff, GUIDE_TOOL, Hunk, Item, ItemBody, ItemId, LineKind, MOVE_TOOL, McpServer,
+    ModelEfforts, NoticeKind, PAGE_ACT_TOOL, PAGE_LOG_TOOL, PAGE_LOOK_TOOL, PAGE_OPEN_TOOL,
+    PAGE_READ_TOOL, PAGE_RUN_TOOL, PHONE_LOG_TOOL, POST_TOOL, PROGRAMS_TOOL, PROGRESS_TOOL,
+    Question, QuestionOption, QuestionPrompt, RateLimit, RemoteControl, SKILL_TOOL,
     STOP_PROGRAM_TOOL, SlashCommand, StepStatus, TaskKind, ThreadEvent, ThreadMeta, ThreadStatus,
     TodoEntry, TodoStatus, ToolKind, ToolResult, ToolStep, TurnId, TurnOutcome, UPDATE_TOOL, Usage,
     asked_folders_in, draft_id_in, finish_facts_in, finish_still_here_in, skill_id_in,
@@ -838,7 +838,7 @@ impl Mapper {
                     summary: text_field(&input, "summary").unwrap_or_default(),
                     facts: Vec::new(),
                     still_here: Vec::new(),
-                    completed: completed_issues(&input),
+                    completed: completed_work(&input),
                     how_to_test: lines_of(&input["how_to_test"]),
                     status: StepStatus::Running,
                 };
@@ -2115,16 +2115,15 @@ fn lines_of(list: &Value) -> Vec<String> {
         .collect()
 }
 
-/// What a `finish_session` call says was done for each issue.
-fn completed_issues(input: &Value) -> Vec<CompletedIssue> {
+/// What a `finish_session` call says was done.
+fn completed_work(input: &Value) -> Vec<Completed> {
     let completed = input["completed"].as_array().into_iter().flatten();
     completed
-        .filter_map(|one| {
-            Some(CompletedIssue {
-                issue: number_given(&one["issue"])?,
-                done: lines_of(&one["done"]),
-            })
+        .map(|one| Completed {
+            issue: number_given(&one["issue"]),
+            done: lines_of(&one["done"]),
         })
+        .filter(|one| !one.done.is_empty())
         .collect()
 }
 
@@ -3378,7 +3377,7 @@ mod tests {
         let mut mapper = Mapper::new(&ThreadStart::default(), "t");
         let input = serde_json::json!({
             "summary": "Built.",
-            "completed": [{"issue": "#12", "done": ["A button", " "]}, {"done": ["No issue"]}],
+            "completed": [{"issue": "#12", "done": ["A button", " "]}, {"done": ["No issue"]}, {"issue": 13, "done": []}],
             "how_to_test": ["Press it."],
         });
         let here = vec![r"D:\r\a".to_owned()];
@@ -3390,10 +3389,16 @@ mod tests {
             } else {
                 here.clone()
             },
-            completed: vec![CompletedIssue {
-                issue: 12,
-                done: vec!["A button".into()],
-            }],
+            completed: vec![
+                Completed {
+                    issue: Some(12),
+                    done: vec!["A button".into()],
+                },
+                Completed {
+                    issue: None,
+                    done: vec!["No issue".into()],
+                },
+            ],
             how_to_test: vec!["Press it.".into()],
             status,
         };

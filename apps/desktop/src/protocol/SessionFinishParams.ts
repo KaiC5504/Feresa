@@ -8,8 +8,4 @@ export type SessionFinishParams = {
 /**
  * The chat whose Claude asks; its own turn does not count as work still running.
  */
-thread_id: ThreadId, 
-/**
- * Whether the call says what was completed and how to test it.
- */
-told: boolean, };
+thread_id: ThreadId, };

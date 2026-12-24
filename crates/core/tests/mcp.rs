@@ -148,9 +148,14 @@ async fn initialize_lists_the_tools_with_instructions() {
     assert_eq!(required(&tools[1]), ["draft"]);
     assert_eq!(required(&tools[2]), ["draft"]);
     assert_eq!(required(&tools[3]), ["issues", "reason"]);
-    assert_eq!(required(&tools[4]), ["summary"]);
+    assert_eq!(required(&tools[4]), ["summary", "completed", "how_to_test"]);
     let finish = tools[4]["inputSchema"]["properties"].as_object().unwrap();
-    assert_eq!(finish.len(), 1, "Claude names no folder");
+    let given: Vec<&String> = finish.keys().collect();
+    assert_eq!(
+        given,
+        ["completed", "how_to_test", "summary"],
+        "Claude names no folder"
+    );
     assert_eq!(required(&tools[5]), ["folders"]);
     for tool in tools {
         assert!(!tool["description"].as_str().unwrap().is_empty());
@@ -365,6 +370,39 @@ async fn the_devices_guide_has_the_command_as_this_device_runs_it() {
         text.contains(" -- '<command>'`") && !text.contains('{'),
         "{text}"
     );
+}
+
+#[tokio::test]
+async fn finish_session_is_not_taken_without_what_the_owner_reads_on_the_card() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = tempfile::tempdir().unwrap();
+    let running = start_in(dir.path(), |_| {}).await;
+    let (_, thread) = seed(&running.core, folder.path()).await;
+    let mut server = Server::start(dir.path(), &thread);
+    server.initialize().await;
+    let done = json!([{"done": ["A smaller readout"]}]);
+    for (arguments, says) in [
+        (json!({"summary": "Built."}), "Say in completed"),
+        (
+            json!({"summary": "Built.", "completed": [{"issue": 5, "done": [" "]}], "how_to_test": ["x"]}),
+            "Say in completed",
+        ),
+        (
+            json!({"summary": "Built.", "completed": done}),
+            "Say in how_to_test",
+        ),
+        (
+            json!({"summary": "Built.", "completed": done, "how_to_test": []}),
+            "Say in how_to_test",
+        ),
+    ] {
+        let (text, is_error) = server.call_tool("finish_session", arguments).await;
+        assert!(is_error && text.starts_with(says), "{text}");
+    }
+    let given = json!({"summary": "Built.", "completed": done, "how_to_test": ["Look at it."]});
+    let (text, is_error) = server.call_tool("finish_session", given).await;
+    assert!(!is_error, "{text}");
+    running.stop(Stop::Quit).await;
 }
 
 #[tokio::test]

@@ -15,6 +15,7 @@ use feresa_protocol::*;
 use feresa_testing::look_again;
 use lab::{Agent, Client, Lab};
 use serde_json::{Value, json};
+use tokio::sync::Semaphore;
 
 const TIMEOUT: Duration = Duration::from_secs(120);
 
@@ -201,9 +202,9 @@ impl Run {
         chats[0].id.clone()
     }
 
-    async fn finish(&mut self, number: u32, told: bool) -> Result<FinishReport, RpcError> {
+    async fn finish(&mut self, number: u32) -> Result<FinishReport, RpcError> {
         let thread_id = self.chat(number).await;
-        let params = SessionFinishParams { thread_id, told };
+        let params = SessionFinishParams { thread_id };
         self.client.call::<SessionFinish>(params).await
     }
 }
@@ -236,6 +237,55 @@ async fn ends(agent: &Agent) {
         })
         .await;
     is(agent, ThreadStatus::Idle).await;
+}
+
+/// The turn ends on an error Claude Code answers with, as for an account that is signed out.
+async fn breaks(agent: &Agent) {
+    let item = Item {
+        id: ItemId("e1".into()),
+        turn_id: None,
+        parent_id: None,
+        at_ms: 1,
+        body: ItemBody::Notice {
+            kind: NoticeKind::Error,
+            text: "Not logged in".into(),
+            compacted: None,
+        },
+    };
+    agent.emit(ThreadEvent::Upsert { item }).await;
+    let turn_id = TurnId("t1".into());
+    agent
+        .emit(ThreadEvent::TurnEnded {
+            turn_id,
+            outcome: TurnOutcome::Failed,
+            usage: Some(Usage {
+                input_tokens: 0,
+                output_tokens: 0,
+                cache_read_tokens: 0,
+                cache_write_tokens: 0,
+                cost_usd: None,
+                duration_ms: 1,
+            }),
+        })
+        .await;
+    is(agent, ThreadStatus::Idle).await;
+}
+
+fn limit_at(used_percent: f32) -> ThreadEvent {
+    ThreadEvent::Meta {
+        meta: ThreadMeta {
+            rate_limits: vec![RateLimit {
+                label: "5-hour limit".into(),
+                used_percent,
+                resets_ms: Some(i64::MAX / 2),
+            }],
+            ..ThreadMeta::default()
+        },
+    }
+}
+
+fn was_sent_something(agent: &mut Agent) -> bool {
+    std::iter::from_fn(|| agent.input.try_recv().ok()).any(|it| matches!(it, Input::Send { .. }))
 }
 
 async fn refused(agent: &mut Agent, command: &str, says: &str) {
@@ -296,21 +346,24 @@ async fn an_issue_is_merged_with_passed_checks_and_the_next_one_starts() {
     check_is("IN_PROGRESS", None);
     refused(&mut agent, "gh pr merge 12 --merge", "still run (build)").await;
     refused(&mut agent, "gh pr merge --merge", "still run (build)").await;
+    refused(&mut agent, "gh -R o/app pr merge 12", "still run (build)").await;
     check_is("COMPLETED", Some("FAILURE"));
     refused(&mut agent, "gh pr merge 12 --merge", "failed (build)").await;
     check_is("COMPLETED", Some("SUCCESS"));
     refused(&mut agent, "git push && gh pr merge 12", "of its own").await;
+    refused(&mut agent, "gh pr merge 99 --merge", "of its own branch").await;
+    refused(&mut agent, "gh pr merge 12 -R x/app", "of its own branch").await;
+    refused(&mut agent, "gh pr merge 12 --squash", "with --merge").await;
     let (_, answer) = agent.begin("gh pr merge 12 --merge").await;
     assert_eq!(answer, HookAnswer::Nothing);
 
-    assert!(run.finish(5, false).await.is_err());
-    let report = run.finish(5, true).await.unwrap();
+    let report = run.finish(5).await.unwrap();
     assert_eq!(
         report.left,
         ["Pull request #12 is not merged yet. Merge it once all of its checks have passed."]
     );
     pull_is("MERGED");
-    let report = run.finish(5, true).await.unwrap();
+    let report = run.finish(5).await.unwrap();
     assert!(report.safe, "{report:?}");
     assert_eq!(report.facts[0], "Merged in #12");
     // Its turn is not over yet.
@@ -387,12 +440,7 @@ async fn a_chat_the_owner_stopped_is_left_alone() {
     run.client.call::<ThreadStop>(stop).await.unwrap();
     ends(&agent).await;
     run.until(&[NeedsYou]).await;
-    while let Ok(input) = agent.input.try_recv() {
-        assert!(
-            !matches!(input, Input::Send { .. }),
-            "it was sent a message"
-        );
-    }
+    assert!(!was_sent_something(&mut agent));
     run.lab.stop().await;
 }
 
@@ -403,17 +451,7 @@ async fn nothing_starts_on_a_plan_that_is_nearly_used_up() {
     let project = run.project.clone();
     let other = run.client.session(&project, false).await;
     let (_, agent) = run.lab.chat(&mut run.client, &other).await;
-    let used = |used_percent| ThreadEvent::Meta {
-        meta: ThreadMeta {
-            rate_limits: vec![RateLimit {
-                label: "5-hour limit".into(),
-                used_percent,
-                resets_ms: Some(i64::MAX / 2),
-            }],
-            ..ThreadMeta::default()
-        },
-    };
-    agent.emit(used(84.0)).await;
+    agent.emit(limit_at(84.0)).await;
     ends(&agent).await;
     let saved = |db: &mut rusqlite::Connection| {
         let used = "SELECT count(*) FROM thread_state WHERE json_array_length(meta_json, '$.rate_limits') > 0";
@@ -431,11 +469,148 @@ async fn nothing_starts_on_a_plan_that_is_nearly_used_up() {
     );
     assert_eq!(now.issues[0].state, Waiting);
 
-    agent.emit(used(3.0)).await;
+    agent.emit(limit_at(3.0)).await;
     ends(&agent).await;
     run.works().await;
     let now = run.until(&[Working]).await;
     assert_eq!(now.held, None);
+    run.lab.stop().await;
+}
+
+#[tokio::test]
+async fn a_turn_that_ends_on_an_error_starts_nothing_else() {
+    let mut run = Run::new().await;
+    github_has(&[mine(3, &[]), mine(5, &[])]);
+    run.start(&[3, 5], 1).await.unwrap();
+    let (mut agent, _) = run.works().await;
+    breaks(&agent).await;
+    let now = run.until(&[NeedsYou, Waiting]).await;
+    assert_eq!(now.issues[0].note.as_deref(), Some("Stopped on an error"));
+    feresa_testing::pause(
+        Duration::from_millis(400),
+        "a slow machine only gets fewer looks at a run that must start nothing",
+    )
+    .await;
+    let now = run.now().await;
+    assert_eq!(now.issues[1].state, Waiting);
+    assert!(!was_sent_something(&mut agent));
+    run.lab.stop().await;
+}
+
+#[tokio::test]
+async fn a_chat_the_plans_limit_cut_off_goes_on_after_the_reset() {
+    let mut run = Run::new().await;
+    github_has(&[mine(3, &[])]);
+    run.start(&[3], 1).await.unwrap();
+    let (mut agent, _) = run.works().await;
+    agent.emit(limit_at(100.0)).await;
+    breaks(&agent).await;
+    let now = run.until_it(|now| now.issues[0].note.is_some()).await;
+    assert_eq!(now.issues[0].state, Working);
+    assert_eq!(
+        now.issues[0].note.as_deref(),
+        Some("Waits for the 5-hour limit to reset, 100% used")
+    );
+    agent.emit(limit_at(1.0)).await;
+    is(&agent, ThreadStatus::Idle).await;
+    let text = takes_message(&mut agent).await;
+    assert!(text.starts_with("The plan's limit cut you off"), "{text}");
+    run.lab.stop().await;
+}
+
+#[tokio::test]
+async fn two_at_once_are_two_and_a_deleted_session_makes_room() {
+    let mut run = Run::new().await;
+    github_has(&[mine(3, &[]), mine(5, &[]), mine(6, &[])]);
+    run.start(&[3, 5, 6], 2).await.unwrap();
+    let (_first, _) = run.works().await;
+    let (_second, _) = run.works().await;
+    run.until(&[Working, Working, Waiting]).await;
+    let session_id = run.session(3).await.id;
+    let delete = SessionDeleteParams {
+        session_id,
+        delete_branch: true,
+        force: true,
+        agreed: None,
+    };
+    run.client.call::<SessionDelete>(delete).await.unwrap();
+    let (_third, text) = run.works().await;
+    assert!(text.contains("issue #6:"), "{text}");
+    let now = run.until(&[Left, Working, Working]).await;
+    assert_eq!(
+        now.issues[0].note.as_deref(),
+        Some("Its session was deleted")
+    );
+    run.lab.stop().await;
+}
+
+#[tokio::test]
+async fn stop_while_an_issue_is_being_started_stops_after_that_one() {
+    let mut run = Run::new().await;
+    let issue = mine(3, &[]);
+    github_has(&[issue.clone(), mine(5, &[])]);
+    let gate = Arc::new(Semaphore::new(0));
+    let row = answer(&json!({"issueOrPullRequest": issue}));
+    gh().reply_after("number=3", gate.clone(), row);
+    run.start(&[3, 5], 1).await.unwrap();
+    run.until(&[Working, Waiting]).await;
+    let params = run.params();
+    run.client.call::<WorkThroughStop>(params).await.unwrap();
+    assert_eq!(run.now().await.state, WorkState::Stopping);
+    gate.add_permits(1);
+    let (agent, _) = run.works().await;
+    is(&agent, ThreadStatus::Failed).await;
+    let now = run.until(&[NeedsYou, Waiting]).await;
+    assert_eq!(now.state, WorkState::Ended);
+    run.lab.stop().await;
+}
+
+#[tokio::test]
+async fn a_start_that_failed_is_tried_again_and_an_issue_that_is_gone_is_passed_over() {
+    let mut run = Run::new().await;
+    github_has(&[mine(3, &[]), mine(5, &[])]);
+    let gone = answer(&json!({"issueOrPullRequest": null}));
+    gh().reply("number=3", gone);
+    gh().reply("number=5", "not json");
+    run.start(&[3, 5], 1).await.unwrap();
+    let now = run.until_it(|now| now.held.is_some()).await;
+    assert_eq!(now.issues[0].state, Left);
+    assert!(now.held.unwrap().starts_with("#5 did not start: "));
+    github_has(&[mine(5, &[])]);
+    run.works().await;
+    let now = run.until(&[Left, Working]).await;
+    assert_eq!(now.held, None);
+    run.lab.stop().await;
+}
+
+#[tokio::test]
+async fn a_pull_request_without_checks_waits_while_they_may_still_come() {
+    let mut run = Run::new().await;
+    let workflows = run.lab.repo().join(".github/workflows");
+    std::fs::create_dir_all(&workflows).unwrap();
+    std::fs::write(workflows.join("ci.yml"), "on: push").unwrap();
+    run.lab.git(&["add", "."]);
+    run.lab.git(&["commit", "-m", "CI"]);
+    github_has(&[mine(3, &[])]);
+    pull_is("OPEN");
+    // The first ask for the pull request itself fails, and its update is long ago in the second.
+    let none = json!({"commit": {"statusCheckRollup": null}});
+    let none = json!({"pullRequest": {"lastCommit": {"nodes": [none]}}});
+    gh().reply("query PullChecks(", answer(&none));
+    run.start(&[3], 1).await.unwrap();
+    let (mut agent, _) = run.works().await;
+    refused(&mut agent, "gh pr merge 12 --merge", "no check of #12").await;
+
+    let mut pull = issue(12, &[], "OPEN");
+    pull["__typename"] = "PullRequest".into();
+    pull["isDraft"] = false.into();
+    pull["commits"] = json!({"nodes": []});
+    let row = answer(&json!({"issueOrPullRequest": pull}));
+    gh().reply("number=12", row);
+    // The ask for the checks names the number too.
+    gh().reply("query PullChecks(", answer(&none));
+    let (_, answer) = agent.begin("gh pr merge 12 --merge").await;
+    assert_eq!(answer, HookAnswer::Nothing);
     run.lab.stop().await;
 }
 

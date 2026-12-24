@@ -24,6 +24,12 @@ pub struct Chat {
     /// It ended on an error, so no other issue takes its place.
     #[serde(default)]
     pub failed: bool,
+    /// It was asked to go on after it ended early.
+    #[serde(default)]
+    pub nudged: bool,
+    /// A full limit of the plan cut it off, and it goes on after the reset.
+    #[serde(default)]
+    pub limited: bool,
 }
 
 pub fn get(db: &Connection, project: &ProjectId) -> anyhow::Result<Option<Kept>> {
@@ -83,6 +89,21 @@ pub fn messages(db: &Connection, chat: &ThreadId) -> anyhow::Result<u32> {
              WHERE thread_id = ?1 AND json_extract(json, '$.body.type') = 'user_message'",
         )?
         .query_row([&chat.0], |row| row.get(0))?)
+}
+
+/// Whether the chat's last turn ended on an error, which is said last in it.
+pub fn ended_on_error(db: &Connection, chat: &ThreadId) -> anyhow::Result<bool> {
+    let kind: Option<Option<String>> = db
+        .prepare_cached(
+            "SELECT json_extract(json, '$.body.kind') FROM items
+             WHERE thread_id = ?1
+               AND (json_extract(json, '$.body.type') != 'notice'
+                    OR json_extract(json, '$.body.kind') = 'error')
+             ORDER BY pos DESC LIMIT 1",
+        )?
+        .query_row([&chat.0], |row| row.get(0))
+        .optional()?;
+    Ok(kind.flatten().as_deref() == Some("error"))
 }
 
 /// The plan's limits, as the chat that worked last heard them.

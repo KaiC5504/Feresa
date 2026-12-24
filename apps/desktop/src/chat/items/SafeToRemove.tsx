@@ -50,7 +50,7 @@ export function SafeToRemove(props: ItemProps) {
                   Delete session
                 </Button>
               </span>
-              <Show when={completed().length === 0}>
+              <Show when={!completed().some((one) => one.issue !== undefined)}>
                 <span class="draft-meta">{body().summary}</span>
               </Show>
             </Match>
@@ -66,11 +66,15 @@ export function SafeToRemove(props: ItemProps) {
             <For each={completed()}>
               {(one) => (
                 <>
-                  <p class="safe-issue">
-                    <GhIcon name="issueDone" class="gh-tone-done" />
-                    <span class="draft-number">#{one.issue}</span>
-                    <span>{titleOf(one.issue)}</span>
-                  </p>
+                  <Show when={one.issue}>
+                    {(number) => (
+                      <p class="safe-issue">
+                        <GhIcon name="issueDone" class="gh-tone-done" />
+                        <span class="draft-number">#{number()}</span>
+                        <span>{titleOf(number())}</span>
+                      </p>
+                    )}
+                  </Show>
                   <ul>
                     <For each={one.done}>{(line) => <li>{line}</li>}</For>
                   </ul>

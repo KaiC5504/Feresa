@@ -402,7 +402,8 @@
   color: var(--text-3);
 }
 
-ul + .safe-issue {
+ul + .safe-issue,
+.safe-part ul + ul {
   margin-top: 10px;
 }
 

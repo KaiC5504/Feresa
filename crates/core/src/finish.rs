@@ -11,7 +11,7 @@ use feresa_protocol::{
 
 use crate::handlers::sessions::{shares_worktree, with_its_branch};
 use crate::made::{self, Agreed, Kind, Outcome, Scope, Why};
-use crate::router::{bad_request, internal, not_found};
+use crate::router::{internal, not_found};
 use crate::store::{sessions, threads, work_through};
 use crate::{Core, git, github, worktrees};
 
@@ -36,11 +36,6 @@ pub(crate) async fn finish(
         .call(move |db| work_through::is_by_itself(db, &id))
         .await
         .map_err(internal)?;
-    if by_itself && !params.told {
-        return Err(bad_request(
-            "The owner did not follow this session. Call finish_session again with completed (each issue and what was done) and how_to_test (the steps, and what they should see).",
-        ));
-    }
     let merged = if by_itself {
         merged(core, &session).await?
     } else {

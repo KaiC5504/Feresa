@@ -839,7 +839,7 @@ fn item_safe_to_remove() {
     else {
         panic!("not a session that is safe to remove");
     };
-    assert_eq!((completed[0].issue, how_to_test.len()), (118, 2));
+    assert_eq!((completed[0].issue, how_to_test.len()), (Some(118), 2));
 }
 
 #[test]

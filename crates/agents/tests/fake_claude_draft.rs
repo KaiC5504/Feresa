@@ -9,7 +9,9 @@ use feresa_agents::host::LocalHost;
 use feresa_agents::{
     AgentDriver, ClaudeDriver, Input, McpLaunch, Running, ThreadStart, find_claude,
 };
-use feresa_protocol::{ItemBody, ItemId, StepStatus, ThreadEvent, ThreadState, TurnOutcome};
+use feresa_protocol::{
+    Completed, ItemBody, ItemId, StepStatus, ThreadEvent, ThreadState, TurnOutcome,
+};
 
 const FAKE: &str = env!("CARGO_BIN_EXE_feresa-fake-claude");
 const CHILD: &str = env!("CARGO_BIN_EXE_feresa-test-child");
@@ -135,8 +137,11 @@ async fn the_fake_finishes_a_session_through_its_mcp_server() {
             summary: "The fake work is done.".into(),
             facts: vec!["Nothing is still running".into()],
             still_here: Vec::new(),
-            completed: Vec::new(),
-            how_to_test: Vec::new(),
+            completed: vec![Completed {
+                issue: None,
+                done: vec!["Nothing, slowly".into()],
+            }],
+            how_to_test: vec!["Look at this card.".into()],
             status: StepStatus::Done,
         }]
     );

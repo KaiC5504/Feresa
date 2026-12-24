@@ -990,7 +990,11 @@ impl Fake {
                 self.end_turn(&turn, "Proposed.", false);
             }
             None if message.text.trim().eq_ignore_ascii_case(FINISH_PROMPT) => {
-                let input = json!({"summary": "The fake work is done."});
+                let input = json!({
+                    "summary": "The fake work is done.",
+                    "completed": [{"done": ["Nothing, slowly"]}],
+                    "how_to_test": ["Look at this card."],
+                });
                 self.call_feresa(FINISH_TOOL, input);
                 self.delta("Checked.");
                 self.end_turn(&turn, "Checked.", false);

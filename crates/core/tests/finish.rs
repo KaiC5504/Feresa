@@ -49,10 +49,7 @@ impl Finishing {
 
     async fn finish(&mut self) -> FinishReport {
         let thread_id = self.chat.clone();
-        let params = SessionFinishParams {
-            thread_id,
-            told: false,
-        };
+        let params = SessionFinishParams { thread_id };
         self.client.call::<SessionFinish>(params).await.unwrap()
     }
 

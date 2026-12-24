@@ -274,9 +274,6 @@ pub struct SessionDeleteCheckParams {
 pub struct SessionFinishParams {
     /// The chat whose Claude asks; its own turn does not count as work still running.
     pub thread_id: ThreadId,
-    /// Whether the call says what was completed and how to test it.
-    #[serde(default)]
-    pub told: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]

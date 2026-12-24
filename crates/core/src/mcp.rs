@@ -249,9 +249,15 @@ impl Server {
         if args.summary.trim().is_empty() {
             return Err("Say in one line what the session did.".into());
         }
+        let says = |lines: &[String]| lines.iter().any(|line| !line.trim().is_empty());
+        if !args.completed.iter().any(|one| says(&one.done)) {
+            return Err("Say in completed what this session did, for the owner to read on the card: short lines, for each issue it finished, or without one.".into());
+        }
+        if !says(&args.how_to_test) {
+            return Err("Say in how_to_test how the owner can try it and what they should see. When nothing changed that they could try, say that in one line.".into());
+        }
         let params = SessionFinishParams {
             thread_id: self.thread_id.clone(),
-            told: !args.completed.is_empty() && !args.how_to_test.is_empty(),
         };
         let report = self
             .answer_in_time::<SessionFinish>(params, FINISH_TIMEOUT)
@@ -468,9 +474,15 @@ struct SkillArgs {
 struct FinishArgs {
     summary: String,
     #[serde(default)]
-    completed: Vec<Value>,
+    completed: Vec<CompletedArgs>,
     #[serde(default)]
     how_to_test: Vec<String>,
+}
+
+#[derive(Deserialize)]
+struct CompletedArgs {
+    #[serde(default)]
+    done: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -743,13 +755,14 @@ fn tools(has_phone: bool) -> Value {
                                 "issue": {"type": "integer"},
                                 "done": {"type": "array", "items": {"type": "string"}, "minItems": 1, "description": "What was fixed or built, one short line each."},
                             },
-                            "required": ["issue", "done"],
+                            "required": ["done"],
                         },
-                        "description": "For a session that worked on GitHub issues: each issue it finished.",
+                        "minItems": 1,
+                        "description": "What the owner reads on the card: one entry for each GitHub issue finished, and one without issue for other work.",
                     },
-                    "how_to_test": {"type": "array", "items": {"type": "string"}, "description": "With completed: the steps for the owner to try it, and what they should see."},
+                    "how_to_test": {"type": "array", "items": {"type": "string"}, "minItems": 1, "description": "The steps for the owner to try it, and what they should see. When nothing changed that they could try, one line saying so."},
                 },
-                "required": ["summary"],
+                "required": ["summary", "completed", "how_to_test"],
                 "additionalProperties": false,
             },
         },

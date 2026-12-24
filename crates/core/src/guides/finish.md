@@ -6,7 +6,7 @@
 3. Nothing the owner still has to decide is left open.
 4. What you wrote to `/tmp` is deleted, each file by its name: all sessions share that folder, so finish_session leaves it alone.
 
-Then call finish_session in the same turn as you say the work is done. When the session worked on issues, give it completed (each issue with what was done, in plain words) and how_to_test (the steps, and what the owner should see). It checks with git, removes this session's extra worktrees and temp files, and shows the owner that the session is safe to remove. If it names something left, deal with that and call it again.
+Then call finish_session in the same turn as you say the work is done. Tell it, in plain words, what was completed (for each issue, or without one) and how to test it: the steps, and what the owner should see, or one line saying that there is nothing to try. The owner reads both on the card. It checks with git, removes this session's extra worktrees and temp files, and shows the owner that the session is safe to remove. If it names something left, deal with that and call it again.
 
 ## What is not yours
 - Never delete, reset or move another session's worktree, branch or files, or the project's own folder.

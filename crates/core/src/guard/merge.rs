@@ -5,7 +5,7 @@ use std::cell::{Cell, RefCell};
 use std::path::Path;
 
 use feresa_protocol::{
-    CheckState, GithubItemParams, GithubKind, GithubPullChecks, Session, SessionId,
+    CheckState, GithubItemParams, GithubKind, GithubLink, GithubPullChecks, Session, SessionId,
 };
 
 use super::reader::Reader;
@@ -19,16 +19,26 @@ const CHECKS_APPEAR_MS: i64 = 2 * 60 * 1000;
 const NOT_BY_API: &str = "Feresa stopped this: merge the pull request with `gh pr merge <number>`, so that Feresa can see that its checks have passed.";
 const NOT_STRAIGHT: &str = "Feresa stopped this: in this session work reaches the main branch only through a pull request. Push this session's own branch, open a pull request, and merge it once its checks have passed.";
 const ALONE: &str = "Feresa stopped this: a push starts new checks, so merge in a command of its own, once they have passed.";
-const WHICH: &str = "Feresa stopped this: it cannot tell which pull request this merges. Use `gh pr merge <number>`.";
+const NOT_OWN: &str = "Feresa stopped this: this session may merge only the pull request of its own branch, in this repository.";
+const NONE_YET: &str =
+    "Feresa stopped this: this session's branch has no pull request that GitHub knows of.";
+const BY_MERGE: &str = "Feresa stopped this: merge with --merge. After a squash or a rebase git cannot tell that this session's work is in the main branch, so the session would never be safe to remove.";
 
 /// What the command would merge, for a session that may only do so with passed checks.
 #[derive(Default)]
 pub(super) struct Merges {
     /// The branch work is merged into; `None` for a session the owner works with.
     base: Option<String>,
-    /// The pull requests named, `None` for the branch's own.
-    asked: RefCell<Vec<Option<String>>>,
+    asked: RefCell<Vec<Asked>>,
     pushes: Cell<bool>,
+}
+
+/// A pull request a command would merge.
+#[derive(Debug, Default, PartialEq)]
+struct Asked {
+    /// As the command names it; `None` for the branch's own.
+    named: Option<String>,
+    repo: Option<String>,
 }
 
 impl Merges {
@@ -41,7 +51,7 @@ impl Merges {
 }
 
 /// `gh pr merge`'s options that take a value.
-const VALUED: [&str; 11] = [
+const VALUED: [&str; 9] = [
     "-A",
     "--author-email",
     "-b",
@@ -51,8 +61,6 @@ const VALUED: [&str; 11] = [
     "--match-head-commit",
     "-t",
     "--subject",
-    "-R",
-    "--repo",
 ];
 
 impl Reader<'_> {
@@ -61,24 +69,35 @@ impl Reader<'_> {
         merges.base.as_ref()?;
         let texts = self.values(words, &[]);
         let texts: Vec<&str> = texts.iter().map(String::as_str).collect();
-        match texts.as_slice() {
-            ["pr", rest @ ..] => {
-                let mut plain = Vec::new();
-                let mut rest = rest.iter();
-                while let Some(word) = rest.next() {
-                    if VALUED.contains(word) {
-                        rest.next();
-                    } else if !word.starts_with('-') {
-                        plain.push(*word);
-                    }
+        let mut plain = Vec::new();
+        let mut repo = None;
+        let mut rest = texts.iter();
+        while let Some(word) = rest.next() {
+            if ["-R", "--repo"].contains(word) {
+                repo = rest.next().copied();
+            } else if let Some(name) = word.strip_prefix("--repo=") {
+                repo = Some(name);
+            } else if let Some(name) = word.strip_prefix("-R") {
+                repo = Some(name.trim_start_matches('='));
+            } else if VALUED.contains(word) {
+                rest.next();
+            } else if !word.starts_with('-') {
+                plain.push(*word);
+            }
+        }
+        match plain.as_slice() {
+            ["pr", "merge", named @ ..] => {
+                let otherwise = ["-s", "--squash", "-r", "--rebase"];
+                if texts.iter().any(|word| otherwise.contains(word)) {
+                    return Some(BY_MERGE.into());
                 }
-                if let ["merge", named @ ..] = plain.as_slice() {
-                    let named = named.first().map(|name| (*name).to_owned());
-                    merges.asked.borrow_mut().push(named);
-                }
+                merges.asked.borrow_mut().push(Asked {
+                    named: named.first().map(|name| (*name).to_owned()),
+                    repo: repo.map(str::to_owned),
+                });
                 None
             }
-            ["api", rest @ ..] => rest
+            ["api", ..] => texts
                 .iter()
                 .any(|word| {
                     let path = word.split('?').next().unwrap_or_default();
@@ -102,17 +121,39 @@ impl Reader<'_> {
             let to = name.rsplit(':').next().unwrap_or_default();
             to.trim_start_matches("refs/heads/") == base
         });
-        let whatever_is_there = names.len() < 2 && !own_folder;
+        // Outside its own folder that is another branch, most likely the main one.
+        let head = names
+            .iter()
+            .skip(1)
+            .any(|name| ["HEAD", "@"].contains(&name.trim_start_matches('+')));
+        let whatever_is_there = (names.len() < 2 || head) && !own_folder;
         (to_base || all || whatever_is_there).then(|| NOT_STRAIGHT.into())
     }
 }
 
-fn number_of(named: &str) -> Option<u32> {
-    let named = match named.split_once("/pull/") {
-        Some((_, rest)) => rest.split('/').next()?,
-        None => named.trim_start_matches('#'),
+/// Whether `asked` is `pull`, as `gh` would read it.
+fn is_own(asked: &Asked, pull: &GithubLink) -> bool {
+    let url = |url: &str| {
+        let url = url.to_lowercase();
+        let url = url.split_once("://").map_or(url.as_str(), |(_, rest)| rest);
+        url.split(['?', '#']).next().unwrap_or_default().to_owned()
     };
-    named.parse().ok()
+    let own = url(&pull.url);
+    let same_repo = asked.repo.as_ref().is_none_or(|repo| {
+        let repo = url(repo);
+        let repo = repo.strip_prefix("github.com/").unwrap_or(&repo);
+        own.starts_with(&format!("github.com/{repo}/pull/"))
+    });
+    let same_pull = asked.named.as_ref().is_none_or(|named| {
+        if named.contains("://") {
+            let named = url(named);
+            named == own || named.starts_with(&format!("{own}/"))
+        } else {
+            let number = named.trim_start_matches('#').parse();
+            number == Ok(pull.number) || pull.head.as_ref() == Some(named)
+        }
+    });
+    same_repo && same_pull
 }
 
 /// Why what `merges` holds must wait.
@@ -128,22 +169,15 @@ pub(super) async fn held(core: &Core, id: &SessionId, merges: Merges) -> Option<
         Ok(session) => session,
         Err(err) => return Some(err.message),
     };
-    for named in asked {
-        let number = match &named {
-            Some(named) => number_of(named),
-            None => match github::session_pull_now(core, &session).await {
-                Ok(pull) => pull.map(|pull| pull.number),
-                Err(err) => return Some(format!("{WHICH} {}", err.message)),
-            },
-        };
-        let Some(number) = number else {
-            return Some(WHICH.into());
-        };
-        if let Some(why) = not_passed(core, &session, number).await {
-            return Some(why);
-        }
+    let pull = match github::session_pull_now(core, &session).await {
+        Ok(Some(pull)) => pull,
+        Ok(None) => return Some(NONE_YET.into()),
+        Err(err) => return Some(format!("{NONE_YET} {}", err.message)),
+    };
+    if !asked.iter().all(|asked| is_own(asked, &pull)) {
+        return Some(NOT_OWN.into());
     }
-    None
+    not_passed(core, &session, pull.number).await
 }
 
 async fn not_passed(core: &Core, session: &Session, number: u32) -> Option<String> {
@@ -228,6 +262,8 @@ mod tests {
             "cd /q/app && git merge issue-5 && git push",
             "git -C /q/app push",
             "git push --all origin",
+            "git -C /q/app push origin HEAD",
+            "gh pr merge 7 --squash",
             "gh api -X PUT repos/{owner}/{repo}/pulls/7/merge",
             "gh api repos/o/r/merges -f base=main -f head=issue-5",
             "gh api graphql -f query='mutation { mergePullRequest(input: {}) { clientMutationId } }'",
@@ -251,21 +287,60 @@ mod tests {
         for (command, asked) in [
             (
                 "gh pr merge 7 --merge --subject \"Merge: x\" --body y",
-                Some("7"),
+                (Some("7"), None),
             ),
-            ("gh pr merge --subject 9 --merge '#7'", Some("#7")),
-            ("gh pr merge --squash", None),
-            ("bash -c 'gh pr merge -R o/r 7'", Some("7")),
+            ("gh pr merge --subject 9 --merge '#7'", (Some("#7"), None)),
+            ("gh pr merge --merge", (None, None)),
+            ("bash -c 'gh pr merge -R o/r 7'", (Some("7"), Some("o/r"))),
+            ("gh -R o/r pr merge 7", (Some("7"), Some("o/r"))),
+            ("gh --repo=o/r pr merge 7", (Some("7"), Some("o/r"))),
         ] {
             let (refused, merges) = read(command);
             assert_eq!(refused, None);
-            let asked = [asked.map(str::to_owned)];
+            let (named, repo) = asked;
+            let asked = [Asked {
+                named: named.map(str::to_owned),
+                repo: repo.map(str::to_owned),
+            }];
             assert_eq!(merges.asked.into_inner(), asked, "{command}");
         }
         let (_, merges) = read("gh pr view 7; gh pr checks 7");
         assert!(merges.asked.into_inner().is_empty());
-        assert_eq!(number_of("https://github.com/o/r/pull/7/files"), Some(7));
-        assert_eq!(number_of("#7"), Some(7));
-        assert_eq!(number_of("issue-7"), None);
+    }
+
+    #[test]
+    fn only_the_sessions_own_pull_request_is_its_to_merge() {
+        let own = GithubLink {
+            kind: GithubKind::Pull,
+            number: 7,
+            title: "Fix".into(),
+            url: "https://github.com/o/r/pull/7".into(),
+            state: None,
+            head: Some("issue-5".into()),
+        };
+        let asked = |named: Option<&str>, repo: Option<&str>| Asked {
+            named: named.map(str::to_owned),
+            repo: repo.map(str::to_owned),
+        };
+        for (named, repo) in [
+            (None, None),
+            (Some("7"), None),
+            (Some("#7"), Some("O/r")),
+            (Some("issue-5"), None),
+            (Some("https://github.com/o/r/pull/7/files"), None),
+            (Some("7"), Some("https://github.com/o/r")),
+        ] {
+            assert!(is_own(&asked(named, repo), &own), "{named:?} {repo:?}");
+        }
+        for (named, repo) in [
+            (Some("99"), None),
+            (Some("7"), Some("x/r")),
+            (None, Some("x/r")),
+            (Some("someone:issue-5"), None),
+            (Some("https://github.com/x/r/pull/7"), None),
+            (Some("https://github.com/o/r/pull/77"), None),
+        ] {
+            assert!(!is_own(&asked(named, repo), &own), "{named:?} {repo:?}");
+        }
     }
 }

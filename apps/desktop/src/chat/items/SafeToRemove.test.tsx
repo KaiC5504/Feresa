@@ -85,6 +85,16 @@ describe("the card of a session that is safe to remove", () => {
     expect(listed()).toEqual(said);
   });
 
+  it("tells it for a session without an issue too, under its summary", async () => {
+    const told = report("r", "done");
+    told.body = { ...told.body, completed: [{ done: ["The readout is smaller"] }], how_to_test: [] } as typeof told.body;
+    const card = (await show([told])).row("r");
+    card.getByText("Added the PC load readout.");
+    card.getByRole("heading", { name: "Completed" });
+    expect(card.getAllByRole("listitem").map((line) => line.textContent)).toEqual(["The readout is smaller", ...FACTS]);
+    expect(card.queryByRole("heading", { name: "How to test it" })).toBeNull();
+  });
+
   it("is only the last one when the session was checked twice", async () => {
     const { row } = await show([report("first", "done"), report("second", "done")]);
     row("first").getByText("Changed since this check");

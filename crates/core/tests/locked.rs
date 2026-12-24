@@ -1870,10 +1870,7 @@ async fn freeze_waits_for_a_finish_that_may_remove_folders() {
     .unwrap();
     git(&lab.folder, &["config", "core.fsmonitor", &plain(&hook)]);
     let finishing = tokio::spawn(async move {
-        let params = SessionFinishParams {
-            thread_id: chat,
-            told: false,
-        };
+        let params = SessionFinishParams { thread_id: chat };
         client.call::<SessionFinish>(params).await
     });
     until("git is asked", || asked.exists()).await;
