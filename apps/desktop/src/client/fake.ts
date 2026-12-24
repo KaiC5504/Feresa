@@ -7,6 +7,7 @@ import type { DeviceTask } from "../protocol/DeviceTask";
 import type { DeviceTasks } from "../protocol/DeviceTasks";
 import type { DownloadRecord } from "../protocol/DownloadRecord";
 import type { FileDiff } from "../protocol/FileDiff";
+import type { FolderEntry } from "../protocol/FolderEntry";
 import type { FoundDevice } from "../protocol/FoundDevice";
 import type { GithubCounts } from "../protocol/GithubCounts";
 import type { GithubIssue } from "../protocol/GithubIssue";
@@ -61,6 +62,8 @@ export type FakeConnection = Connection & {
   calls: { method: string; params: unknown }[];
   /** Threads whose events this connection receives: opened and not closed since. */
   subscribed: ReadonlySet<string>;
+  /** As if a program changed the file, or deleted it. */
+  changeFile(path: string, text: string | undefined): void;
   setState(state: "connecting" | "open" | "closed"): void;
   /** An iPhone scans the code on screen; without one open, nothing happens. */
   phoneScans(name?: string): void;
@@ -106,6 +109,8 @@ const FOUND: FoundDevice = { id: "c3d7".repeat(16), name: "Desk" };
 /** A prompt as a host's bash gives it, with what Feresa has it say first. */
 const hostPrompt = (folder: string, host: string) =>
   `\u001b]6973;cwd=${folder}\u0007\u001b[32mme@${host}\u001b[0m:\u001b[34m${folder.replace("/home/me", "~")}\u001b[0m$ `;
+/** Stands for the hash of what a file holds. */
+const versionOf = (text: string) => `v:${text}`;
 
 type Answers = { [M in keyof Methods]?: (params: Methods[M]["params"]) => Methods[M]["result"] };
 
@@ -118,6 +123,10 @@ export function createFakeConnection(seed: {
   /** The SSH hosts, and the files of each by path; the home folder is `/home/me`. */
   ssh?: { hosts: string[]; files: Record<string, string> };
   files?: string[];
+  /** What those files hold; one without an entry is empty, and one that starts with `data:` is a picture. */
+  fileTexts?: Record<string, string>;
+  /** Folders and files git ignores, which `files.search` leaves out. */
+  ignored?: string[];
   /** What `project.commands` answers per project; none unless given. */
   commands?: Record<string, SlashCommand[]>;
   /** What git does not track, per project and then per folder of it; `""` is its own. */
@@ -169,6 +178,15 @@ export function createFakeConnection(seed: {
   deviceTasks?: DeviceTasks;
 }): FakeConnection {
   const changes = { ...seed.changes };
+  const files = new Map([...(seed.files ?? []), ...(seed.ignored ?? [])].map((path) => [path, seed.fileTexts?.[path] ?? ""]));
+  /** The file as it is spelled, from the session's folder or absolute. */
+  const fileNamed = (sessionId: string, path: string) => {
+    const root = sessions.find((s) => s.id === sessionId);
+    const plain = (text: string) => text.replace(/\\/g, "/").toLowerCase();
+    const folder = `${plain(root?.works_in ?? root?.workdir ?? "")}/`;
+    const wanted = plain(path).startsWith(folder) ? plain(path).slice(folder.length) : plain(path);
+    return [...files.keys()].find((file) => file.toLowerCase() === wanted);
+  };
   let projects = [...seed.projects];
   let deviceTasks: DeviceTasks = seed.deviceTasks ?? { devices: [], helping: [] };
   const startSettings = new Map<string, { skill?: string; files: string[] }>();
@@ -782,6 +800,36 @@ export function createFakeConnection(seed: {
     "thread.answer_plan": () => ({}),
     "files.search": ({ query, limit }) =>
       (seed.files ?? []).filter((f) => f.toLowerCase().includes(query.toLowerCase())).slice(0, limit),
+    "files.folder": ({ folder }) => {
+      const within = folder === "" ? "" : `${folder}/`;
+      const entries = new Map<string, FolderEntry>();
+      for (const path of files.keys()) {
+        if (!path.startsWith(within)) continue;
+        const [name, ...rest] = path.slice(within.length).split("/") as [string, ...string[]];
+        const own = within + name;
+        const ignored = (seed.ignored ?? []).some((one) => one === own || (one.startsWith(`${own}/`) && !(seed.files ?? []).some((f) => f.startsWith(`${own}/`))));
+        entries.set(name, { name, folder: rest.length > 0, ignored });
+      }
+      const sorted = [...entries.values()].sort((a, b) => Number(b.folder) - Number(a.folder) || a.name.localeCompare(b.name));
+      return { entries: sorted, more: 0 };
+    },
+    "files.named": ({ session_id, paths }) => paths.map((path) => fileNamed(session_id, path) ?? null),
+    "files.read": ({ path, known }) => {
+      const text = files.get(path);
+      if (text === undefined) throw new RpcFailure("not_found", "There is no such file in this session's folder.");
+      const version = versionOf(text);
+      if (known === version) return { version, content: { type: "same" } };
+      const [, media_type, data_base64] = /^data:([^;]+);base64,(.*)$/s.exec(text) ?? [];
+      if (media_type !== undefined) return { version, content: { type: "image", media_type, data_base64: data_base64! } };
+      return { version, content: text.includes("\0") ? { type: "other" } : { type: "text", text } };
+    },
+    "files.write": ({ path, text, version }) => {
+      const now = files.get(path);
+      if ((now === undefined ? undefined : versionOf(now)) !== version)
+        throw new RpcFailure("conflict", "The file changed since it was read.");
+      files.set(path, text);
+      return { version: versionOf(text) };
+    },
     "files.exist": ({ paths }) =>
       paths.map((path) => {
         const wanted = path.replace(/\\/g, "/").toLowerCase();
@@ -1283,6 +1331,10 @@ export function createFakeConnection(seed: {
     subscribed,
     state,
     setState,
+    changeFile(path, text) {
+      if (text === undefined) files.delete(path);
+      else files.set(path, text);
+    },
     phoneScans(name = "iPhone") {
       if (phone.code === undefined || phone.code.expires_ms <= Date.now()) return;
       const now = Date.now();

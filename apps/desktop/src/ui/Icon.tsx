@@ -51,6 +51,7 @@ export type IconName =
   | "switcher"
   | "lock"
   | "photo"
+  | "tree"
   | "power"
   | "chat"
   | "prompt"
@@ -108,6 +109,7 @@ const paths: Record<IconName, string> = {
   switcher: "M5 5h8a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2zM18 7v10M21 9v6",
   lock: "M6 11h12v9H6zM8.5 11V8a3.5 3.5 0 0 1 7 0v3",
   photo: "M4 8h4l1.5-3h5L16 8h4v11H4zM12 10a3 3 0 1 0 0 6 3 3 0 0 0 0-6z",
+  tree: "M4 4v12a2 2 0 0 0 2 2h5M4 8h7M14 5.5h6v5h-6zM14 15.5h6v5h-6z",
   chat: "M5 5h14v10H11l-4 4v-4H5z",
   prompt: "M8 8l-4 4 4 4M12 18h7",
   server: "M4 5h16v6H4zM4 13h16v6H4zM7.5 8v.1M7.5 16v.1",

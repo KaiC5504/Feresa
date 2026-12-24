@@ -1,18 +1,30 @@
-use std::path::{Component, Path};
+use std::collections::HashSet;
+use std::path::{Component, Path, PathBuf};
 
-use feresa_protocol::{FileSearchParams, FilesExistParams, RpcError};
+use feresa_protocol::{
+    FileAskParams, FileAsked, FileRead, FileReadParams, FileSearchParams, FileWriteParams,
+    FileWritten, FilesExistParams, FilesFolderParams, FilesNamedParams, FolderListing, RpcError,
+    SessionId,
+};
 use ignore::WalkBuilder;
 
-use crate::router::{Ctx, blocking, not_found};
+use super::folders::session_of;
+use crate::router::{Ctx, blocking, not_found, unavailable};
+use crate::session_files;
 
 const MAX_RESULTS: u32 = 1000;
 /// Enough for very large repositories; past it a search answers with what it has seen.
 const MAX_WALKED: usize = 200_000;
 
 pub(super) async fn search(ctx: Ctx, params: FileSearchParams) -> Result<Vec<String>, RpcError> {
-    let workdir = ctx.core.session(&params.session_id).await?.workdir;
+    let session = ctx.core.session(&params.session_id).await?;
+    let workdir = if params.works_in {
+        session.folder().to_owned()
+    } else {
+        session.workdir
+    };
     let limit = params.limit.min(MAX_RESULTS) as usize;
-    blocking(move || find(Path::new(&workdir), &params.query, limit)).await?
+    blocking(move || find(Path::new(&workdir), &params.query, limit, params.works_in)).await?
 }
 
 pub(super) async fn exist(ctx: Ctx, params: FilesExistParams) -> Result<Vec<bool>, RpcError> {
@@ -34,9 +46,72 @@ pub(super) async fn exist(ctx: Ctx, params: FilesExistParams) -> Result<Vec<bool
     .await
 }
 
+async fn folder_of(ctx: &Ctx, id: &SessionId) -> Result<PathBuf, RpcError> {
+    Ok(PathBuf::from(ctx.core.session_here(id).await?.folder()))
+}
+
+pub(super) async fn folder(ctx: Ctx, params: FilesFolderParams) -> Result<FolderListing, RpcError> {
+    let root = folder_of(&ctx, &params.session_id).await?;
+    blocking(move || session_files::folder(&root, &params.folder)).await?
+}
+
+pub(super) async fn named(
+    ctx: Ctx,
+    params: FilesNamedParams,
+) -> Result<Vec<Option<String>>, RpcError> {
+    let root = folder_of(&ctx, &params.session_id).await?;
+    let find = move |path: &String| session_files::named(&root, path).ok();
+    blocking(move || params.paths.iter().map(find).collect()).await
+}
+
+pub(super) async fn read(ctx: Ctx, params: FileReadParams) -> Result<FileRead, RpcError> {
+    let root = folder_of(&ctx, &params.session_id).await?;
+    blocking(move || session_files::read(&root, &params.path, params.known.as_deref())).await?
+}
+
+pub(super) async fn write(ctx: Ctx, params: FileWriteParams) -> Result<FileWritten, RpcError> {
+    let (session, _working) = ctx.core.work_in(&params.session_id).await?;
+    let root = PathBuf::from(session.folder());
+    let FileWriteParams {
+        path,
+        text,
+        version,
+        ..
+    } = params;
+    let version =
+        blocking(move || session_files::write(&root, &path, &text, version.as_deref())).await??;
+    Ok(FileWritten { version })
+}
+
+pub(super) async fn ask(ctx: Ctx, params: FileAskParams) -> Result<FileAsked, RpcError> {
+    let id = session_of(&ctx.core, params.thread_id.clone()).await?;
+    let (session, _working) = ctx.core.work_in(&id).await?;
+    let root = PathBuf::from(session.folder());
+    let path = blocking(move || session_files::named(&root, &params.path)).await??;
+    let asked = FileAsked {
+        session_id: id,
+        thread_id: params.thread_id,
+        path,
+        line: params.line,
+        message: params.message,
+    };
+    if !ctx.core.browser.open_file(&asked) {
+        return Err(unavailable(
+            "Feresa's window is closed, so nothing was opened. Tell the owner in your answer which file and line, and what to do there.",
+        ));
+    }
+    Ok(asked)
+}
+
 /// Files under `root` whose path, with `/` between folders, holds the query's characters in
-/// order, ignoring case; best match first.
-fn find(root: &Path, query: &str, limit: usize) -> Result<Vec<String>, RpcError> {
+/// order, ignoring case; best match first. `with_ignored` adds the files git ignores, such as
+/// `.env`, but not what is in a folder it ignores.
+fn find(
+    root: &Path,
+    query: &str,
+    limit: usize,
+    with_ignored: bool,
+) -> Result<Vec<String>, RpcError> {
     let root = dunce::simplified(root);
     if !root.is_dir() {
         return Err(not_found(format!(
@@ -54,17 +129,30 @@ fn find(root: &Path, query: &str, limit: usize) -> Result<Vec<String>, RpcError>
         .require_git(false)
         .filter_entry(|entry| entry.file_name() != ".git")
         .build();
-    let mut found: Vec<(u32, String)> = Vec::new();
+    let (mut files, mut folders) = (Vec::new(), Vec::new());
     for entry in walker.take(MAX_WALKED).flatten() {
-        if !entry.file_type().is_some_and(|kind| kind.is_file()) {
-            continue;
+        match entry.file_type() {
+            Some(kind) if kind.is_file() => files.push(entry.into_path()),
+            Some(kind) if kind.is_dir() && with_ignored => folders.push(entry.into_path()),
+            _ => {}
         }
-        let Some(path) = entry
-            .path()
-            .strip_prefix(root)
-            .ok()
-            .and_then(|path| path.to_str())
-        else {
+    }
+    if with_ignored {
+        let walked: HashSet<&Path> = files.iter().map(PathBuf::as_path).collect();
+        let ignored: Vec<PathBuf> = folders
+            .iter()
+            .filter_map(|folder| std::fs::read_dir(folder).ok())
+            .flat_map(Iterator::flatten)
+            .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
+            .filter(|entry| entry.file_name() != ".git")
+            .map(|entry| entry.path())
+            .filter(|path| !walked.contains(path.as_path()))
+            .collect();
+        files.extend(ignored);
+    }
+    let mut found: Vec<(u32, String)> = Vec::new();
+    for path in files {
+        let Some(path) = path.strip_prefix(root).ok().and_then(|path| path.to_str()) else {
             continue;
         };
         let path = path.replace('\\', "/");

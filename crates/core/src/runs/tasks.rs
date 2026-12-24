@@ -47,6 +47,7 @@ struct State {
 
 struct Entry {
     device: Device,
+    project: String,
     task: DeviceTask,
     printed: Printed,
     ended: Option<Instant>,
@@ -161,9 +162,17 @@ impl Tasks {
         self.state().watchers.remove(&conn);
     }
 
+    /// Whether the device has a command of the project under way.
+    pub(super) fn has(&self, device: &DeviceId, project: &str) -> bool {
+        let state = self.state();
+        let mut under_way = state.tasks.iter().filter(|it| it.ended.is_none());
+        under_way.any(|it| it.device.id == *device && it.project == project)
+    }
+
     pub(super) fn begin(
         self: &Arc<Self>,
         device: &Device,
+        project: &str,
         session_id: Option<SessionId>,
         command: &str,
     ) -> Shown {
@@ -171,6 +180,7 @@ impl Tasks {
         let hold = Arc::new(Hold::default());
         self.state().tasks.push(Entry {
             device: device.clone(),
+            project: project.to_owned(),
             task: DeviceTask {
                 id: id.clone(),
                 session_id,

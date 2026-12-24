@@ -6,8 +6,8 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use feresa_protocol::{
-    BrowserAsked, BrowserUseParams, MacClosed, MacCommands, MacProgram, OnBrowserAsked,
-    OnMacCommands, OnSimulatorAsked, PageAnswer, RpcError, SessionId, SimulatorAsked,
+    BrowserAsked, BrowserUseParams, FileAsked, MacClosed, MacCommands, MacProgram, OnBrowserAsked,
+    OnFileAsked, OnMacCommands, OnSimulatorAsked, PageAnswer, RpcError, SessionId, SimulatorAsked,
     SimulatorUseParams, ThreadId,
 };
 use tokio::sync::oneshot;
@@ -69,6 +69,15 @@ impl BrowserUse {
             window.send::<OnMacCommands>(&now);
         }
         state.mac = now;
+    }
+
+    /// Whether there is a window to open it.
+    pub(crate) fn open_file(&self, asked: &FileAsked) -> bool {
+        let state = self.state();
+        let window = state.windows.last();
+        window
+            .inspect(|window| window.send::<OnFileAsked>(asked))
+            .is_some()
     }
 
     pub(crate) fn closed(&self, MacClosed { thread_id, what }: MacClosed) {

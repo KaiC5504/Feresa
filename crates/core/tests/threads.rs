@@ -2266,6 +2266,7 @@ async fn files_search_matches_and_honours_gitignore() {
             session_id: h.session.id.clone(),
             query: query.into(),
             limit,
+            works_in: false,
         })
         .await
     };
@@ -2295,6 +2296,7 @@ async fn files_search_matches_and_honours_gitignore() {
             session_id: SessionId("no-such-session".into()),
             query: "main".into(),
             limit: 10,
+            works_in: false,
         })
         .await;
     assert_code(missing, ErrorCode::NotFound);
@@ -2625,6 +2627,7 @@ async fn a_missing_folder_fails_the_thread_with_a_notice() {
             session_id: h.session.id.clone(),
             query: "x".into(),
             limit: 5,
+            works_in: false,
         })
         .await;
     assert_code(search, ErrorCode::NotFound);

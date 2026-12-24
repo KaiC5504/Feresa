@@ -521,7 +521,7 @@ describe("step paths", () => {
     const row = view.container.querySelector<HTMLElement>('[data-item-id="r"]')!;
     within(row).getByText("test/ci/test_testflight.py");
     expect(row.querySelector(".fold-line")!.getAttribute("title")).toBe(full);
-    fireEvent.click(row.querySelector(".fold-line")!);
+    fireEvent.click(row.querySelector("button")!);
     await settle();
     const head = row.querySelector<HTMLElement>(".diff-path")!;
     expect(head.textContent).toBe("test/ci/test_testflight.py");
