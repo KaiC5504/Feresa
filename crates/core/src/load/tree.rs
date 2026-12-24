@@ -238,6 +238,21 @@ impl Process {
         unsafe { GetPriorityClass(self.handle.as_raw_handle()) }
     }
 
+    /// Those of the PC's threads it may use, one bit for each.
+    #[cfg(test)]
+    pub fn threads(&self) -> Option<usize> {
+        let (mut own, mut all) = (0, 0);
+        // SAFETY: the handle is open with the right this needs; the out pointers are live.
+        let ok = unsafe {
+            windows_sys::Win32::System::Threading::GetProcessAffinityMask(
+                self.handle.as_raw_handle(),
+                &mut own,
+                &mut all,
+            )
+        };
+        (ok != 0).then_some(own)
+    }
+
     pub fn set_priority(&self, class: u32) -> bool {
         // `self` keeps the id from being given out again, so this opens the same process.
         open(self.id, PROCESS_SET_INFORMATION)
