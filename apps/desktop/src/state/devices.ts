@@ -183,17 +183,18 @@ export function createDevices(conn: Connection): DevicesState {
 
   const current = createMemo(() => Object.values(moves()).filter(underWay));
   const device = (deviceId: string) => devices()?.devices.find((d) => d.id === deviceId);
+  const isThis = (deviceId: string) => devices()?.id === deviceId;
   const startPairing = () => whole(() => conn.request("device.pair_start", {}));
 
   return {
     devices,
     problem,
-    kindOf: (deviceId) => device(deviceId)?.kind ?? "desktop",
+    kindOf: (deviceId) => (isThis(deviceId) ? devices()?.kind : device(deviceId)?.kind) ?? "desktop",
     device,
     moveOf: (sessionId) => moves()[sessionId],
     reachOf(deviceId) {
       // Until the devices are listed nothing is known to be wrong.
-      if (devices() === undefined) return "on";
+      if (devices() === undefined || isThis(deviceId)) return "on";
       const found = device(deviceId);
       return found === undefined ? "unpaired" : found.online ? "on" : "off";
     },

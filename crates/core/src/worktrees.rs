@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use anyhow::Context;
 use feresa_protocol::{
-    GithubKind, GithubLink, Project, RpcError, Session, Worktree, WorktreeCheck,
+    GithubKind, GithubLink, OwnWork, Project, RpcError, Session, Worktree, WorktreeCheck,
 };
 
 use crate::copied;
@@ -40,10 +40,17 @@ pub struct Made {
     pub made_branch: bool,
 }
 
-/// Adds a worktree for `project` on a new dated branch, next to the project folder.
-pub async fn create(project: &Project, now_ms: i64) -> anyhow::Result<Made> {
+/// Adds a worktree for `project` on a new dated branch, next to the project folder. It starts
+/// from the default branch, or with `from_own` from what is checked out in the project folder.
+pub async fn create(project: &Project, now_ms: i64, from_own: bool) -> anyhow::Result<Made> {
     let repo = Path::new(&project.path);
-    let base = base(repo).await?;
+    let base = if from_own {
+        let known = known_base(repo).await?;
+        known.context("the project folder has no current branch")?
+    } else {
+        base(repo).await?
+    };
+    let start = if from_own { "HEAD" } else { &base };
     let name = repo.file_name().context("the project folder has no name")?;
     let root = repo
         .parent()
@@ -71,7 +78,7 @@ pub async fn create(project: &Project, now_ms: i64) -> anyhow::Result<Made> {
                 "-b",
                 &branch,
                 folder,
-                &base,
+                start,
             ],
         )
         .await?;
@@ -505,6 +512,28 @@ async fn base(repo: &Path) -> anyhow::Result<String> {
     git::current_branch(repo)
         .await
         .context("the project folder has no current branch")
+}
+
+/// What is in the project folder and not on its remote.
+pub(crate) async fn own_work(repo: &Path) -> anyhow::Result<OwnWork> {
+    let remotes = git::run(repo, &["remote"]).await?;
+    let has_remote = !remotes.trim_ascii().is_empty();
+    let commits = if has_remote {
+        let args = ["rev-list", "--count", "HEAD", "--not", "--remotes"];
+        let count = git::run(repo, &args).await?;
+        String::from_utf8_lossy(&count).trim().parse()?
+    } else {
+        0
+    };
+    let args = ["status", "--porcelain", "-z", "--no-renames"];
+    let status = git::output_within(repo, &args, STATUS_TIMEOUT).await?;
+    git::succeeded(repo, &args, status.status, &status.stderr)?;
+    let files = status.stdout.iter().filter(|byte| **byte == 0).count();
+    Ok(OwnWork {
+        has_remote,
+        commits,
+        files: files.try_into()?,
+    })
 }
 
 /// What the work in a worktree of `repo` is compared with, as far as this PC knows.
@@ -1535,7 +1564,9 @@ mod tests {
     }
 
     async fn worktree_session(project: &Project) -> Session {
-        let made = create(project, crate::store::now_ms()).await.unwrap();
+        let made = create(project, crate::store::now_ms(), false)
+            .await
+            .unwrap();
         Session {
             id: feresa_protocol::SessionId("s1".into()),
             project_id: project.id.clone(),

@@ -7,8 +7,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use feresa_protocol::{
-    Device, DeviceId, MissingProject, MoveCheck, Project, RpcError, RunningKind, RunningThing,
-    Session, SessionId, SessionPlace, ThreadId,
+    Device, DeviceId, MissingProject, MoveCheck, Project, ProjectCheck, ProjectId, RpcError,
+    RunningKind, RunningThing, Session, SessionId, SessionPlace, ThreadId,
 };
 
 use super::ignored;
@@ -20,7 +20,7 @@ use crate::claude_home::HomeStatus;
 use crate::claude_update::newer;
 use crate::git;
 use crate::router::{internal, not_found};
-use crate::store::{projects, sessions, threads};
+use crate::store::{new_id, projects, sessions, threads};
 use crate::worktrees::path_key;
 
 /// The first git with `--attr-source`.
@@ -127,12 +127,98 @@ async fn ready(
     device: &Device,
     folder: Option<String>,
 ) -> Result<Ready, NotReady> {
-    let name = &device.name;
-    if !device.online {
-        return because(format!("{name} is off."));
-    }
     let workdir = PathBuf::from(&session.workdir);
-    if let Some(why) = work::refuse_reason(&workdir).await? {
+    let (home, id) = (can_send(core, device, &workdir).await?, session.id.clone());
+    let project = session.project_id.clone();
+    let (project, epoch) = core
+        .store
+        .call(move |db| {
+            let (_, epoch) = sessions::place(db, &id)?.unwrap_or_default();
+            Ok((projects::get(db, &project)?, epoch))
+        })
+        .await?;
+    let Some(project) = project else {
+        return because("This session's project is not in Feresa any more.");
+    };
+    let marks = marks(&project).await?;
+    let project_bytes = history_bytes(Path::new(&project.path)).await?;
+    let asked = Check {
+        called: device.name.clone(),
+        session_id: session.id.clone(),
+        epoch,
+        project: marks.clone(),
+        folder,
+        claude: home.version.clone(),
+        work_bytes: work_bytes(core, session, &home).await?,
+        project_bytes,
+    };
+    Ok(Ready {
+        found: ask_there(core, device, asked).await?,
+        marks,
+        home,
+        project_bytes,
+    })
+}
+
+/// Whether a session of the project could start on the device, for one that is not made yet.
+pub(crate) async fn check_project(
+    core: &Arc<Core>,
+    project: &ProjectId,
+    to: &DeviceId,
+) -> Result<ProjectCheck, RpcError> {
+    let paired = core.devices.list().devices;
+    let device = paired
+        .into_iter()
+        .find(|it| it.id == *to)
+        .ok_or_else(|| not_found("That device is not paired."))?;
+    let id = project.clone();
+    let project = core
+        .store
+        .call(move |db| projects::get(db, &id))
+        .await
+        .map_err(internal)?
+        .ok_or_else(|| not_found("That project is not in Feresa."))?;
+    let looking = async {
+        let folder = Path::new(&project.path);
+        let home = can_send(core, &device, folder).await?;
+        let project_bytes = history_bytes(folder).await?;
+        let asked = Check {
+            called: device.name.clone(),
+            session_id: SessionId(new_id()),
+            epoch: 0,
+            project: marks(&project).await?,
+            folder: None,
+            claude: home.version,
+            work_bytes: 0,
+            project_bytes,
+        };
+        Ok(match ask_there(core, &device, asked).await? {
+            Found::Here { .. } => None,
+            Found::Missing { folder } => Some(MissingProject {
+                bytes: project_bytes,
+                folder,
+            }),
+        })
+    };
+    match looking.await {
+        Ok(missing_project) => Ok(ProjectCheck {
+            problem: None,
+            missing_project,
+        }),
+        Err(NotReady::Because(why)) => Ok(ProjectCheck {
+            problem: Some(why),
+            missing_project: None,
+        }),
+        Err(NotReady::Broke(err)) => Err(internal(err)),
+    }
+}
+
+/// What has to be right on this device before anything of `workdir` can go to the other.
+async fn can_send(core: &Core, device: &Device, workdir: &Path) -> Result<HomeStatus, NotReady> {
+    if !device.online {
+        return because(format!("{} is off.", device.name));
+    }
+    if let Some(why) = work::refuse_reason(workdir).await? {
         return because(why);
     }
     if !git_is_new_enough().await {
@@ -148,36 +234,13 @@ async fn ready(
     if home.projects_dir.as_os_str().is_empty() {
         return because("Claude Code is signed out on this device. Sign in, then move.");
     }
-    let (id, project) = (session.id.clone(), session.project_id.clone());
-    let (project, epoch) = core
-        .store
-        .call(move |db| {
-            let (_, epoch) = sessions::place(db, &id)?.unwrap_or_default();
-            Ok((projects::get(db, &project)?, epoch))
-        })
-        .await?;
-    let Some(project) = project else {
-        return because("This session's project is not in Feresa any more.");
-    };
-    let marks = marks(&project).await?;
-    let project_bytes = history_bytes(Path::new(&project.path)).await?;
-    let asked = Check {
-        called: name.clone(),
-        session_id: session.id.clone(),
-        epoch,
-        project: marks.clone(),
-        folder,
-        claude: home.version.clone(),
-        work_bytes: work_bytes(core, session, &home).await?,
-        project_bytes,
-    };
+    Ok(home)
+}
+
+async fn ask_there(core: &Arc<Core>, device: &Device, asked: Check) -> Result<Found, NotReady> {
+    let name = &device.name;
     match core.devices.ask(&device.id, Ask::Check(asked)).await {
-        Ok(Answer::Checked(found)) => Ok(Ready {
-            found,
-            marks,
-            home,
-            project_bytes,
-        }),
+        Ok(Answer::Checked(found)) => Ok(found),
         Ok(Answer::Refused(why)) => because(why),
         Ok(_) => because(format!("{name} gave an answer that makes no sense.")),
         Err(err) => {

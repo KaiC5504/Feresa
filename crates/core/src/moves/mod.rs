@@ -30,7 +30,7 @@ use tokio::time::Instant;
 
 pub use self::carried::{FilesUndo, FilesUndone, Hashes, Packed};
 pub(crate) use self::carried::{is_waiting, link_on_the_way};
-pub(crate) use self::check::{check, marks, project_like, room_for};
+pub(crate) use self::check::{check, check_project, marks, project_like, room_for};
 pub(crate) use self::receive::{arriving_in, expects};
 pub(crate) use self::recover::{meet, recover, take};
 pub(crate) use self::send::{call_off, cancel, forget_work, is_as_sent, start, turn_ended};

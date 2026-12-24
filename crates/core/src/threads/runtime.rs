@@ -787,17 +787,12 @@ impl ThreadTask {
                     return;
                 }
                 self.stays_for_the_owner().await;
-                let given = id.clone();
+                let given = id.is_some();
                 let id = id.unwrap_or_else(|| ItemId(new_id()));
                 let sent = self.send(id, text, images, mentions, attachments).await;
-                if let Some(item_id) = given {
-                    if sent.is_ok() {
-                        // Whoever sent it lets go of it now, and may ask again after a crash.
-                        self.save().await;
-                    } else if self.state.items.iter().any(|item| item.id == item_id) {
-                        // It comes again under this id, which would then pass for sent.
-                        self.emit(ThreadEvent::Removed { item_id }).await;
-                    }
+                if given && sent.is_ok() {
+                    // Whoever sent it lets go of it now, and may ask again after a crash.
+                    self.save().await;
                 }
                 let _ = reply.send(sent);
             }
@@ -1883,16 +1878,15 @@ impl ThreadTask {
             images,
             uuid: uuid::Uuid::now_v7().to_string(),
         };
-        if let Err(err) = self.pass(input) {
-            self.unread.pop();
-            self.work = Work::None;
-            self.set_idle(true);
-            // The owner has the text back, to send again.
-            self.unqueue(Some(&item_id)).await;
-            return Err(err);
-        }
+        let passed = self.pass(input);
         // This message starts over from any that no agent took in.
         self.leave_out().await;
+        if let Err(err) = passed {
+            self.unread.pop();
+            self.work = Work::None;
+            self.set_waiting(&item_id, true, false).await;
+            self.clog(&err);
+        }
         Ok(ThreadSendResult { item_id })
     }
 

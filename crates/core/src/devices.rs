@@ -9,7 +9,7 @@ use std::fmt;
 use std::fs::{self, File};
 use std::io::{self, ErrorKind, Write};
 use std::path::Path;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 
 use feresa_link::{Incoming, LINK_VERSION, Link, LinkEvent, PeerId, Stream};
@@ -24,7 +24,7 @@ use tokio::time::timeout;
 use windows_sys::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
 
 use crate::moves::wire::{self, Answer, Ask, Hello, NotSent, Opening, Part, Reply};
-use crate::router::{bad_request, conflict, internal, not_found};
+use crate::router::{Router, bad_request, conflict, internal, not_found};
 use crate::runs::{self, Run};
 use crate::store::devices::{self as store, PairedDevice};
 use crate::store::moves;
@@ -34,6 +34,7 @@ use crate::{Core, moves as moving, updates};
 pub(crate) mod files;
 mod pairing;
 pub(crate) mod versions;
+pub(crate) mod window;
 
 use pairing::{Pairing, asked_to_pair};
 pub(crate) use pairing::{confirm_digits, pick, pick_address, start_pairing, stop_pairing};
@@ -65,6 +66,8 @@ pub struct Devices {
     opening: tokio::sync::Mutex<()>,
     serving: Arc<Semaphore>,
     pub(crate) files: files::Files,
+    /// What a window of another device asks through.
+    router: OnceLock<Arc<Router>>,
 }
 
 #[derive(Default)]
@@ -179,11 +182,13 @@ impl Devices {
             opening: tokio::sync::Mutex::default(),
             serving: Arc::new(Semaphore::new(SERVED)),
             files: files::Files::default(),
+            router: OnceLock::new(),
         }
     }
 
     /// Opens the link, in the background, if this device has ever paired.
-    pub(crate) fn start(core: &Arc<Core>) {
+    pub(crate) fn start(core: &Arc<Core>, router: Arc<Router>) {
+        let _ = core.devices.router.set(router);
         files::remove_unfinished(&core.config.data_dir);
         let opening = core.clone();
         core.devices.state().serve(async move {
@@ -210,6 +215,7 @@ impl Devices {
     fn listed(&self, state: &State) -> DeviceList {
         let addresses = state.link.as_ref().map(|it| it.addresses());
         DeviceList {
+            id: state.link.as_ref().map(|it| device_id(it.id())),
             name: state.name.clone(),
             kind: self.kind,
             linked: state.link.is_some(),
@@ -731,6 +737,7 @@ async fn serve(core: &Arc<Core>, from: DeviceId, mut stream: Stream) {
             return;
         }
         Some(Opening::Files(batch)) => return files::take(core, from, *batch, stream).await,
+        Some(Opening::Window) => return window::serve(core, stream).await,
         Some(Opening::Ask(ask)) => Reply::Answer(work_out(core, from, ask, &mut stream).await),
     };
     // The device that asked may be gone, and then it asks again.

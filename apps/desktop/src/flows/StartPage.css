@@ -66,3 +66,38 @@
 .start-worktree[aria-disabled="true"] {
   cursor: default;
 }
+
+.start-note {
+  color: var(--text-2);
+  text-align: center;
+}
+
+.start-send {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  align-self: center;
+  width: 100%;
+  max-width: var(--column-w);
+  padding: 14px 16px;
+  border: 1px solid var(--line-2);
+  border-radius: 16px;
+  background: var(--surface);
+}
+
+.start-send > .icon {
+  flex: none;
+  color: var(--text-2);
+}
+
+.start-send-words {
+  display: grid;
+  flex: 1;
+  gap: 6px;
+  min-width: 0;
+}
+
+.start-send-words label {
+  color: var(--text-2);
+  font-size: 13px;
+}

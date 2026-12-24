@@ -26,6 +26,7 @@ struct ConnInner {
     stalled: AtomicBool,
     stall: Notify,
     ending: watch::Sender<bool>,
+    hears: fn(&str) -> bool,
 }
 
 impl Conn {
@@ -34,7 +35,9 @@ impl Conn {
     }
 
     pub fn send<E: EventKind>(&self, data: &E::Data) {
-        if let Some(text) = event_text::<E>(data) {
+        if (self.inner.hears)(E::NAME)
+            && let Some(text) = event_text::<E>(data)
+        {
             self.push(Message::Text(text));
         }
     }
@@ -98,13 +101,13 @@ impl Conn {
 /// database is free again, so every client sees changes in commit order.
 #[derive(Default)]
 pub struct Outbox {
-    frames: Vec<Utf8Bytes>,
+    frames: Vec<(&'static str, Utf8Bytes)>,
 }
 
 impl Outbox {
     pub fn broadcast<E: EventKind>(&mut self, data: &E::Data) {
         if let Some(text) = event_text::<E>(data) {
-            self.frames.push(text);
+            self.frames.push((E::NAME, text));
         }
     }
 }
@@ -131,8 +134,8 @@ impl EventBus {
             return;
         }
         let ready = lock(&self.inner.ready);
-        for text in outbox.frames {
-            for conn in ready.values() {
+        for (event, text) in outbox.frames {
+            for conn in ready.values().filter(|conn| (conn.inner.hears)(event)) {
                 conn.push(Message::Text(text.clone()));
             }
         }
@@ -142,7 +145,8 @@ impl EventBus {
         lock(&self.inner.disconnect_hooks).push(Arc::new(f));
     }
 
-    pub(crate) fn open(&self, frames: mpsc::Sender<Message>) -> Conn {
+    /// The connection is sent only the events that it `hears`.
+    pub(crate) fn open(&self, frames: mpsc::Sender<Message>, hears: fn(&str) -> bool) -> Conn {
         let id = ConnId(self.inner.next_id.fetch_add(1, Ordering::Relaxed));
         Conn {
             inner: Arc::new(ConnInner {
@@ -151,6 +155,7 @@ impl EventBus {
                 stalled: AtomicBool::new(false),
                 stall: Notify::new(),
                 ending: watch::Sender::default(),
+                hears,
             }),
         }
     }

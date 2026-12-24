@@ -1,18 +1,27 @@
 use std::future::{Future, ready};
 
 use feresa_protocol::{
-    DeviceFolders, DeviceFoldersParams, DeviceLocalFilesParams, DevicePairAddressParams,
-    DevicePairConfirmParams, DevicePairPickParams, DeviceRenameParams, DeviceRunEnded,
-    DeviceRunParams, DeviceSendFilesParams, DeviceStopFilesParams, DeviceTaskStopParams,
-    DeviceTasks, DeviceTasksWatchParams, DeviceUnpairParams, Devices, Empty, LocalFiles, RpcError,
+    DeviceCheckProjectParams, DeviceFolders, DeviceFoldersParams, DeviceLocalFilesParams,
+    DevicePairAddressParams, DevicePairConfirmParams, DevicePairPickParams, DeviceRenameParams,
+    DeviceRunEnded, DeviceRunParams, DeviceSendFilesParams, DeviceStopFilesParams,
+    DeviceTaskStopParams, DeviceTasks, DeviceTasksWatchParams, DeviceUnpairParams, Devices, Empty,
+    LocalFiles, ProjectCheck, RpcError,
 };
 
 use crate::devices::{self, files};
+use crate::moves;
 use crate::router::{Ctx, unavailable};
 use crate::runs::{self, By};
 
 pub(super) async fn list(ctx: Ctx, _: Empty) -> Result<Devices, RpcError> {
     Ok(ctx.core.devices.list())
+}
+
+pub(super) async fn check_project(
+    ctx: Ctx,
+    params: DeviceCheckProjectParams,
+) -> Result<ProjectCheck, RpcError> {
+    moves::check_project(&ctx.core, &params.project_id, &params.device_id).await
 }
 
 pub(super) async fn pair_start(ctx: Ctx, _: Empty) -> Result<Devices, RpcError> {

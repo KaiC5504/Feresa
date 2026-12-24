@@ -77,6 +77,19 @@ impl Device {
         Client::connect(self.running.as_ref().expect("the core runs")).await
     }
 
+    /// A window of its own on the sessions of a device it is paired with.
+    pub async fn window_on(&self, to: &DeviceId) -> Client {
+        let mut client = self.dial(to).await;
+        client.hello().await;
+        client
+    }
+
+    /// As `window_on`, before anything is asked over it.
+    pub async fn dial(&self, to: &DeviceId) -> Client {
+        let running = self.running.as_ref().expect("the core runs");
+        Client::dial(running, &format!("/device/{}", to.0)).await
+    }
+
     /// The one device it is paired with.
     pub async fn paired_with(&mut self) -> feresa_protocol::Device {
         let mut devices = self.client.devices().await.devices;
@@ -125,7 +138,13 @@ pub struct Client {
 
 impl Client {
     pub async fn connect(running: &RunningCore) -> Client {
-        let mut request = format!("ws://127.0.0.1:{}/", running.port)
+        let mut client = Client::dial(running, "/").await;
+        client.hello().await;
+        client
+    }
+
+    async fn dial(running: &RunningCore, path: &str) -> Client {
+        let mut request = format!("ws://127.0.0.1:{}{path}", running.port)
             .into_client_request()
             .unwrap();
         let protocols = format!("feresa.v1, feresa.token.{}", running.token);
@@ -134,19 +153,34 @@ impl Client {
             HeaderValue::from_str(&protocols).unwrap(),
         );
         let (ws, _) = connect_async(request).await.unwrap();
-        let mut client = Client {
+        Client {
             ws,
             next_id: 1,
             heard: Vec::new(),
-        };
-        client
-            .call::<Hello>(HelloParams {
-                protocol_version: PROTOCOL_VERSION,
-                client: "device tests".into(),
-            })
-            .await
-            .unwrap();
-        client
+        }
+    }
+
+    async fn hello(&mut self) {
+        self.call::<Hello>(HelloParams {
+            protocol_version: PROTOCOL_VERSION,
+            client: "device tests".into(),
+        })
+        .await
+        .unwrap();
+    }
+
+    /// The code and the reason the core closes this connection with.
+    pub async fn until_closed(&mut self) -> (u16, String) {
+        loop {
+            let message = tokio::time::timeout(TIMEOUT, self.ws.next()).await;
+            match message.expect("the connection stayed open") {
+                Some(Ok(Message::Close(Some(close)))) => {
+                    return (close.code.into(), close.reason.to_string());
+                }
+                Some(Ok(_)) => {}
+                ended => panic!("no reason came: {ended:?}"),
+            }
+        }
     }
 
     pub async fn call<M: Method>(&mut self, params: M::Params) -> Result<M::Result, RpcError> {
@@ -177,7 +211,7 @@ impl Client {
         id
     }
 
-    async fn read_frame(&mut self) -> ServerFrame {
+    pub async fn read_frame(&mut self) -> ServerFrame {
         loop {
             let message = tokio::time::timeout(TIMEOUT, self.ws.next())
                 .await
