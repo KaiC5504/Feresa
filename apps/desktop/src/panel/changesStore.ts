@@ -1,4 +1,4 @@
-import { type Accessor, createSignal, onCleanup } from "solid-js";
+import { type Accessor, createEffect, createMemo, createSignal, on, onCleanup } from "solid-js";
 import type { Connection } from "../client/connection";
 import type { Changes } from "../protocol/Changes";
 import type { ThreadStatus } from "../protocol/ThreadStatus";
@@ -20,18 +20,27 @@ export type ChangesStore = {
   refresh(): Promise<void>;
 };
 
-/** The session's changed files, read again when one of its agents stops working and when the window gets focus. */
-export function createChangesStore(conn: Connection, sessionId: string): ChangesStore {
+/**
+ * The session's changed files, read again when one of its agents stops working, when the window gets focus and
+ * when the session works in another `folder`.
+ */
+export function createChangesStore(conn: Connection, sessionId: string, folder: Accessor<string | undefined>): ChangesStore {
   const [changes, setChanges] = createSignal<Changes>();
   const [problem, setProblem] = createSignal<string>();
   const was = new Map<string, ThreadStatus>();
 
+  let asked = 0;
+
   async function refresh() {
+    const mine = ++asked;
     try {
-      setChanges(await conn.request("changes.list", { session_id: sessionId }));
+      const read = await conn.request("changes.list", { session_id: sessionId });
+      // An answer that comes late can be about the folder the session was in before.
+      if (mine !== asked) return;
+      setChanges(read);
       setProblem(undefined);
     } catch (error) {
-      setProblem(messageOf(error));
+      if (mine === asked) setProblem(messageOf(error));
     }
   }
 
@@ -49,6 +58,7 @@ export function createChangesStore(conn: Connection, sessionId: string): Changes
     window.removeEventListener("focus", onFocus);
   });
   void refresh();
+  createEffect(on(createMemo(folder), () => void refresh(), { defer: true }));
 
   return {
     changes,

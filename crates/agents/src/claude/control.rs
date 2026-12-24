@@ -39,9 +39,9 @@ const BEFORE_WORK: &str = "before-work";
 const AFTER_TOOL: &str = "after-tool";
 const AFTER_FAILURE: &str = "after-failure";
 const AGENT_START: &str = "agent-start";
-/// The tools that can start something heavy.
-const HEAVY_TOOLS: &str = "Bash|PowerShell|Agent|Task";
-const WORK_TOOLS: &str = "Edit|MultiEdit|Write|NotebookEdit|Agent|Task";
+/// The tools that can start something heavy, and those that move the chat to another folder.
+const AFTER_TOOLS: &str = "Bash|PowerShell|Agent|Task|EnterWorktree|ExitWorktree";
+const WORK_TOOLS: &str = "Edit|MultiEdit|Write|NotebookEdit|Agent|Task|EnterWorktree";
 
 pub fn hook_point(callback_id: &str) -> Option<HookPoint> {
     match callback_id {
@@ -138,13 +138,13 @@ pub fn initialize() -> Value {
                 "timeout": 30,
             }],
             "PostToolUse": [{
-                "matcher": HEAVY_TOOLS,
+                "matcher": AFTER_TOOLS,
                 "hookCallbackIds": [AFTER_TOOL],
                 "timeout": 2,
             }],
             // `PostToolUse` leaves out a command that failed, such as a red test run.
             "PostToolUseFailure": [{
-                "matcher": HEAVY_TOOLS,
+                "matcher": AFTER_TOOLS,
                 "hookCallbackIds": [AFTER_FAILURE],
                 "timeout": 2,
             }],

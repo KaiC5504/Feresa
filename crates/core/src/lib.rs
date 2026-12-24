@@ -45,6 +45,7 @@ pub mod threads;
 pub mod titles;
 pub mod updates;
 mod work_through;
+mod works_in;
 mod worktrees;
 
 pub use phone::{PhoneNet, PhoneWaits};

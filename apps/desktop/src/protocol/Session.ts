@@ -8,8 +8,13 @@ import type { Worktree } from "./Worktree";
 
 export type Session = { id: SessionId, project_id: ProjectId, title: string, workdir: string, worktree?: Worktree, 
 /**
- * The branch checked out in `workdir`, or the short commit id when HEAD is detached;
- * absent outside a repository.
+ * The worktree its chats made and work in now, for a session in the project's own folder.
+ * `workdir` stays that folder.
+ */
+works_in?: string, 
+/**
+ * The branch checked out in `works_in`, or else in `workdir`; the short commit id when HEAD
+ * is detached, and absent outside a repository.
  */
 branch?: string, pinned: boolean, archived: boolean, status: SessionStatus, 
 /**

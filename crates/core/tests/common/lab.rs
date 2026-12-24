@@ -88,12 +88,25 @@ impl Agent {
         input: Value,
         output: Value,
     ) -> HookAnswer {
+        self.ask_for("Bash", agent_id, point, call, input, output)
+            .await
+    }
+
+    async fn ask_for(
+        &mut self,
+        tool: &str,
+        agent_id: Option<&str>,
+        point: HookPoint,
+        call: &str,
+        input: Value,
+        output: Value,
+    ) -> HookAnswer {
         let id = format!("{point:?} {call}");
         self.output
             .send(Output::Hook(HookAsk {
                 id: id.clone(),
                 point,
-                tool: "Bash".into(),
+                tool: tool.into(),
                 call: Some(call.into()),
                 input,
                 output,
@@ -145,13 +158,48 @@ impl Agent {
     }
 
     /// Asks for an edit, as a subagent when it is one's.
-    #[allow(dead_code, reason = "each test file takes what it needs")]
     pub async fn edits(&mut self, subagent: Option<&str>) -> HookAnswer {
+        self.edits_file(subagent, Path::new("a.txt")).await
+    }
+
+    pub async fn edits_file(&mut self, subagent: Option<&str>, file: &Path) -> HookAnswer {
         self.calls += 1;
         let call = format!("call-{}", self.calls);
-        let input = json!({ "file_path": "a.txt" });
-        self.ask_as(subagent, HookPoint::BeforeWork, &call, input, Value::Null)
-            .await
+        let input = json!({ "file_path": file });
+        self.ask_for(
+            "Edit",
+            subagent,
+            HookPoint::BeforeWork,
+            &call,
+            input,
+            Value::Null,
+        )
+        .await
+    }
+
+    /// Claude Code's own tool makes a worktree, with `work` in its place, and the chat goes on in
+    /// `folder`.
+    pub async fn enters_worktree(&mut self, folder: &Path, work: impl FnOnce()) {
+        self.calls += 1;
+        let call = format!("call-{}", self.calls);
+        let tool = "EnterWorktree";
+        let input = json!({ "name": "own" });
+        let (before, after) = (HookPoint::BeforeWork, HookPoint::AfterTool);
+        self.ask_for(tool, None, before, &call, input.clone(), Value::Null)
+            .await;
+        work();
+        let output = json!({ "worktreePath": folder, "message": "Created worktree" });
+        self.ask_for(tool, None, after, &call, input, output).await;
+    }
+
+    pub async fn exits_worktree(&mut self) {
+        self.calls += 1;
+        let call = format!("call-{}", self.calls);
+        let input = json!({ "action": "keep" });
+        let output = json!({ "action": "keep" });
+        let after = HookPoint::AfterTool;
+        self.ask_for("ExitWorktree", None, after, &call, input, output)
+            .await;
     }
 
     pub async fn ran(&mut self, call: &str, command: &str) -> HookAnswer {

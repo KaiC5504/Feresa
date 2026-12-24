@@ -198,7 +198,7 @@ async fn uncommitted(folder: &Path) -> Result<u32, RpcError> {
 pub async fn pr_preview(core: &Core, session_id: &SessionId) -> Result<PrPreview, RpcError> {
     let session = core.session_here(session_id).await?;
     let (_, repo) = repo_of(core, &session.project_id).await?;
-    let folder = Path::new(&session.workdir);
+    let folder = Path::new(session.folder());
     let branch = branch_of(folder).await?;
     let vars = json!({ "owner": repo.owner, "name": repo.repo, "branch": branch });
     let found = parse::preview(gql(core, queries::PREVIEW, vars).await?).map_err(unreadable)?;
@@ -244,7 +244,7 @@ pub async fn create_pr(core: &Core, params: &GithubCreatePrParams) -> Result<Git
     }
     let (session, _working) = core.work_in(&params.session_id).await?;
     let (_, repo) = repo_of(core, &session.project_id).await?;
-    let folder = Path::new(&session.workdir);
+    let folder = Path::new(session.folder());
     let branch = branch_of(folder).await?;
     if ahead(folder, &params.base).await? == Some(0) {
         return Err(conflict(format!(

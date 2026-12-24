@@ -53,9 +53,9 @@ pub struct McpLaunch {
 pub enum HookPoint {
     /// Before a shell command runs; no answer in time blocks the command.
     BeforeShell,
-    /// Before an edit or an agent call.
+    /// Before an edit, an agent call or a new worktree of Claude Code's own.
     BeforeWork,
-    /// After a shell command or an agent call; no answer in time changes nothing.
+    /// After a shell command, an agent call or a move to or from such a worktree; no answer in time changes nothing.
     AfterTool,
     /// The same, for one that failed.
     AfterFailure,

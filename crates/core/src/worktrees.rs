@@ -507,6 +507,14 @@ async fn base(repo: &Path) -> anyhow::Result<String> {
         .context("the project folder has no current branch")
 }
 
+/// What the work in a worktree of `repo` is compared with, as far as this PC knows.
+pub(crate) async fn known_base(repo: &Path) -> anyhow::Result<Option<String>> {
+    Ok(match origin_head(repo).await? {
+        Some(head) => Some(head),
+        None => git::current_branch(repo).await,
+    })
+}
+
 /// `origin`'s default branch as last fetched, such as `origin/main`.
 pub(crate) async fn origin_head(repo: &Path) -> anyhow::Result<Option<String>> {
     let head = git::output(
@@ -1538,6 +1546,7 @@ mod tests {
                 base: made.base,
                 made_by_feresa: true,
             }),
+            works_in: None,
             branch: Some(made.branch),
             pinned: false,
             archived: false,

@@ -275,7 +275,7 @@ fn edits_and_subagents_are_asked_about_before_they_start() {
             .next()
             .map(|hook| hook["hookCallbackIds"][0].clone())
     };
-    for tool in ["Edit", "Write", "NotebookEdit", "Agent"] {
+    for tool in ["Edit", "Write", "NotebookEdit", "Agent", "EnterWorktree"] {
         assert_eq!(asks(tool), Some(json!("before-work")), "{tool}");
     }
     assert_eq!(asks("Bash"), Some(json!("before-shell")));

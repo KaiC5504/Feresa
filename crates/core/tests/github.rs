@@ -3417,6 +3417,141 @@ async fn a_session_on_the_default_branch_asks_github_once() {
     core.stop().await;
 }
 
+/// The session shows the pull request of the worktree its chats work in, and keeps it once they
+/// left, until the project's folder is on a branch with one of its own.
+#[tokio::test]
+async fn a_pull_request_stays_when_the_worktree_it_came_from_is_left() {
+    use feresa_core::store::sessions::{enter_worktree, leave_worktree};
+
+    let gh = FakeGh::new();
+    let answer = |state| branch_pulls(&[(15400, state, false)]);
+    gh.reply("branch=trunk", branch_pulls(&[]));
+    gh.reply("branch=topic", answer("OPEN"));
+    let mut core = TestCore::start(gh.clone()).await;
+    let cloned = core.cloned_project().await;
+    let session = core.folder_session(&cloned.project).await;
+    let plain = core.folder_session(&cloned.project).await;
+    git(
+        &cloned.app,
+        &["worktree", "add", "-q", "../w", "-b", "topic"],
+    )
+    .await;
+    let folder = cloned.app.with_file_name("w").to_str().unwrap().to_owned();
+    let store = &core.running.core.store;
+    let (id, path) = (session.id.clone(), folder.clone());
+    let entered = store.call(move |db| enter_worktree(db, &id, &path, Some("topic")));
+    assert_eq!(entered.await.unwrap().unwrap().folder(), folder);
+    core.link_pull(&session).await;
+    core.broadcast_with(&session, &found_pull(15400, GithubState::Open, "topic"))
+        .await;
+
+    let store = &core.running.core.store;
+    let id = session.id.clone();
+    let left = store.call(move |db| leave_worktree(db, &id, &folder, Some("topic"), Some("trunk")));
+    assert_eq!(left.await.unwrap().unwrap().works_in, None);
+    core.link_pull(&session).await;
+    assert!(core.changed_sessions().await.is_empty(), "it stays");
+    gh.reply("branch=topic", answer("MERGED"));
+    core.link_pull(&session).await;
+    core.broadcast_with(&session, &found_pull(15400, GithubState::Merged, "topic"))
+        .await;
+    let asked = gh.calls().len();
+    core.link_pull(&session).await;
+    assert_eq!(gh.calls().len(), asked, "a merged one is not asked about");
+    assert!(
+        core.changed_sessions().await.is_empty(),
+        "nor is the other session linked"
+    );
+
+    git(&cloned.app, &["switch", "-q", "-c", "next"]).await;
+    gh.reply("branch=next", branch_pulls(&[(15500, "OPEN", false)]));
+    core.link_pull(&plain).await;
+    core.broadcast_with(&session, &found_pull(15500, GithubState::Open, "next"))
+        .await;
+    core.stop().await;
+}
+
+/// A second worktree shows only its own pull request, and leaves the first one's as it was.
+#[tokio::test]
+async fn a_second_worktree_neither_shows_nor_loses_the_first_ones_pull_request() {
+    use feresa_core::store::sessions::{enter_worktree, leave_worktree};
+
+    let gh = FakeGh::new();
+    gh.reply("query BranchPulls(", branch_pulls(&[]));
+    gh.reply("branch=one", branch_pulls(&[(15400, "OPEN", false)]));
+    let mut core = TestCore::start(gh.clone()).await;
+    let cloned = core.cloned_project().await;
+    let session = core.folder_session(&cloned.project).await;
+    let mut folders = Vec::new();
+    for name in ["one", "two"] {
+        let path = format!("../{name}");
+        git(&cloned.app, &["worktree", "add", "-q", &path, "-b", name]).await;
+        let folder = cloned.app.with_file_name(name);
+        folders.push(folder.to_str().unwrap().to_owned());
+    }
+    let running = core.running.core.clone();
+    let enter = async |at: usize, name: &'static str| {
+        let (id, folder) = (session.id.clone(), folders[at].clone());
+        let entered = running
+            .store
+            .call(move |db| enter_worktree(db, &id, &folder, Some(name)));
+        entered.await.unwrap().unwrap().pull
+    };
+    let leave = async |at: usize, name: &'static str| {
+        let (id, folder) = (session.id.clone(), folders[at].clone());
+        let left = running
+            .store
+            .call(move |db| leave_worktree(db, &id, &folder, Some(name), Some("trunk")));
+        left.await.unwrap().unwrap().pull
+    };
+    let ones = found_pull(15400, GithubState::Open, "one");
+    assert_eq!(enter(0, "one").await, None);
+    core.link_pull(&session).await;
+    core.broadcast_with(&session, &ones).await;
+
+    assert_eq!(enter(1, "two").await, None);
+    core.link_pull(&session).await;
+    assert!(core.changed_sessions().await.is_empty());
+    assert_eq!(leave(1, "two").await, Some(ones.clone()));
+    core.link_pull(&session).await;
+    assert!(core.changed_sessions().await.is_empty());
+
+    assert_eq!(enter(0, "one").await, Some(ones.clone()), "back in its own");
+    assert_eq!(enter(1, "two").await, None);
+    gh.reply("branch=two", branch_pulls(&[(15500, "OPEN", false)]));
+    assert_eq!(leave(1, "two").await, Some(ones));
+    core.link_pull(&session).await;
+    let twos = found_pull(15500, GithubState::Open, "two");
+    core.broadcast_with(&session, &twos).await;
+    core.stop().await;
+}
+
+#[tokio::test]
+async fn a_left_worktrees_branch_without_a_pull_request_is_asked_about_once() {
+    use feresa_core::store::sessions::{enter_worktree, leave_worktree};
+
+    let gh = FakeGh::new();
+    gh.reply("query BranchPulls(", branch_pulls(&[]));
+    let mut core = TestCore::start(gh.clone()).await;
+    let cloned = core.cloned_project().await;
+    let session = core.folder_session(&cloned.project).await;
+    let id = session.id.clone();
+    let left = core.running.core.store.call(move |db| {
+        enter_worktree(db, &id, "w", Some("topic"))?;
+        leave_worktree(db, &id, "w", Some("topic"), Some("trunk"))
+    });
+    left.await.unwrap().unwrap();
+
+    core.link_pull(&session).await;
+    let asked: Vec<String> = gh.calls().iter().map(|call| call.line()).collect();
+    assert_eq!(asked.len(), 2, "{asked:?}");
+    assert!(asked[1].contains("branch=topic"), "{asked:?}");
+    core.link_pull(&session).await;
+    core.link_pull(&session).await;
+    assert_eq!(gh.calls().len(), 2);
+    core.stop().await;
+}
+
 #[tokio::test]
 async fn listing_sessions_links_their_pull_requests() {
     let gh = FakeGh::new();

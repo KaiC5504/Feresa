@@ -1096,7 +1096,7 @@ export function createAppState(
       // In the project's folder the session is on the folder's branch, which a session there already shows.
       const branch = start.worktree
         ? undefined
-        : sessions.list().find((s) => s.workdir === workdir && s.worktree === undefined)?.branch;
+        : sessions.list().find((s) => s.workdir === workdir && s.worktree === undefined && s.works_in === undefined)?.branch;
       const session: Session = {
         id: sessionId,
         project_id: projectId,
