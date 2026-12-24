@@ -13,7 +13,7 @@ while echo; do
     { n = split($2, t, /[-:]/); age = t[n] + 60 * t[n - 1] + 3600 * t[n - 2] + 86400 * t[n - 3] }
     age > since { next }
     /\/Simulator\.app\/Contents\/MacOS\/Simulator$/ { print $1 ":simulator" }
-    /[ \/](emulator|qemu-system-[^\/ ]*)$/ { print $1 ":emulator" }'); do
+    /[ \/]emulator$|\/emulator\/.*\/qemu-system-[^\/ ]*$/ { print $1 ":emulator" }'); do
     kill "${one%%:*}" 2>/dev/null || continue
     case $closed in *" $one "*) continue ;; esac
     closed="$closed$one "

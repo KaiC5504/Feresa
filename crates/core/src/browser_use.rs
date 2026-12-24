@@ -23,8 +23,8 @@ const WINDOW_LEFT: &str =
     "Feresa's window closed before it answered. Read the page before going on.";
 const WINDOW_LEFT_SIMULATOR: &str =
     "Feresa's window closed before it answered. Look at the simulator before going on.";
-const CLOSED_SIMULATOR: &str = "Feresa closed Simulator.app on the Mac, which a command of this chat had opened: nothing may show on the Mac's own screen. Take that step out of the script. The simulator runs without it: use simulator_open, then simulator_look and simulator_act.";
-const CLOSED_EMULATOR: &str = "Feresa closed an Android emulator on the Mac, which a command of this chat had started: they never run there. Take that step out of the script, and use an emulator on this PC.";
+const CLOSED_SIMULATOR: &str = "Feresa closed Simulator.app on the Mac, where nothing may show on the screen. A command of this chat may have opened it: if one did, take that step out of its script. The simulator runs without it: use simulator_open, then simulator_look and simulator_act.";
+const CLOSED_EMULATOR: &str = "Feresa closed an Android emulator on the Mac, where they never run. A command of this chat may have started it: if one did, take that step out of its script, and use an emulator on this PC.";
 /// The window gives up earlier than this.
 const WINDOW_ANSWERS_WITHIN: Duration = Duration::from_secs(50);
 

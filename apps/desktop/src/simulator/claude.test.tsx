@@ -230,16 +230,21 @@ it("one_whose_tab_was_closed_while_a_command_used_it_begins_anew", async () => {
   expect(app.shell.show).toHaveBeenCalledTimes(2);
 });
 
-it("what_is_closed_on_the_mac_is_told_to_the_chat_whose_command_came_last", async () => {
+it("what_is_closed_on_the_mac_is_told_to_the_chats_connected_now_or_just_before", async () => {
   const app = await show();
   app.closes("simulator");
   app.commands({ thread_id: "other", port: 1 }, {});
   await waitFor(() => expect(app.shell.watch).toHaveBeenLastCalledWith([1, 4001]));
   app.commands({ thread_id: "other", port: 1 });
   await waitFor(() => expect(app.shell.watch).toHaveBeenLastCalledWith([1]));
+  const told = () => app.asked.mock.calls.filter(([method]) => method === "mac.closed").map(([, params]) => params);
   app.closes("emulator");
-  const told = app.asked.mock.calls.filter(([method]) => method === "mac.closed");
-  expect(told).toEqual([["mac.closed", { thread_id: THREAD, what: "emulator" }]]);
+  expect(told()).toEqual([{ thread_id: "other", what: "emulator" }, { thread_id: THREAD, what: "emulator" }]);
+  const now = performance.now();
+  const clock = vi.spyOn(performance, "now").mockReturnValue(now + 31_000);
+  app.closes("simulator");
+  clock.mockRestore();
+  expect(told().slice(2)).toEqual([{ thread_id: "other", what: "simulator" }]);
 });
 
 it("typing_stops_when_the_owner_takes_over", async () => {

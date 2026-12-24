@@ -33,7 +33,7 @@ pub struct Word {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Command {
     pub words: Vec<Word>,
-    /// What a heredoc gives it to read.
+    /// What a heredoc or a `<<<` gives it to read.
     pub input: String,
     /// The same for the commands of one pipeline.
     pub pipeline: usize,
@@ -56,13 +56,17 @@ struct Splitter<'a> {
     word: Option<Word>,
     /// The next word is where output goes or input comes from.
     redirected: bool,
+    /// That word is itself what the command reads.
+    here_word: bool,
+    input: String,
     pipeline: usize,
     within: Vec<usize>,
     subshells: usize,
     /// Open PowerShell script blocks, which belong to the pipeline they are in.
     blocks: usize,
-    /// What ends each heredoc whose text starts at the next line, and the pipeline it is for.
-    heredocs: Vec<(String, usize)>,
+    /// What ends each heredoc whose text starts at the next line, and the command it is for once
+    /// that has ended.
+    heredocs: Vec<(String, Option<usize>)>,
 }
 
 /// What PowerShell has brackets after that are not an argument.
@@ -91,6 +95,8 @@ impl<'a> Splitter<'a> {
             words: Vec::new(),
             word: None,
             redirected: false,
+            here_word: false,
+            input: String::new(),
             pipeline: 0,
             within: Vec::new(),
             subshells: 0,
@@ -334,9 +340,10 @@ impl<'a> Splitter<'a> {
                     end.push(c);
                 }
             }
-            self.heredocs.push((end, self.pipeline));
+            self.heredocs.push((end, None));
         } else {
             self.redirected = true;
+            self.here_word = self.shell == Shell::Bash && sign == "<<<";
         }
     }
 
@@ -348,7 +355,7 @@ impl<'a> Splitter<'a> {
             .iter()
             .filter(|command| command.pipeline == self.pipeline)
             .any(|command| command.words.first().is_some_and(|w| is_shell(&program(w))));
-        for (end, pipeline) in std::mem::take(&mut self.heredocs) {
+        for (end, reads) in std::mem::take(&mut self.heredocs) {
             let mut text = String::new();
             while self.chars.peek().is_some() {
                 let line: String = self.chars.by_ref().take_while(|c| *c != '\n').collect();
@@ -362,8 +369,7 @@ impl<'a> Splitter<'a> {
                 let commands = split(&text, self.shell);
                 self.take_in(commands);
             }
-            let mut before = self.commands.iter_mut();
-            if let Some(command) = before.rfind(|command| command.pipeline == pipeline) {
+            if let Some(command) = reads.and_then(|at| self.commands.get_mut(at)) {
                 command.input.push_str(&text);
             }
         }
@@ -394,23 +400,32 @@ impl<'a> Splitter<'a> {
     }
 
     fn end_word(&mut self) {
-        if let Some(word) = self.word.take()
-            && !std::mem::take(&mut self.redirected)
-        {
+        let Some(word) = self.word.take() else {
+            return;
+        };
+        if !std::mem::take(&mut self.redirected) {
             self.words.push(word);
+        } else if self.here_word {
+            self.input.push_str(&word.text);
+            self.input.push('\n');
         }
     }
 
     fn end_command(&mut self) {
         self.end_word();
         self.redirected = false;
+        let input = std::mem::take(&mut self.input);
         if !self.words.is_empty() {
             self.commands.push(Command {
                 words: std::mem::take(&mut self.words),
-                input: String::new(),
+                input,
                 pipeline: self.pipeline,
                 within: self.within.clone(),
             });
+        }
+        let last = self.commands.len().checked_sub(1);
+        for (_, reads) in &mut self.heredocs {
+            *reads = reads.or(last);
         }
     }
 
