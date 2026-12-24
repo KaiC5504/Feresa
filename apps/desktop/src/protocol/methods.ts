@@ -160,6 +160,10 @@ import type { ThreadSetModelParams } from "./ThreadSetModelParams";
 import type { ThreadSnapshot } from "./ThreadSnapshot";
 import type { ThreadStopParams } from "./ThreadStopParams";
 import type { ThreadStopTaskParams } from "./ThreadStopTaskParams";
+import type { WorkThrough } from "./WorkThrough";
+import type { WorkThroughChanged } from "./WorkThroughChanged";
+import type { WorkThroughParams } from "./WorkThroughParams";
+import type { WorkThroughStartParams } from "./WorkThroughStartParams";
 import type { WrittenIssue } from "./WrittenIssue";
 
 export const PROTOCOL_VERSION = 6;
@@ -181,6 +185,11 @@ export interface Methods {
   "session.delete_check": { params: SessionDeleteCheckParams; result: DeleteCheck };
   "session.made_sizes": { params: SessionDeleteCheckParams; result: Array<MadeSize> };
   "session.finish": { params: SessionFinishParams; result: FinishReport };
+  "work_through.issues": { params: WorkThroughParams; result: Array<GithubSummary> };
+  "work_through.list": { params: Empty; result: Array<WorkThrough> };
+  "work_through.start": { params: WorkThroughStartParams; result: WorkThrough };
+  "work_through.stop": { params: WorkThroughParams; result: Empty };
+  "work_through.clear": { params: WorkThroughParams; result: Empty };
   "folder.ask": { params: FoldersParams; result: FoldersAsked };
   "folder.check": { params: FoldersParams; result: FolderChecks };
   "folder.sizes": { params: FoldersParams; result: Array<MadeSize> };
@@ -309,6 +318,7 @@ export interface Events {
   "thread.alert": ThreadAlert;
   "draft.changed": IssueDraft;
   "skill.changed": SkillProposal;
+  "work_through.changed": WorkThroughChanged;
   "devices.changed": Devices;
   "device.run_output": DeviceRunOutput;
   "device.tasks_changed": DeviceTasks;

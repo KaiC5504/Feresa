@@ -17,6 +17,15 @@ pub struct Item {
     pub body: ItemBody,
 }
 
+/// What a session did, in Claude's words: for one of its issues, or for none.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct Completed {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub issue: Option<u64>,
+    pub done: Vec<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ItemBody {
@@ -100,6 +109,12 @@ pub enum ItemBody {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         #[ts(as = "Option<Vec<String>>", optional)]
         still_here: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[ts(as = "Option<Vec<Completed>>", optional)]
+        completed: Vec<Completed>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[ts(as = "Option<Vec<String>>", optional)]
+        how_to_test: Vec<String>,
         status: StepStatus,
     },
     /// Claude's `ask_to_delete` call: folders not known to be the session's, which only the

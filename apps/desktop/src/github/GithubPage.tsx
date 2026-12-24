@@ -17,6 +17,7 @@ import { NewPull, PickSession } from "./NewPull";
 import { PullPage } from "./PullPage";
 import { Problem } from "./parts";
 import { createGithubStore, type GithubStore } from "./store";
+import { WorkStrip } from "./WorkStrip";
 import "./github.css";
 
 const INSTALL = "winget install GitHub.cli";
@@ -241,6 +242,16 @@ export function GithubPage(props: {
         </Match>
         <Match when={true}>
           <Head />
+          <Show when={props.view.kind === "issue" && props.view.projectId} keyed>
+            {(projectId) => (
+              <WorkStrip
+                projectId={projectId}
+                sessions={props.sessions}
+                onOpenIssue={(number) => show({ kind: "issue", open: { kind: "issue", number } })}
+                onGoToSession={props.onGoToSession}
+              />
+            )}
+          </Show>
           <Show when={`${props.view.projectId}\n${props.view.kind}`} keyed>
             <GithubList
               store={store}

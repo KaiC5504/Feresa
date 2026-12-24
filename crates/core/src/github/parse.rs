@@ -330,6 +330,63 @@ pub(super) fn page(data: Value) -> anyhow::Result<GithubPage> {
 }
 
 #[derive(Deserialize)]
+struct CandidatesData {
+    repository: Option<CandidatesRepo>,
+}
+
+#[derive(Deserialize)]
+struct CandidatesRepo {
+    issues: CandidateIssues,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CandidateIssues {
+    page_info: PageInfo,
+    nodes: Vec<Candidate>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Candidate {
+    #[serde(flatten)]
+    row: IssueRow,
+    viewer_did_author: bool,
+    by: Option<Author>,
+}
+
+#[derive(Deserialize)]
+struct Author {
+    #[serde(rename = "__typename")]
+    kind: String,
+    login: String,
+}
+
+impl Candidate {
+    /// Written by the signed-in account, or by the repository's own workflows. Claude does what an
+    /// issue says without the owner looking on, so a stranger's is never one.
+    fn is_trusted(&self) -> bool {
+        self.viewer_did_author
+            || self
+                .by
+                .as_ref()
+                .is_some_and(|by| by.kind == "Bot" && by.login == "github-actions")
+    }
+}
+
+/// The issues Claude may take by itself, and where the next page starts.
+pub(super) fn candidates(data: Value) -> anyhow::Result<(Vec<GithubSummary>, Option<String>)> {
+    let CandidatesData { repository: repo } = read(data)?;
+    let CandidateIssues { page_info, nodes } = repository(repo)?.issues;
+    let trusted = nodes.into_iter().filter(Candidate::is_trusted);
+    let next = page_info
+        .has_next_page
+        .then_some(page_info.end_cursor)
+        .flatten();
+    Ok((trusted.map(|one| one.row.summary()).collect(), next))
+}
+
+#[derive(Deserialize)]
 struct SummaryData {
     repository: Option<SummaryRepo>,
 }

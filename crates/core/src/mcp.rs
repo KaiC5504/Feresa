@@ -256,11 +256,18 @@ impl Server {
         })
     }
 
-    /// The summary goes to the card from the call itself, so the core is not sent it.
+    /// The words go to the card from the call itself, so the core is not sent them.
     fn finish(&self, arguments: Value) -> Result<String, String> {
         let args: FinishArgs = parse("finish_session", arguments)?;
         if args.summary.trim().is_empty() {
             return Err("Say in one line what the session did.".into());
+        }
+        let says = |lines: &[String]| lines.iter().any(|line| !line.trim().is_empty());
+        if !args.completed.iter().any(|one| says(&one.done)) {
+            return Err("Say in completed what this session did, for the owner to read on the card: short lines, for each issue it finished, or without one.".into());
+        }
+        if !says(&args.how_to_test) {
+            return Err("Say in how_to_test how the owner can try it and what they should see. When nothing changed that they could try, say that in one line.".into());
         }
         let params = SessionFinishParams {
             thread_id: self.thread_id.clone(),
@@ -479,6 +486,16 @@ struct SkillArgs {
 #[derive(Deserialize)]
 struct FinishArgs {
     summary: String,
+    #[serde(default)]
+    completed: Vec<CompletedArgs>,
+    #[serde(default)]
+    how_to_test: Vec<String>,
+}
+
+#[derive(Deserialize)]
+struct CompletedArgs {
+    #[serde(default)]
+    done: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -745,8 +762,22 @@ fn tools(has_phone: bool) -> Value {
                 "type": "object",
                 "properties": {
                     "summary": {"type": "string", "description": "One line on what the session did."},
+                    "completed": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "issue": {"type": "integer"},
+                                "done": {"type": "array", "items": {"type": "string"}, "minItems": 1, "description": "What was fixed or built, one short line each."},
+                            },
+                            "required": ["done"],
+                        },
+                        "minItems": 1,
+                        "description": "What the owner reads on the card: one entry for each GitHub issue finished, and one without issue for other work.",
+                    },
+                    "how_to_test": {"type": "array", "items": {"type": "string"}, "minItems": 1, "description": "The steps for the owner to try it, and what they should see. When nothing changed that they could try, one line saying so."},
                 },
-                "required": ["summary"],
+                "required": ["summary", "completed", "how_to_test"],
                 "additionalProperties": false,
             },
         },
