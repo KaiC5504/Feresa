@@ -231,8 +231,23 @@ pub struct Thread {
     /// While there are any, the chat counts as working.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub background_agents: u32,
+    /// Missing from a Feresa that does not keep it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub read: Option<ReadMark>,
     pub created_ms: i64,
     pub updated_ms: i64,
+}
+
+/// How far the owner has read what the agent said in a chat.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct ReadMark {
+    /// Everything said up to then is read.
+    pub to_ms: i64,
+    /// Read too, though something before them is not.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(as = "Option<Vec<ItemId>>", optional)]
+    pub after: Vec<ItemId>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]

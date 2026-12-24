@@ -2,6 +2,7 @@ import { untrack } from "solid-js";
 import type { Item } from "../protocol/Item";
 import type { ItemBody } from "../protocol/ItemBody";
 import type { Worked } from "../protocol/Worked";
+import type { NewState, Said } from "./news";
 import { rowsOf, type Rows } from "./runs";
 import type { ThreadStore } from "./threadStore";
 
@@ -13,15 +14,35 @@ export type Turn = {
   last?: string;
   /** The agent is at it. */
   live: boolean;
-  /** It holds something besides the answer and the cards. */
+  /** It holds something besides the answers and the cards. */
   folds: boolean;
+  /** The time of its first answer in sight, unless that one has a line of its own. */
+  at?: number;
+  /** Its first answer comes right under it with a line of its own. */
+  bare: boolean;
 };
+
+/** The line above an answer, with its time. */
+export type AnswerMark = { at: number; state?: NewState; place: "first" | "next" };
 
 export type TurnRows = Rows & {
   /** The line under each message, by its row key. */
   turns: Map<string, Turn>;
   /** The last thing the agent said in each finished turn. */
   replies: Set<string>;
+  /** The answers with a line above them. */
+  marks: Map<string, AnswerMark>;
+  /** Every finished answer, folded ones too, oldest first. */
+  said: Said[];
+  /** The new ones, and those no fold takes away under the reader. */
+  held: Set<string>;
+};
+
+/** What the rows need to know of the reader. */
+export type Reader = {
+  stateOf(said: Said): NewState | undefined;
+  /** Answers that stay in sight though they are not new any more. */
+  held: ReadonlySet<string>;
 };
 
 const FIRST_TURN = "turn:first";
@@ -49,9 +70,26 @@ function workedOn(store: ThreadStore, message: string | undefined): Worked | und
   return body?.type === "user_message" ? body.worked : undefined;
 }
 
-/** What stays when a finished turn is folded: its answers, the cards, and what went wrong at the end. */
-function kept(items: Item[], worked: Worked | undefined): Set<string> {
+/** A last answer shorter than this says little by itself, such as "The update is staged". */
+const SHORT = 600;
+const LONGER = 1.5;
+
+/**
+ * Of several answers to one message, those that stay when it is folded: the first, which answers the
+ * owner, the last, and with a short last one the nearest before it that says more.
+ */
+function chosen(answers: Item[]): Item[] {
+  const length = ({ body }: Item) => (body.type === "assistant_text" ? body.text.length : 0);
+  const last = answers.at(-1);
+  if (last === undefined) return [];
+  const longer = length(last) < SHORT ? answers.findLast((one) => length(one) >= LONGER * length(last)) : undefined;
+  return answers.filter((one) => one === answers[0] || one === last || one === longer);
+}
+
+/** The answers in a finished turn, and what else stays when it is folded: the cards, and what went wrong at the end. */
+function kept(items: Item[], worked: Worked | undefined): { answers: Item[]; stays: Set<string> } {
   const out = new Set<string>();
+  const answers: Item[] = [];
   const cutShort = worked?.outcome === "stopped" || worked?.outcome === "failed";
   const answered = new Set<string | undefined>();
   let trailing = true;
@@ -69,7 +107,8 @@ function kept(items: Item[], worked: Worked | undefined): Set<string> {
     switch (body.type) {
       case "assistant_text": {
         const answer = !answered.has(turn_id) && !(cutShort && stepsAfter && answered.size === 0);
-        if (answer || leadsIn) out.add(id);
+        if (answer) answers.unshift(items[i]!);
+        else if (leadsIn) out.add(id);
         answered.add(turn_id);
         trailing = false;
         break;
@@ -88,16 +127,25 @@ function kept(items: Item[], worked: Worked | undefined): Set<string> {
     trailing = false;
     leadsIn = false;
   }
-  return out;
+  return { answers, stays: out };
 }
 
 /**
  * The chat's rows: under each of the owner's messages a line with the time the agent worked on it, and a
- * finished turn folded behind that line, all but its answer and its cards. `running` is whether the agent
+ * finished turn folded behind that line, all but its answers and its cards. `running` is whether the agent
  * works, which leaves the last turn as it is.
  */
-export function turnRows(store: ThreadStore, ids: string[], running: boolean): TurnRows {
-  const rows: TurnRows = { keys: [], runs: new Map(), rowOf: new Map(), turns: new Map(), replies: new Set() };
+export function turnRows(store: ThreadStore, ids: string[], running: boolean, reader: Reader): TurnRows {
+  const rows: TurnRows = {
+    keys: [],
+    runs: new Map(),
+    rowOf: new Map(),
+    turns: new Map(),
+    replies: new Set(),
+    marks: new Map(),
+    said: [],
+    held: new Set(),
+  };
   const list = (part: string[]) => {
     const found = rowsOf(part, store.kindOf);
     rows.keys.push(...found.keys);
@@ -110,8 +158,6 @@ export function turnRows(store: ThreadStore, ids: string[], running: boolean): T
     const live = running && end;
     const reply = live ? undefined : part.findLast((id) => store.kindOf(id) === "assistant_text");
     if (reply !== undefined) rows.replies.add(reply);
-    // Before the first message there is nothing to fold behind, unless it is just not loaded yet.
-    if (message === undefined && (part.length === 0 || !store.hasOlder())) return list(part);
     const worked = workedOn(store, message);
     let past = part;
     if (live) {
@@ -120,15 +166,47 @@ export function turnRows(store: ThreadStore, ids: string[], running: boolean): T
       const begun = since === undefined ? 0 : part.findIndex((id) => untrack(store.item(id)).at_ms >= since);
       past = part.slice(0, begun === -1 ? undefined : begun);
     }
-    const stays = kept(past.map((id) => store.item(id)()), worked);
+    const { answers, stays } = kept(past.map((id) => store.item(id)()), worked);
+    const states = new Map<string, NewState | undefined>();
+    for (const { id, at_ms: at } of answers) {
+      const said = { id, at };
+      rows.said.push(said);
+      const state = reader.stateOf(said);
+      states.set(id, state);
+      if (state === "new" || reader.held.has(id)) rows.held.add(id);
+    }
+    for (const { id } of chosen(answers)) stays.add(id);
+    for (const { id } of answers) if (rows.held.has(id)) stays.add(id);
+
+    /** Gives the answers in sight their lines; `under` is the turn's own line, which has the first one's time. */
+    const show = (shown: string[], under?: Turn) => {
+      const inSight = new Set(shown);
+      const seen = answers.filter(({ id }) => inSight.has(id));
+      seen.forEach(({ id, at_ms: at }, i) => {
+        const state = states.get(id);
+        const bare = i === 0 && shown[0] === id && under !== undefined;
+        if (i > 0 || state !== undefined) rows.marks.set(id, { at, state, place: bare ? "first" : "next" });
+        else if (under !== undefined) under.at = at;
+        if (under !== undefined && bare && state !== undefined) under.bare = true;
+      });
+      // What comes in now is no part of the answer above it.
+      const next = live ? part[past.length] : undefined;
+      if (seen.length > 0 && next !== undefined && store.kindOf(next) === "assistant_text")
+        rows.marks.set(next, { at: untrack(store.item(next)).at_ms, place: "next" });
+      list(shown);
+    };
+
     const hidden = new Set(past.filter((id) => !stays.has(id)));
-    if (!live && worked === undefined && hidden.size === 0) return list(part);
+    // Before the first message there is nothing to fold behind, unless it is just not loaded yet.
+    if (message === undefined && (part.length === 0 || !store.hasOlder())) return show(part);
+    if (!live && worked === undefined && hidden.size === 0) return show(part);
     const key = keyOf(message);
     rows.keys.push(key);
-    rows.turns.set(key, { message, last: part.at(-1), live, folds: hidden.size > 0 });
-    if (hidden.size === 0 || turnOpen(store, key)[0]()) return list(part);
+    const turn: Turn = { message, last: part.at(-1), live, folds: hidden.size > 0, bare: false };
+    rows.turns.set(key, turn);
+    if (hidden.size === 0 || turnOpen(store, key)[0]()) return show(part, turn);
     for (const id of hidden) rows.rowOf.set(id, key);
-    list(part.filter((id) => !hidden.has(id)));
+    show(part.filter((id) => !hidden.has(id)), turn);
   }
 
   let message: string | undefined;

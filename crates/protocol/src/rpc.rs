@@ -20,14 +20,14 @@ use crate::{
     IssueDraft, Item, ItemId, Load, LocalFiles, MacClosed, MacCommands, MadeSize, Move, MoveCheck,
     PageAnswer, PageSuggestion, PageVisit, PhoneLogPage, PhoneLogParams, PhoneRemoveParams,
     PhoneSetPushKeyParams, PhoneStatus, PrPreview, ProgramStopParams, ProgramStopped, Programs,
-    ProgramsListParams, ProgramsWatchParams, Project, ProjectCheck, ProjectId, Session, SessionId,
-    SessionMoveCancelParams, SessionMoveCheckParams, SessionMoveParams, SessionTakeParams,
-    SimulatorAsked, SimulatorUseParams, SkillApproveParams, SkillFileParams, SkillFileShown,
-    SkillIdParams, SkillProposal, SkillProposeParams, SlashCommand, SshFile, SshFolder,
-    SshFolderParams, SshPathParams, SshSendParams, SshSent, SshTransfer, SshTransferParams,
-    Terminal, TerminalAttach, TerminalId, TerminalOutput, TerminalRemoved, Thread, ThreadAlert,
-    ThreadEvent, ThreadId, ThreadMeta, WorkThrough, WorkThroughChanged, WorkThroughParams,
-    WorkThroughStartParams, WrittenIssue,
+    ProgramsListParams, ProgramsWatchParams, Project, ProjectCheck, ProjectId, ReadMark, Session,
+    SessionId, SessionMoveCancelParams, SessionMoveCheckParams, SessionMoveParams,
+    SessionTakeParams, SimulatorAsked, SimulatorUseParams, SkillApproveParams, SkillFileParams,
+    SkillFileShown, SkillIdParams, SkillProposal, SkillProposeParams, SlashCommand, SshFile,
+    SshFolder, SshFolderParams, SshPathParams, SshSendParams, SshSent, SshTransfer,
+    SshTransferParams, Terminal, TerminalAttach, TerminalId, TerminalOutput, TerminalRemoved,
+    Thread, ThreadAlert, ThreadEvent, ThreadId, ThreadMeta, WorkThrough, WorkThroughChanged,
+    WorkThroughParams, WorkThroughStartParams, WrittenIssue,
 };
 
 pub trait Method {
@@ -667,6 +667,12 @@ pub struct ThreadMarkReadParams {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct ThreadReadParams {
+    pub thread_id: ThreadId,
+    pub read: ReadMark,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 pub struct ThreadContextParams {
     pub thread_id: ThreadId,
 }
@@ -945,6 +951,8 @@ methods! {
     ThreadFork = "thread.fork": ForkParams => Thread;
     ThreadRename = "thread.rename": ThreadRenameParams => Thread;
     ThreadMarkRead = "thread.mark_read": ThreadMarkReadParams => Empty;
+    /// Adds to what the owner has read of the chat; nothing read before is unread by it.
+    ThreadRead = "thread.read": ThreadReadParams => Empty;
     ThreadRemoteControl = "thread.remote_control": ThreadRemoteControlParams => Empty;
     /// Asks a running agent for its context report; without one, the last report kept.
     ThreadContext = "thread.context": ThreadContextParams => ContextReport;

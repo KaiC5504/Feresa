@@ -1,3 +1,20 @@
+.turn-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.turn-ruled {
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--line-2);
+}
+
+.turn-head > time {
+  color: var(--text-3);
+  font-size: 0.9em;
+  font-variant-numeric: tabular-nums;
+}
+
 .turn-line {
   display: inline-flex;
   align-items: center;

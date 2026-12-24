@@ -1,4 +1,5 @@
 import { createMemo, Show } from "solid-js";
+import { AnswerTime } from "./AnswerLine";
 import { clock, createElapsed } from "./clock";
 import { ChatIcon } from "./icons";
 import type { ThreadStore } from "./threadStore";
@@ -38,11 +39,14 @@ export function TurnLine(props: { turn: Turn; store: ThreadStore; here: boolean;
     </Show>
   );
   return (
-    <Show when={props.turn.folds} fallback={<div class="turn-line">{label()}</div>}>
-      <button type="button" class="turn-line" aria-expanded={props.open} onClick={() => props.onToggle()}>
-        {label()}
-        <ChatIcon name="chevron" class="turn-chevron" />
-      </button>
-    </Show>
+    <div class="turn-head" classList={{ "turn-ruled": !props.turn.bare }}>
+      <Show when={props.turn.folds} fallback={<div class="turn-line">{label()}</div>}>
+        <button type="button" class="turn-line" aria-expanded={props.open} onClick={() => props.onToggle()}>
+          {label()}
+          <ChatIcon name="chevron" class="turn-chevron" />
+        </button>
+      </Show>
+      <Show when={props.turn.at}>{(at) => <AnswerTime at={at()} />}</Show>
+    </div>
   );
 }

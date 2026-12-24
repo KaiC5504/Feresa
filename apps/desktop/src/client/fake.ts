@@ -1,4 +1,5 @@
 import { createSignal } from "solid-js";
+import { addRead } from "../chat/news";
 import { fakeCode } from "../dev/fakeCode";
 import type { Bookmark } from "../protocol/Bookmark";
 import type { Changes } from "../protocol/Changes";
@@ -43,6 +44,7 @@ import type { ProjectCheck } from "../protocol/ProjectCheck";
 import type { ProgramLeft } from "../protocol/ProgramLeft";
 import type { Programs } from "../protocol/Programs";
 import type { Project } from "../protocol/Project";
+import type { ReadMark } from "../protocol/ReadMark";
 import type { RewindFiles } from "../protocol/RewindFiles";
 import type { Session } from "../protocol/Session";
 import type { SessionPlace } from "../protocol/SessionPlace";
@@ -306,6 +308,17 @@ export function createFakeConnection(seed: {
   function changed<E extends keyof Events>(event: E, data: Events[E]): Events[E] {
     emit(event, data);
     return data;
+  }
+
+  function markRead(threadId: string, more: ReadMark) {
+    const snapshot = snapshots[threadId];
+    const found = threads.find((t) => t.id === threadId) ?? snapshot?.thread;
+    const read = snapshot?.thread.read ?? found?.read;
+    if (found === undefined || read === undefined) return;
+    const now = { ...found, read: addRead(read, more) };
+    threads = threads.map((t) => (t.id === threadId ? now : t));
+    if (snapshot !== undefined) snapshots[threadId] = { ...snapshot, thread: { ...snapshot.thread, read: now.read } };
+    changed("thread.changed", now);
   }
 
   const terminalNamed = (id: string) => {
@@ -793,6 +806,10 @@ export function createFakeConnection(seed: {
       }
       return {};
     },
+    "thread.read": ({ thread_id, read }) => {
+      markRead(thread_id, read);
+      return {};
+    },
     "thread.open": ({ thread_id, tail }) => {
       const snapshot = snapshots[thread_id];
       if (snapshot === undefined) throw new RpcFailure("not_found", `no thread ${thread_id}`);
@@ -819,6 +836,7 @@ export function createFakeConnection(seed: {
       const sessionId = threads.find((t) => t.id === thread_id)?.session_id;
       const waiting = moves.find((m) => m.session_id === sessionId && m.phase.type === "waiting");
       if (waiting !== undefined) saveMove({ ...waiting, phase: { type: "cancelled" } });
+      markRead(thread_id, { to_ms: Date.now() });
       return { item_id: `fake-item-${nextId++}` };
     },
     "thread.stop": () => ({}),

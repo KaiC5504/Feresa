@@ -1,7 +1,7 @@
 use anyhow::Context;
 use feresa_protocol::{
-    AgentKind, OnSessionChanged, OnThreadChanged, ProjectId, Session, SessionId, Thread, ThreadId,
-    ThreadStatus,
+    AgentKind, OnSessionChanged, OnThreadChanged, ProjectId, ReadMark, Session, SessionId, Thread,
+    ThreadId, ThreadStatus,
 };
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 
@@ -10,8 +10,10 @@ use crate::events::Outbox;
 
 pub const DEFAULT_TITLE: &str = "New chat";
 
-const SELECT: &str = "SELECT id, session_id, agent, title, status, unread, agent_session_id, created_ms, updated_ms,
-    coalesce((SELECT agents FROM temp.thread_background b WHERE b.thread_id = threads.id), 0) FROM threads";
+const SELECT: &str =
+    "SELECT id, session_id, agent, title, status, unread, agent_session_id, created_ms, updated_ms,
+    coalesce((SELECT agents FROM temp.thread_background b WHERE b.thread_id = threads.id), 0),
+    read_ms, read_after FROM threads";
 
 /// Background agents live in the agent's process, which never outlives the core, so how many a
 /// thread has lives only as long as the connection.
@@ -141,12 +143,16 @@ pub fn create_as(
         unread: false,
         agent_session_id: None,
         background_agents: 0,
+        read: Some(ReadMark {
+            to_ms: now,
+            after: Vec::new(),
+        }),
         created_ms: now,
         updated_ms: now,
     };
     tx.execute(
-        "INSERT INTO threads (id, session_id, agent, title, status, unread, created_ms, updated_ms)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        "INSERT INTO threads (id, session_id, agent, title, status, unread, created_ms, updated_ms, read_ms)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8)",
         params![
             thread.id.0,
             thread.session_id.0,
@@ -163,10 +169,14 @@ pub fn create_as(
 
 /// Adds a thread that has its id already.
 pub(crate) fn insert(db: &Connection, thread: &Thread, resumable: bool) -> anyhow::Result<()> {
+    let read = thread.read.clone().unwrap_or_else(|| ReadMark {
+        to_ms: now_ms(),
+        after: Vec::new(),
+    });
     db.execute(
         "INSERT INTO threads (id, session_id, agent, title, status, unread, agent_session_id,
-             created_ms, updated_ms, resumable)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+             created_ms, updated_ms, resumable, read_ms, read_after)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
         params![
             thread.id.0,
             thread.session_id.0,
@@ -177,7 +187,9 @@ pub(crate) fn insert(db: &Connection, thread: &Thread, resumable: bool) -> anyho
             thread.agent_session_id,
             thread.created_ms,
             thread.updated_ms,
-            resumable
+            resumable,
+            read.to_ms,
+            serde_json::to_string(&read.after)?
         ],
     )?;
     Ok(())
@@ -330,6 +342,43 @@ pub fn set_unread(
     finish(tx, thread, &before, false).map(Some)
 }
 
+/// Adds to what is read of the thread. `None` when that was read already, or there is no such thread.
+pub fn add_read(
+    db: &mut Connection,
+    id: &ThreadId,
+    more: ReadMark,
+) -> anyhow::Result<Option<ThreadChange>> {
+    let tx = db.transaction()?;
+    let Some(mut thread) = get(&tx, id)? else {
+        return Ok(None);
+    };
+    let before = thread.read.take().unwrap_or_default();
+    let mut read = before.clone();
+    if more.to_ms > read.to_ms {
+        // Whoever read further says which of the later ones it still leaves out.
+        read = more;
+    } else {
+        let new = more
+            .after
+            .into_iter()
+            .filter(|id| !before.after.contains(id));
+        read.after.extend(new);
+    }
+    if read == before {
+        return Ok(None);
+    }
+    tx.execute(
+        "UPDATE threads SET read_ms = ?2, read_after = ?3 WHERE id = ?1",
+        params![id.0, read.to_ms, serde_json::to_string(&read.after)?],
+    )?;
+    tx.commit()?;
+    thread.read = Some(read);
+    Ok(Some(ThreadChange {
+        thread,
+        session: None,
+    }))
+}
+
 /// The chats that go on from this conversation of their agent.
 pub(crate) fn of_conversation(
     db: &Connection,
@@ -426,6 +475,10 @@ fn finish(
 fn from_row(row: &Row) -> rusqlite::Result<Thread> {
     let agent: String = row.get(2)?;
     let status: String = row.get(4)?;
+    let after: String = row.get(11)?;
+    let after = serde_json::from_str(&after).map_err(|err| {
+        rusqlite::Error::FromSqlConversionFailure(11, rusqlite::types::Type::Text, Box::new(err))
+    })?;
     Ok(Thread {
         id: ThreadId(row.get(0)?),
         session_id: SessionId(row.get(1)?),
@@ -435,6 +488,10 @@ fn from_row(row: &Row) -> rusqlite::Result<Thread> {
         unread: row.get(5)?,
         agent_session_id: row.get(6)?,
         background_agents: row.get(9)?,
+        read: Some(ReadMark {
+            to_ms: row.get(10)?,
+            after,
+        }),
         created_ms: row.get(7)?,
         updated_ms: row.get(8)?,
     })

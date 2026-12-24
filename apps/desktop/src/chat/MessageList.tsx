@@ -10,11 +10,13 @@ import {
   onMount,
   Show,
   untrack,
+  useContext,
 } from "solid-js";
 import { useIsHere, useMoves } from "../devices/context";
 import { MoveCard } from "../devices/MoveCard";
 import type { Move } from "../protocol/Move";
 import { Skeleton } from "../ui/Skeleton";
+import { AnswerLine } from "./AnswerLine";
 import { CompactCard, landedState } from "./CompactCard";
 import { type Fork, ForkTool } from "./Fork";
 import { ChatIcon } from "./icons";
@@ -22,16 +24,23 @@ import { Queue } from "./Queue";
 import { ItemView } from "./items/ItemView";
 import { StepRun } from "./items/StepRun";
 import "./MessageList.css";
+import { createNews, onFinished, PresenceContext } from "./news";
 import { RewindTool } from "./Rewind";
 import type { ThreadStore } from "./threadStore";
 import { TurnLine } from "./TurnLine";
-import { type Turn, turnOpen, turnRows } from "./turns";
+import { type Turn, type TurnRows, turnOpen, turnRows } from "./turns";
 import { createWaiting } from "./waiting";
 import { WaitingRow } from "./WaitingRow";
 
 /** Height assumed for an item until it has been measured. */
 const ESTIMATE = 96;
 const PIN_SLACK = 2;
+/** The room between the last row and the message box over the list. */
+const DOCK_GAP = 24;
+/** What stays in sight above the first new message when the chat opens at it. */
+const ABOVE_NEW = 56;
+/** Older pages loaded at most to find where the new messages begin. */
+const PAGES_TO_NEW = 5;
 /** The row of a compaction under way, last in the list, where its finished notice will land. */
 const COMPACTING_ROW = "live:compacting";
 /** The row that says the agent is at work while nothing at the end of its turn moves; last in the list. */
@@ -77,11 +86,34 @@ export function MessageList(props: {
   const [pinned, setPinned] = createSignal(true);
   const [loadingOlder, setLoadingOlder] = createSignal(false);
 
-  const rows = createMemo(() => {
+  const isPresent = useContext(PresenceContext);
+  const present = () => isPresent(props.threadId);
+  const news = createNews(store, present);
+  const rows = createMemo<TurnRows>((before) => {
     const asked = props.asked;
     const ids = store.ids();
-    return turnRows(store, asked === undefined ? ids : ids.filter((id) => id !== asked), store.running());
+    // Nothing a reader is scrolled up in folds away under them.
+    const held = before === undefined || untrack(pinned) ? new Set<string>() : before.held;
+    const shown = asked === undefined ? ids : ids.filter((id) => id !== asked);
+    return turnRows(store, shown, store.running(), { stateOf: news.stateOf, held });
   });
+  onFinished(
+    () => rows().said,
+    () => store.phase() === "ready",
+    (ids) => {
+      // Following the end, they see it come in.
+      if (present() && pinned()) news.watched(ids);
+    },
+  );
+  const newest = createMemo(() => [...rows().marks].filter(([, mark]) => mark.state === "new").map(([id]) => id), undefined, {
+    equals: sameIds,
+  });
+  createComputed(
+    on(newest, (now, before) => {
+      const lines = untrack(rows).rowOf;
+      news.leave((before ?? []).filter((id) => !now.includes(id) && lines.get(id) === id));
+    }),
+  );
   /** Its messages can be gone back to and its replies forked, though not while the agent works. */
   const branches = () => store.thread()?.agent === "claude";
   // Steps the reader has scrolled up to do not fold away under them as the turn ends.
@@ -226,7 +258,7 @@ export function MessageList(props: {
    * The observer alone leaves rows brought in by its own scroll unmeasured until the next frame, so an
    * opened chat showed a frame short of its end, then jumped.
    */
-  function settle() {
+  function settle(place = () => pinned() && stick()) {
     for (let pass = 0; pass < 8; pass++) {
       let changed = false;
       for (const el of rowsEl.children as HTMLCollectionOf<HTMLElement>) {
@@ -239,8 +271,26 @@ export function MessageList(props: {
       }
       if (!changed) return;
       setMeasured((n) => n + 1);
-      if (pinned()) stick();
+      place();
     }
+  }
+
+  /** Whether the list still stands where it was placed at the first new message. */
+  let atNew = false;
+  const [placedOnce, setPlacedOnce] = createSignal(false);
+  function showNew(id: string) {
+    const place = () => {
+      const at = positions().get(id);
+      if (at === undefined) return;
+      scroller.scrollTop = spaceTop + offsets()[at]! - ABOVE_NEW;
+      placed = scroller.scrollTop;
+      setScrollTop(placed);
+    };
+    setPinned(false);
+    place();
+    settle(place);
+    atNew = true;
+    setPinned(atEnd());
   }
 
   createEffect(
@@ -251,6 +301,39 @@ export function MessageList(props: {
       if (!before?.length && now.length > 0) queueMicrotask(settle);
     }),
   );
+  const wasNew = new Set<string>();
+  createEffect(
+    on(newest, (now) => {
+      const first = now[0];
+      const isFirst = first !== undefined && !wasNew.has(first);
+      for (const id of now) wasNew.add(id);
+      // Opened at it, or left there while the owner is away, but never pulled away from what they read.
+      if (isFirst && (pinned() || atNew)) queueMicrotask(() => showNew(first));
+    }),
+  );
+  createEffect(() => {
+    if (store.phase() === "ready") queueMicrotask(() => setPlacedOnce(true));
+  });
+
+  // What the owner reads: an answer whose end is on screen while they are there.
+  createEffect(() => {
+    if (!placedOnce() || !present()) return;
+    const { said } = rows();
+    news.base();
+    const off = offsets();
+    const top = scrollTop();
+    const height = viewport();
+    const unread = news.unread(said);
+    if (unread.length === 0 || height === 0) return;
+    const covered = Math.max(0, (Number.parseFloat(getComputedStyle(scroller).paddingBottom) || 0) - DOCK_GAP);
+    const seen = unread.filter(({ id }) => {
+      const at = positions().get(id);
+      if (at === undefined || !heights.has(id)) return false;
+      const end = spaceTop + off[at + 1]!;
+      return end > top && end <= top + height - covered + PIN_SLACK;
+    });
+    news.read(seen, said);
+  });
 
   function loadOlder() {
     if (loadingOlder() || !store.hasOlder()) return;
@@ -271,8 +354,16 @@ export function MessageList(props: {
       .finally(() => setLoadingOlder(false));
   }
 
+  let pages = 0;
   createEffect(() => {
-    if (store.phase() === "ready" && scrollTop() - spaceTop < viewport()) loadOlder();
+    if (store.phase() !== "ready" || loadingOlder()) return;
+    if (scrollTop() - spaceTop < viewport()) return loadOlder();
+    const from = news.base()?.to_ms;
+    const first = store.ids()[0];
+    if (from === undefined || first === undefined || !store.hasOlder() || pages >= PAGES_TO_NEW) return;
+    if (untrack(store.item(first)).at_ms <= from) return;
+    pages++;
+    loadOlder();
   });
 
   const atEnd = () => scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight <= PIN_SLACK;
@@ -280,6 +371,7 @@ export function MessageList(props: {
   const onScroll = () => {
     const own = Math.abs(scroller.scrollTop - placed) < 1;
     placed = Number.NaN;
+    if (!own) atNew = false;
     batch(() => {
       setScrollTop(scroller.scrollTop);
       if (!own) setPinned(atEnd());
@@ -291,6 +383,7 @@ export function MessageList(props: {
   };
 
   const jump = () => {
+    atNew = false;
     setPinned(true);
     stick();
   };
@@ -385,7 +478,10 @@ export function MessageList(props: {
                   <Show
                     when={run()}
                     fallback={
-                      <div class="chat-row" ref={row} data-row-id={id} data-item-id={id}>
+                      <div class="chat-row" ref={row} data-row-id={id} data-item-id={id} data-answer={rows().marks.get(id)?.place}>
+                        <Show when={rows().marks.get(id)}>
+                          {(mark) => <AnswerLine id={id} at={mark().at} state={mark().state} />}
+                        </Show>
                         <ItemView id={id} store={store} />
                         <Show when={branches() && store.kindOf(id) === "user_message"}>
                           <div class="message-tools" data-mine>

@@ -7,15 +7,16 @@ use std::future::{Future, ready};
 use feresa_protocol::{
     ApprovalAnswerParams, ContextReport, Decision, Empty, Item, ItemId, PlanAnswerParams,
     QuestionAnswerParams, QueueEditParams, QueueHoldParams, QueueMoveParams, QueueRemoveParams,
-    RewindCheck, RewindParams, RewindUndoParams, RpcError, ThreadCloseParams, ThreadContextParams,
-    ThreadId, ThreadItemsParams, ThreadOpenParams, ThreadPointParams, ThreadPrewarmParams,
-    ThreadRemoteControlParams, ThreadRetryParams, ThreadSendNowParams, ThreadSendParams,
-    ThreadSendResult, ThreadSetModeParams, ThreadSetModelParams, ThreadSnapshot, ThreadStopParams,
-    ThreadStopTaskParams,
+    ReadMark, RewindCheck, RewindParams, RewindUndoParams, RpcError, ThreadCloseParams,
+    ThreadContextParams, ThreadId, ThreadItemsParams, ThreadOpenParams, ThreadPointParams,
+    ThreadPrewarmParams, ThreadRemoteControlParams, ThreadRetryParams, ThreadSendNowParams,
+    ThreadSendParams, ThreadSendResult, ThreadSetModeParams, ThreadSetModelParams, ThreadSnapshot,
+    ThreadStopParams, ThreadStopTaskParams,
 };
 use futures_util::future::Either;
 
 use crate::router::{Ctx, bad_request};
+use crate::store::{now_ms, threads};
 use crate::threads::{Answer, Change, Command};
 
 pub(super) fn open(
@@ -75,7 +76,9 @@ pub(super) fn send(
         mentions,
         attachments,
     } = params;
-    ctx.core
+    let at = now_ms();
+    let sent = ctx
+        .core
         .threads
         .ask(&ctx.core, &thread_id, move |reply| Command::Send {
             id: None,
@@ -84,7 +87,28 @@ pub(super) fn send(
             mentions: mentions.clone(),
             attachments: attachments.clone(),
             reply,
-        })
+        });
+    let core = ctx.core;
+    async move {
+        let sent = sent.await?;
+        // Whoever writes back has seen what was said until then.
+        let read = ReadMark {
+            to_ms: at,
+            after: Vec::new(),
+        };
+        let kept = core
+            .commit(move |db, out| {
+                if let Some(change) = threads::add_read(db, &thread_id, read)? {
+                    change.announce(out);
+                }
+                Ok(())
+            })
+            .await;
+        if let Err(err) = kept {
+            tracing::error!("keeping what was read of a chat failed: {err:#}");
+        }
+        Ok(sent)
+    }
 }
 
 pub(super) fn send_now(

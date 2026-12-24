@@ -1,6 +1,6 @@
 use feresa_protocol::{
     AgentKind, Empty, RpcError, Thread, ThreadCreateParams, ThreadGetParams, ThreadId,
-    ThreadListParams, ThreadMarkReadParams, ThreadRenameParams,
+    ThreadListParams, ThreadMarkReadParams, ThreadReadParams, ThreadRenameParams,
 };
 
 use super::title;
@@ -69,6 +69,24 @@ pub(super) async fn rename(ctx: Ctx, params: ThreadRenameParams) -> Result<Threa
         })
         .await
         .map_err(internal)?
+        .ok_or_else(|| not_found("That chat does not exist."))
+}
+
+pub(super) async fn read(ctx: Ctx, params: ThreadReadParams) -> Result<Empty, RpcError> {
+    let ThreadReadParams { thread_id, read } = params;
+    let found = ctx
+        .core
+        .commit(move |db, out| {
+            if let Some(change) = store::add_read(db, &thread_id, read)? {
+                change.announce(out);
+                return Ok(true);
+            }
+            Ok(store::get(db, &thread_id)?.is_some())
+        })
+        .await
+        .map_err(internal)?;
+    found
+        .then_some(Empty {})
         .ok_or_else(|| not_found("That chat does not exist."))
 }
 

@@ -112,6 +112,32 @@ describe("folded turns", () => {
     expect(view.rows()).toEqual(["u", "turn:u", "a", "z"]);
   });
 
+  it("of_many_answers_the_first_the_last_and_a_longer_one_before_a_short_last_stay", async () => {
+    const long = (id: string, turn: string, at: number, length: number) =>
+      makeItem(id, { type: "assistant_text", text: "x".repeat(length), streaming: false }, { turn_id: turn, at_ms: at });
+    const answers = [long("a", "t1", 1, 100), long("b", "t2", 2, 500), long("c", "t3", 3, 500), long("d", "t4", 4, 110)];
+    const short = await chat([sent("u", done(9_000)), ...answers, long("z", "t5", 5, 100)]);
+    expect(short.rows()).toEqual(["u", "turn:u", "a", "c", "z"]);
+    cleanup();
+    const full = await chat([sent("u", done(9_000)), ...answers, long("z", "t5", 5, 600)]);
+    expect(full.rows()).toEqual(["u", "turn:u", "a", "z"]);
+    fireEvent.click(full.line("turn:u")!);
+    await settle();
+    expect(full.rows()).toEqual(["u", "turn:u", "a", "b", "c", "d", "z"]);
+  });
+
+  it("a_line_with_the_time_parts_the_answers_and_the_first_ones_time_is_on_the_turns_line", async () => {
+    const day = new Date();
+    day.setHours(18, 38, 0, 0);
+    const at = day.getTime();
+    const view = await chat([sent("u", done(9_000)), step("c1", "t1", at), say("a", "t1", at), say("z", "t2", at + 8 * 60_000)]);
+    const times = [...view.container.querySelectorAll("time")].map((time) => [time.closest<HTMLElement>("[data-row-id]")!.dataset.rowId, time.textContent]);
+    expect(times).toEqual([
+      ["turn:u", "18:38"],
+      ["z", "18:46"],
+    ]);
+  });
+
   it("a_turn_from_before_times_were_kept_goes_by_its_items", async () => {
     const view = await chat([sent("u", undefined, { at_ms: 1_000 }), step("c1", "t", 5_000), say("z", "t", 91_000), sent("v"), say("y")]);
     expect(view.line("turn:u")!.textContent).toBe("Worked for 1m 30s");

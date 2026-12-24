@@ -8,6 +8,16 @@ export function clock(ms: number): string {
   return minutes < 60 ? `${minutes}m ${seconds % 60}s` : `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
 }
 
+/** "18:46" for today, "24 Dec, 18:46" for another day. */
+export function dayTime(ms: number, now = Date.now()): string {
+  const date = new Date(ms);
+  const time = date.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
+  const today = new Date(now);
+  if (date.toDateString() === today.toDateString()) return time;
+  const year = date.getFullYear() === today.getFullYear() ? {} : { year: "numeric" as const };
+  return `${date.toLocaleDateString("en-GB", { day: "numeric", month: "short", ...year })}, ${time}`;
+}
+
 /** The time since `since`, kept up to date on the whole seconds counted from it. */
 export function createElapsed(since: Accessor<number>): Accessor<number> {
   const [now, setNow] = createSignal(Date.now());

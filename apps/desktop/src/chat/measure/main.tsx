@@ -1,7 +1,8 @@
+import { createSignal } from "solid-js";
 import { render } from "solid-js/web";
 import { ConnectionContext } from "../../client/connection";
 import { createFakeConnection } from "../../client/fake";
-import { CHAT_THREAD_ID, chatFixtures } from "../../dev/chatFixtures";
+import { answeredThread, CHAT_THREAD_ID, chatFixtures } from "../../dev/chatFixtures";
 import type { ThreadEvent } from "../../protocol/ThreadEvent";
 import type { ThreadMeta } from "../../protocol/ThreadMeta";
 import "../../styles/fonts.css";
@@ -10,6 +11,7 @@ import "../../styles/base.css";
 import { loadFonts } from "../../styles/loadFonts";
 import baseCss from "../../styles/base.css?inline";
 import { ChatView } from "../ChatView";
+import { PresenceContext } from "../news";
 import "./measure.css";
 
 // The app's build puts every stylesheet on every page, so a class name another part uses shows here too.
@@ -18,10 +20,23 @@ import.meta.glob(["../../**/*.css", "!./**"], { eager: true });
 document.head.append(Object.assign(document.createElement("style"), { textContent: baseCss }));
 
 // The chat alone in the island's place, for tests/measure/chat.spec.ts: the long fixture thread, or
-// with ?thread=tall a short one of very tall replies. With ?mount=manual it waits for chat.mount().
+// with ?thread=tall a short one of very tall replies, or with ?thread=new one message with several
+// answers, all but the first new. With ?mount=manual it waits for chat.mount().
 // The Latin Geist faces load first, as the app's src/main.tsx does before its first render.
 const query = new URLSearchParams(location.search);
 const seed = chatFixtures({ tall: query.get("thread") === "tall" });
+if (query.get("thread") === "new") {
+  const { items, read } = answeredThread();
+  const snapshot = seed.snapshots[CHAT_THREAD_ID]!;
+  seed.snapshots[CHAT_THREAD_ID] = {
+    ...snapshot,
+    items,
+    total_items: items.length,
+    first_index: 0,
+    thread: { ...snapshot.thread, status: "idle", read },
+  };
+}
+const [present, setPresent] = createSignal(true, { equals: false });
 const lastId = seed.snapshots[CHAT_THREAD_ID]!.items.at(-1)!.id;
 const conn = createFakeConnection(seed);
 let seq = 0;
@@ -34,6 +49,10 @@ declare global {
       meta: ThreadMeta;
       /** Settles once the fonts the app loads before its first render are in. */
       fontsLoaded: Promise<unknown>;
+      /** The owner writes back. */
+      write(): Promise<unknown>;
+      /** The owner leaves the chat, or comes back to it. */
+      present(here: boolean): void;
       /** Shows the chat and resolves with the milliseconds until its last item has been painted. */
       mount(): Promise<number>;
     };
@@ -46,7 +65,9 @@ function show() {
       <ConnectionContext.Provider value={conn}>
         <div class="measure-frame">
           <div class="measure-island">
-            <ChatView threadId={CHAT_THREAD_ID} />
+            <PresenceContext.Provider value={present}>
+              <ChatView threadId={CHAT_THREAD_ID} />
+            </PresenceContext.Provider>
           </div>
         </div>
       </ConnectionContext.Provider>
@@ -81,6 +102,8 @@ window.chat = {
   emit: (event) => conn.emit("thread.event", { thread_id: CHAT_THREAD_ID, seq: ++seq, event }),
   meta: seed.snapshots[CHAT_THREAD_ID]!.meta,
   fontsLoaded: loadFonts(),
+  write: () => conn.request("thread.send", { thread_id: CHAT_THREAD_ID, text: "Thanks", images: [], mentions: [] }),
+  present: setPresent,
   mount: () => {
     const start = performance.now();
     show();

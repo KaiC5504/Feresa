@@ -11,8 +11,8 @@ use feresa_phone_protocol::{
     VERSION, decode_request,
 };
 use feresa_protocol::{
-    PhoneLink, RpcError, Thread, ThreadClose, ThreadCloseParams, ThreadEventData, ThreadId,
-    ThreadMarkRead, ThreadMarkReadParams,
+    PhoneLink, ReadMark, RpcError, Thread, ThreadClose, ThreadCloseParams, ThreadEventData,
+    ThreadId, ThreadMarkRead, ThreadMarkReadParams, ThreadRead, ThreadReadParams,
 };
 use futures_util::StreamExt;
 use futures_util::future::BoxFuture;
@@ -34,6 +34,7 @@ use super::{CLOSE_TRY_AGAIN, Client, GATHER, Heard, are_short, close, is_short, 
 use crate::Core;
 use crate::events::OUTBOUND_QUEUE;
 use crate::router::internal;
+use crate::store::now_ms;
 
 const STREAM_WAIT: Duration = Duration::from_secs(15);
 /// With more than this unsent, changes keep gathering instead of queueing.
@@ -521,12 +522,10 @@ impl Talk {
             }
         }
         chat.changed = true;
-        let unread = chat.thread.unread;
         self.chats
             .insert(thread_id.clone(), Open::Ready(Box::new(chat)));
-        if unread {
-            self.read_along(&thread_id);
-        }
+        // Also one that is not marked unread: a window may show it without the owner there.
+        self.read_along(&thread_id);
         self.soon();
         Ok(())
     }
@@ -639,6 +638,17 @@ impl Talk {
                     .await;
                 if let Err(err) = read {
                     tracing::debug!("a chat a phone shows was not marked read: {}", err.message);
+                }
+                let params = ThreadReadParams {
+                    thread_id: thread_id.clone(),
+                    read: ReadMark {
+                        to_ms: now_ms(),
+                        after: Vec::new(),
+                    },
+                };
+                let read = core.phones.call::<ThreadRead>(&core, &conn, params).await;
+                if let Err(err) = read {
+                    tracing::debug!("what a phone showed was not kept as read: {}", err.message);
                 }
             }
             Done::Read(thread_id)

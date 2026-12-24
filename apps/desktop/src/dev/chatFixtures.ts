@@ -3,6 +3,7 @@ import type { ImageInput } from "../protocol/ImageInput";
 import type { Item } from "../protocol/Item";
 import type { ItemBody } from "../protocol/ItemBody";
 import type { Project } from "../protocol/Project";
+import type { ReadMark } from "../protocol/ReadMark";
 import type { Session } from "../protocol/Session";
 import type { Thread } from "../protocol/Thread";
 import type { ThreadMeta } from "../protocol/ThreadMeta";
@@ -318,6 +319,25 @@ export function chatSnapshot(items: Item[], account: AccountKind | null = "subsc
     items,
     meta: chatMeta(account),
   };
+}
+
+/** One message and what the agent said to it over an hour, of which the owner has read the first. */
+export function answeredThread(): { items: Item[]; read: ReadMark } {
+  const minute = 60_000;
+  const begun = Date.now() - 60 * minute;
+  const line = "The builds of all sessions share one limit now, so the PC stays usable while they run. ";
+  const say = (n: number, paragraphs: number): Item => ({
+    id: `answer-${n}`,
+    turn_id: `turn-${n}`,
+    at_ms: begun + n * 10 * minute,
+    body: { type: "assistant_text", text: Array.from({ length: paragraphs }, () => line.repeat(4)).join("\n\n"), streaming: false },
+  });
+  const ask: Item = {
+    id: "ask",
+    at_ms: begun,
+    body: { type: "user_message", text: "Can the builds leave me some CPU?", images: [], mentions: [], queued: false, worked: { ms: 513_000, outcome: "completed" } },
+  };
+  return { items: [ask, say(1, 4), say(2, 5), say(3, 3), say(4, 2)], read: { to_ms: begun + 10 * minute } };
 }
 
 export function chatFixtures(options: { count?: number; account?: AccountKind | null; tall?: boolean } = {}) {
