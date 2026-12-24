@@ -754,7 +754,7 @@ fn tools(has_phone: bool) -> Value {
         },
         {
             "name": "set_progress",
-            "description": "Set the list of steps the owner follows as Progress, with the one you are at. Call it when real work begins (about 5 tool calls or more), each time you go on to another step, and when all is finished. After a new message from the owner set it for what you do now, keeping what is unfinished as a step. Ending your turn on the last step finishes it. Feresa holds your calls when the list is missing or old.",
+            "description": "Set the list of steps the owner follows as Progress, with the one you are at, and again when all is finished. After a new message from the owner set it for what you do now, keeping what is unfinished as a step. Ending your turn on the last step finishes it. Feresa holds your calls when the list is missing or old.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -869,7 +869,7 @@ fn tools(has_phone: bool) -> Value {
         paged("browser_log", "A page's console messages and network requests."),
         {
             "name": "guide",
-            "description": "How to do longer work with Feresa's tools well. browser: using, testing and showing pages. issues: writing GitHub issues. finish: ending the session and cleaning up. devices: running heavy commands on another of the owner's devices. Read a topic once before work of several steps, not for a single one.",
+            "description": "How to do longer work with Feresa's tools well. browser: using, testing and showing pages. issues: writing GitHub issues. finish: ending the session and cleaning up. devices: running heavy commands on another of the owner's devices. Read devices before the first command there, and the others once before work of several steps, not for a single one.",
             "inputSchema": {
                 "type": "object",
                 "properties": {"topic": {"type": "string", "enum": topics}},

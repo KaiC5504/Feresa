@@ -135,12 +135,17 @@ async fn every_tool_and_guide_is_named_where_claude_sees_it() {
     let guide = tools.iter().find(|it| it["name"] == "guide").unwrap();
     let topics: &Value = &guide["inputSchema"]["properties"]["topic"]["enum"];
     let description = guide["description"].as_str().unwrap();
+    let named = listed
+        .lines()
+        .find_map(|line| line.strip_prefix("Guides: "));
+    let named: Vec<&str> = named
+        .expect("a line that names the guides")
+        .trim_end_matches('.')
+        .split(", ")
+        .collect();
+    assert_eq!(json!(named), *topics);
     for topic in topics.as_array().unwrap() {
         let topic = topic.as_str().unwrap();
-        assert!(
-            words.contains(&topic),
-            "the list never names the guide {topic}"
-        );
         assert!(description.contains(&format!("{topic}: ")), "{description}");
     }
 }
