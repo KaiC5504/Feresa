@@ -7,6 +7,8 @@
     mac.py sim --chats [N]    opens long chats that arrive late N times each, and checks that they stand at their end
     mac.py sim --home         scrolls Home, checks that its title stays and films it (home.mp4)
     mac.py sim --files        a picture from the PC goes into Photos, is opened, picked again and shared from Photos
+    mac.py sim --pc-files CODE FOLDER
+                              the debug app against a PC: a picture comes from it and goes back into its folder
     mac.py phone              the development app, installed on the iPhone
     mac.py build              the same without installing it
     mac.py stop               shut the simulator down
@@ -178,6 +180,12 @@ FILES = CHECK + r"""
 check FilesCheck "it went into Photos, and came back by the picker and by the share button"
 """
 
+PC_FILES = CHECK + r"""
+export TEST_RUNNER_PAIR_CODE=__CODE__
+export TEST_RUNNER_PC_FOLDER=__FOLDER__
+check PcFilesCheck "a picture came from the PC and went back"
+"""
+
 STOP = r"""
 udid=$(xcrun simctl list devices | sed -nE "s/^ *__SIMULATOR__ \(([0-9A-F-]+)\) \(Booted\).*/\1/p" | head -1)
 if [ -n "$udid" ]; then xcrun simctl shutdown "$udid" && echo "simulator shut down"; else echo "not running"; fi
@@ -223,6 +231,7 @@ def main() -> None:
     sim.add_argument("--chats", metavar="N", type=int, nargs="?", const=5)
     sim.add_argument("--home", action="store_true")
     sim.add_argument("--files", action="store_true")
+    sim.add_argument("--pc-files", metavar=("CODE", "FOLDER"), nargs=2)
     commands.add_parser("phone")
     commands.add_parser("build")
     commands.add_parser("stop")
@@ -248,6 +257,9 @@ def main() -> None:
         steps = CHATS.replace("__ROUNDS__", str(args.chats))
     elif args.home:
         steps = HOME_PAGE
+    elif args.pc_files:
+        code, folder = map(shlex.quote, args.pc_files)
+        steps = PC_FILES.replace("__CODE__", code).replace("__FOLDER__", folder)
     elif args.files:
         steps = FILES
     else:

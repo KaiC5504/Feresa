@@ -603,13 +603,13 @@ Files that git does not carry go to a paired device from the Devices page. The o
 - **Other files** go to any folder there, its Downloads unless another is picked. There is no limit on size, only a check that the device has room, and 2,000 files at once.
 - **The project there** is found as for a move: the same repository on GitHub, or the same first commits. A project that is not there says so; moving a session brings it.
 
-**To and from an iPhone** (#173). The same rules hold: nothing there is replaced, nothing half-written stays, keys and sign-in files are refused on both sides, up to 2,000 files at once. The owner's picks:
+**To and from an iPhone** (#173). The same rules hold: nothing there is replaced, nothing half-written stays, up to 2,000 files at once, and the PC refuses keys and sign-in files both ways before a byte of them moves. The owner's picks:
 
 - **On the PC**, Send files on the iPhone's row opens Feresa's picker, also with the phone off. The bar, Cancel and what came of it stand under its name. More files picked while some wait join them.
 - **On the phone, a Files page**, behind the folder button beside the + on Home: photos and videos or files to send, the folder on the PC they go to (its Downloads unless another is picked; it stays picked), and everything sent and received. Photos go as they were taken (HEIC stays HEIC).
 - **What the PC sends** lands in the **Feresa folder of the Files app, and pictures and videos also go into Photos**, for which iOS asks once.
-- **With the phone locked or another app open: "Go on, then carry on"**. A transfer goes on in the background with iOS's own progress card. When iOS stops it or the link is lost, it carries on from the byte it was at the next time Feresa runs, after a restart of either side too.
-- **Files for a phone with Feresa closed wait on the PC**, and a notification says so; a tap opens the Files page. A file that changes on the PC before it has gone ends the batch and says so.
+- **With the phone locked or another app open: "Go on, then carry on"**. A transfer goes on in the background with iOS's own progress card. When iOS stops it or the link is lost, it carries on where it was the next time Feresa runs, after a restart of either side too.
+- **Files for a phone with Feresa closed wait on the PC**, and a notification says so; a tap opens the Files page. Cancel on the PC holds until the phone has all of them. A file that changes on the PC before it has gone ends the batch and says so.
 - **Share in any app** has Feresa: what is shared is kept for Feresa and goes once Feresa is opened, as Apple gives a share sheet too little time and memory for a long transfer.
-- **The phone does the moving both ways** (`crates/phone/src/files.rs`): it asks for each part, or sends it, over the link it already has, and files show in a folder only once all of them have arrived.
+- **The phone does the moving both ways** (`crates/phone/src/files.rs`): it asks for each part, or sends it, over the link it already has, and files show in a folder only once all of them have arrived. What a phone is sending waits in `files-from-phones` in the data folder, and an app or a core that is ended at any moment loses none of it and puts nothing in twice.
 - **Left out**: whole folders, and comparing a project's files with the phone, which has no projects.

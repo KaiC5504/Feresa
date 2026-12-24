@@ -698,3 +698,47 @@ async fn a_removed_phone_leaves_no_files() {
     assert_eq!(lab.files_state().await, None);
     lab.stop().await;
 }
+
+/// The other half of `scripts/mac.py sim --pc-files`, which gets the code and the folder this prints.
+#[tokio::test]
+#[ignore = "waits for the app in the simulator on the Mac"]
+async fn a_picture_goes_to_the_app_and_comes_back() {
+    let mut lab = Lab::with(|config| config.phone_net = feresa_core::PhoneNet::Internet).await;
+    let folder = lab.folders.path().join("from phone");
+    fs::create_dir_all(folder.join("inside")).unwrap();
+    let picture = lab.folders.path().join("Harbor.png");
+    let own = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../ios/App/Assets.xcassets/AppIcon.appiconset/icon.png");
+    // Written anew, not copied with its time: Photos lists the newest first.
+    fs::write(&picture, fs::read(own).unwrap()).unwrap();
+    println!("CODE {}", lab.code().await.to_text());
+    println!("FOLDER {}", folder.display());
+    let there_and_back = async {
+        while lab.status().await.phones.is_empty() {
+            feresa_testing::look_again().await;
+        }
+        let id = lab.phone_id().await;
+        lab.send_to(&id, &[&picture]).await.unwrap();
+        while !matches!(lab.files_state().await, Some(FilesSentState::Done { .. })) {
+            feresa_testing::look_again().await;
+        }
+        println!("IT WENT");
+        while names(&folder).len() < 2 {
+            feresa_testing::look_again().await;
+        }
+    };
+    let ten_minutes = std::time::Duration::from_secs(600);
+    tokio::time::timeout(ten_minutes, there_and_back)
+        .await
+        .expect("the app did not do it");
+    let came = names(&folder);
+    println!("IT CAME BACK {came:?}");
+    assert!(fs::read(folder.join(&came[0])).unwrap() == fs::read(&picture).unwrap());
+    // The app hears that it is there.
+    feresa_testing::pause(
+        std::time::Duration::from_secs(20),
+        "the app shows it meanwhile",
+    )
+    .await;
+    lab.stop().await;
+}
