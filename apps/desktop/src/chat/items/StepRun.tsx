@@ -25,11 +25,11 @@ export function groupOf(kind: (id: string) => string | undefined, ids: string[],
  * Whether a run is open, kept per item in the store: a run's first item changes when older steps join it,
  * and the run stays open as long as any of its items was opened with it.
  */
-export function isRunOpen(store: ThreadStore, ids: string[]): boolean {
+function isRunOpen(store: ThreadStore, ids: string[]): boolean {
   return ids.some((id) => store.local(id, "runOpen", false)[0]());
 }
 
-export function setRunOpen(store: ThreadStore, ids: string[], open: boolean) {
+function setRunOpen(store: ThreadStore, ids: string[], open: boolean) {
   for (const id of ids) store.local(id, "runOpen", false)[1](open);
 }
 

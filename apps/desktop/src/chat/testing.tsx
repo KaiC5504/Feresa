@@ -67,6 +67,8 @@ export function renderChat(
     folderSizes?: MadeSize[];
     skills?: SkillProposal[];
     skillFiles?: Record<string, SkillFileShown>;
+    /** The agent whose tab is in front. */
+    agent?: () => string | undefined;
   } = {},
 ) {
   const seed = chatFixtures({ count: options.count ?? 40 });
@@ -94,7 +96,7 @@ export function renderChat(
   const view = render(() => (
     <ConnectionContext.Provider value={conn}>
       <DraftsContext.Provider value={options.drafts ?? useDraftsEnv()}>
-        <ChatView threadId={CHAT_THREAD_ID} workdir={options.workdir} onStore={hold} />
+        <ChatView threadId={CHAT_THREAD_ID} agent={options.agent?.()} workdir={options.workdir} onStore={hold} />
       </DraftsContext.Provider>
     </ConnectionContext.Provider>
   ));

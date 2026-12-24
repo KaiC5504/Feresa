@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Terminal } from "../protocol/Terminal";
 import type { Thread } from "../protocol/Thread";
-import { createTabMemory, nextFront, orderTabs, type PageEntry, readTabMemory, type TabRef, tabKey } from "./tabs";
+import { createTabMemory, nextFront, orderTabs, type PageEntry, parseTabKey, readTabMemory, type TabRef, tabKey } from "./tabs";
 
 const chat = (id: string, created_ms: number): Thread => ({
   id,
@@ -57,6 +57,32 @@ describe("tabs", () => {
       pages: [],
     });
     expect(tabs.map(tabKey)).toEqual(["chat:c1", "terminal:x", "chat:c2", "terminal:y", "diff:b.ts", "diff:a.ts", "file:a.ts"]);
+  });
+
+  it("an_agent_stands_after_its_chat_until_closed_and_is_remembered", () => {
+    const memory = createTabMemory();
+    const map = { thread: "c1", id: "toolu_1", name: "Map the code" };
+    memory.showAgent("s", map);
+    memory.showAgent("s", { thread: "c1", id: "toolu_2", name: "Read the tests" });
+    memory.showAgent("s", map);
+    memory.addPage("s", page("p", "agent:c1:toolu_1"), false);
+    const keys = (chats: Thread[]) => orderTabs("s", chats, [], readTabMemory().s).map(tabKey);
+    expect(readTabMemory().s!.front).toBe("agent:c1:toolu_1");
+    expect(keys([chat("c1", 10), chat("c2", 20)])).toEqual([
+      "chat:c1",
+      "agent:c1:toolu_1",
+      "page:p",
+      "agent:c1:toolu_2",
+      "chat:c2",
+    ]);
+    // Its chat was deleted.
+    expect(keys([chat("c2", 20)])).toEqual(["chat:c2", "page:p"]);
+
+    const ref = parseTabKey("agent:c1:toolu_1")!;
+    expect(ref).toEqual({ kind: "agent", thread: "c1", id: "toolu_1" });
+    memory.hide("s", ref, { kind: "chat", id: "c1" }, { kind: "chat", id: "c1" });
+    expect(keys([chat("c1", 10)])).toEqual(["chat:c1", "agent:c1:toolu_2", "page:p"]);
+    expect(parseTabKey("agent:c1")).toBeUndefined();
   });
 
   it("closing_the_front_tab_selects_the_next", () => {

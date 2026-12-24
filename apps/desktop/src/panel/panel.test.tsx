@@ -16,7 +16,6 @@ function stubStore(items: Item[], meta: Partial<ThreadMeta> = {}, children: Reco
   const all = () => [...list(), ...Object.values(children).flat()];
   const store = {
     thread: () => ({ id: "t" }),
-    reveal: vi.fn(),
     children: (id: string) => () => (children[id] ?? []).map((c) => c.id),
     stepsBefore: () => undefined,
     ids: () => list().map((i) => i.id),

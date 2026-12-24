@@ -99,7 +99,6 @@ function stubStore(tasks: BackgroundTask[], items: Item[] = []) {
   const [meta, setMeta] = createSignal<ThreadMeta>({ ...baseMeta, background_tasks: tasks });
   const store = {
     thread: () => ({ id: "t" }),
-    reveal: vi.fn(),
     stopTask: vi.fn(() => Promise.resolve()),
     stepsBefore: () => undefined,
     ids: () => items.filter((i) => i.parent_id === undefined).map((i) => i.id),
@@ -173,24 +172,27 @@ describe("the running card", () => {
     expect(view.queryByRole("region", { name: "Running" })).toBeNull();
   });
 
-  it("clicking_an_agent_reveals_its_item_or_the_agent_that_started_it", () => {
+  it("clicking_an_agent_asks_for_its_tab_loaded_or_not", () => {
     const { store } = stubStore(
       [
         task("a1", { kind: "agent", name: "Map the code", item_id: "toolu_a1" }),
         task("a2", { kind: "agent", name: "Read one file", item_id: "toolu_a2", by_subagent: true }),
-        task("a3", { kind: "agent", name: "Not loaded", item_id: "toolu_gone" }),
+        task("a3", { kind: "agent", name: "Not loaded", item_id: "toolu_old" }),
+        task("a4", { kind: "agent", name: "No item" }),
         task("c1", { name: "cargo build", item_id: "toolu_c1" }),
       ],
       [subagent("toolu_a1"), subagent("toolu_a2", "toolu_a1")],
     );
-    const view = render(() => <PanelCards store={store} />);
+    const open = vi.fn();
+    const view = render(() => <PanelCards store={store} shownAgent="toolu_a2" onOpenAgent={open} />);
     const card = within(view.getByRole("region", { name: "Running" }));
     const buttons = card.getAllByRole("button").filter((b) => b.classList.contains("panel-task-row"));
-    expect(buttons.map((b) => b.textContent?.split(/\d/)[0])).toEqual(["Map the code", "Read one file"]);
-    fireEvent.click(buttons[0]!);
-    expect(store.reveal).toHaveBeenLastCalledWith("toolu_a1");
+    expect(buttons.map((b) => b.textContent?.split(/\d/)[0])).toEqual(["Map the code", "Read one file", "Not loaded"]);
+    expect(buttons.map((b) => b.getAttribute("aria-current"))).toEqual([null, "true", null]);
     fireEvent.click(buttons[1]!);
-    expect(store.reveal).toHaveBeenLastCalledWith("toolu_a1");
+    expect(open).toHaveBeenLastCalledWith("toolu_a2", "Read one file");
+    fireEvent.click(buttons[2]!);
+    expect(open).toHaveBeenLastCalledWith("toolu_old", "Not loaded");
   });
 
   it("each_running_row_has_a_stop_for_that_task_alone", () => {
@@ -199,13 +201,14 @@ describe("the running card", () => {
       [agent, task("c1", { name: "cargo build" }), task("c2", { name: "cargo test", ended: { outcome: "done", at_ms: NOW } })],
       [subagent("toolu_a1")],
     );
-    const view = render(() => <PanelCards store={store} />);
+    const open = vi.fn();
+    const view = render(() => <PanelCards store={store} onOpenAgent={open} />);
     const card = within(view.getByRole("region", { name: "Running" }));
     const stops = () => card.queryAllByRole("button", { name: /^Stop / }).map((b) => b.getAttribute("aria-label"));
     expect(stops()).toEqual(["Stop Map the code", "Stop cargo build"]);
     fireEvent.click(card.getByRole("button", { name: "Stop Map the code" }));
     expect(store.stopTask).toHaveBeenCalledWith("a1");
-    expect(store.reveal).not.toHaveBeenCalled();
+    expect(open).not.toHaveBeenCalled();
     fireEvent.click(card.getByRole("button", { name: "Stop cargo build" }));
     expect(store.stopTask).toHaveBeenLastCalledWith("c1");
     expect(store.stopTask).toHaveBeenCalledTimes(2);

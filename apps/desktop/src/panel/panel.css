@@ -224,6 +224,23 @@
   text-align: left;
 }
 
+/* An agent's row, which opens its tab. */
+.panel-task-opens {
+  position: relative;
+}
+
+.panel-task-opens::before {
+  position: absolute;
+  inset: 0 -8px;
+  border-radius: var(--r-row);
+  content: "";
+}
+
+.panel-task-opens:hover::before,
+.panel-task-opens[aria-current]::before {
+  background: var(--tone);
+}
+
 .panel-task-icon {
   display: grid;
   place-items: center;

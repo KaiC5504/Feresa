@@ -128,7 +128,7 @@ export function QuestionCard(props: { store: ThreadStore; id: string }) {
 
   function onKeyDown(event: KeyboardEvent) {
     if (folded() || event.defaultPrevented || event.ctrlKey || event.altKey || event.metaKey) return;
-    if (card.closest("[inert], .chat-coming") !== null || card.checkVisibility?.() === false) return;
+    if (card.closest("[inert], .chat-coming, .chat-behind") !== null || card.checkVisibility?.() === false) return;
     const at = document.activeElement;
     if (at !== document.body && !card.contains(at)) return;
     const typing = at instanceof HTMLInputElement;
