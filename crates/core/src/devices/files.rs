@@ -23,8 +23,8 @@ use serde::{Deserialize, Serialize};
 
 pub(crate) use folders::{ask as folders, of_this_device as folders_here};
 pub(crate) use local::{answer, compare};
-pub(crate) use send::{send, stop};
-pub(crate) use take::{remove_unfinished, take};
+pub(crate) use send::{look_at, notes, send, stop};
+pub(crate) use take::{Landing, Staging, landing, place_all, remove_unfinished, take};
 
 use super::Unreachable;
 use crate::moves::Hashes;

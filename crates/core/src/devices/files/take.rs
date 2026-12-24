@@ -36,10 +36,18 @@ pub(crate) fn remove_unfinished(data_dir: &Path) {
 }
 
 /// Where a batch waits until all of it is here, deleted when this is dropped.
-struct Staging(PathBuf);
+pub(crate) struct Staging(PathBuf);
 
 impl Staging {
-    fn file(&self, at: usize) -> PathBuf {
+    pub(crate) async fn make(core: &Core) -> io::Result<Staging> {
+        let staging = core.config.data_dir.join(STAGING);
+        let staging = Staging(staging.join(uuid::Uuid::now_v7().to_string()));
+        tokio::fs::create_dir_all(&staging.0).await?;
+        Ok(staging)
+    }
+
+    /// Where the file at this place in the batch is until then.
+    pub(crate) fn file(&self, at: usize) -> PathBuf {
         self.0.join(at.to_string())
     }
 }
@@ -53,8 +61,9 @@ impl Drop for Staging {
 }
 
 /// Where a batch lands here.
-struct Landing {
-    folder: PathBuf,
+#[derive(Clone)]
+pub(crate) struct Landing {
+    pub(crate) folder: PathBuf,
     project: Option<ProjectId>,
 }
 
@@ -82,7 +91,7 @@ pub(crate) async fn take(core: &Arc<Core>, from: DeviceId, batch: Batch, mut str
     let answer = match arriving {
         Ok((landing, staging, hashes)) => {
             // On its own, so a stream that closes meanwhile does not leave it half done.
-            let placing = place_all(core.clone(), from, batch, landing, staging, hashes);
+            let placing = place_all(core.clone(), from, batch, landing, staging.into(), hashes);
             let placing = wire::while_working(&mut stream, tokio::spawn(placing));
             Answer::Placed(placing.await.unwrap_or_else(|err| {
                 tracing::error!("putting files in place broke off: {err}");
@@ -103,9 +112,7 @@ async fn arrive(
 ) -> Result<(Landing, Staging, Vec<String>), End> {
     let landing = wire::while_working(stream, landing(core, batch)).await;
     let landing = landing.map_err(End::Refused)?;
-    let staging = core.config.data_dir.join(STAGING);
-    let staging = Staging(staging.join(uuid::Uuid::now_v7().to_string()));
-    tokio::fs::create_dir_all(&staging.0).await?;
+    let staging = Staging::make(core).await?;
     wire::write(stream, &Reply::Answer(Answer::SendThem)).await?;
 
     let mut hashes = Vec::with_capacity(batch.files.len());
@@ -129,7 +136,7 @@ async fn arrive(
 }
 
 /// The error is a sentence for the owner of the other device.
-async fn landing(core: &Arc<Core>, batch: &Batch) -> Result<Landing, String> {
+pub(crate) async fn landing(core: &Arc<Core>, batch: &Batch) -> Result<Landing, String> {
     let you = one_line(&batch.called);
     let landing = match &batch.to {
         Goal::Project(marks) => {
@@ -223,12 +230,12 @@ fn is_usable_name(name: &str) -> bool {
         && !of_git()
 }
 
-async fn place_all(
+pub(crate) async fn place_all(
     core: Arc<Core>,
     from: DeviceId,
     batch: Batch,
     landing: Landing,
-    staging: Staging,
+    staging: Arc<Staging>,
     hashes: Vec<String>,
 ) -> Placed {
     let into_project = landing.project.is_some();

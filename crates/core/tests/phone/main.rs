@@ -4,6 +4,7 @@ mod acts;
 mod chats;
 #[path = "../common/mod.rs"]
 mod common;
+mod files;
 mod kept;
 mod keys;
 mod lab;

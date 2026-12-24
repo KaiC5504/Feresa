@@ -95,7 +95,7 @@ export function SendFiles(props: { device: Device; projects: Project[]; state: D
       const first = await folders().finally(() => setOpening(false));
       if (gone) return;
       const [folder, setFolder] = createSignal(first.path);
-      const paths = await pick("files", undefined, undefined, { to: name, disk: foldersDisk(folders), folder, setFolder });
+      const paths = await pick("files", undefined, undefined, { to: name, into: { disk: foldersDisk(folders), folder, setFolder } });
       if (paths.length > 0) await send({ type: "folder", path: folder() }, paths.map((path) => ({ path })));
     });
 
@@ -201,7 +201,7 @@ export function SendFiles(props: { device: Device; projects: Project[]; state: D
 }
 
 /** How the files on their way to a device go, or how the last ones went. */
-export function FilesLine(props: { files: FilesSent; device: Device; state: DevicesState }) {
+export function FilesLine(props: { files: FilesSent; name: string; onStop(): Promise<void> }) {
   const now = useNow();
   const [problem, setProblem] = createSignal<string>();
   const state = () => props.files.state;
@@ -217,7 +217,7 @@ export function FilesLine(props: { files: FilesSent; device: Device; state: Devi
   };
   async function stop() {
     setProblem();
-    await props.state.stopFiles(props.device.id).catch((error: unknown) => setProblem(messageOf(error)));
+    await props.onStop().catch((error: unknown) => setProblem(messageOf(error)));
   }
   return (
     <div class="device-files" data-failed={state().type === "failed" ? "" : undefined}>
@@ -229,9 +229,9 @@ export function FilesLine(props: { files: FilesSent; device: Device; state: Devi
       <div class="device-files-line">
         {/* The count of bytes is not read out each time it moves. */}
         <span role="status" aria-live={state().type === "sending" ? "off" : "polite"}>
-          {filesWords(props.files, props.device.name, now())}
+          {filesWords(props.files, props.name, now())}
         </span>
-        <Show when={state().type === "sending"}>
+        <Show when={state().type === "sending" || state().type === "waiting"}>
           <button type="button" onClick={() => void stop()}>
             Cancel
           </button>

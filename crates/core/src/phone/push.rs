@@ -442,6 +442,28 @@ impl Push {
         Push::for_banner("test".to_owned(), &body)
     }
 
+    /// Files wait on this PC until the app is opened, which it then does on their page.
+    pub fn files(count: u32, sound: bool, key: &[u8; 32]) -> Push {
+        let (what, them) = match count {
+            1 => ("A file waits".to_owned(), "it"),
+            _ => (format!("{count} files wait"), "them"),
+        };
+        let note = Note {
+            title: format!("{what} on your PC"),
+            body: format!("Open Feresa to get {them}."),
+        };
+        let mut aps = json!({
+            "alert": { "title": "Files wait on your PC", "body": "Open Feresa to get them" },
+            "category": NOTE_OPEN,
+            "mutable-content": 1,
+        });
+        if sound {
+            aps["sound"] = "default".into();
+        }
+        let body = json!({ "aps": aps, "files": true, "sealed": seal_json(key, &note) });
+        Push::for_banner("files".to_owned(), &body)
+    }
+
     /// Lets the app send what the owner left on the phone while this PC was away.
     pub fn wake(now_ms: i64) -> Push {
         let body = json!({ "aps": { "content-available": 1 } });

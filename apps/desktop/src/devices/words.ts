@@ -107,6 +107,8 @@ export const filesWhenStopped = (device: string) => `The files on their way to $
 export function filesWords({ count, to, state }: FilesSent, device: string, now = Date.now()): string {
   const all = counted(count, "file");
   switch (state.type) {
+    case "waiting":
+      return `${all} ${count === 1 ? "waits" : "wait"} until Feresa is opened on ${device}`;
     case "sending":
       return `Sending ${all} to ${to}, ${shownSize(state.sent)} of ${shownSize(state.total)}`;
     case "placing":

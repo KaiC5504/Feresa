@@ -10,7 +10,9 @@ use std::time::{Duration, Instant, SystemTime};
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
-use feresa_phone::{HomeView, LinkState, Listener, Phone, PhoneError, Surroundings, new_key};
+use feresa_phone::{
+    HomeView, LinkState, Listener, Phone, PhoneError, Surroundings, Transfer, new_key,
+};
 use feresa_phone_protocol::{
     Answer, Answered, AppInfo, AppleService, Ask, AskKind, AskState, CLOSE_NOT_PAIRED, ChatPage,
     Event, Failure, Group, HomeSession, LogLine, Mark, NewSession, OpenIssue, PAIR_ALPN,
@@ -420,6 +422,14 @@ impl Pc {
             | Request::CloseChat { .. }
             | Request::SetPush { .. }
             | Request::Unpair {} => Reply::Done {},
+            Request::WatchFiles {} => Reply::Offered { files: None },
+            Request::Folders { .. }
+            | Request::BringFiles { .. }
+            | Request::FilePart { .. }
+            | Request::PlaceFiles { .. }
+            | Request::DropFiles { .. }
+            | Request::FetchPart { .. }
+            | Request::FilesFetched { .. } => failed(Failure::Unsupported),
         })
     }
 }
@@ -553,6 +563,7 @@ impl Listener for Ears {
     fn message_refused(&self, thread_id: String, error: PhoneError) {
         self.unsent.lock().unwrap().push((thread_id, error));
     }
+    fn transfers_changed(&self, _: Vec<Transfer>) {}
     fn answer_refused(&self, _: String, item_id: String, error: PhoneError) {
         self.refused.lock().unwrap().push((item_id, error));
     }

@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
+use crate::files::{self, SavedFiles};
 use crate::log::Unwritten;
 use crate::messages::SavedMessage;
 use crate::state::{Shared, State};
@@ -30,6 +31,9 @@ const START: &str = "start.json";
 const OUTGOING: &str = "outgoing";
 /// Pictures in chats, as the PC sent them.
 const PICTURES: &str = "pictures";
+const FILES: &str = "files.json";
+/// Files on their way in either direction.
+pub const MOVING: &str = "moving";
 const SAVED_CHATS: usize = 20;
 const SAVED_PICTURES: usize = 100;
 /// How long a change that can be asked for again waits for more to be written with it.
@@ -77,6 +81,7 @@ pub struct Saved {
     /// With their pictures, unless some could not be read.
     pub messages: Vec<(SavedMessage, Option<Vec<Vec<u8>>>)>,
     pub log: Vec<u8>,
+    pub files: SavedFiles,
 }
 
 pub fn load(dir: &Path) -> Saved {
@@ -84,6 +89,8 @@ pub fn load(dir: &Path) -> Saved {
     if matches!(dir.join(PAIRING).try_exists(), Ok(false)) {
         erase_all_but(dir, &[PUSH, LOG]);
     }
+    let files: SavedFiles = read(&dir.join(FILES)).unwrap_or_default();
+    files::drop_left(dir, &files);
     let outbox: Vec<Value> = read(&dir.join(OUTBOX)).unwrap_or_default();
     Saved {
         pairing: read(&dir.join(PAIRING)),
@@ -96,6 +103,7 @@ pub fn load(dir: &Path) -> Saved {
         push: read(&dir.join(PUSH)),
         messages: load_messages(dir),
         log: fs::read(dir.join(LOG)).unwrap_or_default(),
+        files,
     }
 }
 
@@ -155,12 +163,12 @@ pub fn erase(dir: &Path) {
 
 fn erase_all_but(dir: &Path, kept: &[&str]) {
     // The log first: what is left of it once the pairing is gone counts as written since.
-    for file in [LOG, PAIRING, HOME, OUTBOX, PUSH, MESSAGES, START] {
+    for file in [LOG, PAIRING, HOME, OUTBOX, PUSH, MESSAGES, START, FILES] {
         if !kept.contains(&file) {
             let _ = fs::remove_file(dir.join(file));
         }
     }
-    for folder in [CHATS, OUTGOING, PICTURES] {
+    for folder in [CHATS, OUTGOING, PICTURES, MOVING] {
         let _ = fs::remove_dir_all(dir.join(folder));
     }
 }
@@ -180,7 +188,7 @@ fn chat_path(dir: &Path, thread_id: &str) -> PathBuf {
     named(&dir.join(CHATS), thread_id, "json")
 }
 
-fn named(folder: &Path, id: &str, extension: &str) -> PathBuf {
+pub fn named(folder: &Path, id: &str, extension: &str) -> PathBuf {
     let plain = |c: u8| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-' || c == b'_';
     let name = if (16..=64).contains(&id.len()) && id.bytes().all(plain) {
         id.to_owned()
@@ -203,6 +211,7 @@ pub struct Unsaved {
     pub push: bool,
     pub messages: bool,
     pub log: bool,
+    pub files: bool,
     pub chats: Vec<String>,
     /// Must not be lost if iOS ends the app right now.
     pub urgent: bool,
@@ -217,6 +226,7 @@ impl Unsaved {
             || self.push
             || self.messages
             || self.log
+            || self.files
             || !self.chats.is_empty()
     }
 
@@ -263,6 +273,7 @@ struct Work {
     push: Option<Option<SavedPush>>,
     messages: Option<Vec<SavedMessage>>,
     log: Option<Unwritten>,
+    files: Option<SavedFiles>,
     chats: Vec<(String, Option<ChatPage>)>,
 }
 
@@ -277,6 +288,7 @@ impl Work {
             push: unsaved.push.then(|| state.push_to_save()),
             messages: unsaved.messages.then(|| state.messages_to_save()),
             log: unsaved.log.then(|| state.log_unwritten()),
+            files: unsaved.files.then(|| state.files.to_save()),
             chats: unsaved
                 .chats
                 .into_iter()
@@ -310,6 +322,10 @@ impl Work {
         }
         if let Some(log) = &self.log {
             write_log(&dir.join(LOG), log);
+        }
+        if let Some(files) = &self.files {
+            put(&dir.join(FILES), Some(files));
+            files::drop_left(dir, files);
         }
         for (id, page) in &self.chats {
             put(&chat_path(dir, id), page.as_ref());

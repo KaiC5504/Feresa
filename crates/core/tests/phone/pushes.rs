@@ -424,3 +424,28 @@ async fn the_owner_can_try_a_notification() {
     assert_eq!(problem, Some(err.message));
     lab.stop().await;
 }
+
+#[tokio::test]
+async fn files_that_wait_are_told_to_a_phone_with_the_app_closed() {
+    let (mut lab, mut apple, phone, link) = ready(setup()).await;
+    link.conn.close(0u32.into(), b"");
+    while lab.status().await.phones[0].link != PhoneLink::Away {
+        feresa_testing::look_again().await;
+    }
+    let mut files = Vec::new();
+    for name in ["a.txt", "b.txt"] {
+        let file = lab.folders.path().join(name);
+        std::fs::write(&file, name).unwrap();
+        files.push(file.to_str().unwrap().to_owned());
+    }
+    let phone_id = phone.id();
+    let params = PhoneSendFilesParams { phone_id, files };
+    lab.window.call::<PhoneSendFiles>(params).await.unwrap();
+    let note = apple.next().await;
+    assert_eq!((note.event(), &*note.token), ("note", DEVICE));
+    assert_eq!(note.body["files"], true);
+    assert!(note.text().contains("2 files wait"), "{}", note.text());
+    assert!(!note.body.to_string().contains("a.txt"));
+    apple.is_quiet().await;
+    lab.stop().await;
+}
