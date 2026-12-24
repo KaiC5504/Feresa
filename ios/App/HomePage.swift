@@ -136,6 +136,18 @@ struct HomePage: View {
             Fin().fill(.white).frame(width: 28, height: 28)
             Text("Feresa").type(24, .semibold).tracking(-0.5)
             Spacer()
+            Button("Files", systemImage: "folder") { model.path.append(.files) }
+                .labelStyle(.iconOnly)
+                .buttonStyle(RoundButton())
+                .overlay(alignment: .topTrailing) {
+                    if model.files.hasNews {
+                        Circle().fill(.white).frame(width: 9, height: 9).padding(3).background(Color.page, in: .circle)
+                            .allowsHitTesting(false)
+                            .transition(.scale)
+                    }
+                }
+                .animation(.pop, value: model.files.hasNews)
+                .accessibilityValue(model.files.hasNews ? "New" : "")
             Button("New session", systemImage: "plus") { model.path.append(.newSession) }
                 .labelStyle(.iconOnly)
                 .buttonStyle(RoundButton())
@@ -218,7 +230,8 @@ private struct RollingWord: View {
     }
 }
 
-private struct AwayCard: View {
+struct AwayCard: View {
+    var then = "Messages you send now go out when it is back."
     @Environment(Model.self) private var model
 
     var body: some View {
@@ -231,7 +244,7 @@ private struct AwayCard: View {
                     Text(lastSeen(seen)).type(14).foregroundStyle(Color.text3)
                 }
             }
-            Text("It may be asleep, off or without internet. Messages you send now go out when it is back.")
+            Text("It may be asleep, off or without internet. \(then)")
                 .type(15.5)
                 .foregroundStyle(Color.text2)
         }

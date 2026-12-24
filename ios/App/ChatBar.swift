@@ -95,3 +95,25 @@ private struct SwipeBack: UIViewControllerRepresentable {
         }
     }
 }
+
+extension View {
+    /// Text that scrolls up melts into the page behind the title, and is gone before the clock.
+    func fadesUnderTitle() -> some View {
+        scrollEdgeEffectHidden(true, for: .top)
+            .overlay(alignment: .top) {
+                Color.clear.frame(height: 10)
+                    .background {
+                        VStack(spacing: 0) {
+                            Color.page
+                            LinearGradient(
+                                stops: [.init(color: .page, location: 0), .init(color: .page.opacity(0.86), location: 0.5),
+                                        .init(color: .page.opacity(0), location: 1)],
+                                startPoint: .top, endPoint: .bottom)
+                                .frame(height: ChatBar.height + 10)
+                        }
+                        .ignoresSafeArea(edges: .top)
+                    }
+                    .allowsHitTesting(false)
+            }
+    }
+}

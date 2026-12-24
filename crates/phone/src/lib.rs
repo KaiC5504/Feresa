@@ -4,6 +4,7 @@
 mod chat;
 mod demo;
 mod drive;
+mod files;
 mod home;
 mod link;
 mod log;
@@ -15,7 +16,7 @@ mod view;
 use std::future::Future;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
-use std::sync::{Arc, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, SystemTime};
 
@@ -36,7 +37,7 @@ use uuid::Uuid;
 use drive::Driver;
 use link::What;
 use messages::{NEW_SESSION, SavedMessage};
-use state::{Clock, Shared};
+use state::{Clock, Need, Shared};
 
 pub use demo::{Demo, demo};
 pub use view::*;
@@ -68,6 +69,8 @@ pub struct Phone {
     /// Only empty while the phone is being dropped, like the saver.
     runtime: Option<Runtime>,
     saver: Option<JoinHandle<()>>,
+    /// Held while files are to go on moving with the app off the screen.
+    moving: Mutex<Option<Need>>,
 }
 
 /// How tests stand in for the world around the phone.
@@ -578,11 +581,18 @@ impl Phone {
             let shared = shared.clone();
             move || tell_news(shared.clone(), listener.clone())
         }));
+        for incoming in [false, true] {
+            let shared = shared.clone();
+            runtime.spawn(for_ever(move || {
+                files::keep_moving(shared.clone(), incoming)
+            }));
+        }
         Ok(Arc::new(Self {
             shared,
             driver,
             runtime: Some(runtime),
             saver: Some(saver),
+            moving: Mutex::default(),
         }))
     }
 
@@ -755,6 +765,10 @@ async fn tell_news(shared: Arc<Shared>, listener: Arc<dyn Listener>) {
         }
         for (thread_id, error) in news.unsent {
             safely(|| listener.message_refused(thread_id, error));
+        }
+        if news.files {
+            let transfers = shared.lock().files.views();
+            safely(|| listener.transfers_changed(transfers));
         }
         if news.home {
             let home = shared.lock().home_view(shared.now_ms());

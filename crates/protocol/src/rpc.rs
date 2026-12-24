@@ -19,15 +19,16 @@ use crate::{
     GithubSummary, GithubSummaryParams, GithubWriteIssueParams, GithubWriteIssueStopParams,
     IssueDraft, Item, ItemId, Load, LocalFiles, MacClosed, MacCommands, MadeSize, Move, MoveCheck,
     PageAnswer, PageSuggestion, PageVisit, PhoneLogPage, PhoneLogParams, PhoneRemoveParams,
-    PhoneSetPushKeyParams, PhoneStatus, PrPreview, ProgramStopParams, ProgramStopped, Programs,
-    ProgramsListParams, ProgramsWatchParams, Project, ProjectCheck, ProjectId, ReadMark, Session,
-    SessionId, SessionMoveCancelParams, SessionMoveCheckParams, SessionMoveParams,
-    SessionTakeParams, SimulatorAsked, SimulatorUseParams, SkillApproveParams, SkillFileParams,
-    SkillFileShown, SkillIdParams, SkillProposal, SkillProposeParams, SlashCommand, SshFile,
-    SshFolder, SshFolderParams, SshPathParams, SshSendParams, SshSent, SshTransfer,
-    SshTransferParams, Terminal, TerminalAttach, TerminalId, TerminalOutput, TerminalRemoved,
-    Thread, ThreadAlert, ThreadEvent, ThreadId, ThreadMeta, WorkThrough, WorkThroughChanged,
-    WorkThroughParams, WorkThroughStartParams, WrittenIssue,
+    PhoneSendFilesParams, PhoneSetPushKeyParams, PhoneStatus, PhoneStopFilesParams, PrPreview,
+    ProgramStopParams, ProgramStopped, Programs, ProgramsListParams, ProgramsWatchParams, Project,
+    ProjectCheck, ProjectId, ReadMark, Session, SessionId, SessionMoveCancelParams,
+    SessionMoveCheckParams, SessionMoveParams, SessionTakeParams, SimulatorAsked,
+    SimulatorUseParams, SkillApproveParams, SkillFileParams, SkillFileShown, SkillIdParams,
+    SkillProposal, SkillProposeParams, SlashCommand, SshFile, SshFolder, SshFolderParams,
+    SshPathParams, SshSendParams, SshSent, SshTransfer, SshTransferParams, Terminal,
+    TerminalAttach, TerminalId, TerminalOutput, TerminalRemoved, Thread, ThreadAlert, ThreadEvent,
+    ThreadId, ThreadMeta, WorkThrough, WorkThroughChanged, WorkThroughParams,
+    WorkThroughStartParams, WrittenIssue,
 };
 
 pub trait Method {
@@ -1143,6 +1144,11 @@ methods! {
     PhonePairStop = "phone.pair_stop": Empty => PhoneStatus;
     /// Drops the phone's connection at once and forgets its keys.
     PhoneRemove = "phone.remove": PhoneRemoveParams => PhoneStatus;
+    /// Has files ready for a phone, which fetches them once Feresa is open on it. More of them
+    /// join those that still wait.
+    PhoneSendFiles = "phone.send_files": PhoneSendFilesParams => PhoneStatus;
+    /// Lets go of the files that wait for a phone or are on their way to it.
+    PhoneStopFiles = "phone.stop_files": PhoneStopFilesParams => PhoneStatus;
     /// Keeps a copy of the key; `bad_request` says what is wrong with the file, or that its id
     /// must be given.
     PhoneSetPushKey = "phone.set_push_key": PhoneSetPushKeyParams => PhoneStatus;

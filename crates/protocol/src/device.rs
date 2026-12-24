@@ -59,6 +59,8 @@ pub struct FilesSent {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum FilesSentState {
+    /// An iPhone fetches them once Feresa is open on it.
+    Waiting,
     /// In bytes. Until all are there nothing changes on the other device.
     Sending {
         sent: u64,

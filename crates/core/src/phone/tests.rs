@@ -1,6 +1,8 @@
-use feresa_phone_protocol::AppleService;
+use feresa_phone_protocol::{AppleService, Reply, Request};
+use tokio::sync::oneshot;
 
 use super::*;
+use crate::meanwhile::{Moment, meanwhile};
 use crate::{CoreConfig, RunningCore, Stop, base_router};
 
 const ID: &str = "phone";
@@ -124,6 +126,111 @@ async fn only_a_paired_phone_keeps_the_pc_awake() {
         }];
         phones.settle(&running.core).await;
         assert_eq!(phones.awake.is_on(), awake);
+    }
+    running.stop(Stop::Quit).await;
+}
+
+/// A batch of one file that is all here, for a folder of its own.
+async fn all_here(core: &Arc<Core>, folder: &std::path::Path, batch_id: &str) {
+    let request = |request| {
+        let doing = files::ask(core, ID, request, &mut None);
+        doing.expect("not about files")
+    };
+    let info = feresa_phone_protocol::FileInfo {
+        name: "a.txt".into(),
+        bytes: 3,
+        modified_ms: None,
+    };
+    let held = request(Request::BringFiles {
+        batch_id: batch_id.into(),
+        folder: Some(folder.to_str().unwrap().into()),
+        files: vec![info],
+    });
+    assert!(matches!(held.await, Reply::Held { .. }));
+    let part = request(Request::FilePart {
+        batch_id: batch_id.into(),
+        file: 0,
+        at: 0,
+        data: "b25l".into(),
+    });
+    assert_eq!(part.await, Reply::Done {});
+}
+
+#[tokio::test]
+async fn a_batch_going_into_place_is_called_off_only_before_it_begins() {
+    const BATCH: &str = "0193a7f0-aaaa-7bbb-8ccc-0123456789ab";
+    let dir = tempfile::tempdir().unwrap();
+    let there = tempfile::tempdir().unwrap();
+    let running = core(dir.path()).await;
+    let core = &running.core;
+    let count = || std::fs::read_dir(there.path()).unwrap().count();
+    // Called off at the first moment, then at the second.
+    for (nth, placed) in [(1, false), (2, true)] {
+        all_here(core, there.path(), BATCH).await;
+        let (asked, mut moments) = (core.clone(), 0);
+        let act = move |moment| {
+            if moment == Moment::Placing {
+                moments += 1;
+                if moments == nth {
+                    let is_off = asked.phones.files.let_go(ID, BATCH);
+                    assert_eq!(is_off, !placed);
+                }
+            }
+        };
+        let reply = meanwhile(act, files::place(core, ID, BATCH.into())).await;
+        assert_eq!(
+            matches!(reply, Reply::Placed { placed: 1, .. }),
+            placed,
+            "{reply:?}"
+        );
+        assert_eq!(count(), usize::from(placed));
+    }
+    running.stop(Stop::Quit).await;
+}
+
+#[tokio::test]
+async fn a_new_batch_leaves_the_one_going_into_place_alone() {
+    const FIRST: &str = "0193a7f0-aaaa-7bbb-8ccc-0123456789ab";
+    const SECOND: &str = "0193a7f0-aaaa-7bbb-8ccc-0123456789ac";
+    let dir = tempfile::tempdir().unwrap();
+    let there = tempfile::tempdir().unwrap();
+    let other = tempfile::tempdir().unwrap();
+    let running = core(dir.path()).await;
+    let core = &running.core;
+    all_here(core, there.path(), FIRST).await;
+    let (began, begins) = oneshot::channel();
+    let (go, goes) = std::sync::mpsc::channel::<()>();
+    let (mut began, working) = (Some(began), core.clone());
+    // On a thread of its own, as its moment waits for the second batch.
+    let placing = std::thread::spawn(move || {
+        let mut moments = 0;
+        let act = move |moment| {
+            moments += usize::from(moment == Moment::Placing);
+            if moments == 2
+                && let Some(began) = began.take()
+            {
+                began.send(()).unwrap();
+                goes.recv().unwrap();
+            }
+        };
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        runtime.block_on(meanwhile(act, files::place(&working, ID, FIRST.into())))
+    });
+    begins.await.unwrap();
+    all_here(core, other.path(), SECOND).await;
+    go.send(()).unwrap();
+    let first = tokio::task::spawn_blocking(move || placing.join().unwrap()).await;
+    assert!(
+        matches!(first, Ok(Reply::Placed { placed: 1, .. })),
+        "{first:?}"
+    );
+    let second = files::place(core, ID, SECOND.into()).await;
+    assert!(
+        matches!(second, Reply::Placed { placed: 1, .. }),
+        "{second:?}"
+    );
+    for folder in [&there, &other] {
+        assert_eq!(std::fs::read(folder.path().join("a.txt")).unwrap(), b"one");
     }
     running.stop(Stop::Quit).await;
 }

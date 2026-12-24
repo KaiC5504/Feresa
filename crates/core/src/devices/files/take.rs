@@ -36,25 +36,49 @@ pub(crate) fn remove_unfinished(data_dir: &Path) {
 }
 
 /// Where a batch waits until all of it is here, deleted when this is dropped.
-struct Staging(PathBuf);
+pub(crate) struct Staging {
+    folder: PathBuf,
+    /// For one that goes on after a restart, whose owner deletes it.
+    kept: bool,
+}
 
 impl Staging {
-    fn file(&self, at: usize) -> PathBuf {
-        self.0.join(at.to_string())
+    pub(crate) async fn make(core: &Core) -> io::Result<Staging> {
+        let staging = core.config.data_dir.join(STAGING);
+        let staging = Staging {
+            folder: staging.join(uuid::Uuid::now_v7().to_string()),
+            kept: false,
+        };
+        tokio::fs::create_dir_all(&staging.folder).await?;
+        Ok(staging)
+    }
+
+    pub(crate) fn kept(folder: PathBuf) -> io::Result<Staging> {
+        fs::create_dir_all(&folder)?;
+        Ok(Staging { folder, kept: true })
+    }
+
+    /// Where the file at this place in the batch is until then.
+    pub(crate) fn file(&self, at: usize) -> PathBuf {
+        self.folder.join(at.to_string())
     }
 }
 
 impl Drop for Staging {
     fn drop(&mut self) {
-        if let Err(err) = fs::remove_dir_all(&self.0) {
+        if self.kept {
+            return;
+        }
+        if let Err(err) = fs::remove_dir_all(&self.folder) {
             tracing::warn!("cannot delete files that were taken in: {err}");
         }
     }
 }
 
 /// Where a batch lands here.
-struct Landing {
-    folder: PathBuf,
+#[derive(Clone)]
+pub(crate) struct Landing {
+    pub(crate) folder: PathBuf,
     project: Option<ProjectId>,
 }
 
@@ -82,7 +106,7 @@ pub(crate) async fn take(core: &Arc<Core>, from: DeviceId, batch: Batch, mut str
     let answer = match arriving {
         Ok((landing, staging, hashes)) => {
             // On its own, so a stream that closes meanwhile does not leave it half done.
-            let placing = place_all(core.clone(), from, batch, landing, staging, hashes);
+            let placing = place_all(core.clone(), from, batch, landing, staging.into(), hashes);
             let placing = wire::while_working(&mut stream, tokio::spawn(placing));
             Answer::Placed(placing.await.unwrap_or_else(|err| {
                 tracing::error!("putting files in place broke off: {err}");
@@ -101,11 +125,9 @@ async fn arrive(
     batch: &Batch,
     stream: &mut Stream,
 ) -> Result<(Landing, Staging, Vec<String>), End> {
-    let landing = wire::while_working(stream, landing(core, batch)).await;
+    let landing = wire::while_working(stream, landing(core, batch, 0)).await;
     let landing = landing.map_err(End::Refused)?;
-    let staging = core.config.data_dir.join(STAGING);
-    let staging = Staging(staging.join(uuid::Uuid::now_v7().to_string()));
-    tokio::fs::create_dir_all(&staging.0).await?;
+    let staging = Staging::make(core).await?;
     wire::write(stream, &Reply::Answer(Answer::SendThem)).await?;
 
     let mut hashes = Vec::with_capacity(batch.files.len());
@@ -128,8 +150,9 @@ async fn arrive(
     Ok((landing, staging, hashes))
 }
 
-/// The error is a sentence for the owner of the other device.
-async fn landing(core: &Arc<Core>, batch: &Batch) -> Result<Landing, String> {
+/// `here` is how many bytes of it have arrived before. The error is a sentence for the owner of the
+/// other device.
+pub(crate) async fn landing(core: &Arc<Core>, batch: &Batch, here: u64) -> Result<Landing, String> {
     let you = one_line(&batch.called);
     let landing = match &batch.to {
         Goal::Project(marks) => {
@@ -154,7 +177,7 @@ async fn landing(core: &Arc<Core>, batch: &Batch) -> Result<Landing, String> {
     }
     let sizes = batch.files.iter().map(|it| it.bytes);
     let needed = sizes.fold(0, u64::saturating_add);
-    room_for(core, &you, &landing.folder, needed).await?;
+    room_for(core, &you, &landing.folder, needed.saturating_sub(here)).await?;
     Ok(landing)
 }
 
@@ -223,12 +246,12 @@ fn is_usable_name(name: &str) -> bool {
         && !of_git()
 }
 
-async fn place_all(
+pub(crate) async fn place_all(
     core: Arc<Core>,
     from: DeviceId,
     batch: Batch,
     landing: Landing,
-    staging: Staging,
+    staging: Arc<Staging>,
     hashes: Vec<String>,
 ) -> Placed {
     let into_project = landing.project.is_some();

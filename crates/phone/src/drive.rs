@@ -369,7 +369,7 @@ impl Driver {
                     addrs: code.addrs,
                     name: pc_name.clone(),
                 };
-                self.shared.with(|state| state.pair(pairing));
+                self.shared.pair(pairing);
                 Ok(pc_name)
             }
             Ok(PairReply::Refused) => Err(PhoneError::CodeRefused),

@@ -232,6 +232,15 @@ async fn ready(
     })
 }
 
+/// A file by its full path. The error is a sentence for the owner.
+pub(crate) fn look_at(path: &str) -> Result<Coming, String> {
+    let file = FileToSend {
+        path: path.to_owned(),
+        replaces: None,
+    };
+    look(file, None).map(|(coming, _)| coming)
+}
+
 /// `root` is the project's folder. The error is a sentence for the owner.
 fn look(asked: FileToSend, root: Option<&Path>) -> Result<(Coming, Source), String> {
     let FileToSend { path, replaces } = asked;
@@ -444,7 +453,7 @@ async fn send_one(
 }
 
 /// What the owner should know besides how many are in place.
-fn notes(name: &str, said: &Placed) -> Vec<String> {
+pub(crate) fn notes(name: &str, said: &Placed) -> Vec<String> {
     let mut notes = match &said.replaced[..] {
         [] => Vec::new(),
         [one] => vec![format!(

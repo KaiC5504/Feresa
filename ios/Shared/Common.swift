@@ -4,7 +4,7 @@ import Foundation
 /// keychain nor the app's own folder.
 nonisolated enum Common {
     enum Part: String, CaseIterable {
-        case card, notify
+        case card, notify, share
     }
 
     struct Line: Codable {
@@ -14,9 +14,18 @@ nonisolated enum Common {
     }
 
     static func file(_ name: String) -> URL? {
-        (Bundle.main.object(forInfoDictionaryKey: "AppGroup") as? String)
+        #if targetEnvironment(simulator)
+        // An unsigned simulator build has no app group either.
+        let shared = ProcessInfo.processInfo.environment["SIMULATOR_SHARED_RESOURCES_DIRECTORY"].map {
+            URL(filePath: $0).appending(path: "Library/Caches/Feresa")
+        }
+        if let shared { try? FileManager.default.createDirectory(at: shared, withIntermediateDirectories: true) }
+        return shared?.appendingPathComponent(name)
+        #else
+        return (Bundle.main.object(forInfoDictionaryKey: "AppGroup") as? String)
             .flatMap { FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: $0) }?
             .appendingPathComponent(name)
+        #endif
     }
 
     /// Whether the owner lets the app keep a log.

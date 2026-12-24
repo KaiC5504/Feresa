@@ -800,6 +800,8 @@ fn method_names_are_unique_and_match_the_table() {
         "phone.pair_start",
         "phone.pair_stop",
         "phone.remove",
+        "phone.send_files",
+        "phone.stop_files",
         "phone.set_push_key",
         "phone.test_push",
         "work_through.issues",

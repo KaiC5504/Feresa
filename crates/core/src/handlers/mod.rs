@@ -36,21 +36,22 @@ use feresa_protocol::{
     GithubIssueGet, GithubList, GithubMetaGet, GithubPrPreview, GithubPullChecksGet,
     GithubPullFiles, GithubPullGet, GithubSetState, GithubStatusGet, GithubSummaryGet,
     GithubWriteIssue, GithubWriteIssueStop, Hello, ImageGet, LoadWatch, MacClosedTell, MoveList,
-    PhoneLogRead, PhonePairStart, PhonePairStop, PhoneRemove, PhoneSetPushKey, PhoneStatusGet,
-    PhoneTestPush, PlanAnswer, ProgramStop, ProgramsList, ProgramsWatch, ProjectAdd,
-    ProjectCommands, ProjectList, ProjectOwnWork, ProjectRemove, ProjectRemoveCheck,
-    ProjectReorder, ProjectSetStartSettings, ProjectStartSettings, ProjectUntracked, ProjectUpdate,
-    QuestionAnswer, QueueEdit, QueueHold, QueueMove, QueueRemove, RewindCheckGet, RpcError,
-    SessionCreate, SessionDelete, SessionDeleteCheck, SessionFinish, SessionFromOwn, SessionList,
-    SessionMadeSizes, SessionMove, SessionMoveCancel, SessionMoveCheck, SessionReorder,
-    SessionTake, SessionUpdate, SimulatorUse, SkillApprove, SkillFileGet, SkillGet, SkillPropose,
-    SkillReject, SkillReviewAgain, SshFileGet, SshFolderGet, SshHosts, SshSave, SshSend,
-    SshTransferStop, SshTransfers, TerminalClose, TerminalCreate, TerminalDetach, TerminalInput,
-    TerminalList, TerminalResize, ThreadClose, ThreadContext, ThreadCreate, ThreadFork, ThreadGet,
-    ThreadItems, ThreadList, ThreadMarkRead, ThreadOpen, ThreadPrewarm, ThreadRead,
-    ThreadRemoteControl, ThreadRename, ThreadRetry, ThreadRewind, ThreadRewindUndo, ThreadSend,
-    ThreadSendNow, ThreadSetMode, ThreadSetModel, ThreadStop, ThreadStopTask, WorkThroughClear,
-    WorkThroughIssues, WorkThroughList, WorkThroughStart, WorkThroughStop,
+    PhoneLogRead, PhonePairStart, PhonePairStop, PhoneRemove, PhoneSendFiles, PhoneSetPushKey,
+    PhoneStatusGet, PhoneStopFiles, PhoneTestPush, PlanAnswer, ProgramStop, ProgramsList,
+    ProgramsWatch, ProjectAdd, ProjectCommands, ProjectList, ProjectOwnWork, ProjectRemove,
+    ProjectRemoveCheck, ProjectReorder, ProjectSetStartSettings, ProjectStartSettings,
+    ProjectUntracked, ProjectUpdate, QuestionAnswer, QueueEdit, QueueHold, QueueMove, QueueRemove,
+    RewindCheckGet, RpcError, SessionCreate, SessionDelete, SessionDeleteCheck, SessionFinish,
+    SessionFromOwn, SessionList, SessionMadeSizes, SessionMove, SessionMoveCancel,
+    SessionMoveCheck, SessionReorder, SessionTake, SessionUpdate, SimulatorUse, SkillApprove,
+    SkillFileGet, SkillGet, SkillPropose, SkillReject, SkillReviewAgain, SshFileGet, SshFolderGet,
+    SshHosts, SshSave, SshSend, SshTransferStop, SshTransfers, TerminalClose, TerminalCreate,
+    TerminalDetach, TerminalInput, TerminalList, TerminalResize, ThreadClose, ThreadContext,
+    ThreadCreate, ThreadFork, ThreadGet, ThreadItems, ThreadList, ThreadMarkRead, ThreadOpen,
+    ThreadPrewarm, ThreadRead, ThreadRemoteControl, ThreadRename, ThreadRetry, ThreadRewind,
+    ThreadRewindUndo, ThreadSend, ThreadSendNow, ThreadSetMode, ThreadSetModel, ThreadStop,
+    ThreadStopTask, WorkThroughClear, WorkThroughIssues, WorkThroughList, WorkThroughStart,
+    WorkThroughStop,
 };
 
 use crate::router::{Router, bad_request};
@@ -218,6 +219,8 @@ pub(crate) fn register(router: &mut Router) {
     router.on::<PhonePairStart, _, _>(phone::pair_start);
     router.on::<PhonePairStop, _, _>(phone::pair_stop);
     router.on::<PhoneRemove, _, _>(phone::remove);
+    router.on::<PhoneSendFiles, _, _>(phone::send_files);
+    router.on::<PhoneStopFiles, _, _>(phone::stop_files);
     router.on::<PhoneSetPushKey, _, _>(phone::set_push_key);
     router.on::<PhoneTestPush, _, _>(phone::test_push);
     router.on::<PhoneLogRead, _, _>(phone::log);

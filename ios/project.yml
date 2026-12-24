@@ -29,11 +29,13 @@ targets:
   Feresa:
     type: application
     platform: iOS
-    sources: [App, Shared]
+    # The share button's sheet too, for pictures of it.
+    sources: [App, Shared, Share/ShareView.swift]
     dependencies:
       - target: FeresaLink
       - target: FeresaLive
       - target: FeresaNotify
+      - target: FeresaShare
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: $(APP_ID)
@@ -54,7 +56,12 @@ targets:
         NSFaceIDUsageDescription: Keep Feresa closed to anyone but you.
         NSLocalNetworkUsageDescription: Reach your PC directly when both are on the same Wi-Fi.
         ITSAppUsesNonExemptEncryption: false
-        UIBackgroundModes: [remote-notification]
+        NSPhotoLibraryAddUsageDescription: Keep the photos and videos your PC sends you.
+        UIBackgroundModes: [remote-notification, processing]
+        BGTaskSchedulerPermittedIdentifiers: [$(APP_ID).files.*]
+        # What comes from the PC is in the Files app, under On My iPhone.
+        UIFileSharingEnabled: true
+        LSSupportsOpeningDocumentsInPlace: true
         UILaunchScreen:
           UIColorName: Page
         UIUserInterfaceStyle: Dark
@@ -94,6 +101,30 @@ targets:
         NSExtension:
           NSExtensionPointIdentifier: com.apple.usernotifications.service
           NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).NotificationService
+  FeresaShare:
+    type: app-extension
+    platform: iOS
+    sources: [Share, Shared, App/Controls.swift, App/Sky.swift]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(APP_ID).share
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: $(inherited) EXTENSION
+    info:
+      path: Generated/Share-Info.plist
+      properties:
+        CFBundleDisplayName: Feresa
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        AppGroup: group.$(APP_ID)
+        UIUserInterfaceStyle: Dark
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.share-services
+          NSExtensionPrincipalClass: ShareController
+          NSExtensionAttributes:
+            NSExtensionActivationRule:
+              NSExtensionActivationSupportsImageWithMaxCount: 100
+              NSExtensionActivationSupportsMovieWithMaxCount: 100
+              NSExtensionActivationSupportsFileWithMaxCount: 100
   FeresaCheck:
     type: bundle.ui-testing
     platform: iOS

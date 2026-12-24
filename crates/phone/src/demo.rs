@@ -5,12 +5,12 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use feresa_phone_protocol::{
     About, Ask, AskKind, AskState, ChangedFile, ChatLink, ChatPage, Choice, ContextUse, Diff,
     DiffLine, FileChange, Group, HomeSession, Hunk, Limit, LineKind, Mark, ModelChoice, OpenIssue,
-    PcCard, PcCardKind, PlanState, PlanStep, Prompt, PromptOption, PullMark, PullState, Row,
-    RowBody, RunningTask, StartOptions, StartProject, Step, StepState, TaskKind,
+    PcCard, PcCardKind, PcFolders, PcPlace, PlanState, PlanStep, Prompt, PromptOption, PullMark,
+    PullState, Row, RowBody, RunningTask, StartOptions, StartProject, Step, StepState, TaskKind,
     card::{self, Card},
 };
 
-use crate::{HomeView, LinkPath, LinkState, WaitingMessage, home};
+use crate::{HomeView, LinkPath, LinkState, Transfer, TransferState, WaitingMessage, home};
 
 const MINUTE: i64 = 60_000;
 const HOUR: i64 = 60 * MINUTE;
@@ -26,6 +26,8 @@ pub struct Demo {
     pub waiting: Vec<WaitingMessage>,
     pub start: StartOptions,
     pub issues: Vec<OpenIssue>,
+    pub transfers: Vec<Transfer>,
+    pub folders: PcFolders,
 }
 
 /// `needs_you`, `working`, `quiet`, `away`, `chat`, `question`, `plan`, `unsent` or `cards`; anything else is
@@ -92,6 +94,8 @@ pub fn demo(scene: String) -> Demo {
         diff: diff(),
         start: start(now),
         issues: issues(),
+        transfers: transfers(now),
+        folders: folders(),
         waiting: if scene == "unsent" {
             unsent(now)
         } else {
@@ -107,6 +111,76 @@ pub fn demo(scene: String) -> Demo {
             waiting: left,
         },
         chat,
+    }
+}
+
+fn transfers(now: i64) -> Vec<Transfer> {
+    const MB: u64 = 1 << 20;
+    let one = |id: &str, incoming, first: &str, count, bytes, at_ms| Transfer {
+        id: format!("demo-{id}"),
+        incoming,
+        first: first.into(),
+        count,
+        bytes,
+        moved: bytes,
+        at_ms,
+        folder: (!incoming).then(|| "C:\\Users\\Sam\\Downloads".into()),
+        state: TransferState::Done,
+        files: Vec::new(),
+        notes: Vec::new(),
+        fresh: false,
+    };
+    vec![
+        Transfer {
+            moved: 9 * MB,
+            state: TransferState::Moving,
+            ..one("photos", false, "IMG_4021.HEIC", 4, 14 * MB, now)
+        },
+        Transfer {
+            moved: 0,
+            state: TransferState::Waiting,
+            ..one("notes", false, "Notes.pdf", 1, 2 * MB, now)
+        },
+        Transfer {
+            files: vec!["lighthouse.zip".into(), "Mockup (2).png".into()],
+            notes: vec!["Mockup.png is there as Mockup (2).png, as the name was taken.".into()],
+            ..one("zip", true, "lighthouse.zip", 2, 86 * MB, now - 5 * MINUTE)
+        },
+        Transfer {
+            moved: 0,
+            state: TransferState::Failed {
+                why: "server.key is a key or certificate, which is never sent.".into(),
+            },
+            ..one("key", false, "server.key", 1, 2048, now - HOUR)
+        },
+        one(
+            "video",
+            false,
+            "IMG_3987.MOV",
+            12,
+            420 * MB,
+            now - 26 * HOUR,
+        ),
+    ]
+}
+
+fn folders() -> PcFolders {
+    let place = |name: &str| PcPlace {
+        name: name.into(),
+        path: match name {
+            "Home" => "C:\\Users\\Sam".into(),
+            _ => format!("C:\\Users\\Sam\\{name}"),
+        },
+    };
+    PcFolders {
+        path: "C:\\Users\\Sam\\Downloads".into(),
+        folders: ["Invoices", "Lighthouse assets", "Old phone"]
+            .map(Into::into)
+            .into(),
+        places: ["Home", "Desktop", "Documents", "Downloads"]
+            .map(place)
+            .into(),
+        drives: vec!["C:\\".into(), "D:\\".into()],
     }
 }
 

@@ -6,6 +6,7 @@ import type { Changes } from "../protocol/Changes";
 import type { DeviceFolders } from "../protocol/DeviceFolders";
 import type { Devices } from "../protocol/Devices";
 import type { FilesSent } from "../protocol/FilesSent";
+import type { FilesSentState } from "../protocol/FilesSentState";
 import type { LocalFiles } from "../protocol/LocalFiles";
 import type { DeviceTask } from "../protocol/DeviceTask";
 import type { DeviceTasks } from "../protocol/DeviceTasks";
@@ -540,6 +541,13 @@ export function createFakeConnection(seed: {
     return seed.moveChecks?.[sessionId] ?? { running: [], shares_folder: [] };
   };
   const phoneChanged = (next: PhoneStatus) => changed("phone.changed", (phone = next));
+  const phoneNamed = (id: string) => {
+    const known = phone.phones.find((p) => p.id === id);
+    if (known === undefined) throw new RpcFailure("not_found", "That iPhone is not paired.");
+    return known;
+  };
+  const savePhoneFiles = (id: string, state: FilesSentState, count: number) =>
+    phoneChanged({ ...phone, phones: phone.phones.map((p) => (p.id === id ? { ...p, files: { count, to: "the Feresa folder", state } } : p)) });
 
   const answers: Answers = {
     hello: () => ({ protocol_version: PROTOCOL_VERSION, core_version: "fake", dev: true }),
@@ -1466,8 +1474,28 @@ export function createFakeConnection(seed: {
     "phone.pair_start": () => phoneChanged({ ...phone, code: fakeCode(nextId++, Date.now() + CODE_MS) }),
     "phone.pair_stop": () => phoneChanged({ ...phone, code: undefined }),
     "phone.remove": ({ phone_id }) => {
-      if (!phone.phones.some((p) => p.id === phone_id)) throw new RpcFailure("not_found", "That iPhone is not paired.");
+      phoneNamed(phone_id);
       return phoneChanged({ ...phone, phones: phone.phones.filter((p) => p.id !== phone_id) });
+    },
+    "phone.send_files": ({ phone_id, files }) => {
+      const { link, files: before } = phoneNamed(phone_id);
+      const count = files.length + (before?.state.type === "waiting" ? before.count : 0);
+      const total = count * 1_000_000;
+      const step = (sent: number) => {
+        const now = phone.phones.find((p) => p.id === phone_id)?.files?.state.type;
+        if (now !== "waiting" && now !== "sending") return;
+        if (sent >= total)
+          return void savePhoneFiles(phone_id, { type: "done", ended_ms: Date.now(), placed: count, notes: [] }, count);
+        savePhoneFiles(phone_id, { type: "sending", sent, total }, count);
+        setTimeout(() => step(sent + total / 4), STEP_MS);
+      };
+      if (link !== "away") setTimeout(() => step(0), STEP_MS);
+      return savePhoneFiles(phone_id, { type: "waiting" }, count);
+    },
+    "phone.stop_files": ({ phone_id }) => {
+      const { files } = phoneNamed(phone_id);
+      if (files?.state.type !== "waiting" && files?.state.type !== "sending") return phone;
+      return savePhoneFiles(phone_id, { type: "stopped" }, files.count);
     },
     "phone.set_push_key": ({ path, key_id }) => {
       const file_name = path.split(/[\\/]/).pop() ?? path;

@@ -6,6 +6,9 @@
                               waits and opens its chat
     mac.py sim --chats [N]    opens long chats that arrive late N times each, and checks that they stand at their end
     mac.py sim --home         scrolls Home, checks that its title stays and films it (home.mp4)
+    mac.py sim --files        a picture from the PC goes into Photos, is opened, picked again and shared from Photos
+    mac.py sim --pc-files CODE FOLDER
+                              the debug app against a PC: a picture comes from it and goes back into its folder
     mac.py phone              the development app, installed on the iPhone
     mac.py build              the same without installing it
     mac.py stop               shut the simulator down
@@ -33,7 +36,8 @@ DEVICE = "com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro-Max"
 # Its pictures are worth having all the same.
 CHECK_FAILED = 9
 SCREENS = ["home", "working", "quiet", "away", "chat", "question", "plan", "settings", "pair", "joined",
-           "unsent", "sheet", "diff", "cards", "new", "issues"]
+           "unsent", "sheet", "diff", "cards", "new", "issues", "files", "nofiles", "filesaway", "folders",
+           "share", "sharecopying", "shareunpaired"]
 
 BUILD = r"""
 set -euo pipefail
@@ -65,13 +69,13 @@ xbuild() {
     echo "build failed"
     exit 1
   fi
-  grep -E "ios/(App|Live|Notify|Shared)/.*warning:" "$LOGS/xcodebuild.log" | sort -u | sed "s|$PWD/||" | head -20 || true
+  grep -E "ios/(App|Live|Notify|Share|Shared)/.*warning:" "$LOGS/xcodebuild.log" | sort -u | sed "s|$PWD/||" | head -20 || true
   echo "built"
 }
 """
 
 PHONE = r"""
-for name in app live notify; do
+for name in app live notify share; do
   [ -s "$HERE/profiles/$name.mobileprovision" ] \
     || { echo "no $name.mobileprovision in the project's profiles: make it first"; exit 1; }
 done
@@ -87,7 +91,7 @@ entitlements() {
   rm "$tmp/profile.plist"
   plutil -replace keychain-access-groups -json "[\"$TEAM_ID.__APP_ID__.shared\"]" "$2"
 }
-for name in app live notify; do entitlements "$HERE/profiles/$name.mobileprovision" "$tmp/$name.plist"; done
+for name in app live notify share; do entitlements "$HERE/profiles/$name.mobileprovision" "$tmp/$name.plist"; done
 # PlistBuddy, not plutil: plutil's key paths split dotted keys apart.
 [ "$(/usr/libexec/PlistBuddy -c "Print :aps-environment" "$tmp/app.plist" 2>/dev/null || true)" = development ] \
   || { echo "the app's profile has no push: tick Push Notifications and make the profile again"; exit 1; }
@@ -99,6 +103,7 @@ sign() { mac-sign "$@" >> "$LOGS/sign.log" 2>&1 || { tail -5 "$LOGS/sign.log"; e
 seal() { cp "$HERE/profiles/$1.mobileprovision" "$2/embedded.mobileprovision"; sign --entitlements "$tmp/$1.plist" "$2"; }
 seal live "$app/PlugIns/FeresaLive.appex"
 seal notify "$app/PlugIns/FeresaNotify.appex"
+seal share "$app/PlugIns/FeresaShare.appex"
 seal app "$app"
 codesign --verify --deep --strict "$app" >> "$LOGS/sign.log" 2>&1 || { tail -5 "$LOGS/sign.log"; exit 1; }
 echo "signed build $build"
@@ -140,10 +145,10 @@ check() {
   if nice -n 10 xcodebuild -project Feresa.xcodeproj -scheme Feresa -destination "id=$udid" \
       -derivedDataPath "$HERE/DerivedData" -only-testing:"FeresaCheck/$name" CODE_SIGNING_ALLOWED=NO \
       COMPILER_INDEX_STORE_ENABLE=NO test > "$LOGS/check.log" 2>&1; then
-    grep -E "^(CHATS|HOME) " "$LOGS/check.log" || true
+    grep -E "^(CHATS|HOME|FILES) " "$LOGS/check.log" || true
     echo "$passed"
   else
-    grep -E "^(CHATS|HOME) " "$LOGS/check.log" || true
+    grep -E "^(CHATS|HOME|FILES) " "$LOGS/check.log" || true
     grep -E "error:" "$LOGS/check.log" | sort -u | sed "s|$PWD/||" | head -20 || true
     echo "the check failed"
     exit __CHECK_FAILED__
@@ -169,6 +174,16 @@ xcrun simctl io "$udid" recordVideo --codec h264 --force "$HERE/shots/home.mp4" 
 film=$!
 trap 'kill -INT $film 2>/dev/null; wait $film || true' EXIT
 check HomeCheck "the title stood still and the section's name followed"
+"""
+
+FILES = CHECK + r"""
+check FilesCheck "it went into Photos, and came back by the picker and by the share button"
+"""
+
+PC_FILES = CHECK + r"""
+export TEST_RUNNER_PAIR_CODE=__CODE__
+export TEST_RUNNER_PC_FOLDER=__FOLDER__
+check PcFilesCheck "a picture came from the PC and went back"
 """
 
 STOP = r"""
@@ -215,6 +230,8 @@ def main() -> None:
     sim.add_argument("--pair", metavar="CODE")
     sim.add_argument("--chats", metavar="N", type=int, nargs="?", const=5)
     sim.add_argument("--home", action="store_true")
+    sim.add_argument("--files", action="store_true")
+    sim.add_argument("--pc-files", metavar=("CODE", "FOLDER"), nargs=2)
     commands.add_parser("phone")
     commands.add_parser("build")
     commands.add_parser("stop")
@@ -240,6 +257,11 @@ def main() -> None:
         steps = CHATS.replace("__ROUNDS__", str(args.chats))
     elif args.home:
         steps = HOME_PAGE
+    elif args.pc_files:
+        code, folder = map(shlex.quote, args.pc_files)
+        steps = PC_FILES.replace("__CODE__", code).replace("__FOLDER__", folder)
+    elif args.files:
+        steps = FILES
     else:
         # The first start of a new build takes the longest.
         steps = "open_app -Screen home\nsleep 10\n"

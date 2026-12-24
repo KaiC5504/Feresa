@@ -7,8 +7,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use feresa_phone_protocol::{
-    AppInfo, CLOSE_NOT_PAIRED, ChatPage, Event, Failure, MAX_FRAME, PcFrame, Reply, Request,
-    VERSION, decode_request,
+    AppInfo, CLOSE_NOT_PAIRED, ChatPage, Event, Failure, MAX_FRAME, MOST_FILES, OfferedFiles,
+    PcFrame, Reply, Request, VERSION, decode_request,
 };
 use feresa_protocol::{
     PhoneLink, RpcError, Thread, ThreadClose, ThreadCloseParams, ThreadEventData, ThreadId,
@@ -24,6 +24,7 @@ use tokio::time::Instant;
 use super::acts::{self, Pictures};
 use super::answers::{self, Given, refused};
 use super::chat::{Chat, Missed};
+use super::files;
 use super::home::{self, Home};
 use super::link::read_frame;
 use super::log;
@@ -99,6 +100,12 @@ struct Talk {
     home_changes: watch::Receiver<Home>,
     home_changed: bool,
     due: Option<Instant>,
+    /// Over once the part of a file taken last is written.
+    last_part: Option<oneshot::Receiver<()>>,
+    /// Files wait for the phone, or do not any more. Only of use once it watches them.
+    offers_changed: watch::Receiver<()>,
+    watches_files: bool,
+    offered: Option<OfferedFiles>,
 }
 
 /// A chat the phone asked for: on its way, with the events that came meanwhile, or open.
@@ -160,6 +167,10 @@ impl Talk {
             home_changes: core.phones.home(),
             home_changed: false,
             due: None,
+            last_part: None,
+            offers_changed: core.phones.files.changes(),
+            watches_files: false,
+            offered: None,
         };
         let stalled = talk.client.conn.clone();
         let mut paths = conn.path_events();
@@ -198,6 +209,9 @@ impl Talk {
                     talk.home_changed = true;
                     talk.due = Some(Instant::now());
                     Ok(())
+                }
+                Ok(()) = talk.offers_changed.changed(), if talk.watches_files => {
+                    talk.offer()
                 }
                 () = tokio::time::sleep_until(talk.due.unwrap_or_else(Instant::now)), if talk.due.is_some() => {
                     talk.tell()
@@ -378,10 +392,38 @@ impl Talk {
                     core.phones.announce(&core).await;
                 });
             }
+            Request::WatchFiles {} => {
+                self.watches_files = true;
+                self.offered = self.core.phones.files.offered(&self.phone);
+                let files = self.offered.clone();
+                self.reply(id, Reply::Offered { files })?;
+            }
+            request @ (Request::Folders { .. }
+            | Request::BringFiles { .. }
+            | Request::FilePart { .. }
+            | Request::PlaceFiles { .. }
+            | Request::DropFiles { .. }
+            | Request::FetchPart { .. }
+            | Request::FilesFetched { .. }) => {
+                let work = files::ask(&self.core, &self.phone, request, &mut self.last_part);
+                match work {
+                    Some(done) => self.work(id, done),
+                    None => self.fail(id, Failure::Unsupported, "Update Feresa on your PC.")?,
+                }
+            }
             request => match acts::act(&self.core, &self.client.conn, request) {
                 Some(done) => self.work(id, done),
                 None => self.fail(id, Failure::Unsupported, "Update Feresa on your PC.")?,
             },
+        }
+        Ok(())
+    }
+
+    fn offer(&mut self) -> Result<(), End> {
+        let files = self.core.phones.files.offered(&self.phone);
+        if files != self.offered {
+            self.offered.clone_from(&files);
+            self.out.event(Event::Offered { files })?;
         }
         Ok(())
     }
@@ -769,7 +811,25 @@ fn is_brief(request: &Request) -> bool {
                     .chain(issue.flat_map(|issue| [&issue.title, &issue.url])),
             )
         }
-        Request::WatchHome {} | Request::StartOptions {} | Request::Unpair {} => true,
+        Request::Folders { path } => are_short(path),
+        Request::BringFiles {
+            batch_id,
+            folder,
+            files,
+        } => {
+            files.len() <= MOST_FILES
+                && are_short([batch_id].into_iter().chain(folder))
+                && are_short(files.iter().map(|file| &file.name))
+        }
+        Request::FilePart { batch_id, .. }
+        | Request::PlaceFiles { batch_id }
+        | Request::DropFiles { batch_id }
+        | Request::FetchPart { batch_id, .. }
+        | Request::FilesFetched { batch_id, .. } => are_short([batch_id]),
+        Request::WatchHome {}
+        | Request::WatchFiles {}
+        | Request::StartOptions {}
+        | Request::Unpair {} => true,
     }
 }
 

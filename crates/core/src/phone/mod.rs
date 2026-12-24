@@ -5,6 +5,7 @@ mod acts;
 mod answers;
 mod cards;
 mod chat;
+pub(crate) mod files;
 mod home;
 mod link;
 mod log;
@@ -111,6 +112,7 @@ pub(crate) struct Phones {
     apple_base: Option<String>,
     apple: OnceLock<Apple>,
     pulls: pulls::Pulls,
+    files: files::Files,
 }
 
 #[derive(Default)]
@@ -189,6 +191,7 @@ impl Phones {
             apple_base,
             apple: OnceLock::new(),
             pulls: pulls::Pulls::default(),
+            files: files::Files::default(),
         }
     }
 
@@ -196,6 +199,8 @@ impl Phones {
     pub(crate) async fn start(&self, core: &Arc<Core>, router: Arc<Router>) -> anyhow::Result<()> {
         let _ = self.router.set(router);
         let phones = core.store.call(|db| store::list(db)).await?;
+        let ids = phones.iter().map(|phone| phone.id.clone());
+        files::load(core, ids.collect()).await?;
         let known = |phone| Known {
             phone,
             standing: Standing::NoKey,
@@ -384,6 +389,7 @@ impl Phones {
                     paired_ms: known.phone.paired_ms,
                     last_seen_ms: known.phone.last_seen_ms,
                     link: known.conns.last().map_or(PhoneLink::Away, link::link_of),
+                    files: self.files.shown(&known.phone.id),
                 })
                 .collect(),
             push_key: apple.map(|key| PushKey {
@@ -438,6 +444,7 @@ impl Phones {
         let gone = id.to_owned();
         let key = self.keep_secret(move |secrets| secrets.forget(&gone)).await;
         let log = log::forget(core, id).await;
+        files::forget(core, id).await;
         // It may have paired again while this waited.
         self.cut_off(id, own);
         row?;
@@ -494,6 +501,9 @@ impl Phones {
             let here = state.phones.iter().any(|known| !known.conns.is_empty());
             self.pulls.phones_are_here(here);
         }
+        if !self.is_connected(id) {
+            self.files.left(id);
+        }
         if still_paired {
             self.change_phone(core, id, |phone| phone.last_seen_ms = Some(now_ms()))
                 .await;
@@ -544,6 +554,13 @@ impl Phones {
         self.lock().push_problem = None;
         self.tell_pushes();
         Ok(self.announce(core).await)
+    }
+
+    fn is_connected(&self, id: &str) -> bool {
+        let mut state = self.lock();
+        state
+            .paired(id)
+            .is_some_and(|known| !known.conns.is_empty())
     }
 
     /// Whether there is both a key to push with and a phone to push to.
