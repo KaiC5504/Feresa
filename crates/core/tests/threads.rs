@@ -3761,29 +3761,60 @@ async fn prewarm_after_the_idle_stop_starts_the_agent_again() {
 }
 
 #[tokio::test]
-async fn a_message_sent_as_the_agent_closes_its_input_says_the_agent_is_busy() {
+async fn a_message_sent_as_the_agent_closes_its_input_goes_to_the_next_one() {
     let mut h = harness().await;
     let mut a = h.client().await;
     let thread_id = h.thread.id.clone();
-    a.open(&thread_id).await;
-    a.send(&thread_id, "Hello").await;
-    let mut agent = h.agent().await;
-    agent.takes_next().await;
-    answer(&agent, "t1", "Hi").await;
-    a.thread_events_until(is_status(ThreadStatus::Idle)).await;
+    let mut agent = answered_once(&mut h, &mut a).await;
 
     agent.input.close();
-    let sent = a
-        .call::<ThreadSend>(ThreadSendParams {
+    let sent = a.send(&thread_id, "And this").await;
+    agent.exit_with(1, "it crashed").await;
+    let mut next = h.agent().await;
+    assert_eq!(next.does_next("t2").await, sent);
+    let events = a.thread_events_until(is_status(ThreadStatus::Idle)).await;
+    let said = notices(&events, NoticeKind::Resumed);
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(said[0].contains("it crashed"), "{}", said[0]);
+    let chat = a.open(&thread_id).await;
+    assert_eq!(
+        messages_of(&chat.items),
+        [("Hello", false), ("And this", false)]
+    );
+    h.stop().await;
+}
+
+#[tokio::test]
+async fn a_message_sent_to_an_agent_that_reads_nothing_waits_until_it_does() {
+    let mut h = harness().await;
+    let mut a = h.client().await;
+    let thread_id = h.thread.id.clone();
+    let mut agent = answered_once(&mut h, &mut a).await;
+    // As many inputs as its queue holds.
+    for _ in 0..256 {
+        a.fire::<ThreadSetMode>(ThreadSetModeParams {
             thread_id: thread_id.clone(),
-            text: "And this".into(),
-            images: vec![],
-            mentions: vec![],
-            attachments: vec![],
+            mode: "plan".into(),
         })
         .await;
-    let err = assert_code(sent, ErrorCode::AgentBusy);
-    assert!(err.message.contains("stopped"), "{}", err.message);
+    }
+    a.results(256).await;
+    let sent = a.send(&thread_id, "And this").await;
+    let chat = a.open(&thread_id).await;
+    assert_eq!(
+        messages_of(&chat.items),
+        [("Hello", false), ("And this", true)]
+    );
+    for _ in 0..256 {
+        assert!(matches!(agent.input().await, Input::SetMode { .. }));
+    }
+    assert_eq!(agent.does_next("t2").await, sent);
+    a.thread_events_until(is_status(ThreadStatus::Idle)).await;
+    let chat = a.open(&thread_id).await;
+    assert_eq!(
+        messages_of(&chat.items),
+        [("Hello", false), ("And this", false)]
+    );
     h.stop().await;
 }
 
