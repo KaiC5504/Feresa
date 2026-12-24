@@ -111,11 +111,11 @@ export interface AppState {
   setStartFrom(from?: GithubLink): void;
   reload(): Promise<void>;
   addProject(path: string): Promise<void>;
-  /** The unsaved work in its sessions' temp files, which go with it. */
   startSettings(projectId: string): Promise<{ settings: StartSettings; commands: SlashCommand[] }>;
   setStartSettings(projectId: string, skill: string | undefined, files: string[]): Promise<void>;
   /** What a folder of the project, `""` for its own, holds that git does not track. */
   untracked(projectId: string, folder: string): Promise<UntrackedEntry[]>;
+  /** The unsaved work in its sessions' temp files, which go with it. */
   removeProjectCheck(projectId: string): Promise<DeleteCheck>;
   /** `agreed` names the check whose losses the owner agreed to. */
   removeProject(projectId: string, agreed?: string): Promise<void>;

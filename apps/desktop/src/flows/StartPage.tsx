@@ -1,4 +1,4 @@
-import { createSignal, Show } from "solid-js";
+import { createEffect, createSignal, on, Show } from "solid-js";
 import { useConnection } from "../client/connection";
 import { Composer, type ComposerStore, type Shown } from "../chat/Composer";
 import { ChatIcon } from "../chat/icons";
@@ -70,12 +70,15 @@ export const pickedAgent = (): AgentKind => READY[remembered(AGENT_KEY) ?? ""] ?
 export function StartPage(props: {
   project: Project;
   from?: GithubLink;
+  /** Changes each time a project's start settings are saved. */
+  settingsSaved?: number;
   onStart(start: Start): void;
   onLeave(): void;
 }) {
   const conn = useConnection();
   const from = props.from;
   const draftKey = startDraftKey(props.project.id, from);
+  const filledKey = `${draftKey}.filled`;
   if (from !== undefined && remembered(draftKey) === null) remember(draftKey, startText(from));
   const [branch, setBranch] = createSignal(from?.kind === "issue" ? `issue-${from.number}` : undefined);
   if (from?.kind === "pull") {
@@ -95,7 +98,7 @@ export function StartPage(props: {
   const [worktree, setWorktree] = createSignal(remembered(WORKTREE_KEY) === "true");
   // Picks stay on the page and go to the chat once it exists.
   const [meta, setMeta] = createSignal(latestMeta());
-  const [redraft, setRedraft] = createSignal<{ from: string; to: string }>();
+  const [redraft, setRedraft] = createSignal<{ from: string[]; to: string }>();
   conn.request("project.commands", { project_id: props.project.id }).then(
     (slash_commands) => setMeta((now) => ({ ...now, slash_commands })),
     // The picker then says they appear once Claude starts.
@@ -103,10 +106,22 @@ export function StartPage(props: {
   );
   if (from?.kind === "issue") {
     const text = startText(from);
-    conn.request("project.start_settings", { project_id: props.project.id }).then(
-      (settings) => setRedraft({ from: text, to: withSkill(text, settings) }),
-      // The message then goes without a skill.
-      () => {},
+    createEffect(
+      on(
+        () => props.settingsSaved,
+        () =>
+          conn.request("project.start_settings", { project_id: props.project.id }).then(
+            (settings) => {
+              // The draft outlives the page, so one nobody changed may still have an earlier skill.
+              const before = remembered(filledKey) ?? text;
+              const to = withSkill(text, settings);
+              remember(filledKey, to);
+              setRedraft({ from: [text, before], to });
+            },
+            // The message then goes without a skill.
+            () => {},
+          ),
+      ),
     );
   }
 
@@ -123,6 +138,7 @@ export function StartPage(props: {
     // The chat shows at once and the page goes; a start that fails brings the message back here.
     async send(text, images, mentions, attachments, shown) {
       const { model, effort, mode } = meta();
+      localStorage.removeItem(filledKey);
       props.onStart({
         agent: agent(),
         worktree: from !== undefined || (props.project.is_git && worktree()),

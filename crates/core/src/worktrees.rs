@@ -775,8 +775,9 @@ fn many(items: &HashSet<String>) -> u32 {
     u32::try_from(items.len()).unwrap_or(u32::MAX)
 }
 
-/// Adds the files not committed in `folder`, but for copies Feresa put there that are unchanged, and what the repositories inside it hold: git's
-/// status has one line for a changed submodule or a clone, whatever is in it.
+/// Adds the files not committed in `folder`, and what the repositories inside it hold: git's
+/// status has one line for a changed submodule or a clone, whatever is in it. Copies Feresa put
+/// there that nobody changed are left out.
 async fn uncommitted_in(
     folder: &Path,
     files: &mut HashSet<String>,

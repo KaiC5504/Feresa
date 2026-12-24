@@ -728,6 +728,8 @@ export function App(props: {
     });
   }
 
+  const [settingsSaved, setSettingsSaved] = createSignal(0);
+
   async function openStartSettings(project: Project) {
     await notice.attempt("Could not open the start settings.", async () => {
       setAsking({ kind: "startSettings", project, ...(await state.startSettings(project.id)) });
@@ -965,6 +967,7 @@ export function App(props: {
                     <StartPage
                       project={project}
                       from={from}
+                      settingsSaved={settingsSaved()}
                       onStart={(picked) => start(project.id, picked)}
                       onLeave={() => leavePage()}
                     />
@@ -1169,7 +1172,10 @@ export function App(props: {
                 settings={ask.settings}
                 commands={ask.commands}
                 pickFiles={() => pickUntracked(ask.project, (folder) => state.untracked(ask.project.id, folder))}
-                onSave={(skill, files) => state.setStartSettings(ask.project.id, skill, files)}
+                onSave={async (skill, files) => {
+                  await state.setStartSettings(ask.project.id, skill, files);
+                  setSettingsSaved((times) => times + 1);
+                }}
                 onClose={close}
               />
             );
