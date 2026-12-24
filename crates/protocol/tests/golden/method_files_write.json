@@ -1,0 +1,12 @@
+{
+  "method": "files.write",
+  "params": {
+    "session_id": "s1",
+    "path": "src/a.rs",
+    "text": "one\n",
+    "version": "ab12"
+  },
+  "result": {
+    "version": "cd34"
+  }
+}

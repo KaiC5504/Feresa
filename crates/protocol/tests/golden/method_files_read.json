@@ -1,0 +1,15 @@
+{
+  "method": "files.read",
+  "params": {
+    "session_id": "s1",
+    "path": "src/a.rs",
+    "known": "ab12"
+  },
+  "result": {
+    "version": "cd34",
+    "content": {
+      "type": "text",
+      "text": "fn main() {}\n"
+    }
+  }
+}

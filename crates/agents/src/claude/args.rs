@@ -6,9 +6,10 @@ use std::ffi::OsString;
 use std::io;
 
 use feresa_protocol::{
-    ASK_DELETE_TOOL, BATCH_TOOL, DRAFT_TOOL, FINISH_TOOL, GUIDE_TOOL, MCP_SERVER, PAGE_LOG_TOOL,
-    PAGE_LOOK_TOOL, PAGE_OPEN_TOOL, PAGE_READ_TOOL, PHONE_LOG_TOOL, PROGRAMS_TOOL, PROGRESS_TOOL,
-    SIMULATOR_LOOK_TOOL, SIMULATOR_OPEN_TOOL, SKILL_TOOL, STOP_PROGRAM_TOOL, UPDATE_TOOL,
+    ASK_DELETE_TOOL, BATCH_TOOL, DRAFT_TOOL, FINISH_TOOL, GUIDE_TOOL, MCP_SERVER, OPEN_FILE_TOOL,
+    PAGE_LOG_TOOL, PAGE_LOOK_TOOL, PAGE_OPEN_TOOL, PAGE_READ_TOOL, PHONE_LOG_TOOL, PROGRAMS_TOOL,
+    PROGRESS_TOOL, SIMULATOR_LOOK_TOOL, SIMULATOR_OPEN_TOOL, SKILL_TOOL, STOP_PROGRAM_TOOL,
+    UPDATE_TOOL,
 };
 use serde_json::json;
 
@@ -66,7 +67,8 @@ pub fn args(spec: &ThreadStart) -> io::Result<Vec<OsString>> {
         args.push("--mcp-config".into());
         args.push(mcp_config(mcp).into());
         // A draft or a proposed batch reaches nobody, finishing takes no paths and removes only
-        // what the session made, asking to delete or proposing a skill only shows the owner a card,
+        // what the session made, asking to delete or proposing a skill only shows the owner a card, opening
+        // a file only shows it,
         // a program is stopped only when this session started it, and setting the steps, reading a
         // guide or a phone's log or looking at a web page or a simulator changes nothing, so these never wait for
         // a permission; posting, moving, and clicking, typing or running a script in one go
@@ -80,6 +82,7 @@ pub fn args(spec: &ThreadStart) -> io::Result<Vec<OsString>> {
         args.push(ASK_DELETE_TOOL.into());
         args.push(SKILL_TOOL.into());
         args.push(GUIDE_TOOL.into());
+        args.push(OPEN_FILE_TOOL.into());
         args.push(PROGRESS_TOOL.into());
         args.push(PROGRAMS_TOOL.into());
         args.push(STOP_PROGRAM_TOOL.into());
@@ -202,6 +205,7 @@ mod tests {
                 "mcp__feresa__ask_to_delete",
                 "mcp__feresa__propose_skill",
                 "mcp__feresa__guide",
+                "mcp__feresa__open_file",
                 "mcp__feresa__set_progress",
                 "mcp__feresa__list_programs",
                 "mcp__feresa__stop_program",
@@ -218,7 +222,7 @@ mod tests {
 
         let plain = strings(&ThreadStart::default());
         assert_eq!(args[..plain.len()], plain[..]);
-        assert_eq!(args.len(), plain.len() + 20);
+        assert_eq!(args.len(), plain.len() + 21);
     }
 
     #[test]

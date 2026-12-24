@@ -23,7 +23,7 @@ const lineCount = (diff: FileDiff) => diff.hunks.reduce((sum, hunk) => sum + hun
  * One changed file, or every changed file in order when `path` is `*`. It reads the list again on the
  * changes mark's triggers, and each file's diff is asked for at once and shown as it arrives.
  */
-export function DiffTab(props: { sessionId: string; path: string; workdir?: string }) {
+export function DiffTab(props: { sessionId: string; path: string; workdir?: string; onOpen?: (path: string) => void }) {
   const conn = useConnection();
   const changes = createChangesStore(conn, props.sessionId, () => props.workdir);
   const [layout, setLayout] = createSignal<DiffLayout>(localStorage.getItem(LAYOUT_KEY) === "split" ? "split" : "unified");
@@ -68,6 +68,7 @@ export function DiffTab(props: { sessionId: string; path: string; workdir?: stri
       return budget;
     });
   };
+  const canOpen = (path: string) => changes.changes()?.files.some((f) => f.path === path && f.change !== "deleted");
   const cutAll = () => props.path === "*" && budgets().some((b) => b <= 0);
 
   return (
@@ -97,7 +98,16 @@ export function DiffTab(props: { sessionId: string; path: string; workdir?: stri
                     <Show when={budgets()[i()]! > 0}>
                       {file.state === "binary" ? (
                         <p class="diff-tab-note">
-                          <code>{file.path}</code>: Binary file
+                          <code>
+                            <Show when={canOpen(file.path) && props.onOpen} fallback={file.path}>
+                              {(open) => (
+                                <button type="button" class="diff-open" onClick={() => open()(file.path)}>
+                                  {file.path}
+                                </button>
+                              )}
+                            </Show>
+                          </code>
+                          : Binary file
                         </p>
                       ) : file.state === "loading" ? (
                         <p class="diff-tab-note">
@@ -115,6 +125,7 @@ export function DiffTab(props: { sessionId: string; path: string; workdir?: stri
                           cutText={props.path === "*" ? "Diff cut at 20,000 lines" : "Diff cut at 5,000 lines"}
                           workdir={props.workdir}
                           highlight
+                          onOpen={props.onOpen}
                         />
                       )}
                     </Show>

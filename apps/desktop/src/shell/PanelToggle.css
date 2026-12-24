@@ -12,3 +12,8 @@
   background: var(--tone);
   color: var(--text);
 }
+
+.panel-toggle-on {
+  background: var(--tone);
+  color: var(--text);
+}

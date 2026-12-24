@@ -1,0 +1,14 @@
+{
+  "method": "files.named",
+  "params": {
+    "session_id": "s1",
+    "paths": [
+      "src/a.rs",
+      "none.rs"
+    ]
+  },
+  "result": [
+    "src/a.rs",
+    null
+  ]
+}

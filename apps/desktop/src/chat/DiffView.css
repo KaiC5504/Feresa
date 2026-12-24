@@ -137,3 +137,12 @@
 .diff-line-none {
   background: var(--page);
 }
+
+.diff-open {
+  color: inherit;
+  font: inherit;
+}
+
+.diff-open:hover {
+  color: var(--accent-text);
+}

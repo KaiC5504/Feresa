@@ -2,7 +2,8 @@ import createDOMPurify from "dompurify";
 import { Marked, Renderer, type Token, type Tokens, type TokensList } from "marked";
 import { createEffect, createMemo, For, Match, on, onCleanup, Switch } from "solid-js";
 import { CodeBlock, codeBlockHtml, copyText, finishCodeBlocks } from "./CodeBlock";
-import { leadsToFile, linkedPage, namedPage } from "./links";
+import { namedFile } from "../files/names";
+import { leadsToFile, linkedFile, linkedPage, namedPage } from "./links";
 import { useLocalPages, useOpenUrl } from "./linksContext";
 import "./Markdown.css";
 
@@ -19,7 +20,7 @@ const md = new Marked({ gfm: true, breaks: true, renderer });
 const purify = createDOMPurify(window);
 purify.addHook("beforeSanitizeAttributes", (node) => {
   const href = node.tagName === "A" ? node.getAttribute("href") : null;
-  if (href === null || !leadsToFile(href)) return;
+  if (href === null || !(leadsToFile(href) || namedFile(linkedFile(href)))) return;
   node.setAttribute("data-page", href);
   node.removeAttribute("href");
 });
@@ -60,11 +61,14 @@ function HtmlBlock(props: { html: string }) {
   return element;
 }
 
-/** The links and inline code under `root` that name a local page and do not lead to one yet. */
+/** The links and inline code under `root` that name a local page or a file and do not lead to it yet. */
 function pageNames(root: HTMLElement): { element: HTMLElement; path: string }[] {
   return [...root.querySelectorAll<HTMLElement>("a[data-page]:not([href]), code")].flatMap((element) => {
     if (element.tagName === "CODE" && (element.closest("a, pre") ?? element.querySelector("a")) !== null) return [];
-    const path = element.tagName === "A" ? linkedPage(element.dataset.page!) : namedPage(element.textContent ?? "");
+    const isLink = element.tagName === "A";
+    const text = isLink ? linkedFile(element.dataset.page!) : (element.textContent ?? "");
+    const page = isLink ? linkedPage(element.dataset.page!) : namedPage(text);
+    const path = page ?? (namedFile(text) && text);
     return path === undefined ? [] : [{ element, path }];
   });
 }
@@ -83,7 +87,7 @@ function linkTo(address: string, element: HTMLElement) {
 /**
  * Renders `text` block by block, keeping each finished block's DOM: while a reply streams,
  * only its last block is parsed into new nodes. In a chat's message, once it is `done`, the local
- * pages it names become links.
+ * pages and files it names become links.
  */
 export function Markdown(props: { text: string; done?: boolean }) {
   let root!: HTMLDivElement;

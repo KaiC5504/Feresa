@@ -15,7 +15,7 @@ use crate::store::threads;
 /// The most folders on one card.
 const FOLDERS: usize = 50;
 
-async fn session_of(core: &Core, chat: ThreadId) -> Result<SessionId, RpcError> {
+pub(super) async fn session_of(core: &Core, chat: ThreadId) -> Result<SessionId, RpcError> {
     let thread = core.store.call(move |db| threads::get(db, &chat)).await;
     let thread = thread.map_err(internal)?;
     Ok(thread
