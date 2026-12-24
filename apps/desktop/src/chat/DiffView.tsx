@@ -137,18 +137,26 @@ function FileView(props: {
   cutText: string;
   workdir?: string;
   highlight: boolean;
+  onOpen?: (path: string) => void;
 }) {
   const file = props.file;
   const shown = shownHunks(file, props.maxLines);
   const html = useHighlight(shown.hunks, file.path, props.highlight);
   const named = (path: string) => shownPath(path, props.workdir);
   const full = file.old_path !== undefined ? `${file.old_path} → ${file.path}` : file.path;
+  const name = file.old_path !== undefined ? `${named(file.old_path)} → ${named(file.path)}` : named(file.path);
   return (
     <section class="diff-file">
       <header class="diff-head">
         <ChatIcon name="file" />
         <code class="diff-path" data-truncate title={full}>
-          {file.old_path !== undefined ? `${named(file.old_path)} → ${named(file.path)}` : named(file.path)}
+          <Show when={file.change !== "deleted" && props.onOpen} fallback={name}>
+            {(open) => (
+              <button type="button" class="diff-open" onClick={() => open()(file.path)}>
+                {name}
+              </button>
+            )}
+          </Show>
         </code>
         <Counts added={file.added} removed={file.removed} />
       </header>
@@ -203,6 +211,8 @@ export function DiffView(props: {
   workdir?: string;
   /** Colours the code by the file's extension, as the diff tab does. */
   highlight?: boolean;
+  /** Opens the file itself, where its name leads to it. */
+  onOpen?: (path: string) => void;
 }) {
   return (
     <div class="diff">
@@ -215,6 +225,7 @@ export function DiffView(props: {
             cutText={props.cutText ?? "The rest of this change is too long to show here."}
             workdir={props.workdir}
             highlight={props.highlight === true}
+            onOpen={props.onOpen}
           />
         )}
       </For>

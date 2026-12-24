@@ -45,6 +45,10 @@ describe("idle", () => {
       expect(somethingOpen(), popup).toBe(true);
     }
 
+    document.body.innerHTML = `<div class="file-find"><div class="popover"><input class="page-find-box" /></div></div>`;
+    document.querySelector("input")!.value = "word";
+    expect(somethingOpen()).toBe(false);
+
     const picked = (checked: boolean) => `<button class="question-option" role="radio" aria-checked="${checked}"></button>`;
     document.body.innerHTML = `${picked(false)}<input type="text" />`;
     expect(somethingOpen()).toBe(false);

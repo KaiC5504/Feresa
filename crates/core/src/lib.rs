@@ -36,6 +36,7 @@ mod programs;
 pub mod router;
 pub mod runs;
 mod server;
+mod session_files;
 mod session_work;
 pub mod skills;
 mod start_settings;
@@ -431,7 +432,6 @@ impl RunningCore {
         }
         load.abort();
         let _ = load.await;
-        core.load.stop().await;
         leftovers.abort();
         let _ = leftovers.await;
         build_files.abort();

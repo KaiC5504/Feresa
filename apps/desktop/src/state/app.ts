@@ -37,7 +37,7 @@ import {
   isComingProject,
   type SessionGroups,
 } from "./sessions";
-import { createTabMemory, nextFront, orderTabs, parseTabKey as parseKey, sameTab, type TabRef, tabKey } from "./tabs";
+import { createTabMemory, type FileNote, nextFront, orderTabs, parseTabKey as parseKey, sameTab, type TabRef, tabKey } from "./tabs";
 import { createThreads, type Loading } from "./threads";
 
 export type { TabRef } from "./tabs";
@@ -178,6 +178,11 @@ export interface AppState {
   openAgent(threadId: string, itemId: string, name: string): void;
   /** What an agent's tab is called. */
   agentName(tab: { thread: string; id: string }): string;
+  /** `path` is from the session's folder; `behind` leaves the front as it is. */
+  openFile(sessionId: string, path: string, opts?: { note?: FileNote; behind?: boolean }): void;
+  /** What a chat asked the owner to do in an open file. */
+  fileNote(sessionId: string, path: string): FileNote | undefined;
+  dropFileNote(sessionId: string, path: string): void;
   /** `behind` leaves the front as it is. */
   openSimulator(sessionId: string, opts?: { behind?: boolean }): void;
   /** Whether a session that is not archived has a Simulator tab. */
@@ -187,7 +192,8 @@ export interface AppState {
    * Closing a terminal's tab closes the terminal; a chat's tab only hides the chat. A page in front
    * goes back to the tab it stands behind, such as the page that opened it, and an agent to its chat.
    */
-  closeTab(tab: TabRef): void;
+  /** `sessionId` is for a file outside the session in view. */
+  closeTab(tab: TabRef, sessionId?: string): void;
   /**
    * Opens a web page as a tab at the end of the strip, or right after the tab with the key `after`,
    * and answers its id. Those opened `behind` one tab stand after it in the order they were opened.
@@ -661,7 +667,7 @@ export function createAppState(
       .filter((t) => closed.has(`chat:${t.id}`))
       .sort((a, b) => b.updated_ms - a.updated_ms);
   };
-  /** The session a tab belongs to; a diff's is the selected one. */
+  /** The session a tab belongs to; a diff's or file's is the selected one. */
   let standIns = 0;
   const sessionOfTab = (tab: TabRef) => {
     if (tab.kind === "chat") return threads.find(tab.id)?.session_id;
@@ -1434,6 +1440,13 @@ export function createAppState(
       const agents = tabMemory.entry(threads.find(thread)?.session_id ?? "")?.agents ?? [];
       return agents.find((agent) => agent.thread === thread && agent.id === id)?.name || "Agent";
     },
+    openFile(sessionId, path, { note, behind = false } = {}) {
+      if (standInSessions.has(sessionId)) return;
+      tabMemory.addFile(sessionId, path, note, !behind);
+    },
+
+    fileNote: (sessionId, path) => tabMemory.entry(sessionId)?.files.find((file) => file.path === path)?.note,
+    dropFileNote: tabMemory.dropNote,
 
     openSimulator(sessionId, { behind = false } = {}) {
       if (standInSessions.has(sessionId)) return;
@@ -1469,8 +1482,8 @@ export function createAppState(
       if (sessionId !== undefined) tabMemory.setFront(sessionId, tab);
     },
 
-    closeTab(tab) {
-      const sessionId = sessionOfTab(tab);
+    closeTab(tab, of) {
+      const sessionId = of ?? sessionOfTab(tab);
       if (sessionId === undefined || standInSessions.has(sessionId)) return;
       const tabs = tabsOf(sessionId);
       const front = frontOf(sessionId);

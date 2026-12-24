@@ -301,4 +301,38 @@ export const startPicks = {
   },
 };
 
-export const fixtures = { projects: [feresa, canvasalert, lockbox], sessions, threads, snapshots, browser, load, programs, programsLeft };
+/** The files of every session's folder. */
+export const sessionFiles = {
+  files: [
+    ".env.example",
+    ".gitignore",
+    "Cargo.toml",
+    "README.md",
+    "docs/keys.md",
+    "docs/window.png",
+    "src/github/client.rs",
+    "src/github/issues.rs",
+    "src/github/labels.rs",
+    "ui/app.css",
+    "ui/issues/IssueList.tsx",
+    "ui/issues/filter.ts",
+  ],
+  ignored: [".env", "node_modules/solid-js/index.js", "target/debug/feresa.exe"],
+  fileTexts: {
+    ".env.example": "# Copy to .env\nGITHUB_TOKEN=\nREPORTS_KEY=\n",
+    ".env": "# Only on this PC, never in git\nGITHUB_TOKEN=\nREPORTS_KEY=\nREPORTS_URL=http://localhost:4141\n",
+    ".gitignore": "/target\nnode_modules\n.env\n",
+    "Cargo.toml": '[package]\nname = "issues"\nversion = "0.1.0"\nedition = "2024"\n\n[dependencies]\nserde = { version = "1", features = ["derive"] }\n',
+    "README.md": "# Issues\n\nShows the issues of a repository, read with `gh`. **Nothing** is kept: each list is read again when it opens, and a long line of text like this one goes on to the next row in place of running off the page, as prose is easier to read that way.\n\n- Labels\n- Filters\n",
+    "docs/window.png": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAYAAADED76LAAAAGUlEQVR42mNkYPhfz0AEYBxVSF+FAP5FDvcfRYWgAAAAAElFTkSuQmCC",
+    "target/debug/feresa.exe": "MZ\0\0",
+    "src/github/client.rs":
+      "use std::process::Command;\n\n/// The one place that knows how `gh` is started.\npub fn gh(args: &[&str]) -> Command {\n    let mut command = Command::new(\"gh\");\n    command.args(args).env(\"GH_PROMPT_DISABLED\", \"1\");\n    command\n}\n",
+    "src/github/issues.rs":
+      Array.from({ length: 40 }, (_, i) => `/// Page ${i + 1} of the list.\npub async fn page_${i + 1}(repo: &Repo) -> Result<Vec<Issue>> {\n    let out = gh(&["issue", "list", "--page", "${i + 1}"]).output().await?;\n    Ok(parse(&out.stdout)?)\n}\n`).join("\n"),
+    "ui/issues/filter.ts":
+      'import type { Issue } from "./types";\n\n/** The issues that carry every label picked. */\nexport function filterIssues(issues: Issue[], labels: Set<string>): Issue[] {\n  if (labels.size === 0) return issues;\n  return issues.filter((issue) => [...labels].every((label) => issue.labels.includes(label)));\n}\n\nexport const MOST = 30;\n',
+  } as Record<string, string>,
+};
+
+export const fixtures = { projects: [feresa, canvasalert, lockbox], sessions, threads, snapshots, browser, load, programs, programsLeft, ...sessionFiles };

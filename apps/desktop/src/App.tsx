@@ -11,7 +11,7 @@ import { movedPath, typedText } from "./chat/attachments";
 import { ChatView } from "./chat/ChatView";
 import { chatDraftKey, joinDrafts, returnDraft } from "./chat/drafts";
 import { giveBackUnsent, keepUnsent } from "./chat/unsent";
-import { isSite, openLink } from "./chat/links";
+import { isSite, namedPage, openLink } from "./chat/links";
 import { LinksContext, LocalPagesContext, type OpenUrl } from "./chat/linksContext";
 import { keepLimits } from "./chat/Meters";
 import { latestMeta } from "./chat/metaCache";
@@ -19,6 +19,12 @@ import { shownPath } from "./chat/paths";
 import type { ThreadStore } from "./chat/threadStore";
 import { ConnectionContext, useConnection } from "./client/connection";
 import { DiffTab } from "./diff/DiffTab";
+import { createFileAsks } from "./files/asks";
+import { FileTab } from "./files/FileTab";
+import { FileTree } from "./files/FileTree";
+import { createFileFinder, fileAt } from "./files/names";
+import { createOpenFiles, type OpenFile } from "./files/openFiles";
+import { UnsavedDialog } from "./files/UnsavedDialog";
 import { DraftsContext, type DraftsEnv } from "./drafts/context";
 import { DraftList } from "./drafts/DraftList";
 import type { WsConnection } from "./client/ws";
@@ -63,6 +69,7 @@ import type { SlashCommand } from "./protocol/SlashCommand";
 import type { StartSettings } from "./protocol/StartSettings";
 import type { Thread } from "./protocol/Thread";
 import type { ThreadStatus } from "./protocol/ThreadStatus";
+import { FilesToggle } from "./shell/FilesToggle";
 import { Frame } from "./shell/Frame";
 import { type AppShell, detectHost, type PickerShell, type UpdateReady, type UpdateShell } from "./shell/host";
 import { Island } from "./shell/Island";
@@ -98,7 +105,9 @@ type Asking =
   /** `from` is where the session is: on its way here, gone, or being handed over to a device that cannot be reached. */
   | { kind: "take"; sessionId: string; device: string; from: "arriving" | "moved" | "handing_over" }
   | { kind: "update"; offered: UpdateReady; running: string }
-  | { kind: "updatePages"; offered: UpdateReady };
+  | { kind: "updatePages"; offered: UpdateReady }
+  /** Closing the tab of a file with text that is not saved. */
+  | { kind: "unsaved"; file: OpenFile };
 
 const tabStatus: Record<ThreadStatus, TabStatus | undefined> = {
   idle: undefined,
@@ -120,12 +129,14 @@ function threadTabStatus(thread: Thread): TabStatus | undefined {
 type Page = { startIn: string } | "devices";
 
 const PANEL_KEY = "feresa.panel";
+const FILES_KEY = "feresa.panel.files";
 const PANEL_MIN_W = 1180;
 /** How long the word that Feresa updated stays while the window is in front; a window updated behind waits for the owner. */
 const UPDATED_FOR_MS = 5_000;
 const UPDATED_TICK_MS = 250;
 const RESTART_STOPS = "Agents and terminals stop and carry on after the restart.";
 const HANDS_OVER = "Agents and terminals keep running.";
+const UNKEPT = "What you typed in these files is not saved, and would be lost:";
 const PAGES_LOSE = "These pages will load again and lose what is in them:";
 const ROLLED_BACK = "The update did not work, so Feresa went back to the version before. Nothing was stopped.";
 /** How long a failed first send waits to learn which chips the worktree has before giving them back as they were. */
@@ -175,6 +186,7 @@ export function App(props: {
   const handover = takeHandover();
   const pages = createPages(props.browser, state, handover?.scroll);
   const chatConnection = holdSends(conn);
+  const openFiles = createOpenFiles(conn, state);
   // What the GitHub page read stays for the window, so it shows at once each time the page opens again.
   const githubStore = createGithubStore(conn);
   const phoneStore = createPhoneStore(conn, activity.here);
@@ -204,6 +216,7 @@ export function App(props: {
   const [sidebarHidden, setSidebarHidden] = createSignal(handover?.sidebarHidden ?? false);
   const sidebarMotion = createPanelMotion(() => !sidebarHidden());
   const [panelHidden, setPanelHidden] = createSignal(localStorage.getItem(PANEL_KEY) === "hidden");
+  const [filesShown, setFilesShown] = createSignal(localStorage.getItem(FILES_KEY) === "shown");
   const panelSize = createPanelSize();
   const [wide, setWide] = createSignal(window.innerWidth >= PANEL_MIN_W);
   const onResize = () => setWide(window.innerWidth >= PANEL_MIN_W);
@@ -249,6 +262,17 @@ export function App(props: {
       // A full or blocked storage only forgets the choice for the next start.
     }
     if (fromRow && !hidden) panelButton?.focus();
+  }
+  /** Swaps the panel's cards for the files and back; with the panel hidden, brings it in with the files. */
+  function toggleFiles() {
+    const shown = panelHidden() || !filesShown();
+    setFilesShown(shown);
+    try {
+      localStorage.setItem(FILES_KEY, shown ? "shown" : "hidden");
+    } catch {
+      // A full or blocked storage only forgets the choice for the next start.
+    }
+    if (panelHidden()) togglePanel();
   }
   const [menu, setMenu] = createSignal<{ at: Point; label: string; entries: MenuEntry[] }>();
   const [asking, setAsking] = createSignal<Asking>();
@@ -308,13 +332,54 @@ export function App(props: {
   const afarInView = () => hub.deviceOf(state.selectedSession()?.id ?? "");
   /** The addresses the shell gave for the local pages chats name; no other file opens from a link. */
   const localPages = new Set<string>();
+  const findFiles = createFileFinder((session_id, paths) => conn.request("files.named", { session_id, paths }));
+  /** The address of each path a chat of the session in view names: of a page for an HTML file, else of the file. */
   const findLocalPages = async (workdir: string, paths: string[]) => {
-    // Another device's folder can have the same path as one here.
-    if (afarInView()) return paths.map(() => null);
-    const found = (await props.browser?.localPages(workdir, paths)) ?? paths.map(() => null);
-    for (const address of found) if (address !== null) localPages.add(address);
-    return found;
+    const session = state.selectedSession();
+    // Another device's folder can have the same path as one here, and only files of it open from there.
+    const named = afarInView() ? [] : paths.filter((path) => namedPage(path) !== undefined);
+    const [pagesFound, files] = await Promise.all([
+      named.length === 0 ? undefined : props.browser?.localPages(workdir, named),
+      session === undefined || state.standIn(session.id) ? undefined : findFiles(session.id, paths).catch(() => undefined),
+    ]);
+    for (const address of pagesFound ?? []) if (address !== null) localPages.add(address);
+    return paths.map((path, i) => pagesFound?.[named.indexOf(path)] ?? files?.[i] ?? null);
   };
+  /** Opens a file of the session in view, for the owner, who may type in it at once. */
+  function openFile(path: string, line?: number) {
+    const session = state.selectedSession();
+    if (session === undefined || tabsCovered() || state.standIn(session.id)) return;
+    const file = openFiles.of(session.id, path);
+    file.focusNext = file !== shownFile();
+    if (line !== undefined) file.goTo(line);
+    state.openFile(session.id, path);
+  }
+  createFileAsks(
+    conn,
+    state,
+    openFiles,
+    () =>
+      tabsCovered() ||
+      pages.front() !== undefined ||
+      simulatorShown() ||
+      asking() !== undefined ||
+      menu() !== undefined ||
+      pickRequest() !== undefined,
+  );
+  /** Tells the chat that asked for something in the file that it is done, once it is saved. */
+  async function fileDone(file: OpenFile) {
+    const note = state.fileNote(file.sessionId, file.path);
+    if (note === undefined || !(await file.save())) return;
+    const where = note.line === undefined ? "" : `, line ${note.line}`;
+    await notice.attempt("The chat could not be told.", async () => {
+      const text = `Done in ${file.path}${where}.`;
+      await chatConnection.request("thread.send", { thread_id: note.thread, text, images: [], mentions: [] });
+      batch(() => {
+        state.dropFileNote(file.sessionId, file.path);
+        if (shownFile() === file) state.openTab(note.thread);
+      });
+    });
+  }
   /** Opens a page right after the tab in front; false where no session can take one. */
   function openLinkedPage(address: string): boolean {
     const session = state.selectedSession();
@@ -331,6 +396,8 @@ export function App(props: {
   const openUrl: OpenUrl = (href, how) => {
     if (href === null) return;
     if (localPages.has(href)) return void openLinkedPage(href);
+    const file = fileAt(href);
+    if (file !== undefined) return openFile(file.path, file.line);
     if (how?.outside) return openLink(href);
     const item = githubItemOf(href);
     const projectId = state.github()?.projectId ?? state.selectedSession()?.project_id;
@@ -501,7 +568,13 @@ export function App(props: {
   const mine = (move: Move) => move.arriving !== undefined || hub.deviceOf(move.session_id) === undefined;
   const going = createMemo(() => movesUnderWay(devices.underWay().filter(mine), sessionsHere()));
   const simulatorsStop = () => (simulators?.holding() ?? []).filter(({ udid }) => !claudeSimulators?.isUsedByCommand(udid)).map(({ title }) => `The simulator “${title}” shuts down.`);
-  const updateLoses = () => [...pages.holding(), ...(simulators?.holding() ?? [])];
+  const unkept = () => openFiles.unkept().map((path) => ({ title: path, why: "unsaved" }));
+  const updateLoses = () => [...pages.holding(), ...(simulators?.holding() ?? []), ...unkept()];
+  const updateLosses = () => [
+    { lead: UNKEPT, names: openFiles.unkept() },
+    { lead: PAGES_LOSE, names: pages.holding().map((page) => page.title) },
+  ];
+  const settleAll = async () => void (await Promise.all([pages.settle(), openFiles.flush()]));
   const updater =
     props.updates === undefined
       ? undefined
@@ -511,7 +584,7 @@ export function App(props: {
           activity,
           attempt: notice.attempt,
           moving: () => going(),
-          pages: { front: () => pages.front() !== undefined, holding: updateLoses, settle: pages.settle },
+          pages: { front: () => pages.front() !== undefined, holding: updateLoses, settle: settleAll },
           unread: () => notice.message() !== undefined,
         });
   if (props.updates !== undefined) onCleanup(props.updates.onUpdateAsked(() => void askToUpdate()));
@@ -519,6 +592,7 @@ export function App(props: {
   async function askToUpdate() {
     const ready = updater?.ready();
     if (updater === undefined || ready === undefined) return;
+    await openFiles.flush();
     const asks = updater.interrupts();
     if (!asks && updateLoses().length > 0) return void setAsking({ kind: "updatePages", offered: ready });
     if (!asks) return void notice.attempt("Feresa could not update.", () => update(ready));
@@ -542,6 +616,7 @@ export function App(props: {
   }
 
   async function quit(shell: AppShell) {
+    await openFiles.flush();
     if (conn.state() !== "open") return shell.exit();
     try {
       await conn.request("core.shutdown", {});
@@ -562,7 +637,8 @@ export function App(props: {
 
   async function askToQuit(shell: AppShell) {
     const downloads = props.browser === undefined ? [] : await pages.unfinishedDownloads();
-    if (quitStops().length > 0 || downloads.length > 0) setAsking({ kind: "quit", downloads });
+    await openFiles.flush();
+    if (quitStops().length > 0 || downloads.length > 0 || unkept().length > 0) setAsking({ kind: "quit", downloads });
     else if (conn.state() !== "open") void shell.exit();
     else void notice.attempt("Feresa could not stop its core.", () => quit(shell));
   }
@@ -583,24 +659,38 @@ export function App(props: {
     if (tab.kind === "simulator") return simulators?.of(tab.id)?.name ?? "iOS simulator";
     if (tab.kind === "agent") return state.agentName(tab);
     if (tab.path === "*") return "All changes";
-    return tab.path.split(/[\\/]/).pop() ?? tab.path;
+    const parts = tab.path.split(/[\\/]/);
+    const sameName = (other: TabRef) =>
+      other.kind === "file" && other.path !== tab.path && other.path.split("/").pop() === parts.at(-1);
+    // Two files of one name are told apart by their folders.
+    return tab.kind === "file" && state.tabs().some(sameName) ? parts.slice(-2).join("/") : parts.at(-1)!;
   };
-  // Only chat tabs carry a status and an unread mark; the others have neither.
+  // Only chat tabs carry a status and an unread mark, and a file's one that a chat waits on.
   const tabItems = () => {
     const place = state.selectedSession()?.place;
     const device = place?.type === "moved" ? devices.kindOf(place.device_id) : undefined;
+    const sessionId = state.selectedSession()?.id ?? "";
     return state.tabs().map((tab) => {
+      const waits = tab.kind === "file" && state.fileNote(sessionId, tab.path) !== undefined && tabKey(tab) !== shownKey();
       const thread = tab.kind === "chat" ? state.thread(tab.id) : undefined;
       return {
         id: tabKey(tab),
         label: tabLabel(tab),
-        status: thread === undefined ? undefined : threadTabStatus(thread),
+        status: thread === undefined ? (waits ? ("needs_you" as const) : undefined) : threadTabStatus(thread),
         unread: thread !== undefined && state.unreadChat(thread.id),
         claude: thread?.agent === "claude" || (tab.kind === "page" && claudePages?.workIn(tab.id)?.over === false) || (tab.kind === "simulator" && claudeSimulators?.atWork(tab.id)?.work.over === false),
         ...(thread === undefined ? {} : { device }),
         page: tab.kind === "page" ? { icon: pages.of(tab.id)?.icon } : undefined,
-        icon: tab.kind === "simulator" ? "phone" as const : tab.kind === "agent" ? "agents" as const : undefined,
+        icon:
+          tab.kind === "simulator"
+            ? ("phone" as const)
+            : tab.kind === "agent"
+              ? ("agents" as const)
+              : tab.kind === "file"
+                ? ("file" as const)
+                : undefined,
         cut: tab.kind === "agent",
+        ...(tab.kind === "file" ? { title: tab.path, unsaved: openFiles.dirty(sessionId, tab.path) } : {}),
       };
     });
   };
@@ -610,6 +700,14 @@ export function App(props: {
   const keyOf = (tab: TabRef | undefined) => (tab === undefined ? undefined : tabKey(tab));
   const shownKey = createMemo(() => keyOf(state.shownTab()));
   const simulatorShown = () => shownKey()?.startsWith("simulator:") === true;
+  // As the tab in view, it stays while the next session's tabs load.
+  const shownFile = createMemo<OpenFile | undefined>((before) => {
+    const key = shownKey();
+    const tab = key === undefined ? undefined : parseTabKey(key);
+    if (tab?.kind !== "file") return undefined;
+    const sessionId = state.selectedSession()?.id;
+    return sessionId !== undefined && keyOf(state.frontTab()) === key ? openFiles.of(sessionId, tab.path) : before;
+  });
   const shownAgent = createMemo(() => {
     const tab = parseTabKey(shownKey() ?? "");
     return tab?.kind === "agent" ? tab : undefined;
@@ -637,9 +735,24 @@ export function App(props: {
     return tab?.kind === "chat" ? state.thread(tab.id) : undefined;
   };
 
+  /** Closes a tab, first asking about text in it that is not saved. */
+  function closeTab(tab: TabRef) {
+    const session = state.selectedSession();
+    if (tab.kind !== "file" || session === undefined) return state.closeTab(tab);
+    if (openFiles.dirty(session.id, tab.path)) {
+      setAsking({ kind: "unsaved", file: openFiles.of(session.id, tab.path) });
+      return;
+    }
+    state.closeTab(tab);
+    openFiles.forget(session.id, tab.path);
+  }
+
   function deleteSession(session: Session, options?: DeleteOptions) {
     state.deleteSession(session.id, options).then(
-      (stays) => stays !== undefined && notice.tell(stays),
+      (stays) => {
+        openFiles.forgetSession(session.id);
+        if (stays !== undefined) notice.tell(stays);
+      },
       (error: unknown) => notice.tell(`“${session.title}” could not be deleted. ${messageOf(error)}`),
     );
   }
@@ -653,7 +766,7 @@ export function App(props: {
     const tab = parseTabKey(key);
     const thread = chatOfKey(key);
     if (tab !== undefined && thread === undefined) {
-      setMenu({ at, label: tabLabel(tab), entries: [{ label: "Close", onSelect: () => state.closeTab(tab) }] });
+      setMenu({ at, label: tabLabel(tab), entries: [{ label: "Close", onSelect: () => closeTab(tab) }] });
       return;
     }
     if (thread === undefined || state.standIn(thread.id)) return;
@@ -856,7 +969,7 @@ export function App(props: {
       if (front?.kind === "page") newPage(tabKey(front));
       else void newChat("claude");
     } else if (key.code === "KeyW") {
-      if (front !== undefined) state.closeTab(front);
+      if (front !== undefined) closeTab(front);
       pages.focusFront();
     } else if (key.code === "KeyN") openStart();
     else if (key.code === "Backquote") void newTerminal();
@@ -932,7 +1045,7 @@ export function App(props: {
                 tabs={shownTabs()}
                 selected={shownKey()}
                 onSelect={byKey(selectTab)}
-                onClose={byKey(state.closeTab)}
+                onClose={byKey(closeTab)}
                 onRename={renameChat}
                 onMenu={tabMenu}
                 onAdd={canAdd() ? addTab : undefined}
@@ -957,6 +1070,7 @@ export function App(props: {
                 )}
               </Show>
               <ToggleSlot side="end" open={panelRowShown()} moving={panelMotion.moving()}>
+                <FilesToggle shown={false} onToggle={toggleFiles} />
                 <PanelToggle panel="right" hidden={panelHidden()} onToggle={togglePanel} ref={panelRowButton} />
                 <span class="titlebar-sep" aria-hidden="true" />
               </ToggleSlot>
@@ -1119,6 +1233,11 @@ export function App(props: {
                         />
                       )}
                     </Match>
+                    <Match when={shownFile()} keyed>
+                      {(file) => (
+                        <FileTab file={file} note={state.fileNote(file.sessionId, file.path)} onDone={() => fileDone(file)} />
+                      )}
+                    </Match>
                     <Match when={shownKey()} keyed>
                       {(key) => {
                         const tab = parseTabKey(key)!;
@@ -1142,7 +1261,12 @@ export function App(props: {
                           ) : undefined;
                         return session === undefined || tab.kind !== "diff" ? undefined : (
                           <OnDevice hub={hub} sessionId={session.id}>
-                            <DiffTab sessionId={session.id} path={tab.path} workdir={session.works_in ?? session.workdir} />
+                            <DiffTab
+                              sessionId={session.id}
+                              path={tab.path}
+                              workdir={session.works_in ?? session.workdir}
+                              onOpen={openFile}
+                            />
                           </OnDevice>
                         );
                       }}
@@ -1190,7 +1314,12 @@ export function App(props: {
                 size={panelSize}
                 motion={panelMotion}
                 session={panelShown()}
-                head={<PanelToggle panel="right" hidden={panelHidden()} onToggle={togglePanel} ref={panelButton} />}
+                head={
+                  <>
+                    <FilesToggle shown={filesShown()} onToggle={toggleFiles} />
+                    <PanelToggle panel="right" hidden={panelHidden()} onToggle={togglePanel} ref={panelButton} />
+                  </>
+                }
                 toggle={() => (panelRowShown() ? panelRowButton : undefined)}
                 foot={
                   <>
@@ -1204,8 +1333,20 @@ export function App(props: {
                   </>
                 }
               >
-                {() => (
-                  <>
+                {(sessionId) => (
+                  <Show
+                    when={!filesShown()}
+                    fallback={
+                      <FileTree
+                        sessionId={sessionId}
+                        folder={sessionNamed(sessionId)?.works_in ?? sessionNamed(sessionId)?.workdir}
+                        working={sessionNamed(sessionId)?.status === "running"}
+                        saves={openFiles.saves()}
+                        shown={shownFile()?.path}
+                        onOpen={openFile}
+                      />
+                    }
+                  >
                     <Show when={claudePages}>
                       {(claude) => (
                         <ClaudePreview claude={claude()} pages={pages} onOpen={(id) => state.selectTab({ kind: "page", id })} />
@@ -1231,7 +1372,7 @@ export function App(props: {
                         </OnDevice>
                       )}
                     </Show>
-                  </>
+                  </Show>
                 )}
               </RightPanel>
             </Show>
@@ -1271,10 +1412,32 @@ export function App(props: {
                 leftHere={hub.movedTo(ask.session.id) !== undefined}
                 check={() => state.deleteCheck(ask.session.id)}
                 sizes={() => state.madeSizes(ask.session.id)}
+                unsaved={openFiles.unsaved(ask.session.id)}
                 onDelete={(options) => deleteSession(ask.session, options)}
                 onClose={close}
               />
             );
+          if (ask.kind === "unsaved") {
+            const { file } = ask;
+            const tab: TabRef = { kind: "file", path: file.path };
+            const closeIt = () => {
+              state.closeTab(tab, file.sessionId);
+              openFiles.forget(file.sessionId, file.path);
+            };
+            return (
+              <UnsavedDialog
+                name={file.path.split("/").pop()!}
+                onSave={async () => {
+                  const saved = await file.save();
+                  if (saved) closeIt();
+                  else if (state.selectedSession()?.id === file.sessionId) state.selectTab(tab);
+                  return saved;
+                }}
+                onDrop={closeIt}
+                onClose={close}
+              />
+            );
+          }
           if (ask.kind === "startSettings")
             return (
               <StartSettingsDialog
@@ -1312,7 +1475,7 @@ export function App(props: {
                         ...simulatorsStop(),
                       ]
                 }
-                losses={{ lead: PAGES_LOSE, names: pages.holding().map((page) => page.title) }}
+                losses={updateLosses()}
                 action="Update and restart"
                 onConfirm={() => update(ask.offered)}
                 onClose={close}
@@ -1371,8 +1534,8 @@ export function App(props: {
             return (
               <ConfirmDialog
                 title="Update Feresa?"
-                body={simulatorsStop().length > 0 ? simulatorsStop() : pages.holding().length === 0 ? "No page would lose anything now." : undefined}
-                losses={{ lead: PAGES_LOSE, names: pages.holding().map((page) => page.title) }}
+                body={simulatorsStop().length > 0 ? simulatorsStop() : updateLosses().every(({ names }) => names.length === 0) ? "No page would lose anything now." : undefined}
+                losses={updateLosses()}
                 action="Update"
                 cancel="Not now"
                 onConfirm={() => update(ask.offered)}
@@ -1383,14 +1546,17 @@ export function App(props: {
             return (
               <ConfirmDialog
                 title="Quit Feresa?"
-                body={quitStops().length > 0 ? quitStops() : ask.downloads.length > 0 ? undefined : "Nothing is running any more."}
-                losses={{
-                  lead:
-                    ask.downloads.length === 1
-                      ? "This download is not finished, and Quit stops it:"
-                      : "These downloads are not finished, and Quit stops them:",
-                  names: ask.downloads,
-                }}
+                body={quitStops().length > 0 ? quitStops() : ask.downloads.length + unkept().length > 0 ? undefined : "Nothing is running any more."}
+                losses={[
+                  { lead: UNKEPT, names: openFiles.unkept() },
+                  {
+                    lead:
+                      ask.downloads.length === 1
+                        ? "This download is not finished, and Quit stops it:"
+                        : "These downloads are not finished, and Quit stops them:",
+                    names: ask.downloads,
+                  },
+                ]}
                 action="Quit"
                 onConfirm={() => quit(shell!)}
                 onClose={close}
@@ -1400,6 +1566,10 @@ export function App(props: {
             <RemoveProjectDialog
               name={ask.project.name}
               check={() => state.removeProjectCheck(ask.project.id)}
+              unsaved={state
+                .sessions()
+                .filter((session) => session.project_id === ask.project.id)
+                .flatMap((session) => openFiles.unsaved(session.id))}
               onRemove={(agreed) => state.removeProject(ask.project.id, agreed)}
               onClose={close}
             />
