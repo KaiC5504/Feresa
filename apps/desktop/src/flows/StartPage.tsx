@@ -4,7 +4,7 @@ import { Composer, type ComposerStore, type Shown } from "../chat/Composer";
 import { ChatIcon } from "../chat/icons";
 import { latestMeta } from "../chat/metaCache";
 import { IssueMark, PullMark } from "../drafts/icons";
-import { startText, withEfficient } from "../github/links";
+import { startText, withSkill } from "../github/links";
 import type { AgentKind } from "../protocol/AgentKind";
 import type { FileAttachment } from "../protocol/FileAttachment";
 import type { GithubKind } from "../protocol/GithubKind";
@@ -97,15 +97,18 @@ export function StartPage(props: {
   const [meta, setMeta] = createSignal(latestMeta());
   const [redraft, setRedraft] = createSignal<{ from: string; to: string }>();
   conn.request("project.commands", { project_id: props.project.id }).then(
-    (slash_commands) => {
-      setMeta((now) => ({ ...now, slash_commands }));
-      if (from?.kind !== "issue") return;
-      const text = startText(from);
-      setRedraft({ from: text, to: withEfficient(text, slash_commands) });
-    },
+    (slash_commands) => setMeta((now) => ({ ...now, slash_commands })),
     // The picker then says they appear once Claude starts.
     () => {},
   );
+  if (from?.kind === "issue") {
+    const text = startText(from);
+    conn.request("project.start_settings", { project_id: props.project.id }).then(
+      (settings) => setRedraft({ from: text, to: withSkill(text, settings) }),
+      // The message then goes without a skill.
+      () => {},
+    );
+  }
 
   const store: ComposerStore = {
     phase: () => "ready",

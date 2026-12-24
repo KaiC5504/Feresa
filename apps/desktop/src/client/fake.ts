@@ -41,10 +41,12 @@ import type { SessionPlace } from "../protocol/SessionPlace";
 import type { SkillFileShown } from "../protocol/SkillFileShown";
 import type { SkillProposal } from "../protocol/SkillProposal";
 import type { SlashCommand } from "../protocol/SlashCommand";
+import type { StartSettings } from "../protocol/StartSettings";
 import type { Terminal } from "../protocol/Terminal";
 import type { Thread } from "../protocol/Thread";
 import type { Item } from "../protocol/Item";
 import type { ThreadSnapshot } from "../protocol/ThreadSnapshot";
+import type { UntrackedEntry } from "../protocol/UntrackedEntry";
 import type { WorkThrough } from "../protocol/WorkThrough";
 import type { WorktreeCheck } from "../protocol/WorktreeCheck";
 import { firstPosition, groupOf, reorder } from "../state/order";
@@ -109,6 +111,8 @@ export function createFakeConnection(seed: {
   files?: string[];
   /** What `project.commands` answers per project; none unless given. */
   commands?: Record<string, SlashCommand[]>;
+  /** What git does not track, per project and then per folder of it; `""` is its own. */
+  untracked?: Record<string, Record<string, UntrackedEntry[]>>;
   images?: Record<string, ImageInput>;
   /** What `github.image` answers with `full`; the page's copy otherwise. */
   fullImages?: Record<string, ImageInput>;
@@ -152,6 +156,12 @@ export function createFakeConnection(seed: {
   const changes = { ...seed.changes };
   let projects = [...seed.projects];
   let deviceTasks: DeviceTasks = seed.deviceTasks ?? { devices: [], helping: [] };
+  const startSettings = new Map<string, { skill?: string; files: string[] }>();
+  const startSettingsOf = (id: string): StartSettings => {
+    if (!projects.some((p) => p.id === id)) throw new RpcFailure("not_found", "That project is not in Feresa.");
+    const kept = startSettings.get(id) ?? { skill: "efficient", files: ["CLAUDE.md", "CLAUDE.local.md", ".claude/"] };
+    return { ...kept, skill_ready: (seed.commands?.[id] ?? []).some((command) => command.name === kept.skill) };
+  };
   const programs = structuredClone(seed.programs ?? {});
   const deletedFolders = new Set<string>();
   let sessions = [...seed.sessions];
@@ -475,6 +485,12 @@ export function createFakeConnection(seed: {
         throw new RpcFailure("not_found", "That project is not in Feresa.");
       return seed.commands?.[project_id] ?? [];
     },
+    "project.start_settings": ({ project_id }) => startSettingsOf(project_id),
+    "project.set_start_settings": ({ project_id, skill, files }) => {
+      startSettings.set(project_id, { ...(skill === undefined ? {} : { skill }), files });
+      return startSettingsOf(project_id);
+    },
+    "project.untracked": ({ project_id, folder }) => seed.untracked?.[project_id]?.[folder] ?? [],
     "session.list": ({ project_id }) =>
       sessions.filter((s) => project_id === undefined || s.project_id === project_id).map(withUnread),
     "session.create": ({ project_id, title, worktree, from, more_issues = [] }) => {

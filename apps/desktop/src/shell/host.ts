@@ -108,6 +108,8 @@ export interface DiskEntry {
   repository: boolean;
   modified_ms?: number;
   size?: number;
+  /** `false` for a folder that can only be opened. */
+  pickable?: boolean;
 }
 
 export interface DiskListing {

@@ -4,7 +4,7 @@ import { latestMeta, rememberPick } from "../chat/metaCache";
 import { createStandInStore, firstTitle } from "../chat/standIn";
 import { seedFirstMessage, type ThreadStore } from "../chat/threadStore";
 import { type Connection, NotConnected, RpcFailure } from "../client/connection";
-import { issuesOf, startTextFor, withEfficient } from "../github/links";
+import { issuesOf, startTextFor, withSkill } from "../github/links";
 import type { AgentKind } from "../protocol/AgentKind";
 import type { DeleteCheck } from "../protocol/DeleteCheck";
 import type { FileAttachment } from "../protocol/FileAttachment";
@@ -17,9 +17,12 @@ import type { Move } from "../protocol/Move";
 import type { Project } from "../protocol/Project";
 import type { Session } from "../protocol/Session";
 import type { SessionDeleteParams } from "../protocol/SessionDeleteParams";
+import type { SlashCommand } from "../protocol/SlashCommand";
+import type { StartSettings } from "../protocol/StartSettings";
 import type { Terminal } from "../protocol/Terminal";
 import type { Thread } from "../protocol/Thread";
 import type { ThreadMeta } from "../protocol/ThreadMeta";
+import type { UntrackedEntry } from "../protocol/UntrackedEntry";
 import { type Activity, createActivity } from "./idle";
 import { createJournal, mergeReply } from "./journal";
 import { firstPosition, reorder } from "./order";
@@ -109,6 +112,10 @@ export interface AppState {
   reload(): Promise<void>;
   addProject(path: string): Promise<void>;
   /** The unsaved work in its sessions' temp files, which go with it. */
+  startSettings(projectId: string): Promise<{ settings: StartSettings; commands: SlashCommand[] }>;
+  setStartSettings(projectId: string, skill: string | undefined, files: string[]): Promise<void>;
+  /** What a folder of the project, `""` for its own, holds that git does not track. */
+  untracked(projectId: string, folder: string): Promise<UntrackedEntry[]>;
   removeProjectCheck(projectId: string): Promise<DeleteCheck>;
   /** `agreed` names the check whose losses the owner agreed to. */
   removeProject(projectId: string, agreed?: string): Promise<void>;
@@ -1051,6 +1058,24 @@ export function createAppState(
       }
     },
 
+    async startSettings(projectId) {
+      const [settings, commands] = await Promise.all([
+        conn.request("project.start_settings", { project_id: projectId }),
+        conn.request("project.commands", { project_id: projectId }),
+      ]);
+      return { settings, commands };
+    },
+
+    async setStartSettings(projectId, skill, files) {
+      await conn.request("project.set_start_settings", {
+        project_id: projectId,
+        ...(skill === undefined ? {} : { skill }),
+        files,
+      });
+    },
+
+    untracked: (projectId, folder) => conn.request("project.untracked", { project_id: projectId, folder }),
+
     removeProjectCheck(projectId) {
       return conn.request("project.remove_check", { project_id: projectId });
     },
@@ -1207,13 +1232,14 @@ export function createAppState(
       // number is made last, so it lands at the top of the sidebar as it is at the top of the list.
       const groups = together ? [sorted] : sorted.map((issue) => [issue]);
       const failed: StartFailure[] = [];
-      const commands = await conn.request("project.commands", { project_id: projectId }).catch(() => []);
+      const none: StartSettings = { skill_ready: false, files: [] };
+      const settings = await conn.request("project.start_settings", { project_id: projectId }).catch(() => none);
       for (const group of groups) {
         try {
           const { session, thread } = await makeWithChat(projectId, group, true, picks.agent);
           try {
             tabMemory.show(session.id, { kind: "chat", id: thread.id });
-            const text = withEfficient(startTextFor(group), commands);
+            const text = withSkill(startTextFor(group), settings);
             const first = { ...picks, worktree: true, text, images: [], mentions: [] };
             sendFirst(thread.id, first).catch((error: unknown) => onUnsent(thread.id, text, error));
           } finally {

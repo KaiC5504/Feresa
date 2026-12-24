@@ -185,6 +185,56 @@ pub struct ProjectCommandsParams {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct StartSettingsParams {
+    pub project_id: ProjectId,
+}
+
+/// How a project's sessions start.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct StartSettings {
+    /// The skill the first message from an issue runs through, by name without the slash.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub skill: Option<String>,
+    /// Whether the project has that skill, as far as is known. Without it the message goes
+    /// without, as Claude Code would refuse the whole message.
+    pub skill_ready: bool,
+    /// The files and folders a new worktree gets, as far as git does not track them. Named from
+    /// the project's folder, with `/` between the parts and after a folder.
+    pub files: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct SetStartSettingsParams {
+    pub project_id: ProjectId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub skill: Option<String>,
+    pub files: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct UntrackedParams {
+    pub project_id: ProjectId,
+    /// Named from the project's folder; `""` for that folder.
+    pub folder: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct UntrackedEntry {
+    pub name: String,
+    pub folder: bool,
+    /// `false` for a folder git tracks that only leads to files it does not.
+    pub copyable: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub modified_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub size: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 pub struct ProjectReorderParams {
     pub project_ids: Vec<ProjectId>,
 }
@@ -702,6 +752,11 @@ methods! {
     /// any, the last it listed anywhere without those that belong to a project. Empty until it has
     /// listed some.
     ProjectCommands = "project.commands": ProjectCommandsParams => Vec<SlashCommand>;
+    ProjectStartSettings = "project.start_settings": StartSettingsParams => StartSettings;
+    ProjectSetStartSettings = "project.set_start_settings": SetStartSettingsParams => StartSettings;
+    /// What a folder of the project holds that git does not track. `bad_request` for a project
+    /// that is not a git repository and for a folder outside it.
+    ProjectUntracked = "project.untracked": UntrackedParams => Vec<UntrackedEntry>;
     SessionList = "session.list": SessionListParams => Vec<Session>;
     SessionCreate = "session.create": SessionCreateParams => Session;
     SessionUpdate = "session.update": SessionUpdateParams => Session;
