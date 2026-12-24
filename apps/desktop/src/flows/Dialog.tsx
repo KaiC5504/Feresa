@@ -295,6 +295,10 @@ export function RemoveProjectDialog(props: {
  */
 export function DeleteSessionDialog(props: {
   session: Session;
+  /** The other device it runs on. */
+  device?: string;
+  /** Something of it is left here too, from before it moved there. */
+  leftHere?: boolean;
   check(): Promise<DeleteCheck>;
   /** Of what the session made. */
   sizes(): Promise<MadeSize[]>;
@@ -353,7 +357,7 @@ export function DeleteSessionDialog(props: {
 
   return (
     <Dialog
-      title={`Delete “${props.session.title}”?`}
+      title={`Delete “${props.session.title}”${props.device === undefined ? "" : ` on ${props.device}`}?`}
       error={failed()}
       busy={false}
       onClose={props.onClose}
@@ -382,6 +386,14 @@ export function DeleteSessionDialog(props: {
         </>
       }
     >
+      <Show when={props.device}>
+        {(device) => (
+          <p>
+            {`It runs on ${device()} and is deleted there.`}
+            {props.leftHere ? " What is left of it on this device goes too." : ""}
+          </p>
+        )}
+      </Show>
       <Show
         when={check.state === "ready" && check().shared}
         fallback={

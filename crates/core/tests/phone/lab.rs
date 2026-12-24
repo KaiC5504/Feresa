@@ -90,6 +90,11 @@ impl Agent {
         self.output.send(taken).await.unwrap();
     }
 
+    pub async fn session(&self, id: &str) {
+        let session = Output::AgentSession(id.into());
+        self.output.send(session).await.unwrap();
+    }
+
     pub async fn begins(&self, turn: &str) {
         let turn_id = TurnId(turn.into());
         self.emit(ThreadEvent::TurnStarted { turn_id }).await;

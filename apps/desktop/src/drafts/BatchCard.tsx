@@ -22,6 +22,8 @@ export function BatchCard(props: {
   status: StepStatus;
   /** The chat's project; unknown while its session loads. */
   projectId?: string;
+  /** The chat is on another device, so it has to say that the sessions start on this one. */
+  isAfar?: boolean;
   /** The issues the owner unticked, kept by the chat as its rows come and go. */
   unticked: Kept<number[]>;
   /** Why the last start failed, kept the same way. */
@@ -54,6 +56,7 @@ function Ready(props: {
   issues: number[];
   reason: string;
   projectId: string;
+  isAfar?: boolean;
   unticked: Kept<number[]>;
   problem: Kept<string | undefined>;
 }) {
@@ -151,7 +154,7 @@ function Ready(props: {
             </Show>
           </Show>
         </span>
-        <span class="draft-meta">{props.reason}</span>
+        <span class="draft-meta">{props.isAfar ? `Starts on this PC. ${props.reason}` : props.reason}</span>
       </div>
       <Show when={problem()}>{(text) => <p class="draft-problem">{text()}</p>}</Show>
       <ul class="batch-rows">

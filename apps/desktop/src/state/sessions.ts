@@ -13,16 +13,21 @@ export type SessionGroups = {
 /**
  * The sidebar's order: the pinned first, as the owner set them, then each project's by group and by
  * place within it; archived left out. `isUnread` is what the sidebar shows, when that is not the core's word.
+ * Those of a device that is away (`isAway`) come last.
  */
 export function groupSessions(
   projects: Project[],
   sessions: Session[],
   isUnread: (session: Session) => boolean = (session) => session.unread,
+  isAway: (session: Session) => boolean = () => false,
 ): SessionGroups {
   const known = new Set(projects.map((p) => p.id));
   const shown = sessions.filter((s) => !s.archived && known.has(s.project_id)).sort(byPosition);
   const group = new Map(shown.map((s) => [s.id, groupOf(statusHere(s), isUnread(s))]));
-  const grouped = shown.filter((s) => !s.pinned).sort((a, b) => byGroup(group.get(a.id)!, group.get(b.id)!));
+  const away = new Set(shown.filter(isAway).map((s) => s.id));
+  const grouped = shown
+    .filter((s) => !s.pinned)
+    .sort((a, b) => Number(away.has(a.id)) - Number(away.has(b.id)) || byGroup(group.get(a.id)!, group.get(b.id)!));
   return {
     pinned: shown.filter((s) => s.pinned).sort(byPinnedPosition),
     projects: [...projects].sort(byPosition).map((project) => ({

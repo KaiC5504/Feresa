@@ -460,6 +460,23 @@
   white-space: nowrap;
 }
 
+.sidebar-row-device {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  color: var(--text-2);
+}
+
+.sidebar-row-moved .sidebar-row-device {
+  color: var(--text-3);
+}
+
+.sidebar-row-device .icon {
+  width: 13px;
+  height: 13px;
+}
+
 .sidebar-row-branch {
   min-width: 0;
   overflow: hidden;

@@ -9,6 +9,8 @@ const FIRST_DELAY_MS = 250;
 const MAX_DELAY_MS = 5_000;
 const OPEN_WAIT_MS = 10_000;
 const HELLO_WAIT_MS = 10_000;
+/** The core closes with this when the device asked for needs an update first: trying again cannot help. */
+const UPDATE_FIRST = 4001;
 
 export type WsConnection = Connection & {
   /** Runs after every reconnect, so stores can reload what they missed. Returns the unsubscribe function. */
@@ -21,6 +23,8 @@ export type WsConnection = Connection & {
   hello: Accessor<HelloResult | undefined>;
   /** An endpoint said the core from before an update was put back. */
   rolledBack: Accessor<boolean>;
+  /** It was refused for good, for the reason in `lastError`. */
+  refused: Accessor<boolean>;
 };
 
 type Pending = { resolve: (result: unknown) => void; reject: (err: RpcFailure) => void };
@@ -39,13 +43,14 @@ function reasonOf(err: unknown): string {
 }
 
 export function createWsConnection(
-  endpoint: () => Promise<{ port: number; token: string; rolled_back?: boolean }>,
+  endpoint: () => Promise<{ port: number; token: string; path?: string; rolled_back?: boolean }>,
   client: string,
 ): WsConnection {
   const [state, setState] = createSignal<"connecting" | "open" | "closed">("connecting");
   const [lastError, setLastError] = createSignal<string | undefined>(undefined);
   const [hello, setHello] = createSignal<HelloResult>();
   const [rolledBack, setRolledBack] = createSignal(false);
+  const [refused, setRefused] = createSignal(false);
   const pending = new Map<number, Pending>();
   const listeners = new Map<string, Set<(data: unknown) => void>>();
   const reconnectHandlers = new Set<() => void>();
@@ -125,10 +130,12 @@ export function createWsConnection(
   }
 
   /** Resolves once the socket closes, whether or not it ever opened. */
-  async function session(port: number, token: string, reconnect: boolean): Promise<Outcome> {
-    const ws = new WebSocket(`ws://127.0.0.1:${port}`, ["feresa.v1", `feresa.token.${token}`]);
+  async function session(port: number, token: string, path: string, reconnect: boolean): Promise<Outcome> {
+    const ws = new WebSocket(`ws://127.0.0.1:${port}${path}`, ["feresa.v1", `feresa.token.${token}`]);
+    let said: { failure: string; final: boolean } | undefined;
     const ended = new Promise<void>((resolve) =>
-      ws.addEventListener("close", () => {
+      ws.addEventListener("close", ({ code, reason }) => {
+        if (reason) said = { failure: reason, final: code === UPDATE_FIRST };
         if (socket === ws) socket = undefined;
         failInFlight();
         resolve();
@@ -139,7 +146,7 @@ export function createWsConnection(
     if (failed !== undefined) {
       ws.close();
       await ended;
-      return { opened: false, ...failed };
+      return { opened: false, ...failed, ...said };
     }
     socket = ws;
     setLastError(undefined);
@@ -156,7 +163,7 @@ export function createWsConnection(
       }
     }
     await ended;
-    return { opened: true, failure: "the connection to the core dropped", final: false };
+    return { opened: true, failure: "the connection to the core dropped", final: false, ...said };
   }
 
   async function run() {
@@ -166,16 +173,19 @@ export function createWsConnection(
       setState("connecting");
       try {
         // Asked every time: a restarted core may be on another port.
-        const { port, token, rolled_back } = await endpoint();
+        const { port, token, path = "", rolled_back } = await endpoint();
         if (closed) break;
         if (rolled_back === true) setRolledBack(true);
-        const outcome = await session(port, token, everOpened);
+        const outcome = await session(port, token, path, everOpened);
         if (outcome.opened) {
           everOpened = true;
           delay = FIRST_DELAY_MS;
         }
         if (!closed) setLastError(outcome.failure);
-        if (outcome.final) stop();
+        if (outcome.final) {
+          if (!closed) setRefused(true);
+          stop();
+        }
       } catch (err) {
         // The core could not be found or started; try again after the delay.
         setLastError(reasonOf(err));
@@ -236,6 +246,7 @@ export function createWsConnection(
     lastError,
     hello,
     rolledBack,
+    refused,
     onReconnect(handler) {
       reconnectHandlers.add(handler);
       return () => reconnectHandlers.delete(handler);

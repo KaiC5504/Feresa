@@ -59,6 +59,22 @@ const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 const calls = (conn: ReturnType<typeof setup>, method: string) => conn.calls.filter((c) => c.method === method);
 
 describe("changes mark", () => {
+  it("reads the changes again once the core is back", async () => {
+    const conn = setup();
+    render(() => (
+      <ConnectionContext.Provider value={conn}>
+        <Marks />
+      </ConnectionContext.Provider>
+    ));
+    await settle();
+    conn.setState("closed");
+    await settle();
+    expect(calls(conn, "changes.list")).toHaveLength(1);
+    conn.setState("open");
+    await settle();
+    expect(calls(conn, "changes.list")).toHaveLength(2);
+  });
+
   it("the_changes_refresh_when_an_agent_finishes", async () => {
     const conn = setup();
     const view = render(() => (

@@ -351,7 +351,7 @@ export function MessageList(props: {
                         {(now) => (
                           <MoveCard
                             move={now()}
-                            thisKind={moves.thisKind()}
+                            from={moves.from(props.store.thread()?.id ?? "")}
                             kind={moves.kindOf(now().device_id)}
                             reached={moves.reached(now())}
                             reach={moves.reachOf(now().device_id)}

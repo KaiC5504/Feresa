@@ -30,10 +30,12 @@ import type { Move } from "../protocol/Move";
 import type { MoveCheck } from "../protocol/MoveCheck";
 import type { MovePhase } from "../protocol/MovePhase";
 import type { Pairing } from "../protocol/Pairing";
+import type { OwnWork } from "../protocol/OwnWork";
 import type { PageVisit } from "../protocol/PageVisit";
 import type { PairedPhone } from "../protocol/PairedPhone";
 import type { PhoneStatus } from "../protocol/PhoneStatus";
 import type { PrPreview } from "../protocol/PrPreview";
+import type { ProjectCheck } from "../protocol/ProjectCheck";
 import type { ProgramLeft } from "../protocol/ProgramLeft";
 import type { Programs } from "../protocol/Programs";
 import type { Project } from "../protocol/Project";
@@ -141,6 +143,12 @@ export function createFakeConnection(seed: {
   diffs?: Record<string, FileDiff>;
   /** What `session.move_check` reports per session, to a device that is on; nothing in the way unless given. */
   moveChecks?: Record<string, MoveCheck>;
+  /** What `project.own_work` answers per project; nothing beyond GitHub's newest unless given. */
+  ownWork?: Record<string, OwnWork>;
+  /** What `device.check_project` answers per project; nothing in the way unless given. */
+  projectChecks?: Record<string, ProjectCheck>;
+  /** Where the ids it gives start, for two fakes in one window. */
+  firstId?: number;
   /** This device and what it is paired with; a laptop that is on and a Mac mini that is off unless given. */
   devices?: Devices;
   /** The moves the core already knows of. */
@@ -214,7 +222,7 @@ export function createFakeConnection(seed: {
   let bookmarks = [...(seed.browser?.bookmarks ?? [])];
   let downloads = [...(seed.browser?.downloads ?? [])];
   let phone: PhoneStatus = { phones: [], ...structuredClone(seed.phone) };
-  let nextId = 1;
+  let nextId = seed.firstId ?? 1;
   const calls: FakeConnection["calls"] = [];
   // One entry per registration, so the same handler registered twice is two subscriptions.
   const listeners = new Map<keyof Events, Set<{ handler: (data: never) => void }>>();
@@ -553,6 +561,9 @@ export function createFakeConnection(seed: {
       sessions.push(created);
       return changed("session.changed", created);
     },
+    "session.create_from_own": ({ project_id }) => answers["session.create"]!({ project_id, worktree: true }),
+    "project.own_work": ({ project_id }) => seed.ownWork?.[project_id] ?? { has_remote: true, commits: 0, files: 0 },
+    "device.check_project": ({ project_id }) => seed.projectChecks?.[project_id] ?? {},
     "session.update": ({ session_id, title, pinned, archived }) => {
       const updated = { ...sessionNamed(session_id) };
       if (title !== undefined) updated.title = title;

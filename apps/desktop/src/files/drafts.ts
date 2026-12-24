@@ -1,5 +1,5 @@
 /** Unsaved text of a file, with what it was made from, so it can go on after a restart. */
-export type FileDraft = { sessionId: string; path: string; text: string; base: { text: string; version?: string } };
+export type FileDraft = { sessionId: string; path: string; text: string; base: { text: string; version?: string }; at_ms: number };
 
 // Text of any size: localStorage holds a few MB in all.
 const DATABASE = "feresa-files";

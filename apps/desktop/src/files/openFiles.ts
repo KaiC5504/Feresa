@@ -56,6 +56,8 @@ export interface OpenFile {
 export type OpenFiles = ReturnType<typeof createOpenFiles>;
 
 const KEEP_AFTER_MS = 400;
+/** How long unsaved text waits for a session that is not in the lists, as one of a device that is off may be. */
+const LOST_AFTER_MS = 30 * 24 * 60 * 60_000;
 const keyOf = (sessionId: string, path: string) => `${sessionId}\n${path}`;
 
 /** The files open in tabs and what is unsaved in them, which lasts through a restart. Call inside a reactive root. */
@@ -90,7 +92,7 @@ export function createOpenFiles(conn: Connection, state: Pick<AppState, "lists" 
     function store() {
       clearTimeout(keeping);
       keeping = undefined;
-      const now = dirty() ? { sessionId, path, text: current(), base: base() } : undefined;
+      const now = dirty() ? { sessionId, path, text: current(), base: base(), at_ms: Date.now() } : undefined;
       storing = now === undefined ? dropDraft(key) : keepDraft(key, now);
     }
     function setDirty(now: boolean) {
@@ -279,16 +281,16 @@ export function createOpenFiles(conn: Connection, state: Pick<AppState, "lists" 
     }
     setWaiting(drafts);
   });
-  // Its tab is remembered elsewhere and may be lost; unsaved text always gets one. Text of a session
-  // that is gone went with it.
+  // Its tab is remembered elsewhere and may be lost; unsaved text always gets one.
   createEffect(() => {
     if (state.lists().state !== "ready" || waiting().length === 0) return;
-    const drafts = waiting();
-    setWaiting([]);
-    for (const { sessionId, path } of drafts) {
-      if (state.sessions().some((s) => s.id === sessionId)) state.openFile(sessionId, path, { behind: true });
-      else forget(sessionId, path);
-    }
+    const here = new Set(state.sessions().map((session) => session.id));
+    const found = waiting().filter(({ sessionId }) => here.has(sessionId));
+    const lost = waiting().filter(({ sessionId, at_ms }) => !here.has(sessionId) && Date.now() - at_ms > LOST_AFTER_MS);
+    if (found.length + lost.length === 0) return;
+    setWaiting((all) => all.filter((draft) => !found.includes(draft) && !lost.includes(draft)));
+    for (const { sessionId, path } of found) state.openFile(sessionId, path, { behind: true });
+    for (const { sessionId, path } of lost) forget(sessionId, path);
   });
 
   function forget(sessionId: string, path: string) {

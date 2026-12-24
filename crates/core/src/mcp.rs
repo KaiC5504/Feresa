@@ -1150,6 +1150,7 @@ mod tests {
         });
         router.on::<DeviceList, _, _>(|_, _| async {
             Ok(Devices {
+                id: None,
                 name: "PC".into(),
                 kind: DeviceKind::default(),
                 linked: true,
