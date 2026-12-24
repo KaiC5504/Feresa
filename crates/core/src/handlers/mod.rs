@@ -48,9 +48,10 @@ use feresa_protocol::{
     SshHosts, SshSave, SshSend, SshTransferStop, SshTransfers, TerminalClose, TerminalCreate,
     TerminalDetach, TerminalInput, TerminalList, TerminalResize, ThreadClose, ThreadContext,
     ThreadCreate, ThreadFork, ThreadGet, ThreadItems, ThreadList, ThreadMarkRead, ThreadOpen,
-    ThreadPrewarm, ThreadRemoteControl, ThreadRename, ThreadRetry, ThreadRewind, ThreadRewindUndo,
-    ThreadSend, ThreadSendNow, ThreadSetMode, ThreadSetModel, ThreadStop, ThreadStopTask,
-    WorkThroughClear, WorkThroughIssues, WorkThroughList, WorkThroughStart, WorkThroughStop,
+    ThreadPrewarm, ThreadRead, ThreadRemoteControl, ThreadRename, ThreadRetry, ThreadRewind,
+    ThreadRewindUndo, ThreadSend, ThreadSendNow, ThreadSetMode, ThreadSetModel, ThreadStop,
+    ThreadStopTask, WorkThroughClear, WorkThroughIssues, WorkThroughList, WorkThroughStart,
+    WorkThroughStop,
 };
 
 use crate::router::{Router, bad_request};
@@ -89,6 +90,7 @@ pub(crate) fn register(router: &mut Router) {
     router.on::<ThreadCreate, _, _>(threads::create);
     router.on::<ThreadRename, _, _>(threads::rename);
     router.on::<ThreadMarkRead, _, _>(threads::mark_read);
+    router.on::<ThreadRead, _, _>(threads::read);
     router.on::<ThreadOpen, _, _>(thread_live::open);
     router.on::<ThreadClose, _, _>(thread_live::close);
     router.on::<ThreadItems, _, _>(thread_live::items);

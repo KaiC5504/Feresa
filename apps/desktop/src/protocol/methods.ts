@@ -193,6 +193,7 @@ import type { ThreadMarkReadParams } from "./ThreadMarkReadParams";
 import type { ThreadOpenParams } from "./ThreadOpenParams";
 import type { ThreadPointParams } from "./ThreadPointParams";
 import type { ThreadPrewarmParams } from "./ThreadPrewarmParams";
+import type { ThreadReadParams } from "./ThreadReadParams";
 import type { ThreadRemoteControlParams } from "./ThreadRemoteControlParams";
 import type { ThreadRenameParams } from "./ThreadRenameParams";
 import type { ThreadRetryParams } from "./ThreadRetryParams";
@@ -268,6 +269,7 @@ export interface Methods {
   "thread.fork": { params: ForkParams; result: Thread };
   "thread.rename": { params: ThreadRenameParams; result: Thread };
   "thread.mark_read": { params: ThreadMarkReadParams; result: Empty };
+  "thread.read": { params: ThreadReadParams; result: Empty };
   "thread.remote_control": { params: ThreadRemoteControlParams; result: Empty };
   "thread.context": { params: ThreadContextParams; result: ContextReport };
   "thread.set_model": { params: ThreadSetModelParams; result: Empty };

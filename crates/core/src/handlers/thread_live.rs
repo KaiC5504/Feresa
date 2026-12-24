@@ -75,16 +75,18 @@ pub(super) fn send(
         mentions,
         attachments,
     } = params;
-    ctx.core
-        .threads
-        .ask(&ctx.core, &thread_id, move |reply| Command::Send {
-            id: None,
-            text: text.clone(),
-            images: images.clone(),
-            mentions: mentions.clone(),
-            attachments: attachments.clone(),
-            reply,
-        })
+    let threads = &ctx.core.threads;
+    let sent = threads.ask(&ctx.core, &thread_id, move |reply| Command::Send {
+        id: None,
+        text: text.clone(),
+        images: images.clone(),
+        mentions: mentions.clone(),
+        attachments: attachments.clone(),
+        reply,
+    });
+    // Whoever writes back has seen what was said until then.
+    threads.tell(&thread_id, Command::ReadSoFar);
+    sent
 }
 
 pub(super) fn send_now(

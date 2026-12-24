@@ -2244,6 +2244,118 @@ async fn mark_read_clears_unread() {
 }
 
 #[tokio::test]
+async fn writing_back_reads_what_was_said_before() {
+    let h = harness().await;
+    let mut a = h.client().await;
+    let mut b = h.client().await;
+    let thread_id = h.thread.id.clone();
+    let begun = h.thread.read.clone().unwrap();
+    a.call::<ThreadRead>(ThreadReadParams {
+        thread_id: thread_id.clone(),
+        read: ReadMark {
+            to_ms: begun.to_ms,
+            after: vec![ItemId("late".into())],
+        },
+    })
+    .await
+    .unwrap();
+    a.send(&thread_id, "And now?").await;
+    let thread = b
+        .event_where::<OnThreadChanged>(|thread| {
+            thread
+                .read
+                .as_ref()
+                .is_some_and(|read| read.after.is_empty())
+        })
+        .await;
+    assert!(thread.read.unwrap().to_ms > begun.to_ms);
+    h.stop().await;
+}
+
+#[tokio::test]
+async fn an_answer_still_being_written_as_the_owner_writes_is_not_read() {
+    let mut h = harness().await;
+    let mut a = h.client().await;
+    let thread_id = h.thread.id.clone();
+    a.open(&thread_id).await;
+    a.send(&thread_id, "Long job").await;
+    let mut agent = h.agent().await;
+    agent.takes_next().await;
+    let at_ms = h.thread.read.clone().unwrap().to_ms + 60_000;
+    let item = Item {
+        id: ItemId("half".into()),
+        turn_id: Some(TurnId("t1".into())),
+        parent_id: None,
+        at_ms,
+        body: ItemBody::AssistantText {
+            text: "So far".into(),
+            streaming: true,
+        },
+    };
+    agent.emit(ThreadEvent::Upsert { item }).await;
+    a.thread_events_until(
+        |event| matches!(event, ThreadEvent::Upsert { item } if item.id.0 == "half"),
+    )
+    .await;
+    a.send(&thread_id, "And this too").await;
+    let read = a
+        .event_where::<OnThreadChanged>(|thread| {
+            thread
+                .read
+                .as_ref()
+                .is_some_and(|read| read.to_ms >= at_ms - 1)
+        })
+        .await;
+    assert_eq!(read.read.unwrap().to_ms, at_ms - 1);
+    h.stop().await;
+}
+
+#[tokio::test]
+async fn what_was_read_is_only_added_to() {
+    let h = harness().await;
+    let mut a = h.client().await;
+    let thread_id = h.thread.id.clone();
+    let begun = h.thread.read.clone().unwrap();
+    assert!(begun.after.is_empty() && begun.to_ms > 0);
+    let id = |id: &str| ItemId(id.into());
+    let mark = |ahead: i64, after: &[&str]| ReadMark {
+        to_ms: begun.to_ms + ahead,
+        after: after.iter().map(|it| id(it)).collect(),
+    };
+    for (read, stands) in [
+        (mark(0, &["late"]), mark(0, &["late"])),
+        (mark(-5, &["later", "late"]), mark(0, &["late", "later"])),
+        (mark(9, &["later"]), mark(9, &["later"])),
+        (mark(3, &[]), mark(9, &["later"])),
+    ] {
+        a.call::<ThreadRead>(ThreadReadParams {
+            thread_id: thread_id.clone(),
+            read,
+        })
+        .await
+        .unwrap();
+        let listed = a
+            .call::<ThreadList>(ThreadListParams {
+                session_id: h.session.id.clone(),
+            })
+            .await
+            .unwrap();
+        assert_eq!(listed[0].read, Some(stands));
+    }
+    a.event_where::<OnThreadChanged>(|thread| thread.read == Some(mark(9, &["later"])))
+        .await;
+
+    let missing = a
+        .call::<ThreadRead>(ThreadReadParams {
+            thread_id: ThreadId("no-such-chat".into()),
+            read: ReadMark::default(),
+        })
+        .await;
+    assert_code(missing, ErrorCode::NotFound);
+    h.stop().await;
+}
+
+#[tokio::test]
 async fn files_search_matches_and_honours_gitignore() {
     let h = harness().await;
     let mut a = h.client().await;

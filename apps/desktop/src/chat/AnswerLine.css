@@ -1,0 +1,64 @@
+.answer-line {
+  position: relative;
+  display: flex;
+  align-items: center;
+  min-height: 26px;
+  margin-bottom: 14px;
+  color: var(--text-3);
+  font-size: 0.9em;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.answer-rule {
+  flex: 1;
+  height: 1px;
+  background: var(--line-2);
+}
+
+.answer-line[data-new] > .answer-rule {
+  /* The line runs under the pill, so it is there as the dust comes and goes. */
+  margin-left: -62px;
+  background: rgb(255 255 255 / 0.24);
+}
+
+.answer-line > time {
+  margin-left: 12px;
+}
+
+.new-pill {
+  position: relative;
+  z-index: 1;
+  flex: none;
+  width: 62px;
+  height: 26px;
+  /* Its own size: the canvas under the word does not grow with the text. */
+  font-size: 12.5px;
+  font-weight: 650;
+  line-height: 26px;
+}
+
+.new-pill > canvas {
+  position: absolute;
+  top: -14px;
+  left: 0;
+  width: 340px;
+  height: 54px;
+  pointer-events: none;
+}
+
+.new-pill > span {
+  position: absolute;
+  inset: 0;
+  padding-right: 6px;
+  color: #151515;
+  text-align: center;
+}
+
+.chat-row[data-answer="next"] {
+  padding-top: 28px;
+}
+
+.chat-row[data-answer="first"] {
+  padding-top: 4px;
+}

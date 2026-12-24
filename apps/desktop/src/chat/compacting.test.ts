@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Compacting } from "../protocol/Compacting";
-import { clock } from "./clock";
+import { clock, dayTime } from "./clock";
 import { DEFAULT_END_RATIO, endRatio, estimate, expectedMs, shortTokens } from "./compacting";
 
 describe("compacting", () => {
@@ -92,4 +92,11 @@ describe("compacting", () => {
     expect(now.fraction).toBeGreaterThan(0);
     expect(now.fraction).toBeLessThan(0.95);
   });
+});
+
+it("a_time_carries_its_day_unless_that_is_today", () => {
+  const now = new Date(2026, 11, 24, 22, 0).getTime();
+  expect(dayTime(new Date(2026, 11, 24, 8, 5).getTime(), now)).toBe("08:05");
+  expect(dayTime(new Date(2026, 11, 23, 18, 46).getTime(), now)).toBe("23 Dec, 18:46");
+  expect(dayTime(new Date(2025, 0, 2, 0, 0).getTime(), now)).toBe("2 Jan 2025, 00:00");
 });

@@ -8,12 +8,15 @@ import type { ForkCheck } from "../protocol/ForkCheck";
 import type { Item } from "../protocol/Item";
 import type { ItemBody } from "../protocol/ItemBody";
 import type { MadeSize } from "../protocol/MadeSize";
+import type { ReadMark } from "../protocol/ReadMark";
 import type { RewindFiles } from "../protocol/RewindFiles";
 import type { SkillFileShown } from "../protocol/SkillFileShown";
 import type { SkillProposal } from "../protocol/SkillProposal";
 import type { ThreadEvent } from "../protocol/ThreadEvent";
 import type { ThreadMeta } from "../protocol/ThreadMeta";
+import type { ThreadStatus } from "../protocol/ThreadStatus";
 import { ChatView } from "./ChatView";
+import { PresenceContext } from "./news";
 import type { ThreadStore } from "./threadStore";
 import { DraftsContext, type DraftsEnv, useDraftsEnv } from "../drafts/context";
 
@@ -72,6 +75,11 @@ export function renderChat(
     rewinds?: Record<string, RewindFiles>;
     fork?: ForkCheck;
     onFork?(threadId: string, itemId: string, newSession: boolean): Promise<void>;
+    /** How far the owner has read the chat. */
+    read?: ReadMark;
+    status?: ThreadStatus;
+    /** Whether the owner has the chat in front of them. */
+    present?: () => boolean;
     /** The agent whose tab is in front. */
     agent?: () => string | undefined;
   } = {},
@@ -85,6 +93,8 @@ export function renderChat(
   }
   const snapshot = seed.snapshots[CHAT_THREAD_ID]!;
   snapshot.meta = { ...snapshot.meta, ...options.meta };
+  if (options.read !== undefined) snapshot.thread = { ...snapshot.thread, read: options.read };
+  if (options.status !== undefined) snapshot.thread = { ...snapshot.thread, status: options.status };
   const conn: FakeConnection = createFakeConnection({
     ...seed,
     folders: options.folders,
@@ -103,7 +113,9 @@ export function renderChat(
   const view = render(() => (
     <ConnectionContext.Provider value={conn}>
       <DraftsContext.Provider value={options.drafts ?? useDraftsEnv()}>
-        <ChatView threadId={CHAT_THREAD_ID} agent={options.agent?.()} workdir={options.workdir} onStore={hold} onFork={options.onFork} />
+        <PresenceContext.Provider value={options.present ?? (() => true)}>
+          <ChatView threadId={CHAT_THREAD_ID} agent={options.agent?.()} workdir={options.workdir} onStore={hold} onFork={options.onFork} />
+        </PresenceContext.Provider>
       </DraftsContext.Provider>
     </ConnectionContext.Provider>
   ));

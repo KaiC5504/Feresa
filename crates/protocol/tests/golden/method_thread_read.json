@@ -1,0 +1,11 @@
+{
+  "method": "thread.read",
+  "params": {
+    "thread_id": "t1",
+    "read": {
+      "to_ms": 1766200000000,
+      "after": ["i9"]
+    }
+  },
+  "result": {}
+}

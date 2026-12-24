@@ -483,6 +483,12 @@ fn thread_mark_read() {
 }
 
 #[test]
+fn thread_read() {
+    let (params, Empty {}) = method::<ThreadRead>("method_thread_read.json");
+    assert_eq!(params.read.after, [ItemId("i9".into())]);
+}
+
+#[test]
 fn thread_remote_control() {
     let (params, Empty {}) = method::<ThreadRemoteControl>("method_thread_remote_control.json");
     assert!(params.enabled);
@@ -698,6 +704,7 @@ fn method_names_are_unique_and_match_the_table() {
         "core.taken_back",
         "core.at_work",
         "thread.mark_read",
+        "thread.read",
         "thread.remote_control",
         "thread.context",
         "session.delete_check",

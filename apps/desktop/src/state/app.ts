@@ -92,6 +92,8 @@ export interface AppState {
   terminal(terminalId: string): Terminal | undefined;
   /** Whether the owner has not seen the chat since an alert. */
   unreadChat(threadId: string): boolean;
+  /** Whether the owner has this chat in front of them and is there; tracked, it runs again when they are back. */
+  isReading(threadId: string): boolean;
   /** Sessions with a chat the owner has not seen since an alert. */
   unreadSessions: Accessor<Set<string>>;
   windowFocused: Accessor<boolean>;
@@ -1115,6 +1117,7 @@ export function createAppState(
     thread: threads.find,
     terminal: findTerminal,
     unreadChat,
+    isReading: (id) => watched() === id && activity.here(),
     unreadSessions: () => new Set(shownSessions().filter(unreadSession).map((s) => s.id)),
     windowFocused,
     covered: isCovered,

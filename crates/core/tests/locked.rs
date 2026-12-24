@@ -944,6 +944,10 @@ async fn a_moved_session_refuses_every_method_that_works() {
                 json!({"thread_id": thread, "title": "Renamed"}),
             ),
             (ThreadMarkRead::NAME, json!({"thread_id": thread})),
+            (
+                ThreadRead::NAME,
+                json!({"thread_id": thread, "read": {"to_ms": 1}}),
+            ),
             (ThreadContext::NAME, json!({"thread_id": thread})),
             (
                 SessionUpdate::NAME,

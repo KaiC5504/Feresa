@@ -430,8 +430,15 @@ impl Follower {
 
     /// Commands that ran before the job was there, or before this core.
     fn find_older(&self, earlier: &[Earlier]) {
-        let Ok(tree) = Tree::read() else { return };
-        let mut members = self.family.members(&tree);
+        if let Ok(tree) = Tree::read() {
+            self.add_older(self.family.members(&tree), earlier);
+        }
+    }
+
+    fn add_older(&self, mut members: Vec<(Process, bool)>, earlier: &[Earlier]) {
+        // Windows names one for a moment after its end. What it left would count as part of it, and
+        // nothing is known of it here.
+        members.retain(|(process, _)| process.running());
         // Those in Bash first: they are known by their text, so that one left over is PowerShell's.
         members.sort_by_cached_key(|(process, _)| {
             let line = process.command_line().unwrap_or_default();
@@ -997,7 +1004,8 @@ mod tests {
 
     #[test]
     fn a_command_that_ends_is_told_of_with_the_cpu_time_of_all_it_started() {
-        let work = "for /l %i in (1,1,300000) do @rem";
+        // Windows counts CPU time in steps of some 16 ms and misses some on a busy PC.
+        let work = "for /l %i in (1,1,3000000) do @rem";
         let mut agent = Agent::run(&format!(
             "set /p x= & cmd /d /c cmd /d /c {work} & set /p x="
         ));
@@ -1083,6 +1091,34 @@ mod tests {
         let stopped = next.stop(&program.pid.unwrap().to_string()).unwrap();
         assert_eq!((stopped.ended, stopped.left), (1, vec![]));
         assert!(background(&next).is_none());
+    }
+
+    #[test]
+    fn a_command_that_is_just_ending_does_not_hide_what_it_leaves_from_the_next_core() {
+        let (mut agent, follower) = followed(&format!(
+            "cmd /d /c \"set /p x= & start /b {NESTED}\" & set /p x="
+        ));
+        follower.asked("call", NESTED, Some("Start it"), true);
+        agent.step();
+        let mut command = None;
+        wait_until("the command is seen", || {
+            command = find(&follower, "Start it");
+            command.is_some()
+        });
+        let command = Process::open(command.unwrap().pid.unwrap()).unwrap();
+        agent.step();
+        let left = || {
+            let mut programs = follower.list().programs.into_iter();
+            programs.find(|it| it.kind == ProgramKind::Background)
+        };
+        wait_until("the program is left alone", || left().is_some());
+        let program = Process::open(left().unwrap().pid.unwrap()).unwrap();
+        assert!(!command.running());
+
+        // As a core that has only just begun to follow, while Windows still names the command.
+        *follower.state() = State::default();
+        follower.add_older(vec![(command, true), (program, true)], &[]);
+        assert!(left().is_some());
     }
 
     #[test]

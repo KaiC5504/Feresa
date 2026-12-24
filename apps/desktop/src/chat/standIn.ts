@@ -87,6 +87,8 @@ export function createStandInStore(
     status: () => "starting",
     meta,
     running: () => true,
+    read: () => undefined,
+    markRead: () => {},
     workdir: () => options.workdir,
     ids: () => [first.id],
     stepsBefore: () => undefined,
