@@ -28,6 +28,7 @@ use tokio::time::Instant;
 use crate::Core;
 use crate::events::{Conn, ConnId, event_frame};
 use crate::live::{Owner, terminal_tag};
+use crate::programs::Quick;
 use crate::router::{bad_request, blocking, internal, not_found, unavailable};
 use crate::store::{sessions, terminals as store};
 
@@ -452,6 +453,8 @@ struct Run {
     shell: Option<ChildControl>,
     /// The running shell's.
     pid: Option<u32>,
+    /// Keeps Windows from slowing down what it starts.
+    quick: Option<Arc<Quick>>,
     size: (u16, u16),
     /// Input sent while no shell runs, for the next one.
     waiting: String,
@@ -501,6 +504,7 @@ impl Term {
                 generation: 0,
                 shell: None,
                 pid: None,
+                quick: None,
                 size: START_SIZE,
                 waiting: String::new(),
                 restored,
@@ -656,6 +660,7 @@ impl Term {
             out.seq = from - 1;
             out.decoder = Utf8Decoder { partial };
         }
+        let quick = Quick::of(child.pid);
         {
             let mut run = lock(&self.run);
             run.generation += 1;
@@ -664,6 +669,7 @@ impl Term {
             run.size = size;
             run.shell = Some(child.control.clone());
             run.pid = Some(child.pid);
+            run.quick = quick;
         }
         self.live.send_modify(|live| *live += 1);
         core.no_longer_left(&info.key);
@@ -736,6 +742,7 @@ impl Term {
             internal(anyhow::anyhow!("starting {}: {err}", self.shell))
         })?;
         lock(&self.out).control = Some(child.control.clone());
+        let quick = Quick::of(child.pid);
         let refused = {
             let mut run = lock(&self.run);
             run.generation += 1;
@@ -744,6 +751,7 @@ impl Term {
             } else {
                 run.shell = Some(child.control.clone());
                 run.pid = Some(child.pid);
+                run.quick = quick;
                 run.status = TerminalStatus::Running;
                 run.exit_code = None;
                 run.restored = false;
@@ -1054,6 +1062,7 @@ async fn read_records(
                 run.exit_code = Some(code.unwrap_or(-1));
                 run.shell = None;
                 run.pid = None;
+                run.quick = None;
             }
             (current, run.gone)
         };

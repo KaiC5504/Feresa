@@ -1,4 +1,4 @@
-//! Windows' own word on each program that starts or ends in a chat's job, so nothing has to be
+//! Windows' own word on each program that starts or ends in a chat's or a terminal's job, so nothing has to be
 //! looked for meanwhile.
 
 use std::collections::HashMap;
@@ -19,15 +19,19 @@ use windows_sys::Win32::System::SystemServices::{
 };
 use windows_sys::Win32::System::Threading::INFINITE;
 
-use super::follow::Follower;
+/// Hears of the programs of one job.
+pub(super) trait Hears: Send + Sync {
+    fn started(&self, id: u32);
+    fn ended(&self, id: u32);
+}
 
 struct Port {
     handle: OwnedHandle,
-    followers: Mutex<HashMap<usize, Weak<Follower>>>,
+    followers: Mutex<HashMap<usize, Weak<dyn Hears>>>,
 }
 
 /// Tells `follower` of its job's programs from here on.
-pub(super) fn listen(job: &OwnedHandle, follower: Weak<Follower>) -> io::Result<()> {
+pub(super) fn listen(job: &OwnedHandle, follower: Weak<dyn Hears>) -> io::Result<()> {
     static NEXT: AtomicUsize = AtomicUsize::new(1);
     let port = port()?;
     let key = NEXT.fetch_add(1, Ordering::Relaxed);

@@ -1,6 +1,7 @@
 //! How busy the PC is: read only while a chat works, a window shows it or another device's
 //! command runs here.
 
+mod at_pc;
 mod family;
 mod limits;
 mod read;
@@ -22,6 +23,7 @@ use tokio::time::Instant;
 use crate::events::{Conn, ConnId};
 use crate::threads::Policy;
 use crate::{Core, made};
+use at_pc::Threads;
 pub use family::Family;
 pub use limits::{High, Limits};
 pub use read::SystemLoad;
@@ -34,7 +36,9 @@ use warn::{Cause, Full};
 /// How many readings in a row, ten seconds with the usual ones, say whether the PC is full, and
 /// from which average, in percent.
 const RECENT: usize = 5;
-const FULL: u32 = 98;
+const FULL: u8 = 98;
+/// So much less than what the chats have is full already, as they never use quite all of it.
+const SHORT: u8 = 2;
 const DRIVES_EVERY: Duration = Duration::from_secs(30);
 /// Counting the size of a session's folders reads every one of them.
 const FOLDERS_EVERY: Duration = Duration::from_secs(10 * 60);
@@ -78,6 +82,10 @@ pub type Working = (ThreadId, Option<Arc<Family>>);
 pub trait LoadSource: Send + Sync + 'static {
     /// May take a moment, so it is called off the async threads. `drives` asks for those too.
     fn read(&self, drives: bool) -> io::Result<Sample>;
+    /// Whether somebody uses the PC.
+    fn somebody_there(&self) -> bool {
+        false
+    }
     /// What the commands of each chat's agent use. May take a moment too.
     fn uses(&self, chats: &[Working]) -> io::Result<HashMap<ThreadId, Use>>;
 }
@@ -113,6 +121,8 @@ struct State {
     load: Option<Load>,
     /// CPU and RAM of the last readings, in percent.
     recent: VecDeque<(u8, u8)>,
+    /// What of the CPU the chats have, in percent, while they do not have all.
+    share: Option<u8>,
     shares: Shares,
     /// What each session's folders take of each drive and when that was counted, only while a
     /// drive is nearly full.
@@ -151,15 +161,23 @@ impl State {
         self.recent.push_front((sample.cpu, sample.ram()));
     }
 
+    /// From where the CPU has nothing left for the chats, in percent.
+    fn cpu_full(&self) -> u8 {
+        self.share.map_or(FULL, |share| FULL.min(share - SHORT))
+    }
+
     /// What of the PC is full, as in `CPU 100%`.
     fn filled(&self) -> Option<String> {
         let average = |of: fn(&(u8, u8)) -> u8| {
             let sum: u32 = self.recent.iter().map(|it| u32::from(of(it))).sum();
             sum / (self.recent.len() as u32).max(1)
         };
-        let all = [("CPU", average(|it| it.0)), ("RAM", average(|it| it.1))];
-        let full = all.iter().filter(|(_, percent)| *percent >= FULL);
-        let full: Vec<String> = full.map(|(name, it)| format!("{name} {it}%")).collect();
+        let all = [
+            ("CPU", average(|it| it.0), self.cpu_full()),
+            ("RAM", average(|it| it.1), FULL),
+        ];
+        let full = all.iter().filter(|(_, it, from)| *it >= u32::from(*from));
+        let full: Vec<String> = full.map(|(name, it, _)| format!("{name} {it}%")).collect();
         (!full.is_empty()).then(|| full.join(", "))
     }
 
@@ -174,6 +192,13 @@ pub(crate) struct Lent(Arc<LoadMonitor>);
 impl Drop for Lent {
     fn drop(&mut self) {
         self.0.state().lent -= 1;
+    }
+}
+
+/// For the core itself, which has no window either.
+pub fn run_at_full_speed() {
+    if let Some(own) = Process::open(std::process::id()) {
+        own.run_at_full_speed();
     }
 }
 
@@ -270,6 +295,7 @@ impl LoadMonitor {
         let mut drives: Option<(Instant, Vec<Space>)> = None;
         let mut failing = false;
         let mut counting = JoinSet::new();
+        let threads = Threads::of_pc();
         loop {
             if !self.state().wanted() {
                 limits = Limits::new(self.hold);
@@ -289,7 +315,9 @@ impl LoadMonitor {
             match read.unwrap_or_else(|err| Err(io::Error::other(err))) {
                 Ok(sample) => {
                     failing = false;
-                    limits.take(Instant::now(), &sample);
+                    self.make_way(source.somebody_there(), threads);
+                    let cpu_full = self.state().cpu_full();
+                    limits.take(Instant::now(), &sample, cpu_full);
                     self.state().remember(&sample);
                     let high = limits.high();
                     self.weigh(&source, &sample).await;
@@ -313,10 +341,41 @@ impl LoadMonitor {
         }
     }
 
+    /// Leaves a little of the PC free of the chats while somebody is there, and none of it after.
+    fn make_way(&self, somebody: bool, threads: Option<Threads>) {
+        let Some(threads) = threads else { return };
+        let mut state = self.state();
+        let share = somebody.then(|| threads.share());
+        let changed = state.share != share;
+        if changed {
+            tracing::info!(share, "somebody came to the PC or left it");
+            state.share = share;
+        }
+        let working = state.working.values();
+        let families: Vec<Arc<Family>> = working.filter_map(|(_, it)| it.clone()).collect();
+        drop(state);
+        let theirs = if somebody {
+            threads.shared
+        } else {
+            threads.all
+        };
+        for family in families {
+            if let Err(err) = family.keep_to(theirs, threads.all) {
+                // Said once and not with every reading.
+                if changed {
+                    tracing::warn!("a chat's commands keep the threads they had: {err}");
+                } else {
+                    tracing::debug!("a chat's commands keep the threads they had: {err}");
+                }
+            }
+        }
+    }
+
     /// Finds out whose load it is, starting before a limit is passed so the answer is there by
     /// then.
     async fn weigh(&self, source: &Arc<dyn LoadSource>, sample: &Sample) {
-        if sample.cpu < limits::OVER && sample.ram() < limits::OVER {
+        let cpu_from = self.state().cpu_full().min(limits::HIGH);
+        if sample.cpu < limits::over(cpu_from) && sample.ram() < limits::over(limits::HIGH) {
             self.state().shares = Shares::default();
             return;
         }
@@ -414,7 +473,11 @@ impl LoadMonitor {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use super::tree::tests::{Agent, WAIT, wait_until};
     use super::*;
+    use crate::{CoreConfig, Stop, base_router};
 
     #[test]
     fn the_pc_is_full_once_its_last_readings_are() {
@@ -441,6 +504,59 @@ mod tests {
             read(10, 99);
         }
         assert_eq!(read(10, 99).as_deref(), Some("RAM 99%"));
+    }
+
+    struct Pc {
+        cpu: u8,
+        somebody: AtomicBool,
+    }
+
+    impl LoadSource for Pc {
+        fn read(&self, _: bool) -> io::Result<Sample> {
+            Ok(Sample {
+                cpu: self.cpu,
+                threads: 1,
+                ram_used: 0,
+                ram_total: 1,
+                drives: None,
+            })
+        }
+
+        fn somebody_there(&self) -> bool {
+            self.somebody.load(Ordering::SeqCst)
+        }
+
+        fn uses(&self, _: &[Working]) -> io::Result<HashMap<ThreadId, Use>> {
+            Ok(HashMap::new())
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_chats_leave_some_of_the_pc_free_only_while_somebody_is_there() {
+        let agent = Agent::run(WAIT);
+        let threads = Threads::of_pc().expect("a PC with more than one thread");
+        let family = Arc::new(Family::of(agent.id()).unwrap());
+        let all_on = |on: usize| Process::open(agent.id()).unwrap().threads() == Some(on);
+        let pc = Arc::new(Pc {
+            cpu: threads.share(),
+            somebody: AtomicBool::new(true),
+        });
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = CoreConfig::new(dir.path().to_path_buf(), true);
+        config.load_source = Some(pc.clone());
+        config.policy.load_every = Duration::from_millis(20);
+        let running = crate::start(config, base_router()).await.unwrap();
+        let load = running.core.load.clone();
+        load.working(&ThreadId("a".into()), &SessionId("s".into()), Some(family));
+        wait_until("the chat leaves some free", || all_on(threads.shared));
+        // What is left for the chats is used up, so the next heavy command goes elsewhere.
+        wait_until("the PC counts as full", || load.full().is_some());
+
+        pc.somebody.store(false, Ordering::SeqCst);
+        wait_until("the chat has all of it", || all_on(threads.all));
+        wait_until("the PC has room again", || load.full().is_none());
+        running.stop(Stop::Quit).await;
     }
 
     #[test]

@@ -8,9 +8,11 @@ use std::ptr;
 
 use windows_sys::Win32::Foundation::{DuplicateHandle, ERROR_MORE_DATA};
 use windows_sys::Win32::System::JobObjects::{
-    AssignProcessToJobObject, CreateJobObjectW, IsProcessInJob,
-    JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, JOBOBJECT_BASIC_PROCESS_ID_LIST,
-    JobObjectBasicAccountingInformation, JobObjectBasicProcessIdList, QueryInformationJobObject,
+    AssignProcessToJobObject, CreateJobObjectW, IsProcessInJob, JOB_OBJECT_LIMIT_AFFINITY,
+    JOB_OBJECT_LIMIT_SUBSET_AFFINITY, JOBOBJECT_BASIC_ACCOUNTING_INFORMATION,
+    JOBOBJECT_BASIC_PROCESS_ID_LIST, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+    JobObjectBasicAccountingInformation, JobObjectBasicProcessIdList,
+    JobObjectExtendedLimitInformation, QueryInformationJobObject, SetInformationJobObject,
 };
 use windows_sys::Win32::System::SystemServices::JOB_OBJECT_QUERY;
 use windows_sys::Win32::System::Threading::{
@@ -20,7 +22,7 @@ use windows_sys::Win32::System::Threading::{
 use super::tree::{Key, Process, Tree, open};
 
 /// An agent and all it starts from here on, in a job inside the one its host holds it in. The job
-/// sets no limits and ends nothing: it only counts.
+/// ends nothing: it counts, and says which of the PC's threads they may use.
 pub struct Family {
     agent: Process,
     job: Option<OwnedHandle>,
@@ -38,6 +40,10 @@ impl Family {
 
     pub(crate) fn agent(&self) -> Key {
         self.agent.key()
+    }
+
+    pub(crate) fn process(&self) -> &Process {
+        &self.agent
     }
 
     pub(crate) fn ended(&self) -> bool {
@@ -75,6 +81,55 @@ impl Family {
             p.key() != self.agent() && (*inside || !counted.contains(&p.key()))
         });
         members
+    }
+
+    /// Has all in the job, and what joins it later, use only the `threads` out of `all`, both one bit
+    /// for each.
+    pub(super) fn keep_to(&self, threads: usize, all: usize) -> io::Result<()> {
+        let Some(job) = &self.job else {
+            return Ok(());
+        };
+        let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+        let size = size_of_val(&limits) as u32;
+        // SAFETY: the job is open, and `limits` is what this class fills, with its size.
+        let read = unsafe {
+            QueryInformationJobObject(
+                job.as_raw_handle(),
+                JobObjectExtendedLimitInformation,
+                (&raw mut limits).cast(),
+                size,
+                ptr::null_mut(),
+            )
+        };
+        if read == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let basic = &mut limits.BasicLimitInformation;
+        let now = match basic.LimitFlags & JOB_OBJECT_LIMIT_AFFINITY {
+            0 => all,
+            _ => basic.Affinity,
+        };
+        if now == threads {
+            return Ok(());
+        }
+        // Taking the limit away would leave each program where it is, so all threads are one too.
+        // The other flag lets a program choose among them until the next change, as some
+        // measurements do, and Windows takes it only in the extended structure.
+        basic.LimitFlags |= JOB_OBJECT_LIMIT_AFFINITY | JOB_OBJECT_LIMIT_SUBSET_AFFINITY;
+        basic.Affinity = threads;
+        // SAFETY: the job is open, and `limits` is what this class takes, with its size.
+        let set = unsafe {
+            SetInformationJobObject(
+                job.as_raw_handle(),
+                JobObjectExtendedLimitInformation,
+                (&raw const limits).cast(),
+                size,
+            )
+        };
+        match set {
+            0 => Err(io::Error::last_os_error()),
+            _ => Ok(()),
+        }
     }
 
     /// CPU time of what the job counts, ended processes included, without the agent's own.
@@ -178,6 +233,9 @@ fn is_in(process: &Process, job: &OwnedHandle) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use super::super::at_pc::Threads;
+    use windows_sys::Win32::System::Threading::{PROCESS_SET_INFORMATION, SetProcessAffinityMask};
+
     use super::super::tree::tests::{Agent, ORPHAN, WAIT, wait_until};
     use super::*;
 
@@ -192,6 +250,32 @@ mod tests {
             // The console host and the waiting command, then the orphan the tree does not reach.
             tree.under(family.agent()).len() == 2 && found(&tree) == 3
         });
+    }
+
+    #[test]
+    fn a_chat_keeps_to_the_threads_it_is_given_until_it_has_all_again() {
+        let threads = Threads::of_pc().expect("a PC with more than one thread");
+        let mut agent = Agent::run(&format!("set /p x= & {WAIT}"));
+        let family = Family::of(agent.id()).unwrap();
+        let every = |on: usize| {
+            let members = family.members(&Tree::read().unwrap());
+            let inside = members.iter().filter(|(_, inside)| *inside);
+            let on_them: Vec<bool> = inside.map(|(it, _)| it.threads() == Some(on)).collect();
+            !on_them.is_empty() && on_them.iter().all(|it| *it)
+        };
+        family.keep_to(threads.shared, threads.all).unwrap();
+        agent.step();
+        wait_until("what starts later keeps to them", || every(threads.shared));
+        family.keep_to(threads.all, threads.all).unwrap();
+        assert!(every(threads.all));
+        family.keep_to(threads.shared, threads.all).unwrap();
+        assert!(every(threads.shared));
+
+        let one = threads.shared & threads.shared.wrapping_neg();
+        let agent = open(agent.id(), PROCESS_SET_INFORMATION).unwrap();
+        // SAFETY: the handle is open with the right this needs.
+        let set = unsafe { SetProcessAffinityMask(agent.as_raw_handle(), one) };
+        assert!(set != 0, "a program may still choose among them");
     }
 
     #[test]

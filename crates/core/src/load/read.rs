@@ -15,7 +15,7 @@ use windows_sys::Win32::System::Threading::GetSystemTimes;
 use windows_sys::Win32::System::WindowsProgramming::DRIVE_FIXED;
 
 use super::tree::{Key, Tree, clock, ticks};
-use super::{LoadSource, Sample, Space, Use, Working};
+use super::{LoadSource, Sample, Space, Use, Working, at_pc};
 
 /// The CPU is measured between two readings; an older one says nothing about now.
 const STALE: Duration = Duration::from_secs(10);
@@ -63,6 +63,10 @@ impl LoadSource for SystemLoad {
             ram_total,
             drives: drives.then(fixed_drives),
         })
+    }
+
+    fn somebody_there(&self) -> bool {
+        at_pc::somebody_there()
     }
 
     fn uses(&self, chats: &[Working]) -> io::Result<HashMap<ThreadId, Use>> {
