@@ -93,7 +93,19 @@ pub fn get(db: &Connection, id: &ThreadId) -> anyhow::Result<Option<Thread>> {
     Ok(statement.query_row([&id.0], from_row).optional()?)
 }
 
-/// An idle thread. `None` when there is no such session.
+/// The session's first chat, which shares its name.
+fn first(db: &Connection, session_id: &SessionId) -> anyhow::Result<Option<ThreadId>> {
+    let mut statement = db.prepare_cached(
+        "SELECT id FROM threads WHERE session_id = ?1 ORDER BY created_ms, id LIMIT 1",
+    )?;
+    let id = statement
+        .query_row([&session_id.0], |row| Ok(ThreadId(row.get(0)?)))
+        .optional()?;
+    Ok(id)
+}
+
+/// An idle thread; a session's first one takes the name the session was given before it.
+/// `None` when there is no such session.
 pub fn create(
     db: &mut Connection,
     session_id: &SessionId,
@@ -103,12 +115,18 @@ pub fn create(
     let Some(before) = sessions::get(&tx, session_id)? else {
         return Ok(None);
     };
+    let named = before.title != sessions::DEFAULT_TITLE && first(&tx, session_id)?.is_none();
+    let title = if named {
+        before.title.clone()
+    } else {
+        DEFAULT_TITLE.to_owned()
+    };
     let now = now_ms();
     let thread = Thread {
         id: ThreadId(new_id()),
         session_id: session_id.clone(),
         agent,
-        title: DEFAULT_TITLE.to_owned(),
+        title,
         status: ThreadStatus::Idle,
         unread: false,
         agent_session_id: None,
@@ -155,7 +173,7 @@ pub(crate) fn insert(db: &Connection, thread: &Thread, resumable: bool) -> anyho
     Ok(())
 }
 
-/// `None` when there is no such thread.
+/// Renames the session too when this is its first chat. `None` when there is no such thread.
 pub fn rename(
     db: &mut Connection,
     id: &ThreadId,
@@ -167,12 +185,34 @@ pub fn rename(
     };
     let before =
         sessions::get(&tx, &thread.session_id)?.context("a thread outlived its session")?;
-    tx.execute(
+    set_title(&tx, id, title)?;
+    let shared = first(&tx, &thread.session_id)?.as_ref() == Some(id);
+    if shared {
+        sessions::update(&tx, &thread.session_id, Some(title), None, None)?;
+    }
+    let thread = get(&tx, id)?.context("a renamed thread vanished")?;
+    finish(tx, thread, &before, shared).map(Some)
+}
+
+/// Gives the session's first chat the name the session was given; `None` when it has no chat.
+pub fn rename_first(
+    db: &Connection,
+    session_id: &SessionId,
+    title: &str,
+) -> anyhow::Result<Option<Thread>> {
+    let Some(id) = first(db, session_id)? else {
+        return Ok(None);
+    };
+    set_title(db, &id, title)?;
+    get(db, &id)
+}
+
+fn set_title(db: &Connection, id: &ThreadId, title: &str) -> anyhow::Result<()> {
+    db.execute(
         "UPDATE threads SET title = ?2, updated_ms = ?3 WHERE id = ?1",
         params![id.0, title, now_ms()],
     )?;
-    let thread = get(&tx, id)?.context("a renamed thread vanished")?;
-    finish(tx, thread, &before, false).map(Some)
+    Ok(())
 }
 
 /// `None` when there is no such thread.
