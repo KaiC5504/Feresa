@@ -80,14 +80,20 @@ impl ThreadTask {
             return;
         };
         if let Err(err) = self.give(&id).await {
-            tracing::warn!(thread = %self.id.0, "the agent did not take a queued message: {}", err.message);
-            self.clogged = Some(Instant::now() + CLOGGED_WAIT);
-            self.set_idle(false);
+            self.clog(&err);
             return;
         }
         self.work = Work::Asked(id.clone());
         self.set_idle(false);
         self.set_waiting(&id, false, false).await;
+    }
+
+    /// The agent did not take a message, which waits in the queue to be offered again. When the
+    /// agent has just closed its input, its exit comes first and the next agent gets the message.
+    pub(super) fn clog(&mut self, err: &RpcError) {
+        tracing::warn!(thread = %self.id.0, "the agent did not take a message: {}", err.message);
+        self.clogged = Some(Instant::now() + CLOGGED_WAIT);
+        self.set_idle(false);
     }
 
     async fn give(&mut self, id: &ItemId) -> Result<(), RpcError> {

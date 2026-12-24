@@ -2273,9 +2273,8 @@ async fn a_stop_takes_back_a_message_a_lock_held() {
     }
 }
 
-/// The owner is told to try again and gets the text back, so it is not sent behind their back.
 #[tokio::test]
-async fn a_message_refused_as_the_agent_dies_is_not_sent_later() {
+async fn a_message_sent_as_the_agent_dies_is_sent_once_to_the_next() {
     let (lab, mut script, running, mut client) = Lab::scripted().await;
     client.send(&lab.thread, "Take your time").await;
     let Agent { input, output, .. } = {
@@ -2290,14 +2289,7 @@ async fn a_message_refused_as_the_agent_dies_is_not_sent_later() {
         })
         .await;
     drop(input);
-    let refused = client
-        .call::<ThreadSend>(message(&lab.thread, "And then this"))
-        .await
-        .unwrap_err();
-    assert_eq!(
-        refused.message,
-        "The agent has just stopped. Try again in a moment."
-    );
+    let sent = client.send(&lab.thread, "And then this").await;
     let _ = output
         .send(Output::Exited(Exit {
             code: Some(1),
@@ -2305,7 +2297,6 @@ async fn a_message_refused_as_the_agent_dies_is_not_sent_later() {
         }))
         .await;
     drop(output);
-    let sent = client.send(&lab.thread, "Go on").await;
     let mut next = script.agent().await;
     assert_eq!(next.messages().await, [sent]);
     let chat = client.open(&lab.thread).await;
