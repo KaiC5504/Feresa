@@ -31,26 +31,6 @@ extension View {
         contentShape(.contextMenuPreview, .rect(cornerRadius: radius, style: .continuous))
             .contextMenu { Button(name, systemImage: "doc.on.doc") { UIPasteboard.general.string = text } }
     }
-
-    /// Text that scrolls up melts into the page behind the title, and is gone before the clock.
-    func fadesUnderTitle() -> some View {
-        scrollEdgeEffectHidden(true, for: .top)
-            .overlay(alignment: .top) {
-                Color.clear.frame(height: 10)
-                    .background {
-                        VStack(spacing: 0) {
-                            Color.page
-                            LinearGradient(
-                                stops: [.init(color: .page, location: 0), .init(color: .page.opacity(0.86), location: 0.5),
-                                        .init(color: .page.opacity(0), location: 1)],
-                                startPoint: .top, endPoint: .bottom)
-                                .frame(height: ChatBar.height + 10)
-                        }
-                        .ignoresSafeArea(edges: .top)
-                    }
-                    .allowsHitTesting(false)
-            }
-    }
 }
 
 struct PillButton: ButtonStyle {
@@ -165,6 +145,23 @@ extension View {
     func surface(line: Color = .hair) -> some View { modifier(Surface(line: line)) }
 }
 
+/// How far something is, as a line that fills.
+struct MoveBar: View {
+    let fraction: Double
+    @Environment(\.accessibilityReduceMotion) private var still
+
+    var body: some View {
+        Capsule().fill(Color.raised)
+            .overlay {
+                Capsule().fill(Color.frost).scaleEffect(x: min(max(fraction, 0), 1), anchor: .leading)
+                    .animation(still ? nil : .linear(duration: 0.3), value: fraction)
+            }
+            .clipShape(.capsule)
+            .frame(height: 4)
+            .accessibilityHidden(true)
+    }
+}
+
 struct SectionTitle: View {
     let text: String
     var count = 0
@@ -205,6 +202,18 @@ struct Ago: View {
             Text(Self.words(since: ms, now: now.date)).monospacedDigit()
         }
         .fixedSize()
+    }
+
+    /// For a sentence.
+    static func phrase(since ms: Int64, now: Date) -> String {
+        let minutes = Int(now.timeIntervalSince1970 - Double(ms) / 1000) / 60
+        return switch minutes {
+        case ..<1: "just now"
+        case ..<60: "\(minutes) min ago"
+        case ..<1440: "\(minutes / 60) h ago"
+        case ..<2880: "1 day ago"
+        default: "\(minutes / 1440) days ago"
+        }
     }
 
     static func words(since ms: Int64, now: Date) -> String {

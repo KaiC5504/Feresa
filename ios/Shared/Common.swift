@@ -4,7 +4,7 @@ import Foundation
 /// keychain nor the app's own folder.
 nonisolated enum Common {
     enum Part: String, CaseIterable {
-        case card, notify
+        case card, notify, share
     }
 
     struct Line: Codable {

@@ -79,6 +79,13 @@ final class Delegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterD
         _ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse
     ) async {
         let info = response.notification.request.content.userInfo
+        if response.notification.request.content.isAboutFiles {
+            logLine("note", "\(response.actionIdentifier) pressed for files")
+            if response.actionIdentifier == UNNotificationDefaultActionIdentifier, Model.shared.path.last != .files {
+                Model.shared.path = [.files]
+            }
+            return
+        }
         guard let thread = info["thread"] as? String else { return }
         let item = info["item"] as? String ?? ""
         logLine("note", "\(response.actionIdentifier) pressed for \(item)")
@@ -117,6 +124,7 @@ final class Delegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterD
             logLine("note", "not shown, on screen already: \(item)")
             return []
         }
+        if notification.request.content.isAboutFiles, Model.shared.isShowingFiles { return [] }
         logLine("note", "shown with the app open")
         return [.banner, .list, .sound]
     }
@@ -162,6 +170,7 @@ struct Root: View {
                         case .ask(let thread, let item): AskPage(thread: thread, item: item)
                         case .settings: SettingsPage()
                         case .newSession: NewSessionPage()
+                        case .files: FilesPage()
                         }
                     }
                 }
@@ -171,7 +180,11 @@ struct Root: View {
                 .onChange(of: lock.covers) { _, covers in if covers { model.shownPicture = nil } }
             } else {
                 #if DEBUG
-                PairPage(joined: DemoScreen.asked == .joined ? "PC" : nil)
+                if let sharing = DemoScreen.asked?.sharing {
+                    ShareView(sharing: sharing)
+                } else {
+                    PairPage(joined: DemoScreen.asked == .joined ? "PC" : nil)
+                }
                 #else
                 PairPage()
                 #endif
