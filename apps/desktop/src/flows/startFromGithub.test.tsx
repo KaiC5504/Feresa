@@ -1,4 +1,5 @@
 import { cleanup, fireEvent, render } from "@solidjs/testing-library";
+import { createSignal } from "solid-js";
 import { afterEach, describe, expect, it } from "vitest";
 import { ConnectionContext } from "../client/connection";
 import { createFakeConnection } from "../client/fake";
@@ -116,6 +117,30 @@ describe("the start page from GitHub", () => {
     fireEvent.keyDown(box(), { key: "Enter" });
     await settle();
     expect(started[0]).toMatchObject({ text: `/efficient ${plain}` });
+  });
+
+  it("an_untouched_message_follows_the_skill_as_it_is_changed", async () => {
+    const plain = "Work on issue #58: Terminal loses its scrollback after a core update\nhttps://github.com/KaiC5504/Feresa/issues/58";
+    const { conn, view, box } = show(issue, {}, ["efficient", "running-a-slice"]);
+    await settle();
+    expect(box().value).toBe(`/efficient ${plain}`);
+    await conn.request("project.set_start_settings", { project_id: "feresa", skill: "running-a-slice", files: [] });
+    view.unmount();
+    // The draft is kept as the page goes, and the page opened next follows the new skill.
+    const [saved, setSaved] = createSignal(0);
+    const next = render(() => (
+      <ConnectionContext.Provider value={conn}>
+        <StartPage project={project} from={issue} settingsSaved={saved()} onStart={() => {}} onLeave={() => {}} />
+      </ConnectionContext.Provider>
+    ));
+    const message = () => (next.getByRole("textbox", { name: "Message" }) as HTMLTextAreaElement).value;
+    await settle();
+    expect(message()).toBe(`/running-a-slice ${plain}`);
+    // Saved while the page is open.
+    await conn.request("project.set_start_settings", { project_id: "feresa", files: [] });
+    setSaved(1);
+    await settle();
+    expect(message()).toBe(plain);
   });
 
   it("the_skill_leaves_a_changed_draft_and_a_pull_request_alone", async () => {

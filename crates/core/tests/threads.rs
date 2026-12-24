@@ -4535,17 +4535,17 @@ async fn the_first_message_gets_claudes_title() {
     let ask = title_ask(&mut asks).await;
     assert_eq!(ask.text, first.chars().take(2000).collect::<String>());
     ask.answer
-        .send(Ok("\"Flaky Login Test.\"\n".into()))
+        .send(Ok("\"Flaky Login for the Test.\"\n".into()))
         .unwrap();
     let thread = a
-        .event_where::<OnThreadChanged>(|thread| thread.title == "Flaky Login Test")
+        .event_where::<OnThreadChanged>(|thread| thread.title == "Flaky Login")
         .await;
     assert_eq!(thread.id, h.thread.id);
-    a.event_where::<OnSessionChanged>(|session| session.title == "Flaky Login Test")
+    a.event_where::<OnSessionChanged>(|session| session.title == "Flaky Login")
         .await;
     assert_eq!(
         titles(&mut a, &h).await,
-        ("Flaky Login Test".into(), "Flaky Login Test".into())
+        ("Flaky Login".into(), "Flaky Login".into())
     );
     h.stop().await;
 }
@@ -4579,13 +4579,10 @@ async fn a_chat_renamed_before_the_title_arrives_keeps_its_name() {
     })
     .await
     .unwrap();
-    ask.answer.send(Ok("Flaky Login Test".into())).unwrap();
-    a.event_where::<OnSessionChanged>(|session| session.title == "Flaky Login Test")
-        .await;
-    assert_eq!(
-        titles(&mut a, &h).await,
-        ("Mine".into(), "Flaky Login Test".into())
-    );
+    ask.answer.send(Ok("Flaky Login".into())).unwrap();
+    settle().await;
+    a.sync().await;
+    assert_eq!(titles(&mut a, &h).await, ("Mine".into(), "Mine".into()));
     h.stop().await;
 }
 
@@ -4631,9 +4628,9 @@ async fn a_second_message_never_asks_for_a_title() {
     title_ask(&mut asks)
         .await
         .answer
-        .send(Ok("Flaky Login Test".into()))
+        .send(Ok("Flaky Login".into()))
         .unwrap();
-    a.event_where::<OnThreadChanged>(|thread| thread.title == "Flaky Login Test")
+    a.event_where::<OnThreadChanged>(|thread| thread.title == "Flaky Login")
         .await;
     a.send(&h.thread.id, "And the logout test too").await;
 
@@ -4652,25 +4649,18 @@ async fn a_second_message_never_asks_for_a_title() {
 }
 
 #[tokio::test]
-async fn the_session_takes_the_title_only_while_it_still_has_the_cut_one() {
+async fn a_session_renamed_before_the_title_arrives_keeps_its_name() {
     let (h, mut asks) = titled_harness().await;
     let mut a = h.client().await;
     a.send(&h.thread.id, "Fix the flaky login test").await;
     let ask = title_ask(&mut asks).await;
-    a.call::<SessionUpdate>(SessionUpdateParams {
-        session_id: h.session.id.clone(),
-        title: Some("My session".into()),
-        pinned: None,
-        archived: None,
-    })
-    .await
-    .unwrap();
-    ask.answer.send(Ok("Flaky Login Test".into())).unwrap();
-    a.event_where::<OnThreadChanged>(|thread| thread.title == "Flaky Login Test")
-        .await;
+    rename_session(&mut a, &h.session.id, "My session").await;
+    ask.answer.send(Ok("Flaky Login".into())).unwrap();
+    settle().await;
+    a.sync().await;
     assert_eq!(
         titles(&mut a, &h).await,
-        ("Flaky Login Test".into(), "My session".into())
+        ("My session".into(), "My session".into())
     );
 
     let other = h.new_thread(&mut a, AgentKind::Claude).await;
@@ -4687,6 +4677,71 @@ async fn the_session_takes_the_title_only_while_it_still_has_the_cut_one() {
         titles(&mut a, &h).await.1,
         "My session",
         "a session named by the owner is never retitled by a later chat"
+    );
+    h.stop().await;
+}
+
+async fn rename_session(client: &mut Client, id: &SessionId, title: &str) {
+    client
+        .call::<SessionUpdate>(SessionUpdateParams {
+            session_id: id.clone(),
+            title: Some(title.into()),
+            pinned: None,
+            archived: None,
+        })
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn renaming_a_session_renames_its_first_chat_only() {
+    let h = Harness::with(|_| {}).await;
+    let (mut a, mut b) = (h.client().await, h.client().await);
+    let later = h.new_thread(&mut a, AgentKind::Claude).await;
+    rename_session(&mut a, &h.session.id, "Label Filter").await;
+    let chat = b
+        .event_where::<OnThreadChanged>(|thread| thread.title == "Label Filter")
+        .await;
+    assert_eq!(chat.id, h.thread.id);
+    assert_eq!(
+        titles(&mut a, &h).await,
+        ("Label Filter".into(), "Label Filter".into())
+    );
+    let later = a
+        .call::<ThreadGet>(ThreadGetParams {
+            thread_id: later.id,
+        })
+        .await
+        .unwrap();
+    assert_eq!(later.title, "New chat");
+    h.stop().await;
+}
+
+#[tokio::test]
+async fn renaming_the_first_chat_renames_its_session_and_a_later_one_only_itself() {
+    let h = Harness::with(|_| {}).await;
+    let (mut a, mut b) = (h.client().await, h.client().await);
+    let later = h.new_thread(&mut a, AgentKind::Claude).await;
+    let rename = |id: &ThreadId, title: &str| ThreadRenameParams {
+        thread_id: id.clone(),
+        title: title.into(),
+    };
+    a.call::<ThreadRename>(rename(&h.thread.id, "Label Filter"))
+        .await
+        .unwrap();
+    let session = b
+        .event_where::<OnSessionChanged>(|session| session.title == "Label Filter")
+        .await;
+    assert_eq!(session.id, h.session.id);
+
+    let renamed = a
+        .call::<ThreadRename>(rename(&later.id, "Later"))
+        .await
+        .unwrap();
+    assert_eq!(renamed.title, "Later");
+    assert_eq!(
+        titles(&mut a, &h).await,
+        ("Label Filter".into(), "Label Filter".into())
     );
     h.stop().await;
 }

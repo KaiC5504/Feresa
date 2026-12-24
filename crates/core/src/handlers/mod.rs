@@ -34,16 +34,17 @@ use feresa_protocol::{
     GithubWriteIssue, GithubWriteIssueStop, Hello, ImageGet, LoadWatch, MoveList, PhoneLogRead,
     PhonePairStart, PhonePairStop, PhoneRemove, PhoneSetPushKey, PhoneStatusGet, PhoneTestPush,
     PlanAnswer, ProgramStop, ProgramsList, ProgramsWatch, ProjectAdd, ProjectCommands, ProjectList,
-    ProjectRemove, ProjectRemoveCheck, ProjectReorder, ProjectUpdate, QuestionAnswer, QueueEdit,
-    QueueHold, QueueMove, QueueRemove, RpcError, SessionCreate, SessionDelete, SessionDeleteCheck,
+    ProjectRemove, ProjectRemoveCheck, ProjectReorder, ProjectSetStartSettings,
+    ProjectStartSettings, ProjectUntracked, ProjectUpdate, QuestionAnswer, QueueEdit, QueueHold,
+    QueueMove, QueueRemove, RpcError, SessionCreate, SessionDelete, SessionDeleteCheck,
     SessionFinish, SessionList, SessionMadeSizes, SessionMove, SessionMoveCancel, SessionMoveCheck,
-    SessionReorder, SessionTake, SessionUpdate, SkillApprove, SkillFileGet, SkillGet, SkillPropose,
-    SkillReject, SkillReviewAgain, TerminalClose, TerminalCreate, TerminalDetach, TerminalInput,
-    TerminalList, TerminalResize, ThreadClose, ThreadContext, ThreadCreate, ThreadGet, ThreadItems,
-    ThreadList, ThreadMarkRead, ThreadOpen, ThreadPrewarm, ThreadRemoteControl, ThreadRename,
-    ThreadRetry, ThreadSend, ThreadSendNow, ThreadSetMode, ThreadSetModel, ThreadStop,
-    ThreadStopTask, WorkThroughClear, WorkThroughIssues, WorkThroughList, WorkThroughStart,
-    WorkThroughStop,
+    SessionReorder, SessionTake, SessionUpdate, SimulatorUse, SkillApprove, SkillFileGet, SkillGet,
+    SkillPropose, SkillReject, SkillReviewAgain, TerminalClose, TerminalCreate, TerminalDetach,
+    TerminalInput, TerminalList, TerminalResize, ThreadClose, ThreadContext, ThreadCreate,
+    ThreadGet, ThreadItems, ThreadList, ThreadMarkRead, ThreadOpen, ThreadPrewarm,
+    ThreadRemoteControl, ThreadRename, ThreadRetry, ThreadSend, ThreadSendNow, ThreadSetMode,
+    ThreadSetModel, ThreadStop, ThreadStopTask, WorkThroughClear, WorkThroughIssues,
+    WorkThroughList, WorkThroughStart, WorkThroughStop,
 };
 
 use crate::router::{Router, bad_request};
@@ -63,6 +64,9 @@ pub(crate) fn register(router: &mut Router) {
     router.on::<ProjectRemove, _, _>(projects::remove);
     router.on::<ProjectRemoveCheck, _, _>(projects::remove_check);
     router.on::<ProjectCommands, _, _>(projects::commands);
+    router.on::<ProjectStartSettings, _, _>(projects::start_settings);
+    router.on::<ProjectSetStartSettings, _, _>(projects::set_start_settings);
+    router.on::<ProjectUntracked, _, _>(projects::untracked);
     router.on::<ProjectUpdate, _, _>(projects::update);
     router.on::<ProjectReorder, _, _>(projects::reorder);
     router.on::<SessionList, _, _>(sessions::list);
@@ -176,6 +180,7 @@ pub(crate) fn register(router: &mut Router) {
     router.on::<BrowserServe, _, _>(browser::serve);
     router.on::<BrowserUse, _, _>(browser::run);
     router.on::<BrowserAnswer, _, _>(browser::answer);
+    router.on::<SimulatorUse, _, _>(browser::run_simulator);
     router.on::<PhoneStatusGet, _, _>(phone::status);
     router.on::<PhonePairStart, _, _>(phone::pair_start);
     router.on::<PhonePairStop, _, _>(phone::pair_stop);

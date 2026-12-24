@@ -1021,7 +1021,7 @@ async fn records_round_trip() {
         .unwrap();
     assert_eq!(session.id, chats.session);
     assert_eq!(session.project_id, project);
-    assert_eq!(session.title, "Login");
+    assert_eq!(session.title, "Fix the login");
     assert_eq!(session.workdir, workdir.to_str().unwrap());
     assert_eq!(session.place, SessionPlace::Here);
     assert!(session.pinned && session.pinned_position.is_some());

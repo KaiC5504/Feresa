@@ -2,7 +2,7 @@ import { batch, createEffect, createMemo, createSignal, lazy, Match, on, onClean
 import "./App.css";
 import { createBrowsing } from "./browser/browsing";
 import { createClaudePages } from "./browser/claude";
-import { ClaudePreview } from "./browser/ClaudePreview";
+import { ClaudePreview, SimulatorPreview } from "./browser/ClaudePreview";
 import { editAddress, PagePicture, PageTab } from "./browser/PageTab";
 import { createPages, pageKey } from "./browser/pages";
 import { BrowserQuestions } from "./browser/Questions";
@@ -41,17 +41,21 @@ import { githubItemOf } from "./github/links";
 import { createGithubStore } from "./github/store";
 import { createRestoredNotice } from "./flows/restored";
 import { pickedAgent, type Start, StartPage, startDraftKey } from "./flows/StartPage";
+import { StartSettingsDialog } from "./flows/StartSettings";
 import { LoadRings } from "./panel/LoadRings";
 import { PanelCards } from "./panel/PanelCards";
 import { PhonePage } from "./phone/PhonePage";
 import { createPhoneStore } from "./phone/store";
 import { FilePicker } from "./picker/FilePicker";
 import { pickRequest } from "./picker/request";
+import { pickUntracked } from "./picker/untracked";
 import type { GithubLink } from "./protocol/GithubLink";
 import type { Move } from "./protocol/Move";
 import type { Project } from "./protocol/Project";
 import type { RateLimit } from "./protocol/RateLimit";
 import type { Session } from "./protocol/Session";
+import type { SlashCommand } from "./protocol/SlashCommand";
+import type { StartSettings } from "./protocol/StartSettings";
 import type { Thread } from "./protocol/Thread";
 import type { ThreadStatus } from "./protocol/ThreadStatus";
 import { Frame } from "./shell/Frame";
@@ -65,6 +69,7 @@ import { SessionMarks } from "./shell/SessionMarks";
 import { type TabStatus, TabStrip } from "./shell/TabStrip";
 import { TitleBar } from "./shell/TitleBar";
 import type { SimulatorShell } from "./simulator/shell";
+import { createClaudeSimulators } from "./simulator/claude";
 import { createSimulators } from "./simulator/simulators";
 import { SimulatorTab } from "./simulator/SimulatorTab";
 import { createAppState, type DeleteOptions, holdSends, messageOf, StartFailed, type TabRef } from "./state/app";
@@ -82,6 +87,7 @@ type Asking =
   | { kind: "rename"; session: Session }
   | { kind: "renameChat"; thread: Thread }
   | { kind: "remove"; project: Project }
+  | { kind: "startSettings"; project: Project; settings: StartSettings; commands: SlashCommand[] }
   | { kind: "quit"; downloads: string[] }
   | { kind: "move"; session: Session; device?: string }
   /** `from` is where the session is: on its way here, gone, or being handed over to a device that cannot be reached. */
@@ -162,6 +168,7 @@ export function App(props: {
   const browsing = props.browser && createBrowsing(props.browser, chatConnection, state, pages, notice);
   const claudePages = props.browser && createClaudePages(props.browser, conn, state, pages, notice.attempt);
   const simulators = props.simulators && createSimulators(props.simulators, state);
+  const claudeSimulators = simulators && createClaudeSimulators(conn, state, simulators, notice.attempt);
   const restored = createRestoredNotice(() => hello?.());
   const newChat = createNewChat(state, notice.attempt);
   const newTerminal = createNewTerminal(state, notice.attempt);
@@ -458,7 +465,7 @@ export function App(props: {
     return state.frontTab()?.kind !== "chat" || chatStore()?.phase() === "ready" || chatStore()?.phase() === "failed";
   };
   const going = createMemo(() => movesUnderWay(devices.underWay(), state.sessions()));
-  const simulatorsStop = () => (simulators?.holding() ?? []).map(({ title }) => `The simulator “${title}” shuts down.`);
+  const simulatorsStop = () => (simulators?.holding() ?? []).filter(({ udid }) => !claudeSimulators?.isUsedByCommand(udid)).map(({ title }) => `The simulator “${title}” shuts down.`);
   const updateLoses = () => [...pages.holding(), ...(simulators?.holding() ?? [])];
   const updater =
     props.updates === undefined
@@ -553,7 +560,7 @@ export function App(props: {
         label: tabLabel(tab),
         status: thread === undefined ? undefined : threadTabStatus(thread),
         unread: thread !== undefined && state.unreadChat(thread.id),
-        claude: thread?.agent === "claude" || (tab.kind === "page" && claudePages?.workIn(tab.id)?.over === false),
+        claude: thread?.agent === "claude" || (tab.kind === "page" && claudePages?.workIn(tab.id)?.over === false) || (tab.kind === "simulator" && claudeSimulators?.atWork(tab.id)?.work.over === false),
         ...(thread === undefined ? {} : { device }),
         page: tab.kind === "page" ? { icon: pages.of(tab.id)?.icon } : undefined,
         icon: tab.kind === "simulator" ? "phone" as const : undefined,
@@ -723,6 +730,14 @@ export function App(props: {
     });
   }
 
+  const [settingsSaved, setSettingsSaved] = createSignal(0);
+
+  async function openStartSettings(project: Project) {
+    await notice.attempt("Could not open the start settings.", async () => {
+      setAsking({ kind: "startSettings", project, ...(await state.startSettings(project.id)) });
+    });
+  }
+
   function projectMenu(projectId: string, at: Point) {
     const project = state.projects().find((p) => p.id === projectId);
     if (project === undefined) return;
@@ -731,6 +746,7 @@ export function App(props: {
       label: project.name,
       entries: [
         { label: `New session in ${project.name}`, onSelect: () => openStart(project.id) },
+        ...(project.is_git ? [{ label: "Start settings", onSelect: () => void openStartSettings(project) }] : []),
         { label: "Remove project", onSelect: () => setAsking({ kind: "remove", project }) },
       ],
     });
@@ -953,6 +969,7 @@ export function App(props: {
                     <StartPage
                       project={project}
                       from={from}
+                      settingsSaved={settingsSaved()}
                       onStart={(picked) => start(project.id, picked)}
                       onLeave={() => leavePage()}
                     />
@@ -1038,6 +1055,7 @@ export function App(props: {
                               project={state.projects().find((p) => p.id === session?.project_id)?.name}
                               simulators={simulators}
                               browsing={browsing}
+                              claude={claudeSimulators}
                               attempt={notice.attempt}
                             />
                           ) : undefined;
@@ -1105,6 +1123,11 @@ export function App(props: {
                         <ClaudePreview claude={claude()} pages={pages} onOpen={(id) => state.selectTab({ kind: "page", id })} />
                       )}
                     </Show>
+                    <Show when={claudeSimulators}>
+                      {(claude) => (
+                        <SimulatorPreview claude={claude()} onOpen={(id) => state.selectTab({ kind: "simulator", id })} />
+                      )}
+                    </Show>
                     <Show when={chatStore()} keyed>
                       {(store) => <PanelCards store={store} />}
                     </Show>
@@ -1124,8 +1147,8 @@ export function App(props: {
       <Show when={menu()} keyed>
         {(open) => <Menu at={open.at} label={open.label} entries={open.entries} onClose={() => setMenu()} />}
       </Show>
-      <Show when={props.disk !== undefined && pickRequest()} keyed>
-        {(asked) => <FilePicker disk={props.disk!} request={asked} projects={state.projects()} />}
+      <Show when={(pickRequest()?.within?.disk ?? props.disk) !== undefined && pickRequest()} keyed>
+        {(asked) => <FilePicker disk={asked.within?.disk ?? props.disk!} request={asked} projects={state.projects()} />}
       </Show>
       <BrowserQuestions browsing={browsing} />
       <Show when={asking()} keyed>
@@ -1147,6 +1170,20 @@ export function App(props: {
                 check={() => state.deleteCheck(ask.session.id)}
                 sizes={() => state.madeSizes(ask.session.id)}
                 onDelete={(options) => deleteSession(ask.session, options)}
+                onClose={close}
+              />
+            );
+          if (ask.kind === "startSettings")
+            return (
+              <StartSettingsDialog
+                project={ask.project.name}
+                settings={ask.settings}
+                commands={ask.commands}
+                pickFiles={() => pickUntracked(ask.project, (folder) => state.untracked(ask.project.id, folder))}
+                onSave={async (skill, files) => {
+                  await state.setStartSettings(ask.project.id, skill, files);
+                  setSettingsSaved((times) => times + 1);
+                }}
                 onClose={close}
               />
             );

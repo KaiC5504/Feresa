@@ -1,0 +1,13 @@
+{
+  "event": "mac.commands",
+  "data": {
+    "commands": [
+      {
+        "thread_id": "t1",
+        "session_id": "s1",
+        "port": 49584,
+        "what": "Take pictures of the app"
+      }
+    ]
+  }
+}

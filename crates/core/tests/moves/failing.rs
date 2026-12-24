@@ -146,7 +146,7 @@ async fn a_receiver_that_fails_is_as_it_was() {
     let why = fails(&mut lab, &before).await;
     assert_eq!(
         why,
-        "Claude Code on Laptop could not open the chat \"hello\"."
+        "Claude Code on Laptop could not open the chat \"Fix the login\"."
     );
     // The chat is told once the session is unlocked.
     let items = stored_until(&lab.pc, &chat, "the chat was not told", |_, items| {

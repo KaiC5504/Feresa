@@ -4,7 +4,9 @@
 //! A program that leaves its chat's job, such as a service or an app Windows opens for it, is not
 //! seen, and whoever shows the list says so.
 
+mod behind;
 mod follow;
+mod mac;
 mod port;
 mod words;
 
@@ -27,6 +29,7 @@ use crate::router::{conflict, internal, not_found, unavailable};
 use crate::runs::By;
 use crate::store::threads;
 pub(crate) use follow::{Earlier, Follower};
+pub(crate) use mac::keep_telling;
 
 #[derive(Default)]
 pub(crate) struct Programs {
@@ -63,6 +66,8 @@ impl Programs {
         });
         let session = session.clone();
         chats.insert(chat.clone(), Chat { session, follower });
+        // What was running already was found before the chat was here.
+        follow::mac_changed();
     }
 
     pub fn family(&self, chat: &ThreadId) -> Option<Arc<Family>> {
@@ -136,6 +141,21 @@ impl Programs {
 
     fn follower(&self, chat: &ThreadId) -> Option<Arc<Follower>> {
         self.of_chat(chat).flatten()
+    }
+
+    /// The commands' connections to the Mac: the process of each, its chat and session, and what its
+    /// command is for.
+    fn to_mac(&self) -> Vec<(u32, ThreadId, SessionId, String)> {
+        let chats = self.chats();
+        let followed = chats
+            .iter()
+            .filter_map(|(id, chat)| Some((id, &chat.session, chat.follower.as_ref()?)));
+        followed
+            .flat_map(|(id, session, follower)| {
+                let to_mac = follower.to_mac().into_iter();
+                to_mac.map(|(pid, what)| (pid, id.clone(), session.clone(), what))
+            })
+            .collect()
     }
 
     /// Those of the session's chats, and whether one of them cannot be followed.

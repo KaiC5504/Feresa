@@ -18,29 +18,35 @@ function connection() {
       stdin.writable = false;
     },
   });
-  return Object.assign(new EventEmitter(), { stdin, stdout: new EventEmitter(), stderr: new EventEmitter(), written });
+  const stderr = Object.assign(new EventEmitter(), { resume() {} });
+  return Object.assign(new EventEmitter(), { stdin, stdout: new EventEmitter(), stderr, written, kill: vi.fn() });
 }
 
 let connections: ReturnType<typeof connection>[];
 let said: unknown[];
+let used: unknown[];
 let quit: () => void;
-let run: (command: string) => unknown;
+let run: (command: string, more?: object) => unknown;
 
 beforeEach(() => {
   vi.useFakeTimers();
   connections = [];
   said = [];
+  used = [];
   spawn.mockImplementation(() => {
     connections.push(connection());
     return connections.at(-1);
   });
   const shell = {
-    emit: (event: string, what: unknown) => event.endsWith("/state") && said.push(what),
+    emit(event: string, what: unknown) {
+      if (event.endsWith("/state")) said.push(what);
+      if (event.endsWith("/used")) used.push(what);
+    },
     beforeExit: (work: () => void) => (quit = work),
     window: undefined,
   } as unknown as Shell;
   const { commands } = new Simulators(shell);
-  run = (command) => commands[command]!({ udid: UDID } as never);
+  run = (command, more) => commands[command]!({ udid: UDID, ...more } as never);
 });
 afterEach(() => vi.useRealTimers());
 
@@ -91,6 +97,70 @@ it("a_sleeping_mac_is_asked_again_and_quitting_lets_go", async () => {
   expect(said.at(-1)).toEqual({ udid: UDID, state: "running" });
   quit();
   expect(connections[1]!.stdin.writable).toBe(false);
+});
+
+it("a_command_that_uses_one_is_told_of_once_and_only_by_its_own_port", () => {
+  run("simulator_watch", { ports: [4001] });
+  expect(connections).toHaveLength(1);
+  const hears = (text: string) => connections[0]!.stdout.emit("data", Buffer.from(text));
+  hears(`\n\nused 4002 ${UDID}\nused 40`);
+  expect(used).toEqual([]);
+  hears(`01 ${UDID}\nused 4001 ${UDID}\n`);
+  expect(used).toEqual([{ port: 4001, udid: UDID }]);
+});
+
+it("what_the_watch_said_once_counts_for_a_port_told_of_later_or_again", () => {
+  run("simulator_watch", { ports: [4001] });
+  connections[0]!.stdout.emit("data", Buffer.from(`used 4002 ${UDID}\n`));
+  expect(used).toEqual([]);
+  run("simulator_watch", { ports: [4001, 4002] });
+  run("simulator_watch", { ports: [] });
+  run("simulator_watch", { ports: [4002] });
+  expect(used).toEqual([{ port: 4002, udid: UDID }, { port: 4002, udid: UDID }]);
+});
+
+it("the_mac_is_watched_only_around_commands_and_again_when_it_was_lost", async () => {
+  run("simulator_watch", { ports: [4001] });
+  connections[0]!.emit("close", 255);
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect(connections).toHaveLength(2);
+  run("simulator_watch", { ports: [] });
+  await vi.advanceTimersByTimeAsync(29_000);
+  expect(connections[1]!.kill).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(connections[1]!.kill).toHaveBeenCalled();
+});
+
+it("a_tab_that_closes_leaves_the_simulator_to_the_command_that_uses_it", () => {
+  run("simulator_show");
+  begin();
+  run("simulator_watch", { ports: [4001] });
+  connections[1]!.stdout.emit("data", Buffer.from(`used 4001 ${UDID}\n`));
+  run("simulator_leave");
+  expect(connections[0]!.stdin.writable).toBe(true);
+  run("simulator_watch", { ports: [] });
+  expect(connections[0]!.stdin.writable).toBe(false);
+  expect(orders()).toEqual(['{"do":"rest"}\n']);
+});
+
+it("quitting_leaves_one_running_that_a_command_uses", () => {
+  run("simulator_show");
+  begin();
+  run("simulator_watch", { ports: [4001] });
+  connections[1]!.stdout.emit("data", Buffer.from(`used 4001 ${UDID}\n`));
+  quit();
+  expect(orders()).toEqual(['{"do":"keep"}\n']);
+  expect(connections[1]!.kill).toHaveBeenCalled();
+});
+
+it("its_picture_goes_on_out_of_view_while_claude_uses_it", () => {
+  run("simulator_show");
+  begin();
+  run("simulator_show", { claude: true });
+  run("simulator_rest");
+  expect(orders().join()).not.toContain("rest");
+  run("simulator_rest", { claude: true });
+  expect(orders().at(-1)).toBe('{"do":"rest"}\n');
 });
 
 it("lists_only_the_simulators_of_ios", () => {

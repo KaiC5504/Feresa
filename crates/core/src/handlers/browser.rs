@@ -1,7 +1,7 @@
 use feresa_protocol::{
     Bookmark, BrowserAnswerParams, BrowserForgetParams, BrowserHistoryParams,
     BrowserSetBookmarkParams, BrowserSuggestParams, BrowserUseParams, BrowserVisitParams,
-    DownloadRecord, Empty, PageAnswer, PageSuggestion, PageVisit, RpcError,
+    DownloadRecord, Empty, PageAnswer, PageSuggestion, PageVisit, RpcError, SimulatorUseParams,
 };
 
 use crate::browser_use;
@@ -107,6 +107,13 @@ pub(super) async fn serve(ctx: Ctx, _: Empty) -> Result<Empty, RpcError> {
 
 pub(super) async fn run(ctx: Ctx, params: BrowserUseParams) -> Result<PageAnswer, RpcError> {
     browser_use::run(&ctx.core, params).await
+}
+
+pub(super) async fn run_simulator(
+    ctx: Ctx,
+    params: SimulatorUseParams,
+) -> Result<PageAnswer, RpcError> {
+    browser_use::run_simulator(&ctx.core, params).await
 }
 
 pub(super) async fn answer(ctx: Ctx, params: BrowserAnswerParams) -> Result<Empty, RpcError> {

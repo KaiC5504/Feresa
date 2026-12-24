@@ -2,7 +2,7 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
@@ -10,8 +10,9 @@ use feresa_protocol::{
     ItemId, Program, ProgramEnd, ProgramId, ProgramInside, ProgramKind, ProgramLeft,
     ProgramStopped, Programs,
 };
+use tokio::sync::watch;
 
-use super::{port, words};
+use super::{behind, port, words};
 use crate::load::{Family, Key, Process, Tree, as_ms, clock, cpu_time};
 
 /// The ones that ended which are kept to be asked about.
@@ -27,8 +28,22 @@ const LONGEST: Duration = Duration::from_secs(10);
 const PATIENCE: Duration = Duration::from_secs(10);
 const REFUSED: Duration = Duration::from_secs(1);
 const LOOK_EVERY: Duration = Duration::from_millis(20);
+/// The Mac's name to this PC's ssh.
+const MAC: &str = "mac";
+/// Changes when a connection to the Mac starts or ends, in any chat.
+static MAC_CHANGED: LazyLock<watch::Sender<()>> = LazyLock::new(|| watch::Sender::new(()));
+
 /// Windows' own helper for a program without a window.
 const CONSOLE: &str = "conhost";
+
+/// Hears when the connections to the Mac may have changed.
+pub(crate) fn mac_changes() -> watch::Receiver<()> {
+    MAC_CHANGED.subscribe()
+}
+
+pub(super) fn mac_changed() {
+    MAC_CHANGED.send_replace(());
+}
 
 pub(crate) struct Follower {
     family: Arc<Family>,
@@ -120,6 +135,10 @@ impl Seen {
     fn id(&self) -> ProgramId {
         let (id, started) = self.process.key();
         ProgramId(format!("{id}-{:x}", mark(started)))
+    }
+
+    fn is_to_mac(&self) -> bool {
+        words::is_ssh_to(&self.line, MAC)
     }
 
     fn is_console(&self) -> bool {
@@ -280,6 +299,7 @@ impl Follower {
 
     fn new(id: u32, all: Option<Arc<Label>>, earlier: &[Earlier]) -> Option<Arc<Follower>> {
         let family = Arc::new(Family::of(id)?);
+        behind::keep(&family);
         let follower = Arc::new_cyclic(|follower| {
             let heard = match family.job() {
                 Some(job) => port::listen(job, follower.clone()),
@@ -304,6 +324,15 @@ impl Follower {
         }
         drop(state);
         Some(follower)
+    }
+
+    /// The connections to the Mac that commands have open: the process of each, and what the command
+    /// is for.
+    pub fn to_mac(&self) -> Vec<(u32, String)> {
+        let state = self.state();
+        let to_mac = state.running().filter(|it| it.is_to_mac());
+        let named = to_mac.filter_map(|it| Some((it.process.id, it.of.as_ref()?.name.clone())));
+        named.collect()
     }
 
     pub fn family(&self) -> &Arc<Family> {
@@ -375,6 +404,9 @@ impl Follower {
         let mut state = self.state();
         let Some(it) = state.by_id(id) else { return };
         let key = it.process.key();
+        if it.is_to_mac() {
+            mac_changed();
+        }
         state.ending.push(key);
         state.forget_ended();
     }
@@ -418,6 +450,9 @@ impl Follower {
             line,
             of,
         };
+        if seen.is_to_mac() {
+            mac_changed();
+        }
         state.seen.insert(key, seen);
     }
 
@@ -683,6 +718,7 @@ fn program(
 #[cfg(test)]
 mod tests {
     use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use std::path::Path;
     use std::ptr;
 
     use windows_sys::Win32::Security::Authorization::{
@@ -751,6 +787,32 @@ mod tests {
         assert_eq!(ended.ended.unwrap().code, Some(1));
         let again = follower.stop(&command.id.0).unwrap();
         assert_eq!((again.ended, again.left), (0, vec![]));
+    }
+
+    #[test]
+    fn a_commands_connection_to_the_mac_is_told_of_until_it_ends() {
+        let dir = tempfile::tempdir().unwrap();
+        let ssh = dir.path().join("ssh.exe");
+        // It waits for a signal of that name, as a connection waits for the Mac.
+        let waits = Path::new(&std::env::var("SystemRoot").unwrap()).join("System32/waitfor.exe");
+        std::fs::copy(waits, &ssh).unwrap();
+        let ssh = ssh.display();
+        let (mut agent, follower) = followed(&format!("cmd /d /c \"{ssh} mac & rem {NESTED}\""));
+        let mut changes = mac_changes();
+        follower.asked("call", NESTED, Some("Take pictures"), true);
+        assert_eq!(follower.to_mac(), []);
+        agent.step();
+        wait_until(
+            "the connection is told of",
+            || matches!(&follower.to_mac()[..], [(_, what)] if what == "Take pictures"),
+        );
+        assert!(changes.has_changed().unwrap());
+        changes.mark_unchanged();
+        let command = find(&follower, "Take pictures").unwrap();
+        follower.stop(&command.id.0).unwrap();
+        wait_until("its end is told of", || {
+            changes.has_changed().unwrap() && follower.to_mac().is_empty()
+        });
     }
 
     #[test]
