@@ -481,6 +481,7 @@ async fn a_draft_needs_a_type_and_one_priority() {
         json!(["bug"]),
         json!(["priority: high"]),
         json!(["bug", "priority: urgent"]),
+        json!(["help wanted", "priority: high"]),
         json!(["bug", "priority: high", "priority: low"]),
     ];
 
@@ -511,6 +512,21 @@ async fn a_draft_needs_a_type_and_one_priority() {
     assert!(!is_error, "{text}");
     let changed = drafts::get(&running.core, id).await.unwrap();
     assert_eq!(changed.labels, ["enhancement", "priority: low"]);
+
+    // As a draft from before both were asked for.
+    let unlabelled = DraftUpdateParams {
+        draft_id: changed.id.clone(),
+        title: None,
+        body: None,
+        labels: Some(vec!["enhancement".into()]),
+        assignees: None,
+    };
+    drafts::update(&running.core, unlabelled).await.unwrap();
+    let post = json!({"draft": changed.id});
+    let (text, is_error) = server.call_tool("post_issue", post).await;
+    assert!(is_error && text.starts_with("Not posted."), "{text}");
+    let kept = drafts::get(&running.core, changed.id).await.unwrap();
+    assert_eq!(kept.state, DraftState::Draft);
     running.stop(Stop::Quit).await;
 }
 

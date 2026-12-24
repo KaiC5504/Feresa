@@ -3,7 +3,7 @@
 ## Writing them
 1. Look at the open issues first (`gh issue list`), so none is written twice.
 2. One draft_issue for each separate problem. Title: what is wrong or wanted, in plain words. Body: what happens, what should happen, and where in the code if you know.
-3. Labels, always both: the type, such as `bug` or `enhancement`, and one priority: `priority: high` (before other work: something is lost, broken in normal use or holds up other work), `priority: medium` (soon) or `priority: low` (rare, or waits for something else). Judge the priority yourself; the owner can change it on the card. Give the priority also when the repository has no such label yet; any other label must be one it has (`gh label list`).
+3. Labels, always both: the type (`bug`, `enhancement`, `documentation` or `question`) and one priority: `priority: high` (before other work: something is lost, broken in normal use or holds up other work), `priority: medium` (soon) or `priority: low` (rare, or waits for something else). Judge the priority yourself, and change it with update_draft_issue when the owner sees it differently. Feresa refuses a draft without both. Give the priority also when the repository has no such label yet; any other label must be one it has (`gh label list`).
 4. Tell the owner the drafts are in the chat. They edit, post or discard them there.
 5. To change one, use update_draft_issue with its id, never a second draft. The owner may have edited it: change only the fields that need it.
 6. post_issue only when the owner asks, and only the ones they mean.

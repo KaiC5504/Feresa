@@ -2963,7 +2963,7 @@ async fn a_posted_draft_goes_to_github_as_edited() {
             thread_id: thread.id,
             title: "Crash".into(),
             body: "It crashes.".into(),
-            labels: vec!["bug".into()],
+            labels: vec!["bug".into(), "priority: high".into()],
             assignees: vec![],
         })
         .await
@@ -2992,7 +2992,7 @@ async fn a_posted_draft_goes_to_github_as_edited() {
     assert_eq!(calls.len(), 1);
     assert_eq!(
         calls[0].stdin_json(),
-        json!({ "title": "Crash on start", "body": "It crashes.", "labels": ["bug"], "assignees": [] })
+        json!({ "title": "Crash on start", "body": "It crashes.", "labels": ["bug", "priority: high"], "assignees": [] })
     );
     core.stop().await;
 }

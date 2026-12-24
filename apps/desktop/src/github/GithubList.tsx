@@ -123,7 +123,7 @@ function Dock(props: { list: HTMLElement; children: JSX.Element }) {
   );
 }
 
-/** One kind of item of one project: search, labels, Open or Closed, and 30 rows at a time, more on scroll. */
+/** One kind of item of one project: search, labels, priority, Open or Closed, and more rows on scroll. */
 export function GithubList(props: {
   store: GithubStore;
   projectId: string;

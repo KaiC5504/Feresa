@@ -64,7 +64,7 @@ fn new_draft(thread_id: &ThreadId, title: &str) -> DraftCreateParams {
         thread_id: thread_id.clone(),
         title: title.into(),
         body: format!("Body of {title}."),
-        labels: vec!["bug".into()],
+        labels: vec!["bug".into(), "priority: high".into()],
         assignees: vec!["octocat".into()],
     }
 }
@@ -322,7 +322,7 @@ async fn post_issue_posts_the_edited_version() {
             project,
             title: "Crash when saving".into(),
             body: "Edited by the owner.".into(),
-            labels: vec!["bug".into()],
+            labels: vec!["bug".into(), "priority: high".into()],
             assignees: vec!["octocat".into()],
         }]
     );

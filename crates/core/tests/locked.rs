@@ -780,7 +780,7 @@ impl Client {
             thread_id: thread.clone(),
             title: "Crash on save".into(),
             body: "It crashes.".into(),
-            labels: vec![],
+            labels: vec!["bug".into(), "priority: high".into()],
             assignees: vec![],
         })
         .await
@@ -1724,7 +1724,7 @@ async fn drafts_of_a_session_that_is_not_here_are_refused() {
     let calls = [
         (
             DraftCreate::NAME,
-            json!({"thread_id": lab.thread.0, "title": "Another", "body": "", "labels": [], "assignees": []}),
+            json!({"thread_id": lab.thread.0, "title": "Another", "body": "", "labels": ["bug", "priority: high"], "assignees": []}),
         ),
         (
             DraftUpdate::NAME,
