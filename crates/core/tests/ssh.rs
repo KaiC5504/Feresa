@@ -117,7 +117,7 @@ fn counted(len: usize) -> Vec<u8> {
 #[tokio::test]
 async fn a_folder_lists_its_folders_first() {
     let lab = Lab::with(served_by_git).await;
-    let host = tempfile::tempdir().unwrap();
+    let host = feresa_testing::tempdir().unwrap();
     for name in ["src", "Apps"] {
         fs::create_dir(host.path().join(name)).unwrap();
     }
@@ -168,7 +168,7 @@ async fn a_folder_lists_its_folders_first() {
 #[tokio::test]
 async fn a_very_full_folder_says_how_much_it_leaves_out() {
     let lab = Lab::with(served_by_git).await;
-    let host = tempfile::tempdir().unwrap();
+    let host = feresa_testing::tempdir().unwrap();
     for n in 0..2_003 {
         fs::write(host.path().join(format!("{n:04}")), "").unwrap();
     }
@@ -181,7 +181,7 @@ async fn a_very_full_folder_says_how_much_it_leaves_out() {
 #[tokio::test]
 async fn a_file_shows_as_what_it_is() {
     let lab = Lab::with(served_by_git).await;
-    let host = tempfile::tempdir().unwrap();
+    let host = feresa_testing::tempdir().unwrap();
     let png = [&b"\x89PNG\r\n\x1a\n"[..], &[0; 40]].concat();
     let long = "a line of text\n".repeat(20_000);
     fs::write(host.path().join("long.log"), &long).unwrap();
@@ -226,7 +226,7 @@ async fn a_file_shows_as_what_it_is() {
 #[tokio::test]
 async fn a_saved_file_is_whole_and_replaces_nothing() {
     let lab = Lab::with(served_by_git).await;
-    let host = tempfile::tempdir().unwrap();
+    let host = feresa_testing::tempdir().unwrap();
     let bytes = counted(5_000_001);
     fs::write(host.path().join("data.bin"), &bytes).unwrap();
     fs::write(host.path().join("empty"), "").unwrap();
@@ -251,7 +251,10 @@ async fn a_saved_file_is_whole_and_replaces_nothing() {
 #[tokio::test]
 async fn a_sent_file_replaces_one_only_when_that_is_agreed() {
     let lab = Lab::with(served_by_git).await;
-    let (host, here) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (host, here) = (
+        feresa_testing::tempdir().unwrap(),
+        feresa_testing::tempdir().unwrap(),
+    );
     let bytes = counted(5_000_001);
     let (new, known) = (here.path().join("new.bin"), here.path().join("known.txt"));
     fs::write(&new, &bytes).unwrap();
@@ -289,7 +292,10 @@ async fn a_sent_file_replaces_one_only_when_that_is_agreed() {
 #[tokio::test]
 async fn a_stopped_transfer_leaves_nothing_behind() {
     let lab = Lab::with(served_by_git).await;
-    let (host, here) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (host, here) = (
+        feresa_testing::tempdir().unwrap(),
+        feresa_testing::tempdir().unwrap(),
+    );
     let big = here.path().join("big.bin");
     fs::File::create(&big)
         .unwrap()

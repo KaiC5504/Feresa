@@ -8,4 +8,9 @@ export type SessionFinishParams = {
 /**
  * The chat whose Claude asks; its own turn does not count as work still running.
  */
-thread_id: ThreadId, };
+thread_id: ThreadId, 
+/**
+ * Lets the scratch repositories in the session's temp folder go with their unsaved work: the
+ * code an earlier answer gave for them.
+ */
+scratch_repositories?: string, };

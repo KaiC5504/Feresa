@@ -126,7 +126,7 @@ fn the_rules_stay_short() {
 
 #[tokio::test]
 async fn every_tool_and_guide_is_named_where_claude_sees_it() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = feresa_testing::tempdir().unwrap();
     let mut server = Server::start(dir.path(), &ThreadId("t-1".into()));
     let reply = server.initialize().await;
     let listed = reply["result"]["instructions"].as_str().unwrap();

@@ -306,6 +306,7 @@ impl Server {
         }
         let params = SessionFinishParams {
             thread_id: self.thread_id.clone(),
+            scratch_repositories: args.scratch_repositories,
         };
         let report = self
             .answer_in_time::<SessionFinish>(params, FINISH_TIMEOUT)
@@ -555,6 +556,7 @@ struct FinishArgs {
     completed: Vec<CompletedArgs>,
     #[serde(default)]
     how_to_test: Vec<String>,
+    scratch_repositories: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -841,6 +843,7 @@ fn tools(has_phone: bool) -> Value {
                         "description": "What the owner reads on the card: one entry for each GitHub issue finished, and one without issue for other work.",
                     },
                     "how_to_test": {"type": "array", "items": {"type": "string"}, "minItems": 1, "description": "The steps for the owner to try it, and what they should see. When nothing changed that they could try, one line saying so."},
+                    "scratch_repositories": {"type": "string", "description": "Only when Feresa's answer asks for it, once you have checked that the repositories it tells of are leftovers of your own commands: the code it gave. It deletes them."},
                 },
                 "required": ["summary", "completed", "how_to_test"],
                 "additionalProperties": false,

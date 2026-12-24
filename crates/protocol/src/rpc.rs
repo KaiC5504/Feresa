@@ -350,6 +350,11 @@ pub struct SessionDeleteCheckParams {
 pub struct SessionFinishParams {
     /// The chat whose Claude asks; its own turn does not count as work still running.
     pub thread_id: ThreadId,
+    /// Lets the scratch repositories in the session's temp folder go with their unsaved work: the
+    /// code an earlier answer gave for them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub scratch_repositories: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]

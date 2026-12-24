@@ -50,8 +50,8 @@ fn git(folder: &Path, args: &[&str]) -> String {
 }
 
 /// A repository with one commit of `a.txt` and `gone.txt`, which ignores `out` and `.env`.
-fn project() -> (tempfile::TempDir, PathBuf) {
-    let dir = tempfile::tempdir().unwrap();
+fn project() -> (feresa_testing::TempDir, PathBuf) {
+    let dir = feresa_testing::tempdir().unwrap();
     let repo = dir.path().join("my app");
     std::fs::create_dir_all(repo.join("sub")).unwrap();
     let write = |name: &str, text: &str| std::fs::write(repo.join(name), text).unwrap();
@@ -1034,7 +1034,7 @@ async fn a_heavy_command_on_a_full_pc_goes_to_a_device_with_room() {
     for stays in ["git status", "cargo test # stays here"] {
         assert_eq!(agent.held(stays, &repo, None).await, None, "{stays}");
     }
-    let outside = tempfile::tempdir().unwrap();
+    let outside = feresa_testing::tempdir().unwrap();
     assert_eq!(agent.held(test, outside.path(), None).await, None);
     laptop_load.cpu.store(90, Ordering::SeqCst);
     assert_eq!(agent.held(test, &repo, None).await, None);

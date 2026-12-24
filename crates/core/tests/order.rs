@@ -157,8 +157,8 @@ fn ids(sessions: &[&Session]) -> Vec<SessionId> {
 
 #[tokio::test]
 async fn new_sessions_and_projects_come_first() {
-    let dir = tempfile::tempdir().unwrap();
-    let folders = tempfile::tempdir().unwrap();
+    let dir = feresa_testing::tempdir().unwrap();
+    let folders = feresa_testing::tempdir().unwrap();
     let running = start_in(dir.path()).await;
     let mut client = Client::connect(&running).await;
 
@@ -179,8 +179,8 @@ async fn new_sessions_and_projects_come_first() {
 
 #[tokio::test]
 async fn the_order_set_by_dragging_survives_a_restart() {
-    let dir = tempfile::tempdir().unwrap();
-    let folders = tempfile::tempdir().unwrap();
+    let dir = feresa_testing::tempdir().unwrap();
+    let folders = feresa_testing::tempdir().unwrap();
     let running = start_in(dir.path()).await;
     let mut window = Client::connect(&running).await;
     let mut other = Client::connect(&running).await;
@@ -261,8 +261,8 @@ async fn the_order_set_by_dragging_survives_a_restart() {
 /// only the sessions that moved are sent.
 #[tokio::test]
 async fn a_reorder_touches_only_the_sessions_that_moved() {
-    let dir = tempfile::tempdir().unwrap();
-    let folders = tempfile::tempdir().unwrap();
+    let dir = feresa_testing::tempdir().unwrap();
+    let folders = feresa_testing::tempdir().unwrap();
     let running = start_in(dir.path()).await;
     let mut window = Client::connect(&running).await;
     let mut other = Client::connect(&running).await;
@@ -345,8 +345,8 @@ impl Client {
 /// it among the pinned never moves it in its project, and unpinned it is back where it was.
 #[tokio::test]
 async fn the_pinned_keep_an_order_of_their_own() {
-    let dir = tempfile::tempdir().unwrap();
-    let folders = tempfile::tempdir().unwrap();
+    let dir = feresa_testing::tempdir().unwrap();
+    let folders = feresa_testing::tempdir().unwrap();
     let running = start_in(dir.path()).await;
     let mut window = Client::connect(&running).await;
     let mut other = Client::connect(&running).await;
@@ -403,8 +403,8 @@ async fn the_pinned_keep_an_order_of_their_own() {
 
 #[tokio::test]
 async fn a_folded_project_stays_folded_after_a_restart() {
-    let dir = tempfile::tempdir().unwrap();
-    let folders = tempfile::tempdir().unwrap();
+    let dir = feresa_testing::tempdir().unwrap();
+    let folders = feresa_testing::tempdir().unwrap();
     let running = start_in(dir.path()).await;
     let mut window = Client::connect(&running).await;
     let mut other = Client::connect(&running).await;
@@ -461,8 +461,8 @@ async fn a_folded_project_stays_folded_after_a_restart() {
 
 #[tokio::test]
 async fn a_reorder_names_each_id_once_and_skips_ids_that_are_gone() {
-    let dir = tempfile::tempdir().unwrap();
-    let folders = tempfile::tempdir().unwrap();
+    let dir = feresa_testing::tempdir().unwrap();
+    let folders = feresa_testing::tempdir().unwrap();
     let running = start_in(dir.path()).await;
     let mut client = Client::connect(&running).await;
 
@@ -521,7 +521,7 @@ fn schema_5_database(path: &PathBuf) {
 
 #[tokio::test]
 async fn migrations_keep_the_order_the_sidebar_showed() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = feresa_testing::tempdir().unwrap();
     let path = dir.path().join("feresa.db");
     schema_5_database(&path);
     Connection::open(&path)
@@ -585,7 +585,7 @@ async fn migrations_keep_the_order_the_sidebar_showed() {
 
 /// The threads of a project's three sessions, listed `c`, `b`, `a`.
 async fn three_chats(dir: &Path) -> (Store, [ThreadId; 3]) {
-    let folders = tempfile::tempdir().unwrap();
+    let folders = feresa_testing::tempdir().unwrap();
     let running = start_in(dir).await;
     let mut client = Client::connect(&running).await;
     let app = client.add_project(folders.path(), "app").await;
@@ -636,7 +636,7 @@ async fn unread(store: &Store, id: &ThreadId, unread: bool) -> ThreadChange {
 
 #[tokio::test]
 async fn a_session_goes_first_when_its_group_changes_and_only_then() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = feresa_testing::tempdir().unwrap();
     let (store, [a, b, _]) = three_chats(dir.path()).await;
     assert_eq!(titles(&store).await, ["c", "b", "a"]);
 
@@ -677,7 +677,7 @@ async fn a_session_goes_first_when_its_group_changes_and_only_then() {
 /// The agent goes idle for a moment before it starts on a queued message.
 #[tokio::test]
 async fn a_session_between_two_turns_keeps_its_place() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = feresa_testing::tempdir().unwrap();
     let (store, [a, b, _]) = three_chats(dir.path()).await;
     status(&store, &a, ThreadStatus::Running).await;
     status(&store, &b, ThreadStatus::Running).await;
@@ -701,7 +701,7 @@ async fn a_session_between_two_turns_keeps_its_place() {
 
 #[tokio::test]
 async fn background_agents_keep_a_session_active() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = feresa_testing::tempdir().unwrap();
     let (store, [a, b, _]) = three_chats(dir.path()).await;
     let background = async |id: &ThreadId, agents: u32| {
         let id = id.clone();

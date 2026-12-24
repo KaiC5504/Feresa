@@ -43,7 +43,7 @@ fn fixture_json(name: &str) -> Value {
 }
 
 struct TestCore {
-    dir: tempfile::TempDir,
+    dir: feresa_testing::TempDir,
     running: RunningCore,
     client: Client,
     gh: Arc<FakeGh>,
@@ -64,7 +64,7 @@ impl TestCore {
     }
 
     async fn start_with(gh: Arc<FakeGh>, setup: impl FnOnce(&mut CoreConfig)) -> Self {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = feresa_testing::tempdir().unwrap();
         let mut config = CoreConfig::new(dir.path().join("data"), true);
         config.gh = gh.clone();
         setup(&mut config);
@@ -272,7 +272,7 @@ struct Cloned {
 /// `origin.git` with `trunk`, the same-repository head of pull request 15178 and a fork's head of
 /// 15381 under `refs/pull`; and `app`, a clone of it.
 struct Repos {
-    dir: tempfile::TempDir,
+    dir: feresa_testing::TempDir,
     same_repo_head: String,
     fork_head: String,
 }
@@ -292,7 +292,7 @@ async fn repos() -> Arc<Repos> {
 
 impl Repos {
     async fn make() -> Repos {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = feresa_testing::tempdir().unwrap();
         // `git` writes a file beside the folder it runs in.
         let parent = &dir.path().join("repos");
         let origin = parent.join("origin.git");

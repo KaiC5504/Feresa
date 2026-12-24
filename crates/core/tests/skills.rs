@@ -100,7 +100,7 @@ impl SkillReviewer for Late {
 }
 
 struct Lab {
-    dir: tempfile::TempDir,
+    dir: feresa_testing::TempDir,
     core: RunningCore,
     lock: Arc<FakeLock>,
     client: Client,
@@ -114,7 +114,7 @@ impl Lab {
     }
 
     async fn with(reviewer: Arc<dyn SkillReviewer>) -> Lab {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = feresa_testing::tempdir().unwrap();
         let lock = Arc::new(FakeLock::default());
         let core = start_in(dir.path(), lock.clone(), reviewer).await;
         let path = dir.path().join("app").to_string_lossy().into_owned();

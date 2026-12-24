@@ -337,6 +337,8 @@ fn write_log(path: &Path, log: &Unwritten) {
             let _ = fs::remove_file(path);
         }
         Unwritten::All(bytes) => put_bytes(path, bytes),
+        // Opening the file would make one where a log turned off has just removed it.
+        Unwritten::More(bytes) if bytes.is_empty() => {}
         Unwritten::More(bytes) => {
             let file = fs::File::options().create(true).append(true).open(path);
             let _ = file.and_then(|mut file| file.write_all(bytes));

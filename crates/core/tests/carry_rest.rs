@@ -90,13 +90,13 @@ fn snapshot(folder: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
 
 /// Two devices with one project on both, and the folders a move uses.
 struct Devices {
-    _dir: tempfile::TempDir,
+    _dir: feresa_testing::TempDir,
     root: PathBuf,
 }
 
 impl Devices {
     fn new() -> Self {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = feresa_testing::tempdir().unwrap();
         let root = dunce::canonicalize(dir.path()).unwrap();
         let devices = Self { _dir: dir, root };
         let (pc, laptop) = (devices.pc(), devices.laptop());

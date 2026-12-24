@@ -83,8 +83,8 @@ fn ids(items: &[(String, i64)]) -> Vec<&str> {
 
 #[tokio::test]
 async fn a_migration_runs_only_after_the_database_is_backed_up() {
-    let data = tempfile::tempdir().unwrap();
-    let backups = tempfile::tempdir().unwrap();
+    let data = feresa_testing::tempdir().unwrap();
+    let backups = feresa_testing::tempdir().unwrap();
     let db_path = data.path().join("feresa.db");
     schema_4_database(&db_path);
 
@@ -113,7 +113,7 @@ async fn a_migration_runs_only_after_the_database_is_backed_up() {
 
 #[tokio::test]
 async fn a_database_opened_without_a_backup_folder_makes_no_backups() {
-    let data = tempfile::tempdir().unwrap();
+    let data = feresa_testing::tempdir().unwrap();
     let db_path = data.path().join("feresa.db");
     schema_4_database(&db_path);
     let store = Store::open(&db_path, None).unwrap();
@@ -124,8 +124,8 @@ async fn a_database_opened_without_a_backup_folder_makes_no_backups() {
 
 #[tokio::test]
 async fn an_unchanged_database_is_not_backed_up_again() {
-    let data = tempfile::tempdir().unwrap();
-    let backups = tempfile::tempdir().unwrap();
+    let data = feresa_testing::tempdir().unwrap();
+    let backups = feresa_testing::tempdir().unwrap();
     let store = Store::open(
         &data.path().join("feresa.db"),
         Some(backups.path().to_path_buf()),
@@ -149,8 +149,8 @@ async fn an_unchanged_database_is_not_backed_up_again() {
 
 #[tokio::test]
 async fn a_first_run_starts_empty_and_a_clean_stop_backs_up_what_changed() {
-    let data = tempfile::tempdir().unwrap();
-    let backups = tempfile::tempdir().unwrap();
+    let data = feresa_testing::tempdir().unwrap();
+    let backups = feresa_testing::tempdir().unwrap();
     let mut config = CoreConfig::new(data.path().to_path_buf(), true);
     config.backup_dir = Some(backups.path().to_path_buf());
     let running = start(config, base_router()).await.unwrap();

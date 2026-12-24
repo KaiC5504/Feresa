@@ -818,13 +818,16 @@ async fn a_pc_too_old_for_a_log_is_asked_once() {
 #[tokio::test]
 async fn a_log_turned_off_is_gone() {
     let (dir, pc, key) = (tempdir().unwrap(), Pc::new().await, new_key());
+    let file = dir.path().join("log.jsonl");
     {
         let phone = TestPhone::paired(dir.path(), &key, &pc).await;
         note(&phone, "one");
+        until("it is on disk", || file.exists()).await;
         phone.keep_log(false, "1".into());
+        until("it is gone", || !file.exists()).await;
         note(&phone, "two");
     }
-    assert!(!dir.path().join("log.jsonl").exists());
+    assert!(!file.exists());
     let phone = TestPhone::new(dir.path(), &key);
     note(&phone, "three");
     soon(phone.connect()).await;

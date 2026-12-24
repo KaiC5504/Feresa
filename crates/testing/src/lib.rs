@@ -1,7 +1,12 @@
-//! How a test waits. A time that is long enough on one machine is too short on a busier one, so
-//! tests wait for the state they need; `tools/ci/waits.mjs` refuses a plain `sleep` in them.
+//! How a test waits, and temp folders for it. A time that is long enough on one machine is too
+//! short on a busier one, so tests wait for the state they need; `tools/ci/waits.mjs` refuses a
+//! plain `sleep` in them.
+
+mod folders;
 
 use std::time::{Duration, Instant};
+
+pub use folders::{TempDir, delete_at_exit, tempdir};
 
 /// Only a test that fails waits this long.
 const LIMIT: Duration = Duration::from_secs(120);

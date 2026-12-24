@@ -200,7 +200,7 @@ fn asked(project: &Project, draft: &IssueDraft) -> Asked {
 
 #[tokio::test]
 async fn drafts_survive_a_reopen() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = feresa_testing::tempdir().unwrap();
     let running = start_in(dir.path()).await;
     let (_, thread) = seed(&running.core, "app").await;
     let mut client = Client::connect(&running).await;
@@ -225,7 +225,7 @@ async fn drafts_survive_a_reopen() {
 
 #[tokio::test]
 async fn update_changes_only_given_fields() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = feresa_testing::tempdir().unwrap();
     let running = start_in(dir.path()).await;
     let (_, thread) = seed(&running.core, "app").await;
     let mut client = Client::connect(&running).await;
@@ -284,7 +284,7 @@ async fn update_changes_only_given_fields() {
 
 #[tokio::test]
 async fn post_issue_posts_the_edited_version() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = feresa_testing::tempdir().unwrap();
     let running = start_in(dir.path()).await;
     let (project, thread) = seed(&running.core, "app").await;
     let mut client = Client::connect(&running).await;
@@ -341,7 +341,7 @@ async fn post_issue_posts_the_edited_version() {
 
 #[tokio::test]
 async fn post_twice_is_conflict() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = feresa_testing::tempdir().unwrap();
     let running = start_in(dir.path()).await;
     let (_, thread) = seed(&running.core, "app").await;
     let made = drafts::create(&running.core, new_draft(&thread, "Once"))
@@ -380,7 +380,7 @@ async fn post_twice_is_conflict() {
 
 #[tokio::test]
 async fn discard_then_post_is_conflict() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = feresa_testing::tempdir().unwrap();
     let running = start_in(dir.path()).await;
     let (_, thread) = seed(&running.core, "app").await;
     let mut client = Client::connect(&running).await;
@@ -429,7 +429,7 @@ async fn discard_then_post_is_conflict() {
 /// what the card shows and nothing is posted twice.
 #[tokio::test]
 async fn a_draft_being_posted_cannot_change() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = feresa_testing::tempdir().unwrap();
     let running = start_in(dir.path()).await;
     let (_, thread) = seed(&running.core, "app").await;
     let made = drafts::create(&running.core, new_draft(&thread, "Slow"))
@@ -483,7 +483,7 @@ async fn a_draft_being_posted_cannot_change() {
 
 #[tokio::test]
 async fn a_failed_post_leaves_the_draft() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = feresa_testing::tempdir().unwrap();
     let running = start_in(dir.path()).await;
     let (_, thread) = seed(&running.core, "app").await;
     let made = drafts::create(&running.core, new_draft(&thread, "Try again"))
@@ -513,7 +513,7 @@ async fn a_failed_post_leaves_the_draft() {
 
 #[tokio::test]
 async fn list_has_open_drafts_oldest_first() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = feresa_testing::tempdir().unwrap();
     let running = start_in(dir.path()).await;
     let (project, thread) = seed(&running.core, "app").await;
     let (_, elsewhere) = seed(&running.core, "other").await;
@@ -550,7 +550,7 @@ async fn list_has_open_drafts_oldest_first() {
 
 #[tokio::test]
 async fn draft_belongs_to_the_threads_project() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = feresa_testing::tempdir().unwrap();
     let running = start_in(dir.path()).await;
     seed(&running.core, "app").await;
     let (project, thread) = seed(&running.core, "other").await;
