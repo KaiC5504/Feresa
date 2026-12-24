@@ -1,0 +1,11 @@
+{
+  "event": "simulator.asked",
+  "data": {
+    "id": 5,
+    "thread_id": "t1",
+    "session_id": "s1",
+    "task": {
+      "tool": "look"
+    }
+  }
+}

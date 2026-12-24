@@ -1,0 +1,19 @@
+{
+  "method": "simulator.use",
+  "params": {
+    "thread_id": "t1",
+    "task": {
+      "tool": "act",
+      "action": "swipe",
+      "at": "200,700",
+      "to": "200,300"
+    }
+  },
+  "result": {
+    "text": "Swiped.",
+    "image": {
+      "media_type": "image/jpeg",
+      "data_base64": "/9j/"
+    }
+  }
+}

@@ -2,7 +2,7 @@ import { batch, createEffect, createMemo, createSignal, lazy, Match, on, onClean
 import "./App.css";
 import { createBrowsing } from "./browser/browsing";
 import { createClaudePages } from "./browser/claude";
-import { ClaudePreview } from "./browser/ClaudePreview";
+import { ClaudePreview, SimulatorPreview } from "./browser/ClaudePreview";
 import { editAddress, PagePicture, PageTab } from "./browser/PageTab";
 import { createPages, pageKey } from "./browser/pages";
 import { BrowserQuestions } from "./browser/Questions";
@@ -65,6 +65,7 @@ import { SessionMarks } from "./shell/SessionMarks";
 import { type TabStatus, TabStrip } from "./shell/TabStrip";
 import { TitleBar } from "./shell/TitleBar";
 import type { SimulatorShell } from "./simulator/shell";
+import { createClaudeSimulators } from "./simulator/claude";
 import { createSimulators } from "./simulator/simulators";
 import { SimulatorTab } from "./simulator/SimulatorTab";
 import { createAppState, type DeleteOptions, holdSends, messageOf, StartFailed, type TabRef } from "./state/app";
@@ -162,6 +163,7 @@ export function App(props: {
   const browsing = props.browser && createBrowsing(props.browser, chatConnection, state, pages, notice);
   const claudePages = props.browser && createClaudePages(props.browser, conn, state, pages, notice.attempt);
   const simulators = props.simulators && createSimulators(props.simulators, state);
+  const claudeSimulators = simulators && createClaudeSimulators(conn, state, simulators, notice.attempt);
   const restored = createRestoredNotice(() => hello?.());
   const newChat = createNewChat(state, notice.attempt);
   const newTerminal = createNewTerminal(state, notice.attempt);
@@ -458,7 +460,7 @@ export function App(props: {
     return state.frontTab()?.kind !== "chat" || chatStore()?.phase() === "ready" || chatStore()?.phase() === "failed";
   };
   const going = createMemo(() => movesUnderWay(devices.underWay(), state.sessions()));
-  const simulatorsStop = () => (simulators?.holding() ?? []).map(({ title }) => `The simulator “${title}” shuts down.`);
+  const simulatorsStop = () => (simulators?.holding() ?? []).filter(({ udid }) => !claudeSimulators?.isUsedByCommand(udid)).map(({ title }) => `The simulator “${title}” shuts down.`);
   const updateLoses = () => [...pages.holding(), ...(simulators?.holding() ?? [])];
   const updater =
     props.updates === undefined
@@ -553,7 +555,7 @@ export function App(props: {
         label: tabLabel(tab),
         status: thread === undefined ? undefined : threadTabStatus(thread),
         unread: thread !== undefined && state.unreadChat(thread.id),
-        claude: thread?.agent === "claude" || (tab.kind === "page" && claudePages?.workIn(tab.id)?.over === false),
+        claude: thread?.agent === "claude" || (tab.kind === "page" && claudePages?.workIn(tab.id)?.over === false) || (tab.kind === "simulator" && claudeSimulators?.atWork(tab.id)?.work.over === false),
         ...(thread === undefined ? {} : { device }),
         page: tab.kind === "page" ? { icon: pages.of(tab.id)?.icon } : undefined,
         icon: tab.kind === "simulator" ? "phone" as const : undefined,
@@ -1038,6 +1040,7 @@ export function App(props: {
                               project={state.projects().find((p) => p.id === session?.project_id)?.name}
                               simulators={simulators}
                               browsing={browsing}
+                              claude={claudeSimulators}
                               attempt={notice.attempt}
                             />
                           ) : undefined;
@@ -1103,6 +1106,11 @@ export function App(props: {
                     <Show when={claudePages}>
                       {(claude) => (
                         <ClaudePreview claude={claude()} pages={pages} onOpen={(id) => state.selectTab({ kind: "page", id })} />
+                      )}
+                    </Show>
+                    <Show when={claudeSimulators}>
+                      {(claude) => (
+                        <SimulatorPreview claude={claude()} onOpen={(id) => state.selectTab({ kind: "simulator", id })} />
                       )}
                     </Show>
                     <Show when={chatStore()} keyed>

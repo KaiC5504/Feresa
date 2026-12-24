@@ -13,15 +13,16 @@ use crate::{
     GithubImageParams, GithubIssue, GithubItemParams, GithubLink, GithubListParams, GithubMeta,
     GithubPage, GithubPrPreviewParams, GithubProjectParams, GithubPull, GithubPullChecks,
     GithubSetStateParams, GithubStatus, GithubSummary, GithubSummaryParams, GithubWriteIssueParams,
-    GithubWriteIssueStopParams, IssueDraft, Item, ItemId, Load, MadeSize, Move, MoveCheck,
-    PageAnswer, PageSuggestion, PageVisit, PhoneLogPage, PhoneLogParams, PhoneRemoveParams,
-    PhoneSetPushKeyParams, PhoneStatus, PrPreview, ProgramStopParams, ProgramStopped, Programs,
-    ProgramsListParams, ProgramsWatchParams, Project, ProjectId, Session, SessionId,
-    SessionMoveCancelParams, SessionMoveCheckParams, SessionMoveParams, SessionTakeParams,
-    SkillApproveParams, SkillFileParams, SkillFileShown, SkillIdParams, SkillProposal,
-    SkillProposeParams, SlashCommand, Terminal, TerminalAttach, TerminalId, TerminalOutput,
-    TerminalRemoved, Thread, ThreadAlert, ThreadEvent, ThreadId, ThreadMeta, WorkThrough,
-    WorkThroughChanged, WorkThroughParams, WorkThroughStartParams, WrittenIssue,
+    GithubWriteIssueStopParams, IssueDraft, Item, ItemId, Load, MacCommands, MadeSize, Move,
+    MoveCheck, PageAnswer, PageSuggestion, PageVisit, PhoneLogPage, PhoneLogParams,
+    PhoneRemoveParams, PhoneSetPushKeyParams, PhoneStatus, PrPreview, ProgramStopParams,
+    ProgramStopped, Programs, ProgramsListParams, ProgramsWatchParams, Project, ProjectId, Session,
+    SessionId, SessionMoveCancelParams, SessionMoveCheckParams, SessionMoveParams,
+    SessionTakeParams, SimulatorAsked, SimulatorUseParams, SkillApproveParams, SkillFileParams,
+    SkillFileShown, SkillIdParams, SkillProposal, SkillProposeParams, SlashCommand, Terminal,
+    TerminalAttach, TerminalId, TerminalOutput, TerminalRemoved, Thread, ThreadAlert, ThreadEvent,
+    ThreadId, ThreadMeta, WorkThrough, WorkThroughChanged, WorkThroughParams,
+    WorkThroughStartParams, WrittenIssue,
 };
 
 pub trait Method {
@@ -919,6 +920,8 @@ methods! {
     BrowserUse = "browser.use": BrowserUseParams => PageAnswer;
     /// An answer nobody waits for any more is dropped.
     BrowserAnswer = "browser.answer": BrowserAnswerParams => Empty;
+    /// As `browser.use`, for the iOS simulator; the window answers with `browser.answer` too.
+    SimulatorUse = "simulator.use": SimulatorUseParams => PageAnswer;
     PhoneStatusGet = "phone.status": Empty => PhoneStatus;
     /// Shows a new code for one phone, in place of any before it.
     PhonePairStart = "phone.pair_start": Empty => PhoneStatus;
@@ -991,4 +994,8 @@ events! {
     OnPrograms = "programs.changed": ChatPrograms;
     /// Only to the last connection that sent `browser.serve`, which owes a `browser.answer`.
     OnBrowserAsked = "browser.asked": BrowserAsked;
+    /// As `browser.asked`.
+    OnSimulatorAsked = "simulator.asked": SimulatorAsked;
+    /// All there are now, to the last connection that sent `browser.serve`.
+    OnMacCommands = "mac.commands": MacCommands;
 }

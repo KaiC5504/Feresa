@@ -44,6 +44,8 @@ fi
 xcrun simctl bootstatus __UDID__ > /dev/null
 "$program" __UDID__ __LONGEST__
 code=$?
+# A command still works with it, and nobody is left to shut it down after that.
+[ $code = 4 ] && rm -f "$mine" && exit 0
 if [ "$(cat "$mine" 2>/dev/null)" = __TOKEN__ ] || { [ $code = 3 ] && [ ! -e "$mine" ]; }; then
   rm -f "$mine"
   xcrun simctl shutdown __UDID__ > /dev/null 2>&1

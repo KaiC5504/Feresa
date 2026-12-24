@@ -181,6 +181,9 @@ export function createTabMemory() {
         simulator: entry.simulator || tab.kind === "simulator" || undefined,
       }));
     },
+    addSimulator(sessionId: string) {
+      remember(sessionId, (entry) => ({ ...entry, simulator: true }));
+    },
     /** `front` takes the front; `before` is the tab just before `tab` in the strip. */
     hide(sessionId: string, tab: TabRef, front: TabRef | undefined, before: TabRef | undefined) {
       const key = tabKey(tab);

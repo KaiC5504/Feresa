@@ -6,6 +6,11 @@
   min-height: 0;
 }
 
+/* Beside the phone, not over it. */
+.sim-stage > .page-notes {
+  width: min(360px, calc(100% - 28px));
+}
+
 .sim-stage {
   --rail-w: 42px;
   --gap: 26px;

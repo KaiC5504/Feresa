@@ -80,13 +80,16 @@ function createShellSimulators(bridge: Bridge): SimulatorShell {
   const command = commandsOf(bridge);
   return {
     list: () => command("simulator_list"),
-    show: (udid) => command("simulator_show", { udid }),
-    rest: (udid) => command("simulator_rest", { udid }),
+    show: (udid, claude) => command("simulator_show", { udid, claude }),
+    rest: (udid, claude) => command("simulator_rest", { udid, claude }),
+    watch: (ports) => command("simulator_watch", { ports }),
+    copy: (udid, text) => command("simulator_copy", { udid, text }),
     leave: (udid) => command("simulator_leave", { udid }),
     shut: (udid) => command("simulator_shut", { udid }),
     order: (udid, order) => command("simulator_order", { udid, order }),
     save: (udid, name) => command("simulator_save", { udid, name }),
     onState: (handler) => bridge.listen("feresa://simulator/state", handler),
+    onUsed: (handler) => bridge.listen("feresa://simulator/used", handler),
     onPart: (handler) => bridge.listen("feresa://simulator/part", handler),
   };
 }
