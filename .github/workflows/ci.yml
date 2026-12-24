@@ -90,6 +90,9 @@ jobs:
         wait-all:
       - name: Rust tests
         shell: cmd
+        env:
+          # Some tests open windows, which must not show on a PC somebody works at.
+          FERESA_TEST_WINDOWS: 1
         run: node tools/ci/sources.mjs restore && node tools/ci/rust-tests.mjs ${{ matrix.rust-shards }}
 
   # Which tests a pull request adds or edits, or a push straight to main. A merge brings none that
@@ -149,6 +152,7 @@ jobs:
         shell: cmd
         env:
           REPEAT: ${{ matrix.tests }}
+          FERESA_TEST_WINDOWS: 1
         run: node tools/ci/sources.mjs restore && node tools/ci/rust-tests.mjs ${{ matrix.shard }} --repeat
 
   lint:
