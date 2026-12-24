@@ -163,6 +163,8 @@ pub struct CoreConfig {
     pub session_temps: PathBuf,
     /// Asked where `/tmp` is; `None` is the installed Git's.
     pub git_bash: Option<PathBuf>,
+    /// How long counting a folder's size may take while someone waits for it.
+    pub size_timeout: Duration,
 }
 
 impl CoreConfig {
@@ -220,6 +222,7 @@ impl CoreConfig {
             load_source: None,
             session_temps,
             git_bash: None,
+            size_timeout: made::SIZE_TIMEOUT,
         }
     }
 

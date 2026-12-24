@@ -89,6 +89,25 @@ describe("the strip that sets Claude to work through the issues", () => {
     expect(callsOf(page.conn, "work_through.start")).toEqual([{ project_id: PROJECT, issues: [8], at_once: 1 }]);
   });
 
+  it("highlights the label and the number just picked, and only those", async () => {
+    const page = await show();
+    await page.press("Set up");
+    const highlighted = (group: string) =>
+      within(page.strip().getByRole("group", { name: group }))
+        .getAllByRole("button")
+        .filter((chip) => chip.getAttribute("aria-pressed") === "true")
+        .map((chip) => chip.textContent);
+    expect(highlighted("Work on")).toEqual(["All issues"]);
+    for (const label of ["bug", "ui", "All issues"]) {
+      await page.press(label);
+      expect.soft(highlighted("Work on")).toEqual([label]);
+    }
+    for (const count of ["2", "3", "1"]) {
+      await page.press(count);
+      expect.soft(highlighted("At once")).toEqual([count]);
+    }
+  });
+
   it("says what is worked on, what needs the owner and why nothing starts", async () => {
     const page = await show([
       work(

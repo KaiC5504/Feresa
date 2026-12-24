@@ -267,8 +267,8 @@ function SetUp(props: {
   const ticked = (number: number) => !picks().unticked.includes(number);
   const chosen = () => shown().filter((issue) => ticked(issue.number));
 
-  const chip = (on: boolean, press: () => void, words: JSX.Element) => (
-    <button type="button" class="work-chip" aria-pressed={on} onClick={press}>
+  const chip = (on: () => boolean, press: () => void, words: JSX.Element) => (
+    <button type="button" class="work-chip" aria-pressed={on()} onClick={press}>
       {words}
     </button>
   );
@@ -294,11 +294,11 @@ function SetUp(props: {
         <div class="work-part work-options">
           <span class="work-dim">Work on</span>
           <div class="work-chips" role="group" aria-label="Work on">
-            {chip(label() === undefined, () => pick({ label: undefined }), "All issues")}
+            {chip(() => label() === undefined, () => pick({ label: undefined }), "All issues")}
             <For each={labels()}>
               {(one) =>
                 chip(
-                  label() === one.name,
+                  () => label() === one.name,
                   () => pick({ label: one.name }),
                   <>
                     <i style={{ background: labelColor(one.color) }} />
@@ -310,7 +310,7 @@ function SetUp(props: {
           </div>
           <span class="work-dim">At once</span>
           <div class="work-chips" role="group" aria-label="At once">
-            <For each={AT_ONCE}>{(count) => chip(picks().atOnce === count, () => pick({ atOnce: count }), count)}</For>
+            <For each={AT_ONCE}>{(count) => chip(() => picks().atOnce === count, () => pick({ atOnce: count }), count)}</For>
           </div>
         </div>
         <ul class="work-list work-choose" aria-label="Issues to work on, in this order">

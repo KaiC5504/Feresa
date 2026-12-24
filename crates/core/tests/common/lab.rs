@@ -204,6 +204,8 @@ async fn run(
     config
         .drivers
         .register(std::sync::Arc::new(ScriptedDriver(starts_tx)));
+    // A runner's disk can stand still for longer than the owner would wait.
+    config.size_timeout = TIMEOUT;
     set_up(&mut config);
     (start(config, base_router()).await.unwrap(), starts)
 }

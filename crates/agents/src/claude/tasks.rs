@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use feresa_protocol::{BackgroundTask, ItemId, TaskEnd, TaskKind, TaskOutcome};
 use serde_json::Value;
 
-use super::wire::{LiveTask, TaskLine};
+use super::wire::{BackgroundTasksLine, LiveTask, TaskLine};
 
 /// How long an ended task stays in the list, long enough for the window to show it leaving.
 const KEEP_ENDED_MS: i64 = 10_000;
@@ -100,15 +100,18 @@ impl Tasks {
         }
     }
 
-    /// Takes a new live set in place of the last one.
-    pub fn live(&mut self, list: &mut Vec<BackgroundTask>, tasks: Vec<LiveTask>, at_ms: i64) {
+    /// Takes a new live set in place of the last one. An agent that waits for a command of its
+    /// own is out of the set until that wakes it, but has not ended.
+    pub fn live(&mut self, list: &mut Vec<BackgroundTask>, line: BackgroundTasksLine, at_ms: i64) {
         self.seen = true;
-        let tasks: Vec<LiveTask> = tasks
+        let waiting = line.waiting_task_ids;
+        let tasks: Vec<LiveTask> = line
+            .tasks
             .into_iter()
             .filter(|t| !t.ambient && !t.task_id.is_empty())
             .collect();
         for task in list.iter_mut().filter(|t| t.ended.is_none()) {
-            if !tasks.iter().any(|t| t.task_id == task.id) {
+            if !tasks.iter().any(|t| t.task_id == task.id) && !waiting.contains(&task.id) {
                 let outcome = self.outcomes.remove(&task.id).unwrap_or(TaskOutcome::Done);
                 task.ended = Some(TaskEnd { outcome, at_ms });
                 self.started.remove(&task.id);
