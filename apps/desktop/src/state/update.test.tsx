@@ -221,7 +221,7 @@ describe("update", () => {
   it("no_notice_without_a_staged_build_and_the_old_programs_go_once_connected", async () => {
     const { view, steps } = show(null);
     await settle();
-    expect(view.queryByText("Update ready")).toBeNull();
+    expect(view.queryByRole("button", { name: "Update" })).toBeNull();
     expect(steps).toEqual(["settled"]);
   });
 
@@ -236,7 +236,7 @@ describe("update", () => {
   it("a_window_only_update_puts_itself_in_once_the_window_is_left_alone", async () => {
     const { view, steps } = show(windowOnly);
     await settle();
-    expect(view.queryByText("Update ready")).toBeNull();
+    expect(view.queryByRole("button", { name: "Update" })).toBeNull();
 
     await vi.advanceTimersByTimeAsync(3_000);
     window.dispatchEvent(new KeyboardEvent("keydown", { key: "a" }));
@@ -360,12 +360,11 @@ describe("update", () => {
     expect(takeHandover(2_000)).toEqual({ sidebarHidden: true, startIn: "p1", nothingStopped: false, handedOver: false });
   });
 
-  it("an_update_with_the_core_waits_for_the_owner_and_says_chats_restart", async () => {
+  it("an_update_with_the_core_waits_for_the_owner", async () => {
     const { view, steps, trayAsks } = show(withCore);
     await vi.advanceTimersByTimeAsync(10_000);
     const notice = within(view.getByRole("status"));
-    notice.getByText("Update ready");
-    notice.getByText("Running chats restart and pick up again.");
+    notice.getByRole("button", { name: "Update" });
     expect(steps).toEqual(["settled"]);
 
     trayAsks();
@@ -416,8 +415,7 @@ describe("update", () => {
     const { view, steps } = show(seamless);
     await vi.advanceTimersByTimeAsync(10_000);
     const notice = within(view.getByRole("status"));
-    notice.getByText("Update ready");
-    expect(notice.queryByText("Running chats restart and pick up again.")).toBeNull();
+    notice.getByRole("button", { name: "Update" });
     expect(steps).toEqual(["settled"]);
 
     fireEvent.click(notice.getByRole("button", { name: "Update" }));
@@ -457,7 +455,7 @@ describe("update", () => {
 
     const waiting = within(view.getByRole("status"));
     waiting.getByText("Update waits until nothing is running");
-    expect(view.queryByText("Update ready")).toBeNull();
+    expect(view.queryByRole("button", { name: "Update" })).toBeNull();
     await vi.advanceTimersByTimeAsync(10_000);
     expect(steps).toEqual(["settled"]);
 
@@ -590,7 +588,7 @@ describe("an update with pages open", () => {
     vi.mocked(document.hasFocus).mockReturnValue(false);
     await vi.advanceTimersByTimeAsync(5 * MINUTE);
     expect(steps).toEqual(["settled"]);
-    expect(view.queryByText("Update ready")).toBeNull();
+    expect(view.queryByRole("button", { name: "Update" })).toBeNull();
 
     // A new page has nothing yet, and is in front all the same.
     fireEvent.click(view.getByRole("button", { name: "New tab" }));
@@ -691,9 +689,9 @@ describe("an update with pages open", () => {
     await vi.advanceTimersByTimeAsync(3_000);
     goTo("Page b");
     await vi.advanceTimersByTimeAsync(MINUTE);
-    expect(view.queryByText("Update ready")).toBeNull();
+    expect(view.queryByRole("button", { name: "Update" })).toBeNull();
     await vi.advanceTimersByTimeAsync(MINUTE);
-    updateBar().getByText("Update ready");
+    updateBar().getByRole("button", { name: "Update" });
     expect(steps).toEqual(["settled"]);
 
     // Nothing is lost by it, so the button asks nothing.
@@ -707,9 +705,9 @@ describe("an update with pages open", () => {
   it("update_ready_goes_again_when_no_page_holds_it_and_it_puts_itself_in", async () => {
     const { steps, view, goTo } = await showPages("Page a", windowOnly);
     await vi.advanceTimersByTimeAsync(11 * MINUTE);
-    view.getByText("Update ready");
+    view.getByRole("button", { name: "Update" });
     goTo("Chat");
-    expect(view.queryByText("Update ready")).toBeNull();
+    expect(view.queryByRole("button", { name: "Update" })).toBeNull();
     await vi.advanceTimersByTimeAsync(500);
     expect(steps).toEqual(WENT_IN);
   });
@@ -974,7 +972,7 @@ describe("an update with pages open", () => {
     await settle();
     stage({ ...withCore, built_ms: 2 });
     await vi.advanceTimersByTimeAsync(1_000);
-    updateBar().getByText("Update ready");
+    updateBar().getByRole("button", { name: "Update" });
     browser.emit.state(pageState("a"));
     await vi.advanceTimersByTimeAsync(MINUTE);
     expect(steps).toEqual(["settled"]);
@@ -1037,7 +1035,7 @@ describe("an update with pages open", () => {
     await vi.advanceTimersByTimeAsync(MINUTE);
     expect(steps).toEqual(["settled", "swap window", "undo"]);
     expect(view.queryByRole("alert")).toBeNull();
-    expect(view.queryByText("Update ready")).toBeNull();
+    expect(view.queryByRole("button", { name: "Update" })).toBeNull();
 
     updates.swapUpdate = swap;
     goTo("Chat");
@@ -1080,7 +1078,7 @@ describe("an update with pages open", () => {
     const { view, steps, work } = show(sent);
     await vi.advanceTimersByTimeAsync(20_000);
     expect(steps).toEqual(["settled"]);
-    expect(view.queryByText("Update ready")).toBeNull();
+    expect(view.queryByRole("button", { name: "Update" })).toBeNull();
 
     // The other session has a terminal open, which the helper keeps.
     work.agents = 0;
@@ -1142,7 +1140,7 @@ describe("an update with pages open", () => {
     await vi.advanceTimersByTimeAsync(60_000);
     expect(failing).toHaveBeenCalledTimes(1);
     expect(view.queryByRole("alert")).toBeNull();
-    view.getByText("Update ready");
+    view.getByRole("button", { name: "Update" });
     await vi.advanceTimersByTimeAsync(10 * 60_000);
     expect(failing).toHaveBeenCalledTimes(2);
 
@@ -1226,7 +1224,7 @@ describe("an update with pages open", () => {
     };
     await vi.advanceTimersByTimeAsync(2_000);
     within(full.view.getByRole("alert")).getByText("Feresa could not update. The data could not be backed up.");
-    within(full.view.getByRole("status")).getByText("Update ready");
+    within(full.view.getByRole("status")).getByRole("button", { name: "Update" });
   });
 
   it("an_agent_or_a_terminal_started_during_the_swap_calls_a_restart_off", async () => {
@@ -1326,9 +1324,9 @@ describe("an update with pages open", () => {
     const { steps, view, conn } = await leftUntilQuiet("Page a");
     await vi.advanceTimersByTimeAsync(9 * MINUTE);
     view.getByText("Update waits until nothing is running");
-    expect(view.queryByText("Update ready")).toBeNull();
+    expect(view.queryByRole("button", { name: "Update" })).toBeNull();
     await vi.advanceTimersByTimeAsync(MINUTE + 2_000);
-    view.getByText("Update ready");
+    view.getByRole("button", { name: "Update" });
     expect(view.queryByText("Update waits until nothing is running")).toBeNull();
 
     // With an agent at work again it is not the page alone.

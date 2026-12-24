@@ -85,8 +85,9 @@ export function createPillPlace() {
         window.addEventListener("pointermove", onMove);
         drag = { pill, pointer: event.pointerId, atX: event.clientX - left, atY: event.clientY - top, fromX: event.clientX, fromY: event.clientY };
       },
-      onDblClick(event: MouseEvent) {
-        if ((event.target as Element).closest("button") !== null) return;
+      onContextMenu(event: MouseEvent) {
+        event.preventDefault();
+        if (held()) return;
         setPlace(undefined);
         remember(undefined);
       },

@@ -174,7 +174,7 @@ export default async function check(says) {
       const signing = await popup();
       const core = coreFile(app.layout).pid;
       stage(another("two", `globalThis.interfaceIs = "two";`, true), true);
-      await page.getByRole("status").getByText("Update ready").waitFor({ timeout: 20_000 });
+      await page.getByRole("status").getByRole("button", { name: "Update", exact: true }).waitFor({ timeout: 20_000 });
       await page.getByRole("status").getByRole("button", { name: "Update" }).click();
       await swapsTo("two");
       if (!(await look()).from.endsWith("/styles-two.css")) fail("the new interface has the styles of the one before");
@@ -208,7 +208,7 @@ export default async function check(says) {
       says("an interface that does not start gives its place back to the one before, with every page as it is");
 
       stage(another("four", `globalThis.interfaceIs = "four";`), true, true);
-      await page.getByRole("status").getByText("Update ready").waitFor({ timeout: 90_000 });
+      await page.getByRole("status").getByRole("button", { name: "Update", exact: true }).waitFor({ timeout: 90_000 });
       await page.getByRole("status").getByRole("button", { name: "Update" }).click();
       await page.getByText("Feresa went back to the version before", { exact: false }).waitFor({ timeout: 60_000 });
       await isSame();

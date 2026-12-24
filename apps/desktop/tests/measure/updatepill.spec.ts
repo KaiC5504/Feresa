@@ -67,7 +67,7 @@ describe.each([1, 1.5])("the update pill at display scale %s", (scale) => {
   it("floats over a chat, which keeps its place and its presses", async () => {
     const before = await boxOf(page, ".app-float + *");
     await stage(page, false);
-    await page.getByText("Update ready").waitFor();
+    await page.getByRole("button", { name: "Update", exact: true }).waitFor();
     await shot("ready");
     expect(await boxOf(page, ".app-float + *")).toEqual(before);
     expect(await reached(page)).toEqual(THROUGH);
@@ -184,7 +184,7 @@ describe.each([1, 1.5])("the update pill at display scale %s", (scale) => {
     expect((await inside()).right).toBe(8);
     await page.setViewportSize({ width: 1440, height: 900 });
 
-    await page.locator(".app-update > span").dblclick();
+    await page.locator(".app-update > span").click({ button: "right" });
     expect((await inside()).right).toBeGreaterThan(100);
     await unstage(page);
   });

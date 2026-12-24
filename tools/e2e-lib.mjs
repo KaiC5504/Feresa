@@ -342,7 +342,7 @@ export async function attach(layout, ready = "Add a project to start", since = u
 
 /** Waits for the shell's minute check to see the staged build, then clicks Update; returns when it clicked. */
 export async function clickUpdate(page) {
-  await page.getByRole("status").getByText("Update ready").waitFor({ timeout: 90_000 });
+  await page.getByRole("status").getByRole("button", { name: "Update", exact: true }).waitFor({ timeout: 90_000 });
   const at = Date.now();
   await page.getByRole("status").getByRole("button", { name: "Update" }).click();
   return at;

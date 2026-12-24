@@ -28,6 +28,12 @@
   user-select: none;
 }
 
+/* A button alone is the pill itself. */
+.app-update:has(> .btn:only-child) {
+  padding: 0;
+  border: 0;
+}
+
 .app-update > span {
   overflow: hidden;
   text-overflow: ellipsis;

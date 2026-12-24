@@ -327,7 +327,7 @@ async function updateRun(built) {
   const run = await setUp(built, { update: true });
   try {
     // The banner first: the turn must still run when Update is clicked.
-    await run.page.getByRole("status").getByText("Update ready").waitFor({ timeout: 90_000 });
+    await run.page.getByRole("status").getByRole("button", { name: "Update", exact: true }).waitFor({ timeout: 90_000 });
     await startWork(run);
     const before = { core: run.corePid, ...helperTree(run.layout) };
     if (before.claude.length !== 1 || before.shells.length !== 1) fail(`the helper runs ${JSON.stringify(before)}`);

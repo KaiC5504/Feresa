@@ -45,7 +45,7 @@ export function UpdatePill(props: { at: PillPlace; children: JSX.Element }) {
           class="banner app-update"
           classList={{ "is-held": props.at.held() }}
           role="status"
-          title="Drag to move, double-click to put back"
+          title="Drag to move, right-click to put back"
           ref={(pill) => pill.addEventListener("click", props.at.takesClick, true)}
           {...props.at.handlers}
         >

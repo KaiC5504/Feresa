@@ -59,7 +59,7 @@ export default async function noblink(says) {
         join(updateDir, "manifest.json"),
         JSON.stringify({ app_version, protocol_version: Number(protocol), schema_version: Number(schema), built_ms: Date.now(), ...stamps, helper_protocol: [Number(least), Number(most)], window: "after" }),
       );
-      await page.getByRole("status").getByText("Update ready").waitFor({ timeout: 90_000 });
+      await page.getByRole("status").getByRole("button", { name: "Update", exact: true }).waitFor({ timeout: 90_000 });
       const end = await onScreen(scratch, TOP - 100);
       await sleep(300);
       const clicked = await clickUpdate(page);

@@ -1139,10 +1139,6 @@ export function App(props: {
                       <Button kind="primary" onClick={() => void askToUpdate()}>Update now</Button>
                     </Match>
                     <Match when={true}>
-                      <span>Update ready</span>
-                      <Show when={updater!.ready()?.with_core && !updater!.ready()?.seamless}>
-                        <span class="banner-reason">Running chats restart and pick up again.</span>
-                      </Show>
                       <Button kind="primary" onClick={() => void askToUpdate()}>Update</Button>
                     </Match>
                   </Switch>
