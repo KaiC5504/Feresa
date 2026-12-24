@@ -42,12 +42,19 @@ use crate::store::now_ms;
 
 /// How this server names itself to the core.
 pub(crate) const HELLO_CLIENT: &str = "feresa-mcp";
+/// Which tool to use when. Claude Code keeps this and `RULES` as a conversation first got them until
+/// it is compacted, so a chat from before an update goes on with the older texts.
 const INSTRUCTIONS: &str = include_str!("guides/instructions.md");
-const GUIDES: [(&str, &str); 3] = [
+/// What holds in every chat, whatever its agent; given to the agent as it starts.
+pub(crate) const RULES: &str = include_str!("guides/rules.md");
+const GUIDES: [(&str, &str); 4] = [
     ("browser", include_str!("guides/browser.md")),
     ("issues", include_str!("guides/issues.md")),
     ("finish", include_str!("guides/finish.md")),
+    ("devices", include_str!("guides/devices.md")),
 ];
+/// Where a guide has the start of the command line that runs a command on another device.
+const RUN_ELSEWHERE: &str = "{run}";
 /// How many steps the owner wants to see.
 const STEPS: RangeInclusive<usize> = 3..=7;
 const STEP_LONGEST: usize = 120;
@@ -127,7 +134,7 @@ impl Server {
         let method = message.get("method")?.as_str()?;
         let params = &message["params"];
         let result = match method {
-            "initialize" => Ok(initialized(params, &self.data_dir, self.has_phone())),
+            "initialize" => Ok(initialized(params, self.has_phone())),
             "ping" => Ok(json!({})),
             "tools/list" => Ok(json!({ "tools": tools(self.has_phone()) })),
             "tools/call" => self.call_tool(params),
@@ -164,7 +171,7 @@ impl Server {
             "set_progress" => set_progress(arguments),
             "list_programs" => self.list_programs(),
             "stop_program" => self.stop_program(arguments),
-            "guide" => guide(arguments),
+            "guide" => guide(arguments, &self.data_dir),
             phone_log::NAME => self.phone_log(arguments),
             _ => return Err((INVALID_PARAMS, format!("Unknown tool {name}."))),
         };
@@ -589,13 +596,21 @@ fn set_progress(arguments: Value) -> Result<String, String> {
     Ok("Shown to the owner.".into())
 }
 
-fn guide(arguments: Value) -> Result<String, String> {
+fn guide(arguments: Value, data_dir: &Path) -> Result<String, String> {
     let args: GuideArgs = parse("guide", arguments)?;
     let guide = GUIDES.iter().find(|(topic, _)| *topic == args.topic);
-    guide.map(|(_, text)| (*text).into()).ok_or_else(|| {
+    let Some((_, text)) = guide else {
         let topics: Vec<_> = GUIDES.iter().map(|(topic, _)| *topic).collect();
-        format!("There is no such guide. Topics: {}.", topics.join(", "))
-    })
+        return Err(format!(
+            "There is no such guide. Topics: {}.",
+            topics.join(", ")
+        ));
+    };
+    if !text.contains(RUN_ELSEWHERE) {
+        return Ok((*text).into());
+    }
+    let run = spelled(data_dir, "<device>").ok_or("Feresa cannot find its own program.")?;
+    Ok(text.replace(RUN_ELSEWHERE, &run))
 }
 
 fn parse<T: DeserializeOwned>(tool: &str, arguments: Value) -> Result<T, String> {
@@ -611,23 +626,19 @@ fn has_skill_lock() -> bool {
     SystemSkillLock::of_this_pc().is_some_and(|lock| lock.is_here())
 }
 
-fn instructions(has_phone: bool) -> String {
-    let skill = if has_skill_lock() { SKILL_LINE } else { "" };
+fn instructions(has_skill_lock: bool, has_phone: bool) -> String {
+    let skill = if has_skill_lock { SKILL_LINE } else { "" };
     let phone = if has_phone { phone_log::LINE } else { "" };
     INSTRUCTIONS.replacen(MOVE_LINE, &format!("{skill}{phone}{MOVE_LINE}"), 1)
 }
 
-fn initialized(params: &Value, data_dir: &Path, has_phone: bool) -> Value {
-    let elsewhere = spelled(data_dir, "<device>").map(|run| {
-        format!("\nWhen the owner names another device for heavy builds or tests of this session, run them in Bash as `{run} '<command>'`.")
-    });
-    let elsewhere = elsewhere.unwrap_or_default();
+fn initialized(params: &Value, has_phone: bool) -> Value {
     let version = params["protocolVersion"].as_str().unwrap_or(LATEST_VERSION);
     json!({
         "protocolVersion": version,
         "capabilities": {"tools": {}},
         "serverInfo": {"name": MCP_SERVER, "version": env!("CARGO_PKG_VERSION")},
-        "instructions": format!("{}{elsewhere}", instructions(has_phone)),
+        "instructions": instructions(has_skill_lock(), has_phone),
     })
 }
 
@@ -803,7 +814,7 @@ fn tools(has_phone: bool) -> Value {
         },
         {
             "name": "browser_open",
-            "description": "Open a web address, dev server or local HTML file in a new tab of Feresa's browser, or in page. For every page you open, test, or show the owner. Answers with the page's id and content, with refs like e12 on what can be used.",
+            "description": "Open a web address, dev server or local HTML file in a new tab of Feresa's browser, or in page. For every page you open, test, or show the owner; leave open what you made for them. It holds the owner's sign-ins: use a signed-in site only as far as the task needs, and never look for cookies, tokens or passwords. Answers with the page's id and content, with refs like e12 on what can be used.",
             "inputSchema": {
                 "type": "object",
                 "properties": {"url": {"type": "string"}, "page": page},
@@ -858,7 +869,7 @@ fn tools(has_phone: bool) -> Value {
         paged("browser_log", "A page's console messages and network requests."),
         {
             "name": "guide",
-            "description": "How to do longer work with Feresa's tools well. browser: using, testing and showing pages. issues: writing GitHub issues. finish: ending the session and cleaning up. Read a topic once before work of several steps, not for a single one.",
+            "description": "How to do longer work with Feresa's tools well. browser: using, testing and showing pages. issues: writing GitHub issues. finish: ending the session and cleaning up. devices: running heavy commands on another of the owner's devices. Read a topic once before work of several steps, not for a single one.",
             "inputSchema": {
                 "type": "object",
                 "properties": {"topic": {"type": "string", "enum": topics}},
@@ -975,6 +986,23 @@ mod tests {
     use super::*;
     use crate::router::Router;
     use crate::{CoreConfig, start};
+
+    /// Claude Code cuts a server's instructions off after this many characters.
+    const KEPT: usize = 2048;
+
+    #[test]
+    fn claude_code_keeps_the_longest_list_whole() {
+        let longest = instructions(true, true);
+        for line in [SKILL_LINE, phone_log::LINE] {
+            assert!(longest.contains(line), "{longest}");
+        }
+        assert!(
+            longest.len() <= KEPT,
+            "the list of what to use when has {} characters of {KEPT}: how to do one kind of work \
+             goes in a guide, and what a tool does in its description (docs/decisions.md §3)",
+            longest.len()
+        );
+    }
 
     /// A core that takes a move and never says so.
     fn silent_about_moves() -> Router {

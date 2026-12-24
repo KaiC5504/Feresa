@@ -532,6 +532,7 @@ async fn prove(
         mode: None,
         continue_interrupted: false,
         mcp: None,
+        rules: None,
         temp: None,
         sets_progress: false,
     };

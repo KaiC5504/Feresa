@@ -484,6 +484,23 @@ the interrupt. `command_lifecycle` `cancelled`. The process stayed up and the ne
 - `SessionStart:resume` hooks run and `system/init` carries the old `session_id`. Transcripts live in
   `~/.claude/projects/<cwd with non-alphanumerics replaced by '-'>/<id>.jsonl` [obs, docs].
 
+## Added instructions [obs, 2.1.358, haiku, a code word in each text]
+
+Two texts: `--append-system-prompt`, and the `instructions` of an MCP server's `initialize` answer.
+
+| Chat | Appended text | The server's text |
+|---|---|---|
+| new | there | there |
+| resumed with other texts | the first one | the first one |
+| resumed with a text it did not have at first | not there | – |
+| resumed with other texts and `--system-prompt-snapshot off` | the new one | the first one |
+| after `/compact`, with other texts | the new one | the new one |
+| a subagent | not there | not there |
+
+`--system-prompt-snapshot` is `on` by default: the prompt is recorded with the conversation's first
+request and sent as recorded until a compaction. With `off`, changed texts had 5,600 and 8,500 of
+26,000 tokens written to the prompt cache again; with `on`, about 200.
+
 ## Slash commands [obs, `slash.jsonl`]
 
 Local commands answer without a model call: a synthetic `assistant` message with
@@ -604,7 +621,7 @@ claude.exe --output-format stream-json --verbose --input-format stream-json
            --include-partial-messages --permission-prompt-tool stdio
            --setting-sources user,project,local --permission-mode <default|acceptEdits|plan>
            --thinking-display summarized
-           [--model <alias or id>] [--resume <session-id>]
+           [--model <alias or id>] [--resume <session-id>] [--append-system-prompt <rules>]
 ```
 
 - Process: `claude.exe` found on PATH (or its shim's target), cwd = the project, `CREATE_NO_WINDOW`,
