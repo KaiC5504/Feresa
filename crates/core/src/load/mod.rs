@@ -3,7 +3,6 @@
 
 mod family;
 mod limits;
-mod priority;
 mod read;
 mod shares;
 pub(crate) mod tree;
@@ -25,7 +24,6 @@ use crate::threads::Policy;
 use crate::{Core, made, runs};
 pub use family::Family;
 pub use limits::{High, Limits};
-use priority::Lowered;
 pub use read::SystemLoad;
 pub(crate) use read::cpu_time;
 use shares::Shares;
@@ -101,7 +99,6 @@ pub(crate) struct LoadMonitor {
     hold: Duration,
     temp_drive: String,
     state: Mutex<State>,
-    lowered: Arc<Mutex<Lowered>>,
     wake: Notify,
 }
 
@@ -167,7 +164,6 @@ impl LoadMonitor {
             hold: policy.load_hold,
             temp_drive: drive_of(&std::env::temp_dir()).unwrap_or_default(),
             state: Mutex::default(),
-            lowered: Arc::default(),
             wake: Notify::new(),
         })
     }
@@ -238,31 +234,6 @@ impl LoadMonitor {
         )
     }
 
-    /// Puts every priority back; for a core that is stopping, once `run` has ended.
-    pub async fn stop(&self) {
-        self.prioritise(Lowered::stop).await;
-    }
-
-    async fn prioritise(&self, change: impl FnOnce(&mut Lowered) + Send + 'static) {
-        let lowered = self.lowered.clone();
-        let done = tokio::task::spawn_blocking(move || {
-            change(&mut lowered.lock().unwrap_or_else(PoisonError::into_inner));
-        });
-        if let Err(err) = done.await {
-            tracing::error!("changing the priority of the chats' commands failed: {err}");
-        }
-    }
-
-    async fn restore(&self) {
-        let any = {
-            let lowered = self.lowered.lock().unwrap_or_else(PoisonError::into_inner);
-            !lowered.is_empty()
-        };
-        if any {
-            self.prioritise(Lowered::restore).await;
-        }
-    }
-
     async fn run(self: Arc<Self>, core: Arc<Core>) {
         let Some(source) = self.source.clone() else {
             return;
@@ -280,7 +251,6 @@ impl LoadMonitor {
                 counting.abort_all();
                 self.state().folders.clear();
                 self.forget();
-                self.restore().await;
                 // A stored permit, so work that began since the check above still wakes it.
                 self.wake.notified().await;
                 continue;
@@ -311,13 +281,6 @@ impl LoadMonitor {
                     self.publish(self.load(&sample, spaces, &high));
                     self.count_folders(&core, &high, &mut counting);
                     core.programs.show().await;
-                    if high.cpu {
-                        let families: Vec<Arc<Family>> = self.families();
-                        self.prioritise(move |lowered| lowered.lower(&families))
-                            .await;
-                    } else {
-                        self.restore().await;
-                    }
                 }
                 Err(err) => {
                     if !std::mem::replace(&mut failing, true) {
@@ -325,7 +288,6 @@ impl LoadMonitor {
                     }
                     limits = Limits::new(self.hold);
                     self.forget();
-                    self.restore().await;
                 }
             }
             tokio::time::sleep(self.every).await;
@@ -354,12 +316,6 @@ impl LoadMonitor {
                 self.state().shares = Shares::default();
             }
         }
-    }
-
-    fn families(&self) -> Vec<Arc<Family>> {
-        let state = self.state();
-        let families = state.working.values();
-        families.filter_map(|(_, family)| family.clone()).collect()
     }
 
     /// One session at a time, so that a nearly full drive does not become a busy one.
@@ -438,60 +394,7 @@ impl LoadMonitor {
 
 #[cfg(test)]
 mod tests {
-    use windows_sys::Win32::System::Threading::{
-        BELOW_NORMAL_PRIORITY_CLASS, NORMAL_PRIORITY_CLASS,
-    };
-
-    use super::tree::Tree;
-    use super::tree::tests::{Agent, WAIT, wait_until};
     use super::*;
-    use crate::{CoreConfig, Stop, base_router};
-
-    struct Overloaded;
-
-    impl LoadSource for Overloaded {
-        fn read(&self, _: bool) -> io::Result<Sample> {
-            Ok(Sample {
-                cpu: 100,
-                threads: 1,
-                ram_used: 0,
-                ram_total: 1,
-                drives: None,
-            })
-        }
-
-        fn uses(&self, _: &[Working]) -> io::Result<HashMap<ThreadId, Use>> {
-            Ok(HashMap::new())
-        }
-    }
-
-    #[tokio::test(flavor = "multi_thread")]
-    async fn a_core_lowers_the_commands_of_its_chats_and_puts_them_back_as_it_hands_over() {
-        let agent = Agent::run(WAIT);
-        let family = Family::of(agent.id()).unwrap();
-        let all = |class: u32| {
-            let family = Family::of(agent.id()).unwrap();
-            let members = family.members(&Tree::read().unwrap());
-            members.len() == 2 && members.iter().all(|(p, _)| p.priority() == class)
-        };
-        wait_until("the command runs", || all(NORMAL_PRIORITY_CLASS));
-
-        let dir = tempfile::tempdir().unwrap();
-        let mut config = CoreConfig::new(dir.path().to_path_buf(), true);
-        config.load_source = Some(Arc::new(Overloaded));
-        config.policy.load_every = Duration::from_millis(20);
-        config.policy.load_hold = Duration::ZERO;
-        let running = crate::start(config, base_router()).await.unwrap();
-        let chat = ThreadId("a".into());
-        let session = SessionId("s".into());
-        let family = Some(Arc::new(family));
-        running.core.load.working(&chat, &session, family.clone());
-        wait_until("the command is lowered", || {
-            all(BELOW_NORMAL_PRIORITY_CLASS)
-        });
-        running.stop(Stop::Handover).await;
-        assert!(all(NORMAL_PRIORITY_CLASS));
-    }
 
     #[test]
     fn a_folder_names_its_drive() {
