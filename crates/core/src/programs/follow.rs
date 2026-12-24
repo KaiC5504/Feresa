@@ -1004,7 +1004,8 @@ mod tests {
 
     #[test]
     fn a_command_that_ends_is_told_of_with_the_cpu_time_of_all_it_started() {
-        let work = "for /l %i in (1,1,300000) do @rem";
+        // Windows counts CPU time in steps of some 16 ms and misses some on a busy PC.
+        let work = "for /l %i in (1,1,3000000) do @rem";
         let mut agent = Agent::run(&format!(
             "set /p x= & cmd /d /c cmd /d /c {work} & set /p x="
         ));
