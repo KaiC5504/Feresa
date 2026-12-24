@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::path::{Component, Path, PathBuf};
 
 use feresa_protocol::{
@@ -23,7 +24,7 @@ pub(super) async fn search(ctx: Ctx, params: FileSearchParams) -> Result<Vec<Str
         session.workdir
     };
     let limit = params.limit.min(MAX_RESULTS) as usize;
-    blocking(move || find(Path::new(&workdir), &params.query, limit)).await?
+    blocking(move || find(Path::new(&workdir), &params.query, limit, params.works_in)).await?
 }
 
 pub(super) async fn exist(ctx: Ctx, params: FilesExistParams) -> Result<Vec<bool>, RpcError> {
@@ -46,7 +47,7 @@ pub(super) async fn exist(ctx: Ctx, params: FilesExistParams) -> Result<Vec<bool
 }
 
 async fn folder_of(ctx: &Ctx, id: &SessionId) -> Result<PathBuf, RpcError> {
-    Ok(PathBuf::from(ctx.core.session(id).await?.folder()))
+    Ok(PathBuf::from(ctx.core.session_here(id).await?.folder()))
 }
 
 pub(super) async fn folder(ctx: Ctx, params: FilesFolderParams) -> Result<FolderListing, RpcError> {
@@ -103,8 +104,14 @@ pub(super) async fn ask(ctx: Ctx, params: FileAskParams) -> Result<FileAsked, Rp
 }
 
 /// Files under `root` whose path, with `/` between folders, holds the query's characters in
-/// order, ignoring case; best match first.
-fn find(root: &Path, query: &str, limit: usize) -> Result<Vec<String>, RpcError> {
+/// order, ignoring case; best match first. `with_ignored` adds the files git ignores, such as
+/// `.env`, but not what is in a folder it ignores.
+fn find(
+    root: &Path,
+    query: &str,
+    limit: usize,
+    with_ignored: bool,
+) -> Result<Vec<String>, RpcError> {
     let root = dunce::simplified(root);
     if !root.is_dir() {
         return Err(not_found(format!(
@@ -122,17 +129,30 @@ fn find(root: &Path, query: &str, limit: usize) -> Result<Vec<String>, RpcError>
         .require_git(false)
         .filter_entry(|entry| entry.file_name() != ".git")
         .build();
-    let mut found: Vec<(u32, String)> = Vec::new();
+    let (mut files, mut folders) = (Vec::new(), Vec::new());
     for entry in walker.take(MAX_WALKED).flatten() {
-        if !entry.file_type().is_some_and(|kind| kind.is_file()) {
-            continue;
+        match entry.file_type() {
+            Some(kind) if kind.is_file() => files.push(entry.into_path()),
+            Some(kind) if kind.is_dir() && with_ignored => folders.push(entry.into_path()),
+            _ => {}
         }
-        let Some(path) = entry
-            .path()
-            .strip_prefix(root)
-            .ok()
-            .and_then(|path| path.to_str())
-        else {
+    }
+    if with_ignored {
+        let walked: HashSet<&Path> = files.iter().map(PathBuf::as_path).collect();
+        let ignored: Vec<PathBuf> = folders
+            .iter()
+            .filter_map(|folder| std::fs::read_dir(folder).ok())
+            .flat_map(Iterator::flatten)
+            .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
+            .filter(|entry| entry.file_name() != ".git")
+            .map(|entry| entry.path())
+            .filter(|path| !walked.contains(path.as_path()))
+            .collect();
+        files.extend(ignored);
+    }
+    let mut found: Vec<(u32, String)> = Vec::new();
+    for path in files {
+        let Some(path) = path.strip_prefix(root).ok().and_then(|path| path.to_str()) else {
             continue;
         };
         let path = path.replace('\\', "/");

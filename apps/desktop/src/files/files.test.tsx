@@ -3,7 +3,7 @@ import { cleanup, fireEvent, render, waitFor, within } from "@solidjs/testing-li
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../App";
 import { makeItem, stubLayout } from "../chat/testing";
-import { ConnectionContext } from "../client/connection";
+import { ConnectionContext, NotConnected } from "../client/connection";
 import { createFakeConnection } from "../client/fake";
 import { fixtures } from "../dev/fixtures";
 import type { ItemBody } from "../protocol/ItemBody";
@@ -14,7 +14,9 @@ const SESSION = "issue-view";
 const CHAT = `${SESSION}-claude`;
 const FILTER = "ui/issues/filter.ts";
 
-beforeAll(() => {
+beforeAll(async () => {
+  // Loaded with the first file otherwise, which a busy machine takes longer over than a test waits.
+  await import("./TextEditor");
   stubLayout();
   // CodeMirror measures text, which jsdom has no boxes for.
   Range.prototype.getClientRects = () => [] as unknown as DOMRectList;
@@ -34,13 +36,13 @@ afterEach(async () => {
 
 type Seed = Parameters<typeof createFakeConnection>[0];
 
-async function show(change: (seed: Seed) => void = () => {}, conn?: ReturnType<typeof createFakeConnection>) {
+async function show(change: (seed: Seed) => void = () => {}, conn?: ReturnType<typeof createFakeConnection>, props: Parameters<typeof App>[0] = {}) {
   const seed = structuredClone(fixtures) as Seed;
   change(seed);
   const core = conn ?? createFakeConnection(seed);
   const view = render(() => (
     <ConnectionContext.Provider value={core}>
-      <App />
+      <App {...props} />
     </ConnectionContext.Provider>
   ));
   await view.findAllByRole("tab");
@@ -77,6 +79,13 @@ async function show(change: (seed: Seed) => void = () => {}, conn?: ReturnType<t
       const { EditorView } = await import("@codemirror/view");
       const editor = EditorView.findFromDOM(view.container.querySelector<HTMLElement>(".cm-editor")!)!;
       editor.dispatch({ changes: { from: 0, insert: text } });
+    },
+    /** Types `text` over the whole line `number`, its end included. */
+    async retype(number: number, text: string) {
+      const { EditorView } = await import("@codemirror/view");
+      const editor = EditorView.findFromDOM(view.container.querySelector<HTMLElement>(".cm-editor")!)!;
+      const { from, to } = editor.state.doc.line(number);
+      editor.dispatch({ changes: { from, to: to + 1, insert: `${text}\n` } });
     },
     async undo() {
       const { EditorView } = await import("@codemirror/view");
@@ -130,6 +139,26 @@ describe("the tree", () => {
     expect(app.conn.calls.findLast(({ method }) => method === "files.search")?.params).toMatchObject({ works_in: true });
     fireEvent.keyDown(find, { key: "Enter" });
     await waitFor(() => expect(app.front()).toBe("labels.rs"));
+  });
+});
+
+describe("the tree without a connection", () => {
+  it("keeps_its_folders_open", async () => {
+    localStorage.setItem("feresa.tree", JSON.stringify([[SESSION, ["ui"]]]));
+    const conn = createFakeConnection(structuredClone(fixtures) as Seed);
+    const { request } = conn;
+    let refused = 0;
+    conn.request = ((method: string, params: { folder?: string }) => {
+      if (method !== "files.folder" || params.folder !== "ui") return request(method as never, params as never);
+      refused += 1;
+      return Promise.reject(new NotConnected("Not connected."));
+    }) as typeof request;
+    const app = await show(undefined, conn);
+    const tree = await app.openTree();
+    const folder = await tree.findByRole("treeitem", { name: /^ui/ });
+    expect(refused).toBeGreaterThan(0);
+    expect(folder.getAttribute("aria-expanded")).toBe("true");
+    expect(localStorage.getItem("feresa.tree")).toContain('"ui"');
   });
 });
 
@@ -207,6 +236,75 @@ describe("a file in a tab", () => {
     expect(app.text().startsWith(back)).toBe(true);
   });
 
+  it("follows_the_file_again_once_the_edits_are_undone", async () => {
+    const app = await show();
+    await app.open(FILTER);
+    await app.type("// mine\n");
+    app.conn.changeFile(FILTER, "const other = 1;\n");
+    fireEvent.focus(window);
+    await app.findByRole("alert");
+    await app.undo();
+    fireEvent.focus(window);
+    await waitFor(() => expect(app.queryByRole("alert")).toBeNull());
+    expect(app.text()).toBe("const other = 1;\n");
+  });
+
+  it("closes_in_its_own_session_after_another_was_picked", async () => {
+    const app = await show();
+    await app.open(FILTER);
+    await app.type("// mine\n");
+    fireEvent.click(app.getByRole("button", { name: /^Close filter\.ts/ }));
+    const dialog = within(await app.findByRole("dialog"));
+    const own = () => app.getByRole("option", { name: /Issue view for GitHub/ });
+    fireEvent.click(app.getAllByRole("option").find((row) => row !== own())!);
+    await waitFor(() => expect(app.tab("filter.ts")).toBeUndefined());
+    fireEvent.click(dialog.getByRole("button", { name: "Don’t save" }));
+    fireEvent.click(own());
+    await waitFor(() => expect(app.tab("Claude Code")).toBeDefined());
+    expect(app.tab("filter.ts")).toBeUndefined();
+  });
+
+  it("keeps_its_text_when_opened_again_right_after_it_was_closed", async () => {
+    const app = await show();
+    await app.open(FILTER);
+    await app.type("// dropped\n");
+    fireEvent.click(app.getByRole("button", { name: /^Close filter\.ts/ }));
+    fireEvent.click(within(await app.findByRole("dialog")).getByRole("button", { name: "Don’t save" }));
+    await waitFor(() => expect(app.tab("filter.ts")).toBeUndefined());
+    await app.open(FILTER);
+    await app.type("// mine\n");
+    window.dispatchEvent(new Event("pagehide"));
+    // Longer than either tab waits before it keeps its text.
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    expect((await keptDrafts()).map(({ text }) => text.split("\n")[0])).toEqual(["// mine"]);
+  });
+
+  it("is_named_before_a_quit_that_would_lose_its_text", async () => {
+    let quit = () => {};
+    const shell = {
+      notify: async () => {},
+      onToast: () => () => {},
+      onQuit: (ask: () => void) => ((quit = ask), () => {}),
+      exit: async () => {},
+    };
+    const app = await show((seed) => seed.sessions.forEach((one) => (one.status = "idle")), undefined, { shell: shell as never });
+    await app.open(FILTER);
+    const put = vi.spyOn(IDBObjectStore.prototype, "put").mockImplementation(() => {
+      throw new DOMException("full", "QuotaExceededError");
+    });
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    await app.type("// mine\n");
+    quit();
+    const dialog = within(await app.findByRole("dialog", { name: "Quit Feresa?" }));
+    dialog.getByText(FILTER);
+    expect(app.conn.calls.some(({ method }) => method === "core.shutdown")).toBe(false);
+    fireEvent.click(dialog.getByRole("button", { name: "Cancel" }));
+    put.mockRestore();
+    quit();
+    await waitFor(() => expect(app.conn.calls.some(({ method }) => method === "core.shutdown")).toBe(true));
+    expect((await keptDrafts()).map(({ path }) => path)).toEqual([FILTER]);
+  });
+
   it("keeps_text_typed_in_a_file_that_was_deleted", async () => {
     const app = await show();
     await app.open(FILTER);
@@ -266,6 +364,15 @@ describe("a file Claude opens", () => {
     fireEvent.click(app.tab(".env")!);
     await waitFor(() => expect(app.text()).toContain("KEY"));
     expect(app.queryByRole("note")).toBeNull();
+  });
+
+  it("keeps_its_words_when_the_line_is_typed_over", async () => {
+    const app = await show();
+    app.conn.emit("files.asked", ask());
+    await waitFor(() => expect(app.container.querySelector(".ed-asked")).not.toBeNull());
+    await app.retype(3, "REPORTS_KEY=abc");
+    expect(app.container.querySelector(".ed-asked")?.textContent).toBe("REPORTS_KEY=abc");
+    within(app.container.querySelector<HTMLElement>(".cm-content")!).getByText("Paste your key here.");
   });
 
   it("waits_as_a_tab_while_the_owner_types", async () => {

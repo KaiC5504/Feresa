@@ -136,6 +136,7 @@ const UPDATED_FOR_MS = 5_000;
 const UPDATED_TICK_MS = 250;
 const RESTART_STOPS = "Agents and terminals stop and carry on after the restart.";
 const HANDS_OVER = "Agents and terminals keep running.";
+const UNKEPT = "What you typed in these files is not saved, and would be lost:";
 const PAGES_LOSE = "These pages will load again and lose what is in them:";
 const ROLLED_BACK = "The update did not work, so Feresa went back to the version before. Nothing was stopped.";
 /** How long a failed first send waits to learn which chips the worktree has before giving them back as they were. */
@@ -566,7 +567,12 @@ export function App(props: {
   const mine = (move: Move) => move.arriving !== undefined || hub.deviceOf(move.session_id) === undefined;
   const going = createMemo(() => movesUnderWay(devices.underWay().filter(mine), sessionsHere()));
   const simulatorsStop = () => (simulators?.holding() ?? []).filter(({ udid }) => !claudeSimulators?.isUsedByCommand(udid)).map(({ title }) => `The simulator “${title}” shuts down.`);
-  const updateLoses = () => [...pages.holding(), ...(simulators?.holding() ?? [])];
+  const unkept = () => openFiles.unkept().map((path) => ({ title: path, why: "unsaved" }));
+  const updateLoses = () => [...pages.holding(), ...(simulators?.holding() ?? []), ...unkept()];
+  const updateLosses = () => [
+    { lead: UNKEPT, names: openFiles.unkept() },
+    { lead: PAGES_LOSE, names: pages.holding().map((page) => page.title) },
+  ];
   const settleAll = async () => void (await Promise.all([pages.settle(), openFiles.flush()]));
   const updater =
     props.updates === undefined
@@ -585,6 +591,7 @@ export function App(props: {
   async function askToUpdate() {
     const ready = updater?.ready();
     if (updater === undefined || ready === undefined) return;
+    await openFiles.flush();
     const asks = updater.interrupts();
     if (!asks && updateLoses().length > 0) return void setAsking({ kind: "updatePages", offered: ready });
     if (!asks) return void notice.attempt("Feresa could not update.", () => update(ready));
@@ -629,7 +636,8 @@ export function App(props: {
 
   async function askToQuit(shell: AppShell) {
     const downloads = props.browser === undefined ? [] : await pages.unfinishedDownloads();
-    if (quitStops().length > 0 || downloads.length > 0) setAsking({ kind: "quit", downloads });
+    await openFiles.flush();
+    if (quitStops().length > 0 || downloads.length > 0 || unkept().length > 0) setAsking({ kind: "quit", downloads });
     else if (conn.state() !== "open") void shell.exit();
     else void notice.attempt("Feresa could not stop its core.", () => quit(shell));
   }
@@ -1390,7 +1398,7 @@ export function App(props: {
             const { file } = ask;
             const tab: TabRef = { kind: "file", path: file.path };
             const closeIt = () => {
-              state.closeTab(tab);
+              state.closeTab(tab, file.sessionId);
               openFiles.forget(file.sessionId, file.path);
             };
             return (
@@ -1399,7 +1407,7 @@ export function App(props: {
                 onSave={async () => {
                   const saved = await file.save();
                   if (saved) closeIt();
-                  else state.selectTab(tab);
+                  else if (state.selectedSession()?.id === file.sessionId) state.selectTab(tab);
                   return saved;
                 }}
                 onDrop={closeIt}
@@ -1444,7 +1452,7 @@ export function App(props: {
                         ...simulatorsStop(),
                       ]
                 }
-                losses={{ lead: PAGES_LOSE, names: pages.holding().map((page) => page.title) }}
+                losses={updateLosses()}
                 action="Update and restart"
                 onConfirm={() => update(ask.offered)}
                 onClose={close}
@@ -1503,8 +1511,8 @@ export function App(props: {
             return (
               <ConfirmDialog
                 title="Update Feresa?"
-                body={simulatorsStop().length > 0 ? simulatorsStop() : pages.holding().length === 0 ? "No page would lose anything now." : undefined}
-                losses={{ lead: PAGES_LOSE, names: pages.holding().map((page) => page.title) }}
+                body={simulatorsStop().length > 0 ? simulatorsStop() : updateLosses().every(({ names }) => names.length === 0) ? "No page would lose anything now." : undefined}
+                losses={updateLosses()}
                 action="Update"
                 cancel="Not now"
                 onConfirm={() => update(ask.offered)}
@@ -1515,14 +1523,17 @@ export function App(props: {
             return (
               <ConfirmDialog
                 title="Quit Feresa?"
-                body={quitStops().length > 0 ? quitStops() : ask.downloads.length > 0 ? undefined : "Nothing is running any more."}
-                losses={{
-                  lead:
-                    ask.downloads.length === 1
-                      ? "This download is not finished, and Quit stops it:"
-                      : "These downloads are not finished, and Quit stops them:",
-                  names: ask.downloads,
-                }}
+                body={quitStops().length > 0 ? quitStops() : ask.downloads.length + unkept().length > 0 ? undefined : "Nothing is running any more."}
+                losses={[
+                  { lead: UNKEPT, names: openFiles.unkept() },
+                  {
+                    lead:
+                      ask.downloads.length === 1
+                        ? "This download is not finished, and Quit stops it:"
+                        : "These downloads are not finished, and Quit stops them:",
+                    names: ask.downloads,
+                  },
+                ]}
                 action="Quit"
                 onConfirm={() => quit(shell!)}
                 onClose={close}

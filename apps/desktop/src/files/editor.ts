@@ -14,7 +14,6 @@ import {
   EditorSelection,
   EditorState,
   type Extension,
-  type Range,
   RangeSet,
   StateEffect,
   StateField,
@@ -23,7 +22,6 @@ import {
 } from "@codemirror/state";
 import {
   Decoration,
-  type DecorationSet,
   drawSelection,
   EditorView,
   gutterLineClass,
@@ -78,6 +76,7 @@ const languageOf = (path: string) =>
 const PROSE = /\.(md|markdown|mdx|txt|log|rst|adoc)$/i;
 
 const asDoc = (text: string) => Text.of(text.split("\n"));
+const lineIn = (doc: Text, line: number) => Math.max(1, Math.min(line, doc.lines));
 
 class NoteWidget extends WidgetType {
   constructor(readonly box: HTMLElement) {
@@ -98,28 +97,36 @@ const askedNumber = new (class extends GutterMarker {
   override elementClass = "ed-asked-number";
 })();
 const setNote = StateEffect.define<{ line: number; box: HTMLElement } | undefined>();
-/** The line a chat asks about, and its words right under it. */
-const note = StateField.define<DecorationSet>({
-  create: () => Decoration.none,
+/** Where the line a chat asks about starts, and its words, shown right under it. */
+const note = StateField.define<{ pos: number; box: HTMLElement } | undefined>({
+  create: () => undefined,
   update(now, change) {
-    let next = now.map(change.changes);
+    let next = now && change.docChanged ? { ...now, pos: change.changes.mapPos(now.pos, 1) } : now;
     for (const effect of change.effects) {
       if (!effect.is(setNote)) continue;
-      const marks: Range<Decoration>[] = [];
-      if (effect.value !== undefined) {
-        const line = change.state.doc.line(Math.min(effect.value.line, change.state.doc.lines));
-        marks.push(Decoration.line({ class: "ed-asked" }).range(line.from));
-        marks.push(Decoration.widget({ widget: new NoteWidget(effect.value.box), block: true, side: 1 }).range(line.to));
-      }
-      next = Decoration.set(marks);
+      const { doc } = change.state;
+      next = effect.value && { pos: doc.line(lineIn(doc, effect.value.line)).from, box: effect.value.box };
     }
     return next;
   },
   provide: (field) => [
-    EditorView.decorations.from(field),
-    gutterLineClass.compute([field], (state) => {
-      const at = state.field(field).iter();
-      return at.value === null ? RangeSet.empty : RangeSet.of([askedNumber.range(at.from)]);
+    // Made anew from the place alone: an edit of the whole line would take marks on it along.
+    EditorView.decorations.compute([field, "doc"], (state) => {
+      const asked = state.field(field);
+      if (asked === undefined) return Decoration.none;
+      const line = state.doc.lineAt(asked.pos);
+      // Before the next line, not after this one: with a block there the library loses the line break
+      // when this line is typed in.
+      const last = line.to === state.doc.length;
+      const words = Decoration.widget({ widget: new NoteWidget(asked.box), block: true, side: last ? 1 : -1 });
+      return Decoration.set([
+        Decoration.line({ class: "ed-asked" }).range(line.from),
+        words.range(last ? line.to : line.to + 1),
+      ]);
+    }),
+    gutterLineClass.compute([field, "doc"], (state) => {
+      const asked = state.field(field);
+      return asked === undefined ? RangeSet.empty : RangeSet.of([askedNumber.range(state.doc.lineAt(asked.pos).from)]);
     }),
   ],
 });
@@ -227,7 +234,7 @@ export function openEditor(file: OpenFile, parent: HTMLElement): Editor {
       view.dispatch({ effects: compared.reconfigure(shown) });
     },
     goTo(number) {
-      const line = view.state.doc.line(Math.max(1, Math.min(number, view.state.doc.lines)));
+      const line = view.state.doc.line(lineIn(view.state.doc, number));
       view.dispatch({
         selection: EditorSelection.cursor(line.to),
         effects: EditorView.scrollIntoView(line.from, { y: "center" }),

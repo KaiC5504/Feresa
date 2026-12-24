@@ -115,8 +115,49 @@ pub(super) fn plain_ends(text: &str) -> String {
     text.replace("\r\n", "\n").replace('\r', "\n")
 }
 
-/// `new`, whose lines end with `\n`, with the line ends of `old`: the lines before and after the
-/// edit keep their own, and those in it get what most lines of `old` have.
+/// Past this many pairs of lines to compare, those between the first and the last edit are not.
+const MOST_COMPARED: usize = 4_000_000;
+
+/// The lines `old` and `new` have in common, in order, each by its number in both.
+fn common(old: &[&str], new: &[&str]) -> Vec<(usize, usize)> {
+    let head = old.iter().zip(new).take_while(|(a, b)| a == b).count();
+    let most = old.len().min(new.len()) - head;
+    let tail = old.iter().rev().zip(new.iter().rev()).take(most);
+    let tail = tail.take_while(|(a, b)| a == b).count();
+    let mut pairs: Vec<_> = (0..head).map(|at| (at, at)).collect();
+
+    let (a, b) = (&old[head..old.len() - tail], &new[head..new.len() - tail]);
+    if a.len().saturating_mul(b.len()) <= MOST_COMPARED {
+        let width = b.len() + 1;
+        // How many lines are in common from line `i` of `a` and `j` of `b` on.
+        let mut longest = vec![0_u32; (a.len() + 1) * width];
+        for i in (0..a.len()).rev() {
+            for j in (0..b.len()).rev() {
+                longest[i * width + j] = if a[i] == b[j] {
+                    longest[(i + 1) * width + j + 1] + 1
+                } else {
+                    longest[(i + 1) * width + j].max(longest[i * width + j + 1])
+                };
+            }
+        }
+        let (mut i, mut j) = (0, 0);
+        while i < a.len() && j < b.len() {
+            if a[i] == b[j] {
+                pairs.push((head + i, head + j));
+                (i, j) = (i + 1, j + 1);
+            } else if longest[(i + 1) * width + j] >= longest[i * width + j + 1] {
+                i += 1;
+            } else {
+                j += 1;
+            }
+        }
+    }
+    pairs.extend((1..=tail).rev().map(|n| (old.len() - n, new.len() - n)));
+    pairs
+}
+
+/// `new`, whose lines end with `\n`, with the line ends of `old`: a line that was there, or was
+/// changed in place, keeps its own, and an added one gets what most lines of `old` have.
 fn with_ends_of(old: &str, new: &str) -> String {
     let before = lines(old);
     let after: Vec<&str> = new.split('\n').collect();
@@ -126,30 +167,36 @@ fn with_ends_of(old: &str, new: &str) -> String {
     }
     let usual = counts
         .into_iter()
-        .max_by_key(|(_, count)| *count)
+        .max_by_key(|(end, count)| (*count, *end))
         .map_or("\n", |(end, _)| end);
 
-    let same = |(old, new): &(&(&str, &str), &&str)| old.0 == **new;
-    let head = before.iter().zip(&after).take_while(same).count();
-    let most = before.len().min(after.len()) - head;
-    let tail = before.iter().rev().zip(after.iter().rev());
-    let tail = tail.take(most).take_while(same).count();
+    let mut ends = vec![usual; after.len()];
+    if before
+        .iter()
+        .any(|(_, end)| !end.is_empty() && *end != usual)
+    {
+        let texts: Vec<&str> = before.iter().map(|(line, _)| *line).collect();
+        let (mut i, mut j) = (0, 0);
+        let last = (before.len(), after.len());
+        for (to_i, to_j) in common(&texts, &after).into_iter().chain([last]) {
+            if to_i - i == to_j - j {
+                for (end, (_, own)) in ends[j..to_j].iter_mut().zip(&before[i..to_i]) {
+                    *end = own;
+                }
+            }
+            if let Some((_, own)) = before.get(to_i) {
+                ends[to_j] = own;
+            }
+            (i, j) = (to_i + 1, to_j + 1);
+        }
+    }
 
     let mut out = String::with_capacity(new.len() + after.len());
-    for (at, line) in after.iter().enumerate() {
+    for (at, (line, end)) in after.iter().zip(ends).enumerate() {
         out.push_str(line);
-        if at + 1 == after.len() {
-            break;
+        if at + 1 < after.len() {
+            out.push_str(if end.is_empty() { usual } else { end });
         }
-        let from_end = after.len() - at;
-        let own = if at < head {
-            before[at].1
-        } else if from_end <= tail {
-            before[before.len() - from_end].1
-        } else {
-            ""
-        };
-        out.push_str(if own.is_empty() { usual } else { own });
     }
     out
 }
@@ -209,6 +256,10 @@ mod tests {
         assert_eq!(edited(mixed, |text| text), mixed);
         let more = edited(mixed, |text| text.replace("c\n", "c\nnew\n"));
         assert_eq!(more, b"a\r\nb\nc\rnew\r\nd\r\ne");
+        let two = edited(mixed, |text| {
+            text.replace("a\n", "A\n").replace("d\n", "d\nD\n")
+        });
+        assert_eq!(two, b"A\r\nb\nc\rd\r\nD\r\ne");
         assert_eq!(edited(mixed, |text| text + "\n"), b"a\r\nb\nc\rd\r\ne\r\n");
         assert_eq!(edited(mixed, |_| String::new()), b"");
         assert_eq!(edited(b"a\r\na\r\n", |_| "a\n".into()), b"a\r\n");

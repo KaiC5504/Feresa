@@ -27,7 +27,7 @@ export function quiet(moment: Moment): boolean {
 }
 
 // The phone page's code counts too: the owner's hands are on the phone while it is up.
-const POPUPS = '[role="dialog"], [role="menu"], .popover, .phone-code, .question-option[aria-checked="true"]';
+const POPUPS = '[role="dialog"], [role="menu"], .popover:not(.file-find > *), .phone-code, .question-option[aria-checked="true"]';
 // The message box keeps its draft, xterm's input box only passes keys on, and what is being found in
 // a file or the tree is quickly typed again; the rest keep nothing across a relaunch.
 const KEPT_FIELDS =

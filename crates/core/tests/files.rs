@@ -1,5 +1,10 @@
 //! A session's files as the owner opens and saves them, over a real core and real folders.
 
+#![expect(
+    clippy::disallowed_methods,
+    reason = "in a test, a pipe end one of these takes only delays a child's exit"
+)]
+
 #[path = "common/lab.rs"]
 mod lab;
 #[path = "common/tools.rs"]
@@ -224,12 +229,16 @@ async fn only_files_inside_the_sessions_folder_open() {
 
     let mut files = Files::of(&lab).await;
     let full = outside.join("secret.txt").to_string_lossy().into_owned();
+    let stream = repo.join("src").join("a.rs:stream");
+    let stream = stream.to_string_lossy().into_owned();
     for path in [
         full.as_str(),
         "../outside/secret.txt",
         "link/secret.txt",
         r"\\server\share\a.txt",
+        r"\/server\share\a.txt",
         "src/a.rs:stream",
+        stream.as_str(),
     ] {
         files.read(path, None).await.unwrap_err();
         files.write(path, "mine", None).await.unwrap_err();
@@ -256,6 +265,63 @@ async fn only_files_inside_the_sessions_folder_open() {
         .await;
     let there = Some("src/a.rs".to_owned());
     assert_eq!(named.unwrap(), [there.clone(), there, None, None, None]);
+
+    // The link leads nowhere now, and what is saved through it would land there.
+    std::fs::remove_dir_all(&outside).unwrap();
+    for path in ["link", "link/new.txt"] {
+        files.write(path, "mine", None).await.unwrap_err();
+    }
+    assert!(!outside.exists());
+    lab.stop().await;
+}
+
+#[tokio::test]
+async fn a_long_path_opens_and_is_saved() {
+    let lab = Lab::new().await;
+    let repo = lab.repo();
+    let path = format!("{}/a.txt", ["a-folder-with-a-long-name"; 12].join("/"));
+    let mut files = Files::of(&lab).await;
+    let saved = files.write(&path, "one", None).await.unwrap();
+    let read = files.read(&path, None).await.unwrap();
+    assert_eq!(read.version, saved);
+    files.write(&path, "two", Some(&saved)).await.unwrap();
+    assert_eq!(std::fs::read(repo.join(&path)).unwrap(), b"two");
+    lab.stop().await;
+}
+
+#[tokio::test]
+async fn a_missing_folder_is_not_taken_for_a_deleted_file() {
+    let lab = Lab::new().await;
+    let repo = lab.repo();
+    put(&repo, "a.txt", b"one");
+    let mut files = Files::of(&lab).await;
+    files.read("a.txt", None).await.unwrap();
+    std::fs::rename(&repo, repo.with_extension("away")).unwrap();
+    let refused = files.read("a.txt", None).await.unwrap_err();
+    assert_eq!(refused.code, ErrorCode::Unavailable);
+    lab.stop().await;
+}
+
+#[tokio::test]
+async fn a_file_git_ignores_is_found_by_name_but_not_what_is_in_an_ignored_folder() {
+    let lab = Lab::new().await;
+    let repo = lab.repo();
+    put(&repo, ".gitignore", b".env\nnode_modules/\n");
+    for path in [".env", "app/.env", "node_modules/.env"] {
+        put(&repo, path, b"x");
+    }
+    let mut files = Files::of(&lab).await;
+    let mut find = async |works_in| {
+        let params = FileSearchParams {
+            session_id: files.session.clone(),
+            query: ".env".into(),
+            limit: 10,
+            works_in,
+        };
+        files.client.call::<FileSearch>(params).await.unwrap()
+    };
+    assert_eq!(find(true).await, [".env", "app/.env"]);
+    assert!(find(false).await.is_empty());
     lab.stop().await;
 }
 
@@ -286,6 +352,7 @@ async fn claude_opens_a_file_for_the_owner_in_the_window() {
         json!({"path": "none.txt", "message": "Look"}),
         json!({"path": ".env", "message": "two\nlines"}),
         json!({"path": ".env", "message": " "}),
+        json!({"path": ".env", "line": 0, "message": "Look"}),
     ] {
         let (text, is_error) = server.call_tool("open_file", wrong).await;
         assert!(is_error, "{text}");

@@ -13,7 +13,7 @@ use ignore::WalkBuilder;
 use sha2::{Digest, Sha256};
 
 use self::text::Decoded;
-use crate::router::{bad_request, conflict, internal, not_found};
+use crate::router::{bad_request, conflict, internal, not_found, unavailable};
 
 /// The most rows of one folder; a folder this full is nobody's to read through.
 const MAX_ENTRIES: usize = 5_000;
@@ -27,31 +27,39 @@ const GONE: &str = "That file is no longer there.";
 /// does must lie in `root` once every link on the way is followed.
 fn place(root: &Path, path: &str) -> Result<(String, PathBuf), RpcError> {
     let outside = || bad_request(OUTSIDE);
-    let root = dunce::canonicalize(root).map_err(|_| {
-        not_found("This session's folder is missing. It may have been moved or deleted.")
+    // Not simplified before they are compared: a long path or a name such as `aux` never is.
+    let root = fs::canonicalize(root).map_err(|_| {
+        unavailable("This session's folder is missing. It may have been moved or deleted.")
     })?;
     let given = Path::new(path);
     // Only asking Windows about a path on a server sends the owner's sign-in there.
-    let on_server = path.starts_with(r"\\") || path.starts_with("//");
-    let full = if given.is_absolute() && !on_server {
+    let on_server = path.len() > 1 && path.chars().take(2).all(|c| matches!(c, '/' | '\\'));
+    let absolute = given.is_absolute();
+    let plain = given.components().all(|part| match part {
+        // A colon names a stream inside a file, or a drive.
+        Component::Normal(name) => !name.to_string_lossy().contains(':'),
+        Component::CurDir => true,
+        _ => absolute,
+    });
+    if on_server || !plain {
+        return Err(outside());
+    }
+    let full = if absolute {
         given.to_owned()
     } else {
-        let plain = given.components().all(|part| match part {
-            // A colon names a stream inside a file, or a drive.
-            Component::Normal(name) => !name.to_string_lossy().contains(':'),
-            Component::CurDir => true,
-            _ => false,
-        });
-        if on_server || !plain {
-            return Err(outside());
-        }
-        root.join(given)
+        dunce::simplified(&root).join(given)
     };
     let (mut there, mut missing) = (full.as_path(), Vec::new());
     let there = loop {
-        match dunce::canonicalize(there) {
+        match fs::canonicalize(there) {
             Ok(found) => break found,
             Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                // Writing through a link that leads nowhere makes a file wherever it points.
+                if fs::symlink_metadata(there).is_ok_and(|found| found.is_symlink()) {
+                    return Err(bad_request(
+                        "That is a link to something that is not there.",
+                    ));
+                }
                 missing.push(there.file_name().ok_or_else(outside)?.to_owned());
                 there = there.parent().ok_or_else(outside)?;
             }
@@ -64,7 +72,7 @@ fn place(root: &Path, path: &str) -> Result<(String, PathBuf), RpcError> {
         .fold(there, |path, name| path.join(name));
     let inside = full.strip_prefix(&root).map_err(|_| outside())?;
     let name = inside.to_str().ok_or_else(outside)?.replace('\\', "/");
-    Ok((name, full))
+    Ok((name, dunce::simplified(&full).to_owned()))
 }
 
 fn unreadable(err: io::Error) -> RpcError {

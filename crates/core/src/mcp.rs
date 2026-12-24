@@ -328,6 +328,9 @@ impl Server {
                 "Say in message what the owner is to do there, in one line of at most {ASK_LONGEST} characters."
             ));
         }
+        if args.line == Some(0) {
+            return Err("The first line is 1.".into());
+        }
         let asked = self.call::<FileAsk>(FileAskParams {
             thread_id: self.thread_id.clone(),
             path: args.path,

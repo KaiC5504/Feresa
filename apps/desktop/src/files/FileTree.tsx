@@ -1,5 +1,5 @@
 import { createEffect, createMemo, createSignal, For, on, onCleanup, Show } from "solid-js";
-import { useConnection } from "../client/connection";
+import { RpcFailure, useConnection } from "../client/connection";
 import { createChangesStore } from "../panel/changesStore";
 import type { FileChange } from "../protocol/FileChange";
 import type { FolderListing } from "../protocol/FolderListing";
@@ -88,7 +88,7 @@ export function FileTree(props: {
     } catch (error) {
       if (gone || from !== props.folder) return;
       if (folder === "") setProblem(messageOf(error));
-      else toggle(folder, false);
+      else if (error instanceof RpcFailure && error.code === "not_found") toggle(folder, false);
     }
   }
   const listAll = () => void Promise.all(["", ...open()].map(list));

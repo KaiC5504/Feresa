@@ -62,17 +62,19 @@ const keyOf = (sessionId: string, path: string) => `${sessionId}\n${path}`;
 
 /** The files open in tabs and what is unsaved in them, which lasts through a restart. Call inside a reactive root. */
 export function createOpenFiles(conn: Connection, state: Pick<AppState, "lists" | "sessions" | "openFile">) {
-  const files = new Map<string, OpenFile & { flush(): Promise<void>; restore(text: string, base: Base): void }>();
+  const files = new Map<string, OpenFile & { flush(): Promise<void>; letGo(): void; restore(text: string, base: Base): void }>();
   const [dirtyKeys, setDirtyKeys] = createSignal<ReadonlySet<string>>(new Set());
+  /** Those whose unsaved text could not be kept for the next start. */
+  const [unkeptKeys, setUnkeptKeys] = createSignal<ReadonlySet<string>>(new Set());
   const [saves, setSaves] = createSignal(0);
-  const mark = (key: string, dirty: boolean) =>
-    setDirtyKeys((now) => {
-      if (now.has(key) === dirty) return now;
-      const next = new Set(now);
-      if (dirty) next.add(key);
-      else next.delete(key);
-      return next;
-    });
+  const having = (key: string, has: boolean) => (now: ReadonlySet<string>) => {
+    if (now.has(key) === has) return now;
+    const next = new Set(now);
+    if (has) next.add(key);
+    else next.delete(key);
+    return next;
+  };
+  const mark = (key: string, dirty: boolean) => setDirtyKeys(having(key, dirty));
 
   function make(sessionId: string, path: string) {
     const key = keyOf(sessionId, path);
@@ -93,7 +95,10 @@ export function createOpenFiles(conn: Connection, state: Pick<AppState, "lists" 
       clearTimeout(keeping);
       keeping = undefined;
       const now = dirty() ? { sessionId, path, text: current(), base: base(), at_ms: Date.now() } : undefined;
-      storing = now === undefined ? dropDraft(key) : keepDraft(key, now);
+      const mine = (now === undefined ? dropDraft(key) : keepDraft(key, now)).then((kept) => {
+        if (storing === mine) setUnkeptKeys(having(key, now !== undefined && !kept));
+      });
+      storing = mine;
     }
     function setDirty(now: boolean) {
       const was = dirty();
@@ -113,14 +118,15 @@ export function createOpenFiles(conn: Connection, state: Pick<AppState, "lists" 
       setDirty(current() !== to.text);
     }
 
-    function follow({ version: at, content }: FileRead) {
+    /** `other` is the version in `theirs` it was compared with, if any. */
+    function follow({ version: at, content }: FileRead, other: string | undefined) {
       if (content.type === "same") {
-        // It was gone, and came back as it was.
-        if (theirs()?.version === undefined) setTheirs();
+        if (other === undefined) setTheirs();
         return;
       }
       if (content.type !== "text") {
         if (dirty()) return void setTheirs({ version: at });
+        setTheirs();
         version = at;
         if (content.type === "image") setShown({ state: "image", src: `data:${content.media_type};base64,${content.data_base64}` });
         else setShown(content.type === "too_big" ? { state: "too_big", bytes: content.bytes } : { state: "other" });
@@ -139,10 +145,12 @@ export function createOpenFiles(conn: Connection, state: Pick<AppState, "lists" 
 
     async function look() {
       await restored;
-      const known = theirs()?.version ?? (shown().state === "text" ? base().version : version);
+      // Without edits there is nothing to choose, so it follows the file again.
+      const other = dirty() ? theirs()?.version : undefined;
+      const known = other ?? (shown().state === "text" ? base().version : version);
       try {
         const read = await conn.request("files.read", { session_id: sessionId, path, ...(known === undefined ? {} : { known }) });
-        batch(() => follow(read));
+        batch(() => follow(read, other));
       } catch (error) {
         if (error instanceof NotConnected) return;
         const gone = error instanceof RpcFailure && error.code === "not_found";
@@ -150,6 +158,7 @@ export function createOpenFiles(conn: Connection, state: Pick<AppState, "lists" 
           if (gone && dirty()) {
             if (base().version !== undefined) setTheirs({});
           } else if (gone) {
+            setTheirs();
             version = undefined;
             setShown({ state: "gone" });
           } else if (shown().state !== "text") setShown({ state: "failed", message: messageOf(error) });
@@ -251,9 +260,11 @@ export function createOpenFiles(conn: Connection, state: Pick<AppState, "lists" 
       goTo: (line: number) => setWanted({ line }),
       went: () => setWanted(),
       async flush() {
-        if (keeping !== undefined) store();
+        if (keeping !== undefined || unkeptKeys().has(key)) store();
         await storing;
       },
+      /** Its text is kept no more; a later write would be over that of the file opened again. */
+      letGo: () => clearTimeout(keeping),
       restore(text: string, from: Base) {
         batch(() => {
           current = () => text;
@@ -295,8 +306,10 @@ export function createOpenFiles(conn: Connection, state: Pick<AppState, "lists" 
 
   function forget(sessionId: string, path: string) {
     const key = keyOf(sessionId, path);
+    files.get(key)?.letGo();
     files.delete(key);
     mark(key, false);
+    setUnkeptKeys(having(key, false));
     void dropDraft(key);
   }
 
@@ -307,7 +320,16 @@ export function createOpenFiles(conn: Connection, state: Pick<AppState, "lists" 
   const flush = async () => void (await Promise.all([...files.values()].map((file) => file.flush())));
   const onHide = () => void flush();
   window.addEventListener("pagehide", onHide);
-  onCleanup(() => window.removeEventListener("pagehide", onHide));
+  onCleanup(() => {
+    window.removeEventListener("pagehide", onHide);
+    onHide();
+  });
+
+  const pathsOf = (keys: ReadonlySet<string>, sessionId?: string) =>
+    [...keys].flatMap((key) => {
+      const [of, path] = key.split("\n") as [string, string];
+      return sessionId === undefined || of === sessionId ? [path] : [];
+    });
 
   return {
     of,
@@ -318,12 +340,10 @@ export function createOpenFiles(conn: Connection, state: Pick<AppState, "lists" 
     forgetSession,
     dirty: (sessionId: string, path: string) => dirtyKeys().has(keyOf(sessionId, path)),
     /** The paths with unsaved text in one session. */
-    unsaved: (sessionId: string) =>
-      [...dirtyKeys()].flatMap((key) => {
-        const [of, path] = key.split("\n") as [string, string];
-        return of === sessionId ? [path] : [];
-      }),
-    /** Resolves once everything unsaved is kept for the next start. */
+    unsaved: (sessionId: string) => pathsOf(dirtyKeys(), sessionId),
+    /** The paths, in any session, whose unsaved text would be lost with the window. */
+    unkept: () => pathsOf(unkeptKeys()),
+    /** Resolves once everything unsaved is kept for the next start, or is in `unkept`. */
     flush,
   };
 }

@@ -41,13 +41,15 @@ export function Dialog(props: {
   );
 }
 
+type Losses = { lead: string; names: string[] };
+
 /** Asks before something is removed; stays open with the reason if it fails. */
 export function ConfirmDialog(props: {
   title: string;
   /** Its text; a list is one paragraph each. */
   body?: string | string[];
   /** What would be lost, by name, under a line that says so. */
-  losses?: { lead: string; names: string[] };
+  losses?: Losses | Losses[];
   action: string;
   cancel?: string;
   onConfirm(): Promise<void>;
@@ -97,12 +99,16 @@ export function ConfirmDialog(props: {
       }
     >
       <For each={[props.body ?? []].flat()}>{(text) => <p>{text}</p>}</For>
-      <Show when={props.losses?.names.length}>
-        <p class="dialog-lead">{props.losses!.lead}</p>
-        <ul class="dialog-losses dialog-names">
-          <For each={props.losses!.names}>{(name) => <li>{name}</li>}</For>
-        </ul>
-      </Show>
+      <For each={[props.losses ?? []].flat().filter(({ names }) => names.length > 0)}>
+        {({ lead, names }) => (
+          <>
+            <p class="dialog-lead">{lead}</p>
+            <ul class="dialog-losses dialog-names">
+              <For each={names}>{(name) => <li>{name}</li>}</For>
+            </ul>
+          </>
+        )}
+      </For>
     </Dialog>
   );
 }

@@ -188,7 +188,8 @@ export interface AppState {
    * Closing a terminal's tab closes the terminal; a chat's tab only hides the chat. A page in front
    * goes back to the tab it stands behind, such as the page that opened it.
    */
-  closeTab(tab: TabRef): void;
+  /** `sessionId` is for a file outside the session in view. */
+  closeTab(tab: TabRef, sessionId?: string): void;
   /**
    * Opens a web page as a tab at the end of the strip, or right after the tab with the key `after`,
    * and answers its id. Those opened `behind` one tab stand after it in the order they were opened.
@@ -1467,8 +1468,8 @@ export function createAppState(
       if (sessionId !== undefined) tabMemory.setFront(sessionId, tab);
     },
 
-    closeTab(tab) {
-      const sessionId = sessionOfTab(tab);
+    closeTab(tab, of) {
+      const sessionId = of ?? sessionOfTab(tab);
       if (sessionId === undefined || standInSessions.has(sessionId)) return;
       const tabs = tabsOf(sessionId);
       const front = frontOf(sessionId);

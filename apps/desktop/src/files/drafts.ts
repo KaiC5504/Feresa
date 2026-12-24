@@ -26,25 +26,27 @@ function database() {
       resolve(undefined);
     }
   });
+  // One that did not open is tried again with the next text to keep.
+  void opening.then((db) => db === undefined && (opening = undefined));
   return opening;
 }
 
-/** Runs `work` on the store and resolves once it is on disk; a database that fails keeps nothing. */
+/** Runs `work` on the store and answers, once that is over, whether it is on disk. */
 async function write(work: (store: IDBObjectStore) => void) {
   const db = await database();
-  if (db === undefined) return;
-  await new Promise<void>((resolve) => {
+  if (db === undefined) return false;
+  return new Promise<boolean>((resolve) => {
     try {
       const change = db.transaction(STORE, "readwrite");
-      change.oncomplete = () => resolve();
+      change.oncomplete = () => resolve(true);
       change.onerror = change.onabort = () => {
         console.warn("an unsaved file could not be kept for the next start", change.error);
-        resolve();
+        resolve(false);
       };
       work(change.objectStore(STORE));
     } catch (error) {
       console.warn("an unsaved file could not be kept for the next start", error);
-      resolve();
+      resolve(false);
     }
   });
 }
