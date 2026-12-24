@@ -1,11 +1,15 @@
+import type { Item } from "../protocol/Item";
+import type { ItemBody } from "../protocol/ItemBody";
 import type { Load } from "../protocol/Load";
 import type { ProgramLeft } from "../protocol/ProgramLeft";
 import type { Programs } from "../protocol/Programs";
 import type { Project } from "../protocol/Project";
 import type { Session } from "../protocol/Session";
 import type { SessionStatus } from "../protocol/SessionStatus";
+import type { StepStatus } from "../protocol/StepStatus";
 import type { Thread } from "../protocol/Thread";
 import type { ThreadSnapshot } from "../protocol/ThreadSnapshot";
+import type { ToolKind } from "../protocol/ToolKind";
 
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
@@ -125,10 +129,27 @@ const MB = 1024 ** 2;
 const SECOND = 1_000;
 
 snapshots[RUNNING_CHAT]!.meta.background_tasks = [
-  { id: "t1", kind: "agent", name: "Review the change", detail: "code-reviewer", started_ms: now - 130 * SECOND },
+  { id: "t1", kind: "agent", name: "Review the change", detail: "code-reviewer", item_id: "call-review", started_ms: now - 130 * SECOND },
   { id: "t2", kind: "command", name: "Start the dev server", detail: "npm run dev", item_id: "call-dev", started_ms: now - 14 * MINUTE },
   { id: "t3", kind: "command", name: "Test what changed", detail: "cargo test -p feresa-core", item_id: "call-test", started_ms: now - 48 * SECOND },
 ];
+
+const work = (id: string, body: ItemBody): Item => ({ id, parent_id: "call-review", at_ms: now - 100 * SECOND, body });
+const looked = (id: string, kind: ToolKind, title: string, detail: string, status: StepStatus = "done"): Item =>
+  work(id, { type: "tool_step", kind, title, detail, status, input: {} });
+
+snapshots[RUNNING_CHAT]!.items = [
+  { id: "ask", at_ms: now - 140 * SECOND, body: { type: "user_message", text: "Review what we have on this branch before it goes in.", images: [], mentions: [], queued: false } },
+  { id: "call-review", at_ms: now - 130 * SECOND, body: { type: "subagent", label: "Review the change", prompt: "Review the diff on this branch. Look for bugs in how a snoozed issue comes back, and say which hold up.", status: "running", background: true, latest_step: "Running the snooze tests" } },
+  work("r1", { type: "thinking", text: "The diff touches three files. I start with where the time is worked out, since two paths lead there.", streaming: false }),
+  looked("r2", "command", "Ran", "git diff main...HEAD"),
+  looked("r3", "read", "Read", "src/snooze/time.rs"),
+  work("r4", { type: "assistant_text", text: "Both paths end in `wake_at`. I check whether it holds over a change of the clock:\n\n- one in spring, which skips an hour\n- one in autumn, which has it twice", streaming: false }),
+  looked("r5", "search", "Searched for", "wake_at("),
+  looked("r6", "command", "Ran", "cargo test snooze", "running"),
+  { id: "going", at_ms: now - 90 * SECOND, body: { type: "assistant_text", text: "The review is under way. I test what changed while it runs.", streaming: false } },
+];
+snapshots[RUNNING_CHAT]!.total_items = snapshots[RUNNING_CHAT]!.items.length;
 
 const inside = (pid: number, name: string, cpu: number, mb: number) => ({ id: String(pid), pid, name, cpu, ram: mb * MB });
 

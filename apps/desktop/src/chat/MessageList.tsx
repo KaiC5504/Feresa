@@ -19,7 +19,7 @@ import { CompactCard, landedState } from "./CompactCard";
 import { ChatIcon } from "./icons";
 import { Queue } from "./Queue";
 import { ItemView } from "./items/ItemView";
-import { setRunOpen, StepRun } from "./items/StepRun";
+import { StepRun } from "./items/StepRun";
 import "./MessageList.css";
 import { rowsOf } from "./runs";
 import type { ThreadStore } from "./threadStore";
@@ -278,30 +278,6 @@ export function MessageList(props: {
     setPinned(true);
     stick();
   };
-
-  createEffect(
-    on(store.revealed, (request) => {
-      if (request === undefined) return;
-      const key = rows().rowOf.get(request.itemId);
-      const at = key === undefined ? undefined : positions().get(key);
-      if (key === undefined || at === undefined) return;
-      setPinned(false);
-      scroller.scrollTop = spaceTop + offsets()[at]!;
-      setScrollTop(scroller.scrollTop);
-      const run = rows().runs.get(key);
-      if (run === undefined) return;
-      // Inside a run: open it, then go to the item once the opened run is laid out.
-      setRunOpen(store, run, true);
-      requestAnimationFrame(() => {
-        const item = [...scroller.querySelectorAll<HTMLElement>(".run-list [data-item-id]")].find(
-          (el) => el.dataset.itemId === request.itemId,
-        );
-        if (item === undefined) return;
-        scroller.scrollTop += item.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
-        setScrollTop(scroller.scrollTop);
-      });
-    }),
-  );
 
   return (
     <>

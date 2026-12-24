@@ -177,6 +177,10 @@ export interface AppState {
   /** The host of a tab that is still on the way to it. */
   hostOnTheWay(id: string): string | undefined;
   openDiff(sessionId: string, path: string): void;
+  /** Opens an agent's work as a tab; `itemId` is the item it has in the chat that started it. */
+  openAgent(threadId: string, itemId: string, name: string): void;
+  /** What an agent's tab is called. */
+  agentName(tab: { thread: string; id: string }): string;
   /** `path` is from the session's folder; `behind` leaves the front as it is. */
   openFile(sessionId: string, path: string, opts?: { note?: FileNote; behind?: boolean }): void;
   /** What a chat asked the owner to do in an open file. */
@@ -189,7 +193,7 @@ export interface AppState {
   selectTab(tab: TabRef): void;
   /**
    * Closing a terminal's tab closes the terminal; a chat's tab only hides the chat. A page in front
-   * goes back to the tab it stands behind, such as the page that opened it.
+   * goes back to the tab it stands behind, such as the page that opened it, and an agent to its chat.
    */
   /** `sessionId` is for a file outside the session in view. */
   closeTab(tab: TabRef, sessionId?: string): void;
@@ -678,6 +682,7 @@ export function createAppState(
     if (tab.kind === "page") return tabMemory.page(tab.id)?.sessionId;
     if (tab.kind === "simulator") return tab.id;
     if (tab.kind === "host") return onTheWay().find((one) => one.id === tab.id)?.sessionId;
+    if (tab.kind === "agent") return threads.find(tab.thread)?.session_id;
     return selectedSessionId();
   };
   function findTerminal(terminalId: string) {
@@ -1465,6 +1470,15 @@ export function createAppState(
       tabMemory.show(sessionId, { kind: "diff", path });
     },
 
+    openAgent(threadId, itemId, name) {
+      const sessionId = threads.find(threadId)?.session_id;
+      if (sessionId !== undefined) tabMemory.showAgent(sessionId, { thread: threadId, id: itemId, name });
+    },
+
+    agentName({ thread, id }) {
+      const agents = tabMemory.entry(threads.find(thread)?.session_id ?? "")?.agents ?? [];
+      return agents.find((agent) => agent.thread === thread && agent.id === id)?.name || "Agent";
+    },
     openFile(sessionId, path, { note, behind = false } = {}) {
       if (standInSessions.has(sessionId)) return;
       tabMemory.addFile(sessionId, path, note, !behind);
@@ -1512,14 +1526,22 @@ export function createAppState(
       if (sessionId === undefined || standInSessions.has(sessionId)) return;
       const tabs = tabsOf(sessionId);
       const front = frontOf(sessionId);
-      const after = tab.kind === "page" ? tabMemory.page(tab.id)?.after : undefined;
+      const after =
+        tab.kind === "page"
+          ? tabMemory.page(tab.id)?.after
+          : tab.kind === "agent"
+            ? tabKey({ kind: "chat", id: tab.thread })
+            : undefined;
       const back = sameTab(tab, front) ? tabs.find((t) => tabKey(t) === after) : undefined;
       const before = tabs[tabs.findIndex((t) => sameTab(t, tab)) - 1];
-      tabMemory.hide(sessionId, tab, back ?? nextFront(tabs, tab, front), before);
+      const next = back ?? nextFront(tabs, tab, front);
+      tabMemory.hide(sessionId, tab, next, before);
       // Closing a chat's tab only stops this window following its events, and closing a terminal
       // that is already gone changes nothing, so a failure leaves nothing for the owner to act on.
-      if (tab.kind === "chat") conn.request("thread.close", { thread_id: tab.id }).catch(() => {});
       if (tab.kind === "host") setOnTheWay((all) => all.filter((one) => one.id !== tab.id));
+      // An agent of the chat left in front still follows them, and stops that itself as it goes.
+      const followed = next?.kind === "agent" && tab.kind === "chat" && next.thread === tab.id;
+      if (tab.kind === "chat" && !followed) conn.request("thread.close", { thread_id: tab.id }).catch(() => {});
       if (tab.kind === "terminal") {
         dropTerminal(tab.id);
         conn.request("terminal.close", { terminal_id: tab.id }).catch(() => {});

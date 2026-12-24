@@ -696,7 +696,17 @@ impl Follower {
             for it in left {
                 let key = it.process.key();
                 if !matches!(told.get(&key), Some(Ok(()))) {
-                    told.insert(key, it.process.terminate());
+                    // It needs CPU time to end, and below normal a full CPU gives it none for
+                    // seconds.
+                    let lowered = it.process.priority() == BELOW_NORMAL_PRIORITY_CLASS;
+                    if lowered {
+                        it.process.set_priority(NORMAL_PRIORITY_CLASS);
+                    }
+                    let asked = it.process.terminate();
+                    if lowered && asked.is_err() {
+                        lower(&it.process);
+                    }
+                    told.insert(key, asked);
                 }
             }
             drop(state);
@@ -876,6 +886,9 @@ mod tests {
         assert_eq!(stopped.left, []);
         assert!(stopped.ended >= 3, "{stopped:?}");
         assert!(!inside.iter().any(Process::running));
+        // Lowered, a full CPU would have kept them from ending.
+        let normal = |it: &Process| it.priority() == NORMAL_PRIORITY_CLASS;
+        assert!(inside.iter().all(normal));
         assert!(!follower.family().ended());
 
         let ended = find(&follower, "Wait long").unwrap();

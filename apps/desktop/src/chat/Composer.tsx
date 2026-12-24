@@ -422,7 +422,8 @@ export function Composer(props: {
   const [dropping, setDropping] = createSignal(false);
   onCleanup(
     onFileDrag((drag) => {
-      if (drag.type === "leave" || props.locked !== undefined) return setDropping(false);
+      const hidden = dock.closest(".chat-behind") !== null;
+      if (drag.type === "leave" || hidden || props.locked !== undefined) return setDropping(false);
       const inside = pointIsOn(dock.closest("[data-drop-zone]") ?? dock, drag.x, drag.y);
       if (drag.type === "over") return setDropping(inside);
       setDropping(false);

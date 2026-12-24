@@ -569,7 +569,8 @@ export function App(props: {
     if (state.lists().state === "loading") return false;
     if (page() !== undefined || state.selectedSession() === undefined || isArriving(state.selectedSession())) return true;
     if (state.tabsLoading()?.state !== "ready") return state.tabsLoading()?.state === "failed";
-    return state.frontTab()?.kind !== "chat" || chatStore()?.phase() === "ready" || chatStore()?.phase() === "failed";
+    const front = state.frontTab()?.kind;
+    return (front !== "chat" && front !== "agent") || chatStore()?.phase() === "ready" || chatStore()?.phase() === "failed";
   };
   // What leaves another device for this one needs this one only once it arrives.
   const mine = (move: Move) => move.arriving !== undefined || hub.deviceOf(move.session_id) === undefined;
@@ -665,6 +666,7 @@ export function App(props: {
     if (tab.kind === "page") return pages.nameOf(tab.id);
     if (tab.kind === "simulator") return simulators?.of(tab.id)?.name ?? "iOS simulator";
     if (tab.kind === "host") return state.hostOnTheWay(tab.id) ?? "";
+    if (tab.kind === "agent") return state.agentName(tab);
     if (tab.path === "*") return "All changes";
     const parts = tab.path.split(/[\\/]/);
     const sameName = (other: TabRef) =>
@@ -675,6 +677,7 @@ export function App(props: {
   const tabIcon = (tab: TabRef): IconName | undefined => {
     if (tab.kind === "simulator") return "phone";
     if (tab.kind === "file") return "file";
+    if (tab.kind === "agent") return "agents";
     const onHost = tab.kind === "host" || (tab.kind === "terminal" && state.terminal(tab.id)?.host !== undefined);
     return onHost ? "server" : undefined;
   };
@@ -695,6 +698,7 @@ export function App(props: {
         ...(thread === undefined ? {} : { device }),
         page: tab.kind === "page" ? { icon: pages.of(tab.id)?.icon } : undefined,
         icon: tabIcon(tab),
+        cut: tab.kind === "agent",
         ...(tab.kind === "file" ? { title: tab.path, unsaved: openFiles.dirty(sessionId, tab.path) } : {}),
       };
     });
@@ -713,10 +717,14 @@ export function App(props: {
     const sessionId = state.selectedSession()?.id;
     return sessionId !== undefined && keyOf(state.frontTab()) === key ? openFiles.of(sessionId, tab.path) : before;
   });
+  const shownAgent = createMemo(() => {
+    const tab = parseTabKey(shownKey() ?? "");
+    return tab?.kind === "agent" ? tab : undefined;
+  });
+  /** The chat in view, or the one whose agent is. */
   const shownChat = createMemo(() => {
-    const key = shownKey();
-    const tab = key === undefined ? undefined : parseTabKey(key);
-    return tab?.kind === "chat" ? tab.id : undefined;
+    const tab = parseTabKey(shownKey() ?? "");
+    return tab?.kind === "chat" ? tab.id : shownAgent()?.thread;
   });
   const sessionOfThread = (threadId: string) => {
     const sessionId = state.thread(threadId)?.session_id;
@@ -1212,6 +1220,7 @@ export function App(props: {
                       {(threadId) => (
                         <ChatView
                           threadId={threadId()}
+                          agent={shownAgent()?.id}
                           status={state.thread(threadId())?.status}
                           limits={limits()}
                           onStore={holdStore}
@@ -1366,7 +1375,15 @@ export function App(props: {
                     <Show when={chatStore()} keyed>
                       {(store) => (
                         <OnDevice hub={hub} sessionId={panelShown()}>
-                          <PanelCards store={store} />
+                          <PanelCards
+                            store={store}
+                            shownAgent={shownAgent()?.id}
+                            onOpenAgent={(id, name) => {
+                              // The card shows from what was remembered, a moment before the chat is loaded.
+                              const thread = store.thread()?.id ?? shownChat();
+                              if (thread !== undefined) state.openAgent(thread, id, name);
+                            }}
+                          />
                         </OnDevice>
                       )}
                     </Show>
