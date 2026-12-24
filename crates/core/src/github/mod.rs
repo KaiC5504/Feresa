@@ -1,6 +1,7 @@
 //! GitHub through the installed `gh`: GraphQL to read, REST to write, so Feresa never holds a
 //! token of its own.
 
+mod by_priority;
 mod gh;
 pub(crate) mod images;
 mod links;
@@ -267,7 +268,8 @@ async fn kept<T: serde::de::DeserializeOwned + Send + 'static>(
 
 pub async fn list(core: &Core, params: &GithubListParams) -> Result<GithubPage, RpcError> {
     let (project, repo) = repo_of(core, &params.project_id).await?;
-    let first_page = params.cursor.is_none() && params.query.trim().is_empty();
+    let by_priority = params.priority_first == Some(true);
+    let first_page = params.cursor.is_none() && params.query.trim().is_empty() && !by_priority;
     let key = || {
         first_page.then_some(Key::List {
             project: &project.id,
@@ -277,6 +279,7 @@ pub async fn list(core: &Core, params: &GithubListParams) -> Result<GithubPage, 
     };
     let mut page = match kept(core, params.cached, key()).await? {
         Some(page) => page,
+        None if by_priority => by_priority::page(core, &repo, params).await?,
         None => {
             let vars = json!({
                 "q": search(&repo, params.kind, params.closed, &params.query),

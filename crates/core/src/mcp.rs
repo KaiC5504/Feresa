@@ -18,13 +18,13 @@ use std::time::Duration;
 
 use feresa_protocol::{
     BrowserUse, BrowserUseParams, ClientFrame, Device, DeviceList, DraftCreate, DraftCreateParams,
-    DraftGet, DraftIdParams, DraftPost, DraftUpdate, DraftUpdateParams, Empty, FolderAsk,
-    FoldersParams, Hello, HelloParams, MCP_SERVER, Method, MoveCheck, MoveRunning,
-    PROTOCOL_VERSION, PageAnswer, PhoneLogRead, PhoneStatusGet, ProgramId, ProgramStop,
-    ProgramStopParams, ProgramsList, ProgramsListParams, RunningKind, RunningThing, ServerFrame,
-    SessionFinish, SessionFinishParams, SessionMove, SessionMoveCheck, SessionMoveCheckParams,
-    SessionMoveParams, SkillPropose, SkillProposeParams, ThreadGet, ThreadGetParams, ThreadId,
-    draft_result_text, skill_result_text,
+    DraftGet, DraftIdParams, DraftPost, DraftState, DraftUpdate, DraftUpdateParams, Empty,
+    FolderAsk, FoldersParams, Hello, HelloParams, IssueDraft, MCP_SERVER, Method, MoveCheck,
+    MoveRunning, PROTOCOL_VERSION, PageAnswer, PhoneLogRead, PhoneStatusGet, ProgramId,
+    ProgramStop, ProgramStopParams, ProgramsList, ProgramsListParams, RunningKind, RunningThing,
+    ServerFrame, SessionFinish, SessionFinishParams, SessionMove, SessionMoveCheck,
+    SessionMoveCheckParams, SessionMoveParams, SkillPropose, SkillProposeParams, ThreadGet,
+    ThreadGetParams, ThreadId, draft_result_text, skill_result_text,
 };
 use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
@@ -35,6 +35,7 @@ use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::http::HeaderValue;
 
+use crate::drafts::type_and_priority;
 use crate::instance::{INSTANCE_FILE, InstanceFile};
 use crate::runs::cli::spelled;
 use crate::skills::{SkillLock, SystemSkillLock};
@@ -219,6 +220,10 @@ impl Server {
 
     fn update(&self, arguments: Value) -> Result<String, String> {
         let args: UpdateArgs = parse("update_draft_issue", arguments)?;
+        if let Some(labels) = &args.labels {
+            type_and_priority(labels)
+                .map_err(|missing| format!("Nothing was changed. {missing}"))?;
+        }
         self.ensure_ours(&args.draft)?;
         let params = DraftUpdateParams {
             draft_id: args.draft,
@@ -233,7 +238,12 @@ impl Server {
 
     fn post(&self, arguments: Value) -> Result<String, String> {
         let args: PostArgs = parse("post_issue", arguments)?;
-        self.ensure_ours(&args.draft)?;
+        let draft = self.ensure_ours(&args.draft)?;
+        if draft.state == DraftState::Draft {
+            type_and_priority(&draft.labels).map_err(|missing| {
+                format!("Not posted. {missing} Set them with update_draft_issue, then post it.")
+            })?;
+        }
         let draft = self.call::<DraftPost>(DraftIdParams {
             draft_id: args.draft,
         })?;
@@ -362,14 +372,14 @@ impl Server {
     }
 
     /// The core takes any chat's draft id, so this keeps Claude to its own chat's drafts.
-    fn ensure_ours(&self, draft_id: &str) -> Result<(), String> {
+    fn ensure_ours(&self, draft_id: &str) -> Result<IssueDraft, String> {
         let draft = self.call::<DraftGet>(DraftIdParams {
             draft_id: draft_id.to_owned(),
         })?;
         if draft.thread_id.as_ref() != Some(&self.thread_id) {
             return Err("That draft belongs to another chat.".into());
         }
-        Ok(())
+        Ok(draft)
     }
 
     /// Whether a phone was paired when this chat began; without one there is no log to read.
@@ -644,7 +654,9 @@ fn initialized(params: &Value, has_phone: bool) -> Value {
 
 fn tools(has_phone: bool) -> Value {
     let strings = |description: &str| json!({"type": "array", "items": {"type": "string"}, "description": description});
-    let labels = strings("Label names that exist in the repository.");
+    let labels = strings(
+        "Always the issue's type (bug, enhancement, documentation or question) and one priority: \"priority: high\" (before other work), \"priority: medium\" (soon) or \"priority: low\" (can wait). Any others must exist in the repository.",
+    );
     let assignees = strings("GitHub logins.");
     let draft = json!({
         "type": "string",
@@ -675,7 +687,7 @@ fn tools(has_phone: bool) -> Value {
                     "labels": labels,
                     "assignees": assignees,
                 },
-                "required": ["title", "body"],
+                "required": ["title", "body", "labels"],
                 "additionalProperties": false,
             },
         },
