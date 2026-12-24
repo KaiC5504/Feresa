@@ -485,6 +485,31 @@ fn terminal_create() {
 }
 
 #[test]
+fn terminal_create_on_a_host() {
+    let (params, terminal) = method::<TerminalCreate>("method_terminal_create_on_host.json");
+    assert_eq!(params.host.as_deref(), Some("vps"));
+    assert_eq!(terminal.host, params.host);
+}
+
+#[test]
+fn ssh() {
+    let (_, hosts) = method::<SshHosts>("method_ssh_hosts.json");
+    assert_eq!(hosts, ["vps", "backup-box"]);
+    let (_, folder) = method::<SshFolderGet>("method_ssh_folder.json");
+    assert_eq!(folder.entries[1].size, Some(6120));
+    let (_, file) = method::<SshFileGet>("method_ssh_file.json");
+    assert!(matches!(file, SshFile::Text { size: 3, .. }));
+    method::<SshSave>("method_ssh_save.json");
+    let (_, sent) = method::<SshSend>("method_ssh_send.json");
+    assert_eq!(sent.there, ["notes.md"]);
+    let (_, transfers) = method::<SshTransfers>("method_ssh_transfers.json");
+    assert_eq!(transfers[0].way, SshWay::Send);
+    method::<SshTransferStop>("method_ssh_transfer_stop.json");
+    let transfer = event::<OnSshTransfer>("event_ssh_transfer.json");
+    assert_eq!(transfer.state, SshTransferState::Failed);
+}
+
+#[test]
 fn terminal_attach() {
     let (params, attach) = method::<AttachTerminal>("method_terminal_attach.json");
     assert_eq!(attach.terminal.id, params.terminal_id);
@@ -648,6 +673,13 @@ fn method_names_are_unique_and_match_the_table() {
         "terminal.close",
         "terminal.input",
         "terminal.resize",
+        "ssh.hosts",
+        "ssh.folder",
+        "ssh.file",
+        "ssh.save",
+        "ssh.send",
+        "ssh.transfers",
+        "ssh.transfer_stop",
         "changes.list",
         "changes.diff",
         "changes.discard",
@@ -747,6 +779,7 @@ fn event_names_are_unique_and_match_the_table() {
         "terminal.output",
         "terminal.changed",
         "terminal.removed",
+        "ssh.transfer",
         "thread.alert",
         "draft.changed",
         "skill.changed",

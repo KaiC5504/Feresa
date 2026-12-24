@@ -73,7 +73,8 @@ pub struct AtWork {
     /// Sessions on their way to or from another device.
     #[serde(default)]
     pub moves: u32,
-    /// Commands run for another device, or by one for this device.
+    /// Commands run for another device, or by one for this device, and files on their way to or
+    /// from an SSH host.
     #[serde(default)]
     pub commands: u32,
     /// A newer version is being taken in, which a new core would cut off.

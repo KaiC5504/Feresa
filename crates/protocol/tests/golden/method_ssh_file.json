@@ -1,0 +1,12 @@
+{
+  "method": "ssh.file",
+  "params": {
+    "host": "vps",
+    "path": "/home/me/notes.md"
+  },
+  "result": {
+    "kind": "text",
+    "text": "hi\n",
+    "size": 3
+  }
+}

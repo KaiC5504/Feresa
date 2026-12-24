@@ -28,6 +28,43 @@ pub fn default_backup_dir(data_dir: &Path) -> PathBuf {
 }
 
 /// The bytes that are free for this program on the drive of a folder that exists.
+/// Where Windows keeps Downloads now, which can be another drive.
+#[cfg(windows)]
+pub fn downloads() -> Option<PathBuf> {
+    use std::os::windows::ffi::OsStringExt;
+    use windows_sys::Win32::System::Com::CoTaskMemFree;
+    use windows_sys::Win32::UI::Shell::{
+        FOLDERID_Downloads, KF_FLAG_DONT_VERIFY, SHGetKnownFolderPath,
+    };
+
+    let mut text = std::ptr::null_mut();
+    // SAFETY: the id and `text` outlive the call; a null token means the current user.
+    let result = unsafe {
+        SHGetKnownFolderPath(
+            &FOLDERID_Downloads,
+            KF_FLAG_DONT_VERIFY as u32,
+            std::ptr::null_mut(),
+            &mut text,
+        )
+    };
+    let path = (result == 0 && !text.is_null()).then(|| {
+        // SAFETY: on success `text` is a string that ends in a zero.
+        let wide = unsafe {
+            let len = (0..).take_while(|&i| *text.add(i) != 0).count();
+            std::slice::from_raw_parts(text, len)
+        };
+        PathBuf::from(std::ffi::OsString::from_wide(wide))
+    });
+    // SAFETY: Windows allocated `text`, or left it null, which this takes too.
+    unsafe { CoTaskMemFree(text.cast()) };
+    path
+}
+
+#[cfg(not(windows))]
+pub fn downloads() -> Option<PathBuf> {
+    None
+}
+
 #[cfg(windows)]
 pub fn free_space(folder: &Path) -> io::Result<u64> {
     use std::os::windows::ffi::OsStrExt;

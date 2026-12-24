@@ -170,6 +170,11 @@ async fn run(args: Args) -> ExitCode {
     if let Some(lock) = SystemSkillLock::of_this_pc() {
         config.skill_lock = Arc::new(lock);
     }
+    if cfg!(debug_assertions)
+        && let Some(settings) = std::env::var_os("FERESA_SSH_CONFIG")
+    {
+        config.ssh.settings = settings.into();
+    }
     config.phone_net = phone_net();
     config.load_source = Some(Arc::new(SystemLoad::default()));
     // Debug builds run the fake or a Claude Code picked for a check, and leave the install alone.

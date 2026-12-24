@@ -172,6 +172,19 @@ describe("tabs", () => {
   });
 });
 
+describe("the tab to pick a host in", () => {
+  it("stands_last_is_remembered_and_goes_when_closed", () => {
+    localStorage.clear();
+    const memory = createTabMemory();
+    memory.show("s", { kind: "hosts", id: "s" });
+    memory.show("s", { kind: "simulator", id: "s" });
+    const strip = () => orderTabs("s", [chat("c1", 10)], [], readTabMemory().s).map(tabKey);
+    expect(strip()).toEqual(["chat:c1", "simulator:s", "hosts:s"]);
+    memory.hide("s", { kind: "hosts", id: "s" }, undefined, undefined);
+    expect(strip()).toEqual(["chat:c1", "simulator:s"]);
+  });
+});
+
 describe("the Simulator tab", () => {
   it("stands_after_the_diffs_is_remembered_and_goes_when_closed", () => {
     localStorage.clear();

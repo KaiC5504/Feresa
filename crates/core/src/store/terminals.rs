@@ -11,6 +11,7 @@ pub fn create(
     db: &mut Connection,
     session_id: &SessionId,
     shell: &str,
+    host: Option<&str>,
 ) -> anyhow::Result<Option<Terminal>> {
     let tx = db.transaction()?;
     let exists = tx
@@ -31,8 +32,9 @@ pub fn create(
     let terminal = Terminal {
         id: TerminalId(new_id()),
         session_id: session_id.clone(),
-        title: free_title(&taken),
+        title: free_title(host.unwrap_or(TITLE), &taken),
         shell: shell.to_owned(),
+        host: host.map(str::to_owned),
         status: TerminalStatus::Running,
         exit_code: None,
         created_ms: now_ms(),
@@ -45,7 +47,7 @@ pub fn create(
 /// Every stored terminal, as exited: no shell outlives the core that started it.
 pub fn all(db: &Connection) -> anyhow::Result<Vec<Terminal>> {
     let mut statement = db.prepare_cached(
-        "SELECT id, session_id, title, shell, created_ms FROM terminals ORDER BY created_ms, id",
+        "SELECT id, session_id, title, shell, created_ms, host FROM terminals ORDER BY created_ms, id",
     )?;
     let terminals = statement
         .query_map([], from_row)?
@@ -70,14 +72,15 @@ pub fn session_of(db: &Connection, id: &TerminalId) -> anyhow::Result<Option<Ses
 /// Adds a terminal that has its id already.
 pub fn insert(db: &Connection, terminal: &Terminal) -> anyhow::Result<()> {
     db.execute(
-        "INSERT INTO terminals (id, session_id, title, shell, created_ms)
-         VALUES (?1, ?2, ?3, ?4, ?5)",
+        "INSERT INTO terminals (id, session_id, title, shell, created_ms, host)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
         params![
             terminal.id.0,
             terminal.session_id.0,
             terminal.title,
             terminal.shell,
-            terminal.created_ms
+            terminal.created_ms,
+            terminal.host
         ],
     )?;
     Ok(())
@@ -87,12 +90,12 @@ pub fn delete(db: &Connection, id: &TerminalId) -> anyhow::Result<bool> {
     Ok(db.execute("DELETE FROM terminals WHERE id = ?1", [&id.0])? > 0)
 }
 
-fn free_title(taken: &[String]) -> String {
-    let mut title = TITLE.to_owned();
+fn free_title(first: &str, taken: &[String]) -> String {
+    let mut title = first.to_owned();
     let mut n = 1;
     while taken.contains(&title) {
         n += 1;
-        title = format!("{TITLE} {n}");
+        title = format!("{first} {n}");
     }
     title
 }
@@ -106,5 +109,6 @@ fn from_row(row: &Row) -> rusqlite::Result<Terminal> {
         status: TerminalStatus::Exited,
         exit_code: None,
         created_ms: row.get(4)?,
+        host: row.get(5)?,
     })
 }

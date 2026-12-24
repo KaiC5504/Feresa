@@ -171,7 +171,9 @@ export interface AppState {
   markRead(threadId: string): void;
   selectSession(sessionId: string): void;
   selectProject(projectId: string): void;
-  openTerminal(sessionId: string): Promise<void>;
+  /** On an SSH host when one is named; it takes the place of the tab the host was picked in. */
+  openTerminal(sessionId: string, host?: string): Promise<void>;
+  openHosts(sessionId: string): void;
   openDiff(sessionId: string, path: string): void;
   /** `behind` leaves the front as it is. */
   openSimulator(sessionId: string, opts?: { behind?: boolean }): void;
@@ -634,8 +636,8 @@ export function createAppState(
     const wanted = tabMemory.entry(sessionId)?.front;
     const front = tabs.find((t) => wanted !== undefined && sameTab(t, parseKey(wanted)));
     if (front !== undefined) return front;
-    // Pages and the simulator are known before the chats are: until those are in, one would load in place of the chat in front.
-    return threads.status(sessionId)?.state === "ready" ? tabs[0] : tabs.find((t) => t.kind !== "page" && t.kind !== "simulator");
+    // Pages, the simulator and the hosts are known before the chats are: until those are in, one would load in place of the chat in front.
+    return threads.status(sessionId)?.state === "ready" ? tabs[0] : tabs.find((t) => t.kind !== "page" && t.kind !== "simulator" && t.kind !== "hosts");
   };
   const closedOf = (sessionId: string) => {
     const closed = new Set(tabMemory.entry(sessionId)?.closed ?? []);
@@ -650,7 +652,7 @@ export function createAppState(
     if (tab.kind === "chat") return threads.find(tab.id)?.session_id;
     if (tab.kind === "terminal") return findTerminal(tab.id)?.session_id;
     if (tab.kind === "page") return tabMemory.page(tab.id)?.sessionId;
-    if (tab.kind === "simulator") return tab.id;
+    if (tab.kind === "simulator" || tab.kind === "hosts") return tab.id;
     return selectedSessionId();
   };
   function findTerminal(terminalId: string) {
@@ -1367,11 +1369,25 @@ export function createAppState(
       });
     },
 
-    async openTerminal(sessionId) {
+    async openTerminal(sessionId, host) {
       if (standInSessions.has(sessionId)) return;
-      const terminal = await conn.request("terminal.create", { session_id: sessionId });
-      upsertTerminal(terminal);
-      tabMemory.show(sessionId, { kind: "terminal", id: terminal.id });
+      const terminal = await conn.request("terminal.create", { session_id: sessionId, ...(host === undefined ? {} : { host }) });
+      const ref: TabRef = { kind: "terminal", id: terminal.id };
+      batch(() => {
+        upsertTerminal(terminal);
+        const picker: TabRef = { kind: "hosts", id: sessionId };
+        // Whoever went on to another tab while the host was reached stays there.
+        const stays = host !== undefined && !sameTab(frontOf(sessionId), picker);
+        const front = frontOf(sessionId);
+        tabMemory.show(sessionId, ref);
+        if (host === undefined) return;
+        const tabs = tabsOf(sessionId);
+        tabMemory.hide(sessionId, picker, stays ? front : ref, tabs[tabs.findIndex((t) => sameTab(t, picker)) - 1]);
+      });
+    },
+
+    openHosts(sessionId) {
+      if (!standInSessions.has(sessionId)) tabMemory.show(sessionId, { kind: "hosts", id: sessionId });
     },
 
     openDiff(sessionId, path) {

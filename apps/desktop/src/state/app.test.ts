@@ -1261,7 +1261,7 @@ describe("app state", () => {
   it("the_plus_menu_opens_a_terminal_tab", async () => {
     const { conn, state } = start();
     await settle();
-    const entries = newTabEntries(state, () => {}, () => void state.openTerminal("issue-view"));
+    const entries = newTabEntries(state, () => {}, () => void state.openTerminal("issue-view"), () => {});
     expect(entries.map((e) => ("label" in e ? e.label : undefined)).slice(0, 2)).toEqual(["Claude Code", "Terminal"]);
     const item = entries[1]!;
     if ("onSelect" in item) item.onSelect();
@@ -1273,6 +1273,26 @@ describe("app state", () => {
     expect(front?.kind).toBe("terminal");
     expect(ids(state)).toEqual(["issue-view-claude", "issue-view-codex", tabKey(front!)]);
     expect(front?.kind === "terminal" && state.terminal(front.id)?.title).toBe("Terminal");
+  });
+
+  it("a_host_takes_the_place_of_the_tab_it_was_picked_in", async () => {
+    const { conn, state } = start();
+    await settle();
+    const before = ids(state);
+    state.openHosts("issue-view");
+    expect(state.frontTab()).toEqual({ kind: "hosts", id: "issue-view" });
+    await state.openTerminal("issue-view", "vps");
+    expect(called(conn, "terminal.create")[0]?.params).toEqual({ session_id: "issue-view", host: "vps" });
+    const front = state.frontTab()!;
+    expect(front.kind === "terminal" && state.terminal(front.id)).toMatchObject({ title: "vps", host: "vps" });
+    expect(ids(state)).toEqual([...before, tabKey(front)]);
+
+    state.openHosts("issue-view");
+    const opening = state.openTerminal("issue-view", "backup-box");
+    state.selectTab(front);
+    await opening;
+    expect(state.frontTab()).toEqual(front);
+    expect(state.tabs().filter((tab) => tab.kind === "hosts")).toEqual([]);
   });
 
   it("closing_a_terminal_tab_closes_the_terminal", async () => {

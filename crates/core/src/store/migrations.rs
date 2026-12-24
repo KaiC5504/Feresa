@@ -243,6 +243,10 @@ pub const MIGRATIONS: &[&str] = &[
     ALTER TABLE sessions ADD COLUMN works_in TEXT;
     ALTER TABLE sessions ADD COLUMN left_json TEXT;
     ",
+    // 17: the SSH host a terminal is on
+    "
+    ALTER TABLE terminals ADD COLUMN host TEXT;
+    ",
 ];
 
 /// Brings the database up to the latest schema; returns how many migrations ran.

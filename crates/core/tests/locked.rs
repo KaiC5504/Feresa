@@ -737,6 +737,7 @@ impl Client {
     async fn terminal(&mut self, session: &SessionId) -> TerminalId {
         self.call::<TerminalCreate>(TerminalCreateParams {
             session_id: session.clone(),
+            host: None,
         })
         .await
         .unwrap()

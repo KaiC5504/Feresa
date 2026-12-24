@@ -1,0 +1,16 @@
+{
+  "method": "ssh.send",
+  "params": {
+    "host": "vps",
+    "folder": "/home/me",
+    "paths": [
+      "C:\\work\\notes.md"
+    ],
+    "replace": false
+  },
+  "result": {
+    "there": [
+      "notes.md"
+    ]
+  }
+}

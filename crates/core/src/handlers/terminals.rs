@@ -17,7 +17,10 @@ pub(super) async fn list(ctx: Ctx, params: TerminalListParams) -> Result<Vec<Ter
 
 pub(super) async fn create(ctx: Ctx, params: TerminalCreateParams) -> Result<Terminal, RpcError> {
     let (session, _working) = ctx.core.work_in(&params.session_id).await?;
-    ctx.core.terminals.create(&ctx.core, &session).await
+    ctx.core
+        .terminals
+        .create(&ctx.core, &session, params.host)
+        .await
 }
 
 pub(super) async fn attach(

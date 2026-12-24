@@ -42,6 +42,7 @@ import type { SkillFileShown } from "../protocol/SkillFileShown";
 import type { SkillProposal } from "../protocol/SkillProposal";
 import type { SlashCommand } from "../protocol/SlashCommand";
 import type { StartSettings } from "../protocol/StartSettings";
+import type { SshEntry } from "../protocol/SshEntry";
 import type { Terminal } from "../protocol/Terminal";
 import type { Thread } from "../protocol/Thread";
 import type { Item } from "../protocol/Item";
@@ -100,6 +101,10 @@ const MOVE_PHASES: MovePhase[] = [
 
 const FOUND: FoundDevice = { id: "c3d7".repeat(16), name: "Desk" };
 
+/** A prompt as a host's bash gives it, with what Feresa has it say first. */
+const hostPrompt = (folder: string, host: string) =>
+  `\u001b]6973;cwd=${folder}\u0007\u001b[32mme@${host}\u001b[0m:\u001b[34m${folder.replace("/home/me", "~")}\u001b[0m$ `;
+
 type Answers = { [M in keyof Methods]?: (params: Methods[M]["params"]) => Methods[M]["result"] };
 
 export function createFakeConnection(seed: {
@@ -108,6 +113,8 @@ export function createFakeConnection(seed: {
   threads: Thread[];
   snapshots: Record<string, ThreadSnapshot>;
   terminals?: Terminal[];
+  /** The SSH hosts, and the files of each by path; the home folder is `/home/me`. */
+  ssh?: { hosts: string[]; files: Record<string, string> };
   files?: string[];
   /** What `project.commands` answers per project; none unless given. */
   commands?: Record<string, SlashCommand[]>;
@@ -168,6 +175,7 @@ export function createFakeConnection(seed: {
   let threads = [...seed.threads];
   const snapshots = { ...seed.snapshots };
   let terminals = [...(seed.terminals ?? [])];
+  const hostFiles = { ...seed.ssh?.files };
   /** Each terminal's output so far, which an attach returns. */
   const scrollback: Record<string, string> = {};
   const subscribed = new Set<string>();
@@ -774,20 +782,23 @@ export function createFakeConnection(seed: {
       return image;
     },
     "terminal.list": ({ session_id }) => terminals.filter((t) => t.session_id === session_id),
-    "terminal.create": ({ session_id }) => {
+    "terminal.create": ({ session_id, host }) => {
       sessionNamed(session_id);
+      const name = host ?? "Terminal";
       const taken = new Set(terminals.filter((t) => t.session_id === session_id).map((t) => t.title));
       let n = 1;
-      while (taken.has(n === 1 ? "Terminal" : `Terminal ${n}`)) n++;
+      while (taken.has(n === 1 ? name : `${name} ${n}`)) n++;
       const created: Terminal = {
         id: `fake-terminal-${nextId++}`,
         session_id,
-        title: n === 1 ? "Terminal" : `Terminal ${n}`,
-        shell: "pwsh.exe",
+        title: n === 1 ? name : `${name} ${n}`,
+        shell: host === undefined ? "pwsh.exe" : "ssh.exe",
+        ...(host === undefined ? {} : { host }),
         status: "running",
         created_ms: Date.now(),
       };
       terminals.push(created);
+      if (host !== undefined) emit("terminal.output", { terminal_id: created.id, data: hostPrompt("/home/me", host) });
       return changed("terminal.changed", created);
     },
     "terminal.attach": ({ terminal_id }) => ({
@@ -795,8 +806,11 @@ export function createFakeConnection(seed: {
       scrollback: scrollback[terminal_id] ?? "",
     }),
     "terminal.detach": () => ({}),
-    "terminal.input": ({ terminal_id }) => {
-      terminalNamed(terminal_id);
+    "terminal.input": ({ terminal_id, data }) => {
+      const { host } = terminalNamed(terminal_id);
+      const to = /cd (\S+)\r$/.exec(data)?.[1];
+      if (host !== undefined && to !== undefined)
+        emit("terminal.output", { terminal_id, data: `cd ${to}\r\n${hostPrompt(to, host)}` });
       return {};
     },
     "terminal.resize": ({ terminal_id }) => {
@@ -809,6 +823,46 @@ export function createFakeConnection(seed: {
       emit("terminal.removed", { terminal_id });
       return {};
     },
+    "ssh.hosts": () => seed.ssh?.hosts ?? [],
+    "ssh.folder": ({ path = "/home/me" }) => {
+      const inside = path === "/" ? "/" : `${path}/`;
+      const entries = new Map<string, SshEntry>();
+      for (const [file, text] of Object.entries(hostFiles)) {
+        if (!file.startsWith(inside)) continue;
+        const [name, ...deeper] = file.slice(inside.length).split("/");
+        const folder = deeper.length > 0;
+        entries.set(name!, { name: name!, folder, ...(folder ? {} : { size: text.length }) });
+      }
+      if (entries.size === 0) throw new RpcFailure("not_found", `${path} is not on the host any more.`);
+      const sorted = [...entries.values()].sort((a, b) => Number(b.folder) - Number(a.folder) || a.name.localeCompare(b.name));
+      return { path, entries: sorted, left_out: 0 };
+    },
+    "ssh.file": ({ path }) => {
+      const text = hostFiles[path];
+      if (text === undefined) throw new RpcFailure("not_found", `${path} is not on the host any more.`);
+      if (path.endsWith(".gz")) return { kind: "other", size: 1_288_490_189 };
+      return { kind: "text", text, size: text.length };
+    },
+    "ssh.save": ({ host, path }) => {
+      const at = path.lastIndexOf("/");
+      const size = hostFiles[path]?.length ?? 0;
+      const saved = { id: `x${nextId++}`, host, name: path.slice(at + 1), way: "save" as const, folder: path.slice(0, at) || "/", total: size };
+      emit("ssh.transfer", { ...saved, done: 0, state: "running" });
+      emit("ssh.transfer", { ...saved, done: size, state: "done" });
+      return {};
+    },
+    "ssh.send": ({ host, folder, paths, replace }) => {
+      const names = paths.map((path) => path.slice(path.lastIndexOf("\\") + 1));
+      const there = names.filter((name) => hostFiles[`${folder}/${name}`] !== undefined);
+      if (there.length > 0 && !replace) return { there };
+      for (const name of names) {
+        hostFiles[`${folder}/${name}`] = "sent";
+        emit("ssh.transfer", { id: `x${nextId++}`, host, name, way: "send", folder, done: 4, total: 4, state: "done" });
+      }
+      return { there: [] };
+    },
+    "ssh.transfers": () => [],
+    "ssh.transfer_stop": () => ({}),
     "github.status": () => github.status ?? { state: "ready", login: viewer() },
     "github.counts": () =>
       github.counts ?? {

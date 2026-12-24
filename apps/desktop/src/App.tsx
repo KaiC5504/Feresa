@@ -68,6 +68,8 @@ import { Sidebar } from "./shell/Sidebar";
 import { SessionMarks } from "./shell/SessionMarks";
 import { type TabStatus, TabStrip } from "./shell/TabStrip";
 import { TitleBar } from "./shell/TitleBar";
+import { createHosts } from "./ssh/hosts";
+import { HostsTab } from "./ssh/HostsTab";
 import type { SimulatorShell } from "./simulator/shell";
 import { createClaudeSimulators } from "./simulator/claude";
 import { createSimulators } from "./simulator/simulators";
@@ -80,7 +82,7 @@ import { countWorking, isArriving, movesUnderWay } from "./state/sessions";
 import { createNothingStopped, createUpdater, takeHandover } from "./state/update";
 import { parseTabKey, tabKey } from "./state/tabs";
 import { Button } from "./ui/Button";
-import { Icon } from "./ui/Icon";
+import { Icon, type IconName } from "./ui/Icon";
 
 type Asking =
   | { kind: "delete"; session: Session }
@@ -132,6 +134,7 @@ const focusMessageBox = () =>
 
 // xterm loads with the first terminal tab, not with the window.
 const TerminalView = lazy(() => import("./terminal/TerminalView").then((m) => ({ default: m.TerminalView })));
+const HostTab = lazy(() => import("./ssh/HostTab").then((m) => ({ default: m.HostTab })));
 
 export function App(props: {
   pickFolder?(): Promise<string | undefined>;
@@ -172,6 +175,12 @@ export function App(props: {
   const restored = createRestoredNotice(() => hello?.());
   const newChat = createNewChat(state, notice.attempt);
   const newTerminal = createNewTerminal(state, notice.attempt);
+  const hosts = createHosts(conn);
+  const openHost = (sessionId: string, host: string) =>
+    notice.attempt(`Could not open ${host}.`, async () => {
+      await state.openTerminal(sessionId, host);
+      hosts.opened(host);
+    });
   const [updated, setUpdated] = createSignal(handover !== undefined);
   const nothingStopped = handover && createNothingStopped(conn, state, handover);
   if (handover !== undefined) {
@@ -546,8 +555,14 @@ export function App(props: {
     if (tab.kind === "terminal") return state.terminal(tab.id)?.title ?? "Terminal";
     if (tab.kind === "page") return pages.nameOf(tab.id);
     if (tab.kind === "simulator") return simulators?.of(tab.id)?.name ?? "iOS simulator";
+    if (tab.kind === "hosts") return "SSH host";
     if (tab.path === "*") return "All changes";
     return tab.path.split(/[\\/]/).pop() ?? tab.path;
+  };
+  const tabIcon = (tab: TabRef): IconName | undefined => {
+    if (tab.kind === "simulator") return "phone";
+    const onHost = tab.kind === "hosts" || (tab.kind === "terminal" && state.terminal(tab.id)?.host !== undefined);
+    return onHost ? "server" : undefined;
   };
   // Only chat tabs carry a status and an unread mark; the others have neither.
   const tabItems = () => {
@@ -563,7 +578,7 @@ export function App(props: {
         claude: thread?.agent === "claude" || (tab.kind === "page" && claudePages?.workIn(tab.id)?.over === false) || (tab.kind === "simulator" && claudeSimulators?.atWork(tab.id)?.work.over === false),
         ...(thread === undefined ? {} : { device }),
         page: tab.kind === "page" ? { icon: pages.of(tab.id)?.icon } : undefined,
-        icon: tab.kind === "simulator" ? "phone" as const : undefined,
+        icon: tabIcon(tab),
       };
     });
   };
@@ -654,6 +669,7 @@ export function App(props: {
         state,
         (agent) => void newChat(agent),
         () => void newTerminal(),
+        () => state.openHosts(state.selectedSession()!.id),
         props.browser && (() => newPage()),
         simulators && (() => state.openSimulator(state.selectedSession()!.id)),
       ),
@@ -1048,7 +1064,16 @@ export function App(props: {
                     <Match when={shownKey()} keyed>
                       {(key) => {
                         const tab = parseTabKey(key)!;
-                        if (tab.kind === "terminal") return <TerminalView terminalId={tab.id} />;
+                        if (tab.kind === "terminal") {
+                          const host = state.terminal(tab.id)?.host;
+                          return host === undefined ? (
+                            <TerminalView terminalId={tab.id} />
+                          ) : (
+                            <HostTab terminalId={tab.id} host={host} hosts={hosts} attempt={notice.attempt} />
+                          );
+                        }
+                        if (tab.kind === "hosts")
+                          return <HostsTab hosts={hosts} attempt={notice.attempt} onPick={(host) => openHost(tab.id, host)} />;
                         const session = state.selectedSession();
                         if (tab.kind === "simulator")
                           return simulators && browsing ? (

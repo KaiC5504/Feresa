@@ -559,6 +559,7 @@ async fn a_shell_that_cannot_be_taken_back_counts_as_stopped() {
     let (lab, first, mut a) = Lab::new().await;
     a.call::<TerminalCreate>(TerminalCreateParams {
         session_id: lab.session.clone(),
+        host: None,
     })
     .await
     .unwrap();
@@ -1088,6 +1089,7 @@ async fn handover_leaves_agents_and_terminals_running() {
     let terminal = a
         .call::<TerminalCreate>(TerminalCreateParams {
             session_id: lab.session.clone(),
+            host: None,
         })
         .await
         .unwrap();
@@ -1127,6 +1129,7 @@ async fn quit_ends_every_child_through_the_host() {
     let (lab, first, mut a) = Lab::new().await;
     a.call::<TerminalCreate>(TerminalCreateParams {
         session_id: lab.session.clone(),
+        host: None,
     })
     .await
     .unwrap();

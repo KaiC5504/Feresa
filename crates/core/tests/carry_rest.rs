@@ -913,7 +913,9 @@ async fn full_session(store: &Store, project: &ProjectId, data_dir: &Path) -> Ch
                 .id;
             threads::set_status(db, &failed, ThreadStatus::Failed)?;
             threads::set_resumable(db, &failed, true)?;
-            let terminal = terminals::create(db, &session, "pwsh.exe")?.unwrap().id;
+            let terminal = terminals::create(db, &session, "pwsh.exe", None)?
+                .unwrap()
+                .id;
             for title in ["Tick", "Tock"] {
                 let new = DraftCreateParams {
                     thread_id: first.clone(),
