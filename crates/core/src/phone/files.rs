@@ -115,7 +115,7 @@ impl Files {
         let offer = offers.get(phone)?;
         Some(FilesSent {
             count: offer.count,
-            to: "Files".into(),
+            to: "the Feresa folder".into(),
             state: offer.state.clone(),
         })
     }

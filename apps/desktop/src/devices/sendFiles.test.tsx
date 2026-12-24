@@ -256,13 +256,13 @@ describe("sending files to an iPhone", () => {
   it("the_row_of_a_phone_says_how_the_files_go", async () => {
     const { conn, view } = await open();
     const says = async (state: FilesSentState) => {
-      conn.emit("phone.changed", { phones: [iphone({ count: 2, to: "Files", state })] });
+      conn.emit("phone.changed", { phones: [iphone({ count: 2, to: "the Feresa folder", state })] });
       await settle();
       return document.querySelector(".device-files")!.textContent;
     };
-    expect(await says({ type: "sending", sent: 1_048_576, total: 2_097_152 })).toBe("Sending 2 files to Files, 1.0 MB of 2.0 MBCancel");
+    expect(await says({ type: "sending", sent: 1_048_576, total: 2_097_152 })).toBe("Sending 2 files to the Feresa folder, 1.0 MB of 2.0 MBCancel");
     expect((view.getByRole("button", { name: "Send files to iPhone" }) as HTMLButtonElement).disabled).toBe(true);
-    expect(await says({ type: "failed", why: "a.txt changed." })).toBe("The files for Files did not go through. a.txt changed.");
+    expect(await says({ type: "failed", why: "a.txt changed." })).toBe("The files for the Feresa folder did not go through. a.txt changed.");
   });
 
   it("a_refusal_is_said_under_the_phone", async () => {

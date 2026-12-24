@@ -533,7 +533,7 @@ export function createFakeConnection(seed: {
     return known;
   };
   const savePhoneFiles = (id: string, state: FilesSentState, count: number) =>
-    phoneChanged({ ...phone, phones: phone.phones.map((p) => (p.id === id ? { ...p, files: { count, to: "Files", state } } : p)) });
+    phoneChanged({ ...phone, phones: phone.phones.map((p) => (p.id === id ? { ...p, files: { count, to: "the Feresa folder", state } } : p)) });
 
   const answers: Answers = {
     hello: () => ({ protocol_version: PROTOCOL_VERSION, core_version: "fake", dev: true }),
