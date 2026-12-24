@@ -1439,7 +1439,10 @@ async fn session_and_thread_records() {
         })
         .await
         .unwrap();
-    assert_eq!(chat.title, "New chat");
+    assert_eq!(
+        chat.title, "Renamed",
+        "the first chat takes the name its session was given"
+    );
     assert_eq!(chat.status, ThreadStatus::Idle);
     assert_eq!(chat.session_id, first.id);
     assert_eq!(chat.agent, AgentKind::Claude);
@@ -1474,6 +1477,10 @@ async fn session_and_thread_records() {
     assert_eq!(renamed.title, "Plan the API");
     assert_eq!(renamed.id, chat.id);
     assert_eq!(b.next_event::<OnThreadChanged>().await, renamed);
+    assert_eq!(
+        b.next_event::<OnSessionChanged>().await.title,
+        "Plan the API"
+    );
 
     let missing = a
         .call::<ThreadRename>(ThreadRenameParams {
