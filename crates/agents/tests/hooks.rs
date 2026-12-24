@@ -144,6 +144,44 @@ fn tell_writes_additional_context_beside_the_event_name() {
 }
 
 #[test]
+fn a_subagent_is_told_something_as_it_starts() {
+    let start = |id: &str, input: Value| {
+        let request =
+            json!({"subtype": "hook_callback", "callback_id": "agent-start", "input": input});
+        json!({"type": "control_request", "request_id": id, "request": request}).to_string()
+    };
+    let hooks = &feresa_agents::claude::control::initialize()["hooks"]["SubagentStart"];
+    assert_eq!(hooks[0]["hookCallbackIds"], json!(["agent-start"]));
+    assert!(hooks[0].get("matcher").is_none(), "every kind of agent");
+    let mut mapper = mapper();
+    let input = json!({
+        "hook_event_name": "SubagentStart",
+        "cwd": "C:\\work",
+        "agent_id": "agent-7",
+        "agent_type": "Explore",
+    });
+    let effects = mapper.line(&start("h1", input), 1);
+    let [Effect::Hook(ask)] = &effects[..] else {
+        panic!("{effects:?}");
+    };
+    assert_eq!(ask.point, HookPoint::AgentStart);
+    assert_eq!(ask.agent_id.as_deref(), Some("agent-7"));
+    let told = mapper.input(answer("h1", HookAnswer::Tell("Be plain.".into())));
+    assert_eq!(
+        written(&told),
+        [response(
+            "h1",
+            json!({"hookSpecificOutput": {
+                "hookEventName": "SubagentStart",
+                "additionalContext": "Be plain.",
+            }})
+        )]
+    );
+    let unreadable = mapper.line(&start("h2", json!({})), 2);
+    assert_eq!(written(&unreadable), [response("h2", json!({}))]);
+}
+
+#[test]
 fn refuse_writes_permission_decision_deny_with_the_reason() {
     let mut mapper = mapper();
     mapper.line(&hook_line("h1", "before-shell", "PreToolUse"), 1);

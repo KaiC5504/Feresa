@@ -526,7 +526,8 @@ async fn real_claude_hears_its_hooks() {
     };
     assert!(said(false), "the main agent heard it");
     assert!(said(true), "the subagent heard it");
-    for ask in &asks {
+    assert!(asks.iter().any(|ask| ask.point == HookPoint::AgentStart));
+    for ask in asks.iter().filter(|ask| ask.point != HookPoint::AgentStart) {
         let two = ask.input["command"]
             .as_str()
             .is_some_and(|command| command.contains("echo two"));
@@ -632,4 +633,119 @@ async fn real_claude_sets_its_steps_when_held() {
     );
     assert!((3..=7).contains(&lists[0].len()));
     assert_eq!(ran.len(), 3);
+}
+
+/// What a general-purpose subagent called, by tool, with `told` as it started.
+async fn subagent_calls(told: HookAnswer) -> Vec<(String, Value)> {
+    let folder = tempfile::tempdir().unwrap();
+    let tapes = tempfile::tempdir().unwrap();
+    std::fs::write(folder.path().join("index.html"), "<h1>Bakery</h1>").unwrap();
+    let core = std::env::var_os("FERESA_CORE_EXE").expect("the path of feresa-core.exe");
+    let data = folder.path().join("data").to_str().unwrap().to_owned();
+    let args = ["mcp", "--data-dir", &data, "--thread", "t-1"];
+    let running = ClaudeDriver {
+        install: find_claude(None).await.expect("claude is installed"),
+        host: LocalHost::new(Some(tapes.path().to_path_buf())),
+    }
+    .start(
+        ThreadStart {
+            cwd: folder.path().to_path_buf(),
+            model: Some("haiku".into()),
+            mode: Some("default".into()),
+            mcp: Some(McpLaunch {
+                command: core.into(),
+                args: args.map(String::from).to_vec(),
+            }),
+            ..ThreadStart::default()
+        },
+        "thread-1",
+    )
+    .await
+    .unwrap();
+    let (input, mut output) = (running.input, running.output);
+    let key = running.link.unwrap().key;
+    let text = "Use the Agent tool once (subagent_type general-purpose, not in the background) with \
+        exactly this prompt and nothing added: Run `echo two`. Then open index.html of this folder \
+        in a browser and check that it shows a heading. If the browser cannot be used, say so and \
+        stop.";
+    input
+        .send(Input::Send {
+            item_id: ItemId("user-1".into()),
+            text: text.into(),
+            images: Vec::new(),
+            uuid: uuid::Uuid::now_v7().to_string(),
+        })
+        .await
+        .unwrap();
+    loop {
+        let next = tokio::time::timeout(Duration::from_secs(120), output.recv())
+            .await
+            .expect("something within two minutes")
+            .expect("output stays open until the turn ends");
+        match next {
+            Output::Event(ThreadEvent::TurnEnded { .. }) => break,
+            // Such as opening the page in the default browser.
+            Output::Event(ThreadEvent::Upsert { item }) => {
+                if let ItemBody::Approval(a) = &item.body
+                    && a.state == Decision::Pending
+                {
+                    let (item_id, decision) = (item.id.clone(), Decision::Denied);
+                    let _ = input.send(Input::Approval { item_id, decision }).await;
+                }
+            }
+            Output::Hook(ask) => {
+                let answer = match ask.point {
+                    HookPoint::AgentStart => told.clone(),
+                    _ => HookAnswer::Nothing,
+                };
+                let id = ask.id.clone();
+                input.send(Input::Hook { id, answer }).await.unwrap();
+            }
+            Output::Exited(exit) => panic!("claude exited mid-turn: {exit:?}"),
+            _ => {}
+        }
+    }
+    input.send(Input::Kill).await.unwrap();
+    while output.recv().await.is_some() {}
+    let tape = read_tape(&tape_path(tapes.path(), &key)).unwrap();
+    let mut out = Vec::new();
+    for record in &tape.records {
+        if let RecordBody::Out { bytes, .. } = &record.body {
+            out.extend_from_slice(bytes);
+        }
+    }
+    let out = String::from_utf8_lossy(&out);
+    let lines = out
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter(|line| line["type"] == "assistant" && line["parent_tool_use_id"].is_string());
+    lines
+        .flat_map(|line| line["message"]["content"].as_array().cloned())
+        .flatten()
+        .filter(|block| block["type"] == "tool_use")
+        .map(|block| {
+            (
+                block["name"].as_str().unwrap().into(),
+                block["input"].clone(),
+            )
+        })
+        .collect()
+}
+
+/// What only the real one can show: a subagent follows the rules it is told as it starts.
+#[tokio::test]
+#[ignore = "runs the real claude on the signed-in subscription"]
+async fn real_claude_subagent_follows_its_rules() {
+    let rules = include_str!("../../core/src/guides/agents.md");
+    let (with, without) = tokio::join!(
+        subagent_calls(HookAnswer::Tell(rules.into())),
+        subagent_calls(HookAnswer::Nothing),
+    );
+    println!("WITH {with:#?}\nWITHOUT {without:#?}");
+    let opened = |(tool, _): &(String, Value)| tool == "mcp__feresa__browser_open";
+    assert!(with.iter().any(opened));
+    let mut commands = with
+        .iter()
+        .filter(|(tool, _)| tool == "Bash" || tool == "PowerShell");
+    assert!(commands.all(|(_, input)| input["description"].is_string()));
 }

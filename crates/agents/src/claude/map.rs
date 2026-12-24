@@ -246,6 +246,37 @@ struct Todo {
     shown: Option<(Option<TurnId>, i64)>,
 }
 
+fn hook_ask(id: &str, point: HookPoint, input: Value) -> serde_json::Result<HookAsk> {
+    if point == HookPoint::AgentStart {
+        let input: wire::SubagentStart = serde_json::from_value(input)?;
+        return Ok(HookAsk {
+            id: id.into(),
+            point,
+            tool: String::new(),
+            call: None,
+            input: Value::Null,
+            output: Value::Null,
+            cwd: input.cwd,
+            agent_id: Some(input.agent_id),
+        });
+    }
+    let input: wire::HookInput = serde_json::from_value(input)?;
+    Ok(HookAsk {
+        id: id.into(),
+        point,
+        tool: input.tool_name,
+        call: input.tool_use_id,
+        input: input.tool_input,
+        output: if input.error.is_null() {
+            input.tool_response
+        } else {
+            input.error
+        },
+        cwd: input.cwd,
+        agent_id: input.agent_id,
+    })
+}
+
 impl Mapper {
     /// `prefix` makes the ids this mapper invents unique in the thread; a new one per process.
     pub fn new(spec: &ThreadStart, prefix: &str) -> Mapper {
@@ -1693,22 +1724,8 @@ impl Mapper {
             return;
         };
         let input = line.request.get_mut("input").map(Value::take);
-        match serde_json::from_value::<wire::HookInput>(input.unwrap_or_default()) {
-            Ok(input) => {
-                let ask = HookAsk {
-                    id,
-                    point,
-                    tool: input.tool_name,
-                    call: input.tool_use_id,
-                    input: input.tool_input,
-                    output: if input.error.is_null() {
-                        input.tool_response
-                    } else {
-                        input.error
-                    },
-                    cwd: input.cwd,
-                    agent_id: input.agent_id,
-                };
+        match hook_ask(&id, point, input.unwrap_or_default()) {
+            Ok(ask) => {
                 self.hooks.push(ask.clone());
                 out.push(Effect::Hook(ask));
             }
@@ -1716,9 +1733,10 @@ impl Mapper {
                 tracing::warn!(?point, %error, "a hook request without the expected fields");
                 let answer = match point {
                     HookPoint::BeforeShell => HookAnswer::Refuse(UNREADABLE_COMMAND.into()),
-                    HookPoint::BeforeWork | HookPoint::AfterTool | HookPoint::AfterFailure => {
-                        HookAnswer::Nothing
-                    }
+                    HookPoint::BeforeWork
+                    | HookPoint::AfterTool
+                    | HookPoint::AfterFailure
+                    | HookPoint::AgentStart => HookAnswer::Nothing,
                 };
                 let output = control::hook_output(point, &answer);
                 out.push(Effect::Write(control::reply(&id, output)));
