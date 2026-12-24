@@ -2121,7 +2121,7 @@ async fn migration_4_adds_prefs_and_terminals() {
     assert_eq!(tables[0], ["key", "json"]);
     assert_eq!(
         tables[1],
-        ["id", "session_id", "title", "shell", "created_ms"]
+        ["id", "session_id", "title", "shell", "created_ms", "host"]
     );
 }
 
