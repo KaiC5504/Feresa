@@ -1,4 +1,4 @@
-import { createSignal, For, onMount, Show } from "solid-js";
+import { createMemo, createSignal, For, onMount, Show } from "solid-js";
 import { Menu, type Point } from "../flows/Menu";
 import type { GithubKind } from "../protocol/GithubKind";
 import { GhIcon } from "./icons";
@@ -12,7 +12,9 @@ export function LabelFilter(props: { store: GithubStore; projectId: string; kind
   const filter = () => props.store.filter(props.projectId, props.kind);
   const picked = () => filter().labels;
   const meta = () => props.store.meta(props.projectId);
-  const labels = () => meta()?.value?.labels;
+  // A memo, so labels that came again unchanged do not redraw an open menu under the focus.
+  const labels = createMemo(() => meta()?.value?.labels);
+  const waiting = () => at() !== undefined && labels() === undefined && meta()?.state === "loading";
   const none = () => labels()?.length === 0;
   const pick = (names: string[]) => props.store.setFilter(props.projectId, props.kind, { ...filter(), labels: names });
   const drop = (name: string) => pick(picked().filter((n) => n !== name));
@@ -49,13 +51,18 @@ export function LabelFilter(props: { store: GithubStore; projectId: string; kind
           class="gh-filter-button"
           aria-label="Filter by label"
           aria-haspopup="menu"
-          aria-expanded={at() !== undefined && labels() !== undefined}
+          aria-expanded={waiting() || (at() !== undefined && labels() !== undefined)}
+          aria-busy={waiting()}
           title={none() ? "This project has no labels" : "Filter by label"}
           disabled={none()}
           onClick={() => {
             const box = button.getBoundingClientRect();
             setAt({ x: box.left, y: box.bottom + 6 });
             props.store.ensureMeta(props.projectId);
+          }}
+          // Labels still on their way must not open the menu over what the focus went to.
+          onBlur={() => {
+            if (waiting()) setAt();
           }}
         >
           <GhIcon name="tag" />
@@ -70,7 +77,13 @@ export function LabelFilter(props: { store: GithubStore; projectId: string; kind
               <Show when={meta()?.state === "failed" && meta()?.message}>
                 {(message) => (
                   <div class="gh-filter-problem">
-                    <Problem message={message()} onRetry={() => props.store.ensureMeta(props.projectId)} />
+                    <Problem
+                      message={message()}
+                      onRetry={() => {
+                        button.focus();
+                        props.store.ensureMeta(props.projectId);
+                      }}
+                    />
                   </div>
                 )}
               </Show>

@@ -166,6 +166,58 @@ describe("GitHub page", () => {
     expect(page.queryByRole("alert")).toBeNull();
   });
 
+  it("labels_that_come_late_do_not_take_the_focus_from_where_it_went", async () => {
+    const page = renderPage();
+    const ask = page.conn.request.bind(page.conn);
+    let answer = () => {};
+    page.conn.request = ((method: string, params: never) =>
+      method === "github.meta"
+        ? new Promise((resolve) => (answer = () => resolve(ask(method as never, params) as never)))
+        : ask(method as never, params)) as typeof ask;
+    await page.findByRole("list", { name: "Issues" });
+    const button = page.getByRole("button", { name: "Filter by label" });
+    button.focus();
+    fireEvent.click(button);
+    expect(button.getAttribute("aria-busy")).toBe("true");
+    const search = page.getByRole("searchbox", { name: "Search issues" });
+    search.focus();
+    answer();
+    await settle();
+    expect(page.queryByRole("menu")).toBeNull();
+    expect(document.activeElement).toBe(search);
+
+    fireEvent.click(button);
+    page.getByRole("menu", { name: "Labels" });
+  });
+
+  it("a_refresh_of_the_same_labels_leaves_the_open_menu_its_focus", async () => {
+    const page = renderPage();
+    await page.findByRole("list", { name: "Issues" });
+    await settle();
+    fireEvent.click(page.getByRole("button", { name: "Refresh" }));
+    fireEvent.click(page.getByRole("button", { name: "Filter by label" }));
+    const first = page.getByRole("menuitemcheckbox", { name: "bug" });
+    expect(document.activeElement).toBe(first);
+    await settle();
+    expect(callsOf(page.conn, "github.meta")).toHaveLength(2);
+    expect(document.activeElement).toBe(first);
+  });
+
+  it("pull_requests_filter_by_a_label_with_spaces", async () => {
+    const seed = structuredClone(githubFixtures);
+    const high = { name: "priority: high", color: "B60205" };
+    seed.github.meta!.labels.push(high);
+    seed.github.pages!.pull!.find((pull) => pull.number === 60)!.labels.push(high);
+    const page = renderPage({ seed, view: { kind: "pull" } });
+    await page.findByRole("list", { name: "Pull requests" });
+    await settle();
+    fireEvent.click(page.getByRole("button", { name: "Filter by label" }));
+    fireEvent.click(page.getByRole("menuitemcheckbox", { name: "priority: high" }));
+    await settle();
+    expect(callsOf(page.conn, "github.list").at(-1)).toMatchObject({ kind: "pull", query: 'label:"priority: high"' });
+    expect(rows(page.container).map((li) => li.querySelector(".gh-mono")?.textContent)).toEqual(["#60"]);
+  });
+
   it("row_shows_labels_comments_and_in_a_session", async () => {
     const page = renderPage();
     await page.findByRole("list", { name: "Issues" });
