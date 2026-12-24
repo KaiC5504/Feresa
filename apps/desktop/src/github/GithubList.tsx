@@ -14,6 +14,8 @@ import type { GithubStore } from "./store";
 
 /** Within this many pixels of the end, the next page is asked for. */
 const NEAR_END = 300;
+/** The labels the core sorts by. */
+const PRIORITIES = ["priority: high", "priority: medium", "priority: low"];
 /** A pointer resting this long on a row fetches its item ahead of the click. */
 const REST_MS = 100;
 
@@ -213,6 +215,10 @@ export function GithubList(props: {
     return more?.state === "failed" ? more.message : undefined;
   };
   const search = (query: string) => props.store.setFilter(props.projectId, props.kind, { ...filter(), query });
+  const noPriorities = () => {
+    const labels = props.store.meta(props.projectId)?.value?.labels;
+    return labels !== undefined && !labels.some((label) => PRIORITIES.includes(label.name));
+  };
   const words = () => kindWords[props.kind];
   const nothing = () => {
     if (narrowed()) return "Nothing matches.";
@@ -255,6 +261,21 @@ export function GithubList(props: {
           />
         </form>
         <LabelFilter store={props.store} projectId={props.projectId} kind={props.kind} />
+        <Show when={props.kind === "issue"}>
+          <button
+            type="button"
+            class="gh-filter-button"
+            aria-pressed={filter().priorityFirst}
+            title={noPriorities() ? "This project has no priority labels" : "High, medium, low, then the rest"}
+            disabled={noPriorities() && !filter().priorityFirst}
+            onClick={() =>
+              props.store.setFilter(props.projectId, props.kind, { ...filter(), priorityFirst: !filter().priorityFirst })
+            }
+          >
+            <GhIcon name="sort" />
+            Priority first
+          </button>
+        </Show>
         <div class="gh-states" role="group" aria-label="State">
           <button
             type="button"

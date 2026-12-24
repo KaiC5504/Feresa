@@ -19,7 +19,7 @@ use std::time::Duration;
 use feresa_protocol::{
     BrowserUse, BrowserUseParams, ClientFrame, Device, DeviceList, DraftCreate, DraftCreateParams,
     DraftGet, DraftIdParams, DraftPost, DraftUpdate, DraftUpdateParams, Empty, FolderAsk,
-    FoldersParams, Hello, HelloParams, MCP_SERVER, Method, MoveCheck, MoveRunning,
+    FoldersParams, Hello, HelloParams, MCP_SERVER, Method, MoveCheck, MoveRunning, PRIORITIES,
     PROTOCOL_VERSION, PageAnswer, PhoneLogRead, PhoneStatusGet, ProgramId, ProgramStop,
     ProgramStopParams, ProgramsList, ProgramsListParams, RunningKind, RunningThing, ServerFrame,
     SessionFinish, SessionFinishParams, SessionMove, SessionMoveCheck, SessionMoveCheckParams,
@@ -206,6 +206,7 @@ impl Server {
 
     fn draft(&self, arguments: Value) -> Result<String, String> {
         let args: DraftArgs = parse("draft_issue", arguments)?;
+        type_and_priority(&args.labels)?;
         let params = DraftCreateParams {
             thread_id: self.thread_id.clone(),
             title: args.title,
@@ -219,6 +220,9 @@ impl Server {
 
     fn update(&self, arguments: Value) -> Result<String, String> {
         let args: UpdateArgs = parse("update_draft_issue", arguments)?;
+        if let Some(labels) = &args.labels {
+            type_and_priority(labels)?;
+        }
         self.ensure_ours(&args.draft)?;
         let params = DraftUpdateParams {
             draft_id: args.draft,
@@ -420,6 +424,21 @@ fn shown(answer: PageAnswer) -> Value {
         }));
     }
     reply
+}
+
+/// Every issue Claude drafts says what it is and how soon it should be done.
+fn type_and_priority(labels: &[String]) -> Result<(), String> {
+    let (priorities, others): (Vec<_>, Vec<_>) = labels
+        .iter()
+        .map(String::as_str)
+        .partition(|label| PRIORITIES.contains(label));
+    if priorities.len() == 1 && !others.is_empty() {
+        return Ok(());
+    }
+    Err(format!(
+        "Nothing was changed: labels need the issue's type, such as bug or enhancement, and exactly one of {}.",
+        PRIORITIES.map(|label| format!("\"{label}\"")).join(", ")
+    ))
 }
 
 #[derive(Deserialize)]
@@ -644,7 +663,9 @@ fn initialized(params: &Value, has_phone: bool) -> Value {
 
 fn tools(has_phone: bool) -> Value {
     let strings = |description: &str| json!({"type": "array", "items": {"type": "string"}, "description": description});
-    let labels = strings("Label names that exist in the repository.");
+    let labels = strings(
+        "Always the issue's type, such as bug or enhancement, and one priority: \"priority: high\" (before other work), \"priority: medium\" (soon) or \"priority: low\" (can wait). Any others must exist in the repository.",
+    );
     let assignees = strings("GitHub logins.");
     let draft = json!({
         "type": "string",
@@ -675,7 +696,7 @@ fn tools(has_phone: bool) -> Value {
                     "labels": labels,
                     "assignees": assignees,
                 },
-                "required": ["title", "body"],
+                "required": ["title", "body", "labels"],
                 "additionalProperties": false,
             },
         },

@@ -21,8 +21,11 @@ const STARTING_ALREADY = "Another start in this project is still under way.";
 /** Something asked of the core; `value` stays from the last answer while it is asked again or fails. */
 export type Load<T> = { state: "loading" | "ready" | "failed"; value?: T; message?: string };
 
-/** `labels` are names of the project's labels; an item shows only when it has every one of them. */
-export type ListFilter = { closed: boolean; query: string; labels: string[] };
+/**
+ * `labels` are names of the project's labels; an item shows only when it has every one of them.
+ * `priorityFirst` puts the items by their priority label, rather than the newest first.
+ */
+export type ListFilter = { closed: boolean; query: string; labels: string[]; priorityFirst: boolean };
 
 export type List = {
   state: "loading" | "ready" | "failed";
@@ -136,7 +139,7 @@ function cache<T>() {
 }
 
 const listKey = (projectId: string, kind: GithubKind, filter: ListFilter) =>
-  [projectId, kind, filter.closed, filter.query, ...filter.labels].join("\n");
+  [projectId, kind, filter.closed, filter.priorityFirst, filter.query, ...filter.labels].join("\n");
 /** The filter's labels and words as one GitHub search. */
 const searchOf = (filter: ListFilter) =>
   [...filter.labels.map((name) => `label:"${name}"`), filter.query.trim()].join(" ").trim();
@@ -187,18 +190,18 @@ export function createGithubStore(conn: Connection) {
     setLists((now) => ({ ...now, [key]: change(now[key]) }));
 
   const filter = (projectId: string, kind: GithubKind): ListFilter =>
-    filters()[pairKey(projectId, kind)] ?? { closed: false, query: "", labels: [] };
+    filters()[pairKey(projectId, kind)] ?? { closed: false, query: "", labels: [], priorityFirst: false };
 
   function askList(projectId: string, kind: GithubKind, cursor?: string) {
     const f = filter(projectId, kind);
     const key = listKey(projectId, kind, f);
     const mine = (listAsks.get(key) ?? 0) + 1;
     listAsks.set(key, mine);
-    const params = { project_id: projectId, kind, closed: f.closed, query: searchOf(f), ...(cursor === undefined ? {} : { cursor }) };
+    const params = { project_id: projectId, kind, closed: f.closed, query: searchOf(f), ...(f.priorityFirst ? { priority_first: true } : {}), ...(cursor === undefined ? {} : { cursor }) };
     if (cursor === undefined)
       setList(key, (now) => ({ items: [], total: 0, ...now, state: "loading", more: undefined, known: now?.state === "ready" || now?.known === true }));
     else setList(key, (now) => ({ items: [], total: 0, state: "ready", ...now, more: { state: "loading" } }));
-    if (cursor === undefined && params.query === "" && (lists()[key]?.items.length ?? 0) === 0) {
+    if (cursor === undefined && params.query === "" && !f.priorityFirst && (lists()[key]?.items.length ?? 0) === 0) {
       conn.request("github.list", { ...params, cached: true }).then(
         (page) => {
           const now = lists()[key];

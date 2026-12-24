@@ -254,6 +254,12 @@
   color: var(--text-3);
 }
 
+.gh-filter-button[aria-pressed="true"] {
+  box-shadow: inset 0 0 0 1px var(--line-2);
+  background: var(--surface);
+  color: var(--text);
+}
+
 .gh-filter-button:hover:enabled,
 .gh-filter-button[aria-expanded="true"] {
   background: var(--tone);

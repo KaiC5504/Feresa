@@ -1,0 +1,26 @@
+query ListByPriority(
+  $high: String!, $medium: String!, $low: String!, $rest: String!
+  $afterHigh: String, $afterMedium: String, $afterLow: String, $afterRest: String
+  $withHigh: Boolean!, $withMedium: Boolean!, $withLow: Boolean!
+) {
+  high: search(type: ISSUE, query: $high, first: 30, after: $afterHigh) {
+    issueCount
+    pageInfo { hasNextPage endCursor }
+    nodes @include(if: $withHigh) { __typename ...IssueRow ...PullRow }
+  }
+  medium: search(type: ISSUE, query: $medium, first: 30, after: $afterMedium) {
+    issueCount
+    pageInfo { hasNextPage endCursor }
+    nodes @include(if: $withMedium) { __typename ...IssueRow ...PullRow }
+  }
+  low: search(type: ISSUE, query: $low, first: 30, after: $afterLow) {
+    issueCount
+    pageInfo { hasNextPage endCursor }
+    nodes @include(if: $withLow) { __typename ...IssueRow ...PullRow }
+  }
+  rest: search(type: ISSUE, query: $rest, first: 30, after: $afterRest) {
+    issueCount
+    pageInfo { hasNextPage endCursor }
+    nodes { __typename ...IssueRow ...PullRow }
+  }
+}
