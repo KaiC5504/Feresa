@@ -238,6 +238,14 @@ export function createFakeConnection(seed: {
     return found;
   };
 
+  const firstChat = (sessionId: string) => threads.find((t) => t.session_id === sessionId);
+
+  const setChatTitle = (thread: Thread, title: string) => {
+    const renamed = { ...thread, title };
+    threads = threads.map((t) => (t.id === thread.id ? renamed : t));
+    return changed("thread.changed", renamed);
+  };
+
   const viewer = () => github.meta?.viewer ?? github.status?.login ?? "octocat";
   const keptOr = <T,>(kept: T | undefined): T => {
     if (kept === undefined) throw new RpcFailure("not_found", "Feresa has kept no copy of this yet.");
@@ -537,6 +545,8 @@ export function createFakeConnection(seed: {
       if (pinned === false) delete updated.pinned_position;
       if (archived !== undefined) updated.archived = archived;
       sessions = sessions.map((s) => (s.id === session_id ? updated : s));
+      const chat = title === undefined ? undefined : firstChat(session_id);
+      if (chat !== undefined) setChatTitle(chat, updated.title);
       return changed("session.changed", withUnread(updated));
     },
     "session.reorder": ({ session_ids }) => {
@@ -605,13 +615,14 @@ export function createFakeConnection(seed: {
       return found;
     },
     "thread.create": ({ session_id, agent }) => {
-      sessionNamed(session_id);
+      const { title } = sessionNamed(session_id);
+      const named = title !== "New session" && firstChat(session_id) === undefined;
       const now = Date.now();
       const created: Thread = {
         id: `fake-thread-${nextId++}`,
         session_id,
         agent,
-        title: agent === "claude" ? "Claude Code" : "Codex",
+        title: named ? title : agent === "claude" ? "Claude Code" : "Codex",
         status: "idle",
         unread: false,
         created_ms: now,
@@ -631,9 +642,12 @@ export function createFakeConnection(seed: {
     "thread.rename": ({ thread_id, title }) => {
       const found = threads.find((t) => t.id === thread_id);
       if (found === undefined) throw new RpcFailure("not_found", "That chat does not exist.");
-      const renamed = { ...found, title };
-      threads = threads.map((t) => (t.id === thread_id ? renamed : t));
-      return changed("thread.changed", renamed);
+      if (firstChat(found.session_id)?.id === thread_id) {
+        const session = { ...sessionNamed(found.session_id), title };
+        sessions = sessions.map((s) => (s.id === session.id ? session : s));
+        emit("session.changed", withUnread(session));
+      }
+      return setChatTitle(found, title);
     },
     "load.watch": ({ on }) => (on ? (seed.load ?? null) : null),
     "programs.list": ({ thread_id }) => programs[thread_id] ?? { programs: [], unsure: [] },

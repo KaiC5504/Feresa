@@ -92,10 +92,26 @@ describe("fake connection", () => {
       "session.changed",
       "session.changed",
       "thread.changed",
+      "session.changed",
       "thread.changed",
       "session.removed",
       "project.removed",
     ]);
+  });
+
+  it("a session and its first chat are renamed together, a later chat alone", async () => {
+    const conn = createFakeConnection(fixtures);
+    const names = async () => [
+      (await conn.request("session.list", {})).find((s) => s.id === "toast")?.title,
+      ...(await conn.request("thread.list", { session_id: "toast" })).map((t) => t.title),
+    ];
+    const later = await conn.request("thread.create", { session_id: "toast", agent: "claude" });
+    await conn.request("session.update", { session_id: "toast", title: "From the sidebar" });
+    expect(await names()).toEqual(["From the sidebar", "From the sidebar", later.title]);
+    await conn.request("thread.rename", { thread_id: "toast-claude", title: "From the tab" });
+    expect(await names()).toEqual(["From the tab", "From the tab", later.title]);
+    await conn.request("thread.rename", { thread_id: later.id, title: "Later" });
+    expect(await names()).toEqual(["From the tab", "From the tab", "Later"]);
   });
 
   it("closing a thread only stops its events; the chat stays", async () => {

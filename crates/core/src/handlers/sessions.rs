@@ -4,9 +4,10 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use feresa_protocol::{
     DeleteCheck, Empty, FinishReport, GithubKind, GithubLink, MadeCheck, MadeSize,
-    OnSessionChanged, OnSessionRemoved, Project, ProjectId, RpcError, Session, SessionCreateParams,
-    SessionDeleteCheckParams, SessionDeleteParams, SessionDeleted, SessionFinishParams, SessionId,
-    SessionListParams, SessionRemoved, SessionReorderParams, SessionUpdateParams, WorktreeCheck,
+    OnSessionChanged, OnSessionRemoved, OnThreadChanged, Project, ProjectId, RpcError, Session,
+    SessionCreateParams, SessionDeleteCheckParams, SessionDeleteParams, SessionDeleted,
+    SessionFinishParams, SessionId, SessionListParams, SessionRemoved, SessionReorderParams,
+    SessionUpdateParams, WorktreeCheck,
 };
 use futures_util::future::join_all;
 
@@ -217,15 +218,24 @@ pub(super) async fn update(ctx: Ctx, params: SessionUpdateParams) -> Result<Sess
             if nothing_to_change {
                 return store::get(db, &params.session_id);
             }
+            let tx = db.transaction()?;
             let session = store::update(
-                db,
+                &tx,
                 &params.session_id,
                 title.as_deref(),
                 params.pinned,
                 params.archived,
             )?;
+            let chat = match &title {
+                Some(title) => threads::rename_first(&tx, &params.session_id, title)?,
+                None => None,
+            };
+            tx.commit()?;
             if let Some(session) = &session {
                 out.broadcast::<OnSessionChanged>(session);
+            }
+            if let Some(chat) = &chat {
+                out.broadcast::<OnThreadChanged>(chat);
             }
             Ok(session)
         })
