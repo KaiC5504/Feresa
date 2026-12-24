@@ -51,6 +51,16 @@ pub async fn create(project: &Project, now_ms: i64, from_own: bool) -> anyhow::R
         base(repo).await?
     };
     let start = if from_own { "HEAD" } else { &base };
+    add_dated(repo, now_ms, base.clone(), start).await
+}
+
+/// `create` from the default branch, but with the branch starting at `commit`.
+pub async fn create_at(project: &Project, now_ms: i64, commit: &str) -> anyhow::Result<Made> {
+    let repo = Path::new(&project.path);
+    add_dated(repo, now_ms, base(repo).await?, commit).await
+}
+
+async fn add_dated(repo: &Path, now_ms: i64, base: String, start: &str) -> anyhow::Result<Made> {
     let name = repo.file_name().context("the project folder has no name")?;
     let root = repo
         .parent()

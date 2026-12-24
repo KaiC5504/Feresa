@@ -16,12 +16,6 @@ const CAP = 0.95;
 const MAX_END_RATIO = 0.95;
 const EASE = 2.6;
 
-/** "10s", then "1m 3s" from a minute on. */
-export function clock(ms: number): string {
-  const seconds = Math.floor(ms / 1000);
-  return seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
-}
-
 /** "522k", "1.2M", or the number itself below a thousand; always rounded down. */
 export function shortTokens(tokens: number): string {
   if (tokens < 1_000) return String(tokens);

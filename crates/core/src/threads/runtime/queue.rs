@@ -192,6 +192,7 @@ impl ThreadTask {
                         attachments,
                         queued: true,
                         held_back: false,
+                        worked: None,
                     };
                     self.emit(ThreadEvent::Upsert { item }).await;
                 }
@@ -276,6 +277,7 @@ impl ThreadTask {
     pub(super) async fn taken(&mut self, id: &ItemId) {
         self.unread.retain(|unread| unread != id);
         self.started_on(id);
+        self.keep_before(id);
         self.note_read(id).await;
         // A message the agent took in ahead of others goes above them.
         let first = self.queued().into_iter().next();
@@ -287,6 +289,9 @@ impl ThreadTask {
             .await;
         }
         self.unqueue(Some(id)).await;
+        if self.turn.is_some() {
+            self.clock_on().await;
+        }
     }
 
     pub(super) fn started_on(&mut self, id: &ItemId) {
@@ -469,11 +474,13 @@ impl ThreadTask {
                 self.notice(NoticeKind::Info, notices::image_missing())
                     .await;
             }
+            let uuid = uuid::Uuid::now_v7().to_string();
+            self.note_given(&item_id, &uuid).await;
             inputs.push(Input::Send {
                 text: self.with_note(&item_id, text).await,
                 item_id,
                 images,
-                uuid: uuid::Uuid::now_v7().to_string(),
+                uuid,
             });
         }
         inputs

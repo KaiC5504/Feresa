@@ -584,6 +584,70 @@ pub struct ThreadRetryParams {
     pub thread_id: ThreadId,
 }
 
+/// One of the owner's messages that went out, or one of the agent's replies.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct ThreadPointParams {
+    pub thread_id: ThreadId,
+    pub item_id: ItemId,
+}
+
+/// What taking the chat back to before a message would do.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct RewindCheck {
+    /// The owner's messages that would leave the chat, this one included.
+    pub messages: u32,
+    pub files: RewindFiles,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum RewindFiles {
+    /// They can go back too; empty when none changed.
+    Ready { changes: Vec<RewindFile> },
+    /// They stay as they are, and why.
+    Stay { reason: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct RewindFile {
+    pub path: String,
+    /// It was not there before the message, so it goes.
+    pub removed: bool,
+    /// Changed between the agent's turns too, which only the owner or a program of theirs does.
+    pub own: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct RewindParams {
+    pub thread_id: ThreadId,
+    pub item_id: ItemId,
+    pub files: bool,
+    /// The `own` files the owner was told of; any other found by then answers `conflict`.
+    pub losing: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct RewindUndoParams {
+    pub thread_id: ThreadId,
+}
+
+/// What a session forked from a reply can start with.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct ForkCheck {
+    /// The project can give a session a worktree of its own.
+    pub worktree: bool,
+    /// Its files can be as they were at the reply.
+    pub files: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct ForkParams {
+    pub thread_id: ThreadId,
+    pub item_id: ItemId,
+    /// Into a session with a worktree of its own, instead of a tab beside this chat.
+    pub new_session: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 pub struct ThreadRenameParams {
     pub thread_id: ThreadId,
@@ -860,6 +924,14 @@ methods! {
     /// there is one, or else starts the agent again so the next message can be sent. Any
     /// other status answers `conflict`.
     ThreadRetry = "thread.retry": ThreadRetryParams => Empty;
+    RewindCheckGet = "thread.rewind_check": ThreadPointParams => RewindCheck;
+    /// Takes the chat back to before one of the owner's messages; `conflict` while the agent works.
+    ThreadRewind = "thread.rewind": RewindParams => Empty;
+    /// Until the next message is sent.
+    ThreadRewindUndo = "thread.rewind_undo": RewindUndoParams => Empty;
+    ForkCheckGet = "thread.fork_check": ThreadPointParams => ForkCheck;
+    /// A new chat that goes on from one of the agent's replies.
+    ThreadFork = "thread.fork": ForkParams => Thread;
     ThreadRename = "thread.rename": ThreadRenameParams => Thread;
     ThreadMarkRead = "thread.mark_read": ThreadMarkReadParams => Empty;
     ThreadRemoteControl = "thread.remote_control": ThreadRemoteControlParams => Empty;

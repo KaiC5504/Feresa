@@ -11,6 +11,7 @@ import type { DeviceTasks } from "../protocol/DeviceTasks";
 import type { DownloadRecord } from "../protocol/DownloadRecord";
 import type { FileDiff } from "../protocol/FileDiff";
 import type { FolderEntry } from "../protocol/FolderEntry";
+import type { ForkCheck } from "../protocol/ForkCheck";
 import type { FoundDevice } from "../protocol/FoundDevice";
 import type { GithubCounts } from "../protocol/GithubCounts";
 import type { GithubIssue } from "../protocol/GithubIssue";
@@ -42,6 +43,7 @@ import type { ProjectCheck } from "../protocol/ProjectCheck";
 import type { ProgramLeft } from "../protocol/ProgramLeft";
 import type { Programs } from "../protocol/Programs";
 import type { Project } from "../protocol/Project";
+import type { RewindFiles } from "../protocol/RewindFiles";
 import type { Session } from "../protocol/Session";
 import type { SessionPlace } from "../protocol/SessionPlace";
 import type { SkillFileShown } from "../protocol/SkillFileShown";
@@ -51,6 +53,7 @@ import type { StartSettings } from "../protocol/StartSettings";
 import type { Terminal } from "../protocol/Terminal";
 import type { Thread } from "../protocol/Thread";
 import type { Item } from "../protocol/Item";
+import type { ThreadEvent } from "../protocol/ThreadEvent";
 import type { ThreadSnapshot } from "../protocol/ThreadSnapshot";
 import type { UntrackedEntry } from "../protocol/UntrackedEntry";
 import type { WorkThrough } from "../protocol/WorkThrough";
@@ -152,6 +155,10 @@ export function createFakeConnection(seed: {
   fullImages?: Record<string, ImageInput>;
   /** What `session.delete_check` reports per session; a worktree Feresa made otherwise has nothing to lose. */
   deleteChecks?: Record<string, WorktreeCheck>;
+  /** What going back to before each message would do to the files; none changed otherwise. */
+  rewinds?: Record<string, RewindFiles>;
+  /** What `thread.fork_check` answers. */
+  fork?: ForkCheck;
   /** What each session made besides its own worktree, and what `session.made_sizes` answers. */
   made?: Record<string, MadeCheck[]>;
   madeSizes?: Record<string, MadeSize[]>;
@@ -267,6 +274,27 @@ export function createFakeConnection(seed: {
   }
 
   // The core broadcasts every change to every connection, the one that asked included.
+  /** The items a rewind took away, by chat. */
+  const rewound = new Map<string, Item[]>();
+
+  function fromItem(threadId: string, itemId: string): Item[] {
+    const items = snapshots[threadId]?.items ?? [];
+    const at = items.findIndex((item) => item.id === itemId);
+    if (at === -1) throw new RpcFailure("not_found", "That message is not in the chat any more.");
+    return items.slice(at);
+  }
+
+  function happens(threadId: string, event: ThreadEvent) {
+    const now = snapshots[threadId]!;
+    const next = { ...now, seq: now.seq + 1 };
+    if (event.type === "removed") next.items = now.items.filter((item) => item.id !== event.item_id);
+    else if (event.type === "upsert") next.items = [...now.items, event.item];
+    else if (event.type === "meta") next.meta = event.meta;
+    next.total_items = next.first_index + next.items.length;
+    snapshots[threadId] = next;
+    emit("thread.event", { thread_id: threadId, seq: next.seq, event });
+  }
+
   function changed<E extends keyof Events>(event: E, data: Events[E]): Events[E] {
     emit(event, data);
     return data;
@@ -804,6 +832,49 @@ export function createFakeConnection(seed: {
     },
     "thread.prewarm": () => ({}),
     "thread.retry": () => ({}),
+    "thread.rewind_check": ({ thread_id, item_id }) => ({
+      messages: fromItem(thread_id, item_id).filter((item) => item.body.type === "user_message").length,
+      files: seed.rewinds?.[item_id] ?? { type: "ready", changes: [] },
+    }),
+    "thread.rewind": ({ thread_id, item_id, files }) => {
+      const gone = fromItem(thread_id, item_id);
+      const found = seed.rewinds?.[item_id];
+      const messages = gone.filter((item) => item.body.type === "user_message").length;
+      const put = files && found?.type === "ready" ? found.changes.length : 0;
+      rewound.set(thread_id, gone);
+      for (const item of [...gone].reverse()) happens(thread_id, { type: "removed", item_id: item.id });
+      happens(thread_id, { type: "meta", meta: { ...snapshots[thread_id]!.meta, rewound: { messages, files: put } } });
+      return {};
+    },
+    "thread.rewind_undo": ({ thread_id }) => {
+      const gone = rewound.get(thread_id);
+      if (gone === undefined) throw new RpcFailure("conflict", "There is nothing to undo any more.");
+      rewound.delete(thread_id);
+      for (const item of gone) happens(thread_id, { type: "upsert", item });
+      const { rewound: _, ...meta } = snapshots[thread_id]!.meta;
+      happens(thread_id, { type: "meta", meta });
+      return {};
+    },
+    "thread.fork_check": () => seed.fork ?? { worktree: true, files: true },
+    "thread.fork": ({ thread_id, item_id, new_session }) => {
+      const from = threads.find((t) => t.id === thread_id);
+      const snapshot = snapshots[thread_id];
+      if (from === undefined || snapshot === undefined) throw new RpcFailure("not_found", "That chat does not exist.");
+      const now = Date.now();
+      const beside = sessionNamed(from.session_id);
+      const title = `Fork: ${from.title}`;
+      const id = `fake-session-${nextId++}`;
+      const session = new_session ? { ...beside, id, title, pinned: false, status: "idle" as const, position: firstPosition(sessions) } : beside;
+      if (new_session) {
+        sessions.push(session);
+        emit("session.changed", session);
+      }
+      const created: Thread = { ...from, id: `fake-thread-${nextId++}`, session_id: session.id, title, status: "idle", created_ms: now, updated_ms: now };
+      threads.push(created);
+      const items = snapshot.items.slice(0, snapshot.items.findIndex((item) => item.id === item_id) + 1);
+      snapshots[created.id] = { ...snapshot, thread: created, seq: 0, items, total_items: snapshot.first_index + items.length };
+      return changed("thread.changed", created);
+    },
     "thread.set_model": () => ({}),
     "thread.set_mode": () => ({}),
     "thread.context": () => ({ used: 0, categories: [], breakdown: [] }),

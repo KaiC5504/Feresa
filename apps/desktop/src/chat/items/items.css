@@ -88,58 +88,41 @@ div.fold-line {
 }
 
 .thinking > .fold-line,
-.other > .fold-line,
-.thinking .fold-chevron {
+.other > .fold-line {
   color: var(--text-3);
 }
 
 .thinking-text {
-  padding-left: 26px;
+  padding-left: 24px;
   color: var(--text-3);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
 
-/* A run of tool steps reads as one card: each row draws its slice of the card's edge. */
-.chat-row > .step {
-  padding: 0 16px;
-  border: 1px solid var(--line);
-  border-radius: var(--r-card);
-  background: var(--surface);
-  box-shadow: var(--sh-card);
+.step > .fold-line,
+.thinking > .fold-line,
+.subagent > .fold-line {
+  min-height: 28px;
+  gap: 8px;
+  padding: 3px 0;
 }
 
-.chat-row:not([data-group]) > .step,
-.chat-row[data-group="first"] > .step {
-  padding-top: 8px;
+.step > .fold-line,
+.step > .fold-line .fold-label code {
+  color: var(--text-3);
 }
 
-.chat-row:not([data-group]) > .step,
-.chat-row[data-group="last"] > .step {
-  padding-bottom: 8px;
+:is(.step, .thinking) > .fold-line:not(:disabled):hover,
+.step > .fold-line:has(.fold-button:enabled):hover :is(.fold-label, .fold-label code) {
+  color: var(--text);
 }
 
-.chat-row[data-group="first"] > .step {
-  border-bottom: 0;
-  border-bottom-right-radius: 0;
-  border-bottom-left-radius: 0;
+:is(.step, .thinking) > .fold-line .fold-chevron {
+  display: none;
 }
 
-.chat-row[data-group="middle"] > .step {
-  border-top: 0;
-  border-bottom: 0;
-  border-radius: 0;
-}
-
-.chat-row[data-group="last"] > .step {
-  border-top: 0;
-  border-top-left-radius: 0;
-  border-top-right-radius: 0;
-}
-
-.chat-row:is([data-group="middle"], [data-group="last"]) > .step > .fold-line {
-  border-top: 1px solid var(--line);
-  border-radius: 0;
+.thinking-start {
+  margin-left: 8px;
 }
 
 .step-status {
@@ -501,32 +484,16 @@ div.fold-line {
 .run-line {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   width: 100%;
   min-width: 0;
-  min-height: 40px;
-  color: var(--text-2);
+  min-height: 28px;
+  color: var(--text-3);
   text-align: left;
 }
 
-.run-icons {
-  display: flex;
-  flex: none;
-}
-
-.run-icon {
-  display: grid;
-  width: 24px;
-  height: 24px;
-  margin-left: -6px;
-  border: 2px solid var(--page);
-  border-radius: var(--r-pill);
-  background: var(--raised);
-  place-items: center;
-}
-
-.run-icon:first-child {
-  margin-left: 0;
+.run-line:hover {
+  color: var(--text);
 }
 
 .run-text {
@@ -537,24 +504,23 @@ div.fold-line {
 }
 
 .run-now {
-  color: var(--text-3);
   font-family: var(--font-code);
   font-size: var(--fs-code);
 }
 
-.run-line .fold-chevron {
-  flex: none;
-  margin-left: auto;
+.run-failed {
+  color: var(--del);
 }
 
-.run-open > .run-line .fold-chevron {
-  transform: rotate(90deg);
+.run-check {
+  width: 14px;
+  height: 14px;
 }
 
-.run-list > .chat-row:first-child {
-  padding-top: 4px;
+.run-list {
+  padding-left: 24px;
 }
 
-.run-list > .chat-row:not(:first-child):not([data-group="middle"], [data-group="last"]) {
-  padding-top: 8px;
+.run-list > .chat-row {
+  padding-top: 0;
 }

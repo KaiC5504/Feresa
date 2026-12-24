@@ -4,6 +4,7 @@ import type { Shown } from "./Composer";
 import { type DraftFile, type DraftImage, keepFiles, keepImages, loadFiles, loadImages } from "./draftImages";
 import { chatDraftKey, returnDraft, takeDraft } from "./drafts";
 import { questionState } from "./questionState";
+import type { ItemBody } from "../protocol/ItemBody";
 import type { Message, ThreadStore } from "./threadStore";
 
 /** A queued message open in the message box, with the text and a mark of the attachments it had. */
@@ -52,18 +53,25 @@ export function holdEdit(store: ThreadStore, threadId: string, edit: QueueEdit) 
   void store.queueHold(edit.itemId, true).catch(() => {});
 }
 
+/** A sent message as the message box had it. */
+export async function asDraft(store: ThreadStore, body: Extract<ItemBody, { type: "user_message" }>) {
+  const loaded = await Promise.all(body.images.map((image) => store.image(image.id)));
+  const attachments = body.attachments ?? [];
+  return {
+    text: typedText(body.text, attachments),
+    images: loaded.map((image): DraftImage => ({ ...image, name: "Image" })),
+    files: attachments.map((file): DraftFile => ({ ...file, path: fullPath(file.path, store.workdir()) })),
+  };
+}
+
 export async function startEdit(store: ThreadStore, threadId: string, itemId: string) {
   const body = store.item(itemId)().body;
   if (body.type !== "user_message") return;
   await store.queueHold(itemId, true);
-  const loaded = await Promise.all(body.images.map((image) => store.image(image.id))).catch((error: unknown) => {
+  const { text, images, files } = await asDraft(store, body).catch((error: unknown) => {
     void store.queueHold(itemId, false).catch(() => {});
     throw error;
   });
-  const attachments = body.attachments ?? [];
-  const text = typedText(body.text, attachments);
-  const images = loaded.map((image) => ({ ...image, name: "Image" }));
-  const files = attachments.map((file) => ({ ...file, path: fullPath(file.path, store.workdir()) }));
   const key = editDraftKey(threadId, itemId);
   takeDraft(key);
   keepImages(key, images);

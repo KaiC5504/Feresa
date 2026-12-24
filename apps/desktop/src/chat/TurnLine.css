@@ -1,0 +1,22 @@
+.turn-line {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 28px;
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+}
+
+button.turn-line:hover {
+  color: var(--text);
+}
+
+.turn-chevron {
+  width: 14px;
+  height: 14px;
+  transition: transform 120ms ease-out;
+}
+
+.turn-line[aria-expanded="true"] > .turn-chevron {
+  transform: rotate(90deg);
+}

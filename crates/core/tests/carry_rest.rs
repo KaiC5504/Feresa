@@ -905,6 +905,7 @@ async fn full_session(store: &Store, project: &ProjectId, data_dir: &Path) -> Ch
                 attachments: Vec::new(),
                 queued: false,
                 held_back: false,
+                worked: None,
             };
             save_items(db, &first, 42, &[item("b", asked), says("a", "Looking")])?;
             let failed = threads::create(db, &session, AgentKind::Claude)?

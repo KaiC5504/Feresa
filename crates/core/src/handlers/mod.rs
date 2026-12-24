@@ -5,6 +5,7 @@ mod devices;
 mod drafts;
 mod files;
 mod folders;
+mod fork;
 mod github;
 mod hello;
 pub(crate) mod images;
@@ -29,24 +30,25 @@ use feresa_protocol::{
     DevicePairStop, DeviceRename, DeviceRun, DeviceSendFiles, DeviceStopFiles, DeviceTaskStop,
     DeviceTasksWatch, DeviceUnpair, DraftCreate, DraftDiscard, DraftGet, DraftList, DraftPost,
     DraftUpdate, FileAsk, FileReadGet, FileSearch, FileWrite, FilesExist, FilesFolder, FilesNamed,
-    FolderAsk, FolderChecksGet, FolderDelete, FolderSizes, GithubCommentAdd, GithubCountsGet,
-    GithubCreateIssue, GithubCreatePr, GithubImage, GithubIssueGet, GithubList, GithubMetaGet,
-    GithubPrPreview, GithubPullChecksGet, GithubPullFiles, GithubPullGet, GithubSetState,
-    GithubStatusGet, GithubSummaryGet, GithubWriteIssue, GithubWriteIssueStop, Hello, ImageGet,
-    LoadWatch, MacClosedTell, MoveList, PhoneLogRead, PhonePairStart, PhonePairStop, PhoneRemove,
-    PhoneSetPushKey, PhoneStatusGet, PhoneTestPush, PlanAnswer, ProgramStop, ProgramsList,
-    ProgramsWatch, ProjectAdd, ProjectCommands, ProjectList, ProjectOwnWork, ProjectRemove,
-    ProjectRemoveCheck, ProjectReorder, ProjectSetStartSettings, ProjectStartSettings,
-    ProjectUntracked, ProjectUpdate, QuestionAnswer, QueueEdit, QueueHold, QueueMove, QueueRemove,
-    RpcError, SessionCreate, SessionDelete, SessionDeleteCheck, SessionFinish, SessionFromOwn,
-    SessionList, SessionMadeSizes, SessionMove, SessionMoveCancel, SessionMoveCheck,
-    SessionReorder, SessionTake, SessionUpdate, SimulatorUse, SkillApprove, SkillFileGet, SkillGet,
-    SkillPropose, SkillReject, SkillReviewAgain, TerminalClose, TerminalCreate, TerminalDetach,
-    TerminalInput, TerminalList, TerminalResize, ThreadClose, ThreadContext, ThreadCreate,
-    ThreadGet, ThreadItems, ThreadList, ThreadMarkRead, ThreadOpen, ThreadPrewarm,
-    ThreadRemoteControl, ThreadRename, ThreadRetry, ThreadSend, ThreadSendNow, ThreadSetMode,
-    ThreadSetModel, ThreadStop, ThreadStopTask, WorkThroughClear, WorkThroughIssues,
-    WorkThroughList, WorkThroughStart, WorkThroughStop,
+    FolderAsk, FolderChecksGet, FolderDelete, FolderSizes, ForkCheckGet, GithubCommentAdd,
+    GithubCountsGet, GithubCreateIssue, GithubCreatePr, GithubImage, GithubIssueGet, GithubList,
+    GithubMetaGet, GithubPrPreview, GithubPullChecksGet, GithubPullFiles, GithubPullGet,
+    GithubSetState, GithubStatusGet, GithubSummaryGet, GithubWriteIssue, GithubWriteIssueStop,
+    Hello, ImageGet, LoadWatch, MacClosedTell, MoveList, PhoneLogRead, PhonePairStart,
+    PhonePairStop, PhoneRemove, PhoneSetPushKey, PhoneStatusGet, PhoneTestPush, PlanAnswer,
+    ProgramStop, ProgramsList, ProgramsWatch, ProjectAdd, ProjectCommands, ProjectList,
+    ProjectOwnWork, ProjectRemove, ProjectRemoveCheck, ProjectReorder, ProjectSetStartSettings,
+    ProjectStartSettings, ProjectUntracked, ProjectUpdate, QuestionAnswer, QueueEdit, QueueHold,
+    QueueMove, QueueRemove, RewindCheckGet, RpcError, SessionCreate, SessionDelete,
+    SessionDeleteCheck, SessionFinish, SessionFromOwn, SessionList, SessionMadeSizes, SessionMove,
+    SessionMoveCancel, SessionMoveCheck, SessionReorder, SessionTake, SessionUpdate, SimulatorUse,
+    SkillApprove, SkillFileGet, SkillGet, SkillPropose, SkillReject, SkillReviewAgain,
+    TerminalClose, TerminalCreate, TerminalDetach, TerminalInput, TerminalList, TerminalResize,
+    ThreadClose, ThreadContext, ThreadCreate, ThreadFork, ThreadGet, ThreadItems, ThreadList,
+    ThreadMarkRead, ThreadOpen, ThreadPrewarm, ThreadRemoteControl, ThreadRename, ThreadRetry,
+    ThreadRewind, ThreadRewindUndo, ThreadSend, ThreadSendNow, ThreadSetMode, ThreadSetModel,
+    ThreadStop, ThreadStopTask, WorkThroughClear, WorkThroughIssues, WorkThroughList,
+    WorkThroughStart, WorkThroughStop,
 };
 
 use crate::router::{Router, bad_request};
@@ -98,6 +100,11 @@ pub(crate) fn register(router: &mut Router) {
     router.on::<ThreadStopTask, _, _>(thread_live::stop_task);
     router.on::<ThreadPrewarm, _, _>(thread_live::prewarm);
     router.on::<ThreadRetry, _, _>(thread_live::retry);
+    router.on::<RewindCheckGet, _, _>(thread_live::rewind_check);
+    router.on::<ThreadRewind, _, _>(thread_live::rewind);
+    router.on::<ThreadRewindUndo, _, _>(thread_live::rewind_undo);
+    router.on::<ForkCheckGet, _, _>(fork::check);
+    router.on::<ThreadFork, _, _>(fork::fork);
     router.on::<ThreadSetModel, _, _>(thread_live::set_model);
     router.on::<ThreadSetMode, _, _>(thread_live::set_mode);
     router.on::<ThreadRemoteControl, _, _>(thread_live::remote_control);

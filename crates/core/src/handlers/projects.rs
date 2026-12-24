@@ -117,6 +117,9 @@ pub(super) async fn remove(ctx: Ctx, params: ProjectRemoveParams) -> Result<Empt
         .forget(Scope::Project(params.project_id))
         .await;
     images::delete(&ctx.core.config.data_dir, threads).await;
+    for session in &in_project {
+        crate::rewind::forget(&ctx.core.config.data_dir, &session.id).await;
+    }
     // Their shells would otherwise run on with nothing to show them, and their logs stay.
     let mut closed = Ok(());
     for session in &in_project {

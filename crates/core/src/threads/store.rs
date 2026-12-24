@@ -7,6 +7,7 @@ use tokio::time::Instant;
 
 use super::policy::SAVE_INTERVAL;
 use crate::Core;
+use crate::rewind;
 use crate::store::items::{self, Row, Stored};
 use crate::store::{sessions, threads};
 
@@ -27,7 +28,11 @@ pub(crate) async fn load(core: &Core, id: &ThreadId) -> anyhow::Result<Option<Lo
             };
             let session =
                 sessions::get(db, &thread.session_id)?.context("a thread outlived its session")?;
-            let stored = items::load(db, &id)?;
+            let mut stored = items::load(db, &id)?;
+            // A core that ended halfway through a rewind left files changed and the chat whole.
+            if stored.meta.rewound.is_none() {
+                stored.meta.rewound = rewind::store::undo(db, &id)?.map(|undo| undo.rewound());
+            }
             let resumable = threads::resumable(db, &id)?;
             Ok(Some(Loaded {
                 thread,

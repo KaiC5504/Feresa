@@ -463,6 +463,10 @@ the interrupt. `command_lifecycle` `cancelled`. The process stayed up and the ne
   with `resume_reason: "interrupted_turn"` and the original message's uuid, a fresh full answer, a
   normal `result` 13.1 s after spawn. The same happened earlier for a turn that had ended in an API
   error.
+- The user line of a message in the transcript has the `uuid` it was sent with, and a copy of the
+  first lines under a new id (file name, and `sessionId` in each line) resumes knowing only those
+  [obs, `claude` 2.1.358, haiku, in scratch folders]. Rewind and fork are built on both
+  (`crates/core/src/rewind/transcript.rs`).
 - A message still queued when the process is killed is lost [obs, `claude` 2.1.355, haiku,
   `real_claude_resumes_with_a_message_behind_the_turn` in `crates/agents/tests/claude_real.rs`]: a
   second message written while the turn ran `ping`, then a kill 3 s later, before its `started`. The

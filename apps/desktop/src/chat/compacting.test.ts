@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Compacting } from "../protocol/Compacting";
-import { clock, DEFAULT_END_RATIO, endRatio, estimate, expectedMs, shortTokens } from "./compacting";
+import { clock } from "./clock";
+import { DEFAULT_END_RATIO, endRatio, estimate, expectedMs, shortTokens } from "./compacting";
 
 describe("compacting", () => {
   it("time_reads_in_whole_seconds_and_minutes_only_from_a_minute", () => {

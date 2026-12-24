@@ -321,7 +321,7 @@ function createFar(
       } else if (method === "terminal.list") {
         terminalLists.set(params.session_id as string, reply as Terminal[]);
         for (const terminal of reply as Terminal[]) terminals.set(terminal.id, terminal.session_id);
-      } else if (method === "thread.create") {
+      } else if (method === "thread.create" || method === "thread.fork") {
         const thread = reply as Thread;
         threads.set(thread.id, thread.session_id);
       } else if (method === "terminal.create") {

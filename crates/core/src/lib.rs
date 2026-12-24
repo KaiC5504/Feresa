@@ -33,6 +33,7 @@ pub mod paths;
 mod phone;
 mod prefs;
 mod programs;
+mod rewind;
 pub mod router;
 pub mod runs;
 mod server;

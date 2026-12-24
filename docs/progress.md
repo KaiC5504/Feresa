@@ -4,7 +4,7 @@ How to build, run, update and check Feresa, and what is next. What the owner dec
 
 ## Where it stands
 
-What is built is in `docs/brief.md`, "What it is"; what is not is in GitHub issues. Window protocol 6 (`PROTOCOL_VERSION` in `crates/protocol/src/lib.rs`), database schema 14 (`crates/core/src/store/migrations.rs`; 11 brings the browser's history, bookmarks and downloads, 12 what a session made and whether it is safe to remove, 13 the devices and moves, 14 the folders a Claude was stopped from deleting).
+What is built is in `docs/brief.md`, "What it is"; what is not is in GitHub issues. Window protocol 6 (`PROTOCOL_VERSION` in `crates/protocol/src/lib.rs`), database schema 17 (`crates/core/src/store/migrations.rs`; 11 brings the browser's history, bookmarks and downloads, 12 what a session made and whether it is safe to remove, 13 the devices and moves, 14 the folders a Claude was stopped from deleting, 15 a project's run through its issues, 16 the worktree a session in the project's folder works in, 17 what a chat can be taken back to).
 
 - Every GitHub call goes through the installed `gh`; `FERESA_GH_EXE` names another program. Tests use a fake `gh` and never post to GitHub.
 - Each Claude chat starts `feresa-core mcp --data-dir <dir> --thread <id>` as its MCP server, which calls the core over its socket per call.
