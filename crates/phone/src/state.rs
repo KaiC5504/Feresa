@@ -150,6 +150,17 @@ impl Shared {
         result
     }
 
+    /// What the last pairing left goes at once: the saver would do it later, and take what is sent
+    /// first under this one along.
+    pub fn pair(&self, pairing: Pairing) {
+        let _disk = self.disk.lock().unwrap_or_else(PoisonError::into_inner);
+        saved::erase(&self.dir);
+        self.with(|state| {
+            state.pair(pairing);
+            state.unsaved.forget = false;
+        });
+    }
+
     /// Ends the pairing begun as `epoch`. Its files go first: once the app hears of this it may
     /// open the same folder anew.
     pub fn forget(&self, epoch: u64) {

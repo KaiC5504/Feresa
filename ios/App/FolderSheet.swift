@@ -10,6 +10,7 @@ struct FolderSheet: View {
     @State private var here: PcFolders?
     @State private var trouble: String?
     @State private var tries = 0
+    @State private var opening = false
 
     init() { _path = State(initialValue: Model.shared.files.folder) }
 
@@ -26,7 +27,10 @@ struct FolderSheet: View {
                 .padding(.init(top: 26, leading: 20, bottom: 10, trailing: 20))
             if let here {
                 places(here)
-                Text(here.path).type(14).foregroundStyle(Color.text3).lineLimit(1).truncationMode(.head)
+                HStack(spacing: 8) {
+                    Text(here.path).type(14).foregroundStyle(Color.text3).lineLimit(1).truncationMode(.head)
+                    if opening { ProgressView().controlSize(.mini) }
+                }
                     .padding(.init(top: 8, leading: 20, bottom: 4, trailing: 20))
             }
             ScrollView {
@@ -34,7 +38,7 @@ struct FolderSheet: View {
                     VStack(spacing: 6) {
                         words(trouble)
                         Button("Try again") { tries += 1 }.buttonStyle(QuietButton(color: .text1))
-                        if path != nil { Button("Go to Downloads") { path = nil }.buttonStyle(QuietButton()) }
+                        if path != nil { Button("Go to Downloads") { go(nil) }.buttonStyle(QuietButton()) }
                     }
                 } else if let here {
                     list(here)
@@ -51,7 +55,7 @@ struct FolderSheet: View {
                 dismiss()
             }
             .buttonStyle(PillButton(main: true))
-            .disabled(here == nil || trouble != nil)
+            .disabled(here == nil || trouble != nil || opening)
             .padding(.init(top: 8, leading: 16, bottom: 12, trailing: 16))
         }
         .foregroundStyle(Color.text1)
@@ -62,11 +66,16 @@ struct FolderSheet: View {
             do {
                 let found = try await model.files.folders(path)
                 if Task.isCancelled { return }
-                withAnimation(.glide) { (here, trouble) = (found, nil) }
+                withAnimation(.glide) { (here, trouble, opening) = (found, nil, false) }
             } catch {
-                if !Task.isCancelled { withAnimation(.glide) { trouble = error.localizedDescription } }
+                if !Task.isCancelled { withAnimation(.glide) { (trouble, opening) = (error.localizedDescription, false) } }
             }
         }
+    }
+
+    private func go(_ to: String?) {
+        guard to != path else { return }
+        (path, opening) = (to, true)
     }
 
     private func places(_ here: PcFolders) -> some View {
@@ -81,7 +90,7 @@ struct FolderSheet: View {
     }
 
     private func chip(_ name: String, _ to: String, _ here: PcFolders) -> some View {
-        Button(name) { path = to }
+        Button(name) { go(to) }
             .buttonStyle(ChipButton(on: here.path == to))
             .accessibilityAddTraits(here.path == to ? .isSelected : [])
     }
@@ -89,11 +98,11 @@ struct FolderSheet: View {
     private func list(_ here: PcFolders) -> some View {
         LazyVStack(spacing: 0) {
             if let up = PcPath.up(here.path) {
-                Button { path = up } label: { row("Up to \(PcPath.name(up))", "arrow.turn.left.up", quiet: true) }
+                Button { go(up) } label: { row("Up to \(PcPath.name(up))", "arrow.turn.left.up", quiet: true) }
                     .buttonStyle(SurfaceButton())
             }
             ForEach(here.folders, id: \.self) { folder in
-                Button { path = PcPath.join(here.path, folder) } label: { row(folder, "folder") }
+                Button { go(PcPath.join(here.path, folder)) } label: { row(folder, "folder") }
                     .buttonStyle(SurfaceButton())
             }
             if here.folders.isEmpty { words("No folders in here.") }

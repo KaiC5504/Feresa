@@ -148,8 +148,9 @@ pub fn put_picture(dir: &Path, picture_id: &str, bytes: &[u8]) {
     keep_the_newest(&pictures, SAVED_PICTURES);
 }
 
-pub fn put_files(dir: &Path, files: &SavedFiles) {
-    put(&dir.join(FILES), Some(files));
+/// `false` when it could not be written, as on a full phone.
+pub fn put_files(dir: &Path, files: &SavedFiles) -> bool {
+    serde_json::to_vec(files).is_ok_and(|bytes| put_bytes(&dir.join(FILES), &bytes))
 }
 
 pub fn load_start(dir: &Path) -> Option<StartOptions> {
@@ -328,8 +329,10 @@ impl Work {
             write_log(&dir.join(LOG), log);
         }
         if let Some(files) = &self.files {
-            put_files(dir, files);
-            files::drop_left(dir, files);
+            // The list on disk may still name what this one no longer does.
+            if put_files(dir, files) {
+                files::drop_left(dir, files);
+            }
         }
         for (id, page) in &self.chats {
             put(&chat_path(dir, id), page.as_ref());
@@ -356,7 +359,9 @@ fn write_log(path: &Path, log: &Unwritten) {
         Unwritten::All(bytes) if bytes.is_empty() => {
             let _ = fs::remove_file(path);
         }
-        Unwritten::All(bytes) => put_bytes(path, bytes),
+        Unwritten::All(bytes) => {
+            put_bytes(path, bytes);
+        }
         // Opening the file would make one where a log turned off has just removed it.
         Unwritten::More(bytes) if bytes.is_empty() => {}
         Unwritten::More(bytes) => {
@@ -366,14 +371,12 @@ fn write_log(path: &Path, log: &Unwritten) {
     }
 }
 
-fn put_bytes(path: &Path, bytes: &[u8]) {
+fn put_bytes(path: &Path, bytes: &[u8]) -> bool {
     if let Some(dir) = path.parent() {
         let _ = fs::create_dir_all(dir);
     }
     let beside = path.with_extension("tmp");
-    if fs::write(&beside, bytes).is_ok() {
-        let _ = fs::rename(&beside, path);
-    }
+    fs::write(&beside, bytes).is_ok() && fs::rename(&beside, path).is_ok()
 }
 
 fn drop_sent_pictures(dir: &Path, messages: &[SavedMessage]) {

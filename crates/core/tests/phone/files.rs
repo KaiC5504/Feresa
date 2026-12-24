@@ -171,7 +171,7 @@ async fn files_go_from_the_phone_into_a_folder_and_replace_nothing() {
         app.new_file("12:30.txt", b"noon"),
     ];
     // Written with the PC out of reach, it goes once there is a connection.
-    let sending = app.phone().send_files(files, Some(text_of(&folder)));
+    let sending = app.phone().send_files(files, Some(text_of(&folder)), None);
     within("taking them in", sending).await.unwrap();
     assert_eq!(app.only().unwrap().state, TransferState::Waiting);
     assert!(
@@ -209,6 +209,46 @@ async fn files_go_from_the_phone_into_a_folder_and_replace_nothing() {
 }
 
 #[tokio::test]
+async fn a_share_handed_over_again_after_a_restart_is_sent_once() {
+    let mut lab = Lab::new().await;
+    let mut app = App::paired(&mut lab).await;
+    let folder = lab.folders.path().join("from phone");
+    fs::create_dir(&folder).unwrap();
+    let share = "0193A7F0-AAAA-4BBB-8CCC-0123456789AB";
+    for _ in 0..2 {
+        let files = vec![app.new_file("shared.txt", b"once")];
+        let to = Some(text_of(&folder));
+        let sending = app.phone().send_files(files, to, Some(share.into()));
+        let id = within("taking them in", sending).await.unwrap();
+        assert_eq!(id, share.to_lowercase());
+        app.restart();
+    }
+    app.phone().connect().await;
+    assert_eq!(app.over().await.state, TransferState::Done);
+    assert_eq!(names(&folder), ["shared.txt"]);
+    let files = vec![app.new_file("a.txt", b"a")];
+    let outside = app.phone().send_files(files, None, Some("../up".into()));
+    assert!(within("refusing it", outside).await.is_err());
+    lab.stop().await;
+}
+
+#[tokio::test]
+async fn files_the_phone_cannot_list_are_not_taken() {
+    let mut lab = Lab::new().await;
+    let app = App::paired(&mut lab).await;
+    let own = app.dir.path().join("own");
+    // Stands where the list is written first.
+    fs::create_dir(own.join("files.tmp")).unwrap();
+    let files = vec![app.new_file("a.txt", b"a")];
+    let taking = app.phone().send_files(files, None, None);
+    let refused = within("taking them in", taking).await.unwrap_err();
+    assert!(refused.to_string().contains("could not save"), "{refused}");
+    assert!(app.only().is_none());
+    assert!(names(&own.join("moving")).is_empty());
+    lab.stop().await;
+}
+
+#[tokio::test]
 async fn a_key_never_leaves_the_phone() {
     let mut lab = Lab::new().await;
     let app = App::paired(&mut lab).await;
@@ -219,7 +259,7 @@ async fn a_key_never_leaves_the_phone() {
         app.new_file("a.txt", b"a"),
         app.new_file("server.key", b"secret"),
     ];
-    let sending = app.phone().send_files(files, Some(text_of(&folder)));
+    let sending = app.phone().send_files(files, Some(text_of(&folder)), None);
     within("taking them in", sending).await.unwrap();
     let TransferState::Failed { why } = app.over().await.state else {
         panic!("a key was sent");
@@ -432,7 +472,7 @@ async fn an_app_that_is_ended_goes_on_where_it_was() {
     let begun = |app: &App| app.only().is_some_and(|it| it.moved > 0);
 
     let files = vec![app.new_file("up.zip", &bytes)];
-    let sending = app.phone().send_files(files, Some(text_of(&folder)));
+    let sending = app.phone().send_files(files, Some(text_of(&folder)), None);
     within("taking them in", sending).await.unwrap();
     until("it goes up", || begun(&app)).await;
     app.restart();

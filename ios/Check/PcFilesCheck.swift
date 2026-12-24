@@ -32,7 +32,12 @@ final class PcFilesCheck: XCTestCase {
         app.launch()
         let files = app.buttons["Files"].firstMatch
         try need(files, "Home")
-        files.tap()
+        // What iOS asks can come up just then and take the tap.
+        for _ in 0..<5 where !app.buttons["Send photos"].exists {
+            files.tap()
+            try need(app.buttons.firstMatch, "the app")
+            _ = app.buttons["Send photos"].waitForExistence(timeout: 5)
+        }
         try need(app.buttons["Open"].firstMatch, "the picture from the PC", seconds: 60)
         // Photos is asked, and takes it, just after.
         try need(app.buttons["Send photos"].firstMatch, "the page")

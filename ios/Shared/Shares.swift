@@ -21,7 +21,8 @@ nonisolated enum Shares {
         var folder: String?
     }
 
-    static let most = 100
+    /// iOS offers Feresa for up to 100 each of pictures, videos and other files.
+    static let most = 300
     private static let list = "list.json"
     private static var all: URL? { Common.file("shares") }
     private static var setupFile: URL? { Common.file("share-setup.json") }
@@ -72,7 +73,11 @@ nonisolated enum Shares {
         let values = try file.resourceValues(forKeys: [.isDirectoryKey, .contentModificationDateKey])
         if values.isDirectory == true { throw CocoaError(.fileReadUnsupportedScheme) }
         let kept = UUID().uuidString
-        try FileManager.default.copyItem(at: file, to: folder.appending(path: kept))
+        let copy = folder.appending(path: kept)
+        try FileManager.default.copyItem(at: file, to: copy)
+        // One that can only be read unlocked would stop the sending once the iPhone is locked.
+        try? FileManager.default.setAttributes(
+            [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication], ofItemAtPath: copy.path)
         return Item(
             file: kept, name: file.lastPathComponent,
             modifiedMs: values.contentModificationDate.map { UInt64(max(0, $0.timeIntervalSince1970 * 1000)) })

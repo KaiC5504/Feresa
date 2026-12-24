@@ -841,8 +841,15 @@ fn take_in(
     shared: &Shared,
     files: Vec<NewFile>,
     folder: Option<String>,
+    id: Option<String>,
 ) -> Result<String, PhoneError> {
     let failed = |message: String| PhoneError::Failed { message };
+    let id = match id.as_deref().map(Uuid::parse_str) {
+        Some(Ok(id)) => id,
+        Some(Err(err)) => return Err(failed(err.to_string())),
+        None => Uuid::now_v7(),
+    };
+    let id = id.to_string();
     if files.is_empty() || files.len() > MOST_FILES {
         let count = files.len();
         return Err(failed(format!(
@@ -850,10 +857,15 @@ fn take_in(
         )));
     }
     let _disk = shared.disk.lock().unwrap_or_else(PoisonError::into_inner);
-    if shared.lock().pairing.is_none() {
-        return Err(PhoneError::NotPaired);
+    {
+        let state = shared.lock();
+        if state.pairing.is_none() {
+            return Err(PhoneError::NotPaired);
+        }
+        if state.files.saved.kept.iter().any(|kept| kept.id == id) {
+            return Ok(id);
+        }
     }
-    let id = Uuid::now_v7().to_string();
     let own = folder_of(&shared.dir, &id);
     let take = || {
         fs::create_dir_all(&own)?;
@@ -874,7 +886,7 @@ fn take_in(
     })?;
     let bytes: u64 = infos.iter().map(|info| info.bytes).sum();
     let text = format!("to send {id}, files: {}, bytes: {bytes}", infos.len());
-    let files = shared.with(|state| {
+    let listed = shared.with(|state| {
         let at_ms = state.now_ms();
         let mut kept = Kept::new(id.clone(), false, infos, at_ms);
         kept.folder = folder;
@@ -884,7 +896,14 @@ fn take_in(
         state.files.to_save()
     });
     // The app may be ended at any moment, and has no copy of its own any more.
-    saved::put_files(&shared.dir, &files);
+    if !saved::put_files(&shared.dir, &listed) {
+        shared.with(|state| {
+            state.files.saved.kept.retain(|kept| kept.id != id);
+            state.files_changed();
+        });
+        let _ = fs::remove_dir_all(&own);
+        return Err(failed("Your iPhone could not save them.".into()));
+    }
     Ok(id)
 }
 
@@ -905,13 +924,15 @@ impl Phone {
 
     /// Takes the files in and sends them once those before them are through, into `folder` on the
     /// PC or its Downloads; answers the transfer's id. It goes on by itself on every connection.
+    /// With an `id`, a UUID, the same files handed over again are sent once.
     pub async fn send_files(
         &self,
         files: Vec<NewFile>,
         folder: Option<String>,
+        id: Option<String>,
     ) -> Result<String, PhoneError> {
         let shared = self.shared.clone();
-        self.run(async move { take_in(&shared, files, folder) })
+        self.run(async move { take_in(&shared, files, folder, id) })
             .await
             .unwrap_or_else(|| Err(broken()))
     }

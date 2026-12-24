@@ -11,8 +11,9 @@ final class ShareController: UIViewController {
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        let shared = (extensionContext?.inputItems as? [NSExtensionItem] ?? []).flatMap { $0.attachments ?? [] }
-            .prefix(Shares.most)
+        let given = (extensionContext?.inputItems as? [NSExtensionItem] ?? []).flatMap { $0.attachments ?? [] }
+        let files = given.filter { !Self.isWords($0) }
+        let shared = (files.isEmpty ? given : files).prefix(Shares.most)
         let setup = Shares.setup
         let sharing = Sharing(
             total: shared.count,
@@ -33,6 +34,12 @@ final class ShareController: UIViewController {
         page.didMove(toParent: self)
 
         if setup != nil { copying = Task { await copy(Array(shared), sharing) } }
+    }
+
+    /// A caption or an address that came along with the files.
+    private static func isWords(_ provider: NSItemProvider) -> Bool {
+        let types = provider.registeredTypeIdentifiers.compactMap(UTType.init)
+        return !types.isEmpty && types.allSatisfy { [.plainText, .utf8PlainText, .url].contains($0) }
     }
 
     private func copy(_ shared: [NSItemProvider], _ sharing: Sharing) async {

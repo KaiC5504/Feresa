@@ -38,7 +38,7 @@ struct Gathering: Identifiable {
 
     @ObservationIgnored private let carry = Carry()
     @ObservationIgnored private var tasks: [UUID: Task<Void, Never>] = [:]
-    /// Whose files are going into Photos now.
+    /// Whose files went into Photos, or are going there now.
     @ObservationIgnored private var landing: Set<String> = []
     @ObservationIgnored private var takingShares = false
 
@@ -70,7 +70,7 @@ struct Gathering: Identifiable {
     func changed(_ new: [Transfer]) {
         let moved = new.map(\.id) != transfers.map(\.id) || new.map(\.state) != transfers.map(\.state)
         withAnimation(moved && model.path.last == .files ? .glide : nil) { transfers = new }
-        looked()
+        if moved { looked() }
         land()
         carryOn()
     }
@@ -154,9 +154,8 @@ struct Gathering: Identifiable {
         logLine("files", "getting \(sources.count) ready")
         let to = folder
         tasks[one.id] = Task {
-            // iOS would otherwise pause the app halfway through.
-            let time = UIApplication.shared.beginBackgroundTask()
-            defer { UIApplication.shared.endBackgroundTask(time) }
+            let time = MoreTime()
+            defer { time.end() }
             var items = [Shares.Item?](repeating: nil, count: sources.count)
             await withTaskGroup(of: (Int, Shares.Item?).self) { group in
                 var next = min(3, sources.count)
@@ -177,7 +176,8 @@ struct Gathering: Identifiable {
             if !unread.isEmpty { tell(Self.unreadable(unread.map(name), of: sources.count, photos: photos)) }
             if !got.isEmpty {
                 do {
-                    try await hand(got, in: Self.outgoing, to: to)
+                    let id = try await hand(got, to: to)
+                    if Task.isCancelled, let id { model.phone?.dropTransfer(id: id) }
                 } catch {
                     Self.discard(got)
                     if !Task.isCancelled { tell(error.localizedDescription) }
@@ -190,19 +190,25 @@ struct Gathering: Identifiable {
         }
     }
 
-    private func hand(_ items: [Shares.Item], in folder: URL, to: String?) async throws {
+    /// Gives the library the copies in `outgoing`; the same `id` again sends nothing twice.
+    @discardableResult
+    private func hand(_ items: [Shares.Item], to: String?, id: String? = nil) async throws -> String? {
         #if DEBUG
-        if isDemo { return show(items, in: folder, to: to) }
+        if isDemo {
+            show(items, to: to)
+            return nil
+        }
         #endif
         guard let phone = model.phone else { throw PhoneError.NotPaired }
         let files = items.map {
-            NewFile(path: folder.appending(path: $0.file).path, name: $0.name, modifiedMs: $0.modifiedMs)
+            NewFile(path: Self.outgoing.appending(path: $0.file).path, name: $0.name, modifiedMs: $0.modifiedMs)
         }
-        let id = try await phone.sendFiles(files: files, folder: to)
-        logLine("files", "\(id): handed over \(files.count)")
+        let sent = try await phone.sendFiles(files: files, folder: to, id: id)
+        logLine("files", "\(sent): handed over \(files.count)")
+        return sent
     }
 
-    private static func discard(_ items: [Shares.Item]) {
+    private nonisolated static func discard(_ items: [Shares.Item]) {
         for item in items { try? FileManager.default.removeItem(at: outgoing.appending(path: item.file)) }
     }
 
@@ -211,7 +217,7 @@ struct Gathering: Identifiable {
         let what = if !named.isEmpty {
             named.prefix(3).joined(separator: ", ") + (named.count > 3 ? " and \(named.count - 3) more" : "")
         } else {
-            total == 1 ? "It" : "\(names.count) of \(total) \(photos ? "photos" : "photos and videos")"
+            total == 1 ? (photos ? "The photo" : "The video") : "\(names.count) of \(total) \(photos ? "photos" : "photos and videos")"
         }
         return "\(what) could not be read, so \(names.count == 1 ? "it was" : "they were") not sent."
     }
@@ -243,16 +249,36 @@ struct Gathering: Identifiable {
         takingShares = true
         defer { takingShares = false }
         for (folder, share) in Shares.ready() {
-            // Those that are gone were handed over before iOS ended the app.
-            let items = share.items.filter { FileManager.default.fileExists(atPath: folder.appending(path: $0.file).path) }
             do {
-                if !items.isEmpty { try await hand(items, in: folder, to: share.folder) }
+                // The share stays whole until the library has it, as iOS may end the app at any moment.
+                let copies = try await Self.copies(share.items, in: folder)
+                do {
+                    try await hand(copies, to: share.folder, id: folder.lastPathComponent)
+                } catch {
+                    Self.discard(copies)
+                    throw error
+                }
+                try? FileManager.default.removeItem(at: folder)
             } catch {
-                tell("What you shared was not sent. \(error.localizedDescription)")
-                logLine("files", "a share of \(items.count) was not taken", .warn)
+                tell("What you shared is not sent yet. Feresa tries again when you next open it. \(error.localizedDescription)")
+                logLine("files", "a share of \(share.items.count) was not taken", .warn)
             }
-            try? FileManager.default.removeItem(at: folder)
         }
+    }
+
+    @concurrent private nonisolated static func copies(_ items: [Shares.Item], in folder: URL) async throws -> [Shares.Item] {
+        var copies: [Shares.Item] = []
+        do {
+            for item in items {
+                var copy = try takeOut(folder.appending(path: item.file))
+                (copy.name, copy.modifiedMs) = (item.name, item.modifiedMs)
+                copies.append(copy)
+            }
+        } catch {
+            discard(copies)
+            throw error
+        }
+        return copies
     }
 
     // MARK: Landing
@@ -274,11 +300,13 @@ struct Gathering: Identifiable {
             }
             // iOS can only ask on screen.
             if PHPhotoLibrary.authorizationStatus(for: .addOnly) == .notDetermined, !model.isInFront { continue }
+            // For good: news from before `tookIn` may still be on its way, and would add them again.
             landing.insert(transfer.id)
             Task {
+                let time = MoreTime()
+                defer { time.end() }
                 await toPhotos(pictures, transfer.id)
                 model.phone?.tookIn(id: transfer.id)
-                landing.remove(transfer.id)
             }
         }
     }
@@ -358,8 +386,8 @@ struct Gathering: Identifiable {
         changed([made([name], bytes: UInt64(picture.count), incoming: true)])
     }
 
-    private func show(_ items: [Shares.Item], in folder: URL, to: String?) {
-        let sizes = items.map { (try? Data(contentsOf: folder.appending(path: $0.file)))?.count ?? 0 }
+    private func show(_ items: [Shares.Item], to: String?) {
+        let sizes = items.map { (try? Data(contentsOf: Self.outgoing.appending(path: $0.file)))?.count ?? 0 }
         changed([made(items.map(\.name), bytes: UInt64(sizes.reduce(0, +)), incoming: false, to: to)] + transfers)
     }
 
@@ -374,13 +402,27 @@ struct Gathering: Identifiable {
     #endif
 }
 
+/// Keeps iOS from pausing the app halfway through something short. Once iOS wants the time back it has to
+/// end, or iOS closes the app instead of pausing it.
+private final class MoreTime {
+    private var id = UIBackgroundTaskIdentifier.invalid
+
+    init() { id = UIApplication.shared.beginBackgroundTask { [weak self] in self?.end() } }
+
+    func end() {
+        if id != .invalid { UIApplication.shared.endBackgroundTask(id) }
+        id = .invalid
+    }
+}
+
 /// A photo or a video as it was taken, as a file from start to end: a long video does not fit in memory.
 private nonisolated struct Original: Transferable {
     let item: Shares.Item
 
     static var transferRepresentation: some TransferRepresentation {
-        FileRepresentation(importedContentType: .movie) { Original(item: try Files.takeOut($0.file)) }
+        // First, so that a Live Photo is its photo and not its clip.
         FileRepresentation(importedContentType: .image) { Original(item: try Files.takeOut($0.file)) }
+        FileRepresentation(importedContentType: .movie) { Original(item: try Files.takeOut($0.file)) }
     }
 }
 
