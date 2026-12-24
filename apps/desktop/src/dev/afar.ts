@@ -72,6 +72,6 @@ export function createFakeAfar(seed: Partial<Seed> = {}): FakeAfar {
   ];
   const threads = seed.threads ?? sessions.map(chatOf);
   const snapshots = seed.snapshots ?? Object.fromEntries(threads.map((thread) => [thread.id, snapshotOf(thread)]));
-  const fake = createFakeConnection({ projects: [feresa, notes], ...seed, sessions, threads, snapshots });
+  const fake = createFakeConnection({ firstId: 1000, projects: [feresa, notes], ...seed, sessions, threads, snapshots });
   return Object.assign(fake, { lastError: () => undefined, refused: () => false, close: () => {} });
 }

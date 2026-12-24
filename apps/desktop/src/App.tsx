@@ -25,6 +25,7 @@ import { ArrivingCard } from "./devices/ArrivingCard";
 import { createMovesEnv, MovesContext } from "./devices/context";
 import { createHub, type Dial } from "./devices/hub";
 import { OnDevice } from "./devices/OnDevice";
+import { lookAtBoth, makeOn } from "./devices/startOn";
 import { Helping } from "./devices/DeviceStrip";
 import { createDeviceTasks, DeviceTasksContext } from "./devices/tasksStore";
 import { DevicesPage } from "./devices/DevicesPage";
@@ -160,7 +161,10 @@ export function App(props: {
   const leavePage = () => setPage();
   const devices = createDevices(conn);
   const activity = createActivity({ fileDrags: detectHost()?.onFileDrag });
-  const state = createAppState(conn, () => page() !== undefined, activity, devices, hub.onReread);
+  const state = createAppState(conn, () => page() !== undefined, activity, devices, {
+    onReread: hub.onReread,
+    make: (projectId, on, worktree, from) => makeOn(hub, local, projectId, on, worktree, from),
+  });
   /** What an update or a quit of Feresa here would touch. */
   const sessionsHere = () => state.sessions().filter((s) => hub.deviceOf(s.id) === undefined);
   const stateHere = { ...state, sessions: sessionsHere };
@@ -245,10 +249,13 @@ export function App(props: {
   }
   const [menu, setMenu] = createSignal<{ at: Point; label: string; entries: MenuEntry[] }>();
   const [asking, setAsking] = createSignal<Asking>();
+  // The device a start that failed was to run on, so its page opens as it was.
+  const [startOn, setStartOn] = createSignal<string>();
   const startProject = () => state.projects().find((p) => p.id === startIn());
   const openStart = (projectId?: string) => {
     const target = newSessionProject(state, projectId);
     state.setStartFrom();
+    setStartOn();
     if (target === undefined) return;
     batch(() => {
       state.showPhone(false);
@@ -448,6 +455,7 @@ export function App(props: {
           }
           openStart(projectId);
           state.setStartFrom(from);
+          setStartOn(picked.on?.id);
         });
       },
     );
@@ -1005,6 +1013,13 @@ export function App(props: {
                       project={project}
                       from={from}
                       settingsSaved={settingsSaved()}
+                      devices={{
+                        kind: devices.devices()?.kind ?? "desktop",
+                        others: (devices.devices()?.devices ?? []).flatMap((it) => hub.device(it.id) ?? []),
+                        only: hub.onlyOn(project.id)?.id,
+                        first: startOn(),
+                        look: (deviceId) => lookAtBoth(hub, local, project, deviceId),
+                      }}
                       onStart={(picked) => start(project.id, picked)}
                       onLeave={() => leavePage()}
                     />
