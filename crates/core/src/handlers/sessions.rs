@@ -6,8 +6,8 @@ use feresa_protocol::{
     DeleteCheck, Empty, FinishReport, GithubKind, GithubLink, MadeCheck, MadeSize,
     OnSessionChanged, OnSessionRemoved, OnThreadChanged, Project, ProjectId, RpcError, Session,
     SessionCreateParams, SessionDeleteCheckParams, SessionDeleteParams, SessionDeleted,
-    SessionFinishParams, SessionId, SessionListParams, SessionRemoved, SessionReorderParams,
-    SessionUpdateParams, WorktreeCheck,
+    SessionFinishParams, SessionFromOwnParams, SessionId, SessionListParams, SessionRemoved,
+    SessionReorderParams, SessionUpdateParams, WorktreeCheck,
 };
 use futures_util::future::join_all;
 
@@ -129,7 +129,7 @@ pub(crate) async fn make(core: &Core, params: SessionCreateParams) -> Result<Ses
         if !project.is_git {
             return Err(bad_request("This project folder is not a git repository."));
         }
-        let made = worktrees::create(&project, now_ms())
+        let made = worktrees::create(&project, now_ms(), false)
             .await
             .map_err(internal)?;
         with_its_files(core, &project, made).await?
@@ -151,6 +151,37 @@ pub(crate) async fn make(core: &Core, params: SessionCreateParams) -> Result<Ses
         {
             session = store::set_more_issues(db, &made.id, &params.more_issues)?;
         }
+        if let Some(session) = &session {
+            out.broadcast::<OnSessionChanged>(session);
+        }
+        Ok(session)
+    })
+    .await
+    .map_err(internal)?
+    .ok_or_else(|| not_found("That project is not in Feresa."))
+}
+
+pub(super) async fn create_from_own(
+    ctx: Ctx,
+    params: SessionFromOwnParams,
+) -> Result<Session, RpcError> {
+    let core = &ctx.core;
+    let project_id = params.project_id.clone();
+    let project = core
+        .store
+        .call(move |db| projects::get(db, &project_id))
+        .await
+        .map_err(internal)?
+        .ok_or_else(|| not_found("That project is not in Feresa."))?;
+    if !project.is_git {
+        return Err(bad_request("This project folder is not a git repository."));
+    }
+    let made = worktrees::create(&project, now_ms(), true)
+        .await
+        .map_err(internal)?;
+    let place = with_its_files(core, &project, made).await?;
+    core.commit(move |db, out| {
+        let session = store::create(db, &params.project_id, None, place)?;
         if let Some(session) = &session {
             out.broadcast::<OnSessionChanged>(session);
         }
