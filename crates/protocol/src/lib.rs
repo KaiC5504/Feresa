@@ -15,6 +15,7 @@ mod programs;
 mod rpc;
 mod skills;
 mod terminal;
+mod work_through;
 
 pub use browser::*;
 pub use changes::*;
@@ -31,5 +32,6 @@ pub use programs::*;
 pub use rpc::*;
 pub use skills::*;
 pub use terminal::*;
+pub use work_through::*;
 
 pub const PROTOCOL_VERSION: u32 = 6;

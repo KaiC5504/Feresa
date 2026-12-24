@@ -21,7 +21,9 @@ use serde_json::{Value, json};
 pub use self::gh::{FakeGh, GhCall, GhError, GhOutput, GhRunner, SystemGh};
 pub use self::images::Images;
 pub use self::links::link_session_pull;
-pub(crate) use self::links::{PullLookups, link_listed_pulls, link_session_pull_or_log};
+pub(crate) use self::links::{
+    PullLookups, link_listed_pulls, link_session_pull_or_log, session_pull_now,
+};
 use self::remembered::Key;
 pub(crate) use self::writes::{CREATE_PR_MAX, pull_head};
 pub use self::writes::{comment, create_issue, create_pr, pr_preview, set_state};
@@ -293,6 +295,48 @@ pub async fn list(core: &Core, params: &GithubListParams) -> Result<GithubPage, 
     // Sessions are the core's own, so a kept copy is marked as freshly as a new one.
     mark_sessions(core, &project.id, &mut page.items).await?;
     Ok(page)
+}
+
+/// Pages of 100 open issues read for Claude to take from.
+const CANDIDATE_PAGES: usize = 10;
+
+/// The open issues Claude may take by itself, in the order it would: high priority first, then
+/// bugs, then the rest, the oldest first in each.
+pub(crate) async fn candidates(
+    core: &Core,
+    project_id: &ProjectId,
+) -> Result<Vec<GithubSummary>, RpcError> {
+    let (_, repo) = repo_of(core, project_id).await?;
+    let mut issues = Vec::new();
+    let mut after = None;
+    for _ in 0..CANDIDATE_PAGES {
+        let mut vars = repo_vars(&repo);
+        vars["after"] = json!(after);
+        let data = gql(core, queries::CANDIDATES, vars).await?;
+        let (more, next) = parse::candidates(data).map_err(unreadable)?;
+        issues.extend(more);
+        after = next;
+        if after.is_none() {
+            break;
+        }
+    }
+    issues.sort_by_key(|issue| (rank(issue), issue.number));
+    mark_sessions(core, project_id, &mut issues).await?;
+    Ok(issues)
+}
+
+fn rank(issue: &GithubSummary) -> u8 {
+    let has = |wanted: fn(&str) -> bool| {
+        let mut names = issue.labels.iter().map(|label| label.name.to_lowercase());
+        names.any(|name| wanted(&name))
+    };
+    if has(|name| name.starts_with("priority") && name.ends_with("high")) {
+        0
+    } else if has(|name| name == "bug") {
+        1
+    } else {
+        2
+    }
 }
 
 /// The titles of the project's newest open issues, as last read, without asking GitHub.

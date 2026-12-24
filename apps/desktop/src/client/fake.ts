@@ -45,6 +45,7 @@ import type { Terminal } from "../protocol/Terminal";
 import type { Thread } from "../protocol/Thread";
 import type { Item } from "../protocol/Item";
 import type { ThreadSnapshot } from "../protocol/ThreadSnapshot";
+import type { WorkThrough } from "../protocol/WorkThrough";
 import type { WorktreeCheck } from "../protocol/WorktreeCheck";
 import { firstPosition, groupOf, reorder } from "../state/order";
 import { type Connection, RpcFailure } from "./connection";
@@ -143,6 +144,8 @@ export function createFakeConnection(seed: {
   /** What each chat has running; `left` of a program is what a stop of it does not end. */
   programs?: Record<string, Programs>;
   programsLeft?: Record<string, ProgramLeft[]>;
+  /** What Claude works through already; nothing unless given. */
+  workThroughs?: WorkThrough[];
   /** What runs between this device and the others; nothing unless given. */
   deviceTasks?: DeviceTasks;
 }): FakeConnection {
@@ -165,6 +168,7 @@ export function createFakeConnection(seed: {
   };
   let drafts = [...(seed.drafts ?? [])];
   let skills = [...(seed.skills ?? [])];
+  let works = [...(seed.workThroughs ?? [])];
   let devices: Devices = seed.devices ?? {
     name: "PC",
     kind: "desktop",
@@ -916,6 +920,38 @@ export function createFakeConnection(seed: {
       const draft = openDraft(draft_id);
       const posted = open(draft.project_id, "issue", draft.title, draft.labels, { body: draft.body, assignees: draft.assignees });
       return saveDraft({ ...draft, state: "posted", posted, updated_ms: Date.now() });
+    },
+    "work_through.issues": () => pages.issue.filter((s) => s.state === "open"),
+    "work_through.list": () => works,
+    "work_through.start": ({ project_id, issues, at_once }) => {
+      const now: WorkThrough = {
+        project_id,
+        state: "on",
+        at_once,
+        issues: pages.issue
+          .filter((s) => issues.includes(s.number))
+          .map(({ kind, number, title, url, labels }, at) => ({
+            link: { kind, number, title, url },
+            labels,
+            state: at < at_once ? "working" : "waiting",
+          })),
+      };
+      works = [...works.filter((w) => w.project_id !== project_id), now];
+      changed("work_through.changed", { project_id, now });
+      return now;
+    },
+    "work_through.stop": ({ project_id }) => {
+      const now = works.find((w) => w.project_id === project_id);
+      if (now === undefined) return {};
+      const stopped: WorkThrough = { ...now, state: now.issues.some((i) => i.state === "working") ? "stopping" : "ended" };
+      works = works.map((w) => (w === now ? stopped : w));
+      changed("work_through.changed", { project_id, now: stopped });
+      return {};
+    },
+    "work_through.clear": ({ project_id }) => {
+      works = works.filter((w) => w.project_id !== project_id);
+      changed("work_through.changed", { project_id });
+      return {};
     },
     "skill.propose": () => {
       throw new RpcFailure("bad_request", "Only Claude proposes a skill.");

@@ -20,7 +20,8 @@ use crate::{
     SessionMoveCancelParams, SessionMoveCheckParams, SessionMoveParams, SessionTakeParams,
     SkillApproveParams, SkillFileParams, SkillFileShown, SkillIdParams, SkillProposal,
     SkillProposeParams, SlashCommand, Terminal, TerminalAttach, TerminalId, TerminalOutput,
-    TerminalRemoved, Thread, ThreadAlert, ThreadEvent, ThreadId, ThreadMeta, WrittenIssue,
+    TerminalRemoved, Thread, ThreadAlert, ThreadEvent, ThreadId, ThreadMeta, WorkThrough,
+    WorkThroughChanged, WorkThroughParams, WorkThroughStartParams, WrittenIssue,
 };
 
 pub trait Method {
@@ -273,6 +274,9 @@ pub struct SessionDeleteCheckParams {
 pub struct SessionFinishParams {
     /// The chat whose Claude asks; its own turn does not count as work still running.
     pub thread_id: ThreadId,
+    /// Whether the call says what was completed and how to test it.
+    #[serde(default)]
+    pub told: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -715,6 +719,15 @@ methods! {
     /// Checks that nothing of the session would be lost, removes the extra worktrees and temp
     /// files it made, and marks it safe to remove.
     SessionFinish = "session.finish": SessionFinishParams => FinishReport;
+    /// The open issues Claude may take by itself, in the order it would.
+    WorkThroughIssues = "work_through.issues": WorkThroughParams => Vec<GithubSummary>;
+    WorkThroughList = "work_through.list": Empty => Vec<WorkThrough>;
+    /// Replaces one that has ended; `conflict` while another is under way in the project.
+    WorkThroughStart = "work_through.start": WorkThroughStartParams => WorkThrough;
+    /// Starts no more issues; the ones being worked on go on to their end.
+    WorkThroughStop = "work_through.stop": WorkThroughParams => Empty;
+    /// Takes one that has ended off the page.
+    WorkThroughClear = "work_through.clear": WorkThroughParams => Empty;
     /// Notes the folders Claude asks to have deleted, for a card in the chat; deletes nothing.
     FolderAsk = "folder.ask": FoldersParams => FoldersAsked;
     /// What the folders on a chat's card are, and what deleting each would lose.
@@ -967,6 +980,7 @@ events! {
     OnThreadAlert = "thread.alert": ThreadAlert;
     OnDraftChanged = "draft.changed": IssueDraft;
     OnSkillChanged = "skill.changed": SkillProposal;
+    OnWorkThroughChanged = "work_through.changed": WorkThroughChanged;
     OnDevicesChanged = "devices.changed": Devices;
     /// Only to the connection whose `device.run` it belongs to.
     OnDeviceRunOutput = "device.run_output": DeviceRunOutput;

@@ -3,6 +3,8 @@ import { useDraftsEnv } from "../../drafts/context";
 import "../../drafts/drafts.css";
 import { FolderRows } from "../../drafts/FolderRows";
 import { Button } from "../../ui/Button";
+import { GhIcon } from "../../github/icons";
+import { issuesOf } from "../../github/links";
 import { ChatIcon } from "../icons";
 import { bodyOf, type ItemProps } from "./shared";
 
@@ -22,6 +24,12 @@ export function SafeToRemove(props: ItemProps) {
     return done === props.item().id;
   });
   const holds = () => session()?.safe_to_remove === true && isLatest();
+  const completed = () => body().completed ?? [];
+  const howToTest = () => body().how_to_test ?? [];
+  const titleOf = (number: number) => {
+    const on = session();
+    return on === undefined ? undefined : issuesOf(on).find((issue) => issue.number === number)?.title;
+  };
   const working = () => body().status === "pending" || body().status === "running";
 
   return (
@@ -42,7 +50,9 @@ export function SafeToRemove(props: ItemProps) {
                   Delete session
                 </Button>
               </span>
-              <span class="draft-meta">{body().summary}</span>
+              <Show when={completed().length === 0}>
+                <span class="draft-meta">{body().summary}</span>
+              </Show>
             </Match>
             <Match when={true}>
               <span class="draft-title">Changed since this check</span>
@@ -50,6 +60,33 @@ export function SafeToRemove(props: ItemProps) {
             </Match>
           </Switch>
         </div>
+        <Show when={completed().length > 0}>
+          <section class="safe-part">
+            <h3>Completed</h3>
+            <For each={completed()}>
+              {(one) => (
+                <>
+                  <p class="safe-issue">
+                    <GhIcon name="issueDone" class="gh-tone-done" />
+                    <span class="draft-number">#{one.issue}</span>
+                    <span>{titleOf(one.issue)}</span>
+                  </p>
+                  <ul>
+                    <For each={one.done}>{(line) => <li>{line}</li>}</For>
+                  </ul>
+                </>
+              )}
+            </For>
+          </section>
+        </Show>
+        <Show when={howToTest().length > 0}>
+          <section class="safe-part">
+            <h3>How to test it</h3>
+            <ol>
+              <For each={howToTest()}>{(step) => <li>{step}</li>}</For>
+            </ol>
+          </section>
+        </Show>
         <Show when={holds() && body().facts.length > 0}>
           <ul class="safe-facts">
             <For each={body().facts}>

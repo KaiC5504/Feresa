@@ -274,6 +274,8 @@ fn a_finish_check_is_named_by_what_it_found() {
             summary: "The queue is fixed.".into(),
             facts: vec!["Nothing is unsaved".into()],
             still_here: vec!["C:\\old".into()],
+            completed: Vec::new(),
+            how_to_test: Vec::new(),
             status,
         };
         let row = rows(&[item("f", body)], &place()).remove(0);

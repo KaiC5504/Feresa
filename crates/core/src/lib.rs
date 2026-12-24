@@ -42,6 +42,7 @@ pub mod terminals;
 pub mod threads;
 pub mod titles;
 pub mod updates;
+mod work_through;
 mod worktrees;
 
 pub use phone::{PhoneNet, PhoneWaits};
@@ -91,6 +92,8 @@ use crate::threads::Threads;
 use crate::titles::{NoTitler, Titler};
 pub use crate::updates::UpdateTimes;
 use crate::updates::Updates;
+pub use crate::work_through::WorkThroughTimes;
+use crate::work_through::WorkThroughs;
 
 pub const DB_FILE: &str = "feresa.db";
 const TERMINALS_DIR: &str = "terminals";
@@ -146,6 +149,7 @@ pub struct CoreConfig {
     /// Where Feresa's programs are; `None` neither sends versions nor takes them in.
     pub install_dir: Option<PathBuf>,
     pub update_times: UpdateTimes,
+    pub work_through: WorkThroughTimes,
     /// Where paired phones reach this core from.
     pub phone_net: PhoneNet,
     /// How long a code to pair a phone with may be used.
@@ -208,6 +212,7 @@ impl CoreConfig {
             device_kind: devices::kind_of_this_device(),
             install_dir: None,
             update_times: UpdateTimes::default(),
+            work_through: WorkThroughTimes::default(),
             phone_net: PhoneNet::Off,
             phone_code_life: PHONE_CODE_LIFE,
             phone_waits: PhoneWaits::default(),
@@ -277,6 +282,7 @@ pub struct Core {
     pub(crate) browser: BrowserUse,
     pub(crate) commands: made::Commands,
     pub(crate) programs: programs::Programs,
+    pub(crate) work_throughs: WorkThroughs,
     /// Woken by `core.shutdown`; whoever runs the core stops it with `Stop::Quit`.
     pub shutdown: Notify,
     /// Woken by `core.handover`; whoever runs the core stops it with `Stop::Handover`.
@@ -339,6 +345,7 @@ pub struct RunningCore {
     run_files: JoinHandle<()>,
     run_tasks: JoinHandle<()>,
     versions: JoinHandle<()>,
+    work_throughs: JoinHandle<()>,
     load: JoinHandle<()>,
     lock: InstanceLock,
 }
@@ -368,6 +375,7 @@ impl RunningCore {
             run_files,
             run_tasks,
             versions,
+            work_throughs,
             load,
             lock,
             ..
@@ -376,6 +384,9 @@ impl RunningCore {
             core.handing_over.store(true, Ordering::SeqCst);
         }
         let _ = stop.send(true);
+        // Before the chats are let go, which would otherwise look like ended ones.
+        work_throughs.abort();
+        let _ = work_throughs.await;
         core.issue_runs.close();
         core.skills.close();
         core.threads.refuse_freezes();
@@ -588,6 +599,7 @@ pub async fn start(mut config: CoreConfig, router: Router) -> Result<RunningCore
         browser: BrowserUse::default(),
         commands: made::Commands::default(),
         programs: programs::Programs::default(),
+        work_throughs: WorkThroughs::default(),
         shutdown: Notify::new(),
         handover: Notify::new(),
         handing_over: AtomicBool::new(false),
@@ -636,6 +648,7 @@ pub async fn start(mut config: CoreConfig, router: Router) -> Result<RunningCore
     let run_files = tokio::spawn(runs::keep_small(core.clone()));
     let run_tasks = tokio::spawn(runs::show_tasks(core.clone()));
     let versions = tokio::spawn(updates::keep_sending(core.clone()));
+    let work_throughs = tokio::spawn(work_through::keep_going(core.clone()));
     let load = core.load.start(&core);
     let of_browser = Arc::downgrade(&core);
     core.events.on_disconnect(move |conn| {
@@ -661,6 +674,7 @@ pub async fn start(mut config: CoreConfig, router: Router) -> Result<RunningCore
         run_files,
         run_tasks,
         versions,
+        work_throughs,
         load,
         lock,
     })

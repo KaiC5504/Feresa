@@ -715,6 +715,11 @@ fn method_names_are_unique_and_match_the_table() {
         "phone.remove",
         "phone.set_push_key",
         "phone.test_push",
+        "work_through.issues",
+        "work_through.list",
+        "work_through.start",
+        "work_through.stop",
+        "work_through.clear",
     ]);
     assert_eq!(unique, table);
 }
@@ -748,6 +753,7 @@ fn event_names_are_unique_and_match_the_table() {
         "load.changed",
         "programs.changed",
         "browser.asked",
+        "work_through.changed",
     ]);
     assert_eq!(unique, table);
 }
@@ -823,6 +829,29 @@ fn item_safe_to_remove() {
         panic!("not a session that is safe to remove");
     };
     assert_eq!((facts.len(), status), (2, StepStatus::Done));
+
+    let told: Item = golden("item_safe_to_remove_told.json");
+    let ItemBody::SafeToRemove {
+        completed,
+        how_to_test,
+        ..
+    } = told.body
+    else {
+        panic!("not a session that is safe to remove");
+    };
+    assert_eq!((completed[0].issue, how_to_test.len()), (118, 2));
+}
+
+#[test]
+fn work_through_changed_event() {
+    let changed = event::<OnWorkThroughChanged>("event_work_through_changed.json");
+    let now = changed.now.unwrap();
+    assert_eq!((now.state, now.at_once), (WorkState::On, 2));
+    let states: Vec<_> = now.issues.iter().map(|issue| issue.state).collect();
+    use WorkIssueState::{Done, NeedsYou, Waiting};
+    assert_eq!(states, [Done, NeedsYou, Waiting]);
+    let cleared: WorkThroughChanged = round_trip(&json!({ "project_id": "p1" }));
+    assert_eq!(cleared.now, None);
 }
 
 #[test]

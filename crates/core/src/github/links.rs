@@ -3,6 +3,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
+use std::pin::pin;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -12,6 +13,7 @@ use feresa_protocol::{
 };
 use futures_util::StreamExt;
 use serde_json::json;
+use tokio::sync::Notify;
 
 use super::{gql, linked, parse, queries, unreadable};
 use crate::Core;
@@ -48,6 +50,8 @@ pub(crate) struct PullLookups {
     /// Folders with a lookup running, each with whether a turn ended in it during the pass under
     /// way: that turn may have pushed or opened a pull request the pass asked about too early.
     busy: Mutex<HashMap<Folder, bool>>,
+    /// Told each time a folder is let go.
+    freed: Notify,
     /// Each project's default branch, as GitHub last answered: no pull request comes from it,
     /// so a session on it is not asked about again.
     defaults: Mutex<HashMap<ProjectId, String>>,
@@ -122,6 +126,7 @@ impl Held<'_> {
         }
         busy.remove(&self.folder);
         self.let_go = true;
+        self.lookups.freed.notify_waiters();
         false
     }
 }
@@ -131,6 +136,7 @@ impl Drop for Held<'_> {
     fn drop(&mut self) {
         if !self.let_go {
             self.lookups.busy.lock().unwrap().remove(&self.folder);
+            self.lookups.freed.notify_waiters();
         }
     }
 }
@@ -151,6 +157,23 @@ pub async fn link_session_pull(core: &Core, session_id: &SessionId) -> Result<()
         Some(held) => look_up(core, held).await,
         None => Ok(()),
     }
+}
+
+/// The session's pull request as GitHub has it now, looked up after a lookup already under way.
+pub(crate) async fn session_pull_now(
+    core: &Core,
+    session: &Session,
+) -> Result<Option<GithubLink>, RpcError> {
+    let held = loop {
+        let mut freed = pin!(core.pull_lookups.freed.notified());
+        freed.as_mut().enable();
+        match core.pull_lookups.hold(Folder::of(session), false) {
+            Some(held) => break held,
+            None => freed.await,
+        }
+    };
+    look_up(core, held).await?;
+    Ok(core.session(&session.id).await?.pull)
 }
 
 async fn look_up(core: &Core, mut held: Held<'_>) -> Result<(), RpcError> {

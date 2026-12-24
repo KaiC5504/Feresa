@@ -7,6 +7,11 @@ pub(super) const LIST: &str = concat!(
     include_str!("queries/pull_row.graphql"),
 );
 
+pub(super) const CANDIDATES: &str = concat!(
+    include_str!("queries/candidates.graphql"),
+    include_str!("queries/issue_row.graphql"),
+);
+
 pub(super) const SUMMARY: &str = concat!(
     include_str!("queries/summary.graphql"),
     include_str!("queries/issue_row.graphql"),

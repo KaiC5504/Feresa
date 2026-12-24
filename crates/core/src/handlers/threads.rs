@@ -4,6 +4,7 @@ use feresa_protocol::{
 };
 
 use super::title;
+use crate::Core;
 use crate::prefs;
 use crate::router::{Ctx, internal, not_found};
 use crate::session_work::not_here;
@@ -28,23 +29,26 @@ pub(super) async fn get(ctx: Ctx, params: ThreadGetParams) -> Result<Thread, Rpc
 }
 
 pub(super) async fn create(ctx: Ctx, params: ThreadCreateParams) -> Result<Thread, RpcError> {
-    ctx.core
-        .commit(move |db, out| {
-            let session = sessions::get(db, &params.session_id)?;
-            if let Some(refused) = session.and_then(|session| not_here(&session.place)) {
-                return Ok(Err(refused));
-            }
-            let Some(change) = store::create(db, &params.session_id, params.agent)? else {
-                return Ok(Err(not_found("That session does not exist.")));
-            };
-            if params.agent == AgentKind::Claude {
-                let meta = serde_json::to_string(&prefs::seed_meta(db)?)?;
-                items::save(db, &change.thread.id, 0, &meta, &[], &[], None)?;
-            }
-            Ok(Ok(change.announce(out)))
-        })
-        .await
-        .map_err(internal)?
+    make(&ctx.core, params).await
+}
+
+pub(crate) async fn make(core: &Core, params: ThreadCreateParams) -> Result<Thread, RpcError> {
+    core.commit(move |db, out| {
+        let session = sessions::get(db, &params.session_id)?;
+        if let Some(refused) = session.and_then(|session| not_here(&session.place)) {
+            return Ok(Err(refused));
+        }
+        let Some(change) = store::create(db, &params.session_id, params.agent)? else {
+            return Ok(Err(not_found("That session does not exist.")));
+        };
+        if params.agent == AgentKind::Claude {
+            let meta = serde_json::to_string(&prefs::seed_meta(db)?)?;
+            items::save(db, &change.thread.id, 0, &meta, &[], &[], None)?;
+        }
+        Ok(Ok(change.announce(out)))
+    })
+    .await
+    .map_err(internal)?
 }
 
 pub(super) async fn rename(ctx: Ctx, params: ThreadRenameParams) -> Result<Thread, RpcError> {

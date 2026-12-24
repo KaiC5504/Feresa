@@ -806,6 +806,7 @@ impl ThreadTask {
                 let _ = reply.send(self.retry().await);
             }
             Command::Stop { reply } => {
+                self.core.work_throughs.owner_stopped(&self.id);
                 let result = match &self.agent {
                     Some(agent) => {
                         let ended = agent.input.is_closed();

@@ -229,6 +229,14 @@ pub const MIGRATIONS: &[&str] = &[
         PRIMARY KEY (session_id, path)
     );
     ",
+    // 15: each project's run through its open issues, and the sessions Claude works in by itself
+    "
+    CREATE TABLE work_throughs (
+        project_id TEXT PRIMARY KEY REFERENCES projects (id) ON DELETE CASCADE,
+        json TEXT NOT NULL
+    );
+    ALTER TABLE sessions ADD COLUMN by_itself INTEGER NOT NULL DEFAULT 0;
+    ",
 ];
 
 /// Brings the database up to the latest schema; returns how many migrations ran.

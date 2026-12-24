@@ -177,6 +177,7 @@ fn pc_card(body: &ItemBody, place: &Place) -> Option<PcCard> {
             facts,
             still_here,
             status,
+            ..
         } => {
             let (kind, label, note) = match status {
                 StepStatus::Done => (

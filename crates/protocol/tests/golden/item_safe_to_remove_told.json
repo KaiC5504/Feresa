@@ -1,0 +1,26 @@
+{
+  "id": "i12",
+  "turn_id": "u3",
+  "at_ms": 1766200000000,
+  "body": {
+    "type": "safe_to_remove",
+    "summary": "The issue list has a label filter.",
+    "completed": [
+      {
+        "issue": 118,
+        "done": [
+          "A Labels button beside the search box",
+          "The pick is remembered for each project"
+        ]
+      }
+    ],
+    "how_to_test": [
+      "Open GitHub and press Labels.",
+      "Pick bug. Only those issues stay."
+    ],
+    "facts": [
+      "Merged in #126"
+    ],
+    "status": "done"
+  }
+}

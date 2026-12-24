@@ -236,7 +236,7 @@ impl Server {
         })
     }
 
-    /// The summary goes to the card from the call itself, so the core is not sent it.
+    /// The words go to the card from the call itself, so the core is not sent them.
     fn finish(&self, arguments: Value) -> Result<String, String> {
         let args: FinishArgs = parse("finish_session", arguments)?;
         if args.summary.trim().is_empty() {
@@ -244,6 +244,7 @@ impl Server {
         }
         let params = SessionFinishParams {
             thread_id: self.thread_id.clone(),
+            told: !args.completed.is_empty() && !args.how_to_test.is_empty(),
         };
         let report = self
             .answer_in_time::<SessionFinish>(params, FINISH_TIMEOUT)
@@ -459,6 +460,10 @@ struct SkillArgs {
 #[derive(Deserialize)]
 struct FinishArgs {
     summary: String,
+    #[serde(default)]
+    completed: Vec<Value>,
+    #[serde(default)]
+    how_to_test: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -719,6 +724,19 @@ fn tools(has_phone: bool) -> Value {
                 "type": "object",
                 "properties": {
                     "summary": {"type": "string", "description": "One line on what the session did."},
+                    "completed": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "issue": {"type": "integer"},
+                                "done": {"type": "array", "items": {"type": "string"}, "minItems": 1, "description": "What was fixed or built, one short line each."},
+                            },
+                            "required": ["issue", "done"],
+                        },
+                        "description": "For a session that worked on GitHub issues: each issue it finished.",
+                    },
+                    "how_to_test": {"type": "array", "items": {"type": "string"}, "description": "With completed: the steps for the owner to try it, and what they should see."},
                 },
                 "required": ["summary"],
                 "additionalProperties": false,

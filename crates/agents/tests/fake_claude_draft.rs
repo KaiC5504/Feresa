@@ -135,6 +135,8 @@ async fn the_fake_finishes_a_session_through_its_mcp_server() {
             summary: "The fake work is done.".into(),
             facts: vec!["Nothing is still running".into()],
             still_here: Vec::new(),
+            completed: Vec::new(),
+            how_to_test: Vec::new(),
             status: StepStatus::Done,
         }]
     );

@@ -12,6 +12,7 @@ pub mod refused;
 pub mod sessions;
 pub mod terminals;
 pub mod threads;
+pub mod work_through;
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
