@@ -96,6 +96,76 @@ describe("GitHub page", () => {
     expect(rows(page.container).map((li) => li.querySelector(".gh-mono")?.textContent)).toEqual(["#51", "#50"]);
   });
 
+  it("labels_narrow_the_list_with_the_words_and_the_state_and_clear", async () => {
+    const page = renderPage();
+    await page.findByRole("list", { name: "Issues" });
+    const shown = () => rows(page.container).map((li) => li.querySelector(".gh-mono")?.textContent);
+    const asked = () => callsOf(page.conn, "github.list").at(-1);
+    const pick = (name: string) => {
+      fireEvent.click(page.getByRole("button", { name: "Filter by label" }));
+      fireEvent.click(within(page.getByRole("menu", { name: "Labels" })).getByRole("menuitemcheckbox", { name }));
+    };
+
+    fireEvent.click(page.getByRole("button", { name: "Filter by label" }));
+    const offered = within(page.getByRole("menu", { name: "Labels" })).getAllByRole("menuitemcheckbox");
+    expect(offered.map((item) => item.textContent)).toEqual(githubFixtures.github.meta!.labels.map((label) => label.name));
+    fireEvent.click(offered[0]!);
+    await settle();
+    expect(asked()).toEqual({ project_id: "feresa", kind: "issue", closed: false, query: 'label:"bug"' });
+    expect(shown()).toEqual(["#58"]);
+
+    pick("ui");
+    await settle();
+    expect(asked()).toMatchObject({ query: 'label:"bug" label:"ui"' });
+    page.getByText("Nothing matches.");
+
+    fireEvent.click(page.getByRole("button", { name: "Clear bug" }));
+    await settle();
+    expect(asked()).toMatchObject({ query: 'label:"ui"' });
+    expect(shown()).toContain("#57");
+    expect(shown()).not.toContain("#58");
+
+    const search = page.getByRole("searchbox", { name: "Search issues" });
+    fireEvent.input(search, { target: { value: "PDF" } });
+    fireEvent.submit(search.closest("form")!);
+    await settle();
+    expect(asked()).toMatchObject({ closed: false, query: 'label:"ui" PDF' });
+    expect(shown()).toEqual(["#57"]);
+
+    fireEvent.click(page.getByRole("button", { name: "Closed" }));
+    await settle();
+    expect(asked()).toMatchObject({ closed: true, query: 'label:"ui" PDF' });
+
+    // Picking it again in the menu clears it too, and the pull requests have picks of their own.
+    fireEvent.click(page.getByRole("button", { name: /^Pull requests/ }));
+    await page.findByRole("list", { name: "Pull requests" });
+    expect(asked()).toMatchObject({ kind: "pull", query: "" });
+    fireEvent.click(page.getByRole("button", { name: /^Issues/ }));
+    page.getByRole("button", { name: "Clear ui" });
+    pick("ui");
+    await settle();
+    expect(asked()).toMatchObject({ kind: "issue", closed: true, query: "PDF" });
+    expect(page.queryByRole("button", { name: "Clear ui" })).toBeNull();
+  });
+
+  it("labels_that_did_not_load_say_so_and_retry_opens_them", async () => {
+    const page = renderPage();
+    const ask = page.conn.request.bind(page.conn);
+    let failing = true;
+    page.conn.request = ((method: string, params: never) =>
+      method === "github.meta" && failing ? Promise.reject(new Error("GitHub did not answer.")) : ask(method as never, params)) as typeof ask;
+    await page.findByRole("list", { name: "Issues" });
+    await settle();
+    expect(page.queryByRole("alert")).toBeNull();
+
+    fireEvent.click(page.getByRole("button", { name: "Filter by label" }));
+    expect((await page.findByRole("alert")).textContent).toContain("GitHub did not answer.");
+    failing = false;
+    fireEvent.click(page.getByRole("button", { name: "Retry" }));
+    await page.findByRole("menu", { name: "Labels" });
+    expect(page.queryByRole("alert")).toBeNull();
+  });
+
   it("row_shows_labels_comments_and_in_a_session", async () => {
     const page = renderPage();
     await page.findByRole("list", { name: "Issues" });

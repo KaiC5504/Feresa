@@ -7,6 +7,7 @@ import type { StartFailure } from "../state/app";
 import { useNow } from "../state/clock";
 import { ago, checksWords, kindWords, stateMark } from "./format";
 import { GhIcon } from "./icons";
+import { LabelFilter } from "./LabelFilter";
 import { issuesOf } from "./links";
 import { Labels, Problem, SkeletonRows } from "./parts";
 import type { GithubStore } from "./store";
@@ -120,7 +121,7 @@ function Dock(props: { list: HTMLElement; children: JSX.Element }) {
   );
 }
 
-/** One kind of item of one project: search, Open or Closed, and 30 rows at a time, more on scroll. */
+/** One kind of item of one project: search, labels, Open or Closed, and 30 rows at a time, more on scroll. */
 export function GithubList(props: {
   store: GithubStore;
   projectId: string;
@@ -139,12 +140,13 @@ export function GithubList(props: {
 }) {
   const filter = () => props.store.filter(props.projectId, props.kind);
   const list = () => props.store.list(props.projectId, props.kind);
+  const narrowed = () => filter().query.trim() !== "" || filter().labels.length > 0;
   // An empty answer already in hand, or counts saying there are none open, show as empty at once
   // rather than as rows still coming.
   const knownEmpty = () => {
     const now = list();
     if (now !== undefined && now.items.length === 0 && now.known === true) return true;
-    return props.openCount === 0 && !filter().closed && filter().query.trim() === "";
+    return props.openCount === 0 && !filter().closed && !narrowed();
   };
   const [text, setText] = createSignal(filter().query);
   let listEl!: HTMLDivElement;
@@ -213,7 +215,7 @@ export function GithubList(props: {
   const search = (query: string) => props.store.setFilter(props.projectId, props.kind, { ...filter(), query });
   const words = () => kindWords[props.kind];
   const nothing = () => {
-    if (filter().query.trim() !== "") return "Nothing matches.";
+    if (narrowed()) return "Nothing matches.";
     return `No ${filter().closed ? "closed" : "open"} ${props.kind === "issue" ? "issues" : "pull requests"}.`;
   };
 
@@ -252,6 +254,7 @@ export function GithubList(props: {
             }}
           />
         </form>
+        <LabelFilter store={props.store} projectId={props.projectId} kind={props.kind} />
         <div class="gh-states" role="group" aria-label="State">
           <button
             type="button"
@@ -275,6 +278,7 @@ export function GithubList(props: {
           title="Refresh"
           onClick={() => {
             props.store.loadList(props.projectId, props.kind);
+            props.store.loadMeta(props.projectId);
             props.onRefresh?.();
           }}
         >
