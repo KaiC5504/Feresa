@@ -8,7 +8,7 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::fs::{self, File};
 use std::io::{self, ErrorKind, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 
@@ -42,6 +42,7 @@ use versions::Versions;
 
 const KEY_FILE: &str = "device.key";
 const NAME: &str = "device.name";
+const RUNS_FOLDER: &str = "device.runs_folder";
 /// The most characters of a device's name.
 const MAX_NAME: usize = 60;
 /// The most addresses kept for a device.
@@ -88,6 +89,8 @@ struct State {
     versions: Versions,
     /// The latest batch of files to each device.
     files: HashMap<DeviceId, FilesSent>,
+    /// Where commands of other devices run here.
+    runs_folder: PathBuf,
     /// Numbers the presses of Pair a device, and the tries.
     count: u64,
 }
@@ -160,15 +163,22 @@ impl State {
 
 impl Devices {
     /// A list that cannot be read is logged: the core runs without other devices.
-    pub(crate) fn load(db: &Connection, kind: DeviceKind, built_ms: Option<i64>) -> Devices {
+    /// `runs_folder` is where other devices' commands run until the owner picks a folder.
+    pub(crate) fn load(
+        db: &Connection,
+        kind: DeviceKind,
+        built_ms: Option<i64>,
+        runs_folder: PathBuf,
+    ) -> Devices {
         let known = || {
             let paired = store::list(db)?;
             let versions = Versions::load(db, &paired)?;
-            anyhow::Ok((prefs::get(db, NAME)?, paired, versions))
+            let picked = prefs::get(db, RUNS_FOLDER)?;
+            anyhow::Ok((prefs::get(db, NAME)?, paired, versions, picked))
         };
-        let (name, paired, mut versions) = known().unwrap_or_else(|err| {
+        let (name, paired, mut versions, picked) = known().unwrap_or_else(|err| {
             tracing::error!("cannot read the paired devices: {err:#}");
-            (None, Vec::new(), Versions::default())
+            (None, Vec::new(), Versions::default(), None)
         });
         versions.own = built_ms;
         Devices {
@@ -177,6 +187,7 @@ impl Devices {
                 name: name.unwrap_or_else(name_of_this_computer),
                 paired,
                 versions,
+                runs_folder: picked.unwrap_or(runs_folder),
                 ..State::default()
             }),
             opening: tokio::sync::Mutex::default(),
@@ -212,6 +223,10 @@ impl Devices {
         self.listed(&self.state())
     }
 
+    pub(crate) fn runs_folder(&self) -> PathBuf {
+        self.state().runs_folder.clone()
+    }
+
     fn listed(&self, state: &State) -> DeviceList {
         let addresses = state.link.as_ref().map(|it| it.addresses());
         DeviceList {
@@ -220,6 +235,7 @@ impl Devices {
             kind: self.kind,
             linked: state.link.is_some(),
             built_ms: state.versions.own,
+            runs_folder: Some(state.runs_folder.display().to_string()),
             addresses: addresses
                 .unwrap_or_default()
                 .iter()
@@ -825,6 +841,15 @@ pub(crate) async fn rename(
         Some(_) => Ok(()),
         None => Err(not_found("That device is not paired.")),
     }
+}
+
+pub(crate) async fn set_runs_folder(core: &Arc<Core>, folder: PathBuf) -> Result<(), RpcError> {
+    let set = change(core, move |db, state| {
+        prefs::set(db, RUNS_FOLDER, &folder)?;
+        state.runs_folder = folder;
+        Ok(())
+    });
+    set.await.map_err(internal)
 }
 
 /// Refused while a session is on its way to or from the device.

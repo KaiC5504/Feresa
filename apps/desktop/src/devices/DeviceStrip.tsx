@@ -86,7 +86,7 @@ function TinyRing(props: { name: string; percent: number | undefined; value: str
 
 function TinyRings(props: { device: string; load: Load | undefined }) {
   const ram = () => props.load && Math.round((100 * props.load.ram_used) / props.load.ram_total);
-  // Its data folder, where the files go, is on the drive of its temporary files unless one was moved.
+  // While a command runs there, this is the drive it runs on.
   const disk = () => props.load?.drives.find((d) => d.letter === props.load?.temp_drive) ?? props.load?.drives[0];
   const used = () => {
     const drive = disk();

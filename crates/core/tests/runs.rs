@@ -361,6 +361,57 @@ async fn only_little_stays_there_and_not_for_long() {
 }
 
 #[tokio::test]
+async fn commands_run_in_the_folder_the_owner_picks() {
+    let (mut pc, mut laptop) = two(plenty, |_| ()).await;
+    let (_dir, repo) = project();
+    let set = |folder: &Path| DeviceSetRunsFolderParams {
+        folder: folder.display().to_string(),
+    };
+    assert_eq!(run(&mut pc.client, &repo, "true").await.ended, Ok(0));
+    assert!(!kept(&laptop).is_empty());
+
+    let refused = laptop.client.call::<DeviceSetRunsFolder>(set(&repo)).await;
+    assert!(refused.unwrap_err().message.contains("project of its own"));
+
+    let drive = feresa_testing::tempdir().unwrap();
+    let mine = drive.path().join("mine.txt");
+    std::fs::write(&mine, "").unwrap();
+    let picked = laptop.client.call::<DeviceSetRunsFolder>(set(drive.path()));
+    picked.await.unwrap();
+    assert!(!laptop.data_dir().join("runs").exists(), "the old one goes");
+
+    let own = drive.path().join("feresa-runs");
+    let theirs = own.join("theirs");
+    std::fs::create_dir_all(&theirs).unwrap();
+    let listed = laptop.client.call::<DeviceList>(Empty {}).await.unwrap();
+    assert_eq!(listed.runs_folder, Some(own.display().to_string()));
+    let mut window = pc.window().await;
+    let there = repo.clone();
+    let running = tokio::spawn(async move { run(&mut window, &there, "sleep 100").await });
+    let begun = || std::fs::read_dir(&own).unwrap().count() > 1;
+    until("the command is at work there", begun).await;
+    let changed = laptop.client.call::<DeviceSetRunsFolder>(set(drive.path()));
+    assert!(changed.await.unwrap_err().message.contains("runs here"));
+    running.abort();
+
+    // The folder itself is taken as it is, not one more made in it.
+    let changed = async {
+        while let Err(err) = laptop.client.call::<DeviceSetRunsFolder>(set(&own)).await {
+            assert!(err.message.contains("runs here"), "{}", err.message);
+        }
+    };
+    timeout(Duration::from_secs(60), changed).await.unwrap();
+    assert!(!own.join("feresa-runs").exists());
+    let ran = run(&mut pc.client, &repo, "pwd -W").await;
+    let at = ran.out.trim().replace('/', "\\");
+    assert!(Path::new(&at).starts_with(&own), "{at}");
+    assert!(
+        mine.exists() && theirs.exists(),
+        "only Feresa's own files go"
+    );
+}
+
+#[tokio::test]
 async fn a_disk_with_little_room_is_left_alone() {
     let (mut pc, laptop) = two(|_| Ok(8 * GB), |_| ()).await;
     let (_dir, repo) = project();

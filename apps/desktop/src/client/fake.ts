@@ -250,6 +250,7 @@ export function createFakeConnection(seed: {
     kind: "desktop",
     linked: true,
     addresses: ["192.168.1.20:51820"],
+    runs_folder: "C:\\Users\\kai\\AppData\\Local\\Feresa\\runs",
     devices: [
       { id: "5f0c".repeat(16), name: "Laptop", kind: "laptop", online: true },
       { id: "a91e".repeat(16), name: "Mac mini", kind: "desktop", online: false, last_seen_ms: Date.now() - 86_400_000 },
@@ -1254,6 +1255,10 @@ export function createFakeConnection(seed: {
         const renamed = { ...deviceNamed(device_id), name };
         saveDevices({ ...devices, devices: devices.devices.map((d) => (d.id === device_id ? renamed : d)) });
       }
+      return {};
+    },
+    "device.set_runs_folder": ({ folder }) => {
+      saveDevices({ ...devices, runs_folder: `${folder}\\feresa-runs` });
       return {};
     },
     "device.unpair": ({ device_id }) => {

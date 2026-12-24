@@ -181,6 +181,11 @@
   flex: 1;
 }
 
+/* A path has no spaces to break at. */
+.device-runs {
+  overflow-wrap: anywhere;
+}
+
 .device-files-line button {
   color: var(--text-2);
   font-weight: 600;

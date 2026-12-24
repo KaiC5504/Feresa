@@ -7,26 +7,27 @@ use crate::{
     BrowserVisitParams, Changes, ChatPrograms, ContextReport, Decision, DeleteCheck,
     DeviceCheckProjectParams, DeviceFolders, DeviceFoldersParams, DeviceLocalFilesParams,
     DevicePairAddressParams, DevicePairConfirmParams, DevicePairPickParams, DeviceRenameParams,
-    DeviceRunEnded, DeviceRunOutput, DeviceRunParams, DeviceSendFilesParams, DeviceStopFilesParams,
-    DeviceTaskStopParams, DeviceTasks, DeviceTasksWatchParams, DeviceUnpairParams, Devices,
-    DownloadRecord, DraftCreateParams, DraftIdParams, DraftUpdateParams, FileAskParams, FileAsked,
-    FileAttachment, FileDiff, FileRead, FileReadParams, FileWriteParams, FileWritten,
-    FilesFolderParams, FilesNamedParams, FolderChecks, FolderListing, GithubComment,
-    GithubCommentParams, GithubCounts, GithubCreateIssueParams, GithubCreatePrParams,
-    GithubImageParams, GithubIssue, GithubItemParams, GithubLink, GithubListParams, GithubMeta,
-    GithubPage, GithubPrPreviewParams, GithubProjectParams, GithubPull, GithubPullChecks,
-    GithubSetStateParams, GithubStatus, GithubSummary, GithubSummaryParams, GithubWriteIssueParams,
-    GithubWriteIssueStopParams, IssueDraft, Item, ItemId, Load, LocalFiles, MacClosed, MacCommands,
-    MadeSize, Move, MoveCheck, PageAnswer, PageSuggestion, PageVisit, PhoneLogPage, PhoneLogParams,
-    PhoneRemoveParams, PhoneSetPushKeyParams, PhoneStatus, PrPreview, ProgramStopParams,
-    ProgramStopped, Programs, ProgramsListParams, ProgramsWatchParams, Project, ProjectCheck,
-    ProjectId, Session, SessionId, SessionMoveCancelParams, SessionMoveCheckParams,
-    SessionMoveParams, SessionTakeParams, SimulatorAsked, SimulatorUseParams, SkillApproveParams,
-    SkillFileParams, SkillFileShown, SkillIdParams, SkillProposal, SkillProposeParams,
-    SlashCommand, SshFile, SshFolder, SshFolderParams, SshPathParams, SshSendParams, SshSent,
-    SshTransfer, SshTransferParams, Terminal, TerminalAttach, TerminalId, TerminalOutput,
-    TerminalRemoved, Thread, ThreadAlert, ThreadEvent, ThreadId, ThreadMeta, WorkThrough,
-    WorkThroughChanged, WorkThroughParams, WorkThroughStartParams, WrittenIssue,
+    DeviceRunEnded, DeviceRunOutput, DeviceRunParams, DeviceSendFilesParams,
+    DeviceSetRunsFolderParams, DeviceStopFilesParams, DeviceTaskStopParams, DeviceTasks,
+    DeviceTasksWatchParams, DeviceUnpairParams, Devices, DownloadRecord, DraftCreateParams,
+    DraftIdParams, DraftUpdateParams, FileAskParams, FileAsked, FileAttachment, FileDiff, FileRead,
+    FileReadParams, FileWriteParams, FileWritten, FilesFolderParams, FilesNamedParams,
+    FolderChecks, FolderListing, GithubComment, GithubCommentParams, GithubCounts,
+    GithubCreateIssueParams, GithubCreatePrParams, GithubImageParams, GithubIssue,
+    GithubItemParams, GithubLink, GithubListParams, GithubMeta, GithubPage, GithubPrPreviewParams,
+    GithubProjectParams, GithubPull, GithubPullChecks, GithubSetStateParams, GithubStatus,
+    GithubSummary, GithubSummaryParams, GithubWriteIssueParams, GithubWriteIssueStopParams,
+    IssueDraft, Item, ItemId, Load, LocalFiles, MacClosed, MacCommands, MadeSize, Move, MoveCheck,
+    PageAnswer, PageSuggestion, PageVisit, PhoneLogPage, PhoneLogParams, PhoneRemoveParams,
+    PhoneSetPushKeyParams, PhoneStatus, PrPreview, ProgramStopParams, ProgramStopped, Programs,
+    ProgramsListParams, ProgramsWatchParams, Project, ProjectCheck, ProjectId, Session, SessionId,
+    SessionMoveCancelParams, SessionMoveCheckParams, SessionMoveParams, SessionTakeParams,
+    SimulatorAsked, SimulatorUseParams, SkillApproveParams, SkillFileParams, SkillFileShown,
+    SkillIdParams, SkillProposal, SkillProposeParams, SlashCommand, SshFile, SshFolder,
+    SshFolderParams, SshPathParams, SshSendParams, SshSent, SshTransfer, SshTransferParams,
+    Terminal, TerminalAttach, TerminalId, TerminalOutput, TerminalRemoved, Thread, ThreadAlert,
+    ThreadEvent, ThreadId, ThreadMeta, WorkThrough, WorkThroughChanged, WorkThroughParams,
+    WorkThroughStartParams, WrittenIssue,
 };
 
 pub trait Method {
@@ -1068,6 +1069,7 @@ methods! {
     /// Pairs once both devices have said `same`; a no on either ends the try.
     DevicePairConfirm = "device.pair_confirm": DevicePairConfirmParams => Empty;
     DeviceRename = "device.rename": DeviceRenameParams => Empty;
+    DeviceSetRunsFolder = "device.set_runs_folder": DeviceSetRunsFolderParams => Empty;
     /// Refused while a session moves to or from the device.
     DeviceUnpair = "device.unpair": DeviceUnpairParams => Empty;
     /// Compares what git does not carry of a project with the same project on a paired device.

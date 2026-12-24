@@ -24,6 +24,7 @@ import type { PairedPhone } from "../protocol/PairedPhone";
 import type { Pairing } from "../protocol/Pairing";
 import type { Project } from "../protocol/Project";
 import type { PhoneStore } from "../phone/store";
+import { pick } from "../picker/request";
 import { messageOf } from "../state/app";
 import { useNow } from "../state/clock";
 import type { DevicesState } from "../state/devices";
@@ -196,6 +197,9 @@ export function DevicesPage(props: {
                 sub={<ThisDevice builtMs={props.devices.built_ms} />}
                 onRename={(name) => props.state.rename(undefined, name)}
               />
+              <Show when={props.devices.devices.length > 0 && props.devices.runs_folder}>
+                {(folder) => <RunsFolder folder={folder()} canPick={props.canPick} onPick={props.state.setRunsFolder} />}
+              </Show>
               <For each={props.devices.devices.map((d) => d.id)}>
                 {(id) => {
                   const device = () => props.devices.devices.find((d) => d.id === id);
@@ -297,6 +301,35 @@ const DeviceCard = (props: { children: JSX.Element }) => (
     <div class="devices-list">{props.children}</div>
   </Card>
 );
+
+/** Where the commands of the other devices run on this one. */
+function RunsFolder(props: { folder: string; canPick: boolean; onPick(folder: string): Promise<void> }) {
+  const [problem, setProblem] = createSignal<string>();
+  const [busy, setBusy] = createSignal(false);
+  async function change() {
+    setProblem();
+    const [folder] = await pick("folder", { title: "Folder for other devices' commands", action: "Use this folder" });
+    if (folder === undefined) return;
+    setBusy(true);
+    await props.onPick(folder).catch((error: unknown) => setProblem(messageOf(error)));
+    setBusy(false);
+  }
+  return (
+    <div class="device-files">
+      <div class="device-files-line">
+        <span class="device-runs" title={props.folder}>
+          Commands from your other devices run in {props.folder}
+        </span>
+        <Show when={props.canPick}>
+          <button type="button" aria-label="Change the folder for other devices' commands" disabled={busy()} onClick={() => void change()}>
+            {busy() ? "Changing" : "Change"}
+          </button>
+        </Show>
+      </div>
+      <Show when={problem()}>{(text) => <p role="alert">{text()}</p>}</Show>
+    </div>
+  );
+}
 
 const versionOf = (builtMs: number | undefined, now: number) =>
   builtMs === undefined ? "" : ` · version of ${dayAndTime(builtMs, now)}`;

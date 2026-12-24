@@ -6,6 +6,8 @@ import { chatDraftKey } from "../chat/drafts";
 import { ConnectionContext } from "../client/connection";
 import { createFakeConnection } from "../client/fake";
 import { fixtures } from "../dev/fixtures";
+import { createFakeDisk } from "../dev/fakeDisk";
+import { pickRequest } from "../picker/request";
 import type { DeviceUpdateState } from "../protocol/DeviceUpdateState";
 import type { Move } from "../protocol/Move";
 import type { MovePhase } from "../protocol/MovePhase";
@@ -62,6 +64,20 @@ describe("devices", () => {
     expect(await told({ type: "failed", why: "It stopped answering." })).toBe(
       "The version of today, 00:42 could not be sent. It stopped answering.",
     );
+  });
+
+  it("the_folder_other_devices_commands_run_in_is_picked_here", async () => {
+    const { conn, view } = await open({}, undefined, undefined, undefined, undefined, createFakeDisk());
+    fireEvent.click(view.getByRole("button", { name: "Devices" }));
+    await settle();
+    const says = () => document.querySelector(".device-runs")!.textContent;
+    expect(says()).toMatch(/^Commands from your other devices run in C:\\.*\\runs$/);
+    fireEvent.click(view.getByRole("button", { name: "Change the folder for other devices' commands" }));
+    expect(pickRequest()).toMatchObject({ kind: "folder", one: { action: "Use this folder" } });
+    pickRequest()!.answer(["D:\\Repos"]);
+    await settle();
+    expect(called(conn, "device.set_runs_folder").at(-1)?.params).toEqual({ folder: "D:\\Repos" });
+    expect(says()).toBe("Commands from your other devices run in D:\\Repos\\feresa-runs");
   });
 
   it("the_card_follows_the_phases", async () => {

@@ -28,7 +28,11 @@ built_ms?: number,
 /**
  * Where this device can be reached, to type on the other one.
  */
-addresses: Array<string>, devices: Array<Device>, 
+addresses: Array<string>, 
+/**
+ * Where commands of other devices run here.
+ */
+runs_folder?: string, devices: Array<Device>, 
 /**
  * Present while Pair a device is open.
  */
