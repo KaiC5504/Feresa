@@ -7,8 +7,10 @@ import { createFakeConnection } from "../client/fake";
 import { createFakeDisk } from "../dev/fakeDisk";
 import { fixtures } from "../dev/fixtures";
 import type { Devices } from "../protocol/Devices";
+import type { FilesSent } from "../protocol/FilesSent";
 import type { FilesSentState } from "../protocol/FilesSentState";
 import type { LocalFiles } from "../protocol/LocalFiles";
+import type { PairedPhone } from "../protocol/PairedPhone";
 import { called, LAPTOP } from "./testing";
 
 beforeAll(stubLayout);
@@ -39,8 +41,10 @@ const laptop = (more: object = {}): Devices => ({
   devices: [{ id: LAPTOP, name: "Laptop", kind: "laptop", online: true, ...more }],
 });
 
-async function openPage(devices = laptop(), localFiles = LOCAL) {
-  const conn = createFakeConnection({ ...structuredClone(fixtures), devices, localFiles });
+const iphone = (files?: FilesSent): PairedPhone => ({ id: "phone", name: "iPhone", paired_ms: 1, link: "away", files });
+
+async function openPage(devices = laptop(), localFiles = LOCAL, phones: PairedPhone[] = []) {
+  const conn = createFakeConnection({ ...structuredClone(fixtures), devices, localFiles, phone: { phones } });
   const disk = createFakeDisk();
   const view = render(() => (
     <ConnectionContext.Provider value={conn}>
@@ -225,5 +229,53 @@ describe("sending files to a device", () => {
     };
     await press("Send Feresa's files");
     expect(view.getByRole("alert").textContent).toBe("Files are on their way to Laptop already.");
+  });
+});
+
+describe("sending files to an iPhone", () => {
+  const open = () => openPage(laptop(), LOCAL, [iphone()]);
+
+  it("files_go_to_a_phone_that_is_away_and_name_no_folder", async () => {
+    const { conn, view, press } = await open();
+    await press("Send files to iPhone");
+    const picker = within(await view.findByRole("dialog", { name: "Files to send to iPhone" }));
+    expect(document.querySelector(".disk-lands")).toBeNull();
+    fireEvent.click(picker.getByRole("option", { name: /brief\.pdf/ }));
+    fireEvent.click(picker.getByRole("button", { name: "Send" }));
+    const line = () => document.querySelector(".device-files")?.textContent;
+    await waitFor(() => expect(line()).toBe("1 file waits until Feresa is opened on iPhoneCancel"));
+    const files = ["C:\\Users\\me\\Downloads\\brief.pdf"];
+    expect(called(conn, "phone.send_files").map((call) => call.params)).toEqual([{ phone_id: "phone", files }]);
+    // More of them join those that wait.
+    expect((view.getByRole("button", { name: "Send files to iPhone" }) as HTMLButtonElement).disabled).toBe(false);
+    await press("Cancel");
+    expect(called(conn, "phone.stop_files")).toHaveLength(1);
+    expect(line()).toBe("Cancelled. Nothing was changed on iPhone.");
+  });
+
+  it("the_row_of_a_phone_says_how_the_files_go", async () => {
+    const { conn, view } = await open();
+    const says = async (state: FilesSentState) => {
+      conn.emit("phone.changed", { phones: [iphone({ count: 2, to: "Files", state })] });
+      await settle();
+      return document.querySelector(".device-files")!.textContent;
+    };
+    expect(await says({ type: "sending", sent: 1_048_576, total: 2_097_152 })).toBe("Sending 2 files to Files, 1.0 MB of 2.0 MBCancel");
+    expect((view.getByRole("button", { name: "Send files to iPhone" }) as HTMLButtonElement).disabled).toBe(true);
+    expect(await says({ type: "failed", why: "a.txt changed." })).toBe("The files for Files did not go through. a.txt changed.");
+  });
+
+  it("a_refusal_is_said_under_the_phone", async () => {
+    const { conn, view, press } = await open();
+    const request = conn.request.bind(conn);
+    conn.request = async (method, params) => {
+      if (method === "phone.send_files") throw new RpcFailure("bad_request", "app.key is never sent.");
+      return request(method, params);
+    };
+    await press("Send files to iPhone");
+    const picker = within(await view.findByRole("dialog", { name: "Files to send to iPhone" }));
+    fireEvent.click(picker.getByRole("option", { name: /brief\.pdf/ }));
+    fireEvent.click(picker.getByRole("button", { name: "Send" }));
+    expect((await view.findByRole("alert")).textContent).toBe("app.key is never sent.");
   });
 });

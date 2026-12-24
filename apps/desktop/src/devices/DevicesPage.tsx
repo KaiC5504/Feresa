@@ -24,6 +24,7 @@ import type { PairedPhone } from "../protocol/PairedPhone";
 import type { Pairing } from "../protocol/Pairing";
 import type { Project } from "../protocol/Project";
 import type { PhoneStore } from "../phone/store";
+import { pick } from "../picker/request";
 import { messageOf } from "../state/app";
 import { useNow } from "../state/clock";
 import type { DevicesState } from "../state/devices";
@@ -34,7 +35,7 @@ import { Icon } from "../ui/Icon";
 import { StatusMark } from "../ui/StatusMark";
 import { DevicePoint } from "./DevicePoint";
 import { FilesLine, SendFiles } from "./SendFiles";
-import { dayAndTime, minutesLeft, updateWords } from "./words";
+import { dayAndTime, minutesLeft, onTheWay, updateWords } from "./words";
 import "./devices.css";
 
 const PROMISE = "Move a session to another device and shut this PC down. The work carries on there.";
@@ -217,7 +218,7 @@ export function DevicesPage(props: {
                           }}
                         />
                         <Show when={d().files}>
-                          {(files) => <FilesLine files={files()} device={d()} state={props.state} />}
+                          {(files) => <FilesLine files={files()} name={d().name} onStop={() => props.state.stopFiles(d().id)} />}
                         </Show>
                         <Show when={sendingTo() === id && d().online}>
                           <SendFiles device={d()} projects={props.projects} state={props.state} canPick={props.canPick} />
@@ -228,7 +229,7 @@ export function DevicesPage(props: {
                   );
                 }}
               </For>
-              <PhoneRows store={props.phone} onOpen={() => props.onPhone()} />
+              <PhoneRows store={props.phone} canPick={props.canPick} onOpen={() => props.onPhone()} />
             </DeviceCard>
             <div class="devices-end">
               <Trouble />
@@ -342,15 +343,22 @@ const NEARBY: Partial<Record<PairedPhone["link"], string>> = {
 };
 
 /** The iPhones that read and answer this PC's agents, or the way to pair the first. */
-function PhoneRows(props: { store: PhoneStore; onOpen(): void }) {
+function PhoneRows(props: { store: PhoneStore; canPick: boolean; onOpen(): void }) {
   const now = useNow();
+  const [problem, setProblem] = createSignal<{ id: string; text: string }>();
   const phones = () => props.store.status()?.phones ?? [];
   const on = (phone: PairedPhone) => phone.link !== "away" && !props.store.away();
   const more = (phone: PairedPhone) => {
     if (on(phone)) return NEARBY[phone.link] ?? "";
     return phone.last_seen_ms === undefined ? "" : ` · last seen ${dayAndTime(phone.last_seen_ms, now())}`;
   };
-  const Row = (row: { name: string; off?: boolean; sub: JSX.Element; action: string }) => (
+  async function send({ id, name }: PairedPhone) {
+    setProblem();
+    const paths = await pick("files", undefined, undefined, { to: name });
+    if (paths.length === 0) return;
+    await props.store.sendFiles(id, paths).catch((error: unknown) => setProblem({ id, text: messageOf(error) }));
+  }
+  const Row = (row: { name: string; off?: boolean; sub: JSX.Element; action: string; children?: JSX.Element }) => (
     <div class="device-row" data-off={row.off ? "" : undefined}>
       <Icon name="phone" />
       <div class="device-who">
@@ -360,6 +368,7 @@ function PhoneRows(props: { store: PhoneStore; onOpen(): void }) {
         <span class="device-sub">{row.sub}</span>
       </div>
       <div class="device-acts">
+        {row.children}
         <Button kind="ghost" size="sm" label={`${row.action} ${row.name}`} onClick={() => props.onOpen()}>
           {row.action}
         </Button>
@@ -382,12 +391,34 @@ function PhoneRows(props: { store: PhoneStore; onOpen(): void }) {
         {(id) => (
           <Show when={phones().find((phone) => phone.id === id)}>
             {(phone) => (
-              <Row
-                name={phone().name}
-                off={!on(phone())}
-                sub={<DevicePoint on={on(phone())} more={more(phone())} />}
-                action="Open"
-              />
+              <>
+                <Row
+                  name={phone().name}
+                  off={!on(phone())}
+                  sub={<DevicePoint on={on(phone())} more={more(phone())} />}
+                  action="Open"
+                >
+                  <Show when={props.canPick}>
+                    <Button
+                      kind="ghost"
+                      size="sm"
+                      label={`Send files to ${phone().name}`}
+                      disabled={props.store.away() || onTheWay(phone().files)}
+                      onClick={() => void send(phone())}
+                    >
+                      Send files
+                    </Button>
+                  </Show>
+                </Row>
+                <Show when={phone().files}>
+                  {(files) => <FilesLine files={files()} name={phone().name} onStop={() => props.store.stopFiles(id)} />}
+                </Show>
+                <Show when={problem()?.id === id}>
+                  <p class="device-files" data-failed="" role="alert">
+                    {problem()!.text}
+                  </p>
+                </Show>
+              </>
             )}
           </Show>
         )}

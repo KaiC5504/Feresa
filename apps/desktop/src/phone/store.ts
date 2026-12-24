@@ -29,6 +29,9 @@ export interface PhoneStore {
   cancelAdding(): void;
   retry(): void;
   remove(phoneId: string): Promise<void>;
+  /** They wait on this PC until the app is open. */
+  sendFiles(phoneId: string, files: string[]): Promise<void>;
+  stopFiles(phoneId: string): Promise<void>;
   setPushKey(path: string, keyId?: string): Promise<void>;
   testPush(): Promise<void>;
 }
@@ -210,6 +213,12 @@ export function createPhoneStore(conn: Connection, here: Accessor<boolean> = () 
       } finally {
         wanted = false;
       }
+    },
+    async sendFiles(phoneId, files) {
+      apply(await conn.request("phone.send_files", { phone_id: phoneId, files }));
+    },
+    async stopFiles(phoneId) {
+      apply(await conn.request("phone.stop_files", { phone_id: phoneId }));
     },
     async setPushKey(path, keyId) {
       apply(await conn.request("phone.set_push_key", keyId === undefined ? { path } : { path, key_id: keyId }));

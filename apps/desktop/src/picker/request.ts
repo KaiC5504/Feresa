@@ -16,15 +16,20 @@ export interface Within {
   empty: string;
 }
 
-/** The files are for another device and land in a folder of it, which can be picked from here. */
+/** A folder of another device that files land in, which can be changed from the picker. */
+export interface Into {
+  /** The device's folders. */
+  disk: PickerShell;
+  folder: Accessor<string>;
+  setFolder(path: string): void;
+}
+
+/** The files are for another device. */
 export interface Sending {
   /** The device. */
   to: string;
-  /** Its folders. */
-  disk: PickerShell;
-  /** The folder they land in. */
-  folder: Accessor<string>;
-  setFolder(path: string): void;
+  /** Left out when the device has one place of its own for them. */
+  into?: Into;
 }
 
 /** A folder of another device, opened from the picker of the files that go there. */

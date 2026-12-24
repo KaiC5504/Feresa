@@ -325,6 +325,30 @@ async fn wake_one(core: &Arc<Core>, key: &AppleKey, phone: &PushPhone) {
     }
 }
 
+/// Tells the owner on their phone that files wait for it here.
+pub(super) async fn files_wait(core: &Arc<Core>, phone: &str, count: u32) {
+    let to = core.phones.push_to().borrow().clone();
+    let phone = to.phones.iter().find(|known| known.id == phone);
+    let (Some(key), Some(phone)) = (&to.key, phone) else {
+        return;
+    };
+    let Some(token) = phone
+        .setup
+        .device_token
+        .as_ref()
+        .filter(|_| phone.setup.notify)
+    else {
+        return;
+    };
+    let push = Push::files(count, phone.setup.sound, &phone.key.0);
+    let sent = core.phones.apple().send(key, &phone.app, token, &push);
+    match sent.await {
+        Ok(()) => {}
+        Err(PushError::Gone) => core.phones.drop_token(core, &phone.id, token).await,
+        Err(err) => tracing::warn!("a phone was not told of files: {err}"),
+    }
+}
+
 /// Sends every paired phone a notification, so the owner sees that they arrive.
 pub(crate) async fn test(core: &Arc<Core>) -> Result<Empty, RpcError> {
     let to = core.phones.push_to().borrow().clone();

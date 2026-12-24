@@ -4,7 +4,7 @@
 mod answers;
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -15,6 +15,7 @@ use tokio::sync::{oneshot, watch};
 use tokio::time::Instant;
 
 use crate::chat::{Chat, ITEMS};
+use crate::files::Files;
 use crate::link::{Link, What};
 use crate::log::{Log, Unwritten};
 use crate::messages::Outgoing;
@@ -75,6 +76,7 @@ pub struct News {
     pub refused: Vec<(String, String, PhoneError)>,
     /// Messages the PC would not take, by chat, and why.
     pub unsent: Vec<(String, PhoneError)>,
+    pub files: bool,
 }
 
 pub struct State {
@@ -106,6 +108,8 @@ pub struct State {
     push: Option<Push>,
     pushes: u64,
     pub log: Log,
+    pub files: Files,
+    clock: Clock,
 }
 
 pub struct Shared {
@@ -123,7 +127,7 @@ impl Shared {
     pub fn new(dir: PathBuf, clock: Clock, version: String) -> Self {
         let saved = saved::load(&dir);
         let log = Log::new(&saved.log, version, clock.clone());
-        let state = State::new(saved, log, ms(clock()));
+        let state = State::new(saved, log, clock.clone(), &dir);
         Self {
             state: Mutex::new(state),
             unsaved: Condvar::new(),
@@ -229,7 +233,8 @@ pub fn ms(at: SystemTime) -> i64 {
 }
 
 impl State {
-    fn new(saved: Saved, log: Log, now_ms: i64) -> Self {
+    fn new(saved: Saved, log: Log, clock: Clock, dir: &Path) -> Self {
+        let now_ms = ms(clock());
         let paired = saved.pairing.is_some();
         let mut state = Self {
             linked_ms: now_ms,
@@ -261,9 +266,12 @@ impl State {
             }),
             pushes: 0,
             log,
+            files: Files::default(),
+            clock,
         };
         // Without its PC, what a pairing left behind belongs to nobody.
         if paired {
+            state.files = Files::new(saved.files, dir);
             state.home = saved.home.sessions;
             state.seen_ms = saved.home.seen_ms;
             home::sort(&mut state.home);
@@ -285,6 +293,10 @@ impl State {
                 .collect();
         }
         state
+    }
+
+    pub fn now_ms(&self) -> i64 {
+        ms((self.clock)())
     }
 
     pub fn wants(&self, epoch: u64) -> bool {
@@ -395,6 +407,8 @@ impl State {
             tell(kept.waiters, &Err(PhoneError::NotPaired));
         }
         self.messages.clear();
+        self.files.clear();
+        self.news.files = true;
         for (_, chat) in self.chats.drain() {
             tell(chat.waiters, &Err(PhoneError::NotPaired));
         }
@@ -428,11 +442,13 @@ impl State {
         self.start_messages(now_ms);
         self.send_due();
         self.ask(Request::WatchHome {}, What::Home);
+        self.ask(Request::WatchFiles {}, What::Offered);
     }
 
     /// `last_ms` is when the PC was surely still there.
     pub fn link_down(&mut self, last_ms: i64) {
         self.link = None;
+        self.files_unlinked();
         if matches!(self.link_state, LinkState::Connected { .. }) {
             if std::mem::take(&mut self.home_told) {
                 self.seen_ms = self.seen_ms.max(Some(last_ms));
@@ -442,7 +458,7 @@ impl State {
         }
     }
 
-    fn ask(&self, request: Request, what: What) {
+    pub fn ask(&self, request: Request, what: What) {
         if let Some(link) = &self.link {
             link.ask(request, what);
         }
@@ -705,7 +721,7 @@ impl State {
                 }
                 true
             }),
-            Event::Offered { .. } => {}
+            Event::Offered { files } => self.take_offer(files),
         }
     }
 
@@ -868,7 +884,11 @@ impl State {
             (What::Unpair(tell), reply) => {
                 let _ = tell.send(matches!(reply, Reply::Done {}));
             }
-            (What::Nothing, _) => {}
+            (What::Offered, Reply::Offered { files }) => self.take_offer(files),
+            (What::File(tell), reply) => {
+                let _ = tell.send(reply);
+            }
+            (What::Offered | What::Nothing, _) => {}
         }
         true
     }
@@ -934,6 +954,7 @@ impl News {
             || !self.gone.is_empty()
             || !self.refused.is_empty()
             || !self.unsent.is_empty()
+            || self.files
     }
 
     pub fn chat(&mut self, thread_id: &str) {

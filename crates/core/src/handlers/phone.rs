@@ -2,8 +2,8 @@ use std::io::Read;
 use std::path::Path;
 
 use feresa_protocol::{
-    Empty, PhoneLogPage, PhoneLogParams, PhoneRemoveParams, PhoneSetPushKeyParams, PhoneStatus,
-    RpcError,
+    Empty, PhoneLogPage, PhoneLogParams, PhoneRemoveParams, PhoneSendFilesParams,
+    PhoneSetPushKeyParams, PhoneStatus, PhoneStopFilesParams, RpcError,
 };
 
 use crate::phone::{self, AppleKey, is_apple_key};
@@ -31,6 +31,20 @@ pub(super) async fn remove(ctx: Ctx, params: PhoneRemoveParams) -> Result<PhoneS
         return Err(not_found("That iPhone is not paired any more."));
     }
     Ok(ctx.core.phones.status())
+}
+
+pub(super) async fn send_files(
+    ctx: Ctx,
+    params: PhoneSendFilesParams,
+) -> Result<PhoneStatus, RpcError> {
+    phone::files::send(&ctx.core, &params.phone_id, params.files).await
+}
+
+pub(super) async fn stop_files(
+    ctx: Ctx,
+    params: PhoneStopFilesParams,
+) -> Result<PhoneStatus, RpcError> {
+    Ok(phone::files::stop(&ctx.core, &params.phone_id).await)
 }
 
 pub(super) async fn set_push_key(

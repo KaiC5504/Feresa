@@ -168,9 +168,10 @@ pub enum Request {
         file: u32,
         at: u64,
     },
-    /// The phone has all of what was offered. Answers `Done`.
+    /// The phone has all of what was offered, which it knew to be this many files. Answers `Done`.
     FilesFetched {
         batch_id: String,
+        files: u32,
     },
     Unpair {},
 }

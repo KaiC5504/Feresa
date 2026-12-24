@@ -282,13 +282,14 @@ export function FilePicker(props: { disk: PickerShell; request: PickRequest; pro
   const cancel = () => props.request.answer([]);
 
   function chooseFolder() {
-    if (sending === undefined) return;
+    const into = sending?.into;
+    if (sending === undefined || into === undefined) return;
     setChoosing({
       kind: "folder",
-      landing: { on: sending.to, start: sending.folder() },
+      landing: { on: sending.to, start: into.folder() },
       answer([folder]) {
         if (choosing() === undefined) return;
-        if (folder !== undefined) sending.setFolder(folder);
+        if (folder !== undefined) into.setFolder(folder);
         setChoosing();
       },
     });
@@ -607,11 +608,11 @@ export function FilePicker(props: { disk: PickerShell; request: PickRequest; pro
               {(to) => `Opening ${fileName(to())}…`}
             </Show>
           </span>
-          <Show when={sending}>
-            {(there) => (
+          <Show when={sending?.into}>
+            {(into) => (
               <span class="disk-lands">
-                <span data-truncate title={there().folder()}>
-                  Lands in <b>{crumbs(there().folder()).at(-1)?.name ?? there().folder()}</b> on {there().to}
+                <span data-truncate title={into().folder()}>
+                  Lands in <b>{crumbs(into().folder()).at(-1)?.name ?? into().folder()}</b> on {sending!.to}
                 </span>
                 <button type="button" aria-haspopup="dialog" disabled={busy()} onClick={chooseFolder}>
                   Change…
@@ -635,7 +636,7 @@ export function FilePicker(props: { disk: PickerShell; request: PickRequest; pro
       </Modal>
     </Show>
     <Show when={choosing()} keyed>
-      {(request) => <FilePicker disk={sending!.disk} projects={[]} request={request} />}
+      {(request) => <FilePicker disk={sending!.into!.disk} projects={[]} request={request} />}
     </Show>
     </>
   );
