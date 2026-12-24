@@ -29,7 +29,8 @@ use tokio::task::JoinSet;
 use tokio::time::Instant;
 
 pub use self::carried::{FilesUndo, FilesUndone, Hashes, Packed};
-pub(crate) use self::check::{check, check_project};
+pub(crate) use self::carried::{is_waiting, link_on_the_way};
+pub(crate) use self::check::{check, check_project, marks, project_like, room_for};
 pub(crate) use self::receive::{arriving_in, expects};
 pub(crate) use self::recover::{meet, recover, take};
 pub(crate) use self::send::{call_off, cancel, forget_work, is_as_sent, start, turn_ended};
@@ -40,6 +41,8 @@ use crate::store::moves as store;
 
 /// At most one `move.changed` per move this often while its parts are on their way.
 const TELL_EVERY: Duration = Duration::from_millis(250);
+/// For the owner of the device that asked, where the reason is only for the log here.
+pub(crate) const WENT_WRONG: &str = "Something went wrong inside Feresa on the other device.";
 
 /// Answers what the paired device `from` asks about a move.
 pub(crate) async fn answer(core: Arc<Core>, from: DeviceId, ask: Ask) -> Answer {
@@ -51,7 +54,9 @@ pub(crate) async fn answer(core: Arc<Core>, from: DeviceId, ask: Ask) -> Answer 
         Ask::Cancel { move_id } => undo::cancel(&core, &from, &move_id).await,
         Ask::WhatOf { move_id } => what_of(&core, &from, move_id).await,
         Ask::Epochs(theirs) => recover::compare(&core, &from, theirs).await,
-        Ask::Hello(_) | Ask::Room => Answer::Refused("The other device cannot answer that.".into()),
+        Ask::Hello(_) | Ask::Room | Ask::Compare(_) | Ask::Folders { .. } => {
+            Answer::Refused("The other device cannot answer that.".into())
+        }
     }
 }
 
@@ -241,23 +246,38 @@ pub(crate) async fn delete_folder(folder: &Path) {
 }
 
 /// Kinds of file that hold a signing key or a certificate, which never leave the device.
-const KEY_KINDS: [&str; 7] = ["p8", "p12", "pfx", "jks", "keystore", "pem", "key"];
+const KEY_KINDS: [&str; 8] = ["p8", "p12", "pfx", "jks", "keystore", "pem", "key", "ppk"];
+
+/// What ssh names the private keys it makes, which have no kind of their own.
+const SSH_KEYS: [&str; 6] = [
+    "id_rsa",
+    "id_dsa",
+    "id_ecdsa",
+    "id_ecdsa_sk",
+    "id_ed25519",
+    "id_ed25519_sk",
+];
 
 /// Goes by what follows the last dot, so that a file named just `.pem` counts too, which
 /// `Path::extension` does not see.
 fn is_signing_key(path: &Path) -> bool {
-    path.file_name()
-        .and_then(|name| name.to_str())
-        .and_then(|name| name.rsplit_once('.'))
-        .is_some_and(|(_, kind)| KEY_KINDS.contains(&kind.to_ascii_lowercase().as_str()))
+    let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+        return false;
+    };
+    let name = name.to_ascii_lowercase();
+    SSH_KEYS.contains(&name.as_str())
+        || name
+            .rsplit_once('.')
+            .is_some_and(|(_, kind)| KEY_KINDS.contains(&kind))
 }
 
 /// Files that hold a sign-in, which never leave the device either: the name, and the folder it
 /// must lie in where the name alone is an ordinary one.
-const SIGN_IN_FILES: [(Option<&str>, &str); 6] = [
+const SIGN_IN_FILES: [(Option<&str>, &str); 7] = [
     (None, ".credentials.json"),
     (Some(".codex"), "auth.json"),
     (Some("gh"), "hosts.yml"),
+    (Some(".aws"), "credentials"),
     (None, ".git-credentials"),
     (None, ".netrc"),
     (None, "_netrc"),
@@ -292,7 +312,16 @@ mod tests {
     #[test]
     fn a_key_is_known_by_what_follows_the_last_dot() {
         for key in [
-            "a.pem", "a.b.KEY", "x/.key", ".pem", ".p8", "a/.PFX", "..jks",
+            "a.pem",
+            "a.b.KEY",
+            "x/.key",
+            ".pem",
+            ".p8",
+            "a/.PFX",
+            "..jks",
+            "a.ppk",
+            ".ssh/id_rsa",
+            "ID_ED25519",
         ] {
             assert!(is_signing_key(Path::new(key)), "{key}");
         }
@@ -304,6 +333,8 @@ mod tests {
             ".env",
             ".key.txt",
             "key.",
+            ".ssh/id_rsa.pub",
+            "id_rsa/readme",
         ] {
             assert!(!is_signing_key(Path::new(other)), "{other}");
         }
@@ -318,6 +349,7 @@ mod tests {
             "/home/.CODEX/Auth.json",
             "/home/.config/gh/hosts.yml",
             "GH/HOSTS.YML",
+            "/home/.aws/credentials",
             ".git-credentials",
             "/home/.netrc",
             "_NETRC",
@@ -333,6 +365,8 @@ mod tests {
             "/ansible/hosts.yml",
             "/home/gh/config.yml",
             "credentials.json",
+            "/app/credentials",
+            "/home/.aws/config",
             ".netrc/readme",
             ".env",
         ] {

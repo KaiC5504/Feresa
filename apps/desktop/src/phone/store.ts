@@ -20,7 +20,9 @@ export interface PhoneStore {
   secondsLeft: Accessor<number>;
   /** The phone that was paired while its code was on screen. */
   joined: Accessor<PairedPhone | undefined>;
-  /** The page is on screen; the core is asked for nothing before. */
+  /** Something on screen names the paired phones, so the core is asked for them. */
+  list(): void;
+  /** The page is on screen; the core is asked for no code before. */
   open(): void;
   close(): void;
   addAnother(): void;
@@ -39,6 +41,7 @@ export function createPhoneStore(conn: Connection, here: Accessor<boolean> = () 
   const [lost, setLost] = createSignal(false);
   const [problem, setProblem] = createSignal<string>();
   const [codeProblem, setCodeProblem] = createSignal<string>();
+  const [listed, setListed] = createSignal(false);
   const [opened, setOpened] = createSignal(false);
   const [adding, setAdding] = createSignal(false);
   const [joinedId, setJoinedId] = createSignal<string>();
@@ -47,6 +50,8 @@ export function createPhoneStore(conn: Connection, here: Accessor<boolean> = () 
   let starting = false;
   // Asked for by hand, which counts as being there.
   let wanted = false;
+  // Until the page was open here a code belongs to whoever asked for it.
+  let seen = false;
 
   const pairing = createMemo(() => {
     const known = status();
@@ -113,7 +118,7 @@ export function createPhoneStore(conn: Connection, here: Accessor<boolean> = () 
   );
 
   createEffect(
-    on([conn.state, opened], ([state, shown]) => {
+    on([conn.state, () => opened() || listed()], ([state, shown]) => {
       if (state === "closed") setLost(true);
       if (state !== "open") return void setFresh(false);
       batch(() => {
@@ -133,7 +138,7 @@ export function createPhoneStore(conn: Connection, here: Accessor<boolean> = () 
     if (!pairing() || code() !== undefined) wanted = false;
     if (pairing()) {
       if (code() === undefined && codeProblem() === undefined && (here() || wanted)) untrack(startCode);
-    } else if (code() !== undefined) {
+    } else if (code() !== undefined && seen) {
       // One that could not be stopped ends by itself when its time is up.
       untrack(() => conn.request("phone.pair_stop", {}).then(apply, () => {}));
     }
@@ -167,8 +172,10 @@ export function createPhoneStore(conn: Connection, here: Accessor<boolean> = () 
     codeProblem,
     secondsLeft: () => Math.max(0, Math.ceil(((code()?.expires_ms ?? 0) - now()) / 1000)),
     joined: () => status()?.phones.find((p) => p.id === joinedId()),
+    list: () => void setListed(true),
     open() {
       wanted = true;
+      seen = true;
       setOpened(true);
     },
     close: () =>

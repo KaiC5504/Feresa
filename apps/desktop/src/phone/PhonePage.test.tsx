@@ -38,13 +38,20 @@ async function openApp(status: Partial<PhoneStatus> = {}, seed: Partial<Paramete
     </ConnectionContext.Provider>
   ));
   const nav = within(await view.findByRole("navigation", { name: "Sessions" }));
-  const button = nav.getByRole("button", { name: "Phone" });
-  return { ...view, conn, nav, button };
+  const devices = nav.getByRole("button", { name: "Devices" });
+  /** From wherever the island is, through the row in the devices list. */
+  const openPhone = async () => {
+    if (view.queryByRole("region", { name: "Devices" }) === null) fireEvent.click(devices);
+    await settle();
+    await settle();
+    fireEvent.click(view.getAllByRole("button", { name: /^(Open|Set up) / })[0]!);
+  };
+  return { ...view, conn, nav, devices, openPhone };
 }
 
 async function openPage(status: Partial<PhoneStatus> = {}) {
   const app = await openApp(status);
-  fireEvent.click(app.button);
+  await app.openPhone();
   await settle();
   const page = within(app.getByRole("region", { name: "Phone" }));
   const card = (name: string) => within(page.getByRole("region", { name }));
@@ -66,54 +73,78 @@ beforeEach(() => localStorage.clear());
 afterEach(cleanup);
 
 describe("the phone page in the app", () => {
-  it("opens_from_its_button_after_github_and_add_project", async () => {
-    const { button, nav, queryByRole, getByRole } = await openApp();
+  it("opens_from_its_row_in_the_devices_list_and_goes_back_there", async () => {
+    const { devices, openPhone, conn, nav, queryByRole, getByRole } = await openApp();
     await waitFor(() => expect(queryByRole("region", { name: "Chat" })).not.toBeNull());
-    const strip = [...button.parentElement!.querySelectorAll("button")].map((b) => b.getAttribute("aria-label"));
-    expect(strip).toEqual(["GitHub", "Add project folder", "Phone"]);
-    expect(button.hasAttribute("aria-current")).toBe(false);
+    expect(nav.queryByRole("button", { name: "Phone" })).toBeNull();
+    fireEvent.click(devices);
+    await settle();
+    // Naming the phones starts no code.
+    expect(callsOf(conn, "phone.pair_start")).toEqual([]);
 
-    fireEvent.click(button);
+    await openPhone();
     getByRole("heading", { name: "Phone", level: 1 });
-    expect(button.getAttribute("aria-current")).toBe("page");
+    expect(devices.getAttribute("aria-current")).toBe("page");
     expect(nav.getAllByRole("option").every((o) => o.getAttribute("aria-selected") === "false")).toBe(true);
     expect(queryByRole("region", { name: "Chat" })).toBeNull();
     expect(queryByRole("tablist", { name: /tabs/i })).toBeNull();
     expect(queryByRole("complementary", { name: "Session details" })).toBeNull();
+
+    fireEvent.click(within(getByRole("region", { name: "Phone" })).getByRole("button", { name: "Devices" }));
+    getByRole("heading", { name: "Devices", level: 1 });
+    expect(queryByRole("region", { name: "Phone" })).toBeNull();
+    fireEvent.click(devices);
+    expect(devices.hasAttribute("aria-current")).toBe(false);
+  });
+
+  it("the_devices_list_names_each_paired_phone", async () => {
+    const seen = Date.now() - 60_000;
+    const phones = [phone("a"), phone("b", { name: "iPhone mini", link: "away", last_seen_ms: seen })];
+    const { devices, getByRole, conn } = await openApp({ phones });
+    fireEvent.click(devices);
+    await settle();
+    const rows = () =>
+      [...getByRole("region", { name: "Devices" }).querySelectorAll(".device-who")].map((row) => row.textContent);
+    expect(rows().slice(-2)).toEqual(["iPhoneOn · same network", expect.stringMatching(/^iPhone miniOff · last seen /)]);
+    await conn.request("phone.remove", { phone_id: "a" });
+    await conn.request("phone.remove", { phone_id: "b" });
+    await settle();
+    expect(rows().at(-1)).toBe("iPhoneReads and answers your agents");
+    getByRole("button", { name: "Set up iPhone" });
   });
 
   it("the_phone_page_leaves_when_a_session_is_selected", async () => {
-    const { button, nav, conn, queryByRole, findByRole } = await openPage();
+    const { devices, nav, conn, queryByRole, findByRole } = await openPage();
     const row = nav.getAllByRole("option")[1]!;
     fireEvent.click(row);
     expect(queryByRole("region", { name: "Phone" })).toBeNull();
-    expect(button.hasAttribute("aria-current")).toBe(false);
+    expect(devices.hasAttribute("aria-current")).toBe(false);
     expect(row.getAttribute("aria-selected")).toBe("true");
     await findByRole("region", { name: "Chat" });
     expect(callsOf(conn, "phone.pair_stop")).toHaveLength(1);
   });
 
   it("phone_github_and_the_start_page_take_each_others_place", async () => {
-    const { button, nav, queryByRole } = await openApp({}, structuredClone(githubFixtures));
+    const { devices, openPhone, nav, queryByRole } = await openApp({}, structuredClone(githubFixtures));
     const shown = () => ["Phone", "GitHub", "New session"].filter((name) => queryByRole("region", { name }) !== null);
     fireEvent.click(nav.getByRole("button", { name: "GitHub" }));
     expect(shown()).toEqual(["GitHub"]);
-    fireEvent.click(button);
+    await openPhone();
     expect(shown()).toEqual(["Phone"]);
     expect(nav.getByRole("button", { name: "GitHub" }).hasAttribute("aria-current")).toBe(false);
     fireEvent.click(nav.getByRole("button", { name: "GitHub" }));
     expect(shown()).toEqual(["GitHub"]);
-    fireEvent.click(button);
+    await openPhone();
     fireEvent.click(nav.getAllByRole("button", { name: /^New session in/ })[0]!);
     expect(shown()).toEqual(["New session"]);
-    expect(button.hasAttribute("aria-current")).toBe(false);
-    fireEvent.click(button);
+    expect(devices.hasAttribute("aria-current")).toBe(false);
+    await openPhone();
     expect(shown()).toEqual(["Phone"]);
   });
 
   it("opens_without_a_project_too", async () => {
-    const { button, getByRole } = await openApp({}, { projects: [], sessions: [], threads: [] });
-    fireEvent.click(button);
+    const { openPhone, getByRole } = await openApp({}, { projects: [], sessions: [], threads: [] });
+    await openPhone();
     getByRole("region", { name: "Phone" });
   });
 });
@@ -135,9 +166,9 @@ describe("adding a phone", () => {
   });
 
   it("a_code_already_there_is_not_followed_by_another_with_nobody_there", async () => {
-    const { conn, button, findByRole } = await openApp();
+    const { conn, openPhone, findByRole } = await openApp();
     await conn.request("phone.pair_start", {});
-    fireEvent.click(button);
+    await openPhone();
     await findByRole("img", { name: /code/i });
     await conn.request("phone.pair_stop", {});
     await settle();
@@ -191,7 +222,7 @@ describe("adding a phone", () => {
   it("a_code_that_cannot_be_made_says_why_in_its_place", async () => {
     const app = await openApp();
     refuse(app.conn, "phone.pair_start", new RpcFailure("unavailable", "This PC is offline."));
-    fireEvent.click(app.button);
+    await app.openPhone();
     await settle();
     expect(app.getByRole("alert").textContent).toBe("This PC is offline.");
     fireEvent.click(app.getByRole("button", { name: "Try again" }));
@@ -227,9 +258,9 @@ describe("adding a phone", () => {
   });
 
   it("a_core_never_reached_leaves_nothing_loading", async () => {
-    const { conn, button, getAllByText, container } = await openApp();
+    const { conn, openPhone, getAllByText, container } = await openApp();
     conn.setState("closed");
-    fireEvent.click(button);
+    await openPhone();
     await settle();
     expect(getAllByText("Not known until Feresa's core answers.")).toHaveLength(2);
     expect(container.querySelector(".phone-page .skeleton")).toBeNull();

@@ -1,0 +1,244 @@
+import { createEffect, createMemo, createSignal, createUniqueId, For, on, onCleanup, Show } from "solid-js";
+import { ChatIcon } from "../chat/icons";
+import { shownSize } from "../picker/listing";
+import { pick } from "../picker/request";
+import type { Device } from "../protocol/Device";
+import type { FilesGoTo } from "../protocol/FilesGoTo";
+import type { FilesSent } from "../protocol/FilesSent";
+import type { FileToSend } from "../protocol/FileToSend";
+import type { LocalFile } from "../protocol/LocalFile";
+import type { LocalFiles } from "../protocol/LocalFiles";
+import type { Project } from "../protocol/Project";
+import { messageOf } from "../state/app";
+import { useNow } from "../state/clock";
+import type { DevicesState } from "../state/devices";
+import { Button } from "../ui/Button";
+import { Icon } from "../ui/Icon";
+import { foldersDisk } from "./foldersDisk";
+import { amountWords, fileWords, filesWords, onTheWay, settledWords, staysWords } from "./words";
+import "../picker/FilePicker.css";
+import "./devices.css";
+
+/** Projects compared at the same time: each has git and the other device at work. */
+const AT_ONCE = 3;
+
+/** Only what cannot replace anything newer goes along unasked. */
+const goesAlong = ({ state }: LocalFile) => state === "new" || state === "newer";
+
+/** What a project has here that the device lacks, a line each, and any other files last. */
+export function SendFiles(props: { device: Device; projects: Project[]; state: DevicesState; canPick: boolean }) {
+  const [found, setFound] = createSignal<Record<string, LocalFiles>>({});
+  /** The files whose tick the owner has turned, each as it was when they did (`keyOf`). */
+  const [turned, setTurned] = createSignal<ReadonlySet<string>>(new Set());
+  const [open, setOpen] = createSignal<ReadonlySet<string>>(new Set());
+  const [problem, setProblem] = createSignal<string>();
+  const [opening, setOpening] = createSignal(false);
+  const latest = new Map<string, number>();
+  let gone = false;
+  onCleanup(() => (gone = true));
+  const id = () => props.device.id;
+
+  async function compare(projectId: string) {
+    const mine = (latest.get(projectId) ?? 0) + 1;
+    latest.set(projectId, mine);
+    const nothing = { files: [], folders: [], left_out: [] };
+    const asked = props.state.localFiles(id(), projectId);
+    const files = await asked.catch((error: unknown): LocalFiles => ({ ...nothing, problem: messageOf(error) }));
+    if (!gone && latest.get(projectId) === mine) setFound((all) => ({ ...all, [projectId]: files }));
+  }
+  const met = new Set<string>();
+  async function compareAll(left: string[]) {
+    for (const one of left) met.add(one);
+    const next = async () => {
+      for (let one = left.shift(); one !== undefined && !gone; one = left.shift()) await compare(one);
+    };
+    await Promise.all(Array.from({ length: AT_ONCE }, next));
+  }
+  const ids = () => props.projects.map((project) => project.id);
+  createEffect(on(ids, (all) => void compareAll(all.filter((one) => !met.has(one)))));
+  createEffect(
+    on(
+      () => props.device.files?.state.type,
+      (now) => now === "done" && void compareAll(ids()),
+      { defer: true },
+    ),
+  );
+
+  const flip = (all: ReadonlySet<string>, one: string) => {
+    const next = new Set(all);
+    if (!next.delete(one)) next.add(one);
+    return next;
+  };
+  // With what is there, so agreeing to replace one version says nothing of the next.
+  const keyOf = (project: Project, file: LocalFile) => `${project.id}|${file.path}|${file.there ?? ""}`;
+  const isTicked = (project: Project, file: LocalFile) => goesAlong(file) !== turned().has(keyOf(project, file));
+
+  async function act(run: () => Promise<void>) {
+    setProblem();
+    try {
+      await run();
+    } catch (error) {
+      setProblem(messageOf(error));
+    }
+  }
+  const send = (to: FilesGoTo, files: FileToSend[]) => props.state.sendFiles({ device_id: id(), to, files });
+  const sendProject = (project: Project, files: LocalFile[]) =>
+    act(async () => {
+      const going = files.map(({ path, there }) => (there === undefined ? { path } : { path, replaces: there }));
+      await send({ type: "project", project_id: project.id }, going);
+    });
+  const sendOthers = () =>
+    act(async () => {
+      const [device, name] = [id(), props.device.name];
+      const folders = (path?: string) => props.state.folders(device, path);
+      setOpening(true);
+      const first = await folders().finally(() => setOpening(false));
+      if (gone) return;
+      const [folder, setFolder] = createSignal(first.path);
+      const paths = await pick("files", undefined, undefined, { to: name, disk: foldersDisk(folders), folder, setFolder });
+      if (paths.length > 0) await send({ type: "folder", path: folder() }, paths.map((path) => ({ path })));
+    });
+
+  return (
+    <div class="device-send" role="group" aria-label={`Send files to ${props.device.name}`}>
+      <For each={props.projects}>
+        {(project) => {
+          const listId = createUniqueId();
+          const local = () => found()[project.id];
+          const files = () => local()?.files ?? [];
+          const ticked = createMemo(() => files().filter((file) => isTicked(project, file)));
+          const isOpen = () => open().has(project.id);
+          return (
+            <Show
+              when={files().length > 0}
+              fallback={
+                <div class="send-row">
+                  <span class="send-name" data-truncate>
+                    {project.name}
+                  </span>
+                  <span class="send-about" data-truncate>
+                    {local() === undefined ? "Comparing…" : settledWords(local()!)}
+                  </span>
+                </div>
+              }
+            >
+              <div class="send-row">
+                <button
+                  type="button"
+                  class="send-open"
+                  aria-expanded={isOpen()}
+                  aria-controls={listId}
+                  onClick={() => setOpen((all) => flip(all, project.id))}
+                >
+                  <Icon name="forward" />
+                  <span class="send-name" data-truncate>
+                    {project.name}
+                  </span>
+                  <span class="send-about">
+                    {amountWords(ticked(), files().filter((file) => !isTicked(project, file)))}
+                  </span>
+                </button>
+                <Button
+                  size="sm"
+                  label={`Send ${project.name}'s files`}
+                  disabled={ticked().length === 0 || onTheWay(props.device.files)}
+                  onClick={() => void sendProject(project, ticked())}
+                >
+                  Send
+                </Button>
+              </div>
+              <Show when={isOpen()}>
+                <div id={listId} class="send-files">
+                  <For each={files()}>
+                    {(file) => {
+                      const on = () => isTicked(project, file);
+                      return (
+                        <button
+                          type="button"
+                          class="send-file"
+                          role="checkbox"
+                          aria-checked={on()}
+                          onClick={() => setTurned((all) => flip(all, keyOf(project, file)))}
+                        >
+                          <span class="disk-tick" data-on={on() ? "" : undefined}>
+                            <ChatIcon name="check" />
+                          </span>
+                          <span class="send-path" data-truncate>
+                            {file.path}
+                          </span>
+                          <span class="send-state" data-warn={goesAlong(file) ? undefined : ""}>
+                            {fileWords(file, on())}
+                          </span>
+                          <span class="send-size">{shownSize(file.bytes)}</span>
+                        </button>
+                      );
+                    }}
+                  </For>
+                  <For each={staysWords(local()!)}>{(line) => <p class="send-stays">{line}</p>}</For>
+                </div>
+              </Show>
+            </Show>
+          );
+        }}
+      </For>
+      <Show when={props.canPick}>
+        <div class="send-row">
+          <span class="send-name send-other">Anything else on this PC, to any folder there</span>
+          <Button kind="ghost" size="sm" disabled={opening() || onTheWay(props.device.files)} onClick={() => void sendOthers()}>
+            {opening() ? "Opening…" : "Other files…"}
+          </Button>
+        </div>
+      </Show>
+      <Show when={problem()}>
+        {(text) => (
+          <p class="send-problem" role="alert">
+            {text()}
+          </p>
+        )}
+      </Show>
+    </div>
+  );
+}
+
+/** How the files on their way to a device go, or how the last ones went. */
+export function FilesLine(props: { files: FilesSent; device: Device; state: DevicesState }) {
+  const now = useNow();
+  const [problem, setProblem] = createSignal<string>();
+  const state = () => props.files.state;
+  const part = () => {
+    const at = state();
+    if (at.type === "placing") return 100;
+    if (at.type !== "sending") return undefined;
+    return at.total === 0 ? 0 : (at.sent / at.total) * 100;
+  };
+  const notes = () => {
+    const at = state();
+    return at.type === "done" ? at.notes : [];
+  };
+  async function stop() {
+    setProblem();
+    await props.state.stopFiles(props.device.id).catch((error: unknown) => setProblem(messageOf(error)));
+  }
+  return (
+    <div class="device-files" data-failed={state().type === "failed" ? "" : undefined}>
+      <Show when={part() !== undefined}>
+        <span class="device-update-bar" aria-hidden="true">
+          <i style={{ width: `${part()}%` }} />
+        </span>
+      </Show>
+      <div class="device-files-line">
+        {/* The count of bytes is not read out each time it moves. */}
+        <span role="status" aria-live={state().type === "sending" ? "off" : "polite"}>
+          {filesWords(props.files, props.device.name, now())}
+        </span>
+        <Show when={state().type === "sending"}>
+          <button type="button" onClick={() => void stop()}>
+            Cancel
+          </button>
+        </Show>
+      </div>
+      <For each={notes()}>{(note) => <p>{note}</p>}</For>
+      <Show when={problem()}>{(text) => <p role="alert">{text()}</p>}</Show>
+    </div>
+  );
+}

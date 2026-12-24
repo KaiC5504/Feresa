@@ -40,14 +40,14 @@ describe("devices", () => {
     fireEvent.click(view.getByRole("button", { name: "Devices" }));
     await settle();
     const rows = () => [...document.querySelectorAll(".device-row")].map((it) => it.querySelector(".device-who")!.textContent);
-    expect(rows()).toEqual(["PCThis device · version of today, 00:42", "LaptopOn · version of today, 00:10"]);
+    expect(rows()).toEqual(["PCThis device · version of today, 00:42", "LaptopOn · version of today, 00:10", "iPhoneReads and answers your agents"]);
 
     const told = async (state: DeviceUpdateState, online = true) => {
       conn.emit("devices.changed", list({ online, update: { built_ms: next, state } }));
       await settle();
       return document.querySelector(".device-update")!.textContent;
     };
-    const idle = { agents: 0, moves: 0, commands: 0, arriving: false };
+    const idle = { agents: 0, moves: 0, commands: 0, files: 0, arriving: false };
     expect(await told({ type: "off" }, false)).toBe("Gets the version of today, 00:42 once it is on.");
     expect(await told({ type: "sending", sent: 118_000_000, total: 236_000_000 })).toBe(
       "Getting the version of today, 00:42, 118 of 236 MB",
@@ -520,6 +520,7 @@ describe("devices", () => {
       "PCThis device",
       "LaptopOn",
       expect.stringMatching(/^Mac miniOff · last seen /),
+      "iPhoneReads and answers your agents",
     ]);
     expect(view.queryByRole("option", { selected: true })).toBeNull();
     expect(view.queryByRole("tab")).toBeNull();
@@ -562,7 +563,7 @@ describe("devices", () => {
     await settle();
     expect(called(conn, "device.pair_confirm").at(-1)?.params).toEqual({ same: true });
     expect(view.getByRole<HTMLButtonElement>("button", { name: "Waiting for Desk…" }).disabled).toBe(true);
-    await vi.waitFor(() => view.getByText("Sessions can move between these."), { timeout: 3000 });
+    await vi.waitFor(() => view.getByText("Sessions and files can move between these."), { timeout: 3000 });
     view.getByRole("button", { name: "Unpair Desk" });
   });
 
@@ -596,7 +597,7 @@ describe("devices", () => {
     await settle();
     fireEvent.click(view.getByRole("button", { name: "Cancel" }));
     await settle();
-    view.getByText("Sessions can move between these.");
+    view.getByText("Sessions and files can move between these.");
   });
 
   it("renames in place and asks before unpairing", async () => {

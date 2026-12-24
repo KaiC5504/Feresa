@@ -41,6 +41,86 @@ pub struct Device {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub update: Option<DeviceUpdate>,
+    /// The files on their way there, or how the last ones went.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub files: Option<FilesSent>,
+}
+
+/// Files that go from this device to another one.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct FilesSent {
+    pub count: u32,
+    /// The name of the project or folder they go into.
+    pub to: String,
+    pub state: FilesSentState,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum FilesSentState {
+    /// In bytes. Until all are there nothing changes on the other device.
+    Sending {
+        sent: u64,
+        total: u64,
+    },
+    /// All are there and are put in place, which cannot be stopped.
+    Placing,
+    Done {
+        ended_ms: i64,
+        /// How many of them are in place.
+        placed: u32,
+        /// What else the owner should know, in whole sentences.
+        notes: Vec<String>,
+    },
+    /// Why, in a sentence.
+    Failed {
+        why: String,
+    },
+    Stopped,
+}
+
+/// How a file that only this device's git leaves out compares with the one on another device.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum LocalFileState {
+    /// It is not there.
+    New,
+    /// Changed only here since both had the same.
+    Newer,
+    /// Changed only there since then.
+    Older,
+    /// Changed on both since then.
+    Both,
+    /// The two never had the same, as far as is known.
+    Different,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct LocalFile {
+    /// From the project's folder, with `/`.
+    pub path: String,
+    pub bytes: u64,
+    pub state: LocalFileState,
+    /// The hash of the one there, which sending this one replaces.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub there: Option<String>,
+}
+
+/// What a project has here that git does not carry to another device.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, TS)]
+pub struct LocalFiles {
+    /// Why nothing can be told, in a sentence.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub problem: Option<String>,
+    /// Without those that are the same on both.
+    pub files: Vec<LocalFile>,
+    /// The folders git ignores as a whole, which are made again there.
+    pub folders: Vec<String>,
+    /// The files that are never sent, each with why.
+    pub left_out: Vec<String>,
 }
 
 /// How far a version of this device's is on its way into another one.
@@ -76,6 +156,9 @@ pub struct AtWork {
     /// Commands run for another device, or by one for this device.
     #[serde(default)]
     pub commands: u32,
+    /// Batches of files on their way to or from another device.
+    #[serde(default)]
+    pub files: u32,
     /// A newer version is being taken in, which a new core would cut off.
     #[serde(default)]
     pub arriving: bool,
@@ -324,6 +407,77 @@ pub struct DeviceRenameParams {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 pub struct DeviceUnpairParams {
     pub device_id: DeviceId,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct DeviceLocalFilesParams {
+    pub device_id: DeviceId,
+    pub project_id: ProjectId,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct FileToSend {
+    /// From the project's folder with `/`, or a full path for a folder there.
+    pub path: String,
+    /// The hash of the one there it may replace. Any other one stays.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub replaces: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum FilesGoTo {
+    /// The same project there.
+    Project { project_id: ProjectId },
+    /// A full path there.
+    Folder { path: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct DeviceSendFilesParams {
+    pub device_id: DeviceId,
+    pub to: FilesGoTo,
+    pub files: Vec<FileToSend>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct DeviceStopFilesParams {
+    pub device_id: DeviceId,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct DeviceFoldersParams {
+    pub device_id: DeviceId,
+    /// The owner's Downloads there when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub path: Option<String>,
+}
+
+/// A folder of another device, for picking where files land.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct DeviceFolders {
+    pub path: String,
+    /// The names of the folders in it.
+    pub folders: Vec<String>,
+    pub places: Vec<DevicePlace>,
+    pub drives: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct DevicePlace {
+    pub kind: DevicePlaceKind,
+    pub path: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum DevicePlaceKind {
+    Home,
+    Desktop,
+    Documents,
+    Downloads,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]

@@ -234,10 +234,7 @@ fn folders_above(path: &str) -> impl Iterator<Item = &str> {
 
 /// The first folder between the root and the file that is a link or a junction, which would lead
 /// out of the root, or no folder at all.
-pub(in crate::moves) fn link_on_the_way<'a>(
-    root: &Path,
-    path: &'a str,
-) -> anyhow::Result<Option<&'a str>> {
+pub(crate) fn link_on_the_way<'a>(root: &Path, path: &'a str) -> anyhow::Result<Option<&'a str>> {
     for folder in folders_above(path) {
         match root.join(folder).symlink_metadata() {
             Ok(about) if about.is_dir() => {}

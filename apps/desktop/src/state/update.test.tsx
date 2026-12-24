@@ -67,7 +67,7 @@ function show(
   });
   if (rolledBack) Object.assign(conn, { rolledBack: () => true });
   const steps: string[] = [];
-  const work = { agents: sessions.filter((s) => s.status === "running").length, moves: 0, commands: 0, arriving: false };
+  const work = { agents: sessions.filter((s) => s.status === "running").length, moves: 0, commands: 0, files: 0, arriving: false };
   const request = conn.request.bind(conn);
   conn.request = async (method, params) => {
     if (method === "core.at_work") return { ...work } as Awaited<ReturnType<typeof conn.request<typeof method>>>;
@@ -208,6 +208,7 @@ describe("update", () => {
     expect(runningSummary(1, 0)).toBe("1 agent working");
     expect(runningSummary(0, 3)).toBe("3 terminals");
     expect(runningSummary(0, 0)).toBe("");
+    expect(runningSummary(0, 0, 0, 0, 1)).toBe("1 file transfer");
     expect(runningSummary(1, 0, 1, 1)).toBe("1 agent working, 1 session moving, 1 session being deleted");
   });
 
@@ -1031,6 +1032,16 @@ describe("an update with pages open", () => {
       await vi.advanceTimersByTimeAsync(4_000);
     }
     expect(steps).toEqual(["settled"]);
+    await vi.advanceTimersByTimeAsync(4_000);
+    expect(steps).toEqual(["settled", "swap with core", "handover", "take over"]);
+  });
+
+  it("a_sent_one_waits_for_files_on_their_way_to_another_device", async () => {
+    const { steps, work } = show(sent, { sessions: [session("s2", "idle")] });
+    work.files = 1;
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(steps).toEqual(["settled"]);
+    work.files = 0;
     await vi.advanceTimersByTimeAsync(4_000);
     expect(steps).toEqual(["settled", "swap with core", "handover", "take over"]);
   });

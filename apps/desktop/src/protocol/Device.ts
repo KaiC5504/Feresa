@@ -2,6 +2,7 @@
 import type { DeviceId } from "./DeviceId";
 import type { DeviceKind } from "./DeviceKind";
 import type { DeviceUpdate } from "./DeviceUpdate";
+import type { FilesSent } from "./FilesSent";
 
 /**
  * A paired device.
@@ -14,4 +15,8 @@ built_ms?: number,
 /**
  * A newer version from this device that is not in there yet.
  */
-update?: DeviceUpdate, };
+update?: DeviceUpdate, 
+/**
+ * The files on their way there, or how the last ones went.
+ */
+files?: FilesSent, };

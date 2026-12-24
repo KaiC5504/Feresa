@@ -801,7 +801,7 @@ describe.each(SCALES)("at display scale %s", (scale) => {
     expect(at.aboveEnd).toBeGreaterThanOrEqual(0);
   });
 
-  it("lays GitHub, Add project folder and Phone out as named icons under the brand, the first under the fin", async () => {
+  it("lays GitHub and Add project folder out as named icons under the brand, the first under the fin", async () => {
     const strip = await page.evaluate(() => {
       const rect = (el: Element) => el.getBoundingClientRect();
       const brand = rect(document.querySelector(".sidebar-top")!);
@@ -823,17 +823,14 @@ describe.each(SCALES)("at display scale %s", (scale) => {
     expect(strip.names).toEqual([
       ["GitHub", "GitHub", ""],
       ["Add project folder", "Add project folder", ""],
-      ["Phone", "Phone", ""],
     ]);
     expect(strip.gone, "no GitHub row or full-width button").toEqual([0, 0, 0]);
     type Box = (typeof strip.boxes)[number];
-    const [github, add, phone] = strip.boxes as [Box, Box, Box];
-    for (const box of [github, add, phone]) expect([box.width, box.height]).toEqual([32, 32]);
+    const [github, add] = strip.boxes as [Box, Box];
+    for (const box of [github, add]) expect([box.width, box.height]).toEqual([32, 32]);
     expect(github.left + 16).toBeCloseTo(strip.finMiddle, 1);
     expect(add.left - (github.left + 32)).toBeCloseTo(4, 1);
-    expect(phone.left - (add.left + 32)).toBeCloseTo(4, 1);
     expect(add.top).toBeCloseTo(github.top, 2);
-    expect(phone.top).toBeCloseTo(github.top, 2);
     expect(github.top - strip.brandBottom).toBeCloseTo(2, 1);
     expect(strip.listTop - (github.top + 32)).toBeCloseTo(8 + 2, 1);
 
@@ -851,7 +848,6 @@ describe.each(SCALES)("at display scale %s", (scale) => {
     };
     expect(await hint('.sidebar-strip button[aria-label="GitHub"]')).toEqual(["GitHub", null]);
     expect(await hint('.sidebar-strip button[aria-label="Add project folder"]')).toEqual(["Add project folder", null]);
-    expect(await hint('.sidebar-strip button[aria-label="Phone"]')).toEqual(["Phone", null]);
     expect(await hint('.sidebar-top button[aria-label="Sidebar"]')).toEqual(["Hide sidebar", "Ctrl+B"]);
     expect(await hint('.right-panel-head button[aria-label="Hide right panel"]')).toEqual(["Hide right panel", "Ctrl+Shift+B"]);
   });
