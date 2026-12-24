@@ -1,0 +1,10 @@
+{
+  "event": "files.asked",
+  "data": {
+    "session_id": "s1",
+    "thread_id": "t1",
+    "path": ".env",
+    "line": 3,
+    "message": "Paste your key"
+  }
+}

@@ -309,7 +309,7 @@ fn core_taken_back() {
 #[test]
 fn core_at_work() {
     let (Empty {}, work) = method::<CoreAtWork>("method_core_at_work.json");
-    assert_eq!((work.agents, work.commands), (2, 1));
+    assert_eq!((work.agents, work.commands, work.files), (2, 1, 1));
 }
 
 #[test]
@@ -326,6 +326,31 @@ fn a_device_with_an_update_on_its_way() {
             "update": { "built_ms": 2000, "state": state },
         }));
         assert_eq!(device.update.unwrap().state, wanted);
+    }
+}
+
+#[test]
+fn a_device_with_files_on_their_way() {
+    for (state, wanted) in [
+        (
+            json!({ "type": "sending", "sent": 1, "total": 2 }),
+            FilesSentState::Sending { sent: 1, total: 2 },
+        ),
+        (json!({ "type": "placing" }), FilesSentState::Placing),
+        (
+            json!({ "type": "done", "ended_ms": 1000, "placed": 1, "notes": ["b.txt stayed."] }),
+            FilesSentState::Done {
+                ended_ms: 1000,
+                placed: 1,
+                notes: vec!["b.txt stayed.".into()],
+            },
+        ),
+    ] {
+        let device: Device = round_trip(&json!({
+            "id": "5f0c", "name": "Laptop", "kind": "laptop", "online": true,
+            "files": { "count": 2, "to": "feresa", "state": state },
+        }));
+        assert_eq!(device.files.unwrap().state, wanted);
     }
 }
 
@@ -632,6 +657,11 @@ fn method_names_are_unique_and_match_the_table() {
         "thread.answer_plan",
         "files.search",
         "files.exist",
+        "files.folder",
+        "files.named",
+        "files.read",
+        "files.write",
+        "files.ask",
         "image.get",
         "core.shutdown",
         "core.handover",
@@ -694,6 +724,10 @@ fn method_names_are_unique_and_match_the_table() {
         "device.pair_confirm",
         "device.rename",
         "device.unpair",
+        "device.local_files",
+        "device.send_files",
+        "device.stop_files",
+        "device.folders",
         "device.check_project",
         "device.run",
         "device.watch_tasks",
@@ -752,6 +786,7 @@ fn event_names_are_unique_and_match_the_table() {
         "terminal.removed",
         "thread.alert",
         "draft.changed",
+        "files.asked",
         "skill.changed",
         "devices.changed",
         "device.run_output",
@@ -1161,4 +1196,27 @@ fn skill_proposal() {
         panic!("not reviewed");
     };
     assert_eq!(verdict, SkillVerdict::LookCloser);
+}
+
+#[test]
+fn a_sessions_files() {
+    let (_, listing) = method::<FilesFolder>("method_files_folder.json");
+    assert!(listing.entries[0].folder && listing.entries[1].ignored);
+    let (_, named) = method::<FilesNamed>("method_files_named.json");
+    assert_eq!(named, [Some("src/a.rs".into()), None]);
+    let (params, read) = method::<FileReadGet>("method_files_read.json");
+    assert_eq!(params.known.as_deref(), Some("ab12"));
+    assert!(matches!(read.content, FileContent::Text { .. }));
+    for content in [
+        json!({"type": "same"}),
+        json!({"type": "image", "media_type": "image/png", "data_base64": "iVBO"}),
+        json!({"type": "other"}),
+        json!({"type": "too_big", "bytes": 20_000_000}),
+    ] {
+        round_trip::<FileContent>(&content);
+    }
+    let (params, _) = method::<FileWrite>("method_files_write.json");
+    assert_eq!(params.version.as_deref(), Some("ab12"));
+    let (_, asked) = method::<FileAsk>("method_files_ask.json");
+    assert_eq!(asked, event::<OnFileAsked>("event_files_asked.json"));
 }

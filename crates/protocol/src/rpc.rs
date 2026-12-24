@@ -9,22 +9,23 @@ use crate::{
     DevicePairAddressParams, DevicePairConfirmParams, DevicePairPickParams, DeviceRenameParams,
     DeviceRunEnded, DeviceRunOutput, DeviceRunParams, DeviceSendFilesParams, DeviceStopFilesParams,
     DeviceTaskStopParams, DeviceTasks, DeviceTasksWatchParams, DeviceUnpairParams, Devices,
-    DownloadRecord, DraftCreateParams, DraftIdParams, DraftUpdateParams, FileAttachment, FileDiff,
-    FolderChecks, GithubComment, GithubCommentParams, GithubCounts, GithubCreateIssueParams,
-    GithubCreatePrParams, GithubImageParams, GithubIssue, GithubItemParams, GithubLink,
-    GithubListParams, GithubMeta, GithubPage, GithubPrPreviewParams, GithubProjectParams,
-    GithubPull, GithubPullChecks, GithubSetStateParams, GithubStatus, GithubSummary,
-    GithubSummaryParams, GithubWriteIssueParams, GithubWriteIssueStopParams, IssueDraft, Item,
-    ItemId, Load, LocalFiles, MacClosed, MacCommands, MadeSize, Move, MoveCheck, PageAnswer,
-    PageSuggestion, PageVisit, PhoneLogPage, PhoneLogParams, PhoneRemoveParams,
-    PhoneSetPushKeyParams, PhoneStatus, PrPreview, ProgramStopParams, ProgramStopped, Programs,
-    ProgramsListParams, ProgramsWatchParams, Project, ProjectCheck, ProjectId, Session, SessionId,
-    SessionMoveCancelParams, SessionMoveCheckParams, SessionMoveParams, SessionTakeParams,
-    SimulatorAsked, SimulatorUseParams, SkillApproveParams, SkillFileParams, SkillFileShown,
-    SkillIdParams, SkillProposal, SkillProposeParams, SlashCommand, Terminal, TerminalAttach,
-    TerminalId, TerminalOutput, TerminalRemoved, Thread, ThreadAlert, ThreadEvent, ThreadId,
-    ThreadMeta, WorkThrough, WorkThroughChanged, WorkThroughParams, WorkThroughStartParams,
-    WrittenIssue,
+    DownloadRecord, DraftCreateParams, DraftIdParams, DraftUpdateParams, FileAskParams, FileAsked,
+    FileAttachment, FileDiff, FileRead, FileReadParams, FileWriteParams, FileWritten,
+    FilesFolderParams, FilesNamedParams, FolderChecks, FolderListing, GithubComment,
+    GithubCommentParams, GithubCounts, GithubCreateIssueParams, GithubCreatePrParams,
+    GithubImageParams, GithubIssue, GithubItemParams, GithubLink, GithubListParams, GithubMeta,
+    GithubPage, GithubPrPreviewParams, GithubProjectParams, GithubPull, GithubPullChecks,
+    GithubSetStateParams, GithubStatus, GithubSummary, GithubSummaryParams, GithubWriteIssueParams,
+    GithubWriteIssueStopParams, IssueDraft, Item, ItemId, Load, LocalFiles, MacClosed, MacCommands,
+    MadeSize, Move, MoveCheck, PageAnswer, PageSuggestion, PageVisit, PhoneLogPage, PhoneLogParams,
+    PhoneRemoveParams, PhoneSetPushKeyParams, PhoneStatus, PrPreview, ProgramStopParams,
+    ProgramStopped, Programs, ProgramsListParams, ProgramsWatchParams, Project, ProjectCheck,
+    ProjectId, Session, SessionId, SessionMoveCancelParams, SessionMoveCheckParams,
+    SessionMoveParams, SessionTakeParams, SimulatorAsked, SimulatorUseParams, SkillApproveParams,
+    SkillFileParams, SkillFileShown, SkillIdParams, SkillProposal, SkillProposeParams,
+    SlashCommand, Terminal, TerminalAttach, TerminalId, TerminalOutput, TerminalRemoved, Thread,
+    ThreadAlert, ThreadEvent, ThreadId, ThreadMeta, WorkThrough, WorkThroughChanged,
+    WorkThroughParams, WorkThroughStartParams, WrittenIssue,
 };
 
 pub trait Method {
@@ -649,6 +650,9 @@ pub struct FileSearchParams {
     pub session_id: SessionId,
     pub query: String,
     pub limit: u32,
+    /// In the folder the session works in now, rather than its own.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub works_in: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -870,6 +874,19 @@ methods! {
     /// One answer per path, in order: whether it is a file or folder inside the session's folder.
     /// A path that is absolute or climbs out with `..` is never there.
     FilesExist = "files.exist": FilesExistParams => Vec<bool>;
+    /// One folder of the one the session works in, `.git` left out.
+    FilesFolder = "files.folder": FilesFolderParams => FolderListing;
+    /// One answer per path, in order: the file's path from the folder the session works in, or
+    /// nothing for one that is no file in there.
+    FilesNamed = "files.named": FilesNamedParams => Vec<Option<String>>;
+    /// Like all here that take a `path`, only for a file in the folder the session works in, links
+    /// followed.
+    FileReadGet = "files.read": FileReadParams => FileRead;
+    /// Keeps the file's encoding and line ends. Answers `conflict` when the file is not at `version`.
+    FileWrite = "files.write": FileWriteParams => FileWritten;
+    /// Has the window that takes `browser.asked` open the file for the owner; `unavailable` while there
+    /// is none.
+    FileAsk = "files.ask": FileAskParams => FileAsked;
     ImageGet = "image.get": ImageGetParams => ImageInput;
     TerminalList = "terminal.list": TerminalListParams => Vec<Terminal>;
     TerminalCreate = "terminal.create": TerminalCreateParams => Terminal;
@@ -1075,6 +1092,8 @@ events! {
     OnTerminalRemoved = "terminal.removed": TerminalRemoved;
     OnThreadAlert = "thread.alert": ThreadAlert;
     OnDraftChanged = "draft.changed": IssueDraft;
+    /// To the last connection that sent `browser.serve`.
+    OnFileAsked = "files.asked": FileAsked;
     OnSkillChanged = "skill.changed": SkillProposal;
     OnWorkThroughChanged = "work_through.changed": WorkThroughChanged;
     OnDevicesChanged = "devices.changed": Devices;

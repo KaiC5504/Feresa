@@ -114,7 +114,7 @@ it("snaps both panels shut and open at once under reduced motion", async () => {
           }),
         toggle,
       );
-    expect(await next(live("Hide right panel"))).toEqual({ panel: 0, sidebar: 280, slots: [0, 49] });
+    expect(await next(live("Hide right panel"))).toEqual({ panel: 0, sidebar: 280, slots: [0, 83] });
     expect(await next(live("Show right panel"))).toEqual({ panel: 360, sidebar: 280, slots: [0, 0] });
     expect(await next(live("Sidebar"))).toEqual({ panel: 360, sidebar: 0, slots: [34, 0] });
     expect(await next(live("Sidebar"))).toEqual({ panel: 360, sidebar: 280, slots: [0, 0] });
@@ -209,7 +209,7 @@ describe.each(SCALES)("panel motion on a long chat at display scale %s", (scale)
 
     // The button's place in the tab row opens with the closing edge, after the fade, and is shut
     // again by the time the panel is open; it moves one way, with no overshoot.
-    const slotWidth = { panel: 49, sidebar: 34 };
+    const slotWidth = { panel: 83, sidebar: 34 };
     for (const [name, samples] of Object.entries(runs)) {
       const full = slotWidth[name.startsWith("panel") ? "panel" : "sidebar"];
       const slots = samples.map((s) => s.slot);

@@ -16,6 +16,7 @@ pub const FINISH_TOOL: &str = "mcp__feresa__finish_session";
 pub const GUIDE_TOOL: &str = "mcp__feresa__guide";
 pub const PHONE_LOG_TOOL: &str = "mcp__feresa__phone_log";
 pub const ASK_DELETE_TOOL: &str = "mcp__feresa__ask_to_delete";
+pub const OPEN_FILE_TOOL: &str = "mcp__feresa__open_file";
 pub const PROGRESS_TOOL: &str = "mcp__feresa__set_progress";
 pub const PROGRAMS_TOOL: &str = "mcp__feresa__list_programs";
 pub const STOP_PROGRAM_TOOL: &str = "mcp__feresa__stop_program";
