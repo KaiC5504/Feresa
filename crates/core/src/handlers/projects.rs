@@ -4,19 +4,22 @@ use feresa_protocol::{
     DeleteCheck, Empty, MadeCheck, OnProjectChanged, OnProjectRemoved, Project, ProjectAddParams,
     ProjectCommandsParams, ProjectId, ProjectListParams, ProjectRemoveCheckParams,
     ProjectRemoveParams, ProjectRemoved, ProjectReorderParams, ProjectUpdateParams, RpcError,
-    Session, SlashCommand,
+    Session, SetStartSettingsParams, SlashCommand, StartSettings, StartSettingsParams,
+    UntrackedEntry, UntrackedParams,
 };
 
 use super::sessions::{agreed_to, made_check, remember};
 use super::{each_once, images};
 use crate::Core;
+use crate::copied;
 use crate::git;
 use crate::made::{self, Found, Kind};
 use crate::moves;
 use crate::paths::{self, FolderError};
 use crate::prefs;
-use crate::router::{Ctx, bad_request, blocking, conflict, internal, not_found};
+use crate::router::{Ctx, bad_request, blocking, conflict, internal, not_found, unavailable};
 use crate::session_work::on_the_move;
+use crate::start_settings;
 use crate::store::projects::{self as store, NewProject};
 use crate::store::{made as made_store, sessions, threads};
 use crate::threads::Scope;
@@ -99,6 +102,7 @@ pub(super) async fn remove(ctx: Ctx, params: ProjectRemoveParams) -> Result<Empt
             let removed = store::remove(db, &id)?;
             if removed {
                 prefs::forget_commands(db, &id)?;
+                start_settings::forget(db, &id)?;
                 out.broadcast::<OnProjectRemoved>(&ProjectRemoved { project_id: id });
             }
             Ok(Ok(removed.then_some((in_project, threads, temps))))
@@ -228,6 +232,69 @@ pub(super) async fn commands(
         .await
         .map_err(internal)?
         .ok_or_else(|| not_found("That project is not in Feresa."))
+}
+
+pub(super) async fn start_settings(
+    ctx: Ctx,
+    params: StartSettingsParams,
+) -> Result<StartSettings, RpcError> {
+    ctx.core
+        .store
+        .call(move |db| {
+            if store::path(db, &params.project_id)?.is_none() {
+                return Ok(None);
+            }
+            start_settings::shown(db, &params.project_id).map(Some)
+        })
+        .await
+        .map_err(internal)?
+        .ok_or_else(|| not_found("That project is not in Feresa."))
+}
+
+pub(super) async fn set_start_settings(
+    ctx: Ctx,
+    params: SetStartSettingsParams,
+) -> Result<StartSettings, RpcError> {
+    let id = params.project_id.clone();
+    let kept = start_settings::checked(params)?;
+    ctx.core
+        .store
+        .call(move |db| {
+            if store::path(db, &id)?.is_none() {
+                return Ok(None);
+            }
+            start_settings::set(db, &id, &kept)?;
+            start_settings::shown(db, &id).map(Some)
+        })
+        .await
+        .map_err(internal)?
+        .ok_or_else(|| not_found("That project is not in Feresa."))
+}
+
+pub(super) async fn untracked(
+    ctx: Ctx,
+    params: UntrackedParams,
+) -> Result<Vec<UntrackedEntry>, RpcError> {
+    let folder = if params.folder.is_empty() {
+        String::new()
+    } else {
+        start_settings::inside(&params.folder)?
+    };
+    let project = ctx
+        .core
+        .store
+        .call(move |db| store::get(db, &params.project_id))
+        .await
+        .map_err(internal)?
+        .ok_or_else(|| not_found("That project is not in Feresa."))?;
+    if !project.is_git {
+        return Err(bad_request("This project folder is not a git repository."));
+    }
+    let found = copied::untracked_in(Path::new(&project.path), &folder).await;
+    found.map_err(|err| {
+        tracing::error!("listing {} failed: {err:#}", project.path);
+        unavailable(format!("Feresa cannot list this folder: {err:#}."))
+    })
 }
 
 fn folder_error(path: &str, err: FolderError) -> RpcError {

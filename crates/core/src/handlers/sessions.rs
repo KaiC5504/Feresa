@@ -4,9 +4,10 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use feresa_protocol::{
     DeleteCheck, Empty, FinishReport, GithubKind, GithubLink, MadeCheck, MadeSize,
-    OnSessionChanged, OnSessionRemoved, ProjectId, RpcError, Session, SessionCreateParams,
-    SessionDeleteCheckParams, SessionDeleteParams, SessionDeleted, SessionFinishParams, SessionId,
-    SessionListParams, SessionRemoved, SessionReorderParams, SessionUpdateParams, WorktreeCheck,
+    OnSessionChanged, OnSessionRemoved, OnThreadChanged, Project, ProjectId, RpcError, Session,
+    SessionCreateParams, SessionDeleteCheckParams, SessionDeleteParams, SessionDeleted,
+    SessionFinishParams, SessionId, SessionListParams, SessionRemoved, SessionReorderParams,
+    SessionUpdateParams, WorktreeCheck,
 };
 use futures_util::future::join_all;
 
@@ -19,8 +20,8 @@ use crate::store::sessions::{self as store, Place};
 use crate::store::{new_id, now_ms};
 use crate::store::{projects, threads};
 use crate::threads::Scope;
-use crate::worktrees::{Agreed, FetchFailed, Losses, Removed, Survey};
-use crate::{Core, finish, git, github, leftovers, made, moves, worktrees};
+use crate::worktrees::{Agreed, FetchFailed, Losses, Made, Removed, Survey};
+use crate::{Core, copied, finish, git, github, leftovers, made, moves, start_settings, worktrees};
 
 pub(super) async fn list(ctx: Ctx, params: SessionListParams) -> Result<Vec<Session>, RpcError> {
     let mut sessions = ctx
@@ -113,12 +114,7 @@ pub(crate) async fn make(core: &Core, params: SessionCreateParams) -> Result<Ses
             )),
             None => internal(err),
         })?;
-        Place::Worktree {
-            workdir: made.path.to_string_lossy().into_owned(),
-            branch: made.branch,
-            base: made.base,
-            made_branch: made.made_branch,
-        }
+        with_its_files(core, &project, made).await?
     } else if params.worktree {
         if !project.is_git {
             return Err(bad_request("This project folder is not a git repository."));
@@ -126,12 +122,7 @@ pub(crate) async fn make(core: &Core, params: SessionCreateParams) -> Result<Ses
         let made = worktrees::create(&project, now_ms())
             .await
             .map_err(internal)?;
-        Place::Worktree {
-            workdir: made.path.to_string_lossy().into_owned(),
-            branch: made.branch,
-            base: made.base,
-            made_branch: made.made_branch,
-        }
+        with_its_files(core, &project, made).await?
     } else {
         Place::Folder {
             branch: folder_branch(Path::new(&project.path)).await,
@@ -158,6 +149,29 @@ pub(crate) async fn make(core: &Core, params: SessionCreateParams) -> Result<Ses
     .await
     .map_err(internal)?
     .ok_or_else(|| not_found("That project is not in Feresa."))
+}
+
+/// Copies what the project's start settings name into its new worktree. When that fails the
+/// worktree goes again, as a session would start without what the project needs.
+async fn with_its_files(core: &Core, project: &Project, made: Made) -> Result<Place, RpcError> {
+    let id = project.id.clone();
+    let copied = async {
+        let settings = core.store.call(move |db| start_settings::get(db, &id));
+        copied::into_worktree(Path::new(&project.path), &made.path, &settings.await?.files).await
+    };
+    if let Err(err) = copied.await {
+        tracing::error!("copying into {} failed: {err:#}", made.path.display());
+        worktrees::discard(project, &made, &core.config.session_temps).await;
+        return Err(unavailable(format!(
+            "The files in the project's start settings could not be copied into the new worktree: {err:#}."
+        )));
+    }
+    Ok(Place::Worktree {
+        workdir: made.path.to_string_lossy().into_owned(),
+        branch: made.branch,
+        base: made.base,
+        made_branch: made.made_branch,
+    })
 }
 
 /// More issues join only a session started from an issue, and each issue is given once.
@@ -204,15 +218,24 @@ pub(super) async fn update(ctx: Ctx, params: SessionUpdateParams) -> Result<Sess
             if nothing_to_change {
                 return store::get(db, &params.session_id);
             }
+            let tx = db.transaction()?;
             let session = store::update(
-                db,
+                &tx,
                 &params.session_id,
                 title.as_deref(),
                 params.pinned,
                 params.archived,
             )?;
+            let chat = match &title {
+                Some(title) => threads::rename_first(&tx, &params.session_id, title)?,
+                None => None,
+            };
+            tx.commit()?;
             if let Some(session) = &session {
                 out.broadcast::<OnSessionChanged>(session);
+            }
+            if let Some(chat) = &chat {
+                out.broadcast::<OnThreadChanged>(chat);
             }
             Ok(session)
         })

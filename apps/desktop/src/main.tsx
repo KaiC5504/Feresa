@@ -5,7 +5,7 @@ import { type Connection, ConnectionContext } from "./client/connection";
 import { createFakeConnection } from "./client/fake";
 import { createWsConnection } from "./client/ws";
 import { createFakeDisk } from "./dev/fakeDisk";
-import { fixtures } from "./dev/fixtures";
+import { fixtures, startPicks } from "./dev/fixtures";
 import { pick } from "./picker/request";
 import { detectHost } from "./shell/host";
 import { hidePointerWhileTyping } from "./shell/typing";
@@ -23,7 +23,7 @@ themeTooltips();
 applyStars(document.documentElement);
 let connection: Connection;
 if (host === undefined) {
-  const fake = createFakeConnection(fixtures);
+  const fake = createFakeConnection({ ...fixtures, ...startPicks });
   // The measured checks change what the fakes hold from the page, without mouse or keyboard.
   Object.assign(window, { feresaFake: fake, feresaPick: pick, feresaBrowser: browser });
   connection = fake;

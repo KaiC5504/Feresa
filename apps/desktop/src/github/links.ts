@@ -1,7 +1,7 @@
 import type { GithubLink } from "../protocol/GithubLink";
 import type { GithubSummary } from "../protocol/GithubSummary";
 import type { Session } from "../protocol/Session";
-import type { SlashCommand } from "../protocol/SlashCommand";
+import type { StartSettings } from "../protocol/StartSettings";
 
 /** A pull request's link carries its state, so a session started from it shows its mark at once. */
 export const linkOf = (summary: GithubSummary): GithubLink => ({
@@ -64,6 +64,6 @@ export function startTextFor(issues: GithubLink[]): string {
   return [heading, ...sorted.flatMap((issue) => [`#${issue.number}: ${issue.title}`, issue.url])].join("\n");
 }
 
-/** The text run through the owner's `efficient` skill. Without the skill Claude Code would refuse the whole message. */
-export const withEfficient = (text: string, commands: SlashCommand[]) =>
-  commands.some((command) => command.name === "efficient") ? `/efficient ${text}` : text;
+/** The text run through the project's skill. One the project does not have would make Claude Code refuse the whole message. */
+export const withSkill = (text: string, settings: StartSettings) =>
+  settings.skill !== undefined && settings.skill_ready ? `/${settings.skill} ${text}` : text;

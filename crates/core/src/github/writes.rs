@@ -17,7 +17,7 @@ use super::{
 use crate::router::{bad_request, conflict, github_unavailable, internal, unavailable};
 use crate::store::sessions;
 use crate::worktrees::PullHead;
-use crate::{Core, git};
+use crate::{Core, copied, git};
 
 const PUSH_TIMEOUT: Duration = Duration::from_secs(60);
 /// The longest `create_pr` can take: the push, the post, and the four git reads before them.
@@ -182,14 +182,17 @@ async fn ahead(folder: &Path, base: &str) -> Result<Option<u32>, RpcError> {
 }
 
 async fn uncommitted(folder: &Path) -> Result<u32, RpcError> {
-    let status = git::run(folder, &["status", "--porcelain"])
+    let args = ["status", "--porcelain", "-z", "--no-renames"];
+    let status = git::run(folder, &[&args[..], &["--untracked-files=all"]].concat())
         .await
         .map_err(internal)?;
-    let lines = String::from_utf8_lossy(&status)
-        .lines()
-        .filter(|line| !line.is_empty())
-        .count();
-    Ok(u32::try_from(lines).unwrap_or(u32::MAX))
+    let status = String::from_utf8_lossy(&status);
+    let untracked = status
+        .split('\0')
+        .filter_map(|line| line.strip_prefix("?? "));
+    let copies = copied::untouched(folder, untracked.map(str::to_owned).collect()).await;
+    let changed = status.split('\0').filter(|line| !line.is_empty()).count();
+    Ok(u32::try_from(changed - copies.len()).unwrap_or(u32::MAX))
 }
 
 pub async fn pr_preview(core: &Core, session_id: &SessionId) -> Result<PrPreview, RpcError> {

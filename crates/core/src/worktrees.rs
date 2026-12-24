@@ -12,6 +12,7 @@ use feresa_protocol::{
     GithubKind, GithubLink, Project, RpcError, Session, Worktree, WorktreeCheck,
 };
 
+use crate::copied;
 use crate::git;
 use crate::meanwhile::{Moment, reached};
 use crate::router::{conflict, unavailable};
@@ -775,7 +776,8 @@ fn many(items: &HashSet<String>) -> u32 {
 }
 
 /// Adds the files not committed in `folder`, and what the repositories inside it hold: git's
-/// status has one line for a changed submodule or a clone, whatever is in it.
+/// status has one line for a changed submodule or a clone, whatever is in it. Copies Feresa put
+/// there that nobody changed are left out.
 async fn uncommitted_in(
     folder: &Path,
     files: &mut HashSet<String>,
@@ -794,8 +796,15 @@ async fn uncommitted_in(
     let mut folders = vec![folder.to_path_buf()];
     while let Some(folder) = folders.pop() {
         let printed = finished(&folder, &args).await?;
+        let untracked = printed
+            .split('\0')
+            .filter_map(|entry| entry.strip_prefix("?? "));
+        let copies = copied::untouched(&folder, untracked.map(str::to_owned).collect()).await;
         // The path follows two letters of state and a space.
         for path in printed.split('\0').filter_map(|entry| entry.get(3..)) {
+            if copies.contains(path) {
+                continue;
+            }
             let path = folder.join(path);
             files.insert(spelled(&path));
             let git = path.join(".git");
@@ -1046,6 +1055,23 @@ pub async fn remove(
         None => None,
     };
     Ok(Removed { left, branch_stays })
+}
+
+/// Takes back a worktree just made for a session that will not be.
+pub async fn discard(project: &Project, made: &Made, temps: &Path) {
+    let repo = Path::new(&project.path);
+    let gone = async {
+        if let Some(left) = clear(Some(repo), &made.path).await? {
+            delete_leftover(&left, temps).await?;
+        }
+        if made.made_branch {
+            delete_branch_of(repo, &made.branch).await?;
+        }
+        anyhow::Ok(())
+    };
+    if let Err(err) = gone.await {
+        tracing::error!("taking back {} failed: {err:#}", made.path.display());
+    }
 }
 
 #[derive(Debug, Default)]

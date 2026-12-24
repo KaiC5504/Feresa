@@ -1,0 +1,123 @@
+import { cleanup, fireEvent, render, within } from "@solidjs/testing-library";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { App } from "../App";
+import { ConnectionContext } from "../client/connection";
+import { createFakeConnection } from "../client/fake";
+import { fixtures } from "../dev/fixtures";
+
+// The chat has its own tests.
+vi.mock("../chat/ChatView", () => ({ ChatView: () => document.createElement("div") }));
+
+const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+const command = (name: string) => ({ name, description: `What ${name} does` });
+const file = (name: string) => ({ name, folder: false, copyable: true, size: 12 });
+const folder = (name: string, copyable = true) => ({ name, folder: true, copyable });
+
+const seed = {
+  ...fixtures,
+  commands: { feresa: [command("efficient"), command("running-a-slice"), command("ship")] },
+  untracked: {
+    feresa: {
+      "": [folder("config", false), folder("certs"), file(".env"), file("CLAUDE.md")],
+      config: [file("local.json")],
+    },
+  },
+};
+
+async function open(project = "Feresa") {
+  const conn = createFakeConnection(seed);
+  const view = render(() => (
+    <ConnectionContext.Provider value={conn}>
+      <App />
+    </ConnectionContext.Provider>
+  ));
+  await settle();
+  const show = async () => {
+    fireEvent.click(view.getByRole("button", { name: `More for ${project}` }));
+    fireEvent.click(view.getByRole("menuitem", { name: "Start settings" }));
+    await settle();
+    return within(view.getByRole("dialog", { name: `Start settings for ${project}` }));
+  };
+  const saved = () => conn.calls.filter((c) => c.method === "project.set_start_settings").map((c) => c.params);
+  return { view, dialog: await show(), show, saved };
+}
+
+const names = (dialog: ReturnType<typeof within>) =>
+  within(dialog.getByRole("list", { name: "Copy into new worktrees" }))
+    .getAllByRole("listitem")
+    .map((row) => row.textContent);
+
+beforeEach(() => localStorage.clear());
+afterEach(cleanup);
+
+describe("start settings", () => {
+  it("keeps_the_picked_skill_and_files", async () => {
+    const { view, dialog, show, saved } = await open();
+    expect(names(dialog)).toEqual(["CLAUDE.md", "CLAUDE.local.md", ".claude"]);
+    fireEvent.click(dialog.getByRole("button", { name: "Skill to start issues with /efficient" }));
+    const filter = dialog.getByRole("combobox", { name: "Filter skills" });
+    fireEvent.input(filter, { target: { value: "/slice" } });
+    expect(dialog.getAllByRole("option").map((row) => row.querySelector("code")?.textContent)).toEqual(["/running-a-slice"]);
+    fireEvent.keyDown(filter, { key: "Enter" });
+    dialog.getByRole("button", { name: "Skill to start issues with /running-a-slice" });
+    fireEvent.click(dialog.getByRole("button", { name: "Remove CLAUDE.local.md" }));
+    fireEvent.click(dialog.getByRole("button", { name: "Save" }));
+    await settle();
+    expect(saved()).toEqual([{ project_id: "feresa", skill: "running-a-slice", files: ["CLAUDE.md", ".claude/"] }]);
+    expect(view.queryByRole("dialog")).toBeNull();
+
+    const again = await show();
+    expect(names(again)).toEqual(["CLAUDE.md", ".claude"]);
+    fireEvent.click(again.getByRole("button", { name: "Skill to start issues with /running-a-slice" }));
+    fireEvent.click(again.getByRole("option", { name: /^None/ }));
+    fireEvent.click(again.getByRole("button", { name: "Save" }));
+    await settle();
+    expect(saved()[1]).toEqual({ project_id: "feresa", files: ["CLAUDE.md", ".claude/"] });
+  });
+
+  it("escape_closes_the_skill_list_before_the_dialog", async () => {
+    const { view, dialog } = await open();
+    fireEvent.click(dialog.getByRole("button", { name: /^Skill to start/ }));
+    fireEvent.keyDown(dialog.getByRole("combobox"), { key: "Escape" });
+    expect(dialog.queryByRole("listbox")).toBeNull();
+    const field = dialog.getByRole("button", { name: /^Skill to start/ });
+    expect(document.activeElement).toBe(field);
+    fireEvent.keyDown(field, { key: "Escape" });
+    expect(view.queryByRole("dialog")).toBeNull();
+  });
+
+  it("adds_only_files_git_does_not_track_from_inside_the_project", async () => {
+    const { view, dialog, saved } = await open();
+    fireEvent.click(dialog.getByRole("button", { name: "Add files" }));
+    await settle();
+    await settle();
+    const picker = within(view.getByRole("dialog", { name: "Files in Feresa that git does not track" }));
+    const row = (name: string) => picker.getByRole("option", { name: new RegExp(name.replace(".", "\\.")) });
+    const tick = (name: string) => fireEvent.click(row(name).querySelector(".disk-tick")!);
+    expect(picker.queryByRole("navigation", { name: "Places" })).toBeNull();
+    const up = picker.getByRole("button", { name: "Up one folder" }) as HTMLButtonElement;
+    expect(up.disabled).toBe(true);
+    tick("certs");
+    tick(".env");
+    tick("CLAUDE.md");
+    // A folder git tracks is only a way in: its tick box is none, so the click opens it.
+    expect(row("config").querySelector(".disk-tick")!.hasAttribute("data-none")).toBe(true);
+    tick("config");
+    await settle();
+    expect(up.disabled).toBe(false);
+    tick("local.json");
+    fireEvent.click(picker.getByRole("button", { name: "Add 4" }));
+    await settle();
+    const all = ["CLAUDE.md", "CLAUDE.local.md", ".claude", "certs", ".env", "config/local.json"];
+    expect(names(dialog)).toEqual(all);
+    fireEvent.click(dialog.getByRole("button", { name: "Save" }));
+    await settle();
+    expect(saved()).toEqual([
+      {
+        project_id: "feresa",
+        skill: "efficient",
+        files: ["CLAUDE.md", "CLAUDE.local.md", ".claude/", "certs/", ".env", "config/local.json"],
+      },
+    ]);
+  });
+});
