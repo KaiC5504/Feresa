@@ -7,6 +7,7 @@ Waits until CI has passed on a commit, and fails when it has not.
 Works for a commit on main and for the last one pushed to a pull request. Runs the failed jobs once
 more by itself, since a busy runner can fail a test that is fine, and names them when they then pass:
 such a test is to be fixed. A `repeat` job looks for just that, so it gets no second try. A job GitHub stopped for taking too long counts as failed too.
+A commit that only changes docs gets no CI: the one before it, with the same code, then counts.
 #>
 param([Parameter(Mandatory)][string]$Commit, [int]$PollSeconds = 15, [int]$TimeoutMinutes = 30)
 
@@ -37,13 +38,29 @@ function Test-TimedOut($Run) {
     $false
 }
 
+# The paths ci.yml leaves out.
+function Test-OnlyDocs([string]$From, [string]$To) {
+    git -C $PSScriptRoot diff --quiet $From $To -- ':/' ':(top,exclude)docs' ':(top,exclude)*.md'
+    if ($LASTEXITCODE -ne 0) { return $false }
+    git -C $PSScriptRoot diff --quiet $From $To -- ':(top)crates/*.md'
+    $LASTEXITCODE -eq 0
+}
+
 while ($true) {
     $waited = (Get-Date) - $started
     if ($waited.TotalMinutes -gt $TimeoutMinutes) { throw "CI on $short had not ended after $TimeoutMinutes minutes." }
     # An answer that does not come is asked for again until the time is up.
     $answer = gh run list --workflow CI --commit $Commit --limit 1 --json databaseId,status,conclusion,attempt 2>$null
     $run = if ($LASTEXITCODE -eq 0 -and $answer) { $answer | ConvertFrom-Json | Select-Object -First 1 }
-    if ($LASTEXITCODE -eq 0 -and -not $run -and $waited.TotalMinutes -gt 3) { throw "GitHub started no CI for $short." }
+    if ($LASTEXITCODE -eq 0 -and -not $run -and $waited.TotalMinutes -gt 3) {
+        $before = git -C $PSScriptRoot rev-parse --verify --quiet "$Commit^1"
+        if (-not $before -or -not (Test-OnlyDocs $before $Commit)) { throw "GitHub started no CI for $short." }
+        Write-Host "$short only changes docs, so what counts is CI on the commit before it."
+        $Commit = $before
+        $short = $Commit.Substring(0, 7)
+        $started = Get-Date
+        continue
+    }
     # Right after a rerun is asked for, GitHub still shows the attempt before it.
     if ($run -and $run.status -eq 'completed' -and $run.attempt -gt $rerunOf) {
         if ($run.conclusion -eq 'success') {
