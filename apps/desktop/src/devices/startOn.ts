@@ -79,8 +79,11 @@ function onceThere(hub: Hub, local: Connection, sessionId: string, deviceId: str
     createRoot((dispose) => {
       stop = dispose;
       createEffect(() => {
-        if (hub.deviceOf(sessionId)?.id !== deviceId) return;
-        resolve();
+        if (hub.deviceOf(sessionId)?.id === deviceId) resolve();
+        // It has the session, and nothing tells when it is back.
+        else if (hub.movedTo(sessionId) === deviceId && hub.device(deviceId)?.away !== undefined)
+          reject(new Error(`${hub.device(deviceId)!.away} before the session could start.`));
+        else return;
         queueMicrotask(dispose);
       });
       onCleanup(

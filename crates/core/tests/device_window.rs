@@ -119,6 +119,33 @@ async fn what_belongs_to_a_device_is_refused_from_afar() {
 }
 
 #[tokio::test]
+async fn what_belongs_to_a_device_is_not_told_afar() {
+    let folders = tempfile::tempdir().unwrap();
+    let app = folders.path().join("app");
+    std::fs::create_dir_all(&app).unwrap();
+    let (_network, mut pc, mut laptop) = two_paired().await;
+    let id = pc.paired_with().await.id;
+    let mut afar = pc.window_on(&id).await;
+
+    let renamed = DeviceRenameParams {
+        device_id: None,
+        name: "Attic".into(),
+    };
+    laptop.client.call::<DeviceRename>(renamed).await.unwrap();
+    laptop.client.until(|it| it.name == "Attic").await;
+    add(&mut laptop.client, &app).await;
+    loop {
+        let ServerFrame::Event { event, .. } = afar.read_frame().await else {
+            continue;
+        };
+        assert_ne!(event, OnDevicesChanged::NAME);
+        if event == OnProjectChanged::NAME {
+            break;
+        }
+    }
+}
+
+#[tokio::test]
 async fn a_window_hears_that_the_other_device_went_away() {
     let (_network, mut pc, mut laptop) = two_paired().await;
     let id = pc.paired_with().await.id;

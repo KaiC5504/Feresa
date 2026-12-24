@@ -313,7 +313,8 @@ function until(conn: Connection, ready: (state: ReturnType<Connection["state"]>)
  * The connection the chat is given: what would reach an agent, made while the core is away, waits
  * for it to come back and goes once, or fails after 10 s. A core that is handing over refuses with
  * `unavailable` or has already closed the connection; neither took the request, so it goes again
- * to the core that answers next. `device` names the one whose core it is, when that is another.
+ * to the core that answers next. `device` names the one whose core it is, when that is another: there a
+ * lost connection does not mean that its core is gone, so what was under way may have arrived.
  */
 export function holdSends(conn: Connection, device?: () => string): Connection {
   const failure = () => new RpcFailure("unavailable", reconnecting(device?.() ?? "Feresa's core"));
@@ -329,6 +330,8 @@ export function holdSends(conn: Connection, device?: () => string): Connection {
           return await conn.request(method, params);
         } catch (error) {
           if (!(error instanceof RpcFailure && error.code === "unavailable")) throw error;
+          if (device !== undefined && error instanceof NotConnected)
+            throw new Error(`${device()} went away before it answered. Look in the chat whether this arrived before you send it again.`);
           // The refusing core may not have closed the connection yet; the next one answers on a new one.
           if (!(await until(conn, (state) => state !== "open", deadline - Date.now()))) throw failure();
         }

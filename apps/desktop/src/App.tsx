@@ -10,6 +10,7 @@ import type { BrowserShell, PageKey } from "./browser/shell";
 import { movedPath, typedText } from "./chat/attachments";
 import { ChatView } from "./chat/ChatView";
 import { chatDraftKey, joinDrafts, returnDraft } from "./chat/drafts";
+import { giveBackUnsent, keepUnsent } from "./chat/unsent";
 import { isSite, openLink } from "./chat/links";
 import { LinksContext, LocalPagesContext, type OpenUrl } from "./chat/linksContext";
 import { keepLimits } from "./chat/Meters";
@@ -160,6 +161,8 @@ export function App(props: {
   });
   const leavePage = () => setPage();
   const devices = createDevices(conn);
+  // A device that is back may have ended a move meanwhile.
+  onCleanup(hub.onReread(() => void devices.reload()));
   const activity = createActivity({ fileDrags: detectHost()?.onFileDrag });
   const state = createAppState(conn, () => page() !== undefined, activity, devices, {
     onReread: hub.onReread,
@@ -385,6 +388,7 @@ export function App(props: {
   createEffect(() => {
     if (startIn() !== undefined && state.lists().state === "ready" && startProject() === undefined) leavePage();
   });
+  void giveBackUnsent();
   let reopenStart = handover?.startIn;
   createEffect(() => {
     if (reopenStart === undefined || state.lists().state !== "ready") return;
@@ -401,6 +405,12 @@ export function App(props: {
     focusMessageBox();
     const attachments = picked.attachments ?? [];
     const images = picked.shown?.images ?? picked.images.map((image) => ({ ...image, name: "Image" }));
+    // Until another device has it, only this window would know the message.
+    const arrived =
+      picked.on === undefined
+        ? () => {}
+        : keepUnsent(startDraftKey(projectId, from), { text: typedText(picked.text, attachments), images, files: picked.shown?.files ?? attachments });
+    void made.then(({ sent }) => sent).then(arrived, arrived);
     made.then(
       ({ sessionId, threadId, sent }) => {
         // Chips hold full paths in the project folder; a worktree session's chat must point at its own copy,
@@ -486,7 +496,9 @@ export function App(props: {
     if (state.tabsLoading()?.state !== "ready") return state.tabsLoading()?.state === "failed";
     return state.frontTab()?.kind !== "chat" || chatStore()?.phase() === "ready" || chatStore()?.phase() === "failed";
   };
-  const going = createMemo(() => movesUnderWay(devices.underWay(), sessionsHere()));
+  // What leaves another device for this one needs this one only once it arrives.
+  const mine = (move: Move) => move.arriving !== undefined || hub.deviceOf(move.session_id) === undefined;
+  const going = createMemo(() => movesUnderWay(devices.underWay().filter(mine), sessionsHere()));
   const simulatorsStop = () => (simulators?.holding() ?? []).filter(({ udid }) => !claudeSimulators?.isUsedByCommand(udid)).map(({ title }) => `The simulator “${title}” shuts down.`);
   const updateLoses = () => [...pages.holding(), ...(simulators?.holding() ?? [])];
   const updater =
@@ -1038,7 +1050,11 @@ export function App(props: {
                       onStart={startFromGithub}
                       onStartIssues={startIssues}
                       leftover={state.leftover}
-                      drafts={(projectId) => <DraftList projectId={projectId} onOpenIssue={(link) => openGithubLink(link, projectId)} />}
+                      drafts={(projectId) => (
+                        <ConnectionContext.Provider value={hub.connectionTo(hub.onlyOn(projectId)?.id ?? "") ?? conn}>
+                          <DraftList projectId={projectId} onOpenIssue={(link) => openGithubLink(link, projectId)} />
+                        </ConnectionContext.Provider>
+                      )}
                       onGoToSession={showSession}
                     />
                   )}
@@ -1235,6 +1251,8 @@ export function App(props: {
             return (
               <DeleteSessionDialog
                 session={ask.session}
+                device={hub.deviceOf(ask.session.id)?.name}
+                leftHere={hub.movedTo(ask.session.id) !== undefined}
                 check={() => state.deleteCheck(ask.session.id)}
                 sizes={() => state.madeSizes(ask.session.id)}
                 onDelete={(options) => deleteSession(ask.session, options)}

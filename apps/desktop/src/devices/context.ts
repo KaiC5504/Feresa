@@ -21,8 +21,8 @@ export type MovesEnv = {
   moveIn(threadId: string): Move | undefined;
   /** When the chat's session left, when that is known. */
   movedAt(threadId: string): number | undefined;
-  /** What this device is. */
-  thisKind(): DeviceKind;
+  /** The device the chat's session moves from. */
+  from(threadId: string): { kind: DeviceKind; name?: string };
   kindOf(deviceId: string): DeviceKind;
   reachOf(deviceId: string): Reach;
   reached(move: Move): number;
@@ -42,7 +42,7 @@ export const MovesContext: Context<MovesEnv> = createContext<MovesEnv>({
   placeOf: () => undefined,
   moveIn: () => undefined,
   movedAt: () => undefined,
-  thisKind: (): DeviceKind => "desktop",
+  from: (): { kind: DeviceKind } => ({ kind: "desktop" }),
   kindOf: (): DeviceKind => "desktop",
   reachOf: (): Reach => "on",
   reached: () => 0,
@@ -81,7 +81,10 @@ export function createMovesEnv(
   const current = (move: Move, place: SessionPlace | undefined) => {
     if (move.arriving !== undefined) return false;
     if (underWay(move)) return true;
-    if (move.phase.type === "done") return place?.type === "moved" && place.device_id === move.device_id;
+    if (move.phase.type === "done") {
+      if (place?.type === "moved") return place.device_id === move.device_id;
+      return hub.movedTo(move.session_id) === move.device_id && !devices.goneOnFrom(move);
+    }
     return place === undefined && !devices.goneOnFrom(move);
   };
   const here = () => state.sessions().filter((s) => hub.deviceOf(s.id) === undefined);
@@ -100,7 +103,12 @@ export function createMovesEnv(
       const move = moveOf(threadId);
       return move?.phase.type === "done" && move.arriving === undefined ? move.updated_ms : undefined;
     },
-    thisKind: () => devices.devices()?.kind ?? "desktop",
+    from(threadId) {
+      const move = moveOf(threadId);
+      // Once it is done, the session is on the device it went to.
+      const other = move !== undefined && move.phase.type !== "done" ? hub.deviceOf(move.session_id) : undefined;
+      return other ?? { kind: devices.devices()?.kind ?? "desktop" };
+    },
     kindOf: devices.kindOf,
     reachOf: devices.reachOf,
     reached: devices.reached,

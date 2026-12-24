@@ -2,6 +2,7 @@ import { type Accessor, batch, createEffect, createMemo, createRoot, createSigna
 import { type Connection, RpcFailure } from "../client/connection";
 import type { Device } from "../protocol/Device";
 import type { DeviceKind } from "../protocol/DeviceKind";
+import type { Move } from "../protocol/Move";
 import type { Events, Methods } from "../protocol/methods";
 import type { Project } from "../protocol/Project";
 import { applyEvent } from "../protocol/reduce";
@@ -10,7 +11,7 @@ import type { Terminal } from "../protocol/Terminal";
 import type { Thread } from "../protocol/Thread";
 import type { ThreadSnapshot } from "../protocol/ThreadSnapshot";
 import type { ThreadState } from "../protocol/ThreadState";
-import { holdSends } from "../state/app";
+import { holdSends, messageOf } from "../state/app";
 import { createJournal, mergeReply } from "../state/journal";
 import { byPosition } from "../state/order";
 
@@ -41,6 +42,8 @@ export type Hub = {
   /** The other device that has the session; undefined for one that is here. */
   deviceOf(sessionId: string): Afar | undefined;
   device(deviceId: string): Afar | undefined;
+  /** The device a session moved to that still has something of it here. */
+  movedTo(sessionId: string): string | undefined;
   /** That device's core alone, with the project ids this window uses. */
   connectionTo(deviceId: string): Connection | undefined;
   /** The project's id on that device, when it is there. */
@@ -67,6 +70,7 @@ const OF_SESSIONS = ["thread.changed", "thread.alert", "terminal.changed"] as co
 const MERGED: ReadonlySet<keyof Events> = new Set<keyof Events>([
   ...OF_SESSIONS,
   "terminal.removed",
+  "move.changed",
   "session.changed",
   "session.removed",
   "project.changed",
@@ -407,6 +411,7 @@ export function createHub(local: Connection, dial?: Dial): Hub {
       conn: local,
       deviceOf: () => undefined,
       device: () => undefined,
+      movedTo: () => undefined,
       connectionTo: () => undefined,
       projectOn: () => undefined,
       onlyOn: () => undefined,
@@ -496,6 +501,10 @@ export function createHub(local: Connection, dial?: Dial): Hub {
     return undefined;
   };
 
+  /** A session's move is told by the device it leaves, until this one knows of it itself. */
+  const leavesFrom = (far: Far, move: Move) =>
+    move.arriving === undefined && view().sessions.get(move.session_id)?.from === far.id;
+
   function meet(device: Device): Far {
     const far = createFar(device, dial!, {
       changed: recompute,
@@ -508,6 +517,9 @@ export function createHub(local: Connection, dial?: Dial): Hub {
         if (view().sessions.get(data.session_id)?.from === far.id) speaker.say(event, data);
       });
     far.conn.on("terminal.removed", (data) => speaker.say("terminal.removed", data));
+    far.conn.on("move.changed", (move) => {
+      if (leavesFrom(far, move)) speaker.say("move.changed", move);
+    });
     return far;
   }
 
@@ -537,6 +549,7 @@ export function createHub(local: Connection, dial?: Dial): Hub {
       }),
     );
   onCleanup(local.on("terminal.removed", (data) => speaker.say("terminal.removed", data)));
+  onCleanup(local.on("move.changed", (move) => speaker.say("move.changed", move)));
   let heard = 0;
   onCleanup(
     local.on("devices.changed", ({ devices }) => {
@@ -597,14 +610,43 @@ export function createHub(local: Connection, dial?: Dial): Hub {
     return view().projects.get(projectId)!;
   }
 
+  /** The moves of this device, and those that take a session from another one. */
+  async function listMoves(): Promise<Move[]> {
+    const [here, ...there] = await Promise.all([
+      local.request("move.list", {}),
+      ...[...fars().values()]
+        .filter((far) => far.away() === undefined && far.conn.state() === "open")
+        // One that goes away meanwhile tells of them once it is back.
+        .map((far) => far.conn.request("move.list", {}).then((all) => all.filter((move) => leavesFrom(far, move)), () => [])),
+    ]);
+    const known = new Set(here.map((move) => move.session_id));
+    return [...here, ...there.flat().filter((move) => !known.has(move.session_id))];
+  }
+
+  /** Deletes what is left here of a session that moved, and answers why some of it stays. */
+  async function deleteLeftover(sessionId: string): Promise<string | undefined> {
+    if (!own.lists.sessions.some((s) => s.id === sessionId)) return undefined;
+    try {
+      await local.request("session.delete", { session_id: sessionId });
+      return undefined;
+    } catch (error) {
+      // The window takes the row out once this is answered; what is left here gets it back.
+      setTimeout(() => {
+        const left = view().sessions.get(sessionId);
+        if (left !== undefined) speaker.say("session.changed", left.session);
+      });
+      return `What is left of it on this device stays: ${messageOf(error)}`;
+    }
+  }
+
   async function askFar<M extends keyof Methods>(far: Far, method: M, params: Methods[M]["params"]) {
     try {
       const reply = await far.conn.request(method, params);
-      const { session_id } = params as Params;
-      // What is left here of a session that moved there goes too, unless something would be lost.
-      if (method === "session.delete" && own.lists.sessions.some((s) => s.id === session_id))
-        await local.request("session.delete", { session_id: session_id as string }).catch(() => {});
-      return reply;
+      if (method !== "session.delete") return reply;
+      const deleted = reply as Methods["session.delete"]["result"];
+      const stays = await deleteLeftover((params as Params).session_id as string);
+      if (stays === undefined) return reply;
+      return { ...deleted, folders_stay: [deleted.folders_stay, stays].filter(Boolean).join("\n") } as never;
     } catch (error) {
       // `unavailable` would have the window wait for this device's own core.
       if (error instanceof RpcFailure && error.code === "unavailable") throw new Error(error.message, { cause: error });
@@ -625,6 +667,7 @@ export function createHub(local: Connection, dial?: Dial): Hub {
         await load();
         return [...view().sessions.values()].map(({ session }) => session) as never;
       }
+      if (method === "move.list") return (await listMoves()) as never;
       if (method === "session.reorder") {
         const session_ids = (asked.session_ids as string[]).filter((id) => view().sessions.get(id)?.from === undefined);
         return local.request("session.reorder", { session_ids }) as never;
@@ -645,6 +688,12 @@ export function createHub(local: Connection, dial?: Dial): Hub {
     conn,
     deviceOf: (sessionId) => afar(view().sessions.get(sessionId)?.from),
     device: afar,
+    movedTo(sessionId) {
+      // What is here changes with the view.
+      view();
+      const place = own.lists.sessions.find((s) => s.id === sessionId)?.place;
+      return place?.type === "moved" ? place.device_id : undefined;
+    },
     connectionTo: (deviceId) => fars().get(deviceId)?.conn,
     projectOn,
     onlyOn: (projectId) => afar(view().only.get(projectId)),

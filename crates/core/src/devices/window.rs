@@ -27,17 +27,18 @@ const UPDATE: u16 = 4001;
 /// The most bytes of the reason in a close frame, less the three that a cut character needs.
 const MAX_REASON: usize = 120;
 
-/// Whether another device may ask for it: not what belongs to this one or to the window in front of it.
-fn may_from_afar(method: &str) -> bool {
-    const OWN: [&str; 6] = [
+/// Whether another device may ask for it or hear of it: not what belongs to this one or to the window in front of it.
+fn may_from_afar(name: &str) -> bool {
+    const OWN: [&str; 7] = [
         "core.",
         "browser.",
         "simulator.",
         "mac.",
         "phone.",
         "device.",
+        "devices.",
     ];
-    method != "skill.approve" && !OWN.iter().any(|own| method.starts_with(own))
+    name != "skill.approve" && !OWN.iter().any(|own| name.starts_with(own))
 }
 
 /// Passes frames between a window here and the core of `to` until one of them ends it.

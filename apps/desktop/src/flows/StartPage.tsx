@@ -163,18 +163,23 @@ export function StartPage(props: {
   const reached = createMemo(() => device()?.id);
   const away = createMemo(() => device()?.away);
   createEffect(
+    on(reached, () => {
+      setPicked();
+      setFolder("");
+      setAgreed(false);
+    }),
+  );
+  createEffect(
     on([reached, away], ([id, away]) => {
       setLook();
       setUnanswered();
-      setPicked();
-      setAgreed(false);
       if (id === undefined || away !== undefined) return;
       let left = false;
       onCleanup(() => (left = true));
       props.devices!.look(id).then(
         (found) => {
           if (left) return;
-          setFolder(found.missing?.folder ?? "");
+          setFolder((typed) => typed || (found.missing?.folder ?? ""));
           setLook(found);
         },
         (error: unknown) => !left && setUnanswered(messageOf(error)),

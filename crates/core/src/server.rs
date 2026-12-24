@@ -122,7 +122,8 @@ async fn connection(stream: TcpStream, shared: Arc<Shared>, stop: watch::Receive
     talk(&shared.core, &shared.router, sink, stream, stop, |_| true).await;
 }
 
-/// Answers a client until either side ends it. Methods that are not `allowed` are refused.
+/// Answers a client until either side ends it. Methods that are not `allowed` are refused, and
+/// events that are not are never sent.
 pub(crate) async fn talk<E: std::fmt::Display>(
     core: &Arc<Core>,
     router: &Arc<Router>,
@@ -132,7 +133,7 @@ pub(crate) async fn talk<E: std::fmt::Display>(
     allowed: fn(&str) -> bool,
 ) {
     let (frames, queue) = mpsc::channel(OUTBOUND_QUEUE);
-    let conn = core.events.open(frames);
+    let conn = core.events.open(frames, allowed);
     tracing::debug!(conn = conn.id().0, "connection opened");
     let mut writer = tokio::spawn(write_frames(sink, queue));
     let mut requests = JoinSet::new();

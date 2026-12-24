@@ -136,6 +136,45 @@ describe("a new session", () => {
     expect(called(laptop, "project.own_work")).toHaveLength(asked);
   });
 
+  it("keeps the pick and the folder through a short absence of the laptop", async () => {
+    const { conn } = await startPage({ ownWork: { feresa: work(1) } });
+    await pick("Device", "Laptop");
+    await vi.waitFor(() => expect(chip("Starts from")).not.toBeNull());
+    await pick("Starts from", "This PC: 1 commit");
+    const online = (on: boolean) => ({ ...paired, devices: paired.devices.map((it) => (it.id === LAPTOP ? { ...it, online: on } : it)) });
+    conn.emit("devices.changed", online(false));
+    await vi.waitFor(() => expect(chip("Starts from")).toBeNull());
+    conn.emit("devices.changed", online(true));
+    await vi.waitFor(() => expect(chip("Starts from")?.textContent).toContain("This PC: 1 commit"));
+  });
+
+  it("gives the message back when Feresa closes before the laptop has it", async () => {
+    const { conn, view } = await startPage({ ownWork: { feresa: work(1) } });
+    await pick("Device", "Laptop");
+    await vi.waitFor(() => expect(chip("Starts from")).not.toBeNull());
+    await pick("Starts from", "This PC: 1 commit");
+    send("Do not lose me");
+    await vi.waitFor(() => expect(called(conn, "session.move")).toHaveLength(1));
+    view.unmount();
+    await startPage();
+    await vi.waitFor(() => expect(screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Message" }).value).toBe("Do not lose me"));
+    expect(localStorage.getItem("feresa.unsent")).toBe("{}");
+  });
+
+  it("gives the message back when the laptop goes off with the session", async () => {
+    const { conn } = await startPage({ ownWork: { feresa: work(1) } });
+    await pick("Device", "Laptop");
+    await vi.waitFor(() => expect(chip("Starts from")).not.toBeNull());
+    await pick("Starts from", "This PC: 1 commit");
+    send("Still mine");
+    await vi.waitFor(() => expect(called(conn, "session.move")).toHaveLength(1));
+    const { session_id } = called(conn, "session.move")[0]!.params as { session_id: string };
+    const [made] = (await conn.request("session.list", {})).filter((s) => s.id === session_id) as [Session];
+    conn.emit("devices.changed", { ...paired, devices: paired.devices.map((it) => ({ ...it, online: false })) });
+    conn.emit("session.changed", { ...made, place: { type: "moved", device_id: LAPTOP, device: "Laptop" } });
+    await vi.waitFor(() => expect(screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Message" }).value).toBe("Still mine"));
+  });
+
   it("takes this device's copy along by moving there before its first message", async () => {
     const { conn, laptop } = await startPage({ ownWork: { feresa: work(2, 3) } });
     await pick("Device", "Laptop");

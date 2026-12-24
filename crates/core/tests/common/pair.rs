@@ -211,7 +211,7 @@ impl Client {
         id
     }
 
-    async fn read_frame(&mut self) -> ServerFrame {
+    pub async fn read_frame(&mut self) -> ServerFrame {
         loop {
             let message = tokio::time::timeout(TIMEOUT, self.ws.next())
                 .await

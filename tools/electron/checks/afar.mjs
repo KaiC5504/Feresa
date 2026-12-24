@@ -156,6 +156,18 @@ export default async function check(says) {
     await until("nothing of them to be left here", 20_000, async () => (await pc.core.request("session.list", {})).length === 0);
     says("a project the laptop does not have goes along, and no trace of these sessions stays here");
 
+    const left = (await there()).length - 1;
+    await laptop.core.request("session.update", { session_id: newest.id, title: "Comes here" });
+    await row("Comes here").click({ button: "right" });
+    await page.getByRole("menuitem", { name: "Move here…" }).click();
+    await page.getByRole("dialog").getByRole("button", { name: /^Move/ }).click();
+    const here = await until("the session to come here", 40_000, async () =>
+      (await pc.core.request("session.list", {})).find(({ id, place }) => id === newest.id && place === undefined),
+    );
+    if (git(here.workdir, "rev-parse", "HEAD") !== git(app.project, "rev-parse", "origin/main")) fail("it came with other work");
+    await until("its row without the laptop's name", 10_000, async () => !(await row("Comes here").innerText()).includes("Laptop"));
+    says("a session of the laptop moves here");
+
     await laptop.core.request("core.shutdown", {}).catch(() => {});
     await page.getByText("Laptop is off").first().waitFor({ timeout: 40_000 });
     await row("Fix the login").click();
@@ -164,7 +176,7 @@ export default async function check(says) {
     await picture("off");
     const off = () => app.page.getByRole("option").filter({ hasText: "Laptop is off" }).count();
     const before = await off();
-    if (before !== 5) fail(`${before} of the laptop's 5 sessions are greyed`);
+    if (before !== left) fail(`${before} of the laptop's ${left} sessions are greyed`);
     pc.core.close();
     await quit(app, main);
     app.flags = [];
