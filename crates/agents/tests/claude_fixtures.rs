@@ -1109,6 +1109,40 @@ fn background_tasks_leave_out_housekeeping_and_say_how_they_ended() {
     assert!(replay.state.meta.background_tasks.is_empty());
 }
 
+/// The lines of a real run, cut to what matters: a sub-agent that starts a command in the
+/// background and ends its turn is out of the live set until the command wakes it.
+#[test]
+fn an_agent_waiting_for_its_own_command_still_counts_as_running() {
+    let mut mapper = Mapper::new(&ThreadStart::default(), "t");
+    let mut replay = Replay::default();
+    let live = |tasks: Value, waiting: Value| json!({"type": "system", "subtype": "background_tasks_changed", "tasks": tasks, "waiting_task_ids": waiting});
+    let status = |id: &str, status: &str| json!({"type": "system", "subtype": "task_updated", "task_id": id, "patch": {"status": status}});
+    let agent = json!({"task_id": "a1", "task_type": "local_agent", "subagent_type": "general-purpose", "description": "Wait for the nap"});
+    let nap = json!({"task_id": "b1", "task_type": "local_bash", "description": "Agent nap", "parent_task_id": "a1"});
+    let running = |replay: &Replay| {
+        (
+            replay.state.meta.background_agents,
+            task(replay, "Wait for the nap").ended.map(|e| e.outcome),
+        )
+    };
+    for (line, at_ms) in [
+        (live(json!([agent, nap]), json!([])), 1_000),
+        (status("a1", "completed"), 2_000),
+        (live(json!([nap]), json!(["a1"])), 2_000),
+        (status("b1", "completed"), 20_000),
+        (live(json!([]), json!(["a1"])), 20_000),
+        (live(json!([agent]), json!([])), 20_010),
+    ] {
+        feed(&mut mapper, &mut replay, line, at_ms);
+        assert_eq!(running(&replay), (1, None), "at {at_ms}");
+    }
+    assert_eq!(task(&replay, "Wait for the nap").started_ms, 1_000);
+
+    feed(&mut mapper, &mut replay, status("a1", "completed"), 21_000);
+    feed(&mut mapper, &mut replay, live(json!([]), json!([])), 21_000);
+    assert_eq!(running(&replay), (0, Some(TaskOutcome::Done)));
+}
+
 /// Claude Code wakes by itself when something in the background reports, and sends no
 /// `command_lifecycle` for the turn it then takes.
 #[test]

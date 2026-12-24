@@ -1523,7 +1523,7 @@ impl Mapper {
             }
             System::BackgroundTasks(line) => {
                 self.tasks
-                    .live(&mut self.meta.background_tasks, line.tasks, at_ms);
+                    .live(&mut self.meta.background_tasks, line, at_ms);
             }
             System::CompactBoundary(raw) => {
                 let number = |name: &str| {

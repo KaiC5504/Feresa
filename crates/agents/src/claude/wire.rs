@@ -443,6 +443,9 @@ pub struct TaskPatch {
 pub struct BackgroundTasksLine {
     #[serde(default, deserialize_with = "lenient")]
     pub tasks: Vec<LiveTask>,
+    /// Sub-agents not in `tasks` that start again once a background command of their own ends.
+    #[serde(default, deserialize_with = "lenient")]
+    pub waiting_task_ids: Vec<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]
