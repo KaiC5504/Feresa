@@ -28,11 +28,7 @@ pub(super) fn about(
         model: meta.model.clone(),
         effort: meta.effort.clone(),
         mode: meta.mode.clone(),
-        models: meta
-            .models
-            .iter()
-            .map(|model| model_of(model, meta))
-            .collect(),
+        models: models(meta),
         modes: choices(&meta.modes),
         context: meta.context.as_ref().map(|context| phone::ContextUse {
             used: context.used_tokens,
@@ -97,6 +93,11 @@ fn task(task: &BackgroundTask) -> Option<phone::RunningTask> {
     })
 }
 
+pub(super) fn models(meta: &ThreadMeta) -> Vec<phone::ModelChoice> {
+    let models = meta.models.iter();
+    models.map(|model| model_of(model, meta)).collect()
+}
+
 fn model_of(model: &Choice, meta: &ThreadMeta) -> phone::ModelChoice {
     let known = meta.model_efforts.iter().find(|of| of.model == model.id);
     let efforts = match known {
@@ -111,7 +112,7 @@ fn model_of(model: &Choice, meta: &ThreadMeta) -> phone::ModelChoice {
     }
 }
 
-fn choices(all: &[Choice]) -> Vec<phone::Choice> {
+pub(super) fn choices(all: &[Choice]) -> Vec<phone::Choice> {
     all.iter()
         .map(|choice| phone::Choice {
             id: choice.id.clone(),

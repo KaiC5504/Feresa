@@ -35,7 +35,7 @@ struct ChatScreen: View {
                         RowView(row: row, thread: thread).equatable().onAppear { drawn.rows += 1 }
                     }
                     if page.about?.canRetry == true { RetryButton(thread: thread) }
-                    ForEach(model.waiting[thread] ?? [], id: \.sendId) { WaitingRow(message: $0, thread: thread) }
+                    ForEach(model.waiting[thread] ?? [], id: \.sendId) { WaitingRow(message: $0) }
                     if page.mark == .running {
                         HStack(spacing: 10) {
                             StatusMark(kind: .running)

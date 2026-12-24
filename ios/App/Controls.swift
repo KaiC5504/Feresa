@@ -113,7 +113,7 @@ struct SurfaceButton: ButtonStyle {
     }
 }
 
-private struct Squash: ViewModifier {
+struct Squash: ViewModifier {
     let pressed: Bool
     var to: CGFloat = 0.95
     @Environment(\.accessibilityReduceMotion) private var still

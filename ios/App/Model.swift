@@ -9,11 +9,12 @@ enum Page: Hashable {
     /// A question or a plan on a page of its own.
     case ask(thread: String, item: String)
     case settings
+    case newSession
 
     func isAbout(_ thread: String) -> Bool {
         switch self {
         case .chat(let shown), .ask(let shown, _): shown == thread
-        case .settings: false
+        case .settings, .newSession: false
         }
     }
 
@@ -23,6 +24,7 @@ enum Page: Hashable {
         case .chat(let thread): "chat \(thread)"
         case .ask(let thread, let item): "ask \(item) of \(thread)"
         case .settings: "settings"
+        case .newSession: "new session"
         }
     }
 }
@@ -30,7 +32,7 @@ enum Page: Hashable {
 @Observable final class Model {
     static let shared = Model()
 
-    private(set) var home = HomeView(sessions: [], link: .unpaired, pcName: "", seenMs: nil, current: false)
+    private(set) var home = HomeView(sessions: [], link: .unpaired, pcName: "", seenMs: nil, current: false, waiting: [])
     private(set) var paired = false
     private(set) var chats: [String: ChatPage] = [:]
     /// Answers on their way, by item.
@@ -42,7 +44,10 @@ enum Page: Hashable {
     /// Picked and typed but not sent yet, by item, so that leaving the page loses nothing.
     var drafts: [String: Draft] = [:]
     /// Written but not sent yet, by chat.
-    var written: [String: Written] = [:]
+    var written: [String: Written] = Written.saved() { didSet { Written.save(written) } }
+    var startDraft = StartDraft.saved() { didSet { startDraft.save() } }
+    /// What a new session can start with, as the PC last said.
+    var startOptions: StartOptions?
     /// The owner's messages a chat's page does not show yet, oldest first.
     var waiting: [String: [WaitingMessage]] = [:]
     /// Why the last thing asked of a chat did not work.
@@ -168,6 +173,8 @@ enum Page: Hashable {
         refusals = [:]
         drafts = [:]
         written = [:]
+        startDraft = StartDraft()
+        startOptions = nil
         waiting = [:]
         chatTrouble = [:]
         shownPicture = nil
@@ -347,8 +354,13 @@ enum Page: Hashable {
 
     // MARK: What the library says
 
+    /// Rows that move while another page covers Home would lie over each other when it goes.
+    private var homeMoves: Animation? { path.isEmpty ? .glide : nil }
+
     fileprivate func homeChanged(_ new: HomeView) {
-        withAnimation(.glide) { home = new }
+        withAnimation(homeMoves) { home = new }
+        // Which of them can still be changed goes with the link.
+        for thread in waiting.keys where shows(thread) { readWaiting(thread) }
         readUnsent()
         Log.shared.takeFromExtensions()
         cards.homeChanged()
@@ -367,7 +379,7 @@ enum Page: Hashable {
     }
 
     fileprivate func linkChanged(_ link: LinkState) {
-        withAnimation(.glide) { home.link = link }
+        withAnimation(homeMoves) { home.link = link }
         if link == .unpaired, paired { forget() }
     }
 
@@ -381,7 +393,11 @@ enum Page: Hashable {
 
     fileprivate func messageRefused(_ thread: String, _ error: PhoneError) {
         readWaiting(thread)
-        if error == .NotFound {
+        if let start = waiting[thread]?.first(where: { $0.starts && $0.refused != nil }) {
+            let why = start.refused ?? error.localizedDescription
+            if inFront, path.last?.isAbout(thread) == true { return takeBack(start, in: thread) }
+            Task { await note("Your PC could not start the session", why, thread: thread, item: thread) }
+        } else if error == .NotFound {
             // With its chat gone, there is nowhere else to read it.
             for message in waiting[thread] ?? [] where message.refused != nil {
                 discard(message, in: thread)

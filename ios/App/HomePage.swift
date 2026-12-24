@@ -8,11 +8,13 @@ struct HomePage: View {
     /// The sections whose titles have scrolled up to the bar.
     @State private var passed: Set<String> = []
     private static let quietShown = 8
+    private static let counted = ["Waiting to send", "Working"]
 
     private enum Entry: Identifiable {
         case title(String, count: Int)
         case project(String)
         case session(HomeSession)
+        case waiting(WaitingMessage)
         case fold(hidden: Int)
 
         var id: String {
@@ -20,6 +22,7 @@ struct HomePage: View {
             case .title(let text, _): "title " + text
             case .project(let name): "project " + name
             case .session(let session): session.sessionId
+            case .waiting(let message): "waiting " + message.sendId
             case .fold: "fold"
             }
         }
@@ -29,7 +32,9 @@ struct HomePage: View {
         let groups: [(FeresaLink.Group, String)] = [
             (.needsYou, "Needs you"), (.working, "Working"), (.unread, "Since you last looked"), (.quiet, "Quiet"),
         ]
-        return groups.flatMap { group, title -> [Entry] in
+        let waiting = model.home.waiting
+        let left = waiting.isEmpty ? [] : [.title("Waiting to send", count: waiting.count)] + waiting.map(Entry.waiting)
+        return left + groups.flatMap { group, title -> [Entry] in
             let sessions = model.home.sessions.filter { $0.group == group }
             if sessions.isEmpty { return [] }
             let rows = group == .quiet ? quiet(sessions) : sessions.map(Entry.session)
@@ -81,7 +86,7 @@ struct HomePage: View {
     }
 
     private func count(_ title: String, in entries: [Entry]) -> Int {
-        for case .title(title, let count) in entries where title == "Working" { return count }
+        for case .title(title, let count) in entries where Self.counted.contains(title) { return count }
         return 0
     }
 
@@ -93,7 +98,7 @@ struct HomePage: View {
                 ForEach(entries) { entry in
                     switch entry {
                     case .title(let text, let count):
-                        SectionTitle(text: text, count: text == "Working" ? count : 0)
+                        SectionTitle(text: text, count: Self.counted.contains(text) ? count : 0)
                             .visualEffect { title, place in
                                 title.opacity((place.frame(in: .named("list")).minY - 18) / 22)
                             }
@@ -111,6 +116,9 @@ struct HomePage: View {
                             withAnimation(.glide) { allQuiet.toggle() }
                         }
                         .buttonStyle(QuietButton())
+                    case .waiting(let message):
+                        WaitingEntry(message: message)
+                            .transition(.scale(scale: 0.9).combined(with: .opacity))
                     case .session(let session):
                         SessionEntry(session: session)
                             .transition(.scale(scale: 0.9).combined(with: .opacity))
@@ -128,6 +136,9 @@ struct HomePage: View {
             Fin().fill(.white).frame(width: 28, height: 28)
             Text("Feresa").type(24, .semibold).tracking(-0.5)
             Spacer()
+            Button("New session", systemImage: "plus") { model.path.append(.newSession) }
+                .labelStyle(.iconOnly)
+                .buttonStyle(RoundButton())
             Button("Settings", systemImage: "slider.horizontal.3") { model.path.append(.settings) }
                 .labelStyle(.iconOnly)
                 .buttonStyle(RoundButton())
@@ -141,7 +152,7 @@ struct HomePage: View {
             Text(model.home.seenMs == nil && !model.away ? "Connecting to your PC…" : "Nothing here yet")
                 .type(20, .semibold)
             if model.home.seenMs != nil {
-                Text("Sessions you start on your PC show up here.").foregroundStyle(Color.text2)
+                Text("Start a session with the plus above, or on your PC.").foregroundStyle(Color.text2)
             }
         }
         .multilineTextAlignment(.center)
@@ -220,7 +231,7 @@ private struct AwayCard: View {
                     Text(lastSeen(seen)).type(14).foregroundStyle(Color.text3)
                 }
             }
-            Text("It may be asleep, off or without internet. This is how things were when it was last seen.")
+            Text("It may be asleep, off or without internet. Messages you send now go out when it is back.")
                 .type(15.5)
                 .foregroundStyle(Color.text2)
         }
@@ -233,6 +244,46 @@ private struct AwayCard: View {
         let at = Date(timeIntervalSince1970: Double(ms) / 1000)
         return Calendar.current.isDateInToday(at)
             ? at.formatted(date: .omitted, time: .shortened) : at.formatted(.dateTime.day().month())
+    }
+}
+
+/// A message that is not with the PC yet.
+private struct WaitingEntry: View {
+    let message: WaitingMessage
+    @Environment(Model.self) private var model
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Button { model.path.append(.chat(thread: message.threadId)) } label: {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(alignment: .firstTextBaseline, spacing: 11) {
+                        Text(message.title.isEmpty ? "Chat" : message.title).type(17, .semibold).lineLimit(1)
+                        Spacer(minLength: 0)
+                        Text(message.project).type(14).foregroundStyle(Color.text3).lineLimit(1)
+                    }
+                    if !message.text.isEmpty {
+                        Text(message.text).type(15.5).foregroundStyle(Color.text2).lineLimit(3)
+                            .multilineTextAlignment(.leading)
+                    }
+                    if message.pictures > 0 {
+                        Label(message.pictures == 1 ? "1 picture" : "\(message.pictures) pictures", systemImage: "photo")
+                            .type(14).foregroundStyle(Color.text3)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .buttonStyle(SurfaceButton())
+            HStack(alignment: .firstTextBaseline, spacing: 12) {
+                WaitingWords(message: message).type(14).foregroundStyle(Color.text3)
+                Spacer(minLength: 0)
+                if message.canChange { WaitingButtons(message: message) }
+            }
+            .padding(.top, 8)
+            .padding(.bottom, message.canChange ? -6 : 0)
+        }
+        .padding(16)
+        .surface()
+        .padding(.init(top: 8, leading: 16, bottom: 0, trailing: 16))
     }
 }
 

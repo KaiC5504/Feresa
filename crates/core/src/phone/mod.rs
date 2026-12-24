@@ -8,6 +8,7 @@ mod chat;
 mod home;
 mod link;
 mod log;
+mod once;
 mod out;
 mod pages;
 mod pairing;
@@ -15,6 +16,7 @@ mod pulls;
 mod push;
 mod rows;
 mod secrets;
+mod starts;
 mod talk;
 mod tell;
 #[cfg(test)]
@@ -100,7 +102,9 @@ pub(crate) struct Phones {
     awake: StayAwake,
     home: watch::Sender<Home>,
     push_to: watch::Sender<Arc<PushTo>>,
-    answering: answers::Answering,
+    doing: once::Doing,
+    /// Read while a session is made for a phone, which leaves a worktree nobody knows of when cut off.
+    making: tokio::sync::RwLock<()>,
     telling: tell::Telling,
     logs: log::Logs,
     /// Stands in for Apple's push service.
@@ -178,7 +182,8 @@ impl Phones {
             awake: StayAwake::default(),
             home: watch::Sender::new(None),
             push_to: watch::Sender::default(),
-            answering: answers::Answering::default(),
+            doing: once::Doing::default(),
+            making: tokio::sync::RwLock::default(),
             telling: tell::Telling::default(),
             logs: log::Logs::default(),
             apple_base,
@@ -245,13 +250,15 @@ impl Phones {
             if late {
                 phones.announce(&opening).await;
             }
+            tell::wake(&opening).await;
         });
         self.telling.start(core);
         self.spawn(log::clear_old(core.clone()));
     }
 
-    /// Lets every phone go, within about three seconds. No request of theirs reaches a chat after it.
-    pub(crate) async fn stop(&self) {
+    /// Lets every phone go, within about three seconds, and `making` more when a session
+    /// is being made for one. No request of theirs reaches a chat after it.
+    pub(crate) async fn stop(&self, making: Duration) {
         let tasks = lock(&self.tasks).take();
         for conn in self
             .lock()
@@ -263,6 +270,12 @@ impl Phones {
         }
         tokio::join!(self.telling.stop(), async {
             if let Some(mut tasks) = tasks {
+                if tokio::time::timeout(making, self.making.write())
+                    .await
+                    .is_err()
+                {
+                    tracing::warn!("a session for a phone was not made in time; cutting it off");
+                }
                 tasks.shutdown().await;
             }
         });

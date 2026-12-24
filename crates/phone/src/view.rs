@@ -1,6 +1,6 @@
 use std::fmt;
 
-use feresa_phone_protocol::{Answer, ChatPage, HomeSession};
+use feresa_phone_protocol::{Answer, ChatPage, HomeSession, IssueLink};
 
 /// What Swift is told. Calls come one at a time, off the main thread, and never while a call
 /// into `Phone` holds anything, so a listener may call back.
@@ -28,17 +28,41 @@ pub struct NewPicture {
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct WaitingMessage {
     pub send_id: String,
+    pub thread_id: String,
+    /// The chat's, as it was when the message was written.
+    pub title: String,
+    pub project: String,
     pub text: String,
     pub pictures: u32,
+    pub at_ms: i64,
+    /// It makes the session it goes to.
+    pub starts: bool,
+    /// It can be taken back, as the PC surely does not have it.
+    pub can_change: bool,
     /// Why the PC would not take it; it is not sent again by itself.
     pub refused: Option<String>,
 }
 
-/// A refused message, to be changed and sent again.
+/// What a new session is to run on.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct SessionPicks {
+    pub project_id: String,
+    /// Its name, to show while the PC is away.
+    pub project: String,
+    pub worktree: bool,
+    pub issue: Option<IssueLink>,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub mode: Option<String>,
+}
+
+/// A message the PC does not have, to be changed and sent again.
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct TakenBack {
     pub text: String,
     pub pictures: Vec<NewPicture>,
+    /// Of one that was to start a session.
+    pub picks: Option<SessionPicks>,
 }
 
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
@@ -51,6 +75,8 @@ pub struct HomeView {
     pub seen_ms: Option<i64>,
     /// The PC tells of every change, so this is how things are now.
     pub current: bool,
+    /// Messages of every chat the PC does not have, oldest first.
+    pub waiting: Vec<WaitingMessage>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]

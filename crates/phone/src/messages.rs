@@ -1,21 +1,25 @@
-//! Messages on their way to the PC, one at a time and in the order they were written. Each goes
-//! again on every connection, with the same id, until the PC has it.
+//! Messages on their way to the PC, in the order they were written, and the sessions some of them
+//! start. Each goes again on every connection, with the same id, until the PC has it.
 
 use std::sync::Arc;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
-use feresa_phone_protocol::{LogLevel, PICTURE_PART, Reply, Request, SentPicture};
+use feresa_phone_protocol::{
+    ChatPage, LogLevel, Mark, NewSession, PICTURE_PART, Reply, Request, SentPicture,
+};
 use serde::{Deserialize, Serialize};
 use tokio::sync::oneshot;
 use tokio::time::Instant;
 
 use crate::link::{Link, What};
 use crate::state::{Due, KEPT_FOR_MS, State, Tell, tell};
-use crate::{NewPicture, PhoneError, TakenBack, WaitingMessage};
+use crate::{NewPicture, PhoneError, SessionPicks, TakenBack, WaitingMessage};
 
 /// How often a PC that says "soon" is asked again.
 const TRIES: u32 = 20;
+/// What a chat is called until the PC has named it.
+pub const NEW_SESSION: &str = "New session";
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SavedMessage {
@@ -25,9 +29,25 @@ pub struct SavedMessage {
     #[serde(default)]
     pub pictures: Vec<SentPicture>,
     pub at_ms: i64,
+    /// What its chat was called when it was written.
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub project: String,
+    /// Since when the PC may have it, so that only the PC can say what came of it.
+    #[serde(default = "long_ago")]
+    pub tried_ms: Option<i64>,
+    /// The session it starts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start: Option<NewSession>,
     /// Why the PC would not take it. It then waits for the owner.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refused: Option<String>,
+}
+
+/// Messages kept before `tried_ms` was may all have been sent, as soon as they were written.
+fn long_ago() -> Option<i64> {
+    Some(0)
 }
 
 pub struct Outgoing {
@@ -64,6 +84,16 @@ impl Outgoing {
         !self.taken && self.saved.refused.is_none()
     }
 
+    /// Its session is being made, which can take the PC a while.
+    fn is_starting(&self) -> bool {
+        self.saved.start.is_some() && self.due == Due::Sent && self.is_all_there()
+    }
+
+    /// The PC has its pictures, so what goes next is the message itself.
+    fn is_all_there(&self) -> bool {
+        self.at.0 >= self.pictures.len()
+    }
+
     fn start_over(&mut self, due: Due) {
         self.due = due;
         self.at = (0, 0);
@@ -80,12 +110,30 @@ impl Outgoing {
                     data: BASE64.encode(&bytes[at..end]),
                 }
             }
-            None => Request::Send {
-                send_id: self.saved.send_id.clone(),
-                thread_id: self.saved.thread_id.clone(),
-                text: self.saved.text.clone(),
-                pictures: self.saved.pictures.clone(),
-            },
+            None => {
+                let SavedMessage {
+                    send_id,
+                    thread_id,
+                    text,
+                    pictures,
+                    start,
+                    ..
+                } = self.saved.clone();
+                match start {
+                    Some(session) => Request::Start {
+                        send_id,
+                        session: Box::new(session),
+                        text,
+                        pictures,
+                    },
+                    None => Request::Send {
+                        send_id,
+                        thread_id,
+                        text,
+                        pictures,
+                    },
+                }
+            }
         }
     }
 
@@ -126,26 +174,96 @@ impl State {
         self.messages
             .iter()
             .filter(|message| message.saved.thread_id == thread_id)
-            .map(|message| WaitingMessage {
-                send_id: message.saved.send_id.clone(),
-                text: message.saved.text.clone(),
-                pictures: message.saved.pictures.len() as u32,
-                refused: message.saved.refused.clone(),
-            })
+            .map(|message| self.waiting(message))
             .collect()
     }
 
-    /// Only one the PC refused: another may be there already.
-    pub fn take_back(&mut self, send_id: &str) -> Option<TakenBack> {
-        let refused = |message: &Outgoing| {
-            message.saved.send_id == send_id && message.saved.refused.is_some()
+    /// Every chat's messages the PC does not have, oldest first.
+    pub fn all_waiting(&self) -> Vec<WaitingMessage> {
+        let kept = self.messages.iter().filter(|message| !message.taken);
+        kept.map(|message| self.waiting(message)).collect()
+    }
+
+    fn waiting(&self, message: &Outgoing) -> WaitingMessage {
+        let saved = message.saved.clone();
+        WaitingMessage {
+            send_id: saved.send_id,
+            thread_id: saved.thread_id,
+            title: saved.title,
+            project: saved.project,
+            text: saved.text,
+            pictures: saved.pictures.len() as u32,
+            at_ms: saved.at_ms,
+            starts: saved.start.is_some(),
+            can_change: self.can_change(message),
+            refused: saved.refused,
+        }
+    }
+
+    /// The PC refused it or was never given any of it; another may be there already.
+    fn can_change(&self, message: &Outgoing) -> bool {
+        let untouched = message.at == (0, 0) && message.due != Due::Sent;
+        message.saved.refused.is_some()
+            || (message.saved.tried_ms.is_none() && (untouched || self.link.is_none()))
+    }
+
+    pub fn anything_waits(&self) -> bool {
+        self.messages.iter().any(Outgoing::waits)
+    }
+
+    /// The message that starts this chat, while the PC does not have it.
+    fn start_of(&self, thread_id: &str) -> Option<&SavedMessage> {
+        let mut kept = self.messages.iter().filter(|message| !message.taken);
+        let of_it = |message: &&Outgoing| {
+            message.saved.start.is_some() && message.saved.thread_id == thread_id
         };
-        let at = self.messages.iter().position(refused)?;
+        kept.find(of_it).map(|message| &message.saved)
+    }
+
+    /// The PC cannot know this chat yet.
+    pub fn is_to_start(&self, thread_id: &str) -> bool {
+        self.start_of(thread_id).is_some()
+    }
+
+    /// An empty page for a chat the PC has not made yet.
+    pub fn page_to_start(&self, thread_id: &str) -> Option<ChatPage> {
+        let saved = self.start_of(thread_id)?;
+        let session = saved.start.as_ref()?;
+        Some(ChatPage {
+            thread_id: thread_id.to_owned(),
+            session_id: session.session_id.clone(),
+            title: saved.title.clone(),
+            project: saved.project.clone(),
+            mark: Mark::Idle,
+            first_item: 0,
+            rows: Vec::new(),
+            about: None,
+        })
+    }
+
+    pub fn take_back(&mut self, send_id: &str) -> Option<TakenBack> {
+        let of_it = |message: &Outgoing| message.saved.send_id == send_id;
+        let at = self.messages.iter().position(of_it)?;
+        if !self.can_change(&self.messages[at]) {
+            return None;
+        }
         let message = self.messages.remove(at);
         self.messages_changed(&message.saved.thread_id);
+        self.send_due();
+        let project = message.saved.project;
+        let picks = message.saved.start.map(|session| SessionPicks {
+            project_id: session.project_id,
+            project,
+            worktree: session.worktree,
+            issue: session.issue,
+            model: session.model,
+            effort: session.effort,
+            mode: session.mode,
+        });
         let pictures = message.saved.pictures.into_iter().zip(message.pictures);
         Some(TakenBack {
             text: message.saved.text,
+            picks,
             pictures: pictures
                 .map(|(sent, bytes)| NewPicture {
                     media_type: sent.media_type,
@@ -157,36 +275,61 @@ impl State {
 
     /// A new connection: nothing the last one was sent counts but a whole message.
     pub fn start_messages(&mut self, now_ms: i64) {
+        self.linked_ms = now_ms;
         let mut old = Vec::new();
         for message in self.messages.iter_mut().filter(|message| message.waits()) {
             message.start_over(Due::Now);
             message.tries = 0;
-            if message.waiters.iter().all(oneshot::Sender::is_closed)
-                && now_ms - message.saved.at_ms >= KEPT_FOR_MS
+            let saved = &message.saved;
+            let is_old = |tried_ms: i64| now_ms - tried_ms.max(saved.at_ms) >= KEPT_FOR_MS;
+            if saved.tried_ms.is_some_and(is_old)
+                && message.waiters.iter().all(oneshot::Sender::is_closed)
             {
                 old.push(message.saved.send_id.clone());
             }
         }
         for send_id in old {
             let why =
-                "It waited for more than a day, and your PC never said that it has it.".into();
+                "It was sent more than a day ago, and your PC never said that it has it.".into();
             self.refuse_message(&send_id, PhoneError::Failed { message: why });
         }
     }
 
     pub fn messages_due(&self) -> Option<Due> {
-        let next = self.messages.iter().find(|message| message.waits())?;
-        Some(next.due)
+        Some(self.messages[self.next_message()?].due)
+    }
+
+    /// One at a time, but a session being made holds up only its own chat.
+    fn next_message(&self) -> Option<usize> {
+        let mut starting = Vec::new();
+        self.messages.iter().position(|message| {
+            let thread_id = message.saved.thread_id.as_str();
+            if !message.waits() || starting.contains(&thread_id) {
+                return false;
+            }
+            if message.is_starting() {
+                starting.push(thread_id);
+                return false;
+            }
+            true
+        })
     }
 
     pub fn send_messages(&mut self, link: &Link) {
-        let Some(next) = self.messages.iter_mut().find(|message| message.waits()) else {
-            return;
-        };
-        if next.due.is_ready(Instant::now()) {
+        while let Some(at) = self.next_message() {
+            let next = &mut self.messages[at];
+            if !next.due.is_ready(Instant::now()) {
+                return;
+            }
             next.due = Due::Sent;
             let what = What::Message(next.saved.send_id.clone());
-            link.ask(next.next_request(), what);
+            let request = next.next_request();
+            if next.is_all_there() && next.saved.tried_ms.is_none() {
+                next.saved.tried_ms = Some(self.linked_ms);
+                let thread_id = next.saved.thread_id.clone();
+                self.messages_changed(&thread_id);
+            }
+            link.ask(request, what);
         }
     }
 
@@ -268,6 +411,7 @@ impl State {
             tell(message.waiters, &Ok(()));
         }
         self.unsaved.messages = true;
+        self.news.home = true;
         // The page can show one before its reply is here, and the next waited for it.
         self.send_due();
     }
@@ -275,6 +419,7 @@ impl State {
     fn messages_changed(&mut self, thread_id: &str) {
         self.unsaved.messages = true;
         self.unsaved.urgent = true;
+        self.news.home = true;
         self.news.chat(thread_id);
     }
 

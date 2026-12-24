@@ -13,9 +13,10 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use feresa_phone::{HomeView, LinkState, Listener, Phone, PhoneError, Surroundings, new_key};
 use feresa_phone_protocol::{
     Answer, Answered, AppInfo, AppleService, Ask, AskKind, AskState, CLOSE_NOT_PAIRED, ChatPage,
-    Event, Failure, Group, HomeSession, LogLine, Mark, PAIR_ALPN, PHONE_ALPN, PICTURE_PART,
-    PairCode, PairReply, PairRequest, PcFrame, Reply, Request, RequestFrame, Row, RowBody,
-    SentPicture, VERSION, body_length, decode, encode,
+    Event, Failure, Group, HomeSession, LogLine, Mark, NewSession, OpenIssue, PAIR_ALPN,
+    PHONE_ALPN, PICTURE_PART, PairCode, PairReply, PairRequest, PcFrame, Reply, Request,
+    RequestFrame, Row, RowBody, SentPicture, StartOptions, StartProject, VERSION, body_length,
+    decode, encode,
 };
 use iroh::endpoint::{Connection, RecvStream, SendStream, VarInt, presets};
 use iroh::{Endpoint, EndpointId, RelayMode, SecretKey};
@@ -50,6 +51,10 @@ pub struct Said {
     /// Each message once, by its id, with its pictures.
     pub messages: Vec<(String, String, Vec<Vec<u8>>)>,
     pub on_send: OnAnswer,
+    /// Each session once, by the id of its first message, with the message's text.
+    pub starts: Vec<(String, NewSession, String)>,
+    /// Leaves a session being made without a reply.
+    pub makes_slowly: bool,
     /// The connection breaks at the next `Stop`.
     pub breaks_on_stop: bool,
     /// What `Picture` gives.
@@ -93,6 +98,8 @@ impl Pc {
             parts: HashMap::new(),
             messages: Vec::new(),
             on_send: OnAnswer::Confirm,
+            starts: Vec::new(),
+            makes_slowly: false,
             breaks_on_stop: false,
             picture: Vec::new(),
             lets_go: true,
@@ -357,6 +364,41 @@ impl Pc {
                 }
                 Reply::Sent {}
             }
+            Request::Start { .. } if said.makes_slowly => return None,
+            Request::Start {
+                send_id,
+                session,
+                text,
+                ..
+            } => {
+                if said.on_send == OnAnswer::Refuse {
+                    return Some(Reply::Failed {
+                        code: Failure::Unsupported,
+                        message: String::new(),
+                    });
+                }
+                if said.starts.iter().all(|(id, ..)| *id != send_id) {
+                    let row = you(&send_id, &text);
+                    said.chats.insert(session.thread_id.clone(), vec![row]);
+                    said.starts.push((send_id, *session, text));
+                }
+                if said.on_send == OnAnswer::DecideThenBreak {
+                    said.on_send = OnAnswer::Confirm;
+                    return Some(failed(Failure::Other));
+                }
+                Reply::Sent {}
+            }
+            Request::StartOptions {} => Reply::StartOptions(start_options()),
+            Request::Issues { query, .. } => Reply::Issues {
+                issues: vec![OpenIssue {
+                    number: 7,
+                    title: query,
+                    url: "https://example.com/7".into(),
+                    labels: Vec::new(),
+                    has_session: false,
+                    message: "Work on issue #7".into(),
+                }],
+            },
             Request::Picture { at, .. } => {
                 let (at, size) = (at as usize, said.picture.len());
                 Reply::Picture {
@@ -379,6 +421,35 @@ impl Pc {
             | Request::SetPush { .. }
             | Request::Unpair {} => Reply::Done {},
         })
+    }
+}
+
+pub fn start_options() -> StartOptions {
+    StartOptions {
+        projects: vec![StartProject {
+            id: "project".into(),
+            name: "Feresa".into(),
+            is_git: true,
+            has_issues: true,
+        }],
+        mode: Some("auto".into()),
+        ..StartOptions::default()
+    }
+}
+
+/// The owner's message as the page shows it.
+pub fn you(send_id: &str, text: &str) -> Row {
+    Row {
+        id: send_id.into(),
+        at_ms: 0,
+        title: text.into(),
+        body: RowBody::You {
+            text: text.into(),
+            pictures: 0,
+            picture_ids: Vec::new(),
+            files: Vec::new(),
+            queued: false,
+        },
     }
 }
 

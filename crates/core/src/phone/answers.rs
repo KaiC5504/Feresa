@@ -1,8 +1,7 @@
 //! An answer from a phone, given through the window's own handlers. Those only say it is on its
 //! way, so what it came to is read from the item itself.
 
-use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 use feresa_phone_protocol::{Answer, Answered, AskState, Failure, Reply};
@@ -10,13 +9,12 @@ use feresa_protocol::{
     ApprovalAnswer, ApprovalAnswerParams, Decision, ErrorCode, Item, ItemBody, ItemId, PlanAnswer,
     PlanAnswerParams, QuestionAnswer, QuestionAnswerParams, RpcError, ThreadEvent, ThreadId,
 };
-use futures_util::FutureExt;
-use futures_util::future::{BoxFuture, Shared};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::mpsc;
 use tokio::time::Instant;
 use tokio_tungstenite::tungstenite::Message;
 
-use super::{Client, Heard, lock, rows, store};
+use super::once::once;
+use super::{Client, Heard, rows, store};
 use crate::Core;
 use crate::events::OUTBOUND_QUEUE;
 use crate::router::not_found;
@@ -25,9 +23,6 @@ use crate::threads::{Command, Wanted};
 
 /// How long the change that made an answer too late may still be on its way here.
 const LATE_WAIT: Duration = Duration::from_secs(1);
-
-/// Answers being given, so one that arrives again meanwhile waits along with the first.
-pub(super) type Answering = Mutex<HashMap<String, Shared<BoxFuture<'static, Reply>>>>;
 
 pub(super) struct Given {
     pub answer_id: String,
@@ -43,7 +38,13 @@ pub(super) fn give(
     phone: &str,
     given: Given,
 ) -> impl Future<Output = Reply> + Send + use<> {
-    let replied = begin(core, phone, given);
+    let key = format!("{phone}/{}", given.answer_id);
+    let (giving, mine) = (core.clone(), key.clone());
+    let replied = once(
+        core,
+        key,
+        async move { decide(&giving, &mine, given).await },
+    );
     let wait = core.config.phone_waits.answer;
     async move {
         let replied = tokio::time::timeout(wait, replied).await;
@@ -52,35 +53,13 @@ pub(super) fn give(
 }
 
 /// What the answer comes to, however long the agent leaves it.
-fn begin(core: &Arc<Core>, phone: &str, given: Given) -> Shared<BoxFuture<'static, Reply>> {
-    let key = format!("{phone}/{}", given.answer_id);
-    let mut answering = lock(&core.phones.answering);
-    if let Some(first) = answering.get(&key) {
-        return first.clone();
-    }
-    let (reply, replied) = oneshot::channel();
-    let giving = core.clone();
-    let mine = key.clone();
-    let started = core.phones.spawn(async move {
-        let result = decide(&giving, &mine, given).await;
-        lock(&giving.phones.answering).remove(&mine);
-        let _ = reply.send(result);
-    });
-    let replied = async move {
-        replied
-            .await
-            .unwrap_or_else(|_| failed(Failure::Unavailable, "Feresa is stopping."))
-    };
-    let replied = replied.boxed().shared();
-    if started.is_some() {
-        answering.insert(key, replied.clone());
-    }
-    replied
-}
-
 async fn decide(core: &Arc<Core>, key: &str, given: Given) -> Reply {
     let id = key.to_owned();
-    let earlier = match core.store.call(move |db| store::sent(db, &id)).await {
+    let earlier = match core
+        .store
+        .call(move |db| store::sent::<Answered>(db, &id))
+        .await
+    {
         Ok(earlier) => earlier,
         Err(err) => {
             tracing::error!("reading a phone's kept answer failed: {err:#}");

@@ -9,16 +9,15 @@ struct MessageBox: View {
     let about: About?
     @Environment(Model.self) private var model
     @State private var picking = false
-    @State private var picked: [PhotosPickerItem] = []
     @State private var loading = 0
     @State private var stopping = false
     @FocusState private var writing: Bool
 
-    private static let mostPhotos = 10
     /// The room a round button takes, with the space around it.
     private static let side: CGFloat = 56
     private var written: Written { model.written[thread] ?? Written() }
-    private var room: Int { Self.mostPhotos - written.photos.count - loading }
+    /// The PC does not have this chat before the message that starts it.
+    private var starting: Bool { model.waiting[thread]?.contains(where: \.starts) ?? false }
 
     private var canStop: Bool { about?.canStop ?? false }
     private var tall: Bool { writing || !written.isEmpty || loading > 0 }
@@ -29,7 +28,7 @@ struct MessageBox: View {
                 Text(trouble).type(14.5).foregroundStyle(Color.failed).padding(.horizontal, 8)
             }
             VStack(spacing: 0) {
-                if !written.photos.isEmpty || loading > 0 { photos }
+                if !written.photos.isEmpty || loading > 0 { PhotoStrip(key: thread, loading: loading) }
                 // The same field in both shapes: a new one would lose the keyboard.
                 TextField("Message", text: text, prompt: Text("Message").foregroundStyle(Color.text3), axis: .vertical)
                     .type(18)
@@ -50,7 +49,7 @@ struct MessageBox: View {
                             .background(Color.button, in: .circle)
                     }
                     .buttonStyle(RoundPress())
-                    .disabled(room < 1)
+                    .disabled(!Photo.fit(written, loading: loading))
                     .accessibilityLabel("Add photos")
                     if tall, let about { ModelChip(thread: thread, about: about).transition(.opacity) }
                     Spacer(minLength: 0)
@@ -80,14 +79,7 @@ struct MessageBox: View {
             )
             .ignoresSafeArea()
         }
-        .photosPicker(isPresented: $picking, selection: $picked, maxSelectionCount: max(room, 1), matching: .images)
-        // It would stand over the cover.
-        .onChange(of: model.lock.covers) { _, covers in if covers { picking = false } }
-        .onChange(of: picked) { _, items in
-            guard !items.isEmpty else { return }
-            picked = []
-            Task { await take(items) }
-        }
+        .takesPhotos(for: thread, picking: $picking, loading: $loading)
         .onChange(of: canStop) { stopping = false }
     }
 
@@ -109,7 +101,7 @@ struct MessageBox: View {
                 .contentTransition(.symbolEffect(.replace))
         }
         .buttonStyle(RoundPress())
-        .disabled(model.away || loading > 0 || (stops ? stopping : written.isEmpty))
+        .disabled(loading > 0 || (stops ? stopping || model.away : written.isEmpty || starting))
         .accessibilityLabel(stops ? "Stop" : "Send")
     }
 
@@ -120,18 +112,26 @@ struct MessageBox: View {
             stopping = false
         }
     }
+}
 
-    private var photos: some View {
+/// The photos written under `key`, each with a way to remove it.
+struct PhotoStrip: View {
+    let key: String
+    /// Those still being read.
+    let loading: Int
+    @Environment(Model.self) private var model
+
+    var body: some View {
         ScrollView(.horizontal) {
             HStack(spacing: 8) {
-                ForEach(written.photos) { photo in
+                ForEach(model.written[key]?.photos ?? []) { photo in
                     Image(uiImage: photo.image).resizable().scaledToFill()
                         .frame(width: 72, height: 72)
                         .clipShape(.rect(cornerRadius: 14, style: .continuous))
                         .accessibilityLabel("Photo")
                         .overlay(alignment: .topTrailing) {
                             Button("Remove", systemImage: "xmark") {
-                                model.written[thread]?.photos.removeAll { $0.id == photo.id }
+                                model.written[key]?.photos.removeAll { $0.id == photo.id }
                             }
                             .labelStyle(.iconOnly)
                             .type(11, .bold)
@@ -151,6 +151,27 @@ struct MessageBox: View {
         }
         .scrollIndicators(.hidden)
     }
+}
+
+private struct TakesPhotos: ViewModifier {
+    let key: String
+    @Binding var picking: Bool
+    @Binding var loading: Int
+    @State private var picked: [PhotosPickerItem] = []
+    @Environment(Model.self) private var model
+
+    func body(content: Content) -> some View {
+        let room = Photo.most - (model.written[key]?.photos.count ?? 0) - loading
+        content
+            .photosPicker(isPresented: $picking, selection: $picked, maxSelectionCount: max(room, 1), matching: .images)
+            // It would stand over the cover.
+            .onChange(of: model.lock.covers) { _, covers in if covers { picking = false } }
+            .onChange(of: picked) { _, items in
+                guard !items.isEmpty else { return }
+                picked = []
+                Task { await take(items) }
+            }
+    }
 
     private func take(_ items: [PhotosPickerItem]) async {
         loading += items.count
@@ -158,12 +179,19 @@ struct MessageBox: View {
             let data = try? await item.loadTransferable(type: Data.self)
             let small = if let data { await Photo.shrink(data) } else { NewPicture?.none }
             if let photo = small.flatMap(Photo.init) {
-                model.written[thread, default: .init()].photos.append(photo)
+                model.written[key, default: .init()].photos.append(photo)
             } else {
-                model.chatTrouble[thread] = "One of the photos could not be read."
+                model.chatTrouble[key] = "One of the photos could not be read."
             }
             loading -= 1
         }
+    }
+}
+
+extension View {
+    /// Photos the owner picks join what is written under `key`.
+    func takesPhotos(for key: String, picking: Binding<Bool>, loading: Binding<Int>) -> some View {
+        modifier(TakesPhotos(key: key, picking: picking, loading: loading))
     }
 }
 
@@ -183,7 +211,6 @@ private struct RoundPress: ButtonStyle {
 /// A message of the owner's that the page does not show yet.
 struct WaitingRow: View {
     let message: WaitingMessage
-    let thread: String
     @Environment(Model.self) private var model
 
     var body: some View {
@@ -192,21 +219,44 @@ struct WaitingRow: View {
             if message.pictures > 0 {
                 Label(message.pictures == 1 ? "1 picture" : "\(message.pictures) pictures", systemImage: "photo")
             }
-            if let refused = message.refused {
-                Text("Not sent. \(refused)").foregroundStyle(Color.failed).multilineTextAlignment(.trailing)
-                HStack(spacing: 20) {
-                    Button("Delete") { model.discard(message, in: thread) }
-                    Button("Edit") { model.takeBack(message, in: thread) }
-                }
-                .buttonStyle(LineButton())
-            } else {
-                Text(model.away ? "Goes when your PC is back" : "Sending…")
-            }
+            WaitingWords(message: message).multilineTextAlignment(.trailing)
+            if message.canChange, message.refused != nil || model.away { WaitingButtons(message: message) }
         }
         .type(14)
         .foregroundStyle(Color.text3)
         .frame(maxWidth: .infinity, alignment: .trailing)
         .padding(.leading, 60)
+    }
+}
+
+/// How a message that is not with the PC yet stands.
+struct WaitingWords: View {
+    let message: WaitingMessage
+    @Environment(Model.self) private var model
+
+    var body: some View {
+        if let refused = message.refused {
+            Text("Not sent. \(refused)").foregroundStyle(Color.failed)
+        } else if !model.away {
+            Text(message.starts ? "Starting the session…" : "Sending…")
+        } else if message.canChange {
+            Text(message.starts ? "Starts when your PC is back" : "Goes when your PC is back")
+        } else {
+            Text("Your PC may have it already. It is sent again when your PC is back, and arrives once.")
+        }
+    }
+}
+
+struct WaitingButtons: View {
+    let message: WaitingMessage
+    @Environment(Model.self) private var model
+
+    var body: some View {
+        HStack(spacing: 20) {
+            Button("Delete") { withAnimation(.glide) { model.discard(message, in: message.threadId) } }
+            Button("Edit") { model.takeBack(message, in: message.threadId) }
+        }
+        .buttonStyle(LineButton())
     }
 }
 
