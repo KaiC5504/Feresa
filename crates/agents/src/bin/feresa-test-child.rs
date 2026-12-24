@@ -201,7 +201,9 @@ fn mcp() {
             }
             Some("tools/call")
                 if params["name"] == "finish_session"
-                    && params["arguments"]["summary"].is_string() =>
+                    && ["completed", "how_to_test"]
+                        .iter()
+                        .all(|given| params["arguments"][given].is_array()) =>
             {
                 let report = feresa_protocol::FinishReport {
                     safe: true,

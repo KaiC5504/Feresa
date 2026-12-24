@@ -70,11 +70,14 @@ pub(super) async fn list(ctx: Ctx, params: SessionListParams) -> Result<Vec<Sess
 }
 
 pub(super) async fn create(ctx: Ctx, params: SessionCreateParams) -> Result<Session, RpcError> {
+    make(&ctx.core, params).await
+}
+
+pub(crate) async fn make(core: &Core, params: SessionCreateParams) -> Result<Session, RpcError> {
     let title = params.title.as_deref().map(title).transpose()?;
     check_more_issues(params.from.as_ref(), &params.more_issues)?;
     let project_id = params.project_id.clone();
-    let project = ctx
-        .core
+    let project = core
         .store
         .call(move |db| projects::get(db, &project_id))
         .await
@@ -91,7 +94,7 @@ pub(super) async fn create(ctx: Ctx, params: SessionCreateParams) -> Result<Sess
                     .github
                     .as_ref()
                     .ok_or_else(|| github_unavailable("This project has no GitHub remote."))?;
-                Some(github::pull_head(&ctx.core, repo, from.number).await?)
+                Some(github::pull_head(core, repo, from.number).await?)
             }
         };
         let made = if params.more_issues.is_empty() {
@@ -135,27 +138,26 @@ pub(super) async fn create(ctx: Ctx, params: SessionCreateParams) -> Result<Sess
         }
     };
     let (issue, pull) = links(params.from.clone());
-    ctx.core
-        .commit(move |db, out| {
-            let mut session = store::create(db, &params.project_id, title, place)?;
-            if let Some(made) = &session
-                && (issue.is_some() || pull.is_some())
-            {
-                session = store::set_links(db, &made.id, issue.as_ref(), pull.as_ref())?;
-            }
-            if let Some(made) = &session
-                && !params.more_issues.is_empty()
-            {
-                session = store::set_more_issues(db, &made.id, &params.more_issues)?;
-            }
-            if let Some(session) = &session {
-                out.broadcast::<OnSessionChanged>(session);
-            }
-            Ok(session)
-        })
-        .await
-        .map_err(internal)?
-        .ok_or_else(|| not_found("That project is not in Feresa."))
+    core.commit(move |db, out| {
+        let mut session = store::create(db, &params.project_id, title, place)?;
+        if let Some(made) = &session
+            && (issue.is_some() || pull.is_some())
+        {
+            session = store::set_links(db, &made.id, issue.as_ref(), pull.as_ref())?;
+        }
+        if let Some(made) = &session
+            && !params.more_issues.is_empty()
+        {
+            session = store::set_more_issues(db, &made.id, &params.more_issues)?;
+        }
+        if let Some(session) = &session {
+            out.broadcast::<OnSessionChanged>(session);
+        }
+        Ok(session)
+    })
+    .await
+    .map_err(internal)?
+    .ok_or_else(|| not_found("That project is not in Feresa."))
 }
 
 /// More issues join only a session started from an issue, and each issue is given once.
@@ -241,7 +243,7 @@ pub(super) async fn finish(
     ctx: Ctx,
     params: SessionFinishParams,
 ) -> Result<FinishReport, RpcError> {
-    finish::finish(&ctx.core, params.thread_id).await
+    finish::finish(&ctx.core, params).await
 }
 
 pub(super) async fn delete_check(

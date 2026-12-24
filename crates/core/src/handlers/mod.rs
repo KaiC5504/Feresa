@@ -17,7 +17,8 @@ pub(crate) mod sessions;
 mod skills;
 mod terminals;
 mod thread_live;
-mod threads;
+pub(crate) mod threads;
+mod work_through;
 
 use feresa_protocol::{
     ApprovalAnswer, AttachTerminal, BrowserAddDownload, BrowserAnswer, BrowserBookmarks,
@@ -41,7 +42,8 @@ use feresa_protocol::{
     TerminalList, TerminalResize, ThreadClose, ThreadContext, ThreadCreate, ThreadGet, ThreadItems,
     ThreadList, ThreadMarkRead, ThreadOpen, ThreadPrewarm, ThreadRemoteControl, ThreadRename,
     ThreadRetry, ThreadSend, ThreadSendNow, ThreadSetMode, ThreadSetModel, ThreadStop,
-    ThreadStopTask,
+    ThreadStopTask, WorkThroughClear, WorkThroughIssues, WorkThroughList, WorkThroughStart,
+    WorkThroughStop,
 };
 
 use crate::router::{Router, bad_request};
@@ -126,6 +128,11 @@ pub(crate) fn register(router: &mut Router) {
     router.on::<GithubCreatePr, _, _>(github::create_pr);
     router.on::<GithubImage, _, _>(github::image);
     router.on::<SessionFinish, _, _>(sessions::finish);
+    router.on::<WorkThroughIssues, _, _>(work_through::issues);
+    router.on::<WorkThroughList, _, _>(work_through::list);
+    router.on::<WorkThroughStart, _, _>(work_through::start);
+    router.on::<WorkThroughStop, _, _>(work_through::stop);
+    router.on::<WorkThroughClear, _, _>(work_through::clear);
     router.on::<FolderAsk, _, _>(folders::ask);
     router.on::<FolderChecksGet, _, _>(folders::check);
     router.on::<FolderSizes, _, _>(folders::sizes);

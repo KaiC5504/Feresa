@@ -1,4 +1,4 @@
-use feresa_protocol::{Approval, GithubKind, ItemId, ProjectId, Question};
+use feresa_protocol::{Approval, Completed, GithubKind, ItemId, ProjectId, Question};
 use serde_json::Value;
 
 use super::*;
@@ -274,6 +274,17 @@ fn a_finish_check_is_named_by_what_it_found() {
             summary: "The queue is fixed.".into(),
             facts: vec!["Nothing is unsaved".into()],
             still_here: vec!["C:\\old".into()],
+            completed: vec![
+                Completed {
+                    issue: Some(12),
+                    done: vec!["Messages keep their order".into()],
+                },
+                Completed {
+                    issue: None,
+                    done: vec!["The guide is shorter".into()],
+                },
+            ],
+            how_to_test: vec!["Send two messages.".into()],
             status,
         };
         let row = rows(&[item("f", body)], &place()).remove(0);
@@ -281,7 +292,16 @@ fn a_finish_check_is_named_by_what_it_found() {
             panic!("it is a card");
         };
         assert_eq!(card.text, "The queue is fixed.");
-        assert_eq!(card.lines, ["Nothing is unsaved", "Still here: C:\\old"]);
+        assert_eq!(
+            card.lines,
+            [
+                "#12: Messages keep their order",
+                "The guide is shorter",
+                "To test: Send two messages.",
+                "Nothing is unsaved",
+                "Still here: C:\\old"
+            ]
+        );
         assert_eq!(
             card.kind == PcCardKind::SafeToRemove,
             status == StepStatus::Done

@@ -268,7 +268,7 @@ impl<'a> Reader<'a> {
                 None
             }
             "git" => self.git(rest, fed),
-            "gh" => self.gh(rest),
+            "gh" => self.gh(rest).or_else(|| self.merges(rest)),
             _ if OPENERS.contains(&program) => self.opens_page(program, rest, fed),
             "cmd" => {
                 let at = rest
@@ -793,6 +793,17 @@ impl<'a> Reader<'a> {
             "push" => {
                 let deletes = short("d") > 0 || long(&["--delete"]);
                 let mut names = named();
+                let own_folder = match self.place(&at_folder) {
+                    Place::At(at) => {
+                        let mut own = self.protected.own.iter().map(|own| parts(own));
+                        own.any(|own| at.starts_with(&own))
+                    }
+                    Place::Somewhere(_) | Place::InTmp(_) => false,
+                };
+                let all = long(&["--all", "--mirror", "--branches"]);
+                if let Some(refusal) = self.pushes(&names, all, own_folder) {
+                    return Some(refusal);
+                }
                 names.drain(..names.len().min(1));
                 if !deletes {
                     names.retain(|name| name.starts_with(':'));

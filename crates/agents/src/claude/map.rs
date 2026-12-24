@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::sync::Mutex;
 
 use feresa_protocol::{
-    ASK_DELETE_TOOL, AccountKind, Approval, BATCH_TOOL, Choice, Compacted, Compacting,
+    ASK_DELETE_TOOL, AccountKind, Approval, BATCH_TOOL, Choice, Compacted, Compacting, Completed,
     ContextReport, ContextUse, DRAFT_TOOL, Decision, DeltaField, DiffLine, FINISH_TOOL, FileChange,
     FileDiff, GUIDE_TOOL, Hunk, Item, ItemBody, ItemId, LineKind, MOVE_TOOL, McpServer,
     ModelEfforts, NoticeKind, PAGE_ACT_TOOL, PAGE_LOG_TOOL, PAGE_LOOK_TOOL, PAGE_OPEN_TOOL,
@@ -872,6 +872,8 @@ impl Mapper {
                     summary: text_field(&input, "summary").unwrap_or_default(),
                     facts: Vec::new(),
                     still_here: Vec::new(),
+                    completed: completed_work(&input),
+                    how_to_test: lines_of(&input["how_to_test"]),
                     status: StepStatus::Running,
                 };
                 let item = self.item(id.clone(), parent.as_deref(), at_ms, body);
@@ -2114,8 +2116,39 @@ fn text_body(thinking: bool, text: String, streaming: bool) -> ItemBody {
     }
 }
 
-/// The issue numbers of a `propose_issue_batch` call, once each and in Claude's order; `#12` and
-/// `"12"` count as 12.
+/// `#12` and `"12"` count as 12.
+fn number_given(issue: &Value) -> Option<u64> {
+    match issue {
+        Value::Number(n) => n.as_u64(),
+        Value::String(s) => s.trim().trim_start_matches('#').parse().ok(),
+        _ => None,
+    }
+}
+
+/// The lines of text in a list, without the empty ones.
+fn lines_of(list: &Value) -> Vec<String> {
+    let lines = list.as_array().into_iter().flatten();
+    lines
+        .filter_map(Value::as_str)
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+/// What a `finish_session` call says was done.
+fn completed_work(input: &Value) -> Vec<Completed> {
+    let completed = input["completed"].as_array().into_iter().flatten();
+    completed
+        .map(|one| Completed {
+            issue: number_given(&one["issue"]),
+            done: lines_of(&one["done"]),
+        })
+        .filter(|one| !one.done.is_empty())
+        .collect()
+}
+
+/// The issue numbers of a `propose_issue_batch` call, once each and in Claude's order.
 fn issue_numbers(input: &Value) -> Vec<u64> {
     let mut seen = BTreeSet::new();
     input
@@ -2123,11 +2156,7 @@ fn issue_numbers(input: &Value) -> Vec<u64> {
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
-        .filter_map(|issue| match issue {
-            Value::Number(n) => n.as_u64(),
-            Value::String(s) => s.trim().trim_start_matches('#').parse().ok(),
-            _ => None,
-        })
+        .filter_map(number_given)
         .filter(|n| *n > 0 && seen.insert(*n))
         .collect()
 }
@@ -3386,7 +3415,11 @@ mod tests {
     #[test]
     fn finish_tool_becomes_a_card_with_feresas_facts() {
         let mut mapper = Mapper::new(&ThreadStart::default(), "t");
-        let input = serde_json::json!({"summary": "Built."});
+        let input = serde_json::json!({
+            "summary": "Built.",
+            "completed": [{"issue": "#12", "done": ["A button", " "]}, {"done": ["No issue"]}, {"issue": 13, "done": []}],
+            "how_to_test": ["Press it."],
+        });
         let here = vec![r"D:\r\a".to_owned()];
         let body = |status, facts: &[String]| ItemBody::SafeToRemove {
             summary: "Built.".into(),
@@ -3396,6 +3429,17 @@ mod tests {
             } else {
                 here.clone()
             },
+            completed: vec![
+                Completed {
+                    issue: Some(12),
+                    done: vec!["A button".into()],
+                },
+                Completed {
+                    issue: None,
+                    done: vec!["No issue".into()],
+                },
+            ],
+            how_to_test: vec!["Press it.".into()],
             status,
         };
         let mut report = FinishReport {

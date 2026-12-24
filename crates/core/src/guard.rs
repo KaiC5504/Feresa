@@ -4,6 +4,7 @@
 
 mod by_name;
 mod instead;
+mod merge;
 mod reader;
 
 use std::cell::RefCell;
@@ -16,9 +17,10 @@ use feresa_protocol::SessionId;
 use crate::Core;
 use crate::commands::{Shell, split};
 use crate::made::{CLAUDES_OWN, Kind, list, present};
-use crate::store::{made as store, projects, refused, sessions};
+use crate::store::{made as store, projects, refused, sessions, work_through};
 use crate::worktrees::path_key;
 use instead::Instead;
+use merge::Merges;
 pub(crate) use reader::Added;
 use reader::Reader;
 
@@ -97,19 +99,21 @@ struct Protected {
     /// The folders the command would have deleted whole, each by its name.
     wanted: RefCell<Vec<PathBuf>>,
     instead: Instead,
+    merges: Merges,
 }
 
 impl Protected {
     async fn read(core: &Core, id: &SessionId) -> anyhow::Result<Protected> {
         let session = core.session(id).await.map_err(|err| anyhow!(err.message))?;
         let own = id.clone();
-        let (sessions, projects, made) = core
+        let (sessions, projects, made, by_itself) = core
             .store
             .call(move |db| {
                 Ok((
                     sessions::list(db, None)?,
                     projects::list(db)?,
                     store::of_others(db, &own)?,
+                    work_through::is_by_itself(db, &own)?,
                 ))
             })
             .await?;
@@ -131,6 +135,10 @@ impl Protected {
             browser: core.browser.has_window(),
             repo: repo.map(|repo| format!("{}/{}", repo.owner, repo.repo)),
         };
+
+        let base = session.worktree.as_ref().map(|worktree| &worktree.base);
+        let base = base.map(|base| base.trim_start_matches("origin/").to_owned());
+        let merges = Merges::into(base.filter(|_| by_itself));
 
         let mut folders = Vec::new();
         for project in &projects {
@@ -178,6 +186,7 @@ impl Protected {
             tmp: std::env::temp_dir(),
             wanted: RefCell::default(),
             instead,
+            merges,
         })
     }
 }
@@ -192,18 +201,21 @@ pub(crate) async fn refuses(core: &Core, id: &SessionId, ask: &HookAsk) -> Optio
         Ok(protected) => {
             let judged = tokio::task::spawn_blocking(move || {
                 let refusal = judge(&command, shell, &cwd, &protected);
-                (refusal, protected.wanted.into_inner())
+                (refusal, protected.wanted.into_inner(), protected.merges)
             });
             judged.await.map_err(anyhow::Error::from)
         }
         Err(err) => Err(err),
     };
     let judged = match judged {
-        Ok((refusal, wanted)) => {
+        Ok((refusal, wanted, merges)) => {
             if refusal.is_some() && !wanted.is_empty() {
                 keep(core, id, wanted).await;
             }
-            Ok(refusal)
+            match refusal {
+                Some(refusal) => Ok(Some(refusal)),
+                None => Ok(merge::held(core, id, merges).await),
+            }
         }
         Err(err) => Err(err),
     };

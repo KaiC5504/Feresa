@@ -1,0 +1,640 @@
+//! Claude working through a project's issues by itself: which are taken and when, how a session
+//! merges and ends, and what holds the next one back.
+
+#[path = "common/lab.rs"]
+mod lab;
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use feresa_agents::Input;
+use feresa_agents::driver::HookAnswer;
+use feresa_core::WorkThroughTimes;
+use feresa_core::github::FakeGh;
+use feresa_protocol::*;
+use feresa_testing::look_again;
+use lab::{Agent, Client, Lab};
+use serde_json::{Value, json};
+use tokio::sync::Semaphore;
+
+const TIMEOUT: Duration = Duration::from_secs(120);
+
+thread_local! {
+    // Each test runs on a thread of its own, and so does the core it starts.
+    static GH: Arc<FakeGh> = FakeGh::new();
+}
+
+fn gh() -> Arc<FakeGh> {
+    GH.with(Arc::clone)
+}
+
+fn issue(number: u32, labels: &[&str], state: &str) -> Value {
+    let labels: Vec<Value> = labels
+        .iter()
+        .map(|name| json!({"name": name, "color": "d73a4a"}))
+        .collect();
+    json!({
+        "__typename": "Issue",
+        "number": number,
+        "title": format!("Issue {number}"),
+        "url": format!("https://github.com/o/app/issues/{number}"),
+        "state": state,
+        "stateReason": null,
+        "createdAt": "2026-12-01T00:00:00Z",
+        "updatedAt": "2026-12-01T00:00:00Z",
+        "author": {"login": "owner", "avatarUrl": "https://avatars.githubusercontent.com/u/1"},
+        "comments": {"totalCount": 0},
+        "labels": {"nodes": labels},
+    })
+}
+
+fn by(mut issue: Value, kind: &str, login: &str, own: bool) -> Value {
+    issue["viewerDidAuthor"] = own.into();
+    issue["by"] = json!({"__typename": kind, "login": login});
+    issue
+}
+
+fn mine(number: u32, labels: &[&str]) -> Value {
+    by(issue(number, labels, "OPEN"), "User", "owner", true)
+}
+
+fn answer(repository: &Value) -> String {
+    json!({"data": {"repository": repository}}).to_string()
+}
+
+/// What GitHub has: the issues, each open when it is asked about by itself.
+fn github_has(issues: &[Value]) {
+    for one in issues {
+        let number = &one["number"];
+        let row = answer(&json!({"issueOrPullRequest": one}));
+        gh().reply(&format!("number={number}"), row);
+    }
+    let page = json!({"hasNextPage": false, "endCursor": null});
+    let list = json!({"issues": {"pageInfo": page, "nodes": issues}});
+    gh().reply("query Candidates(", answer(&list));
+}
+
+fn pull_is(state: &str) {
+    let pull = json!({
+        "number": 12,
+        "title": "Fix it",
+        "url": "https://github.com/o/app/pull/12",
+        "state": state,
+        "isCrossRepository": false,
+    });
+    let pulls = json!({"defaultBranchRef": {"name": "main"}, "pullRequests": {"nodes": [pull]}});
+    gh().reply("query BranchPulls(", answer(&pulls));
+}
+
+fn check_is(status: &str, conclusion: Option<&str>) {
+    let state = conclusion.unwrap_or(status);
+    let contexts = json!({
+        "checkRunCountsByState": [{"state": state, "count": 1}],
+        "statusContextCountsByState": [],
+        "pageInfo": {"hasNextPage": false},
+        "nodes": [{
+            "__typename": "CheckRun",
+            "name": "build",
+            "status": status,
+            "conclusion": conclusion,
+            "startedAt": "2026-12-01T00:00:00Z",
+            "completedAt": null,
+            "detailsUrl": null,
+            "checkSuite": null,
+        }],
+    });
+    let commit = json!({"commit": {"statusCheckRollup": {"contexts": contexts}}});
+    let pull = json!({"pullRequest": {"lastCommit": {"nodes": [commit]}}});
+    gh().reply("query PullChecks(", answer(&pull));
+}
+
+struct Run {
+    lab: Lab,
+    client: Client,
+    project: Project,
+}
+
+impl Run {
+    async fn new() -> Run {
+        let lab = Lab::with(|config| {
+            config.gh = gh();
+            config.work_through = WorkThroughTimes {
+                look_every: Duration::from_millis(20),
+                quiet: Duration::from_millis(60),
+                retry: Duration::from_millis(60),
+            };
+        })
+        .await;
+        lab.git(&["remote", "add", "origin", "https://github.com/o/app.git"]);
+        let mut client = lab.client().await;
+        let project = client.project(&lab.repo()).await;
+        Run {
+            lab,
+            client,
+            project,
+        }
+    }
+
+    async fn start(&mut self, issues: &[u32], at_once: u8) -> Result<WorkThrough, RpcError> {
+        let params = WorkThroughStartParams {
+            project_id: self.project.id.clone(),
+            issues: issues.to_vec(),
+            at_once,
+        };
+        self.client.call::<WorkThroughStart>(params).await
+    }
+
+    fn params(&self) -> WorkThroughParams {
+        WorkThroughParams {
+            project_id: self.project.id.clone(),
+        }
+    }
+
+    async fn now(&mut self) -> WorkThrough {
+        let mut all = self.client.call::<WorkThroughList>(Empty {}).await.unwrap();
+        all.remove(0)
+    }
+
+    /// Waits until the issues have come to these states, in their order.
+    async fn until(&mut self, states: &[WorkIssueState]) -> WorkThrough {
+        self.until_it(|now| {
+            now.issues
+                .iter()
+                .map(|issue| issue.state)
+                .eq(states.to_vec())
+        })
+        .await
+    }
+
+    async fn until_it(&mut self, is_so: impl Fn(&WorkThrough) -> bool) -> WorkThrough {
+        let started = std::time::Instant::now();
+        loop {
+            let now = self.now().await;
+            if is_so(&now) {
+                return now;
+            }
+            assert!(started.elapsed() < TIMEOUT, "never came: {now:?}");
+            look_again().await;
+        }
+    }
+
+    /// The next session's Claude, at work on the message the core sent it.
+    async fn works(&mut self) -> (Agent, String) {
+        let mut agent = self.lab.started().await;
+        let text = takes_message(&mut agent).await;
+        (agent, text)
+    }
+
+    async fn session(&mut self, number: u32) -> Session {
+        let params = SessionListParams { project_id: None };
+        let sessions = self.client.call::<SessionList>(params).await.unwrap();
+        let of = |one: &Session| one.issue.as_ref().map(|issue| issue.number);
+        let mut its = sessions.into_iter().filter(|one| of(one) == Some(number));
+        let session = its.next().unwrap();
+        assert!(its.next().is_none(), "two sessions work on #{number}");
+        session
+    }
+
+    async fn chat(&mut self, number: u32) -> ThreadId {
+        let session_id = self.session(number).await.id;
+        let params = ThreadListParams { session_id };
+        let chats = self.client.call::<ThreadList>(params).await.unwrap();
+        chats[0].id.clone()
+    }
+
+    async fn finish(&mut self, number: u32) -> Result<FinishReport, RpcError> {
+        let thread_id = self.chat(number).await;
+        let params = SessionFinishParams { thread_id };
+        self.client.call::<SessionFinish>(params).await
+    }
+}
+
+async fn takes_message(agent: &mut Agent) -> String {
+    loop {
+        let input = tokio::time::timeout(TIMEOUT, agent.input.recv()).await;
+        let Some(Input::Send { item_id, text, .. }) = input.expect("a message") else {
+            continue;
+        };
+        agent.takes(item_id).await;
+        let turn_id = TurnId("t1".into());
+        agent.emit(ThreadEvent::TurnStarted { turn_id }).await;
+        is(agent, ThreadStatus::Running).await;
+        return text;
+    }
+}
+
+async fn is(agent: &Agent, status: ThreadStatus) {
+    agent.emit(ThreadEvent::Status { status }).await;
+}
+
+async fn ends(agent: &Agent) {
+    let turn_id = TurnId("t1".into());
+    agent
+        .emit(ThreadEvent::TurnEnded {
+            turn_id,
+            outcome: TurnOutcome::Completed,
+            usage: None,
+        })
+        .await;
+    is(agent, ThreadStatus::Idle).await;
+}
+
+/// The turn ends on an error Claude Code answers with, as for an account that is signed out.
+async fn breaks(agent: &Agent) {
+    let item = Item {
+        id: ItemId("e1".into()),
+        turn_id: None,
+        parent_id: None,
+        at_ms: 1,
+        body: ItemBody::Notice {
+            kind: NoticeKind::Error,
+            text: "Not logged in".into(),
+            compacted: None,
+        },
+    };
+    agent.emit(ThreadEvent::Upsert { item }).await;
+    let turn_id = TurnId("t1".into());
+    agent
+        .emit(ThreadEvent::TurnEnded {
+            turn_id,
+            outcome: TurnOutcome::Failed,
+            usage: Some(Usage {
+                input_tokens: 0,
+                output_tokens: 0,
+                cache_read_tokens: 0,
+                cache_write_tokens: 0,
+                cost_usd: None,
+                duration_ms: 1,
+            }),
+        })
+        .await;
+    is(agent, ThreadStatus::Idle).await;
+}
+
+fn limit_at(used_percent: f32) -> ThreadEvent {
+    ThreadEvent::Meta {
+        meta: ThreadMeta {
+            rate_limits: vec![RateLimit {
+                label: "5-hour limit".into(),
+                used_percent,
+                resets_ms: Some(i64::MAX / 2),
+            }],
+            ..ThreadMeta::default()
+        },
+    }
+}
+
+fn was_sent_something(agent: &mut Agent) -> bool {
+    std::iter::from_fn(|| agent.input.try_recv().ok()).any(|it| matches!(it, Input::Send { .. }))
+}
+
+async fn refused(agent: &mut Agent, command: &str, says: &str) {
+    let (_, answer) = agent.begin(command).await;
+    let HookAnswer::Refuse(why) = answer else {
+        panic!("{command} ran");
+    };
+    assert!(why.contains(says), "{command}: {why}");
+}
+
+use WorkIssueState::{Done, Left, NeedsYou, Waiting, Working};
+
+#[tokio::test]
+async fn only_the_owners_issues_are_offered_by_priority_then_bugs_first() {
+    let mut run = Run::new().await;
+    let stranger = by(issue(1, &["bug"], "OPEN"), "User", "stranger", false);
+    let other_bot = by(issue(2, &["bug"], "OPEN"), "Bot", "some-app", false);
+    let ci = by(issue(9, &["bug"], "OPEN"), "Bot", "github-actions", false);
+    github_has(&[
+        stranger,
+        other_bot,
+        mine(3, &["enhancement"]),
+        mine(4, &[]),
+        mine(5, &["bug"]),
+        mine(6, &["enhancement", "priority: low"]),
+        mine(7, &["enhancement", "priority: medium"]),
+        mine(8, &["enhancement", "priority: high"]),
+        ci,
+        mine(10, &["bug", "priority: medium"]),
+    ]);
+    let params = run.params();
+    let offered = run.client.call::<WorkThroughIssues>(params).await.unwrap();
+    let numbers: Vec<u32> = offered.iter().map(|issue| issue.number).collect();
+    assert_eq!(numbers, [8, 10, 7, 6, 5, 9, 3, 4]);
+
+    let refused = run.start(&[1, 2], 1).await.unwrap_err();
+    assert_eq!(refused.code, ErrorCode::Conflict);
+    run.lab.stop().await;
+}
+
+#[tokio::test]
+async fn an_issue_is_merged_with_passed_checks_and_the_next_one_starts() {
+    let mut run = Run::new().await;
+    github_has(&[mine(3, &[]), mine(5, &["bug"]), mine(8, &["bug"])]);
+    pull_is("OPEN");
+    let started = run.start(&[3, 5], 1).await.unwrap();
+    let order: Vec<u32> = started.issues.iter().map(|it| it.link.number).collect();
+    assert_eq!(order, [5, 3]);
+    assert_eq!(
+        run.start(&[8], 1).await.unwrap_err().code,
+        ErrorCode::Conflict
+    );
+
+    let (mut agent, text) = run.works().await;
+    assert!(text.starts_with("Work on issue #5: Issue 5\nhttps://github.com/o/app/issues/5\n"));
+    let now = run.until(&[Working, Waiting]).await;
+    let session = run.session(5).await;
+    assert_eq!(now.issues[0].session_id.as_ref(), Some(&session.id));
+
+    refused(&mut agent, "git push origin HEAD:main", "only through a").await;
+    check_is("IN_PROGRESS", None);
+    refused(&mut agent, "gh pr merge 12 --merge", "still run (build)").await;
+    refused(&mut agent, "gh pr merge --merge", "still run (build)").await;
+    refused(&mut agent, "gh -R o/app pr merge 12", "still run (build)").await;
+    check_is("COMPLETED", Some("FAILURE"));
+    refused(&mut agent, "gh pr merge 12 --merge", "failed (build)").await;
+    check_is("COMPLETED", Some("SUCCESS"));
+    refused(&mut agent, "git push && gh pr merge 12", "of its own").await;
+    refused(&mut agent, "gh pr merge 99 --merge", "of its own branch").await;
+    refused(&mut agent, "gh pr merge 12 -R x/app", "of its own branch").await;
+    refused(&mut agent, "gh pr merge 12 --squash", "with --merge").await;
+    let (_, answer) = agent.begin("gh pr merge 12 --merge").await;
+    assert_eq!(answer, HookAnswer::Nothing);
+
+    let report = run.finish(5).await.unwrap();
+    assert_eq!(
+        report.left,
+        ["Pull request #12 is not merged yet. Merge it once all of its checks have passed."]
+    );
+    pull_is("MERGED");
+    let report = run.finish(5).await.unwrap();
+    assert!(report.safe, "{report:?}");
+    assert_eq!(report.facts[0], "Merged in #12");
+    // Its turn is not over yet.
+    assert_eq!(run.now().await.issues[0].state, Working);
+    ends(&agent).await;
+
+    let (_agent, text) = run.works().await;
+    assert!(text.starts_with("Work on issue #3:"));
+    let now = run.until(&[Done, Working]).await;
+    assert_eq!(now.issues[0].merged_in, Some(12));
+    assert!(run.session(5).await.safe_to_remove);
+    run.lab.stop().await;
+}
+
+#[tokio::test]
+async fn an_issue_that_waits_for_the_owner_lets_the_next_one_start() {
+    let mut run = Run::new().await;
+    let closed = by(issue(4, &[], "CLOSED"), "User", "owner", true);
+    github_has(&[mine(3, &[]), closed, mine(5, &[]), mine(6, &[])]);
+    run.start(&[3, 4, 5, 6], 1).await.unwrap();
+    let (first, _) = run.works().await;
+    run.until(&[Working, Waiting, Waiting, Waiting]).await;
+    is(&first, ThreadStatus::NeedsAnswer).await;
+    let (second, _) = run.works().await;
+    let now = run.until(&[NeedsYou, Left, Working, Waiting]).await;
+    assert_eq!(
+        now.issues[1].note.as_deref(),
+        Some("Closed before its turn")
+    );
+
+    // One that broke keeps its place, or a Claude that is signed out would break them all.
+    is(&second, ThreadStatus::Failed).await;
+    run.until(&[NeedsYou, Left, NeedsYou, Waiting]).await;
+    let params = run.params();
+    run.client.call::<WorkThroughStop>(params).await.unwrap();
+    let now = run.now().await;
+    assert_eq!(now.state, WorkState::Ended);
+    assert_eq!(now.issues[3].state, Waiting);
+
+    let params = run.params();
+    run.client.call::<WorkThroughClear>(params).await.unwrap();
+    let all = run.client.call::<WorkThroughList>(Empty {}).await.unwrap();
+    assert_eq!(all, []);
+    run.lab.stop().await;
+}
+
+#[tokio::test]
+async fn a_chat_that_ends_early_is_asked_once_to_go_on() {
+    let mut run = Run::new().await;
+    github_has(&[mine(3, &[])]);
+    run.start(&[3], 1).await.unwrap();
+    let (mut agent, _) = run.works().await;
+    ends(&agent).await;
+    let text = takes_message(&mut agent).await;
+    assert!(text.starts_with("You ended your turn"), "{text}");
+    ends(&agent).await;
+    let now = run.until(&[NeedsYou]).await;
+    assert_eq!(
+        now.issues[0].note.as_deref(),
+        Some("Stopped without finishing")
+    );
+    assert_eq!(now.state, WorkState::On);
+    run.lab.stop().await;
+}
+
+#[tokio::test]
+async fn a_chat_the_owner_stopped_is_left_alone() {
+    let mut run = Run::new().await;
+    github_has(&[mine(3, &[])]);
+    run.start(&[3], 1).await.unwrap();
+    let (mut agent, _) = run.works().await;
+    let thread_id = run.chat(3).await;
+    let stop = ThreadStopParams { thread_id };
+    run.client.call::<ThreadStop>(stop).await.unwrap();
+    ends(&agent).await;
+    run.until(&[NeedsYou]).await;
+    assert!(!was_sent_something(&mut agent));
+    run.lab.stop().await;
+}
+
+#[tokio::test]
+async fn nothing_starts_on_a_plan_that_is_nearly_used_up() {
+    let mut run = Run::new().await;
+    github_has(&[mine(3, &[])]);
+    let project = run.project.clone();
+    let other = run.client.session(&project, false).await;
+    let (_, agent) = run.lab.chat(&mut run.client, &other).await;
+    agent.emit(limit_at(84.0)).await;
+    ends(&agent).await;
+    let saved = |db: &mut rusqlite::Connection| {
+        let used = "SELECT count(*) FROM thread_state WHERE json_array_length(meta_json, '$.rate_limits') > 0";
+        Ok(db.query_row(used, [], |row| row.get::<_, u32>(0))?)
+    };
+    while run.lab.core().store.call(saved).await.unwrap() == 0 {
+        look_again().await;
+    }
+
+    run.start(&[3], 1).await.unwrap();
+    let now = run.until_it(|now| now.held.is_some()).await;
+    assert_eq!(
+        now.held.as_deref(),
+        Some("Waits for the 5-hour limit to reset, 84% used")
+    );
+    assert_eq!(now.issues[0].state, Waiting);
+
+    agent.emit(limit_at(3.0)).await;
+    ends(&agent).await;
+    run.works().await;
+    let now = run.until(&[Working]).await;
+    assert_eq!(now.held, None);
+    run.lab.stop().await;
+}
+
+#[tokio::test]
+async fn a_turn_that_ends_on_an_error_starts_nothing_else() {
+    let mut run = Run::new().await;
+    github_has(&[mine(3, &[]), mine(5, &[])]);
+    run.start(&[3, 5], 1).await.unwrap();
+    let (mut agent, _) = run.works().await;
+    breaks(&agent).await;
+    let now = run.until(&[NeedsYou, Waiting]).await;
+    assert_eq!(now.issues[0].note.as_deref(), Some("Stopped on an error"));
+    feresa_testing::pause(
+        Duration::from_millis(400),
+        "a slow machine only gets fewer looks at a run that must start nothing",
+    )
+    .await;
+    let now = run.now().await;
+    assert_eq!(now.issues[1].state, Waiting);
+    assert!(!was_sent_something(&mut agent));
+    run.lab.stop().await;
+}
+
+#[tokio::test]
+async fn a_chat_the_plans_limit_cut_off_goes_on_after_the_reset() {
+    let mut run = Run::new().await;
+    github_has(&[mine(3, &[])]);
+    run.start(&[3], 1).await.unwrap();
+    let (mut agent, _) = run.works().await;
+    agent.emit(limit_at(100.0)).await;
+    breaks(&agent).await;
+    let now = run.until_it(|now| now.issues[0].note.is_some()).await;
+    assert_eq!(now.issues[0].state, Working);
+    assert_eq!(
+        now.issues[0].note.as_deref(),
+        Some("Waits for the 5-hour limit to reset, 100% used")
+    );
+    agent.emit(limit_at(1.0)).await;
+    is(&agent, ThreadStatus::Idle).await;
+    let text = takes_message(&mut agent).await;
+    assert!(text.starts_with("The plan's limit cut you off"), "{text}");
+    run.lab.stop().await;
+}
+
+#[tokio::test]
+async fn two_at_once_are_two_and_a_deleted_session_makes_room() {
+    let mut run = Run::new().await;
+    github_has(&[mine(3, &[]), mine(5, &[]), mine(6, &[])]);
+    run.start(&[3, 5, 6], 2).await.unwrap();
+    let (_first, _) = run.works().await;
+    let (_second, _) = run.works().await;
+    run.until(&[Working, Working, Waiting]).await;
+    let session_id = run.session(3).await.id;
+    let delete = SessionDeleteParams {
+        session_id,
+        delete_branch: true,
+        force: true,
+        agreed: None,
+    };
+    run.client.call::<SessionDelete>(delete).await.unwrap();
+    let (_third, text) = run.works().await;
+    assert!(text.contains("issue #6:"), "{text}");
+    let now = run.until(&[Left, Working, Working]).await;
+    assert_eq!(
+        now.issues[0].note.as_deref(),
+        Some("Its session was deleted")
+    );
+    run.lab.stop().await;
+}
+
+#[tokio::test]
+async fn stop_while_an_issue_is_being_started_stops_after_that_one() {
+    let mut run = Run::new().await;
+    let issue = mine(3, &[]);
+    github_has(&[issue.clone(), mine(5, &[])]);
+    let gate = Arc::new(Semaphore::new(0));
+    let row = answer(&json!({"issueOrPullRequest": issue}));
+    gh().reply_after("number=3", gate.clone(), row);
+    run.start(&[3, 5], 1).await.unwrap();
+    run.until(&[Working, Waiting]).await;
+    let params = run.params();
+    run.client.call::<WorkThroughStop>(params).await.unwrap();
+    assert_eq!(run.now().await.state, WorkState::Stopping);
+    gate.add_permits(1);
+    let (agent, _) = run.works().await;
+    is(&agent, ThreadStatus::Failed).await;
+    let now = run.until_it(|now| now.state == WorkState::Ended).await;
+    assert_eq!(now.issues[0].state, NeedsYou);
+    assert_eq!(now.issues[1].state, Waiting);
+    run.lab.stop().await;
+}
+
+#[tokio::test]
+async fn a_start_that_failed_is_tried_again_and_an_issue_that_is_gone_is_passed_over() {
+    let mut run = Run::new().await;
+    github_has(&[mine(3, &[]), mine(5, &[])]);
+    let gone = answer(&json!({"issueOrPullRequest": null}));
+    gh().reply("number=3", gone);
+    gh().reply("number=5", "not json");
+    run.start(&[3, 5], 1).await.unwrap();
+    let now = run.until_it(|now| now.held.is_some()).await;
+    assert_eq!(now.issues[0].state, Left);
+    assert!(now.held.unwrap().starts_with("#5 did not start: "));
+    github_has(&[mine(5, &[])]);
+    run.works().await;
+    let now = run.until(&[Left, Working]).await;
+    assert_eq!(now.held, None);
+    run.lab.stop().await;
+}
+
+#[tokio::test]
+async fn a_pull_request_without_checks_waits_while_they_may_still_come() {
+    let mut run = Run::new().await;
+    let workflows = run.lab.repo().join(".github/workflows");
+    std::fs::create_dir_all(&workflows).unwrap();
+    std::fs::write(workflows.join("ci.yml"), "on: push").unwrap();
+    run.lab.git(&["add", "."]);
+    run.lab.git(&["commit", "-m", "CI"]);
+    github_has(&[mine(3, &[])]);
+    pull_is("OPEN");
+    // The first ask for the pull request itself fails, and its update is long ago in the second.
+    let none = json!({"commit": {"statusCheckRollup": null}});
+    let none = json!({"pullRequest": {"lastCommit": {"nodes": [none]}}});
+    gh().reply("query PullChecks(", answer(&none));
+    run.start(&[3], 1).await.unwrap();
+    let (mut agent, _) = run.works().await;
+    refused(&mut agent, "gh pr merge 12 --merge", "no check of #12").await;
+
+    let mut pull = issue(12, &[], "OPEN");
+    pull["__typename"] = "PullRequest".into();
+    pull["isDraft"] = false.into();
+    pull["commits"] = json!({"nodes": []});
+    let row = answer(&json!({"issueOrPullRequest": pull}));
+    gh().reply("number=12", row);
+    // The ask for the checks names the number too.
+    gh().reply("query PullChecks(", answer(&none));
+    let (_, answer) = agent.begin("gh pr merge 12 --merge").await;
+    assert_eq!(answer, HookAnswer::Nothing);
+    run.lab.stop().await;
+}
+
+#[tokio::test]
+async fn it_carries_on_after_a_restart_with_the_same_sessions() {
+    let mut run = Run::new().await;
+    github_has(&[mine(3, &[]), mine(5, &[])]);
+    run.start(&[3, 5], 1).await.unwrap();
+    let (agent, _) = run.works().await;
+    is(&agent, ThreadStatus::NeedsAnswer).await;
+    let (_second, _) = run.works().await;
+    run.until(&[NeedsYou, Working]).await;
+    let before = (run.session(3).await.id, run.session(5).await.id);
+
+    let lab = run.lab.restart().await;
+    let client = lab.client().await;
+    let mut run = Run { lab, client, ..run };
+    let now = run.now().await;
+    assert_eq!(now.state, WorkState::On);
+    assert_eq!(now.issues[0].session_id.as_ref(), Some(&before.0));
+    assert_eq!((run.session(3).await.id, run.session(5).await.id), before);
+    run.lab.stop().await;
+}

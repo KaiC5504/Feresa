@@ -277,13 +277,18 @@ impl Lab {
         (thread.id, agent)
     }
 
+    /// The next Claude the core starts.
+    pub async fn started(&mut self) -> Agent {
+        tokio::time::timeout(TIMEOUT, self.starts.recv())
+            .await
+            .expect("an agent starts")
+            .unwrap()
+    }
+
     /// Sends a message to a chat with no Claude running.
     pub async fn wake(&mut self, client: &mut Client, thread: &ThreadId) -> Agent {
         let message = client.send(thread).await;
-        let agent = tokio::time::timeout(TIMEOUT, self.starts.recv())
-            .await
-            .expect("an agent starts")
-            .unwrap();
+        let agent = self.started().await;
         agent.takes(message).await;
         agent
             .emit(ThreadEvent::TurnStarted {

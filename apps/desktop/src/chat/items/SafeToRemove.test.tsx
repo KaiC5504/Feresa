@@ -12,6 +12,8 @@ afterEach(cleanup);
 
 const FACTS = ["All work is committed and merged into main", "2 extra worktrees removed, 9.1 GB freed"];
 
+const ISSUE = { kind: "issue", number: 118, title: "Filter by label", url: "" };
+
 const report = (id: string, status: StepStatus, facts = status === "done" ? FACTS : []) =>
   makeItem(id, { type: "safe_to_remove", summary: "Added the PC load readout.", facts, status });
 
@@ -21,7 +23,7 @@ async function show(items: ReturnType<typeof report>[], safe = true) {
   const drafts = {
     repoOf: () => undefined,
     openIssue: () => {},
-    sessions: () => [{ id: CHAT_SESSION_ID, title: "PC load", safe_to_remove: marked() } as unknown as Session],
+    sessions: () => [{ id: CHAT_SESSION_ID, title: "PC load", safe_to_remove: marked(), issue: ISSUE } as unknown as Session],
     leftover: () => false,
     startingIn: () => false,
     showSession: () => {},
@@ -63,6 +65,34 @@ describe("the card of a session that is safe to remove", () => {
     card.getByText("D:\\r\\owners");
     setMarked(false);
     expect(card.queryByText("D:\\r\\owners")).toBeNull();
+  });
+
+  it("tells what each issue got and how to test it, also once the session works again", async () => {
+    const told = report("r", "done");
+    told.body = {
+      ...told.body,
+      completed: [{ issue: 118, done: ["A Labels button", "The pick is remembered"] }],
+      how_to_test: ["Open GitHub and press Labels."],
+    } as typeof told.body;
+    const { row, setMarked } = await show([told]);
+    const card = row("r");
+    const said = ["A Labels button", "The pick is remembered", "Open GitHub and press Labels."];
+    const listed = () => card.getAllByRole("listitem").map((line) => line.textContent);
+    card.getByText("#118");
+    card.getByText("Filter by label");
+    expect(listed()).toEqual([...said, ...FACTS]);
+    setMarked(false);
+    expect(listed()).toEqual(said);
+  });
+
+  it("tells it for a session without an issue too, under its summary", async () => {
+    const told = report("r", "done");
+    told.body = { ...told.body, completed: [{ done: ["The readout is smaller"] }], how_to_test: [] } as typeof told.body;
+    const card = (await show([told])).row("r");
+    card.getByText("Added the PC load readout.");
+    card.getByRole("heading", { name: "Completed" });
+    expect(card.getAllByRole("listitem").map((line) => line.textContent)).toEqual(["The readout is smaller", ...FACTS]);
+    expect(card.queryByRole("heading", { name: "How to test it" })).toBeNull();
   });
 
   it("is only the last one when the session was checked twice", async () => {

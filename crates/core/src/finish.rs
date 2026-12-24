@@ -4,15 +4,22 @@
 
 use std::path::Path;
 
-use feresa_protocol::{FinishReport, OnSessionChanged, RpcError, Session, ThreadId, WorktreeCheck};
+use feresa_protocol::{
+    FinishReport, GithubState, OnSessionChanged, RpcError, Session, SessionFinishParams, ThreadId,
+    WorktreeCheck,
+};
 
 use crate::handlers::sessions::{shares_worktree, with_its_branch};
 use crate::made::{self, Agreed, Kind, Outcome, Scope, Why};
 use crate::router::{internal, not_found};
-use crate::store::{sessions, threads};
-use crate::{Core, git, worktrees};
+use crate::store::{sessions, threads, work_through};
+use crate::{Core, git, github, worktrees};
 
-pub(crate) async fn finish(core: &Core, chat: ThreadId) -> Result<FinishReport, RpcError> {
+pub(crate) async fn finish(
+    core: &Core,
+    params: SessionFinishParams,
+) -> Result<FinishReport, RpcError> {
+    let chat = params.thread_id;
     let id = chat.clone();
     let thread = core
         .store
@@ -23,7 +30,27 @@ pub(crate) async fn finish(core: &Core, chat: ThreadId) -> Result<FinishReport, 
     // Held to the end: a move must not pack what this removes.
     let (session, _working) = core.work_in(&thread.session_id).await?;
     let session = with_its_branch(core, session).await;
-    let mut report = look(core, &session, &chat).await;
+    let id = session.id.clone();
+    let by_itself = core
+        .store
+        .call(move |db| work_through::is_by_itself(db, &id))
+        .await
+        .map_err(internal)?;
+    let merged = if by_itself {
+        merged(core, &session).await?
+    } else {
+        Ok(None)
+    };
+    let mut report = match merged {
+        Ok(merged) => {
+            let mut report = look(core, &session, &chat).await;
+            if let (Ok(report), Some(merged)) = (&mut report, merged) {
+                report.facts.insert(0, merged);
+            }
+            report
+        }
+        Err(open) => Ok(not_safe(vec![open], Vec::new())),
+    };
     if let Ok(report) = &mut report {
         report.still_here = made::asked::still_here(core, &session)
             .await
@@ -40,6 +67,25 @@ pub(crate) async fn finish(core: &Core, chat: ThreadId) -> Result<FinishReport, 
     .await
     .map_err(internal)?;
     report
+}
+
+/// What became of the pull request of a session Claude works in by itself: the fact that it is
+/// merged, or why the session is not finished.
+async fn merged(
+    core: &Core,
+    session: &Session,
+) -> Result<Result<Option<String>, String>, RpcError> {
+    let Some(pull) = github::session_pull_now(core, session).await? else {
+        return Ok(Ok(None));
+    };
+    Ok(match pull.state {
+        Some(GithubState::Merged) => Ok(Some(format!("Merged in #{}", pull.number))),
+        Some(GithubState::Open) => Err(format!(
+            "Pull request #{} is not merged yet. Merge it once all of its checks have passed.",
+            pull.number
+        )),
+        _ => Ok(None),
+    })
 }
 
 /// Checks the session, and cleans up what else it made when nothing is left.
