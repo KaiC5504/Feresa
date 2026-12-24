@@ -43,6 +43,7 @@ use versions::Versions;
 const KEY_FILE: &str = "device.key";
 const NAME: &str = "device.name";
 const RUNS_FOLDER: &str = "device.runs_folder";
+const RUNS_LEFT: &str = "device.runs_left";
 /// The most characters of a device's name.
 const MAX_NAME: usize = 60;
 /// The most addresses kept for a device.
@@ -91,6 +92,8 @@ struct State {
     files: HashMap<DeviceId, FilesSent>,
     /// Where commands of other devices run here.
     runs_folder: PathBuf,
+    /// Where they ran before, for as long as Feresa's files may still be there.
+    runs_left: Vec<PathBuf>,
     /// Numbers the presses of Pair a device, and the tries.
     count: u64,
 }
@@ -173,12 +176,12 @@ impl Devices {
         let known = || {
             let paired = store::list(db)?;
             let versions = Versions::load(db, &paired)?;
-            let picked = prefs::get(db, RUNS_FOLDER)?;
+            let picked = (prefs::get(db, RUNS_FOLDER)?, prefs::get(db, RUNS_LEFT)?);
             anyhow::Ok((prefs::get(db, NAME)?, paired, versions, picked))
         };
         let (name, paired, mut versions, picked) = known().unwrap_or_else(|err| {
             tracing::error!("cannot read the paired devices: {err:#}");
-            (None, Vec::new(), Versions::default(), None)
+            (None, Vec::new(), Versions::default(), (None, None))
         });
         versions.own = built_ms;
         Devices {
@@ -187,7 +190,8 @@ impl Devices {
                 name: name.unwrap_or_else(name_of_this_computer),
                 paired,
                 versions,
-                runs_folder: picked.unwrap_or(runs_folder),
+                runs_folder: picked.0.unwrap_or(runs_folder),
+                runs_left: picked.1.unwrap_or_default(),
                 ..State::default()
             }),
             opening: tokio::sync::Mutex::default(),
@@ -225,6 +229,10 @@ impl Devices {
 
     pub(crate) fn runs_folder(&self) -> PathBuf {
         self.state().runs_folder.clone()
+    }
+
+    pub(crate) fn runs_left(&self) -> Vec<PathBuf> {
+        self.state().runs_left.clone()
     }
 
     fn listed(&self, state: &State) -> DeviceList {
@@ -845,11 +853,27 @@ pub(crate) async fn rename(
 
 pub(crate) async fn set_runs_folder(core: &Arc<Core>, folder: PathBuf) -> Result<(), RpcError> {
     let set = change(core, move |db, state| {
+        let mut left = state.runs_left.clone();
+        left.push(state.runs_folder.clone());
+        left.retain(|it| *it != folder);
+        // First, so that a core that ends between the two forgets no folder.
+        prefs::set(db, RUNS_LEFT, &left)?;
         prefs::set(db, RUNS_FOLDER, &folder)?;
+        state.runs_left = left;
         state.runs_folder = folder;
         Ok(())
     });
     set.await.map_err(internal)
+}
+
+pub(crate) async fn forget_runs_left(core: &Arc<Core>, folder: PathBuf) {
+    let forgotten = change(core, move |db, state| {
+        state.runs_left.retain(|it| *it != folder);
+        prefs::set(db, RUNS_LEFT, &state.runs_left)
+    });
+    if let Err(err) = forgotten.await {
+        tracing::warn!("a folder that is cleared will be looked at again: {err:#}");
+    }
 }
 
 /// Refused while a session is on its way to or from the device.

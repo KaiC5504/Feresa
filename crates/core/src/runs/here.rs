@@ -58,9 +58,8 @@ fn broke(sentence: &str) -> impl FnOnce(anyhow::Error) -> Stop {
 pub(crate) async fn serve(core: &Arc<Core>, from: DeviceId, run: Run, mut stream: Stream) {
     let shown = core.runs.tasks.help(core.devices.name_of(&from));
     let read = core.load.lend();
-    let Ok(_using) = core.runs.using.try_read() else {
-        let sentence = "The folder for commands is being changed there. Run it again in a moment.";
-        let _ = say(&mut stream, &Said::Failed(sentence.into())).await;
+    let using = core.runs.using.read();
+    let Ok(_using) = meanwhile(&mut stream, || at_it(core), using).await else {
         return;
     };
     let key = key(&from, &run.project);

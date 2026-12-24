@@ -368,7 +368,7 @@ export function FilePicker(props: { disk: PickerShell; request: PickRequest; pro
   }
 
   const ask = () => {
-    if (one !== undefined) return "Tick a file";
+    if (one !== undefined) return files ? "Tick a file" : "Open the folder to use";
     if (sending !== undefined) return "Tick the files to send";
     if (landing !== undefined) return "Open the folder they go into";
     return files ? `Tick files or folders to ${within === undefined ? "attach" : "copy"}` : "Open the project's folder";

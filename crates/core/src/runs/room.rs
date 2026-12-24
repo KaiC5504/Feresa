@@ -1,24 +1,27 @@
 //! The room other devices' commands take on this one's disk: little, and not for long.
 
 use std::collections::BTreeSet;
+use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use feresa_protocol::RpcError;
-use tokio::time::MissedTickBehavior;
+use tokio::time::{MissedTickBehavior, timeout};
 use windows_sys::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
 
 use super::GB;
 use crate::load::drive_of;
 use crate::moves::delete_folder;
 use crate::router::{bad_request, conflict};
+use crate::store::now_ms;
 use crate::{Core, CoreConfig, devices, git, made};
 
 /// The folder made in the one the owner picks, so that only what is Feresa's is ever deleted.
 const OWN: &str = "feresa-runs";
 /// How long a project's name here is, in hex digits.
 const KEY: usize = 16;
+const TIDYING: Duration = Duration::from_secs(5);
 const COUNTING: Duration = Duration::from_secs(5 * 60);
 /// In percent. Busier than that, a device has enough to do of its own.
 const BUSY_CPU: u8 = 50;
@@ -60,7 +63,8 @@ fn root(core: &Core) -> PathBuf {
 
 /// Has other devices' commands run in a folder of Feresa's own in the one the owner picked.
 pub(crate) async fn set_folder(core: &Arc<Core>, picked: PathBuf) -> Result<(), RpcError> {
-    let Ok(_changing) = core.runs.using.try_write() else {
+    // One that has just ended is still tidied up after.
+    let Ok(_changing) = timeout(TIDYING, core.runs.using.write()).await else {
         return Err(conflict(
             "A command of another device runs here. Change the folder once it has ended.",
         ));
@@ -68,23 +72,22 @@ pub(crate) async fn set_folder(core: &Arc<Core>, picked: PathBuf) -> Result<(), 
     if !picked.is_dir() || drive_of(&picked).is_none() {
         return Err(bad_request("Pick a folder on a drive of this device."));
     }
-    if let Some(repo) = picked.ancestors().find(|it| git::is_repo(it)) {
+    let folder = match picked.file_name() {
+        Some(name) if name == OWN => picked,
+        _ => picked.join(OWN),
+    };
+    if let Some(repo) = folder.ancestors().find(|it| git::is_repo(it)) {
         return Err(bad_request(format!(
             "{} is a project of its own. Pick a folder outside it.",
             repo.display()
         )));
     }
-    let folder = match picked.file_name() {
-        Some(name) if name == OWN => picked,
-        _ => picked.join(OWN),
-    };
-    let before = root(core);
-    if folder == before {
+    if folder == root(core) {
         return Ok(());
     }
-    let probe = folder.join("probe");
+    let probe = folder.join(format!("feresa-{}-{}", std::process::id(), now_ms()));
     std::fs::create_dir_all(&folder)
-        .and_then(|()| std::fs::write(&probe, ""))
+        .and_then(|()| File::create_new(&probe).map(drop))
         .and_then(|()| std::fs::remove_file(&probe))
         .map_err(|err| {
             bad_request(format!(
@@ -93,8 +96,21 @@ pub(crate) async fn set_folder(core: &Arc<Core>, picked: PathBuf) -> Result<(), 
             ))
         })?;
     devices::set_runs_folder(core, folder).await?;
-    clear(&before).await;
+    clear_left(core).await;
     Ok(())
+}
+
+/// Clears the folders used before. Only for a caller that holds `using` for itself, as the owner
+/// may be going back to one of them.
+async fn clear_left(core: &Arc<Core>) {
+    for folder in core.devices.runs_left() {
+        clear(&folder).await;
+        // On a drive that is away nothing can be told.
+        let there = folder.ancestors().last().is_some_and(Path::exists);
+        if there && keys(&folder).is_empty() {
+            devices::forget_runs_left(core, folder).await;
+        }
+    }
 }
 
 /// Deletes what Feresa keeps in a folder it no longer uses, and the folder once nothing is left.
@@ -174,7 +190,10 @@ pub(super) async fn make(core: &Core, key: &str) -> Result<(), String> {
     let begun = std::fs::create_dir_all(root(core)).and_then(|()| std::fs::write(&place.used, ""));
     if let Err(err) = begun {
         tracing::error!("cannot keep the files of another device's command: {err}");
-        return Err("The files could not be saved there.".into());
+        return Err(format!(
+            "The files could not be saved in {} there.",
+            root(core).display()
+        ));
     }
     let limits = &core.config.run_limits;
     let needs = limits.free_to_start;
@@ -277,13 +296,13 @@ pub(crate) async fn keep_small(core: Arc<Core>) {
     let limits = &core.config.run_limits;
     let mut every = tokio::time::interval(limits.look_every);
     every.set_missed_tick_behavior(MissedTickBehavior::Delay);
-    let usual = usual_folder(&core.config);
-    if root(&core) != usual {
-        // Left by a core that ended while the folder changed.
-        clear(&usual).await;
-    }
     loop {
         every.tick().await;
+        if !core.devices.runs_left().is_empty()
+            && let Ok(_changing) = core.runs.using.try_write()
+        {
+            clear_left(&core).await;
+        }
         for (used, key) in kept(&core) {
             // A clock set back must not keep them for ever.
             if used
@@ -301,8 +320,9 @@ pub(crate) async fn spare(core: &Core) -> bool {
     let Some(source) = core.config.load_source.clone() else {
         return false;
     };
-    let _ = std::fs::create_dir_all(root(core));
-    if core.runs.using.try_read().is_err()
+    // Its drive may be away.
+    if std::fs::create_dir_all(root(core)).is_err()
+        || core.runs.using.try_read().is_err()
         || on_battery()
         || free(core) < core.config.run_limits.free_to_start
     {
