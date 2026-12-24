@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 use crate::rpc::is_false;
-use crate::{ItemId, TurnId};
+use crate::{ItemId, TurnId, TurnOutcome};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 pub struct Item {
@@ -40,6 +40,10 @@ pub enum ItemBody {
         /// Queued for a session that does not run here, and sent by itself once it does.
         #[serde(default, skip_serializing_if = "is_false")]
         held_back: bool,
+        /// Missing until a turn has started on it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        worked: Option<Worked>,
     },
     AssistantText {
         text: String,
@@ -337,6 +341,22 @@ pub enum TodoStatus {
     Pending,
     InProgress,
     Done,
+}
+
+/// How long the agent worked on a message, over all the turns up to the next one. Turns that
+/// background agents wake it for count too; the time between turns does not.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct Worked {
+    /// In the turns that have ended.
+    pub ms: u64,
+    /// When the turn under way started.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub since_ms: Option<i64>,
+    /// How the last turn ended.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub outcome: Option<TurnOutcome>,
 }
 
 /// A finished compaction, as Claude Code reports it.

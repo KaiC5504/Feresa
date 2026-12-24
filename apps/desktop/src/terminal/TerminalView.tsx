@@ -16,6 +16,7 @@ const RESIZE_EVERY_MS = 50;
 /** The minimum of the app's own scrollbars, clear border included. */
 const SLIDER_MIN = 44;
 const FONT_SIZE = 12.5;
+const SHELL_SAYS = 6973;
 
 /**
  * The app's own Ctrl shortcuts, which a focused terminal leaves to the window. Ctrl+W stays the
@@ -29,8 +30,15 @@ const shellPath = (path: string) => (/\s/.test(path) ? `"${path}"` : path);
 
 const token = (name: string) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
 
+export type TerminalHandle = { type(keys: string): void; focus(): void };
+
 /** One terminal of the core. It keeps running when this view goes; only this window stops following it. */
-export function TerminalView(props: { terminalId: string }) {
+export function TerminalView(props: {
+  terminalId: string;
+  /** Hears what a host's shell says of itself (`crates/core/src/ssh/shell.rs`), the kept output's part included. */
+  onShell?(said: string): void;
+  ref?(terminal: TerminalHandle): void;
+}) {
   const conn = useConnection();
   const openUrl = useOpenUrl();
   const [finding, setFinding] = createSignal(false);
@@ -111,7 +119,24 @@ export function TerminalView(props: { terminalId: string }) {
       ),
     );
 
-    term.onData(send);
+    if (props.onShell !== undefined) {
+      term.parser.registerOscHandler(SHELL_SAYS, (said) => {
+        props.onShell?.(said);
+        return true;
+      });
+    }
+    term.onData((data) => {
+      // An older bash does not say that a command starts, and none that Ctrl+D ends it.
+      if (/[\r\u0004]/.test(data)) props.onShell?.("run");
+      send(data);
+    });
+    props.ref?.({
+      type(keys) {
+        props.onShell?.("run");
+        send(keys);
+      },
+      focus: () => term?.focus(),
+    });
     term.attachCustomKeyEventHandler((event) => {
       if (event.type !== "keydown" || !event.ctrlKey || event.altKey || event.metaKey) return true;
       if ((event.shiftKey ? APP_SHIFT_KEYS : APP_KEYS).has(event.code)) return false;

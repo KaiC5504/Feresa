@@ -4,7 +4,14 @@ import { type DraftFile, type DraftImage, heldFiles, heldImages, keepFiles, keep
 export const chatDraftKey = (threadId: string) => `feresa.draft.${threadId}`;
 
 /** A message that did not go, or a draft moved to another chat, handed to the composer that keeps the draft. */
-export type Returned = { text: string; images: DraftImage[]; files: DraftFile[]; problem?: string };
+export type Returned = {
+  text: string;
+  images: DraftImage[];
+  files: DraftFile[];
+  problem?: string;
+  /** It takes the draft's place, but only while that is still this text. */
+  over?: string;
+};
 
 const [returned, setReturned] = createSignal<Record<string, Returned>>({});
 

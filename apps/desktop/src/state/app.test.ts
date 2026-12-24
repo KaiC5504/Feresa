@@ -7,6 +7,7 @@ import type { Session } from "../protocol/Session";
 import type { Thread } from "../protocol/Thread";
 import { NotConnected, RpcFailure } from "../client/connection";
 import { type AppState, createAppState, holdSends, StartFailed, type TabRef } from "./app";
+import type { MenuEntry } from "../flows/Menu";
 import { newTabEntries } from "../flows/NewChat";
 import { chatDraftKey, returnedTo } from "../chat/drafts";
 import { tabKey } from "./tabs";
@@ -1261,8 +1262,8 @@ describe("app state", () => {
   it("the_plus_menu_opens_a_terminal_tab", async () => {
     const { conn, state } = start();
     await settle();
-    const entries = newTabEntries(state, () => {}, () => void state.openTerminal("issue-view"));
-    expect(entries.map((e) => ("label" in e ? e.label : undefined)).slice(0, 2)).toEqual(["Claude Code", "Terminal"]);
+    const entries = newTabEntries(state, { newChat() {}, newTerminal: () => void state.openTerminal("issue-view") });
+    expect(entries.map((e) => ("label" in e ? e.label : e))).toEqual(["Chat", "Terminal"]);
     const item = entries[1]!;
     if ("onSelect" in item) item.onSelect();
     await settle();
@@ -1273,6 +1274,66 @@ describe("app state", () => {
     expect(front?.kind).toBe("terminal");
     expect(ids(state)).toEqual(["issue-view-claude", "issue-view-codex", tabKey(front!)]);
     expect(front?.kind === "terminal" && state.terminal(front.id)?.title).toBe("Terminal");
+  });
+
+  it("the_plus_menu_lists_the_hosts_and_then_the_closed_chats", async () => {
+    const { state } = start();
+    await settle();
+    const openHost = vi.fn();
+    const shown = (reached: boolean) =>
+      newTabEntries(state, { newChat() {}, newTerminal() {}, hosts: ["vps", "backup-box"], openHost, reached });
+    const said = (entries: MenuEntry[]) => entries.map((e) => ("label" in e ? e.label : "heading" in e ? `# ${e.heading}` : "-"));
+    const hosts = ["Chat", "Terminal", "-", "# SSH hosts", "vps", "backup-box"];
+    expect(said(shown(true))).toEqual(hosts);
+    const codex = state.thread("issue-view-codex")!.title;
+    state.closeTab(chat("issue-view-codex"));
+    expect(said(shown(true))).toEqual([...hosts, "-", "# Closed chats", codex]);
+    expect(said(shown(false))).toEqual(["# Closed chats", codex]);
+    const vps = shown(true)[4]!;
+    if ("onSelect" in vps) vps.onSelect();
+    expect(openHost).toHaveBeenCalledExactlyOnceWith("vps");
+  });
+
+  it("a_host_has_a_tab_while_it_is_reached_and_its_terminal_takes_the_place", async () => {
+    const { conn, state } = start();
+    await settle();
+    const before = ids(state);
+    const opening = state.openTerminal("issue-view", "vps");
+    const waiting = state.frontTab()!;
+    expect(waiting.kind === "host" && state.hostOnTheWay(waiting.id)).toBe("vps");
+    await opening;
+    expect(called(conn, "terminal.create")[0]?.params).toEqual({ session_id: "issue-view", host: "vps" });
+    const front = state.frontTab()!;
+    expect(front.kind === "terminal" && state.terminal(front.id)).toMatchObject({ title: "vps", host: "vps" });
+    expect(ids(state)).toEqual([...before, tabKey(front)]);
+
+    const second = state.openTerminal("issue-view", "backup-box");
+    state.selectTab(front);
+    await second;
+    expect(state.frontTab()).toEqual(front);
+    expect(state.tabs().filter((tab) => tab.kind === "terminal")).toHaveLength(2);
+    expect(state.tabs().filter((tab) => tab.kind === "host")).toEqual([]);
+  });
+
+  it("a_host_that_fails_or_is_closed_on_the_way_leaves_no_tab", async () => {
+    const { conn, state } = start();
+    await settle();
+    const before = ids(state);
+    const front = state.frontTab();
+    const closed = state.openTerminal("issue-view", "vps");
+    state.closeTab(state.frontTab()!);
+    await closed;
+    await settle();
+    expect(ids(state)).toEqual(before);
+    expect(called(conn, "terminal.close")).toHaveLength(1);
+
+    const request = conn.request.bind(conn);
+    conn.request = (method, params) =>
+      method === "terminal.create" ? Promise.reject(new Error("vps does not answer.")) : request(method, params);
+    state.selectTab(front!);
+    await expect(state.openTerminal("issue-view", "vps")).rejects.toThrow("vps does not answer.");
+    expect(ids(state)).toEqual(before);
+    expect(state.frontTab()).toBeDefined();
   });
 
   it("closing_a_terminal_tab_closes_the_terminal", async () => {

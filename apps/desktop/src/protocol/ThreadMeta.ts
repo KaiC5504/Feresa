@@ -8,6 +8,7 @@ import type { McpServer } from "./McpServer";
 import type { ModelEfforts } from "./ModelEfforts";
 import type { RateLimit } from "./RateLimit";
 import type { RemoteControl } from "./RemoteControl";
+import type { Rewound } from "./Rewound";
 import type { SlashCommand } from "./SlashCommand";
 
 export type ThreadMeta = { model?: string, effort?: string, mode?: string, models: Array<Choice>, 
@@ -43,4 +44,8 @@ background_agents?: number,
  * What the agent runs in the background, as it last reported, and the tasks that ended in
  * the last few seconds.
  */
-background_tasks?: Array<BackgroundTask>, };
+background_tasks?: Array<BackgroundTask>, 
+/**
+ * The chat was taken back to an earlier message, which can be undone until the next is sent.
+ */
+rewound?: Rewound, };

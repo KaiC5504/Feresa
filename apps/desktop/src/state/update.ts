@@ -8,10 +8,11 @@ import { countWorking, type Going } from "./sessions";
 import { within } from "./within";
 
 /** "2 agents working, 1 session moving, 1 terminal", for the confirm before the core restarts. */
-export function runningSummary(agents: number, terminals: number, moves = 0, deletes = 0): string {
+export function runningSummary(agents: number, terminals: number, moves = 0, deletes = 0, files = 0): string {
   const parts: string[] = [];
   if (agents > 0) parts.push(`${agents} ${agents === 1 ? "agent" : "agents"} working`);
   if (moves > 0) parts.push(`${moves} ${moves === 1 ? "session" : "sessions"} moving`);
+  if (files > 0) parts.push(`${files} ${files === 1 ? "file transfer" : "file transfers"}`);
   if (terminals > 0) parts.push(`${terminals} ${terminals === 1 ? "terminal" : "terminals"}`);
   if (deletes > 0) parts.push(`${deletes} ${deletes === 1 ? "session" : "sessions"} being deleted`);
   return parts.join(", ");
@@ -37,7 +38,7 @@ export type Holding = {
   /** The page's, while its tab is there. */
   page?: string;
   title: string;
-  why: "claude" | "typed" | "playing" | "downloading" | "popup" | "running" | "answers";
+  why: "claude" | "typed" | "playing" | "downloading" | "popup" | "running" | "answers" | "unsaved";
 };
 
 const HANDOVER_KEY = "feresa.handover";
@@ -185,7 +186,7 @@ export function createUpdater(
     moving?: () => Going[];
     /** The web pages: whether one is in front, what replacing the window would take, and whether Claude waits for one. */
     /** `settle` keeps what the pages hold for the next window, and gives those that have not handed theirs over. */
-    pages?: { front(): boolean; holding(): Holding[]; busy?(): boolean; settle(): Promise<Holding[]> };
+    pages?: { front(): boolean; holding(): Holding[]; busy?(): boolean; settle(stays: boolean): Promise<Holding[]> };
     /** Something the owner has yet to read that the next window would not show. */
     unread?: () => boolean;
   } = {},
@@ -231,9 +232,11 @@ export function createUpdater(
 
   const { pages } = options;
   const inPlace = (build: UpdateReady | undefined) => build?.in_place === true && failedBuild() !== build.built_ms;
-  const held = createMemo(() => pages !== undefined && !inPlace(ready()) && (pages.front() || pages.holding().length > 0));
+  /** Pages notice nothing of an update inside the window, but the text of a file is in the interface that goes. */
+  const holding = () => (pages?.holding() ?? []).filter(({ why }) => why === "unsaved" || !inPlace(ready()));
+  const held = createMemo(() => holding().length > 0 || (!inPlace(ready()) && pages?.front() === true));
   /** What a pressed update waits for. Simulators are asked about instead, as they run until they are shut down. */
-  const blocking = () => (inPlace(ready()) ? undefined : pages?.holding().find(({ why }) => why !== "running"));
+  const blocking = () => holding().find(({ why }) => why !== "running");
   /** A page that a pressed update waits for though nothing in it is known to hold one. */
   const [slow, setSlow] = createSignal<Holding>();
   /**
@@ -242,10 +245,10 @@ export function createUpdater(
    */
   async function settlePages(): Promise<boolean> {
     setSlow(undefined);
-    if (pages === undefined || inPlace(ready())) return true;
+    if (pages === undefined) return true;
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const late = new Promise<never>((_, reject) => (timer = setTimeout(() => reject(new Error("The web pages did not hand over what they hold.")), SETTLE_MS)));
-    const [owing] = await Promise.race([pages.settle(), late]).finally(() => clearTimeout(timer));
+    const late = new Promise<never>((_, reject) => (timer = setTimeout(() => reject(new Error("The open pages and files did not hand over what they hold.")), SETTLE_MS)));
+    const [owing] = await Promise.race([pages.settle(inPlace(ready())), late]).finally(() => clearTimeout(timer));
     setSlow(owing);
     return owing === undefined;
   }
@@ -390,8 +393,8 @@ export function createUpdater(
     if (!build.with_core) return true;
     if (conn.state() !== "open" || moving().length > 0) return false;
     try {
-      const { agents, moves, commands, arriving } = await conn.request("core.at_work", {});
-      return agents + moves + commands === 0 && !arriving && (build.seamless || (await running()) === "");
+      const { agents, moves, commands, files, arriving } = await conn.request("core.at_work", {});
+      return agents + moves + commands + files === 0 && !arriving && (build.seamless || (await running()) === "");
     } catch {
       return false;
     }
@@ -486,9 +489,10 @@ export function createUpdater(
     const lists = await Promise.all(
       sessions().map((s) => conn.request("terminal.list", { session_id: s.id }).catch(() => [])),
     );
+    const files = await conn.request("core.at_work", {}).then((work) => work.files, () => 0);
     const terminals = lists.flat().filter((t) => t.status === "running").length;
     // Only now, so one that started while the lists came counts too.
-    return runningSummary(countWorking(sessions()), terminals, moving().length, state.beingDeleted());
+    return runningSummary(countWorking(sessions()), terminals, moving().length, state.beingDeleted(), files);
   }
 
   /** The build the shell refused while this waits, as it turned out to restart the core. */

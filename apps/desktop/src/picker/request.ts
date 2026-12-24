@@ -1,4 +1,4 @@
-import { createSignal } from "solid-js";
+import { type Accessor, createSignal } from "solid-js";
 import type { PickerShell, PickKind } from "../shell/host";
 
 /** Asks for a single file instead of what to attach, under a title and a button of its own. */
@@ -16,10 +16,29 @@ export interface Within {
   empty: string;
 }
 
+/** The files are for another device and land in a folder of it, which can be picked from here. */
+export interface Sending {
+  /** The device. */
+  to: string;
+  /** Its folders. */
+  disk: PickerShell;
+  /** The folder they land in. */
+  folder: Accessor<string>;
+  setFolder(path: string): void;
+}
+
+/** A folder of another device, opened from the picker of the files that go there. */
+export interface Landing {
+  on: string;
+  start: string;
+}
+
 export interface PickRequest {
   kind: PickKind;
   one?: OneFile;
   within?: Within;
+  sending?: Sending;
+  landing?: Landing;
   /** The paths picked, none when the owner cancels. Only the first answer counts. */
   answer(paths: string[]): void;
 }
@@ -30,13 +49,14 @@ const [request, setRequest] = createSignal<PickRequest>();
 export const pickRequest = request;
 
 /** Opens Feresa's picker. While one is open, asking again picks nothing. */
-export function pick(kind: PickKind, one?: OneFile, within?: Within): Promise<string[]> {
+export function pick(kind: PickKind, one?: OneFile, within?: Within, sending?: Sending): Promise<string[]> {
   if (request() !== undefined) return Promise.resolve([]);
   return new Promise((resolve) => {
     const asked: PickRequest = {
       kind,
       one,
       within,
+      sending,
       answer(paths) {
         if (request() !== asked) return;
         setRequest();

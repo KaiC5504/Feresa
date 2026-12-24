@@ -12,7 +12,8 @@ import {
 import type { Compacted } from "../protocol/Compacted";
 import type { Compacting } from "../protocol/Compacting";
 import "./CompactCard.css";
-import { clock, estimate, shortTokens } from "./compacting";
+import { clock } from "./clock";
+import { estimate, shortTokens } from "./compacting";
 import { ChatIcon } from "./icons";
 import type { ThreadStore } from "./threadStore";
 

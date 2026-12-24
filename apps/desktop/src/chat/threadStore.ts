@@ -2,9 +2,11 @@ import { type Accessor, batch, createEffect, createRoot, createSignal, on, type 
 import type { Connection } from "../client/connection";
 import type { Decision } from "../protocol/Decision";
 import type { FileAttachment } from "../protocol/FileAttachment";
+import type { ForkCheck } from "../protocol/ForkCheck";
 import type { ImageInput } from "../protocol/ImageInput";
 import type { Item } from "../protocol/Item";
 import type { ItemBody } from "../protocol/ItemBody";
+import type { RewindCheck } from "../protocol/RewindCheck";
 import type { Thread } from "../protocol/Thread";
 import type { ThreadEventData } from "../protocol/ThreadEventData";
 import type { ThreadMeta } from "../protocol/ThreadMeta";
@@ -49,6 +51,8 @@ export type ThreadStore = {
   searchFiles(query: string): Promise<string[]>;
   hasOlder: Accessor<boolean>;
   loadOlder(): Promise<number>;
+  /** Loads older items until this one, and so all that came after it, is in; false when the chat does not have it. */
+  reach(id: string): Promise<boolean>;
   reopen(): Promise<void>;
   /** `attachments` are already in `text` as `@` references; the message shows them as chips. */
   send(text: string, images: ImageInput[], mentions: string[], attachments?: FileAttachment[]): Promise<void>;
@@ -68,14 +72,18 @@ export type ThreadStore = {
   prewarm(): void;
   /** For a failed thread: carries on the turn it gave up on, or starts its agent again and sends the message it never got. */
   retry(): Promise<void>;
+  /** What taking the chat back to before one of the owner's messages would do. */
+  rewindCheck(itemId: string): Promise<RewindCheck>;
+  /** `losing` are the files with changes of the owner's own that they were told of. */
+  rewind(itemId: string, files: boolean, losing: string[]): Promise<void>;
+  /** Until the next message is sent. */
+  rewindUndo(): Promise<void>;
+  forkCheck(itemId: string): Promise<ForkCheck>;
   answerApproval(itemId: string, decision: Decision): Promise<void>;
   answerQuestion(itemId: string, answers: string[][]): Promise<void>;
   answerPlan(itemId: string, approve: boolean, feedback?: string): Promise<void>;
   setModel(model: string, effort?: string): Promise<void>;
   setMode(mode: string): Promise<void>;
-  /** Asks the list to scroll to a top-level item, as when an agent's row in the panel is clicked. */
-  reveal(itemId: string): void;
-  revealed: Accessor<{ itemId: string } | undefined>;
   dispose(): void;
 };
 
@@ -119,8 +127,6 @@ export function createThreadStore(
     const childSignals = new Map<string, [Accessor<string[]>, Setter<string[]>]>();
 
     const [phase, setPhase] = createSignal<"loading" | "ready" | "failed">("loading");
-    // A new object each time, so asking twice for the same item scrolls again.
-    const [revealed, setRevealed] = createSignal<{ itemId: string }>();
     const [thread, setThread] = createSignal<Thread>();
     const [status, setStatus] = createSignal<ThreadStatus>(initialStatus);
     const [meta, setMeta] = createSignal<ThreadMeta>(state.meta);
@@ -343,6 +349,16 @@ export function createThreadStore(
       return loadingOlder;
     }
 
+    async function reach(id: string): Promise<boolean> {
+      // Not by its signal, which outlives a reopening that left the item out.
+      while (findItem(id) === undefined) {
+        if (opening !== undefined) await opening;
+        else if (disposed || firstIndex() <= 0) return false;
+        else await loadOlder();
+      }
+      return true;
+    }
+
     const missing: Accessor<Item> = () => {
       throw new Error("no such item");
     };
@@ -393,6 +409,7 @@ export function createThreadStore(
       },
       hasOlder: () => firstIndex() > 0,
       loadOlder,
+      reach,
       reopen,
       send: (text, images, mentions, attachments = []) =>
         done(
@@ -427,6 +444,11 @@ export function createThreadStore(
         conn.request("thread.prewarm", { thread_id: threadId }).catch(() => {});
       },
       retry: () => done(conn.request("thread.retry", { thread_id: threadId })),
+      rewindCheck: (itemId) => conn.request("thread.rewind_check", { thread_id: threadId, item_id: itemId }),
+      rewind: (itemId, files, losing) =>
+        done(conn.request("thread.rewind", { thread_id: threadId, item_id: itemId, files, losing })),
+      rewindUndo: () => done(conn.request("thread.rewind_undo", { thread_id: threadId })),
+      forkCheck: (itemId) => conn.request("thread.fork_check", { thread_id: threadId, item_id: itemId }),
       answerApproval: (itemId, decision) =>
         done(conn.request("thread.answer_approval", { thread_id: threadId, item_id: itemId, decision })),
       answerQuestion: (itemId, answers) =>
@@ -450,8 +472,6 @@ export function createThreadStore(
         rememberPick({ mode });
         return done(conn.request("thread.set_mode", { thread_id: threadId, mode }));
       },
-      reveal: (itemId) => setRevealed({ itemId }),
-      revealed,
       dispose: () => {
         disposed = true;
         off();

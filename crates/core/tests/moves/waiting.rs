@@ -27,6 +27,7 @@ fn kinds(running: &[RunningThing]) -> Vec<(RunningKind, bool, bool)> {
 async fn terminal(lab: &mut Lab) -> TerminalId {
     let made = lab.pc.client.call::<TerminalCreate>(TerminalCreateParams {
         session_id: lab.session.clone(),
+        host: None,
     });
     made.await.unwrap().id
 }

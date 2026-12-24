@@ -48,7 +48,8 @@ export function FilePicker(props: { disk: PickerShell; request: PickRequest; pro
   const files = props.request.kind === "files";
   const one = props.request.one;
   const within = props.request.within;
-  const title = within?.title ?? one?.title ?? (files ? "Attach" : "Add project folder");
+  const { sending, landing } = props.request;
+  const title = within?.title ?? one?.title ?? (sending && `Files to send to ${sending.to}`) ?? (landing && `A folder on ${landing.on}`) ?? (files ? "Attach" : "Add project folder");
   const titleId = createUniqueId();
   const listId = createUniqueId();
   let filterBox: HTMLInputElement | undefined;
@@ -70,6 +71,7 @@ export function FilePicker(props: { disk: PickerShell; request: PickRequest; pro
   const [waiting, setWaiting] = createSignal<string>();
   const [busy, setBusy] = createSignal(false);
   const [refused, setRefused] = createSignal<string>();
+  const [choosing, setChoosing] = createSignal<PickRequest>();
 
   let gone = false;
   let turn = 0;
@@ -107,7 +109,7 @@ export function FilePicker(props: { disk: PickerShell; request: PickRequest; pro
 
   const rail = createMemo<{ title: string; items: RailItem[] }[]>(() => [
     { title: "Recent projects", items: recent },
-    { title: "This PC", items: (opened()?.places ?? []).map((place) => ({ ...PLACES[place.kind], path: place.path })) },
+    { title: landing?.on ?? "This PC", items: (opened()?.places ?? []).map((place) => ({ ...PLACES[place.kind], path: place.path })) },
     { title: "Drives", items: (opened()?.drives ?? []).map((drive) => ({ label: drive.slice(0, 2), path: drive, icon: "drive" })) },
   ]);
 
@@ -200,7 +202,7 @@ export function FilePicker(props: { disk: PickerShell; request: PickRequest; pro
         ? [within.root]
         : files
         ? [one === undefined ? (localStorage.getItem(LAST_KEY) ?? undefined) : undefined, place("downloads")]
-        : [newest && parentOf(newest.path)];
+        : [landing === undefined ? newest && parentOf(newest.path) : landing.start];
       for (const to of [...starts, place("home"), answer.drives[0]]) {
         if (typing()) break;
         // A place clicked while a slow drive was tried first is where the owner wants to be.
@@ -219,7 +221,7 @@ export function FilePicker(props: { disk: PickerShell; request: PickRequest; pro
     if (parent !== undefined) void go(parent, path());
   };
 
-  const canTick = (entry: DiskEntry) => files && entry.pickable !== false && !(one !== undefined && entry.folder);
+  const canTick = (entry: DiskEntry) => files && entry.pickable !== false && !((one !== undefined || sending !== undefined) && entry.folder);
 
   function toggle(entry: DiskEntry) {
     if (!canTick(entry)) return;
@@ -247,10 +249,12 @@ export function FilePicker(props: { disk: PickerShell; request: PickRequest; pro
   const picked = () => {
     if (files) return [...ticks()];
     const at = failed() === undefined ? listing()?.path : undefined;
-    return at !== undefined && parentOf(at) !== undefined ? [at] : [];
+    return at !== undefined && (landing !== undefined || parentOf(at) !== undefined) ? [at] : [];
   };
   const action = () => {
     if (one !== undefined) return one.action;
+    if (sending !== undefined) return ticks().size > 1 ? `Send ${ticks().size}` : "Send";
+    if (landing !== undefined) return "Use this folder";
     if (!files) return `Add ${crumbs(path()).at(-1)?.name ?? "folder"}`;
     if (within !== undefined) return ticks().size > 1 ? `Add ${ticks().size}` : "Add";
     return ticks().size > 1 ? `Attach ${ticks().size}` : "Attach";
@@ -276,6 +280,19 @@ export function FilePicker(props: { disk: PickerShell; request: PickRequest; pro
   }
 
   const cancel = () => props.request.answer([]);
+
+  function chooseFolder() {
+    if (sending === undefined) return;
+    setChoosing({
+      kind: "folder",
+      landing: { on: sending.to, start: sending.folder() },
+      answer([folder]) {
+        if (choosing() === undefined) return;
+        if (folder !== undefined) sending.setFolder(folder);
+        setChoosing();
+      },
+    });
+  }
 
   function move(by: number) {
     const next = Math.max(0, Math.min(rows().length - 1, activeRow() + by));
@@ -350,14 +367,24 @@ export function FilePicker(props: { disk: PickerShell; request: PickRequest; pro
     if (listing() === undefined && home !== undefined) void go(home);
   }
 
+  const ask = () => {
+    if (one !== undefined) return "Tick a file";
+    if (sending !== undefined) return "Tick the files to send";
+    if (landing !== undefined) return "Open the folder they go into";
+    return files ? `Tick files or folders to ${within === undefined ? "attach" : "copy"}` : "Open the project's folder";
+  };
+
   const emptyText = () => {
     if (listing() === undefined) return "Opening…";
+    if (landing !== undefined && filter() === "") return "No folders in this one";
     return filter() === "" ? (within?.empty ?? "This folder is empty") : "Nothing here matches";
   };
 
+  const over = within !== undefined || landing !== undefined;
   return (
+    <>
     <Show when={visible()}>
-      <Modal class="disk-picker" scrimClass={within === undefined ? "disk-scrim" : "disk-scrim disk-scrim-over"} labelledBy={titleId} busy={busy()} onClose={cancel} onKeyDown={onKeyDown}>
+      <Modal class="disk-picker" scrimClass={over ? "disk-scrim disk-scrim-over" : "disk-scrim"} labelledBy={titleId} busy={busy()} onClose={cancel} onKeyDown={onKeyDown}>
         <div class="disk-head">
           <h2 id={titleId} class="dialog-title">
             {title}
@@ -576,10 +603,22 @@ export function FilePicker(props: { disk: PickerShell; request: PickRequest; pro
         </Show>
         <div class="disk-foot">
           <span class="disk-picked" data-truncate>
-            <Show when={waiting()} fallback={<Picked files={files} one={one !== undefined} to={within === undefined ? "attach" : "copy"} paths={picked()} />}>
+            <Show when={waiting()} fallback={<Picked ask={ask} files={files} paths={picked()} />}>
               {(to) => `Opening ${fileName(to())}…`}
             </Show>
           </span>
+          <Show when={sending}>
+            {(there) => (
+              <span class="disk-lands">
+                <span data-truncate title={there().folder()}>
+                  Lands in <b>{crumbs(there().folder()).at(-1)?.name ?? there().folder()}</b> on {there().to}
+                </span>
+                <button type="button" aria-haspopup="dialog" disabled={busy()} onClick={chooseFolder}>
+                  Change…
+                </button>
+              </span>
+            )}
+          </Show>
           <Button disabled={busy()} onClick={cancel}>
             Cancel
           </Button>
@@ -595,6 +634,10 @@ export function FilePicker(props: { disk: PickerShell; request: PickRequest; pro
         </div>
       </Modal>
     </Show>
+    <Show when={choosing()} keyed>
+      {(request) => <FilePicker disk={sending!.disk} projects={[]} request={request} />}
+    </Show>
+    </>
   );
 }
 
@@ -611,13 +654,9 @@ function Name(props: { name: string; filter: string }) {
   );
 }
 
-function Picked(props: { files: boolean; one: boolean; to: string; paths: string[] }) {
-  const ask = () => {
-    if (props.one) return "Tick a file";
-    return props.files ? `Tick files or folders to ${props.to}` : "Open the project's folder";
-  };
+function Picked(props: { ask(): string; files: boolean; paths: string[] }) {
   return (
-    <Show when={props.paths.length > 0} fallback={ask()}>
+    <Show when={props.paths.length > 0} fallback={props.ask()}>
       <Show when={props.files} fallback={<code>{props.paths[0]}</code>}>
         <b>{props.paths.map(fileName).join(", ")}</b>
       </Show>

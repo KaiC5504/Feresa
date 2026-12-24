@@ -212,11 +212,13 @@ export function Composer(props: {
     if (back === undefined) return;
     untrack(() => {
       takeReturned(props.draftKey);
-      if (draft() === "" || draft() === back.text) {
+      if (back.over !== undefined && draft() !== back.over) return;
+      if (draft() === "" || draft() === back.text || back.over !== undefined) {
         box.value = back.text;
         setDraft(back.text);
         setImages(back.images);
         setFiles(back.files);
+        if (back.over !== undefined) save();
       } else {
         // Something new is being typed: what came back goes before it, so neither is lost.
         const joined = joinDrafts(back, { text: draft(), images: images(), files: files() });
@@ -422,7 +424,8 @@ export function Composer(props: {
   const [dropping, setDropping] = createSignal(false);
   onCleanup(
     onFileDrag((drag) => {
-      if (drag.type === "leave" || props.locked !== undefined) return setDropping(false);
+      const hidden = dock.closest(".chat-behind") !== null;
+      if (drag.type === "leave" || hidden || props.locked !== undefined) return setDropping(false);
       const inside = pointIsOn(dock.closest("[data-drop-zone]") ?? dock, drag.x, drag.y);
       if (drag.type === "over") return setDropping(inside);
       setDropping(false);

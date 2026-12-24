@@ -1,5 +1,6 @@
 import type { AgentKind } from "../protocol/AgentKind";
 import type { AppState } from "../state/app";
+import { Icon, type IconName } from "../ui/Icon";
 import type { MenuEntry } from "./Menu";
 import type { Attempt } from "./Notice";
 
@@ -24,28 +25,40 @@ export function createNewTerminal(state: AppState, attempt: Attempt) {
 }
 
 /**
- * What the tab strip's add button offers: a chat, a terminal, a page and the simulator where there are any, then
- * the session's closed chats; only those while it is not here, or its device not `reached`.
+ * What the tab strip's add button offers: a chat, a terminal, a page and the simulator where there are any, the SSH
+ * hosts, then the session's closed chats; only those while it is not here, or its device not `reached`.
  */
 export function newTabEntries(
   state: AppState,
-  newChat: (agent: AgentKind) => void,
-  newTerminal: () => void,
-  newPage?: () => void,
-  openSimulator?: () => void,
-  reached = true,
+  offers: {
+    newChat(): void;
+    newTerminal(): void;
+    newPage?(): void;
+    openSimulator?(): void;
+    hosts?: string[];
+    openHost?(host: string): void;
+    reached?: boolean;
+  },
 ): MenuEntry[] {
-  const closed = state.closedTabs();
-  const here = reached && state.selectedSession()?.place === undefined;
-  const fresh: MenuEntry[] = [
-    { label: agentNames.claude, onSelect: () => newChat("claude") },
-    { label: "Terminal", onSelect: newTerminal },
-    ...(newPage === undefined ? [] : [{ label: "Browser page", onSelect: newPage }]),
-    ...(openSimulator === undefined ? [] : [{ label: "iOS simulator", onSelect: openSimulator }]),
-  ];
+  const { newPage, openSimulator, hosts = [], reached = true } = offers;
+  const entry = (icon: IconName, label: string, onSelect: () => void): MenuEntry => ({
+    label,
+    icon: () => <Icon name={icon} />,
+    onSelect,
+  });
+  const part = (heading: string, entries: MenuEntry[]): MenuEntry[] =>
+    entries.length === 0 ? [] : [{ line: true }, { heading }, ...entries];
+  const closed = part(
+    "Closed chats",
+    state.closedTabs().map((thread) => entry("chat", thread.title, () => state.openTab(thread.id))),
+  );
+  if (!reached || state.selectedSession()?.place !== undefined) return closed.slice(1);
   return [
-    ...(here ? fresh : []),
-    ...(closed.length === 0 ? [] : [{ heading: "Closed chats" }]),
-    ...closed.map((thread) => ({ label: thread.title, onSelect: () => state.openTab(thread.id) })),
+    entry("chat", "Chat", offers.newChat),
+    entry("prompt", "Terminal", offers.newTerminal),
+    ...(newPage === undefined ? [] : [entry("globe", "Browser page", newPage)]),
+    ...(openSimulator === undefined ? [] : [entry("phone", "iOS simulator", openSimulator)]),
+    ...part("SSH hosts", hosts.map((host) => entry("server", host, () => offers.openHost?.(host)))),
+    ...closed,
   ];
 }

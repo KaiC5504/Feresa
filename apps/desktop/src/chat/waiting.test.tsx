@@ -56,7 +56,7 @@ describe("waiting for Claude", () => {
     view.emit({ type: "upsert", item: sent("u", "Why does the build fail?", { at_ms: Date.now() }) });
     view.emit({ type: "status", status: "starting" });
     await settle();
-    expect(rowIds(view.container)).toEqual(["a", "u", "live:waiting"]);
+    expect(rowIds(view.container)).toEqual(["a", "u", "turn:u", "live:waiting"]);
     const row = waitingRow(view.container)!;
     expect(row.querySelector(".waiting-word")!.textContent).toBe("Thinking…");
     expect(row.querySelector(".waiting-time")!.textContent).toBe("(0s)");
@@ -72,7 +72,7 @@ describe("waiting for Claude", () => {
 
     view.emit({ type: "upsert", item: answer("r", "The lock file", true) });
     await settle();
-    expect(rowIds(view.container)).toEqual(["a", "u", "r"]);
+    expect(rowIds(view.container)).toEqual(["a", "u", "turn:u", "r"]);
   });
 
   it("goes_when_the_first_thinking_streams_in", async () => {
@@ -262,11 +262,11 @@ describe("waiting for Claude", () => {
   it("opening_a_chat_still_after_a_step_shows_it_at_once", async () => {
     const view = renderChat({ items: [sent("u", "Run it"), command("c", "done")] });
     await settle();
-    expect(rowIds(view.container)).toEqual(["u", "c", "live:waiting"]);
+    expect(rowIds(view.container)).toEqual(["u", "turn:u", "c", "live:waiting"]);
   });
 
   it("loading_older_history_leaves_it_and_its_count_alone", async () => {
-    const older = Array.from({ length: 400 }, (_, i) => answer(`old-${i}`, `Line ${i}`));
+    const older = Array.from({ length: 400 }, (_, i) => sent(`old-${i}`, `Line ${i}`));
     const items = [...older, sent("u", "Run it"), command("c", "done")];
     const view = renderChat({ items });
     await settle();

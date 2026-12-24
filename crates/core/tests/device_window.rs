@@ -112,10 +112,13 @@ async fn what_belongs_to_a_device_is_refused_from_afar() {
     let refused = afar.call::<DeviceList>(Empty {}).await.unwrap_err();
     let shut = afar.call::<CoreAtWork>(Empty {}).await.unwrap_err();
     assert_eq!(refused.code, shut.code);
+    let hosts = afar.call::<SshHosts>(Empty {}).await.unwrap_err();
+    assert_eq!(hosts.code, shut.code);
     assert!(sessions(&mut afar).await.is_empty());
     // The same is answered to its own window.
     laptop.client.call::<DeviceList>(Empty {}).await.unwrap();
     laptop.client.call::<CoreAtWork>(Empty {}).await.unwrap();
+    laptop.client.call::<SshHosts>(Empty {}).await.unwrap();
 }
 
 #[tokio::test]

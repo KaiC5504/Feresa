@@ -2266,6 +2266,7 @@ async fn files_search_matches_and_honours_gitignore() {
             session_id: h.session.id.clone(),
             query: query.into(),
             limit,
+            works_in: false,
         })
         .await
     };
@@ -2295,6 +2296,7 @@ async fn files_search_matches_and_honours_gitignore() {
             session_id: SessionId("no-such-session".into()),
             query: "main".into(),
             limit: 10,
+            works_in: false,
         })
         .await;
     assert_code(missing, ErrorCode::NotFound);
@@ -2625,6 +2627,7 @@ async fn a_missing_folder_fails_the_thread_with_a_notice() {
             session_id: h.session.id.clone(),
             query: "x".into(),
             limit: 5,
+            works_in: false,
         })
         .await;
     assert_code(search, ErrorCode::NotFound);
@@ -5763,7 +5766,9 @@ async fn a_message_to_an_idle_chat_never_shows_as_queued() {
         agent.takes(&id).await;
         turn_ends(&agent, turn).await;
         let events = a.thread_events_until(is_status(ThreadStatus::Idle)).await;
-        assert_eq!(messages_shown(&events), [(text, false)]);
+        let mut shown = messages_shown(&events);
+        shown.dedup();
+        assert_eq!(shown, [(text, false)]);
     }
     h.stop().await;
 }
@@ -6571,4 +6576,72 @@ async fn a_message_sent_after_the_stop_of_a_resumed_turn_goes_to_the_next_agent(
         next.no_message();
         lab.stop().await;
     }
+}
+
+fn worked_on(events: &[ThreadEventData], id: &ItemId) -> Vec<Worked> {
+    let found = events.iter().filter_map(|event| match &event.event {
+        ThreadEvent::Upsert { item } if item.id == *id => match &item.body {
+            ItemBody::UserMessage { worked, .. } => *worked,
+            _ => None,
+        },
+        _ => None,
+    });
+    found.collect()
+}
+
+#[tokio::test]
+async fn a_message_keeps_how_long_the_agent_worked_on_it() {
+    let mut h = harness().await;
+    let mut a = h.client().await;
+    let thread_id = h.thread.id.clone();
+    a.open(&thread_id).await;
+    let first = a.send(&thread_id, "Look around").await;
+    let mut agent = h.agent().await;
+    agent.takes_next().await;
+    let begun = |event: &ThreadEvent| matches!(event, ThreadEvent::Upsert { item } if matches!(&item.body, ItemBody::UserMessage { worked: Some(worked), .. } if worked.since_ms.is_some()));
+    let counts = |event: &ThreadEvent| matches!(event, ThreadEvent::Upsert { item } if matches!(&item.body, ItemBody::UserMessage { worked: Some(worked), .. } if worked.since_ms.is_none()));
+
+    turn_starts(&agent, "t1").await;
+    let mut events = a.thread_events_until(begun).await;
+    feresa_testing::pause(Duration::from_millis(30), "the time itself is counted").await;
+    turn_ends(&agent, "t1").await;
+    events.extend(a.thread_events_until(counts).await);
+    let [started, ended] = worked_on(&events, &first)[..] else {
+        panic!("{events:?}");
+    };
+    assert!(started.since_ms.is_some() && started.ms == 0);
+    assert!(ended.ms >= 30, "{ended:?}");
+    assert_eq!(ended.outcome, Some(TurnOutcome::Completed));
+
+    // A turn a background agent wakes it for adds to the same message.
+    turn_starts(&agent, "t2").await;
+    let mut events = a.thread_events_until(begun).await;
+    feresa_testing::pause(Duration::from_millis(30), "the time itself is counted").await;
+    turn_ends(&agent, "t2").await;
+    events.extend(a.thread_events_until(counts).await);
+    let [woken, again] = worked_on(&events, &first)[..] else {
+        panic!("{events:?}");
+    };
+    assert_eq!((woken.ms, woken.outcome), (ended.ms, ended.outcome));
+    assert!(again.ms >= ended.ms + 30, "{again:?}");
+
+    // The next message has its own, and the core going down in the middle ends it.
+    let second = a.send(&thread_id, "Go on").await;
+    agent.takes_next().await;
+    turn_starts(&agent, "t3").await;
+    a.thread_events_until(|event| matches!(event, ThreadEvent::Upsert { item } if item.id == second && matches!(&item.body, ItemBody::UserMessage { worked: Some(_), .. }))).await;
+    a.sync().await;
+    drop(a);
+    h.restart().await;
+    let mut a = h.client().await;
+    let snapshot = a.open(&thread_id).await;
+    let kept: Vec<Worked> = (snapshot.items.iter())
+        .filter_map(|item| match &item.body {
+            ItemBody::UserMessage { worked, .. } => *worked,
+            _ => None,
+        })
+        .collect();
+    assert_eq!(kept[0], again);
+    assert_eq!(kept[1].since_ms, None, "nothing works on it");
+    h.stop().await;
 }

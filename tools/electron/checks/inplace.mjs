@@ -38,11 +38,13 @@ function another(name, line, newStyles = false) {
     renameSync(join(page, "assets", sheet), join(page, "assets", `styles-${name}.css`));
     writeFileSync(join(page, "index.html"), html.replaceAll(sheet, `styles-${name}.css`));
   }
-  const own = `index-${name}.js`;
-  for (const file of [join(page, "index.html"), ...readdirSync(join(page, "assets")).map((one) => join(page, "assets", one))])
-    if (/\.(js|html)$/.test(file)) writeFileSync(file, readFileSync(file, "utf8").replaceAll(script, own));
-  renameSync(join(page, "assets", script), join(page, "assets", own));
-  const main = join(page, "assets", own);
+  // As in a real build, whatever uses the changed script has a new name too: a module is loaded once for each address.
+  const parts = readdirSync(join(page, "assets"));
+  const own = new Map(parts.filter((file) => file.endsWith(".js")).map((file) => [file, file.replace(/\.js$/, `-${name}.js`)]));
+  for (const file of [join(page, "index.html"), ...[...own.keys()].map((one) => join(page, "assets", one))])
+    writeFileSync(file, readFileSync(file, "utf8").replace(/[\w.-]+\.js\b/g, (found) => own.get(found) ?? found));
+  for (const [from, to] of own) renameSync(join(page, "assets", from), join(page, "assets", to));
+  const main = join(page, "assets", own.get(script));
   writeFileSync(main, `${line}\n${readFileSync(main, "utf8")}`);
   return { name, folder };
 }
@@ -91,6 +93,15 @@ export default async function check(says) {
       await app.say("say hello");
       await page.locator(".chat-row").filter({ hasText: "hello" }).last().waitFor({ timeout: 20_000 });
       await page.getByRole("button", { name: "Stop", exact: true }).waitFor({ state: "hidden" });
+      await app.say(`use open_file ${JSON.stringify({ path: "readme.md", line: 1, message: "Look here." })}`);
+      const file = page.getByRole("tab", { name: "readme.md" });
+      await file.waitFor({ timeout: 30_000 });
+      if ((await file.getAttribute("aria-selected")) !== "true") await file.click();
+      await page.locator(".cm-content").getByText("Atlas").click();
+      await page.keyboard.type("mine");
+      const unsaved = page.getByRole("button", { name: "Close readme.md, not saved" });
+      await unsaved.waitFor();
+      await page.getByRole("button", { name: "Stop", exact: true }).waitFor({ state: "hidden" });
       await app.visit(web.address, "Home");
       await press(main, web.address, "#name");
       await main((electron, at) => globalThis.pageAt(at).insertText("half a name"), web.address);
@@ -102,8 +113,14 @@ export default async function check(says) {
       });
       if (before.typed !== "half a name" || !before.plays) fail(`the page did not start as it should: ${JSON.stringify(before)}`);
 
-      const look = () => page.evaluate(() => ({ sheets: document.styleSheets.length, as: getComputedStyle(document.querySelector(".sidebar-top")).display, from: [...document.styleSheets].map(({ href }) => href).join(" ") }));
+      // What a tab brings of its own comes when that tab is opened.
+      const look = () =>
+        page.evaluate(() => {
+          const from = [...document.styleSheets].map(({ href }) => href ?? "").filter((href) => /\/(index|styles)-[^/]*$/.test(href));
+          return { sheets: from.length, as: getComputedStyle(document.querySelector(".sidebar-top")).display, from: from.join(" ") };
+        });
       const looked = await look();
+      if (looked.sheets !== 1) fail(`the interface starts with ${looked.sheets} stylesheets of its own`);
       const isSame = async () => {
         const looks = await look();
         if (looks.sheets !== looked.sheets || looks.as !== looked.as) fail(`the interface has other styles: ${JSON.stringify([looked, looks])}`);
@@ -168,7 +185,12 @@ export default async function check(says) {
       await page.getByRole("tab", { name: "Sign in", selected: true }).waitFor();
       await page.getByRole("tab", { name: "Home" }).click();
       await isSame();
-      says("so does one with a new core, and a sign-in window with a password stays, tied to the page that opened it");
+      await file.click();
+      await page.locator(".cm-content").getByText("mine").waitFor();
+      await unsaved.waitFor();
+      if (!(await page.evaluate(() => [...document.styleSheets].some(({ href }) => href?.includes("/TextEditor-"))))) fail("the file's tab has no styles");
+      await page.getByRole("tab", { name: "Home" }).click();
+      says("so does one with a new core: a file keeps the text that is not saved, and a sign-in window with a password stays, tied to the page that opened it");
 
       const broken = {
         three: 'throw new Error("It does not start.");',

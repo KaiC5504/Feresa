@@ -1,0 +1,16 @@
+{
+  "method": "ssh.transfers",
+  "params": {},
+  "result": [
+    {
+      "id": "x1",
+      "host": "vps",
+      "name": "notes.md",
+      "way": "send",
+      "folder": "/home/me",
+      "done": 1024,
+      "total": 6120,
+      "state": "running"
+    }
+  ]
+}

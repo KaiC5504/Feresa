@@ -737,6 +737,7 @@ impl Client {
     async fn terminal(&mut self, session: &SessionId) -> TerminalId {
         self.call::<TerminalCreate>(TerminalCreateParams {
             session_id: session.clone(),
+            host: None,
         })
         .await
         .unwrap()
@@ -873,6 +874,15 @@ async fn a_moved_session_refuses_every_method_that_works() {
         ),
         (ThreadPrewarm::NAME, json!({"thread_id": thread})),
         (ThreadRetry::NAME, json!({"thread_id": thread})),
+        (
+            ThreadRewind::NAME,
+            json!({"thread_id": thread, "item_id": item, "files": false, "losing": []}),
+        ),
+        (ThreadRewindUndo::NAME, json!({"thread_id": thread})),
+        (
+            ThreadFork::NAME,
+            json!({"thread_id": thread, "item_id": item, "new_session": false}),
+        ),
         (SessionFinish::NAME, json!({"thread_id": thread})),
         (
             ThreadSetModel::NAME,

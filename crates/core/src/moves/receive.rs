@@ -148,7 +148,7 @@ async fn make_ready(core: &Arc<Core>, from: DeviceId, prepare: Prepare) -> Resul
     }
     let sizes = prepare.parts.iter().map(|part| part.bytes);
     let needed = sizes.fold(0, u64::saturating_add);
-    check::has_room(core, &you, target.repo(), needed).await?;
+    check::has_room(core, &you, target.repo(), needed, "the move needs").await?;
 
     let staging = staging(&core.config.data_dir, &prepare.move_id)
         .context("the move's id names no folder")?;

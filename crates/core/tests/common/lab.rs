@@ -70,6 +70,11 @@ impl Agent {
         self.output.send(Output::Taken(message)).await.unwrap();
     }
 
+    pub async fn has_conversation(&self, id: &str) {
+        let said = Output::AgentSession(id.into());
+        self.output.send(said).await.unwrap();
+    }
+
     async fn ask(
         &mut self,
         point: HookPoint,
@@ -417,6 +422,25 @@ impl Client {
                 }
                 ServerFrame::Error { error, .. } => return Err(error),
                 ServerFrame::Event { .. } => {}
+            }
+        }
+    }
+
+    /// The next event of its kind; those of other kinds before it are dropped.
+    pub async fn event<E: EventKind>(&mut self) -> E::Data {
+        loop {
+            let message = tokio::time::timeout(TIMEOUT, self.ws.next())
+                .await
+                .expect("a frame in time")
+                .expect("the connection stays open")
+                .unwrap();
+            let Message::Text(text) = message else {
+                continue;
+            };
+            if let ServerFrame::Event { event, data } = serde_json::from_str(&text).unwrap()
+                && event == E::NAME
+            {
+                return serde_json::from_value(data).unwrap();
             }
         }
     }

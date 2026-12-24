@@ -559,6 +559,7 @@ async fn a_shell_that_cannot_be_taken_back_counts_as_stopped() {
     let (lab, first, mut a) = Lab::new().await;
     a.call::<TerminalCreate>(TerminalCreateParams {
         session_id: lab.session.clone(),
+        host: None,
     })
     .await
     .unwrap();
@@ -1088,6 +1089,7 @@ async fn handover_leaves_agents_and_terminals_running() {
     let terminal = a
         .call::<TerminalCreate>(TerminalCreateParams {
             session_id: lab.session.clone(),
+            host: None,
         })
         .await
         .unwrap();
@@ -1127,6 +1129,7 @@ async fn quit_ends_every_child_through_the_host() {
     let (lab, first, mut a) = Lab::new().await;
     a.call::<TerminalCreate>(TerminalCreateParams {
         session_id: lab.session.clone(),
+        host: None,
     })
     .await
     .unwrap();
@@ -1215,8 +1218,11 @@ async fn a_chats_programs_are_listed_and_stopped_also_after_an_update() {
     })
     .await;
     a.send(&lab.thread, "start ping -n 602 127.0.0.1").await;
-    a.programs(&lab.thread, |now| running(now, "start it").is_some())
-        .await;
+    // Its shell and the ping, which a full CPU keeps waiting.
+    a.programs(&lab.thread, |now| {
+        running(now, "start it").is_some_and(|it| it.inside.len() == 2)
+    })
+    .await;
     a.until(&mut chat, |s| idle(s) && s.meta.background_tasks.len() == 2)
         .await;
     lab.hand_over(first).await;

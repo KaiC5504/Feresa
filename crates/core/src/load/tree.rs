@@ -30,7 +30,6 @@ pub(crate) type Key = (u32, u64);
 /// Every process at one moment, with the one that started it.
 pub(crate) struct Tree {
     at: u64,
-    parents: HashMap<u32, u32>,
     children: HashMap<u32, Vec<u32>>,
 }
 
@@ -48,12 +47,10 @@ impl Tree {
             dwSize: size_of::<PROCESSENTRY32W>() as u32,
             ..Default::default()
         };
-        let mut parents = HashMap::new();
         let mut children: HashMap<u32, Vec<u32>> = HashMap::new();
         // SAFETY: the snapshot is open and `entry` carries its own size.
         let mut more = unsafe { Process32FirstW(snapshot.as_raw_handle(), &mut entry) } != 0;
         while more {
-            parents.insert(entry.th32ProcessID, entry.th32ParentProcessID);
             children
                 .entry(entry.th32ParentProcessID)
                 .or_default()
@@ -61,16 +58,7 @@ impl Tree {
             // SAFETY: as above.
             more = unsafe { Process32NextW(snapshot.as_raw_handle(), &mut entry) } != 0;
         }
-        Ok(Tree {
-            at,
-            parents,
-            children,
-        })
-    }
-
-    /// The id a process was started from, whether or not that one still runs.
-    pub fn parent(&self, id: u32) -> Option<u32> {
-        self.parents.get(&id).copied()
+        Ok(Tree { at, children })
     }
 
     /// What `parent` started that still runs. One older than its parent belongs to another process

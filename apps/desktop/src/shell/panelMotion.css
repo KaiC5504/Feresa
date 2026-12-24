@@ -64,9 +64,9 @@
   margin-right: -8px;
 }
 
-/* In the window buttons' row, with the line that sets it apart from them. */
+/* Two buttons in the window buttons' row, with the line that sets them apart from it. */
 .toggle-slot-end {
-  --slot-w: calc(var(--btn-h) + 15px);
+  --slot-w: calc(2 * var(--btn-h) + 15px);
   margin-left: -2px;
 }
 

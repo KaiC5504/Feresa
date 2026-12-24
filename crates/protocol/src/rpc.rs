@@ -5,25 +5,28 @@ use crate::{
     AgentKind, AtWork, Bookmark, BrowserAnswerParams, BrowserAsked, BrowserForgetParams,
     BrowserHistoryParams, BrowserSetBookmarkParams, BrowserSuggestParams, BrowserUseParams,
     BrowserVisitParams, Changes, ChatPrograms, ContextReport, Decision, DeleteCheck,
-    DeviceCheckProjectParams, DevicePairAddressParams, DevicePairConfirmParams,
-    DevicePairPickParams, DeviceRenameParams, DeviceRunEnded, DeviceRunOutput, DeviceRunParams,
+    DeviceCheckProjectParams, DeviceFolders, DeviceFoldersParams, DeviceLocalFilesParams,
+    DevicePairAddressParams, DevicePairConfirmParams, DevicePairPickParams, DeviceRenameParams,
+    DeviceRunEnded, DeviceRunOutput, DeviceRunParams, DeviceSendFilesParams, DeviceStopFilesParams,
     DeviceTaskStopParams, DeviceTasks, DeviceTasksWatchParams, DeviceUnpairParams, Devices,
-    DownloadRecord, DraftCreateParams, DraftIdParams, DraftUpdateParams, FileAttachment, FileDiff,
-    FolderChecks, GithubComment, GithubCommentParams, GithubCounts, GithubCreateIssueParams,
-    GithubCreatePrParams, GithubImageParams, GithubIssue, GithubItemParams, GithubLink,
-    GithubListParams, GithubMeta, GithubPage, GithubPrPreviewParams, GithubProjectParams,
-    GithubPull, GithubPullChecks, GithubSetStateParams, GithubStatus, GithubSummary,
-    GithubSummaryParams, GithubWriteIssueParams, GithubWriteIssueStopParams, IssueDraft, Item,
-    ItemId, Load, MacClosed, MacCommands, MadeSize, Move, MoveCheck, PageAnswer, PageSuggestion,
-    PageVisit, PhoneLogPage, PhoneLogParams, PhoneRemoveParams, PhoneSetPushKeyParams, PhoneStatus,
-    PrPreview, ProgramStopParams, ProgramStopped, Programs, ProgramsListParams,
-    ProgramsWatchParams, Project, ProjectCheck, ProjectId, Session, SessionId,
-    SessionMoveCancelParams, SessionMoveCheckParams, SessionMoveParams, SessionTakeParams,
-    SimulatorAsked, SimulatorUseParams, SkillApproveParams, SkillFileParams, SkillFileShown,
-    SkillIdParams, SkillProposal, SkillProposeParams, SlashCommand, Terminal, TerminalAttach,
-    TerminalId, TerminalOutput, TerminalRemoved, Thread, ThreadAlert, ThreadEvent, ThreadId,
-    ThreadMeta, WorkThrough, WorkThroughChanged, WorkThroughParams, WorkThroughStartParams,
-    WrittenIssue,
+    DownloadRecord, DraftCreateParams, DraftIdParams, DraftUpdateParams, FileAskParams, FileAsked,
+    FileAttachment, FileDiff, FileRead, FileReadParams, FileWriteParams, FileWritten,
+    FilesFolderParams, FilesNamedParams, FolderChecks, FolderListing, GithubComment,
+    GithubCommentParams, GithubCounts, GithubCreateIssueParams, GithubCreatePrParams,
+    GithubImageParams, GithubIssue, GithubItemParams, GithubLink, GithubListParams, GithubMeta,
+    GithubPage, GithubPrPreviewParams, GithubProjectParams, GithubPull, GithubPullChecks,
+    GithubSetStateParams, GithubStatus, GithubSummary, GithubSummaryParams, GithubWriteIssueParams,
+    GithubWriteIssueStopParams, IssueDraft, Item, ItemId, Load, LocalFiles, MacClosed, MacCommands,
+    MadeSize, Move, MoveCheck, PageAnswer, PageSuggestion, PageVisit, PhoneLogPage, PhoneLogParams,
+    PhoneRemoveParams, PhoneSetPushKeyParams, PhoneStatus, PrPreview, ProgramStopParams,
+    ProgramStopped, Programs, ProgramsListParams, ProgramsWatchParams, Project, ProjectCheck,
+    ProjectId, Session, SessionId, SessionMoveCancelParams, SessionMoveCheckParams,
+    SessionMoveParams, SessionTakeParams, SimulatorAsked, SimulatorUseParams, SkillApproveParams,
+    SkillFileParams, SkillFileShown, SkillIdParams, SkillProposal, SkillProposeParams,
+    SlashCommand, SshFile, SshFolder, SshFolderParams, SshPathParams, SshSendParams, SshSent,
+    SshTransfer, SshTransferParams, Terminal, TerminalAttach, TerminalId, TerminalOutput,
+    TerminalRemoved, Thread, ThreadAlert, ThreadEvent, ThreadId, ThreadMeta, WorkThrough,
+    WorkThroughChanged, WorkThroughParams, WorkThroughStartParams, WrittenIssue,
 };
 
 pub trait Method {
@@ -582,6 +585,70 @@ pub struct ThreadRetryParams {
     pub thread_id: ThreadId,
 }
 
+/// One of the owner's messages that went out, or one of the agent's replies.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct ThreadPointParams {
+    pub thread_id: ThreadId,
+    pub item_id: ItemId,
+}
+
+/// What taking the chat back to before a message would do.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct RewindCheck {
+    /// The owner's messages that would leave the chat, this one included.
+    pub messages: u32,
+    pub files: RewindFiles,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum RewindFiles {
+    /// They can go back too; empty when none changed.
+    Ready { changes: Vec<RewindFile> },
+    /// They stay as they are, and why.
+    Stay { reason: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct RewindFile {
+    pub path: String,
+    /// It was not there before the message, so it goes.
+    pub removed: bool,
+    /// Changed between the agent's turns too, which only the owner or a program of theirs does.
+    pub own: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct RewindParams {
+    pub thread_id: ThreadId,
+    pub item_id: ItemId,
+    pub files: bool,
+    /// The `own` files the owner was told of; any other found by then answers `conflict`.
+    pub losing: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct RewindUndoParams {
+    pub thread_id: ThreadId,
+}
+
+/// What a session forked from a reply can start with.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct ForkCheck {
+    /// The project can give a session a worktree of its own.
+    pub worktree: bool,
+    /// Its files can be as they were at the reply.
+    pub files: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct ForkParams {
+    pub thread_id: ThreadId,
+    pub item_id: ItemId,
+    /// Into a session with a worktree of its own, instead of a tab beside this chat.
+    pub new_session: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 pub struct ThreadRenameParams {
     pub thread_id: ThreadId,
@@ -648,6 +715,9 @@ pub struct FileSearchParams {
     pub session_id: SessionId,
     pub query: String,
     pub limit: u32,
+    /// In the folder the session works in now, rather than its own.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub works_in: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -671,6 +741,10 @@ pub struct TerminalListParams {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 pub struct TerminalCreateParams {
     pub session_id: SessionId,
+    /// Signs in to this host over SSH in place of a shell here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub host: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -855,6 +929,14 @@ methods! {
     /// there is one, or else starts the agent again so the next message can be sent. Any
     /// other status answers `conflict`.
     ThreadRetry = "thread.retry": ThreadRetryParams => Empty;
+    RewindCheckGet = "thread.rewind_check": ThreadPointParams => RewindCheck;
+    /// Takes the chat back to before one of the owner's messages; `conflict` while the agent works.
+    ThreadRewind = "thread.rewind": RewindParams => Empty;
+    /// Until the next message is sent.
+    ThreadRewindUndo = "thread.rewind_undo": RewindUndoParams => Empty;
+    ForkCheckGet = "thread.fork_check": ThreadPointParams => ForkCheck;
+    /// A new chat that goes on from one of the agent's replies.
+    ThreadFork = "thread.fork": ForkParams => Thread;
     ThreadRename = "thread.rename": ThreadRenameParams => Thread;
     ThreadMarkRead = "thread.mark_read": ThreadMarkReadParams => Empty;
     ThreadRemoteControl = "thread.remote_control": ThreadRemoteControlParams => Empty;
@@ -869,6 +951,19 @@ methods! {
     /// One answer per path, in order: whether it is a file or folder inside the session's folder.
     /// A path that is absolute or climbs out with `..` is never there.
     FilesExist = "files.exist": FilesExistParams => Vec<bool>;
+    /// One folder of the one the session works in, `.git` left out.
+    FilesFolder = "files.folder": FilesFolderParams => FolderListing;
+    /// One answer per path, in order: the file's path from the folder the session works in, or
+    /// nothing for one that is no file in there.
+    FilesNamed = "files.named": FilesNamedParams => Vec<Option<String>>;
+    /// Like all here that take a `path`, only for a file in the folder the session works in, links
+    /// followed.
+    FileReadGet = "files.read": FileReadParams => FileRead;
+    /// Keeps the file's encoding and line ends. Answers `conflict` when the file is not at `version`.
+    FileWrite = "files.write": FileWriteParams => FileWritten;
+    /// Has the window that takes `browser.asked` open the file for the owner; `unavailable` while there
+    /// is none.
+    FileAsk = "files.ask": FileAskParams => FileAsked;
     ImageGet = "image.get": ImageGetParams => ImageInput;
     TerminalList = "terminal.list": TerminalListParams => Vec<Terminal>;
     TerminalCreate = "terminal.create": TerminalCreateParams => Terminal;
@@ -878,6 +973,16 @@ methods! {
     TerminalClose = "terminal.close": TerminalCloseParams => Empty;
     TerminalInput = "terminal.input": TerminalInputParams => Empty;
     TerminalResize = "terminal.resize": TerminalResizeParams => Empty;
+    /// The names in this PC's SSH settings.
+    SshHosts = "ssh.hosts": Empty => Vec<String>;
+    SshFolderGet = "ssh.folder": SshFolderParams => SshFolder;
+    SshFileGet = "ssh.file": SshPathParams => SshFile;
+    /// Starts to copy a file to this PC's Downloads; `ssh.transfer` says how far it is.
+    SshSave = "ssh.save": SshPathParams => Empty;
+    SshSend = "ssh.send": SshSendParams => SshSent;
+    /// The ones under way.
+    SshTransfers = "ssh.transfers": Empty => Vec<SshTransfer>;
+    SshTransferStop = "ssh.transfer_stop": SshTransferParams => Empty;
     ChangesList = "changes.list": ChangesListParams => Changes;
     ChangesDiff = "changes.diff": ChangesDiffParams => FileDiff;
     ChangesDiscard = "changes.discard": ChangesDiscardParams => Empty;
@@ -960,6 +1065,14 @@ methods! {
     DeviceRename = "device.rename": DeviceRenameParams => Empty;
     /// Refused while a session moves to or from the device.
     DeviceUnpair = "device.unpair": DeviceUnpairParams => Empty;
+    /// Compares what git does not carry of a project with the same project on a paired device.
+    DeviceLocalFiles = "device.local_files": DeviceLocalFilesParams => LocalFiles;
+    /// Answers once they are on their way; the device's `files` say how it goes. One batch at a
+    /// time for each device, and a file there that `replaces` does not name is never replaced.
+    DeviceSendFiles = "device.send_files": DeviceSendFilesParams => Empty;
+    /// Leaves the other device as it was. Answers `conflict` once the files are put in place.
+    DeviceStopFiles = "device.stop_files": DeviceStopFilesParams => Empty;
+    DeviceFoldersGet = "device.folders": DeviceFoldersParams => DeviceFolders;
     /// Whether the project is on the device, and what sending it there would take.
     DeviceCheckProject = "device.check_project": DeviceCheckProjectParams => ProjectCheck;
     /// Runs a command on a paired device with the files of a folder here as they are now, and
@@ -1064,8 +1177,11 @@ events! {
     OnTerminalOutput = "terminal.output": TerminalOutput;
     OnTerminalChanged = "terminal.changed": Terminal;
     OnTerminalRemoved = "terminal.removed": TerminalRemoved;
+    OnSshTransfer = "ssh.transfer": SshTransfer;
     OnThreadAlert = "thread.alert": ThreadAlert;
     OnDraftChanged = "draft.changed": IssueDraft;
+    /// To the last connection that sent `browser.serve`.
+    OnFileAsked = "files.asked": FileAsked;
     OnSkillChanged = "skill.changed": SkillProposal;
     OnWorkThroughChanged = "work_through.changed": WorkThroughChanged;
     OnDevicesChanged = "devices.changed": Devices;

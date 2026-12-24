@@ -1,0 +1,8 @@
+{
+  "method": "ssh.save",
+  "params": {
+    "host": "vps",
+    "path": "/home/me/notes.md"
+  },
+  "result": {}
+}

@@ -5,6 +5,7 @@ mod devices;
 mod drafts;
 mod files;
 mod folders;
+mod fork;
 mod github;
 mod hello;
 pub(crate) mod images;
@@ -15,6 +16,7 @@ mod programs;
 mod projects;
 pub(crate) mod sessions;
 mod skills;
+mod ssh;
 mod terminals;
 mod thread_live;
 pub(crate) mod threads;
@@ -24,26 +26,29 @@ use feresa_protocol::{
     ApprovalAnswer, AttachTerminal, BrowserAddDownload, BrowserAnswer, BrowserBookmarks,
     BrowserDownloads, BrowserForget, BrowserHistory, BrowserServe, BrowserSetBookmark,
     BrowserSuggest, BrowserUse, BrowserVisit, ChangesDiff, ChangesDiscard, ChangesList, CoreAtWork,
-    CoreHandover, CoreShutdown, CoreTakenBack, DeviceCheckProject, DeviceList, DevicePairAddress,
-    DevicePairConfirm, DevicePairPick, DevicePairStart, DevicePairStop, DeviceRename, DeviceRun,
-    DeviceTaskStop, DeviceTasksWatch, DeviceUnpair, DraftCreate, DraftDiscard, DraftGet, DraftList,
-    DraftPost, DraftUpdate, FileSearch, FilesExist, FolderAsk, FolderChecksGet, FolderDelete,
-    FolderSizes, GithubCommentAdd, GithubCountsGet, GithubCreateIssue, GithubCreatePr, GithubImage,
-    GithubIssueGet, GithubList, GithubMetaGet, GithubPrPreview, GithubPullChecksGet,
-    GithubPullFiles, GithubPullGet, GithubSetState, GithubStatusGet, GithubSummaryGet,
-    GithubWriteIssue, GithubWriteIssueStop, Hello, ImageGet, LoadWatch, MacClosedTell, MoveList,
-    PhoneLogRead, PhonePairStart, PhonePairStop, PhoneRemove, PhoneSetPushKey, PhoneStatusGet,
-    PhoneTestPush, PlanAnswer, ProgramStop, ProgramsList, ProgramsWatch, ProjectAdd,
-    ProjectCommands, ProjectList, ProjectOwnWork, ProjectRemove, ProjectRemoveCheck,
-    ProjectReorder, ProjectSetStartSettings, ProjectStartSettings, ProjectUntracked, ProjectUpdate,
-    QuestionAnswer, QueueEdit, QueueHold, QueueMove, QueueRemove, RpcError, SessionCreate,
-    SessionDelete, SessionDeleteCheck, SessionFinish, SessionFromOwn, SessionList,
-    SessionMadeSizes, SessionMove, SessionMoveCancel, SessionMoveCheck, SessionReorder,
-    SessionTake, SessionUpdate, SimulatorUse, SkillApprove, SkillFileGet, SkillGet, SkillPropose,
-    SkillReject, SkillReviewAgain, TerminalClose, TerminalCreate, TerminalDetach, TerminalInput,
-    TerminalList, TerminalResize, ThreadClose, ThreadContext, ThreadCreate, ThreadGet, ThreadItems,
-    ThreadList, ThreadMarkRead, ThreadOpen, ThreadPrewarm, ThreadRemoteControl, ThreadRename,
-    ThreadRetry, ThreadSend, ThreadSendNow, ThreadSetMode, ThreadSetModel, ThreadStop,
+    CoreHandover, CoreShutdown, CoreTakenBack, DeviceCheckProject, DeviceFoldersGet, DeviceList,
+    DeviceLocalFiles, DevicePairAddress, DevicePairConfirm, DevicePairPick, DevicePairStart,
+    DevicePairStop, DeviceRename, DeviceRun, DeviceSendFiles, DeviceStopFiles, DeviceTaskStop,
+    DeviceTasksWatch, DeviceUnpair, DraftCreate, DraftDiscard, DraftGet, DraftList, DraftPost,
+    DraftUpdate, FileAsk, FileReadGet, FileSearch, FileWrite, FilesExist, FilesFolder, FilesNamed,
+    FolderAsk, FolderChecksGet, FolderDelete, FolderSizes, ForkCheckGet, GithubCommentAdd,
+    GithubCountsGet, GithubCreateIssue, GithubCreatePr, GithubImage, GithubIssueGet, GithubList,
+    GithubMetaGet, GithubPrPreview, GithubPullChecksGet, GithubPullFiles, GithubPullGet,
+    GithubSetState, GithubStatusGet, GithubSummaryGet, GithubWriteIssue, GithubWriteIssueStop,
+    Hello, ImageGet, LoadWatch, MacClosedTell, MoveList, PhoneLogRead, PhonePairStart,
+    PhonePairStop, PhoneRemove, PhoneSetPushKey, PhoneStatusGet, PhoneTestPush, PlanAnswer,
+    ProgramStop, ProgramsList, ProgramsWatch, ProjectAdd, ProjectCommands, ProjectList,
+    ProjectOwnWork, ProjectRemove, ProjectRemoveCheck, ProjectReorder, ProjectSetStartSettings,
+    ProjectStartSettings, ProjectUntracked, ProjectUpdate, QuestionAnswer, QueueEdit, QueueHold,
+    QueueMove, QueueRemove, RewindCheckGet, RpcError, SessionCreate, SessionDelete,
+    SessionDeleteCheck, SessionFinish, SessionFromOwn, SessionList, SessionMadeSizes, SessionMove,
+    SessionMoveCancel, SessionMoveCheck, SessionReorder, SessionTake, SessionUpdate, SimulatorUse,
+    SkillApprove, SkillFileGet, SkillGet, SkillPropose, SkillReject, SkillReviewAgain, SshFileGet,
+    SshFolderGet, SshHosts, SshSave, SshSend, SshTransferStop, SshTransfers, TerminalClose,
+    TerminalCreate, TerminalDetach, TerminalInput, TerminalList, TerminalResize, ThreadClose,
+    ThreadContext, ThreadCreate, ThreadFork, ThreadGet, ThreadItems, ThreadList, ThreadMarkRead,
+    ThreadOpen, ThreadPrewarm, ThreadRemoteControl, ThreadRename, ThreadRetry, ThreadRewind,
+    ThreadRewindUndo, ThreadSend, ThreadSendNow, ThreadSetMode, ThreadSetModel, ThreadStop,
     ThreadStopTask, WorkThroughClear, WorkThroughIssues, WorkThroughList, WorkThroughStart,
     WorkThroughStop,
 };
@@ -97,6 +102,11 @@ pub(crate) fn register(router: &mut Router) {
     router.on::<ThreadStopTask, _, _>(thread_live::stop_task);
     router.on::<ThreadPrewarm, _, _>(thread_live::prewarm);
     router.on::<ThreadRetry, _, _>(thread_live::retry);
+    router.on::<RewindCheckGet, _, _>(thread_live::rewind_check);
+    router.on::<ThreadRewind, _, _>(thread_live::rewind);
+    router.on::<ThreadRewindUndo, _, _>(thread_live::rewind_undo);
+    router.on::<ForkCheckGet, _, _>(fork::check);
+    router.on::<ThreadFork, _, _>(fork::fork);
     router.on::<ThreadSetModel, _, _>(thread_live::set_model);
     router.on::<ThreadSetMode, _, _>(thread_live::set_mode);
     router.on::<ThreadRemoteControl, _, _>(thread_live::remote_control);
@@ -106,6 +116,11 @@ pub(crate) fn register(router: &mut Router) {
     router.on::<PlanAnswer, _, _>(thread_live::answer_plan);
     router.on::<FileSearch, _, _>(files::search);
     router.on::<FilesExist, _, _>(files::exist);
+    router.on::<FilesFolder, _, _>(files::folder);
+    router.on::<FilesNamed, _, _>(files::named);
+    router.on::<FileReadGet, _, _>(files::read);
+    router.on::<FileWrite, _, _>(files::write);
+    router.on::<FileAsk, _, _>(files::ask);
     router.on::<ImageGet, _, _>(images::get);
     router.on::<TerminalList, _, _>(terminals::list);
     router.on::<TerminalCreate, _, _>(terminals::create);
@@ -114,6 +129,13 @@ pub(crate) fn register(router: &mut Router) {
     router.on::<TerminalInput, _, _>(terminals::input);
     router.on::<TerminalResize, _, _>(terminals::resize);
     router.on::<TerminalClose, _, _>(terminals::close);
+    router.on::<SshHosts, _, _>(ssh::hosts);
+    router.on::<SshFolderGet, _, _>(ssh::folder);
+    router.on::<SshFileGet, _, _>(ssh::file);
+    router.on::<SshSave, _, _>(ssh::save);
+    router.on::<SshSend, _, _>(ssh::send);
+    router.on::<SshTransfers, _, _>(ssh::transfers);
+    router.on::<SshTransferStop, _, _>(ssh::transfer_stop);
     router.on::<ChangesList, _, _>(changes::list);
     router.on::<ChangesDiff, _, _>(changes::diff);
     router.on::<ChangesDiscard, _, _>(changes::discard);
@@ -164,6 +186,10 @@ pub(crate) fn register(router: &mut Router) {
     router.on::<DevicePairConfirm, _, _>(devices::pair_confirm);
     router.on::<DeviceRename, _, _>(devices::rename);
     router.on::<DeviceUnpair, _, _>(devices::unpair);
+    router.on::<DeviceLocalFiles, _, _>(devices::local_files);
+    router.on::<DeviceSendFiles, _, _>(devices::send_files);
+    router.on::<DeviceStopFiles, _, _>(devices::stop_files);
+    router.on::<DeviceFoldersGet, _, _>(devices::folders);
     router.on::<DeviceCheckProject, _, _>(devices::check_project);
     router.on::<DeviceRun, _, _>(devices::run);
     router.on::<DeviceTasksWatch, _, _>(devices::watch_tasks);

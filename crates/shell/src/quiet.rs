@@ -112,7 +112,7 @@ fn inherited(own: BorrowedHandle) -> Option<OwnedHandle> {
 
 /// As the other program's runtime takes it apart again: backslashes count only before a quote.
 fn quoted(arg: &OsStr) -> Vec<u16> {
-    let [quote, backslash] = [b'"', b'\\'].map(u16::from);
+    let (quote, backslash) = (u16::from(b'"'), u16::from(b'\\'));
     let mut out = vec![quote];
     let mut backslashes = 0;
     for unit in arg.encode_wide() {

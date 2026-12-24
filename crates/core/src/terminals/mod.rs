@@ -114,12 +114,21 @@ impl Terminals {
         terminals
     }
 
-    pub async fn create(&self, core: &Arc<Core>, session: &Session) -> Result<Terminal, RpcError> {
-        let program = blocking(shell_program).await?;
+    /// On `host` when there is one, else a shell here.
+    pub async fn create(
+        &self,
+        core: &Arc<Core>,
+        session: &Session,
+        host: Option<String>,
+    ) -> Result<Terminal, RpcError> {
+        let program = match &host {
+            Some(_) => core.config.ssh.exe.to_string_lossy().into_owned(),
+            None => blocking(shell_program).await?,
+        };
         let session_id = session.id.clone();
         let terminal = core
             .store
-            .call(move |db| store::create(db, &session_id, &program))
+            .call(move |db| store::create(db, &session_id, &program, host.as_deref()))
             .await
             .map_err(internal)?
             .ok_or_else(|| not_found("That session does not exist."))?;
@@ -416,6 +425,7 @@ struct Term {
     session_id: SessionId,
     title: String,
     shell: String,
+    host: Option<String>,
     created_ms: i64,
     log: PathBuf,
     run: Mutex<Run>,
@@ -483,6 +493,7 @@ impl Term {
             session_id: terminal.session_id,
             title: terminal.title,
             shell: terminal.shell,
+            host: terminal.host,
             created_ms: terminal.created_ms,
             run: Mutex::new(Run {
                 status: TerminalStatus::Exited,
@@ -522,6 +533,7 @@ impl Term {
             session_id: self.session_id.clone(),
             title: self.title.clone(),
             shell: self.shell.clone(),
+            host: self.host.clone(),
             status: run.status,
             exit_code: run.exit_code,
             created_ms: self.created_ms,
@@ -693,6 +705,11 @@ impl Term {
             return Err(not_found("The session's folder is gone."));
         }
 
+        let (exe, args) = match &self.host {
+            Some(host) => core.ssh.sign_in(host).await?,
+            None => (PathBuf::from(&self.shell), vec![OsString::from("-NoLogo")]),
+        };
+
         let key = ChildKey(uuid::Uuid::now_v7().to_string());
         let answer = self.cursor_answer(rows);
         {
@@ -705,8 +722,8 @@ impl Term {
         let spec = SpawnSpec {
             key,
             mode: Mode::Console { cols, rows },
-            exe: PathBuf::from(&self.shell),
-            args: vec![OsString::from("-NoLogo")],
+            exe,
+            args,
             cwd: workdir,
             // The shell gets exactly what the core has.
             env: env::vars_os().collect(),

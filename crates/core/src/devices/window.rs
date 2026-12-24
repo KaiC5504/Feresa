@@ -29,11 +29,12 @@ const MAX_REASON: usize = 120;
 
 /// Whether another device may ask for it or hear of it: not what belongs to this one or to the window in front of it.
 fn may_from_afar(name: &str) -> bool {
-    const OWN: [&str; 7] = [
+    const OWN: [&str; 8] = [
         "core.",
         "browser.",
         "simulator.",
         "mac.",
+        "ssh.",
         "phone.",
         "device.",
         "devices.",

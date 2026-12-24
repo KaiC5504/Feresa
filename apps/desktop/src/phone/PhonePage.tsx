@@ -23,7 +23,7 @@ const LINKS: Record<Exclude<PhoneLink, "away">, string> = {
 const sameIds = (a: readonly string[], b: readonly string[]) => a.length === b.length && a.every((id, i) => id === b[i]);
 
 /** Where an iPhone is paired with this PC, and the key that lets the PC notify it. */
-export function PhonePage(props: { store: PhoneStore }) {
+export function PhonePage(props: { store: PhoneStore; onBack(): void }) {
   const store = props.store;
   const now = useNow();
   const [removing, setRemoving] = createSignal<PairedPhone>();
@@ -52,6 +52,10 @@ export function PhonePage(props: { store: PhoneStore }) {
   return (
     <section class="phone-page" aria-label="Phone">
       <div class="phone-column">
+        <button type="button" class="phone-back" onClick={() => props.onBack()}>
+          <Icon name="back" />
+          Devices
+        </button>
         <h1 class="phone-title">Phone</h1>
         <p class="phone-lead">Read and answer your agents from your iPhone.</p>
         <Show when={!store.away() && store.status()?.problem}>

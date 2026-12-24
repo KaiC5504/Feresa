@@ -37,7 +37,7 @@ import {
   isComingProject,
   type SessionGroups,
 } from "./sessions";
-import { createTabMemory, nextFront, orderTabs, parseTabKey as parseKey, sameTab, type TabRef, tabKey } from "./tabs";
+import { createTabMemory, type FileNote, nextFront, orderTabs, parseTabKey as parseKey, sameTab, type TabRef, tabKey } from "./tabs";
 import { createThreads, type Loading } from "./threads";
 
 export type { TabRef } from "./tabs";
@@ -166,14 +166,28 @@ export interface AppState {
   /** The sizes of the folders in the check's `made`; counting them can take seconds. */
   madeSizes(sessionId: string): Promise<MadeSize[]>;
   newChat(sessionId: string, agent: AgentKind): Promise<void>;
+  /** Makes a chat that goes on from a reply, in a session of its own or beside the first, and puts it in front. */
+  forkChat(threadId: string, itemId: string, newSession: boolean): Promise<void>;
   renameChat(threadId: string, title: string): Promise<void>;
   /** Selects the session and puts the chat in front; false when either is gone. */
   showChat(sessionId: string, threadId: string): boolean;
   markRead(threadId: string): void;
   selectSession(sessionId: string): void;
   selectProject(projectId: string): void;
-  openTerminal(sessionId: string): Promise<void>;
+  /** On an SSH host when one is named, which has a tab from the start. */
+  openTerminal(sessionId: string, host?: string): Promise<void>;
+  /** The host of a tab that is still on the way to it. */
+  hostOnTheWay(id: string): string | undefined;
   openDiff(sessionId: string, path: string): void;
+  /** Opens an agent's work as a tab; `itemId` is the item it has in the chat that started it. */
+  openAgent(threadId: string, itemId: string, name: string): void;
+  /** What an agent's tab is called. */
+  agentName(tab: { thread: string; id: string }): string;
+  /** `path` is from the session's folder; `behind` leaves the front as it is. */
+  openFile(sessionId: string, path: string, opts?: { note?: FileNote; behind?: boolean }): void;
+  /** What a chat asked the owner to do in an open file. */
+  fileNote(sessionId: string, path: string): FileNote | undefined;
+  dropFileNote(sessionId: string, path: string): void;
   /** `behind` leaves the front as it is. */
   openSimulator(sessionId: string, opts?: { behind?: boolean }): void;
   /** Whether a session that is not archived has a Simulator tab. */
@@ -181,9 +195,10 @@ export interface AppState {
   selectTab(tab: TabRef): void;
   /**
    * Closing a terminal's tab closes the terminal; a chat's tab only hides the chat. A page in front
-   * goes back to the tab it stands behind, such as the page that opened it.
+   * goes back to the tab it stands behind, such as the page that opened it, and an agent to its chat.
    */
-  closeTab(tab: TabRef): void;
+  /** `sessionId` is for a file outside the session in view. */
+  closeTab(tab: TabRef, sessionId?: string): void;
   /**
    * Opens a web page as a tab at the end of the strip, or right after the tab with the key `after`,
    * and answers its id. Those opened `behind` one tab stand after it in the order they were opened.
@@ -361,6 +376,8 @@ export function createAppState(
   const threads = createThreads();
   const tabMemory = createTabMemory();
   const [terminals, setTerminals] = createSignal<Record<string, Terminal[]>>({});
+  const [onTheWay, setOnTheWay] = createSignal<{ id: string; sessionId: string; host: string }[]>([]);
+  let hostsAsked = 0;
   const terminalsOf = (sessionId: string) => terminals()[sessionId] ?? [];
   const journal = { projects: createJournal(), sessions: createJournal(), threads: createJournal() };
   const [lists, setLists] = createSignal<Loading>({ state: "loading" });
@@ -640,8 +657,10 @@ export function createAppState(
     });
   }
 
-  const tabsOf = (sessionId: string) =>
-    orderTabs(sessionId, threads.list(sessionId), terminalsOf(sessionId), tabMemory.entry(sessionId));
+  const tabsOf = (sessionId: string): TabRef[] => [
+    ...orderTabs(sessionId, threads.list(sessionId), terminalsOf(sessionId), tabMemory.entry(sessionId)),
+    ...onTheWay().filter((one) => one.sessionId === sessionId).map(({ id }): TabRef => ({ kind: "host", id })),
+  ];
   const frontOf = (sessionId: string): TabRef | undefined => {
     const tabs = tabsOf(sessionId);
     const wanted = tabMemory.entry(sessionId)?.front;
@@ -657,13 +676,15 @@ export function createAppState(
       .filter((t) => closed.has(`chat:${t.id}`))
       .sort((a, b) => b.updated_ms - a.updated_ms);
   };
-  /** The session a tab belongs to; a diff's is the selected one. */
+  /** The session a tab belongs to; a diff's or file's is the selected one. */
   let standIns = 0;
   const sessionOfTab = (tab: TabRef) => {
     if (tab.kind === "chat") return threads.find(tab.id)?.session_id;
     if (tab.kind === "terminal") return findTerminal(tab.id)?.session_id;
     if (tab.kind === "page") return tabMemory.page(tab.id)?.sessionId;
     if (tab.kind === "simulator") return tab.id;
+    if (tab.kind === "host") return onTheWay().find((one) => one.id === tab.id)?.sessionId;
+    if (tab.kind === "agent") return threads.find(tab.thread)?.session_id;
     return selectedSessionId();
   };
   function findTerminal(terminalId: string) {
@@ -672,6 +693,34 @@ export function createAppState(
       if (hit !== undefined) return hit;
     }
     return undefined;
+  }
+
+  async function openOnHost(sessionId: string, host: string) {
+    const tab: TabRef = { kind: "host", id: `${++hostsAsked}` };
+    /** False when the owner closed the tab meanwhile. */
+    const arrive = (terminal?: Terminal) =>
+      batch(() => {
+        const tabs = tabsOf(sessionId);
+        if (!tabs.some((t) => sameTab(t, tab))) return false;
+        const front = frontOf(sessionId);
+        if (terminal !== undefined) upsertTerminal(terminal);
+        if (sameTab(front, tab))
+          tabMemory.setFront(sessionId, terminal === undefined ? nextFront(tabs, tab, front) : { kind: "terminal", id: terminal.id });
+        setOnTheWay((all) => all.filter((one) => one.id !== tab.id));
+        return true;
+      });
+    batch(() => {
+      setOnTheWay((all) => [...all, { id: tab.id, sessionId, host }]);
+      tabMemory.show(sessionId, tab);
+    });
+    try {
+      const terminal = await conn.request("terminal.create", { session_id: sessionId, host });
+      if (arrive(terminal)) return;
+      dropTerminal(terminal.id);
+      conn.request("terminal.close", { terminal_id: terminal.id }).catch(() => {});
+    } catch (error) {
+      if (arrive()) throw error;
+    }
   }
 
   type Fields = Record<string, unknown>;
@@ -906,6 +955,18 @@ export function createAppState(
       threads.upsert,
     );
     tabMemory.show(sessionId, { kind: "chat", id: thread.id });
+  }
+
+  async function forkChat(threadId: string, itemId: string, newSession: boolean) {
+    const thread = await change(
+      "threads",
+      () => conn.request("thread.fork", { thread_id: threadId, item_id: itemId, new_session: newSession }),
+      threads.upsert,
+    );
+    batch(() => {
+      tabMemory.show(thread.session_id, { kind: "chat", id: thread.id });
+      if (newSession) setWanted({ projectId: sessions.list().find((s) => s.id === thread.session_id)?.project_id, sessionId: thread.session_id });
+    });
   }
 
   onCleanup(
@@ -1373,6 +1434,7 @@ export function createAppState(
     },
 
     newChat,
+    forkChat,
 
     async renameChat(threadId, title) {
       if (standInChats.has(threadId)) return;
@@ -1409,16 +1471,36 @@ export function createAppState(
       });
     },
 
-    async openTerminal(sessionId) {
+    async openTerminal(sessionId, host) {
       if (standInSessions.has(sessionId)) return;
+      if (host !== undefined) return openOnHost(sessionId, host);
       const terminal = await conn.request("terminal.create", { session_id: sessionId });
       upsertTerminal(terminal);
       tabMemory.show(sessionId, { kind: "terminal", id: terminal.id });
     },
 
+    hostOnTheWay: (id) => onTheWay().find((one) => one.id === id)?.host,
+
     openDiff(sessionId, path) {
       tabMemory.show(sessionId, { kind: "diff", path });
     },
+
+    openAgent(threadId, itemId, name) {
+      const sessionId = threads.find(threadId)?.session_id;
+      if (sessionId !== undefined) tabMemory.showAgent(sessionId, { thread: threadId, id: itemId, name });
+    },
+
+    agentName({ thread, id }) {
+      const agents = tabMemory.entry(threads.find(thread)?.session_id ?? "")?.agents ?? [];
+      return agents.find((agent) => agent.thread === thread && agent.id === id)?.name || "Agent";
+    },
+    openFile(sessionId, path, { note, behind = false } = {}) {
+      if (standInSessions.has(sessionId)) return;
+      tabMemory.addFile(sessionId, path, note, !behind);
+    },
+
+    fileNote: (sessionId, path) => tabMemory.entry(sessionId)?.files.find((file) => file.path === path)?.note,
+    dropFileNote: tabMemory.dropNote,
 
     openSimulator(sessionId, { behind = false } = {}) {
       if (standInSessions.has(sessionId)) return;
@@ -1454,18 +1536,27 @@ export function createAppState(
       if (sessionId !== undefined) tabMemory.setFront(sessionId, tab);
     },
 
-    closeTab(tab) {
-      const sessionId = sessionOfTab(tab);
+    closeTab(tab, of) {
+      const sessionId = of ?? sessionOfTab(tab);
       if (sessionId === undefined || standInSessions.has(sessionId)) return;
       const tabs = tabsOf(sessionId);
       const front = frontOf(sessionId);
-      const after = tab.kind === "page" ? tabMemory.page(tab.id)?.after : undefined;
+      const after =
+        tab.kind === "page"
+          ? tabMemory.page(tab.id)?.after
+          : tab.kind === "agent"
+            ? tabKey({ kind: "chat", id: tab.thread })
+            : undefined;
       const back = sameTab(tab, front) ? tabs.find((t) => tabKey(t) === after) : undefined;
       const before = tabs[tabs.findIndex((t) => sameTab(t, tab)) - 1];
-      tabMemory.hide(sessionId, tab, back ?? nextFront(tabs, tab, front), before);
+      const next = back ?? nextFront(tabs, tab, front);
+      tabMemory.hide(sessionId, tab, next, before);
       // Closing a chat's tab only stops this window following its events, and closing a terminal
       // that is already gone changes nothing, so a failure leaves nothing for the owner to act on.
-      if (tab.kind === "chat") conn.request("thread.close", { thread_id: tab.id }).catch(() => {});
+      if (tab.kind === "host") setOnTheWay((all) => all.filter((one) => one.id !== tab.id));
+      // An agent of the chat left in front still follows them, and stops that itself as it goes.
+      const followed = next?.kind === "agent" && tab.kind === "chat" && next.thread === tab.id;
+      if (tab.kind === "chat" && !followed) conn.request("thread.close", { thread_id: tab.id }).catch(() => {});
       if (tab.kind === "terminal") {
         dropTerminal(tab.id);
         conn.request("terminal.close", { terminal_id: tab.id }).catch(() => {});

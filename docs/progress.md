@@ -4,7 +4,7 @@ How to build, run, update and check Feresa, and what is next. What the owner dec
 
 ## Where it stands
 
-What is built is in `docs/brief.md`, "What it is"; what is not is in GitHub issues. Window protocol 6 (`PROTOCOL_VERSION` in `crates/protocol/src/lib.rs`), database schema 14 (`crates/core/src/store/migrations.rs`; 11 brings the browser's history, bookmarks and downloads, 12 what a session made and whether it is safe to remove, 13 the devices and moves, 14 the folders a Claude was stopped from deleting).
+What is built is in `docs/brief.md`, "What it is"; what is not is in GitHub issues. Window protocol 6 (`PROTOCOL_VERSION` in `crates/protocol/src/lib.rs`), database schema 17 (`crates/core/src/store/migrations.rs`; 11 brings the browser's history, bookmarks and downloads, 12 what a session made and whether it is safe to remove, 13 the devices and moves, 14 the folders a Claude was stopped from deleting, 15 a project's run through its issues, 16 the worktree a session in the project's folder works in, 17 what a chat can be taken back to).
 
 - Every GitHub call goes through the installed `gh`; `FERESA_GH_EXE` names another program. Tests use a fake `gh` and never post to GitHub.
 - Each Claude chat starts `feresa-core mcp --data-dir <dir> --thread <id>` as its MCP server, which calls the core over its socket per call.
@@ -58,7 +58,7 @@ To try it, run the dev app with scratch folders and pick "Browser page" from the
 
 Its checks open real windows, but off every screen, without taking the front and without sound; they use scratch folders and the fake `claude`, and end only what they started.
 
-- **All of it**: `node tools/electron.mjs build` once, then `node tools/electron.mjs check [names]`, side by side and about a minute long; `pack` puts in a changed window without building the core again. The names are the files in `tools/electron/checks`: `chat`, `afar` (the sessions of a paired device), `window` (tray, icons, title bar, dropped files, the picker), `signins`, `fromchrome` (a real Chrome without a window, with a profile of its own), `moved` (the first start beside what the Tauri window left, which `old-window.cjs` writes), `takeover` (a window in the place of an older one, drawn and heard), `pages`, `downloads`, `claude`, `pictures` (Claude's screenshots with the window covered, minimised or in the tray, and another tab or session in front), `devtools`, `inplace` (an update of the interface inside the running window, with a page, a video and a pop-up open), `carried` (what pages hand to the next window, and what a pressed Update waits for), `noblink` (films an update that replaces the window; `FERESA_KEEP_FRAMES=<folder>` keeps the pictures) and `update` (with a new core, of the window alone, and back when a window or a core does not start).
+- **All of it**: `node tools/electron.mjs build` once, then `node tools/electron.mjs check [names]`, side by side and about a minute long; `pack` puts in a changed window without building the core again. The names are the files in `tools/electron/checks`: `chat`, `afar` (the sessions of a paired device), `files` (the tree, a file saved, one Claude opens, unsaved text after a restart), `window` (tray, icons, title bar, dropped files, the picker), `signins`, `fromchrome` (a real Chrome without a window, with a profile of its own), `moved` (the first start beside what the Tauri window left, which `old-window.cjs` writes), `takeover` (a window in the place of an older one, drawn and heard), `pages`, `downloads`, `claude`, `pictures` (Claude's screenshots with the window covered, minimised or in the tray, and another tab or session in front), `devtools`, `inplace` (an update of the interface inside the running window, with a page, a video and a pop-up open), `carried` (what pages hand to the next window, and what a pressed Update waits for), `noblink` (films an update that replaces the window; `FERESA_KEEP_FRAMES=<folder>` keeps the pictures) and `update` (with a new core, of the window alone, and back when a window or a core does not start).
 - **Pages through an update**: `node tools/update-e2e.mjs` ("Updating").
 - **Speed**: `node tools/electron.mjs measure [runs]` times the window's start and typing, with its memory and size.
 - **The fast downloader's gain**: `cargo test -p feresa-shell faster_where_each_connection_is_limited -- --ignored --nocapture`, about 40 seconds.
@@ -102,6 +102,12 @@ SwiftUI in `ios/` (an XcodeGen project), over a Rust library, `crates/phone`, th
 `watch.sh` runs there while a session's command is connected to the Mac, and says which simulator each connection uses (`crates/core/src/programs/mac.rs` finds the connections). Claude's tools go the way of the browser's: `simulator.use`, `simulator.asked`, then `apps/desktop/src/simulator/claude.ts`, over what it shares with the browser in `browser/works.ts`.
 
 By hand, in a dev app: + menu, "iOS simulator", pick one, and wait until its home screen has icons. Tap an app, scroll, swipe up from the bottom, type in the search, turn it, and close the tab; `xcrun simctl list devices booted` on the Mac then no longer lists it. After a new Xcode, do this first.
+
+## SSH host tabs
+
+- **The core**, `crates/core/src/ssh`: `settings.rs` reads which hosts there are, `sftp.rs` speaks SFTP over the pipes of `ssh -s <host> sftp`, `transfers.rs` saves and sends, and `shell.rs` has the line a host's shell starts with, which sends its folder to the window as an escape sequence.
+- **The interface**, `apps/desktop/src/ssh`. `npm run dev` shows it with made-up hosts.
+- A debug core never reads the owner's SSH settings: it takes `ssh\config` in its data folder, or the file `FERESA_SSH_CONFIG` names, and saves to `downloads` in its data folder. Its tests use the `sftp-server.exe` that comes with Git in place of a host.
 
 ## Checks
 
@@ -162,6 +168,7 @@ Each running program is renamed to `.old.exe` and the new one moved into its pla
 1. **The owner's hand checks**, where not done yet.
    - The PC and the laptop on the home Wi-Fi (§20): pair them, with the firewall question; move a scratch project with real Claude Code; shut the PC down once the card says so, and see the laptop carry on; move it back. While connected, look at the core's UDP traffic (Resource Monitor, Network): every remote address must be on the local network. If the Wi-Fi keeps the two apart, the relay on the VPS is next.
    - The first version sent to the laptop (§14): its line on the Devices page while it is sent and while it waits, that it goes in there by itself, and once more with the laptop off when it is staged.
+   - Files sent to the laptop from the Devices page (§26): a project's `.env`, changed here and then on both, with the old one in the laptop's Recycle Bin, and a large file to a folder there with Cancel in the middle. Both devices need the update first.
    - A build sent to the laptop, with the strip over the message box: its load, the count, Stop, and the Wi-Fi turned off in the middle (§21). Both devices need the update first.
    - The Electron window's first start after the update that brings it: the sessions, drafts and settings are there, sites are still signed in, and the picture that stands in for the window looks right on the screen.
    - The real tray icon and Windows notifications, and the tray and taskbar fin turning white and back when the taskbar is switched to dark and light in Settings, Personalization, Colors (decisions §7), with Feresa pinned to the taskbar and not pinned.
@@ -170,5 +177,6 @@ Each running program is renamed to `.old.exe` and the new one moved into its pla
    - The iPhone app: scanning the code, the card on the lock screen and in the Dynamic Island, Allow and Deny behind Face ID, a notification with the card turned off, and all of it on mobile data with the app closed. A message left with Feresa on the PC quit, which goes by itself, once, when Feresa is started again with the app closed (§16); a new session started from the phone, from an issue too.
    - GitHub: ticking three issues and starting them both ways (one session each, one for all).
    - The browser, where a check cannot use the real mouse or a real answer from Windows: a click in a page moves the keyboard there and closes an open menu; a middle click opens behind; the page has the keyboard again when Feresa comes back to the front; a quick tap in the address box keeps it there. The camera and microphone questions, "Save as", Keep or Delete for a program Windows does not know, and opening a downloaded file and a link to another program. Dragging a link or a picture out of a local page into Explorer.
+   - An SSH host tab on the VPS (§16): the mark following `cd`, the arrow, a file dropped on a folder and one saved.
    - Cookies from Chrome (§19), in the owner's own Chrome: follow the three steps of its menu entry, press the fin, then open a site you are signed in to there.
 2. **Everything else is in GitHub issues** (`gh issue list`): planned features, known bugs and rare cases left for later.

@@ -2,7 +2,8 @@
 //! --thread <id>`: MCP's stdio transport (one JSON-RPC 2.0 message per line) spoken by hand, with
 //! three tools for draft issues, one that proposes issues to work on together, one that proposes a
 //! skill on a PC with a skill lock, one that reads a paired iPhone's log, one that finishes the
-//! session, one that sets the steps of its work, two for the programs the session started, one that
+//! session, one that sets the steps of its work, one that opens a file
+//! for the owner, two for the programs the session started, one that
 //! moves it to another device, six for the window's web pages, three for its iOS simulator and one that reads a longer guide.
 //! Each call to the core reads `core.json` and opens a connection of its own, so the server outlives
 //! a core restart. Stdout carries nothing but JSON-RPC.
@@ -18,9 +19,9 @@ use std::time::{Duration, Instant};
 
 use feresa_protocol::{
     BrowserUse, BrowserUseParams, ClientFrame, Device, DeviceList, DraftCreate, DraftCreateParams,
-    DraftGet, DraftIdParams, DraftPost, DraftState, DraftUpdate, DraftUpdateParams, Empty,
-    FolderAsk, FoldersParams, Hello, HelloParams, IssueDraft, MCP_SERVER, Method, MoveCheck,
-    MoveRunning, PROTOCOL_VERSION, PageAnswer, PhoneLogRead, PhoneStatusGet, ProgramId,
+    DraftGet, DraftIdParams, DraftPost, DraftState, DraftUpdate, DraftUpdateParams, Empty, FileAsk,
+    FileAskParams, FolderAsk, FoldersParams, Hello, HelloParams, IssueDraft, MCP_SERVER, Method,
+    MoveCheck, MoveRunning, PROTOCOL_VERSION, PageAnswer, PhoneLogRead, PhoneStatusGet, ProgramId,
     ProgramStop, ProgramStopParams, ProgramsList, ProgramsListParams, RunningKind, RunningThing,
     ServerFrame, SessionFinish, SessionFinishParams, SessionMove, SessionMoveCheck,
     SessionMoveCheckParams, SessionMoveParams, SimulatorUse, SimulatorUseParams, SkillPropose,
@@ -63,6 +64,8 @@ const RUN_ELSEWHERE: &str = "{run}";
 /// How many steps the owner wants to see.
 const STEPS: RangeInclusive<usize> = 3..=7;
 const STEP_LONGEST: usize = 120;
+/// What `open_file` tells the owner stands under one line of the file.
+const ASK_LONGEST: usize = 240;
 const SKILL_LINE: &str = "- Installing or updating a skill: propose_skill.\n";
 /// The line `SKILL_LINE` goes before.
 const MOVE_LINE: &str = "- Moving this session to another device";
@@ -175,6 +178,7 @@ impl Server {
             "finish_session" => self.finish(arguments),
             "ask_to_delete" => self.ask_to_delete(arguments),
             "move_session" => self.move_session(arguments),
+            "open_file" => self.open_file(arguments),
             "set_progress" => set_progress(arguments),
             "list_programs" => self.list_programs(),
             "stop_program" => self.stop_program(arguments),
@@ -339,6 +343,29 @@ impl Server {
         Ok(asked.text())
     }
 
+    fn open_file(&self, arguments: Value) -> Result<String, String> {
+        let args: OpenFileArgs = parse("open_file", arguments)?;
+        let message = args.message.trim();
+        if message.is_empty() || message.contains('\n') || message.chars().count() > ASK_LONGEST {
+            return Err(format!(
+                "Say in message what the owner is to do there, in one line of at most {ASK_LONGEST} characters."
+            ));
+        }
+        if args.line == Some(0) {
+            return Err("The first line is 1.".into());
+        }
+        let asked = self.call::<FileAsk>(FileAskParams {
+            thread_id: self.thread_id.clone(),
+            path: args.path,
+            line: args.line,
+            message: message.into(),
+        })?;
+        Ok(format!(
+            "{} is open for the owner, with your line in it. When they press Done there, it comes as their message. If you cannot go on without it, end your turn now. Never ask for a password or key in the chat instead.",
+            asked.path
+        ))
+    }
+
     /// Moves nothing while something is left for the owner to say; the answer is then what to ask.
     fn move_session(&self, arguments: Value) -> Result<String, String> {
         let args: MoveArgs = parse("move_session", arguments)?;
@@ -501,6 +528,13 @@ struct PostArgs {
 struct BatchArgs {
     issues: Vec<u64>,
     reason: String,
+}
+
+#[derive(Deserialize)]
+struct OpenFileArgs {
+    path: String,
+    line: Option<u32>,
+    message: String,
 }
 
 #[derive(Deserialize)]
@@ -830,6 +864,20 @@ fn tools(has_phone: bool) -> Value {
             },
         },
         {
+            "name": "open_file",
+            "description": "Open a file of this session in a tab for the owner, at the line that needs their own hand: a value only they have, such as a key in .env, or a text only they can judge. Write the file first, with everything else in place. Not for showing what you changed, and not for what you can do yourself.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string", "description": "The file, from the session's folder or in full."},
+                    "line": {"type": "integer", "minimum": 1, "description": "The line to change."},
+                    "message": {"type": "string", "description": "One plain line on what to do there, shown under that line."},
+                },
+                "required": ["path", "message"],
+                "additionalProperties": false,
+            },
+        },
+        {
             "name": "set_progress",
             "description": "Set the list of steps the owner follows as Progress, with the one you are at, and again when all is finished. After a new message from the owner set it for what you do now, keeping what is unfinished as a step. Ending your turn on the last step finishes it. Feresa holds your calls when the list is missing or old.",
             "inputSchema": {
@@ -1141,6 +1189,7 @@ mod tests {
                     last_seen_ms: None,
                     built_ms: None,
                     update: None,
+                    files: None,
                 }],
                 pairing: None,
             })

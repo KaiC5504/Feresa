@@ -41,13 +41,15 @@ export function Dialog(props: {
   );
 }
 
+type Losses = { lead: string; names: string[] };
+
 /** Asks before something is removed; stays open with the reason if it fails. */
 export function ConfirmDialog(props: {
   title: string;
   /** Its text; a list is one paragraph each. */
   body?: string | string[];
   /** What would be lost, by name, under a line that says so. */
-  losses?: { lead: string; names: string[] };
+  losses?: Losses | Losses[];
   action: string;
   cancel?: string;
   onConfirm(): Promise<void>;
@@ -97,12 +99,16 @@ export function ConfirmDialog(props: {
       }
     >
       <For each={[props.body ?? []].flat()}>{(text) => <p>{text}</p>}</For>
-      <Show when={props.losses?.names.length}>
-        <p class="dialog-lead">{props.losses!.lead}</p>
-        <ul class="dialog-losses dialog-names">
-          <For each={props.losses!.names}>{(name) => <li>{name}</li>}</For>
-        </ul>
-      </Show>
+      <For each={[props.losses ?? []].flat().filter(({ names }) => names.length > 0)}>
+        {({ lead, names }) => (
+          <>
+            <p class="dialog-lead">{lead}</p>
+            <ul class="dialog-losses dialog-names">
+              <For each={names}>{(name) => <li>{name}</li>}</For>
+            </ul>
+          </>
+        )}
+      </For>
     </Dialog>
   );
 }
@@ -167,6 +173,18 @@ export function RenameDialog(props: {
   );
 }
 
+/** Text typed in open files that goes with what is removed. */
+function UnsavedFiles(props: { paths: string[] }) {
+  return (
+    <Show when={props.paths.length > 0}>
+      <p class="dialog-lead">What you typed in these files is not saved:</p>
+      <ul class="dialog-losses dialog-names">
+        <For each={props.paths}>{(path) => <li>{path}</li>}</For>
+      </ul>
+    </Show>
+  );
+}
+
 export const KEPT = "The folder and its files stay as they are.";
 
 /** A check quicker than this answers before anyone has aimed at the button. */
@@ -197,6 +215,8 @@ function createReread(wouldLose: () => boolean) {
 export function RemoveProjectDialog(props: {
   name: string;
   check(): Promise<DeleteCheck>;
+  /** The files open in its sessions with text that is not saved. */
+  unsaved: string[];
   onRemove(agreed?: string): Promise<void>;
   onClose(): void;
 }) {
@@ -206,14 +226,14 @@ export function RemoveProjectDialog(props: {
   const made = () => (check.state === "ready" ? (check().made ?? []) : []);
   const lost = () => made().filter((one) => one.stays === undefined);
   const staying = () => made().filter((one) => one.stays !== undefined);
-  const wouldLose = () => lost().length > 0;
+  const wouldLose = () => lost().length > 0 || props.unsaved.length > 0;
   const reread = createReread(wouldLose);
 
   async function confirm() {
     setBusy(true);
     setError(undefined);
     try {
-      await props.onRemove(wouldLose() ? check()?.id : undefined);
+      await props.onRemove(lost().length > 0 ? check()?.id : undefined);
       props.onClose();
     } catch (failure) {
       setError(messageOf(failure));
@@ -242,7 +262,8 @@ export function RemoveProjectDialog(props: {
       }
     >
       <p>Its sessions, their chats and their temp files are removed from Feresa. {KEPT}</p>
-      <Show when={wouldLose()}>
+      <UnsavedFiles paths={props.unsaved} />
+      <Show when={lost().length > 0}>
         <p class="dialog-made-label">In those temp files, saved nowhere else:</p>
         <ul class="dialog-made">
           <For each={lost()}>
@@ -287,6 +308,8 @@ export function DeleteSessionDialog(props: {
   check(): Promise<DeleteCheck>;
   /** Of what the session made. */
   sizes(): Promise<MadeSize[]>;
+  /** The files open in it with text that is not saved. */
+  unsaved: string[];
   onDelete(options: DeleteOptions): void;
   onClose(): void;
 }) {
@@ -319,6 +342,7 @@ export function DeleteSessionDialog(props: {
   // The tick stays set when the branch turns out to be the owner's.
   const deletesBranch = () => deleteBranch() && !unknown() && !worktree()?.branch_kept && branch() !== "";
   const wouldLose = () => {
+    if (props.unsaved.length > 0) return true;
     if (unreadable() !== undefined || made().some((one) => lostIn(one) !== "")) return true;
     const w = worktree();
     if (w === undefined) return false;
@@ -406,6 +430,7 @@ export function DeleteSessionDialog(props: {
           </ul>
         )}
       </Show>
+      <UnsavedFiles paths={props.unsaved} />
       <p class="dialog-made-label">Also removed, as the session made them:</p>
       <ul class="dialog-made">
         <MadeRow name="Temp files" size={tempSize()} made={temp()} />

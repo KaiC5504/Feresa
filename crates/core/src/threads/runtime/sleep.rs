@@ -8,7 +8,7 @@ use feresa_agents::driver::Output;
 use feresa_protocol::{ItemBody, ItemId, RpcError, RunningKind, ThreadEvent, ThreadStatus};
 use tokio::time::Instant;
 
-use super::{KILL_WAIT, ThreadTask, Work, is_waiting};
+use super::{KILL_WAIT, ThreadTask, Work, is_waiting, now_ms};
 use crate::live::Owner;
 use crate::moves;
 use crate::prefs;
@@ -120,6 +120,9 @@ impl ThreadTask {
     /// not be saved.
     pub(super) async fn freeze(&mut self) -> bool {
         let asleep = std::mem::replace(&mut self.asleep, true);
+        self.taking.shutdown().await;
+        // The way back stays on this device.
+        self.keep_rewound().await;
         let had_agent = self.agent.is_some();
         self.end_agent(KILL_WAIT).await;
         self.set_idle(false);
@@ -227,6 +230,7 @@ impl ThreadTask {
         self.cut_off = false;
         self.clogged = None;
         self.asleep = true;
+        self.clock_off(now_ms(), None).await;
         lock(&self.core.threads.registry.lifted).insert(self.id.clone(), Lifted::Unlocked);
         self.set_status(ThreadStatus::Running).await;
         self.save().await;

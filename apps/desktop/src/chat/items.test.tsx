@@ -100,8 +100,8 @@ describe("items", () => {
 
   it("thinking_is_folded_until_clicked", async () => {
     const { row } = await one({ type: "thinking", text: "Reusing the gh wrapper", streaming: false });
-    const toggle = row.getByRole("button", { name: /Thinking/ });
-    expect(row.queryByText("Reusing the gh wrapper")).toBeNull();
+    const toggle = row.getByRole("button", { name: /Thought/ });
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
     fireEvent.click(toggle);
     row.getByText("Reusing the gh wrapper");
     expect(toggle.getAttribute("aria-expanded")).toBe("true");
@@ -484,7 +484,7 @@ describe("items", () => {
     const row = (id: string) => view.container.querySelector<HTMLElement>(`[data-item-id="${id}"]`);
 
     await scrollTo(0);
-    fireEvent.click(within(row("t")!).getByRole("button", { name: /Thinking/ }));
+    fireEvent.click(within(row("t")!).getByRole("button", { name: /Thought/ }));
     fireEvent.input(within(row("p")!).getByRole("textbox", { name: "Feedback" }), { target: { value: "Tests first" } });
     fireEvent.click(within(row("a")!).getByRole("button", { name: "Allow once" }));
     await settle();
@@ -521,7 +521,7 @@ describe("step paths", () => {
     const row = view.container.querySelector<HTMLElement>('[data-item-id="r"]')!;
     within(row).getByText("test/ci/test_testflight.py");
     expect(row.querySelector(".fold-line")!.getAttribute("title")).toBe(full);
-    fireEvent.click(row.querySelector(".fold-line")!);
+    fireEvent.click(row.querySelector("button")!);
     await settle();
     const head = row.querySelector<HTMLElement>(".diff-path")!;
     expect(head.textContent).toBe("test/ci/test_testflight.py");
@@ -554,8 +554,9 @@ describe("runs of steps", () => {
     });
     await settle();
     const run = line(view, "c1")!;
-    expect(run.textContent).toContain("Ran 2 commands, read 1 file, edited 1 file, started 1 agent, thought 1 time");
-    expect(run.querySelectorAll(".run-icon")).toHaveLength(3);
+    expect(run.textContent).toContain("Ran 2 commands, read 1 file, edited 1 file, started 1 agent");
+    expect(run.textContent).not.toMatch(/though/i);
+    expect(run.querySelector(".run-check")).not.toBeNull();
     expect(run.getAttribute("aria-expanded")).toBe("false");
     for (const id of ["c1", "r1", "c2", "t1", "s1", "e1"]) expect(view.container.querySelector(`[data-item-id="${id}"]`)).toBeNull();
     view.getByText("Merging.");
@@ -639,31 +640,14 @@ describe("runs of steps", () => {
   it("the_line_names_failures_and_a_first_running_step", async () => {
     const view = renderChat({ items: [say("a", "Building."), makeItem("t1", { type: "thinking", text: "", streaming: true }), command("c1", "running", "cargo build")] });
     await settle();
-    // Nothing has finished yet: the running step starts the line, and its kind already has an icon.
+    // Nothing has finished yet: the running step starts the line.
     expect(line(view, "t1")!.textContent).toContain("Running cargo build");
-    expect(line(view, "t1")!.querySelectorAll(".run-icon")).toHaveLength(2);
+    expect(line(view, "t1")!.querySelector(".run-check")).toBeNull();
     view.emit({ type: "upsert", item: makeItem("t1", { type: "thinking", text: "ok", streaming: false }) });
     view.emit({ type: "upsert", item: { ...command("c1", "running"), body: { ...command("c1", "running").body, status: "failed" } as never } });
     await settle();
-    expect(line(view, "t1")!.textContent).toContain("Ran 1 command, thought 1 time, 1 failed");
-  });
-
-  it("revealing_an_item_inside_a_run_opens_the_run", async () => {
-    const view = renderChat({
-      items: [
-        say("a", "Starting agents."),
-        command("c1", "done"),
-        makeItem("s1", { type: "subagent", label: "Map it", prompt: "map", status: "running", background: true }),
-        command("c2", "done"),
-        say("b", "Both are running."),
-      ],
-    });
-    await settle();
-    expect(view.container.querySelector('[data-item-id="s1"]')).toBeNull();
-    view.store().reveal("s1");
-    await settle();
-    expect(line(view, "c1")!.getAttribute("aria-expanded")).toBe("true");
-    expect(view.container.querySelector('.run-list [data-item-id="s1"]')).not.toBeNull();
+    expect(line(view, "t1")!.textContent).toContain("Ran 1 command · 1 failed");
+    expect(line(view, "t1")!.querySelector(".run-check")).toBeNull();
   });
 
   it("older_steps_joining_the_first_run_keep_the_place_and_the_open_run", async () => {

@@ -2,11 +2,16 @@ import { createSignal } from "solid-js";
 import { fakeCode } from "../dev/fakeCode";
 import type { Bookmark } from "../protocol/Bookmark";
 import type { Changes } from "../protocol/Changes";
+import type { DeviceFolders } from "../protocol/DeviceFolders";
 import type { Devices } from "../protocol/Devices";
+import type { FilesSent } from "../protocol/FilesSent";
+import type { LocalFiles } from "../protocol/LocalFiles";
 import type { DeviceTask } from "../protocol/DeviceTask";
 import type { DeviceTasks } from "../protocol/DeviceTasks";
 import type { DownloadRecord } from "../protocol/DownloadRecord";
 import type { FileDiff } from "../protocol/FileDiff";
+import type { FolderEntry } from "../protocol/FolderEntry";
+import type { ForkCheck } from "../protocol/ForkCheck";
 import type { FoundDevice } from "../protocol/FoundDevice";
 import type { GithubCounts } from "../protocol/GithubCounts";
 import type { GithubIssue } from "../protocol/GithubIssue";
@@ -38,15 +43,18 @@ import type { ProjectCheck } from "../protocol/ProjectCheck";
 import type { ProgramLeft } from "../protocol/ProgramLeft";
 import type { Programs } from "../protocol/Programs";
 import type { Project } from "../protocol/Project";
+import type { RewindFiles } from "../protocol/RewindFiles";
 import type { Session } from "../protocol/Session";
 import type { SessionPlace } from "../protocol/SessionPlace";
 import type { SkillFileShown } from "../protocol/SkillFileShown";
 import type { SkillProposal } from "../protocol/SkillProposal";
 import type { SlashCommand } from "../protocol/SlashCommand";
 import type { StartSettings } from "../protocol/StartSettings";
+import type { SshEntry } from "../protocol/SshEntry";
 import type { Terminal } from "../protocol/Terminal";
 import type { Thread } from "../protocol/Thread";
 import type { Item } from "../protocol/Item";
+import type { ThreadEvent } from "../protocol/ThreadEvent";
 import type { ThreadSnapshot } from "../protocol/ThreadSnapshot";
 import type { UntrackedEntry } from "../protocol/UntrackedEntry";
 import type { WorkThrough } from "../protocol/WorkThrough";
@@ -60,6 +68,8 @@ export type FakeConnection = Connection & {
   calls: { method: string; params: unknown }[];
   /** Threads whose events this connection receives: opened and not closed since. */
   subscribed: ReadonlySet<string>;
+  /** As if a program changed the file, or deleted it. */
+  changeFile(path: string, text: string | undefined): void;
   setState(state: "connecting" | "open" | "closed"): void;
   /** An iPhone scans the code on screen; without one open, nothing happens. */
   phoneScans(name?: string): void;
@@ -90,6 +100,25 @@ const CODE_MS = 5 * 60_000;
 
 /** How long each phase of a move, or the other device's yes while pairing, takes. */
 const STEP_MS = 600;
+/** The other device's disk. */
+const THERE = "C:\\Users\\laptop";
+const FOLDERS_THERE: Record<string, string[]> = {
+  "C:\\": ["Users"],
+  "C:\\Users": ["laptop"],
+  [THERE]: ["Desktop", "Documents", "Downloads"],
+  [`${THERE}\\Desktop`]: [],
+  [`${THERE}\\Documents`]: ["Invoices", "Plans"],
+  [`${THERE}\\Documents\\Invoices`]: [],
+  [`${THERE}\\Documents\\Plans`]: [],
+  [`${THERE}\\Downloads`]: ["Fonts"],
+  [`${THERE}\\Downloads\\Fonts`]: [],
+};
+const PLACES_THERE: DeviceFolders["places"] = [
+  { kind: "home", path: THERE },
+  { kind: "desktop", path: `${THERE}\\Desktop` },
+  { kind: "documents", path: `${THERE}\\Documents` },
+  { kind: "downloads", path: `${THERE}\\Downloads` },
+];
 
 const MOVE_BYTES = 120_000_000;
 const MOVE_PHASES: MovePhase[] = [
@@ -102,6 +131,12 @@ const MOVE_PHASES: MovePhase[] = [
 
 const FOUND: FoundDevice = { id: "c3d7".repeat(16), name: "Desk" };
 
+/** A prompt as a host's bash gives it, with what Feresa has it say first. */
+const hostPrompt = (folder: string, host: string) =>
+  `\u001b]6973;cwd=${folder}\u0007\u001b[32mme@${host}\u001b[0m:\u001b[34m${folder.replace("/home/me", "~")}\u001b[0m$ `;
+/** Stands for the hash of what a file holds. */
+const versionOf = (text: string) => `v:${text}`;
+
 type Answers = { [M in keyof Methods]?: (params: Methods[M]["params"]) => Methods[M]["result"] };
 
 export function createFakeConnection(seed: {
@@ -110,7 +145,13 @@ export function createFakeConnection(seed: {
   threads: Thread[];
   snapshots: Record<string, ThreadSnapshot>;
   terminals?: Terminal[];
+  /** The SSH hosts, and the files of each by path; the home folder is `/home/me`. */
+  ssh?: { hosts: string[]; files: Record<string, string> };
   files?: string[];
+  /** What those files hold; one without an entry is empty, and one that starts with `data:` is a picture. */
+  fileTexts?: Record<string, string>;
+  /** Folders and files git ignores, which `files.search` leaves out. */
+  ignored?: string[];
   /** What `project.commands` answers per project; none unless given. */
   commands?: Record<string, SlashCommand[]>;
   /** What git does not track, per project and then per folder of it; `""` is its own. */
@@ -120,6 +161,10 @@ export function createFakeConnection(seed: {
   fullImages?: Record<string, ImageInput>;
   /** What `session.delete_check` reports per session; a worktree Feresa made otherwise has nothing to lose. */
   deleteChecks?: Record<string, WorktreeCheck>;
+  /** What going back to before each message would do to the files; none changed otherwise. */
+  rewinds?: Record<string, RewindFiles>;
+  /** What `thread.fork_check` answers. */
+  fork?: ForkCheck;
   /** What each session made besides its own worktree, and what `session.made_sizes` answers. */
   made?: Record<string, MadeCheck[]>;
   madeSizes?: Record<string, MadeSize[]>;
@@ -141,6 +186,8 @@ export function createFakeConnection(seed: {
   firstId?: number;
   /** This device and what it is paired with; a laptop that is on and a Mac mini that is off unless given. */
   devices?: Devices;
+  /** What `device.local_files` answers per project; nothing to send unless given. */
+  localFiles?: Record<string, LocalFiles>;
   /** The moves the core already knows of. */
   moves?: Move[];
   github?: FakeGithub;
@@ -162,6 +209,15 @@ export function createFakeConnection(seed: {
   deviceTasks?: DeviceTasks;
 }): FakeConnection {
   const changes = { ...seed.changes };
+  const files = new Map([...(seed.files ?? []), ...(seed.ignored ?? [])].map((path) => [path, seed.fileTexts?.[path] ?? ""]));
+  /** The file as it is spelled, from the session's folder or absolute. */
+  const fileNamed = (sessionId: string, path: string) => {
+    const root = sessions.find((s) => s.id === sessionId);
+    const plain = (text: string) => text.replace(/\\/g, "/").toLowerCase();
+    const folder = `${plain(root?.works_in ?? root?.workdir ?? "")}/`;
+    const wanted = plain(path).startsWith(folder) ? plain(path).slice(folder.length) : plain(path);
+    return [...files.keys()].find((file) => file.toLowerCase() === wanted);
+  };
   let projects = [...seed.projects];
   let deviceTasks: DeviceTasks = seed.deviceTasks ?? { devices: [], helping: [] };
   const startSettings = new Map<string, { skill?: string; files: string[] }>();
@@ -176,6 +232,7 @@ export function createFakeConnection(seed: {
   let threads = [...seed.threads];
   const snapshots = { ...seed.snapshots };
   let terminals = [...(seed.terminals ?? [])];
+  const hostFiles = { ...seed.ssh?.files };
   /** Each terminal's output so far, which an attach returns. */
   const scrollback: Record<string, string> = {};
   const subscribed = new Set<string>();
@@ -187,6 +244,7 @@ export function createFakeConnection(seed: {
   let drafts = [...(seed.drafts ?? [])];
   let skills = [...(seed.skills ?? [])];
   let works = [...(seed.workThroughs ?? [])];
+  let localFiles = { ...seed.localFiles };
   let devices: Devices = seed.devices ?? {
     name: "PC",
     kind: "desktop",
@@ -223,6 +281,27 @@ export function createFakeConnection(seed: {
   }
 
   // The core broadcasts every change to every connection, the one that asked included.
+  /** The items a rewind took away, by chat. */
+  const rewound = new Map<string, Item[]>();
+
+  function fromItem(threadId: string, itemId: string): Item[] {
+    const items = snapshots[threadId]?.items ?? [];
+    const at = items.findIndex((item) => item.id === itemId);
+    if (at === -1) throw new RpcFailure("not_found", "That message is not in the chat any more.");
+    return items.slice(at);
+  }
+
+  function happens(threadId: string, event: ThreadEvent) {
+    const now = snapshots[threadId]!;
+    const next = { ...now, seq: now.seq + 1 };
+    if (event.type === "removed") next.items = now.items.filter((item) => item.id !== event.item_id);
+    else if (event.type === "upsert") next.items = [...now.items, event.item];
+    else if (event.type === "meta") next.meta = event.meta;
+    next.total_items = next.first_index + next.items.length;
+    snapshots[threadId] = next;
+    emit("thread.event", { thread_id: threadId, seq: next.seq, event });
+  }
+
   function changed<E extends keyof Events>(event: E, data: Events[E]): Events[E] {
     emit(event, data);
     return data;
@@ -382,6 +461,10 @@ export function createFakeConnection(seed: {
     devices = next;
     return changed("devices.changed", next);
   };
+
+  const saveFiles = (id: string, files: FilesSent) =>
+    saveDevices({ ...devices, devices: devices.devices.map((d) => (d.id === id ? { ...d, files } : d)) });
+  const filesTo = (id: string) => devices.devices.find((d) => d.id === id)?.files;
 
   const savePairing = (pairing: Pairing | undefined, paired = devices.devices) => {
     const { pairing: _, ...rest } = devices;
@@ -687,6 +770,7 @@ export function createFakeConnection(seed: {
       agents: sessions.filter((s) => s.place === undefined && (s.status === "running" || s.status === "needs_you")).length,
       moves: 0,
       commands: deviceTasks.helping.length,
+      files: 0,
       arriving: false,
     }),
     "thread.mark_read": ({ thread_id }) => {
@@ -755,6 +839,49 @@ export function createFakeConnection(seed: {
     },
     "thread.prewarm": () => ({}),
     "thread.retry": () => ({}),
+    "thread.rewind_check": ({ thread_id, item_id }) => ({
+      messages: fromItem(thread_id, item_id).filter((item) => item.body.type === "user_message").length,
+      files: seed.rewinds?.[item_id] ?? { type: "ready", changes: [] },
+    }),
+    "thread.rewind": ({ thread_id, item_id, files }) => {
+      const gone = fromItem(thread_id, item_id);
+      const found = seed.rewinds?.[item_id];
+      const messages = gone.filter((item) => item.body.type === "user_message").length;
+      const put = files && found?.type === "ready" ? found.changes.length : 0;
+      rewound.set(thread_id, gone);
+      for (const item of [...gone].reverse()) happens(thread_id, { type: "removed", item_id: item.id });
+      happens(thread_id, { type: "meta", meta: { ...snapshots[thread_id]!.meta, rewound: { messages, files: put } } });
+      return {};
+    },
+    "thread.rewind_undo": ({ thread_id }) => {
+      const gone = rewound.get(thread_id);
+      if (gone === undefined) throw new RpcFailure("conflict", "There is nothing to undo any more.");
+      rewound.delete(thread_id);
+      for (const item of gone) happens(thread_id, { type: "upsert", item });
+      const { rewound: _, ...meta } = snapshots[thread_id]!.meta;
+      happens(thread_id, { type: "meta", meta });
+      return {};
+    },
+    "thread.fork_check": () => seed.fork ?? { worktree: true, files: true },
+    "thread.fork": ({ thread_id, item_id, new_session }) => {
+      const from = threads.find((t) => t.id === thread_id);
+      const snapshot = snapshots[thread_id];
+      if (from === undefined || snapshot === undefined) throw new RpcFailure("not_found", "That chat does not exist.");
+      const now = Date.now();
+      const beside = sessionNamed(from.session_id);
+      const title = `Fork: ${from.title}`;
+      const id = `fake-session-${nextId++}`;
+      const session = new_session ? { ...beside, id, title, pinned: false, status: "idle" as const, position: firstPosition(sessions) } : beside;
+      if (new_session) {
+        sessions.push(session);
+        emit("session.changed", session);
+      }
+      const created: Thread = { ...from, id: `fake-thread-${nextId++}`, session_id: session.id, title, status: "idle", created_ms: now, updated_ms: now };
+      threads.push(created);
+      const items = snapshot.items.slice(0, snapshot.items.findIndex((item) => item.id === item_id) + 1);
+      snapshots[created.id] = { ...snapshot, thread: created, seq: 0, items, total_items: snapshot.first_index + items.length };
+      return changed("thread.changed", created);
+    },
     "thread.set_model": () => ({}),
     "thread.set_mode": () => ({}),
     "thread.context": () => ({ used: 0, categories: [], breakdown: [] }),
@@ -774,6 +901,36 @@ export function createFakeConnection(seed: {
     "thread.answer_plan": () => ({}),
     "files.search": ({ query, limit }) =>
       (seed.files ?? []).filter((f) => f.toLowerCase().includes(query.toLowerCase())).slice(0, limit),
+    "files.folder": ({ folder }) => {
+      const within = folder === "" ? "" : `${folder}/`;
+      const entries = new Map<string, FolderEntry>();
+      for (const path of files.keys()) {
+        if (!path.startsWith(within)) continue;
+        const [name, ...rest] = path.slice(within.length).split("/") as [string, ...string[]];
+        const own = within + name;
+        const ignored = (seed.ignored ?? []).some((one) => one === own || (one.startsWith(`${own}/`) && !(seed.files ?? []).some((f) => f.startsWith(`${own}/`))));
+        entries.set(name, { name, folder: rest.length > 0, ignored });
+      }
+      const sorted = [...entries.values()].sort((a, b) => Number(b.folder) - Number(a.folder) || a.name.localeCompare(b.name));
+      return { entries: sorted, more: 0 };
+    },
+    "files.named": ({ session_id, paths }) => paths.map((path) => fileNamed(session_id, path) ?? null),
+    "files.read": ({ path, known }) => {
+      const text = files.get(path);
+      if (text === undefined) throw new RpcFailure("not_found", "There is no such file in this session's folder.");
+      const version = versionOf(text);
+      if (known === version) return { version, content: { type: "same" } };
+      const [, media_type, data_base64] = /^data:([^;]+);base64,(.*)$/s.exec(text) ?? [];
+      if (media_type !== undefined) return { version, content: { type: "image", media_type, data_base64: data_base64! } };
+      return { version, content: text.includes("\0") ? { type: "other" } : { type: "text", text } };
+    },
+    "files.write": ({ path, text, version }) => {
+      const now = files.get(path);
+      if ((now === undefined ? undefined : versionOf(now)) !== version)
+        throw new RpcFailure("conflict", "The file changed since it was read.");
+      files.set(path, text);
+      return { version: versionOf(text) };
+    },
     "files.exist": ({ paths }) =>
       paths.map((path) => {
         const wanted = path.replace(/\\/g, "/").toLowerCase();
@@ -785,20 +942,23 @@ export function createFakeConnection(seed: {
       return image;
     },
     "terminal.list": ({ session_id }) => terminals.filter((t) => t.session_id === session_id),
-    "terminal.create": ({ session_id }) => {
+    "terminal.create": ({ session_id, host }) => {
       sessionNamed(session_id);
+      const name = host ?? "Terminal";
       const taken = new Set(terminals.filter((t) => t.session_id === session_id).map((t) => t.title));
       let n = 1;
-      while (taken.has(n === 1 ? "Terminal" : `Terminal ${n}`)) n++;
+      while (taken.has(n === 1 ? name : `${name} ${n}`)) n++;
       const created: Terminal = {
         id: `fake-terminal-${nextId++}`,
         session_id,
-        title: n === 1 ? "Terminal" : `Terminal ${n}`,
-        shell: "pwsh.exe",
+        title: n === 1 ? name : `${name} ${n}`,
+        shell: host === undefined ? "pwsh.exe" : "ssh.exe",
+        ...(host === undefined ? {} : { host }),
         status: "running",
         created_ms: Date.now(),
       };
       terminals.push(created);
+      if (host !== undefined) emit("terminal.output", { terminal_id: created.id, data: hostPrompt("/home/me", host) });
       return changed("terminal.changed", created);
     },
     "terminal.attach": ({ terminal_id }) => ({
@@ -806,8 +966,11 @@ export function createFakeConnection(seed: {
       scrollback: scrollback[terminal_id] ?? "",
     }),
     "terminal.detach": () => ({}),
-    "terminal.input": ({ terminal_id }) => {
-      terminalNamed(terminal_id);
+    "terminal.input": ({ terminal_id, data }) => {
+      const { host } = terminalNamed(terminal_id);
+      const to = /cd (\S+)\r$/.exec(data)?.[1];
+      if (host !== undefined && to !== undefined)
+        emit("terminal.output", { terminal_id, data: `cd ${to}\r\n${hostPrompt(to, host)}` });
       return {};
     },
     "terminal.resize": ({ terminal_id }) => {
@@ -820,6 +983,46 @@ export function createFakeConnection(seed: {
       emit("terminal.removed", { terminal_id });
       return {};
     },
+    "ssh.hosts": () => seed.ssh?.hosts ?? [],
+    "ssh.folder": ({ path = "/home/me" }) => {
+      const inside = path === "/" ? "/" : `${path}/`;
+      const entries = new Map<string, SshEntry>();
+      for (const [file, text] of Object.entries(hostFiles)) {
+        if (!file.startsWith(inside)) continue;
+        const [name, ...deeper] = file.slice(inside.length).split("/");
+        const folder = deeper.length > 0;
+        entries.set(name!, { name: name!, folder, ...(folder ? {} : { size: text.length }) });
+      }
+      if (entries.size === 0) throw new RpcFailure("not_found", `${path} is not on the host any more.`);
+      const sorted = [...entries.values()].sort((a, b) => Number(b.folder) - Number(a.folder) || a.name.localeCompare(b.name));
+      return { path, entries: sorted, left_out: 0 };
+    },
+    "ssh.file": ({ path }) => {
+      const text = hostFiles[path];
+      if (text === undefined) throw new RpcFailure("not_found", `${path} is not on the host any more.`);
+      if (path.endsWith(".gz")) return { kind: "other", size: 1_288_490_189 };
+      return { kind: "text", text, size: text.length };
+    },
+    "ssh.save": ({ host, path }) => {
+      const at = path.lastIndexOf("/");
+      const size = hostFiles[path]?.length ?? 0;
+      const saved = { id: `x${nextId++}`, host, name: path.slice(at + 1), way: "save" as const, folder: path.slice(0, at) || "/", total: size };
+      emit("ssh.transfer", { ...saved, done: 0, state: "running" });
+      emit("ssh.transfer", { ...saved, done: size, state: "done" });
+      return {};
+    },
+    "ssh.send": ({ host, folder, paths, replace }) => {
+      const names = paths.map((path) => path.slice(path.lastIndexOf("\\") + 1));
+      const there = names.filter((name) => hostFiles[`${folder}/${name}`] !== undefined);
+      if (there.length > 0 && !replace) return { there };
+      for (const name of names) {
+        hostFiles[`${folder}/${name}`] = "sent";
+        emit("ssh.transfer", { id: `x${nextId++}`, host, name, way: "send", folder, done: 4, total: 4, state: "done" });
+      }
+      return { there: [] };
+    },
+    "ssh.transfers": () => [],
+    "ssh.transfer_stop": () => ({}),
     "github.status": () => github.status ?? { state: "ready", login: viewer() },
     "github.counts": () =>
       github.counts ?? {
@@ -1060,6 +1263,45 @@ export function createFakeConnection(seed: {
       saveDevices({ ...devices, devices: devices.devices.filter((d) => d.id !== device_id) });
       return {};
     },
+    "device.local_files": ({ project_id }) => localFiles[project_id] ?? { files: [], folders: [], left_out: [] },
+    "device.send_files": ({ device_id, to, files }) => {
+      if (!deviceNamed(device_id).online) throw new RpcFailure("conflict", `${deviceNamed(device_id).name} is off.`);
+      const project = to.type === "project" ? to.project_id : undefined;
+      const known = project === undefined ? undefined : localFiles[project];
+      const bytes = (path: string) => known?.files.find((file) => file.path === path)?.bytes ?? 1_000_000;
+      const total = files.reduce((sum, file) => sum + bytes(file.path), 0);
+      const name =
+        to.type === "project"
+          ? (projects.find((p) => p.id === to.project_id)?.name ?? "")
+          : to.path.split("\\").findLast((part) => part !== "")!;
+      const batch = { count: files.length, to: name };
+      const step = (sent: number) => {
+        if (sent > 0 && filesTo(device_id)?.state.type !== "sending") return;
+        if (sent < total) {
+          saveFiles(device_id, { ...batch, state: { type: "sending", sent, total } });
+          return void setTimeout(() => step(Math.min(total, sent + total / 4)), STEP_MS);
+        }
+        if (project !== undefined && known !== undefined) {
+          const left = known.files.filter((file) => !files.some((one) => one.path === file.path));
+          localFiles = { ...localFiles, [project]: { ...known, files: left } };
+        }
+        const replaced = files.filter((file) => file.replaces !== undefined);
+        const notes = replaced.map((file) => `The old ${file.path} of ${deviceNamed(device_id).name} is in its Recycle Bin.`);
+        saveFiles(device_id, { ...batch, state: { type: "done", ended_ms: Date.now(), placed: files.length, notes } });
+      };
+      step(0);
+      return {};
+    },
+    "device.stop_files": ({ device_id }) => {
+      const files = filesTo(device_id);
+      if (files?.state.type === "sending") saveFiles(device_id, { ...files, state: { type: "stopped" } });
+      return {};
+    },
+    "device.folders": ({ path = `${THERE}\\Downloads` }) => {
+      const folders = FOLDERS_THERE[path];
+      if (folders === undefined) throw new RpcFailure("bad_request", `${path} could not be opened.`);
+      return { path, folders, places: PLACES_THERE, drives: ["C:\\"] };
+    },
     "device.watch_tasks": () => deviceTasks,
     "device.stop_task": ({ task_id }) => {
       const stopped = (task: DeviceTask): DeviceTask =>
@@ -1229,6 +1471,10 @@ export function createFakeConnection(seed: {
     subscribed,
     state,
     setState,
+    changeFile(path, text) {
+      if (text === undefined) files.delete(path);
+      else files.set(path, text);
+    },
     phoneScans(name = "iPhone") {
       if (phone.code === undefined || phone.code.expires_ms <= Date.now()) return;
       const now = Date.now();

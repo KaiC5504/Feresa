@@ -6,7 +6,7 @@ import { createFakeConnection } from "../client/fake";
 import { CHAT_THREAD_ID, chatFixtures, chatSnapshot } from "../dev/chatFixtures";
 import { PanelCards } from "../panel/PanelCards";
 import type { TodoStatus } from "../protocol/TodoStatus";
-import { rowsOf } from "./runs";
+import { turnRows } from "./turns";
 import { makeItem, renderChat, settle, stubLayout, VIEWPORT_H } from "./testing";
 import { createThreadStore } from "./threadStore";
 
@@ -167,12 +167,8 @@ describe("list", () => {
       { thread_id: CHAT_THREAD_ID, start: 1500, limit: 200 },
     ]);
     // The rows that went in above, at the estimated height each: the reader is moved down by exactly that.
-    const loaded = items.slice(1500).filter((item) => item.body.type !== "other");
-    const rows = rowsOf(
-      loaded.map((item) => item.id),
-      (id) => loaded.find((item) => item.id === id)?.body.type,
-    );
-    const above = rows.keys.findIndex((key) => key === firstShown || rows.runs.get(key)?.includes(firstShown));
+    const rows = turnRows(view.store(), view.store().ids(), true);
+    const above = rows.keys.indexOf(rows.rowOf.get(firstShown)!);
     expect(above).toBeGreaterThan(0);
     expect(scroller.scrollTop).toBe(above * 96);
     const shownRow = rows.keys[above]!;

@@ -1,0 +1,124 @@
+.file-tab {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+.file-tab-head {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 16px;
+  min-height: 34px;
+  padding: 0 28px 6px;
+  color: var(--text-3);
+  font-size: 13px;
+}
+
+.file-tab-path {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.file-tab-slash {
+  white-space: pre;
+}
+
+.file-tab-state {
+  flex: none;
+  max-width: 60%;
+  margin-left: auto;
+}
+
+.file-tab-problem {
+  color: var(--del);
+}
+
+.file-tab-plain {
+  margin: auto;
+  padding: 0 28px 48px;
+  color: var(--text-2);
+}
+
+.file-tab-picture {
+  display: grid;
+  flex: 1;
+  place-items: center;
+  min-height: 0;
+  padding: 12px 28px 28px;
+}
+
+.file-tab-picture > img {
+  max-width: 100%;
+  max-height: 100%;
+  min-height: 0;
+  border-radius: 6px;
+  object-fit: contain;
+  /* What is see-through in the picture shows on squares. */
+  background: repeating-conic-gradient(rgb(255 255 255 / 0.06) 0 25%, transparent 0 50%) 0 0 / 16px 16px;
+}
+
+.file-note {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  border: 1px solid var(--line-2);
+  box-shadow: var(--sh-card);
+  color: var(--text);
+  font: 400 var(--fs) / var(--lh) var(--font-ui);
+  white-space: normal;
+  animation: file-note-in 420ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.file-note > p {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  text-wrap: pretty;
+}
+
+.file-note > .claude-mark,
+.file-note > .btn {
+  flex: none;
+}
+
+.file-note-top {
+  flex: none;
+  flex-wrap: wrap;
+  margin: 0 20px 10px;
+  padding: 9px 10px 9px 16px;
+  border-radius: 14px;
+  background: var(--surface);
+}
+
+.file-note-top > p {
+  min-width: min(260px, 100%);
+}
+
+.file-note-row {
+  padding: 6px 20px 10px 0;
+}
+
+.file-note-line {
+  max-width: 620px;
+  padding: 9px 10px 9px 14px;
+  border-radius: 12px;
+  background: var(--pop);
+}
+
+@keyframes file-note-in {
+  from {
+    opacity: 0;
+    translate: 0 6px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .file-note {
+    animation: none;
+  }
+}

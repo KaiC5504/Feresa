@@ -1,0 +1,22 @@
+{
+  "method": "ssh.folder",
+  "params": {
+    "host": "vps",
+    "path": "/home/me/apps"
+  },
+  "result": {
+    "path": "/home/me/apps",
+    "entries": [
+      {
+        "name": "shop",
+        "folder": true
+      },
+      {
+        "name": "notes.md",
+        "folder": false,
+        "size": 6120
+      }
+    ],
+    "left_out": 0
+  }
+}
