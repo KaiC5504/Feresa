@@ -9,6 +9,10 @@ const MOST_IN_TURN: u32 = 3;
 /// The subagents remembered as told; far more than run in one chat at a time.
 const AGENTS_KEPT: usize = 200;
 
+/// `runs::elsewhere` names the device as the command is about to start.
+const ELSEWHERE: &str = " If the PC is full when one is to start, Feresa says whether another \
+                         device has room for it.";
+
 /// When a chat was told, kept with it so a restart of the core tells nobody twice.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -68,7 +72,12 @@ pub(super) struct Full {
 }
 
 /// `None` when the chat causes none of them.
-pub(super) fn text(cpu: Option<Cause>, ram: Option<Cause>, full: Option<Full>) -> Option<String> {
+pub(super) fn text(
+    cpu: Option<Cause>,
+    ram: Option<Cause>,
+    full: Option<Full>,
+    others: bool,
+) -> Option<String> {
     let part = |name: &str, cause: Cause| {
         let own = (cause.own * 100.0 / f32::from(cause.load.max(1))).min(100.0);
         format!(
@@ -84,8 +93,9 @@ pub(super) fn text(cpu: Option<Cause>, ram: Option<Cause>, full: Option<Full>) -
     if !parts.is_empty() {
         said.push(format!(
             "the PC is overloaded: {}. Start nothing heavy at the same time as something else. Run \
-             builds and tests one at a time, with fewer jobs and at low priority.",
-            parts.join("; ")
+             builds and tests one at a time, with fewer jobs and at low priority.{}",
+            parts.join("; "),
+            if others { ELSEWHERE } else { "" }
         ));
     }
     if let Some(full) = full {
@@ -158,9 +168,9 @@ mod tests {
             load: 100,
             own: 30.0,
         };
-        assert_eq!(text(None, None, None), None);
+        assert_eq!(text(None, None, None, false), None);
         assert_eq!(
-            text(Some(cpu), None, None).unwrap(),
+            text(Some(cpu), None, None, false).unwrap(),
             "Feresa: the PC is overloaded: CPU 98%, 62% of it from this chat's commands. Start \
              nothing heavy at the same time as something else. Run builds and tests one at a time, \
              with fewer jobs and at low priority."
@@ -171,13 +181,13 @@ mod tests {
             own: 131 << 30,
         };
         assert_eq!(
-            text(None, None, Some(full.clone())).unwrap(),
+            text(None, None, Some(full.clone()), true).unwrap(),
             "Feresa: drive D has 12 GB left, and this session's folders take 131 GB. Delete build \
              output you no longer need, only what this session made."
         );
-        let all = text(Some(cpu), Some(ram), Some(full)).unwrap();
+        let all = text(Some(cpu), Some(ram), Some(full), true).unwrap();
         assert!(all.contains("CPU 98%, 62% of it from this chat's commands; RAM 100%, 30% of it"));
-        assert!(all.contains("Also, drive D has"));
-        assert!(all.len() <= 400, "{} characters", all.len());
+        assert!(all.contains("whether another device has room for it. Also, drive D has"));
+        assert!(all.len() <= 520, "{} characters", all.len());
     }
 }

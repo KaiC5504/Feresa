@@ -1,9 +1,8 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use feresa_protocol::{ClientFrame, Hello, Method, RpcError};
-use futures_util::stream::{SplitSink, SplitStream};
-use futures_util::{SinkExt, StreamExt};
+use feresa_protocol::{ClientFrame, DeviceId, Hello, Method, RpcError};
+use futures_util::{Sink, SinkExt, Stream, StreamExt};
 use serde_json::Value;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{mpsc, watch};
@@ -16,6 +15,7 @@ use tokio_tungstenite::tungstenite::{Message, Utf8Bytes};
 use tokio_tungstenite::{WebSocketStream, accept_hdr_async_with_config};
 
 use crate::Core;
+use crate::devices::window;
 use crate::events::{Conn, OUTBOUND_QUEUE};
 use crate::router::{Ctx, Router, bad_request, unavailable};
 
@@ -34,7 +34,7 @@ pub(crate) struct Shared {
     pub token: String,
 }
 
-type Ws = WebSocketStream<TcpStream>;
+pub(crate) type Ws = WebSocketStream<TcpStream>;
 
 /// Accepts connections until `stop` turns true, then closes them all.
 pub(crate) async fn serve(
@@ -74,7 +74,7 @@ pub(crate) async fn serve(
     }
 }
 
-async fn stopped(stop: &mut watch::Receiver<bool>) {
+pub(crate) async fn stopped(stop: &mut watch::Receiver<bool>) {
     // A dropped sender also means stop.
     let _ = stop.wait_for(|stop| *stop).await;
 }
@@ -88,15 +88,17 @@ enum End {
     Close(CloseFrame),
 }
 
-async fn connection(stream: TcpStream, shared: Arc<Shared>, mut stop: watch::Receiver<bool>) {
+async fn connection(stream: TcpStream, shared: Arc<Shared>, stop: watch::Receiver<bool>) {
     let _ = stream.set_nodelay(true);
     let config = WebSocketConfig::default()
         .max_message_size(Some(MAX_FRAME))
         .max_frame_size(Some(MAX_FRAME));
     let origins = &shared.core.config.allowed_origins;
+    let mut path = String::new();
     let handshake = accept_hdr_async_with_config(
         stream,
         |request: &Request, response: Response| {
+            path = request.uri().path().to_owned();
             authorize(request, response, &shared.token, origins)
         },
         Some(config),
@@ -113,15 +115,31 @@ async fn connection(stream: TcpStream, shared: Arc<Shared>, mut stop: watch::Rec
         }
     };
 
-    let (sink, mut stream) = ws.split();
+    if let Some(device) = path.strip_prefix(window::PATH) {
+        return window::reach(&shared.core, DeviceId(device.to_owned()), ws, stop).await;
+    }
+    let (sink, stream) = ws.split();
+    talk(&shared.core, &shared.router, sink, stream, stop, |_| true).await;
+}
+
+/// Answers a client until either side ends it. Methods that are not `allowed` are refused, and
+/// events that are not are never sent.
+pub(crate) async fn talk<E: std::fmt::Display>(
+    core: &Arc<Core>,
+    router: &Arc<Router>,
+    sink: impl Sink<Message> + Send + Unpin + 'static,
+    mut stream: impl Stream<Item = Result<Message, E>> + Send + Unpin,
+    mut stop: watch::Receiver<bool>,
+    allowed: fn(&str) -> bool,
+) {
     let (frames, queue) = mpsc::channel(OUTBOUND_QUEUE);
-    let conn = shared.core.events.open(frames);
+    let conn = core.events.open(frames, allowed);
     tracing::debug!(conn = conn.id().0, "connection opened");
     let mut writer = tokio::spawn(write_frames(sink, queue));
     let mut requests = JoinSet::new();
 
     let end = tokio::select! {
-        end = read_frames(&mut stream, &conn, &shared, &mut requests) => end,
+        end = read_frames(&mut stream, &conn, core, router, allowed, &mut requests) => end,
         _ = &mut writer => End::Gone,
         _ = conn.stalled() => End::Stalled,
         _ = stopped(&mut stop) => End::Close(close_frame(CloseCode::Away, "Feresa is stopping.")),
@@ -131,7 +149,7 @@ async fn connection(stream: TcpStream, shared: Arc<Shared>, mut stop: watch::Rec
     // Requests already running finish even when their client is gone, so their changes are
     // made whole and broadcast to everyone else.
     while requests.join_next().await.is_some() {}
-    shared.core.events.close(conn.id());
+    core.events.close(conn.id());
     if let End::Close(frame) = end {
         conn.push(Message::Close(Some(frame)));
         let _ = tokio::time::timeout(CLOSE_GRACE, &mut writer).await;
@@ -140,10 +158,12 @@ async fn connection(stream: TcpStream, shared: Arc<Shared>, mut stop: watch::Rec
     tracing::debug!(conn = conn.id().0, "connection closed");
 }
 
-async fn read_frames(
-    stream: &mut SplitStream<Ws>,
+async fn read_frames<E: std::fmt::Display>(
+    stream: &mut (impl Stream<Item = Result<Message, E>> + Unpin),
     conn: &Conn,
-    shared: &Arc<Shared>,
+    core: &Arc<Core>,
+    router: &Router,
+    allowed: fn(&str) -> bool,
     requests: &mut JoinSet<()>,
 ) -> End {
     let mut said_hello = false;
@@ -179,12 +199,19 @@ async fn read_frames(
                 continue;
             }
         };
-        if shared.core.handing_over() {
+        if core.handing_over() {
             conn.reply(id, Err(unavailable("Feresa is updating.")));
             continue;
         }
+        if !allowed(&method) {
+            conn.reply(
+                id,
+                Err(bad_request("Only the window on that device can do this.")),
+            );
+            continue;
+        }
         let ctx = Ctx {
-            core: shared.core.clone(),
+            core: core.clone(),
             conn: conn.clone(),
         };
 
@@ -195,18 +222,18 @@ async fn read_frames(
                 conn.reply(id, Err(bad_request("Say hello first.")));
                 continue;
             }
-            let reply = shared.router.dispatch(ctx, &method, params).await;
+            let reply = router.dispatch(ctx, &method, params).await;
             said_hello = reply.is_ok();
             conn.reply(id, reply);
             if said_hello {
-                shared.core.events.said_hello(conn);
+                core.events.said_hello(conn);
             }
             continue;
         }
 
         // Dispatched here rather than in the spawned task, so a thread.close and the thread.open
         // right behind it reach the thread in the order they were sent.
-        let reply = shared.router.dispatch(ctx, &method, params);
+        let reply = router.dispatch(ctx, &method, params);
         let conn = conn.clone();
         requests.spawn(async move {
             conn.reply(id, reply.await);
@@ -223,7 +250,7 @@ fn parse(text: &str) -> Option<(u64, Result<ClientFrame, RpcError>)> {
     Some((id, request))
 }
 
-async fn write_frames(mut sink: SplitSink<Ws, Message>, mut queue: mpsc::Receiver<Message>) {
+async fn write_frames(mut sink: impl Sink<Message> + Unpin, mut queue: mpsc::Receiver<Message>) {
     while let Some(first) = queue.recv().await {
         let mut closing = first.is_close();
         if sink.feed(first).await.is_err() {

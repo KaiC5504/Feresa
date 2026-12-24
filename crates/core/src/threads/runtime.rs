@@ -27,6 +27,7 @@ use feresa_protocol::{
     ThreadSnapshot, ThreadState, ThreadStatus, ToolKind, TurnId, TurnOutcome,
 };
 use rusqlite::Connection;
+use tokio::runtime::Handle;
 use tokio::sync::mpsc;
 use tokio::sync::mpsc::error::TrySendError;
 use tokio::task::JoinSet;
@@ -45,12 +46,12 @@ use crate::live::Owner;
 use crate::load::warn::Told;
 use crate::made::ENTER_WORKTREE;
 use crate::prefs::{self, Catalog};
-use crate::programs::Earlier;
+use crate::programs::{Earlier, OnEnd};
 use crate::router::{agent_busy, agent_missing, conflict, internal, not_found, unavailable};
 use crate::store::{new_id, now_ms, sessions, threads};
 use crate::titles;
 use crate::works_in::{self, Step};
-use crate::{Core, guard, made, moves};
+use crate::{Core, guard, made, moves, runs};
 
 const TITLE_CHARS: usize = 60;
 const ALERT_CHARS: usize = 120;
@@ -449,9 +450,16 @@ impl ThreadTask {
         if let Some(agent) = pid.filter(|_| self.agent.is_some() && pid != self.followed) {
             self.followed = pid;
             let earlier = self.commands_running();
+            let (core, project) = (Arc::downgrade(&self.core), self.project_id.clone());
+            let runtime = Handle::current();
+            let on_end: OnEnd = Box::new(move |ran| {
+                if let Some(core) = core.upgrade() {
+                    runtime.spawn(runs::learn(core, project.clone(), ran));
+                }
+            });
             self.core
                 .programs
-                .follow(&self.id, &self.session_id, agent, &earlier);
+                .follow(&self.id, &self.session_id, agent, &earlier, on_end);
         }
         let now = works.then_some(pid);
         if now == self.at_work {
@@ -1049,6 +1057,14 @@ impl ThreadTask {
                     held(&mut self.steps, &self.state.meta.mcp_servers, &ask)
                 {
                     HookAnswer::Refuse(reason)
+                } else if let Some(reason) = runs::elsewhere(&core, &self.project_id, &ask).await {
+                    tracing::info!(
+                        thread = %self.id.0,
+                        subagent = ask.agent_id,
+                        reason,
+                        "a heavy command goes to another device"
+                    );
+                    HookAnswer::Refuse(reason)
                 } else {
                     core.commands
                         .begin(&core, &self.session_id, &self.id, workdir, &ask)
@@ -1120,7 +1136,8 @@ impl ThreadTask {
     /// chat work.
     async fn load_warning(&mut self, subagent: Option<&str>) -> Option<String> {
         self.turn.as_ref()?;
-        let text = self.core.load.warning(&self.id)?;
+        let others = self.core.devices.list().devices.iter().any(|it| it.online);
+        let text = self.core.load.warning(&self.id, others)?;
         if !matches!(self.not_here().await, Ok(None)) {
             return None;
         }
@@ -1128,12 +1145,7 @@ impl ThreadTask {
         if !self.told.take(now_ms(), &turn.0, subagent) {
             return None;
         }
-        // Only the main agent can ask the owner.
-        let offer = subagent
-            .is_none()
-            .then(|| self.core.runs.offer(&self.core.config.data_dir))
-            .flatten();
-        Some(text + &offer.unwrap_or_default())
+        Some(text)
     }
 
     async fn driver_event(&mut self, mut event: ThreadEvent) {

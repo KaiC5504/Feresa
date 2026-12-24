@@ -1,0 +1,22 @@
+{
+  "method": "files.folder",
+  "params": {
+    "session_id": "s1",
+    "folder": "src"
+  },
+  "result": {
+    "entries": [
+      {
+        "name": "deep",
+        "folder": true,
+        "ignored": false
+      },
+      {
+        "name": "made.txt",
+        "folder": false,
+        "ignored": true
+      }
+    ],
+    "more": 0
+  }
+}

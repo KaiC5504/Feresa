@@ -8,10 +8,15 @@ export type TabRef =
   | { kind: "page"; id: string }
   /** The session's own, whichever simulator is in it. */
   | { kind: "simulator"; id: string }
-  | { kind: "diff"; path: string };
+  /** One agent's work, by the item it has in the chat that started it. */
+  | { kind: "agent"; thread: string; id: string }
+  | { kind: "diff"; path: string }
+  /** The path is from the session's folder. */
+  | { kind: "file"; path: string };
 
 export function tabKey(tab: TabRef): string {
-  return tab.kind === "diff" ? `diff:${tab.path}` : `${tab.kind}:${tab.id}`;
+  if (tab.kind === "agent") return `agent:${tab.thread}:${tab.id}`;
+  return tab.kind === "diff" || tab.kind === "file" ? `${tab.kind}:${tab.path}` : `${tab.kind}:${tab.id}`;
 }
 
 export function parseTabKey(key: string): TabRef | undefined {
@@ -20,7 +25,10 @@ export function parseTabKey(key: string): TabRef | undefined {
   const rest = key.slice(colon + 1);
   if (colon < 0 || rest === "") return undefined;
   if (kind === "chat" || kind === "terminal" || kind === "page" || kind === "simulator") return { kind, id: rest };
-  if (kind === "diff") return { kind, path: rest };
+  if (kind === "diff" || kind === "file") return { kind, path: rest };
+  const between = rest.indexOf(":");
+  if (kind === "agent" && between > 0 && between < rest.length - 1)
+    return { kind, thread: rest.slice(0, between), id: rest.slice(between + 1) };
   return undefined;
 }
 
@@ -33,11 +41,26 @@ export const sameTab = (a: TabRef | undefined, b: TabRef | undefined) =>
  */
 export type PageEntry = { id: string; url: string; title: string; after?: string };
 
+/** An agent's tab as remembered; its chat may not be loaded when the strip needs the name. */
+export type AgentEntry = { thread: string; id: string; name: string };
+
+/** What a chat asked the owner to do in a file it opened. */
+export type FileNote = { thread: string; line?: number; message: string };
+export type FileEntry = { path: string; note?: FileNote };
+
 /**
- * One session's tabs as remembered: the front tab's key, the closed chats' keys, the open diffs' paths, the pages, and
- * whether it has a Simulator tab.
+ * One session's tabs as remembered: the front tab's key, the closed chats' keys, the open diffs' paths, the open files,
+ * the pages, the open agents, and whether it has a Simulator tab.
  */
-export type TabEntry = { front?: string; closed: string[]; diffs: string[]; pages: PageEntry[]; simulator?: boolean };
+export type TabEntry = {
+  front?: string;
+  closed: string[];
+  diffs: string[];
+  files: FileEntry[];
+  pages: PageEntry[];
+  agents?: AgentEntry[];
+  simulator?: boolean;
+};
 type TabMemory = Record<string, TabEntry>;
 
 const TABS_KEY = "feresa.tabs";
@@ -56,6 +79,24 @@ function asPage(value: unknown): PageEntry | undefined {
   if (!isText(id) || id === "" || !isText(url) || !isText(title)) return undefined;
   if (after !== undefined && !isText(after)) return undefined;
   return { id, url, title, ...(after === undefined ? {} : { after }) };
+}
+
+function asAgent(value: unknown): AgentEntry | undefined {
+  if (value === null || typeof value !== "object") return undefined;
+  const { thread, id, name } = value as Record<string, unknown>;
+  return isText(thread) && thread !== "" && isText(id) && id !== "" && isText(name) ? { thread, id, name } : undefined;
+}
+
+const agentRef = ({ thread, id }: AgentEntry): TabRef => ({ kind: "agent", thread, id });
+
+function asFile(value: unknown): FileEntry | undefined {
+  if (value === null || typeof value !== "object") return undefined;
+  const { path, note } = value as Record<string, unknown>;
+  if (!isText(path) || path === "") return undefined;
+  if (note === null || typeof note !== "object") return { path };
+  const { thread, line, message } = note as Record<string, unknown>;
+  if (!isText(thread) || !isText(message)) return { path };
+  return { path, note: { thread, message, ...(typeof line === "number" ? { line } : {}) } };
 }
 
 /** An address over the limit leads nowhere once cut, so its tab comes back as a new page. */
@@ -77,20 +118,23 @@ export function readTabMemory(): TabMemory {
   const memory: TabMemory = {};
   for (const [sessionId, entry] of Object.entries(saved)) {
     if (entry === null || typeof entry !== "object") continue;
-    const { front, closed, diffs, pages, simulator } = entry as Record<string, unknown>;
+    const { front, closed, diffs, files, pages, agents, simulator } = entry as Record<string, unknown>;
     if (!Array.isArray(closed) || !closed.every(isText)) continue;
     const paths = Array.isArray(diffs) ? diffs.filter(isText) : [];
     const kept = Array.isArray(pages) ? pages.map(asPage).filter((page) => page !== undefined) : [];
-    memory[sessionId] = { closed: closed.map(asKey), diffs: paths, pages: kept };
+    const open = Array.isArray(files) ? files.map(asFile).filter((file) => file !== undefined) : [];
+    memory[sessionId] = { closed: closed.map(asKey), diffs: paths, files: open, pages: kept };
     if (isText(front)) memory[sessionId].front = asKey(front);
     if (simulator === true) memory[sessionId].simulator = true;
+    const opened = Array.isArray(agents) ? agents.map(asAgent).filter((agent) => agent !== undefined) : [];
+    if (opened.length > 0) memory[sessionId].agents = opened;
   }
   return memory;
 }
 
 /**
- * Chats and terminals by when they were made, then diffs in the order they were opened, then the simulator, each with
- * the pages behind it.
+ * Chats and terminals by when they were made, each chat with its open agents after it, then diffs and then files in
+ * the order they were opened, then the simulator, each with the pages behind it.
  */
 export function orderTabs(sessionId: string, chats: Thread[], terminals: Terminal[], entry: TabEntry | undefined): TabRef[] {
   const closed = new Set(entry?.closed ?? []);
@@ -114,10 +158,16 @@ export function orderTabs(sessionId: string, chats: Thread[], terminals: Termina
 
   placeBehind(undefined);
   const diffs = (entry?.diffs ?? []).map((path): TabRef => ({ kind: "diff", path }));
+  const files = (entry?.files ?? []).map(({ path }): TabRef => ({ kind: "file", path }));
   const simulator: TabRef[] = entry?.simulator ? [{ kind: "simulator", id: sessionId }] : [];
-  for (const ref of [...made.map((m) => m.ref), ...diffs, ...simulator]) {
+  for (const ref of [...made.map((m) => m.ref), ...diffs, ...files, ...simulator]) {
     // A closed chat still holds the place of the pages behind it.
     if (!closed.has(tabKey(ref))) order.push(ref);
+    const agents = ref.kind === "chat" ? (entry?.agents ?? []).filter((agent) => agent.thread === ref.id) : [];
+    for (const agent of agents.map(agentRef)) {
+      order.push(agent);
+      placeBehind(tabKey(agent));
+    }
     placeBehind(tabKey(ref));
   }
   pages.forEach(place);
@@ -162,7 +212,7 @@ export function createTabMemory() {
   }
 
   function remember(sessionId: string, change: (entry: TabEntry) => TabEntry) {
-    setMemory((all) => save({ ...all, [sessionId]: change(all[sessionId] ?? { closed: [], diffs: [], pages: [] }) }));
+    setMemory((all) => save({ ...all, [sessionId]: change(all[sessionId] ?? { closed: [], diffs: [], files: [], pages: [] }) }));
   }
 
   return {
@@ -181,6 +231,37 @@ export function createTabMemory() {
         simulator: entry.simulator || tab.kind === "simulator" || undefined,
       }));
     },
+    /** Puts the agent's tab in front, adding it when it is not open. */
+    showAgent(sessionId: string, agent: AgentEntry) {
+      const key = tabKey(agentRef(agent));
+      remember(sessionId, (entry) => {
+        const others = entry.agents ?? [];
+        const open = others.some((other) => tabKey(agentRef(other)) === key);
+        return { ...entry, front: key, agents: open ? others : [...others, agent] };
+      });
+    },
+    /** Adds the file's tab where it has none; a new `note` takes the place of the one it had. */
+    addFile(sessionId: string, path: string, note: FileNote | undefined, inFront: boolean) {
+      remember(sessionId, (entry) => {
+        const open = entry.files.some((file) => file.path === path);
+        const added = note === undefined ? { path } : { path, note };
+        return {
+          ...entry,
+          front: inFront ? tabKey({ kind: "file", path }) : entry.front,
+          files: !open
+            ? [...entry.files, added]
+            : note === undefined
+              ? entry.files
+              : entry.files.map((file) => (file.path === path ? added : file)),
+        };
+      });
+    },
+    dropNote(sessionId: string, path: string) {
+      remember(sessionId, (entry) => ({
+        ...entry,
+        files: entry.files.map((file) => (file.path === path ? { path } : file)),
+      }));
+    },
     addSimulator(sessionId: string) {
       remember(sessionId, (entry) => ({ ...entry, simulator: true }));
     },
@@ -191,7 +272,9 @@ export function createTabMemory() {
         front: front === undefined ? undefined : tabKey(front),
         closed: tab.kind === "chat" ? [...entry.closed.filter((k) => k !== key), key] : entry.closed,
         diffs: tab.kind === "diff" ? entry.diffs.filter((p) => p !== tab.path) : entry.diffs,
+        files: tab.kind === "file" ? entry.files.filter((file) => file.path !== tab.path) : entry.files,
         pages: pagesWithout(entry.pages, tab, before),
+        agents: entry.agents?.filter((agent) => tabKey(agentRef(agent)) !== key),
         simulator: (entry.simulator && tab.kind !== "simulator") || undefined,
       }));
     },

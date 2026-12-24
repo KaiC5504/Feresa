@@ -108,6 +108,19 @@
   color: var(--text);
 }
 
+/* A dot stands in for the cross until the pointer or the keyboard is on it. */
+.tab-close-unsaved:not(:hover, :focus-visible)::before {
+  width: 8px;
+  height: 8px;
+  border-radius: var(--r-pill);
+  background: currentColor;
+  content: "";
+}
+
+.tab-close-unsaved:not(:hover, :focus-visible) > .icon {
+  display: none;
+}
+
 .tab-selected .tab-close:focus-visible {
   outline-color: var(--tab-on-text);
 }

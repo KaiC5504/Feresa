@@ -19,7 +19,12 @@ import { backgroundPrograms, codeOf, ENDED_SHOWN_MS, elapsed, helperName, NO_NAM
 import "./panel.css";
 
 /** The cards for one chat, in the owner's order: Progress, Running. */
-export function PanelCards(props: { store: ThreadStore }) {
+export function PanelCards(props: {
+  store: ThreadStore;
+  /** The agent whose tab is in front, by its item. */
+  shownAgent?: string;
+  onOpenAgent?(itemId: string, name: string): void;
+}) {
   const store = props.store;
   const latestTodo = createMemo(() => {
     const ids = store.ids();
@@ -34,7 +39,7 @@ export function PanelCards(props: { store: ThreadStore }) {
           return <ProgressCard entries={body().entries} />;
         }}
       </Show>
-      <RunningCard store={store} />
+      <RunningCard store={store} shownAgent={props.shownAgent} onOpenAgent={props.onOpenAgent} />
     </>
   );
 }
@@ -135,19 +140,12 @@ const stateLabels: Record<TaskOutcome | "running" | "ended", string> = {
   stopped: "Stopped",
 };
 
-/** The item to scroll to for an agent: its own, or the top-level agent that started it. */
-function revealable(store: ThreadStore, task: BackgroundTask): string | undefined {
-  let id = task.item_id;
-  if (task.kind !== "agent" || id === undefined || store.kindOf(id) === undefined) return undefined;
-  for (let parent = store.item(id)().parent_id; parent !== undefined && store.kindOf(parent) !== undefined; ) {
-    id = parent;
-    parent = store.item(id)().parent_id;
-  }
-  return id;
-}
-
 /** What runs in the background, from the agent's own list and the PC's; hidden when nothing does. */
-function RunningCard(props: { store: ThreadStore }) {
+function RunningCard(props: {
+  store: ThreadStore;
+  shownAgent?: string;
+  onOpenAgent?(itemId: string, name: string): void;
+}) {
   const conn = useConnection();
   const threadId = () => props.store.thread()?.id;
   const programs = createPrograms(conn, threadId);
@@ -200,6 +198,11 @@ function RunningCard(props: { store: ThreadStore }) {
   const runs = (it: ProgramLeft) =>
     it.pid === null ||
     (programs()?.programs ?? []).some((p) => p.ended === undefined && (p.pid === it.pid || p.inside.some((i) => i.pid === it.pid)));
+
+  function openOf({ kind, item_id, name }: BackgroundTask): (() => void) | undefined {
+    if (kind !== "agent" || item_id === undefined) return undefined;
+    return () => props.onOpenAgent?.(item_id, name);
+  }
 
   async function stopProgram(id: string): Promise<ProgramLeft[]> {
     const thread_id = threadId();
@@ -285,7 +288,8 @@ function RunningCard(props: { store: ThreadStore }) {
                     now={now()}
                     uses={usesOf(programOf(task()))}
                     runs={runs}
-                    onReveal={revealOf(props.store, task())}
+                    onOpen={openOf(task())}
+                    shown={task().item_id !== undefined && task().item_id === props.shownAgent}
                     stop={() => stopTask(task())}
                   />
                 )}
@@ -332,11 +336,6 @@ function RunningCard(props: { store: ThreadStore }) {
   );
 }
 
-function revealOf(store: ThreadStore, task: BackgroundTask): (() => void) | undefined {
-  const id = revealable(store, task);
-  return id === undefined ? undefined : () => store.reveal(id);
-}
-
 const cpuText = (cpu: number | undefined) => (cpu === undefined ? "" : `${Math.round(cpu)}%`);
 
 type Uses = { name: string; cpu?: number; ram: number };
@@ -360,7 +359,10 @@ function RunRow(props: {
   /** What an earlier stop left of it. */
   left?: ProgramLeft;
   runs: (it: ProgramLeft) => boolean;
-  onReveal?: () => void;
+  /** Opens an agent's tab. */
+  onOpen?: () => void;
+  /** Whether that tab is in front. */
+  shown?: boolean;
   /** Resolves with what still runs. */
   stop: () => Promise<ProgramLeft[]>;
 }) {
@@ -422,10 +424,15 @@ function RunRow(props: {
       }}
     >
       <Show
-        when={props.onReveal === undefined && inside().length > 0}
+        when={props.onOpen === undefined && inside().length > 0}
         fallback={
-          <Show when={props.onReveal} fallback={<div class="panel-task-row">{parts()}</div>}>
-            <button type="button" class="panel-task-row" onClick={() => props.onReveal?.()}>
+          <Show when={props.onOpen} fallback={<div class="panel-task-row">{parts()}</div>}>
+            <button
+              type="button"
+              class="panel-task-row panel-task-opens"
+              aria-current={props.shown ? "true" : undefined}
+              onClick={() => props.onOpen?.()}
+            >
               {parts()}
             </button>
           </Show>

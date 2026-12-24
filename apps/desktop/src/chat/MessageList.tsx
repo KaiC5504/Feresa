@@ -20,7 +20,7 @@ import { type Fork, ForkTool } from "./Fork";
 import { ChatIcon } from "./icons";
 import { Queue } from "./Queue";
 import { ItemView } from "./items/ItemView";
-import { setRunOpen, StepRun } from "./items/StepRun";
+import { StepRun } from "./items/StepRun";
 import "./MessageList.css";
 import { RewindTool } from "./Rewind";
 import type { ThreadStore } from "./threadStore";
@@ -302,32 +302,6 @@ export function MessageList(props: {
     requestAnimationFrame(() => setPinned(atEnd()));
   }
 
-  createEffect(
-    on(store.revealed, (request) => {
-      if (request === undefined) return;
-      const turn = rows().hiddenIn.get(request.itemId);
-      if (turn !== undefined) turnOpen(store, turn)[1](true);
-      const key = rows().rowOf.get(request.itemId);
-      const at = key === undefined ? undefined : positions().get(key);
-      if (key === undefined || at === undefined) return;
-      setPinned(false);
-      scroller.scrollTop = spaceTop + offsets()[at]!;
-      setScrollTop(scroller.scrollTop);
-      const run = rows().runs.get(key);
-      if (run === undefined && turn === undefined) return;
-      // Inside a run or a folded turn: go to the item once what was opened is laid out.
-      if (run !== undefined) setRunOpen(store, run, true);
-      requestAnimationFrame(() => {
-        const item = [...scroller.querySelectorAll<HTMLElement>("[data-item-id]")].find(
-          (el) => el.dataset.itemId === request.itemId,
-        );
-        if (item === undefined) return;
-        scroller.scrollTop += item.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
-        setScrollTop(scroller.scrollTop);
-      });
-    }),
-  );
-
   return (
     <>
       <div class="chat-scroll" ref={scroller} onScroll={onScroll} onWheel={onWheel}>
@@ -376,7 +350,7 @@ export function MessageList(props: {
                         {(now) => (
                           <MoveCard
                             move={now()}
-                            thisKind={moves.thisKind()}
+                            from={moves.from(props.store.thread()?.id ?? "")}
                             kind={moves.kindOf(now().device_id)}
                             reached={moves.reached(now())}
                             reach={moves.reachOf(now().device_id)}

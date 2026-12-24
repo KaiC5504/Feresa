@@ -73,7 +73,6 @@ export function createStandInStore(
     },
   };
   const [meta, setMeta] = createSignal(options.meta);
-  const [revealed, setRevealed] = createSignal<{ itemId: string }>();
   const locals = new Map<string, [Accessor<unknown>, Setter<unknown>]>();
   const none: Accessor<string[]> = () => [];
   const sending = new Set<Promise<void>>();
@@ -116,6 +115,7 @@ export function createStandInStore(
     searchFiles: async () => [],
     hasOlder: () => false,
     loadOlder: async () => 0,
+    reach: async () => false,
     reopen: async () => {},
     send(text, images, mentions, attachments = [], shown?: Shown) {
       const sent = real.then(
@@ -191,8 +191,6 @@ export function createStandInStore(
       setMeta((now) => ({ ...now, mode }));
       return later("thread.set_mode", (threadId) => ({ thread_id: threadId, mode }));
     },
-    reveal: (itemId) => setRevealed({ itemId }),
-    revealed,
     dispose: () => options.onGone(),
     /** Resolves once every message sent in it has gone on or come back. */
     settled: () => Promise.allSettled(sending).then(() => undefined),

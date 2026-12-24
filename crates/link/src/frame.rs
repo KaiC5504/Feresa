@@ -28,6 +28,22 @@ pub async fn write<T: Serialize + ?Sized>(
     to.flush().await
 }
 
+/// Writes JSON that is text already, as the same kind of frame.
+pub async fn write_text(to: &mut (impl AsyncWrite + Unpin + ?Sized), json: &str) -> io::Result<()> {
+    if json.len() > MAX_FRAME {
+        return Err(over_the_limit(ErrorKind::InvalidInput, json.len()));
+    }
+    to.write_all(&(json.len() as u32).to_le_bytes()).await?;
+    to.write_all(json.as_bytes()).await?;
+    to.flush().await
+}
+
+/// As `read`, leaving the JSON as text.
+pub async fn read_text(from: &mut (impl AsyncRead + Unpin + ?Sized)) -> io::Result<String> {
+    let json = read_bytes(from, MAX_FRAME).await?;
+    String::from_utf8(json).map_err(|err| io::Error::new(ErrorKind::InvalidData, err))
+}
+
 /// Not cancel-safe: a frame half read when the future is dropped is lost.
 pub async fn read<T: DeserializeOwned>(
     from: &mut (impl AsyncRead + Unpin + ?Sized),
@@ -40,6 +56,14 @@ pub(crate) async fn read_up_to<T: DeserializeOwned>(
     from: &mut (impl AsyncRead + Unpin + ?Sized),
     max: usize,
 ) -> io::Result<T> {
+    let json = read_bytes(from, max).await?;
+    serde_json::from_slice(&json).map_err(|err| io::Error::new(ErrorKind::InvalidData, err))
+}
+
+async fn read_bytes(
+    from: &mut (impl AsyncRead + Unpin + ?Sized),
+    max: usize,
+) -> io::Result<Vec<u8>> {
     let len = from.read_u32_le().await? as usize;
     if len > max {
         return Err(over_the_limit(ErrorKind::InvalidData, len));
@@ -50,5 +74,5 @@ pub(crate) async fn read_up_to<T: DeserializeOwned>(
     if json.len() < len {
         return Err(ErrorKind::UnexpectedEof.into());
     }
-    serde_json::from_slice(&json).map_err(|err| io::Error::new(ErrorKind::InvalidData, err))
+    Ok(json)
 }

@@ -521,7 +521,7 @@ describe("step paths", () => {
     const row = view.container.querySelector<HTMLElement>('[data-item-id="r"]')!;
     within(row).getByText("test/ci/test_testflight.py");
     expect(row.querySelector(".fold-line")!.getAttribute("title")).toBe(full);
-    fireEvent.click(row.querySelector(".fold-line")!);
+    fireEvent.click(row.querySelector("button")!);
     await settle();
     const head = row.querySelector<HTMLElement>(".diff-path")!;
     expect(head.textContent).toBe("test/ci/test_testflight.py");
@@ -648,24 +648,6 @@ describe("runs of steps", () => {
     await settle();
     expect(line(view, "t1")!.textContent).toContain("Ran 1 command · 1 failed");
     expect(line(view, "t1")!.querySelector(".run-check")).toBeNull();
-  });
-
-  it("revealing_an_item_inside_a_run_opens_the_run", async () => {
-    const view = renderChat({
-      items: [
-        say("a", "Starting agents."),
-        command("c1", "done"),
-        makeItem("s1", { type: "subagent", label: "Map it", prompt: "map", status: "running", background: true }),
-        command("c2", "done"),
-        say("b", "Both are running."),
-      ],
-    });
-    await settle();
-    expect(view.container.querySelector('[data-item-id="s1"]')).toBeNull();
-    view.store().reveal("s1");
-    await settle();
-    expect(line(view, "c1")!.getAttribute("aria-expanded")).toBe("true");
-    expect(view.container.querySelector('.run-list [data-item-id="s1"]')).not.toBeNull();
   });
 
   it("older_steps_joining_the_first_run_keep_the_place_and_the_open_run", async () => {

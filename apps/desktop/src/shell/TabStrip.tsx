@@ -21,6 +21,11 @@ export function TabStrip(props: {
     /** A web page, with its site's icon once that is known. */
     page?: { icon?: string };
     icon?: IconName;
+    /** A name of any length, cut off as a page's title is. */
+    cut?: boolean;
+    /** Text typed in it is not saved. */
+    unsaved?: boolean;
+    title?: string;
   }[];
   selected?: string;
   onSelect(id: string): void;
@@ -39,6 +44,8 @@ export function TabStrip(props: {
   function close(id: string) {
     const at = ids().indexOf(id);
     props.onClose(id);
+    // It stays while it asks what to do with unsaved text.
+    if (ids().includes(id)) return;
     // The close button that had the focus is gone with its tab; the tab now in its place takes it.
     const tabs = list.querySelectorAll<HTMLElement>('[role="tab"]');
     (tabs[Math.min(at, tabs.length - 1)] ?? add)?.focus();
@@ -61,7 +68,7 @@ export function TabStrip(props: {
                   role="tab"
                   class="tab-label"
                   aria-selected={selected()}
-                  title={page() && label()}
+                  title={tabOf(id)?.title ?? (page() || tabOf(id)?.cut ? label() : undefined)}
                   onClick={() => props.onSelect(id)}
                   onDblClick={() => props.onRename?.(id)}
                   onContextMenu={(event) => {
@@ -89,9 +96,11 @@ export function TabStrip(props: {
                   >
                     {(kind) => <Icon name={kind()} />}
                   </Show>
-                  <Show when={page()} fallback={label()}>
-                    <Show when={page()?.icon} fallback={<Icon name="globe" />}>
-                      {(icon) => <img class="tab-icon" src={icon()} alt="" />}
+                  <Show when={page() || tabOf(id)?.cut} fallback={label()}>
+                    <Show when={page()}>
+                      <Show when={page()?.icon} fallback={<Icon name="globe" />}>
+                        {(icon) => <img class="tab-icon" src={icon()} alt="" />}
+                      </Show>
                     </Show>
                     <span class="tab-page-title" data-truncate>
                       {label()}
@@ -102,7 +111,13 @@ export function TabStrip(props: {
                     <span class="tab-badge">{badge()}</span>
                   </Show>
                 </button>
-                <button type="button" class="tab-close" aria-label={`Close ${label()}`} onClick={() => close(id)}>
+                <button
+                  type="button"
+                  class="tab-close"
+                  classList={{ "tab-close-unsaved": tabOf(id)?.unsaved }}
+                  aria-label={`Close ${label()}${tabOf(id)?.unsaved ? ", not saved" : ""}`}
+                  onClick={() => close(id)}
+                >
                   <Icon name="close" small />
                 </button>
               </div>

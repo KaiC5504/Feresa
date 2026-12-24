@@ -5,10 +5,12 @@ use crate::{
     AgentKind, AtWork, Bookmark, BrowserAnswerParams, BrowserAsked, BrowserForgetParams,
     BrowserHistoryParams, BrowserSetBookmarkParams, BrowserSuggestParams, BrowserUseParams,
     BrowserVisitParams, Changes, ChatPrograms, ContextReport, Decision, DeleteCheck,
-    DevicePairAddressParams, DevicePairConfirmParams, DevicePairPickParams, DeviceRenameParams,
-    DeviceRunEnded, DeviceRunOutput, DeviceRunParams, DeviceTaskStopParams, DeviceTasks,
-    DeviceTasksWatchParams, DeviceUnpairParams, Devices, DownloadRecord, DraftCreateParams,
-    DraftIdParams, DraftUpdateParams, FileAttachment, FileDiff, FolderChecks, GithubComment,
+    DeviceCheckProjectParams, DevicePairAddressParams, DevicePairConfirmParams,
+    DevicePairPickParams, DeviceRenameParams, DeviceRunEnded, DeviceRunOutput, DeviceRunParams,
+    DeviceTaskStopParams, DeviceTasks, DeviceTasksWatchParams, DeviceUnpairParams, Devices,
+    DownloadRecord, DraftCreateParams, DraftIdParams, DraftUpdateParams, FileAskParams, FileAsked,
+    FileAttachment, FileDiff, FileRead, FileReadParams, FileWriteParams, FileWritten,
+    FilesFolderParams, FilesNamedParams, FolderChecks, FolderListing, GithubComment,
     GithubCommentParams, GithubCounts, GithubCreateIssueParams, GithubCreatePrParams,
     GithubImageParams, GithubIssue, GithubItemParams, GithubLink, GithubListParams, GithubMeta,
     GithubPage, GithubPrPreviewParams, GithubProjectParams, GithubPull, GithubPullChecks,
@@ -16,13 +18,13 @@ use crate::{
     GithubWriteIssueStopParams, IssueDraft, Item, ItemId, Load, MacClosed, MacCommands, MadeSize,
     Move, MoveCheck, PageAnswer, PageSuggestion, PageVisit, PhoneLogPage, PhoneLogParams,
     PhoneRemoveParams, PhoneSetPushKeyParams, PhoneStatus, PrPreview, ProgramStopParams,
-    ProgramStopped, Programs, ProgramsListParams, ProgramsWatchParams, Project, ProjectId, Session,
-    SessionId, SessionMoveCancelParams, SessionMoveCheckParams, SessionMoveParams,
-    SessionTakeParams, SimulatorAsked, SimulatorUseParams, SkillApproveParams, SkillFileParams,
-    SkillFileShown, SkillIdParams, SkillProposal, SkillProposeParams, SlashCommand, Terminal,
-    TerminalAttach, TerminalId, TerminalOutput, TerminalRemoved, Thread, ThreadAlert, ThreadEvent,
-    ThreadId, ThreadMeta, WorkThrough, WorkThroughChanged, WorkThroughParams,
-    WorkThroughStartParams, WrittenIssue,
+    ProgramStopped, Programs, ProgramsListParams, ProgramsWatchParams, Project, ProjectCheck,
+    ProjectId, Session, SessionId, SessionMoveCancelParams, SessionMoveCheckParams,
+    SessionMoveParams, SessionTakeParams, SimulatorAsked, SimulatorUseParams, SkillApproveParams,
+    SkillFileParams, SkillFileShown, SkillIdParams, SkillProposal, SkillProposeParams,
+    SlashCommand, Terminal, TerminalAttach, TerminalId, TerminalOutput, TerminalRemoved, Thread,
+    ThreadAlert, ThreadEvent, ThreadId, ThreadMeta, WorkThrough, WorkThroughChanged,
+    WorkThroughParams, WorkThroughStartParams, WrittenIssue,
 };
 
 pub trait Method {
@@ -219,6 +221,27 @@ pub struct UntrackedParams {
     pub project_id: ProjectId,
     /// Named from the project's folder; `""` for that folder.
     pub folder: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct OwnWorkParams {
+    pub project_id: ProjectId,
+}
+
+/// The work in a project's own folder that is only on this device.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct OwnWork {
+    /// Without a remote every commit is only here, and none is counted.
+    pub has_remote: bool,
+    /// On its branch and on no branch of the remote, as last fetched.
+    pub commits: u32,
+    /// Changed or new, and not committed.
+    pub files: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct SessionFromOwnParams {
+    pub project_id: ProjectId,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -690,6 +713,9 @@ pub struct FileSearchParams {
     pub session_id: SessionId,
     pub query: String,
     pub limit: u32,
+    /// In the folder the session works in now, rather than its own.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub works_in: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -822,8 +848,13 @@ methods! {
     /// What a folder of the project holds that git does not track. `bad_request` for a project
     /// that is not a git repository and for a folder outside it.
     ProjectUntracked = "project.untracked": UntrackedParams => Vec<UntrackedEntry>;
+    /// `bad_request` for a project that is not a git repository.
+    ProjectOwnWork = "project.own_work": OwnWorkParams => OwnWork;
     SessionList = "session.list": SessionListParams => Vec<Session>;
     SessionCreate = "session.create": SessionCreateParams => Session;
+    /// In a new worktree that starts from the project folder's own branch as it is here, the
+    /// commits that are on no remote included.
+    SessionFromOwn = "session.create_from_own": SessionFromOwnParams => Session;
     SessionUpdate = "session.update": SessionUpdateParams => Session;
     /// As `project.reorder`, for sessions: one project's take this order in the `position`s they
     /// held, the pinned in the `pinned_position`s they held; those that changed come back as
@@ -914,6 +945,19 @@ methods! {
     /// One answer per path, in order: whether it is a file or folder inside the session's folder.
     /// A path that is absolute or climbs out with `..` is never there.
     FilesExist = "files.exist": FilesExistParams => Vec<bool>;
+    /// One folder of the one the session works in, `.git` left out.
+    FilesFolder = "files.folder": FilesFolderParams => FolderListing;
+    /// One answer per path, in order: the file's path from the folder the session works in, or
+    /// nothing for one that is no file in there.
+    FilesNamed = "files.named": FilesNamedParams => Vec<Option<String>>;
+    /// Like all here that take a `path`, only for a file in the folder the session works in, links
+    /// followed.
+    FileReadGet = "files.read": FileReadParams => FileRead;
+    /// Keeps the file's encoding and line ends. Answers `conflict` when the file is not at `version`.
+    FileWrite = "files.write": FileWriteParams => FileWritten;
+    /// Has the window that takes `browser.asked` open the file for the owner; `unavailable` while there
+    /// is none.
+    FileAsk = "files.ask": FileAskParams => FileAsked;
     ImageGet = "image.get": ImageGetParams => ImageInput;
     TerminalList = "terminal.list": TerminalListParams => Vec<Terminal>;
     TerminalCreate = "terminal.create": TerminalCreateParams => Terminal;
@@ -1005,6 +1049,8 @@ methods! {
     DeviceRename = "device.rename": DeviceRenameParams => Empty;
     /// Refused while a session moves to or from the device.
     DeviceUnpair = "device.unpair": DeviceUnpairParams => Empty;
+    /// Whether the project is on the device, and what sending it there would take.
+    DeviceCheckProject = "device.check_project": DeviceCheckProjectParams => ProjectCheck;
     /// Runs a command on a paired device with the files of a folder here as they are now, and
     /// answers once it has ended. Closing the connection stops it.
     DeviceRun = "device.run": DeviceRunParams => DeviceRunEnded;
@@ -1109,6 +1155,8 @@ events! {
     OnTerminalRemoved = "terminal.removed": TerminalRemoved;
     OnThreadAlert = "thread.alert": ThreadAlert;
     OnDraftChanged = "draft.changed": IssueDraft;
+    /// To the last connection that sent `browser.serve`.
+    OnFileAsked = "files.asked": FileAsked;
     OnSkillChanged = "skill.changed": SkillProposal;
     OnWorkThroughChanged = "work_through.changed": WorkThroughChanged;
     OnDevicesChanged = "devices.changed": Devices;

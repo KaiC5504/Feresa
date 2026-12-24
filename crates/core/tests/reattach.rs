@@ -1215,8 +1215,11 @@ async fn a_chats_programs_are_listed_and_stopped_also_after_an_update() {
     })
     .await;
     a.send(&lab.thread, "start ping -n 602 127.0.0.1").await;
-    a.programs(&lab.thread, |now| running(now, "start it").is_some())
-        .await;
+    // Its shell and the ping, which a full CPU keeps waiting.
+    a.programs(&lab.thread, |now| {
+        running(now, "start it").is_some_and(|it| it.inside.len() == 2)
+    })
+    .await;
     a.until(&mut chat, |s| idle(s) && s.meta.background_tasks.len() == 2)
         .await;
     lab.hand_over(first).await;

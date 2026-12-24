@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 use std::pin::pin;
-use std::sync::{Arc, PoisonError};
+use std::sync::Arc;
 use std::time::Duration;
 
 use base64::Engine;
@@ -15,7 +15,7 @@ use feresa_protocol::{
 };
 use tokio::io::AsyncRead;
 use tokio::sync::mpsc;
-use tokio::time::{Instant, sleep, timeout};
+use tokio::time::{sleep, timeout};
 
 use super::tasks::{Asked, By, Shown};
 use super::{Load, Run, Said, SmallFile, Wanted, What, copy, say};
@@ -25,7 +25,7 @@ use crate::events::Conn;
 use crate::git;
 use crate::made;
 use crate::moves::ignored;
-use crate::moves::wire::{Answer, Ask, STANDSTILL, one_line};
+use crate::moves::wire::{STANDSTILL, one_line};
 use crate::moves::work::{Snapshot, snapshot};
 use crate::router::{bad_request, conflict, internal, unavailable};
 use crate::store::sessions;
@@ -34,8 +34,6 @@ const MB: u64 = 1 << 20;
 /// The ignored files a command may need are settings, which are small.
 const EACH: u64 = MB;
 const IN_ALL: u64 = 5 * MB;
-/// How long an answer about a device's room counts.
-const FRESH: Duration = Duration::from_secs(90);
 /// Runs are for when this PC is overloaded, where git's usual limit is soon over.
 const PATIENT: Duration = Duration::from_secs(2 * 60);
 /// A device at work says so every three seconds.
@@ -62,7 +60,13 @@ pub(crate) async fn run(
         Some(temp) => session_of(core, temp).await,
         None => None,
     };
-    let shown = core.runs.tasks.begin(&device, session, &params.command);
+    let project = place.project();
+    let shown = core
+        .runs
+        .tasks
+        .begin(&device, &project, session, &params.command);
+    let with = (device.id.clone(), project);
+    core.runs.let_go(&with);
     let waited = shown.waited();
     // Apart from this, so that a command nobody waits for any more is still seen to end.
     let (core, conn) = (core.clone(), conn.clone());
@@ -71,7 +75,13 @@ pub(crate) async fn run(
             went = send(&core, &conn, &device, place, params.command, &shown) => went,
             () = shown.hung_up() => Ok(Went::Cut),
         };
-        settle(&device, &shown, went)
+        let ended = settle(&device, &shown, went);
+        // Bash's own codes for a program that is not there or does not start.
+        let no_tool = matches!(ended, Ok(DeviceRunEnded { code: 126 | 127 }));
+        if no_tool || ended.is_err() && shown.stopped_by().is_none() {
+            core.runs.failed(with);
+        }
+        ended
     });
     let ran = ran.await.map_err(|err| internal(err.into()));
     drop(waited);
@@ -165,11 +175,8 @@ async fn send(
     shown: &Shown,
 ) -> Result<Went, RpcError> {
     let name = &device.name;
-    let Place {
-        top,
-        project,
-        folder,
-    } = place;
+    let project = place.project();
+    let Place { top, folder, .. } = place;
     let top = Path::new(&top);
 
     let lost = |err: std::io::Error| {
@@ -178,9 +185,7 @@ async fn send(
             "{name} stopped answering, so the command was cut off."
         ))
     };
-    let run = Run {
-        project: project.to_lowercase(),
-    };
+    let run = Run { project };
     let mut stream = core.devices.open_run(&device.id, run).await.map_err(lost)?;
     let note = |text: String| tell(conn, true, format!("feresa: {text}\n").as_bytes());
     let mut waiting = false;
@@ -309,13 +314,19 @@ async fn send(
 /// Where a command runs: its folder is below the worktree's `top`, and `project` is the same for
 /// all of a repository's worktrees.
 #[derive(Debug)]
-struct Place {
+pub(super) struct Place {
     top: String,
     project: String,
     folder: String,
 }
 
-async fn place_of(cwd: &Path) -> Result<Place, RpcError> {
+impl Place {
+    pub fn project(&self) -> String {
+        self.project.to_lowercase()
+    }
+}
+
+pub(super) async fn place_of(cwd: &Path) -> Result<Place, RpcError> {
     let not_git = || bad_request("Only a folder of a git repository can run elsewhere.");
     if !cwd.is_absolute() {
         return Err(bad_request("The folder has to be a full path."));
@@ -412,44 +423,8 @@ async fn small_files(top: &Path) -> anyhow::Result<(Vec<SmallFile>, Vec<String>)
     Ok(tokio::task::spawn_blocking(read).await?)
 }
 
-/// Asks every device that is online whether a heavy command would do well there.
-pub(crate) async fn look_for_room(core: Arc<Core>) {
-    let mut spare = Vec::new();
-    for device in core.devices.list().devices {
-        if !device.online {
-            continue;
-        }
-        if let Ok(Answer::Room { spare: true }) = core.devices.ask(&device.id, Ask::Room).await {
-            spare.push(device.name);
-        }
-    }
-    let mut known = core
-        .runs
-        .spare
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    *known = Some((Instant::now(), spare));
-}
-
-impl super::Runs {
-    /// What a Claude that overloads this PC is told besides, when another device has room.
-    pub(crate) fn offer(&self, data_dir: &Path) -> Option<String> {
-        let known = self.spare.lock().unwrap_or_else(PoisonError::into_inner);
-        let (at, names) = known.as_ref()?;
-        let first = names.first().filter(|_| at.elapsed() < FRESH)?;
-        let command = super::cli::spelled(data_dir, &super::cli::quoted(first))?;
-        Some(format!(
-            " The owner's {} has room. If you have not asked in this session yet, ask the owner \
-             whether its heavy commands may run there; after a yes for a named device, run each \
-             as `{command} '<command>'`.",
-            names.join(" and "),
-        ))
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use super::super::Runs;
     use super::*;
 
     #[tokio::test]
@@ -461,26 +436,5 @@ mod tests {
         let none = place_of(folder.path()).await;
         let why = "Only a folder of a git repository can run elsewhere.";
         assert_eq!(none.unwrap_err().message, why);
-    }
-
-    #[test]
-    fn a_device_with_room_is_offered_while_that_is_known() {
-        let runs = Runs::default();
-        let offer = || runs.offer(Path::new(r"C:\data"));
-        let set = |names: &[&str]| {
-            let names = names.iter().map(|it| (*it).to_owned()).collect();
-            *runs.spare.lock().unwrap() = Some((Instant::now(), names));
-        };
-        assert_eq!(offer(), None);
-        set(&[]);
-        assert_eq!(offer(), None);
-        set(&["My Laptop"]);
-        let text = offer().unwrap();
-        assert!(text.contains("The owner's My Laptop has room."), "{text}");
-        assert!(
-            text.contains(" on 'My Laptop' --data-dir C:/data -- '<command>'`"),
-            "{text}"
-        );
-        assert!(text.contains("ask the owner"), "{text}");
     }
 }

@@ -72,6 +72,8 @@ export function renderChat(
     rewinds?: Record<string, RewindFiles>;
     fork?: ForkCheck;
     onFork?(threadId: string, itemId: string, newSession: boolean): Promise<void>;
+    /** The agent whose tab is in front. */
+    agent?: () => string | undefined;
   } = {},
 ) {
   const seed = chatFixtures({ count: options.count ?? 40 });
@@ -101,7 +103,7 @@ export function renderChat(
   const view = render(() => (
     <ConnectionContext.Provider value={conn}>
       <DraftsContext.Provider value={options.drafts ?? useDraftsEnv()}>
-        <ChatView threadId={CHAT_THREAD_ID} workdir={options.workdir} onStore={hold} onFork={options.onFork} />
+        <ChatView threadId={CHAT_THREAD_ID} agent={options.agent?.()} workdir={options.workdir} onStore={hold} onFork={options.onFork} />
       </DraftsContext.Provider>
     </ConnectionContext.Provider>
   ));

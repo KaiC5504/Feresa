@@ -37,6 +37,7 @@ mod rewind;
 pub mod router;
 pub mod runs;
 mod server;
+mod session_files;
 mod session_work;
 pub mod skills;
 mod start_settings;
@@ -432,7 +433,6 @@ impl RunningCore {
         }
         load.abort();
         let _ = load.await;
-        core.load.stop().await;
         leftovers.abort();
         let _ = leftovers.await;
         build_files.abort();
@@ -645,7 +645,7 @@ pub async fn start(mut config: CoreConfig, router: Router) -> Result<RunningCore
     let (stop, stopped) = watch::channel(false);
     let shared = Arc::new(server::Shared {
         core: core.clone(),
-        router,
+        router: router.clone(),
         token: token.clone(),
     });
     let server = tokio::spawn(server::serve(listener, shared, stopped));
@@ -672,7 +672,7 @@ pub async fn start(mut config: CoreConfig, router: Router) -> Result<RunningCore
     // socket answers while the cut-off turns are resumed.
     core.phones.open(&core);
     core.threads.recover(&core);
-    Devices::start(&core);
+    Devices::start(&core, router);
     tracing::info!(port, dev = core.config.dev, data_dir = %core.config.data_dir.display(), "core started");
     Ok(RunningCore {
         port,

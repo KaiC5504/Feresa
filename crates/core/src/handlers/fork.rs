@@ -116,7 +116,7 @@ async fn worktree(source: &Source, point: &ForkPoint) -> anyhow::Result<Made> {
         Some(commit) => commit,
         None => worktrees::rev(Path::new(&source.session.workdir), "HEAD").await?,
     };
-    worktrees::create_at(&source.project, now_ms(), Some(&commit)).await
+    worktrees::create_at(&source.project, now_ms(), &commit).await
 }
 
 async fn put_files(

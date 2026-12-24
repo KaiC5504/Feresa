@@ -5,6 +5,7 @@ import { createStandInStore, firstTitle } from "../chat/standIn";
 import { seedFirstMessage, type ThreadStore } from "../chat/threadStore";
 import { type Connection, NotConnected, RpcFailure } from "../client/connection";
 import { issuesOf, startTextFor, withSkill } from "../github/links";
+import type { StartOn } from "../devices/startOn";
 import type { AgentKind } from "../protocol/AgentKind";
 import type { DeleteCheck } from "../protocol/DeleteCheck";
 import type { FileAttachment } from "../protocol/FileAttachment";
@@ -36,7 +37,7 @@ import {
   isComingProject,
   type SessionGroups,
 } from "./sessions";
-import { createTabMemory, nextFront, orderTabs, parseTabKey as parseKey, sameTab, type TabRef, tabKey } from "./tabs";
+import { createTabMemory, type FileNote, nextFront, orderTabs, parseTabKey as parseKey, sameTab, type TabRef, tabKey } from "./tabs";
 import { createThreads, type Loading } from "./threads";
 
 export type { TabRef } from "./tabs";
@@ -175,6 +176,15 @@ export interface AppState {
   selectProject(projectId: string): void;
   openTerminal(sessionId: string): Promise<void>;
   openDiff(sessionId: string, path: string): void;
+  /** Opens an agent's work as a tab; `itemId` is the item it has in the chat that started it. */
+  openAgent(threadId: string, itemId: string, name: string): void;
+  /** What an agent's tab is called. */
+  agentName(tab: { thread: string; id: string }): string;
+  /** `path` is from the session's folder; `behind` leaves the front as it is. */
+  openFile(sessionId: string, path: string, opts?: { note?: FileNote; behind?: boolean }): void;
+  /** What a chat asked the owner to do in an open file. */
+  fileNote(sessionId: string, path: string): FileNote | undefined;
+  dropFileNote(sessionId: string, path: string): void;
   /** `behind` leaves the front as it is. */
   openSimulator(sessionId: string, opts?: { behind?: boolean }): void;
   /** Whether a session that is not archived has a Simulator tab. */
@@ -182,9 +192,10 @@ export interface AppState {
   selectTab(tab: TabRef): void;
   /**
    * Closing a terminal's tab closes the terminal; a chat's tab only hides the chat. A page in front
-   * goes back to the tab it stands behind, such as the page that opened it.
+   * goes back to the tab it stands behind, such as the page that opened it, and an agent to its chat.
    */
-  closeTab(tab: TabRef): void;
+  /** `sessionId` is for a file outside the session in view. */
+  closeTab(tab: TabRef, sessionId?: string): void;
   /**
    * Opens a web page as a tab at the end of the strip, or right after the tab with the key `after`,
    * and answers its id. Those opened `behind` one tab stand after it in the order they were opened.
@@ -217,6 +228,8 @@ export type SessionStart = {
   mode?: string;
   /** Starts the session from an issue or pull request, in a worktree of its own. */
   from?: GithubLink;
+  /** Starts it on another device. */
+  on?: StartOn;
   /** What the start page's pickers showed, for the chat until the core has made it. */
   meta?: ThreadMeta;
 };
@@ -290,7 +303,7 @@ const SENDS: ReadonlySet<keyof Methods> = new Set<keyof Methods>([
 
 /** How long what reaches an agent waits for a core that is away, such as through an update's swap. */
 const HOLD_MS = 10_000;
-const RECONNECTING = "Feresa's core is reconnecting. Send again once it is back.";
+const reconnecting = (whose: string) => `${whose} is reconnecting. Send again once it is back.`;
 
 /** Resolves true once `ready` holds, or false when `within` ms pass first. */
 function until(conn: Connection, ready: (state: ReturnType<Connection["state"]>) => boolean, within: number) {
@@ -312,9 +325,11 @@ function until(conn: Connection, ready: (state: ReturnType<Connection["state"]>)
  * The connection the chat is given: what would reach an agent, made while the core is away, waits
  * for it to come back and goes once, or fails after 10 s. A core that is handing over refuses with
  * `unavailable` or has already closed the connection; neither took the request, so it goes again
- * to the core that answers next.
+ * to the core that answers next. `device` names the one whose core it is, when that is another: there a
+ * lost connection does not mean that its core is gone, so what was under way may have arrived.
  */
-export function holdSends(conn: Connection): Connection {
+export function holdSends(conn: Connection, device?: () => string): Connection {
+  const failure = () => new RpcFailure("unavailable", reconnecting(device?.() ?? "Feresa's core"));
   return {
     state: conn.state,
     on: (event, handler) => conn.on(event, handler),
@@ -322,27 +337,35 @@ export function holdSends(conn: Connection): Connection {
       if (!SENDS.has(method)) return conn.request(method, params);
       const deadline = Date.now() + HOLD_MS;
       for (;;) {
-        if (!(await until(conn, (state) => state === "open", deadline - Date.now())))
-          throw new RpcFailure("unavailable", RECONNECTING);
+        if (!(await until(conn, (state) => state === "open", deadline - Date.now()))) throw failure();
         try {
           return await conn.request(method, params);
         } catch (error) {
           if (!(error instanceof RpcFailure && error.code === "unavailable")) throw error;
+          if (device !== undefined && error instanceof NotConnected)
+            throw new Error(`${device()} went away before it answered. Look in the chat whether this arrived before you send it again.`);
           // The refusing core may not have closed the connection yet; the next one answers on a new one.
-          if (!(await until(conn, (state) => state !== "open", deadline - Date.now())))
-            throw new RpcFailure("unavailable", RECONNECTING);
+          if (!(await until(conn, (state) => state !== "open", deadline - Date.now()))) throw failure();
         }
       }
     },
   };
 }
 
-/** `moves` are those under way: `arrivals` bring sessions to this device, `departures` take them from it. */
+/**
+ * `moves` are those under way: `arrivals` bring sessions to this device, `departures` take them from it.
+ * `afar` is what the owner's other devices bring: `onReread` tells of sessions whose chats have to
+ * be read again, and `make` starts a session on one of them.
+ */
 export function createAppState(
   conn: Connection,
   covered: Accessor<boolean> = () => false,
   activity: Activity = createActivity(),
   moves: { arrivals: Accessor<Move[]>; departures: Accessor<Move[]> } = { arrivals: () => [], departures: () => [] },
+  afar: {
+    onReread(handler: (sessionIds: string[]) => void): () => void;
+    make(projectId: string, on: StartOn, worktree: boolean, from?: GithubLink): Promise<{ session: Session; conn: Connection }>;
+  } = { onReread: () => () => {}, make: () => Promise.reject(new Error("No other device is paired.")) },
 ): AppState {
   const sends = holdSends(conn);
   const projects = createProjects();
@@ -646,13 +669,14 @@ export function createAppState(
       .filter((t) => closed.has(`chat:${t.id}`))
       .sort((a, b) => b.updated_ms - a.updated_ms);
   };
-  /** The session a tab belongs to; a diff's is the selected one. */
+  /** The session a tab belongs to; a diff's or file's is the selected one. */
   let standIns = 0;
   const sessionOfTab = (tab: TabRef) => {
     if (tab.kind === "chat") return threads.find(tab.id)?.session_id;
     if (tab.kind === "terminal") return findTerminal(tab.id)?.session_id;
     if (tab.kind === "page") return tabMemory.page(tab.id)?.sessionId;
     if (tab.kind === "simulator") return tab.id;
+    if (tab.kind === "agent") return threads.find(tab.thread)?.session_id;
     return selectedSessionId();
   };
   function findTerminal(terminalId: string) {
@@ -845,6 +869,24 @@ export function createAppState(
     }
   }
 
+  /** As `makeWithChat`, on another device. */
+  async function makeAfar(projectId: string, on: StartOn, worktree: boolean, agent: AgentKind, from?: GithubLink) {
+    starting.add(projectId);
+    try {
+      const { session, conn: there } = await afar.make(projectId, on, worktree, from);
+      starting.add(session.id);
+      try {
+        const create = () => there.request("thread.create", { session_id: session.id, agent });
+        return { session, thread: await change("threads", create, threads.upsert) };
+      } catch (error) {
+        starting.delete(session.id);
+        throw error;
+      }
+    } finally {
+      starting.delete(projectId);
+    }
+  }
+
   // What the start page showed is set on the chat before the message, so the agent never runs on
   // picks the page did not show, whatever the core seeded the new chat with.
   async function sendFirst(threadId: string, start: SessionStart) {
@@ -911,6 +953,14 @@ export function createAppState(
     conn.on("thread.changed", (thread) => {
       journal.threads.touch(thread.id);
       threads.upsert(thread);
+    }),
+  );
+
+  onCleanup(
+    afar.onReread((ids) => {
+      for (const id of ids) threads.stale(id);
+      const selected = selectedSessionId();
+      if (selected !== undefined && ids.includes(selected)) void openSession(selected);
     }),
   );
 
@@ -1122,6 +1172,7 @@ export function createAppState(
         status: "running",
         unread: false,
         position: firstPosition(sessions.list()),
+        ...(start.on?.send === undefined ? {} : { place: { type: "moving", device: start.on.name } as const }),
         ...(start.from?.kind === "issue" ? { issue: start.from } : start.from?.kind === "pull" ? { pull: start.from } : {}),
         created_ms: now,
         updated_ms: now,
@@ -1198,7 +1249,9 @@ export function createAppState(
       const made = (async () => {
         let made: { session: Session; thread: Thread };
         try {
-          made = await makeWithChat(projectId, start.from === undefined ? [] : [start.from], start.worktree, start.agent);
+          made = await (start.on === undefined
+            ? makeWithChat(projectId, start.from === undefined ? [] : [start.from], start.worktree, start.agent)
+            : makeAfar(projectId, start.on, start.worktree, start.agent, start.from));
         } catch (error) {
           const shown = wanted().sessionId === sessionId;
           batch(() => {
@@ -1393,6 +1446,23 @@ export function createAppState(
       tabMemory.show(sessionId, { kind: "diff", path });
     },
 
+    openAgent(threadId, itemId, name) {
+      const sessionId = threads.find(threadId)?.session_id;
+      if (sessionId !== undefined) tabMemory.showAgent(sessionId, { thread: threadId, id: itemId, name });
+    },
+
+    agentName({ thread, id }) {
+      const agents = tabMemory.entry(threads.find(thread)?.session_id ?? "")?.agents ?? [];
+      return agents.find((agent) => agent.thread === thread && agent.id === id)?.name || "Agent";
+    },
+    openFile(sessionId, path, { note, behind = false } = {}) {
+      if (standInSessions.has(sessionId)) return;
+      tabMemory.addFile(sessionId, path, note, !behind);
+    },
+
+    fileNote: (sessionId, path) => tabMemory.entry(sessionId)?.files.find((file) => file.path === path)?.note,
+    dropFileNote: tabMemory.dropNote,
+
     openSimulator(sessionId, { behind = false } = {}) {
       if (standInSessions.has(sessionId)) return;
       if (behind) tabMemory.addSimulator(sessionId);
@@ -1427,18 +1497,26 @@ export function createAppState(
       if (sessionId !== undefined) tabMemory.setFront(sessionId, tab);
     },
 
-    closeTab(tab) {
-      const sessionId = sessionOfTab(tab);
+    closeTab(tab, of) {
+      const sessionId = of ?? sessionOfTab(tab);
       if (sessionId === undefined || standInSessions.has(sessionId)) return;
       const tabs = tabsOf(sessionId);
       const front = frontOf(sessionId);
-      const after = tab.kind === "page" ? tabMemory.page(tab.id)?.after : undefined;
+      const after =
+        tab.kind === "page"
+          ? tabMemory.page(tab.id)?.after
+          : tab.kind === "agent"
+            ? tabKey({ kind: "chat", id: tab.thread })
+            : undefined;
       const back = sameTab(tab, front) ? tabs.find((t) => tabKey(t) === after) : undefined;
       const before = tabs[tabs.findIndex((t) => sameTab(t, tab)) - 1];
-      tabMemory.hide(sessionId, tab, back ?? nextFront(tabs, tab, front), before);
+      const next = back ?? nextFront(tabs, tab, front);
+      tabMemory.hide(sessionId, tab, next, before);
       // Closing a chat's tab only stops this window following its events, and closing a terminal
       // that is already gone changes nothing, so a failure leaves nothing for the owner to act on.
-      if (tab.kind === "chat") conn.request("thread.close", { thread_id: tab.id }).catch(() => {});
+      // An agent of the chat left in front still follows them, and stops that itself as it goes.
+      const followed = next?.kind === "agent" && tab.kind === "chat" && next.thread === tab.id;
+      if (tab.kind === "chat" && !followed) conn.request("thread.close", { thread_id: tab.id }).catch(() => {});
       if (tab.kind === "terminal") {
         dropTerminal(tab.id);
         conn.request("terminal.close", { terminal_id: tab.id }).catch(() => {});

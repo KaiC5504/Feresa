@@ -20,8 +20,6 @@ export type Turn = {
 export type TurnRows = Rows & {
   /** The line under each message, by its row key. */
   turns: Map<string, Turn>;
-  /** The turn line that each folded-away item is behind. */
-  hiddenIn: Map<string, string>;
   /** The last thing the agent said in each finished turn. */
   replies: Set<string>;
 };
@@ -99,7 +97,7 @@ function kept(items: Item[], worked: Worked | undefined): Set<string> {
  * works, which leaves the last turn as it is.
  */
 export function turnRows(store: ThreadStore, ids: string[], running: boolean): TurnRows {
-  const rows: TurnRows = { keys: [], runs: new Map(), rowOf: new Map(), turns: new Map(), hiddenIn: new Map(), replies: new Set() };
+  const rows: TurnRows = { keys: [], runs: new Map(), rowOf: new Map(), turns: new Map(), replies: new Set() };
   const list = (part: string[]) => {
     const found = rowsOf(part, store.kindOf);
     rows.keys.push(...found.keys);
@@ -123,17 +121,14 @@ export function turnRows(store: ThreadStore, ids: string[], running: boolean): T
       past = part.slice(0, begun === -1 ? undefined : begun);
     }
     const stays = kept(past.map((id) => store.item(id)()), worked);
-    const hidden = past.filter((id) => !stays.has(id));
-    if (!live && worked === undefined && hidden.length === 0) return list(part);
+    const hidden = new Set(past.filter((id) => !stays.has(id)));
+    if (!live && worked === undefined && hidden.size === 0) return list(part);
     const key = keyOf(message);
     rows.keys.push(key);
-    rows.turns.set(key, { message, last: part.at(-1), live, folds: hidden.length > 0 });
-    if (hidden.length === 0 || turnOpen(store, key)[0]()) return list(part);
-    for (const id of hidden) {
-      rows.rowOf.set(id, key);
-      rows.hiddenIn.set(id, key);
-    }
-    list(part.filter((id) => !rows.hiddenIn.has(id)));
+    rows.turns.set(key, { message, last: part.at(-1), live, folds: hidden.size > 0 });
+    if (hidden.size === 0 || turnOpen(store, key)[0]()) return list(part);
+    for (const id of hidden) rows.rowOf.set(id, key);
+    list(part.filter((id) => !hidden.has(id)));
   }
 
   let message: string | undefined;

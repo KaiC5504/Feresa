@@ -265,6 +265,9 @@ pub(crate) enum Opening {
     Run(Run),
     /// The answers are `crate::updates::wire::Said`.
     Update(Box<Offer>),
+    /// A window there wants to work with the sessions here. Once `Received` is the answer, the
+    /// stream carries what a window and its core say to each other, one frame each.
+    Window,
 }
 
 /// What comes back. Anything but `Working` is the last.

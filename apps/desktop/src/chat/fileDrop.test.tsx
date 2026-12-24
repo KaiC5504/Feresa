@@ -66,6 +66,16 @@ const MAX_BYTES = 24_330_240;
 
 const sends = (view: ReturnType<typeof renderChat>) =>
   view.conn.calls.filter((c) => c.method === "thread.send").map((c) => c.params);
+it("a_file_dropped_on_an_agents_tab_does_not_go_into_the_chat_under_it", async () => {
+  const view = renderChat({ agent: () => "a", items: [{ id: "a", at_ms: 0, body: { type: "subagent", label: "Map it", prompt: "Map", status: "running" } }] });
+  await settle();
+  under = view.container.querySelector(".agent-view");
+  expect(under).not.toBeNull();
+  host.drag!({ type: "drop", x: 1, y: 1, paths: [String.raw`D:\a.txt`] });
+  await settle();
+  expect(host.described).toEqual([]);
+});
+
 const box = (view: { getByRole: ReturnType<typeof render>["getByRole"] }) =>
   view.getByRole("textbox", { name: "Message" }) as HTMLTextAreaElement;
 const messages = (view: ReturnType<typeof renderChat>) => view.container.querySelector(".chat-scroll")!;

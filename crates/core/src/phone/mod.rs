@@ -696,7 +696,7 @@ impl Client {
     fn open(core: &Arc<Core>, frames: mpsc::Sender<Message>) -> Client {
         Client {
             core: core.clone(),
-            conn: core.events.open(frames),
+            conn: core.events.open(frames, |_| true),
         }
     }
 }

@@ -13,11 +13,13 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 use std::time::Duration;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
+use feresa_agents::driver::{HookAnswer, HookAsk, HookPoint, Output};
+use feresa_agents::{AgentDriver, Input, Running, ThreadStart};
 use feresa_core::load::{LoadSource, Sample, Use, Working};
 use feresa_core::moves::wire::{Answer, Ask};
 use feresa_core::{CoreConfig, RunLimits, Stop};
@@ -25,6 +27,9 @@ use feresa_link::memory::Network;
 use feresa_link::net::{Bind, IrohLinks};
 use feresa_protocol::*;
 use feresa_testing::{pause, until};
+use futures_util::future::BoxFuture;
+use serde_json::{Value, json};
+use tokio::sync::mpsc;
 use tokio::time::timeout;
 
 use pair::{Client, Device, pair};
@@ -878,4 +883,182 @@ async fn a_stop_the_other_device_does_not_answer_is_not_called_one() {
     let seen = tasks(&mut pc.client, ended).await;
     let state = &only(&seen).unwrap().state;
     assert!(matches!(state, DeviceTaskState::Failed { .. }), "{state:?}");
+}
+
+/// Plays the agent of the PC's chats.
+struct Scripted(mpsc::UnboundedSender<Agent>);
+
+struct Agent {
+    input: mpsc::Receiver<Input>,
+    output: mpsc::Sender<Output>,
+}
+
+impl AgentDriver for Scripted {
+    fn kind(&self) -> AgentKind {
+        AgentKind::Claude
+    }
+
+    fn start(&self, _: ThreadStart, _: &str) -> BoxFuture<'static, io::Result<Running>> {
+        let (input_tx, input) = mpsc::channel(256);
+        let (output, output_rx) = mpsc::channel(256);
+        let _ = self.0.send(Agent { input, output });
+        Box::pin(async move {
+            Ok(Running {
+                input: input_tx,
+                output: output_rx,
+                link: None,
+            })
+        })
+    }
+}
+
+impl Agent {
+    /// Why the core holds the command, if it does.
+    async fn held(&mut self, command: &str, cwd: &Path, subagent: Option<&str>) -> Option<String> {
+        let ask = HookAsk {
+            id: "h".into(),
+            point: HookPoint::BeforeShell,
+            tool: "Bash".into(),
+            call: None,
+            input: json!({"command": command, "description": "Run the tests"}),
+            output: Value::Null,
+            cwd: cwd.to_owned(),
+            agent_id: subagent.map(String::from),
+        };
+        self.output.send(Output::Hook(ask)).await.unwrap();
+        loop {
+            let input = timeout(Duration::from_secs(60), self.input.recv()).await;
+            match input.expect("an answer to the hook").unwrap() {
+                Input::Hook {
+                    answer: HookAnswer::Refuse(why),
+                    ..
+                } => return Some(why),
+                Input::Hook { .. } => return None,
+                _ => {}
+            }
+        }
+    }
+}
+
+/// As busy as it was last set, and how often that was read.
+#[derive(Clone, Default)]
+struct Set {
+    cpu: Arc<AtomicU8>,
+    reads: Arc<AtomicU64>,
+}
+
+impl Set {
+    /// Returns once the core has forgotten what it read before.
+    async fn now(&self, cpu: u8) {
+        self.cpu.store(cpu, Ordering::SeqCst);
+        let from = self.reads.load(Ordering::SeqCst);
+        let read = || self.reads.load(Ordering::SeqCst) >= from + 7;
+        until("the load is read", read).await;
+    }
+}
+
+impl LoadSource for Set {
+    fn read(&self, drives: bool) -> io::Result<Sample> {
+        self.reads.fetch_add(1, Ordering::SeqCst);
+        Busy(self.cpu.load(Ordering::SeqCst)).read(drives)
+    }
+
+    fn uses(&self, chats: &[Working]) -> io::Result<HashMap<ThreadId, Use>> {
+        Busy(0).uses(chats)
+    }
+}
+
+#[tokio::test]
+async fn a_heavy_command_on_a_full_pc_goes_to_a_device_with_room() {
+    let network = Network::new();
+    let (pc_load, laptop_load) = (Set::default(), Set::default());
+    let (starts, mut started) = mpsc::unbounded_channel();
+    let load = pc_load.clone();
+    let setup = move |config: &mut CoreConfig| {
+        config.drivers.register(Arc::new(Scripted(starts.clone())));
+        config.load_source = Some(Arc::new(load.clone()));
+        config.policy.load_every = Duration::from_millis(20);
+        // Long for a busy machine, and nothing remembered of a laptop without room.
+        config.run_limits.find_within = Duration::from_secs(60);
+        config.run_limits.named_for = Duration::from_secs(600);
+        config.run_limits.no_room_for = Duration::ZERO;
+    };
+    let mut pc = Device::start_with(network.clone(), "PC", Arc::new(setup)).await;
+    let load = laptop_load.clone();
+    let setup = move |config: &mut CoreConfig| {
+        config.free_space = plenty;
+        config.load_source = Some(Arc::new(load.clone()));
+    };
+    let mut laptop = Device::start_with(network, "Laptop", Arc::new(setup)).await;
+    let (_dir, repo) = project();
+    let path = repo.to_str().unwrap().to_owned();
+    let project = pc.client.call::<ProjectAdd>(ProjectAddParams { path });
+    let project = project.await.unwrap();
+    let session = SessionCreateParams {
+        project_id: project.id,
+        title: None,
+        worktree: false,
+        from: None,
+        more_issues: Vec::new(),
+    };
+    let session = pc.client.call::<SessionCreate>(session).await.unwrap();
+    let chat = ThreadCreateParams {
+        session_id: session.id,
+        agent: AgentKind::Claude,
+    };
+    let chat = pc.client.call::<ThreadCreate>(chat).await.unwrap();
+    let message = ThreadSendParams {
+        thread_id: chat.id,
+        text: "go".into(),
+        images: Vec::new(),
+        mentions: Vec::new(),
+        attachments: Vec::new(),
+    };
+    pc.client.call::<ThreadSend>(message).await.unwrap();
+    let mut agent = started.recv().await.unwrap();
+    let test = "cargo test 2>&1 | tail -5";
+
+    // Nothing is paired yet, so all of it starts here.
+    pc_load.now(100).await;
+    assert_eq!(agent.held(test, &repo, None).await, None);
+    pair(&mut pc, &mut laptop).await;
+
+    let why = agent.held(test, &repo, Some("a-1")).await.unwrap();
+    assert!(why.contains("This PC is full (CPU 100%)"), "{why}");
+    assert!(why.contains(" on Laptop --data-dir "), "{why}");
+    // It is kept for that one, so the next starts here.
+    assert_eq!(agent.held(test, &repo, None).await, None);
+
+    // Once the command was there, the laptop has room again.
+    assert_eq!(run(&mut pc.client, &repo, "true").await.ended, Ok(0));
+    for stays in ["git status", "cargo test # stays here"] {
+        assert_eq!(agent.held(stays, &repo, None).await, None, "{stays}");
+    }
+    let outside = tempfile::tempdir().unwrap();
+    assert_eq!(agent.held(test, outside.path(), None).await, None);
+    laptop_load.cpu.store(90, Ordering::SeqCst);
+    assert_eq!(agent.held(test, &repo, None).await, None);
+    laptop_load.cpu.store(10, Ordering::SeqCst);
+    pc_load.now(60).await;
+    assert_eq!(agent.held(test, &repo, None).await, None);
+    pc_load.now(100).await;
+    assert!(agent.held(test, &repo, None).await.is_some());
+
+    // While a command of the project runs there, the next one would only wait for it.
+    let mut window = pc.window().await;
+    let there = repo.clone();
+    let running = tokio::spawn(async move { run(&mut window, &there, "sleep 100").await });
+    until("the command runs", || {
+        kept(&laptop).iter().any(|it| it.ends_with(".temp"))
+    })
+    .await;
+    assert_eq!(agent.held(test, &repo, None).await, None);
+
+    // A device that could not run it is left alone for a while.
+    laptop.stop(Stop::Quit).await;
+    assert!(running.await.unwrap().ended.is_err());
+    pc.client.until_online(false).await;
+    laptop.start_again().await;
+    pc.client.until_online(true).await;
+    assert_eq!(agent.held(test, &repo, None).await, None);
 }

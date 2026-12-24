@@ -11,8 +11,10 @@ use feresa_protocol::{
     ProgramStopped, Programs,
 };
 use tokio::sync::watch;
+use windows_sys::Win32::System::Threading::{BELOW_NORMAL_PRIORITY_CLASS, NORMAL_PRIORITY_CLASS};
 
 use super::{behind, port, words};
+use crate::commands::Shell;
 use crate::load::{Family, Key, Process, Tree, as_ms, clock, cpu_time};
 
 /// The ones that ended which are kept to be asked about.
@@ -45,6 +47,29 @@ pub(super) fn mac_changed() {
     MAC_CHANGED.send_replace(());
 }
 
+/// A build fills every thread, and at the same priority what the owner types in a terminal waits
+/// its turn behind it. Done for each program, as one can put itself back to normal and what it
+/// starts is then normal too.
+fn lower(process: &Process) {
+    if process.priority() == NORMAL_PRIORITY_CLASS {
+        process.set_priority(BELOW_NORMAL_PRIORITY_CLASS);
+    }
+}
+
+/// A command that has ended.
+#[derive(Debug, Clone)]
+pub(crate) struct Ran {
+    /// As Claude gave it.
+    pub command: String,
+    pub shell: Shell,
+    /// The CPU time of all it started, and how long it ran, in ticks of 100 ns.
+    pub cpu: u64,
+    pub took: u64,
+}
+
+/// Hears of each command as it ends.
+pub(crate) type OnEnd = Box<dyn Fn(Ran) + Send + Sync>;
+
 pub(crate) struct Follower {
     family: Arc<Family>,
     state: Mutex<State>,
@@ -52,6 +77,7 @@ pub(crate) struct Follower {
     heard: bool,
     /// What all of it is called, when none of it is for the process itself.
     all: Option<Arc<Label>>,
+    on_end: Option<OnEnd>,
 }
 
 #[derive(Default)]
@@ -61,6 +87,8 @@ struct State {
     /// CPU time by program at one moment, and what each used in the time before it, in percent.
     measured: Option<(Instant, u64, HashMap<Key, u64>)>,
     cpu: HashMap<Key, f32>,
+    /// The CPU time of what has ended of each command that runs.
+    used: HashMap<ItemId, u64>,
     /// Said to have ended, while Windows still clears them away.
     ending: Vec<Key>,
     /// Told of before the older ones were found, which waits for them: Windows tells of those too,
@@ -90,6 +118,8 @@ struct Label {
     name: String,
     command: Option<String>,
     item: Option<ItemId>,
+    /// As Claude gave it, and in which shell.
+    asked: Option<(String, Shell)>,
 }
 
 /// A command as Claude asked for it, until the program that runs it is there.
@@ -116,6 +146,10 @@ impl Asked {
             command: name.is_some().then(|| line.clone()),
             name: name.unwrap_or(line),
             item: Some(ItemId(call.to_owned())),
+            asked: bash.map(|bash| {
+                let shell = if bash { Shell::Bash } else { Shell::PowerShell };
+                (command.to_owned(), shell)
+            }),
         };
         Asked {
             call: call.to_owned(),
@@ -135,6 +169,11 @@ impl Seen {
     fn id(&self) -> ProgramId {
         let (id, started) = self.process.key();
         ProgramId(format!("{id}-{:x}", mark(started)))
+    }
+
+    /// The program Claude Code started for a command, which all the rest of it comes from.
+    fn is_command(&self) -> bool {
+        self.above.is_empty() && !self.lost
     }
 
     fn is_to_mac(&self) -> bool {
@@ -237,6 +276,46 @@ impl State {
         }
     }
 
+    /// Adds a program that ended to what its command has used, and gives the command when this was
+    /// its end.
+    fn count_ended(&mut self, key: Key) -> Option<Ran> {
+        let it = self.seen.get(&key)?;
+        let cpu = it.process.cpu_now().unwrap_or(0);
+        let label = it.of.as_ref()?;
+        let Some(item) = label.item.clone() else {
+            // Of a script whose start was not seen, which can only be from a command that runs.
+            let commands = self.running().filter(|it| it.is_command());
+            let items = commands.filter_map(|it| it.of.as_ref()?.item.clone());
+            let items: Vec<ItemId> = items.collect();
+            if let ([only], true) = (&items[..], it.lost) {
+                *self.used.entry(only.clone()).or_default() += cpu;
+            }
+            return None;
+        };
+        if !it.is_command() {
+            // What outlives its command is no part of what that took.
+            let of_it = |it: &Seen| {
+                it.of
+                    .as_ref()
+                    .is_some_and(|of| of.item.as_ref() == Some(&item))
+            };
+            if self.running().any(|it| it.is_command() && of_it(it)) {
+                *self.used.entry(item).or_default() += cpu;
+            }
+            return None;
+        }
+        let took = clock().saturating_sub(it.process.started);
+        let asked = label.asked.clone();
+        let cpu = self.used.remove(&item).unwrap_or(0) + cpu;
+        let (command, shell) = asked?;
+        Some(Ran {
+            command,
+            shell,
+            cpu,
+            took,
+        })
+    }
+
     fn label(&mut self, process: &Process, line: &str) -> Option<Arc<Label>> {
         // The hook that tells of a command answers before Claude Code starts it.
         let before = |it: &Asked| it.at <= process.started;
@@ -258,6 +337,7 @@ impl State {
                 name: words::unwrapped(line).unwrap_or_else(|| "A PowerShell command".into()),
                 command: None,
                 item: None,
+                asked: None,
             })
         })
     }
@@ -283,8 +363,8 @@ impl State {
 
 impl Follower {
     /// `None` when the process has ended.
-    pub fn of(id: u32, earlier: &[Earlier]) -> Option<Arc<Follower>> {
-        Follower::new(id, None, earlier)
+    pub fn of(id: u32, earlier: &[Earlier], on_end: Option<OnEnd>) -> Option<Arc<Follower>> {
+        Follower::new(id, None, earlier, on_end)
     }
 
     /// For a shell that runs one command and nothing else.
@@ -293,11 +373,17 @@ impl Follower {
             name: words::one_line(command),
             command: None,
             item: None,
+            asked: None,
         };
-        Follower::new(id, Some(Arc::new(label)), &[])
+        Follower::new(id, Some(Arc::new(label)), &[], None)
     }
 
-    fn new(id: u32, all: Option<Arc<Label>>, earlier: &[Earlier]) -> Option<Arc<Follower>> {
+    fn new(
+        id: u32,
+        all: Option<Arc<Label>>,
+        earlier: &[Earlier],
+        on_end: Option<OnEnd>,
+    ) -> Option<Arc<Follower>> {
         let family = Arc::new(Family::of(id)?);
         behind::keep(&family);
         let follower = Arc::new_cyclic(|follower| {
@@ -310,6 +396,7 @@ impl Follower {
                     .inspect_err(|err| tracing::warn!("Windows tells of no programs: {err}"))
                     .is_ok(),
                 all,
+                on_end,
                 family,
                 state: Mutex::new(State {
                     early: Some(Vec::new()),
@@ -354,6 +441,7 @@ impl Follower {
             Asked::new(&it.call.0, &it.command, description, None, 0)
         }));
         for (process, inside) in members {
+            lower(&process);
             if inside {
                 self.add(&mut state, process);
                 continue;
@@ -407,8 +495,13 @@ impl Follower {
         if it.is_to_mac() {
             mac_changed();
         }
+        let ran = state.count_ended(key);
         state.ending.push(key);
         state.forget_ended();
+        drop(state);
+        if let (Some(tell), Some(ran)) = (&self.on_end, ran) {
+            tell(ran);
+        }
     }
 
     fn add(&self, state: &mut State, process: Process) {
@@ -417,6 +510,7 @@ impl Follower {
         if key == agent || state.seen.contains_key(&key) {
             return;
         }
+        lower(&process);
         let line = process.command_line().unwrap_or_default();
         let parent = process.parent();
         let known = parent
@@ -439,6 +533,7 @@ impl Follower {
                     name: words::short(&line),
                     command: None,
                     item: None,
+                    asked: None,
                 };
                 (Vec::new(), Some(Arc::new(label)), true)
             }
@@ -601,7 +696,17 @@ impl Follower {
             for it in left {
                 let key = it.process.key();
                 if !matches!(told.get(&key), Some(Ok(()))) {
-                    told.insert(key, it.process.terminate());
+                    // It needs CPU time to end, and below normal a full CPU gives it none for
+                    // seconds.
+                    let lowered = it.process.priority() == BELOW_NORMAL_PRIORITY_CLASS;
+                    if lowered {
+                        it.process.set_priority(NORMAL_PRIORITY_CLASS);
+                    }
+                    let asked = it.process.terminate();
+                    if lowered && asked.is_err() {
+                        lower(&it.process);
+                    }
+                    told.insert(key, asked);
                 }
             }
             drop(state);
@@ -689,8 +794,7 @@ fn program(
     (cpu, ram): (Option<f32>, u64),
 ) -> Option<Program> {
     let label = it.of.as_ref()?;
-    let is_command = it.above.is_empty() && !it.lost;
-    let (kind, name, command, from) = if is_command {
+    let (kind, name, command, from) = if it.is_command() {
         let command = label.command.clone();
         (ProgramKind::Command, label.name.clone(), command, None)
     } else {
@@ -729,7 +833,8 @@ mod tests {
         SetKernelObjectSecurity, TOKEN_ADJUST_PRIVILEGES, TOKEN_PRIVILEGES,
     };
     use windows_sys::Win32::System::Threading::{
-        GetCurrentProcess, OpenProcessToken, PROCESS_ALL_ACCESS,
+        ABOVE_NORMAL_PRIORITY_CLASS, GetCurrentProcess, IDLE_PRIORITY_CLASS, OpenProcessToken,
+        PROCESS_ALL_ACCESS,
     };
 
     use super::*;
@@ -748,7 +853,7 @@ mod tests {
     /// too, as Windows' word on it may come only after it is gone.
     fn followed(script: &str) -> (Agent, Arc<Follower>) {
         let agent = Agent::run(&format!("set /p x= & {script}"));
-        let follower = Follower::of(agent.id(), &[]).unwrap();
+        let follower = Follower::of(agent.id(), &[], None).unwrap();
         (agent, follower)
     }
 
@@ -781,12 +886,76 @@ mod tests {
         assert_eq!(stopped.left, []);
         assert!(stopped.ended >= 3, "{stopped:?}");
         assert!(!inside.iter().any(Process::running));
+        // Lowered, a full CPU would have kept them from ending.
+        let normal = |it: &Process| it.priority() == NORMAL_PRIORITY_CLASS;
+        assert!(inside.iter().all(normal));
         assert!(!follower.family().ended());
 
         let ended = find(&follower, "Wait long").unwrap();
         assert_eq!(ended.ended.unwrap().code, Some(1));
         let again = follower.stop(&command.id.0).unwrap();
         assert_eq!((again.ended, again.left), (0, vec![]));
+    }
+
+    #[test]
+    fn what_an_agent_starts_runs_below_normal_and_the_agent_does_not() {
+        let raised = "start /b /wait /normal cmd /d /c";
+        let (mut agent, follower) = followed(&format!(
+            "start /b /low {NESTED} & cmd /d /s /c \"{raised} {NESTED}\""
+        ));
+        // A Feresa this test runs in lowers what is at normal, the agent too.
+        let shell = Process::open(agent.id()).unwrap();
+        assert!(shell.set_priority(ABOVE_NORMAL_PRIORITY_CLASS));
+        agent.step();
+        let now = || {
+            let members = follower.family().members(&Tree::read().unwrap());
+            let mut now: Vec<(String, u32)> = members
+                .iter()
+                .filter_map(|(it, _)| {
+                    Some((words::stem(&it.file()?).to_lowercase(), it.priority()))
+                })
+                .filter(|(name, _)| name != CONSOLE)
+                .collect();
+            now.sort();
+            now
+        };
+        let low = BELOW_NORMAL_PRIORITY_CLASS;
+        let wanted = [
+            ("cmd", low),
+            ("cmd", low),
+            ("ping", IDLE_PRIORITY_CLASS),
+            ("ping", low),
+        ];
+        wait_until("all of it runs, and low", || {
+            now()
+                .iter()
+                .map(|(name, class)| (name.as_str(), *class))
+                .eq(wanted)
+        });
+        assert_eq!(shell.priority(), ABOVE_NORMAL_PRIORITY_CLASS);
+    }
+
+    #[test]
+    fn what_ran_before_an_agent_was_followed_is_lowered_too() {
+        for job_first in [true, false] {
+            let mut agent = Agent::run(&format!("set /p x= & {NESTED}"));
+            let shell = Process::open(agent.id()).unwrap();
+            assert!(shell.set_priority(ABOVE_NORMAL_PRIORITY_CLASS));
+            // The job a core before this one made, or none.
+            let before = job_first.then(|| Family::of(agent.id()).unwrap());
+            agent.step();
+            let ping = || {
+                let mut under = Tree::read().unwrap().under(shell.key()).into_iter();
+                under.find(|it| {
+                    it.file()
+                        .is_some_and(|file| words::stem(&file).eq_ignore_ascii_case("ping"))
+                })
+            };
+            wait_until("the command runs", || ping().is_some());
+            let _follower = Follower::of(agent.id(), &[], None).unwrap();
+            assert_eq!(ping().unwrap().priority(), BELOW_NORMAL_PRIORITY_CLASS);
+            drop(before);
+        }
     }
 
     #[test]
@@ -813,6 +982,27 @@ mod tests {
         wait_until("its end is told of", || {
             changes.has_changed().unwrap() && follower.to_mac().is_empty()
         });
+    }
+
+    #[test]
+    fn a_command_that_ends_is_told_of_with_the_cpu_time_of_all_it_started() {
+        let work = "for /l %i in (1,1,300000) do @rem";
+        let mut agent = Agent::run(&format!(
+            "set /p x= & cmd /d /c cmd /d /c {work} & set /p x="
+        ));
+        let (tell, told) = std::sync::mpsc::channel();
+        let on_end: OnEnd = Box::new(move |ran| {
+            let _ = tell.send(ran);
+        });
+        let follower = Follower::of(agent.id(), &[], Some(on_end)).unwrap();
+        follower.asked("call", work, None, true);
+        agent.step();
+        let ran = told.recv_timeout(Duration::from_secs(60)).unwrap();
+        assert_eq!((ran.command.as_str(), ran.shell), (work, Shell::Bash));
+        // The outer one only waits.
+        assert!(ran.cpu >= 500_000, "{ran:?}");
+        assert!(ran.took >= 500_000, "{ran:?}");
+        assert!(follower.state().used.is_empty());
     }
 
     #[test]
@@ -864,7 +1054,7 @@ mod tests {
         assert_eq!(program.title.as_deref(), Some("Start it"));
         drop(follower);
 
-        let next = Follower::of(agent.id(), &[]).unwrap();
+        let next = Follower::of(agent.id(), &[], None).unwrap();
         let still = background(&next).unwrap();
         assert_eq!((still.pid, &still.name), (program.pid, &program.name));
         assert_eq!((still.from, still.title), (None, None));
@@ -906,7 +1096,7 @@ mod tests {
             command: command.into(),
             description: Some("Run it".into()),
         };
-        let next = Follower::of(agent.id(), &[earlier]).unwrap();
+        let next = Follower::of(agent.id(), &[earlier], None).unwrap();
         let whole = find(&next, "Run it").unwrap();
         assert_eq!(whole.kind, ProgramKind::Command);
         assert_eq!(whole.item_id, Some(ItemId("call".into())));

@@ -118,15 +118,6 @@ describe("folded turns", () => {
     expect(view.rows()).toEqual(["u", "turn:u", "z", "v", "y"]);
   });
 
-  it("going_to_a_folded_step_opens_its_turn", async () => {
-    const view = await chat([sent("u", done(9_000)), step("c1"), agent("s", "done"), say("z")]);
-    expect(view.container.querySelector('[data-item-id="s"]')).toBeNull();
-    view.store().reveal("s");
-    await settle();
-    expect(view.line("turn:u")!.getAttribute("aria-expanded")).toBe("true");
-    expect(view.container.querySelector('.run-list [data-item-id="s"]')).not.toBeNull();
-  });
-
   it("a_turn_the_reader_is_scrolled_up_in_stays_open_as_it_ends", async () => {
     const long = Array.from({ length: 30 }, (_, i) => say(`s${i}`));
     const view = await chat([sent("u", { ms: 0, since_ms: Date.now() }), ...long, say("z")], "running");
