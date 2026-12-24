@@ -8,6 +8,8 @@ export type TabRef =
   | { kind: "page"; id: string }
   /** The session's own, whichever simulator is in it. */
   | { kind: "simulator"; id: string }
+  /** An SSH host on the way; its terminal takes the place. */
+  | { kind: "host"; id: string }
   /** One agent's work, by the item it has in the chat that started it. */
   | { kind: "agent"; thread: string; id: string }
   | { kind: "diff"; path: string }
@@ -24,7 +26,7 @@ export function parseTabKey(key: string): TabRef | undefined {
   const kind = key.slice(0, colon);
   const rest = key.slice(colon + 1);
   if (colon < 0 || rest === "") return undefined;
-  if (kind === "chat" || kind === "terminal" || kind === "page" || kind === "simulator") return { kind, id: rest };
+  if (kind === "chat" || kind === "terminal" || kind === "page" || kind === "simulator" || kind === "host") return { kind, id: rest };
   if (kind === "diff" || kind === "file") return { kind, path: rest };
   const between = rest.indexOf(":");
   if (kind === "agent" && between > 0 && between < rest.length - 1)

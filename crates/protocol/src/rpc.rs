@@ -23,9 +23,10 @@ use crate::{
     ProjectId, Session, SessionId, SessionMoveCancelParams, SessionMoveCheckParams,
     SessionMoveParams, SessionTakeParams, SimulatorAsked, SimulatorUseParams, SkillApproveParams,
     SkillFileParams, SkillFileShown, SkillIdParams, SkillProposal, SkillProposeParams,
-    SlashCommand, Terminal, TerminalAttach, TerminalId, TerminalOutput, TerminalRemoved, Thread,
-    ThreadAlert, ThreadEvent, ThreadId, ThreadMeta, WorkThrough, WorkThroughChanged,
-    WorkThroughParams, WorkThroughStartParams, WrittenIssue,
+    SlashCommand, SshFile, SshFolder, SshFolderParams, SshPathParams, SshSendParams, SshSent,
+    SshTransfer, SshTransferParams, Terminal, TerminalAttach, TerminalId, TerminalOutput,
+    TerminalRemoved, Thread, ThreadAlert, ThreadEvent, ThreadId, ThreadMeta, WorkThrough,
+    WorkThroughChanged, WorkThroughParams, WorkThroughStartParams, WrittenIssue,
 };
 
 pub trait Method {
@@ -740,6 +741,10 @@ pub struct TerminalListParams {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 pub struct TerminalCreateParams {
     pub session_id: SessionId,
+    /// Signs in to this host over SSH in place of a shell here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub host: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -968,6 +973,16 @@ methods! {
     TerminalClose = "terminal.close": TerminalCloseParams => Empty;
     TerminalInput = "terminal.input": TerminalInputParams => Empty;
     TerminalResize = "terminal.resize": TerminalResizeParams => Empty;
+    /// The names in this PC's SSH settings.
+    SshHosts = "ssh.hosts": Empty => Vec<String>;
+    SshFolderGet = "ssh.folder": SshFolderParams => SshFolder;
+    SshFileGet = "ssh.file": SshPathParams => SshFile;
+    /// Starts to copy a file to this PC's Downloads; `ssh.transfer` says how far it is.
+    SshSave = "ssh.save": SshPathParams => Empty;
+    SshSend = "ssh.send": SshSendParams => SshSent;
+    /// The ones under way.
+    SshTransfers = "ssh.transfers": Empty => Vec<SshTransfer>;
+    SshTransferStop = "ssh.transfer_stop": SshTransferParams => Empty;
     ChangesList = "changes.list": ChangesListParams => Changes;
     ChangesDiff = "changes.diff": ChangesDiffParams => FileDiff;
     ChangesDiscard = "changes.discard": ChangesDiscardParams => Empty;
@@ -1162,6 +1177,7 @@ events! {
     OnTerminalOutput = "terminal.output": TerminalOutput;
     OnTerminalChanged = "terminal.changed": Terminal;
     OnTerminalRemoved = "terminal.removed": TerminalRemoved;
+    OnSshTransfer = "ssh.transfer": SshTransfer;
     OnThreadAlert = "thread.alert": ThreadAlert;
     OnDraftChanged = "draft.changed": IssueDraft;
     /// To the last connection that sent `browser.serve`.

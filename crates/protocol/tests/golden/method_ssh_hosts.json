@@ -1,0 +1,8 @@
+{
+  "method": "ssh.hosts",
+  "params": {},
+  "result": [
+    "vps",
+    "backup-box"
+  ]
+}

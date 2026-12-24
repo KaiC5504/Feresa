@@ -53,7 +53,12 @@ export type IconName =
   | "photo"
   | "tree"
   | "power"
-  | "agents";
+  | "agents"
+  | "chat"
+  | "prompt"
+  | "server"
+  | "go"
+  | "upload";
 
 const paths: Record<IconName, string> = {
   agents: "M9 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7zM3 20c0-3.3 2.7-6 6-6s6 2.7 6 6M16 4.5a3.5 3.5 0 0 1 0 6.5M18 14.3c1.8.9 3 2.9 3 5.7",
@@ -107,6 +112,11 @@ const paths: Record<IconName, string> = {
   lock: "M6 11h12v9H6zM8.5 11V8a3.5 3.5 0 0 1 7 0v3",
   photo: "M4 8h4l1.5-3h5L16 8h4v11H4zM12 10a3 3 0 1 0 0 6 3 3 0 0 0 0-6z",
   tree: "M4 4v12a2 2 0 0 0 2 2h5M4 8h7M14 5.5h6v5h-6zM14 15.5h6v5h-6z",
+  chat: "M5 5h14v10H11l-4 4v-4H5z",
+  prompt: "M8 8l-4 4 4 4M12 18h7",
+  server: "M4 5h16v6H4zM4 13h16v6H4zM7.5 8v.1M7.5 16v.1",
+  go: "M5 12h13M13 7l5 5-5 5",
+  upload: "M12 16V5M7 9l5-5 5 5M5 20h14",
   power: "M12 4v8M7.5 6.8a7 7 0 1 0 9 0",
   key: "M13 8.5a4.5 4.5 0 1 0-9 0 4.5 4.5 0 0 0 9 0zM11.7 11.7 20 20M16.5 16.5 14 19",
 };

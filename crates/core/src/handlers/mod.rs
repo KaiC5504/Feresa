@@ -16,6 +16,7 @@ mod programs;
 mod projects;
 pub(crate) mod sessions;
 mod skills;
+mod ssh;
 mod terminals;
 mod thread_live;
 pub(crate) mod threads;
@@ -42,13 +43,14 @@ use feresa_protocol::{
     QueueMove, QueueRemove, RewindCheckGet, RpcError, SessionCreate, SessionDelete,
     SessionDeleteCheck, SessionFinish, SessionFromOwn, SessionList, SessionMadeSizes, SessionMove,
     SessionMoveCancel, SessionMoveCheck, SessionReorder, SessionTake, SessionUpdate, SimulatorUse,
-    SkillApprove, SkillFileGet, SkillGet, SkillPropose, SkillReject, SkillReviewAgain,
-    TerminalClose, TerminalCreate, TerminalDetach, TerminalInput, TerminalList, TerminalResize,
-    ThreadClose, ThreadContext, ThreadCreate, ThreadFork, ThreadGet, ThreadItems, ThreadList,
-    ThreadMarkRead, ThreadOpen, ThreadPrewarm, ThreadRemoteControl, ThreadRename, ThreadRetry,
-    ThreadRewind, ThreadRewindUndo, ThreadSend, ThreadSendNow, ThreadSetMode, ThreadSetModel,
-    ThreadStop, ThreadStopTask, WorkThroughClear, WorkThroughIssues, WorkThroughList,
-    WorkThroughStart, WorkThroughStop,
+    SkillApprove, SkillFileGet, SkillGet, SkillPropose, SkillReject, SkillReviewAgain, SshFileGet,
+    SshFolderGet, SshHosts, SshSave, SshSend, SshTransferStop, SshTransfers, TerminalClose,
+    TerminalCreate, TerminalDetach, TerminalInput, TerminalList, TerminalResize, ThreadClose,
+    ThreadContext, ThreadCreate, ThreadFork, ThreadGet, ThreadItems, ThreadList, ThreadMarkRead,
+    ThreadOpen, ThreadPrewarm, ThreadRemoteControl, ThreadRename, ThreadRetry, ThreadRewind,
+    ThreadRewindUndo, ThreadSend, ThreadSendNow, ThreadSetMode, ThreadSetModel, ThreadStop,
+    ThreadStopTask, WorkThroughClear, WorkThroughIssues, WorkThroughList, WorkThroughStart,
+    WorkThroughStop,
 };
 
 use crate::router::{Router, bad_request};
@@ -127,6 +129,13 @@ pub(crate) fn register(router: &mut Router) {
     router.on::<TerminalInput, _, _>(terminals::input);
     router.on::<TerminalResize, _, _>(terminals::resize);
     router.on::<TerminalClose, _, _>(terminals::close);
+    router.on::<SshHosts, _, _>(ssh::hosts);
+    router.on::<SshFolderGet, _, _>(ssh::folder);
+    router.on::<SshFileGet, _, _>(ssh::file);
+    router.on::<SshSave, _, _>(ssh::save);
+    router.on::<SshSend, _, _>(ssh::send);
+    router.on::<SshTransfers, _, _>(ssh::transfers);
+    router.on::<SshTransferStop, _, _>(ssh::transfer_stop);
     router.on::<ChangesList, _, _>(changes::list);
     router.on::<ChangesDiff, _, _>(changes::diff);
     router.on::<ChangesDiscard, _, _>(changes::discard);

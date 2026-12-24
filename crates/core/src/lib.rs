@@ -40,6 +40,7 @@ mod server;
 mod session_files;
 mod session_work;
 pub mod skills;
+pub mod ssh;
 mod start_settings;
 pub mod store;
 pub mod terminals;
@@ -91,6 +92,7 @@ pub use crate::runs::RunLimits;
 use crate::runs::Runs;
 use crate::session_work::SessionWork;
 use crate::skills::{NoSkillLock, NoSkillReviewer, SkillLock, SkillReviewer, Skills};
+use crate::ssh::{Ssh, SshSetup};
 use crate::store::{Store, sessions};
 use crate::terminals::Terminals;
 use crate::threads::Threads;
@@ -170,6 +172,7 @@ pub struct CoreConfig {
     pub git_bash: Option<PathBuf>,
     /// How long counting a folder's size may take while someone waits for it.
     pub size_timeout: Duration,
+    pub ssh: SshSetup,
 }
 
 impl CoreConfig {
@@ -194,6 +197,12 @@ impl CoreConfig {
             Some(home) if !dev => PathBuf::from(home).join(".claude"),
             _ => data_dir.join("claude"),
         };
+        let mut ssh = SshSetup::of_this_pc();
+        if dev {
+            ssh.settings = data_dir.join("ssh").join("config");
+            ssh.settings_named = true;
+            ssh.downloads = data_dir.join("downloads");
+        }
         CoreConfig {
             data_dir,
             backup_dir: None,
@@ -228,6 +237,7 @@ impl CoreConfig {
             session_temps,
             git_bash: None,
             size_timeout: made::SIZE_TIMEOUT,
+            ssh,
         }
     }
 
@@ -267,6 +277,7 @@ pub struct Core {
     pub(crate) skills: Skills,
     pub(crate) session_work: SessionWork,
     pub terminals: Terminals,
+    pub(crate) ssh: Ssh,
     pub host: Arc<dyn ProcessHost>,
     /// The children the host still ran at start whose chat or terminal is still here, until
     /// those take them back.
@@ -413,6 +424,7 @@ impl RunningCore {
         if let Err(err) = server {
             tracing::error!("the server task failed: {err}");
         }
+        core.ssh.transfers.stop_all().await;
         match how {
             Stop::Quit => {
                 core.terminals.shutdown().await;
@@ -561,6 +573,7 @@ pub async fn start(mut config: CoreConfig, router: Router) -> Result<RunningCore
     let reported = live::sort(host.children());
     let live = store.call(move |db| live::known(db, reported)).await?;
     let strays = live.unknown.clone();
+    let ssh = Ssh::new(config.ssh.clone());
     let terminals = Terminals::new(config.data_dir.join(TERMINALS_DIR));
     let github_images = github::Images::new(config.data_dir.join("cache").join("github-images"));
     let (kind, install_dir) = (config.device_kind, config.install_dir.clone());
@@ -592,6 +605,7 @@ pub async fn start(mut config: CoreConfig, router: Router) -> Result<RunningCore
         skills: Skills::default(),
         session_work: SessionWork::default(),
         terminals,
+        ssh,
         host,
         live: Mutex::new(Some(live)),
         taking_back: watch::Sender::new(taking_back),

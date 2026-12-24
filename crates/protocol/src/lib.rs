@@ -16,6 +16,7 @@ mod programs;
 mod rpc;
 mod simulator;
 mod skills;
+mod ssh;
 mod terminal;
 mod work_through;
 
@@ -35,6 +36,7 @@ pub use programs::*;
 pub use rpc::*;
 pub use simulator::*;
 pub use skills::*;
+pub use ssh::*;
 pub use terminal::*;
 pub use work_through::*;
 

@@ -314,6 +314,25 @@ export const startPicks = {
   },
 };
 
+const ssh = {
+  hosts: ["vps", "backup-box", "media-box"],
+  files: {
+    "/etc/hostname": "vps\n",
+    "/etc/nginx/nginx.conf": "worker_processes auto;\n",
+    "/home/me/.bashrc": "export EDITOR=nano\n",
+    "/home/me/apps/api/Cargo.toml": '[package]\nname = "api"\n',
+    "/home/me/apps/api/src/main.rs": 'fn main() {\n    println!("up");\n}\n',
+    "/home/me/apps/shop/docker-compose.yml": "services:\n  web:\n    image: node:24\n    ports:\n      - 8080:8080\n",
+    "/home/me/apps/shop/package.json": '{\n  "name": "shop",\n  "type": "module"\n}\n',
+    "/home/me/apps/shop/public/index.html": "<h1>Shop</h1>\n",
+    "/home/me/apps/shop/server.js": 'import http from "node:http";\n\n// Behind nginx, which has the certificate.\nconst port = 8080;\nhttp.createServer((_, reply) => reply.end("ok")).listen(port);\n',
+    "/home/me/backups/2026-12-23.tar.gz": "x",
+    "/home/me/logs/access.log": '203.0.113.7 - - "GET / HTTP/1.1" 200\n'.repeat(4000),
+    "/home/me/logs/error.log": "",
+    "/home/me/notes.md": "# Notes\n\nThe backup runs at three.\n",
+  } as Record<string, string>,
+};
+
 /** The files of every session's folder. */
 export const sessionFiles = {
   files: [
@@ -348,4 +367,4 @@ export const sessionFiles = {
   } as Record<string, string>,
 };
 
-export const fixtures = { projects: [feresa, canvasalert, lockbox], sessions, threads, snapshots, browser, load, programs, programsLeft, ...sessionFiles };
+export const fixtures = { projects: [feresa, canvasalert, lockbox], sessions, threads, snapshots, browser, load, programs, programsLeft, ssh, ...sessionFiles };

@@ -80,6 +80,7 @@ import { Sidebar } from "./shell/Sidebar";
 import { SessionMarks } from "./shell/SessionMarks";
 import { type TabStatus, TabStrip } from "./shell/TabStrip";
 import { TitleBar } from "./shell/TitleBar";
+import { createHosts } from "./ssh/hosts";
 import type { SimulatorShell } from "./simulator/shell";
 import { createClaudeSimulators } from "./simulator/claude";
 import { createSimulators } from "./simulator/simulators";
@@ -92,7 +93,7 @@ import { countWorking, isArriving, movesUnderWay } from "./state/sessions";
 import { createNothingStopped, createUpdater, takeHandover } from "./state/update";
 import { parseTabKey, tabKey } from "./state/tabs";
 import { Button } from "./ui/Button";
-import { Icon } from "./ui/Icon";
+import { Icon, type IconName } from "./ui/Icon";
 
 type Asking =
   | { kind: "delete"; session: Session }
@@ -148,6 +149,7 @@ const focusMessageBox = () =>
 
 // xterm loads with the first terminal tab, not with the window.
 const TerminalView = lazy(() => import("./terminal/TerminalView").then((m) => ({ default: m.TerminalView })));
+const HostTab = lazy(() => import("./ssh/HostTab").then((m) => ({ default: m.HostTab })));
 
 export function App(props: {
   /** Connects to a paired device's core; without it the window shows only what is on this device. */
@@ -201,6 +203,12 @@ export function App(props: {
   const restored = createRestoredNotice(() => hello?.());
   const newChat = createNewChat(state, notice.attempt);
   const newTerminal = createNewTerminal(state, notice.attempt);
+  const hosts = createHosts(conn);
+  const openHost = (sessionId: string, host: string) =>
+    notice.attempt(`Could not open ${host}.`, async () => {
+      await state.openTerminal(sessionId, host);
+      hosts.opened(host);
+    });
   const [updated, setUpdated] = createSignal(handover !== undefined);
   const nothingStopped = handover && createNothingStopped(local, stateHere, handover);
   if (handover !== undefined) {
@@ -660,6 +668,7 @@ export function App(props: {
     if (tab.kind === "terminal") return state.terminal(tab.id)?.title ?? "Terminal";
     if (tab.kind === "page") return pages.nameOf(tab.id);
     if (tab.kind === "simulator") return simulators?.of(tab.id)?.name ?? "iOS simulator";
+    if (tab.kind === "host") return state.hostOnTheWay(tab.id) ?? "";
     if (tab.kind === "agent") return state.agentName(tab);
     if (tab.path === "*") return "All changes";
     const parts = tab.path.split(/[\\/]/);
@@ -667,6 +676,13 @@ export function App(props: {
       other.kind === "file" && other.path !== tab.path && other.path.split("/").pop() === parts.at(-1);
     // Two files of one name are told apart by their folders.
     return tab.kind === "file" && state.tabs().some(sameName) ? parts.slice(-2).join("/") : parts.at(-1)!;
+  };
+  const tabIcon = (tab: TabRef): IconName | undefined => {
+    if (tab.kind === "simulator") return "phone";
+    if (tab.kind === "file") return "file";
+    if (tab.kind === "agent") return "agents";
+    const onHost = tab.kind === "host" || (tab.kind === "terminal" && state.terminal(tab.id)?.host !== undefined);
+    return onHost ? "server" : undefined;
   };
   // Only chat tabs carry a status and an unread mark, and a file's one that a chat waits on.
   const tabItems = () => {
@@ -684,14 +700,7 @@ export function App(props: {
         claude: thread?.agent === "claude" || (tab.kind === "page" && claudePages?.workIn(tab.id)?.over === false) || (tab.kind === "simulator" && claudeSimulators?.atWork(tab.id)?.work.over === false),
         ...(thread === undefined ? {} : { device }),
         page: tab.kind === "page" ? { icon: pages.of(tab.id)?.icon } : undefined,
-        icon:
-          tab.kind === "simulator"
-            ? ("phone" as const)
-            : tab.kind === "agent"
-              ? ("agents" as const)
-              : tab.kind === "file"
-                ? ("file" as const)
-                : undefined,
+        icon: tabIcon(tab),
         cut: tab.kind === "agent",
         ...(tab.kind === "file" ? { title: tab.path, unsaved: openFiles.dirty(sessionId, tab.path) } : {}),
       };
@@ -808,14 +817,15 @@ export function App(props: {
     setMenu({
       at: { x: box.left, y: box.bottom + 4 },
       label: "New tab",
-      entries: newTabEntries(
-        state,
-        (agent) => void newChat(agent),
-        () => void newTerminal(),
-        props.browser && !afarInView() ? () => newPage() : undefined,
-        simulators && !afarInView() ? (() => state.openSimulator(state.selectedSession()!.id)) : undefined,
-        afarInView()?.away === undefined,
-      ),
+      entries: newTabEntries(state, {
+        newChat: () => void newChat(),
+        newTerminal: () => void newTerminal(),
+        newPage: props.browser && !afarInView() ? () => newPage() : undefined,
+        openSimulator: simulators && !afarInView() ? () => state.openSimulator(state.selectedSession()!.id) : undefined,
+        hosts: afarInView() ? [] : hosts.names(),
+        openHost: (host) => void openHost(state.selectedSession()!.id, host),
+        reached: afarInView()?.away === undefined,
+      }),
     });
   }
 
@@ -1254,13 +1264,18 @@ export function App(props: {
                     <Match when={shownKey()} keyed>
                       {(key) => {
                         const tab = parseTabKey(key)!;
+                        if (tab.kind === "host") return <EmptyState title={`Connecting to ${state.hostOnTheWay(tab.id) ?? "the host"}…`} />;
                         const session = state.selectedSession();
-                        if (tab.kind === "terminal")
-                          return (
+                        if (tab.kind === "terminal") {
+                          const host = afarInView() ? undefined : state.terminal(tab.id)?.host;
+                          return host === undefined ? (
                             <OnDevice hub={hub} sessionId={session?.id}>
                               <TerminalView terminalId={tab.id} />
                             </OnDevice>
+                          ) : (
+                            <HostTab terminalId={tab.id} host={host} running={state.terminal(tab.id)?.status === "running"} hosts={hosts} attempt={notice.attempt} />
                           );
+                        }
                         if (tab.kind === "simulator")
                           return simulators && browsing ? (
                             <SimulatorTab

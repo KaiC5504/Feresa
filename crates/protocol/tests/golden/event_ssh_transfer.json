@@ -1,0 +1,14 @@
+{
+  "event": "ssh.transfer",
+  "data": {
+    "id": "x1",
+    "host": "vps",
+    "name": "notes.md",
+    "way": "send",
+    "folder": "/home/me",
+    "done": 1024,
+    "total": 6120,
+    "state": "failed",
+    "message": "vps does not answer."
+  }
+}

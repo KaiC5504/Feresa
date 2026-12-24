@@ -394,6 +394,8 @@ async fn a_damaged_save_is_started_over() {
     assert!(phone.home().sessions.is_empty());
     soon(phone.connect()).await;
     phone.wait_for_home().await;
+    // It would save its home again.
+    drop(phone);
 
     fs::write(dir.path().join("pairing.json"), b"\0\0\0").unwrap();
     assert!(!TestPhone::new(dir.path(), &key).is_paired());

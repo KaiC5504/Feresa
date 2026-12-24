@@ -17,7 +17,7 @@ moves: number,
  */
 commands: number, 
 /**
- * Batches of files on their way to or from another device.
+ * Batches of files on their way to or from another device, and files to or from an SSH host.
  */
 files: number, 
 /**

@@ -7,7 +7,7 @@ import { createFakeConnection, type FakeConnection } from "../client/fake";
 import { fixtures } from "../dev/fixtures";
 import type { Terminal } from "../protocol/Terminal";
 import type { FileDrag } from "../shell/host";
-import { TerminalView } from "./TerminalView";
+import { type TerminalHandle, TerminalView } from "./TerminalView";
 
 /** The last xterm made, as the view drives it. */
 const xterm = vi.hoisted(() => ({
@@ -22,6 +22,7 @@ const xterm = vi.hoisted(() => ({
         resets: number;
         pasted: string[];
         options: ITerminalOptions;
+        osc: Map<number, (data: string) => boolean>;
       },
 }));
 
@@ -29,13 +30,16 @@ vi.mock("@xterm/xterm", () => ({
   Terminal: class {
     cols = 80;
     rows = 24;
-    state = { written: [] as string[], selection: "", disposed: false, resets: 0, pasted: [] as string[] } as NonNullable<
+    state = { written: [] as string[], selection: "", disposed: false, resets: 0, pasted: [] as string[], osc: new Map() } as NonNullable<
       typeof xterm.current
     >;
     constructor(options: ITerminalOptions) {
       this.state.options = options;
       xterm.current = this.state;
     }
+    parser = {
+      registerOscHandler: (code: number, handler: (data: string) => boolean) => void this.state.osc.set(code, handler),
+    };
     loadAddon() {}
     open() {}
     focus() {}
@@ -154,6 +158,29 @@ describe("TerminalView", () => {
     ]);
     // Left off, xterm hands over web addresses alone.
     expect(xterm.current!.options.linkHandler?.allowNonHttpProtocols).toBeFalsy();
+  });
+
+  it("a_host_s_shell_is_heard_and_so_is_every_command_it_is_given", async () => {
+    const conn = createFakeConnection({ ...fixtures, terminals: [TERMINAL] });
+    const said: string[] = [];
+    let handle!: TerminalHandle;
+    render(() => (
+      <ConnectionContext.Provider value={conn}>
+        <TerminalView terminalId={TERMINAL.id} onShell={(what) => said.push(what)} ref={(it) => (handle = it)} />
+      </ConnectionContext.Provider>
+    ));
+    await settle();
+    expect(xterm.current!.osc.get(6973)!("cwd=/home/me")).toBe(true);
+    xterm.current!.data!("l");
+    expect(said).toEqual(["cwd=/home/me"]);
+    xterm.current!.data!("\r");
+    handle.type("cd /etc\r");
+    expect(said).toEqual(["cwd=/home/me", "run", "run"]);
+    expect(called(conn, "terminal.input").map((call) => (call.params as { data: string }).data)).toEqual([
+      "l",
+      "\r",
+      "cd /etc\r",
+    ]);
   });
 
   it("attach_writes_the_scrollback_then_live_output", async () => {

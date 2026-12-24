@@ -1,0 +1,57 @@
+.transfers {
+  flex: none;
+  max-height: 40%;
+  padding: 6px;
+  overflow-y: auto;
+  border-top: 1px solid var(--line);
+  list-style: none;
+}
+
+.transfer {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-height: 46px;
+  padding: 5px 4px 5px 8px;
+  color: var(--text-2);
+}
+
+.transfer > .icon {
+  flex: none;
+}
+
+.transfer-words {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+}
+
+.transfer-name {
+  overflow: hidden;
+  color: var(--text);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.transfer-says {
+  color: var(--text-3);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.transfer.is-failed .transfer-says {
+  color: var(--del);
+}
+
+.transfer-bar {
+  position: absolute;
+  right: 8px;
+  bottom: 0;
+  left: 8px;
+  height: 2px;
+  border-radius: var(--r-pill);
+  background: var(--accent-text);
+  transform-origin: left;
+}

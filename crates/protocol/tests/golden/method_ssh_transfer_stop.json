@@ -1,0 +1,7 @@
+{
+  "method": "ssh.transfer_stop",
+  "params": {
+    "id": "x1"
+  },
+  "result": {}
+}

@@ -156,7 +156,7 @@ pub struct AtWork {
     /// Commands run for another device, or by one for this device.
     #[serde(default)]
     pub commands: u32,
-    /// Batches of files on their way to or from another device.
+    /// Batches of files on their way to or from another device, and files to or from an SSH host.
     #[serde(default)]
     pub files: u32,
     /// A newer version is being taken in, which a new core would cut off.

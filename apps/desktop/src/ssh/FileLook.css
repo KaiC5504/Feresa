@@ -1,0 +1,109 @@
+.file-look {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  background: var(--page);
+  outline: none;
+}
+
+.file-look-head {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  height: 42px;
+  padding: 0 8px 0 14px;
+  border-bottom: 1px solid var(--line);
+}
+
+.file-look-head > .icon {
+  flex: none;
+  color: var(--text-2);
+}
+
+.file-look-name,
+.file-look-where {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.file-look-name {
+  font-weight: 600;
+}
+
+.file-look-where {
+  flex: 1 4 0;
+  color: var(--text-3);
+}
+
+.file-look-size {
+  flex: none;
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+}
+
+@container (max-width: 440px) {
+  .file-look-head > .icon,
+  .file-look-where,
+  .file-look-size {
+    display: none;
+  }
+
+  .file-look-name {
+    flex: 1;
+  }
+}
+
+.file-look-text {
+  flex: 1;
+  min-height: 0;
+  padding: 12px 16px;
+  overflow: auto;
+  color: var(--text-2);
+  font: var(--fs-code) / 1.65 var(--font-code);
+  font-variant-ligatures: none;
+  tab-size: 4;
+  user-select: text;
+}
+
+.file-look-text:focus-visible {
+  outline-offset: -2px;
+}
+
+.file-look-text code {
+  font: inherit;
+}
+
+.file-look-picture {
+  display: grid;
+  flex: 1;
+  place-items: center;
+  min-height: 0;
+  padding: 24px;
+}
+
+.file-look-picture > img {
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+  border-radius: 8px;
+}
+
+.file-look-note {
+  max-width: 48ch;
+  margin: auto;
+  padding: 24px;
+  color: var(--text-2);
+  text-align: center;
+  text-wrap: balance;
+}
+
+.file-look-loading {
+  display: grid;
+  gap: 14px;
+  padding: 18px 16px;
+  animation: host-loading 200ms 250ms both;
+}

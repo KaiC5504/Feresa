@@ -9,6 +9,10 @@ pub struct Terminal {
     pub session_id: SessionId,
     pub title: String,
     pub shell: String,
+    /// The host it is on, by its name in this PC's SSH settings; absent is this PC.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub host: Option<String>,
     pub status: TerminalStatus,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]

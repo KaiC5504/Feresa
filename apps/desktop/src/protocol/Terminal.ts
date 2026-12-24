@@ -3,4 +3,8 @@ import type { SessionId } from "./SessionId";
 import type { TerminalId } from "./TerminalId";
 import type { TerminalStatus } from "./TerminalStatus";
 
-export type Terminal = { id: TerminalId, session_id: SessionId, title: string, shell: string, status: TerminalStatus, exit_code?: number, created_ms: number, };
+export type Terminal = { id: TerminalId, session_id: SessionId, title: string, shell: string, 
+/**
+ * The host it is on, by its name in this PC's SSH settings; absent is this PC.
+ */
+host?: string, status: TerminalStatus, exit_code?: number, created_ms: number, };

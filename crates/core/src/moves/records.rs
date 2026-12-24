@@ -59,6 +59,8 @@ pub struct TerminalRecord {
     pub session_id: SessionId,
     pub title: String,
     pub created_ms: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
 }
 
 /// Records that no other session here lays claim to, which only `clash` can say.
@@ -108,6 +110,7 @@ pub fn read(db: &Connection, id: &SessionId) -> anyhow::Result<Records> {
             session_id: terminal.session_id,
             title: terminal.title,
             created_ms: terminal.created_ms,
+            host: terminal.host,
         })
         .collect();
     Ok(Records {
@@ -237,6 +240,7 @@ pub fn write(
                     session_id: terminal.session_id.clone(),
                     title: terminal.title.clone(),
                     shell: shell.clone(),
+                    host: terminal.host.clone(),
                     status: TerminalStatus::Exited,
                     exit_code: None,
                     created_ms: terminal.created_ms,

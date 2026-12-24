@@ -174,7 +174,10 @@ export interface AppState {
   markRead(threadId: string): void;
   selectSession(sessionId: string): void;
   selectProject(projectId: string): void;
-  openTerminal(sessionId: string): Promise<void>;
+  /** On an SSH host when one is named, which has a tab from the start. */
+  openTerminal(sessionId: string, host?: string): Promise<void>;
+  /** The host of a tab that is still on the way to it. */
+  hostOnTheWay(id: string): string | undefined;
   openDiff(sessionId: string, path: string): void;
   /** Opens an agent's work as a tab; `itemId` is the item it has in the chat that started it. */
   openAgent(threadId: string, itemId: string, name: string): void;
@@ -373,6 +376,8 @@ export function createAppState(
   const threads = createThreads();
   const tabMemory = createTabMemory();
   const [terminals, setTerminals] = createSignal<Record<string, Terminal[]>>({});
+  const [onTheWay, setOnTheWay] = createSignal<{ id: string; sessionId: string; host: string }[]>([]);
+  let hostsAsked = 0;
   const terminalsOf = (sessionId: string) => terminals()[sessionId] ?? [];
   const journal = { projects: createJournal(), sessions: createJournal(), threads: createJournal() };
   const [lists, setLists] = createSignal<Loading>({ state: "loading" });
@@ -652,8 +657,10 @@ export function createAppState(
     });
   }
 
-  const tabsOf = (sessionId: string) =>
-    orderTabs(sessionId, threads.list(sessionId), terminalsOf(sessionId), tabMemory.entry(sessionId));
+  const tabsOf = (sessionId: string): TabRef[] => [
+    ...orderTabs(sessionId, threads.list(sessionId), terminalsOf(sessionId), tabMemory.entry(sessionId)),
+    ...onTheWay().filter((one) => one.sessionId === sessionId).map(({ id }): TabRef => ({ kind: "host", id })),
+  ];
   const frontOf = (sessionId: string): TabRef | undefined => {
     const tabs = tabsOf(sessionId);
     const wanted = tabMemory.entry(sessionId)?.front;
@@ -676,6 +683,7 @@ export function createAppState(
     if (tab.kind === "terminal") return findTerminal(tab.id)?.session_id;
     if (tab.kind === "page") return tabMemory.page(tab.id)?.sessionId;
     if (tab.kind === "simulator") return tab.id;
+    if (tab.kind === "host") return onTheWay().find((one) => one.id === tab.id)?.sessionId;
     if (tab.kind === "agent") return threads.find(tab.thread)?.session_id;
     return selectedSessionId();
   };
@@ -685,6 +693,34 @@ export function createAppState(
       if (hit !== undefined) return hit;
     }
     return undefined;
+  }
+
+  async function openOnHost(sessionId: string, host: string) {
+    const tab: TabRef = { kind: "host", id: `${++hostsAsked}` };
+    /** False when the owner closed the tab meanwhile. */
+    const arrive = (terminal?: Terminal) =>
+      batch(() => {
+        const tabs = tabsOf(sessionId);
+        if (!tabs.some((t) => sameTab(t, tab))) return false;
+        const front = frontOf(sessionId);
+        if (terminal !== undefined) upsertTerminal(terminal);
+        if (sameTab(front, tab))
+          tabMemory.setFront(sessionId, terminal === undefined ? nextFront(tabs, tab, front) : { kind: "terminal", id: terminal.id });
+        setOnTheWay((all) => all.filter((one) => one.id !== tab.id));
+        return true;
+      });
+    batch(() => {
+      setOnTheWay((all) => [...all, { id: tab.id, sessionId, host }]);
+      tabMemory.show(sessionId, tab);
+    });
+    try {
+      const terminal = await conn.request("terminal.create", { session_id: sessionId, host });
+      if (arrive(terminal)) return;
+      dropTerminal(terminal.id);
+      conn.request("terminal.close", { terminal_id: terminal.id }).catch(() => {});
+    } catch (error) {
+      if (arrive()) throw error;
+    }
   }
 
   type Fields = Record<string, unknown>;
@@ -1435,12 +1471,15 @@ export function createAppState(
       });
     },
 
-    async openTerminal(sessionId) {
+    async openTerminal(sessionId, host) {
       if (standInSessions.has(sessionId)) return;
+      if (host !== undefined) return openOnHost(sessionId, host);
       const terminal = await conn.request("terminal.create", { session_id: sessionId });
       upsertTerminal(terminal);
       tabMemory.show(sessionId, { kind: "terminal", id: terminal.id });
     },
+
+    hostOnTheWay: (id) => onTheWay().find((one) => one.id === id)?.host,
 
     openDiff(sessionId, path) {
       tabMemory.show(sessionId, { kind: "diff", path });
@@ -1514,6 +1553,7 @@ export function createAppState(
       tabMemory.hide(sessionId, tab, next, before);
       // Closing a chat's tab only stops this window following its events, and closing a terminal
       // that is already gone changes nothing, so a failure leaves nothing for the owner to act on.
+      if (tab.kind === "host") setOnTheWay((all) => all.filter((one) => one.id !== tab.id));
       // An agent of the chat left in front still follows them, and stops that itself as it goes.
       const followed = next?.kind === "agent" && tab.kind === "chat" && next.thread === tab.id;
       if (tab.kind === "chat" && !followed) conn.request("thread.close", { thread_id: tab.id }).catch(() => {});

@@ -1,0 +1,16 @@
+{
+  "method": "terminal.create",
+  "params": {
+    "session_id": "s1",
+    "host": "vps"
+  },
+  "result": {
+    "id": "m2",
+    "session_id": "s1",
+    "title": "vps",
+    "shell": "ssh.exe",
+    "host": "vps",
+    "status": "running",
+    "created_ms": 1766200000000
+  }
+}
