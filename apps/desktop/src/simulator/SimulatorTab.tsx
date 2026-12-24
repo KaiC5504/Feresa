@@ -1,14 +1,15 @@
 import { createEffect, createSignal, For, on, onCleanup, onMount, Show } from "solid-js";
 import type { Browsing } from "../browser/browsing";
-import { createHolds, SendCard } from "../browser/Cards";
+import { createHolds, SendCard, WorkCard } from "../browser/Cards";
 import { shownWhen } from "../browser/site";
 import type { Attempt } from "../flows/Notice";
 import { Button } from "../ui/Button";
 import { Icon, type IconName } from "../ui/Icon";
 import { Skeleton } from "../ui/Skeleton";
 import { StatusMark } from "../ui/StatusMark";
+import { createButtons } from "./buttons";
+import type { ClaudeSimulators } from "./claude";
 import { isFeresas, usageOf } from "./keys";
-import { createScreen } from "./screen";
 import type { SimulatorOrder, SimulatorStep } from "./shell";
 import type { Simulators, UsedSimulator } from "./simulators";
 import { createFinger, placeOn } from "./touch";
@@ -21,18 +22,9 @@ const STEPS: Record<SimulatorStep, string> = {
 };
 const PHONE = 1320 / 2868;
 const PAD = 3 / 4;
-const HOME = 0;
-const LOCK = 1;
-const PRESS_MS = 60;
-/** iOS takes a second press this soon after the first as the way to the app switcher. */
-const TWICE_MS = 120;
-const UPRIGHT = 1;
-const TURNED_LEFT = 3;
 const CARD_PICTURE_W = 300;
 const SAVED_MS = 5_000;
 const LINE_PX = 40;
-
-const later = (ms: number) => new Promise((done) => setTimeout(done, ms));
 
 /** How round a screen's corners are, as a part of its width; a phone with a Home button has none. */
 const roundOf = (aspect: number) => (aspect < 0.5 ? 0.125 : aspect < 0.6 ? 0 : 0.025);
@@ -43,6 +35,7 @@ type Props = {
   project?: string;
   simulators: Simulators;
   browsing: Browsing;
+  claude?: ClaudeSimulators;
   attempt: Attempt;
 };
 
@@ -174,6 +167,7 @@ function Phone(props: Props & { one: UsedSimulator; onAnother(): void }) {
   // One that is gone says so itself.
   const send = (order: SimulatorOrder) => void shell.order(udid, order).catch(() => {});
   const finger = createFinger(send);
+  const buttons = createButtons(send);
   const pressed = new Set<number>();
   function letGo() {
     finger.lift();
@@ -182,22 +176,18 @@ function Phone(props: Props & { one: UsedSimulator; onAnother(): void }) {
   }
 
   onMount(() => {
-    const screen = createScreen(canvas, { first: () => setDrawn(true), lost: () => void shell.show(udid) });
     let size: { width: number; height: number } | undefined;
-    onCleanup(
-      shell.onPart((part) => {
-        if (part.udid !== udid) return;
-        if (part.kind === "size") {
-          size = JSON.parse(new TextDecoder().decode(part.data)) as { width: number; height: number };
-          setAspect(size.width / size.height);
-        } else screen.take(part);
-      }),
-    );
-    void props.attempt("The simulator did not start.", () => shell.show(udid));
+    const screen = props.simulators.view(udid, canvas, {
+      first: () => setDrawn(true),
+      size(now) {
+        size = now;
+        setAspect(size.width / size.height);
+      },
+    });
+    void props.attempt("The simulator did not start.", screen.show);
     pictureOf = () => screen.picture(turned());
     onCleanup(() => {
       letGo();
-      void shell.rest(udid);
       const picture = screen.picture(turned(), CARD_PICTURE_W);
       if (picture !== undefined) props.simulators.seen(udid, { picture, size });
       screen.close();
@@ -205,21 +195,6 @@ function Phone(props: Props & { one: UsedSimulator; onAnother(): void }) {
   });
   let pictureOf: () => string | undefined = () => undefined;
   createEffect(on(running, (now) => now && phone.focus({ preventScroll: true })));
-
-  async function press(button: number) {
-    send({ do: "button", button, down: true });
-    await later(PRESS_MS);
-    send({ do: "button", button, down: false });
-  }
-  async function openSwitcher() {
-    await press(HOME);
-    await later(TWICE_MS);
-    await press(HOME);
-  }
-  function turn() {
-    props.simulators.turn(udid);
-    send({ do: "turn", to: turned() ? TURNED_LEFT : UPRIGHT });
-  }
 
   let savedGoes: number | undefined;
   onCleanup(() => clearTimeout(savedGoes));
@@ -298,10 +273,10 @@ function Phone(props: Props & { one: UsedSimulator; onAnother(): void }) {
         <div class="sim-rail" role="toolbar" aria-label="Simulator" aria-orientation="vertical">
           <Tool icon={pad ? "tablet" : "phone"} label="Another simulator" onClick={props.onAnother} />
           <hr />
-          <Tool icon="home" label="Home" disabled={!running()} onClick={() => void press(HOME)} />
-          <Tool icon="switcher" label="App switcher" disabled={!running()} onClick={() => void openSwitcher()} />
-          <Tool icon="turn" label="Turn" disabled={!running()} onClick={turn} />
-          <Tool icon="lock" label="Lock" disabled={!running()} onClick={() => void press(LOCK)} />
+          <Tool icon="home" label="Home" disabled={!running()} onClick={() => void buttons.home()} />
+          <Tool icon="switcher" label="App switcher" disabled={!running()} onClick={() => void buttons.switcher()} />
+          <Tool icon="turn" label="Turn" disabled={!running()} onClick={() => props.simulators.turn(udid)} />
+          <Tool icon="lock" label="Lock" disabled={!running()} onClick={() => void buttons.lock()} />
           <hr />
           <Tool icon="photo" label="Save a picture" disabled={!running() || saving()} onClick={() => void save()} />
           <Tool icon="send" label="Send picture to chat" disabled={!running()} onClick={sendPicture} />
@@ -310,7 +285,7 @@ function Phone(props: Props & { one: UsedSimulator; onAnother(): void }) {
         </div>
       </div>
       <div class="page-notes" ref={notes}>
-        <Notes column={() => notes} thing={() => props.browsing.sending.thing(key)} page={key} browsing={props.browsing} saved={saved()} />
+        <Notes column={() => notes} thing={() => props.browsing.sending.thing(key)} page={key} browsing={props.browsing} saved={saved()} claude={props.claude} at={props.claude?.atWork(props.sessionId)} />
       </div>
     </div>
   );
@@ -322,10 +297,15 @@ function Notes(props: {
   page: string;
   browsing: Browsing;
   saved?: string;
+  claude?: ClaudeSimulators;
+  at?: ReturnType<ClaudeSimulators["atWork"]>;
 }) {
   const hold = createHolds(() => props.column());
   return (
     <>
+      <Show when={props.at}>
+        {(at) => <WorkCard label="Claude on this simulator" work={at().work} command={at().command} hold={hold} claude={props.claude!} />}
+      </Show>
       <Show when={props.thing()} keyed>
         {(thing) => <SendCard thing={thing} page={props.page} hold={hold} browsing={props.browsing} />}
       </Show>

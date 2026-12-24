@@ -5,7 +5,7 @@
 // stdout: a line "\0feresa", then messages of a big-endian u32 length, a kind byte and its body, which the length
 //   covers: 's' the screen's size as JSON, 'c' an avcC record, 'k' a key frame, 'd' any other frame (both AVCC).
 // stdin: one JSON object a line, see `obey`. The program ends with it, or once nothing has come for a while.
-// Exit code 3: the owner asked to shut the simulator down.
+// Exit code 3: the owner asked to shut the simulator down; 4: it is to be left running.
 //
 // It uses CoreSimulator and SimulatorKit, which are private to Xcode: there is no public way to a simulator's
 // live screen without Simulator.app, which would show on the Mac's own.
@@ -51,7 +51,7 @@ enum { kDown = 1, kUp = 2 };
 // NSEventType's numbers, which SimulatorKit reads.
 enum { kTouchDown = 1, kTouchUp = 2, kTouchMoved = 6 };
 
-enum { kShutDown = 3 };
+enum { kShutDown = 3, kKeep = 4 };
 /// CoreSimulator's number for a running simulator.
 enum { kBooted = 3 };
 
@@ -236,6 +236,8 @@ static void obey(NSDictionary *order) {
     frameChanged();
   } else if ([what isEqual:@"shut"]) {
     exit(kShutDown);
+  } else if ([what isEqual:@"keep"]) {
+    exit(kKeep);
   }
 }
 

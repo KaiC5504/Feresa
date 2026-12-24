@@ -3,7 +3,7 @@
 //! three tools for draft issues, one that proposes issues to work on together, one that proposes a
 //! skill on a PC with a skill lock, one that reads a paired iPhone's log, one that finishes the
 //! session, one that sets the steps of its work, two for the programs the session started, one that
-//! moves it to another device, six for the window's web pages and one that reads a longer guide.
+//! moves it to another device, six for the window's web pages, three for its iOS simulator and one that reads a longer guide.
 //! Each call to the core reads `core.json` and opens a connection of its own, so the server outlives
 //! a core restart. Stdout carries nothing but JSON-RPC.
 
@@ -23,8 +23,8 @@ use feresa_protocol::{
     MoveRunning, PROTOCOL_VERSION, PageAnswer, PhoneLogRead, PhoneStatusGet, ProgramId,
     ProgramStop, ProgramStopParams, ProgramsList, ProgramsListParams, RunningKind, RunningThing,
     ServerFrame, SessionFinish, SessionFinishParams, SessionMove, SessionMoveCheck,
-    SessionMoveCheckParams, SessionMoveParams, SkillPropose, SkillProposeParams, ThreadGet,
-    ThreadGetParams, ThreadId, draft_result_text, skill_result_text,
+    SessionMoveCheckParams, SessionMoveParams, SimulatorUse, SimulatorUseParams, SkillPropose,
+    SkillProposeParams, ThreadGet, ThreadGetParams, ThreadId, draft_result_text, skill_result_text,
 };
 use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
@@ -185,9 +185,13 @@ impl Server {
         })
     }
 
-    /// `None` for a tool that is not one of the browser's.
+    /// `None` for a tool that is not one of the browser's or the simulator's.
     fn browse(&self, name: &str, arguments: &Value) -> Option<Result<PageAnswer, String>> {
+        let simulator = name.starts_with("simulator_");
         let task = match name {
+            "simulator_open" => "open",
+            "simulator_look" => "look",
+            "simulator_act" => "act",
             "browser_open" => "open",
             "browser_read" => "read",
             "browser_act" => "act",
@@ -200,12 +204,16 @@ impl Server {
         if let Some(arguments) = arguments.as_object_mut() {
             arguments.insert("tool".into(), task.into());
         }
-        Some(parse(name, arguments).and_then(|task| {
-            self.call::<BrowserUse>(BrowserUseParams {
-                thread_id: self.thread_id.clone(),
-                task,
-            })
-        }))
+        let thread_id = self.thread_id.clone();
+        if simulator {
+            return Some(parse(name, arguments).and_then(|task| {
+                self.call::<SimulatorUse>(SimulatorUseParams { thread_id, task })
+            }));
+        }
+        Some(
+            parse(name, arguments)
+                .and_then(|task| self.call::<BrowserUse>(BrowserUseParams { thread_id, task })),
+        )
     }
 
     fn draft(&self, arguments: Value) -> Result<String, String> {
@@ -913,6 +921,40 @@ fn tools(has_phone: bool) -> Value {
             },
         },
         paged("browser_log", "A page's console messages and network requests."),
+        {
+            "name": "simulator_open",
+            "description": "Start or take up an iOS simulator on the owner's Mac, shown in this session's simulator tab; nothing shows on the Mac. Without a name it takes the one in the tab or the project's own. Waits until it takes input, and answers with its udid (for simctl over ssh, to install or launch an app) and a picture.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "simulator": {"type": "string", "description": "A simulator's name or udid."},
+                },
+                "additionalProperties": false,
+            },
+        },
+        {
+            "name": "simulator_look",
+            "description": "See the simulator's screen as a picture.",
+            "inputSchema": {"type": "object", "properties": {}, "additionalProperties": false},
+        },
+        {
+            "name": "simulator_act",
+            "description": "Do one thing in the simulator. Answers with a picture of the screen once it is still.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": {"type": "string", "enum": ["tap", "swipe", "type", "press", "turn"]},
+                    "at": {"type": "string", "description": "tap, swipe: x,y in the last picture."},
+                    "to": {"type": "string", "description": "swipe: where it ends, x,y. The same place as at is a long press."},
+                    "text": {
+                        "type": "string",
+                        "description": "type: goes into the field that has the cursor. press: home, lock, switcher, enter, backspace, tab, escape, up, down, left or right.",
+                    },
+                },
+                "required": ["action"],
+                "additionalProperties": false,
+            },
+        },
         {
             "name": "guide",
             "description": "How to do longer work with Feresa's tools well. browser: using, testing and showing pages. issues: writing GitHub issues. finish: ending the session and cleaning up. devices: running heavy commands on another of the owner's devices. Read devices before the first command there, and the others once before work of several steps, not for a single one.",

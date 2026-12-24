@@ -173,7 +173,8 @@ export interface AppState {
   selectProject(projectId: string): void;
   openTerminal(sessionId: string): Promise<void>;
   openDiff(sessionId: string, path: string): void;
-  openSimulator(sessionId: string): void;
+  /** `behind` leaves the front as it is. */
+  openSimulator(sessionId: string, opts?: { behind?: boolean }): void;
   /** Whether a session that is not archived has a Simulator tab. */
   hasSimulator(sessionId: string): boolean;
   selectTab(tab: TabRef): void;
@@ -1377,8 +1378,10 @@ export function createAppState(
       tabMemory.show(sessionId, { kind: "diff", path });
     },
 
-    openSimulator(sessionId) {
-      if (!standInSessions.has(sessionId)) tabMemory.show(sessionId, { kind: "simulator", id: sessionId });
+    openSimulator(sessionId, { behind = false } = {}) {
+      if (standInSessions.has(sessionId)) return;
+      if (behind) tabMemory.addSimulator(sessionId);
+      else tabMemory.show(sessionId, { kind: "simulator", id: sessionId });
     },
 
     hasSimulator: (sessionId) =>

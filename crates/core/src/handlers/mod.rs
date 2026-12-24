@@ -38,13 +38,13 @@ use feresa_protocol::{
     ProjectStartSettings, ProjectUntracked, ProjectUpdate, QuestionAnswer, QueueEdit, QueueHold,
     QueueMove, QueueRemove, RpcError, SessionCreate, SessionDelete, SessionDeleteCheck,
     SessionFinish, SessionList, SessionMadeSizes, SessionMove, SessionMoveCancel, SessionMoveCheck,
-    SessionReorder, SessionTake, SessionUpdate, SkillApprove, SkillFileGet, SkillGet, SkillPropose,
-    SkillReject, SkillReviewAgain, TerminalClose, TerminalCreate, TerminalDetach, TerminalInput,
-    TerminalList, TerminalResize, ThreadClose, ThreadContext, ThreadCreate, ThreadGet, ThreadItems,
-    ThreadList, ThreadMarkRead, ThreadOpen, ThreadPrewarm, ThreadRemoteControl, ThreadRename,
-    ThreadRetry, ThreadSend, ThreadSendNow, ThreadSetMode, ThreadSetModel, ThreadStop,
-    ThreadStopTask, WorkThroughClear, WorkThroughIssues, WorkThroughList, WorkThroughStart,
-    WorkThroughStop,
+    SessionReorder, SessionTake, SessionUpdate, SimulatorUse, SkillApprove, SkillFileGet, SkillGet,
+    SkillPropose, SkillReject, SkillReviewAgain, TerminalClose, TerminalCreate, TerminalDetach,
+    TerminalInput, TerminalList, TerminalResize, ThreadClose, ThreadContext, ThreadCreate,
+    ThreadGet, ThreadItems, ThreadList, ThreadMarkRead, ThreadOpen, ThreadPrewarm,
+    ThreadRemoteControl, ThreadRename, ThreadRetry, ThreadSend, ThreadSendNow, ThreadSetMode,
+    ThreadSetModel, ThreadStop, ThreadStopTask, WorkThroughClear, WorkThroughIssues,
+    WorkThroughList, WorkThroughStart, WorkThroughStop,
 };
 
 use crate::router::{Router, bad_request};
@@ -180,6 +180,7 @@ pub(crate) fn register(router: &mut Router) {
     router.on::<BrowserServe, _, _>(browser::serve);
     router.on::<BrowserUse, _, _>(browser::run);
     router.on::<BrowserAnswer, _, _>(browser::answer);
+    router.on::<SimulatorUse, _, _>(browser::run_simulator);
     router.on::<PhoneStatusGet, _, _>(phone::status);
     router.on::<PhonePairStart, _, _>(phone::pair_start);
     router.on::<PhonePairStop, _, _>(phone::pair_stop);

@@ -48,6 +48,8 @@ jobs:
           node tools/ci/setup.mjs rust
       - name: Rust tests, over and over
         shell: cmd
+        env:
+          FERESA_TEST_WINDOWS: 1
         run: node tools/ci/sources.mjs restore && node tools/ci/nightly.mjs ${{ matrix.rust-shards }} 12
 
   report:

@@ -1,11 +1,14 @@
-//! Claude's use of the window's web pages: each task goes to the window that has the browser, and its
-//! answer back to the chat's MCP server that waits for it.
+//! Claude's use of the window's web pages and of its iOS simulator: each task goes to the window that
+//! has them, and its answer back to the chat's MCP server that waits for it.
 
 use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use feresa_protocol::{BrowserAsked, BrowserUseParams, OnBrowserAsked, PageAnswer, RpcError};
+use feresa_protocol::{
+    BrowserAsked, BrowserUseParams, MacCommands, OnBrowserAsked, OnMacCommands, OnSimulatorAsked,
+    PageAnswer, RpcError, SessionId, SimulatorAsked, SimulatorUseParams, ThreadId,
+};
 use tokio::sync::oneshot;
 
 use crate::Core;
@@ -14,9 +17,12 @@ use crate::router::{internal, not_found, unavailable};
 use crate::store::threads;
 
 const NO_WINDOW: &str = "Feresa's window is closed, and its browser with it.";
+const NO_WINDOW_SIMULATOR: &str = "Feresa's window is closed, and its simulator tab with it.";
 const WINDOW_LEFT: &str =
     "Feresa's window closed before it answered. Read the page before going on.";
-/// The window gives up on a page earlier than this.
+const WINDOW_LEFT_SIMULATOR: &str =
+    "Feresa's window closed before it answered. Look at the simulator before going on.";
+/// The window gives up earlier than this.
 const WINDOW_ANSWERS_WITHIN: Duration = Duration::from_secs(50);
 
 #[derive(Default)]
@@ -29,6 +35,7 @@ struct State {
     windows: Vec<Conn>,
     next_id: u64,
     waiting: HashMap<u64, (ConnId, oneshot::Sender<PageAnswer>)>,
+    mac: MacCommands,
 }
 
 impl BrowserUse {
@@ -43,7 +50,20 @@ impl BrowserUse {
     pub(crate) fn serve(&self, window: Conn) {
         let mut state = self.state();
         state.windows.retain(|known| known.id() != window.id());
+        // Also when there are none: it may know of some that ended while it was away.
+        window.send::<OnMacCommands>(&state.mac);
         state.windows.push(window);
+    }
+
+    pub(crate) fn tell_mac(&self, now: MacCommands) {
+        let mut state = self.state();
+        if state.mac == now {
+            return;
+        }
+        if let Some(window) = state.windows.last() {
+            window.send::<OnMacCommands>(&now);
+        }
+        state.mac = now;
     }
 
     /// Whoever waits for this connection hears that it is gone.
@@ -66,6 +86,53 @@ impl BrowserUse {
 
 pub(crate) async fn run(core: &Core, params: BrowserUseParams) -> Result<PageAnswer, RpcError> {
     let BrowserUseParams { thread_id, task } = params;
+    let words = [NO_WINDOW, WINDOW_LEFT, "The page did not answer in time."];
+    ask(
+        core,
+        thread_id,
+        words,
+        |window, id, thread_id, session_id| {
+            window.send::<OnBrowserAsked>(&BrowserAsked {
+                id,
+                thread_id,
+                session_id,
+                task,
+            });
+        },
+    )
+    .await
+}
+
+pub(crate) async fn run_simulator(
+    core: &Core,
+    params: SimulatorUseParams,
+) -> Result<PageAnswer, RpcError> {
+    let SimulatorUseParams { thread_id, task } = params;
+    let late = "The simulator did not answer in time.";
+    let words = [NO_WINDOW_SIMULATOR, WINDOW_LEFT_SIMULATOR, late];
+    ask(
+        core,
+        thread_id,
+        words,
+        |window, id, thread_id, session_id| {
+            window.send::<OnSimulatorAsked>(&SimulatorAsked {
+                id,
+                thread_id,
+                session_id,
+                task,
+            });
+        },
+    )
+    .await
+}
+
+/// `words` are for no window, one that left and one that is late.
+async fn ask(
+    core: &Core,
+    thread_id: ThreadId,
+    [none, left, late]: [&'static str; 3],
+    send: impl FnOnce(&Conn, u64, ThreadId, SessionId),
+) -> Result<PageAnswer, RpcError> {
     let of = thread_id.clone();
     let thread = core
         .store
@@ -76,26 +143,21 @@ pub(crate) async fn run(core: &Core, params: BrowserUseParams) -> Result<PageAns
     let (id, answered) = {
         let mut state = core.browser.state();
         let Some(window) = state.windows.last().cloned() else {
-            return Err(unavailable(NO_WINDOW));
+            return Err(unavailable(none));
         };
         state.next_id += 1;
         let id = state.next_id;
         let (waits, answered) = oneshot::channel();
         state.waiting.insert(id, (window.id(), waits));
-        window.send::<OnBrowserAsked>(&BrowserAsked {
-            id,
-            thread_id,
-            session_id: thread.session_id,
-            task,
-        });
+        send(&window, id, thread_id, thread.session_id);
         (id, answered)
     };
     match tokio::time::timeout(WINDOW_ANSWERS_WITHIN, answered).await {
         Ok(Ok(answer)) => Ok(answer),
-        Ok(Err(_)) => Err(unavailable(WINDOW_LEFT)),
+        Ok(Err(_)) => Err(unavailable(left)),
         Err(_) => {
             core.browser.state().waiting.remove(&id);
-            Err(unavailable("The page did not answer in time."))
+            Err(unavailable(late))
         }
     }
 }

@@ -17,6 +17,22 @@ export function usageOf(code: string): number | undefined {
   return USAGES[code];
 }
 
+const SHIFTED = "~!@#$%^&*()_+{}|:\"<>?";
+const PLAIN = "`1234567890-=[]\\;',./";
+const NAMED: Record<string, string> = {
+  "`": "Backquote", "-": "Minus", "=": "Equal", "[": "BracketLeft", "]": "BracketRight", "\\": "Backslash", ";": "Semicolon",
+  "'": "Quote", ",": "Comma", ".": "Period", "/": "Slash", " ": "Space", "\n": "Enter", "\t": "Tab",
+};
+
+/** The key of a US keyboard that types this character; none for one that is on no key. */
+export function keyOf(character: string): { usage: number; shift: boolean } | undefined {
+  const at = SHIFTED.indexOf(character);
+  const plain = at < 0 ? character.toLowerCase() : PLAIN[at]!;
+  const code = /^[a-z]$/.test(plain) ? `Key${plain.toUpperCase()}` : /^\d$/.test(plain) ? `Digit${plain}` : NAMED[plain];
+  const usage = code === undefined ? undefined : usageOf(code);
+  return usage === undefined ? undefined : { usage, shift: at >= 0 || /^[A-Z]$/.test(character) };
+}
+
 const FERESA_KEYS = ["Tab", "KeyB", "KeyT", "KeyW", "KeyN", "Backquote"];
 
 /** Whether Feresa keeps this key for itself, as it does over a web page. */

@@ -1480,9 +1480,7 @@ async fn a_resumed_claude_answers_the_messages_behind_its_turn() {
     let (lab, running, mut client) = Lab::fake().await;
     client.send(&lab.thread, "count to 500 slowly").await;
     client
-        .chat_until(&lab.thread, "the turn runs", |chat| {
-            chat.thread.status == ThreadStatus::Running && chat.thread.agent_session_id.is_some()
-        })
+        .chat_until(&lab.thread, "the turn runs", counting)
         .await;
     client.send(&lab.thread, "And then this").await;
     client.send(&lab.thread, "And this").await;
@@ -2031,14 +2029,21 @@ async fn running_lists_turns_questions_and_background_work() {
 const BREAK_CHATS: &str = "UPDATE thread_state SET meta_json = 'x' || meta_json";
 const MEND_CHATS: &str = "UPDATE thread_state SET meta_json = substr(meta_json, 2)";
 
+/// The fake's slow count is under way. It asks to run a command within a second, which a slow
+/// machine may only see once it has.
+fn counting(chat: &ThreadSnapshot) -> bool {
+    matches!(
+        chat.thread.status,
+        ThreadStatus::Running | ThreadStatus::NeedsApproval
+    ) && chat.thread.agent_session_id.is_some()
+}
+
 /// A session with an agent at work and a shell, locked, whose core has handed both over.
 async fn left_running() -> Lab {
     let (lab, running, mut client) = Lab::fake().await;
     client.send(&lab.thread, "count to 500 slowly").await;
     client
-        .chat_until(&lab.thread, "the count starts", |chat| {
-            chat.thread.status == ThreadStatus::Running && chat.thread.agent_session_id.is_some()
-        })
+        .chat_until(&lab.thread, "the count starts", counting)
         .await;
     client.terminal(&lab.session).await;
     lab.put(&running, moving()).await;
@@ -2052,9 +2057,7 @@ async fn freeze_gives_up_on_a_chat_that_does_not_load() {
     let (lab, running, mut client) = Lab::fake().await;
     client.send(&lab.thread, "count to 500 slowly").await;
     client
-        .chat_until(&lab.thread, "the count starts", |chat| {
-            chat.thread.status == ThreadStatus::Running && chat.thread.agent_session_id.is_some()
-        })
+        .chat_until(&lab.thread, "the count starts", counting)
         .await;
     lab.put(&running, moving()).await;
     running.stop(Stop::Handover).await;
