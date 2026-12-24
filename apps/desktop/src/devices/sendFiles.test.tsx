@@ -1,0 +1,229 @@
+import { cleanup, fireEvent, render, waitFor, within } from "@solidjs/testing-library";
+import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { App } from "../App";
+import { settle, stubLayout } from "../chat/testing";
+import { ConnectionContext, RpcFailure } from "../client/connection";
+import { createFakeConnection } from "../client/fake";
+import { createFakeDisk } from "../dev/fakeDisk";
+import { fixtures } from "../dev/fixtures";
+import type { Devices } from "../protocol/Devices";
+import type { FilesSentState } from "../protocol/FilesSentState";
+import type { LocalFiles } from "../protocol/LocalFiles";
+import { called, LAPTOP } from "./testing";
+
+beforeAll(stubLayout);
+beforeEach(() => {
+  localStorage.clear();
+  localStorage.setItem("feresa.panel", "hidden");
+});
+afterEach(cleanup);
+
+const LOCAL: Record<string, LocalFiles> = {
+  feresa: {
+    files: [
+      { path: ".env", bytes: 1024, state: "newer", there: "old" },
+      { path: "local/settings.json", bytes: 2048, state: "both", there: "theirs" },
+      { path: "notes.md", bytes: 3072, state: "new" },
+    ],
+    folders: ["node_modules", "target"],
+    left_out: ["app.key (a key or certificate)"],
+  },
+  canvasalert: { files: [], folders: [], left_out: [], problem: "Laptop does not have this project." },
+};
+
+const laptop = (more: object = {}): Devices => ({
+  name: "PC",
+  kind: "desktop",
+  linked: true,
+  addresses: [],
+  devices: [{ id: LAPTOP, name: "Laptop", kind: "laptop", online: true, ...more }],
+});
+
+async function openPage(devices = laptop(), localFiles = LOCAL) {
+  const conn = createFakeConnection({ ...structuredClone(fixtures), devices, localFiles });
+  const disk = createFakeDisk();
+  const view = render(() => (
+    <ConnectionContext.Provider value={conn}>
+      <App disk={disk} />
+    </ConnectionContext.Provider>
+  ));
+  await settle();
+  await settle();
+  fireEvent.click(view.getByRole("button", { name: "Devices" }));
+  await settle();
+  const press = async (name: string | RegExp) => {
+    fireEvent.click(within(view.getByRole("region", { name: "Devices" })).getByRole("button", { name }));
+    await settle();
+    await settle();
+  };
+  const says = async (state: FilesSentState) => {
+    conn.emit("devices.changed", laptop({ files: { count: 3, to: "Feresa", state } }));
+    await settle();
+    return document.querySelector(".device-files")!.textContent;
+  };
+  const sent = () => called(conn, "device.send_files").map((call) => call.params);
+  return { conn, view, press, says, sent };
+}
+
+const rows = () => [...document.querySelectorAll(".send-row")].map((row) => row.textContent);
+
+describe("sending files to a device", () => {
+  it("each_project_says_what_it_has_that_the_device_lacks", async () => {
+    const { press } = await openPage();
+    expect(rows()).toEqual([]);
+    await press("Send files to Laptop");
+    expect(rows()[0]).toBe("Feresa2 files, 4 KB · 1 changed on bothSend");
+    expect(rows()).toContain("CanvasAlertLaptop does not have this project.");
+    expect(rows().at(-1)).toBe("Anything else on this PC, to any folder thereOther files…");
+    await press("Close the files for Laptop");
+    expect(rows()).toEqual([]);
+  });
+
+  it("what_is_newer_here_goes_along_unasked", async () => {
+    const { press, sent } = await openPage();
+    await press("Send files to Laptop");
+    await press("Send Feresa's files");
+    const files = [{ path: ".env", replaces: "old" }, { path: "notes.md" }];
+    expect(sent()).toEqual([{ device_id: LAPTOP, to: { type: "project", project_id: "feresa" }, files }]);
+  });
+
+  it("only_a_file_the_owner_ticks_may_replace_a_changed_one", async () => {
+    const { view, press, sent } = await openPage();
+    await press("Send files to Laptop");
+    await press(/^Feresa/);
+    const file = () => view.getByRole("checkbox", { name: /settings\.json/ });
+    expect(file().getAttribute("aria-checked")).toBe("false");
+    expect(file().textContent).toContain("Changed on both");
+    fireEvent.click(file());
+    expect(file().textContent).toContain("Replaces the one there");
+    fireEvent.click(view.getByRole("checkbox", { name: /notes\.md/ }));
+    expect(document.querySelector(".send-files")!.textContent).toContain(
+      "node_modules and target stay here.Never sent: app.key (a key or certificate).",
+    );
+    await press("Send Feresa's files");
+    expect(sent()[0]).toMatchObject({
+      files: [
+        { path: ".env", replaces: "old" },
+        { path: "local/settings.json", replaces: "theirs" },
+      ],
+    });
+  });
+
+  it("a_file_the_owner_unticked_stays_unticked_after_a_batch", async () => {
+    const { view, press, says, sent } = await openPage();
+    await press("Send files to Laptop");
+    await press(/^Feresa/);
+    fireEvent.click(view.getByRole("checkbox", { name: /notes\.md/ }));
+    await press("Send Feresa's files");
+    await says({ type: "stopped" });
+    await says({ type: "done", ended_ms: 0, placed: 1, notes: [] });
+    await settle();
+    await press("Send Feresa's files");
+    expect(sent().map((it) => (it as { files: unknown }).files)).toEqual([[{ path: ".env", replaces: "old" }], [{ path: ".env", replaces: "old" }]]);
+  });
+
+  it("agreeing_to_replace_one_version_says_nothing_of_the_next", async () => {
+    const theirs = structuredClone(LOCAL);
+    const { view, press, says } = await openPage(laptop(), theirs);
+    await press("Send files to Laptop");
+    await press(/^Feresa/);
+    const box = () => view.getByRole("checkbox", { name: /settings\.json/ }).getAttribute("aria-checked");
+    fireEvent.click(view.getByRole("checkbox", { name: /settings\.json/ }));
+    expect(box()).toBe("true");
+    theirs.feresa!.files[1]!.there = "changed again";
+    await says({ type: "done", ended_ms: 0, placed: 1, notes: [] });
+    await settle();
+    expect(box()).toBe("false");
+  });
+
+  it("a_project_with_only_a_key_says_the_key_stays", async () => {
+    const key = { files: [], folders: ["target"], left_out: ["app.key (a key or certificate)"] };
+    const { press } = await openPage(laptop(), { ...LOCAL, canvasalert: key });
+    await press("Send files to Laptop");
+    expect(rows()).toContain("CanvasAlertNothing to send. Never sent: app.key (a key or certificate).");
+  });
+
+  it("the_picker_stays_shut_once_the_owner_has_left", async () => {
+    const { conn, view, press } = await openPage();
+    const request = conn.request.bind(conn);
+    let answer = () => {};
+    conn.request = async (method, params) => {
+      if (method === "device.folders") await new Promise<void>((done) => (answer = done));
+      return request(method, params);
+    };
+    await press("Send files to Laptop");
+    await press("Other files…");
+    expect((view.getByRole("button", { name: "Opening…" }) as HTMLButtonElement).disabled).toBe(true);
+    await press("Close the files for Laptop");
+    answer();
+    await settle();
+    await settle();
+    expect(view.queryByRole("dialog")).toBeNull();
+  });
+
+  it("other_files_go_to_a_folder_picked_on_the_device", async () => {
+    const { view, press, sent } = await openPage();
+    await press("Send files to Laptop");
+    await press("Other files…");
+    const picker = within(await view.findByRole("dialog", { name: "Files to send to Laptop" }));
+    expect(document.querySelector(".disk-lands")!.textContent).toBe("Lands in Downloads on LaptopChange…");
+    fireEvent.click(picker.getByRole("option", { name: /brief\.pdf/ }));
+
+    fireEvent.click(picker.getByRole("button", { name: "Change…" }));
+    const there = within(await view.findByRole("dialog", { name: "A folder on Laptop" }));
+    fireEvent.click(there.getByRole("button", { name: "Documents" }));
+    await settle();
+    fireEvent.click(there.getByRole("option", { name: /Plans/ }));
+    await settle();
+    fireEvent.click(there.getByRole("button", { name: "Use this folder" }));
+    await settle();
+    expect(view.queryByRole("dialog", { name: "A folder on Laptop" })).toBeNull();
+    expect(document.querySelector(".disk-lands")!.textContent).toBe("Lands in Plans on LaptopChange…");
+
+    fireEvent.click(picker.getByRole("button", { name: "Send" }));
+    await settle();
+    await settle();
+    const to = { type: "folder", path: "C:\\Users\\laptop\\Documents\\Plans" };
+    await waitFor(() => expect(sent()).toHaveLength(1));
+    expect(sent()).toEqual([{ device_id: LAPTOP, to, files: [{ path: "C:\\Users\\me\\Downloads\\brief.pdf" }] }]);
+  });
+
+  it("the_row_says_how_the_files_go", async () => {
+    const { conn, view, press, says } = await openPage();
+    expect(await says({ type: "sending", sent: 2_097_152, total: 6_291_456 })).toBe(
+      "Sending 3 files to Feresa, 2.0 MB of 6.0 MBCancel",
+    );
+    await press("Send files to Laptop");
+    expect((view.getByRole("button", { name: "Send Feresa's files" }) as HTMLButtonElement).disabled).toBe(true);
+    await press("Cancel");
+    expect(called(conn, "device.stop_files")).toHaveLength(1);
+    expect(await says({ type: "placing" })).toBe("Putting 3 files in place");
+    const ended_ms = new Date().setHours(9, 5, 0, 0);
+    const notes = ["The old .env of Laptop is in its Recycle Bin."];
+    const compared = called(conn, "device.local_files").length;
+    expect(await says({ type: "done", ended_ms, placed: 3, notes })).toBe(`Sent 3 files to Feresa, today, 09:05.${notes[0]}`);
+    expect(called(conn, "device.local_files").length).toBeGreaterThan(compared);
+    expect(await says({ type: "done", ended_ms, placed: 1, notes: [] })).toBe("Sent 1 of 3 files to Feresa, today, 09:05.");
+    expect(await says({ type: "stopped" })).toBe("Cancelled. Nothing was changed on Laptop.");
+    expect(await says({ type: "failed", why: "Laptop stopped answering." })).toBe(
+      "The files for Feresa did not go through. Laptop stopped answering.",
+    );
+  });
+
+  it("a_device_that_is_off_takes_none", async () => {
+    const { view } = await openPage(laptop({ online: false }));
+    expect((view.getByRole("button", { name: "Send files to Laptop" }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("a_refusal_is_said_where_it_was_asked_for", async () => {
+    const { conn, view, press } = await openPage();
+    await press("Send files to Laptop");
+    const request = conn.request.bind(conn);
+    conn.request = async (method, params) => {
+      if (method === "device.send_files") throw new RpcFailure("conflict", "Files are on their way to Laptop already.");
+      return request(method, params);
+    };
+    await press("Send Feresa's files");
+    expect(view.getByRole("alert").textContent).toBe("Files are on their way to Laptop already.");
+  });
+});

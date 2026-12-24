@@ -22,7 +22,7 @@ const EVERYTHING: &str = "*\n";
 const OVER: &str = "# ";
 
 /// Whether a folder has the name of one of these.
-pub(in crate::moves) fn is_waiting(name: &str) -> bool {
+pub(crate) fn is_waiting(name: &str) -> bool {
     name.strip_prefix(PREFIX).is_some_and(is_id)
 }
 

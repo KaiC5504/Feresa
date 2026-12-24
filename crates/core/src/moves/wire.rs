@@ -1,6 +1,7 @@
 //! What two cores say to each other over a link. Each stream carries one thing: an ask, a
-//! part of a move followed by its bytes, or a command to run (`crate::runs`). The other side answers on it, saying now and then that
-//! it is still working on the answer.
+//! part of a move followed by its bytes, a command to run (`crate::runs`), or files
+//! (`crate::devices::files`). The other side answers on it, saying now and then that it is still
+//! working on the answer.
 //!
 //! Every message goes with the version of the link it is written in. Of another version only a
 //! `Hello` and the offer of a newer Feresa (`crate::updates`) are understood, so their JSON must
@@ -15,7 +16,7 @@ use std::pin::pin;
 use std::time::Duration;
 
 use feresa_link::{LINK_VERSION, Stream, frame};
-use feresa_protocol::{DeviceKind, GithubRepo, MoveId, SessionId, ThreadId};
+use feresa_protocol::{DeviceFolders, DeviceKind, GithubRepo, MoveId, SessionId, ThreadId};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
@@ -23,7 +24,9 @@ use sha2::{Digest, Sha256};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::time::{Instant, MissedTickBehavior, interval, timeout};
 
+use super::carried::Hashes;
 use super::work::Work;
+use crate::devices::files::{Batch, Compare, Placed};
 use crate::runs::Run;
 use crate::store::moves::MoveState;
 use crate::updates::wire::Offer;
@@ -63,6 +66,12 @@ pub enum Ask {
     Epochs(Vec<(SessionId, u64)>),
     /// Whether a heavy command of the asking device would do well there.
     Room,
+    /// What a project there has of some files that git does not carry.
+    Compare(Compare),
+    /// What is in a folder there, or in the owner's Downloads.
+    Folders {
+        path: Option<String>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -84,6 +93,12 @@ pub enum Answer {
     Room {
         spare: bool,
     },
+    /// Of the files asked about, those that are there.
+    Compared(Hashes),
+    Folders(DeviceFolders),
+    /// The bytes of the announced files may follow.
+    SendThem,
+    Placed(Placed),
     /// Why not, in words for the owner of the device that asked.
     Refused(String),
 }
@@ -265,6 +280,8 @@ pub(crate) enum Opening {
     Run(Run),
     /// The answers are `crate::updates::wire::Said`.
     Update(Box<Offer>),
+    /// The rest of the stream is the files' own.
+    Files(Box<Batch>),
     /// A window there wants to work with the sessions here. Once `Received` is the answer, the
     /// stream carries what a window and its core say to each other, one frame each.
     Window,
@@ -276,7 +293,7 @@ pub(crate) enum Opening {
 pub(crate) enum Reply {
     Working,
     Answer(Answer),
-    /// The part is here, whole.
+    /// The part is here, whole, or all the files are.
     Received,
 }
 
@@ -417,26 +434,29 @@ pub(crate) enum NotSent {
     Stopped(io::Error),
 }
 
-/// Sends that many bytes of the file, telling `progress` how many are on their way.
+/// Sends that many bytes of the file, telling `progress` how many are on their way. Answers their
+/// hash in hex.
 pub(crate) async fn send_file(
     stream: &mut Stream,
     bytes: u64,
     file: &Path,
     progress: impl Fn(u64),
-) -> Result<(), NotSent> {
+) -> Result<String, NotSent> {
     let opened = file.to_owned();
     let opening = blocking(move || File::open(opened)).await;
     let mut file = opening.map_err(NotSent::Unread)?;
+    let mut hash = Sha256::new();
     let mut sent = 0;
     while sent < bytes {
         let want = chunk(bytes - sent);
         let reading = blocking(move || {
             let mut chunk = vec![0; want];
             file.read_exact(&mut chunk)?;
-            Ok((file, chunk))
+            hash.update(&chunk);
+            Ok((file, hash, chunk))
         });
         let chunk;
-        (file, chunk) = reading.await.map_err(NotSent::Unread)?;
+        (file, hash, chunk) = reading.await.map_err(NotSent::Unread)?;
         let mut left = &chunk[..];
         while !left.is_empty() {
             let written = in_time(stream.send.write(left)).await?;
@@ -448,7 +468,8 @@ pub(crate) async fn send_file(
             progress(sent);
         }
     }
-    in_time(stream.send.flush()).await
+    in_time(stream.send.flush()).await?;
+    Ok(hex(&hash.finalize()))
 }
 
 async fn in_time<T>(step: impl Future<Output = io::Result<T>>) -> Result<T, NotSent> {
@@ -488,19 +509,31 @@ pub(crate) async fn receive_file(
     path: &Path,
     progress: impl Fn(u64),
 ) -> Result<(), String> {
-    match write_down(from, bytes, path, progress).await {
-        Ok(arrived) if arrived.eq_ignore_ascii_case(sha256) => Ok(()),
-        Ok(_) => Err("What was sent arrived damaged.".into()),
-        Err(err) => {
-            tracing::warn!("a file of {bytes} bytes did not arrive: {err}");
-            Err(match err.kind() {
-                ErrorKind::StorageFull | ErrorKind::FileTooLarge => {
-                    "There is not enough room on the other device.".into()
-                }
-                _ => "What was sent did not arrive.".into(),
-            })
-        }
+    let arrived = receive_hashed(from, bytes, path, progress).await?;
+    if arrived.eq_ignore_ascii_case(sha256) {
+        Ok(())
+    } else {
+        Err("What was sent arrived damaged.".into())
     }
+}
+
+/// As `receive_file`, answering the hash of what came in hex.
+pub(crate) async fn receive_hashed(
+    from: &mut Stream,
+    bytes: u64,
+    path: &Path,
+    progress: impl Fn(u64),
+) -> Result<String, String> {
+    let arrived = write_down(from, bytes, path, progress).await;
+    arrived.map_err(|err| {
+        tracing::warn!("a file of {bytes} bytes did not arrive: {err}");
+        match err.kind() {
+            ErrorKind::StorageFull | ErrorKind::FileTooLarge => {
+                "There is not enough room on the other device.".into()
+            }
+            _ => "What was sent did not arrive.".into(),
+        }
+    })
 }
 
 /// Writes the bytes to a new file at `path` and answers their hash. Says now and then that they

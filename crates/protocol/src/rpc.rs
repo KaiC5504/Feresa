@@ -5,8 +5,9 @@ use crate::{
     AgentKind, AtWork, Bookmark, BrowserAnswerParams, BrowserAsked, BrowserForgetParams,
     BrowserHistoryParams, BrowserSetBookmarkParams, BrowserSuggestParams, BrowserUseParams,
     BrowserVisitParams, Changes, ChatPrograms, ContextReport, Decision, DeleteCheck,
-    DeviceCheckProjectParams, DevicePairAddressParams, DevicePairConfirmParams,
-    DevicePairPickParams, DeviceRenameParams, DeviceRunEnded, DeviceRunOutput, DeviceRunParams,
+    DeviceCheckProjectParams, DeviceFolders, DeviceFoldersParams, DeviceLocalFilesParams,
+    DevicePairAddressParams, DevicePairConfirmParams, DevicePairPickParams, DeviceRenameParams,
+    DeviceRunEnded, DeviceRunOutput, DeviceRunParams, DeviceSendFilesParams, DeviceStopFilesParams,
     DeviceTaskStopParams, DeviceTasks, DeviceTasksWatchParams, DeviceUnpairParams, Devices,
     DownloadRecord, DraftCreateParams, DraftIdParams, DraftUpdateParams, FileAskParams, FileAsked,
     FileAttachment, FileDiff, FileRead, FileReadParams, FileWriteParams, FileWritten,
@@ -15,8 +16,8 @@ use crate::{
     GithubImageParams, GithubIssue, GithubItemParams, GithubLink, GithubListParams, GithubMeta,
     GithubPage, GithubPrPreviewParams, GithubProjectParams, GithubPull, GithubPullChecks,
     GithubSetStateParams, GithubStatus, GithubSummary, GithubSummaryParams, GithubWriteIssueParams,
-    GithubWriteIssueStopParams, IssueDraft, Item, ItemId, Load, MacClosed, MacCommands, MadeSize,
-    Move, MoveCheck, PageAnswer, PageSuggestion, PageVisit, PhoneLogPage, PhoneLogParams,
+    GithubWriteIssueStopParams, IssueDraft, Item, ItemId, Load, LocalFiles, MacClosed, MacCommands,
+    MadeSize, Move, MoveCheck, PageAnswer, PageSuggestion, PageVisit, PhoneLogPage, PhoneLogParams,
     PhoneRemoveParams, PhoneSetPushKeyParams, PhoneStatus, PrPreview, ProgramStopParams,
     ProgramStopped, Programs, ProgramsListParams, ProgramsWatchParams, Project, ProjectCheck,
     ProjectId, Session, SessionId, SessionMoveCancelParams, SessionMoveCheckParams,
@@ -1049,6 +1050,14 @@ methods! {
     DeviceRename = "device.rename": DeviceRenameParams => Empty;
     /// Refused while a session moves to or from the device.
     DeviceUnpair = "device.unpair": DeviceUnpairParams => Empty;
+    /// Compares what git does not carry of a project with the same project on a paired device.
+    DeviceLocalFiles = "device.local_files": DeviceLocalFilesParams => LocalFiles;
+    /// Answers once they are on their way; the device's `files` say how it goes. One batch at a
+    /// time for each device, and a file there that `replaces` does not name is never replaced.
+    DeviceSendFiles = "device.send_files": DeviceSendFilesParams => Empty;
+    /// Leaves the other device as it was. Answers `conflict` once the files are put in place.
+    DeviceStopFiles = "device.stop_files": DeviceStopFilesParams => Empty;
+    DeviceFoldersGet = "device.folders": DeviceFoldersParams => DeviceFolders;
     /// Whether the project is on the device, and what sending it there would take.
     DeviceCheckProject = "device.check_project": DeviceCheckProjectParams => ProjectCheck;
     /// Runs a command on a paired device with the files of a folder here as they are now, and

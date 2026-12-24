@@ -309,7 +309,7 @@ fn core_taken_back() {
 #[test]
 fn core_at_work() {
     let (Empty {}, work) = method::<CoreAtWork>("method_core_at_work.json");
-    assert_eq!((work.agents, work.commands), (2, 1));
+    assert_eq!((work.agents, work.commands, work.files), (2, 1, 1));
 }
 
 #[test]
@@ -326,6 +326,31 @@ fn a_device_with_an_update_on_its_way() {
             "update": { "built_ms": 2000, "state": state },
         }));
         assert_eq!(device.update.unwrap().state, wanted);
+    }
+}
+
+#[test]
+fn a_device_with_files_on_their_way() {
+    for (state, wanted) in [
+        (
+            json!({ "type": "sending", "sent": 1, "total": 2 }),
+            FilesSentState::Sending { sent: 1, total: 2 },
+        ),
+        (json!({ "type": "placing" }), FilesSentState::Placing),
+        (
+            json!({ "type": "done", "ended_ms": 1000, "placed": 1, "notes": ["b.txt stayed."] }),
+            FilesSentState::Done {
+                ended_ms: 1000,
+                placed: 1,
+                notes: vec!["b.txt stayed.".into()],
+            },
+        ),
+    ] {
+        let device: Device = round_trip(&json!({
+            "id": "5f0c", "name": "Laptop", "kind": "laptop", "online": true,
+            "files": { "count": 2, "to": "feresa", "state": state },
+        }));
+        assert_eq!(device.files.unwrap().state, wanted);
     }
 }
 
@@ -704,6 +729,10 @@ fn method_names_are_unique_and_match_the_table() {
         "device.pair_confirm",
         "device.rename",
         "device.unpair",
+        "device.local_files",
+        "device.send_files",
+        "device.stop_files",
+        "device.folders",
         "device.check_project",
         "device.run",
         "device.watch_tasks",

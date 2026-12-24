@@ -151,6 +151,166 @@
   padding-right: 8px;
 }
 
+.device-row:has(+ :is(.device-send, .device-files)) {
+  border-bottom: 0;
+}
+
+:is(.device-send, .device-files) + .device-row {
+  border-top: 1px solid var(--line);
+}
+
+.device-files {
+  margin-top: -4px;
+  padding: 0 10px 11px 28px;
+  color: var(--text-3);
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.device-files[data-failed] {
+  color: var(--del);
+}
+
+.device-files-line {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.device-files-line > span {
+  flex: 1;
+}
+
+.device-files-line button {
+  color: var(--text-2);
+  font-weight: 600;
+}
+
+.device-files-line button:hover {
+  color: var(--text);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.device-send {
+  padding: 0 0 10px 28px;
+  animation: device-unfold 420ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes device-unfold {
+  from {
+    opacity: 0;
+    transform: translateY(-6px);
+  }
+}
+
+.send-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  padding-right: 8px;
+  border-top: 1px solid var(--line);
+}
+
+.send-row > .send-name:first-child {
+  padding-left: 26px;
+}
+
+.send-open {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  min-height: 44px;
+  text-align: left;
+}
+
+.send-open > .icon {
+  flex: none;
+  color: var(--text-3);
+  transition: rotate 160ms ease-out;
+}
+
+.send-open[aria-expanded="true"] > .icon {
+  rotate: 90deg;
+}
+
+.send-name,
+.send-path {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.send-other,
+.send-about,
+.send-state,
+.send-size,
+.send-stays {
+  color: var(--text-3);
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.send-about {
+  max-width: 68%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.send-files {
+  margin: 0 0 8px 16px;
+}
+
+.send-file {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 32px;
+  padding: 0 10px;
+  border-radius: var(--r-row);
+  text-align: left;
+}
+
+.send-file:hover {
+  background: var(--tone);
+}
+
+.send-state[data-warn] {
+  color: var(--warn);
+}
+
+.send-size {
+  flex: none;
+  width: 58px;
+  text-align: right;
+}
+
+.send-stays {
+  padding: 6px 10px 0;
+}
+
+.send-problem {
+  padding: 4px 8px 0 26px;
+  color: var(--del);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .device-send {
+    animation: none;
+  }
+
+  .send-open > .icon {
+    transition: none;
+  }
+}
+
 .devices-end {
   display: flex;
   flex-direction: column;

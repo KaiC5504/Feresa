@@ -395,6 +395,40 @@
   font-weight: 500;
 }
 
+.disk-lands {
+  display: flex;
+  flex: none;
+  gap: 8px;
+  max-width: 55%;
+  margin-right: 6px;
+  color: var(--text-3);
+  font-size: 13px;
+}
+
+.disk-lands > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.disk-lands b {
+  color: var(--text);
+  font-weight: 500;
+}
+
+.disk-lands button {
+  flex: none;
+  color: var(--text-2);
+  font-weight: 600;
+}
+
+.disk-lands button:hover {
+  color: var(--text);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
 .disk-action {
   max-width: 260px;
   overflow: hidden;

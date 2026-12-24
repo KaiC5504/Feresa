@@ -37,7 +37,7 @@ import { Helping } from "./devices/DeviceStrip";
 import { createDeviceTasks, DeviceTasksContext } from "./devices/tasksStore";
 import { DevicesPage } from "./devices/DevicesPage";
 import { MoveDialog } from "./devices/MoveDialog";
-import { whenStopped } from "./devices/words";
+import { filesWhenStopped, onTheWay, whenStopped } from "./devices/words";
 import { AddProject } from "./flows/AddProject";
 import { ConnectionBanner } from "./flows/ConnectionBanner";
 import { ConfirmDialog, DeleteSessionDialog, RemoveProjectDialog, RenameDialog } from "./flows/Dialog";
@@ -443,11 +443,12 @@ export function App(props: {
       leavePage();
       state.showPhone();
     });
-  const toggleDevices = () =>
+  const showDevices = () =>
     batch(() => {
       state.showPhone(false);
-      setPage((open) => (open === "devices" ? undefined : "devices"));
+      setPage("devices");
     });
+  const toggleDevices = () => (page() === "devices" ? leavePage() : showDevices());
   const addProject = async (path: string) => {
     await state.addProject(path);
     leavePage();
@@ -593,7 +594,7 @@ export function App(props: {
     const ready = updater?.ready();
     if (updater === undefined || ready === undefined) return;
     await openFiles.flush();
-    const asks = updater.interrupts();
+    const asks = updater.interrupts() || (ready.with_core && filesStop().length > 0);
     if (!asks && updateLoses().length > 0) return void setAsking({ kind: "updatePages", offered: ready });
     if (!asks) return void notice.attempt("Feresa could not update.", () => update(ready));
     const running = ready.seamless ? "" : await updater.running();
@@ -628,11 +629,13 @@ export function App(props: {
   }
 
   /** What Quit would stop, a sentence each. */
+  const filesStop = () =>
+    (devices.devices()?.devices ?? []).filter((it) => onTheWay(it.files)).map((it) => filesWhenStopped(it.name));
   const quitStops = () => {
     if (conn.state() !== "open") return [];
     const working = countWorking(sessionsHere());
     const agents = `${working === 1 ? "1 agent is" : `${working} agents are`} still working. Quit stops them; they carry on next time Feresa starts.`;
-    return [...(working === 0 ? [] : [agents]), ...going().map(whenStopped)];
+    return [...(working === 0 ? [] : [agents]), ...going().map(whenStopped), ...filesStop()];
   };
 
   async function askToQuit(shell: AppShell) {
@@ -1006,8 +1009,7 @@ export function App(props: {
             unread={state.unreadSessions()}
             toggle={<PanelToggle panel="sidebar" hidden={sidebarHidden()} onToggle={toggleSidebar} ref={sidebarButton} />}
             github={{ selected: state.github() !== undefined && page() === undefined, onOpen: showGithub }}
-            phone={{ selected: state.phone(), onOpen: showPhone }}
-            devices={{ selected: page() === "devices", onOpen: toggleDevices }}
+            devices={{ selected: page() === "devices" || state.phone(), onOpen: toggleDevices }}
             deviceKind={devices.kindOf}
             deviceOf={hub.deviceOf}
             onSelect={showSession}
@@ -1114,7 +1116,7 @@ export function App(props: {
               <Switch>
                 {/* Before the lists: it needs none of them. */}
                 <Match when={state.phone()}>
-                  <PhonePage store={phoneStore} />
+                  <PhonePage store={phoneStore} onBack={showDevices} />
                 </Match>
                 <Match when={state.lists().state === "loading"}>
                   <LoadingState />
@@ -1139,7 +1141,17 @@ export function App(props: {
                       </Show>
                     }
                   >
-                    {(list) => <DevicesPage state={devices} devices={list()} onLeave={leavePage} />}
+                    {(list) => (
+                      <DevicesPage
+                        state={devices}
+                        devices={list()}
+                        projects={state.projects().filter((it) => hub.onlyOn(it.id) === undefined)}
+                        phone={phoneStore}
+                        canPick={props.disk !== undefined}
+                        onPhone={showPhone}
+                        onLeave={leavePage}
+                      />
+                    )}
                   </Show>
                 </Match>
                 <Match when={startTarget()} keyed>
@@ -1468,7 +1480,7 @@ export function App(props: {
                 title="Update and restart Feresa?"
                 body={
                   ask.offered.seamless
-                    ? [HANDS_OVER, ...going().filter((move) => !move.handing).map(whenStopped), ...simulatorsStop()]
+                    ? [HANDS_OVER, ...going().filter((move) => !move.handing).map(whenStopped), ...filesStop(), ...simulatorsStop()]
                     : [
                         `${ask.running === "" ? "Nothing is running now." : `Running now: ${ask.running}.`} ${RESTART_STOPS}`,
                         // One being handed over from here carries on by itself after the restart.

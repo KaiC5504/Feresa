@@ -2,7 +2,10 @@ import { createSignal } from "solid-js";
 import { fakeCode } from "../dev/fakeCode";
 import type { Bookmark } from "../protocol/Bookmark";
 import type { Changes } from "../protocol/Changes";
+import type { DeviceFolders } from "../protocol/DeviceFolders";
 import type { Devices } from "../protocol/Devices";
+import type { FilesSent } from "../protocol/FilesSent";
+import type { LocalFiles } from "../protocol/LocalFiles";
 import type { DeviceTask } from "../protocol/DeviceTask";
 import type { DeviceTasks } from "../protocol/DeviceTasks";
 import type { DownloadRecord } from "../protocol/DownloadRecord";
@@ -96,6 +99,25 @@ const CODE_MS = 5 * 60_000;
 
 /** How long each phase of a move, or the other device's yes while pairing, takes. */
 const STEP_MS = 600;
+/** The other device's disk. */
+const THERE = "C:\\Users\\laptop";
+const FOLDERS_THERE: Record<string, string[]> = {
+  "C:\\": ["Users"],
+  "C:\\Users": ["laptop"],
+  [THERE]: ["Desktop", "Documents", "Downloads"],
+  [`${THERE}\\Desktop`]: [],
+  [`${THERE}\\Documents`]: ["Invoices", "Plans"],
+  [`${THERE}\\Documents\\Invoices`]: [],
+  [`${THERE}\\Documents\\Plans`]: [],
+  [`${THERE}\\Downloads`]: ["Fonts"],
+  [`${THERE}\\Downloads\\Fonts`]: [],
+};
+const PLACES_THERE: DeviceFolders["places"] = [
+  { kind: "home", path: THERE },
+  { kind: "desktop", path: `${THERE}\\Desktop` },
+  { kind: "documents", path: `${THERE}\\Documents` },
+  { kind: "downloads", path: `${THERE}\\Downloads` },
+];
 
 const MOVE_BYTES = 120_000_000;
 const MOVE_PHASES: MovePhase[] = [
@@ -158,6 +180,8 @@ export function createFakeConnection(seed: {
   firstId?: number;
   /** This device and what it is paired with; a laptop that is on and a Mac mini that is off unless given. */
   devices?: Devices;
+  /** What `device.local_files` answers per project; nothing to send unless given. */
+  localFiles?: Record<string, LocalFiles>;
   /** The moves the core already knows of. */
   moves?: Move[];
   github?: FakeGithub;
@@ -213,6 +237,7 @@ export function createFakeConnection(seed: {
   let drafts = [...(seed.drafts ?? [])];
   let skills = [...(seed.skills ?? [])];
   let works = [...(seed.workThroughs ?? [])];
+  let localFiles = { ...seed.localFiles };
   let devices: Devices = seed.devices ?? {
     name: "PC",
     kind: "desktop",
@@ -429,6 +454,10 @@ export function createFakeConnection(seed: {
     devices = next;
     return changed("devices.changed", next);
   };
+
+  const saveFiles = (id: string, files: FilesSent) =>
+    saveDevices({ ...devices, devices: devices.devices.map((d) => (d.id === id ? { ...d, files } : d)) });
+  const filesTo = (id: string) => devices.devices.find((d) => d.id === id)?.files;
 
   const savePairing = (pairing: Pairing | undefined, paired = devices.devices) => {
     const { pairing: _, ...rest } = devices;
@@ -734,6 +763,7 @@ export function createFakeConnection(seed: {
       agents: sessions.filter((s) => s.place === undefined && (s.status === "running" || s.status === "needs_you")).length,
       moves: 0,
       commands: deviceTasks.helping.length,
+      files: 0,
       arriving: false,
     }),
     "thread.mark_read": ({ thread_id }) => {
@@ -1179,6 +1209,45 @@ export function createFakeConnection(seed: {
         throw new RpcFailure("conflict", `A session is moving to ${device.name}.`);
       saveDevices({ ...devices, devices: devices.devices.filter((d) => d.id !== device_id) });
       return {};
+    },
+    "device.local_files": ({ project_id }) => localFiles[project_id] ?? { files: [], folders: [], left_out: [] },
+    "device.send_files": ({ device_id, to, files }) => {
+      if (!deviceNamed(device_id).online) throw new RpcFailure("conflict", `${deviceNamed(device_id).name} is off.`);
+      const project = to.type === "project" ? to.project_id : undefined;
+      const known = project === undefined ? undefined : localFiles[project];
+      const bytes = (path: string) => known?.files.find((file) => file.path === path)?.bytes ?? 1_000_000;
+      const total = files.reduce((sum, file) => sum + bytes(file.path), 0);
+      const name =
+        to.type === "project"
+          ? (projects.find((p) => p.id === to.project_id)?.name ?? "")
+          : to.path.split("\\").findLast((part) => part !== "")!;
+      const batch = { count: files.length, to: name };
+      const step = (sent: number) => {
+        if (sent > 0 && filesTo(device_id)?.state.type !== "sending") return;
+        if (sent < total) {
+          saveFiles(device_id, { ...batch, state: { type: "sending", sent, total } });
+          return void setTimeout(() => step(Math.min(total, sent + total / 4)), STEP_MS);
+        }
+        if (project !== undefined && known !== undefined) {
+          const left = known.files.filter((file) => !files.some((one) => one.path === file.path));
+          localFiles = { ...localFiles, [project]: { ...known, files: left } };
+        }
+        const replaced = files.filter((file) => file.replaces !== undefined);
+        const notes = replaced.map((file) => `The old ${file.path} of ${deviceNamed(device_id).name} is in its Recycle Bin.`);
+        saveFiles(device_id, { ...batch, state: { type: "done", ended_ms: Date.now(), placed: files.length, notes } });
+      };
+      step(0);
+      return {};
+    },
+    "device.stop_files": ({ device_id }) => {
+      const files = filesTo(device_id);
+      if (files?.state.type === "sending") saveFiles(device_id, { ...files, state: { type: "stopped" } });
+      return {};
+    },
+    "device.folders": ({ path = `${THERE}\\Downloads` }) => {
+      const folders = FOLDERS_THERE[path];
+      if (folders === undefined) throw new RpcFailure("bad_request", `${path} could not be opened.`);
+      return { path, folders, places: PLACES_THERE, drives: ["C:\\"] };
     },
     "device.watch_tasks": () => deviceTasks,
     "device.stop_task": ({ task_id }) => {
