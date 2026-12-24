@@ -2626,6 +2626,9 @@ async fn preview_lists_unpushed_commits_and_uncommitted_files() {
     gh.reply("query Preview(", fixture("preview-none.json"));
     let mut core = TestCore::start(gh.clone()).await;
     let cloned = core.cloned_project().await;
+    // Copied into the worktree, where it stays as it was.
+    let rules = Path::new(&cloned.project.path).join("CLAUDE.md");
+    std::fs::write(rules, "the rules").unwrap();
     let session = core
         .session_from(&cloned.project, issue_link(58))
         .await
@@ -2633,6 +2636,7 @@ async fn preview_lists_unpushed_commits_and_uncommitted_files() {
     let workdir = Path::new(&session.workdir);
     git(workdir, &["commit", "-q", "--allow-empty", "-m", "one"]).await;
     git(workdir, &["commit", "-q", "--allow-empty", "-m", "two"]).await;
+    assert!(workdir.join("CLAUDE.md").exists());
     std::fs::write(workdir.join("new.txt"), "new").unwrap();
     std::fs::write(workdir.join("other.txt"), "other").unwrap();
 

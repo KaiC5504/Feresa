@@ -17,6 +17,11 @@
   animation: disk-dim 200ms ease-out;
 }
 
+/* Opened from a dialog that stays behind it. */
+.disk-scrim-over {
+  z-index: 31;
+}
+
 @keyframes disk-rise {
   from {
     opacity: 0;

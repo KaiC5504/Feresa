@@ -898,6 +898,214 @@ async fn delete_check_counts_uncommitted_and_unpushed_work() {
     core.stop().await;
 }
 
+async fn copy_into_worktrees(client: &mut Client, project: &ProjectId, files: &[&str]) {
+    client
+        .call::<ProjectSetStartSettings>(SetStartSettingsParams {
+            project_id: project.clone(),
+            skill: None,
+            files: files.iter().map(|file| (*file).to_owned()).collect(),
+        })
+        .await
+        .unwrap();
+}
+
+fn write(folder: &Path, name: &str, text: &str) {
+    let path = folder.join(name);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, text).unwrap();
+}
+
+/// `app`, whose `kept/tracked.txt` is in git, with files beside it that are not.
+async fn repo_with_untracked_files(parent: &Path) -> PathBuf {
+    let repo = git_repo(parent, "app", None).await;
+    write(&repo, ".gitignore", ".env\n");
+    write(&repo, "kept/tracked.txt", "in git");
+    git(&repo, &["add", "."]).await;
+    commit(&repo, "first").await;
+    write(&repo, "CLAUDE.md", "the rules");
+    write(&repo, ".env", "KEY=1");
+    write(&repo, "kept/local.txt", "not in git");
+    write(&repo, "kept/deep/er.txt", "deep");
+    write(&repo, "other.txt", "not asked for");
+    let inner = make_dir(&repo.join("kept"), "inner");
+    git(&inner, &["init", "-q"]).await;
+    // `git` leaves its settings beside the folder it works in.
+    std::fs::remove_file(repo.join("kept/empty.gitconfig")).unwrap();
+    write(&inner, "own.txt", "a repository of its own");
+    repo
+}
+
+#[tokio::test]
+async fn a_new_worktree_gets_the_projects_untracked_files() {
+    let core = TestCore::start().await;
+    let folders = tempfile::tempdir().unwrap();
+    let mut client = core.client().await;
+    let repo = repo_with_untracked_files(folders.path()).await;
+    let project = client.add_project(&repo).await.unwrap().id;
+    let has = |session: &Session, name: &str| {
+        std::fs::read_to_string(Path::new(&session.workdir).join(name)).ok()
+    };
+
+    let usual = worktree_session(&mut client, &project).await;
+    assert_eq!(has(&usual, "CLAUDE.md").as_deref(), Some("the rules"));
+    assert_eq!(has(&usual, ".env"), None);
+
+    // Changed here and not committed, so the worktree's own is another.
+    write(&repo, "kept/tracked.txt", "changed");
+    copy_into_worktrees(&mut client, &project, &[".env", "kept", "missing"]).await;
+    let picked = worktree_session(&mut client, &project).await;
+    assert_eq!(has(&picked, ".env").as_deref(), Some("KEY=1"));
+    assert_eq!(
+        has(&picked, "kept/local.txt").as_deref(),
+        Some("not in git")
+    );
+    assert_eq!(has(&picked, "kept/deep/er.txt").as_deref(), Some("deep"));
+    assert_eq!(has(&picked, "kept/tracked.txt").as_deref(), Some("in git"));
+    for left in ["CLAUDE.md", "other.txt", "missing", "kept/inner/own.txt"] {
+        assert_eq!(has(&picked, left), None, "{left}");
+    }
+    core.stop().await;
+}
+
+#[tokio::test]
+async fn a_copy_never_replaces_what_the_branch_has() {
+    let core = TestCore::start().await;
+    let folders = tempfile::tempdir().unwrap();
+    let mut client = core.client().await;
+    let repo = repo_with_a_commit(folders.path(), "app").await;
+    write(&repo, "CLAUDE.md", "from the branch");
+    write(&repo, "notes", "a file");
+    git(&repo, &["add", "."]).await;
+    commit(&repo, "second").await;
+    let origin = make_dir(folders.path(), "origin.git");
+    git(&origin, &["init", "-q", "--bare"]).await;
+    let url = origin.to_str().unwrap();
+    git(&repo, &["remote", "add", "origin", url]).await;
+    git(&repo, &["push", "-q", "origin", "main"]).await;
+    git(&repo, &["remote", "set-head", "origin", "main"]).await;
+    // The project's folder is a commit behind, where neither is tracked.
+    git(&repo, &["reset", "-q", "--hard", "HEAD~1"]).await;
+    write(&repo, "CLAUDE.md", "the owner's");
+    write(&repo, "notes/one.txt", "in a folder");
+    let project = client.add_project(&repo).await.unwrap().id;
+    copy_into_worktrees(&mut client, &project, &["CLAUDE.md", "notes"]).await;
+
+    let session = worktree_session(&mut client, &project).await;
+    let read = |name: &str| std::fs::read_to_string(Path::new(&session.workdir).join(name));
+    assert_eq!(read("CLAUDE.md").unwrap(), "from the branch");
+    assert_eq!(read("notes").unwrap(), "a file");
+    assert_eq!(delete_check(&mut client, &session.id).await.uncommitted, 0);
+    core.stop().await;
+}
+
+#[tokio::test]
+async fn a_copied_file_counts_as_unsaved_only_once_changed() {
+    let core = TestCore::start().await;
+    let folders = tempfile::tempdir().unwrap();
+    let mut client = core.client().await;
+    let repo = repo_with_untracked_files(folders.path()).await;
+    let project = client.add_project(&repo).await.unwrap().id;
+    copy_into_worktrees(&mut client, &project, &["CLAUDE.md", "kept"]).await;
+    let session = worktree_session(&mut client, &project).await;
+    let workdir = Path::new(&session.workdir);
+    let status = git_says(workdir, &["status", "--porcelain"]).unwrap();
+    assert!(status.contains("?? CLAUDE.md"), "{status}");
+    // The project's own is another by now, which changes nothing about the copy.
+    write(&repo, "CLAUDE.md", "newer rules");
+    assert_eq!(delete_check(&mut client, &session.id).await.uncommitted, 0);
+
+    write(workdir, "kept/local.txt", "worked on");
+    write(workdir, "kept/new.txt", "made here");
+    assert_eq!(delete_check(&mut client, &session.id).await.uncommitted, 2);
+    let delete = |force: bool| SessionDeleteParams {
+        session_id: session.id.clone(),
+        delete_branch: true,
+        force,
+        agreed: None,
+    };
+    assert_code(
+        client.call::<SessionDelete>(delete(false)).await,
+        ErrorCode::Conflict,
+    );
+    write(workdir, "kept/local.txt", "not in git");
+    std::fs::remove_file(workdir.join("kept/new.txt")).unwrap();
+    client.call::<SessionDelete>(delete(false)).await.unwrap();
+    assert!(!workdir.exists());
+    core.stop().await;
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn a_worktree_whose_files_cannot_be_copied_goes_again() {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    let core = TestCore::start().await;
+    let folders = tempfile::tempdir().unwrap();
+    let mut client = core.client().await;
+    let repo = repo_with_untracked_files(folders.path()).await;
+    let project = client.add_project(&repo).await.unwrap().id;
+    let mut alone = std::fs::OpenOptions::new();
+    let held = alone.read(true).share_mode(0).open(repo.join("CLAUDE.md"));
+    let made = client.call::<SessionCreate>(SessionCreateParams {
+        project_id: project.clone(),
+        title: None,
+        worktree: true,
+        from: None,
+        more_issues: Vec::new(),
+    });
+    let refused = assert_code(made.await, ErrorCode::Unavailable);
+    assert!(refused.message.contains("CLAUDE.md"), "{}", refused.message);
+    let branches = git_says(&repo, &["branch", "--format=%(refname:short)"]);
+    assert_eq!(branches.as_deref(), Some("main"));
+    let worktrees = git_says(&repo, &["worktree", "list"]).unwrap();
+    assert_eq!(worktrees.lines().count(), 1, "{worktrees}");
+    drop(held);
+    worktree_session(&mut client, &project).await;
+    core.stop().await;
+}
+
+#[tokio::test]
+async fn a_project_lists_only_what_git_does_not_track() {
+    let core = TestCore::start().await;
+    let folders = tempfile::tempdir().unwrap();
+    let mut client = core.client().await;
+    let repo = repo_with_untracked_files(folders.path()).await;
+    write(&repo, "src/main.rs", "in git");
+    write(&repo, "new/one.txt", "new");
+    git(&repo, &["add", "src"]).await;
+    let project = client.add_project(&repo).await.unwrap().id;
+    let untracked = |folder: &str| UntrackedParams {
+        project_id: project.clone(),
+        folder: folder.into(),
+    };
+    let mut seen = Vec::new();
+    for folder in ["", "kept", "new"] {
+        let listed = client.call::<ProjectUntracked>(untracked(folder)).await;
+        let mut names: Vec<String> = listed
+            .unwrap()
+            .into_iter()
+            .map(|entry| {
+                let slash = if entry.folder { "/" } else { "" };
+                let only_leads = if entry.copyable { "" } else { " leads on" };
+                format!("{}{slash}{only_leads}", entry.name)
+            })
+            .collect();
+        names.sort();
+        seen.push(names);
+    }
+    assert_eq!(
+        seen,
+        [
+            vec![".env", "CLAUDE.md", "kept/ leads on", "new/", "other.txt"],
+            vec!["deep/", "local.txt"],
+            vec!["one.txt"],
+        ]
+    );
+    let outside = client.call::<ProjectUntracked>(untracked("../app"));
+    assert_code(outside.await, ErrorCode::BadRequest);
+    core.stop().await;
+}
+
 #[tokio::test]
 async fn deleting_refuses_uncommitted_work_unless_forced() {
     let core = TestCore::start().await;

@@ -41,17 +41,21 @@ import { githubItemOf } from "./github/links";
 import { createGithubStore } from "./github/store";
 import { createRestoredNotice } from "./flows/restored";
 import { pickedAgent, type Start, StartPage, startDraftKey } from "./flows/StartPage";
+import { StartSettingsDialog } from "./flows/StartSettings";
 import { LoadRings } from "./panel/LoadRings";
 import { PanelCards } from "./panel/PanelCards";
 import { PhonePage } from "./phone/PhonePage";
 import { createPhoneStore } from "./phone/store";
 import { FilePicker } from "./picker/FilePicker";
 import { pickRequest } from "./picker/request";
+import { pickUntracked } from "./picker/untracked";
 import type { GithubLink } from "./protocol/GithubLink";
 import type { Move } from "./protocol/Move";
 import type { Project } from "./protocol/Project";
 import type { RateLimit } from "./protocol/RateLimit";
 import type { Session } from "./protocol/Session";
+import type { SlashCommand } from "./protocol/SlashCommand";
+import type { StartSettings } from "./protocol/StartSettings";
 import type { Thread } from "./protocol/Thread";
 import type { ThreadStatus } from "./protocol/ThreadStatus";
 import { Frame } from "./shell/Frame";
@@ -83,6 +87,7 @@ type Asking =
   | { kind: "rename"; session: Session }
   | { kind: "renameChat"; thread: Thread }
   | { kind: "remove"; project: Project }
+  | { kind: "startSettings"; project: Project; settings: StartSettings; commands: SlashCommand[] }
   | { kind: "quit"; downloads: string[] }
   | { kind: "move"; session: Session; device?: string }
   /** `from` is where the session is: on its way here, gone, or being handed over to a device that cannot be reached. */
@@ -725,6 +730,14 @@ export function App(props: {
     });
   }
 
+  const [settingsSaved, setSettingsSaved] = createSignal(0);
+
+  async function openStartSettings(project: Project) {
+    await notice.attempt("Could not open the start settings.", async () => {
+      setAsking({ kind: "startSettings", project, ...(await state.startSettings(project.id)) });
+    });
+  }
+
   function projectMenu(projectId: string, at: Point) {
     const project = state.projects().find((p) => p.id === projectId);
     if (project === undefined) return;
@@ -733,6 +746,7 @@ export function App(props: {
       label: project.name,
       entries: [
         { label: `New session in ${project.name}`, onSelect: () => openStart(project.id) },
+        ...(project.is_git ? [{ label: "Start settings", onSelect: () => void openStartSettings(project) }] : []),
         { label: "Remove project", onSelect: () => setAsking({ kind: "remove", project }) },
       ],
     });
@@ -955,6 +969,7 @@ export function App(props: {
                     <StartPage
                       project={project}
                       from={from}
+                      settingsSaved={settingsSaved()}
                       onStart={(picked) => start(project.id, picked)}
                       onLeave={() => leavePage()}
                     />
@@ -1132,8 +1147,8 @@ export function App(props: {
       <Show when={menu()} keyed>
         {(open) => <Menu at={open.at} label={open.label} entries={open.entries} onClose={() => setMenu()} />}
       </Show>
-      <Show when={props.disk !== undefined && pickRequest()} keyed>
-        {(asked) => <FilePicker disk={props.disk!} request={asked} projects={state.projects()} />}
+      <Show when={(pickRequest()?.within?.disk ?? props.disk) !== undefined && pickRequest()} keyed>
+        {(asked) => <FilePicker disk={asked.within?.disk ?? props.disk!} request={asked} projects={state.projects()} />}
       </Show>
       <BrowserQuestions browsing={browsing} />
       <Show when={asking()} keyed>
@@ -1155,6 +1170,20 @@ export function App(props: {
                 check={() => state.deleteCheck(ask.session.id)}
                 sizes={() => state.madeSizes(ask.session.id)}
                 onDelete={(options) => deleteSession(ask.session, options)}
+                onClose={close}
+              />
+            );
+          if (ask.kind === "startSettings")
+            return (
+              <StartSettingsDialog
+                project={ask.project.name}
+                settings={ask.settings}
+                commands={ask.commands}
+                pickFiles={() => pickUntracked(ask.project, (folder) => state.untracked(ask.project.id, folder))}
+                onSave={async (skill, files) => {
+                  await state.setStartSettings(ask.project.id, skill, files);
+                  setSettingsSaved((times) => times + 1);
+                }}
                 onClose={close}
               />
             );

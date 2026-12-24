@@ -255,4 +255,29 @@ const load: Load = {
   ram_high: false,
 };
 
+/** What the start settings of a project can pick from. */
+export const startPicks = {
+  commands: {
+    feresa: [
+      { name: "efficient", description: "Half the time and usage at the same quality, with hard limits (user)" },
+      { name: "running-a-slice", description: "How one slice of work is planned, built and checked (project)" },
+      { name: "ship", description: "Get a finished change into main and staged for the owner (project)" },
+      { name: "code-review", description: "Review the current diff for bugs (user)" },
+      { name: "usage-report", description: "Where the tokens of a piece of work went (user)" },
+      { name: "compact", description: "Free up context by summarizing the conversation so far" },
+    ],
+  },
+  untracked: {
+    feresa: {
+      "": [
+        { name: "config", folder: true, copyable: false },
+        { name: "node_modules", folder: true, copyable: true },
+        { name: ".env", folder: false, copyable: true, size: 412 },
+        { name: "CLAUDE.md", folder: false, copyable: true, size: 5120 },
+      ],
+      config: [{ name: "local.json", folder: false, copyable: true, size: 230 }],
+    },
+  },
+};
+
 export const fixtures = { projects: [feresa, canvasalert, lockbox], sessions, threads, snapshots, browser, load, programs, programsLeft };

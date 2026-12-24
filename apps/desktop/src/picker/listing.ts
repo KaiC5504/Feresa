@@ -66,6 +66,7 @@ export function keptEntries(before: readonly DiskEntry[], found: readonly DiskEn
       was !== undefined &&
       was.folder === entry.folder &&
       was.repository === entry.repository &&
+      was.pickable === entry.pickable &&
       was.modified_ms === entry.modified_ms &&
       was.size === entry.size;
     return same ? was : entry;

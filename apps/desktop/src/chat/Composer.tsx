@@ -128,8 +128,8 @@ export function Composer(props: {
   meters?: JSX.Element;
   /** While set, the box takes nothing and says this instead; what is typed in it stays. */
   locked?: string;
-  /** Once set, `to` takes the draft's place if that is still exactly `from`. */
-  redraft?: { from: string; to: string };
+  /** Once set, `to` takes the draft's place if that is still exactly one of `from`. */
+  redraft?: { from: string[]; to: string };
   /** Set while the box holds a queued message open to change, which Send saves. */
   edit?: { mentions: string[]; onSave(message: Message, shown: Shown): Promise<void>; onCancel(): void };
   /** A message was sent from the box. */
@@ -231,7 +231,7 @@ export function Composer(props: {
     on(
       () => props.redraft,
       (change) => {
-        if (change === undefined || draft() !== change.from) return;
+        if (change === undefined || !change.from.includes(draft())) return;
         box.value = change.to;
         setDraft(change.to);
         save();
