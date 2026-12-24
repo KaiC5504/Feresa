@@ -20,14 +20,14 @@ use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
 const TIMEOUT: Duration = Duration::from_secs(60);
 
 struct TestCore {
-    _dir: tempfile::TempDir,
+    _dir: feresa_testing::TempDir,
     running: RunningCore,
     client: Client,
 }
 
 impl TestCore {
     async fn start() -> Self {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = feresa_testing::tempdir().unwrap();
         let running = match start(
             CoreConfig::new(dir.path().to_path_buf(), true),
             base_router(),
@@ -297,7 +297,7 @@ fn assert_bad_request<T: std::fmt::Debug>(result: Result<T, RpcError>) {
 
 #[tokio::test]
 async fn a_folder_session_lists_uncommitted_changes() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = feresa_testing::tempdir().unwrap();
     let repo = git_repo(temp.path(), "a repo").await;
     write(&repo, "edit.txt", "one\ntwo\nthree\n");
     write(&repo, "gone.txt", "bye\n");
@@ -364,7 +364,7 @@ async fn a_folder_session_lists_uncommitted_changes() {
 
 #[tokio::test]
 async fn a_worktree_session_lists_commits_and_changes_since_its_base() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = feresa_testing::tempdir().unwrap();
     let repo = git_repo(temp.path(), "repo").await;
     write(&repo, "shared.txt", "shared\n");
     commit_all(&repo, "first").await;
@@ -416,7 +416,7 @@ async fn a_worktree_session_lists_commits_and_changes_since_its_base() {
 
 #[tokio::test]
 async fn untracked_files_count_as_added() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = feresa_testing::tempdir().unwrap();
     let repo = git_repo(temp.path(), "repo").await;
     write(&repo, ".gitignore", "*.log\n");
     commit_all(&repo, "first").await;
@@ -476,7 +476,7 @@ async fn untracked_files_count_as_added() {
 
 #[tokio::test]
 async fn a_repository_with_no_commits_lists_everything_as_added() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = feresa_testing::tempdir().unwrap();
     let repo = git_repo(temp.path(), "repo").await;
     write(&repo, "staged.txt", "staged\n");
     git(&repo, &["add", "staged.txt"]).await;
@@ -500,7 +500,7 @@ async fn a_repository_with_no_commits_lists_everything_as_added() {
 
 #[tokio::test]
 async fn a_diff_is_cut_at_5000_lines() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = feresa_testing::tempdir().unwrap();
     let repo = git_repo(temp.path(), "repo").await;
     write(&repo, "big.txt", "start\n");
     commit_all(&repo, "first").await;
@@ -521,7 +521,7 @@ async fn a_diff_is_cut_at_5000_lines() {
 
 #[tokio::test]
 async fn a_diff_is_cut_at_2_mb_of_text() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = feresa_testing::tempdir().unwrap();
     let repo = git_repo(temp.path(), "repo").await;
     write(&repo, "wide.txt", "");
     commit_all(&repo, "first").await;
@@ -551,7 +551,7 @@ async fn a_diff_is_cut_at_2_mb_of_text() {
 
 #[tokio::test]
 async fn a_tracked_binary_file_lists_as_binary() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = feresa_testing::tempdir().unwrap();
     let repo = git_repo(temp.path(), "repo").await;
     std::fs::write(repo.join("image.bin"), b"\x89PNG\0\0one").unwrap();
     commit_all(&repo, "first").await;
@@ -574,7 +574,7 @@ async fn a_tracked_binary_file_lists_as_binary() {
 #[tokio::test]
 async fn discard_restores_a_tracked_file() {
     let _bin = RECYCLE_BIN.lock().await;
-    let temp = tempfile::tempdir().unwrap();
+    let temp = feresa_testing::tempdir().unwrap();
     let repo = git_repo(temp.path(), "repo").await;
     write(&repo, "kept.txt", "original\n");
     write(&repo, "old.txt", "moved\n");
@@ -599,7 +599,7 @@ async fn discard_restores_a_tracked_file() {
 #[tokio::test]
 async fn discard_moves_an_untracked_file_to_the_recycle_bin() {
     let _bin = RECYCLE_BIN.lock().await;
-    let temp = tempfile::tempdir().unwrap();
+    let temp = feresa_testing::tempdir().unwrap();
     let repo = git_repo(temp.path(), "repo").await;
     write(&repo, "kept.txt", "kept\n");
     commit_all(&repo, "first").await;
@@ -623,7 +623,7 @@ async fn discard_moves_an_untracked_file_to_the_recycle_bin() {
 #[tokio::test]
 async fn discard_moves_a_newly_staged_file_to_the_recycle_bin() {
     let _bin = RECYCLE_BIN.lock().await;
-    let temp = tempfile::tempdir().unwrap();
+    let temp = feresa_testing::tempdir().unwrap();
     let repo = git_repo(temp.path(), "repo").await;
     write(&repo, "kept.txt", "kept\n");
     commit_all(&repo, "first").await;
@@ -654,7 +654,7 @@ async fn discard_moves_a_newly_staged_file_to_the_recycle_bin() {
 #[tokio::test]
 async fn discard_works_in_a_repository_with_no_commits() {
     let _bin = RECYCLE_BIN.lock().await;
-    let temp = tempfile::tempdir().unwrap();
+    let temp = feresa_testing::tempdir().unwrap();
     let repo = git_repo(temp.path(), "repo").await;
     write(&repo, "staged.txt", "feresa discard test\n");
     git(&repo, &["add", "staged.txt"]).await;
@@ -671,7 +671,7 @@ async fn discard_works_in_a_repository_with_no_commits() {
 
 #[tokio::test]
 async fn discard_undoes_an_edit_to_a_file_renamed_on_the_branch() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = feresa_testing::tempdir().unwrap();
     let repo = git_repo(temp.path(), "repo").await;
     write(&repo, "old.txt", "a\nb\nc\nd\n");
     commit_all(&repo, "first").await;
@@ -738,7 +738,7 @@ async fn worktree_with_a_rename(temp: &Path) -> (PathBuf, PathBuf) {
 
 #[tokio::test]
 async fn discard_brings_back_a_deleted_file_that_was_renamed_on_the_branch() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = feresa_testing::tempdir().unwrap();
     let (repo, worktree) = worktree_with_a_rename(temp.path()).await;
     std::fs::remove_file(worktree.join("new.txt")).unwrap();
 
@@ -763,7 +763,7 @@ async fn discard_brings_back_a_deleted_file_that_was_renamed_on_the_branch() {
 #[tokio::test]
 async fn discard_undoes_a_second_rename_of_a_file_renamed_on_the_branch() {
     let _bin = RECYCLE_BIN.lock().await;
-    let temp = tempfile::tempdir().unwrap();
+    let temp = feresa_testing::tempdir().unwrap();
     let (repo, worktree) = worktree_with_a_rename(temp.path()).await;
     git(&worktree, &["mv", "new.txt", "newer.txt"]).await;
 
@@ -786,7 +786,7 @@ async fn discard_undoes_a_second_rename_of_a_file_renamed_on_the_branch() {
 #[tokio::test]
 async fn discard_leaves_nothing_staged_of_a_rename_moved_on_by_hand() {
     let _bin = RECYCLE_BIN.lock().await;
-    let temp = tempfile::tempdir().unwrap();
+    let temp = feresa_testing::tempdir().unwrap();
     let repo = git_repo(temp.path(), "repo").await;
     write(&repo, "one.txt", "a\nb\nc\nd\n");
     commit_all(&repo, "first").await;
@@ -812,7 +812,7 @@ async fn discard_leaves_nothing_staged_of_a_rename_moved_on_by_hand() {
 #[tokio::test]
 async fn discard_keeps_a_new_file_made_under_the_old_name() {
     let _bin = RECYCLE_BIN.lock().await;
-    let temp = tempfile::tempdir().unwrap();
+    let temp = feresa_testing::tempdir().unwrap();
     let repo = git_repo(temp.path(), "repo").await;
     write(&repo, "old.txt", "a\nb\nc\nd\n");
     commit_all(&repo, "first").await;
@@ -830,7 +830,7 @@ async fn discard_keeps_a_new_file_made_under_the_old_name() {
 #[tokio::test]
 async fn discard_keeps_an_ignored_file_made_under_the_old_name() {
     let _bin = RECYCLE_BIN.lock().await;
-    let temp = tempfile::tempdir().unwrap();
+    let temp = feresa_testing::tempdir().unwrap();
     let repo = git_repo(temp.path(), "repo").await;
     write(&repo, "config.json", "a\nb\nc\nd\n");
     commit_all(&repo, "first").await;
@@ -851,7 +851,7 @@ async fn discard_keeps_an_ignored_file_made_under_the_old_name() {
 
 #[tokio::test]
 async fn discard_refuses_while_something_else_stands_where_the_file_was() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = feresa_testing::tempdir().unwrap();
     let repo = git_repo(temp.path(), "repo").await;
     write(&repo, "utils", "a\nb\nc\nd\n");
     write(&repo, "lib/deep", "1\n2\n3\n4\n");
@@ -876,7 +876,7 @@ async fn discard_refuses_while_something_else_stands_where_the_file_was() {
 #[tokio::test]
 async fn discard_undoes_a_file_moved_into_or_out_of_a_folder_of_its_own_name() {
     let _bin = RECYCLE_BIN.lock().await;
-    let temp = tempfile::tempdir().unwrap();
+    let temp = feresa_testing::tempdir().unwrap();
     let repo = git_repo(temp.path(), "repo").await;
     write(&repo, "a", "a\nb\nc\nd\n");
     write(&repo, "b/x", "1\n2\n3\n4\n");
@@ -903,7 +903,7 @@ async fn discard_undoes_a_file_moved_into_or_out_of_a_folder_of_its_own_name() {
 
 #[tokio::test]
 async fn discard_leaves_a_folder_made_where_a_renamed_file_went() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = feresa_testing::tempdir().unwrap();
     let repo = git_repo(temp.path(), "repo").await;
     write(&repo, "one", "a\nb\nc\nd\n");
     commit_all(&repo, "first").await;
@@ -933,7 +933,7 @@ fn junction(link: &Path, target: &Path) {
 #[cfg(windows)]
 #[tokio::test]
 async fn discard_never_empties_the_folder_a_junction_leads_to() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = feresa_testing::tempdir().unwrap();
     let repo = git_repo(temp.path(), "repo").await;
     write(&repo, "link", "a\nb\n");
     commit_all(&repo, "first").await;
@@ -952,7 +952,7 @@ async fn discard_never_empties_the_folder_a_junction_leads_to() {
 #[cfg(windows)]
 #[tokio::test]
 async fn discard_works_on_a_file_under_a_junction() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = feresa_testing::tempdir().unwrap();
     let repo = git_repo(temp.path(), "repo").await;
     write(&repo, "docs/x", "one\n");
     write(&repo, "docs/y", "kept\n");
@@ -972,7 +972,7 @@ async fn discard_works_on_a_file_under_a_junction() {
 
 #[tokio::test]
 async fn discard_leaves_a_submodule_to_its_own_folder() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = feresa_testing::tempdir().unwrap();
     let repo = git_repo(temp.path(), "repo").await;
     let sub = git_repo(&repo, "sub").await;
     write(&sub, "a.txt", "one\n");
@@ -993,7 +993,7 @@ async fn discard_leaves_a_submodule_to_its_own_folder() {
 #[tokio::test]
 async fn discard_of_a_new_file_named_as_a_folder_was_goes_to_the_recycle_bin() {
     let _bin = RECYCLE_BIN.lock().await;
-    let temp = tempfile::tempdir().unwrap();
+    let temp = feresa_testing::tempdir().unwrap();
     let repo = git_repo(temp.path(), "repo").await;
     write(&repo, "a/x", "1\n2\n3\n");
     commit_all(&repo, "first").await;
@@ -1012,7 +1012,7 @@ async fn discard_of_a_new_file_named_as_a_folder_was_goes_to_the_recycle_bin() {
 #[tokio::test]
 async fn an_untracked_symlink_is_not_followed() {
     let _bin = RECYCLE_BIN.lock().await;
-    let temp = tempfile::tempdir().unwrap();
+    let temp = feresa_testing::tempdir().unwrap();
     let repo = git_repo(temp.path(), "repo").await;
     write(&repo, "kept.txt", "kept\n");
     commit_all(&repo, "first").await;
@@ -1042,7 +1042,7 @@ async fn an_untracked_symlink_is_not_followed() {
 
 #[tokio::test]
 async fn discard_refuses_a_path_outside_the_list() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = feresa_testing::tempdir().unwrap();
     let repo = git_repo(temp.path(), "repo").await;
     write(&repo, "clean.txt", "clean\n");
     commit_all(&repo, "first").await;
@@ -1070,7 +1070,7 @@ async fn discard_refuses_a_path_outside_the_list() {
 
 #[tokio::test]
 async fn a_folder_that_is_not_a_repository_has_no_changes() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = feresa_testing::tempdir().unwrap();
     let folder = temp.path().join("plain");
     write(&folder, "file.txt", "text\n");
 

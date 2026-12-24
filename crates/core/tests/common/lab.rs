@@ -240,9 +240,9 @@ impl Agent {
 }
 
 pub struct Lab {
-    pub dir: tempfile::TempDir,
+    pub dir: feresa_testing::TempDir,
     /// Holds the repository `app`.
-    pub folders: tempfile::TempDir,
+    pub folders: feresa_testing::TempDir,
     pub running: RunningCore,
     starts: mpsc::UnboundedReceiver<Agent>,
     set_up: fn(&mut CoreConfig),
@@ -269,7 +269,10 @@ impl Lab {
     }
 
     pub async fn with(set_up: fn(&mut CoreConfig)) -> Lab {
-        let (dir, folders) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let (dir, folders) = (
+            feresa_testing::tempdir().unwrap(),
+            feresa_testing::tempdir().unwrap(),
+        );
         let repo = folders.path().join("app");
         std::fs::create_dir(&repo).unwrap();
         git(&repo, &["init", "-q", "-b", "main"]);

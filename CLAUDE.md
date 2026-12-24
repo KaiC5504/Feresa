@@ -31,6 +31,7 @@ Judge each change yourself. A big or risky one (a feature, core or protocol chan
 CI enforces it:
 
 - A Rust test may not call `sleep`: `node tools/ci/waits.mjs` (under a second) fails on it. Wait with `feresa_testing::until("what", || it_is_there).await`. Only where time itself is the point (nothing may happen, a limit runs out) use `feresa_testing::pause(time, "why a slow machine can't fail this")`, and never to give Feresa time to get something done.
+- A test in `crates/core/tests` takes its temp folder from `feresa_testing::tempdir()`, not from `tempfile`: a core that still runs keeps its database open, and only that one deletes the folder once it is closed.
 - The Rust tests a pull request adds or edits run up to 20 times on a busy machine (the `repeat` jobs; also for a push straight to `main`), and one failure means do not merge: it is the test or the code that is wrong, so do not just run the job again.
 
 A test that acts in the middle of a landing, an undo or a retry does it with `meanwhile` or `cut_off` (`crates/core/src/meanwhile.rs`), never from a second thread that has to hit the moment. The nightly run (`.github/workflows/nightly.yml`) repeats every Rust test on busy machines and blocks nothing: a failure there is such a bug too, and it opens an issue or adds to the open one.

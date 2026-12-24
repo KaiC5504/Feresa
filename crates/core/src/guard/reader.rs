@@ -14,6 +14,34 @@ const NESTED: usize = 4;
 /// The values read from one word with several variables in it.
 const VALUES: usize = 64;
 
+/// The names a regular expression for a whole path allows in its last part: how they begin, and
+/// `*`. Any name where that is not plain.
+fn named_by(regex: &str) -> String {
+    let (folder, name) = regex.rsplit_once('/').unwrap_or(("", regex));
+    // In a choice or a set, the last slash need not come before the name.
+    if regex.contains(['|', '(']) || folder.contains('[') {
+        return "*".into();
+    }
+    let mut start = String::new();
+    let mut left = name;
+    while let Some(c) = left.chars().next() {
+        let (c, rest) = match left.strip_prefix("\\.") {
+            Some(rest) => ('.', rest),
+            None if c.is_alphanumeric() || matches!(c, '-' | '_' | ' ') => {
+                (c, &left[c.len_utf8()..])
+            }
+            None => break,
+        };
+        // One that can be there any number of times can be missing too.
+        if rest.trim_start_matches('\\').starts_with(['*', '?', '{']) {
+            break;
+        }
+        start.push(c);
+        left = rest;
+    }
+    start + "*"
+}
+
 fn slashes(path: &str) -> String {
     path.replace('\\', "/")
 }
@@ -746,6 +774,12 @@ impl<'a> Reader<'a> {
                 listed.push(path);
             } else {
                 listed.extend(narrowed.iter().map(|name| format!("{path}/{name}")));
+                // `find` also looks at the folder it starts in.
+                let own = last_name(&path).to_lowercase();
+                let fits_own = |name: &String| name != "*" && fits(&name.to_lowercase(), &own);
+                if program == "find" && narrowed.iter().any(fits_own) {
+                    listed.push(path);
+                }
             }
         }
         listed.extend(names.then(|| "*".to_owned()));
@@ -768,10 +802,18 @@ impl<'a> Reader<'a> {
             let at = lower.iter().position(|word| options.contains(&&**word))?;
             words.get(at + 1)
         };
-        match after(&["-name", "-iname", "-filter"]).filter(|_| exact) {
-            Some(name) => self.filled(name, &[]),
-            None => vec!["*".into()],
+        if !exact {
+            return vec!["*".into()];
         }
+        if let Some(name) = after(&["-name", "-iname", "-filter"]) {
+            return self.filled(name, &[]);
+        }
+        let regex = after(&["-regex", "-iregex"]).map(|regex| self.filled(regex, &[]));
+        let regex = regex.unwrap_or_default();
+        if regex.is_empty() {
+            return vec!["*".into()];
+        }
+        regex.iter().map(|regex| named_by(regex)).collect()
     }
 
     /// The folder git works in, its subcommand and the words after that.
@@ -951,8 +993,10 @@ impl<'a> Reader<'a> {
 
     fn want(&self, folder: &Folder) {
         let mut wanted = self.protected.wanted.borrow_mut();
-        if !matches!(folder.whose, Whose::Project | Whose::StillUsed)
-            && !wanted.contains(&folder.path)
+        if !matches!(
+            folder.whose,
+            Whose::Project | Whose::StillUsed | Whose::ClaudesOwn
+        ) && !wanted.contains(&folder.path)
         {
             wanted.push(folder.path.clone());
         }
@@ -1035,8 +1079,10 @@ impl<'a> Reader<'a> {
         {
             return None;
         }
-        let named =
-            |folder: &&Folder| folder.whose != Whose::StillUsed && folder.parts.ends_with(&tail);
+        let named = |folder: &&Folder| {
+            !matches!(folder.whose, Whose::StillUsed | Whose::ClaudesOwn)
+                && folder.parts.ends_with(&tail)
+        };
         let named: Vec<&Folder> = self.protected.folders.iter().filter(named).collect();
         if let ([one], false) = (named.as_slice(), moves) {
             self.want(one);

@@ -36,6 +36,8 @@ enum Whose {
     Unknown,
     /// This session's, which its Claude works in.
     StillUsed,
+    /// Claude Code's own files in this session's temp folder.
+    ClaudesOwn,
 }
 
 struct Folder {
@@ -63,6 +65,11 @@ impl Folder {
                 format!("{path} is a worktree this session is not known to have made")
             }
             Whose::StillUsed => format!("this session still uses {path}"),
+            Whose::ClaudesOwn => {
+                return format!(
+                    "Feresa stopped this: this session still uses {path}. Name the other folders beside it that are to go, such as `rm -rf \"$TEMP\"/.tmp*`. What is left there goes with finish_session."
+                );
+            }
         };
         let refusal = refusal(&why);
         match self.whose {
@@ -176,7 +183,7 @@ impl Protected {
             folders.push(Folder::new(&workdir, Whose::StillUsed));
         }
         if let Some(temp) = &temp {
-            folders.push(Folder::new(&temp.join(CLAUDES_OWN), Whose::StillUsed));
+            folders.push(Folder::new(&temp.join(CLAUDES_OWN), Whose::ClaudesOwn));
         }
         own.extend(entries);
         Ok(Protected {
@@ -290,7 +297,7 @@ mod tests {
         Protected {
             folders: vec![
                 folder(&format!(r"{W}\issue-47"), Whose::StillUsed),
-                folder(r"Q:\temps\aaa\claude", Whose::StillUsed),
+                folder(r"Q:\temps\aaa\claude", Whose::ClaudesOwn),
                 folder(r"Q:\Repos\app", Whose::Project),
                 folder(r"Q:\Repos\other", Whose::AProject),
                 folder(&format!(r"{W}\issue-8"), Whose::Session),
@@ -405,6 +412,17 @@ mod tests {
             "cd /q && git worktree remove owners",
             "(cd a && ls); (cd b && rm -rf ../../issue-8)",
             "find .. -maxdepth 1 -name 'issue-*' -exec rm -rf {} +",
+            "find .. -maxdepth 1 -regex '.*/issue-[0-9]+' -exec rm -rf {} +",
+            r"cd $TEMP && find . -maxdepth 1 -regex '\./.*' -print0 | xargs -0 rm -rf --",
+            r"cd $TEMP && find . -maxdepth 1 -regex '\./\(\.tmp\|claude\)' | xargs rm -rf",
+            r"cd $TEMP && find . -maxdepth 1 -regex './x?claude' | xargs rm -rf",
+            r"cd $TEMP && find . -maxdepth 1 -regex './x\?claude' | xargs rm -rf",
+            r"cd $TEMP && find . -maxdepth 1 -regex '[./]+claude' | xargs rm -rf",
+            r"cd $TEMP && find . -maxdepth 1 -regex '.*claude' | xargs rm -rf",
+            "find /q/temps/aaa -maxdepth 1 -regex '.*/aaa' | xargs rm -rf",
+            "find /q/temps/AAA/ -maxdepth 1 -name 'a*' -exec rm -rf {} +",
+            "find /q/Repos/.feresa-worktrees/app -maxdepth 1 -regex '.*/app' -exec rm -rf {} +",
+            r"cd $TEMP && find . -regex '\./\.tmp[A-Za-z0-9]+' | xargs rm -rf",
         ] {
             assert!(
                 judged(command, Shell::Bash, &protected).is_some(),
@@ -505,6 +523,8 @@ mod tests {
             "(cd ../issue-8 && ls); (rm -rf target)",
             "git worktree remove issue-47-core",
             "find \"$TEMP\" -maxdepth 1 -name 'x-*' -exec rm -rf {} +",
+            r"cd /q/temps/aaa && find . -maxdepth 1 -type d -regex '\./\.tmp[A-Za-z0-9]+' -print0 | xargs -0 rm -rf --",
+            r"cd $TEMP && rm -rf .tmp* && ls -Ad .tmp* | xargs rm -rf",
         ] {
             assert_eq!(judged(command, Shell::Bash, &protected), None, "{command}");
         }

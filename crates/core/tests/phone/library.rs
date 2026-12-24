@@ -29,7 +29,7 @@ async fn the_apps_own_library_pairs_answers_and_follows_a_chat() {
     agent.put(permission("one", Decision::Pending)).await;
     agent.status(ThreadStatus::NeedsApproval).await;
 
-    let dir = tempfile::tempdir().unwrap();
+    let dir = feresa_testing::tempdir().unwrap();
     let surroundings = Surroundings {
         local: true,
         far: tokio::sync::watch::channel(false).1,

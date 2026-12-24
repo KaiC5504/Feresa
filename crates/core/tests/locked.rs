@@ -341,7 +341,7 @@ enum Claude {
 
 /// A data folder with one session in a project on GitHub.
 struct Lab {
-    dir: tempfile::TempDir,
+    dir: feresa_testing::TempDir,
     host: Arc<BreakableHost>,
     titles: Mutex<mpsc::UnboundedReceiver<oneshot::Sender<String>>>,
     titler: Arc<SlowTitler>,
@@ -415,7 +415,7 @@ impl Lab {
     }
 
     async fn with(claude: Claude, policy: Policy) -> (Lab, RunningCore, Client) {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = feresa_testing::tempdir().unwrap();
         let folder = dir.path().join("app");
         std::fs::create_dir_all(&folder).unwrap();
         git(&folder, &["-c", "init.defaultBranch=main", "init", "-q"]);
@@ -1876,7 +1876,10 @@ async fn freeze_waits_for_a_finish_that_may_remove_folders() {
     .unwrap();
     git(&lab.folder, &["config", "core.fsmonitor", &plain(&hook)]);
     let finishing = tokio::spawn(async move {
-        let params = SessionFinishParams { thread_id: chat };
+        let params = SessionFinishParams {
+            thread_id: chat,
+            scratch_repositories: None,
+        };
         client.call::<SessionFinish>(params).await
     });
     until("git is asked", || asked.exists()).await;

@@ -32,6 +32,7 @@ pub fn conversations() -> &'static Path {
     DIR.get_or_init(|| {
         let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
         let dir = dunce::canonicalize(dir.keep()).unwrap();
+        feresa_testing::delete_at_exit(dir.clone());
         // SAFETY: every test waits here before it starts a child.
         unsafe {
             std::env::set_var("FAKE_CLAUDE_PROJECTS_DIR", &dir);
@@ -133,7 +134,7 @@ pub struct Lab {
     pub project: ProjectId,
     pub session: SessionId,
     pub thread: ThreadId,
-    _dir: tempfile::TempDir,
+    _dir: feresa_testing::TempDir,
 }
 
 /// How a lab begins.
@@ -161,7 +162,7 @@ impl Lab {
             .try_init();
         let fake = fake_claude();
         conversations();
-        let dir = tempfile::tempdir().unwrap();
+        let dir = feresa_testing::tempdir().unwrap();
         let root = dunce::canonicalize(dir.path()).unwrap();
         make_project(&root.join("pc/app"));
         if begin.on_both {

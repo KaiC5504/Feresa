@@ -352,7 +352,7 @@ async fn add_worktree(lab: &Lab, agent: &mut Agent, name: &str) -> PathBuf {
 }
 
 async fn finish(lab: &Lab, session: &Session) -> Vec<Outcome> {
-    made::remove(lab.core(), &session.id, Scope::Finish)
+    made::remove(lab.core(), &session.id, Scope::Finish(Agreed::Nothing))
         .await
         .unwrap()
 }
@@ -417,7 +417,10 @@ async fn a_worktree_with_unsaved_work_stays() {
     let broken = add_worktree(&lab, &mut first, "broken").await;
     std::fs::write(lab.repo().join(".git/worktrees/broken/index"), "no index").unwrap();
 
-    for scope in [Scope::Finish, Scope::Delete(Agreed::Nothing)] {
+    for scope in [
+        Scope::Finish(Agreed::Nothing),
+        Scope::Delete(Agreed::Nothing),
+    ] {
         let outcomes = made::remove(lab.core(), &a.id, scope).await.unwrap();
         let kept = |name: &str| {
             let one = outcomes.iter().find(|one| one.path.ends_with(name));
@@ -562,8 +565,11 @@ async fn work_in_the_temp_folder_is_not_emptied_with_it() {
     );
     std::fs::write(temp.join("notes"), [0; 500]).unwrap();
 
-    for scope in [Scope::Finish, Scope::Delete(Agreed::Nothing)] {
-        let finishing = matches!(scope, Scope::Finish);
+    for scope in [
+        Scope::Finish(Agreed::Nothing),
+        Scope::Delete(Agreed::Nothing),
+    ] {
+        let finishing = matches!(scope, Scope::Finish(_));
         let outcomes = made::remove(lab.core(), &a.id, scope).await.unwrap();
         for (name, files, commits) in [("dirty", 1, 0), ("deep/scripted", 1, 0), ("ahead", 0, 1)] {
             let Some(Why::Unsaved(check)) = kept_as(&outcomes, name) else {

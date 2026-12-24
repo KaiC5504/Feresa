@@ -22,7 +22,7 @@ const TIMEOUT: Duration = Duration::from_secs(120);
 
 /// One of the owner's devices: a core on a data folder of its own, and a window on it.
 pub struct Device {
-    dir: tempfile::TempDir,
+    dir: feresa_testing::TempDir,
     links: Arc<dyn Links>,
     setup: Setup,
     running: Option<RunningCore>,
@@ -38,7 +38,7 @@ impl Device {
     }
 
     pub async fn start_with(links: Arc<dyn Links>, name: &str, setup: Setup) -> Device {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = feresa_testing::tempdir().unwrap();
         let config = config(&dir, links.clone(), &setup);
         let running = start(config, base_router()).await.unwrap();
         let mut client = Client::connect(&running).await;
@@ -98,7 +98,7 @@ impl Device {
     }
 }
 
-fn config(dir: &tempfile::TempDir, links: Arc<dyn Links>, setup: &Setup) -> CoreConfig {
+fn config(dir: &feresa_testing::TempDir, links: Arc<dyn Links>, setup: &Setup) -> CoreConfig {
     let mut config = CoreConfig::new(dir.path().join("data"), true);
     config.links = Some(links);
     config.link_bind = Bind::Loopback;

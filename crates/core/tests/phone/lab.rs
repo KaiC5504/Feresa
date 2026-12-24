@@ -136,8 +136,8 @@ impl Agent {
 }
 
 pub struct Lab {
-    pub dir: tempfile::TempDir,
-    pub folders: tempfile::TempDir,
+    pub dir: feresa_testing::TempDir,
+    pub folders: feresa_testing::TempDir,
     pub running: RunningCore,
     pub window: Window,
     pub project: Project,
@@ -150,8 +150,8 @@ impl Lab {
     }
 
     pub async fn with(configure: impl FnOnce(&mut CoreConfig)) -> Lab {
-        let dir = tempfile::tempdir().unwrap();
-        let folders = tempfile::tempdir().unwrap();
+        let dir = feresa_testing::tempdir().unwrap();
+        let folders = feresa_testing::tempdir().unwrap();
         let (starts, agents) = mpsc::unbounded_channel();
         let mut config = CoreConfig::new(dir.path().to_path_buf(), true);
         config.phone_net = PhoneNet::Local;

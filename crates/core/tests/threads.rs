@@ -211,8 +211,8 @@ impl Agent {
 }
 
 struct Harness {
-    dir: tempfile::TempDir,
-    _folders: tempfile::TempDir,
+    dir: feresa_testing::TempDir,
+    _folders: feresa_testing::TempDir,
     running: Option<RunningCore>,
     driver: Arc<dyn AgentDriver>,
     starts: mpsc::UnboundedReceiver<Agent>,
@@ -227,8 +227,8 @@ async fn harness() -> Harness {
 impl Harness {
     /// A core with the scripted Claude driver, one project, one session and one chat.
     async fn with(configure: impl FnOnce(&mut CoreConfig)) -> Harness {
-        let dir = tempfile::tempdir().unwrap();
-        let folders = tempfile::tempdir().unwrap();
+        let dir = feresa_testing::tempdir().unwrap();
+        let folders = feresa_testing::tempdir().unwrap();
         let (starts_tx, starts) = mpsc::unbounded_channel();
         let driver = Arc::new(ScriptedDriver {
             kind: AgentKind::Claude,
@@ -5095,7 +5095,7 @@ async fn a_project_has_the_commands_claude_last_listed_in_any_of_its_chats() {
     commands_become(&mut a, &project, &all).await;
 
     // A project Claude has listed none in gets the ones that belong to no project.
-    let folder = tempfile::tempdir().unwrap();
+    let folder = feresa_testing::tempdir().unwrap();
     let other = a
         .call::<ProjectAdd>(ProjectAddParams {
             path: folder.path().to_str().unwrap().into(),

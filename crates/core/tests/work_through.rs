@@ -204,7 +204,10 @@ impl Run {
 
     async fn finish(&mut self, number: u32) -> Result<FinishReport, RpcError> {
         let thread_id = self.chat(number).await;
-        let params = SessionFinishParams { thread_id };
+        let params = SessionFinishParams {
+            thread_id,
+            scratch_repositories: None,
+        };
         self.client.call::<SessionFinish>(params).await
     }
 }

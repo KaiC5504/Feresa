@@ -238,14 +238,17 @@ impl Log {
 }
 
 struct Lab {
-    dir: tempfile::TempDir,
-    folder: tempfile::TempDir,
+    dir: feresa_testing::TempDir,
+    folder: feresa_testing::TempDir,
     pc: Arc<Pc>,
     starts: mpsc::UnboundedReceiver<Agent>,
     running: RunningCore,
 }
 
-fn config(dir: &tempfile::TempDir, pc: &Arc<Pc>) -> (CoreConfig, mpsc::UnboundedReceiver<Agent>) {
+fn config(
+    dir: &feresa_testing::TempDir,
+    pc: &Arc<Pc>,
+) -> (CoreConfig, mpsc::UnboundedReceiver<Agent>) {
     let (starts_tx, starts) = mpsc::unbounded_channel();
     let mut config = CoreConfig::new(dir.path().to_path_buf(), true);
     config.drivers.register(Arc::new(ScriptedDriver(starts_tx)));
@@ -258,7 +261,7 @@ fn config(dir: &tempfile::TempDir, pc: &Arc<Pc>) -> (CoreConfig, mpsc::Unbounded
 impl Lab {
     async fn new(sample: Option<Sample>) -> Lab {
         Log::get();
-        let dir = tempfile::tempdir().unwrap();
+        let dir = feresa_testing::tempdir().unwrap();
         let pc = Arc::new(Pc {
             now: Mutex::new(sample),
             uses: Mutex::default(),
@@ -267,7 +270,7 @@ impl Lab {
         let (config, starts) = config(&dir, &pc);
         Lab {
             running: start(config, base_router()).await.unwrap(),
-            folder: tempfile::tempdir().unwrap(),
+            folder: feresa_testing::tempdir().unwrap(),
             dir,
             pc,
             starts,
