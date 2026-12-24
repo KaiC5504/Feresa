@@ -10,11 +10,12 @@ enum Page: Hashable {
     case ask(thread: String, item: String)
     case settings
     case newSession
+    case files
 
     func isAbout(_ thread: String) -> Bool {
         switch self {
         case .chat(let shown), .ask(let shown, _): shown == thread
-        case .settings, .newSession: false
+        case .settings, .newSession, .files: false
         }
     }
 
@@ -25,6 +26,7 @@ enum Page: Hashable {
         case .ask(let thread, let item): "ask \(item) of \(thread)"
         case .settings: "settings"
         case .newSession: "new session"
+        case .files: "files"
         }
     }
 }
@@ -33,7 +35,7 @@ enum Page: Hashable {
     static let shared = Model()
 
     private(set) var home = HomeView(sessions: [], link: .unpaired, pcName: "", seenMs: nil, current: false, waiting: [])
-    private(set) var paired = false
+    private(set) var paired = false { didSet { files.tellShare() } }
     private(set) var chats: [String: ChatPage] = [:]
     /// Answers on their way, by item.
     private(set) var answering: [String: Answer] = [:]
@@ -64,6 +66,7 @@ enum Page: Hashable {
     }
 
     let cards = Cards()
+    let files = Files()
     let lock = Lock()
     @ObservationIgnored private var going: [String: Task<Outcome, Never>] = [:]
     @ObservationIgnored private(set) var phone: Phone?
@@ -92,6 +95,7 @@ enum Page: Hashable {
             paired = phone.isPaired()
             readUnsent()
             Log.shared.keep(in: phone)
+            files.start(phone)
         } catch {
             trouble = error.localizedDescription
             logLine("app", "cannot start: \(type(of: error))", .error)
@@ -117,6 +121,7 @@ enum Page: Hashable {
         Log.shared.takeFromExtensions()
         guard paired, let phone else { return }
         cards.cameToFront()
+        files.cameToFront()
         await phone.connect()
         await askToNotify()
     }
@@ -184,6 +189,7 @@ enum Page: Hashable {
         answering = [:]
         unsent = []
         cards.forget()
+        files.forget()
         UNUserNotificationCenter.current().removeAllDeliveredNotifications()
         phone = nil
         Log.shared.keep(in: nil)
@@ -345,6 +351,7 @@ enum Page: Hashable {
 
     var card: Card? { phone?.card() }
     var isInFront: Bool { inFront }
+    var isShowingFiles: Bool { inFront && !lock.covers && path.last == .files }
 
     /// Whether the owner can see this on screen now, as it is on the PC.
     func isShown(thread: String, item: String) -> Bool {
@@ -462,10 +469,12 @@ enum Page: Hashable {
 
     func show(_ demo: Demo, card: Bool) {
         self.demo = demo
+        inFront = true
         waiting[demo.chat.threadId] = demo.waiting
         home = demo.home
         paired = true
         chats[demo.chat.threadId] = demo.chat
+        files.show(demo)
         if card, let made = demo.card { cards.show(made) }
     }
     #endif
@@ -483,6 +492,7 @@ private nonisolated final class Ears: Listener {
     func messageRefused(threadId: String, error: PhoneError) {
         Task { @MainActor in Model.shared.messageRefused(threadId, error) }
     }
+    func transfersChanged(transfers: [Transfer]) { Task { @MainActor in Model.shared.files.changed(transfers) } }
 }
 
 private extension Error {

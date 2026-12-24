@@ -251,7 +251,7 @@ struct Chip<Words: View>: View {
     }
 }
 
-private struct ChipButton: ButtonStyle {
+struct ChipButton: ButtonStyle {
     var on = false
     @Environment(\.isEnabled) private var enabled
 

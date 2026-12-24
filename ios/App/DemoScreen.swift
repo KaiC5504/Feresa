@@ -5,16 +5,18 @@ import SwiftUI
 /// `-Screen <name>` opens a debug build on made-up data, for the simulator's pictures.
 enum DemoScreen: String {
     case home, working, quiet, away, chat, question, plan, settings, pair, joined, card, unsent, sheet, diff, cards, chats, new, issues
+    case files, nofiles, filesaway, landed, folders, share, sharecopying, shareunpaired
 
     static var asked: DemoScreen? { UserDefaults.standard.string(forKey: "Screen").flatMap(DemoScreen.init) }
 
     func show(_ model: Model) {
         let scene = switch self {
+        case .filesaway: "away"
         case .working, .quiet, .away, .chat, .question, .plan, .unsent, .cards: rawValue
-        case .sheet, .diff, .new, .issues: "working"
-        case .home, .settings, .pair, .joined, .card, .chats: "needs_you"
+        case .sheet, .diff, .new, .issues, .files, .nofiles, .folders, .landed: "working"
+        case .home, .settings, .pair, .joined, .card, .chats, .share, .sharecopying, .shareunpaired: "needs_you"
         }
-        if self == .pair || self == .joined { return }
+        if [.pair, .joined, .share, .sharecopying, .shareunpaired].contains(self) { return }
         if self == .chats {
             model.showLateChats()
             if let thread = UserDefaults.standard.string(forKey: "Chat") { model.path = [.chat(thread: thread)] }
@@ -32,8 +34,29 @@ enum DemoScreen: String {
             model.path = [.ask(thread: thread, item: item ?? "")]
         case .settings: model.path = [.settings]
         case .new, .issues: model.path = [.newSession]
+        case .files, .filesaway, .folders:
+            model.path = [.files]
+        case .landed:
+            model.path = [.files]
+            model.files.showLanded()
+        case .nofiles:
+            model.files.showNothing()
+            model.path = [.files]
+            Task { await model.files.takeShares() }
         default: break
         }
+    }
+
+    /// The share button's sheet, which the simulator has no other way to picture.
+    var sharing: Sharing? {
+        let made = Sharing(total: 4, photos: true, folder: nil)
+        switch self {
+        case .share: (made.state, made.copied, made.unread) = (.ready, 4, 1)
+        case .sharecopying: made.copied = 2
+        case .shareunpaired: made.state = .unpaired
+        default: return nil
+        }
+        return made
     }
 }
 #endif
