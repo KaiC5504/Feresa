@@ -117,7 +117,7 @@ fn snapshot(repo: &Path) -> (String, String, BTreeMap<String, Vec<u8>>, Vec<u8>,
 }
 
 struct Devices {
-    dir: tempfile::TempDir,
+    dir: feresa_testing::TempDir,
     pc: PathBuf,
     laptop: PathBuf,
 }
@@ -139,7 +139,7 @@ impl Devices {
     }
 
     fn with(fill: impl Fn(&Path), pc_autocrlf: &str, laptop_autocrlf: &str) -> Self {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = feresa_testing::tempdir().unwrap();
         let root = dunce::canonicalize(dir.path()).unwrap();
         let (pc, laptop) = (root.join("pc/app"), root.join("laptop/app"));
         std::fs::create_dir_all(&pc).unwrap();
@@ -1711,7 +1711,7 @@ async fn unresolved_conflicts_are_refused() {
 
 #[tokio::test]
 async fn a_repository_without_commits_and_a_plain_folder_are_refused() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = feresa_testing::tempdir().unwrap();
     let reason = refuse_reason(dir.path()).await.unwrap().unwrap();
     names(&reason, &["not a git repository"]);
     git(dir.path(), &["init", "-q"]);

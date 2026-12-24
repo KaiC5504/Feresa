@@ -644,6 +644,16 @@ pub struct Losses {
 }
 
 impl Losses {
+    /// For a folder whose branch stays.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.files.is_empty() && self.loose.is_empty()
+    }
+
+    /// The files and commits, in no order.
+    pub(crate) fn names(&self) -> impl Iterator<Item = &str> {
+        self.files.iter().chain(&self.loose).map(String::as_str)
+    }
+
     /// Adds what a folder holds that goes too, and whose branch stays.
     pub(crate) fn add(&mut self, folder: Losses) {
         self.files.extend(folder.files);
@@ -788,6 +798,52 @@ pub(crate) async fn survey_repo(folder: &Path) -> anyhow::Result<Survey> {
         loose.extend(unbranched_in(folder).await?);
     }
     Ok(folder_survey(folder, String::new(), files, loose))
+}
+
+/// Whether the repository is in `folder` with every remote it has, and theirs, so that nothing in
+/// it came from elsewhere.
+pub(crate) async fn is_only_in(folder: &Path, repo: &Path) -> bool {
+    let folder = path_key(folder);
+    let within = |path: &Path| crate::made::holds(&folder, &path_key(path));
+    let mut seen = HashSet::new();
+    let mut left = vec![repo.to_path_buf()];
+    while let Some(repo) = left.pop() {
+        if !seen.insert(path_key(&repo)) {
+            continue;
+        }
+        let Some(remotes) = remotes_of(&repo).await else {
+            return false;
+        };
+        if !main_repo(&repo).await.is_ok_and(|main| within(&main)) {
+            return false;
+        }
+        for remote in remotes {
+            let path = repo.join(&remote);
+            // One in a folder that is gone by now can only be told by its text.
+            let told = Path::new(&remote).is_absolute() && !remote.contains("..");
+            if !within(&path) || !(told || path.exists()) {
+                return false;
+            }
+            left.extend(path.exists().then_some(path));
+        }
+    }
+    true
+}
+
+/// `None` when git cannot tell.
+async fn remotes_of(repo: &Path) -> Option<Vec<String>> {
+    let names = r"^remote\..*\.(url|pushurl)$";
+    let args = ["config", "--local", "-z", "--get-regexp", names];
+    let output = git::output(repo, &args).await.ok()?;
+    match output.status.code() {
+        Some(0) => String::from_utf8_lossy(&output.stdout)
+            .split_terminator('\0')
+            .map(|entry| Some(entry.split_once('\n')?.1.to_owned()))
+            .collect(),
+        // Git's answer when nothing matches.
+        Some(1) => Some(Vec::new()),
+        _ => None,
+    }
 }
 
 pub(crate) fn nothing_in(folder: &Path) -> Survey {
@@ -1003,7 +1059,7 @@ impl Agreed {
             Agreed::Losses(agreed) => {
                 losses.files.is_subset(&agreed.files) && losses.loose.is_subset(&agreed.loose)
             }
-            Agreed::Nothing => losses.files.is_empty() && losses.loose.is_empty(),
+            Agreed::Nothing => losses.is_empty(),
         }
     }
 }

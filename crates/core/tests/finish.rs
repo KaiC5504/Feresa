@@ -48,8 +48,18 @@ impl Finishing {
     }
 
     async fn finish(&mut self) -> FinishReport {
-        let thread_id = self.chat.clone();
-        let params = SessionFinishParams { thread_id };
+        self.finish_giving(None).await
+    }
+
+    async fn finish_with(&mut self, code: &str) -> FinishReport {
+        self.finish_giving(Some(code.to_owned())).await
+    }
+
+    async fn finish_giving(&mut self, scratch_repositories: Option<String>) -> FinishReport {
+        let params = SessionFinishParams {
+            thread_id: self.chat.clone(),
+            scratch_repositories,
+        };
         self.client.call::<SessionFinish>(params).await.unwrap()
     }
 
@@ -214,6 +224,80 @@ async fn unsaved_work_is_told_and_nothing_goes() {
     std::fs::rename(scratch.join(".git"), scratch.join("git")).unwrap();
 
     assert!(extra.exists() && on.temp().join("notes").exists());
+    assert!(on.finish().await.safe);
+    on.lab.stop().await;
+}
+
+#[tokio::test]
+async fn scratch_repositories_are_told_as_one_and_go_once_their_code_is_given() {
+    let mut on = Finishing::new(true).await;
+    let temp = dunce::canonicalize(on.temp()).unwrap();
+    let made = |name: &str| {
+        let folder = temp.join(name);
+        std::fs::create_dir_all(&folder).unwrap();
+        git(&folder, &["init", "-q"]);
+        git(&folder, &["commit", "-q", "--allow-empty", "-m", name]);
+        folder
+    };
+    let tested = made(".tmpA/pc/app");
+    std::fs::write(tested.join("new.txt"), "x").unwrap();
+    git(&tested, &["worktree", "add", "-q", "--detach", "../of-app"]);
+    let origin = temp.join(".tmpB/origin.git");
+    let bare = text(&origin);
+    git(&temp, &["init", "-q", "--bare", &bare]);
+    for (name, remote) in [(".tmpB/near", "../app"), (".tmpB/app", &*bare)] {
+        git(&made(name), &["remote", "add", "origin", remote]);
+    }
+    let in_claudes = made("claude/scratchpad/try");
+    // A test's cleanup can get as far as the repository a clone came from.
+    std::fs::remove_dir_all(&origin).unwrap();
+
+    let code = |report: &FinishReport| {
+        assert_eq!(report.left.len(), 1, "{report:?}");
+        report.left[0].split('"').nth(1).unwrap().to_owned()
+    };
+    on.is_left("4 scratch repositories in").await;
+    let first = code(&on.finish().await);
+    assert_eq!(first, code(&on.finish_with("4").await));
+
+    // As many as before, but not the ones it was told of; then the same with other work.
+    std::fs::rename(temp.join(".tmpB/near"), temp.join(".tmpB/other")).unwrap();
+    let second = code(&on.finish_with(&first).await);
+    std::fs::write(tested.join("later.txt"), "x").unwrap();
+    let third = code(&on.finish_with(&second).await);
+    assert!(first != second && second != third);
+    assert!(tested.exists() && in_claudes.exists());
+
+    // Neither what came from elsewhere, by itself or over another clone, nor what Claude Code's
+    // own files are in.
+    let clone = made("clone");
+    let url = "https://example.com/x.git";
+    git(&clone, &["remote", "add", "origin", url]);
+    let of_clone = made("of-clone");
+    git(&of_clone, &["remote", "add", "origin", "../clone"]);
+    let around = made("claude");
+    let report = on.finish_with(&third).await;
+    for repo in [&clone, &of_clone, &around] {
+        let told = format!("in {} saved nowhere else", text(repo));
+        assert!(
+            report.left.iter().any(|left| left.contains(&told)),
+            "{report:?}"
+        );
+    }
+    let asked = |left: &String| left.contains("scratch repositories");
+    assert!(!report.left.iter().any(asked), "{report:?}");
+    assert!(tested.exists());
+    for repo in [clone, of_clone, around] {
+        std::fs::rename(repo.join(".git"), repo.join("git")).unwrap();
+    }
+
+    let report = on.finish_with(&third).await;
+    assert!(report.safe, "{report:?}");
+    let told = "4 scratch repositories deleted";
+    assert!(report.facts.iter().any(|fact| fact == told), "{report:?}");
+    assert!(!temp.join(".tmpA").exists() && !temp.join(".tmpB").exists());
+    assert!(!in_claudes.join(".git").exists() && in_claudes.exists());
+    assert!(temp.join("claude/git").exists());
     assert!(on.finish().await.safe);
     on.lab.stop().await;
 }

@@ -8,6 +8,8 @@
 
 Then call finish_session in the same turn as you say the work is done. Tell it, in plain words, what was completed (for each issue, or without one) and how to test it: the steps, and what the owner should see, or one line saying that there is nothing to try. The owner reads both on the card. It checks with git, removes this session's extra worktrees and temp files, and shows the owner that the session is safe to remove. If it names something left, deal with that and call it again.
 
+It can count scratch repositories in this session's temp folder, such as ones a test run left. Look at what they are. When your own commands made all of them and nothing in them is wanted, call it again with the code it gave, and Feresa deletes them.
+
 ## What is not yours
 - Never delete, reset or move another session's worktree, branch or files, or the project's own folder.
 - Feresa stops such commands. Do not try again with another command or a script.

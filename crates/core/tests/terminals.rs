@@ -22,21 +22,21 @@ use tokio_tungstenite::tungstenite::http::HeaderValue;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
 
 /// A shell loads the owner's profile, which can take a few seconds.
-const TIMEOUT: Duration = Duration::from_secs(60);
+const TIMEOUT: Duration = Duration::from_secs(120);
 
 type Ws = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
 struct TestCore {
-    dir: tempfile::TempDir,
+    dir: feresa_testing::TempDir,
     running: RunningCore,
 }
 
 impl TestCore {
     async fn start() -> Self {
-        TestCore::start_in(tempfile::tempdir().unwrap()).await
+        TestCore::start_in(feresa_testing::tempdir().unwrap()).await
     }
 
-    async fn start_in(dir: tempfile::TempDir) -> Self {
+    async fn start_in(dir: feresa_testing::TempDir) -> Self {
         let running = match start(
             CoreConfig::new(dir.path().to_path_buf(), true),
             base_router(),
@@ -51,7 +51,7 @@ impl TestCore {
     }
 
     /// A core whose shells run in `host`, which outlives it as the helper would.
-    async fn start_on(dir: tempfile::TempDir, host: &Arc<LocalHost>) -> Self {
+    async fn start_on(dir: feresa_testing::TempDir, host: &Arc<LocalHost>) -> Self {
         let mut config = CoreConfig::new(dir.path().to_path_buf(), true);
         config.host = Some(host.clone());
         let running = start(config, base_router()).await.unwrap();
@@ -59,7 +59,7 @@ impl TestCore {
     }
 
     /// Stops the core the way an update does, leaving its shells running in `host`.
-    async fn hand_over(self) -> tempfile::TempDir {
+    async fn hand_over(self) -> feresa_testing::TempDir {
         self.running.stop(Stop::Handover).await;
         self.dir
     }
@@ -92,7 +92,7 @@ impl TestCore {
         client
     }
 
-    async fn stop(self) -> tempfile::TempDir {
+    async fn stop(self) -> feresa_testing::TempDir {
         self.running.stop(Stop::Quit).await;
         self.dir
     }
@@ -356,7 +356,7 @@ fn running(pid: u32) -> bool {
 #[tokio::test]
 async fn a_terminal_runs_a_command_in_the_session_folder() {
     let core = TestCore::start().await;
-    let folders = tempfile::tempdir().unwrap();
+    let folders = feresa_testing::tempdir().unwrap();
     let folder = make_dir(folders.path(), "work here");
     let mut client = core.client().await;
     let session = client.session(&folder).await;
@@ -407,7 +407,7 @@ async fn ctrl_c_stops_what_runs_even_when_the_core_ignores_it() {
     // SAFETY: with no handler this only sets this process's ignore flag.
     unsafe { windows_sys::Win32::System::Console::SetConsoleCtrlHandler(None, 1) };
     let core = TestCore::start().await;
-    let folders = tempfile::tempdir().unwrap();
+    let folders = feresa_testing::tempdir().unwrap();
     let mut client = core.client().await;
     let session = client.session(&make_dir(folders.path(), "interrupt")).await;
     let terminal = client.create(&session).await;
@@ -445,7 +445,7 @@ async fn ctrl_c_stops_what_runs_even_when_the_core_ignores_it() {
 #[tokio::test]
 async fn output_is_coalesced_under_a_flood() {
     let core = TestCore::start().await;
-    let folders = tempfile::tempdir().unwrap();
+    let folders = feresa_testing::tempdir().unwrap();
     let mut client = core.client().await;
     let session = client.session(&make_dir(folders.path(), "flood")).await;
     let terminal = client.create(&session).await;
@@ -481,7 +481,7 @@ async fn output_is_coalesced_under_a_flood() {
 #[tokio::test]
 async fn a_split_utf8_character_arrives_whole() {
     let core = TestCore::start().await;
-    let folders = tempfile::tempdir().unwrap();
+    let folders = feresa_testing::tempdir().unwrap();
     let mut client = core.client().await;
     let session = client.session(&make_dir(folders.path(), "utf8")).await;
     let terminal = client.create(&session).await;
@@ -505,7 +505,7 @@ async fn a_split_utf8_character_arrives_whole() {
 #[tokio::test]
 async fn closing_a_terminal_kills_what_it_started() {
     let core = TestCore::start().await;
-    let folders = tempfile::tempdir().unwrap();
+    let folders = feresa_testing::tempdir().unwrap();
     let mut client = core.client().await;
     let session = client.session(&make_dir(folders.path(), "ping")).await;
     let terminal = client.create(&session).await;
@@ -554,7 +554,7 @@ async fn closing_a_terminal_kills_what_it_started() {
 #[tokio::test]
 async fn a_terminal_comes_back_after_a_restart_with_its_scrollback() {
     let core = TestCore::start().await;
-    let folders = tempfile::tempdir().unwrap();
+    let folders = feresa_testing::tempdir().unwrap();
     let mut client = core.client().await;
     let session = client.session(&make_dir(folders.path(), "keep")).await;
     let terminal = client.create(&session).await;
@@ -595,7 +595,7 @@ async fn a_terminal_comes_back_after_a_restart_with_its_scrollback() {
 #[tokio::test]
 async fn typing_into_an_exited_terminal_starts_a_fresh_shell() {
     let core = TestCore::start().await;
-    let folders = tempfile::tempdir().unwrap();
+    let folders = feresa_testing::tempdir().unwrap();
     let mut client = core.client().await;
     let session = client.session(&make_dir(folders.path(), "again")).await;
     let terminal = client.create(&session).await;
@@ -618,7 +618,7 @@ async fn typing_into_an_exited_terminal_starts_a_fresh_shell() {
 #[tokio::test]
 async fn only_attached_connections_get_output() {
     let core = TestCore::start().await;
-    let folders = tempfile::tempdir().unwrap();
+    let folders = feresa_testing::tempdir().unwrap();
     let mut attached = core.client().await;
     let mut other = core.client().await;
     let session = attached
@@ -688,7 +688,7 @@ async fn ends_soon(pid: u32) -> bool {
 #[tokio::test]
 async fn removing_a_project_closes_its_terminals() {
     let core = TestCore::start().await;
-    let folders = tempfile::tempdir().unwrap();
+    let folders = feresa_testing::tempdir().unwrap();
     let mut client = core.client().await;
     let session = client.session(&make_dir(folders.path(), "project")).await;
     let terminal = client.create(&session).await;
@@ -731,7 +731,7 @@ fn git(folder: &Path, args: &[&str]) {
 #[tokio::test]
 async fn deleting_a_worktree_session_ends_its_terminals_before_the_folder_goes() {
     let core = TestCore::start().await;
-    let folders = tempfile::tempdir().unwrap();
+    let folders = feresa_testing::tempdir().unwrap();
     let mut client = core.client().await;
     let repo = make_dir(folders.path(), "app");
     git(&repo, &["-c", "init.defaultBranch=main", "init", "-q"]);
@@ -811,8 +811,8 @@ async fn attach_plain(client: &mut Client, id: &TerminalId) -> TerminalAttach {
 #[tokio::test]
 async fn a_terminal_survives_the_core_with_continuous_output() {
     let host = LocalHost::new(None);
-    let core = TestCore::start_on(tempfile::tempdir().unwrap(), &host).await;
-    let folders = tempfile::tempdir().unwrap();
+    let core = TestCore::start_on(feresa_testing::tempdir().unwrap(), &host).await;
+    let folders = feresa_testing::tempdir().unwrap();
     let mut client = core.client().await;
     let session = client.session(&make_dir(folders.path(), "count")).await;
     let terminal = client.create(&session).await;
@@ -875,8 +875,8 @@ async fn a_terminal_survives_the_core_with_continuous_output() {
 #[tokio::test]
 async fn a_flood_during_reattach_loses_and_doubles_nothing() {
     let host = LocalHost::new(None);
-    let core = TestCore::start_on(tempfile::tempdir().unwrap(), &host).await;
-    let folders = tempfile::tempdir().unwrap();
+    let core = TestCore::start_on(feresa_testing::tempdir().unwrap(), &host).await;
+    let folders = feresa_testing::tempdir().unwrap();
     let mut client = core.client().await;
     let session = client.session(&make_dir(folders.path(), "flood")).await;
     let terminal = client.create(&session).await;
@@ -927,8 +927,8 @@ async fn a_flood_during_reattach_loses_and_doubles_nothing() {
 #[tokio::test]
 async fn a_shell_that_exited_in_the_gap_shows_exited() {
     let host = LocalHost::new(None);
-    let core = TestCore::start_on(tempfile::tempdir().unwrap(), &host).await;
-    let folders = tempfile::tempdir().unwrap();
+    let core = TestCore::start_on(feresa_testing::tempdir().unwrap(), &host).await;
+    let folders = feresa_testing::tempdir().unwrap();
     let mut client = core.client().await;
     let session = client.session(&make_dir(folders.path(), "gap")).await;
     let terminal = client.create(&session).await;
@@ -978,7 +978,7 @@ async fn a_shell_that_exited_in_the_gap_shows_exited() {
 #[tokio::test]
 async fn a_format_1_log_still_loads() {
     let core = TestCore::start().await;
-    let folders = tempfile::tempdir().unwrap();
+    let folders = feresa_testing::tempdir().unwrap();
     let mut client = core.client().await;
     let session = client.session(&make_dir(folders.path(), "old log")).await;
     let terminal = client.create(&session).await;
@@ -1010,8 +1010,8 @@ async fn a_format_1_log_still_loads() {
 #[tokio::test]
 async fn the_redraw_nudge_resizes_after_reattach() {
     let host = LocalHost::new(None);
-    let core = TestCore::start_on(tempfile::tempdir().unwrap(), &host).await;
-    let folders = tempfile::tempdir().unwrap();
+    let core = TestCore::start_on(feresa_testing::tempdir().unwrap(), &host).await;
+    let folders = feresa_testing::tempdir().unwrap();
     let mut client = core.client().await;
     let session = client.session(&make_dir(folders.path(), "nudge")).await;
     let terminal = client.create(&session).await;

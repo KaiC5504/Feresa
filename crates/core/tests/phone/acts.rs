@@ -28,7 +28,7 @@ struct Desk {
     lab: Lab,
     phone: Arc<Phone>,
     thread: Thread,
-    _dir: tempfile::TempDir,
+    _dir: feresa_testing::TempDir,
 }
 
 impl Desk {
@@ -92,8 +92,8 @@ impl Desk {
     }
 }
 
-pub async fn library(lab: &mut Lab) -> (Arc<Phone>, tempfile::TempDir) {
-    let dir = tempfile::tempdir().unwrap();
+pub async fn library(lab: &mut Lab) -> (Arc<Phone>, feresa_testing::TempDir) {
+    let dir = feresa_testing::tempdir().unwrap();
     let surroundings = Surroundings {
         local: true,
         clock: Arc::new(SystemTime::now),

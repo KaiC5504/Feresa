@@ -158,8 +158,8 @@ async fn device(
     kind: DeviceKind,
     installed: Option<&Made>,
     free: fn(&Path) -> io::Result<u64>,
-) -> (tempfile::TempDir, Device) {
-    let install = tempfile::tempdir().unwrap();
+) -> (feresa_testing::TempDir, Device) {
+    let install = feresa_testing::tempdir().unwrap();
     let install_dir = install.path().to_owned();
     let setup = move |config: &mut CoreConfig| {
         config.device_kind = kind;
@@ -191,7 +191,7 @@ fn plenty(_: &Path) -> io::Result<u64> {
 struct Both {
     pc: Device,
     laptop: Device,
-    installs: [tempfile::TempDir; 2],
+    installs: [feresa_testing::TempDir; 2],
 }
 
 /// The two, paired, each with the build of 1000 installed.
@@ -333,7 +333,7 @@ struct Offered {
     network: Arc<Network>,
     core: Device,
     sender: Played,
-    _install: tempfile::TempDir,
+    _install: feresa_testing::TempDir,
 }
 
 const OTHER: u32 = LINK_VERSION + 1;
@@ -528,7 +528,7 @@ async fn one_put_in_on_the_pc_while_it_is_sent_goes_on_from_there() {
 async fn a_chat_that_works_or_waits_for_an_answer_counts_as_work() {
     let network = Network::new();
     let (_install, mut laptop) = device(&network, DeviceKind::Laptop, None, plenty).await;
-    let folder = tempfile::tempdir().unwrap();
+    let folder = feresa_testing::tempdir().unwrap();
     let path = folder.path().to_str().unwrap().to_owned();
     let added = laptop.client.call::<ProjectAdd>(ProjectAddParams { path });
     let project = added.await.unwrap().id;

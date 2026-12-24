@@ -176,7 +176,7 @@ fn download(id: &str, started_ms: i64, state: DownloadState) -> DownloadRecord {
 
 #[tokio::test]
 async fn a_late_title_is_no_visit_and_brings_no_page_back() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = feresa_testing::tempdir().unwrap();
     let mut browser = Browser::start(dir.path()).await;
     for url in [
         "https://often.test/",
@@ -208,7 +208,7 @@ async fn a_late_title_is_no_visit_and_brings_no_page_back() {
 
 #[tokio::test]
 async fn a_page_visited_twice_is_one_entry_at_its_newest_time() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = feresa_testing::tempdir().unwrap();
     let mut browser = Browser::start(dir.path()).await;
     let before = now_ms();
     browser.visit("https://a.test/", "Old title").await;
@@ -226,7 +226,7 @@ async fn a_page_visited_twice_is_one_entry_at_its_newest_time() {
 
 #[tokio::test]
 async fn history_is_searched_and_read_a_page_at_a_time() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = feresa_testing::tempdir().unwrap();
     let mut browser = Browser::start(dir.path()).await;
     let now = now_ms();
     for (at, (url, title)) in [
@@ -252,7 +252,7 @@ async fn history_is_searched_and_read_a_page_at_a_time() {
 
 #[tokio::test]
 async fn visits_older_than_90_days_go() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = feresa_testing::tempdir().unwrap();
     let mut browser = Browser::start(dir.path()).await;
     let now = now_ms();
     for (url, days) in [("https://old.test/", 91), ("https://kept.test/", 89)] {
@@ -295,7 +295,7 @@ async fn visits_older_than_90_days_go() {
 
 #[tokio::test]
 async fn suggestions_put_bookmarks_first_then_the_most_visited() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = feresa_testing::tempdir().unwrap();
     let mut browser = Browser::start(dir.path()).await;
     for (url, title, times) in [
         ("https://once.test/", "Café one", 1),
@@ -336,7 +336,7 @@ async fn suggestions_put_bookmarks_first_then_the_most_visited() {
 
 #[tokio::test]
 async fn a_bookmark_is_renamed_in_place_and_removed() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = feresa_testing::tempdir().unwrap();
     let mut browser = Browser::start(dir.path()).await;
     let made = browser.bookmark("https://a.test/", "A", true).await;
     browser.bookmark("https://b.test/", "B", true).await;
@@ -362,7 +362,7 @@ async fn a_bookmark_is_renamed_in_place_and_removed() {
 
 #[tokio::test]
 async fn downloads_are_listed_newest_first_and_survive_a_restart() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = feresa_testing::tempdir().unwrap();
     let mut browser = Browser::start(dir.path()).await;
     let now = now_ms();
     let kept = [
@@ -382,7 +382,7 @@ async fn downloads_are_listed_newest_first_and_survive_a_restart() {
 
 #[tokio::test]
 async fn forgetting_everything_keeps_bookmarks() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = feresa_testing::tempdir().unwrap();
     let mut browser = Browser::start(dir.path()).await;
     browser.visit("https://a.test/", "A").await;
     browser.visit("https://b.test/", "B").await;
@@ -413,7 +413,7 @@ async fn forgetting_everything_keeps_bookmarks() {
 
 #[tokio::test]
 async fn about_blank_is_never_kept() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = feresa_testing::tempdir().unwrap();
     let mut browser = Browser::start(dir.path()).await;
     for url in ["about:blank", "About:Blank#blocked"] {
         browser.visit(url, "").await;
@@ -426,7 +426,7 @@ async fn about_blank_is_never_kept() {
 
 #[tokio::test]
 async fn an_address_too_long_or_holding_its_content_is_not_kept() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = feresa_testing::tempdir().unwrap();
     let mut browser = Browser::start(dir.path()).await;
     let longest = format!("https://a.test/{}", "a".repeat(4096 - 15));
     for url in [
@@ -447,7 +447,7 @@ async fn an_address_too_long_or_holding_its_content_is_not_kept() {
 
 #[tokio::test]
 async fn a_long_title_is_cut_to_300_characters() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = feresa_testing::tempdir().unwrap();
     let mut browser = Browser::start(dir.path()).await;
     let (long, cut) = ("é".repeat(301), "é".repeat(300));
     for _ in 0..2 {
@@ -461,7 +461,7 @@ async fn a_long_title_is_cut_to_300_characters() {
 
 #[tokio::test]
 async fn a_download_with_a_huge_address_keeps_only_its_scheme() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = feresa_testing::tempdir().unwrap();
     let mut browser = Browser::start(dir.path()).await;
     let now = now_ms();
     let long = format!("https://a.test/{}", "a".repeat(4096));
@@ -492,7 +492,7 @@ async fn a_download_with_a_huge_address_keeps_only_its_scheme() {
 
 #[tokio::test]
 async fn a_bookmark_is_also_found_by_the_title_it_was_last_visited_under() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = feresa_testing::tempdir().unwrap();
     let mut browser = Browser::start(dir.path()).await;
     browser.visit("https://a.test/", "Release notes").await;
     browser.bookmark("https://a.test/", "My page", true).await;
@@ -517,7 +517,7 @@ async fn a_bookmark_is_also_found_by_the_title_it_was_last_visited_under() {
 
 #[tokio::test]
 async fn a_schema_10_database_moves_up_and_keeps_its_sessions() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = feresa_testing::tempdir().unwrap();
     let path = dir.path().join("feresa.db");
     {
         let db = rusqlite::Connection::open(&path).unwrap();

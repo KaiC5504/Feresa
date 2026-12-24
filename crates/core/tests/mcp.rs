@@ -77,7 +77,7 @@ async fn seed(core: &Core, folder: &Path) -> (ProjectId, ThreadId) {
 
 #[tokio::test]
 async fn progress_takes_three_to_seven_steps() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = feresa_testing::tempdir().unwrap();
     let mut server = Server::start(dir.path(), &ThreadId("t-1".into()));
     server.initialize().await;
     for (steps, current, fine) in [
@@ -108,7 +108,7 @@ async fn progress_takes_three_to_seven_steps() {
 
 #[tokio::test]
 async fn initialize_lists_the_tools_with_instructions() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = feresa_testing::tempdir().unwrap();
     let mut server = Server::start(dir.path(), &ThreadId("t-1".into()));
     let reply = server.initialize().await;
     let result = &reply["result"];
@@ -159,7 +159,12 @@ async fn initialize_lists_the_tools_with_instructions() {
     let given: Vec<&String> = finish.keys().collect();
     assert_eq!(
         given,
-        ["completed", "how_to_test", "summary"],
+        [
+            "completed",
+            "how_to_test",
+            "scratch_repositories",
+            "summary"
+        ],
         "Claude names no folder"
     );
     assert_eq!(required(&tools[5]), ["folders"]);
@@ -204,8 +209,8 @@ async fn initialize_lists_the_tools_with_instructions() {
 
 #[tokio::test]
 async fn a_skill_can_be_proposed_only_where_the_lock_is() {
-    let dir = tempfile::tempdir().unwrap();
-    let lock = tempfile::tempdir().unwrap();
+    let dir = feresa_testing::tempdir().unwrap();
+    let lock = feresa_testing::tempdir().unwrap();
     for has_script in [false, true] {
         if has_script {
             std::fs::write(lock.path().join("pin.ps1"), "").unwrap();
@@ -226,7 +231,7 @@ async fn a_skill_can_be_proposed_only_where_the_lock_is() {
 
 #[tokio::test]
 async fn move_session_is_described_as_the_owners_choice() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = feresa_testing::tempdir().unwrap();
     let mut server = Server::start(dir.path(), &ThreadId("t-1".into()));
     server.initialize().await;
     let reply = server.request("tools/list", json!({})).await;
@@ -260,8 +265,8 @@ async fn move_session_is_described_as_the_owners_choice() {
 
 #[tokio::test]
 async fn move_session_with_no_paired_device_says_so() {
-    let dir = tempfile::tempdir().unwrap();
-    let folder = tempfile::tempdir().unwrap();
+    let dir = feresa_testing::tempdir().unwrap();
+    let folder = feresa_testing::tempdir().unwrap();
     let running = start_in(dir.path(), |_| {}).await;
     let (_, thread) = seed(&running.core, folder.path()).await;
     let mut server = Server::start(dir.path(), &thread);
@@ -276,8 +281,8 @@ async fn move_session_with_no_paired_device_says_so() {
 
 #[tokio::test]
 async fn ask_to_delete_shows_the_owner_a_folder_and_deletes_nothing() {
-    let dir = tempfile::tempdir().unwrap();
-    let folders = tempfile::tempdir().unwrap();
+    let dir = feresa_testing::tempdir().unwrap();
+    let folders = feresa_testing::tempdir().unwrap();
     let running = start_in(dir.path(), |_| {}).await;
     let (_, thread) = seed(&running.core, folders.path()).await;
     let plain = folders.path().join("plain");
@@ -334,7 +339,7 @@ async fn ask_to_delete_shows_the_owner_a_folder_and_deletes_nothing() {
 
 #[tokio::test]
 async fn a_guide_is_read_by_its_topic_and_names_only_real_tools() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = feresa_testing::tempdir().unwrap();
     let mut server = Server::start(dir.path(), &ThreadId("t-1".into()));
     server.initialize().await;
     let reply = server.request("tools/list", json!({})).await;
@@ -364,7 +369,7 @@ async fn a_guide_is_read_by_its_topic_and_names_only_real_tools() {
 
 #[tokio::test]
 async fn the_devices_guide_has_the_command_as_this_device_runs_it() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = feresa_testing::tempdir().unwrap();
     let mut server = Server::start(dir.path(), &ThreadId("t-1".into()));
     server.initialize().await;
     let (text, is_error) = server.call_tool("guide", json!({"topic": "devices"})).await;
@@ -381,8 +386,8 @@ async fn the_devices_guide_has_the_command_as_this_device_runs_it() {
 
 #[tokio::test]
 async fn finish_session_is_not_taken_without_what_the_owner_reads_on_the_card() {
-    let dir = tempfile::tempdir().unwrap();
-    let folder = tempfile::tempdir().unwrap();
+    let dir = feresa_testing::tempdir().unwrap();
+    let folder = feresa_testing::tempdir().unwrap();
     let running = start_in(dir.path(), |_| {}).await;
     let (_, thread) = seed(&running.core, folder.path()).await;
     let mut server = Server::start(dir.path(), &thread);
@@ -414,7 +419,7 @@ async fn finish_session_is_not_taken_without_what_the_owner_reads_on_the_card() 
 
 #[tokio::test]
 async fn propose_issue_batch_answers_without_the_core() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = feresa_testing::tempdir().unwrap();
     let mut server = Server::start(dir.path(), &ThreadId("t-1".into()));
     server.initialize().await;
 
@@ -441,8 +446,8 @@ async fn propose_issue_batch_answers_without_the_core() {
 
 #[tokio::test]
 async fn draft_issue_creates_and_answers_drafted_id() {
-    let dir = tempfile::tempdir().unwrap();
-    let folder = tempfile::tempdir().unwrap();
+    let dir = feresa_testing::tempdir().unwrap();
+    let folder = feresa_testing::tempdir().unwrap();
     let running = start_in(dir.path(), |_| {}).await;
     let (project, thread) = seed(&running.core, folder.path()).await;
     let mut server = Server::start(dir.path(), &thread);
@@ -514,8 +519,8 @@ async fn draft_issue_creates_and_answers_drafted_id() {
 
 #[tokio::test]
 async fn a_draft_needs_a_type_and_one_priority() {
-    let dir = tempfile::tempdir().unwrap();
-    let folder = tempfile::tempdir().unwrap();
+    let dir = feresa_testing::tempdir().unwrap();
+    let folder = feresa_testing::tempdir().unwrap();
     let running = start_in(dir.path(), |_| {}).await;
     let (project, thread) = seed(&running.core, folder.path()).await;
     let mut server = Server::start(dir.path(), &thread);
@@ -576,8 +581,8 @@ async fn a_draft_needs_a_type_and_one_priority() {
 
 #[tokio::test]
 async fn mcp_reconnects_after_core_restart() {
-    let dir = tempfile::tempdir().unwrap();
-    let folder = tempfile::tempdir().unwrap();
+    let dir = feresa_testing::tempdir().unwrap();
+    let folder = feresa_testing::tempdir().unwrap();
     let running = start_in(dir.path(), |_| {}).await;
     let (project, thread) = seed(&running.core, folder.path()).await;
     let first_port = running.port;
@@ -619,9 +624,9 @@ async fn mcp_reconnects_after_core_restart() {
 /// A chat's Claude reaches only its own drafts, never another chat's or another project's.
 #[tokio::test]
 async fn drafts_of_another_chat_are_refused() {
-    let dir = tempfile::tempdir().unwrap();
-    let folder = tempfile::tempdir().unwrap();
-    let elsewhere = tempfile::tempdir().unwrap();
+    let dir = feresa_testing::tempdir().unwrap();
+    let folder = feresa_testing::tempdir().unwrap();
+    let elsewhere = feresa_testing::tempdir().unwrap();
     let gh = feresa_core::github::FakeGh::new();
     let fake = gh.clone();
     let running = start_in(dir.path(), move |config| config.gh = fake).await;
@@ -705,8 +710,8 @@ impl AgentDriver for RecordingDriver {
 
 #[tokio::test]
 async fn claude_chats_start_with_feresas_mcp_server() {
-    let dir = tempfile::tempdir().unwrap();
-    let folder = tempfile::tempdir().unwrap();
+    let dir = feresa_testing::tempdir().unwrap();
+    let folder = feresa_testing::tempdir().unwrap();
     let (specs, mut started) = mpsc::unbounded_channel();
     let driver = Arc::new(RecordingDriver {
         specs,
@@ -804,8 +809,8 @@ async fn next(ws: &mut Window) -> Value {
 
 #[tokio::test]
 async fn a_browser_tool_is_answered_by_the_window_with_the_browser() {
-    let dir = tempfile::tempdir().unwrap();
-    let folder = tempfile::tempdir().unwrap();
+    let dir = feresa_testing::tempdir().unwrap();
+    let folder = feresa_testing::tempdir().unwrap();
     let running = start_in(dir.path(), |_| {}).await;
     let (_, thread) = seed(&running.core, folder.path()).await;
     let mut server = Server::start(dir.path(), &thread);

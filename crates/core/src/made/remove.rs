@@ -15,11 +15,19 @@ use crate::worktrees::{self, Survey, path_key};
 use crate::{Core, git_bash, leftovers};
 
 pub enum Scope {
-    /// The session stays, with its Claude still running. Nothing with unsaved work goes, and as
-    /// with git's own removal, files git ignores do not count as such.
-    Finish,
+    /// The session stays, with its Claude still running. Nothing with unsaved work goes but the
+    /// scratch repositories its Claude gave up, and as with git's own removal, files git ignores
+    /// do not count as such.
+    Finish(Agreed),
     /// The session goes, and with it what the owner agreed to lose.
     Delete(Agreed),
+}
+
+impl Scope {
+    fn agreed(&self) -> &Agreed {
+        let (Scope::Finish(agreed) | Scope::Delete(agreed)) = self;
+        agreed
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -298,11 +306,7 @@ pub(crate) fn kept_by(agreed: &Agreed, holds: Result<Survey, Why>) -> Option<Why
 
 /// Why what is in a folder keeps it, given what the owner agreed to lose.
 fn holding(scope: &Scope, path: &Path, survey: anyhow::Result<Survey>) -> Option<Why> {
-    let agreed = match scope {
-        Scope::Finish => &Agreed::Nothing,
-        Scope::Delete(agreed) => agreed,
-    };
-    kept_by(agreed, read(path, survey))
+    kept_by(scope.agreed(), read(path, survey))
 }
 
 /// Empties the temp folder, or takes it whole when the session goes, apart from the repositories
@@ -389,7 +393,8 @@ async fn clear_temp(
             worktrees.push((main, repo.clone()));
         }
     }
-    for (repo, why) in those_that_stay(scope, repos).await {
+    let mut given_up = Vec::new();
+    for (repo, why) in those_that_stay(scope, repos, &mut given_up).await {
         let key = path_key(&repo);
         if !staying.contains(&key) {
             staying.push(key);
@@ -398,7 +403,7 @@ async fn clear_temp(
     }
     let within = path_key(path);
     staying.retain(|key| holds(&within, key));
-    let finishing = matches!(scope, Scope::Finish);
+    let finishing = matches!(scope, Scope::Finish(_));
     let aside = if finishing || !staying.is_empty() {
         let stays = |entry: &Path| {
             let key = path_key(entry);
@@ -412,14 +417,34 @@ async fn clear_temp(
         let aside = worktrees::move_aside(path).await;
         Some(aside.unwrap_or_else(|| path.to_path_buf()))
     };
-    let freed = match aside {
-        Some(aside) => {
-            let freed = size(&aside, core.config.size_timeout).await;
-            leave(core, aside).await?;
-            freed
+    let mut going: Vec<PathBuf> = aside.into_iter().collect();
+    // Those in Claude Code's own folder, and beside something a program holds, are still there.
+    for repo in given_up.iter().filter(|_| finishing) {
+        let git = repo.join(".git");
+        if !git.exists() {
+            continue;
         }
-        None => Some(0),
-    };
+        let key = path_key(repo);
+        let why = if staying.iter().any(|kept| holds(&key, kept)) {
+            Why::Around
+        } else {
+            if is_apart(path, repo) {
+                // The folder itself stays, as it can be the scratchpad its Claude goes on using.
+                going.extend(move_contents(repo, |_| false)?);
+            }
+            if !git.exists() {
+                continue;
+            }
+            Why::InUse
+        };
+        outcomes.push(temp_outcome(repo, Some(0), Some(why)));
+    }
+    let mut freed = Some(0);
+    for aside in going {
+        let bytes = size(&aside, core.config.size_timeout).await;
+        freed = freed.zip(bytes).map(|(all, one)| all + one);
+        leave(core, aside).await?;
+    }
     // Git would otherwise keep their branches as in use.
     for (main, worktree) in worktrees {
         if main.exists() && !worktree.exists() {
@@ -430,16 +455,35 @@ async fn clear_temp(
     Ok(outcomes)
 }
 
+/// Whether a folder in the session's temp folder can go while its Claude runs, whose own files
+/// there are around the scratchpads it is given.
+pub(crate) fn is_apart(temp: &Path, folder: &Path) -> bool {
+    let claudes = path_key(&temp.join(CLAUDES_OWN));
+    let key = path_key(folder);
+    !holds(&key, &claudes)
+        && key
+            .strip_prefix(&format!("{claudes}/"))
+            .is_none_or(|inner| inner.split('/').any(|part| part == "scratchpad"))
+}
+
 fn is_worktree(folder: &Path) -> bool {
     git_dir(folder).is_some_and(|git| git.join("gitdir").is_file())
 }
 
-async fn those_that_stay(scope: &Scope, repos: Vec<PathBuf>) -> Vec<(PathBuf, Why)> {
+/// `given_up` gets those whose unsaved work was agreed to go.
+async fn those_that_stay(
+    scope: &Scope,
+    repos: Vec<PathBuf>,
+    given_up: &mut Vec<PathBuf>,
+) -> Vec<(PathBuf, Why)> {
     let mut staying = Vec::new();
     for repo in repos {
         let survey = worktrees::survey_repo(&repo).await;
+        let unsaved = survey.as_ref().is_ok_and(|it| !it.losses.is_empty());
         if let Some(why) = holding(scope, &repo, survey) {
             staying.push((repo, why));
+        } else if unsaved {
+            given_up.push(repo);
         }
     }
     staying

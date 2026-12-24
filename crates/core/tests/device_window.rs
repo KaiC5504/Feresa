@@ -77,7 +77,7 @@ async fn own_work(client: &mut Client, project: &Project) -> OwnWork {
 
 #[tokio::test]
 async fn a_window_works_with_the_sessions_of_another_device() {
-    let folders = tempfile::tempdir().unwrap();
+    let folders = feresa_testing::tempdir().unwrap();
     let app = folders.path().join("app");
     std::fs::create_dir_all(&app).unwrap();
     let (_network, mut pc, mut laptop) = two_paired().await;
@@ -123,7 +123,7 @@ async fn what_belongs_to_a_device_is_refused_from_afar() {
 
 #[tokio::test]
 async fn what_belongs_to_a_device_is_not_told_afar() {
-    let folders = tempfile::tempdir().unwrap();
+    let folders = feresa_testing::tempdir().unwrap();
     let app = folders.path().join("app");
     std::fs::create_dir_all(&app).unwrap();
     let (_network, mut pc, mut laptop) = two_paired().await;
@@ -194,7 +194,7 @@ async fn an_older_feresa_has_to_be_updated_first() {
 
 #[tokio::test]
 async fn a_session_starts_from_the_work_no_remote_has() {
-    let folders = tempfile::tempdir().unwrap();
+    let folders = feresa_testing::tempdir().unwrap();
     let app = folders.path().join("app");
     repo_at(&app);
     let (_network, mut pc, _laptop) = two().await;

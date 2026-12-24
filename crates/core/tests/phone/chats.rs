@@ -614,8 +614,8 @@ async fn a_chat_that_could_not_be_read_is_followed_once_it_can() {
 
 /// Agents that live on in the host while one core hands over to the next, as in an update.
 struct Hosted {
-    dir: tempfile::TempDir,
-    folders: tempfile::TempDir,
+    dir: feresa_testing::TempDir,
+    folders: feresa_testing::TempDir,
     host: Arc<LocalHost>,
     install: Install,
     apple: FakeApple,
@@ -623,11 +623,11 @@ struct Hosted {
 
 impl Hosted {
     async fn new() -> Hosted {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = feresa_testing::tempdir().unwrap();
         Hosted {
             host: LocalHost::new(Some(dir.path().join(TAPES_DIR))),
             dir,
-            folders: tempfile::tempdir().unwrap(),
+            folders: feresa_testing::tempdir().unwrap(),
             install: find_claude(Some(fake_claude())).await.unwrap(),
             apple: FakeApple::start().await,
         }
