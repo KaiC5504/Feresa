@@ -801,7 +801,7 @@ describe.each(SCALES)("at display scale %s", (scale) => {
     expect(at.aboveEnd).toBeGreaterThanOrEqual(0);
   });
 
-  it("lays GitHub, Add project folder and Phone out as named icons under the brand, the first under the fin", async () => {
+  it("lays GitHub and Add project folder out as named icons under the brand, the first under the fin", async () => {
     const strip = await page.evaluate(() => {
       const rect = (el: Element) => el.getBoundingClientRect();
       const brand = rect(document.querySelector(".sidebar-top")!);

@@ -241,7 +241,11 @@ async fn a_projects_local_files_are_brought_up_to_date() {
     assert_eq!(two.states().await, expected);
     // The laptop knows as well when the two last had the same.
     let on_pc = two.laptop.paired_with().await.id;
-    let on_laptop = two.laptop.client.call::<ProjectList>(ProjectListParams {}).await;
+    let on_laptop = two
+        .laptop
+        .client
+        .call::<ProjectList>(ProjectListParams {})
+        .await;
     let params = DeviceLocalFilesParams {
         device_id: on_pc,
         project_id: on_laptop.unwrap()[0].id.clone(),
