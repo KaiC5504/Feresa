@@ -532,7 +532,7 @@ The session stays here; one build or test runs on another paired device, and its
   - Stop ends the command there and tells Claude that the owner stopped it and not to run it again unless asked. It counts as stopped only once the other device saw all of it end; without that word it is shown as failed.
 - **Its programs there** are in the session's list like those here, with the device's name, and are stopped the same way, all of it or one program inside (§23). The other device is asked over the stream the command already has.
   - The device that does the work says "Running a command for Desk PC" over its own load.
-- **Measured on this PC**: the whole project is 5.7 MB to send, five commits of changes 0.2 MB. Between two cores on this PC a first build of the core and one of its tests took 125 s, and one after a change 43 s. On the laptop, sent from the PC over the home Wi-Fi, the same took 240 s and 107 s with 27 s of tests in each, and 2 GB of disk.
+- **Measured on this PC**: the whole project is 5.7 MB to send, five commits of changes 0.2 MB. Between two cores on this PC a first build of the core and one of its tests took 125 s, and one after a change 43 s. On the laptop, sent from the PC over the home Wi-Fi, the same took 240 s and 107 s while Windows slowed it down and Defender scanned its folder; at full speed (§5) and in a folder Defender skips, the core with its `runs` test took 70 s and 32 s, 6 s of tests in each. It takes 2 GB of disk.
 
 ## 22. Approving a skill from a card (#74)
 
