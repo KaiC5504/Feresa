@@ -30,7 +30,7 @@ use tokio::time::{Instant, timeout};
 
 pub(crate) use extra::{elsewhere, learn};
 pub(crate) use here::serve;
-pub(crate) use room::{keep_small, spare};
+pub(crate) use room::{keep_small, set_folder, spare, usual_folder};
 pub(crate) use tasks::{By, show as show_tasks};
 pub(crate) use there::run;
 
@@ -82,6 +82,9 @@ impl Default for RunLimits {
 pub(crate) struct Runs {
     /// One lock for each project's folder here, held while a command uses it.
     folders: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    /// Read for as long as another device's command is at work here, and written while the folder
+    /// of all projects changes.
+    using: tokio::sync::RwLock<()>,
     /// Until when a device is not named to a Claude for a project's command.
     kept: Mutex<HashMap<extra::With, Instant>>,
     pub(crate) tasks: Arc<tasks::Tasks>,

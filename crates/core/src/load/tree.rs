@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 use std::io;
-use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+use std::os::windows::io::{AsHandle, AsRawHandle, FromRawHandle, OwnedHandle};
 use std::ptr;
 
 use windows_sys::Wdk::System::Threading::{
@@ -63,7 +63,7 @@ impl Tree {
 
     /// What `parent` started that still runs. One older than its parent belongs to another process
     /// that had the parent's id, and one newer than the tree has taken the id of an ended one.
-    fn children(&self, (parent, started): Key) -> Vec<Process> {
+    pub fn children(&self, (parent, started): Key) -> Vec<Process> {
         let ids = self.children.get(&parent).map_or(&[][..], Vec::as_slice);
         ids.iter()
             .filter(|&&id| id != parent)
@@ -238,11 +238,61 @@ impl Process {
         unsafe { GetPriorityClass(self.handle.as_raw_handle()) }
     }
 
+    /// Those of the PC's threads it may use, one bit for each.
+    #[cfg(test)]
+    pub fn threads(&self) -> Option<usize> {
+        let (mut own, mut all) = (0, 0);
+        // SAFETY: the handle is open with the right this needs; the out pointers are live.
+        let ok = unsafe {
+            windows_sys::Win32::System::Threading::GetProcessAffinityMask(
+                self.handle.as_raw_handle(),
+                &mut own,
+                &mut all,
+            )
+        };
+        (ok != 0).then_some(own)
+    }
+
     pub fn set_priority(&self, class: u32) -> bool {
         // `self` keeps the id from being given out again, so this opens the same process.
         open(self.id, PROCESS_SET_INFORMATION)
             // SAFETY: the handle is open with the right this needs.
             .is_some_and(|handle| unsafe { SetPriorityClass(handle.as_raw_handle(), class) } != 0)
+    }
+
+    pub fn run_at_full_speed(&self) {
+        let Some(process) = open(self.id, PROCESS_SET_INFORMATION) else {
+            return;
+        };
+        if let Err(err) = feresa_agents::at_full_speed(process.as_handle()) {
+            tracing::debug!("a program may be slowed to save power: {err}");
+        }
+    }
+
+    #[cfg(test)]
+    pub fn at_full_speed(&self) -> bool {
+        use windows_sys::Win32::System::Threading::{
+            GetProcessInformation, PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+            PROCESS_POWER_THROTTLING_EXECUTION_SPEED, PROCESS_POWER_THROTTLING_STATE,
+            ProcessPowerThrottling,
+        };
+        let mut speed = PROCESS_POWER_THROTTLING_STATE {
+            Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+            ..Default::default()
+        };
+        let size = size_of_val(&speed) as u32;
+        // SAFETY: the handle is open with the right this needs, and `speed` is what this class
+        // fills, with its size.
+        let read = unsafe {
+            GetProcessInformation(
+                self.handle.as_raw_handle(),
+                ProcessPowerThrottling,
+                (&raw mut speed).cast(),
+                size,
+            )
+        };
+        let ours = PROCESS_POWER_THROTTLING_EXECUTION_SPEED;
+        read != 0 && speed.ControlMask & ours != 0 && speed.StateMask & ours == 0
     }
 }
 

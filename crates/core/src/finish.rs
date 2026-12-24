@@ -2,24 +2,29 @@
 //! The delete dialog asks the same of `worktrees::survey`, so a session found safe here gets no
 //! warning there.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use feresa_protocol::{
     FinishReport, GithubState, OnSessionChanged, RpcError, Session, SessionFinishParams, ThreadId,
     WorktreeCheck,
 };
+use sha2::{Digest, Sha256};
 
 use crate::handlers::sessions::{shares_worktree, with_its_branch};
 use crate::made::{self, Agreed, Kind, Outcome, Scope, Why};
 use crate::router::{internal, not_found};
 use crate::store::{sessions, threads, work_through};
+use crate::worktrees::{Losses, path_key};
 use crate::{Core, git, github, works_in, worktrees};
 
 pub(crate) async fn finish(
     core: &Core,
     params: SessionFinishParams,
 ) -> Result<FinishReport, RpcError> {
-    let chat = params.thread_id;
+    let SessionFinishParams {
+        thread_id: chat,
+        scratch_repositories,
+    } = params;
     let id = chat.clone();
     let thread = core
         .store
@@ -43,7 +48,7 @@ pub(crate) async fn finish(
     };
     let mut report = match merged {
         Ok(merged) => {
-            let mut report = look(core, &session, &chat).await;
+            let mut report = look(core, &session, &chat, scratch_repositories.as_deref()).await;
             if let (Ok(report), Some(merged)) = (&mut report, merged) {
                 report.facts.insert(0, merged);
             }
@@ -88,8 +93,68 @@ async fn merged(
     })
 }
 
+/// Repositories that began in the session's temp folder and never left it, with work saved nowhere
+/// else. Test runs leave them behind by the hundred, so they are told as one.
+#[derive(Default)]
+struct Scratch {
+    repos: Vec<PathBuf>,
+    losses: Losses,
+}
+
+impl Scratch {
+    /// The same only for the same repositories with the same unsaved work.
+    fn code(&self) -> String {
+        let mut names: Vec<String> = self.repos.iter().map(|it| path_key(it)).collect();
+        names.extend(self.losses.names().map(str::to_owned));
+        names.sort();
+        let hash = Sha256::digest(names.join("\n"));
+        hash[..4].iter().map(|byte| format!("{byte:02x}")).collect()
+    }
+
+    /// Its Claude gives them up by a code it has only from being told of these very ones; where
+    /// anything about them changed since, it is told again.
+    fn given_up(self, code: Option<&str>, temp: &Path) -> Result<Agreed, String> {
+        const NAMED: usize = 10;
+        let n = self.repos.len();
+        if n == 0 {
+            return Ok(Agreed::Nothing);
+        }
+        let own = self.code();
+        if code == Some(own.as_str()) {
+            return Ok(Agreed::Losses(self.losses));
+        }
+        let name = |repo: &PathBuf| {
+            repo.strip_prefix(temp)
+                .unwrap_or(repo)
+                .display()
+                .to_string()
+        };
+        let names: Vec<String> = self.repos.iter().take(NAMED).map(name).collect();
+        let more = match n.saturating_sub(NAMED) {
+            0 => String::new(),
+            more => format!(" and {more} more"),
+        };
+        Err(format!(
+            "{} in {} with work saved nowhere else: {}{more}. If this session's own commands made all of them and nothing in them is wanted, such as what tests left behind, call finish_session with scratch_repositories \"{own}\", and Feresa deletes them.",
+            scratch_repositories(n),
+            temp.display(),
+            names.join(", ")
+        ))
+    }
+}
+
+fn scratch_repositories(n: usize) -> String {
+    let ending = if n == 1 { "y" } else { "ies" };
+    format!("{n} scratch repositor{ending}")
+}
+
 /// Checks the session, and cleans up what else it made when nothing is left.
-async fn look(core: &Core, session: &Session, chat: &ThreadId) -> Result<FinishReport, RpcError> {
+async fn look(
+    core: &Core,
+    session: &Session,
+    chat: &ThreadId,
+    given_up: Option<&str>,
+) -> Result<FinishReport, RpcError> {
     let mut facts = Vec::new();
     let mut left = still_working(core, session, chat).await?;
     match own_place(core, session).await? {
@@ -97,20 +162,38 @@ async fn look(core: &Core, session: &Session, chat: &ThreadId) -> Result<FinishR
         Err(unsaved) => left.extend(unsaved),
     }
     let mut branches = Vec::new();
+    let temp = made::temp_dir(core, &session.id);
+    let mut scratch = Scratch::default();
     for folder in made::found(core, &session.id).await.map_err(internal)? {
         if let Ok(survey) = &folder.holds {
             branches.push(survey.check.branch.clone());
+            if !survey.losses.is_empty()
+                && made::is_apart(&temp, &folder.path)
+                && worktrees::is_only_in(&temp, &folder.path).await
+            {
+                scratch.losses.add(survey.losses.clone());
+                scratch.repos.push(folder.path);
+                continue;
+            }
         }
         if let Some(why) = made::kept_by(&Agreed::Nothing, folder.holds) {
             left.extend(told(&folder.path, &why));
         }
     }
+    let repos = scratch.repos.clone();
+    let agreed = match scratch.given_up(given_up, &temp) {
+        Ok(agreed) => agreed,
+        Err(told) => {
+            left.push(told);
+            Agreed::Nothing
+        }
+    };
     if !left.is_empty() {
         return Ok(not_safe(left, Vec::new()));
     }
     facts.extend(unmerged(session, branches).await);
 
-    let outcomes = made::remove(core, &session.id, Scope::Finish)
+    let outcomes = made::remove(core, &session.id, Scope::Finish(agreed))
         .await
         .map_err(internal)?;
     works_in::settle(core, session).await.map_err(internal)?;
@@ -127,6 +210,14 @@ async fn look(core: &Core, session: &Session, chat: &ThreadId) -> Result<FinishR
             Some(why) => left.extend(told(&one.path, why)),
             None => {}
         }
+    }
+    let went = |repo: &&PathBuf| {
+        let mut kept = outcomes.iter().filter(|one| one.kept.is_some());
+        !kept.any(|one| one.path == **repo)
+    };
+    match repos.iter().filter(went).count() {
+        0 => {}
+        n => facts.push(format!("{} deleted", scratch_repositories(n))),
     }
     facts.extend(removed(&outcomes));
     // Another chat may have begun while the folders went.

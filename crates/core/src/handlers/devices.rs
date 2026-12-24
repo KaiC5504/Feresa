@@ -3,9 +3,9 @@ use std::future::{Future, ready};
 use feresa_protocol::{
     DeviceCheckProjectParams, DeviceFolders, DeviceFoldersParams, DeviceLocalFilesParams,
     DevicePairAddressParams, DevicePairConfirmParams, DevicePairPickParams, DeviceRenameParams,
-    DeviceRunEnded, DeviceRunParams, DeviceSendFilesParams, DeviceStopFilesParams,
-    DeviceTaskStopParams, DeviceTasks, DeviceTasksWatchParams, DeviceUnpairParams, Devices, Empty,
-    LocalFiles, ProjectCheck, RpcError,
+    DeviceRunEnded, DeviceRunParams, DeviceSendFilesParams, DeviceSetRunsFolderParams,
+    DeviceStopFilesParams, DeviceTaskStopParams, DeviceTasks, DeviceTasksWatchParams,
+    DeviceUnpairParams, Devices, Empty, LocalFiles, ProjectCheck, RpcError,
 };
 
 use crate::devices::{self, files};
@@ -55,6 +55,14 @@ pub(super) async fn pair_confirm(
 
 pub(super) async fn rename(ctx: Ctx, params: DeviceRenameParams) -> Result<Empty, RpcError> {
     devices::rename(&ctx.core, params.device_id, &params.name).await?;
+    Ok(Empty {})
+}
+
+pub(super) async fn set_runs_folder(
+    ctx: Ctx,
+    params: DeviceSetRunsFolderParams,
+) -> Result<Empty, RpcError> {
+    runs::set_folder(&ctx.core, params.folder.into()).await?;
     Ok(Empty {})
 }
 

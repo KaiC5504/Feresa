@@ -29,6 +29,7 @@ import type { DeviceRunEnded } from "./DeviceRunEnded";
 import type { DeviceRunOutput } from "./DeviceRunOutput";
 import type { DeviceRunParams } from "./DeviceRunParams";
 import type { DeviceSendFilesParams } from "./DeviceSendFilesParams";
+import type { DeviceSetRunsFolderParams } from "./DeviceSetRunsFolderParams";
 import type { DeviceStopFilesParams } from "./DeviceStopFilesParams";
 import type { DeviceTaskStopParams } from "./DeviceTaskStopParams";
 import type { DeviceTasks } from "./DeviceTasks";
@@ -343,6 +344,7 @@ export interface Methods {
   "device.pair_address": { params: DevicePairAddressParams; result: Empty };
   "device.pair_confirm": { params: DevicePairConfirmParams; result: Empty };
   "device.rename": { params: DeviceRenameParams; result: Empty };
+  "device.set_runs_folder": { params: DeviceSetRunsFolderParams; result: Empty };
   "device.unpair": { params: DeviceUnpairParams; result: Empty };
   "device.local_files": { params: DeviceLocalFilesParams; result: LocalFiles };
   "device.send_files": { params: DeviceSendFilesParams; result: Empty };

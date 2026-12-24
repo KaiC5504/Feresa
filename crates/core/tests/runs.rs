@@ -10,6 +10,7 @@ mod pair;
 
 use std::collections::HashMap;
 use std::io;
+use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
@@ -50,8 +51,8 @@ fn git(folder: &Path, args: &[&str]) -> String {
 }
 
 /// A repository with one commit of `a.txt` and `gone.txt`, which ignores `out` and `.env`.
-fn project() -> (tempfile::TempDir, PathBuf) {
-    let dir = tempfile::tempdir().unwrap();
+fn project() -> (feresa_testing::TempDir, PathBuf) {
+    let dir = feresa_testing::tempdir().unwrap();
     let repo = dir.path().join("my app");
     std::fs::create_dir_all(repo.join("sub")).unwrap();
     let write = |name: &str, text: &str| std::fs::write(repo.join(name), text).unwrap();
@@ -358,6 +359,82 @@ async fn only_little_stays_there_and_not_for_long() {
     let ran = run(&mut pc.client, &repo, "sleep 1.5; cat a.txt").await;
     assert_eq!((ran.out.as_str(), ran.ended), ("committed\n", Ok(0)));
     until("what is not used goes", || kept(&laptop).is_empty()).await;
+}
+
+const AT_WORK: &str = "runs here";
+
+/// Once the laptop has tidied up after the command before.
+async fn set_folder(client: &mut Client, folder: &Path) -> Result<(), String> {
+    let set = async {
+        loop {
+            let params = DeviceSetRunsFolderParams {
+                folder: folder.display().to_string(),
+            };
+            match client.call::<DeviceSetRunsFolder>(params).await {
+                Err(err) if err.message.contains(AT_WORK) => tokio::task::yield_now().await,
+                other => return other.map(|_| ()).map_err(|err| err.message),
+            }
+        }
+    };
+    timeout(Duration::from_secs(60), set).await.unwrap()
+}
+
+#[tokio::test]
+async fn commands_run_in_the_folder_the_owner_picks() {
+    let often: Limits = |limits| limits.look_every = Duration::from_millis(100);
+    let (mut pc, mut laptop) = two(plenty, often).await;
+    let (_dir, repo) = project();
+    assert_eq!(run(&mut pc.client, &repo, "true").await.ended, Ok(0));
+    assert!(!kept(&laptop).is_empty());
+
+    let refused = set_folder(&mut laptop.client, &repo).await;
+    assert!(refused.unwrap_err().contains("project of its own"));
+
+    let drive = feresa_testing::tempdir().unwrap();
+    let mine = drive.path().join("mine.txt");
+    std::fs::write(&mine, "").unwrap();
+    let old = folder_there(&laptop);
+    // Another program has a file of it open, as a scanner does.
+    let open = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(old.join("a.txt"))
+        .unwrap();
+    let picked = set_folder(&mut laptop.client, drive.path()).await;
+    picked.unwrap();
+    assert!(old.exists());
+    drop(open);
+    let gone = || !laptop.data_dir().join("runs").exists();
+    until("the old folder goes once it can", gone).await;
+
+    let own = drive.path().join("feresa-runs");
+    let theirs = own.join("theirs");
+    std::fs::create_dir_all(&theirs).unwrap();
+    let listed = laptop.client.call::<DeviceList>(Empty {}).await.unwrap();
+    assert_eq!(listed.runs_folder, Some(own.display().to_string()));
+    let mut window = pc.window().await;
+    let there = repo.clone();
+    let running = tokio::spawn(async move { run(&mut window, &there, "sleep 100").await });
+    let begun = || std::fs::read_dir(&own).unwrap().count() > 1;
+    until("the command is at work there", begun).await;
+    let params = DeviceSetRunsFolderParams {
+        folder: drive.path().display().to_string(),
+    };
+    let changed = laptop.client.call::<DeviceSetRunsFolder>(params).await;
+    assert!(changed.unwrap_err().message.contains(AT_WORK));
+    running.abort();
+
+    // The folder itself is taken as it is, not one more made in it.
+    let changed = set_folder(&mut laptop.client, &own).await;
+    changed.unwrap();
+    assert!(!own.join("feresa-runs").exists());
+    let ran = run(&mut pc.client, &repo, "pwd -W").await;
+    let at = ran.out.trim().replace('/', "\\");
+    assert!(Path::new(&at).starts_with(&own), "{at}");
+    assert!(
+        mine.exists() && theirs.exists(),
+        "only Feresa's own files go"
+    );
 }
 
 #[tokio::test]
@@ -1034,7 +1111,7 @@ async fn a_heavy_command_on_a_full_pc_goes_to_a_device_with_room() {
     for stays in ["git status", "cargo test # stays here"] {
         assert_eq!(agent.held(stays, &repo, None).await, None, "{stays}");
     }
-    let outside = tempfile::tempdir().unwrap();
+    let outside = feresa_testing::tempdir().unwrap();
     assert_eq!(agent.held(test, outside.path(), None).await, None);
     laptop_load.cpu.store(90, Ordering::SeqCst);
     assert_eq!(agent.held(test, &repo, None).await, None);

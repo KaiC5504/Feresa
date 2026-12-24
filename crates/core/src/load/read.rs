@@ -15,7 +15,7 @@ use windows_sys::Win32::System::Threading::GetSystemTimes;
 use windows_sys::Win32::System::WindowsProgramming::DRIVE_FIXED;
 
 use super::tree::{Key, Tree, clock, ticks};
-use super::{LoadSource, Sample, Space, Use, Working};
+use super::{LoadSource, Sample, Space, Use, Working, at_pc};
 
 /// The CPU is measured between two readings; an older one says nothing about now.
 const STALE: Duration = Duration::from_secs(10);
@@ -63,6 +63,10 @@ impl LoadSource for SystemLoad {
             ram_total,
             drives: drives.then(fixed_drives),
         })
+    }
+
+    fn somebody_there(&self) -> bool {
+        at_pc::somebody_there()
     }
 
     fn uses(&self, chats: &[Working]) -> io::Result<HashMap<ThreadId, Use>> {
@@ -242,7 +246,8 @@ mod tests {
     #[test]
     fn a_busy_chat_is_told_apart_from_a_quiet_one() {
         let busy = Agent::run("cmd /d /c \"for /l %i in (0,0,1) do @rem\"");
-        let quiet = Agent::run(WAIT);
+        // Starting a program takes CPU time too, on a busy machine well into the first readings.
+        let quiet = Agent::run(&format!("(for /l %i in (1,1,300000) do @set x=1) & {WAIT}"));
         let chat = |name: &str| ThreadId(name.into());
         let chats = [
             (chat("busy"), family(&busy)),
@@ -250,14 +255,15 @@ mod tests {
             (chat("no process"), None),
         ];
         let source = SystemLoad::default();
-        wait_until("the loop the busy one started shows", || {
+        wait_until("one reading shows only the busy one busy", || {
             let uses = source.uses(&chats).unwrap();
             assert_eq!(uses[&chat("no process")], Use::default());
             let quiet = uses[&chat("quiet")];
-            assert!(quiet.cpu < half_a_thread() && quiet.ram < 5.0, "{quiet:?}");
+            assert!(quiet.ram < 5.0, "{quiet:?}");
+            let is_quiet = quiet.cpu < half_a_thread() && quiet.ram > 0.0;
             // On a busy machine the loop gets only a part of a thread.
             let busy = uses[&chat("busy")];
-            busy.cpu > half_a_thread() / 5.0 && busy.cpu > quiet.cpu * 5.0 && quiet.ram > 0.0
+            is_quiet && busy.cpu > half_a_thread() / 5.0 && busy.cpu > quiet.cpu * 5.0
         });
     }
 

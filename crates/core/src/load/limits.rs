@@ -8,11 +8,17 @@ use tokio::time::Instant;
 
 use super::Sample;
 
-const HIGH: u8 = 95;
-pub(super) const OVER: u8 = 85;
+pub(super) const HIGH: u8 = 95;
+const OVER: u8 = 85;
 /// Space left on a drive, in thousandths.
 const LOW: u128 = 50;
 const ENOUGH: u128 = 70;
+
+/// Down to where a load that was at the limit `from` still counts as one: below it also on a small
+/// PC, where one thread left free puts the limit under `OVER`.
+pub(super) fn over(from: u8) -> u8 {
+    OVER.min(from.saturating_sub(5))
+}
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct High {
@@ -29,13 +35,13 @@ struct Level {
 }
 
 impl Level {
-    fn take(&mut self, at: Instant, percent: u8, hold: Duration) {
-        if percent >= HIGH {
+    fn take(&mut self, at: Instant, percent: u8, from: u8, hold: Duration) {
+        if percent >= from {
             let since = *self.since.get_or_insert(at);
             self.high |= at.duration_since(since) >= hold;
         } else {
             self.since = None;
-            self.high &= percent >= OVER;
+            self.high &= percent >= over(from);
         }
     }
 }
@@ -58,9 +64,10 @@ impl Limits {
         }
     }
 
-    pub fn take(&mut self, at: Instant, sample: &Sample) {
-        self.cpu.take(at, sample.cpu, self.hold);
-        self.ram.take(at, sample.ram(), self.hold);
+    /// `cpu_from` is where the CPU is at its limit.
+    pub fn take(&mut self, at: Instant, sample: &Sample, cpu_from: u8) {
+        self.cpu.take(at, sample.cpu, cpu_from.min(HIGH), self.hold);
+        self.ram.take(at, sample.ram(), HIGH, self.hold);
         let Some(drives) = &sample.drives else {
             return;
         };
@@ -112,7 +119,7 @@ mod tests {
         readings
             .iter()
             .map(|&(second, percent)| {
-                limits.take(start + Duration::from_secs(second), &cpu(percent));
+                limits.take(start + Duration::from_secs(second), &cpu(percent), HIGH);
                 limits.high().cpu
             })
             .collect()
@@ -140,6 +147,20 @@ mod tests {
     }
 
     #[test]
+    fn a_low_limit_too_is_left_only_well_below_it() {
+        let start = Instant::now();
+        let mut limits = Limits::new(HOLD);
+        let mut high = |second, percent| {
+            limits.take(start + Duration::from_secs(second), &cpu(percent), 73);
+            limits.high().cpu
+        };
+        assert!(!high(0, 73));
+        assert!(high(30, 73));
+        assert!(high(32, 68));
+        assert!(!high(34, 67));
+    }
+
+    #[test]
     fn ram_is_judged_as_cpu_is_and_apart_from_it() {
         let start = Instant::now();
         let mut limits = Limits::new(HOLD);
@@ -148,8 +169,8 @@ mod tests {
             ram_total: 100,
             ..cpu(10)
         };
-        limits.take(start, &full);
-        limits.take(start + HOLD, &full);
+        limits.take(start, &full, HIGH);
+        limits.take(start + HOLD, &full, HIGH);
         let high = limits.high();
         assert_eq!((high.cpu, high.ram), (false, true));
     }
@@ -166,7 +187,7 @@ mod tests {
                 }]
             });
             let sample = Sample { drives, ..cpu(10) };
-            limits.take(Instant::now(), &sample);
+            limits.take(Instant::now(), &sample, HIGH);
             !limits.high().low_drives.is_empty()
         };
         assert!(!low(Some(50)));

@@ -37,13 +37,13 @@ const TIMEOUT: Duration = Duration::from_secs(60);
 type Ws = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
 struct TestCore {
-    dir: tempfile::TempDir,
+    dir: feresa_testing::TempDir,
     running: RunningCore,
 }
 
 impl TestCore {
     async fn start() -> Self {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = feresa_testing::tempdir().unwrap();
         let running = start_in(dir.path(), base_router()).await;
         TestCore { dir, running }
     }
@@ -60,7 +60,7 @@ impl TestCore {
         client(self.port(), &self.token()).await
     }
 
-    async fn stop(self) -> tempfile::TempDir {
+    async fn stop(self) -> feresa_testing::TempDir {
         self.running.stop(Stop::Quit).await;
         self.dir
     }
@@ -427,7 +427,7 @@ async fn hello_rejects_a_protocol_mismatch() {
 #[tokio::test]
 async fn project_add_list_remove_round_trip() {
     let core = TestCore::start().await;
-    let folders = tempfile::tempdir().unwrap();
+    let folders = feresa_testing::tempdir().unwrap();
     let folder = make_dir(folders.path(), "widgets");
     let mut a = core.client().await;
     let mut b = core.client().await;
@@ -491,7 +491,7 @@ async fn project_add_list_remove_round_trip() {
 #[tokio::test]
 async fn project_add_handles_awkward_paths() {
     let core = TestCore::start().await;
-    let folders = tempfile::tempdir().unwrap();
+    let folders = feresa_testing::tempdir().unwrap();
     let mut client = core.client().await;
 
     for name in ["my project", "项目 ü"] {
@@ -551,7 +551,7 @@ async fn project_add_handles_awkward_paths() {
 #[tokio::test]
 async fn project_add_detects_git_and_github() {
     let core = TestCore::start().await;
-    let folders = tempfile::tempdir().unwrap();
+    let folders = feresa_testing::tempdir().unwrap();
     let mut client = core.client().await;
     let widgets = Some(GithubRepo {
         owner: "acme".into(),
@@ -625,7 +625,7 @@ async fn listed(client: &mut Client, id: &SessionId) -> Session {
 #[tokio::test]
 async fn a_folder_session_reports_its_current_branch() {
     let core = TestCore::start().await;
-    let folders = tempfile::tempdir().unwrap();
+    let folders = feresa_testing::tempdir().unwrap();
     let mut client = core.client().await;
     let repo = git_repo(folders.path(), "app", None).await;
     let identity = ["-c", "user.name=Test", "-c", "user.email=test@example.com"];
@@ -665,7 +665,7 @@ async fn a_folder_session_reports_its_current_branch() {
 #[tokio::test]
 async fn a_folder_that_is_not_a_repository_has_no_branch() {
     let core = TestCore::start().await;
-    let folders = tempfile::tempdir().unwrap();
+    let folders = feresa_testing::tempdir().unwrap();
     let mut client = core.client().await;
     let session = new_session(&mut client, &make_dir(folders.path(), "plain")).await;
     assert_eq!(session.branch, None);
@@ -752,7 +752,7 @@ fn assert_dated(branch: &str) {
 #[tokio::test]
 async fn a_worktree_session_works_in_its_own_folder_on_a_new_branch() {
     let core = TestCore::start().await;
-    let folders = tempfile::tempdir().unwrap();
+    let folders = feresa_testing::tempdir().unwrap();
     let mut client = core.client().await;
     let repo = repo_with_a_commit(folders.path(), "app").await;
     let project = client.add_project(&repo).await.unwrap();
@@ -794,7 +794,7 @@ async fn a_worktree_session_works_in_its_own_folder_on_a_new_branch() {
 #[tokio::test]
 async fn a_worktree_session_in_a_folder_with_spaces_and_non_latin_letters() {
     let core = TestCore::start().await;
-    let folders = tempfile::tempdir().unwrap();
+    let folders = feresa_testing::tempdir().unwrap();
     let parent = make_dir(folders.path(), "Мои проекты");
     let mut client = core.client().await;
     let repo = repo_with_a_commit(&parent, "my app 项目").await;
@@ -821,7 +821,7 @@ async fn a_worktree_session_in_a_folder_with_spaces_and_non_latin_letters() {
 #[tokio::test]
 async fn a_worktree_session_needs_a_git_project() {
     let core = TestCore::start().await;
-    let folders = tempfile::tempdir().unwrap();
+    let folders = feresa_testing::tempdir().unwrap();
     let mut client = core.client().await;
     let project = client
         .add_project(&make_dir(folders.path(), "plain"))
@@ -850,7 +850,7 @@ async fn a_worktree_session_needs_a_git_project() {
 #[tokio::test]
 async fn delete_check_counts_uncommitted_and_unpushed_work() {
     let core = TestCore::start().await;
-    let folders = tempfile::tempdir().unwrap();
+    let folders = feresa_testing::tempdir().unwrap();
     let mut client = core.client().await;
     let origin = make_dir(folders.path(), "origin.git");
     git(&origin, &["init", "-q", "--bare"]).await;
@@ -938,7 +938,7 @@ async fn repo_with_untracked_files(parent: &Path) -> PathBuf {
 #[tokio::test]
 async fn a_new_worktree_gets_the_projects_untracked_files() {
     let core = TestCore::start().await;
-    let folders = tempfile::tempdir().unwrap();
+    let folders = feresa_testing::tempdir().unwrap();
     let mut client = core.client().await;
     let repo = repo_with_untracked_files(folders.path()).await;
     let project = client.add_project(&repo).await.unwrap().id;
@@ -970,7 +970,7 @@ async fn a_new_worktree_gets_the_projects_untracked_files() {
 #[tokio::test]
 async fn a_copy_never_replaces_what_the_branch_has() {
     let core = TestCore::start().await;
-    let folders = tempfile::tempdir().unwrap();
+    let folders = feresa_testing::tempdir().unwrap();
     let mut client = core.client().await;
     let repo = repo_with_a_commit(folders.path(), "app").await;
     write(&repo, "CLAUDE.md", "from the branch");
@@ -1001,7 +1001,7 @@ async fn a_copy_never_replaces_what_the_branch_has() {
 #[tokio::test]
 async fn a_copied_file_counts_as_unsaved_only_once_changed() {
     let core = TestCore::start().await;
-    let folders = tempfile::tempdir().unwrap();
+    let folders = feresa_testing::tempdir().unwrap();
     let mut client = core.client().await;
     let repo = repo_with_untracked_files(folders.path()).await;
     let project = client.add_project(&repo).await.unwrap().id;
@@ -1040,7 +1040,7 @@ async fn a_worktree_whose_files_cannot_be_copied_goes_again() {
     use std::os::windows::fs::OpenOptionsExt;
 
     let core = TestCore::start().await;
-    let folders = tempfile::tempdir().unwrap();
+    let folders = feresa_testing::tempdir().unwrap();
     let mut client = core.client().await;
     let repo = repo_with_untracked_files(folders.path()).await;
     let project = client.add_project(&repo).await.unwrap().id;
@@ -1067,7 +1067,7 @@ async fn a_worktree_whose_files_cannot_be_copied_goes_again() {
 #[tokio::test]
 async fn a_project_lists_only_what_git_does_not_track() {
     let core = TestCore::start().await;
-    let folders = tempfile::tempdir().unwrap();
+    let folders = feresa_testing::tempdir().unwrap();
     let mut client = core.client().await;
     let repo = repo_with_untracked_files(folders.path()).await;
     write(&repo, "src/main.rs", "in git");
@@ -1109,7 +1109,7 @@ async fn a_project_lists_only_what_git_does_not_track() {
 #[tokio::test]
 async fn deleting_refuses_uncommitted_work_unless_forced() {
     let core = TestCore::start().await;
-    let folders = tempfile::tempdir().unwrap();
+    let folders = feresa_testing::tempdir().unwrap();
     let mut client = core.client().await;
     let repo = repo_with_a_commit(folders.path(), "app").await;
     let project = client.add_project(&repo).await.unwrap();
@@ -1174,7 +1174,7 @@ async fn deleting_refuses_uncommitted_work_unless_forced() {
 #[tokio::test]
 async fn a_delete_agrees_only_to_what_its_check_told() {
     let core = TestCore::start().await;
-    let folders = tempfile::tempdir().unwrap();
+    let folders = feresa_testing::tempdir().unwrap();
     let mut client = core.client().await;
     let repo = repo_with_a_commit(folders.path(), "app").await;
     let project = client.add_project(&repo).await.unwrap();
@@ -1225,7 +1225,7 @@ async fn a_delete_agrees_only_to_what_its_check_told() {
 #[tokio::test]
 async fn a_deleted_sessions_files_go_right_after_it() {
     let core = TestCore::start().await;
-    let folders = tempfile::tempdir().unwrap();
+    let folders = feresa_testing::tempdir().unwrap();
     let mut client = core.client().await;
     let repo = repo_with_a_commit(folders.path(), "app").await;
     let project = client.add_project(&repo).await.unwrap();
@@ -1251,7 +1251,7 @@ async fn a_deleted_sessions_files_go_right_after_it() {
 #[tokio::test]
 async fn a_session_whose_branch_was_renamed_deletes() {
     let core = TestCore::start().await;
-    let folders = tempfile::tempdir().unwrap();
+    let folders = feresa_testing::tempdir().unwrap();
     let mut client = core.client().await;
     let repo = repo_with_a_commit(folders.path(), "app").await;
     let project = client.add_project(&repo).await.unwrap();
@@ -1285,7 +1285,7 @@ async fn a_session_whose_branch_was_renamed_deletes() {
 #[tokio::test]
 async fn a_session_whose_project_folder_is_gone_deletes_once_forced() {
     let core = TestCore::start().await;
-    let folders = tempfile::tempdir().unwrap();
+    let folders = feresa_testing::tempdir().unwrap();
     let mut client = core.client().await;
     let repo = repo_with_a_commit(folders.path(), "app").await;
     let project = client.add_project(&repo).await.unwrap();
@@ -1322,8 +1322,8 @@ async fn a_session_whose_project_folder_is_gone_deletes_once_forced() {
 #[cfg(windows)]
 #[tokio::test]
 async fn a_folder_a_program_holds_does_not_keep_the_session_and_goes_later() {
-    let dir = tempfile::tempdir().unwrap();
-    let folders = tempfile::tempdir().unwrap();
+    let dir = feresa_testing::tempdir().unwrap();
+    let folders = feresa_testing::tempdir().unwrap();
     let config = || CoreConfig::new(dir.path().to_path_buf(), true);
     let first = start(config(), base_router()).await.unwrap();
     let mut a = client(first.port, &first.token).await;
@@ -1365,8 +1365,8 @@ async fn a_folder_a_program_holds_does_not_keep_the_session_and_goes_later() {
 
 #[tokio::test]
 async fn a_folder_another_session_works_in_is_never_deleted() {
-    let dir = tempfile::tempdir().unwrap();
-    let folders = tempfile::tempdir().unwrap();
+    let dir = feresa_testing::tempdir().unwrap();
+    let folders = feresa_testing::tempdir().unwrap();
     let config = || CoreConfig::new(dir.path().to_path_buf(), true);
     let first = start(config(), base_router()).await.unwrap();
     let mut a = client(first.port, &first.token).await;
@@ -1429,8 +1429,8 @@ async fn a_folder_another_session_works_in_is_never_deleted() {
 
 #[tokio::test]
 async fn the_last_of_two_sessions_deleted_from_one_folder_takes_it() {
-    let dir = tempfile::tempdir().unwrap();
-    let folders = tempfile::tempdir().unwrap();
+    let dir = feresa_testing::tempdir().unwrap();
+    let folders = feresa_testing::tempdir().unwrap();
     let config = || CoreConfig::new(dir.path().to_path_buf(), true);
     let first = start(config(), base_router()).await.unwrap();
     let mut a = client(first.port, &first.token).await;
@@ -1471,8 +1471,8 @@ async fn the_last_of_two_sessions_deleted_from_one_folder_takes_it() {
 
 #[tokio::test]
 async fn a_folder_set_aside_by_a_delete_that_was_cut_off_goes_at_the_next_start() {
-    let dir = tempfile::tempdir().unwrap();
-    let folders = tempfile::tempdir().unwrap();
+    let dir = feresa_testing::tempdir().unwrap();
+    let folders = feresa_testing::tempdir().unwrap();
     let config = || CoreConfig::new(dir.path().to_path_buf(), true);
     let first = start(config(), base_router()).await.unwrap();
     let mut a = client(first.port, &first.token).await;
@@ -1496,7 +1496,7 @@ async fn a_folder_set_aside_by_a_delete_that_was_cut_off_goes_at_the_next_start(
 #[tokio::test]
 async fn deleting_a_folder_session_never_touches_files() {
     let core = TestCore::start().await;
-    let folders = tempfile::tempdir().unwrap();
+    let folders = feresa_testing::tempdir().unwrap();
     let mut client = core.client().await;
     let repo = repo_with_a_commit(folders.path(), "app").await;
     std::fs::write(repo.join("draft.txt"), "not committed").unwrap();
@@ -1523,7 +1523,7 @@ async fn deleting_a_folder_session_never_touches_files() {
 #[tokio::test]
 async fn session_and_thread_records() {
     let core = TestCore::start().await;
-    let folders = tempfile::tempdir().unwrap();
+    let folders = feresa_testing::tempdir().unwrap();
     let mut a = core.client().await;
     let mut b = core.client().await;
     let project = a
@@ -1763,7 +1763,7 @@ async fn session_and_thread_records() {
 #[tokio::test]
 async fn deleting_a_project_removes_its_sessions_and_threads() {
     let core = TestCore::start().await;
-    let folders = tempfile::tempdir().unwrap();
+    let folders = feresa_testing::tempdir().unwrap();
     let mut a = core.client().await;
     let mut b = core.client().await;
 
@@ -1898,7 +1898,7 @@ impl Method for Explode {
 
 #[tokio::test]
 async fn a_panicking_handler_is_internal_and_the_connection_stays_open() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = feresa_testing::tempdir().unwrap();
     let mut router = base_router();
     router.on::<Explode, _, _>(
         |_ctx, _params| async move { panic!("this handler panics on purpose") },
@@ -1960,7 +1960,7 @@ async fn a_binary_frame_is_refused_and_a_huge_frame_does_not_crash_the_core() {
 async fn record_events_arrive_in_commit_order() {
     const UPDATES: u64 = 200;
     let core = TestCore::start().await;
-    let folders = tempfile::tempdir().unwrap();
+    let folders = feresa_testing::tempdir().unwrap();
     let mut a = core.client().await;
     let mut watcher = core.client().await;
     let project = a
@@ -2028,7 +2028,7 @@ async fn record_events_arrive_in_commit_order() {
 #[tokio::test]
 async fn data_survives_a_restart() {
     let core = TestCore::start().await;
-    let folders = tempfile::tempdir().unwrap();
+    let folders = feresa_testing::tempdir().unwrap();
     let project = core
         .client()
         .await
@@ -2065,9 +2065,9 @@ async fn remove_folder(dir: &Path) {
 
 #[tokio::test]
 async fn a_vanished_data_folder_comes_back_from_the_newest_backup_and_hello_says_so() {
-    let root = tempfile::tempdir().unwrap();
+    let root = feresa_testing::tempdir().unwrap();
     let (dir, backups) = (root.path().join("data"), root.path().join("backups"));
-    let folders = tempfile::tempdir().unwrap();
+    let folders = feresa_testing::tempdir().unwrap();
     let running = start_with_backups(&dir, &backups).await;
     let project = client(running.port, &running.token)
         .await
@@ -2100,7 +2100,7 @@ async fn a_vanished_data_folder_comes_back_from_the_newest_backup_and_hello_says
 
 #[tokio::test]
 async fn migration_4_adds_prefs_and_terminals() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = feresa_testing::tempdir().unwrap();
     let store = Store::open(&dir.path().join("feresa.db"), None).unwrap();
     let (version, tables) = store
         .call(|db| {
@@ -2127,7 +2127,7 @@ async fn migration_4_adds_prefs_and_terminals() {
 
 #[tokio::test]
 async fn migration_7_adds_links_and_drafts() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = feresa_testing::tempdir().unwrap();
     let store = Store::open(&dir.path().join("feresa.db"), None).unwrap();
     let (sessions, drafts) = store
         .call(|db| {
@@ -2167,7 +2167,7 @@ async fn migration_7_adds_links_and_drafts() {
 #[tokio::test]
 async fn a_session_keeps_its_issue_and_pull_request() {
     let core = TestCore::start().await;
-    let folder = tempfile::tempdir().unwrap();
+    let folder = feresa_testing::tempdir().unwrap();
     let mut client = core.client().await;
     let session = new_session(&mut client, folder.path()).await;
     assert_eq!((session.issue.clone(), session.pull.clone()), (None, None));
@@ -2198,7 +2198,7 @@ async fn a_session_keeps_its_issue_and_pull_request() {
 #[tokio::test]
 async fn a_session_keeps_several_issues_in_their_order() {
     let core = TestCore::start().await;
-    let folder = tempfile::tempdir().unwrap();
+    let folder = feresa_testing::tempdir().unwrap();
     let mut client = core.client().await;
     let session = new_session(&mut client, folder.path()).await;
     assert!(session.more_issues.is_empty());
@@ -2240,7 +2240,7 @@ async fn a_session_keeps_several_issues_in_their_order() {
 
 #[tokio::test]
 async fn migration_9_gives_each_session_more_issues() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = feresa_testing::tempdir().unwrap();
     let path = dir.path().join(feresa_core::DB_FILE);
     let issue = GithubLink {
         kind: GithubKind::Issue,
@@ -2372,8 +2372,8 @@ async fn spawn_tagged(host: &Arc<LocalHost>, tag: String) -> String {
 
 #[tokio::test]
 async fn unknown_children_are_ended_at_start() {
-    let dir = tempfile::tempdir().unwrap();
-    let folders = tempfile::tempdir().unwrap();
+    let dir = feresa_testing::tempdir().unwrap();
+    let folders = feresa_testing::tempdir().unwrap();
     let host = LocalHost::new(None);
     let config = || {
         let mut config = CoreConfig::new(dir.path().to_path_buf(), true);
@@ -2459,7 +2459,7 @@ async fn unknown_children_are_ended_at_start() {
 #[tokio::test]
 async fn a_send_after_handover_began_is_refused_not_lost() {
     let core = TestCore::start().await;
-    let folders = tempfile::tempdir().unwrap();
+    let folders = feresa_testing::tempdir().unwrap();
     let mut client = core.client().await;
     let session = new_session(&mut client, &make_dir(folders.path(), "app")).await;
     let thread = client
@@ -2544,7 +2544,7 @@ fn helper_options(dir: &Path, helper_exe: PathBuf) -> HelperOptions {
 
 #[tokio::test]
 async fn core_json_says_whether_the_helper_holds_the_children() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = feresa_testing::tempdir().unwrap();
     let server = serve_helper(dir.path()).await;
     let helper = connect_or_start(helper_options(
         dir.path(),
@@ -2567,7 +2567,7 @@ async fn core_json_says_whether_the_helper_holds_the_children() {
 #[tokio::test]
 async fn a_core_that_ended_a_helper_says_not_all_was_taken_back() {
     for ended in [false, true] {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = feresa_testing::tempdir().unwrap();
         let mut config = CoreConfig::new(dir.path().to_path_buf(), true);
         config.ended_a_helper = ended;
         let running = start(config, base_router()).await.unwrap();
@@ -2581,7 +2581,7 @@ async fn a_core_that_ended_a_helper_says_not_all_was_taken_back() {
 
 #[tokio::test]
 async fn a_core_that_cannot_start_the_helper_runs_children_itself() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = feresa_testing::tempdir().unwrap();
     let missing = dir.path().join("not here").join("feresa-helper.exe");
     let opened = open_host(helper_options(dir.path(), missing))
         .await
@@ -2593,7 +2593,7 @@ async fn a_core_that_cannot_start_the_helper_runs_children_itself() {
     config.host = Some(host.clone());
     let running = start(config, base_router()).await.unwrap();
     assert!(!instance_of(dir.path()).helper);
-    let folders = tempfile::tempdir().unwrap();
+    let folders = feresa_testing::tempdir().unwrap();
     let mut client = client(running.port, &running.token).await;
     let session = new_session(&mut client, &make_dir(folders.path(), "app")).await;
     let terminal = client
@@ -2611,7 +2611,7 @@ async fn a_core_that_cannot_start_the_helper_runs_children_itself() {
 
 #[tokio::test]
 async fn a_core_does_not_start_beside_a_helper_it_cannot_reach_or_end() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = feresa_testing::tempdir().unwrap();
     let held = std::fs::File::create(dir.path().join(feresa_helper_protocol::HELPER_LOCK)).unwrap();
     held.lock().unwrap();
     let missing = dir.path().join("not here").join("feresa-helper.exe");
@@ -2625,7 +2625,7 @@ async fn a_core_does_not_start_beside_a_helper_it_cannot_reach_or_end() {
 /// connection would otherwise move to it and away from the running core.
 #[tokio::test]
 async fn a_core_holds_the_folder_before_it_reaches_the_helper() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = feresa_testing::tempdir().unwrap();
     let mut config = CoreConfig::new(dir.path().to_path_buf(), true);
     config.lock = Some(lock_data_dir(dir.path()).unwrap());
     let running = start(config, base_router()).await.unwrap();

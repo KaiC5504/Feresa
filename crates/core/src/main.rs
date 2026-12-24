@@ -13,7 +13,7 @@ use feresa_core::load::SystemLoad;
 use feresa_core::skills::{ClaudeSkillReviewer, SystemSkillLock};
 use feresa_core::titles::ClaudeTitler;
 use feresa_core::{
-    CoreConfig, DB_FILE, PhoneNet, StartError, Stop, backup, base_router, lock_data_dir, mcp,
+    CoreConfig, DB_FILE, PhoneNet, StartError, Stop, backup, base_router, load, lock_data_dir, mcp,
     open_host, paths, runs, start,
 };
 use feresa_link::net::{Bind, IrohLinks};
@@ -142,6 +142,7 @@ async fn run(args: Args) -> ExitCode {
         );
         return ExitCode::SUCCESS;
     }
+    load::run_at_full_speed();
     let data_dir = args
         .data_dir
         .unwrap_or_else(|| paths::default_data_dir(args.dev));

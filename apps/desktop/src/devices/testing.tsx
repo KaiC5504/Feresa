@@ -8,7 +8,7 @@ import type { Move } from "../protocol/Move";
 import type { MovePhase } from "../protocol/MovePhase";
 import type { Session } from "../protocol/Session";
 import type { SessionPlace } from "../protocol/SessionPlace";
-import type { AppShell, UpdateShell } from "../shell/host";
+import type { AppShell, PickerShell, UpdateShell } from "../shell/host";
 import type { Dial } from "./hub";
 
 export type Seed = Parameters<typeof createFakeConnection>[0];
@@ -16,12 +16,12 @@ export type Seed = Parameters<typeof createFakeConnection>[0];
 export const LAPTOP = "5f0c".repeat(16);
 export const CHAT = "toast-claude";
 
-export async function open(seed: Partial<Seed> = {}, selected = "toast", shell?: Partial<AppShell>, updates?: UpdateShell, dial?: Dial) {
+export async function open(seed: Partial<Seed> = {}, selected = "toast", shell?: Partial<AppShell>, updates?: UpdateShell, dial?: Dial, disk?: PickerShell) {
   localStorage.setItem("feresa.session", selected);
   const conn = createFakeConnection({ ...fixtures, ...seed });
   const view = render(() => (
     <ConnectionContext.Provider value={conn}>
-      <App shell={shell as AppShell | undefined} updates={updates} dial={dial} />
+      <App shell={shell as AppShell | undefined} updates={updates} dial={dial} disk={disk} />
     </ConnectionContext.Provider>
   ));
   await settle();

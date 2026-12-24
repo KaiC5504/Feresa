@@ -131,8 +131,8 @@ async fn a_typed_key_shows_at_once_while_a_chat_fills_the_cpu() {
     };
     assert!(set, "{}", std::io::Error::last_os_error());
     let install = find_claude(Some(fake)).await.unwrap();
-    let dir = tempfile::tempdir().unwrap();
-    let folder = tempfile::tempdir().unwrap();
+    let dir = feresa_testing::tempdir().unwrap();
+    let folder = feresa_testing::tempdir().unwrap();
     let host = LocalHost::new(None);
     let mut config = CoreConfig::new(dir.path().to_path_buf(), true);
     config.host = Some(host.clone());

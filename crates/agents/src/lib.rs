@@ -13,7 +13,7 @@ pub mod locate;
 pub mod process;
 pub mod update;
 
-pub use alone::{spawn_alone, spawn_alone_std};
+pub use alone::{at_full_speed, spawn_alone, spawn_alone_std};
 pub use driver::{
     AgentDriver, ChildLink, ClaudeDriver, HookAnswer, HookAsk, HookPoint, Input, McpLaunch,
     Reattach, Reattached, Running, ThreadStart,

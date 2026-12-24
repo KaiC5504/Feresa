@@ -21,7 +21,7 @@ const BATCH: &str = "0193a7f0-aaaa-7bbb-8ccc-0123456789ab";
 struct App {
     phone: Option<Arc<Phone>>,
     key: Vec<u8>,
-    dir: tempfile::TempDir,
+    dir: feresa_testing::TempDir,
 }
 
 impl App {
@@ -29,7 +29,7 @@ impl App {
         let mut app = App {
             phone: None,
             key: new_key(),
-            dir: tempfile::tempdir().unwrap(),
+            dir: feresa_testing::tempdir().unwrap(),
         };
         app.start();
         app

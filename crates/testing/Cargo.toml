@@ -5,6 +5,7 @@ edition.workspace = true
 publish = false
 
 [dependencies]
+tempfile.workspace = true
 tokio = { workspace = true, features = ["time"] }
 
 [dev-dependencies]

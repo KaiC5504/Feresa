@@ -500,7 +500,8 @@ pub struct Load {
     pub ram_total: u64,
     /// Every fixed drive.
     pub drives: Vec<Drive>,
-    /// The letter of the drive temporary files go to.
+    /// The letter of the drive temporary files go to; told of a device while a command runs there,
+    /// the one it runs on.
     pub temp_drive: String,
     /// Past the limit at which working Claudes are told.
     pub cpu_high: bool,

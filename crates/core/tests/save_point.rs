@@ -217,8 +217,8 @@ fn answered_turn() -> Vec<Output> {
 
 /// A data folder with one chat, and the host and driver both cores share.
 struct Lab {
-    dir: tempfile::TempDir,
-    folder: tempfile::TempDir,
+    dir: feresa_testing::TempDir,
+    folder: feresa_testing::TempDir,
     host: Arc<LocalHost>,
     driver: Arc<MarkedDriver>,
     agents: mpsc::UnboundedReceiver<Agent>,
@@ -237,12 +237,12 @@ struct Saved {
 
 impl Lab {
     async fn new() -> (Lab, RunningCore, Client) {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = feresa_testing::tempdir().unwrap();
         let host = LocalHost::new(Some(dir.path().join(TAPES_DIR)));
         let (agents_tx, agents) = mpsc::unbounded_channel();
         let mut lab = Lab {
             dir,
-            folder: tempfile::tempdir().unwrap(),
+            folder: feresa_testing::tempdir().unwrap(),
             driver: Arc::new(MarkedDriver {
                 host: host.clone(),
                 agents: agents_tx,

@@ -47,11 +47,11 @@ struct Two {
     project_id: ProjectId,
     here: PathBuf,
     there: PathBuf,
-    dir: tempfile::TempDir,
+    dir: feresa_testing::TempDir,
 }
 
 async fn two(free_space: FreeSpace) -> Two {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = feresa_testing::tempdir().unwrap();
     let [here, there] = ["pc", "laptop"].map(|it| dir.path().join(it).join("app"));
     std::fs::create_dir_all(&here).unwrap();
     write(&here, ".gitignore", ".env*\nout/\n*.key\nlocal/*.json\n");

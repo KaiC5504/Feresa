@@ -15,6 +15,7 @@ use tokio::time::{MissedTickBehavior, interval, timeout};
 
 use super::shell::Shell;
 use super::{Load, Run, Said, SmallFile, Wanted, What, copy, room, say};
+use crate::load::drive_of;
 use crate::moves::wire::{STANDSTILL, STILL_WORKING};
 use crate::moves::{never_sent, work};
 use crate::programs::Follower;
@@ -57,6 +58,10 @@ fn broke(sentence: &str) -> impl FnOnce(anyhow::Error) -> Stop {
 pub(crate) async fn serve(core: &Arc<Core>, from: DeviceId, run: Run, mut stream: Stream) {
     let shown = core.runs.tasks.help(core.devices.name_of(&from));
     let read = core.load.lend();
+    let using = core.runs.using.read();
+    let Ok(_using) = meanwhile(&mut stream, || at_it(core), using).await else {
+        return;
+    };
     let key = key(&from, &run.project);
     let lock = core.runs.folder(&key);
     let held = match lock.clone().try_lock_owned() {
@@ -96,9 +101,13 @@ pub(crate) async fn serve(core: &Arc<Core>, from: DeviceId, run: Run, mut stream
 
 /// That this device is still at it, and how busy it is once that has been read.
 fn at_it(core: &Core) -> Said {
-    core.load
-        .latest()
-        .map_or(Said::Working, |load| Said::Busy(Box::new(load)))
+    core.load.latest().map_or(Said::Working, |mut load| {
+        // The drive that matters to a command is the one it runs on.
+        if let Some(drive) = drive_of(&core.devices.runs_folder()) {
+            load.temp_drive = drive;
+        }
+        Said::Busy(Box::new(load))
+    })
 }
 
 fn key(from: &DeviceId, project: &str) -> String {

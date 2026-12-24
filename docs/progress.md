@@ -74,7 +74,7 @@ What moves and what does not is in `docs/decisions.md` §20. Both devices need t
 
 To move a session, tell its Claude "move to the laptop", or right-click it and pick **Move to…**. Leave this device on until the card says it can be shut down.
 
-To run only a session's heavy builds and tests there (`docs/decisions.md` §21), tell its Claude "run the tests on the laptop", or say yes when it asks because this PC is full. The build tools have to be installed on that device, and it needs 12 GB of free disk. By hand, in a project's folder: `D:\Apps\Dev\Feresa\feresa-core.exe on Laptop -- cargo test`.
+To run only a session's heavy builds and tests there (`docs/decisions.md` §21), tell its Claude "run the tests on the laptop". Once this PC is full, the next heavy command goes there by itself. The build tools have to be installed on that device, and it needs 12 GB of free disk. By hand, in a project's folder: `D:\Apps\Dev\Feresa\feresa-core.exe on Laptop -- cargo test`.
 
 A device's key is `device.key` in its data folder. Without that file the core opens nothing on the network; deleting it means pairing again. What a move sends or receives waits in `outgoing` and `incoming` in the data folder and goes when the move ends.
 

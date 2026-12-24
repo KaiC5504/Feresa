@@ -43,8 +43,8 @@ const UPDATED: &str =
 
 /// A data folder with one chat, and the host that outlives each core, as the helper does.
 struct Lab {
-    dir: tempfile::TempDir,
-    folders: tempfile::TempDir,
+    dir: feresa_testing::TempDir,
+    folders: feresa_testing::TempDir,
     host: Arc<LocalHost>,
     install: Install,
     policy: Policy,
@@ -60,8 +60,8 @@ impl Lab {
     /// The first core, and a client that has the chat open.
     async fn with(policy: Policy) -> (Lab, RunningCore, Client) {
         let fake = fake_claude();
-        let dir = tempfile::tempdir().unwrap();
-        let folders = tempfile::tempdir().unwrap();
+        let dir = feresa_testing::tempdir().unwrap();
+        let folders = feresa_testing::tempdir().unwrap();
         let host = LocalHost::new(Some(dir.path().join(TAPES_DIR)));
         let install = find_claude(Some(fake)).await.unwrap();
         let mut lab = Lab {
@@ -991,7 +991,7 @@ async fn the_save_point_and_items_commit_together() {
 
 #[tokio::test]
 async fn migration_8_adds_the_save_point() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = feresa_testing::tempdir().unwrap();
     let path = dir.path().join(DB_FILE);
     let meta = serde_json::to_string(&ThreadMeta::default()).unwrap();
     {

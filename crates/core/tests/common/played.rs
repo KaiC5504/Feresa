@@ -277,8 +277,8 @@ pub fn prepare(id: &MoveId) -> Prepare {
     }
 }
 
-pub fn write_file(bytes: usize) -> (tempfile::TempDir, PathBuf, Vec<u8>) {
-    let dir = tempfile::tempdir().unwrap();
+pub fn write_file(bytes: usize) -> (feresa_testing::TempDir, PathBuf, Vec<u8>) {
+    let dir = feresa_testing::tempdir().unwrap();
     let path = dir.path().join("work.bundle");
     let content: Vec<u8> = (0..bytes).map(|at| (at % 251) as u8).collect();
     std::fs::write(&path, &content).unwrap();
