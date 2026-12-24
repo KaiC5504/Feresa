@@ -14,7 +14,8 @@ cpu: number, threads: number, ram_used: number, ram_total: number,
  */
 drives: Array<Drive>, 
 /**
- * The letter of the drive temporary files go to.
+ * The letter of the drive temporary files go to; told of a device while a command runs there,
+ * the one it runs on.
  */
 temp_drive: string, 
 /**

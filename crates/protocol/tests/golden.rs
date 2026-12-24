@@ -760,6 +760,7 @@ fn method_names_are_unique_and_match_the_table() {
         "device.pair_address",
         "device.pair_confirm",
         "device.rename",
+        "device.set_runs_folder",
         "device.unpair",
         "device.local_files",
         "device.send_files",

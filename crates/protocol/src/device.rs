@@ -212,6 +212,10 @@ pub struct Devices {
     pub built_ms: Option<i64>,
     /// Where this device can be reached, to type on the other one.
     pub addresses: Vec<String>,
+    /// Where commands of other devices run here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub runs_folder: Option<String>,
     pub devices: Vec<Device>,
     /// Present while Pair a device is open.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -402,6 +406,12 @@ pub struct DeviceRenameParams {
     #[ts(optional)]
     pub device_id: Option<DeviceId>,
     pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct DeviceSetRunsFolderParams {
+    /// Feresa makes a folder of its own in it.
+    pub folder: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]

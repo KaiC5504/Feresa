@@ -577,10 +577,11 @@ pub async fn start(mut config: CoreConfig, router: Router) -> Result<RunningCore
     let terminals = Terminals::new(config.data_dir.join(TERMINALS_DIR));
     let github_images = github::Images::new(config.data_dir.join("cache").join("github-images"));
     let (kind, install_dir) = (config.device_kind, config.install_dir.clone());
+    let runs_folder = runs::usual_folder(&config);
     let devices = store
         .call(move |db| {
             let built_ms = install_dir.as_deref().and_then(updates::installed_ms);
-            Ok(Devices::load(db, kind, built_ms))
+            Ok(Devices::load(db, kind, built_ms, runs_folder))
         })
         .await?;
     let claude_updates = ClaudeUpdates::new(config.claude_releases.clone());

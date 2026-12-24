@@ -1184,6 +1184,7 @@ mod tests {
                 linked: true,
                 built_ms: None,
                 addresses: Vec::new(),
+                runs_folder: None,
                 devices: vec![Device {
                     id: DeviceId("ab12".into()),
                     name: "Laptop".into(),

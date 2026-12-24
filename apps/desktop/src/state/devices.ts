@@ -53,6 +53,8 @@ export type DevicesState = {
   confirm(same: boolean): Promise<void>;
   /** This device when no id is given. */
   rename(deviceId: string | undefined, name: string): Promise<void>;
+  /** Has other devices' commands run in this folder of this device. */
+  setRunsFolder(folder: string): Promise<void>;
   unpair(deviceId: string): Promise<void>;
   /** What git leaves out of a project here, against the same project there. */
   localFiles(deviceId: string, projectId: string): Promise<LocalFiles>;
@@ -231,6 +233,9 @@ export function createDevices(conn: Connection): DevicesState {
     },
     async rename(deviceId, name) {
       await conn.request("device.rename", deviceId === undefined ? { name } : { device_id: deviceId, name });
+    },
+    async setRunsFolder(folder) {
+      await conn.request("device.set_runs_folder", { folder });
     },
     async unpair(deviceId) {
       await conn.request("device.unpair", { device_id: deviceId });
