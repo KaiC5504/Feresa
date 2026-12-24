@@ -16,13 +16,16 @@ import { MoveCard } from "../devices/MoveCard";
 import type { Move } from "../protocol/Move";
 import { Skeleton } from "../ui/Skeleton";
 import { CompactCard, landedState } from "./CompactCard";
+import { type Fork, ForkTool } from "./Fork";
 import { ChatIcon } from "./icons";
 import { Queue } from "./Queue";
 import { ItemView } from "./items/ItemView";
 import { StepRun } from "./items/StepRun";
 import "./MessageList.css";
-import { rowsOf } from "./runs";
+import { RewindTool } from "./Rewind";
 import type { ThreadStore } from "./threadStore";
+import { TurnLine } from "./TurnLine";
+import { type Turn, turnOpen, turnRows } from "./turns";
 import { createWaiting } from "./waiting";
 import { WaitingRow } from "./WaitingRow";
 
@@ -44,7 +47,7 @@ function sameIds(a: string[], b: string[]) {
 
 /**
  * The thread's rows, windowed: only those within about one screen of the viewport are in the document.
- * A row is one item, or a run of steps drawn as one line.
+ * A row is one item, a run of steps drawn as one line, or the line a finished turn is folded behind.
  * Heights are measured as items render and estimated until then; a change above the viewport is
  * offset in the scroll position so nothing on screen moves.
  */
@@ -56,6 +59,7 @@ export function MessageList(props: {
   move?: Move;
   onTryMoveAgain?(): Promise<void>;
   onUseHere?(): void;
+  onFork?: Fork;
 }) {
   const store = props.store;
   const moves = useMoves();
@@ -76,8 +80,17 @@ export function MessageList(props: {
   const rows = createMemo(() => {
     const asked = props.asked;
     const ids = store.ids();
-    return rowsOf(asked === undefined ? ids : ids.filter((id) => id !== asked), store.kindOf);
+    return turnRows(store, asked === undefined ? ids : ids.filter((id) => id !== asked), store.running());
   });
+  /** Its messages can be gone back to and its replies forked, though not while the agent works. */
+  const branches = () => store.thread()?.agent === "claude";
+  // Steps the reader has scrolled up to do not fold away under them as the turn ends.
+  const liveTurn = createMemo(() => [...rows().turns].find(([, turn]) => turn.live)?.[0]);
+  createComputed(
+    on(liveTurn, (now, before) => {
+      if (before !== undefined && now !== before && !untrack(pinned)) turnOpen(store, before)[1](true);
+    }),
+  );
   // Not before the snapshot: a chat's remembered meta may hold a compaction that has since ended.
   const compacting = createMemo(() => (store.phase() === "ready" ? store.meta().compacting : undefined));
   const waiting = createWaiting(store, compacting);
@@ -247,6 +260,7 @@ export function MessageList(props: {
     void store
       .loadOlder()
       .then(() => {
+        if (pinned()) return stick();
         const key = first === undefined ? undefined : rows().rowOf.get(first);
         const at = key === undefined ? 0 : (positions().get(key) ?? 0);
         const added = offsets()[at] ?? 0;
@@ -261,12 +275,14 @@ export function MessageList(props: {
     if (store.phase() === "ready" && scrollTop() - spaceTop < viewport()) loadOlder();
   });
 
+  const atEnd = () => scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight <= PIN_SLACK;
+
   const onScroll = () => {
     const own = Math.abs(scroller.scrollTop - placed) < 1;
     placed = Number.NaN;
     batch(() => {
       setScrollTop(scroller.scrollTop);
-      if (!own) setPinned(scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight <= PIN_SLACK);
+      if (!own) setPinned(atEnd());
     });
   };
 
@@ -278,6 +294,13 @@ export function MessageList(props: {
     setPinned(true);
     stick();
   };
+
+  function toggleTurn(key: string) {
+    // The list following its end would carry the line away from the reader.
+    setPinned(false);
+    turnOpen(store, key)[1]((open) => !open);
+    requestAnimationFrame(() => setPinned(atEnd()));
+  }
 
   return (
     <>
@@ -349,12 +372,35 @@ export function MessageList(props: {
                     </div>
                   );
                 }
+                if (rows().turns.has(id)) {
+                  // The last known, for the moment between the turn going and its row.
+                  const turn = createMemo<Turn>((before) => rows().turns.get(id) ?? before, rows().turns.get(id)!);
+                  return (
+                    <div class="chat-row" ref={row} data-row-id={id}>
+                      <TurnLine turn={turn()} store={store} here={here()} open={turnOpen(store, id)[0]()} onToggle={() => toggleTurn(id)} />
+                    </div>
+                  );
+                }
                 return (
                   <Show
                     when={run()}
                     fallback={
                       <div class="chat-row" ref={row} data-row-id={id} data-item-id={id}>
                         <ItemView id={id} store={store} />
+                        <Show when={branches() && store.kindOf(id) === "user_message"}>
+                          <div class="message-tools" data-mine>
+                            <Show when={here() && !store.running()}>
+                              <RewindTool store={store} threadId={props.threadId} itemId={id} />
+                            </Show>
+                          </div>
+                        </Show>
+                        <Show when={branches() && here() && rows().replies.has(id) && props.onFork}>
+                          {(fork) => (
+                            <div class="message-tools">
+                              <ForkTool store={store} itemId={id} onFork={fork()} />
+                            </div>
+                          )}
+                        </Show>
                       </div>
                     }
                   >

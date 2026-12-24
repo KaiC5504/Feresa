@@ -18,6 +18,14 @@ const items: Item[] = [
 const rowIds = (root: HTMLElement) =>
   [...root.querySelectorAll<HTMLElement>(".chat-row")].map((row) => row.dataset.rowId);
 
+/** The seconds on the card, which go up while a slow machine gets here. */
+function expectCounting(card: Element, started_ms: number) {
+  const [, minutes, seconds] = /^(\d+)m (\d+)s$/.exec(card.querySelector(".compact-time")!.textContent!)!;
+  const shown = Number(minutes) * 60 + Number(seconds);
+  expect(shown).toBeGreaterThanOrEqual(65);
+  expect(shown).toBeLessThanOrEqual((Date.now() - started_ms) / 1000);
+}
+
 describe("compacting", () => {
   it("the_live_card_survives_a_chat_switch_and_counts_from_the_real_start", async () => {
     const started_ms = Date.now() - 65_000;
@@ -27,7 +35,7 @@ describe("compacting", () => {
     expect(view.store().meta().compacting?.started_ms).toBe(started_ms);
     let card = view.container.querySelector(".compact-live")!;
     expect(card.textContent).toContain("Compacting");
-    expect(card.querySelector(".compact-time")!.textContent).toMatch(/^1m [56]s$/);
+    expectCounting(card, started_ms);
 
     // Switching away and back opens the chat again from what the core holds.
     cleanup();
@@ -35,7 +43,7 @@ describe("compacting", () => {
     await settle();
     expect(view.store().meta().compacting?.started_ms).toBe(started_ms);
     card = view.container.querySelector(".compact-live")!;
-    expect(card.querySelector(".compact-time")!.textContent).toMatch(/^1m [56]s$/);
+    expectCounting(card, started_ms);
     const count = card.querySelector(".compact-count")!.textContent!;
     expect(Number.parseInt(count, 10)).toBeLessThan(522);
     expect(count).toMatch(/^\d+k$/);
@@ -56,7 +64,7 @@ describe("compacting", () => {
     view.emit({ type: "meta", meta: { ...meta, compacting: { started_ms: Date.now(), from_tokens: 522_564 } } });
     await settle();
     const live = rowIds(view.container);
-    expect(live.slice(0, -1)).toEqual(["a", "u"]);
+    expect(live.slice(0, -1)).toEqual(["a", "u", "turn:u"]);
     expect(view.container.querySelector(".chat-row:last-child .compact-live")).not.toBeNull();
 
     // A message typed now queues after it, and the card stays where the notice will land.
@@ -80,7 +88,7 @@ describe("compacting", () => {
     });
     view.emit({ type: "meta", meta });
     await settle();
-    expect(rowIds(view.container)).toEqual(["a", "u", "n", "live:queue"]);
+    expect(rowIds(view.container)).toEqual(["a", "u", "turn:u", "n", "live:queue"]);
     expect(view.container.querySelector(".compact-live")).toBeNull();
     const done = view.container.querySelector('[data-item-id="n"] .compact-done')!;
     // The card still showed about 522k, so the figure eases down to the real end.

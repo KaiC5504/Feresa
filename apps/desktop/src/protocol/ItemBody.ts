@@ -10,6 +10,7 @@ import type { Question } from "./Question";
 import type { StepStatus } from "./StepStatus";
 import type { TodoEntry } from "./TodoEntry";
 import type { ToolStep } from "./ToolStep";
+import type { Worked } from "./Worked";
 import type { JsonValue } from "./serde_json/JsonValue";
 
 export type ItemBody = { "type": "user_message", text: string, images: Array<ImageRef>, mentions: Array<string>, 
@@ -20,7 +21,11 @@ attachments?: Array<FileAttachment>, queued: boolean,
 /**
  * Queued for a session that does not run here, and sent by itself once it does.
  */
-held_back?: boolean, } | { "type": "assistant_text", text: string, streaming: boolean, } | { "type": "thinking", text: string, streaming: boolean, } | { "type": "tool_step" } & ToolStep | { "type": "approval" } & Approval | { "type": "question" } & Question | { "type": "plan_proposal", markdown: string, state: Decision, } | { "type": "todo", entries: Array<TodoEntry>, } | { "type": "subagent", label: string, prompt: string, 
+held_back?: boolean, 
+/**
+ * Missing until a turn has started on it.
+ */
+worked?: Worked, } | { "type": "assistant_text", text: string, streaming: boolean, } | { "type": "thinking", text: string, streaming: boolean, } | { "type": "tool_step" } & ToolStep | { "type": "approval" } & Approval | { "type": "question" } & Question | { "type": "plan_proposal", markdown: string, state: Decision, } | { "type": "todo", entries: Array<TodoEntry>, } | { "type": "subagent", label: string, prompt: string, 
 /**
  * `running` while the agent works, in the background too.
  */

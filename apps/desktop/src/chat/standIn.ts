@@ -12,6 +12,8 @@ import type { Returned } from "./drafts";
 import { rememberPick } from "./metaCache";
 import type { ThreadStore } from "./threadStore";
 
+const STARTING = "This chat is still being made.";
+
 /** The message the owner sent from the start page. */
 export type FirstMessage = { text: string; images: ImageInput[]; mentions: string[]; attachments?: FileAttachment[] };
 
@@ -151,6 +153,10 @@ export function createStandInStore(
       })),
     queueEdit: (itemId, changed) =>
       later("thread.queue_edit", (threadId) => ({ thread_id: threadId, item_id: itemId, ...changed })),
+    rewindCheck: () => Promise.reject(new Error(STARTING)),
+    rewind: () => Promise.reject(new Error(STARTING)),
+    rewindUndo: () => Promise.reject(new Error(STARTING)),
+    forkCheck: () => Promise.reject(new Error(STARTING)),
     stopTask: (taskId) => later("thread.stop_task", (threadId) => ({ thread_id: threadId, task_id: taskId })),
     // The agent is being started for the message already.
     prewarm() {},

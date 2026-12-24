@@ -81,6 +81,24 @@ pub(crate) async fn store(
     .await?
 }
 
+/// Gives a thread the images of another. One that cannot be copied is only missing in the new one.
+pub(super) async fn copy(data_dir: &Path, from: &ThreadId, to: &ThreadId) {
+    let (from, to) = (folder(data_dir, from), folder(data_dir, to));
+    let copied = blocking(move || {
+        let Ok(images) = std::fs::read_dir(&from) else {
+            return Ok(());
+        };
+        std::fs::create_dir_all(&to)?;
+        for image in images.flatten() {
+            std::fs::copy(image.path(), to.join(image.file_name()))?;
+        }
+        std::io::Result::Ok(())
+    });
+    if let Ok(Err(err)) = copied.await {
+        tracing::warn!("copying the images of a forked chat failed: {err}");
+    }
+}
+
 /// Deletes the images of threads that were deleted. A folder that cannot go is only logged:
 /// nothing refers to it any more.
 pub(super) async fn delete(data_dir: &Path, threads: Vec<ThreadId>) {

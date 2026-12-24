@@ -1,0 +1,147 @@
+.message-tools {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-height: 28px;
+  margin: 4px 0 -12px -8px;
+  color: var(--text-2);
+  font-size: 12.5px;
+}
+
+.message-tools[data-mine] {
+  justify-content: flex-end;
+  margin: 4px 0 -12px;
+}
+
+.message-tool {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 8px;
+  border-radius: 8px;
+  opacity: 0;
+  transition: opacity 0.14s;
+}
+
+.chat-row:is(:hover, :focus-within) .message-tool,
+.message-tool:is([aria-expanded="true"], [aria-busy="true"]) {
+  opacity: 1;
+}
+
+.message-tool:hover {
+  background: var(--tone);
+  color: var(--text);
+}
+
+@media (hover: none) {
+  .message-tool {
+    opacity: 1;
+  }
+}
+
+.rewind-why,
+.rewind-lost {
+  overflow-wrap: anywhere;
+}
+
+.dialog-body > .rewind-lost {
+  color: var(--warn);
+}
+
+.rewind-choices {
+  display: grid;
+  gap: 2px;
+  margin: 12px -10px 0;
+}
+
+.rewind-choice {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: var(--r-row);
+  color: var(--text);
+  cursor: pointer;
+}
+
+.rewind-choice:hover {
+  background: var(--tone);
+}
+
+.rewind-choice input {
+  flex: none;
+  margin: 4px 0 0;
+  accent-color: var(--text);
+}
+
+.rewind-choice small {
+  display: block;
+  color: var(--text-3);
+  font-size: 0.93em;
+}
+
+.rewind-files {
+  display: grid;
+  gap: 2px;
+  max-height: 150px;
+  margin: 8px 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+}
+
+.rewind-files li {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.rewind-files li > :last-child {
+  flex: none;
+  color: var(--text-3);
+}
+
+.rewind-path {
+  min-width: 0;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+.rewound-place {
+  max-width: var(--column-w);
+  margin: 0 auto;
+}
+
+.rewound {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0 14px;
+  padding: 6px 8px 6px 14px;
+  border: 1px solid var(--line-2);
+  border-bottom: 0;
+  border-radius: 14px 14px 0 0;
+  background: var(--surface);
+  color: var(--text-2);
+}
+
+.rewound-says {
+  flex: none;
+}
+
+.rewound > .btn {
+  flex: none;
+  margin-left: auto;
+}
+
+/* Two strips on one message box stand on each other. */
+.strip-place + .rewound-place > .rewound {
+  border-radius: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .message-tool {
+    transition: none;
+  }
+}

@@ -7,10 +7,11 @@ use std::future::{Future, ready};
 use feresa_protocol::{
     ApprovalAnswerParams, ContextReport, Decision, Empty, Item, ItemId, PlanAnswerParams,
     QuestionAnswerParams, QueueEditParams, QueueHoldParams, QueueMoveParams, QueueRemoveParams,
-    RpcError, ThreadCloseParams, ThreadContextParams, ThreadId, ThreadItemsParams,
-    ThreadOpenParams, ThreadPrewarmParams, ThreadRemoteControlParams, ThreadRetryParams,
-    ThreadSendNowParams, ThreadSendParams, ThreadSendResult, ThreadSetModeParams,
-    ThreadSetModelParams, ThreadSnapshot, ThreadStopParams, ThreadStopTaskParams,
+    RewindCheck, RewindParams, RewindUndoParams, RpcError, ThreadCloseParams, ThreadContextParams,
+    ThreadId, ThreadItemsParams, ThreadOpenParams, ThreadPointParams, ThreadPrewarmParams,
+    ThreadRemoteControlParams, ThreadRetryParams, ThreadSendNowParams, ThreadSendParams,
+    ThreadSendResult, ThreadSetModeParams, ThreadSetModelParams, ThreadSnapshot, ThreadStopParams,
+    ThreadStopTaskParams,
 };
 use futures_util::future::Either;
 
@@ -324,6 +325,50 @@ pub(super) fn answer_plan(
                 approve,
                 feedback: feedback.clone(),
             },
+            reply,
+        })
+}
+
+pub(super) fn rewind_check(
+    ctx: Ctx,
+    params: ThreadPointParams,
+) -> impl Future<Output = Result<RewindCheck, RpcError>> + Send {
+    let ThreadPointParams { thread_id, item_id } = params;
+    ctx.core
+        .threads
+        .ask(&ctx.core, &thread_id, move |reply| Command::RewindCheck {
+            item_id: item_id.clone(),
+            reply,
+        })
+}
+
+pub(super) fn rewind(
+    ctx: Ctx,
+    params: RewindParams,
+) -> impl Future<Output = Result<Empty, RpcError>> + Send {
+    let RewindParams {
+        thread_id,
+        item_id,
+        files,
+        losing,
+    } = params;
+    ctx.core
+        .threads
+        .ask(&ctx.core, &thread_id, move |reply| Command::Rewind {
+            item_id: item_id.clone(),
+            files,
+            losing: losing.clone(),
+            reply,
+        })
+}
+
+pub(super) fn rewind_undo(
+    ctx: Ctx,
+    params: RewindUndoParams,
+) -> impl Future<Output = Result<Empty, RpcError>> + Send {
+    ctx.core
+        .threads
+        .ask(&ctx.core, &params.thread_id, |reply| Command::RewindUndo {
             reply,
         })
 }

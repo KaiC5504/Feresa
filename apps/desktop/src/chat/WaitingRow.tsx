@@ -1,5 +1,4 @@
-import { createSignal, onCleanup } from "solid-js";
-import { clock } from "./compacting";
+import { clock, createElapsed } from "./clock";
 import "./WaitingRow.css";
 
 /**
@@ -11,14 +10,7 @@ const FRAMES = [...STARS, ...[...STARS].reverse()];
 
 /** The agent's turn is under way with nothing new to show yet: Claude Code's star, "Thinking…" and the seconds since `since`. */
 export function WaitingRow(props: { since: number; agent: string }) {
-  const [now, setNow] = createSignal(Date.now());
-  const elapsed = () => Math.max(0, now() - props.since);
-  // On the whole seconds counted from `since`, so the figure turns over when a second has passed.
-  let timer = setTimeout(function tick() {
-    setNow(Date.now());
-    timer = setTimeout(tick, 1000 - (elapsed() % 1000));
-  }, 1000 - (elapsed() % 1000));
-  onCleanup(() => clearTimeout(timer));
+  const elapsed = createElapsed(() => props.since);
   return (
     <div class="waiting">
       <span class="sr-only" role="status" data-truncate>

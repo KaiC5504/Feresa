@@ -189,6 +189,7 @@ fn a_message_leaves_out_the_references_its_files_were_sent_as() {
             }],
             queued: true,
             held_back: false,
+            worked: None,
         };
         rows(&[item("m", body)], &place()).remove(0)
     };

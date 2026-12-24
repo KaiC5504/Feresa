@@ -18,8 +18,8 @@ use std::time::Duration;
 use feresa_agents::AgentDriver;
 use feresa_protocol::{
     AgentKind, BackgroundTask, ContextReport, Decision, Empty, FileAttachment, ImageInput, Item,
-    ItemId, NoticeKind, ProjectId, RpcError, RunningKind, SessionId, ThreadId, ThreadSendResult,
-    ThreadSnapshot,
+    ItemId, NoticeKind, ProjectId, RewindCheck, RpcError, RunningKind, SessionId, ThreadId,
+    ThreadSendResult, ThreadSnapshot,
 };
 use futures_util::future::BoxFuture;
 use tokio::sync::{Notify, mpsc, oneshot};
@@ -28,6 +28,7 @@ use tokio::time::Instant;
 
 use crate::Core;
 use crate::events::{Conn, ConnId};
+use crate::rewind::ForkPoint;
 use crate::router::internal;
 use crate::store::threads;
 use agents::Agents;
@@ -142,6 +143,25 @@ pub(crate) enum Command {
     Retry {
         reply: Reply<Empty>,
     },
+    RewindCheck {
+        item_id: ItemId,
+        reply: Reply<RewindCheck>,
+    },
+    /// Takes the chat back to before the message, and its files when `files`; `losing` are the
+    /// owner's own changes they agreed to lose.
+    Rewind {
+        item_id: ItemId,
+        files: bool,
+        losing: Vec<String>,
+        reply: Reply<Empty>,
+    },
+    RewindUndo {
+        reply: Reply<Empty>,
+    },
+    ForkPoint {
+        item_id: ItemId,
+        reply: Reply<ForkPoint>,
+    },
     Stop {
         reply: Reply<Empty>,
     },
@@ -218,6 +238,10 @@ impl Command {
             Command::Send { .. }
             | Command::Prewarm { .. }
             | Command::Retry { .. }
+            | Command::RewindCheck { .. }
+            | Command::Rewind { .. }
+            | Command::RewindUndo { .. }
+            | Command::ForkPoint { .. }
             | Command::Stop { .. }
             | Command::Queue { .. }
             | Command::StopTask { .. }
@@ -250,8 +274,12 @@ impl Command {
             Command::Items { reply, .. } => drop(reply.send(Err(err))),
             Command::Send { reply, .. } => drop(reply.send(Err(err))),
             Command::Context { reply } => drop(reply.send(Err(err))),
+            Command::RewindCheck { reply, .. } => drop(reply.send(Err(err))),
+            Command::ForkPoint { reply, .. } => drop(reply.send(Err(err))),
             Command::Prewarm { reply }
             | Command::Retry { reply }
+            | Command::Rewind { reply, .. }
+            | Command::RewindUndo { reply }
             | Command::Stop { reply }
             | Command::Queue { reply, .. }
             | Command::StopTask { reply, .. }
