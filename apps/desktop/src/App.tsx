@@ -580,6 +580,7 @@ export function App(props: {
     if (tab.kind === "terminal") return state.terminal(tab.id)?.title ?? "Terminal";
     if (tab.kind === "page") return pages.nameOf(tab.id);
     if (tab.kind === "simulator") return simulators?.of(tab.id)?.name ?? "iOS simulator";
+    if (tab.kind === "agent") return state.agentName(tab);
     if (tab.path === "*") return "All changes";
     return tab.path.split(/[\\/]/).pop() ?? tab.path;
   };
@@ -597,7 +598,8 @@ export function App(props: {
         claude: thread?.agent === "claude" || (tab.kind === "page" && claudePages?.workIn(tab.id)?.over === false) || (tab.kind === "simulator" && claudeSimulators?.atWork(tab.id)?.work.over === false),
         ...(thread === undefined ? {} : { device }),
         page: tab.kind === "page" ? { icon: pages.of(tab.id)?.icon } : undefined,
-        icon: tab.kind === "simulator" ? "phone" as const : undefined,
+        icon: tab.kind === "simulator" ? "phone" as const : tab.kind === "agent" ? "agents" as const : undefined,
+        cut: tab.kind === "agent",
       };
     });
   };
@@ -607,10 +609,14 @@ export function App(props: {
   const keyOf = (tab: TabRef | undefined) => (tab === undefined ? undefined : tabKey(tab));
   const shownKey = createMemo(() => keyOf(state.shownTab()));
   const simulatorShown = () => shownKey()?.startsWith("simulator:") === true;
+  const shownAgent = createMemo(() => {
+    const tab = parseTabKey(shownKey() ?? "");
+    return tab?.kind === "agent" ? tab : undefined;
+  });
+  /** The chat in view, or the one whose agent is. */
   const shownChat = createMemo(() => {
-    const key = shownKey();
-    const tab = key === undefined ? undefined : parseTabKey(key);
-    return tab?.kind === "chat" ? tab.id : undefined;
+    const tab = parseTabKey(shownKey() ?? "");
+    return tab?.kind === "chat" ? tab.id : shownAgent()?.thread;
   });
   const sessionOfThread = (threadId: string) => {
     const sessionId = state.thread(threadId)?.session_id;
@@ -1089,6 +1095,7 @@ export function App(props: {
                       {(threadId) => (
                         <ChatView
                           threadId={threadId()}
+                          agent={shownAgent()?.id}
                           status={state.thread(threadId())?.status}
                           limits={limits()}
                           onStore={holdStore}
@@ -1211,7 +1218,14 @@ export function App(props: {
                     <Show when={chatStore()} keyed>
                       {(store) => (
                         <OnDevice hub={hub} sessionId={panelShown()}>
-                          <PanelCards store={store} />
+                          <PanelCards
+                            store={store}
+                            shownAgent={shownAgent()?.id}
+                            onOpenAgent={(id, name) => {
+                              const thread = store.thread()?.id;
+                              if (thread !== undefined) state.openAgent(thread, id, name);
+                            }}
+                          />
                         </OnDevice>
                       )}
                     </Show>

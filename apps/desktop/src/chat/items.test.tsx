@@ -648,24 +648,6 @@ describe("runs of steps", () => {
     expect(line(view, "t1")!.textContent).toContain("Ran 1 command, thought 1 time, 1 failed");
   });
 
-  it("revealing_an_item_inside_a_run_opens_the_run", async () => {
-    const view = renderChat({
-      items: [
-        say("a", "Starting agents."),
-        command("c1", "done"),
-        makeItem("s1", { type: "subagent", label: "Map it", prompt: "map", status: "running", background: true }),
-        command("c2", "done"),
-        say("b", "Both are running."),
-      ],
-    });
-    await settle();
-    expect(view.container.querySelector('[data-item-id="s1"]')).toBeNull();
-    view.store().reveal("s1");
-    await settle();
-    expect(line(view, "c1")!.getAttribute("aria-expanded")).toBe("true");
-    expect(view.container.querySelector('.run-list [data-item-id="s1"]')).not.toBeNull();
-  });
-
   it("older_steps_joining_the_first_run_keep_the_place_and_the_open_run", async () => {
     // 310 items, so the chat opens on the last 300 and its first run carries on into the 10 before them.
     const items = [

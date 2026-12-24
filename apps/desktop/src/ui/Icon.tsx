@@ -51,9 +51,11 @@ export type IconName =
   | "switcher"
   | "lock"
   | "photo"
-  | "power";
+  | "power"
+  | "agents";
 
 const paths: Record<IconName, string> = {
+  agents: "M9 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7zM3 20c0-3.3 2.7-6 6-6s6 2.7 6 6M16 4.5a3.5 3.5 0 0 1 0 6.5M18 14.3c1.8.9 3 2.9 3 5.7",
   plus: "M12 5v14M5 12h14",
   close: "M6 6l12 12M18 6 6 18",
   minimize: "M5 12h14",

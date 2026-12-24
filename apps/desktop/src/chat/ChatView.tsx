@@ -6,6 +6,7 @@ import { MovedBar } from "../devices/MovedBar";
 import { OffBar } from "../devices/OffBar";
 import { Button } from "../ui/Button";
 import { Icon } from "../ui/Icon";
+import { AgentView } from "./AgentView";
 import "./ChatView.css";
 import { Composer, chatDraftKey } from "./Composer";
 import { ChatIcon } from "./icons";
@@ -35,6 +36,8 @@ type Place = "shown" | "coming" | "going";
  */
 export function ChatView(props: {
   threadId: string;
+  /** The item of an agent of this chat, whose work shows in the chat's place. */
+  agent?: string;
   workdir?: string;
   /** The project's name and the session's branch, for the line under the message box. */
   project?: string;
@@ -84,6 +87,7 @@ export function ChatView(props: {
           <Reached threadId={threadId}>
           <OneChat
             threadId={threadId}
+            agent={() => props.agent}
             workdir={() => props.workdir}
             project={() => props.project}
             branch={() => props.branch}
@@ -118,10 +122,11 @@ function Reached(props: { threadId: string; children: JSX.Element }): JSX.Elemen
 
 function OneChat(props: {
   threadId: string;
+  agent: () => string | undefined;
   workdir: () => string | undefined;
   project: () => string | undefined;
   branch: () => string | undefined;
-  /** Whether this is the chat asked for; once another is, it keeps the folder it had. */
+  /** Whether this is the chat asked for; once another is, it keeps the folder and the agent it had. */
   asked: () => boolean;
   status?: ThreadStatus;
   place: () => Place;
@@ -147,6 +152,10 @@ function OneChat(props: {
   const workdir = createMemo(() => (props.asked() ? (kept = props.workdir()) : kept));
   const store = props.storeOf?.(props.threadId) ?? createThreadStore(conn, props.threadId, workdir, props.status);
   onCleanup(store.dispose);
+  let keptAgent = untrack(props.agent);
+  const agent = createMemo(() => (props.asked() ? (keptAgent = props.agent()) : keptAgent));
+  /** Whether an agent has the chat's place; a chat that could not be opened says so itself. */
+  const behind = () => agent() !== undefined && store.phase() !== "failed";
   // The panel keeps the chat on screen's cards, so they change on the frame the chat does.
   const onScreen = createMemo(() => props.place() !== "coming");
   createEffect(() => {
@@ -221,7 +230,7 @@ function OneChat(props: {
 
   const onKeyDown = (event: KeyboardEvent) => {
     if (event.key !== "Enter" || !event.ctrlKey || !event.shiftKey || event.altKey || event.metaKey) return;
-    if (props.place() !== "shown" || view.checkVisibility?.() === false) return;
+    if (props.place() !== "shown" || behind() || view.checkVisibility?.() === false) return;
     const next = firstToSend(store);
     if (next === undefined) return;
     event.preventDefault();
@@ -267,7 +276,7 @@ function OneChat(props: {
   return (
     <section
       class="chat-view"
-      classList={{ "chat-coming": props.place() === "coming", "chat-going": props.place() === "going" }}
+      classList={{ "chat-coming": props.place() === "coming", "chat-going": props.place() === "going", "chat-behind": behind() }}
       ref={view}
       aria-label="Chat"
       data-asking={boxHidden() ? "" : undefined}
@@ -291,6 +300,9 @@ function OneChat(props: {
             onTryMoveAgain={() => moves.tryAgain(props.threadId)}
             onUseHere={() => moves.useHere(props.threadId)}
           />
+          <Show when={agent()} keyed>
+            {(id) => <AgentView store={store} id={id} />}
+          </Show>
         </ChatFolderContext.Provider>
       </Show>
       <div class="chat-dock" ref={dock}>

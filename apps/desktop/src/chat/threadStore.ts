@@ -49,6 +49,8 @@ export type ThreadStore = {
   searchFiles(query: string): Promise<string[]>;
   hasOlder: Accessor<boolean>;
   loadOlder(): Promise<number>;
+  /** Loads older items until this one, and so all that came after it, is in; false when the chat does not have it. */
+  reach(id: string): Promise<boolean>;
   reopen(): Promise<void>;
   /** `attachments` are already in `text` as `@` references; the message shows them as chips. */
   send(text: string, images: ImageInput[], mentions: string[], attachments?: FileAttachment[]): Promise<void>;
@@ -73,9 +75,6 @@ export type ThreadStore = {
   answerPlan(itemId: string, approve: boolean, feedback?: string): Promise<void>;
   setModel(model: string, effort?: string): Promise<void>;
   setMode(mode: string): Promise<void>;
-  /** Asks the list to scroll to a top-level item, as when an agent's row in the panel is clicked. */
-  reveal(itemId: string): void;
-  revealed: Accessor<{ itemId: string } | undefined>;
   dispose(): void;
 };
 
@@ -119,8 +118,6 @@ export function createThreadStore(
     const childSignals = new Map<string, [Accessor<string[]>, Setter<string[]>]>();
 
     const [phase, setPhase] = createSignal<"loading" | "ready" | "failed">("loading");
-    // A new object each time, so asking twice for the same item scrolls again.
-    const [revealed, setRevealed] = createSignal<{ itemId: string }>();
     const [thread, setThread] = createSignal<Thread>();
     const [status, setStatus] = createSignal<ThreadStatus>(initialStatus);
     const [meta, setMeta] = createSignal<ThreadMeta>(state.meta);
@@ -343,6 +340,16 @@ export function createThreadStore(
       return loadingOlder;
     }
 
+    async function reach(id: string): Promise<boolean> {
+      // Not by its signal, which outlives a reopening that left the item out.
+      while (findItem(id) === undefined) {
+        if (opening !== undefined) await opening;
+        else if (disposed || firstIndex() <= 0) return false;
+        else await loadOlder();
+      }
+      return true;
+    }
+
     const missing: Accessor<Item> = () => {
       throw new Error("no such item");
     };
@@ -393,6 +400,7 @@ export function createThreadStore(
       },
       hasOlder: () => firstIndex() > 0,
       loadOlder,
+      reach,
       reopen,
       send: (text, images, mentions, attachments = []) =>
         done(
@@ -450,8 +458,6 @@ export function createThreadStore(
         rememberPick({ mode });
         return done(conn.request("thread.set_mode", { thread_id: threadId, mode }));
       },
-      reveal: (itemId) => setRevealed({ itemId }),
-      revealed,
       dispose: () => {
         disposed = true;
         off();

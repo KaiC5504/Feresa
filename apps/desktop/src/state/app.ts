@@ -174,6 +174,10 @@ export interface AppState {
   selectProject(projectId: string): void;
   openTerminal(sessionId: string): Promise<void>;
   openDiff(sessionId: string, path: string): void;
+  /** Opens an agent's work as a tab; `itemId` is the item it has in the chat that started it. */
+  openAgent(threadId: string, itemId: string, name: string): void;
+  /** What an agent's tab is called. */
+  agentName(tab: { thread: string; id: string }): string;
   /** `behind` leaves the front as it is. */
   openSimulator(sessionId: string, opts?: { behind?: boolean }): void;
   /** Whether a session that is not archived has a Simulator tab. */
@@ -181,7 +185,7 @@ export interface AppState {
   selectTab(tab: TabRef): void;
   /**
    * Closing a terminal's tab closes the terminal; a chat's tab only hides the chat. A page in front
-   * goes back to the tab it stands behind, such as the page that opened it.
+   * goes back to the tab it stands behind, such as the page that opened it, and an agent to its chat.
    */
   closeTab(tab: TabRef): void;
   /**
@@ -664,6 +668,7 @@ export function createAppState(
     if (tab.kind === "terminal") return findTerminal(tab.id)?.session_id;
     if (tab.kind === "page") return tabMemory.page(tab.id)?.sessionId;
     if (tab.kind === "simulator") return tab.id;
+    if (tab.kind === "agent") return threads.find(tab.thread)?.session_id;
     return selectedSessionId();
   };
   function findTerminal(terminalId: string) {
@@ -1420,6 +1425,16 @@ export function createAppState(
       tabMemory.show(sessionId, { kind: "diff", path });
     },
 
+    openAgent(threadId, itemId, name) {
+      const sessionId = threads.find(threadId)?.session_id;
+      if (sessionId !== undefined) tabMemory.showAgent(sessionId, { thread: threadId, id: itemId, name });
+    },
+
+    agentName({ thread, id }) {
+      const agents = tabMemory.entry(threads.find(thread)?.session_id ?? "")?.agents ?? [];
+      return agents.find((agent) => agent.thread === thread && agent.id === id)?.name || "Agent";
+    },
+
     openSimulator(sessionId, { behind = false } = {}) {
       if (standInSessions.has(sessionId)) return;
       if (behind) tabMemory.addSimulator(sessionId);
@@ -1459,7 +1474,12 @@ export function createAppState(
       if (sessionId === undefined || standInSessions.has(sessionId)) return;
       const tabs = tabsOf(sessionId);
       const front = frontOf(sessionId);
-      const after = tab.kind === "page" ? tabMemory.page(tab.id)?.after : undefined;
+      const after =
+        tab.kind === "page"
+          ? tabMemory.page(tab.id)?.after
+          : tab.kind === "agent"
+            ? tabKey({ kind: "chat", id: tab.thread })
+            : undefined;
       const back = sameTab(tab, front) ? tabs.find((t) => tabKey(t) === after) : undefined;
       const before = tabs[tabs.findIndex((t) => sameTab(t, tab)) - 1];
       tabMemory.hide(sessionId, tab, back ?? nextFront(tabs, tab, front), before);

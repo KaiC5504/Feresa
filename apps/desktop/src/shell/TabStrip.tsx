@@ -21,6 +21,8 @@ export function TabStrip(props: {
     /** A web page, with its site's icon once that is known. */
     page?: { icon?: string };
     icon?: IconName;
+    /** A name of any length, cut off as a page's title is. */
+    cut?: boolean;
   }[];
   selected?: string;
   onSelect(id: string): void;
@@ -61,7 +63,7 @@ export function TabStrip(props: {
                   role="tab"
                   class="tab-label"
                   aria-selected={selected()}
-                  title={page() && label()}
+                  title={page() || tabOf(id)?.cut ? label() : undefined}
                   onClick={() => props.onSelect(id)}
                   onDblClick={() => props.onRename?.(id)}
                   onContextMenu={(event) => {
@@ -89,9 +91,11 @@ export function TabStrip(props: {
                   >
                     {(kind) => <Icon name={kind()} />}
                   </Show>
-                  <Show when={page()} fallback={label()}>
-                    <Show when={page()?.icon} fallback={<Icon name="globe" />}>
-                      {(icon) => <img class="tab-icon" src={icon()} alt="" />}
+                  <Show when={page() || tabOf(id)?.cut} fallback={label()}>
+                    <Show when={page()}>
+                      <Show when={page()?.icon} fallback={<Icon name="globe" />}>
+                        {(icon) => <img class="tab-icon" src={icon()} alt="" />}
+                      </Show>
                     </Show>
                     <span class="tab-page-title" data-truncate>
                       {label()}

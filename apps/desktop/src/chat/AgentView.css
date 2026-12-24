@@ -1,0 +1,94 @@
+/* An agent's tab lies over its chat, which stays laid out under it and keeps the reader's place. */
+.chat-behind > :not(.agent-view) {
+  visibility: hidden;
+}
+
+/* The right padding gives up the scrollbar strip so the column stays where the chat's is. */
+.agent-view {
+  position: absolute;
+  inset: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  padding: 8px calc(28px - var(--scroll-w)) 32px 28px;
+  scrollbar-gutter: stable;
+}
+
+.agent-column {
+  max-width: var(--column-w);
+  margin: 0 auto;
+}
+
+.agent-column > * + * {
+  margin-top: 12px;
+}
+
+.agent-column > [data-kind="tool_step"] + [data-kind="tool_step"] {
+  margin-top: 0;
+}
+
+.agent-label {
+  margin-bottom: 4px;
+  color: var(--text-3);
+  font-size: 12.5px;
+  font-weight: 400;
+}
+
+.agent-label.step-failed {
+  color: var(--del);
+}
+
+.agent-task {
+  padding: 11px 16px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-card);
+  background: var(--surface);
+  box-shadow: var(--sh-card);
+}
+
+.agent-task > p {
+  max-height: 240px;
+  overflow-y: auto;
+  color: var(--text-2);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.agent-thought {
+  color: var(--text-3);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.agent-live {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--text-3);
+}
+
+.agent-live > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.agent-result {
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+}
+
+.agent-loading {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding-top: 16px;
+}
+
+.agent-note {
+  color: var(--text-3);
+}
+
+.agent-note > * + * {
+  margin-top: 12px;
+}
