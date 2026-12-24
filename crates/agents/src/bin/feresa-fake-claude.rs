@@ -18,7 +18,8 @@
 //! on a command for `FAKE_CLAUDE_TASK_MS`, or until the host moves it to the background, and then
 //! answers together with whatever was sent meanwhile. `ask me something` asks three questions, with
 //! previews in the first and several answers allowed in the second. `say` and a text is answered with that text.
-//! `start <command>` really runs the command in `cmd`, in the background, and leaves it to end by itself. Any other message is answered
+//! `start <command>` really runs the command in `cmd`, in the background, and leaves it to end by itself; its task ends
+//! with it, but not before `FAKE_CLAUDE_TASK_MS`. Any other message is answered
 //! `ok`, as is the turn a resumed process carries on by itself, which starts before the answer to
 //! `initialize`. Messages sent during a turn wait for it, and are lost when the process is killed.
 //!
@@ -66,6 +67,8 @@ const TASK: &str = "Nap then report";
 const LONG_COMMAND: &str = "Build everything";
 const START_PROMPT: &str = "start ";
 const STARTED: &str = "Start it";
+/// How soon a command that still runs is looked at again.
+const LOOK_AGAIN: Duration = Duration::from_millis(100);
 const CONTEXT_WINDOW: u64 = 200_000;
 const IN_CONTEXT: u64 = 12_000;
 const COMPACTED: u64 = 3_000;
@@ -527,6 +530,8 @@ struct Turn {
 struct Task {
     id: String,
     ends: Instant,
+    /// Of a command that really runs, which it does not end before.
+    process: Option<Child>,
     /// Otherwise a command.
     agent: bool,
     description: &'static str,
@@ -808,6 +813,7 @@ impl Fake {
                     self.tasks.push(Task {
                         id: long.task_id,
                         ends: long.ends,
+                        process: None,
                         agent: false,
                         description: LONG_COMMAND,
                     });
@@ -1124,6 +1130,12 @@ impl Fake {
             }));
             self.end_turn(&turn, "", false);
         }
+        for task in self.tasks.iter_mut().filter(|task| task.ends <= now) {
+            let process = task.process.as_mut();
+            if process.is_some_and(|it| matches!(it.try_wait(), Ok(None))) {
+                task.ends = now + LOOK_AGAIN;
+            }
+        }
         while let Some(at) = self.tasks.iter().position(|task| task.ends <= now) {
             let Task { id: task_id, .. } = self.tasks.remove(at);
             emit(&json!({
@@ -1242,11 +1254,14 @@ impl Fake {
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn();
-        if let Err(err) = started {
-            self.command_result(&tool_use_id, Err(&err.to_string()));
-            self.end_turn(turn, "Failed.", false);
-            return;
-        }
+        let process = match started {
+            Ok(process) => process,
+            Err(err) => {
+                self.command_result(&tool_use_id, Err(&err.to_string()));
+                self.end_turn(turn, "Failed.", false);
+                return;
+            }
+        };
         let task_id = self.id("task");
         emit(&json!({
             "type": "system",
@@ -1261,6 +1276,7 @@ impl Fake {
         self.tasks.push(Task {
             id: task_id,
             ends: Instant::now() + self.task_after,
+            process: Some(process),
             agent: false,
             description: STARTED,
         });
@@ -1436,6 +1452,7 @@ impl Fake {
         self.tasks.push(Task {
             id: task_id,
             ends: Instant::now() + self.task_after,
+            process: None,
             agent: true,
             description: TASK,
         });

@@ -11,6 +11,7 @@ use feresa_protocol::{
     ProgramStopped, Programs,
 };
 use tokio::sync::watch;
+use windows_sys::Win32::System::Threading::{BELOW_NORMAL_PRIORITY_CLASS, NORMAL_PRIORITY_CLASS};
 
 use super::{behind, port, words};
 use crate::commands::Shell;
@@ -44,6 +45,15 @@ pub(crate) fn mac_changes() -> watch::Receiver<()> {
 
 pub(super) fn mac_changed() {
     MAC_CHANGED.send_replace(());
+}
+
+/// A build fills every thread, and at the same priority what the owner types in a terminal waits
+/// its turn behind it. Done for each program, as one can put itself back to normal and what it
+/// starts is then normal too.
+fn lower(process: &Process) {
+    if process.priority() == NORMAL_PRIORITY_CLASS {
+        process.set_priority(BELOW_NORMAL_PRIORITY_CLASS);
+    }
 }
 
 /// A command that has ended.
@@ -431,6 +441,7 @@ impl Follower {
             Asked::new(&it.call.0, &it.command, description, None, 0)
         }));
         for (process, inside) in members {
+            lower(&process);
             if inside {
                 self.add(&mut state, process);
                 continue;
@@ -499,6 +510,7 @@ impl Follower {
         if key == agent || state.seen.contains_key(&key) {
             return;
         }
+        lower(&process);
         let line = process.command_line().unwrap_or_default();
         let parent = process.parent();
         let known = parent
@@ -811,7 +823,8 @@ mod tests {
         SetKernelObjectSecurity, TOKEN_ADJUST_PRIVILEGES, TOKEN_PRIVILEGES,
     };
     use windows_sys::Win32::System::Threading::{
-        GetCurrentProcess, OpenProcessToken, PROCESS_ALL_ACCESS,
+        ABOVE_NORMAL_PRIORITY_CLASS, GetCurrentProcess, IDLE_PRIORITY_CLASS, OpenProcessToken,
+        PROCESS_ALL_ACCESS,
     };
 
     use super::*;
@@ -869,6 +882,67 @@ mod tests {
         assert_eq!(ended.ended.unwrap().code, Some(1));
         let again = follower.stop(&command.id.0).unwrap();
         assert_eq!((again.ended, again.left), (0, vec![]));
+    }
+
+    #[test]
+    fn what_an_agent_starts_runs_below_normal_and_the_agent_does_not() {
+        let raised = "start /b /wait /normal cmd /d /c";
+        let (mut agent, follower) = followed(&format!(
+            "start /b /low {NESTED} & cmd /d /s /c \"{raised} {NESTED}\""
+        ));
+        // A Feresa this test runs in lowers what is at normal, the agent too.
+        let shell = Process::open(agent.id()).unwrap();
+        assert!(shell.set_priority(ABOVE_NORMAL_PRIORITY_CLASS));
+        agent.step();
+        let now = || {
+            let members = follower.family().members(&Tree::read().unwrap());
+            let mut now: Vec<(String, u32)> = members
+                .iter()
+                .filter_map(|(it, _)| {
+                    Some((words::stem(&it.file()?).to_lowercase(), it.priority()))
+                })
+                .filter(|(name, _)| name != CONSOLE)
+                .collect();
+            now.sort();
+            now
+        };
+        let low = BELOW_NORMAL_PRIORITY_CLASS;
+        let wanted = [
+            ("cmd", low),
+            ("cmd", low),
+            ("ping", IDLE_PRIORITY_CLASS),
+            ("ping", low),
+        ];
+        wait_until("all of it runs, and low", || {
+            now()
+                .iter()
+                .map(|(name, class)| (name.as_str(), *class))
+                .eq(wanted)
+        });
+        assert_eq!(shell.priority(), ABOVE_NORMAL_PRIORITY_CLASS);
+    }
+
+    #[test]
+    fn what_ran_before_an_agent_was_followed_is_lowered_too() {
+        for job_first in [true, false] {
+            let mut agent = Agent::run(&format!("set /p x= & {NESTED}"));
+            let shell = Process::open(agent.id()).unwrap();
+            assert!(shell.set_priority(ABOVE_NORMAL_PRIORITY_CLASS));
+            // The job a core before this one made, or none.
+            let before = job_first.then(|| Family::of(agent.id()).unwrap());
+            agent.step();
+            let ping = || {
+                let mut under = Tree::read().unwrap().under(shell.key()).into_iter();
+                under.find(|it| {
+                    it.file()
+                        .is_some_and(|file| words::stem(&file).eq_ignore_ascii_case("ping"))
+                })
+            };
+            wait_until("the command runs", || ping().is_some());
+            let _follower = Follower::of(agent.id(), &[], None).unwrap();
+            assert_eq!(ping().unwrap().priority(), BELOW_NORMAL_PRIORITY_CLASS);
+            drop(before);
+        }
     }
 
     #[test]
