@@ -1118,6 +1118,7 @@ mod tests {
                     last_seen_ms: None,
                     built_ms: None,
                     update: None,
+                    files: None,
                 }],
                 pairing: None,
             })

@@ -4,7 +4,7 @@
 //! What is known of them changes only under the database lock, where the windows are told too, so
 //! they hear of changes in the order they happened.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::fs::{self, File};
 use std::io::{self, ErrorKind, Write};
@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use feresa_link::{Incoming, LINK_VERSION, Link, LinkEvent, PeerId, Stream};
 use feresa_protocol::{
-    Device, DeviceId, DeviceKind, Devices as DeviceList, FoundDevice, OnDevicesChanged,
+    Device, DeviceId, DeviceKind, Devices as DeviceList, FilesSent, FoundDevice, OnDevicesChanged,
     Pairing as PairingShown, RpcError,
 };
 use rusqlite::Connection;
@@ -31,6 +31,7 @@ use crate::store::moves;
 use crate::store::{now_ms, prefs};
 use crate::{Core, moves as moving, updates};
 
+pub(crate) mod files;
 mod pairing;
 pub(crate) mod versions;
 
@@ -63,6 +64,7 @@ pub struct Devices {
     /// Held while the link is being opened, so there is never a second one.
     opening: tokio::sync::Mutex<()>,
     serving: Arc<Semaphore>,
+    pub(crate) files: files::Files,
 }
 
 #[derive(Default)]
@@ -81,6 +83,8 @@ struct State {
     found: Vec<FoundDevice>,
     pairing: Option<Pairing>,
     versions: Versions,
+    /// The latest batch of files to each device.
+    files: HashMap<DeviceId, FilesSent>,
     /// Numbers the presses of Pair a device, and the tries.
     count: u64,
 }
@@ -174,11 +178,13 @@ impl Devices {
             }),
             opening: tokio::sync::Mutex::default(),
             serving: Arc::new(Semaphore::new(SERVED)),
+            files: files::Files::default(),
         }
     }
 
     /// Opens the link, in the background, if this device has ever paired.
     pub(crate) fn start(core: &Arc<Core>) {
+        files::remove_unfinished(&core.config.data_dir);
         let opening = core.clone();
         core.devices.state().serve(async move {
             if let Err(err) = open_link(&opening, false).await {
@@ -326,6 +332,14 @@ impl Devices {
         self.state().named(id).to_owned()
     }
 
+    pub(crate) fn paired(&self, id: &DeviceId) -> Result<Device, RpcError> {
+        let state = self.state();
+        let known = state.paired.iter().find(|it| it.id == *id);
+        known
+            .map(|it| shown(&state, it))
+            .ok_or_else(|| not_found("That device is not paired."))
+    }
+
     /// `None` while the link is not open.
     pub(crate) fn own_id(&self) -> Option<DeviceId> {
         let link = self.state().link.clone()?;
@@ -425,6 +439,7 @@ fn shown(state: &State, device: &PairedDevice) -> Device {
         last_seen_ms: device.last_seen_ms.filter(|_| !online),
         built_ms: state.versions.of(&device.id),
         update: state.versions.update_of(device, online),
+        files: state.files.get(&device.id).cloned(),
     }
 }
 
@@ -715,6 +730,7 @@ async fn serve(core: &Arc<Core>, from: DeviceId, mut stream: Stream) {
             }
             return;
         }
+        Some(Opening::Files(batch)) => return files::take(core, from, *batch, stream).await,
         Some(Opening::Ask(ask)) => Reply::Answer(work_out(core, from, ask, &mut stream).await),
     };
     // The device that asked may be gone, and then it asks again.
@@ -737,14 +753,21 @@ async fn work_out(core: &Arc<Core>, from: DeviceId, ask: Ask, stream: &mut Strea
     };
     // A task of its own, so one that panics still gets an answer out.
     let (tell, answer) = oneshot::channel();
-    let answering = moving::answer(core.clone(), from, ask);
+    let asked = core.clone();
+    let answering = async move {
+        match ask {
+            Ask::Compare(asking) => files::answer(&asked, from, asking).await,
+            Ask::Folders { path } => files::folders_here(path).await,
+            ask => moving::answer(asked, from, ask).await,
+        }
+    };
     core.devices.state().serve(async move {
         let _ = tell.send(answering.await);
     });
     let answer = wire::while_working(stream, answer).await;
     answer.unwrap_or_else(|_| {
         tracing::error!("another device got no answer");
-        Answer::Refused("Something went wrong inside Feresa on the other device.".into())
+        Answer::Refused(moving::WENT_WRONG.into())
     })
 }
 
@@ -811,6 +834,8 @@ pub(crate) async fn unpair(core: &Arc<Core>, id: DeviceId) -> Result<(), RpcErro
         }
         store::remove(db, &id)?;
         versions::forget(db, &id)?;
+        files::forget(db, &id)?;
+        state.files.remove(&id);
         state.online.remove(&id);
         state.versions.unpaired(&id);
         Ok(Ok(()))

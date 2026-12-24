@@ -98,7 +98,7 @@ pub(super) fn has_links(folder: &Path) -> std::io::Result<bool> {
 
 /// Puts a file where there is none, and fails when there is one, also one made at the same
 /// instant. With `links`, as `has_links` tells, `from` stays as well.
-pub(super) fn put(from: &Path, to: &Path, links: bool) -> std::io::Result<()> {
+pub(crate) fn put(from: &Path, to: &Path, links: bool) -> std::io::Result<()> {
     if links {
         return std::fs::hard_link(from, to);
     }
@@ -177,7 +177,7 @@ fn look_and_rename(from: &Path, to: &Path) -> std::io::Result<()> {
 
 /// Whether anything has this name, a link that leads nowhere included. What cannot be looked at
 /// counts as there.
-pub(super) fn there(file: &Path) -> bool {
+pub(crate) fn there(file: &Path) -> bool {
     !file
         .symlink_metadata()
         .is_err_and(|err| matches!(err.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory))

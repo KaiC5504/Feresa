@@ -1,0 +1,171 @@
+//! Sending files that git does not carry to another of the owner's devices: a project's local
+//! files into the same project there, or any files into a folder there.
+//!
+//! One stream carries one batch. What the two say on it, in order: `Opening::Files`,
+//! `Answer::SendThem`, each file's bytes with its hash behind them, `Reply::Received`, `Place`,
+//! and `Answer::Placed`. Hanging up before `Place` leaves the other device as it was.
+
+mod folders;
+mod local;
+mod send;
+mod take;
+
+use std::collections::HashMap;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::SystemTime;
+
+use feresa_protocol::{DeviceId, ProjectId};
+use rusqlite::Connection;
+use serde::{Deserialize, Serialize};
+
+pub(crate) use folders::{ask as folders, of_this_device as folders_here};
+pub(crate) use local::{answer, compare};
+pub(crate) use send::{send, stop};
+pub(crate) use take::{remove_unfinished, take};
+
+use crate::moves::Hashes;
+use crate::moves::wire::{ProjectMarks, hash_of};
+use crate::store::prefs;
+
+/// The most files of one batch, and of one project's list.
+const MOST: usize = 2_000;
+
+/// Asks what a project of the asking device has there of some files.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Compare {
+    /// What the owner of the asking device calls the other one.
+    pub called: String,
+    pub project: ProjectMarks,
+    pub files: Hashes,
+}
+
+/// Announces a batch.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Batch {
+    pub called: String,
+    pub to: Goal,
+    pub files: Vec<Coming>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Goal {
+    Project(ProjectMarks),
+    Folder(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Coming {
+    /// Below where the batch goes, with `/`.
+    pub path: String,
+    pub bytes: u64,
+    pub modified_ms: Option<u64>,
+    /// The hash of the one there it may replace.
+    pub replaces: Option<String>,
+}
+
+/// Follows the bytes of a file.
+#[derive(Debug, Serialize, Deserialize)]
+struct Sum {
+    /// In hex.
+    sha256: String,
+}
+
+/// Says that the files that have arrived are to be put in place.
+#[derive(Debug, Serialize, Deserialize)]
+struct Place {}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Placed {
+    /// By their paths in the batch.
+    pub placed: Vec<String>,
+    /// Those of them whose older one went to the Recycle Bin.
+    pub replaced: Vec<String>,
+    /// Those whose name was taken, with the one they got.
+    pub renamed: Vec<(String, String)>,
+    /// Those that were not put in place, each with why.
+    pub stayed: Vec<String>,
+}
+
+#[derive(Default)]
+pub(crate) struct Files {
+    /// The batches that leave this device, one for each other device.
+    leaving: Mutex<HashMap<DeviceId, send::Leaving>>,
+    /// Batches on their way in either direction.
+    under_way: AtomicU32,
+    /// The hashes of files by their size and time, so a large one is read once.
+    hashes: Mutex<HashMap<PathBuf, (u64, SystemTime, String)>>,
+}
+
+/// Counts as a batch on its way until it is dropped.
+struct UnderWay<'a>(&'a AtomicU32);
+
+impl Drop for UnderWay<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+impl Files {
+    pub(crate) fn under_way(&self) -> u32 {
+        self.under_way.load(Ordering::SeqCst)
+    }
+
+    fn count(&self) -> UnderWay<'_> {
+        self.under_way.fetch_add(1, Ordering::SeqCst);
+        UnderWay(&self.under_way)
+    }
+
+    /// Blocks.
+    fn hash(&self, file: &Path) -> io::Result<String> {
+        let about = file.metadata()?;
+        let (bytes, modified) = (about.len(), about.modified()?);
+        if let Some((of, at, hash)) = lock(&self.hashes).get(file)
+            && (*of, *at) == (bytes, modified)
+        {
+            return Ok(hash.clone());
+        }
+        let (_, hash) = hash_of(file)?;
+        let known = (bytes, modified, hash.clone());
+        lock(&self.hashes).insert(file.to_owned(), known);
+        Ok(hash)
+    }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+const SAME: &str = "files.same.";
+
+fn key(device: &DeviceId, project: &ProjectId) -> String {
+    format!("{SAME}{}.{}", device.0, project.0)
+}
+
+/// The hashes of a project's files as this device and that one last both had them.
+fn last_same(db: &Connection, device: &DeviceId, project: &ProjectId) -> anyhow::Result<Hashes> {
+    Ok(prefs::get(db, &key(device, project))?.unwrap_or_default())
+}
+
+/// Notes files that are now the same on both.
+fn are_same(
+    db: &Connection,
+    device: &DeviceId,
+    project: &ProjectId,
+    files: Hashes,
+) -> anyhow::Result<()> {
+    let before = last_same(db, device, project)?;
+    let mut now = before.clone();
+    now.extend(files);
+    if now != before {
+        prefs::set(db, &key(device, project), &now)?;
+    }
+    Ok(())
+}
+
+pub(super) fn forget(db: &Connection, device: &DeviceId) -> anyhow::Result<()> {
+    prefs::remove_all(db, &format!("{SAME}{}.", device.0))
+}

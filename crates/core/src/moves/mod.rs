@@ -29,7 +29,8 @@ use tokio::task::JoinSet;
 use tokio::time::Instant;
 
 pub use self::carried::{FilesUndo, FilesUndone, Hashes, Packed};
-pub(crate) use self::check::check;
+pub(crate) use self::carried::{is_waiting, link_on_the_way};
+pub(crate) use self::check::{check, marks, project_like, room_for};
 pub(crate) use self::receive::{arriving_in, expects};
 pub(crate) use self::recover::{meet, recover, take};
 pub(crate) use self::send::{call_off, cancel, forget_work, is_as_sent, start, turn_ended};
@@ -40,6 +41,8 @@ use crate::store::moves as store;
 
 /// At most one `move.changed` per move this often while its parts are on their way.
 const TELL_EVERY: Duration = Duration::from_millis(250);
+/// For the owner of the device that asked, where the reason is only for the log here.
+pub(crate) const WENT_WRONG: &str = "Something went wrong inside Feresa on the other device.";
 
 /// Answers what the paired device `from` asks about a move.
 pub(crate) async fn answer(core: Arc<Core>, from: DeviceId, ask: Ask) -> Answer {
@@ -51,7 +54,9 @@ pub(crate) async fn answer(core: Arc<Core>, from: DeviceId, ask: Ask) -> Answer 
         Ask::Cancel { move_id } => undo::cancel(&core, &from, &move_id).await,
         Ask::WhatOf { move_id } => what_of(&core, &from, move_id).await,
         Ask::Epochs(theirs) => recover::compare(&core, &from, theirs).await,
-        Ask::Hello(_) | Ask::Room => Answer::Refused("The other device cannot answer that.".into()),
+        Ask::Hello(_) | Ask::Room | Ask::Compare(_) | Ask::Folders { .. } => {
+            Answer::Refused("The other device cannot answer that.".into())
+        }
     }
 }
 

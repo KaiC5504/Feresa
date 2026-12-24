@@ -1,12 +1,13 @@
 use std::future::{Future, ready};
 
 use feresa_protocol::{
-    DevicePairAddressParams, DevicePairConfirmParams, DevicePairPickParams, DeviceRenameParams,
-    DeviceRunEnded, DeviceRunParams, DeviceTaskStopParams, DeviceTasks, DeviceTasksWatchParams,
-    DeviceUnpairParams, Devices, Empty, RpcError,
+    DeviceFolders, DeviceFoldersParams, DeviceLocalFilesParams, DevicePairAddressParams,
+    DevicePairConfirmParams, DevicePairPickParams, DeviceRenameParams, DeviceRunEnded,
+    DeviceRunParams, DeviceSendFilesParams, DeviceStopFilesParams, DeviceTaskStopParams,
+    DeviceTasks, DeviceTasksWatchParams, DeviceUnpairParams, Devices, Empty, LocalFiles, RpcError,
 };
 
-use crate::devices;
+use crate::devices::{self, files};
 use crate::router::{Ctx, unavailable};
 use crate::runs::{self, By};
 
@@ -51,6 +52,30 @@ pub(super) async fn rename(ctx: Ctx, params: DeviceRenameParams) -> Result<Empty
 pub(super) async fn unpair(ctx: Ctx, params: DeviceUnpairParams) -> Result<Empty, RpcError> {
     devices::unpair(&ctx.core, params.device_id).await?;
     Ok(Empty {})
+}
+
+pub(super) async fn local_files(
+    ctx: Ctx,
+    params: DeviceLocalFilesParams,
+) -> Result<LocalFiles, RpcError> {
+    files::compare(&ctx.core, params).await
+}
+
+pub(super) async fn send_files(ctx: Ctx, params: DeviceSendFilesParams) -> Result<Empty, RpcError> {
+    files::send(&ctx.core, params).await?;
+    Ok(Empty {})
+}
+
+pub(super) async fn stop_files(ctx: Ctx, params: DeviceStopFilesParams) -> Result<Empty, RpcError> {
+    files::stop(&ctx.core, &params.device_id)?;
+    Ok(Empty {})
+}
+
+pub(super) async fn folders(
+    ctx: Ctx,
+    params: DeviceFoldersParams,
+) -> Result<DeviceFolders, RpcError> {
+    files::folders(&ctx.core, params).await
 }
 
 /// Not async, so an off and an on that follow each other are taken in that order.

@@ -254,7 +254,7 @@ fn version_of(said: &str) -> Option<(u32, u32)> {
     Some((numbers.next()?.parse().ok()?, numbers.next()?.parse().ok()?))
 }
 
-async fn marks(project: &Project) -> anyhow::Result<ProjectMarks> {
+pub(crate) async fn marks(project: &Project) -> anyhow::Result<ProjectMarks> {
     let folder = Path::new(&project.path);
     Ok(ProjectMarks {
         name: project.name.clone(),
@@ -323,10 +323,16 @@ pub(super) async fn answer(core: &Arc<Core>, check: Check) -> Answer {
     let you = check.called.clone();
     match could_come(core, check).await {
         Ok(found) => Answer::Checked(found),
-        Err(NotReady::Because(why)) => Answer::Refused(why),
-        Err(NotReady::Broke(err)) => {
-            tracing::error!("cannot tell whether a session could come here: {err:#}");
-            Answer::Refused(format!("Something went wrong in Feresa on {you}."))
+        Err(why) => Answer::Refused(in_words(&you, why)),
+    }
+}
+
+fn in_words(you: &str, why: NotReady) -> String {
+    match why {
+        NotReady::Because(why) => why,
+        NotReady::Broke(err) => {
+            tracing::error!("cannot tell whether something could come here: {err:#}");
+            format!("Something went wrong in Feresa on {you}.")
         }
     }
 }
@@ -367,7 +373,7 @@ async fn could_come(core: &Arc<Core>, check: Check) -> Result<Found, NotReady> {
     if let Target::New { .. } = target {
         needed = needed.saturating_add(check.project_bytes.saturating_mul(2));
     }
-    has_room(core, you, target.repo(), needed).await?;
+    has_room(core, you, target.repo(), needed, "the move needs").await?;
     Ok(match target {
         Target::Here { path, .. } => {
             let mut tips = work::tips(&path).await?;
@@ -386,6 +392,7 @@ pub(super) async fn has_room(
     you: &str,
     landing: &Path,
     needed: u64,
+    what_needs: &str,
 ) -> Result<(), NotReady> {
     let free_space = core.config.free_space;
     let folders = [core.config.data_dir.clone(), landing.to_owned()];
@@ -400,12 +407,23 @@ pub(super) async fn has_room(
     .await??;
     if free < needed {
         return because(format!(
-            "There is not enough room on {you}: the move needs {}, and {} are free.",
+            "There is not enough room on {you}: {what_needs} {}, and {} are free.",
             size(needed),
             size(free)
         ));
     }
     Ok(())
+}
+
+/// `has_room` for files. The error is a sentence for the owner of the device they come from.
+pub(crate) async fn room_for(
+    core: &Core,
+    you: &str,
+    landing: &Path,
+    needed: u64,
+) -> Result<(), String> {
+    let room = has_room(core, you, landing, needed, "the files need").await;
+    room.map_err(|why| in_words(you, why))
 }
 
 fn size(bytes: u64) -> String {
@@ -454,34 +472,18 @@ pub(super) async fn place_for(
         id: project.id.clone(),
         path: PathBuf::from(&project.path),
     };
-    let usable = |project: &&Project| git::is_repo(Path::new(&project.path));
     let last = older.and_then(|older| all.iter().find(|it| it.id == older.project_id));
-    if let Some(project) = last.filter(usable) {
+    if let Some(project) = last.filter(|it| is_usable(it)) {
         return Ok(here(project));
     }
-    let mut same = Vec::new();
-    for project in all.iter().filter(usable) {
-        if is_same(project, marks).await {
-            same.push(project);
+    match alike(&all, marks, folder).await {
+        Alike::One(project) => return Ok(here(project)),
+        Alike::None => {}
+        Alike::More(folders) => {
+            return because(format!(
+                "{you} has this project in more than one folder: {folders}. Ask Claude to move the session and name the folder to use."
+            ));
         }
-    }
-    if let [one] = same[..] {
-        return Ok(here(one));
-    }
-    let named = |path: &str| {
-        let key = path_key(Path::new(path));
-        same.iter()
-            .find(|project| path_key(Path::new(&project.path)) == key)
-    };
-    if let Some(project) = folder.and_then(named).or_else(|| named(&marks.path)) {
-        return Ok(here(project));
-    }
-    if !same.is_empty() {
-        let folders: Vec<_> = same.iter().map(|it| it.path.as_str()).collect();
-        return because(format!(
-            "{you} has this project in more than one folder: {}. Ask Claude to move the session and name the folder to use.",
-            folders.join(", ")
-        ));
     }
     let (path, name, data_dir) = (
         marks.path.clone(),
@@ -498,6 +500,61 @@ pub(super) async fn place_for(
     match chosen {
         Ok(folder) => Ok(Target::New { folder }),
         Err(why) => because(why),
+    }
+}
+
+fn is_usable(project: &Project) -> bool {
+    git::is_repo(Path::new(&project.path))
+}
+
+enum Alike<'a> {
+    None,
+    One(&'a Project),
+    /// Their folders.
+    More(String),
+}
+
+/// The project here that is the one of another device. Of several it is the one in `folder`, or
+/// else the one in the same folder as there.
+async fn alike<'a>(all: &'a [Project], marks: &ProjectMarks, folder: Option<&str>) -> Alike<'a> {
+    let mut same = Vec::new();
+    for project in all.iter().filter(|it| is_usable(it)) {
+        if is_same(project, marks).await {
+            same.push(project);
+        }
+    }
+    if let [one] = same[..] {
+        return Alike::One(one);
+    }
+    let named = |path: &str| {
+        let key = path_key(Path::new(path));
+        let is_named = |project: &&&Project| path_key(Path::new(&project.path)) == key;
+        same.iter().find(is_named).copied()
+    };
+    if let Some(project) = folder.and_then(named).or_else(|| named(&marks.path)) {
+        return Alike::One(project);
+    }
+    if same.is_empty() {
+        return Alike::None;
+    }
+    let folders: Vec<_> = same.iter().map(|it| it.path.as_str()).collect();
+    Alike::More(folders.join(", "))
+}
+
+/// The project here that is the one of another device. The error is a sentence for its owner.
+pub(crate) async fn project_like(
+    core: &Core,
+    you: &str,
+    marks: &ProjectMarks,
+) -> Result<Project, String> {
+    let all = core.store.call(|db| projects::list(db)).await;
+    let all = all.map_err(|err| in_words(you, NotReady::Broke(err)))?;
+    match alike(&all, marks, None).await {
+        Alike::One(project) => Ok(project.clone()),
+        Alike::None => Err(format!("{you} does not have this project.")),
+        Alike::More(folders) => Err(format!(
+            "{you} has this project in more than one folder: {folders}."
+        )),
     }
 }
 

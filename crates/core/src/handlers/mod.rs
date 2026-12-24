@@ -24,10 +24,11 @@ use feresa_protocol::{
     ApprovalAnswer, AttachTerminal, BrowserAddDownload, BrowserAnswer, BrowserBookmarks,
     BrowserDownloads, BrowserForget, BrowserHistory, BrowserServe, BrowserSetBookmark,
     BrowserSuggest, BrowserUse, BrowserVisit, ChangesDiff, ChangesDiscard, ChangesList, CoreAtWork,
-    CoreHandover, CoreShutdown, CoreTakenBack, DeviceList, DevicePairAddress, DevicePairConfirm,
-    DevicePairPick, DevicePairStart, DevicePairStop, DeviceRename, DeviceRun, DeviceTaskStop,
-    DeviceTasksWatch, DeviceUnpair, DraftCreate, DraftDiscard, DraftGet, DraftList, DraftPost,
-    DraftUpdate, FileSearch, FilesExist, FolderAsk, FolderChecksGet, FolderDelete, FolderSizes,
+    CoreHandover, CoreShutdown, CoreTakenBack, DeviceFoldersGet, DeviceList, DeviceLocalFiles,
+    DevicePairAddress, DevicePairConfirm, DevicePairPick, DevicePairStart, DevicePairStop,
+    DeviceRename, DeviceRun, DeviceSendFiles, DeviceStopFiles, DeviceTaskStop, DeviceTasksWatch,
+    DeviceUnpair, DraftCreate, DraftDiscard, DraftGet, DraftList, DraftPost, DraftUpdate,
+    FileSearch, FilesExist, FolderAsk, FolderChecksGet, FolderDelete, FolderSizes,
     GithubCommentAdd, GithubCountsGet, GithubCreateIssue, GithubCreatePr, GithubImage,
     GithubIssueGet, GithubList, GithubMetaGet, GithubPrPreview, GithubPullChecksGet,
     GithubPullFiles, GithubPullGet, GithubSetState, GithubStatusGet, GithubSummaryGet,
@@ -161,6 +162,10 @@ pub(crate) fn register(router: &mut Router) {
     router.on::<DevicePairConfirm, _, _>(devices::pair_confirm);
     router.on::<DeviceRename, _, _>(devices::rename);
     router.on::<DeviceUnpair, _, _>(devices::unpair);
+    router.on::<DeviceLocalFiles, _, _>(devices::local_files);
+    router.on::<DeviceSendFiles, _, _>(devices::send_files);
+    router.on::<DeviceStopFiles, _, _>(devices::stop_files);
+    router.on::<DeviceFoldersGet, _, _>(devices::folders);
     router.on::<DeviceRun, _, _>(devices::run);
     router.on::<DeviceTasksWatch, _, _>(devices::watch_tasks);
     router.on::<DeviceTaskStop, _, _>(devices::stop_task);
