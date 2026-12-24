@@ -3290,6 +3290,62 @@ async fn retry_carries_on_a_turn_that_gave_up() {
     h.stop().await;
 }
 
+#[tokio::test]
+async fn retry_carries_on_the_turn_and_then_sends_what_waited_behind_it() {
+    for restarted in [false, true] {
+        let mut h = harness().await;
+        let mut a = h.client().await;
+        let thread_id = h.thread.id.clone();
+        a.open(&thread_id).await;
+        a.send(&thread_id, "Build it").await;
+        let mut agent = h.agent().await;
+        agent.takes_next().await;
+        agent.session("s-1").await;
+        turn_starts(&agent, "t1").await;
+        a.thread_events_until(is_status(ThreadStatus::Running))
+            .await;
+        let first = a.send(&thread_id, "Then test it").await;
+        let second = a.send(&thread_id, "Then ship it").await;
+        agent
+            .exit_with(1, "Not logged in · Please run /login")
+            .await;
+        a.thread_events_until(is_status(ThreadStatus::Failed)).await;
+        if restarted {
+            drop(a);
+            h.restart().await;
+            a = h.client().await;
+        }
+        let chat = a.open(&thread_id).await;
+        let waiting = [
+            ("Build it", false),
+            ("Then test it", true),
+            ("Then ship it", true),
+        ];
+        assert_eq!(messages_of(&chat.items), waiting, "{restarted}");
+
+        a.call::<ThreadRetry>(ThreadRetryParams {
+            thread_id: thread_id.clone(),
+        })
+        .await
+        .unwrap();
+        let mut resumed = h.agent().await;
+        assert_eq!(resumed.spec.resume.as_deref(), Some("s-1"));
+        assert!(resumed.spec.continue_interrupted);
+        turn_starts(&resumed, "t2").await;
+        a.thread_events_until(is_status(ThreadStatus::Running))
+            .await;
+        let chat = a.open(&thread_id).await;
+        assert_eq!(messages_of(&chat.items), waiting, "{restarted}");
+        assert!(resumed.alive(), "sent before the turn was over");
+        turn_ends(&resumed, "t2").await;
+        assert_eq!(resumed.does_next("t3").await, first, "{restarted}");
+        assert_eq!(resumed.does_next("t4").await, second, "{restarted}");
+        let last = a.send(&thread_id, "Then rest").await;
+        assert_eq!(resumed.message().await.0, last, "one was sent twice");
+        h.stop().await;
+    }
+}
+
 /// The crash or the restart ends the agent that had them, which forgets them.
 #[tokio::test]
 async fn messages_behind_a_turn_cut_off_by_a_crash_or_a_restart_are_sent_again() {
