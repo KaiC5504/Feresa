@@ -8,6 +8,7 @@ import { closeSync, mkdtempSync, openSync, readFileSync, rmSync } from "node:fs"
 import { constants, getPriority, setPriority, tmpdir } from "node:os";
 import path from "node:path";
 import { makeBusy } from "./busy.mjs";
+import { cargo } from "./cargo.mjs";
 import { changedTests } from "./changed-tests.mjs";
 
 // `threads` is for tests that mostly wait: more of them at once than the runner has cores. The
@@ -231,32 +232,24 @@ function buildArgs() {
   return [...names.flatMap((n) => ["-p", n]), ...(whole && !shard.fakeClaude ? [] : new Set(flags))];
 }
 
-function build(args) {
+async function build(args) {
   const all = ["test", "--locked", "--no-run", "--message-format=json-render-diagnostics", ...config(), ...args];
   console.log(`cargo ${all.join(" ")}`);
-  const child = spawn("cargo", all, { stdio: ["ignore", "pipe", "inherit"] });
-  let out = "";
-  child.stdout.setEncoding("utf8").on("data", (chunk) => (out += chunk));
-  return new Promise((resolve) =>
-    child.on("close", (code) => {
-      if (code !== 0) fail("the Rust tests did not build");
-      const artifacts = out
-        .split("\n")
-        .filter((line) => line.startsWith('{"reason":"compiler-artifact"'))
-        .map((line) => JSON.parse(line))
-        .filter((a) => a.executable);
-      resolve(
-        artifacts.map((a) => ({
-          pkg: packages.find((p) => p.manifest_path === a.manifest_path)?.name,
-          dir: path.dirname(a.manifest_path),
-          kind: kindOf(a.target),
-          name: a.target.name,
-          test: a.profile.test,
-          exe: a.executable,
-        })),
-      );
-    }),
-  );
+  const { code, out } = await cargo(all, { quiet: true });
+  if (code !== 0) fail("the Rust tests did not build");
+  return out
+    .split("\n")
+    .filter((line) => line.startsWith('{"reason":"compiler-artifact"'))
+    .map((line) => JSON.parse(line))
+    .filter((a) => a.executable)
+    .map((a) => ({
+      pkg: packages.find((p) => p.manifest_path === a.manifest_path)?.name,
+      dir: path.dirname(a.manifest_path),
+      kind: kindOf(a.target),
+      name: a.target.name,
+      test: a.profile.test,
+      exe: a.executable,
+    }));
 }
 
 function config() {
