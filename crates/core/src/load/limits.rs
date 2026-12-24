@@ -9,10 +9,16 @@ use tokio::time::Instant;
 use super::Sample;
 
 pub(super) const HIGH: u8 = 95;
-pub(super) const OVER: u8 = 85;
+const OVER: u8 = 85;
 /// Space left on a drive, in thousandths.
 const LOW: u128 = 50;
 const ENOUGH: u128 = 70;
+
+/// Down to where a load that was at the limit `from` still counts as one: below it also on a small
+/// PC, where one thread left free puts the limit under `OVER`.
+pub(super) fn over(from: u8) -> u8 {
+    OVER.min(from.saturating_sub(5))
+}
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct High {
@@ -35,7 +41,7 @@ impl Level {
             self.high |= at.duration_since(since) >= hold;
         } else {
             self.since = None;
-            self.high &= percent >= OVER;
+            self.high &= percent >= over(from);
         }
     }
 }
@@ -138,6 +144,20 @@ mod tests {
             run(&[(0, 95), (30, 95), (32, 86), (34, 85), (36, 84), (38, 95)]),
             [false, true, true, true, false, false]
         );
+    }
+
+    #[test]
+    fn a_low_limit_too_is_left_only_well_below_it() {
+        let start = Instant::now();
+        let mut limits = Limits::new(HOLD);
+        let mut high = |second, percent| {
+            limits.take(start + Duration::from_secs(second), &cpu(percent), 73);
+            limits.high().cpu
+        };
+        assert!(!high(0, 73));
+        assert!(high(30, 73));
+        assert!(high(32, 68));
+        assert!(!high(34, 67));
     }
 
     #[test]

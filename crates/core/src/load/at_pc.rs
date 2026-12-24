@@ -1,8 +1,12 @@
 //! While somebody is at the PC, all the chats together keep off a few of its threads. A limit in
 //! percent would count for each chat alone, and stop the terminals' and agents' work in turns.
 
+use std::ptr;
 use std::time::Duration;
 
+use windows_sys::Win32::System::Power::{
+    CallNtPowerInformation, ES_DISPLAY_REQUIRED, SystemExecutionState,
+};
 use windows_sys::Win32::System::SystemInformation::GetTickCount;
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetProcessAffinityMask};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
@@ -12,7 +16,8 @@ const ONE_IN: u32 = 20;
 /// Nobody is there after this long without a key or the mouse.
 const AWAY: Duration = Duration::from_secs(5 * 60);
 
-/// The PC's threads as Windows counts them, one bit for each.
+/// The PC's threads that this process may use, one bit for each: all of them, but for one that
+/// runs in a chat of another Feresa.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Threads {
     pub all: usize,
@@ -26,7 +31,7 @@ impl Threads {
         let (mut own, mut all) = (0, 0);
         // SAFETY: the handle always stands for this process, and the out pointers are live.
         let ok = unsafe { GetProcessAffinityMask(GetCurrentProcess(), &mut own, &mut all) };
-        (ok != 0).then(|| Threads::new(all)).flatten()
+        (ok != 0).then(|| Threads::new(own)).flatten()
     }
 
     fn new(all: usize) -> Option<Threads> {
@@ -56,7 +61,23 @@ pub(super) fn somebody_there() -> bool {
     }
     // SAFETY: plain call. Both count milliseconds and start again from 0 after 49 days.
     let since = unsafe { GetTickCount() }.wrapping_sub(last.dwTime);
-    Duration::from_millis(since.into()) < AWAY
+    Duration::from_millis(since.into()) < AWAY || screen_kept_on()
+}
+
+/// A film or a game played with a gamepad counts as no input, but keeps the screen on.
+fn screen_kept_on() -> bool {
+    let mut state = 0u32;
+    // SAFETY: this level takes nothing in and gives one u32, which `state` is.
+    let status = unsafe {
+        CallNtPowerInformation(
+            SystemExecutionState,
+            ptr::null(),
+            0,
+            (&raw mut state).cast(),
+            size_of::<u32>() as u32,
+        )
+    };
+    status == 0 && state & ES_DISPLAY_REQUIRED != 0
 }
 
 #[cfg(test)]

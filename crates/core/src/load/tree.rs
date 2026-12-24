@@ -19,9 +19,10 @@ use windows_sys::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_ME
 use windows_sys::Win32::System::SystemInformation::GetSystemTimeAsFileTime;
 use windows_sys::Win32::System::Threading::{
     GetExitCodeProcess, GetPriorityClass, GetProcessTimes, OpenProcess, PROCESS_ACCESS_RIGHTS,
-    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_INFORMATION, PROCESS_SYNCHRONIZE,
-    PROCESS_TERMINATE, QueryFullProcessImageNameW, SetPriorityClass, TerminateProcess,
-    WaitForSingleObject,
+    PROCESS_POWER_THROTTLING_CURRENT_VERSION, PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
+    PROCESS_POWER_THROTTLING_STATE, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_INFORMATION,
+    PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, ProcessPowerThrottling, QueryFullProcessImageNameW,
+    SetPriorityClass, SetProcessInformation, TerminateProcess, WaitForSingleObject,
 };
 
 /// A process for good: its id, which Windows gives out again, and when it started.
@@ -258,6 +259,55 @@ impl Process {
         open(self.id, PROCESS_SET_INFORMATION)
             // SAFETY: the handle is open with the right this needs.
             .is_some_and(|handle| unsafe { SetPriorityClass(handle.as_raw_handle(), class) } != 0)
+    }
+
+    /// Windows slows a program down to save power when none of its windows can be seen, which on a
+    /// laptop made the same work take five times as long. What it starts does not take this over.
+    pub fn run_at_full_speed(&self) {
+        let speed = PROCESS_POWER_THROTTLING_STATE {
+            Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+            ControlMask: PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
+            StateMask: 0,
+        };
+        let Some(process) = open(self.id, PROCESS_SET_INFORMATION) else {
+            return;
+        };
+        // SAFETY: the handle is open with the right this needs, and `speed` is what this class
+        // takes, with its size.
+        let set = unsafe {
+            SetProcessInformation(
+                process.as_raw_handle(),
+                ProcessPowerThrottling,
+                (&raw const speed).cast(),
+                size_of_val(&speed) as u32,
+            )
+        };
+        if set == 0 {
+            let err = io::Error::last_os_error();
+            tracing::debug!("a program may be slowed to save power: {err}");
+        }
+    }
+
+    #[cfg(test)]
+    pub fn at_full_speed(&self) -> bool {
+        use windows_sys::Win32::System::Threading::GetProcessInformation;
+        let mut speed = PROCESS_POWER_THROTTLING_STATE {
+            Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+            ..Default::default()
+        };
+        let size = size_of_val(&speed) as u32;
+        // SAFETY: the handle is open with the right this needs, and `speed` is what this class
+        // fills, with its size.
+        let read = unsafe {
+            GetProcessInformation(
+                self.handle.as_raw_handle(),
+                ProcessPowerThrottling,
+                (&raw mut speed).cast(),
+                size,
+            )
+        };
+        let ours = PROCESS_POWER_THROTTLING_EXECUTION_SPEED;
+        read != 0 && speed.ControlMask & ours != 0 && speed.StateMask & ours == 0
     }
 }
 

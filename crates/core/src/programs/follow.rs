@@ -2,7 +2,7 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io;
-use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError, Weak};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
@@ -13,7 +13,8 @@ use feresa_protocol::{
 use tokio::sync::watch;
 use windows_sys::Win32::System::Threading::{BELOW_NORMAL_PRIORITY_CLASS, NORMAL_PRIORITY_CLASS};
 
-use super::{behind, port, words};
+use super::port::{self, Hears};
+use super::{behind, words};
 use crate::commands::Shell;
 use crate::load::{Family, Key, Process, Tree, as_ms, clock, cpu_time};
 
@@ -386,9 +387,10 @@ impl Follower {
     ) -> Option<Arc<Follower>> {
         let family = Arc::new(Family::of(id)?);
         behind::keep(&family);
+        family.process().run_at_full_speed();
         let follower = Arc::new_cyclic(|follower| {
             let heard = match family.job() {
-                Some(job) => port::listen(job, follower.clone()),
+                Some(job) => port::listen(job, follower.clone() as Weak<dyn Hears>),
                 None => Err(io::Error::other("it has no job")),
             };
             Follower {
@@ -442,6 +444,7 @@ impl Follower {
         }));
         for (process, inside) in members {
             lower(&process);
+            process.run_at_full_speed();
             if inside {
                 self.add(&mut state, process);
                 continue;
@@ -475,35 +478,6 @@ impl Follower {
         self.state().asked.retain(|it| it.call != call);
     }
 
-    pub(super) fn started(&self, id: u32) {
-        let Some(process) = Process::open(id) else {
-            return;
-        };
-        if self.family.holds(&process) {
-            let mut state = self.state();
-            match &mut state.early {
-                Some(early) => early.push(process),
-                None => self.add(&mut state, process),
-            }
-        }
-    }
-
-    pub(super) fn ended(&self, id: u32) {
-        let mut state = self.state();
-        let Some(it) = state.by_id(id) else { return };
-        let key = it.process.key();
-        if it.is_to_mac() {
-            mac_changed();
-        }
-        let ran = state.count_ended(key);
-        state.ending.push(key);
-        state.forget_ended();
-        drop(state);
-        if let (Some(tell), Some(ran)) = (&self.on_end, ran) {
-            tell(ran);
-        }
-    }
-
     fn add(&self, state: &mut State, process: Process) {
         let key = process.key();
         let agent = self.family.agent();
@@ -511,6 +485,7 @@ impl Follower {
             return;
         }
         lower(&process);
+        process.run_at_full_speed();
         let line = process.command_line().unwrap_or_default();
         let parent = process.parent();
         let known = parent
@@ -819,6 +794,37 @@ fn program(
     })
 }
 
+impl Hears for Follower {
+    fn started(&self, id: u32) {
+        let Some(process) = Process::open(id) else {
+            return;
+        };
+        if self.family.holds(&process) {
+            let mut state = self.state();
+            match &mut state.early {
+                Some(early) => early.push(process),
+                None => self.add(&mut state, process),
+            }
+        }
+    }
+
+    fn ended(&self, id: u32) {
+        let mut state = self.state();
+        let Some(it) = state.by_id(id) else { return };
+        let key = it.process.key();
+        if it.is_to_mac() {
+            mac_changed();
+        }
+        let ran = state.count_ended(key);
+        state.ending.push(key);
+        state.forget_ended();
+        drop(state);
+        if let (Some(tell), Some(ran)) = (&self.on_end, ran) {
+            tell(ran);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
@@ -933,6 +939,9 @@ mod tests {
                 .eq(wanted)
         });
         assert_eq!(shell.priority(), ABOVE_NORMAL_PRIORITY_CLASS);
+        let members = follower.family().members(&Tree::read().unwrap());
+        assert!(members.iter().all(|(it, _)| it.at_full_speed()));
+        assert!(shell.at_full_speed());
     }
 
     #[test]

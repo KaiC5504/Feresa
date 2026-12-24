@@ -8,6 +8,7 @@ mod behind;
 mod follow;
 mod mac;
 mod port;
+mod quick;
 mod words;
 
 use std::collections::HashMap;
@@ -30,6 +31,7 @@ use crate::runs::By;
 use crate::store::threads;
 pub(crate) use follow::{Earlier, Follower, MAC, OnEnd, Ran};
 pub(crate) use mac::keep_telling;
+pub(crate) use quick::Quick;
 pub(crate) use words::past_ssh_to;
 
 #[derive(Default)]

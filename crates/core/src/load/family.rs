@@ -9,10 +9,10 @@ use std::ptr;
 use windows_sys::Win32::Foundation::{DuplicateHandle, ERROR_MORE_DATA};
 use windows_sys::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, IsProcessInJob, JOB_OBJECT_LIMIT_AFFINITY,
-    JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, JOBOBJECT_BASIC_LIMIT_INFORMATION,
-    JOBOBJECT_BASIC_PROCESS_ID_LIST, JobObjectBasicAccountingInformation,
-    JobObjectBasicLimitInformation, JobObjectBasicProcessIdList, QueryInformationJobObject,
-    SetInformationJobObject,
+    JOB_OBJECT_LIMIT_SUBSET_AFFINITY, JOBOBJECT_BASIC_ACCOUNTING_INFORMATION,
+    JOBOBJECT_BASIC_LIMIT_INFORMATION, JOBOBJECT_BASIC_PROCESS_ID_LIST,
+    JobObjectBasicAccountingInformation, JobObjectBasicLimitInformation,
+    JobObjectBasicProcessIdList, QueryInformationJobObject, SetInformationJobObject,
 };
 use windows_sys::Win32::System::SystemServices::JOB_OBJECT_QUERY;
 use windows_sys::Win32::System::Threading::{
@@ -40,6 +40,10 @@ impl Family {
 
     pub(crate) fn agent(&self) -> Key {
         self.agent.key()
+    }
+
+    pub(crate) fn process(&self) -> &Process {
+        &self.agent
     }
 
     pub(crate) fn ended(&self) -> bool {
@@ -108,7 +112,8 @@ impl Family {
             return Ok(());
         }
         // Taking the limit away would leave each program where it is, so all threads are one too.
-        limits.LimitFlags |= JOB_OBJECT_LIMIT_AFFINITY;
+        // The other flag lets a program still choose among them, as some measurements do.
+        limits.LimitFlags |= JOB_OBJECT_LIMIT_AFFINITY | JOB_OBJECT_LIMIT_SUBSET_AFFINITY;
         limits.Affinity = threads;
         // SAFETY: the job is open, and `limits` is what this class takes, with its size.
         let set = unsafe {
@@ -227,6 +232,8 @@ fn is_in(process: &Process, job: &OwnedHandle) -> bool {
 #[cfg(test)]
 mod tests {
     use super::super::at_pc::Threads;
+    use windows_sys::Win32::System::Threading::{PROCESS_SET_INFORMATION, SetProcessAffinityMask};
+
     use super::super::tree::tests::{Agent, ORPHAN, WAIT, wait_until};
     use super::*;
 
@@ -261,6 +268,12 @@ mod tests {
         assert!(every(threads.all));
         family.keep_to(threads.shared, threads.all).unwrap();
         assert!(every(threads.shared));
+
+        let one = threads.shared & threads.shared.wrapping_neg();
+        let agent = open(agent.id(), PROCESS_SET_INFORMATION).unwrap();
+        // SAFETY: the handle is open with the right this needs.
+        let set = unsafe { SetProcessAffinityMask(agent.as_raw_handle(), one) };
+        assert!(set != 0, "a program may still choose among them");
     }
 
     #[test]

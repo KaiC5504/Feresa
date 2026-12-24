@@ -195,6 +195,13 @@ impl Drop for Lent {
     }
 }
 
+/// For the core itself, which has no window either.
+pub fn run_at_full_speed() {
+    if let Some(own) = Process::open(std::process::id()) {
+        own.run_at_full_speed();
+    }
+}
+
 impl LoadMonitor {
     pub fn new(source: Option<Arc<dyn LoadSource>>, policy: &Policy) -> Arc<LoadMonitor> {
         Arc::new(LoadMonitor {
@@ -362,7 +369,8 @@ impl LoadMonitor {
     /// Finds out whose load it is, starting before a limit is passed so the answer is there by
     /// then.
     async fn weigh(&self, source: &Arc<dyn LoadSource>, sample: &Sample) {
-        if sample.cpu < limits::OVER && sample.ram() < limits::OVER {
+        let cpu_from = self.state().cpu_full().min(limits::HIGH);
+        if sample.cpu < limits::over(cpu_from) && sample.ram() < limits::over(limits::HIGH) {
             self.state().shares = Shares::default();
             return;
         }
