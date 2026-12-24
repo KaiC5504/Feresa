@@ -318,6 +318,14 @@ pub fn leave_worktree(
     get(db, id)
 }
 
+pub fn forget_left_branch(db: &Connection, id: &SessionId) -> anyhow::Result<()> {
+    db.execute(
+        "UPDATE sessions SET left_branch = NULL WHERE id = ?1",
+        [&id.0],
+    )?;
+    Ok(())
+}
+
 /// The branch of the worktree each of the project's sessions last left.
 pub fn left_branches(
     db: &Connection,

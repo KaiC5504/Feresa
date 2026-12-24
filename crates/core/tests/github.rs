@@ -3468,6 +3468,32 @@ async fn a_pull_request_stays_when_the_worktree_it_came_from_is_left() {
 }
 
 #[tokio::test]
+async fn a_left_worktrees_branch_without_a_pull_request_is_asked_about_once() {
+    use feresa_core::store::sessions::{enter_worktree, leave_worktree};
+
+    let gh = FakeGh::new();
+    gh.reply("query BranchPulls(", branch_pulls(&[]));
+    let mut core = TestCore::start(gh.clone()).await;
+    let cloned = core.cloned_project().await;
+    let session = core.folder_session(&cloned.project).await;
+    let id = session.id.clone();
+    let left = core.running.core.store.call(move |db| {
+        enter_worktree(db, &id, "w", Some("topic"))?;
+        leave_worktree(db, &id, "w", Some("topic"), Some("trunk"))
+    });
+    left.await.unwrap().unwrap();
+
+    core.link_pull(&session).await;
+    let asked: Vec<String> = gh.calls().iter().map(|call| call.line()).collect();
+    assert_eq!(asked.len(), 2, "{asked:?}");
+    assert!(asked[1].contains("branch=topic"), "{asked:?}");
+    core.link_pull(&session).await;
+    core.link_pull(&session).await;
+    assert_eq!(gh.calls().len(), 2);
+    core.stop().await;
+}
+
+#[tokio::test]
 async fn listing_sessions_links_their_pull_requests() {
     let gh = FakeGh::new();
     gh.reply(

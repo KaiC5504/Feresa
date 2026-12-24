@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use feresa_protocol::{
     ErrorCode, GithubKind, GithubLink, GithubRepo, GithubState, GithubSummary, OnSessionChanged,
-    ProjectId, RpcError, Session, SessionId,
+    ProjectId, RpcError, Session, SessionId, SessionStatus,
 };
 use futures_util::StreamExt;
 use serde_json::json;
@@ -193,7 +193,7 @@ async fn look_up(core: &Core, mut held: Held<'_>) -> Result<(), RpcError> {
 /// to another branch's pull request once the folder is on that branch, and goes when that branch
 /// has none, or when the folder is on the default branch or a detached HEAD. A session that left a
 /// worktree its chats made keeps the pull request of that branch until the one its folder is on
-/// has its own. Changes nothing when git cannot say where HEAD is, or a rebase has it detached
+/// has its own; one without any is not asked about again. Changes nothing when git cannot say where HEAD is, or a rebase has it detached
 /// for a while. Asks nothing of GitHub for a project without a GitHub remote, a detached HEAD, or
 /// the default branch once GitHub has named it.
 async fn link_folder_pull(core: &Core, folder: &Folder) -> Result<(), RpcError> {
@@ -249,6 +249,17 @@ async fn link_folder_pull(core: &Core, folder: &Folder) -> Result<(), RpcError> 
             of_left.insert(left.clone(), pull);
         }
     }
+    let without: HashSet<String> = of_left
+        .iter()
+        .filter(|(_, pull)| pull.is_none())
+        .map(|(left, _)| left.clone())
+        .collect();
+    // A chat still at work may open the pull request yet.
+    let is_done = move |(session, left): &(Session, Option<String>)| {
+        session.pull.is_none()
+            && matches!(session.status, SessionStatus::Idle | SessionStatus::Failed)
+            && left.as_ref().is_some_and(|left| without.contains(left))
+    };
     let next = move |(session, left): &(Session, Option<String>)| {
         let stored = session.pull.as_ref();
         let in_project_folder = session.worktree.is_none();
@@ -260,12 +271,15 @@ async fn link_folder_pull(core: &Core, folder: &Folder) -> Result<(), RpcError> 
             _ => relinked(stored, on.as_deref(), found.clone(), in_project_folder),
         }
     };
-    if stored.iter().all(|session| next(session).is_none()) {
+    if !stored.iter().any(|one| next(one).is_some() || is_done(one)) {
         return Ok(());
     }
     let folder = folder.clone();
     core.commit(move |db, out| {
         for stored in sessions_in(db, &folder)? {
+            if is_done(&stored) {
+                sessions::forget_left_branch(db, &stored.0.id)?;
+            }
             let Some(pull) = next(&stored) else {
                 continue;
             };
