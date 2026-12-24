@@ -20,7 +20,7 @@ use feresa_testing::until;
 use futures_util::future::BoxFuture;
 
 use super::common::fake_claude;
-use super::lab::{Lab, Link, app, item, within};
+use super::lab::{Lab, app, item, within};
 use super::library::NoEars;
 
 /// The app's library, paired with a core whose agent is the fake claude.
@@ -364,36 +364,31 @@ async fn a_failed_chat_is_retried_from_the_phone() {
 }
 
 #[tokio::test]
-async fn a_message_the_agent_missed_is_not_taken_for_sent() {
+async fn a_message_the_agent_missed_goes_once_to_the_next_one() {
     const SEND_ID: &str = "0197a5b2-6c1e-7a50-9d5e-3f1d2c4b5a71";
     let mut lab = Lab::new().await;
     let (thread, agent) = lab.chat("Missed").await;
     let (_phone, mut link) = lab.phone().await;
+    agent.session("s-1").await;
     agent.ends("turn").await;
     let idle = |changed: &Thread| changed.status == ThreadStatus::Idle;
     lab.window.event::<OnThreadChanged>(idle).await;
     let ending = agent.stops_listening();
     for _ in 0..2 {
         let reply = link.ask(message(&thread, SEND_ID)).await;
-        let soon = Failure::Unavailable;
-        assert!(
-            matches!(&reply, Reply::Failed { code, .. } if *code == soon),
-            "{reply:?}"
-        );
+        assert_eq!(reply, Reply::Sent {});
     }
     drop(ending);
-    until_sent(&mut link, &thread, SEND_ID).await;
-    let given = lab.agent().await.answer().await;
+    let mut next = lab.agent().await;
+    let given = next.answer().await;
     assert!(
         matches!(&given, Input::Send { item_id, .. } if item_id.0 == SEND_ID),
         "{given:?}"
     );
+    let again = link.ask(message(&thread, SEND_ID)).await;
+    assert_eq!(again, Reply::Sent {});
+    next.has_no_answer();
     lab.stop().await;
-}
-
-/// Asks again for as long as the core says that it may work soon, as the app does.
-async fn until_sent(link: &mut Link, thread: &Thread, send_id: &str) {
-    while link.ask(message(thread, send_id)).await != (Reply::Sent {}) {}
 }
 
 fn steps(states: [TodoStatus; 2]) -> Item {
