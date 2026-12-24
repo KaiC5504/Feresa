@@ -167,7 +167,7 @@ describe("list", () => {
       { thread_id: CHAT_THREAD_ID, start: 1500, limit: 200 },
     ]);
     // The rows that went in above, at the estimated height each: the reader is moved down by exactly that.
-    const rows = turnRows(view.store(), view.store().ids(), true, { stateOf: () => undefined, held: new Set() });
+    const rows = turnRows(view.store(), view.store().ids(), true, { stateOf: () => undefined, held: new Set(), lined: new Set() });
     const above = rows.keys.indexOf(rows.rowOf.get(firstShown)!);
     expect(above).toBeGreaterThan(0);
     expect(scroller.scrollTop).toBe(above * 96);

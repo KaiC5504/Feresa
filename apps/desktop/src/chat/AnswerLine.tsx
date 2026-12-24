@@ -8,10 +8,10 @@ import "./AnswerLine.css";
 const arrived = new Set<string>();
 
 /** The thin line above something the agent said, with its time, and the New pill in it. */
-export function AnswerLine(props: { id: string; at: number; state?: NewState }) {
+export function AnswerLine(props: { id: string; at: number; state?: NewState; present: () => boolean }) {
   return (
     <div class="answer-line" data-new={props.state}>
-      <Show when={props.state}>{(state) => <NewPill id={props.id} going={state() === "going"} />}</Show>
+      <Show when={props.state}>{(state) => <NewPill id={props.id} going={state() === "going"} present={props.present} />}</Show>
       <span class="answer-rule" />
       <AnswerTime at={props.at} />
     </div>
@@ -22,14 +22,21 @@ export function AnswerTime(props: { at: number }) {
   return <time datetime={new Date(props.at).toISOString()}>{dayTime(props.at)}</time>;
 }
 
-function NewPill(props: { id: string; going: boolean }) {
+function NewPill(props: { id: string; going: boolean; present: () => boolean }) {
   let canvas!: HTMLCanvasElement;
   let word!: HTMLSpanElement;
   onMount(() => {
-    const dust = showDust(canvas, word, !arrived.has(props.id), prefersReducedMotion());
+    const dust = showDust(canvas, word, {
+      arrives: !arrived.has(props.id),
+      still: prefersReducedMotion(),
+      watched: () => props.present(),
+    });
     arrived.add(props.id);
     createEffect(() => {
       if (props.going) dust.leave();
+    });
+    createEffect(() => {
+      if (props.present()) dust.wake();
     });
     onCleanup(dust.stop);
   });

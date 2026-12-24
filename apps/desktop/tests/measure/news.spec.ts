@@ -105,6 +105,22 @@ describe.each(SCALES)("new answers at display scale %s", (scale) => {
     after.forEach((top, i) => expect(Math.abs(top - before[i]!)).toBeLessThan(0.5));
   });
 
+  it("leaves a turn's first answer where it is too as its mark goes", async () => {
+    const context = await browser.newContext({ viewport: { width: WIDTH, height: HEIGHT }, deviceScaleFactor: scale });
+    const other = await context.newPage();
+    await other.goto(`${url}&read=none`);
+    await other.locator(".new-pill").first().waitFor();
+    await frames(other, 6);
+    const top = () => other.evaluate(() => document.querySelector('[data-item-id="answer-1"] .assistant')!.getBoundingClientRect().top);
+    const before = await top();
+    await other.evaluate(() => window.chat.write());
+    await other.locator(".new-pill").first().waitFor({ state: "detached" });
+    await frames(other, 3);
+    expect(Math.abs((await top()) - before)).toBeLessThan(0.5);
+    await other.screenshot({ path: join(shots, `news-first@${scale}x.png`) });
+    await context.close();
+  });
+
   it("shows the pill whole at once with reduced motion", async () => {
     const context = await browser.newContext({ viewport: { width: WIDTH, height: HEIGHT }, deviceScaleFactor: scale, reducedMotion: "reduce" });
     const still = await context.newPage();

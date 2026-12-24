@@ -127,9 +127,11 @@ type Pill = {
   left?: number;
   drawn: number;
   inView: boolean;
+  watched: () => boolean;
 };
 const pills = new Map<Element, Pill>();
 let frame: number | undefined;
+let timer: ReturnType<typeof setTimeout> | undefined;
 let sight: IntersectionObserver | undefined;
 
 const moving = (one: Pill, now: number) => one.left !== undefined || now - one.began < COMING_S * 1000;
@@ -146,34 +148,44 @@ function draw(one: Pill, now: number) {
 
 function tick(now: number) {
   frame = undefined;
-  let more = false;
+  let moves = false;
+  let drifts = false;
   for (const one of pills.values()) {
     if (!one.inView) continue;
-    const moves = moving(one, now);
-    // Dust that only drifts rests while the owner is in another window.
-    if (!moves && !document.hasFocus() && one.drawn > 0) continue;
-    if (moves || now - one.drawn >= DRIFT_FRAME_MS) draw(one, now);
-    more = true;
+    if (moving(one, now)) moves = true;
+    // Dust that only drifts rests while the owner is not there to see it.
+    else if (one.watched()) drifts = true;
+    else continue;
+    draw(one, now);
   }
-  if (more) run();
+  if (moves) run();
+  else if (drifts) timer = setTimeout(run, DRIFT_FRAME_MS);
 }
 
 function run() {
+  clearTimeout(timer);
   frame ??= requestAnimationFrame(tick);
 }
 
 /** How long a pill that is not to move has been there. */
 const SETTLED_MS = 20_000;
+const RESTING = { leave() {}, wake() {}, stop() {} };
 
-/** Keeps the pill on `canvas` drawn until the returned `stop`. A pill that `arrives` is made of dust first. */
-export function showDust(canvas: HTMLCanvasElement, word: HTMLElement, arrives: boolean, still: boolean) {
+/**
+ * Keeps the pill on `canvas` drawn until the returned `stop`. A pill that `arrives` is made of dust
+ * first. Its dust rests while it is not `watched`, until `wake`.
+ */
+export function showDust(
+  canvas: HTMLCanvasElement,
+  word: HTMLElement,
+  { arrives, still, watched }: { arrives: boolean; still: boolean; watched: () => boolean },
+) {
   const pen = canvas.getContext("2d");
-  if (!pen) return { leave() {}, stop() {} };
+  if (!pen) return RESTING;
   const now = performance.now();
-  const one: Pill = { canvas, pen, word, began: arrives && !still ? now : now - SETTLED_MS, drawn: 0, inView: true };
+  const one: Pill = { canvas, pen, word, began: arrives && !still ? now : now - SETTLED_MS, drawn: 0, inView: true, watched };
   draw(one, now);
-  if (still) return { leave() {}, stop() {} };
-  if (pills.size === 0) window.addEventListener("focus", run);
+  if (still) return RESTING;
   pills.set(canvas, one);
   sight ??= new IntersectionObserver((entries) => {
     for (const entry of entries) {
@@ -189,10 +201,10 @@ export function showDust(canvas: HTMLCanvasElement, word: HTMLElement, arrives: 
       one.left = performance.now();
       run();
     },
+    wake: run,
     stop() {
       sight?.unobserve(canvas);
       pills.delete(canvas);
-      if (pills.size === 0) window.removeEventListener("focus", run);
     },
   };
 }

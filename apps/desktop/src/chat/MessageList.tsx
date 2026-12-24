@@ -69,6 +69,8 @@ export function MessageList(props: {
   onTryMoveAgain?(): Promise<void>;
   onUseHere?(): void;
   onFork?: Fork;
+  /** Goes up as the owner sends a message, which takes the list to its end. */
+  sends?: number;
 }) {
   const store = props.store;
   const moves = useMoves();
@@ -95,7 +97,11 @@ export function MessageList(props: {
     // Nothing a reader is scrolled up in folds away under them.
     const held = before === undefined || untrack(pinned) ? new Set<string>() : before.held;
     const shown = asked === undefined ? ids : ids.filter((id) => id !== asked);
-    return turnRows(store, shown, store.running(), { stateOf: news.stateOf, held });
+    return turnRows(store, shown, store.running(), {
+      stateOf: news.stateOf,
+      held,
+      lined: before?.marks ?? new Set<string>(),
+    });
   });
   onFinished(
     () => rows().said,
@@ -204,10 +210,23 @@ export function MessageList(props: {
   // newly shown rows have grown the list, and must not read as the reader leaving the bottom.
   let placed = Number.NaN;
 
+  /**
+   * The first new message, while the list waits at it instead of following the end: until the owner
+   * is there, and the older messages that may hold an earlier one are in.
+   */
+  let anchor: string | undefined;
+  const follows = () => pinned() || anchor !== undefined;
+
+  /** Places the list at its end, or as close to it as leaves the first new message in sight. */
   function stick() {
-    scroller.scrollTop = scroller.scrollHeight - scroller.clientHeight;
+    const end = scroller.scrollHeight - scroller.clientHeight;
+    const at = anchor === undefined ? undefined : positions().get(anchor);
+    scroller.scrollTop = at === undefined ? end : Math.min(end, spaceTop + offsets()[at]! - ABOVE_NEW);
     placed = scroller.scrollTop;
-    setScrollTop(placed);
+    batch(() => {
+      setScrollTop(placed);
+      if (at !== undefined) setPinned(atEnd());
+    });
   }
 
   const observer = new ResizeObserver((entries) => {
@@ -222,7 +241,7 @@ export function MessageList(props: {
           setViewport(scroller.clientHeight);
           // Its content box also shrinks when the composer grows (a pasted image, another line), which
           // would push the end of a list the reader is following under the composer.
-          if (pinned()) stick();
+          if (follows()) stick();
         }
         continue;
       }
@@ -239,7 +258,7 @@ export function MessageList(props: {
     }
     if (!changed) return;
     setMeasured((n) => n + 1);
-    if (pinned()) stick();
+    if (follows()) stick();
     else if (shift !== 0) {
       scroller.scrollTop += shift;
       setScrollTop(scroller.scrollTop);
@@ -258,7 +277,7 @@ export function MessageList(props: {
    * The observer alone leaves rows brought in by its own scroll unmeasured until the next frame, so an
    * opened chat showed a frame short of its end, then jumped.
    */
-  function settle(place = () => pinned() && stick()) {
+  function settle() {
     for (let pass = 0; pass < 8; pass++) {
       let changed = false;
       for (const el of rowsEl.children as HTMLCollectionOf<HTMLElement>) {
@@ -271,31 +290,22 @@ export function MessageList(props: {
       }
       if (!changed) return;
       setMeasured((n) => n + 1);
-      place();
+      if (follows()) stick();
     }
   }
 
-  /** Whether the list still stands where it was placed at the first new message. */
-  let atNew = false;
+  let pages = 0;
+  /** Whether there can be new messages before the first one loaded. */
+  const newBefore = () => {
+    const from = news.base()?.to_ms;
+    const first = store.ids()[0];
+    return from !== undefined && first !== undefined && store.hasOlder() && untrack(store.item(first)).at_ms > from;
+  };
   const [placedOnce, setPlacedOnce] = createSignal(false);
-  function showNew(id: string) {
-    const place = () => {
-      const at = positions().get(id);
-      if (at === undefined) return;
-      scroller.scrollTop = spaceTop + offsets()[at]! - ABOVE_NEW;
-      placed = scroller.scrollTop;
-      setScrollTop(placed);
-    };
-    setPinned(false);
-    place();
-    settle(place);
-    atNew = true;
-    setPinned(atEnd());
-  }
 
   createEffect(
     on(keys, (now, before) => {
-      if (!pinned()) return;
+      if (!follows()) return;
       stick();
       // Out of this update, so each pass sees the rows and heights the last one put in the document.
       if (!before?.length && now.length > 0) queueMicrotask(settle);
@@ -308,9 +318,22 @@ export function MessageList(props: {
       const isFirst = first !== undefined && !wasNew.has(first);
       for (const id of now) wasNew.add(id);
       // Opened at it, or left there while the owner is away, but never pulled away from what they read.
-      if (isFirst && (pinned() || atNew)) queueMicrotask(() => showNew(first));
+      if (!isFirst || !follows()) return;
+      anchor = first;
+      stick();
+      queueMicrotask(settle);
     }),
   );
+  createEffect(() => {
+    const searching = newBefore() && pages < PAGES_TO_NEW;
+    newest();
+    if (!present() || searching || loadingOlder()) return;
+    // They are there now: from here the list moves only with them, or with its end.
+    queueMicrotask(() => {
+      settle();
+      anchor = undefined;
+    });
+  });
   createEffect(() => {
     if (store.phase() === "ready") queueMicrotask(() => setPlacedOnce(true));
   });
@@ -332,7 +355,7 @@ export function MessageList(props: {
       const end = spaceTop + off[at + 1]!;
       return end > top && end <= top + height - covered + PIN_SLACK;
     });
-    news.read(seen, said);
+    news.read(seen, said, !newBefore());
   });
 
   function loadOlder() {
@@ -343,7 +366,7 @@ export function MessageList(props: {
     void store
       .loadOlder()
       .then(() => {
-        if (pinned()) return stick();
+        if (follows()) return stick();
         const key = first === undefined ? undefined : rows().rowOf.get(first);
         const at = key === undefined ? 0 : (positions().get(key) ?? 0);
         const added = offsets()[at] ?? 0;
@@ -354,15 +377,10 @@ export function MessageList(props: {
       .finally(() => setLoadingOlder(false));
   }
 
-  let pages = 0;
   createEffect(() => {
     if (store.phase() !== "ready" || loadingOlder()) return;
-    if (scrollTop() - spaceTop < viewport()) return loadOlder();
-    const from = news.base()?.to_ms;
-    const first = store.ids()[0];
-    if (from === undefined || first === undefined || !store.hasOlder() || pages >= PAGES_TO_NEW) return;
-    if (untrack(store.item(first)).at_ms <= from) return;
-    pages++;
+    if (newBefore() && pages < PAGES_TO_NEW) pages++;
+    else if (scrollTop() - spaceTop >= viewport()) return;
     loadOlder();
   });
 
@@ -371,7 +389,7 @@ export function MessageList(props: {
   const onScroll = () => {
     const own = Math.abs(scroller.scrollTop - placed) < 1;
     placed = Number.NaN;
-    if (!own) atNew = false;
+    if (!own) anchor = undefined;
     batch(() => {
       setScrollTop(scroller.scrollTop);
       if (!own) setPinned(atEnd());
@@ -379,16 +397,19 @@ export function MessageList(props: {
   };
 
   const onWheel = (event: WheelEvent) => {
+    anchor = undefined;
     if (event.deltaY < 0 && scroller.scrollTop > 0) setPinned(false);
   };
 
   const jump = () => {
-    atNew = false;
+    anchor = undefined;
     setPinned(true);
     stick();
   };
+  createEffect(on(() => props.sends, jump, { defer: true }));
 
   function toggleTurn(key: string) {
+    anchor = undefined;
     // The list following its end would carry the line away from the reader.
     setPinned(false);
     turnOpen(store, key)[1]((open) => !open);
@@ -480,7 +501,7 @@ export function MessageList(props: {
                     fallback={
                       <div class="chat-row" ref={row} data-row-id={id} data-item-id={id} data-answer={rows().marks.get(id)?.place}>
                         <Show when={rows().marks.get(id)}>
-                          {(mark) => <AnswerLine id={id} at={mark().at} state={mark().state} />}
+                          {(mark) => <AnswerLine id={id} at={mark().at} state={mark().state} present={present} />}
                         </Show>
                         <ItemView id={id} store={store} />
                         <Show when={branches() && store.kindOf(id) === "user_message"}>

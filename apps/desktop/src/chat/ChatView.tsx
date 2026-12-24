@@ -189,6 +189,7 @@ function OneChat(props: {
       props.onLeftTyping();
     view.toggleAttribute("inert", going);
   });
+  const [sends, setSends] = createSignal(0);
   const here = useIsHere(store);
   const ready = () => store.phase() === "ready";
   const asked = createMemo(() =>
@@ -306,6 +307,7 @@ function OneChat(props: {
             onTryMoveAgain={() => moves.tryAgain(props.threadId)}
             onUseHere={() => moves.useHere(props.threadId)}
             onFork={props.onFork}
+            sends={sends()}
           />
           <Show when={agent()} keyed>
             {(id) => <AgentView store={store} id={id} />}
@@ -336,7 +338,10 @@ function OneChat(props: {
                       store={store}
                       draftKey={chatDraftKey(props.threadId)}
                       locked={locked()} afar={afar()?.name}
-                      onSent={() => moves.wroteIn(props.threadId)}
+                      onSent={() => {
+                        setSends((n) => n + 1);
+                        moves.wroteIn(props.threadId);
+                      }}
                       where={<Where />}
                       meters={<Meters store={store} limits={props.limits} />}
                     />

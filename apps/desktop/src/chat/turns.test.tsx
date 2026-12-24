@@ -88,6 +88,14 @@ describe("folded turns", () => {
     expect(view.rows()).toEqual(["u", "turn:u", "lead", "q", "z"]);
   });
 
+  it("a_lead_in_that_is_also_its_turns_answer_stays_in_sight", async () => {
+    const said = (id: string, turn: string, length: number) =>
+      makeItem(id, { type: "assistant_text", text: "x".repeat(length), streaming: false }, { turn_id: turn });
+    const items = [sent("u", done(9_000)), said("a", "t1", 700), said("lead", "t2", 40), question("q"), said("b", "t3", 50), said("z", "t4", 700)];
+    const view = await chat(items);
+    expect(view.rows()).toEqual(["u", "turn:u", "a", "lead", "q", "z"]);
+  });
+
   it("a_stopped_turn_says_so_and_keeps_no_half_answer", async () => {
     const view = await chat([sent("u", done(41_000, "stopped")), say("a"), step("c1")]);
     expect(view.rows()).toEqual(["u", "turn:u"]);

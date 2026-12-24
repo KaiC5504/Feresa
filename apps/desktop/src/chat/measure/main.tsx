@@ -21,12 +21,13 @@ document.head.append(Object.assign(document.createElement("style"), { textConten
 
 // The chat alone in the island's place, for tests/measure/chat.spec.ts: the long fixture thread, or
 // with ?thread=tall a short one of very tall replies, or with ?thread=new one message with several
-// answers, all but the first new. With ?mount=manual it waits for chat.mount().
+// answers, all but the first new, or that one too with &read=none. With ?mount=manual it waits for chat.mount().
 // The Latin Geist faces load first, as the app's src/main.tsx does before its first render.
 const query = new URLSearchParams(location.search);
 const seed = chatFixtures({ tall: query.get("thread") === "tall" });
 if (query.get("thread") === "new") {
-  const { items, read } = answeredThread();
+  const { items, read: first } = answeredThread();
+  const read = query.get("read") === "none" ? { to_ms: 0 } : first;
   const snapshot = seed.snapshots[CHAT_THREAD_ID]!;
   seed.snapshots[CHAT_THREAD_ID] = {
     ...snapshot,

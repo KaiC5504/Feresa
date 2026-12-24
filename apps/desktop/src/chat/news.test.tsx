@@ -1,10 +1,10 @@
 import { cleanup, fireEvent } from "@solidjs/testing-library";
-import { createSignal } from "solid-js";
+import { createRoot, createSignal } from "solid-js";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Item } from "../protocol/Item";
 import type { ReadMark } from "../protocol/ReadMark";
 import type { Worked } from "../protocol/Worked";
-import { addRead } from "./news";
+import { addRead, createNews } from "./news";
 import { makeItem, renderChat, settle, stubLayout, VIEWPORT_H } from "./testing";
 
 /** What every row measures: two and a bit fit the viewport. */
@@ -134,6 +134,61 @@ describe("what is new", () => {
     expect(view.scroller.scrollTop).toBeLessThanOrEqual(3 * ROW_H - 56);
     expect(view.reads()).toEqual([]);
   });
+
+  it("the_list_still_waits_at_the_first_after_many_more_have_come", async () => {
+    const view = await chat([sent("u", 1), say("a", 10)], { to_ms: 10 }, false);
+    for (let i = 0; i < 8; i++) await view.finish(say(`n${i}`, 20 + i));
+    expect(view.scroller.scrollTop).toBe(3 * ROW_H - 56);
+    view.setPresent(true);
+    await settle();
+    expect(view.scroller.scrollTop).toBe(3 * ROW_H - 56);
+    // From here on nothing moves them, whatever comes in below.
+    await view.finish(say("later", 90));
+    expect(view.scroller.scrollTop).toBe(3 * ROW_H - 56);
+  });
+
+  it("one_that_comes_in_below_a_reader_scrolled_up_is_new_and_moves_nothing", async () => {
+    const view = await chat(four, { to_ms: 40 });
+    await view.scroll(0);
+    await view.finish(say("e", 50));
+    expect(view.scroller.scrollTop).toBe(0);
+    expect(view.store().read()).toEqual({ to_ms: 40 });
+    expect(view.rows()).toContain("e");
+  });
+
+  it("writing_from_the_first_new_answer_goes_to_the_end", async () => {
+    const view = await chat([...four, say("e", 50), say("f", 60)], { to_ms: 10 });
+    expect(view.scroller.scrollTop).toBe(3 * ROW_H - 56);
+    const input = view.container.querySelector<HTMLTextAreaElement>("textarea")!;
+    fireEvent.input(input, { target: { value: "Thanks" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    await settle();
+    await settle();
+    expect(view.marked()).toEqual([]);
+    expect(view.scroller.scrollTop).toBe(view.scroller.scrollHeight - VIEWPORT_H);
+  });
+
+  it("the_turns_first_answer_keeps_its_line_as_its_mark_goes", async () => {
+    const view = await chat([sent("u", 1), say("a", 10), say("b", 20)], { to_ms: 1 });
+    const lines = () => view.container.querySelectorAll('[data-row-id="a"] .answer-line').length;
+    expect(lines()).toBe(1);
+    await view.store().send("Thanks", [], []);
+    await settle();
+    expect(view.marked()).toEqual([]);
+    expect(lines()).toBe(1);
+  });
+});
+
+it("what_is_not_loaded_yet_is_not_read_with_what_comes_after_it", () => {
+  const marks: ReadMark[] = [];
+  const said = [{ id: "x", at: 80 }, { id: "y", at: 90 }];
+  createRoot((dispose) => {
+    const news = createNews({ read: () => ({ to_ms: 10 }), markRead: (mark: ReadMark) => void marks.push(mark) } as never, () => true);
+    news.read([said[0]!], said, false);
+    news.read([said[1]!], said, true);
+    dispose();
+  });
+  expect(marks).toEqual([{ to_ms: 10, after: ["x"] }, { to_ms: 90 }]);
 });
 
 it("a_mark_only_grows", () => {

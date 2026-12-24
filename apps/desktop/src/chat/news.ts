@@ -78,13 +78,13 @@ export function createNews(store: Pick<ThreadStore, "read" | "markRead">, presen
       timers.add(timer);
     },
     unread: (said: Said[]) => (mark === undefined ? [] : said.filter((one) => !isRead(mark!, one))),
-    /** `seen` are read now; `said` is all there is, oldest first. */
-    read(seen: Said[], said: Said[]) {
+    /** `seen` are read now; `said` is all that is loaded, oldest first, and `whole` whether nothing unread comes before it. */
+    read(seen: Said[], said: Said[], whole: boolean) {
       if (mark === undefined || seen.length === 0) return;
       const now = new Set(seen.map((one) => one.id));
       const read = (one: Said) => now.has(one.id) || isRead(mark!, one);
       const first = said.findIndex((one) => !read(one));
-      const before = first === -1 ? said : said.slice(0, first);
+      const before = !whole ? [] : first === -1 ? said : said.slice(0, first);
       const to_ms = Math.max(mark.to_ms, ...before.map((one) => one.at));
       const after = said.filter((one) => one.at > to_ms && read(one)).map((one) => one.id);
       mark = after.length === 0 ? { to_ms } : { to_ms, after };

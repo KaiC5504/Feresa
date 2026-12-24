@@ -11,8 +11,8 @@ use feresa_phone_protocol::{
     VERSION, decode_request,
 };
 use feresa_protocol::{
-    PhoneLink, ReadMark, RpcError, Thread, ThreadClose, ThreadCloseParams, ThreadEventData,
-    ThreadId, ThreadMarkRead, ThreadMarkReadParams, ThreadRead, ThreadReadParams,
+    PhoneLink, RpcError, Thread, ThreadClose, ThreadCloseParams, ThreadEventData, ThreadId,
+    ThreadMarkRead, ThreadMarkReadParams,
 };
 use futures_util::StreamExt;
 use futures_util::future::BoxFuture;
@@ -34,7 +34,7 @@ use super::{CLOSE_TRY_AGAIN, Client, GATHER, Heard, are_short, close, is_short, 
 use crate::Core;
 use crate::events::OUTBOUND_QUEUE;
 use crate::router::internal;
-use crate::store::now_ms;
+use crate::threads::Command;
 
 const STREAM_WAIT: Duration = Duration::from_secs(15);
 /// With more than this unsent, changes keep gathering instead of queueing.
@@ -639,17 +639,7 @@ impl Talk {
                 if let Err(err) = read {
                     tracing::debug!("a chat a phone shows was not marked read: {}", err.message);
                 }
-                let params = ThreadReadParams {
-                    thread_id: thread_id.clone(),
-                    read: ReadMark {
-                        to_ms: now_ms(),
-                        after: Vec::new(),
-                    },
-                };
-                let read = core.phones.call::<ThreadRead>(&core, &conn, params).await;
-                if let Err(err) = read {
-                    tracing::debug!("what a phone showed was not kept as read: {}", err.message);
-                }
+                core.threads.tell(&thread_id, Command::ReadSoFar);
             }
             Done::Read(thread_id)
         }));

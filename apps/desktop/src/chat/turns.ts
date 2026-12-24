@@ -43,6 +43,8 @@ export type Reader = {
   stateOf(said: Said): NewState | undefined;
   /** Answers that stay in sight though they are not new any more. */
   held: ReadonlySet<string>;
+  /** Answers that had a line of their own, which they keep: the text under it would move as it goes. */
+  lined: { has(id: string): boolean };
 };
 
 const FIRST_TURN = "turn:first";
@@ -108,7 +110,7 @@ function kept(items: Item[], worked: Worked | undefined): { answers: Item[]; sta
       case "assistant_text": {
         const answer = !answered.has(turn_id) && !(cutShort && stepsAfter && answered.size === 0);
         if (answer) answers.unshift(items[i]!);
-        else if (leadsIn) out.add(id);
+        if (leadsIn) out.add(id);
         answered.add(turn_id);
         trailing = false;
         break;
@@ -184,10 +186,11 @@ export function turnRows(store: ThreadStore, ids: string[], running: boolean, re
       const seen = answers.filter(({ id }) => inSight.has(id));
       seen.forEach(({ id, at_ms: at }, i) => {
         const state = states.get(id);
-        const bare = i === 0 && shown[0] === id && under !== undefined;
-        if (i > 0 || state !== undefined) rows.marks.set(id, { at, state, place: bare ? "first" : "next" });
-        else if (under !== undefined) under.at = at;
-        if (under !== undefined && bare && state !== undefined) under.bare = true;
+        const first = i === 0 && shown[0] === id && under !== undefined;
+        if (i > 0 || state !== undefined || reader.lined.has(id)) {
+          rows.marks.set(id, { at, state, place: first ? "first" : "next" });
+          if (first) under.bare = true;
+        } else if (under !== undefined) under.at = at;
       });
       // What comes in now is no part of the answer above it.
       const next = live ? part[past.length] : undefined;
