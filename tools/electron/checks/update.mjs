@@ -1,9 +1,9 @@
 // Updates: with a new core and a click, of the window alone by itself, and back when the new one does not start.
 
-import { appendFileSync, copyFileSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, copyFileSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { chromium, cleanUp, clickUpdate, CORE, coreFile, DESKTOP, HELPER, helperFile, leave, processes, ps, running, scratchLayout, stamp, start, until } from "../../e2e-lib.mjs";
-import { fail, launcher, packed, release, target } from "../app.mjs";
+import { cleanUp, clickUpdate, CORE, coreFile, DESKTOP, HELPER, helperFile, leave, processes, ps, running, scratchLayout, stamp, start, until } from "../../e2e-lib.mjs";
+import { electronPage, fail, launcher, packed, release, target } from "../app.mjs";
 import { look } from "../look.mjs";
 import { placeWindow } from "../place.mjs";
 
@@ -41,29 +41,22 @@ const windowOf = ({ dataDir }, name) =>
     .filter(({ path }) => path.toLowerCase() === join(dataDir, "window", name, DESKTOP).toLowerCase())
     .sort((one, other) => one.created - other.created)[0];
 
-/** The page of a window that began after `since`. Chromium writes the port it took into its folder. */
-async function electronPage({ dataDir }, since) {
-  const file = join(dataDir, "electron", "DevToolsActivePort");
-  const browser = await until("the new window's port", 60_000, () => {
-    if (statSync(file).mtimeMs < since) return undefined;
-    return chromium.connectOverCDP(`http://127.0.0.1:${readFileSync(file, "utf8").split("\n")[0]}`);
-  });
-  const page = await until("the new window's page", 30_000, async () =>
-    browser.contexts().flatMap((context) => context.pages()).find((one) => one.url() === "feresa://app/"),
-  );
-  return { browser, page };
-}
-
 export default async function update(says) {
   const layout = scratchLayout("feresa-electron-update-");
   const { install, dataDir, updateDir, started } = layout;
   const names = ["before", "first", "second", "broken"];
-  const builds = Object.fromEntries(names.map((name) => [name, { name, folder: name === "broken" ? join(target, "broken") : packed }]));
+  const builds = Object.fromEntries(names.map((name) => [name, { name, folder: name === "before" ? packed : join(target, `update-${name}`) }]));
   let browser;
   try {
-    rmSync(join(target, "broken"), { recursive: true, force: true });
-    cpSync(packed, join(target, "broken"), { recursive: true });
-    writeFileSync(join(target, "broken", "resources", "app", "main.cjs"), "process.exit(7);");
+    // Each has a program of its own: a window with the same one would only change its interface.
+    for (const name of names.slice(1)) {
+      const { folder } = builds[name];
+      const main = join(folder, "resources", "app", "main.cjs");
+      rmSync(folder, { recursive: true, force: true });
+      cpSync(packed, folder, { recursive: true });
+      if (name === "broken") writeFileSync(main, "process.exit(7);");
+      else appendFileSync(main, `\n// ${name}`);
+    }
     const exes = Object.fromEntries(names.map((name) => [name, launcher(name)]));
     mkdirSync(install, { recursive: true });
     copyFileSync(exes.before, join(install, DESKTOP));

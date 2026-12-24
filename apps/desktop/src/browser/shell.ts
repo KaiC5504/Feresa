@@ -122,7 +122,7 @@ export interface BrowserShell {
   /** Makes Feresa's extension for Chrome ready and gives its folder, for the owner to load there. */
   fromChrome(): Promise<string>;
   /** Scroll positions, for the window an update starts; also saves the sign-ins. */
-  settle(): Promise<Record<string, number>>;
+  settle(tabs: string[]): Promise<Record<string, number>>;
   /** The address of what Claude wants to open; refused when a chat may not open it. */
   address(workdir: string, written: string): Promise<string>;
   /** Does one thing for Claude in an open page, which stays live from then on, in view or not. */

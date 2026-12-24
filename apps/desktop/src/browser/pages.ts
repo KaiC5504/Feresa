@@ -393,10 +393,11 @@ export function createPages(
     followWords(of: () => string[]) {
       worded = of;
     },
-    /** Has the shell save the sign-ins and say how far down each page is, for `scroll`. */
+    /** Has the shell keep what the pages hold for the next window, and say how far down each is, for `scroll`. */
     async settle() {
       if (shell === undefined || made().size === 0) return;
-      for (const [id, at] of Object.entries(await shell.settle())) scrolls.set(id, at);
+      const tabs = state.sessions().flatMap(({ id }) => state.pagesOf(id).map((page) => page.id));
+      for (const [id, at] of Object.entries(await shell.settle(tabs))) scrolls.set(id, at);
     },
     /** How far down each page is, as last heard, also from the window before this one. */
     scroll(): Record<string, number> | undefined {

@@ -7,6 +7,7 @@ pub mod icons;
 pub mod links;
 pub mod picker;
 pub mod places;
+pub mod quiet;
 pub mod takeover;
 pub mod toast;
 pub mod update;

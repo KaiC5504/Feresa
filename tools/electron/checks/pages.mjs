@@ -74,7 +74,7 @@ async function site() {
       "/moves": "<!doctype html><title>Moves</title><style>html,body{height:100%;-webkit-app-region:drag}</style>",
       "/clock": "<!doctype html><title>Clock</title><button onclick=\"document.title='Tapped'\">Tap</button><script>setInterval(() => fetch('/tick'), 200)</script>",
       "/locked": `<!doctype html><title>Unlocked ${Buffer.from((request.headers.authorization ?? "").slice(6), "base64")}</title>`,
-      "/unsaved": "<!doctype html><title>Unsaved</title><input id=t><script>onbeforeunload = e => e.preventDefault()</script>",
+      "/unsaved": "<!doctype html><title>Unsaved</title><input id=t><input id=p type=password><script>onbeforeunload = e => e.preventDefault()</script>",
       "/grabs": "<!doctype html><title>Grabs</title><input id=t autofocus><script>setTimeout(()=>{window.focus();t.focus()},200)</script>",
     };
     if (pathname === "/asks") response.setHeader("content-security-policy", "default-src 'none'; script-src 'unsafe-inline'; frame-src *");
@@ -241,7 +241,11 @@ export default async function check(says) {
       await tab("Unsaved", true).waitFor();
       await press(main, "/unsaved", "#t");
       await main((electron, part) => pageAt(part).insertText("words"), "/unsaved");
-      await when("the word that it holds typed text", async () => (await state("/unsaved"))?.holds === "typed");
+      await press(main, "/unsaved", "#p");
+      await main((electron, part) => pageAt(part).insertText("secret"), "/unsaved");
+      await when("the word that it holds a password", async () => (await state("/unsaved"))?.holds === "typed");
+      await inPage(main, "/unsaved", "p.value = ''; 0");
+      await when("the word that its other text can be carried", async () => (await state("/unsaved"))?.holds === undefined);
       await go(home);
       await box.getByText("Leave this page?").waitFor();
       await box.getByRole("button", { name: "Stay" }).click();

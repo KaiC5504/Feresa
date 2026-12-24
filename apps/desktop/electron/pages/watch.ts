@@ -4,6 +4,8 @@ import { rust } from "./native";
 
 export type Watched = {
   typed: boolean;
+  /** Some of it cannot be handed to another window. */
+  stuck: boolean;
   playing: boolean;
   /** How far down the page itself is, not a frame in it. */
   scroll: number;
@@ -104,8 +106,8 @@ export async function look(cdp: Cdp): Promise<Watched | undefined> {
   const own = page?.[0];
   if (own === undefined) return undefined;
   const all = [...page!, ...others.flat()].filter((one) => one !== undefined);
-  const any = (of: "typed" | "playing" | "took") => all.some((one) => one[of]);
-  return { typed: any("typed"), playing: any("playing"), took: any("took"), scroll: own.scroll };
+  const any = (of: "typed" | "stuck" | "playing" | "took") => all.some((one) => one[of]);
+  return { typed: any("typed"), stuck: any("stuck"), playing: any("playing"), took: any("took"), scroll: own.scroll };
 }
 
 type Branch = { frame: { id: string }; childFrames?: Branch[] };
@@ -120,13 +122,18 @@ export async function inFrames(cdp: Cdp, session: string | undefined, script: st
 async function runIn<T>(cdp: Cdp, session: string | undefined, frameId: string, expression: string): Promise<T | undefined> {
   // Answers with the same world each time.
   const { executionContextId } = await cdp.send<{ executionContextId: number }>("Page.createIsolatedWorld", { frameId, worldName: WORLD }, session);
-  const { result } = await cdp.send<{ result?: { value?: T } }>("Runtime.evaluate", { expression, contextId: executionContextId, returnByValue: true }, session);
+  const { result } = await cdp.send<{ result?: { value?: T } }>("Runtime.evaluate", { expression, contextId: executionContextId, returnByValue: true, awaitPromise: true }, session);
   return result?.value;
+}
+
+/** The value in the page itself, not in a frame of it. */
+export async function inPage<T>(cdp: Cdp, script: string): Promise<T | undefined> {
+  const { frameTree } = await cdp.send<{ frameTree: Branch }>("Page.getFrameTree");
+  return runIn<T>(cdp, undefined, frameTree.frame.id, script);
 }
 
 /** Scrolls a page to where it was. One that is still growing gets a little time, unless the owner scrolls it meanwhile. */
 export async function scrollTo(cdp: Cdp, down: number) {
-  const { frameTree } = await cdp.send<{ frameTree: Branch }>("Page.getFrameTree");
   const script = `((down, tries) => {
     let last = scrollY;
     const go = () => {
@@ -137,5 +144,5 @@ export async function scrollTo(cdp: Cdp, down: number) {
     };
     go();
   })(${down}, 30)`;
-  await runIn(cdp, undefined, frameTree.frame.id, script);
+  await inPage(cdp, script);
 }

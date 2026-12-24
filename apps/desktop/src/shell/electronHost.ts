@@ -15,6 +15,18 @@ export const electronShell = () => (window as unknown as { feresaShell?: Shell }
 
 type Kept = { box: HTMLElement; /** None for a page in a view of its own. */ view?: WebviewTag; ready: Promise<void> };
 
+/** An element that has loaded nothing hears that it is attached a moment before it knows to what. */
+async function numberOf(view: WebviewTag): Promise<number> {
+  for (;;) {
+    try {
+      return view.getWebContentsId();
+    } catch (error) {
+      if (!view.isConnected) throw error;
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+  }
+}
+
 /**
  * Each page is an element over the island, in the interface's own document, so menus and cards simply lie over it. A
  * pop-up that keeps its opener is a view over the interface instead: it gives way to what lies over it, and its picture
@@ -92,17 +104,24 @@ function createElectronBrowser(bridge: Bridge): BrowserShell {
     const view = document.createElement("webview");
     view.setAttribute("partition", "persist:pages");
     view.setAttribute("allowpopups", "");
-    view.src = "about:blank";
     // By its own `window.close()`.
     view.addEventListener("close", () => void bridge.invoke("browser_closes", { id }));
-    box.append(view);
-    const ready = new Promise<void>((resolve) => {
-      const drawn = () => {
-        view.removeEventListener("dom-ready", drawn);
-        resolve();
-      };
-      view.addEventListener("dom-ready", drawn);
-    }).then(() => bridge.invoke<void>("browser_attach", { id, contents: view.getWebContentsId() }));
+    /** One that comes back loads nothing of its own first, so it is there once it has its process. */
+    const attached = (carries: boolean) =>
+      new Promise<void>((resolve) => {
+        const isThere = carries ? "did-attach" : "dom-ready";
+        const there = () => {
+          view.removeEventListener(isThere, there);
+          resolve();
+        };
+        view.addEventListener(isThere, there);
+        view.src = carries ? "about:blank#empty" : "about:blank";
+        box.append(view);
+      });
+    const ready = bridge.invoke<boolean>("browser_carries", { id })
+      .then(attached)
+      .then(() => numberOf(view))
+      .then((contents) => bridge.invoke<void>("browser_attach", { id, contents }));
     pages.set(id, { box, view, ready });
     lay(box, last ?? { x: 0, y: 0, width: innerWidth, height: innerHeight, radius: 0 });
     document.body.append(box);

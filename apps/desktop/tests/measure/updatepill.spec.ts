@@ -127,4 +127,65 @@ describe.each([1, 1.5])("the update pill at display scale %s", (scale) => {
     expect(await reached(page)).toEqual(THROUGH);
     await unstage(page);
   });
+
+  it("goes where it is dragged, stays there and is still pressed there", async () => {
+    const inside = async () => {
+      const { x, y, width, height } = await boxOf(page, ".app-update");
+      const { width: across, height: down } = page.viewportSize()!;
+      expect(Math.min(x, y, across - x - width, down - y - height)).toBeGreaterThanOrEqual(7.9);
+      return { at: { left: Math.round(x), bottom: Math.round(down - y - height) }, right: Math.round(across - x - width) };
+    };
+    const holes = () => page.evaluate(() => (window as unknown as Shell).feresaBrowser.calls.findLast(([name]) => name === "holes")?.[1] as Hole[]);
+    const ready = async () => {
+      await stage(page, false);
+      await page.locator(".app-update").waitFor();
+    };
+    await page.locator(".sidebar-row").first().click();
+    await page.getByRole("tab", { name: "example.com" }).click();
+    await page.locator(".page-area").waitFor();
+    await ready();
+    const button = await boxOf(page, ".app-update .btn");
+    await page.mouse.move(button.x + 10, button.y + 10);
+    await page.mouse.down();
+    // Along the web page, whose own view has to make way for it at every step.
+    for (const [x, y] of [[700, 400], [600, 500]] as const) {
+      await page.mouse.move(x, y, { steps: 3 });
+      await page.waitForTimeout(100);
+      expect(await holes()).toEqual([expect.objectContaining(await boxOf(page, ".app-update"))]);
+    }
+    await page.mouse.move(-50, 895, { steps: 5 });
+    await page.mouse.up();
+    const corner = { left: 8, bottom: 8 };
+    expect((await inside()).at).toEqual(corner);
+    expect(await page.getByRole("dialog").count()).toBe(0);
+    await shot("dragged");
+
+    await page.setViewportSize({ width: 960, height: 600 });
+    expect((await inside()).at).toEqual(corner);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await unstage(page);
+    await page.reload();
+    await page.locator(".sidebar-row").first().waitFor();
+    await ready();
+    expect((await inside()).at).toEqual(corner);
+
+    await page.locator(".app-update").getByRole("button", { name: "Update" }).click();
+    await page.getByRole("button", { name: "Update when nothing is running" }).click();
+    await page.getByText("Update waits until nothing is running").waitFor();
+    expect((await inside()).at).toEqual(corner);
+
+    const far = await boxOf(page, ".app-update");
+    await page.mouse.move(far.x + 20, far.y + 15);
+    await page.mouse.down();
+    await page.mouse.move(1390, 300, { steps: 5 });
+    await page.mouse.up();
+    expect((await inside()).right).toBe(8);
+    await page.setViewportSize({ width: 960, height: 600 });
+    expect((await inside()).right).toBe(8);
+    await page.setViewportSize({ width: 1440, height: 900 });
+
+    await page.locator(".app-update > span").dblclick();
+    expect((await inside()).right).toBeGreaterThan(100);
+    await unstage(page);
+  });
 });

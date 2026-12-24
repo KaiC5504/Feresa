@@ -1,17 +1,21 @@
 //! A picture of the window that an update replaces, in that window's place. Two windows cannot share
 //! the files Chromium keeps, so the old one is gone before the new one starts; this covers the
 //! change. It stands on screen just as the old window did, so the new one takes over from it by the
-//! same rules (`feresa_shell::takeover`).
+//! same rules (`feresa_shell::takeover`). Windows gets the picture before it shows the window, which
+//! would be blank until its first paint otherwise. Chromium also takes such a window for one that
+//! can be seen through, and so draws the new one behind it.
 
-use std::cell::Cell;
 use std::time::{Duration, Instant};
 use std::{io, mem, ptr};
 
 use feresa_shell::takeover::{self, Shown};
-use windows_sys::Win32::Foundation::{HANDLE, HWND, LPARAM, LRESULT, RECT, WAIT_OBJECT_0, WPARAM};
+use windows_sys::Win32::Foundation::{
+    HANDLE, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WAIT_OBJECT_0, WPARAM,
+};
+use windows_sys::Win32::Graphics::Dwm::DwmFlush;
 use windows_sys::Win32::Graphics::Gdi::{
-    BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, EndPaint, GetDC, HDC,
-    PAINTSTRUCT, ReleaseDC, SRCCOPY, SelectObject,
+    CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, GetDC, ReleaseDC,
+    SelectObject,
 };
 use windows_sys::Win32::Storage::Xps::PrintWindow;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -21,18 +25,15 @@ use windows_sys::Win32::UI::HiDpi::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GWL_STYLE, GetWindowLongW,
-    GetWindowRect, HWND_TOP, IsZoomed, LoadIconW, MSG, MsgWaitForMultipleObjects, PM_REMOVE,
-    PW_RENDERFULLCONTENT, PeekMessageW, QS_ALLINPUT, RegisterClassW, SW_SHOWMINNOACTIVE,
-    SWP_NOACTIVATE, SWP_SHOWWINDOW, SetForegroundWindow, SetWindowLongW, SetWindowPos, ShowWindow,
-    WM_CLOSE, WM_PAINT, WNDCLASSW, WS_EX_APPWINDOW, WS_MAXIMIZE, WS_POPUP,
+    GetWindowRect, HWND_TOP, IDC_ARROW, IsZoomed, LoadCursorW, LoadIconW, MSG,
+    MsgWaitForMultipleObjects, PM_REMOVE, PW_RENDERFULLCONTENT, PeekMessageW, QS_ALLINPUT,
+    RegisterClassW, SW_SHOWMINNOACTIVE, SWP_NOACTIVATE, SWP_SHOWWINDOW, SetForegroundWindow,
+    SetWindowLongW, SetWindowPos, ShowWindow, ULW_OPAQUE, UpdateLayeredWindow, WM_CLOSE, WNDCLASSW,
+    WS_EX_APPWINDOW, WS_EX_LAYERED, WS_MAXIMIZE, WS_POPUP,
 };
 
 /// The icon `build.rs` puts into the program.
 const ICON: u16 = 1;
-
-thread_local! {
-    static PICTURE: Cell<HDC> = const { Cell::new(ptr::null_mut()) };
-}
 
 pub struct Curtain(HWND);
 
@@ -49,9 +50,6 @@ impl Curtain {
             GetWindowRect(old_window, &mut at);
             let (width, height) = (at.right - at.left, at.bottom - at.top);
             let state = takeover::state_of(old);
-            if matches!(state, Shown::Front | Shown::Behind) {
-                PICTURE.set(picture_of(old_window, width, height));
-            }
 
             let class: Vec<u16> = "FeresaUpdating\0".encode_utf16().collect();
             let program = GetModuleHandleW(ptr::null());
@@ -59,6 +57,7 @@ impl Curtain {
                 lpfnWndProc: Some(answer),
                 hInstance: program,
                 hIcon: LoadIconW(program, ICON as usize as *const u16),
+                hCursor: LoadCursorW(ptr::null_mut(), IDC_ARROW),
                 lpszClassName: class.as_ptr(),
                 ..mem::zeroed()
             });
@@ -67,7 +66,7 @@ impl Curtain {
                 .chain(Some(0))
                 .collect();
             let window = CreateWindowExW(
-                WS_EX_APPWINDOW,
+                WS_EX_APPWINDOW | WS_EX_LAYERED,
                 class.as_ptr(),
                 title.as_ptr(),
                 WS_POPUP,
@@ -89,6 +88,9 @@ impl Curtain {
                 // Only marks it: Windows would lay a frameless window over the taskbar.
                 let style = GetWindowLongW(window, GWL_STYLE) | WS_MAXIMIZE as i32;
                 SetWindowLongW(window, GWL_STYLE, style);
+            }
+            if matches!(state, Shown::Front | Shown::Behind) {
+                draw(window, old_window, &at);
             }
             let show = |after: HWND, how| {
                 SetWindowPos(
@@ -113,6 +115,9 @@ impl Curtain {
                 }
             }
             curtain.wait_for(&[], Duration::ZERO);
+            // It is on screen by the second.
+            DwmFlush();
+            DwmFlush();
             Ok(curtain)
         }
     }
@@ -153,33 +158,43 @@ impl Drop for Curtain {
     }
 }
 
-unsafe fn picture_of(window: HWND, width: i32, height: i32) -> HDC {
+/// Gives `window` the look of the old one, at the place `at`.
+unsafe fn draw(window: HWND, old: HWND, at: &RECT) {
     unsafe {
+        let size = SIZE {
+            cx: at.right - at.left,
+            cy: at.bottom - at.top,
+        };
         let screen = GetDC(ptr::null_mut());
         let picture = CreateCompatibleDC(screen);
-        SelectObject(picture, CreateCompatibleBitmap(screen, width, height));
+        let bitmap = CreateCompatibleBitmap(screen, size.cx, size.cy);
+        let before = SelectObject(picture, bitmap);
+        PrintWindow(old, picture, PW_RENDERFULLCONTENT);
+        let to = POINT {
+            x: at.left,
+            y: at.top,
+        };
+        let from = POINT { x: 0, y: 0 };
+        UpdateLayeredWindow(
+            window,
+            screen,
+            &to,
+            &size,
+            picture,
+            &from,
+            0,
+            ptr::null(),
+            ULW_OPAQUE,
+        );
+        SelectObject(picture, before);
+        DeleteObject(bitmap);
+        DeleteDC(picture);
         ReleaseDC(ptr::null_mut(), screen);
-        PrintWindow(window, picture, PW_RENDERFULLCONTENT);
-        picture
     }
 }
 
 unsafe extern "system" fn answer(window: HWND, message: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     match message {
-        WM_PAINT => {
-            // SAFETY: Windows gives a valid window of this class, and the picture lives as long as
-            // the program.
-            unsafe {
-                let mut paint: PAINTSTRUCT = mem::zeroed();
-                let to = BeginPaint(window, &mut paint);
-                let mut at: RECT = mem::zeroed();
-                GetWindowRect(window, &mut at);
-                let (width, height) = (at.right - at.left, at.bottom - at.top);
-                BitBlt(to, 0, 0, width, height, PICTURE.get(), 0, 0, SRCCOPY);
-                EndPaint(window, &paint);
-            }
-            0
-        }
         // It goes by itself in a moment, and the update must not be cut short.
         WM_CLOSE => 0,
         _ => unsafe { DefWindowProcW(window, message, w, l) },

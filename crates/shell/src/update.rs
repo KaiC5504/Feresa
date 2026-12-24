@@ -908,9 +908,7 @@ mod tests {
             ..helper_installed()
         };
         let restarts = ready(compare(&staged, &no_helper, false, true, false));
-        assert!(
-            restarts.fits_offer(true, false, false) && !restarts.fits_offer(true, true, false)
-        );
+        assert!(restarts.fits_offer(true, false, false) && !restarts.fits_offer(true, true, false));
     }
 
     #[test]

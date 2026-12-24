@@ -16,6 +16,8 @@ export class Shell {
   /** One that takes over stands where the older window did. A test asks for that by itself, and still gets no focus. */
   readonly takesPlace = !this.noFocus || (this.program.dev && env("FERESA_TAKE_PLACE") === "1");
   window: BrowserWindow | undefined;
+  /** An update has started the window that goes on from this one. */
+  isReplaced = false;
   /** What the interface is to hear once it listens, while an update puts the next one in its place. */
   private held: { told: [string, unknown][]; over: Promise<void>; end(): void } | undefined;
   private readonly heard = new Map<string, ((payload: never) => void)[]>();

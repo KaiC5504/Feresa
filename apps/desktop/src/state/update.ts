@@ -231,7 +231,7 @@ export function createUpdater(
   /** What a pressed update waits for. Simulators are asked about instead, as they run until they are shut down. */
   const blocking = () => (inPlace(ready()) ? undefined : pages?.holding().find(({ why }) => why !== "running"));
   /** Before any program is swapped, so an update put off after it has changed nothing. */
-  const settlePages = async () => void (pages && (await within(pages.settle(), SETTLE_MS)));
+  const settlePages = async () => void (pages && !inPlace(ready()) && (await within(pages.settle(), SETTLE_MS)));
 
   const [waitingForQuiet, setWaitingForQuiet] = createSignal(false);
   const [nothingRuns, setNothingRuns] = createSignal(false);

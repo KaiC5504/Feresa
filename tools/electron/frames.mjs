@@ -18,12 +18,15 @@ export async function record(page) {
   };
 }
 
-/** For each frame, the share of it that is neither as in the first nor as in the last. */
-export async function strangers(frames) {
+/**
+ * For each frame, the share of it that is neither as in the first nor as in the last. With `ofLines` it is the share of
+ * whole rows or columns, which what is white or still empty makes and a notice does not.
+ */
+export async function strangers(frames, ofLines = false) {
   const browser = await chromium.launch({ channel: "chrome", headless: true });
   try {
     const page = await browser.newPage();
-    return await page.evaluate(async (all) => {
+    return await page.evaluate(async ({ all, ofLines }) => {
       const [width, height] = [200, 140];
       const canvas = new OffscreenCanvas(width, height);
       const paint = canvas.getContext("2d", { willReadFrequently: true });
@@ -39,10 +42,19 @@ export async function strangers(frames) {
       const isLike = (a, b, i) => Math.abs(a[i] - b[i]) + Math.abs(a[i + 1] - b[i + 1]) + Math.abs(a[i + 2] - b[i + 2]) < 40;
       return pixels.map((frame) => {
         let strange = 0;
-        for (let i = 0; i < frame.length; i += 4) if (!isLike(frame, first, i) && !isLike(frame, last, i)) strange++;
-        return Math.round((strange * 1000) / (width * height)) / 1000;
+        const [rows, columns] = [new Array(height).fill(0), new Array(width).fill(0)];
+        for (let i = 0; i < frame.length; i += 4) {
+          if (isLike(frame, first, i) || isLike(frame, last, i)) continue;
+          strange++;
+          rows[Math.floor(i / 4 / width)]++;
+          columns[(i / 4) % width]++;
+        }
+        const share = ofLines
+          ? Math.max(rows.filter((count) => count > 0.7 * width).length / height, columns.filter((count) => count > 0.7 * height).length / width)
+          : strange / (width * height);
+        return Math.round(share * 1000) / 1000;
       });
-    }, frames.map(({ src }) => src));
+    }, { all: frames.map(({ src }) => src), ofLines });
   } finally {
     await browser.close();
   }

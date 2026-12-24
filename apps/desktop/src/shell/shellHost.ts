@@ -54,7 +54,7 @@ export function createShellBrowser(bridge: Bridge): BrowserShell {
     forgetDownloads: () => command("browser_forget_downloads"),
     clearCookies: (site) => command("browser_clear_cookies", { site }),
     fromChrome: () => command("browser_from_chrome"),
-    settle: () => command("browser_settle"),
+    settle: (tabs) => command("browser_settle", { tabs }),
     address: (workdir, written) => command("browser_address", { workdir, written }),
     use: (id, task) => command("browser_use", { id, task }),
     rest: (id) => command("browser_rest", { id }),

@@ -89,8 +89,10 @@ export class Window {
     // Links go out through `open_external` only: one from model output can be followed without the chat's click handler.
     webContents.setWindowOpenHandler(() => ({ action: "deny" }));
     webContents.on("will-navigate", (event) => event.preventDefault());
-    webContents.on("will-attach-webview", (event, preferences, { partition, src }) => {
-      if (partition !== PARTITION || src !== "about:blank") event.preventDefault();
+    webContents.on("will-attach-webview", (event, preferences, params) => {
+      if (params.partition !== PARTITION || !/^about:blank(#empty)?$/.test(params.src ?? "")) event.preventDefault();
+      // Chromium takes a history only for a page that has loaded nothing at all yet.
+      if (params.src !== "about:blank") params.src = "";
       guard(preferences);
     });
     void window.loadURL(address);

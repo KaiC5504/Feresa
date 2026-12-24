@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-use feresa_shell::takeover::{self, Shown};
+use feresa_shell::takeover;
 use feresa_shell::updates::Updates;
 use feresa_shell::{places, update};
 use napi::Result;
@@ -113,10 +113,16 @@ pub fn copy_place(window: i64, old: i64) {
     takeover::copy_place(window as isize, old as isize);
 }
 
-/// Shows this program's window as `old` is shown. True when that is in front.
+/// Shows this program's window as `old` is shown, straight behind it.
 #[napi]
-pub fn show_in_place(window: i64, old: i64) -> bool {
-    takeover::show_in_place(window as isize, old as isize) == Shown::Front
+pub fn show_in_place(window: i64, old: i64) {
+    takeover::show_in_place(window as isize, old as isize);
+}
+
+/// Once this program's window is drawn. True when it is to come in front, where `old` is.
+#[napi]
+pub fn is_drawn(window: i64, old: i64) -> bool {
+    takeover::is_drawn(window as isize, old as isize)
 }
 
 /// For a program that is ending: it is gone by then, whatever holds it up.

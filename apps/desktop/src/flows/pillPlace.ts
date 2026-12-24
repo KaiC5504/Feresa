@@ -1,8 +1,9 @@
-import { createSignal } from "solid-js";
+import { createSignal, onCleanup } from "solid-js";
 
 const KEY = "feresa.update-pill";
 /** Before this much a press is still a click. */
 const SLOP = 4;
+const ENDS = ["pointerup", "pointercancel", "lostpointercapture"] as const;
 /** Always between the pill and the window's edges, as in `UpdatePill.css`. */
 export const GAP = 8;
 
@@ -30,10 +31,24 @@ function remember(place: Place | undefined) {
 
 /** Where the owner dragged the update pill, for good; undefined leaves it over the content. */
 export function createPillPlace() {
+  onCleanup(() => drop());
   const [place, setPlace] = createSignal(stored());
   const [held, setHeld] = createSignal(false);
-  let drag: { pointer: number; atX: number; atY: number; fromX: number; fromY: number } | undefined;
+  let drag: { pill: HTMLElement; pointer: number; atX: number; atY: number; fromX: number; fromY: number } | undefined;
   let wasDragged = false;
+
+  function onMove(event: PointerEvent) {
+    if (drag?.pointer !== event.pointerId) return;
+    if (event.buttons === 0) return drop();
+    if (!held()) {
+      if (Math.hypot(event.clientX - drag.fromX, event.clientY - drag.fromY) < SLOP) return;
+      wasDragged = true;
+      setHeld(true);
+      // Only now: with it from the start, a click would go to the pill and not to its button.
+      drag.pill.setPointerCapture(event.pointerId);
+    }
+    follow(drag.pill, event);
+  }
 
   function follow(pill: HTMLElement, event: PointerEvent) {
     const { width, height } = pill.getBoundingClientRect();
@@ -51,6 +66,8 @@ export function createPillPlace() {
     if (held()) remember(place());
     drag = undefined;
     setHeld(false);
+    for (const type of ENDS) window.removeEventListener(type, drop);
+    window.removeEventListener("pointermove", onMove);
   }
 
   return {
@@ -61,23 +78,13 @@ export function createPillPlace() {
       onPointerDown(event: PointerEvent & { currentTarget: HTMLElement }) {
         wasDragged = false;
         if (event.button !== 0) return;
-        const { left, top } = event.currentTarget.getBoundingClientRect();
-        drag = { pointer: event.pointerId, atX: event.clientX - left, atY: event.clientY - top, fromX: event.clientX, fromY: event.clientY };
+        const pill = event.currentTarget;
+        const { left, top } = pill.getBoundingClientRect();
+        // By the window, as a quick hand is past the pill before it has moved at all.
+        for (const type of ENDS) window.addEventListener(type, drop);
+        window.addEventListener("pointermove", onMove);
+        drag = { pill, pointer: event.pointerId, atX: event.clientX - left, atY: event.clientY - top, fromX: event.clientX, fromY: event.clientY };
       },
-      onPointerMove(event: PointerEvent & { currentTarget: HTMLElement }) {
-        if (drag?.pointer !== event.pointerId) return;
-        if (event.buttons === 0) return drop();
-        if (!held()) {
-          if (Math.hypot(event.clientX - drag.fromX, event.clientY - drag.fromY) < SLOP) return;
-          wasDragged = true;
-          setHeld(true);
-          // Only now: with it from the start, a click would go to the pill and not to its button.
-          event.currentTarget.setPointerCapture(event.pointerId);
-        }
-        follow(event.currentTarget, event);
-      },
-      onPointerUp: drop,
-      onLostPointerCapture: drop,
       onDblClick(event: MouseEvent) {
         if ((event.target as Element).closest("button") !== null) return;
         setPlace(undefined);

@@ -1,10 +1,13 @@
 import { dirname, join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { app, type BrowserWindow } from "electron";
 import type { UpdateReady } from "../src/shell/host";
 import { nativeAs } from "./native";
 import type { Commands, Shell } from "./shell";
 
 const PREDECESSOR_GOES_WITHIN = 60_000;
+/** A window that nobody sees may draw nothing. */
+const DRAWN_WITHIN = 2_000;
 const BEYOND_EVERY_SCREEN = [-20_000, 100] as const;
 
 interface Native {
@@ -21,7 +24,8 @@ interface Native {
   startedAs(args: string[]): { takesOver: { pid: number; window: number } | null; after: number | null };
   waitForExit(pid: number, atMostMs: number): Promise<boolean>;
   copyPlace(window: number, old: number): void;
-  showInPlace(window: number, old: number): boolean;
+  showInPlace(window: number, old: number): void;
+  isDrawn(window: number, old: number): boolean;
   signalReady(pid: number): void;
 }
 
@@ -81,11 +85,26 @@ export class Updates {
   readonly takeOver = started.takesOver === null ? undefined : (window: BrowserWindow) => this.show(window, started.takesOver!);
 
   private async show(window: BrowserWindow, from: { pid: number; window: number }) {
-    const isInFront = this.shell.takesPlace && native.showInPlace(this.handle()!, from.window);
-    if (isInFront && !this.shell.noFocus) window.focus();
+    if (this.shell.takesPlace) {
+      const own = this.handle()!;
+      native.showInPlace(own, from.window);
+      await Promise.race([this.drawn(window).catch(() => {}), sleep(DRAWN_WITHIN)]);
+      if (native.isDrawn(own, from.window) && !this.shell.noFocus) window.focus();
+    }
     native.signalReady(from.pid);
     await native.waitForExit(from.pid, PREDECESSOR_GOES_WITHIN);
     await native.updatesPredecessorGone();
+  }
+
+  /** Its page has laid out at the window's size, and that has been drawn. */
+  private async drawn(window: BrowserWindow) {
+    const { webContents } = window;
+    const width = window.getContentBounds().width / webContents.getZoomFactor();
+    await webContents.executeJavaScript(`new Promise((done) => {
+      const look = () => (Math.abs(innerWidth - ${width}) < 2 ? requestAnimationFrame(() => requestAnimationFrame(() => done())) : requestAnimationFrame(look));
+      look();
+    })`);
+    await webContents.capturePage();
   }
 
   /** The window as it is, for the moment in which its interface changes. */
@@ -112,6 +131,7 @@ export class Updates {
 
   private async relaunch(takeOver: boolean) {
     await native.updatesRelaunch(takeOver ? (this.handle() ?? null) : null);
+    this.shell.isReplaced = true;
     this.shell.window?.hide();
     app.quit();
   }

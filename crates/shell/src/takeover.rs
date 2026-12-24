@@ -1,15 +1,15 @@
-//! A new window taking over from the one an update replaces with no gap on screen: it paints
-//! hidden while the old one stays up, shows itself where and as the old one is shown, and only
-//! then tells the old one to go.
+//! A new window taking over from the one an update replaces with no gap on screen: it stands
+//! straight behind the old one, as large as that is, until its page is drawn, and only then comes
+//! forward and tells the old one to go.
 
 use std::io;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle, RawHandle};
 use std::path::Path;
-use std::process::{Child, Command};
 use std::thread;
 use std::time::Duration;
 
 use windows_sys::Win32::Foundation::{HWND, RECT, WAIT_OBJECT_0};
+use windows_sys::Win32::Graphics::Dwm::{DWMWA_TRANSITIONS_FORCEDISABLED, DwmSetWindowAttribute};
 use windows_sys::Win32::System::Threading::{
     CreateEventW, EVENT_MODIFY_STATE, GetCurrentProcess, OpenEventW, SetEvent, TerminateProcess,
     WaitForMultipleObjects,
@@ -17,11 +17,11 @@ use windows_sys::Win32::System::Threading::{
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AllowSetForegroundWindow, GWL_STYLE, GetForegroundWindow, GetWindowLongW, GetWindowPlacement,
     GetWindowRect, IsIconic, IsWindowVisible, IsZoomed, SET_WINDOW_POS_FLAGS, SW_HIDE,
-    SW_SHOWMAXIMIZED, SW_SHOWMINNOACTIVE, SW_SHOWNORMAL, SWP_FRAMECHANGED, SWP_HIDEWINDOW,
-    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SetWindowLongW, SetWindowPlacement,
-    SetWindowPos, ShowWindow, WINDOWPLACEMENT, WS_MAXIMIZE,
+    SW_SHOWMINNOACTIVE, SWP_FRAMECHANGED, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_SHOWWINDOW,
+    SetWindowLongW, SetWindowPlacement, SetWindowPos, WINDOWPLACEMENT, WS_MAXIMIZE,
 };
 
+use crate::quiet::{self, Started};
 use crate::update::DESKTOP_EXE;
 
 /// Ends this program after `at_most`, should it still be here: the next window waits for it to go.
@@ -95,27 +95,26 @@ pub enum Outcome {
 /// The old window's end.
 pub struct Handoff {
     ready: ReadyEvent,
-    child: Child,
+    child: Started,
 }
 
 impl Handoff {
     /// Starts the new window outside this one's job, so it outlives this window's exit, and lets it
     /// take the foreground this window may hold.
     pub fn start(install_dir: &Path, hwnd: isize) -> io::Result<Handoff> {
-        use std::os::windows::process::CommandExt;
-
         const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
         const ERROR_ACCESS_DENIED: i32 = 5;
         let pid = std::process::id();
         let ready = ReadyEvent::mine()?;
-        let mut command = Command::new(install_dir.join(DESKTOP_EXE));
-        command
-            .arg(TAKE_OVER)
-            .arg(pid.to_string())
-            .arg(hwnd.to_string());
-        let child = match command.creation_flags(CREATE_BREAKAWAY_FROM_JOB).spawn() {
+        let exe = install_dir.join(DESKTOP_EXE);
+        let args = [
+            TAKE_OVER.into(),
+            pid.to_string().into(),
+            hwnd.to_string().into(),
+        ];
+        let child = match quiet::start(&exe, &args, CREATE_BREAKAWAY_FROM_JOB) {
             Err(err) if err.raw_os_error() == Some(ERROR_ACCESS_DENIED) => {
-                command.creation_flags(0).spawn()?
+                quiet::start(&exe, &args, 0)?
             }
             other => other?,
         };
@@ -137,9 +136,8 @@ impl Handoff {
     }
 
     /// Stops a new window that never got ready, so it cannot show up after its update was undone.
-    pub fn abandon(mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+    pub fn abandon(self) {
+        self.child.end();
     }
 }
 
@@ -203,11 +201,26 @@ fn placement(window: HWND) -> Option<WINDOWPLACEMENT> {
     }
 }
 
+/// Whether Windows may let the window grow in and fade out, through which the screen behind it shows.
+fn moves_softly(window: HWND, may: bool) {
+    let never = i32::from(!may);
+    // SAFETY: the value is of the size the attribute has and outlives the call.
+    unsafe {
+        DwmSetWindowAttribute(
+            window,
+            DWMWA_TRANSITIONS_FORCEDISABLED as u32,
+            (&raw const never).cast(),
+            std::mem::size_of::<i32>() as u32,
+        );
+    }
+}
+
 /// Gives the hidden new window the old one's place and size, so its page lays out at the size it
 /// will show at. Moving to a screen at another scale makes the window library rescale the window,
 /// so a second call lands on the size asked for.
 pub fn copy_place(new: isize, old: isize) -> Option<WINDOWPLACEMENT> {
     let mut place = placement(hwnd(old))?;
+    moves_softly(hwnd(new), false);
     let restore = place.showCmd;
     place.showCmd = SW_HIDE as u32;
     // SAFETY: plain calls on a window this process owns, with a filled struct.
@@ -225,15 +238,26 @@ pub fn copy_place(new: isize, old: isize) -> Option<WINDOWPLACEMENT> {
 /// # Safety
 /// `new` is a window of this process.
 unsafe fn mark_maximized(new: HWND, old: HWND, how: SET_WINDOW_POS_FLAGS) {
-    // SAFETY: plain calls, with a struct of plain data, and Windows checks the old handle.
+    // SAFETY: plain calls on this process's window.
     unsafe {
-        let mut rect: RECT = std::mem::zeroed();
-        GetWindowRect(old, &mut rect);
         SetWindowLongW(
             new,
             GWL_STYLE,
             GetWindowLongW(new, GWL_STYLE) | WS_MAXIMIZE as i32,
         );
+        lay_behind(new, old, SWP_FRAMECHANGED | how);
+    }
+}
+
+/// Straight behind the old window and as large as that is, wherever it stands.
+///
+/// # Safety
+/// `new` is a window of this process.
+unsafe fn lay_behind(new: HWND, old: HWND, how: SET_WINDOW_POS_FLAGS) {
+    // SAFETY: plain calls, with a struct of plain data, and Windows checks the old handle.
+    unsafe {
+        let mut rect: RECT = std::mem::zeroed();
+        GetWindowRect(old, &mut rect);
         SetWindowPos(
             new,
             old,
@@ -241,20 +265,20 @@ unsafe fn mark_maximized(new: HWND, old: HWND, how: SET_WINDOW_POS_FLAGS) {
             rect.top,
             rect.right - rect.left,
             rect.bottom - rect.top,
-            SWP_NOACTIVATE | SWP_FRAMECHANGED | how,
+            SWP_NOACTIVATE | how,
         );
     }
 }
 
-/// Shows the new window as the old one is shown, straight above it when in front and straight
-/// below it otherwise, so the old one covers any frame of the change. Only a window in front is
-/// activated: one shown behind or minimized never takes the keyboard from the owner's other work.
-pub fn show_in_place(new: isize, old: isize) -> Shown {
+/// Shows the new window as the old one is shown and straight below it, so the old one covers it
+/// while it still draws. It never takes the keyboard: one whose old window is in front is brought
+/// forward by its program once it is drawn.
+pub fn show_in_place(new: isize, old: isize) {
     let (new, old_raw) = (hwnd(new), old);
     let old = hwnd(old);
     let state = state_of(old_raw);
     let Some(mut place) = copy_place(new as isize, old_raw) else {
-        return Shown::Hidden;
+        return;
     };
     // SAFETY: plain calls on this process's window, placed relative to the old one.
     unsafe {
@@ -265,31 +289,16 @@ pub fn show_in_place(new: isize, old: isize) -> Shown {
                 place.showCmd = SW_SHOWMINNOACTIVE as u32;
                 SetWindowPlacement(new, &place);
             }
-            Shown::Front => {
-                ShowWindow(
-                    new,
-                    if IsZoomed(old) != 0 {
-                        SW_SHOWMAXIMIZED
-                    } else {
-                        SW_SHOWNORMAL
-                    },
-                );
-            }
-            Shown::Behind if IsZoomed(old) != 0 => mark_maximized(new, old, SWP_SHOWWINDOW),
-            Shown::Behind => {
-                SetWindowPos(
-                    new,
-                    old,
-                    0,
-                    0,
-                    0,
-                    0,
-                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
-                );
-            }
+            _ if IsZoomed(old) != 0 => mark_maximized(new, old, SWP_SHOWWINDOW),
+            Shown::Front | Shown::Behind => lay_behind(new, old, SWP_SHOWWINDOW),
         }
     }
-    state
+}
+
+/// The new window is drawn. True when it is to come forward, as the old one is in front.
+pub fn is_drawn(new: isize, old: isize) -> bool {
+    moves_softly(hwnd(new), true);
+    state_of(old) == Shown::Front
 }
 
 #[cfg(test)]
@@ -329,6 +338,11 @@ mod tests {
         assert_eq!(shown(true, false, false), Shown::Behind);
     }
 
+    fn cmd(does: &str) -> Started {
+        let args = ["/c".into(), does.into()];
+        quiet::start(Path::new(r"C:\Windows\System32\cmd.exe"), &args, 0).unwrap()
+    }
+
     #[test]
     fn the_old_window_hears_when_the_new_one_is_ready_or_gone() {
         // A stand-in for the new window: it signals the old window's event, then exits.
@@ -339,10 +353,7 @@ mod tests {
         let ready = unsafe { OwnedHandle::from_raw_handle(raw) };
         let waiting = Handoff {
             ready: ReadyEvent(ready),
-            child: Command::new("cmd")
-                .args(["/c", "ping -n 3 127.0.0.1 >nul"])
-                .spawn()
-                .unwrap(),
+            child: cmd("ping -n 3 127.0.0.1 >nul"),
         };
         assert!(matches!(
             waiting.wait(Duration::from_millis(50)),
@@ -359,7 +370,7 @@ mod tests {
         let raw = unsafe { CreateEventW(std::ptr::null(), 1, 0, name.as_ptr()) };
         let gone = Handoff {
             ready: unsafe { ReadyEvent(OwnedHandle::from_raw_handle(raw)) },
-            child: Command::new("cmd").args(["/c", "exit 0"]).spawn().unwrap(),
+            child: cmd("exit 0"),
         };
         assert!(matches!(
             gone.wait(Duration::from_secs(10)),

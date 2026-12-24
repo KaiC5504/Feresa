@@ -52,6 +52,7 @@ app.setPath("userData", join(program.data, "electron"));
 if (shell.noFocus && process.env.FERESA_COVERED !== "1") app.commandLine.appendSwitch("disable-features", "CalculateNativeWinOcclusion");
 // For the checks, also of a window that an update starts; the owner's Feresa opens no port.
 if (program.dev && process.env.FERESA_DEBUG_PORT) app.commandLine.appendSwitch("remote-debugging-port", process.env.FERESA_DEBUG_PORT);
+if (program.dev && process.env.FERESA_SCALE) app.commandLine.appendSwitch("force-device-scale-factor", process.env.FERESA_SCALE);
 protocol.registerSchemesAsPrivileged([
   { scheme: "feresa", privileges: { standard: true, secure: true, supportFetchAPI: true, codeCache: true } },
 ]);
