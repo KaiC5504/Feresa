@@ -55,10 +55,13 @@ final class FilesCheck: XCTestCase {
         gallery.launch()
         let go = gallery.buttons["Continue"].firstMatch
         if go.waitForExistence(timeout: 6) { go.tap() }
-        let all = gallery.images.matching(identifier: "PXGGridLayout-Info")
-        try need(all.firstMatch, "the photos in Photos", in: gallery)
-        all.element(boundBy: all.count - 1).tap()
         let share = gallery.buttons["Share"].firstMatch
+        // Photos opens where it was left, which may be one photo.
+        if !share.waitForExistence(timeout: 6) {
+            let all = gallery.images.matching(identifier: "PXGGridLayout-Info")
+            try need(all.firstMatch, "the photos in Photos", in: gallery)
+            all.element(boundBy: all.count - 1).tap()
+        }
         try need(share, "the share button", in: gallery)
         share.tap()
         let feresa = gallery.descendants(matching: .any).matching(NSPredicate(format: "label == 'Feresa'")).firstMatch

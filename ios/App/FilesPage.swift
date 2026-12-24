@@ -96,7 +96,7 @@ struct FilesPage: View {
     private func tile(_ title: String, _ icon: String, _ action: @escaping () -> Void) -> some View {
         Button(action: action) {
             VStack(alignment: .leading, spacing: 18) {
-                Image(systemName: icon).type(21).frame(height: 26)
+                Image(systemName: icon).type(21).frame(minHeight: 26)
                 Text(title).type(17, .semibold)
             }
             .padding(.horizontal, 16)
