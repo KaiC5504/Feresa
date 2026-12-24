@@ -28,7 +28,8 @@ pub(crate) use remove::{Found, drop_temp, found, holds, in_temp, kept_by, remove
 const MARK: &str = "feresa-session";
 /// Claude Code's own files in a session's temp folder.
 pub(crate) const CLAUDES_OWN: &str = "claude";
-const SIZE_TIMEOUT: Duration = Duration::from_secs(10);
+/// For a size someone waits for, unless the config says otherwise.
+pub(crate) const SIZE_TIMEOUT: Duration = Duration::from_secs(10);
 /// For a size nobody waits for.
 pub(crate) const LONG_SIZE_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 
@@ -69,7 +70,9 @@ pub(crate) async fn open_temp(core: &Core, id: &SessionId) -> Option<PathBuf> {
 /// The folders the session made that are still there, with their sizes.
 pub async fn of(core: &Core, id: &SessionId) -> anyhow::Result<Vec<OwnFolder>> {
     let folders = present(core, id).await?;
-    let sizes = folders.iter().map(|row| size(&row.path, SIZE_TIMEOUT));
+    let sizes = folders
+        .iter()
+        .map(|row| size(&row.path, core.config.size_timeout));
     let sizes = futures_util::future::join_all(sizes).await;
     let sized = folders.into_iter().zip(sizes);
     Ok(sized
@@ -433,7 +436,10 @@ mod tests {
         mklink.args([inside.join("link"), outside]);
         let linked = feresa_agents::spawn_alone_std(&mut mklink).unwrap().wait();
         assert!(linked.unwrap().success());
-        assert_eq!(size(&inside, SIZE_TIMEOUT).await, Some(7));
-        assert_eq!(size(&dir.path().join("gone"), SIZE_TIMEOUT).await, Some(0));
+        assert_eq!(size(&inside, LONG_SIZE_TIMEOUT).await, Some(7));
+        assert_eq!(
+            size(&dir.path().join("gone"), LONG_SIZE_TIMEOUT).await,
+            Some(0)
+        );
     }
 }

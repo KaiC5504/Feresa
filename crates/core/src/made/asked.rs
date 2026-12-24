@@ -8,7 +8,7 @@ use feresa_protocol::{
 };
 
 use super::remove::{contents, holds, inside, is_link, read};
-use super::{Listed, SIZE_TIMEOUT, entry, git_dir, list, present, size};
+use super::{Listed, entry, git_dir, list, present, size};
 use crate::router::{conflict, internal, not_found};
 use crate::store::{made, projects, refused, sessions};
 use crate::worktrees::{self, Agreed, Losses, Survey, path_key};
@@ -298,8 +298,8 @@ pub(crate) async fn check(
     Ok((checks, losses))
 }
 
-pub(crate) async fn folder_size(folder: &Path) -> Option<u64> {
-    size(folder, SIZE_TIMEOUT).await
+pub(crate) async fn folder_size(core: &Core, folder: &Path) -> Option<u64> {
+    size(folder, core.config.size_timeout).await
 }
 
 async fn is_asked(core: &Core, session: &Session, path: &Path) -> anyhow::Result<bool> {

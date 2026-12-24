@@ -8,9 +8,7 @@ use feresa_protocol::{SessionId, WorktreeCheck};
 use rusqlite::Connection;
 use tokio::sync::MutexGuard;
 
-use super::{
-    CLAUDES_OWN, Kind, Listed, SIZE_TIMEOUT, git_dir, is_marked, list, present, size, temp_dir,
-};
+use super::{CLAUDES_OWN, Kind, Listed, git_dir, is_marked, list, present, size, temp_dir};
 use crate::store::{made as store, projects, sessions};
 pub use crate::worktrees::Agreed;
 use crate::worktrees::{self, Survey, path_key};
@@ -416,7 +414,7 @@ async fn clear_temp(
     };
     let freed = match aside {
         Some(aside) => {
-            let freed = size(&aside, SIZE_TIMEOUT).await;
+            let freed = size(&aside, core.config.size_timeout).await;
             leave(core, aside).await?;
             freed
         }
@@ -503,7 +501,7 @@ async fn remove_worktree(
     scope: &Scope,
     path: &Path,
 ) -> anyhow::Result<Result<Option<u64>, Why>> {
-    let bytes = size(path, SIZE_TIMEOUT).await;
+    let bytes = size(path, core.config.size_timeout).await;
     let repo = worktrees::main_repo(path).await;
     if let Some(why) = objection(core, id, Kind::Worktree, path).await? {
         return Ok(Err(why));

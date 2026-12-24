@@ -52,10 +52,11 @@ pub(super) async fn check(ctx: Ctx, params: FoldersParams) -> Result<FolderCheck
     })
 }
 
-pub(super) async fn sizes(_: Ctx, params: FoldersParams) -> Result<Vec<MadeSize>, RpcError> {
+pub(super) async fn sizes(ctx: Ctx, params: FoldersParams) -> Result<Vec<MadeSize>, RpcError> {
     ensure_some(&params.folders)?;
+    let core = &ctx.core;
     let sizes = params.folders.into_iter().map(|path| async move {
-        let bytes = asked::folder_size(Path::new(&path)).await;
+        let bytes = asked::folder_size(core, Path::new(&path)).await;
         MadeSize { path, bytes }
     });
     Ok(join_all(sizes).await)

@@ -33,6 +33,7 @@ use feresa_protocol::*;
 use feresa_testing::until;
 use futures_util::future::BoxFuture;
 use futures_util::{SinkExt, StreamExt};
+use rusqlite::Connection;
 use serde_json::{Value, json};
 use tokio::net::TcpStream;
 use tokio::sync::{Semaphore, mpsc, oneshot};
@@ -218,7 +219,6 @@ struct BreakableHost {
     inner: Arc<LocalHost>,
     /// To hand over a child that still runs.
     refuses_attach: AtomicBool,
-    refused: AtomicBool,
     unreachable: AtomicBool,
 }
 
@@ -240,7 +240,6 @@ impl ProcessHost for BreakableHost {
         if self.refuses_attach.load(Ordering::SeqCst)
             && children.any(|info| info.alive && info.key == key.0)
         {
-            self.refused.store(true, Ordering::SeqCst);
             return Box::pin(async { Err(unreachable_host()) });
         }
         self.inner.attach(key, from_seq)
@@ -423,7 +422,6 @@ impl Lab {
         let host = Arc::new(BreakableHost {
             inner: LocalHost::new(Some(dir.path().join("data").join(TAPES_DIR))),
             refuses_attach: AtomicBool::new(false),
-            refused: AtomicBool::new(false),
             unreachable: AtomicBool::new(false),
         });
         let (titler, titles) = mpsc::unbounded_channel();
@@ -2059,14 +2057,13 @@ async fn freeze_gives_up_on_a_chat_that_does_not_load() {
         })
         .await;
     lab.put(&running, moving()).await;
-    lab.host.refuses_attach.store(true, Ordering::SeqCst);
     running.stop(Stop::Handover).await;
+    // Between the two cores, as a chat that is loaded does not read what is stored again.
+    Connection::open(lab.dir.path().join("data").join("feresa.db"))
+        .unwrap()
+        .execute_batch(BREAK_CHATS)
+        .unwrap();
     let running = lab.start().await;
-    // The first load finds the host of no use; later ones find the chat unreadable.
-    let refused = || lab.host.refused.load(Ordering::SeqCst);
-    until("the first load asks the host", refused).await;
-    lab.host.refuses_attach.store(false, Ordering::SeqCst);
-    lab.sql(&running, BREAK_CHATS).await;
     for _ in 0..2 {
         assert_eq!(
             lab.freeze(&running).await,
