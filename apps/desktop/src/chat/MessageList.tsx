@@ -10,11 +10,13 @@ import {
   onMount,
   Show,
   untrack,
+  useContext,
 } from "solid-js";
 import { useIsHere, useMoves } from "../devices/context";
 import { MoveCard } from "../devices/MoveCard";
 import type { Move } from "../protocol/Move";
 import { Skeleton } from "../ui/Skeleton";
+import { AnswerLine } from "./AnswerLine";
 import { CompactCard, landedState } from "./CompactCard";
 import { type Fork, ForkTool } from "./Fork";
 import { ChatIcon } from "./icons";
@@ -22,16 +24,23 @@ import { Queue } from "./Queue";
 import { ItemView } from "./items/ItemView";
 import { StepRun } from "./items/StepRun";
 import "./MessageList.css";
+import { createNews, onFinished, PresenceContext } from "./news";
 import { RewindTool } from "./Rewind";
 import type { ThreadStore } from "./threadStore";
 import { TurnLine } from "./TurnLine";
-import { type Turn, turnOpen, turnRows } from "./turns";
+import { type Turn, type TurnRows, turnOpen, turnRows } from "./turns";
 import { createWaiting } from "./waiting";
 import { WaitingRow } from "./WaitingRow";
 
 /** Height assumed for an item until it has been measured. */
 const ESTIMATE = 96;
 const PIN_SLACK = 2;
+/** The room between the last row and the message box over the list. */
+const DOCK_GAP = 24;
+/** What stays in sight above the first new message when the chat opens at it. */
+const ABOVE_NEW = 56;
+/** Older pages loaded at most to find where the new messages begin. */
+const PAGES_TO_NEW = 5;
 /** The row of a compaction under way, last in the list, where its finished notice will land. */
 const COMPACTING_ROW = "live:compacting";
 /** The row that says the agent is at work while nothing at the end of its turn moves; last in the list. */
@@ -60,6 +69,8 @@ export function MessageList(props: {
   onTryMoveAgain?(): Promise<void>;
   onUseHere?(): void;
   onFork?: Fork;
+  /** Goes up as the owner sends a message, which takes the list to its end. */
+  sends?: number;
 }) {
   const store = props.store;
   const moves = useMoves();
@@ -77,11 +88,38 @@ export function MessageList(props: {
   const [pinned, setPinned] = createSignal(true);
   const [loadingOlder, setLoadingOlder] = createSignal(false);
 
-  const rows = createMemo(() => {
+  const isPresent = useContext(PresenceContext);
+  const present = () => isPresent(props.threadId);
+  const news = createNews(store, present);
+  const rows = createMemo<TurnRows>((before) => {
     const asked = props.asked;
     const ids = store.ids();
-    return turnRows(store, asked === undefined ? ids : ids.filter((id) => id !== asked), store.running());
+    // Nothing a reader is scrolled up in folds away under them.
+    const held = before === undefined || untrack(pinned) ? new Set<string>() : before.held;
+    const shown = asked === undefined ? ids : ids.filter((id) => id !== asked);
+    return turnRows(store, shown, store.running(), {
+      stateOf: news.stateOf,
+      held,
+      lined: before?.marks ?? new Set<string>(),
+    });
   });
+  onFinished(
+    () => rows().said,
+    () => store.phase() === "ready",
+    (ids) => {
+      // Following the end, they see it come in.
+      if (present() && pinned()) news.watched(ids);
+    },
+  );
+  const newest = createMemo(() => [...rows().marks].filter(([, mark]) => mark.state === "new").map(([id]) => id), undefined, {
+    equals: sameIds,
+  });
+  createComputed(
+    on(newest, (now, before) => {
+      const lines = untrack(rows).rowOf;
+      news.leave((before ?? []).filter((id) => !now.includes(id) && lines.get(id) === id));
+    }),
+  );
   /** Its messages can be gone back to and its replies forked, though not while the agent works. */
   const branches = () => store.thread()?.agent === "claude";
   // Steps the reader has scrolled up to do not fold away under them as the turn ends.
@@ -172,10 +210,23 @@ export function MessageList(props: {
   // newly shown rows have grown the list, and must not read as the reader leaving the bottom.
   let placed = Number.NaN;
 
+  /**
+   * The first new message, while the list waits at it instead of following the end: until the owner
+   * is there, and the older messages that may hold an earlier one are in.
+   */
+  let anchor: string | undefined;
+  const follows = () => pinned() || anchor !== undefined;
+
+  /** Places the list at its end, or as close to it as leaves the first new message in sight. */
   function stick() {
-    scroller.scrollTop = scroller.scrollHeight - scroller.clientHeight;
+    const end = scroller.scrollHeight - scroller.clientHeight;
+    const at = anchor === undefined ? undefined : positions().get(anchor);
+    scroller.scrollTop = at === undefined ? end : Math.min(end, spaceTop + offsets()[at]! - ABOVE_NEW);
     placed = scroller.scrollTop;
-    setScrollTop(placed);
+    batch(() => {
+      setScrollTop(placed);
+      if (at !== undefined) setPinned(atEnd());
+    });
   }
 
   const observer = new ResizeObserver((entries) => {
@@ -190,7 +241,7 @@ export function MessageList(props: {
           setViewport(scroller.clientHeight);
           // Its content box also shrinks when the composer grows (a pasted image, another line), which
           // would push the end of a list the reader is following under the composer.
-          if (pinned()) stick();
+          if (follows()) stick();
         }
         continue;
       }
@@ -207,7 +258,7 @@ export function MessageList(props: {
     }
     if (!changed) return;
     setMeasured((n) => n + 1);
-    if (pinned()) stick();
+    if (follows()) stick();
     else if (shift !== 0) {
       scroller.scrollTop += shift;
       setScrollTop(scroller.scrollTop);
@@ -239,18 +290,73 @@ export function MessageList(props: {
       }
       if (!changed) return;
       setMeasured((n) => n + 1);
-      if (pinned()) stick();
+      if (follows()) stick();
     }
   }
 
+  let pages = 0;
+  /** Whether there can be new messages before the first one loaded. */
+  const newBefore = () => {
+    const from = news.base()?.to_ms;
+    const first = store.ids()[0];
+    return from !== undefined && first !== undefined && store.hasOlder() && untrack(store.item(first)).at_ms > from;
+  };
+  const [placedOnce, setPlacedOnce] = createSignal(false);
+
   createEffect(
     on(keys, (now, before) => {
-      if (!pinned()) return;
+      if (!follows()) return;
       stick();
       // Out of this update, so each pass sees the rows and heights the last one put in the document.
       if (!before?.length && now.length > 0) queueMicrotask(settle);
     }),
   );
+  const wasNew = new Set<string>();
+  createEffect(
+    on(newest, (now) => {
+      const first = now[0];
+      const isFirst = first !== undefined && !wasNew.has(first);
+      for (const id of now) wasNew.add(id);
+      // Opened at it, or left there while the owner is away, but never pulled away from what they read.
+      if (!isFirst || !follows()) return;
+      anchor = first;
+      stick();
+      queueMicrotask(settle);
+    }),
+  );
+  createEffect(() => {
+    const searching = newBefore() && pages < PAGES_TO_NEW;
+    newest();
+    if (!present() || searching || loadingOlder()) return;
+    // They are there now: from here the list moves only with them, or with its end.
+    queueMicrotask(() => {
+      settle();
+      anchor = undefined;
+    });
+  });
+  createEffect(() => {
+    if (store.phase() === "ready") queueMicrotask(() => setPlacedOnce(true));
+  });
+
+  // What the owner reads: an answer whose end is on screen while they are there.
+  createEffect(() => {
+    if (!placedOnce() || !present()) return;
+    const { said } = rows();
+    news.base();
+    const off = offsets();
+    const top = scrollTop();
+    const height = viewport();
+    const unread = news.unread(said);
+    if (unread.length === 0 || height === 0) return;
+    const covered = Math.max(0, (Number.parseFloat(getComputedStyle(scroller).paddingBottom) || 0) - DOCK_GAP);
+    const seen = unread.filter(({ id }) => {
+      const at = positions().get(id);
+      if (at === undefined || !heights.has(id)) return false;
+      const end = spaceTop + off[at + 1]!;
+      return end > top && end <= top + height - covered + PIN_SLACK;
+    });
+    news.read(seen, said, !newBefore());
+  });
 
   function loadOlder() {
     if (loadingOlder() || !store.hasOlder()) return;
@@ -260,7 +366,7 @@ export function MessageList(props: {
     void store
       .loadOlder()
       .then(() => {
-        if (pinned()) return stick();
+        if (follows()) return stick();
         const key = first === undefined ? undefined : rows().rowOf.get(first);
         const at = key === undefined ? 0 : (positions().get(key) ?? 0);
         const added = offsets()[at] ?? 0;
@@ -272,7 +378,10 @@ export function MessageList(props: {
   }
 
   createEffect(() => {
-    if (store.phase() === "ready" && scrollTop() - spaceTop < viewport()) loadOlder();
+    if (store.phase() !== "ready" || loadingOlder()) return;
+    if (newBefore() && pages < PAGES_TO_NEW) pages++;
+    else if (scrollTop() - spaceTop >= viewport()) return;
+    loadOlder();
   });
 
   const atEnd = () => scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight <= PIN_SLACK;
@@ -280,6 +389,7 @@ export function MessageList(props: {
   const onScroll = () => {
     const own = Math.abs(scroller.scrollTop - placed) < 1;
     placed = Number.NaN;
+    if (!own) anchor = undefined;
     batch(() => {
       setScrollTop(scroller.scrollTop);
       if (!own) setPinned(atEnd());
@@ -287,15 +397,19 @@ export function MessageList(props: {
   };
 
   const onWheel = (event: WheelEvent) => {
+    anchor = undefined;
     if (event.deltaY < 0 && scroller.scrollTop > 0) setPinned(false);
   };
 
   const jump = () => {
+    anchor = undefined;
     setPinned(true);
     stick();
   };
+  createEffect(on(() => props.sends, jump, { defer: true }));
 
   function toggleTurn(key: string) {
+    anchor = undefined;
     // The list following its end would carry the line away from the reader.
     setPinned(false);
     turnOpen(store, key)[1]((open) => !open);
@@ -385,7 +499,10 @@ export function MessageList(props: {
                   <Show
                     when={run()}
                     fallback={
-                      <div class="chat-row" ref={row} data-row-id={id} data-item-id={id}>
+                      <div class="chat-row" ref={row} data-row-id={id} data-item-id={id} data-answer={rows().marks.get(id)?.place}>
+                        <Show when={rows().marks.get(id)}>
+                          {(mark) => <AnswerLine id={id} at={mark().at} state={mark().state} present={present} />}
+                        </Show>
                         <ItemView id={id} store={store} />
                         <Show when={branches() && store.kindOf(id) === "user_message"}>
                           <div class="message-tools" data-mine>

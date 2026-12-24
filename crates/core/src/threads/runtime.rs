@@ -22,8 +22,8 @@ use feresa_helper_protocol::read_tape;
 use feresa_protocol::{
     AgentKind, AlertKind, Compacted, ContextReport, Decision, Empty, FileAttachment, ImageInput,
     Item, ItemBody, ItemId, McpServer, NoticeKind, OnSessionChanged, OnThreadAlert,
-    OnThreadChanged, OnThreadEvent, ProjectId, RpcError, SessionId, SlashCommand, StepStatus,
-    ThreadAlert, ThreadEvent, ThreadEventData, ThreadId, ThreadMeta, ThreadSendResult,
+    OnThreadChanged, OnThreadEvent, ProjectId, ReadMark, RpcError, SessionId, SlashCommand,
+    StepStatus, ThreadAlert, ThreadEvent, ThreadEventData, ThreadId, ThreadMeta, ThreadSendResult,
     ThreadSnapshot, ThreadState, ThreadStatus, ToolKind, TurnId, TurnOutcome,
 };
 use rusqlite::Connection;
@@ -819,6 +819,7 @@ impl ThreadTask {
                 }
                 let _ = reply.send(sent);
             }
+            Command::ReadSoFar => self.read_so_far().await,
             Command::Prewarm { reply } => {
                 let _ = reply.send(self.prewarm().await);
             }
@@ -2285,6 +2286,37 @@ impl ThreadTask {
         match text.and_then(|text| text.lines().map(str::trim).find(|line| !line.is_empty())) {
             Some(line) => line.chars().take(ALERT_CHARS).collect(),
             None => "Finished".to_owned(),
+        }
+    }
+
+    async fn read_so_far(&mut self) {
+        // A text still being written has the time it began at, and its end is not seen yet.
+        let unfinished = self.state.items.iter().rev().find(|item| {
+            item.parent_id.is_none()
+                && matches!(
+                    item.body,
+                    ItemBody::AssistantText {
+                        streaming: true,
+                        ..
+                    }
+                )
+        });
+        let read = ReadMark {
+            to_ms: unfinished.map_or_else(now_ms, |item| item.at_ms - 1),
+            after: Vec::new(),
+        };
+        let id = self.id.clone();
+        let saved = self
+            .core
+            .commit(move |db, out| {
+                if let Some(change) = threads::add_read(db, &id, read)? {
+                    change.announce(out);
+                }
+                Ok(())
+            })
+            .await;
+        if let Err(err) = saved {
+            tracing::error!(thread = %self.id.0, "keeping what was read of the chat failed: {err:#}");
         }
     }
 

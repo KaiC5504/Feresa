@@ -265,6 +265,12 @@ pub const MIGRATIONS: &[&str] = &[
     "
     ALTER TABLE terminals ADD COLUMN host TEXT;
     ",
+    // 19: how far the owner has read each chat, which starts at all of it
+    "
+    ALTER TABLE threads ADD COLUMN read_ms INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE threads ADD COLUMN read_after TEXT NOT NULL DEFAULT '[]';
+    UPDATE threads SET read_ms = CAST(strftime('%s', 'now') AS INTEGER) * 1000;
+    ",
 ];
 
 /// Brings the database up to the latest schema; returns how many migrations ran.
@@ -296,7 +302,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_older_database_moves_up_with_every_session_here() {
-        for schema in [9, 11, 12, 13, 16] {
+        for schema in [9, 11, 12, 13, 16, 18] {
             moves_up_from(schema).await;
         }
     }
@@ -344,6 +350,8 @@ mod tests {
                 }
                 assert!(!sessions::runs_here(db, &SessionId("gone".into()))?);
                 assert_eq!(threads::under_way(db)?, [ThreadId("t".into())]);
+                let read = threads::get(db, &ThreadId("t".into()))?.and_then(|t| t.read);
+                assert!(read.is_some_and(|read| read.to_ms > 1_700_000_000_000));
                 assert_eq!(drafts::list(db, &sessions[0].project_id)?.len(), 1);
                 Ok(())
             })

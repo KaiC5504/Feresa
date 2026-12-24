@@ -1208,6 +1208,7 @@ mod tests {
                 unread: false,
                 agent_session_id: None,
                 background_agents: 0,
+                read: None,
                 created_ms: 0,
                 updated_ms: 0,
             })

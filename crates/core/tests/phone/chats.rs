@@ -155,6 +155,9 @@ async fn opening_a_chat_marks_it_read() {
     );
     assert!(said, "{:?}", page.rows);
     lab.window.event::<OnThreadChanged>(is_unread(false)).await;
+    let begun = thread.read.clone().unwrap().to_ms;
+    let read = |changed: &Thread| changed.read.as_ref().is_some_and(|read| read.to_ms > begun);
+    lab.window.event::<OnThreadChanged>(read).await;
     link.home_until(&mut home, |home| home[0].group == Group::Quiet)
         .await;
 

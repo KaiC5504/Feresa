@@ -15,6 +15,7 @@ import { isSite, namedPage, openLink } from "./chat/links";
 import { LinksContext, LocalPagesContext, type OpenUrl } from "./chat/linksContext";
 import { keepLimits } from "./chat/Meters";
 import { latestMeta } from "./chat/metaCache";
+import { PresenceContext } from "./chat/news";
 import { shownPath } from "./chat/paths";
 import type { ThreadStore } from "./chat/threadStore";
 import { ConnectionContext, useConnection } from "./client/connection";
@@ -1064,6 +1065,7 @@ export function App(props: {
         <DraftsContext.Provider value={draftsEnv}>
         <MovesContext.Provider value={movesEnv}>
         <DeviceTasksContext.Provider value={deviceTasks}>
+        <PresenceContext.Provider value={state.isReading}>
         <Island>
           <div class="app-top" data-drag-region>
             <ToggleSlot side="start" open={sidebarHidden()} moving={sidebarMotion.moving()}>
@@ -1428,6 +1430,7 @@ export function App(props: {
             </Show>
           </div>
         </Island>
+        </PresenceContext.Provider>
         </DeviceTasksContext.Provider>
         </MovesContext.Provider>
         </DraftsContext.Provider>

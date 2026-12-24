@@ -137,6 +137,8 @@ pub(crate) enum Command {
         attachments: Vec<FileAttachment>,
         reply: Reply<ThreadSendResult>,
     },
+    /// The owner has seen everything said until now.
+    ReadSoFar,
     Prewarm {
         reply: Reply<Empty>,
     },
@@ -254,6 +256,7 @@ impl Command {
             | Command::Unsubscribe { .. }
             | Command::Disconnected { .. }
             | Command::Items { .. }
+            | Command::ReadSoFar
             | Command::Context { .. }
             | Command::DropAgent { .. }
             | Command::ProgramChanged
@@ -295,6 +298,7 @@ impl Command {
             Command::Doing { .. } | Command::Freeze { .. } => {}
             Command::Unsubscribe { .. }
             | Command::Disconnected { .. }
+            | Command::ReadSoFar
             | Command::DropAgent { .. }
             | Command::ProgramChanged => {}
         }

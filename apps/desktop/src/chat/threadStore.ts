@@ -1,4 +1,4 @@
-import { type Accessor, batch, createEffect, createRoot, createSignal, on, type Setter } from "solid-js";
+import { type Accessor, batch, createEffect, createRoot, createSignal, on, onCleanup, type Setter } from "solid-js";
 import type { Connection } from "../client/connection";
 import type { Decision } from "../protocol/Decision";
 import type { FileAttachment } from "../protocol/FileAttachment";
@@ -6,6 +6,7 @@ import type { ForkCheck } from "../protocol/ForkCheck";
 import type { ImageInput } from "../protocol/ImageInput";
 import type { Item } from "../protocol/Item";
 import type { ItemBody } from "../protocol/ItemBody";
+import type { ReadMark } from "../protocol/ReadMark";
 import type { RewindCheck } from "../protocol/RewindCheck";
 import type { Thread } from "../protocol/Thread";
 import type { ThreadEventData } from "../protocol/ThreadEventData";
@@ -30,6 +31,9 @@ export type ThreadStore = {
   status: Accessor<ThreadStatus>;
   meta: Accessor<ThreadMeta>;
   running: Accessor<boolean>;
+  /** How far the owner has read the chat, here or anywhere else; undefined where that is not kept. */
+  read: Accessor<ReadMark | undefined>;
+  markRead(read: ReadMark): void;
   /** The session's folder, which the chat's steps show their paths from. */
   workdir: Accessor<string | undefined>;
   /** Top-level item ids in thread order, without the queued messages; an item's own updates do not change it. */
@@ -130,6 +134,7 @@ export function createThreadStore(
     const [thread, setThread] = createSignal<Thread>();
     const [status, setStatus] = createSignal<ThreadStatus>(initialStatus);
     const [meta, setMeta] = createSignal<ThreadMeta>(state.meta);
+    const [read, setRead] = createSignal<ReadMark>();
     const [ids, setIds] = createSignal<string[]>([], { equals: sameIds });
     const [queued, setQueued] = createSignal<string[]>([], { equals: sameIds });
     const [questions, setQuestions] = createSignal<string[]>([], { equals: sameIds });
@@ -205,6 +210,7 @@ export function createThreadStore(
         listTop();
         listQuestions();
         setThread(snapshot.thread);
+        setRead(snapshot.thread.read);
         setStatus(snapshot.thread.status);
         setMeta(snapshot.meta);
         rememberMeta(threadId, snapshot.meta);
@@ -303,6 +309,12 @@ export function createThreadStore(
       if (data.thread_id === threadId) enqueue(data);
     });
 
+    onCleanup(
+      conn.on("thread.changed", (now) => {
+        if (now.id === threadId && phase() === "ready") setRead(now.read);
+      }),
+    );
+
     createEffect(
       on(conn.state, (now, before) => {
         if (now === "open" && before !== undefined && before !== "open") {
@@ -392,6 +404,9 @@ export function createThreadStore(
       status,
       meta,
       running: () => !["idle", "failed"].includes(status()),
+      read,
+      // One that is lost is shown as new again, and read again then.
+      markRead: (read) => void conn.request("thread.read", { thread_id: threadId, read }).catch(() => {}),
       workdir,
       ids,
       stepsBefore,
