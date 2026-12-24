@@ -17,6 +17,8 @@ export function waitsUntil({ page, title, why }: Holding): string {
       return `Update waits until “${title}” closes`;
     case "typed":
       return `Update waits for what is typed in “${title}”`;
+    case "answers":
+      return `Update waits until “${title}” answers`;
     case "running":
       return `Update waits until ${title} is shut down`;
   }

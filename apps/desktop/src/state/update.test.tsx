@@ -575,6 +575,7 @@ describe("update", () => {
   });
 });
 
+const HANDED_OVER = { scroll: {}, owing: [] };
 const WENT_IN = ["settled", "swap window", "take over"];
 const MINUTE = 60_000;
 const listed = (dialog: ReturnType<typeof within>) => dialog.queryAllByRole("listitem").map((item: HTMLElement) => item.textContent);
@@ -846,36 +847,45 @@ describe("an update with pages open", () => {
       steps.push("saving");
       await new Promise((resolve) => setTimeout(resolve, 1_000));
       steps.push("saved");
-      return {};
+      return HANDED_OVER;
     };
     await vi.advanceTimersByTimeAsync(7_000);
     expect(steps).toEqual(["settled", "saving", "saved", "swap window", "take over"]);
   });
 
-  it("the_update_goes_on_when_the_pages_do_not_settle", async () => {
-    const hangs = await showPages("Chat", windowOnly);
-    hangs.browser.settle = () => new Promise(() => {});
-    await vi.advanceTimersByTimeAsync(5_000);
-    await vi.advanceTimersByTimeAsync(2_900);
-    expect(hangs.steps).toEqual(["settled"]);
-    await vi.advanceTimersByTimeAsync(200);
-    expect(hangs.steps).toEqual(WENT_IN);
-    cleanup();
-    localStorage.clear();
-
-    const fails = await showPages("Chat", windowOnly);
-    fails.browser.settle = async () => {
-      throw new Error("The browser is gone.");
+  it("one_that_would_go_in_by_itself_stays_out_until_the_pages_are_kept", async () => {
+    const { browser, steps, view } = await showPages("Chat", windowOnly);
+    browser.settle = () => new Promise(() => {});
+    await vi.advanceTimersByTimeAsync(MINUTE);
+    expect(steps).toEqual(["settled"]);
+    browser.settle = async () => {
+      throw new Error("The disk is full.");
     };
-    await vi.advanceTimersByTimeAsync(5_000);
-    expect(fails.steps).toEqual(WENT_IN);
-    expect(fails.view.queryByRole("alert")).toBeNull();
+    await vi.advanceTimersByTimeAsync(MINUTE);
+    expect(steps).toEqual(["settled"]);
+    expect(view.queryByRole("alert")).toBeNull();
+    browser.settle = async () => HANDED_OVER;
+    await vi.advanceTimersByTimeAsync(MINUTE);
+    expect(steps).toEqual(WENT_IN);
+  });
+
+  it("a_pressed_one_waits_for_a_page_that_has_not_answered_and_then_goes_in", async () => {
+    const { browser, steps } = await showPages("Chat", seamless);
+    browser.settle = async () => ({ scroll: {}, owing: ["a"] });
+    fireEvent.click(updateBar().getByRole("button", { name: "Update" }));
+    await settle();
+    updateBar().getByText("Update waits until “Page a” answers");
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(steps).toEqual(["settled"]);
+    browser.settle = async () => HANDED_OVER;
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(steps).toEqual(["settled", "swap with core", "handover", "take over"]);
   });
 
   it("what_the_owner_starts_while_the_pages_settle_puts_it_off", async () => {
     const { steps, view, browser, goTo } = await showPages("Chat", windowOnly);
     let answer = () => {};
-    browser.settle = () => new Promise((resolve) => (answer = () => resolve({})));
+    browser.settle = () => new Promise((resolve) => (answer = () => resolve(HANDED_OVER)));
     await vi.advanceTimersByTimeAsync(5_000);
     goTo("Page a");
     answer();
@@ -898,7 +908,7 @@ describe("an update with pages open", () => {
   it("a_press_while_the_pages_settle_puts_it_in_once", async () => {
     const { steps, browser, trayAsks } = await showPages("Chat", windowOnly);
     const answers: (() => void)[] = [];
-    browser.settle = () => new Promise((resolve) => answers.push(() => resolve({})));
+    browser.settle = () => new Promise((resolve) => answers.push(() => resolve(HANDED_OVER)));
     await vi.advanceTimersByTimeAsync(5_000);
     trayAsks();
     await settle();
@@ -920,7 +930,7 @@ describe("an update with pages open", () => {
 
   it("pages_come_back_at_their_scroll", async () => {
     const first = await showPages("Chat", windowOnly);
-    first.browser.settle = async () => ({ a: 1200, b: 40, gone: 7 });
+    first.browser.settle = async () => ({ scroll: { a: 1200, b: 40, gone: 7 }, owing: [] });
     await vi.advanceTimersByTimeAsync(5_000);
     expect(first.steps).toEqual(WENT_IN);
     cleanup();
@@ -947,11 +957,10 @@ describe("an update with pages open", () => {
     expect(takeHandover()).toBeUndefined();
   });
 
-  it("a_position_is_kept_when_the_pages_do_not_answer_and_dropped_when_the_page_goes_elsewhere", async () => {
+  it("a_position_is_kept_for_a_page_that_is_not_open_and_dropped_when_the_page_goes_elsewhere", async () => {
     localStorage.setItem("feresa.handover", JSON.stringify({ scroll: { a: 1200, b: 40 }, at: Date.now() }));
     const { steps, browser } = await showPages("Chat", windowOnly);
     browser.emit.state(pageState("b", { url: "https://b.test/next" }));
-    browser.settle = () => new Promise(() => {});
     await vi.advanceTimersByTimeAsync(8_500);
     expect(steps).toEqual(WENT_IN);
     expect(JSON.parse(localStorage.getItem("feresa.handover")!).scroll).toEqual({ a: 1200 });
@@ -973,7 +982,7 @@ describe("an update with pages open", () => {
   it("one_that_comes_while_the_pages_settle_is_asked_about_too", async () => {
     const { steps, view, browser, stage } = await showPages("Chat", seamless);
     let answer = () => {};
-    browser.settle = () => new Promise((resolve) => (answer = () => resolve({})));
+    browser.settle = () => new Promise((resolve) => (answer = () => resolve(HANDED_OVER)));
     fireEvent.click(updateBar().getByRole("button", { name: "Update" }));
     await settle();
     stage({ ...withCore, built_ms: 2 });
@@ -1049,7 +1058,7 @@ describe("an update with pages open", () => {
   it("a_terminal_opened_while_the_pages_settle_puts_a_restart_off", async () => {
     const { steps, view, conn, browser } = await leftUntilQuiet("Chat");
     let answer = () => {};
-    browser.settle = () => new Promise((resolve) => (answer = () => resolve({})));
+    browser.settle = () => new Promise((resolve) => (answer = () => resolve(HANDED_OVER)));
     await vi.advanceTimersByTimeAsync(2_000);
     const terminal = await conn.request("terminal.create", { session_id: "s2" });
     answer();

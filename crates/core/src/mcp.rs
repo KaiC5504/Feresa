@@ -69,9 +69,9 @@ const MOVE_LINE: &str = "- Moving this session to another device";
 const BATCH_SHOWN: &str = "Shown to the owner as a card in this chat. They can untick issues and start one session and worktree for the rest, or a session each. Nothing has started yet.";
 const NO_ANSWER: &str = "Feresa did not answer in time.";
 const MOVE_ACCEPTED: &str = "The move starts when this turn ends. End your turn now.";
-/// The core finishes what it was asked, also once nobody waits for the answer any more.
 const NOT_RUNNING: &str = "Feresa is not running. Open Feresa and try again.";
 const LOOK_AGAIN: Duration = Duration::from_millis(200);
+/// The core finishes what it was asked, also once nobody waits for the answer any more.
 const MOVE_UNANSWERED: &str = "Feresa has no answer yet, and the move may still start. If it does, the card in this chat shows it. Do not call move_session again for this move: tell the owner to look at the card, and end your turn now.";
 /// Answered when a client's `initialize` names no version of its own.
 const LATEST_VERSION: &str = "2025-06-18";
@@ -227,12 +227,14 @@ impl Server {
         M::Params: Clone,
     {
         let since = Instant::now();
+        // The core itself waits as long for the window before it asks.
+        let patience = self.patience + COMES_BACK_WITHIN;
         loop {
-            match self.call::<M>(params.clone()) {
-                Err(why) if why == NOT_RUNNING && since.elapsed() < COMES_BACK_WITHIN => {
+            match self.answer_in_time::<M>(params.clone(), patience) {
+                Some(Err(why)) if why == NOT_RUNNING && since.elapsed() < COMES_BACK_WITHIN => {
                     std::thread::sleep(LOOK_AGAIN);
                 }
-                answer => return answer,
+                answer => return answer.unwrap_or_else(|| Err(NO_ANSWER.into())),
             }
         }
     }

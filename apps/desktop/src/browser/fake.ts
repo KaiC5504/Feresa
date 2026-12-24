@@ -170,7 +170,7 @@ export function createFakeBrowser(files: Record<string, string> = {}): FakeBrows
     },
     async settle() {
       calls.push(["settle"]);
-      return {};
+      return { scroll: {}, owing: [] };
     },
     async address(...args) {
       calls.push(["address", ...args]);

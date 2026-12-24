@@ -13,8 +13,14 @@ export function carry<T>(name: string, give: () => T): T | undefined {
   return found as T | undefined;
 }
 
-export function leaveCarried() {
-  place.feresaCarried = Object.fromEntries([...gives].map(([name, give]) => [name, give()]));
+/** Gives what leaves the same once more: an interface that fails has taken its part already. */
+export function leaveCarried(): () => void {
+  const all = [...gives].map(([name, give]) => [name, give()] as const);
+  const leave = () => {
+    place.feresaCarried = Object.fromEntries(all);
+  };
+  leave();
+  return leave;
 }
 
 export function dropCarried() {

@@ -2,7 +2,7 @@ import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { app, type Input, session, type Session, type WebContents, webContents, type WebPreferences } from "electron";
-import type { Area, PageAction, PageState, Rect } from "../src/browser/shell";
+import type { Area, PageAction, PageState, Rect, Settled } from "../src/browser/shell";
 import type { Cdp } from "./cdp";
 import { Downloads } from "./downloads";
 import { native } from "./native";
@@ -484,18 +484,23 @@ export class Pages {
     this.shell.emit("feresa://browser/closed", page.id);
   }
 
-  /** Keeps what the pages hold for the window an update starts, and gives how far down each is. */
-  private async settle(tabs: string[]): Promise<Record<string, number>> {
+  /** Keeps what the pages hold for the window an update starts, and gives how far down each is and which did not answer. */
+  private async settle(tabs: string[]): Promise<Settled> {
     this.saveZooms();
     const pages = [...this.pages.values()].filter((page) => page.alive);
     const kept = new Map<string, Kept>();
+    const owing = new Set(pages);
     const keep = async (page: OpenPage) => {
-      const [held] = await Promise.all([page.carries(), page.look()]);
+      const looks = page.look();
+      const held = await page.carries();
       if (held !== undefined) kept.set(page.id, held);
+      owing.delete(page);
+      await looks;
     };
     await Promise.race([Promise.allSettled(pages.map(keep)), sleep(SETTLES_WITHIN)]);
-    this.carried.save(kept, tabs);
-    return Object.fromEntries(pages.filter((page) => page.alive).map((page) => [page.id, page.scroll]));
+    this.carried.keep(kept, tabs);
+    const scroll = Object.fromEntries(pages.filter((page) => page.alive).map((page) => [page.id, page.scroll]));
+    return { scroll, owing: [...owing].filter((page) => page.alive).map(({ id }) => id) };
   }
 
   private readonly own: Commands = {

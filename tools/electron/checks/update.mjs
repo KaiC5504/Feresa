@@ -44,7 +44,7 @@ const windowOf = ({ dataDir }, name) =>
 export default async function update(says) {
   const layout = scratchLayout("feresa-electron-update-");
   const { install, dataDir, updateDir, started } = layout;
-  const names = ["before", "first", "second", "broken"];
+  const names = ["before", "first", "second", "broken", "third"];
   const builds = Object.fromEntries(names.map((name) => [name, { name, folder: name === "before" ? packed : join(target, `update-${name}`) }]));
   let browser;
   try {
@@ -126,7 +126,7 @@ export default async function update(says) {
     leave(browser);
     since = Date.now();
     // It ends at once, as it is given no folder of a helper's.
-    stage(layout, builds.second, exes.second, true, join(release, "feresa-fake-claude.exe"));
+    stage(layout, builds.third, exes.third, true, join(release, "feresa-fake-claude.exe"));
     ({ browser, page } = await electronPage(layout, back.created - 1));
     since = await clickUpdate(page);
     await until("the window with a core that does not start", 60_000, async () => !running(back.pid));

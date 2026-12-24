@@ -51,6 +51,11 @@ export class OpenPage implements Page {
   scrollDown: number | undefined;
   /** What the owner had put into its fields in the window before this one. */
   private fields: Field[] | undefined;
+  /** Whose they are: no other site may see them. */
+  private fieldsOf: string | undefined;
+  private isFilling = false;
+  /** Since when it owes what it holds to an update. */
+  private owesSince: number | undefined;
   private filled: (() => void) | undefined;
   /** Its history comes back, and the document may be one that can only be sent for again. */
   private comesBack: string | undefined;
@@ -151,6 +156,7 @@ export class OpenPage implements Page {
   async comeBack({ entries, index, fields, session }: Kept, url: string) {
     this.wentLast = () => this.load(url);
     this.fields = fields.length === 0 ? undefined : fields;
+    this.fieldsOf = new URL(url).origin;
     this.comesBack = url;
     if (session !== undefined) this.filled = await fillSession(this.cdp, session).catch(() => undefined);
     await this.contents.navigationHistory.restore({ entries, index }).catch(() => {});
@@ -166,13 +172,16 @@ export class OpenPage implements Page {
     return true;
   }
 
-  /** Nothing for a page that holds nothing another window could go on from. */
+  /** Nothing for a page that holds nothing another window could go on from. Until it answers it holds up the update, unless it hangs. */
   async carries(): Promise<Kept | undefined> {
     if (!this.alive || this.isBlank) return undefined;
+    const hangs = this.owesSince !== undefined && Date.now() - this.owesSince > HANGS_AFTER;
+    this.owesSince ??= Date.now();
     // A sleeping page would not answer.
     if (this.asleep) this.wake();
-    const held = this.gone ? undefined : await fieldsOf(this.cdp).catch(() => undefined);
+    const held = this.gone || hangs ? undefined : await fieldsOf(this.cdp).catch(() => undefined);
     if (!this.alive) return undefined;
+    if (!hangs) this.owesSince = undefined;
     const { navigationHistory: history } = this.contents;
     // Words on their way into their fields are not all there yet.
     const fields = this.fields ?? held?.fields ?? [];
@@ -181,11 +190,17 @@ export class OpenPage implements Page {
 
   private async fill() {
     const { fields } = this;
-    if (fields === undefined) return;
-    const missing = await fillFields(this.cdp, fields).catch(() => undefined);
-    if (this.fields !== fields) return;
+    if (fields === undefined || this.isFilling) return;
+    let missing: Field[] | undefined = fields;
+    if (new URL(this.shown).origin === this.fieldsOf) {
+      this.isFilling = true;
+      missing = await fillFields(this.cdp, fields).catch(() => undefined);
+      this.isFilling = false;
+      // The page went on to another document meanwhile, which is asked once it has loaded.
+      if (missing === undefined) return;
+    }
     this.fields = undefined;
-    const words = (missing ?? []).flatMap(({ value }) => (value ? [value] : []));
+    const words = missing.flatMap(({ value }) => (value ? [value] : []));
     if (words.length > 0) this.hears.lost(this, words);
   }
 

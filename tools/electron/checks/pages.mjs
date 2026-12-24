@@ -299,7 +299,7 @@ export default async function check(says) {
       is("who has the keyboard", await page.evaluate(() => document.activeElement.getAttribute("aria-label")), "Address");
       await call("browser_open", { id: (await state("/grabs")).id, address: home, scroll: 900 });
       await when("where it was", () => inPage(main, home, "scrollY === 900"));
-      await when("its place", async () => Object.values(await call("browser_settle")).includes(900));
+      await when("its place", async () => Object.values((await call("browser_settle", { tabs: [] })).scroll).includes(900));
       await main((electron, home) => pageAt(home).forcefullyCrashRenderer(), home);
       await when("the word that it stopped", async () => (await state(home)).gone);
       await call("browser_act", { id: (await state(home)).id, action: "reload" });

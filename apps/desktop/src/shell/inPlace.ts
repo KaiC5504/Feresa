@@ -47,7 +47,7 @@ async function coverWith(src: string | undefined): Promise<() => void> {
   cover.src = src;
   cover.alt = "";
   cover.style.cssText = "position:fixed;inset:0;z-index:2;width:100vw;height:100vh";
-  await cover.decode();
+  if (!(await cover.decode().then(() => true, () => false))) return () => {};
   // Nothing in it lies over the picture then.
   root.style.isolation = "isolate";
   document.body.append(cover);
@@ -60,19 +60,21 @@ async function coverWith(src: string | undefined): Promise<() => void> {
 
 const sheets = () => [...document.head.querySelectorAll<HTMLLinkElement>('link[rel="stylesheet"]')];
 
-/** The new interface's script, with its styles in place. */
-async function loadNext(): Promise<string> {
+/** The new interface's script, and which styles it needs, now in place. */
+async function loadNext(): Promise<{ script: string; needs: Set<string> }> {
   const answer = await fetch("/", { cache: "no-store" });
   if (!answer.ok) throw new Error("The new interface is not there.");
   const next = new DOMParser().parseFromString(await answer.text(), "text/html");
   const script = next.querySelector<HTMLScriptElement>('script[type="module"][src]')?.getAttribute("src");
   if (!script) throw new Error("The new interface has no script.");
   const known = new Set(sheets().map((sheet) => sheet.href));
+  const needs = new Set<string>();
   await Promise.all(
     [...next.querySelectorAll('link[rel="stylesheet"]')].map((of) => {
       const sheet = document.createElement("link");
       sheet.rel = "stylesheet";
       sheet.href = of.getAttribute("href")!;
+      needs.add(sheet.href);
       if (known.has(sheet.href)) return undefined;
       return new Promise<void>((resolve, reject) => {
         sheet.onload = () => resolve();
@@ -81,7 +83,7 @@ async function loadNext(): Promise<string> {
       });
     }),
   );
-  return new URL(script, document.baseURI).href;
+  return { script: new URL(script, document.baseURI).href, needs };
 }
 
 /** Puts the cursor back where the owner was typing a message. */
@@ -102,7 +104,8 @@ function keepCursor(): () => void {
  * this one and would end with it. `handOver` comes last before this one goes, and calls it all off by throwing.
  */
 export async function swapInterface(window: Swapping, handOver: () => Promise<void>) {
-  const uncover = await coverWith(await window.picture());
+  // Without a picture the change is seen, which is no reason to stop it.
+  const uncover = await coverWith(await window.picture().catch(() => undefined));
   try {
     await window.hold();
     await handOver();
@@ -116,16 +119,17 @@ export async function swapInterface(window: Swapping, handOver: () => Promise<vo
   const script = document.querySelector<HTMLScriptElement>('script[type="module"][src]');
   const own = script?.src;
   const putCursor = keepCursor();
-  leaveCarried();
-  place.end?.();
+  let leaveAgain = () => {};
   place.swaps = true;
   try {
+    leaveAgain = leaveCarried();
+    place.end?.();
     await window.takeIn();
-    const next = await loadNext();
+    const { script: next, needs } = await loadNext();
     if (next !== own) {
       await import(/* @vite-ignore */ next);
       if (place.start === before) throw new Error("The new interface did not start.");
-      for (const sheet of styles) if (sheet.isConnected) sheet.remove();
+      for (const sheet of styles) if (!needs.has(sheet.href)) sheet.remove();
       if (script !== null) script.src = next;
     }
     const shown = new Promise<void>((resolve) => {
@@ -142,8 +146,12 @@ export async function swapInterface(window: Swapping, handOver: () => Promise<vo
     for (const sheet of sheets()) if (!styles.includes(sheet)) sheet.remove();
     document.head.append(...styles);
     place.start = before;
-    place.end = await before();
-    await window.listens();
+    leaveAgain();
+    try {
+      place.end = await before();
+    } finally {
+      await window.listens();
+    }
   } finally {
     delete place.swaps;
     delete place.shows;

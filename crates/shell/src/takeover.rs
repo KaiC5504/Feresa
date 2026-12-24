@@ -338,9 +338,9 @@ mod tests {
         assert_eq!(shown(true, false, false), Shown::Behind);
     }
 
-    fn cmd(does: &str) -> Started {
-        let args = ["/c".into(), does.into()];
-        quiet::start(Path::new(r"C:\Windows\System32\cmd.exe"), &args, 0).unwrap()
+    fn pings(times: &str) -> Started {
+        let args = ["-n", times, "127.0.0.1"].map(Into::into);
+        quiet::start(Path::new(r"C:\Windows\System32\ping.exe"), &args, 0).unwrap()
     }
 
     #[test]
@@ -353,7 +353,7 @@ mod tests {
         let ready = unsafe { OwnedHandle::from_raw_handle(raw) };
         let waiting = Handoff {
             ready: ReadyEvent(ready),
-            child: cmd("ping -n 3 127.0.0.1 >nul"),
+            child: pings("60"),
         };
         assert!(matches!(
             waiting.wait(Duration::from_millis(50)),
@@ -370,7 +370,7 @@ mod tests {
         let raw = unsafe { CreateEventW(std::ptr::null(), 1, 0, name.as_ptr()) };
         let gone = Handoff {
             ready: unsafe { ReadyEvent(OwnedHandle::from_raw_handle(raw)) },
-            child: cmd("exit 0"),
+            child: pings("1"),
         };
         assert!(matches!(
             gone.wait(Duration::from_secs(10)),

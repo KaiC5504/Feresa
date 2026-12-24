@@ -25,13 +25,19 @@ async function site() {
   return { address: `http://127.0.0.1:${port}/`, close: () => (server.closeAllConnections(), server.close()) };
 }
 
-/** The packed window with an interface of its own: `line` runs in it first. */
-function another(name, line) {
+/** The packed window with an interface of its own: `line` runs in it first. With `newStyles` its stylesheet is another file. */
+function another(name, line, newStyles = false) {
   const folder = join(target, `interface-${name}`);
   rmSync(folder, { recursive: true, force: true });
   cpSync(packed, folder, { recursive: true });
   const page = join(folder, "resources", "app", "page");
   const [, script] = readFileSync(join(page, "index.html"), "utf8").match(/<script type="module"[^>]* src="\/assets\/([^"]+)"/);
+  if (newStyles) {
+    const html = readFileSync(join(page, "index.html"), "utf8");
+    const [, sheet] = html.match(/<link rel="stylesheet"[^>]* href="\/assets\/([^"]+)"/);
+    renameSync(join(page, "assets", sheet), join(page, "assets", `styles-${name}.css`));
+    writeFileSync(join(page, "index.html"), html.replaceAll(sheet, `styles-${name}.css`));
+  }
   const own = `index-${name}.js`;
   for (const file of [join(page, "index.html"), ...readdirSync(join(page, "assets")).map((one) => join(page, "assets", one))])
     if (/\.(js|html)$/.test(file)) writeFileSync(file, readFileSync(file, "utf8").replaceAll(script, own));
@@ -55,11 +61,13 @@ export default async function check(says) {
       const [, app_version, protocol, schema, least, most] = ps(`& '${join(release, CORE)}' --version`).match(
         /^feresa-core (\S+) \(protocol (\d+), schema (\d+), helper-protocol (\d+)-(\d+)\)/,
       );
-      const stage = ({ name, folder }, newCore = false) => {
+      const stage = ({ name, folder }, newCore = false, brokenCore = false) => {
         placeWindow(folder, name, dataDir);
         mkdirSync(updateDir, { recursive: true });
         writeFileSync(join(updateDir, DESKTOP), name);
         for (const file of [CORE, HELPER]) copyFileSync(join(install, file), join(updateDir, file));
+        // It ends at once, as it is given no folder of a helper's.
+        if (brokenCore) copyFileSync(join(release, "feresa-fake-claude.exe"), join(updateDir, CORE));
         if (newCore) appendFileSync(join(updateDir, CORE), "another");
         const manifest = {
           app_version,
@@ -94,7 +102,11 @@ export default async function check(says) {
       });
       if (before.typed !== "half a name" || !before.plays) fail(`the page did not start as it should: ${JSON.stringify(before)}`);
 
+      const look = () => page.evaluate(() => ({ sheets: document.styleSheets.length, as: getComputedStyle(document.querySelector(".sidebar-top")).display, from: [...document.styleSheets].map(({ href }) => href).join(" ") }));
+      const looked = await look();
       const isSame = async () => {
+        const looks = await look();
+        if (looks.sheets !== looked.sheets || looks.as !== looked.as) fail(`the interface has other styles: ${JSON.stringify([looked, looks])}`);
         const now = await own();
         for (const what of ["born", "typed", "plays", "down"]) if (now[what] !== before[what]) fail(`the page's ${what} went from ${before[what]} to ${now[what]}`);
         if (now.at <= before.at) fail("the video stood still");
@@ -144,10 +156,11 @@ export default async function check(says) {
       const popup = () => inPage(main, "/sign-in", "({ born, typed: password.value })");
       const signing = await popup();
       const core = coreFile(app.layout).pid;
-      stage(another("two", `globalThis.interfaceIs = "two";`), true);
+      stage(another("two", `globalThis.interfaceIs = "two";`, true), true);
       await page.getByRole("status").getByText("Update ready").waitFor({ timeout: 20_000 });
       await page.getByRole("status").getByRole("button", { name: "Update" }).click();
       await swapsTo("two");
+      if (!(await look()).from.endsWith("/styles-two.css")) fail("the new interface has the styles of the one before");
       if (JSON.stringify(await popup()) !== JSON.stringify(signing)) fail("the sign-in window was not left as it was");
       await inPage(main, "/sign-in", "opener.postMessage('signed in', '*')");
       if ((await inPage(main, web.address, "heard.join()")) !== "signed in") fail("the sign-in window lost the page that opened it");
@@ -157,16 +170,34 @@ export default async function check(says) {
       await isSame();
       says("so does one with a new core, and a sign-in window with a password stays, tied to the page that opened it");
 
-      stage(another("three", `throw new Error("It does not start.");`));
-      await page.getByText("Feresa went back to the version before", { exact: false }).waitFor({ timeout: 40_000 });
-      if (!(await page.evaluate(() => globalThis.interfaceIs === "two"))) fail("another interface is there");
-      await isSame();
-      await page.getByRole("tab", { name: "Home", selected: true }).waitFor();
-      if (readFileSync(join(install, DESKTOP), "utf8") !== "two") fail("the program from before is not back in place");
+      const broken = {
+        three: 'throw new Error("It does not start.");',
+        five: 'globalThis.feresaCarried = new Proxy({}, { get: () => { throw new Error("It breaks as it draws."); } });',
+      };
+      for (const [name, line] of Object.entries(broken)) {
+        stage(another(name, line, true));
+        await page.getByText("Feresa went back to the version before", { exact: false }).waitFor({ timeout: 40_000 });
+        if (!(await page.evaluate(() => globalThis.interfaceIs === "two"))) fail("another interface is there");
+        await isSame();
+        await page.getByRole("tab", { name: "Home", selected: true }).waitFor();
+        if (readFileSync(join(install, DESKTOP), "utf8") !== "two") fail("the program from before is not back in place");
+        await page.getByRole("button", { name: "Dismiss" }).first().click();
+      }
       says("an interface that does not start gives its place back to the one before, with every page as it is");
+
+      stage(another("four", `globalThis.interfaceIs = "four";`), true, true);
+      await page.getByRole("status").getByText("Update ready").waitFor({ timeout: 90_000 });
+      await page.getByRole("status").getByRole("button", { name: "Update" }).click();
+      await page.getByText("Feresa went back to the version before", { exact: false }).waitFor({ timeout: 60_000 });
+      await isSame();
+      await page.locator(".app-notices .banner").filter({ hasText: "onnect" }).waitFor({ state: "detached", timeout: 30_000 });
+      await app.page.getByRole("tab").first().click();
+      await app.say("say still here");
+      await page.locator(".chat-row").filter({ hasText: "still here" }).last().waitFor({ timeout: 20_000 });
+      says("a core that does not start gives its place back too, and the chat goes on");
     });
   } finally {
     web.close();
-    for (const name of ["one", "two", "three"]) rmSync(join(target, `interface-${name}`), { recursive: true, force: true });
+    for (const name of ["one", "two", "three", "four", "five"]) rmSync(join(target, `interface-${name}`), { recursive: true, force: true });
   }
 }

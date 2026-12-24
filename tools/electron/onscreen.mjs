@@ -45,7 +45,9 @@ public static class Looks {
       long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
       if (top == IntPtr.Zero) { all.Add(now + "|0|0|0|"); Thread.Sleep(5); continue; }
       using (var whole = new Bitmap(at.Right - at.Left, at.Bottom - at.Top)) {
-        using (var g = Graphics.FromImage(whole)) { IntPtr to = g.GetHdc(); PrintWindow(top, to, 2); g.ReleaseHdc(to); }
+        bool isTaken; using (var g = Graphics.FromImage(whole)) { IntPtr to = g.GetHdc(); isTaken = PrintWindow(top, to, 2); g.ReleaseHdc(to); }
+        // One that closed under the picture leaves it black, and what stood behind it is looked at next.
+        if (!isTaken || !IsWindowVisible(top)) continue;
         using (var small = new Bitmap(400, 250)) {
           using (var g = Graphics.FromImage(small)) { g.InterpolationMode = InterpolationMode.NearestNeighbor; g.DrawImage(whole, 0, 0, 400, 250); }
           using (var bytes = new MemoryStream()) { small.Save(bytes, ImageFormat.Png); all.Add(now + "|" + top + "|" + whole.Width + "|" + whole.Height + "|" + Convert.ToBase64String(bytes.ToArray())); }

@@ -5,7 +5,7 @@ import type { Cdp } from "../cdp";
 import { inPage } from "./watch";
 
 /** What the owner put into a field of a page: text, a tick, or the ones picked of a list. */
-export type Field = { path: string; value?: string; checked?: boolean; picked?: string[] };
+export type Field = { path: [selector: string, at: number][]; value?: string; checked?: boolean; picked?: string[] };
 
 export type Kept = {
   /** As the interface knows the address. */
@@ -47,17 +47,25 @@ export class Carried {
     return kept;
   }
 
-  /** `open`: what the pages that are open now hold, beside those that have not been shown yet, of the tabs that are there. */
-  save(open: Iterable<[string, Kept]> = [], tabs?: string[]) {
-    const kept = [...this.all, ...open].filter(([id]) => tabs === undefined || tabs.includes(id));
+  /** Only those that have not been shown yet. */
+  save() {
     try {
-      if (kept.length === 0) return rmSync(this.file, { force: true });
-      mkdirSync(dirname(this.file), { recursive: true });
-      writeFileSync(`${this.file}.new`, safeStorage.encryptString(JSON.stringify(kept)));
-      renameSync(`${this.file}.new`, this.file);
+      this.write([...this.all]);
     } catch (error) {
       console.error(`what the pages held could not be saved: ${(error as Error).message}`);
     }
+  }
+
+  /** With what the pages that are open now hold, of the tabs that are there. Throws when it cannot be written. */
+  keep(open: Iterable<[string, Kept]>, tabs: string[]) {
+    this.write([...new Map([...this.all, ...open])].filter(([id]) => tabs.includes(id)));
+  }
+
+  private write(kept: [string, Kept][]) {
+    if (kept.length === 0) return rmSync(this.file, { force: true });
+    mkdirSync(dirname(this.file), { recursive: true });
+    writeFileSync(`${this.file}.new`, safeStorage.encryptString(JSON.stringify(kept)));
+    renameSync(`${this.file}.new`, this.file);
   }
 }
 
@@ -94,9 +102,14 @@ export const fillFields = (cdp: Cdp, fields: Field[]) =>
       addEventListener("input", (event) => event.isTrusted && own.add(event.composedPath()[0]), true);
       const isAlike = (field, { value, checked, picked }) =>
         checked !== undefined ? field.checked === checked : picked !== undefined ? [...field.options].every((one) => one.selected === picked.includes(one.value)) : field.value === value;
+      const find = (path) =>
+        path.reduce((root, [selector, at], i) => {
+          const found = root?.querySelectorAll(selector)[at];
+          return i < path.length - 1 ? found?.shadowRoot : found;
+        }, document);
       const isThere = (one) => {
-        const field = document.querySelector(one.path);
-        if (field === null || !("value" in field)) return false;
+        const field = find(one.path);
+        if (!field || !("value" in field)) return false;
         if (own.has(field)) return true;
         const isPick = one.value === undefined || !(field instanceof HTMLTextAreaElement || field instanceof HTMLInputElement);
         const of = isPick ? feresa?.chosen : feresa?.typed;

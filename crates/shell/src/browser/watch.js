@@ -3,18 +3,24 @@
     const typed = new Set();
     const chosen = new Set();
     const were = new WeakMap();
+    const secret = new WeakSet();
     const picks = ["checkbox", "radio", "range", "color", "date", "datetime-local", "month", "time", "week"];
     const other = ["button", "file", "hidden", "image", "reset", "submit"];
     const isText = (at) => at.isContentEditable || at instanceof HTMLTextAreaElement || (at instanceof HTMLInputElement && !other.includes(at.type) && !picks.slice(0, 4).includes(at.type));
     const textOf = (field) => field.value ?? field.textContent;
+    // A site may show a password as plain text later on.
+    const learn = (at) => at.type === "password" && secret.add(at);
     // A framework may keep a field's default the same as its value, so only what stood there first tells what was typed.
     addEventListener("focusin", (event) => {
       const at = event.composedPath()[0];
-      if (at instanceof HTMLElement && isText(at) && !were.has(at)) were.set(at, textOf(at));
+      if (!(at instanceof HTMLElement) || !isText(at)) return;
+      learn(at);
+      if (!were.has(at)) were.set(at, textOf(at));
     }, true);
     addEventListener("input", (event) => {
       const at = event.composedPath()[0];
       if (!event.isTrusted || !(at instanceof HTMLElement)) return;
+      learn(at);
       if (isText(at)) typed.add(at);
       else if (at instanceof HTMLSelectElement || picks.includes(at.type)) chosen.add(at);
     }, true);
@@ -24,7 +30,7 @@
         chosen.delete(field);
       }
     }, true);
-    const keys = { typed, chosen, were, textOf, took: false };
+    const keys = { typed, chosen, were, secret, textOf, took: false };
     // Only once the page has had the key is it known whether it took it.
     addEventListener("keydown", (event) => {
       keys.took = false;
@@ -33,37 +39,34 @@
     return keys;
   })());
   const holds = (field) => field.isConnected && watch.textOf(field) !== (watch.were.get(field) ?? field.defaultValue ?? "");
-  /** A secret is not written down, and the rest is found again only in the page's own document. */
+  /** A secret is not written down, and what is in a frame or an editor cannot be filled in again. */
   const stays = (field) =>
     window !== top ||
-    field.getRootNode() !== document ||
     field.isContentEditable ||
+    watch.secret.has(field) ||
     field.type === "password" ||
     /password|one-time-code|(^|\s)cc-/.test(field.autocomplete);
   const allHeld = () => [...watch.typed].filter(holds);
+  const allChosen = () => [...watch.chosen].filter((field) => field.isConnected);
   watch.fields = () => {
-    const only = (selector) => (document.querySelectorAll(selector).length === 1 ? selector : undefined);
+    /** For each shadow root on the way a selector, and which of those that match. */
     const pathOf = (field) => {
-      if (field === document.documentElement) return "html";
+      const root = field.getRootNode();
       const name = field.localName;
-      const known = (field.id && only(`#${CSS.escape(field.id)}`)) || (field.name && only(`${name}[name="${CSS.escape(field.name)}"]`));
-      if (known) return known;
-      const alike = [...field.parentElement.children].filter((one) => one.localName === name);
-      return `${pathOf(field.parentElement)} > ${name}:nth-of-type(${alike.indexOf(field) + 1})`;
+      const selector = field.id ? `#${CSS.escape(field.id)}` : field.name ? `${name}[name="${CSS.escape(field.name)}"]` : name;
+      const step = [selector, [...root.querySelectorAll(selector)].indexOf(field)];
+      return root instanceof ShadowRoot ? [...pathOf(root.host), step] : [step];
     };
-    const chosen = [...watch.chosen].filter((field) => field.isConnected);
-    return [
-      ...allHeld().map((field) => ({ path: pathOf(field), value: field.value })),
-      ...chosen.map((field) => ({
-        path: pathOf(field),
-        ...(field.type === "checkbox" || field.type === "radio" ? { checked: field.checked } : field.multiple ? { picked: [...field.selectedOptions].map((one) => one.value) } : { value: field.value }),
-      })),
-    ].filter(({ path }) => !stays(document.querySelector(path)));
+    const stateOf = (field) => {
+      if (field.type === "checkbox" || field.type === "radio") return { checked: field.checked };
+      return field.multiple && field.options ? { picked: [...field.selectedOptions].map((one) => one.value) } : { value: field.value };
+    };
+    return [...allHeld(), ...allChosen()].filter((field) => !stays(field)).map((field) => ({ path: pathOf(field), ...stateOf(field) }));
   };
   const held = allHeld();
   return {
     typed: held.length > 0,
-    stuck: held.some(stays),
+    stuck: held.some(stays) || allChosen().some(stays),
     playing: [...document.querySelectorAll("video")].some((video) => !video.paused && !video.ended),
     scroll: scrollY,
     took: watch.took,

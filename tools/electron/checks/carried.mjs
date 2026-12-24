@@ -1,5 +1,6 @@
 // An update that replaces the window hands its web pages over: what was typed, Back and Forward, the tab's own storage and
-// the place on the page. What cannot be handed over keeps a pressed Update waiting, which goes in once that is over.
+// the place on the page. What cannot be handed over keeps a pressed Update waiting, which goes in once that is over. A page
+// that hangs holds it up only for a moment.
 
 import { appendFileSync, copyFileSync, cpSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
@@ -8,8 +9,8 @@ import { cleanUp, clickUpdate, CORE, coreFile, DESKTOP, freePort, HELPER, helper
 import { App, electronPage, fail, launcher, packed, release, target } from "../app.mjs";
 import { placeWindow } from "../place.mjs";
 
-const FORM = `<!doctype html><title>Form</title><style>body{height:5000px}</style><form><input id=name><input type=checkbox id=tick><select name=pick><option>a<option>b</select><input type=password id=secret></form><div id=late></div>
-<script>sessionStorage.setItem("seen", (sessionStorage.getItem("seen") ?? "") + "x"); setTimeout(() => { late.innerHTML = "<div><textarea></textarea></div>"; }, 700);</script>`;
+const FORM = `<!doctype html><title>Form</title><style>body{height:5000px}</style><form><input id=name><input type=checkbox id=tick><select name=pick><option>a<option>b</select><input type=password id=secret></form><div id=late></div><div id=part></div>
+<script>part.attachShadow({ mode: "open" }).innerHTML = "<input>"; sessionStorage.setItem("seen", (sessionStorage.getItem("seen") ?? "") + "x"); setTimeout(() => { late.innerHTML = "<div><textarea></textarea></div>"; }, 700);</script>`;
 
 async function site() {
   const port = await freePort();
@@ -85,13 +86,21 @@ export default async function carried(says) {
     await type("/form", "#name", "half a name");
     await type("/form", "textarea", "a long\nmessage");
     await click("/form", "#tick");
+    await click("/form", "#part");
+    await run("/form", "part.shadowRoot.querySelector('input').focus()");
+    await send("/form", "Input.insertText", { text: "in a part" });
     await type("/form", "#secret", "hush");
     await run("/form", "scrollTo(0, 900)");
-    const isThere = () => run("/form", `JSON.stringify([document.querySelector("#name").value, document.querySelector("textarea")?.value, document.querySelector("#tick").checked, Math.round(scrollY)])`);
-    const wanted = JSON.stringify(["half a name", "a long\nmessage", true, 900]);
+    const isThere = () => run("/form", `JSON.stringify([document.querySelector("#name").value, document.querySelector("textarea")?.value, document.querySelector("#tick").checked, part.shadowRoot.querySelector("input").value, Math.round(scrollY)])`);
+    const wanted = JSON.stringify(["half a name", "a long\nmessage", true, "in a part", 900]);
     if ((await isThere()) !== wanted) fail(`the page did not start as it should: ${await isThere()}`);
     const seen = await run("/form", "sessionStorage.getItem('seen')");
     const history = await run("/form", "history.length");
+
+    // Of another site, as pages of one site may share a program.
+    await app.visit(`${web.address.replace("127.0.0.1", "localhost")}/stuck`, "Page stuck");
+    await run("/stuck", "setTimeout(() => { for (;;); }, 300); 0");
+    await app.page.getByRole("tab", { name: "Form" }).click();
 
     const old = processes(DESKTOP).filter(({ path }) => path.toLowerCase().startsWith(join(dataDir, "window", "before").toLowerCase())).sort((a, b) => a.created - b.created)[0].pid;
     started.add(old);
@@ -109,6 +118,7 @@ export default async function carried(says) {
     if (!running(old)) fail("the update did not wait for the password");
     if ((await run("/form", "document.querySelector('#secret').value")) !== "hush") fail("the password is gone");
     says("a pressed update waits for a password that is typed");
+    if ((await Promise.race([run("/stuck", "1").catch(() => 0), sleep(1_000)])) === 1) fail("the other page does not hang, so this proves nothing");
 
     await run("/form", "document.querySelector('#secret').value = ''");
     await until("the update to go in by itself", 60_000, async () => !running(old));

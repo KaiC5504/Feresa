@@ -393,11 +393,13 @@ export function createPages(
     followWords(of: () => string[]) {
       worded = of;
     },
-    /** Has the shell keep what the pages hold for the next window, and say how far down each is, for `scroll`. */
-    async settle() {
-      if (shell === undefined || made().size === 0) return;
+    /** Has the shell keep what the pages hold for the next window, and say how far down each is, for `scroll`. Gives those that did not answer. */
+    async settle(): Promise<Holding[]> {
+      if (shell === undefined || made().size === 0) return [];
       const tabs = state.sessions().flatMap(({ id }) => state.pagesOf(id).map((page) => page.id));
-      for (const [id, at] of Object.entries(await shell.settle(tabs))) scrolls.set(id, at);
+      const { scroll, owing } = await shell.settle(tabs);
+      for (const [id, at] of Object.entries(scroll)) scrolls.set(id, at);
+      return owing.filter((id) => state.hasPage(id)).map((page) => ({ page, title: nameOf(page), why: "answers" }));
     },
     /** How far down each page is, as last heard, also from the window before this one. */
     scroll(): Record<string, number> | undefined {

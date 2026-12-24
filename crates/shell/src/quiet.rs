@@ -135,6 +135,8 @@ fn quoted(arg: &OsStr) -> Vec<u16> {
 mod tests {
     use std::os::windows::ffi::OsStringExt;
 
+    use windows_sys::Win32::Foundation::WAIT_TIMEOUT;
+
     use super::*;
 
     #[test]
@@ -155,7 +157,13 @@ mod tests {
             unsafe { WaitForSingleObject(ends.as_raw_handle(), 20_000) },
             0
         );
-        let waits = start(cmd, &["/c".into(), "pause".into()], 0x0800_0000).unwrap();
+        let ping = Path::new(r"C:\Windows\System32\ping.exe");
+        let waits = start(ping, &["-n", "60", "127.0.0.1"].map(Into::into), 0).unwrap();
+        // SAFETY: the handle is open.
+        assert_eq!(
+            unsafe { WaitForSingleObject(waits.as_raw_handle(), 0) },
+            WAIT_TIMEOUT
+        );
         waits.end();
         // SAFETY: the handle is open.
         assert_eq!(unsafe { WaitForSingleObject(waits.as_raw_handle(), 0) }, 0);
