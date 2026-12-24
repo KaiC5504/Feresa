@@ -67,3 +67,17 @@
   object-fit: cover;
   object-position: top;
 }
+
+.claude-preview-shot.is-phone {
+  aspect-ratio: 1;
+}
+
+.claude-preview-shot.is-phone > img {
+  width: auto;
+  max-width: calc(100% - 24px);
+  height: calc(100% - 24px);
+  margin: 12px auto;
+  border-radius: 14px;
+  box-shadow: 0 0 0 1px var(--line-2);
+  object-fit: contain;
+}

@@ -3,12 +3,13 @@ import { ClaudeMark } from "../chat/ClaudeMark";
 import { Button } from "../ui/Button";
 import { Icon, type IconName } from "../ui/Icon";
 import type { Browsing } from "./browsing";
-import type { ClaudePages, ClaudeWork } from "./claude";
+import type { ClaudePages } from "./claude";
 import { DownloadRow } from "./DownloadRow";
 import { goesOn, type ListedDownload } from "./downloads";
 import type { Thing } from "./sending";
 import type { Copied, PageAsk, SitePermission } from "./shell";
 import { plain, shownOrigin } from "./site";
+import type { ClaudeWork, ClaudeWorks } from "./works";
 import "./Cards.css";
 
 const DONE_MS = 6_000;
@@ -132,7 +133,7 @@ export function Cards(props: { page: string; browsing: Browsing; claude: ClaudeP
   return (
     <div class="page-notes" ref={column}>
       <Show when={!covered() && props.claude.workIn(props.page)}>
-        {(work) => <WorkCard work={work()} hold={hold} claude={props.claude} />}
+        {(work) => <WorkCard label="Claude on this page" work={work()} hold={hold} claude={props.claude} />}
       </Show>
       <Show when={!covered() && props.browsing.tools.of(props.page).picking()}>
         <PickCard hold={hold} onStop={() => props.browsing.tools.stopPicking(props.page)} />
@@ -195,24 +196,33 @@ function IconButton(props: { icon: IconName; label: string; keys?: string; onCli
   );
 }
 
-function WorkCard(props: { work: ClaudeWork; hold: Hold; claude: ClaudePages }) {
+export function WorkCard(props: {
+  label: string;
+  work: ClaudeWork;
+  /** Only a command of Claude's is at work there, which cannot be kept from it. */
+  command?: boolean;
+  hold: Hold;
+  claude: Pick<ClaudeWorks, "takeOver" | "giveBack" | "stop">;
+}) {
   return (
-    <div ref={(card) => props.hold(card)} class="popover page-note" role="group" aria-label="Claude on this page">
+    <div ref={(card) => props.hold(card)} class="popover page-note" role="group" aria-label={props.label}>
       <ClaudeMark size={16} />
       <span class="page-note-what" title={props.work.what}>
         {props.work.what}
       </span>
-      <Show
-        when={props.work.taken}
-        fallback={
-          <Button size="sm" onClick={() => props.claude.takeOver(props.work.page)}>
-            Take over
+      <Show when={!props.command}>
+        <Show
+          when={props.work.taken}
+          fallback={
+            <Button size="sm" onClick={() => props.claude.takeOver(props.work.place)}>
+              Take over
+            </Button>
+          }
+        >
+          <Button size="sm" kind="primary" onClick={() => props.claude.giveBack(props.work.place)}>
+            Give back
           </Button>
-        }
-      >
-        <Button size="sm" kind="primary" onClick={() => props.claude.giveBack(props.work.page)}>
-          Give back
-        </Button>
+        </Show>
       </Show>
       <Show when={!props.work.over}>
         <Button size="sm" onClick={() => props.claude.stop(props.work)}>

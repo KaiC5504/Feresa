@@ -72,6 +72,7 @@ import type { IssueDraft } from "./IssueDraft";
 import type { Item } from "./Item";
 import type { Load } from "./Load";
 import type { LoadWatchParams } from "./LoadWatchParams";
+import type { MacCommands } from "./MacCommands";
 import type { MadeSize } from "./MadeSize";
 import type { Move } from "./Move";
 import type { MoveCheck } from "./MoveCheck";
@@ -118,6 +119,8 @@ import type { SessionRemoved } from "./SessionRemoved";
 import type { SessionReorderParams } from "./SessionReorderParams";
 import type { SessionTakeParams } from "./SessionTakeParams";
 import type { SessionUpdateParams } from "./SessionUpdateParams";
+import type { SimulatorAsked } from "./SimulatorAsked";
+import type { SimulatorUseParams } from "./SimulatorUseParams";
 import type { SkillApproveParams } from "./SkillApproveParams";
 import type { SkillFileParams } from "./SkillFileParams";
 import type { SkillFileShown } from "./SkillFileShown";
@@ -296,6 +299,7 @@ export interface Methods {
   "browser.serve": { params: Empty; result: Empty };
   "browser.use": { params: BrowserUseParams; result: PageAnswer };
   "browser.answer": { params: BrowserAnswerParams; result: Empty };
+  "simulator.use": { params: SimulatorUseParams; result: PageAnswer };
   "phone.status": { params: Empty; result: PhoneStatus };
   "phone.pair_start": { params: Empty; result: PhoneStatus };
   "phone.pair_stop": { params: Empty; result: PhoneStatus };
@@ -327,4 +331,6 @@ export interface Events {
   "load.changed": Load;
   "programs.changed": ChatPrograms;
   "browser.asked": BrowserAsked;
+  "simulator.asked": SimulatorAsked;
+  "mac.commands": MacCommands;
 }

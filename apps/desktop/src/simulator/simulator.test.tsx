@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PartReader } from "../../electron/simulator/parts";
 import type { Browsing } from "../browser/browsing";
 import type { AppState } from "../state/app";
-import { isFeresas, usageOf } from "./keys";
+import { isFeresas, keyOf, usageOf } from "./keys";
 import type { Simulator, SimulatorOrder, SimulatorShell, SimulatorState } from "./shell";
 import { createSimulators } from "./simulators";
 import { SimulatorTab } from "./SimulatorTab";
@@ -77,6 +77,11 @@ describe("the owner's mouse and keys", () => {
     expect([usageOf("KeyA"), usageOf("KeyZ"), usageOf("Digit1"), usageOf("Digit0"), usageOf("F12"), usageOf("Enter")]).toEqual([
       0x04, 0x1d, 0x1e, 0x27, 0x45, 0x28,
     ]);
+    expect([keyOf("a"), keyOf("A"), keyOf("@"), keyOf("/"), keyOf("|"), keyOf(" ")]).toEqual([
+      { usage: 0x04, shift: false }, { usage: 0x04, shift: true }, { usage: 0x1f, shift: true },
+      { usage: 0x38, shift: false }, { usage: 0x31, shift: true }, { usage: 0x2c, shift: false },
+    ]);
+    expect([keyOf("你"), keyOf("é"), keyOf("€")]).toEqual([undefined, undefined, undefined]);
     expect(usageOf("LaunchMail")).toBeUndefined();
     expect(isFeresas({ ctrlKey: true, altKey: false, code: "KeyT" })).toBe(true);
     expect(isFeresas({ ctrlKey: true, altKey: false, code: "KeyC" })).toBe(false);
@@ -97,6 +102,9 @@ function createFake() {
     leave: vi.fn(async () => {}),
     shut: vi.fn(async () => {}),
     order: vi.fn(async () => {}),
+    watch: vi.fn(async () => {}),
+    copy: vi.fn(async () => {}),
+    onUsed: () => () => {},
     save: vi.fn(async () => "a.png"),
     onState(handler: typeof tell) {
       tell = handler;
@@ -138,7 +146,7 @@ describe("the Simulator tab", () => {
     expect(screen.getByRole("button", { name: /iPhone 18 Pro/ }).closest("section")!.getAttribute("aria-label")).toBe("On the Mac");
     expect(shell.show).not.toHaveBeenCalled();
     card.click();
-    await waitFor(() => expect(shell.show).toHaveBeenCalledWith("B"));
+    await waitFor(() => expect(shell.show).toHaveBeenCalledWith("B", false));
   });
 
   it("says_why_it_ended_and_offers_the_simulators_again", async () => {

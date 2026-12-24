@@ -9,6 +9,7 @@ import type { Commands, Shell } from "../shell";
 import { PartReader } from "./parts";
 import script from "./run.sh?raw";
 import source from "./simulator.m?raw";
+import watching from "./watch.sh?raw";
 
 const HOST = "mac";
 const SSH = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "ServerAliveInterval=10", "-o", "ServerAliveCountMax=3", HOST];
@@ -18,10 +19,21 @@ const TRIES = 5;
 const LONGEST = 1600;
 const HERE_EVERY = 20_000;
 const RESTS_FOR = 30 * 60_000;
+/** A script connects several times, and the next one may come soon. */
+const WATCHES_ON = 30_000;
+const WATCHES_AGAIN = 5_000;
 const VERSION = createHash("sha256").update(source).digest("hex").slice(0, 12);
 
 type Ssh = ChildProcessByStdio<Writable, Readable, Readable>;
-type Running = { ssh?: Ssh; begun: boolean; resting: boolean; ended: boolean; rests?: NodeJS.Timeout };
+type Running = {
+  ssh?: Ssh;
+  begun: boolean;
+  resting: boolean;
+  ended: boolean;
+  /** Its tab is closed, and only a command that still uses it keeps it. */
+  leaving: boolean;
+  rests?: NodeJS.Timeout;
+};
 
 const isUdid = (udid: unknown): udid is string => typeof udid === "string" && /^[0-9A-F-]{36}$/.test(udid);
 const lines = (text: string) => text.replace(/\r/g, "").trim();
@@ -87,11 +99,20 @@ export class Simulators {
   private readonly running = new Map<string, Running>();
   /** The one in view. */
   private front: string | undefined;
+  /** Those Claude uses, whose picture goes on out of view. */
+  private readonly claudes = new Set<string>();
+  /** The commands' connections to the Mac, by this PC's port, and the simulators each was seen to use. */
+  private readonly commandsUse = new Map<number, Set<string>>();
+  private watch: Ssh | undefined;
+  private watchEnds: NodeJS.Timeout | undefined;
   private followed: BrowserWindow | undefined;
 
   constructor(private readonly shell: Shell) {
     setInterval(() => this.running.forEach((one) => this.tell(one, { do: "here" })), HERE_EVERY);
-    shell.beforeExit(() => [...this.running.keys()].forEach((udid) => this.leave(udid)));
+    shell.beforeExit(() => {
+      this.watch?.kill();
+      for (const udid of [...this.running.keys()]) this.leave(udid, this.isUsed(udid) ? { do: "keep" } : undefined);
+    });
   }
 
   private say(state: SimulatorState) {
@@ -136,16 +157,55 @@ export class Simulators {
     this.say({ udid, state: "off", ...(why === undefined ? {} : { why }) });
   }
 
+  private isUsed(udid: string) {
+    return [...this.commandsUse.values()].some((used) => used.has(udid));
+  }
+
+  /** `ports` are all the connections to the Mac that sessions' commands have now. */
+  private watchCommands(ports: number[]) {
+    for (const port of this.commandsUse.keys()) if (!ports.includes(port)) this.commandsUse.delete(port);
+    for (const port of ports) if (!this.commandsUse.has(port)) this.commandsUse.set(port, new Set());
+    for (const [udid, one] of [...this.running]) if (one.leaving && !this.isUsed(udid)) this.leave(udid);
+    clearTimeout(this.watchEnds);
+    if (ports.length > 0) this.startWatch();
+    else this.watchEnds = setTimeout(() => this.watch?.kill(), WATCHES_ON);
+  }
+
+  private startWatch() {
+    if (this.watch !== undefined) return;
+    const ssh = connect("plain");
+    this.watch = ssh;
+    let rest = "";
+    ssh.stdout.on("data", (chunk: Buffer) => {
+      const said = (rest + chunk).split("\n");
+      rest = said.pop()!;
+      for (const line of said) {
+        const [, port, udid] = /^used (\d+) ([0-9A-F-]{36})$/.exec(line) ?? [];
+        const used = this.commandsUse.get(Number(port));
+        if (used === undefined || udid === undefined || used.has(udid)) continue;
+        used.add(udid);
+        this.shell.emit("feresa://simulator/used", { port: Number(port), udid });
+      }
+    });
+    ssh.stderr.resume();
+    ssh.stdin.end(watching.replace(/\r/g, ""));
+    void ended(ssh).then(() => {
+      this.watch = undefined;
+      if (this.commandsUse.size > 0) this.watchEnds = setTimeout(() => this.startWatch(), WATCHES_AGAIN);
+    });
+  }
+
   private show(udid: string) {
     const one = this.running.get(udid);
     if (one === undefined) {
-      const fresh: Running = { begun: false, resting: false, ended: false };
+      const fresh: Running = { begun: false, resting: false, ended: false, leaving: false };
       this.running.set(udid, fresh);
       void this.start(udid, fresh);
       return;
     }
     clearTimeout(one.rests);
     one.resting = false;
+    one.leaving = false;
     this.tell(one, { do: "show" });
     if (one.begun) this.say({ udid, state: "running" });
   }
@@ -154,7 +214,7 @@ export class Simulators {
   private follow(window: BrowserWindow) {
     if (this.followed === window) return;
     this.followed = window;
-    const away = () => this.front !== undefined && this.rest(this.front);
+    const away = () => this.front !== undefined && !this.claudes.has(this.front) && this.rest(this.front);
     const back = () => this.front !== undefined && this.running.has(this.front) && this.show(this.front);
     for (const event of ["hide", "minimize"] as const) window.on(event as "hide", away);
     for (const event of ["show", "restore"] as const) window.on(event as "show", back);
@@ -165,10 +225,24 @@ export class Simulators {
     if (one === undefined || one.resting) return;
     one.resting = true;
     this.tell(one, { do: "rest" });
-    one.rests = setTimeout(() => {
+    const over = () => {
+      if (this.isUsed(udid)) {
+        one.rests = setTimeout(over, RESTS_FOR);
+        return;
+      }
       this.leave(udid);
       this.say({ udid, state: "off", why: "It was out of view for 30 minutes." });
-    }, RESTS_FOR);
+    };
+    one.rests = setTimeout(over, RESTS_FOR);
+  }
+
+  /** Its tab is closed. A command that uses it has it until it ends. */
+  private close(udid: string) {
+    const one = this.running.get(udid);
+    this.claudes.delete(udid);
+    if (one === undefined || !this.isUsed(udid)) return this.leave(udid);
+    this.rest(udid);
+    one.leaving = true;
   }
 
   private leave(udid: string, last?: object) {
@@ -201,16 +275,27 @@ export class Simulators {
 
   readonly commands: Commands = {
     simulator_list: async () => listed((await ask("xcrun simctl list devices available -j\n")).toString()),
-    simulator_show: this.on(({ udid }) => {
+    simulator_show: this.on(({ udid, claude = false }: { udid: string; claude?: boolean }) => {
+      if (claude) {
+        this.claudes.add(udid);
+        return this.show(udid);
+      }
       this.front = udid;
       if (this.shell.window !== undefined) this.follow(this.shell.window);
       this.show(udid);
     }),
-    simulator_rest: this.on(({ udid }) => {
-      if (this.front === udid) this.front = undefined;
-      this.rest(udid);
+    simulator_rest: this.on(({ udid, claude = false }: { udid: string; claude?: boolean }) => {
+      if (claude) this.claudes.delete(udid);
+      else if (this.front === udid) this.front = undefined;
+      const inView = this.front === udid && this.shell.window?.isVisible() && !this.shell.window.isMinimized();
+      if (!inView && !this.claudes.has(udid)) this.rest(udid);
     }),
-    simulator_leave: this.on(({ udid }) => this.leave(udid)),
+    simulator_leave: this.on(({ udid }) => this.close(udid)),
+    simulator_watch: ({ ports }: { ports: number[] }) => this.watchCommands(ports.filter(Number.isInteger)),
+    simulator_copy: this.on(async ({ udid, text }: { udid: string; text: string }) => {
+      const copied = Buffer.from(String(text)).toString("base64");
+      await ask(`base64 -D <<< '${copied}' | xcrun simctl pbcopy ${udid}\n`);
+    }),
     simulator_shut: this.on(({ udid }) => {
       this.leave(udid, { do: "shut" });
       this.say({ udid, state: "off" });

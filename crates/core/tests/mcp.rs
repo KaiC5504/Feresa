@@ -139,6 +139,9 @@ async fn initialize_lists_the_tools_with_instructions() {
             "browser_screenshot",
             "browser_script",
             "browser_log",
+            "simulator_open",
+            "simulator_look",
+            "simulator_act",
             "guide"
         ]
     );
@@ -193,7 +196,7 @@ async fn initialize_lists_the_tools_with_instructions() {
     assert_eq!(garbled["id"], Value::Null);
     // Still answering after the bad line.
     let again = server.request("tools/list", json!({})).await;
-    assert_eq!(again["result"]["tools"].as_array().unwrap().len(), 17);
+    assert_eq!(again["result"]["tools"].as_array().unwrap().len(), 20);
 }
 
 #[tokio::test]

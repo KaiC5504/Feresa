@@ -708,6 +708,7 @@ fn method_names_are_unique_and_match_the_table() {
         "browser.serve",
         "browser.use",
         "browser.answer",
+        "simulator.use",
         "phone.log",
         "phone.status",
         "phone.pair_start",
@@ -753,6 +754,8 @@ fn event_names_are_unique_and_match_the_table() {
         "load.changed",
         "programs.changed",
         "browser.asked",
+        "simulator.asked",
+        "mac.commands",
         "work_through.changed",
     ]);
     assert_eq!(unique, table);
@@ -1091,6 +1094,23 @@ fn claudes_use_of_the_browser() {
     assert!(told.answer.failed);
     let asked = event::<OnBrowserAsked>("event_browser_asked.json");
     assert!(matches!(asked.task, PageTask::Open { page: None, .. }));
+}
+
+#[test]
+fn claudes_use_of_the_simulator() {
+    let (asked, answer) = method::<SimulatorUse>("method_simulator_use.json");
+    assert!(matches!(
+        asked.task,
+        SimulatorTask::Act {
+            action: SimulatorDeed::Swipe,
+            ..
+        }
+    ));
+    assert!(answer.image.is_some());
+    let asked = event::<OnSimulatorAsked>("event_simulator_asked.json");
+    assert!(matches!(asked.task, SimulatorTask::Look {}));
+    let mac = event::<OnMacCommands>("event_mac_commands.json");
+    assert_eq!(mac.commands[0].port, 49584);
 }
 
 #[test]

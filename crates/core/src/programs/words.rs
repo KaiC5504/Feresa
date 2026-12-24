@@ -28,18 +28,49 @@ pub(super) fn has(line: &str, command: &str) -> bool {
     !command.is_empty() && bare(line).contains(&command)
 }
 
+/// Whether `line` is ssh connecting to `host`.
+pub(super) fn is_ssh_to(line: &str, host: &str) -> bool {
+    const WITH_VALUE: &str = "BbcDEeFIiJLlmOoPpQRSWw";
+    let (program, rest) = parts(line);
+    if !program.eq_ignore_ascii_case("ssh") {
+        return false;
+    }
+    let mut args = rest.split_whitespace();
+    while let Some(arg) = args.next() {
+        let arg = arg.trim_matches('"');
+        match arg.strip_prefix('-') {
+            Some(option) => {
+                // The letter that takes a value has it behind it, or else in the next one.
+                if option.find(|c| WITH_VALUE.contains(c)) == Some(option.len() - 1) {
+                    args.next();
+                }
+            }
+            None => {
+                let name = arg.rsplit_once('@').map_or(arg, |(_, name)| name);
+                return name.eq_ignore_ascii_case(host);
+            }
+        }
+    }
+    false
+}
+
 /// A command line without the folder of its program.
 pub(super) fn short(line: &str) -> String {
+    let (program, rest) = parts(line);
+    if matches!(program.to_lowercase().as_str(), "java" | "javaw") {
+        return one_line(&format!("{program} {}", of_java(rest)));
+    }
+    one_line(&format!("{program} {}", rest.trim()))
+}
+
+/// The program's name and what follows it.
+fn parts(line: &str) -> (&str, &str) {
     let line = line.trim();
     let (program, rest) = match line.strip_prefix('"') {
         Some(quoted) => quoted.split_once('"').unwrap_or((quoted, "")),
         None => line.split_once(' ').unwrap_or((line, "")),
     };
-    let program = stem(program);
-    if matches!(program.to_lowercase().as_str(), "java" | "javaw") {
-        return one_line(&format!("{program} {}", of_java(rest)));
-    }
-    one_line(&format!("{program} {}", rest.trim()))
+    (stem(program), rest)
 }
 
 /// What Java runs, without the options before it, which are often longer than what is shown.
@@ -101,6 +132,22 @@ mod tests {
         assert!(has(WRAPPED, command));
         assert!(!has(WRAPPED, "npm run build"));
         assert!(!has(WRAPPED, " "));
+    }
+
+    #[test]
+    fn an_ssh_to_the_mac_is_known_by_where_it_goes() {
+        let to_mac = |line| is_ssh_to(line, "mac");
+        assert!(to_mac("ssh mac"));
+        assert!(to_mac(
+            r#""C:\Windows\System32\OpenSSH\ssh.exe" -o BatchMode=yes -tp 22 mac "~/run sim""#
+        ));
+        assert!(to_mac(
+            "ssh.exe -oBatchMode=yes -- me@Mac git-receive-pack x"
+        ));
+        assert!(!to_mac("ssh -l mac vps"));
+        assert!(!to_mac("ssh vps mac"));
+        assert!(!to_mac("scp a mac:b"));
+        assert!(!to_mac("ssh"));
     }
 
     #[test]

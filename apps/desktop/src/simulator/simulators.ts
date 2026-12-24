@@ -1,5 +1,6 @@
 import { batch, createEffect, createSignal, onCleanup } from "solid-js";
 import { type AppState, messageOf } from "../state/app";
+import { createScreen } from "./screen";
 import type { Simulator, SimulatorShell, SimulatorState } from "./shell";
 
 /** One used before, so that it is there to pick before the Mac has answered. */
@@ -7,6 +8,8 @@ export type UsedSimulator = Omit<Simulator, "on"> & { used_ms: number; picture?:
 
 const USED_KEY = "feresa.simulators";
 const MOST_CARDS = 3;
+const UPRIGHT = 1;
+const TURNED_LEFT = 3;
 
 function readUsed(): UsedSimulator[] {
   try {
@@ -78,6 +81,10 @@ export function createSimulators(shell: SimulatorShell, state: AppState) {
     }
   }
 
+  const isOwn = (project: string | undefined, one: { name: string }) =>
+    project !== undefined && one.name.toLowerCase().startsWith(`${project.toLowerCase()} `);
+  const isTurned = (udid: string) => turned()[udid] === true;
+
   return {
     shell,
     list,
@@ -86,12 +93,35 @@ export function createSimulators(shell: SimulatorShell, state: AppState) {
     of: (sessionId: string) => chosen()[sessionId],
     stateOf: (udid: string) => states()[udid],
     /** On its left side, for as long as it runs. */
-    isTurned: (udid: string) => turned()[udid] === true,
-    turn: (udid: string) => setTurned((all) => ({ ...all, [udid]: all[udid] !== true })),
-    endedOf: (sessionId: string) => ended()[sessionId],
+    isTurned,
+    turn(udid: string) {
+      setTurned((all) => ({ ...all, [udid]: all[udid] !== true }));
+      // One that is gone says so itself.
+      void shell.order(udid, { do: "turn", to: isTurned(udid) ? TURNED_LEFT : UPRIGHT }).catch(() => {});
+    },
+    /** Draws it on `canvas`, starting it when it is off, until `close`. `claude` when it is not for the owner's eyes. */
+    view(udid: string, canvas: HTMLCanvasElement, on: { first?(): void; size?(size: { width: number; height: number }): void }, claude = false) {
+      const show = () => shell.show(udid, claude);
+      const screen = createScreen(canvas, { first: () => on.first?.(), lost: () => void show().catch(() => {}) });
+      const unheard = shell.onPart((part) => {
+        if (part.udid !== udid) return;
+        if (part.kind === "size") on.size?.(JSON.parse(new TextDecoder().decode(part.data)) as { width: number; height: number });
+        else screen.take(part);
+      });
+      return {
+        ...screen,
+        show,
+        close() {
+          unheard();
+          void shell.rest(udid, claude).catch(() => {});
+          screen.close();
+        },
+      };
+    },
+    isOwn,    endedOf: (sessionId: string) => ended()[sessionId],
     /** The project's own and the last used first. */
     cards(project: string | undefined): UsedSimulator[] {
-      const own = (one: { name: string }) => project !== undefined && one.name.toLowerCase().startsWith(`${project.toLowerCase()} `);
+      const own = (one: { name: string }) => isOwn(project, one);
       const all = [...used()].sort((a, b) => b.used_ms - a.used_ms);
       const fresh = (list() ?? []).filter((one) => own(one) && !all.some(({ udid }) => udid === one.udid));
       return [...all.filter(own), ...fresh.map((one) => ({ ...one, used_ms: 0 })), ...all.filter((one) => !own(one))].slice(0, MOST_CARDS);

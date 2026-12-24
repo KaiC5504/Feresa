@@ -37,17 +37,26 @@ export type SimulatorOrder =
 /** The iOS simulators of the Mac at `ssh mac`. */
 export interface SimulatorShell {
   list(): Promise<Simulator[]>;
-  /** Shows its screen, starting it when it is off; what comes of that is told by `onState`. */
-  show(udid: string): Promise<void>;
-  /** Out of view: it runs on for a while, without its picture being sent. */
-  rest(udid: string): Promise<void>;
-  /** Shuts it down if Feresa started it. */
+  /**
+   * Shows its screen, starting it when it is off; what comes of that is told by `onState`. For `claude` its picture goes
+   * on out of view.
+   */
+  show(udid: string, claude?: boolean): Promise<void>;
+  /** Out of view, or no longer used by `claude`: with neither, it runs on for a while without its picture being sent. */
+  rest(udid: string, claude?: boolean): Promise<void>;
+  /** Shuts it down if Feresa started it, once no command uses it any more. */
   leave(udid: string): Promise<void>;
+  /** All the connections to the Mac that sessions' commands have now, by this PC's port. */
+  watch(ports: number[]): Promise<void>;
+  /** Puts text on its clipboard. */
+  copy(udid: string, text: string): Promise<void>;
   /** Shuts it down, whoever started it. */
   shut(udid: string): Promise<void>;
   order(udid: string, order: SimulatorOrder): Promise<void>;
   /** A full-size picture of the screen in the Downloads folder; answers the file's name. */
   save(udid: string, name: string): Promise<string>;
   onState(handler: (state: SimulatorState) => void): () => void;
+  /** A watched connection began to use this simulator, which runs. */
+  onUsed(handler: (used: { port: number; udid: string }) => void): () => void;
   onPart(handler: (part: SimulatorPart) => void): () => void;
 }

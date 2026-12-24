@@ -2,6 +2,8 @@ import type { SimulatorPart } from "./shell";
 
 const same = (a: Uint8Array | undefined, b: Uint8Array) => a?.length === b.length && a.every((byte, i) => byte === b[i]);
 
+export type Screen = ReturnType<typeof createScreen>;
+
 /** Draws a simulator's frames on `canvas`. `onLost` asks for a new key frame. */
 export function createScreen(canvas: HTMLCanvasElement, on: { first(): void; lost(): void }) {
   const context = canvas.getContext("2d")!;
@@ -9,6 +11,8 @@ export function createScreen(canvas: HTMLCanvasElement, on: { first(): void; los
   let config: Uint8Array | undefined;
   let frames = 0;
   let drawn = false;
+  let changes = 0;
+  let changed = 0;
 
   function draw(frame: VideoFrame) {
     if (canvas.width !== frame.displayWidth || canvas.height !== frame.displayHeight) {
@@ -17,6 +21,8 @@ export function createScreen(canvas: HTMLCanvasElement, on: { first(): void; los
     }
     context.drawImage(frame, 0, 0);
     frame.close();
+    changes++;
+    changed = performance.now();
     if (!drawn) on.first();
     drawn = true;
   }
@@ -54,6 +60,7 @@ export function createScreen(canvas: HTMLCanvasElement, on: { first(): void; los
       small.width = turned ? height : width;
       small.height = turned ? width : height;
       const on = small.getContext("2d")!;
+      on.imageSmoothingQuality = "high";
       if (turned) {
         on.translate(0, width);
         on.rotate(-Math.PI / 2);
@@ -61,6 +68,10 @@ export function createScreen(canvas: HTMLCanvasElement, on: { first(): void; los
       on.drawImage(canvas, 0, 0, width, height);
       return small.toDataURL("image/jpeg", 0.85);
     },
+    /** How often the picture changed. */
+    changes: () => changes,
+    /** For how long it has not changed, in ms; none before the first frame. */
+    stillFor: () => (drawn ? performance.now() - changed : undefined),
     close() {
       if (decoder !== undefined && decoder.state !== "closed") decoder.close();
     },
