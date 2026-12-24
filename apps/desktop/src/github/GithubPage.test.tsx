@@ -55,22 +55,22 @@ describe("GitHub page", () => {
     const page = renderPage();
     await page.findByRole("list", { name: "Issues" });
     expect(rows(page.container)).toHaveLength(30);
-    // The core's kept copy is asked beside GitHub's; this fake core kept none.
-    expect(callsOf(page.conn, "github.list")).toEqual([
+    await settle();
+    // The core's kept copy is asked beside GitHub's; this fake core kept none. The rest is read ahead.
+    const asked = [
       { project_id: "feresa", kind: "issue", closed: false, query: "", cached: true },
       { project_id: "feresa", kind: "issue", closed: false, query: "" },
-    ]);
+      { project_id: "feresa", kind: "issue", closed: false, query: "", cursor: "30" },
+    ];
+    expect(callsOf(page.conn, "github.list")).toEqual(asked);
+    expect(rows(page.container)).toHaveLength(30);
 
     fireEvent.scroll(page.container.querySelector(".gh-items")!);
-    expect(page.container.querySelectorAll(".gh-skeleton-row").length).toBeGreaterThan(0);
-    await settle();
+    expect(page.container.querySelector(".gh-skeleton-row")).toBeNull();
     expect(rows(page.container)).toHaveLength(44);
-    expect(callsOf(page.conn, "github.list").at(-1)).toEqual({ project_id: "feresa", kind: "issue", closed: false, query: "", cursor: "30" });
-
-    // The last page has no cursor, so scrolling on asks for nothing more.
     fireEvent.scroll(page.container.querySelector(".gh-items")!);
     await settle();
-    expect(callsOf(page.conn, "github.list")).toHaveLength(3);
+    expect(callsOf(page.conn, "github.list")).toEqual(asked);
   });
 
   it("search_and_closed_go_to_github_list", async () => {
@@ -111,17 +111,21 @@ describe("GitHub page", () => {
     expect(offered.map((item) => item.textContent)).toEqual(githubFixtures.github.meta!.labels.map((label) => label.name));
     fireEvent.click(offered[0]!);
     await settle();
-    expect(asked()).toEqual({ project_id: "feresa", kind: "issue", closed: false, query: 'label:"bug"' });
+    const scroller = page.container.querySelector(".gh-items")!;
+    scroller.scrollTop = 400;
+    pick("terminal");
+    expect(scroller.scrollTop).toBe(0);
+    pick("terminal");
+
+    // Every issue has been read, so labels show their rows on the click and GitHub is not asked.
+    const before = callsOf(page.conn, "github.list").length;
     expect(shown()).toEqual(["#58"]);
 
     pick("ui");
-    await settle();
-    expect(asked()).toMatchObject({ query: 'label:"bug" label:"ui"' });
     page.getByText("Nothing matches.");
 
     fireEvent.click(page.getByRole("button", { name: "Clear bug" }));
-    await settle();
-    expect(asked()).toMatchObject({ query: 'label:"ui"' });
+    expect(callsOf(page.conn, "github.list")).toHaveLength(before);
     expect(shown()).toContain("#57");
     expect(shown()).not.toContain("#58");
 
@@ -164,14 +168,8 @@ describe("GitHub page", () => {
     fireEvent.click(sort);
     await settle();
     expect(sort.getAttribute("aria-pressed")).toBe("true");
-    // The kept copy is newest first, so it is not asked for.
-    expect(callsOf(page.conn, "github.list").at(-1)).toEqual({ project_id: "feresa", kind: "issue", closed: false, query: "", priority_first: true });
-    expect(callsOf(page.conn, "github.list").filter((call) => call.cached)).toHaveLength(1);
     expect(top()).toEqual(["#54", "#55", "#57", "#58"]);
 
-    fireEvent.scroll(page.container.querySelector(".gh-items")!);
-    await settle();
-    expect(callsOf(page.conn, "github.list").at(-1)).toMatchObject({ priority_first: true, cursor: "30" });
     fireEvent.click(page.getByRole("button", { name: "Closed" }));
     await settle();
     expect(callsOf(page.conn, "github.list").at(-1)).toMatchObject({ closed: true, priority_first: true });
@@ -259,7 +257,6 @@ describe("GitHub page", () => {
     fireEvent.click(page.getByRole("button", { name: "Filter by label" }));
     fireEvent.click(page.getByRole("menuitemcheckbox", { name: "priority: high" }));
     await settle();
-    expect(callsOf(page.conn, "github.list").at(-1)).toMatchObject({ kind: "pull", query: 'label:"priority: high"' });
     expect(rows(page.container).map((li) => li.querySelector(".gh-mono")?.textContent)).toEqual(["#60"]);
   });
 

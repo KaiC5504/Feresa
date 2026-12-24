@@ -29,7 +29,9 @@ describe("github store", () => {
     expect(stateIn("b")).toEqual({ listed: "open", opened: "open" });
 
     await store.setOpen("a", "issue", 58, false);
-    expect(stateIn("a")).toEqual({ listed: "completed", opened: "completed" });
+    expect(stateIn("a")).toEqual({ listed: undefined, opened: "completed" });
+    store.setFilter("a", "issue", { ...store.filter("a", "issue"), closed: true });
+    expect(stateIn("a").listed).toBe("completed");
     expect(stateIn("b")).toEqual({ listed: "open", opened: "open" });
   });
 

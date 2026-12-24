@@ -15,36 +15,18 @@ import type { GithubSummary } from "../protocol/GithubSummary";
 import type { PrPreview } from "../protocol/PrPreview";
 import { messageOf, type StartFailure } from "../state/app";
 import { linkOf, numbersWords } from "./links";
+import { createLists } from "./lists";
+import { keepSame } from "./same";
 
 const STARTING_ALREADY = "Another start in this project is still under way.";
 
 /** Something asked of the core; `value` stays from the last answer while it is asked again or fails. */
 export type Load<T> = { state: "loading" | "ready" | "failed"; value?: T; message?: string };
 
-/**
- * `labels` are names of the project's labels; an item shows only when it has every one of them.
- * `priorityFirst` puts the items by their priority label, rather than the newest first.
- */
-export type ListFilter = { closed: boolean; query: string; labels: string[]; priorityFirst: boolean };
-
-export type List = {
-  state: "loading" | "ready" | "failed";
-  items: GithubSummary[];
-  total: number;
-  cursor?: string;
-  message?: string;
-  /** What it holds was a real answer once, from GitHub or the core's kept copy, though maybe not fresh. */
-  known?: boolean;
-  /** The next page on its way, or why it did not come. */
-  more?: { state: "loading" } | { state: "failed"; message: string };
-};
-
 /** An item fetched this recently is shown as it is when opened, without asking GitHub again. */
 const FRESH_FOR_MS = 30_000;
 /** Items fetched ahead of being opened, at most this many at a time. */
 const AHEAD_AT_ONCE = 2;
-/** The top rows of a list fetched ahead once it loads. */
-const AHEAD_ROWS = 5;
 /** A pull request fetched ahead has its files fetched too when it changes at most this many; more run to megabytes. */
 const AHEAD_FILES_AT_MOST = 50;
 /** How long "Started 3 sessions" stays; github.css fades it out over its last 360 ms. */
@@ -59,29 +41,6 @@ function failureWords(failed: StartFailure[]): string {
   const byMessage = new Map<string, number[]>();
   for (const { link, message } of failed) byMessage.set(message, [...(byMessage.get(message) ?? []), link.number]);
   return [...byMessage].map(([message, numbers]) => `${numbersWords(numbers)} did not start: ${message}`).join("\n");
-}
-
-/**
- * `fresh`, with every part that equals the same part of `old` replaced by `old`'s own object, so a
- * fresh copy swapped in for an older one leaves unchanged rows, comments and pictures where they are.
- */
-export function keepSame<T>(old: unknown, fresh: T): T {
-  if (old === undefined || old === fresh || typeof fresh !== "object" || fresh === null) return fresh;
-  if (typeof old !== "object" || old === null || Array.isArray(old) !== Array.isArray(fresh)) return fresh;
-  if (Array.isArray(fresh)) {
-    const before = old as unknown[];
-    const byText = new Map(before.map((part) => [JSON.stringify(part), part]));
-    const after = fresh.map((part, i) => byText.get(JSON.stringify(part)) ?? keepSame(before[i], part));
-    return (after.length === before.length && after.every((part, i) => part === before[i]) ? old : after) as T;
-  }
-  const before = old as Record<string, unknown>;
-  const after: Record<string, unknown> = {};
-  let same = Object.keys(before).length === Object.keys(fresh).length;
-  for (const [name, part] of Object.entries(fresh)) {
-    after[name] = keepSame(before[name], part);
-    if (after[name] !== before[name]) same = false;
-  }
-  return (same ? old : after) as T;
 }
 
 function cache<T>() {
@@ -138,11 +97,6 @@ function cache<T>() {
   };
 }
 
-const listKey = (projectId: string, kind: GithubKind, filter: ListFilter) =>
-  [projectId, kind, filter.closed, filter.priorityFirst, filter.query, ...filter.labels].join("\n");
-/** The filter's labels and words as one GitHub search. */
-const searchOf = (filter: ListFilter) =>
-  [...filter.labels.map((name) => `label:"${name}"`), filter.query.trim()].join(" ").trim();
 const pairKey = (projectId: string, kind: GithubKind) => `${projectId}\n${kind}`;
 const itemKey = (projectId: string, number: number) => `${projectId}\n${number}`;
 
@@ -159,9 +113,7 @@ export function createGithubStore(conn: Connection) {
   const files = cache<FileDiff[]>();
   const checking = new Set<string>();
   const previews = cache<PrPreview>();
-  const [lists, setLists] = createSignal<Record<string, List>>({});
-  const [filters, setFilters] = createSignal<Record<string, ListFilter>>({});
-  const listAsks = new Map<string, number>();
+  const lists = createLists(conn, fetchAhead);
   const ahead: { projectId: string; kind: GithubKind; number: number }[] = [];
   let aheadRunning = 0;
   const scrolls = new Map<string, number>();
@@ -186,66 +138,10 @@ export function createGithubStore(conn: Connection) {
     if (text !== undefined && !problem) saidTimer = setTimeout(() => setSaid(), SAID_MS);
   }
 
-  const setList = (key: string, change: (list: List | undefined) => List) =>
-    setLists((now) => ({ ...now, [key]: change(now[key]) }));
-
-  const filter = (projectId: string, kind: GithubKind): ListFilter =>
-    filters()[pairKey(projectId, kind)] ?? { closed: false, query: "", labels: [], priorityFirst: false };
-
-  function askList(projectId: string, kind: GithubKind, cursor?: string) {
-    const f = filter(projectId, kind);
-    const key = listKey(projectId, kind, f);
-    const mine = (listAsks.get(key) ?? 0) + 1;
-    listAsks.set(key, mine);
-    const params = { project_id: projectId, kind, closed: f.closed, query: searchOf(f), ...(f.priorityFirst ? { priority_first: true } : {}), ...(cursor === undefined ? {} : { cursor }) };
-    if (cursor === undefined)
-      setList(key, (now) => ({ items: [], total: 0, ...now, state: "loading", more: undefined, known: now?.state === "ready" || now?.known === true }));
-    else setList(key, (now) => ({ items: [], total: 0, state: "ready", ...now, more: { state: "loading" } }));
-    if (cursor === undefined && params.query === "" && !f.priorityFirst && (lists()[key]?.items.length ?? 0) === 0) {
-      conn.request("github.list", { ...params, cached: true }).then(
-        (page) => {
-          const now = lists()[key];
-          if (listAsks.get(key) !== mine || now?.state !== "loading" || now.items.length > 0) return;
-          setList(key, () => ({ state: "loading", known: true, items: page.items, total: page.total, ...(page.cursor === undefined ? {} : { cursor: page.cursor }) }));
-        },
-        () => {},
-      );
-    }
-    conn.request("github.list", params).then(
-      (page) => {
-        if (listAsks.get(key) !== mine) return;
-        setList(key, (now) => ({
-          state: "ready",
-          known: true,
-          items: cursor === undefined ? keepSame(now?.items, page.items) : [...(now?.items ?? []), ...page.items],
-          total: page.total,
-          ...(page.cursor === undefined ? {} : { cursor: page.cursor }),
-        }));
-        if (cursor === undefined) for (const s of page.items.slice(0, AHEAD_ROWS)) fetchAhead(projectId, s.kind, s.number);
-      },
-      (error: unknown) => {
-        if (listAsks.get(key) !== mine) return;
-        const message = messageOf(error);
-        if (cursor === undefined) setList(key, (now) => ({ items: [], total: 0, ...now, state: "failed", message }));
-        else setList(key, (now) => ({ items: [], total: 0, state: "ready", ...now, more: { state: "failed", message } }));
-      },
-    );
-  }
-
   /** Changes an item's summary everywhere it shows in its project; another project's #12 is another item. */
   function changeSummary(projectId: string, kind: GithubKind, number: number, change: (summary: GithubSummary) => GithubSummary) {
-    const same = (s: GithubSummary) => s.kind === kind && s.number === number;
-    const mine = `${projectId}
-`;
     batch(() => {
-      setLists((now) =>
-        Object.fromEntries(
-          Object.entries(now).map(([key, list]) => [
-            key,
-            key.startsWith(mine) ? { ...list, items: list.items.map((s) => (same(s) ? change(s) : s)) } : list,
-          ]),
-        ),
-      );
+      lists.change(projectId, kind, number, change);
       const key = itemKey(projectId, number);
       if (kind === "issue") issues.update(key, (issue) => ({ ...issue, summary: change(issue.summary) }));
       else pulls.update(key, (pull) => ({ ...pull, summary: change(pull.summary) }));
@@ -321,8 +217,6 @@ export function createGithubStore(conn: Connection) {
     else ahead.push(wanted);
     pumpAhead();
   }
-  const currentList = (projectId: string, kind: GithubKind): List | undefined =>
-    lists()[listKey(projectId, kind, filter(projectId, kind))];
 
   return {
     status: () => status.get(""),
@@ -342,35 +236,28 @@ export function createGithubStore(conn: Connection) {
         void meta.load(projectId, () => conn.request("github.meta", { project_id: projectId }));
     },
 
-    filter,
-    setFilter(projectId: string, kind: GithubKind, next: ListFilter) {
-      setFilters((now) => ({ ...now, [pairKey(projectId, kind)]: next }));
-      askList(projectId, kind);
-    },
+    filter: lists.filter,
+    /** Shows what is known to match at once, and asks GitHub only for what may be missing. */
+    setFilter: lists.setFilter,
 
-    list: currentList,
-    /** The first page again, keeping what is shown until it comes. */
-    loadList: (projectId: string, kind: GithubKind) => askList(projectId, kind),
-    more(projectId: string, kind: GithubKind) {
-      const list = currentList(projectId, kind);
-      if (list?.cursor === undefined || list.state !== "ready" || list.more?.state === "loading") return;
-      askList(projectId, kind, list.cursor);
-    },
-    /** Opens the list: asked again unless the page is coming back to it from one of its items. */
+    list: lists.list,
+    /** Every item again, keeping what is shown until they come. */
+    loadList: lists.refresh,
+    more: lists.more,
+    /** Opens the list: what changed is asked for unless the page is coming back to it from one of its items. */
     openList(projectId: string, kind: GithubKind) {
-      const key = pairKey(projectId, kind);
-      if (left.delete(key) && currentList(projectId, kind)?.state === "ready") return;
-      askList(projectId, kind);
+      if (left.delete(pairKey(projectId, kind)) && lists.list(projectId, kind)?.state === "ready") return;
+      lists.open(projectId, kind);
     },
     saveScroll(projectId: string, kind: GithubKind, scrollTop: number) {
-      scrolls.set(listKey(projectId, kind, filter(projectId, kind)), scrollTop);
+      scrolls.set(lists.keyOf(projectId, kind), scrollTop);
     },
     /** The list is left for one of its items. */
     leaveList(projectId: string, kind: GithubKind, scrollTop: number) {
       left.add(pairKey(projectId, kind));
-      scrolls.set(listKey(projectId, kind, filter(projectId, kind)), scrollTop);
+      scrolls.set(lists.keyOf(projectId, kind), scrollTop);
     },
-    scrollOf: (projectId: string, kind: GithubKind) => scrolls.get(listKey(projectId, kind, filter(projectId, kind))) ?? 0,
+    scrollOf: (projectId: string, kind: GithubKind) => scrolls.get(lists.keyOf(projectId, kind)) ?? 0,
 
     ticked: (projectId: string): GithubSummary[] => (ticks().projectId === projectId ? ticks().issues : []),
     setTicked: (projectId: string, issues: GithubSummary[]) => setTicks({ projectId, issues }),
@@ -435,13 +322,7 @@ export function createGithubStore(conn: Connection) {
     /** The newest summary the page has of an item, from the item itself or any list. */
     summary(projectId: string, kind: GithubKind, number: number): GithubSummary | undefined {
       const item = itemCache(kind).get(itemKey(projectId, number))?.value;
-      if (item !== undefined) return item.summary;
-      for (const [key, list] of Object.entries(lists())) {
-        if (!key.startsWith(`${projectId}\n${kind}\n`)) continue;
-        const hit = list.items.find((s) => s.number === number);
-        if (hit !== undefined) return hit;
-      }
-      return undefined;
+      return item === undefined ? lists.find(projectId, kind, number) : item.summary;
     },
 
     fetchAhead,
