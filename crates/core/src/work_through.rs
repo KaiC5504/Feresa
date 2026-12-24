@@ -358,6 +358,7 @@ async fn look(
     if busy || session.status != SessionStatus::Idle {
         lock(&core.work_throughs.quiet).remove(&chat.id);
     }
+    let had_failed = chat.failed;
     chat.failed = session.status == SessionStatus::Failed;
     let mut seen = match session.status {
         _ if busy => Seen::new(State::Working, None),
@@ -375,7 +376,14 @@ async fn look(
             }
         }
         _ if session.archived => Seen::new(State::Left, Some("Its session was archived")),
-        _ if !quiet_long_enough(core, &chat.id) => return Ok(None),
+        _ if !quiet_long_enough(core, &chat.id) => {
+            // The issue stays as it is, but a Stop the owner pressed meanwhile is kept.
+            chat.failed = had_failed;
+            Seen {
+                merged_in: issue.merged_in,
+                ..Seen::new(issue.state, issue.note.as_deref())
+            }
+        }
         _ => ended(core, project, issue, &mut chat).await?,
     };
     seen.chat = Some(chat);

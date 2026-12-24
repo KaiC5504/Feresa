@@ -563,8 +563,9 @@ async fn stop_while_an_issue_is_being_started_stops_after_that_one() {
     gate.add_permits(1);
     let (agent, _) = run.works().await;
     is(&agent, ThreadStatus::Failed).await;
-    let now = run.until(&[NeedsYou, Waiting]).await;
-    assert_eq!(now.state, WorkState::Ended);
+    let now = run.until_it(|now| now.state == WorkState::Ended).await;
+    assert_eq!(now.issues[0].state, NeedsYou);
+    assert_eq!(now.issues[1].state, Waiting);
     run.lab.stop().await;
 }
 
