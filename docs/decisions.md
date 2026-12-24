@@ -336,7 +336,15 @@ The owner: no alt-tabbing between a game and the agents, and "Not only games": a
   - **It goes off when its tab closes**, when Feresa quits and after 30 minutes with the tab out of view: "When its tab closes". One that something else had started is left running, unless the owner presses Shut down, and one shut down on the Mac leaves the tab at its start page. It also goes off with the Mac's battery under 30 %.
   - **What stays on the Mac**: Feresa's own small program ("Yes, keep it there"), built there by Xcode's compiler into `~/.mac-dev/feresa/simulator` and running only while a tab uses it. It sends the screen as H.264 video down the SSH connection and passes on touches and keys, through Xcode's private frameworks, so a new Xcode can break it. Nothing else is installed, and Simulator.app is never opened.
   - **No sound**: a simulator Feresa starts has its sound sent to a device that cannot play. Setting that on a running one does nothing, so it is set as it starts, and apps are told there is no sound device.
-  - Claude cannot see or use the simulator; the owner wants that later, as its own issue.
+- **Claude in the simulator** (#104), with the same marks as in a web page (§19): the Claude logo on the tab, a small live preview in the right panel, and a card in the tab with Take over and Stop.
+  - **It may start one by itself**: "Yes, by itself". Without a name it takes the one in the session's tab, or else the project's own, such as "Feresa iPhone"; with neither it is told the names. One the owner has open in the tab is never swapped for another.
+  - **Its tools**: `simulator_open`, `simulator_look` and `simulator_act` (tap, swipe, a long press, type, Home, Lock, the app switcher and a few keys, turn). Opening and looking never ask; acting follows the chat's mode. Every answer has a picture, at most 1000 px long, and places are given in it. Text that is on no US key, such as Chinese, is pasted.
+  - **They wait until iOS takes input**: a simulator that has just started counts as ready once its home screen is drawn and stands still. Longer than 38 s, Claude is told to go on waiting.
+- **The tab opens by itself** (#133) when Claude or one of its commands begins to use a simulator, "Behind the chat", and Feresa does this, not Claude.
+  - **How it knows, scripts included**: the core sees every `ssh mac` a session's commands start (§23), and the window then asks the Mac which running simulator each of those connections works with, told apart by this PC's port. Only while such a connection is open, and for 30 s after.
+  - **It closes "When Claude's turn ends"**, once no command uses the simulator any more, and only if the owner never looked at it. A tab the owner opened or looked at stays.
+  - **A run is never cut off**: a simulator that a command uses is not shut down when its tab closes or Feresa quits. The owner's Shut down still does.
+- **No Android emulators** (#136): the window that kept coming up was the Flutter app itself, as a Windows program (§23). Should emulators come, they run "on Windows only. will never let mac run emulators".
 - **SSH host tabs** (idea): a tab on a host such as the VPS shows its folders beside the command line, as emdash does with SFTP.
 
 ## 17. Still open

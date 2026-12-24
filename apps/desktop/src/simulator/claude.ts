@@ -36,8 +36,9 @@ const STARTS_WITHIN = 38_000;
 const HOME_SHOWS = { width: 300, letters: 16_000, still: 2_000 };
 /** After this it has long started, and an app that shows little is no sign of anything. */
 const SURELY_STARTED = 90_000;
-const STILL_MS = 500;
-const ANSWERS_AFTER = 300;
+const STILL_MS = 700;
+/** A busy Mac takes this long to begin to show what was done. */
+const ANSWERS_WITHIN = 1_500;
 /** A cursor that blinks never leaves the screen still. */
 const MOVES_AT_MOST = 3_000;
 
@@ -171,11 +172,14 @@ export function createClaudeSimulators(conn: Connection, state: AppState, simula
     }
   }
 
-  async function settled(udid: string) {
+  /** Waits until the screen has answered and is still; whether it changed since `before`, a count of its changes. */
+  async function settled(udid: string, before: number) {
     const screen = screenOf(udid);
     const began = performance.now();
-    await later(ANSWERS_AFTER);
-    while ((screen.stillFor() ?? 0) < STILL_MS && performance.now() - began < MOVES_AT_MOST) await later(LOOK_EVERY_MS);
+    const passed = () => performance.now() - began;
+    while (screen.changes() === before && passed() < ANSWERS_WITHIN) await later(LOOK_EVERY_MS);
+    while ((screen.stillFor() ?? 0) < STILL_MS && passed() < MOVES_AT_MOST) await later(LOOK_EVERY_MS);
+    return screen.changes() !== before;
   }
 
   /** The picture's size as Claude gets it. */
@@ -201,7 +205,7 @@ export function createClaudeSimulators(conn: Connection, state: AppState, simula
     return placeOn({ left: 0, top: 0, width, height }, simulators.isTurned(udid), Number(x), Number(y));
   }
 
-  async function act(udid: string, task: Extract<SimulatorTask, { tool: "act" }>): Promise<string> {
+  async function act(udid: string, task: Extract<SimulatorTask, { tool: "act" }>, begins: () => void): Promise<string> {
     // In order, and each before the next: a lost one would leave a finger or a key down.
     const send = (order: SimulatorOrder) => void shell.order(udid, order).catch(() => {});
     const key = async (usage: number, held: number[] = []) => {
@@ -242,6 +246,7 @@ export function createClaudeSimulators(conn: Connection, state: AppState, simula
         if (keys.every((one) => one !== undefined)) for (const { usage, shift } of keys) await key(usage, shift ? [SHIFT] : []);
         else {
           await shell.copy(udid, text);
+          begins();
           await key(usageOf("KeyV")!, [COMMAND]);
         }
         return "Typed it.";
@@ -284,13 +289,12 @@ export function createClaudeSimulators(conn: Connection, state: AppState, simula
       works.use(udid, thread, session, doing(task, one.name));
       const screen = await ready(udid, ask, session);
       let text = "";
+      let before = screen.changes();
       if (task.tool === "open") text = `${one.name} (${one.system}, udid ${udid}) is ready.`;
       else if (task.tool === "act") {
-        const before = screen.changes();
         ask.begun = true;
-        text = await act(udid, task);
-        await settled(udid);
-        if (screen.changes() === before) text += " The screen did not change.";
+        text = await act(udid, task, () => (before = screen.changes()));
+        if (!(await settled(udid, before))) text += " The screen did not change.";
       }
       works.goOn(ask);
       return { text, image: seen(udid) };
@@ -333,7 +337,10 @@ export function createClaudeSimulators(conn: Connection, state: AppState, simula
         const one = all.find((one) => one.udid === udid) ?? (await known()).find((one) => one.udid === udid);
         const command = commands().find((one) => one.port === port);
         if (one === undefined || command === undefined) return;
-        if (put(command.session_id, command.thread_id, one)) setUses((all) => [...all, { ...command, udid }]);
+        // At once: a tab that nothing uses yet would close, as the turn may be over.
+        batch(() => {
+          if (put(command.session_id, command.thread_id, one)) setUses((all) => [...all, { ...command, udid }]);
+        });
       })().catch((error: unknown) => console.warn("a simulator in use was not shown", error));
     }),
   );

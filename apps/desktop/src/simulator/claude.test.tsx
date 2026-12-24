@@ -205,6 +205,16 @@ it("a_commands_simulator_opens_its_tab_which_stays_until_the_command_ends", asyn
   await waitFor(() => expect(app.tab()).toBeUndefined());
 });
 
+it("a_command_that_outlives_its_turn_opens_the_tab_too", async () => {
+  const app = await show();
+  app.commands({});
+  await app.ends();
+  app.uses(B);
+  await waitFor(() => expect(app.tab()?.textContent).toContain("Feresa iPhone"));
+  app.commands();
+  await waitFor(() => expect(app.tab()).toBeUndefined());
+});
+
 it("a_command_never_takes_the_tab_from_the_simulator_the_owner_picked", async () => {
   const app = await show({ simulator: true, front: `simulator:${SESSION}` });
   fireEvent.click(await app.findByRole("button", { name: /iPhone 18 Pro/ }));

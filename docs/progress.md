@@ -97,6 +97,8 @@ SwiftUI in `ios/` (an XcodeGen project), over a Rust library, `crates/phone`, th
 
 `apps/desktop/electron/simulator` holds the Mac's side: `run.sh` goes down the SSH connection, builds `simulator.m` there when it changed, starts the simulator and ends with it. It needs the Mac's `~/.mac-dev/bin/mac-run` and Xcode.
 
+`watch.sh` runs there while a session's command is connected to the Mac, and says which simulator each connection uses (`crates/core/src/programs/mac.rs` finds the connections). Claude's tools go the way of the browser's: `simulator.use`, `simulator.asked`, then `apps/desktop/src/simulator/claude.ts`, over what it shares with the browser in `browser/works.ts`.
+
 By hand, in a dev app: + menu, "iOS simulator", pick one, and wait until its home screen has icons. Tap an app, scroll, swipe up from the bottom, type in the search, turn it, and close the tab; `xcrun simctl list devices booted` on the Mac then no longer lists it. After a new Xcode, do this first.
 
 ## Checks

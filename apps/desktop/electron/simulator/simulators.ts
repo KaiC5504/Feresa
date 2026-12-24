@@ -7,6 +7,8 @@ import { app, type BrowserWindow } from "electron";
 import type { Simulator, SimulatorOrder, SimulatorState } from "../../src/simulator/shell";
 import type { Commands, Shell } from "../shell";
 import { PartReader } from "./parts";
+import copySource from "./copy.m?raw";
+import copying from "./copy.sh?raw";
 import script from "./run.sh?raw";
 import source from "./simulator.m?raw";
 import watching from "./watch.sh?raw";
@@ -22,7 +24,8 @@ const RESTS_FOR = 30 * 60_000;
 /** A script connects several times, and the next one may come soon. */
 const WATCHES_ON = 30_000;
 const WATCHES_AGAIN = 5_000;
-const VERSION = createHash("sha256").update(source).digest("hex").slice(0, 12);
+const versionOf = (source: string) => createHash("sha256").update(source).digest("hex").slice(0, 12);
+const VERSION = versionOf(source);
 
 type Ssh = ChildProcessByStdio<Writable, Readable, Readable>;
 type Running = {
@@ -44,6 +47,10 @@ function connect(kind: "sim" | "plain"): Ssh {
   ssh.stdin.on("error", () => {});
   return ssh;
 }
+
+/** A script with its `__NAMES__` filled in, as the Mac's bash reads it. */
+const filled = (script: string, names: Record<string, string>) =>
+  script.replace(/\r/g, "").replace(/__([A-Z]+)__/g, (_, name: string) => names[name]!.replace(/\r/g, ""));
 
 /** The exit code, 255 also when there is no ssh to start. */
 const ended = (ssh: Ssh) =>
@@ -141,8 +148,7 @@ export class Simulators {
       });
       ssh.stdout.on("data", (chunk: Buffer) => reader.push(chunk));
       ssh.stderr.on("data", (chunk: Buffer) => (said = (said + chunk).slice(-4_000)));
-      const filled = { UDID: udid, VERSION, TOKEN: randomUUID(), LONGEST: String(LONGEST), SOURCE: source };
-      ssh.stdin.write(script.replace(/\r/g, "").replace(/__([A-Z]+)__/g, (_, name: keyof typeof filled) => filled[name].replace(/\r/g, "")));
+      ssh.stdin.write(filled(script, { UDID: udid, VERSION, TOKEN: randomUUID(), LONGEST: String(LONGEST), SOURCE: source }));
       const code = await ended(ssh);
       if (one.ended) break;
       const asleep = !one.begun && code === UNREACHED && /timed out|reset|closed/i.test(said);
@@ -293,8 +299,8 @@ export class Simulators {
     simulator_leave: this.on(({ udid }) => this.close(udid)),
     simulator_watch: ({ ports }: { ports: number[] }) => this.watchCommands(ports.filter(Number.isInteger)),
     simulator_copy: this.on(async ({ udid, text }: { udid: string; text: string }) => {
-      const copied = Buffer.from(String(text)).toString("base64");
-      await ask(`base64 -D <<< '${copied}' | xcrun simctl pbcopy ${udid}\n`);
+      const TEXT = Buffer.from(String(text)).toString("base64");
+      await ask(filled(copying, { UDID: udid, VERSION: versionOf(copySource), SOURCE: copySource, TEXT }));
     }),
     simulator_shut: this.on(({ udid }) => {
       this.leave(udid, { do: "shut" });
