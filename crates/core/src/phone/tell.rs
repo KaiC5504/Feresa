@@ -297,6 +297,34 @@ impl Told {
     }
 }
 
+/// Wakes every phone once now that this PC can be reached, for what its owner left to be sent.
+pub(super) async fn wake(core: &Arc<Core>) {
+    let to = core.phones.push_to().borrow().clone();
+    let Some(key) = &to.key else {
+        return;
+    };
+    join_all(to.phones.iter().map(|phone| wake_one(core, key, phone))).await;
+}
+
+async fn wake_one(core: &Arc<Core>, key: &AppleKey, phone: &PushPhone) {
+    let Some(token) = &phone.setup.device_token else {
+        return;
+    };
+    let push = Push::wake(now_ms());
+    let mut pause = core.config.phone_waits.push_again;
+    loop {
+        let apple = core.phones.apple();
+        match apple.send(key, &phone.app, token, &push).await {
+            Ok(()) => return,
+            // A PC that has just started may not be on the internet yet.
+            Err(PushError::Unreachable(_)) => tokio::time::sleep(pause).await,
+            Err(PushError::Gone) => return core.phones.drop_token(core, &phone.id, token).await,
+            Err(err) => return tracing::warn!("a phone was not woken: {err}"),
+        }
+        pause = (pause * 2).min(RETRY_LAST);
+    }
+}
+
 /// Sends every paired phone a notification, so the owner sees that they arrive.
 pub(crate) async fn test(core: &Arc<Core>) -> Result<Empty, RpcError> {
     let to = core.phones.push_to().borrow().clone();

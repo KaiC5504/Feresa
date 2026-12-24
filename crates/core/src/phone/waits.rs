@@ -11,6 +11,8 @@ pub struct PhoneWaits {
     pub push_again: Duration,
     /// Between two looks at a pull request whose checks run.
     pub checks: Duration,
+    /// The core's stop, for a session being made to be there. As long as the window's requests get.
+    pub making: Duration,
 }
 
 impl Default for PhoneWaits {
@@ -20,6 +22,7 @@ impl Default for PhoneWaits {
             answer: Duration::from_secs(10),
             push_again: Duration::from_secs(5),
             checks: Duration::from_secs(60),
+            making: Duration::from_secs(5),
         }
     }
 }

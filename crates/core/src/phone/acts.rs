@@ -20,6 +20,7 @@ use futures_util::FutureExt;
 use futures_util::future::{BoxFuture, ready};
 
 use super::answers::refused;
+use super::starts;
 use crate::Core;
 use crate::events::Conn;
 use crate::handlers::images;
@@ -65,6 +66,20 @@ impl Pictures {
         Ok(())
     }
 
+    /// The pictures of one message, which must have an id and say something.
+    pub fn of_message(
+        &mut self,
+        send_id: &str,
+        text: &str,
+        sent: &[SentPicture],
+    ) -> Result<Vec<ImageInput>, RpcError> {
+        let images = self.take(sent)?;
+        if !is_id(send_id) || (text.trim().is_empty() && images.is_empty()) {
+            return Err(bad_request("That message says nothing."));
+        }
+        Ok(images)
+    }
+
     /// The pictures of one message. Whatever else was sent ahead goes with them.
     fn take(&mut self, sent: &[SentPicture]) -> Result<Vec<ImageInput>, RpcError> {
         let mut held = std::mem::take(&mut self.0);
@@ -80,7 +95,7 @@ impl Pictures {
     }
 }
 
-/// Puts the message in the chat unless it is there already. On its way when this returns.
+/// Takes a message for a chat. On its way when this returns.
 pub(super) fn send(
     core: &Arc<Core>,
     pictures: &mut Pictures,
@@ -89,14 +104,25 @@ pub(super) fn send(
     text: String,
     sent: &[SentPicture],
 ) -> BoxFuture<'static, Reply> {
-    let images = match pictures.take(sent) {
-        Ok(images) if is_id(&send_id) && !(text.trim().is_empty() && images.is_empty()) => images,
-        Ok(_) => return ready(refused(bad_request("That message says nothing."))).boxed(),
+    let images = match pictures.of_message(&send_id, &text, sent) {
+        Ok(images) => images,
         Err(err) => return ready(refused(err)).boxed(),
     };
+    let sending = put_message(core, ThreadId(thread_id), send_id, text, images);
+    replied(async move { sending.await.map(|()| Reply::Sent {}) })
+}
+
+/// Puts the message in the chat unless it is there already. On its way when this returns.
+pub(super) fn put_message(
+    core: &Arc<Core>,
+    thread_id: ThreadId,
+    send_id: String,
+    text: String,
+    images: Vec<ImageInput>,
+) -> impl Future<Output = Result<(), RpcError>> + Send + use<> {
     let sending = core
         .threads
-        .ask(core, &ThreadId(thread_id), move |reply| Command::Send {
+        .ask(core, &thread_id, move |reply| Command::Send {
             id: Some(ItemId(send_id.clone())),
             text: text.clone(),
             images: images.clone(),
@@ -104,16 +130,10 @@ pub(super) fn send(
             attachments: Vec::new(),
             reply,
         });
-    async move {
-        match sending.await {
-            Ok(_) => Reply::Sent {},
-            Err(err) => refused(err),
-        }
-    }
-    .boxed()
+    async move { sending.await.map(drop) }
 }
 
-/// Does what the request asks of a chat; `None` for a request that is not one of these.
+/// Does what the request asks of a chat, or looks up what one can start with; `None` for a request that is not one of these.
 pub(super) fn act(
     core: &Arc<Core>,
     conn: &Conn,
@@ -198,6 +218,14 @@ pub(super) fn act(
                 let data = BASE64.encode(part);
                 Ok(Reply::Picture { size, data })
             })
+        }
+        Request::StartOptions {} => {
+            let core = core.clone();
+            replied(async move { starts::options(&core).await })
+        }
+        Request::Issues { project_id, query } => {
+            let core = core.clone();
+            replied(async move { starts::issues(&core, project_id, query).await })
         }
         _ => return None,
     })

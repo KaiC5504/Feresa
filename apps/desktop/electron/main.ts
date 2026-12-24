@@ -49,8 +49,8 @@ mkdirSync(program.data, { recursive: true });
 app.setName(program.name);
 app.setAppUserModelId(program.appId);
 app.setPath("userData", join(program.data, "electron"));
-// Windows calls a window off the screen covered, and Chromium then stops drawing it.
-if (shell.noFocus) app.commandLine.appendSwitch("disable-features", "CalculateNativeWinOcclusion");
+// Windows calls a window off the screen covered, and Chromium then stops drawing it. One check wants just that.
+if (shell.noFocus && process.env.FERESA_COVERED !== "1") app.commandLine.appendSwitch("disable-features", "CalculateNativeWinOcclusion");
 // For the checks, also of a window that an update starts; the owner's Feresa opens no port.
 if (program.dev && process.env.FERESA_DEBUG_PORT) app.commandLine.appendSwitch("remote-debugging-port", process.env.FERESA_DEBUG_PORT);
 protocol.registerSchemesAsPrivileged([

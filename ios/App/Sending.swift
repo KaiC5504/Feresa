@@ -40,6 +40,10 @@ struct Photo: Identifiable {
 
     /// Ten of them fit in one message.
     private nonisolated static let mostBytes = 1_000_000
+    static let most = 10
+
+    /// Whether another can join what is written.
+    static func fit(_ written: Written, loading: Int) -> Bool { written.photos.count + loading < most }
 }
 
 /// A picture in a chat, by where it is.
@@ -64,9 +68,7 @@ extension Model {
                 feel()
             } catch PhoneError.OutOfReach {
                 if !isInFront {
-                    await note(
-                        "Your message has not reached your PC", "Open Feresa to send it.", thread: thread, item: thread,
-                        final: false)
+                    await noteWaiting(thread)
                 }
             } catch {
                 readWaiting(thread)
@@ -79,25 +81,61 @@ extension Model {
         }
     }
 
+    /// Brings the PC what waits, within the time iOS leaves an app; the owner hears of what still waits after it.
+    @discardableResult
+    func deliver() async -> Bool {
+        guard let phone else { return false }
+        let time = UIApplication.shared.beginBackgroundTask()
+        defer { UIApplication.shared.endBackgroundTask(time) }
+        if await phone.deliver(withinMs: 25_000) { return true }
+        if !isInFront, let left = phone.home().waiting.first(where: { $0.refused == nil }) {
+            await noteWaiting(left.threadId)
+        }
+        return false
+    }
+
+    private func noteWaiting(_ thread: String) async {
+        await note(
+            "Your message still waits for your PC", "It is kept on your iPhone and goes when your PC is back.",
+            thread: thread, item: thread, final: false)
+    }
+
     func readWaiting(_ thread: String) {
         guard let phone else { return }
         let now = phone.waitingMessages(threadId: thread)
         if now != waiting[thread] ?? [] { waiting[thread] = now }
     }
 
-    /// A refused message back into the box, in front of what is written there by now.
+    /// A message the PC does not have back into its box, or onto the page it started from, in front of what is
+    /// written there by now.
     func takeBack(_ message: WaitingMessage, in thread: String) {
-        guard let back = phone?.takeBack(sendId: message.sendId) else { return }
-        var mine = written[thread] ?? Written()
+        guard let back = phone?.takeBack(sendId: message.sendId) else { return readWaiting(thread) }
+        let box = back.picks == nil ? thread : Self.newSession
+        var mine = written[box] ?? Written()
         mine.text = mine.text.isEmpty ? back.text : back.text + "\n" + mine.text
         mine.photos = back.pictures.compactMap(Photo.init) + mine.photos
-        written[thread] = mine
+        if back.picks != nil, let more = written.removeValue(forKey: thread), !more.isEmpty {
+            // Written in the chat that now never comes to be.
+            mine.text += (more.text.isEmpty ? "" : "\n") + more.text
+            mine.photos += more.photos
+        }
+        written[box] = mine
         readWaiting(thread)
+        if let picks = back.picks {
+            returnToStart(picks, why: message.refused)
+        } else if path.last != .chat(thread: thread) {
+            path.append(.chat(thread: thread))
+        }
     }
 
     func discard(_ message: WaitingMessage, in thread: String) {
-        _ = phone?.takeBack(sendId: message.sendId)
+        let gone = phone?.takeBack(sendId: message.sendId) != nil
         readWaiting(thread)
+        // Without its first message there is no chat.
+        if gone, message.starts {
+            written[thread] = nil
+            path.removeAll { $0.isAbout(thread) }
+        }
     }
 
     /// Asks the PC once; what it says against it shows over the message box.

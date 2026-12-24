@@ -436,39 +436,25 @@ struct ModelChip: View {
     var body: some View {
         if let now = about.models.first(where: { $0.id == about.model }) {
             Menu {
-                picker("Model", about.models.map { Choice(id: $0.id, label: $0.label) }, picked: about.model) {
-                    model.pickModel($0, of: about, in: thread)
+                MenuPicks(
+                    title: "Model", choices: about.models.map { Choice(id: $0.id, label: $0.label) }, picked: about.model
+                ) { model.pickModel($0, of: about, in: thread) }
+                MenuPicks(title: "Effort", choices: about.efforts, picked: about.effort) {
+                    model.pickEffort($0, of: about, in: thread)
                 }
-                picker("Effort", about.efforts, picked: about.effort) { model.pickEffort($0, of: about, in: thread) }
             } label: {
-                HStack(spacing: 5) {
-                    Text(now.label).foregroundStyle(Color.text1)
-                    if let effort = about.efforts.first(where: { $0.id == about.effort }) {
-                        Text(effort.label).foregroundStyle(Color.text3)
-                    }
-                }
-                .type(15)
-                .lineLimit(1)
-                .padding(.horizontal, 14)
-                .frame(height: 36)
-                .background(Color.button, in: .capsule)
-                .contentShape(.capsule)
+                ModelWords(model: now, effort: about.effort)
+                    .type(15)
+                    .lineLimit(1)
+                    .padding(.horizontal, 14)
+                    .frame(height: 36)
+                    .background(Color.button, in: .capsule)
+                    .contentShape(.capsule)
             }
             .menuOrder(.fixed)
             .disabled(model.away)
             .opacity(model.away ? 0.35 : 1)
             .accessibilityLabel("Model and effort")
-        }
-    }
-
-    @ViewBuilder private func picker(
-        _ title: String, _ choices: [Choice], picked: String?, pick: @escaping (String) -> Void
-    ) -> some View {
-        if !choices.isEmpty {
-            Picker(title, selection: Binding { picked } set: { if let id = $0, id != picked { pick(id) } }) {
-                ForEach(choices, id: \.id) { Text($0.label).tag(String?.some($0.id)) }
-            }
-            .pickerStyle(.inline)
         }
     }
 }

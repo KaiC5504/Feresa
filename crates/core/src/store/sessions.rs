@@ -95,6 +95,17 @@ pub fn create(
     title: Option<String>,
     place: Place,
 ) -> anyhow::Result<Option<Session>> {
+    create_as(db, SessionId(new_id()), project_id, title, place)
+}
+
+/// `create` under an id made elsewhere.
+pub fn create_as(
+    db: &Connection,
+    id: SessionId,
+    project_id: &ProjectId,
+    title: Option<String>,
+    place: Place,
+) -> anyhow::Result<Option<Session>> {
     let Some(project_folder) = projects::path(db, project_id)? else {
         return Ok(None);
     };
@@ -118,7 +129,7 @@ pub fn create(
     };
     let now = now_ms();
     let session = Session {
-        id: SessionId(new_id()),
+        id,
         project_id: project_id.clone(),
         title: title.unwrap_or_else(|| DEFAULT_TITLE.to_owned()),
         workdir,

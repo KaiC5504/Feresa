@@ -958,6 +958,8 @@ export function App(props: {
                     {nothingStopped?.() ? "Updated, nothing was stopped" : "Feresa updated."}
                   </div>
                 </Show>
+              </div>
+              <div class="app-float">
                 <Show when={updater?.waitingForQuiet() && !updater.heldByPages() && updater.ready()}>
                   <div class="banner app-update" role="status">
                     <span>Update waits until nothing is running</span>

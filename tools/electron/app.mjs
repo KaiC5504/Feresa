@@ -63,6 +63,8 @@ export class App {
   flags = [];
   /** Without it Chromium measures no sound either. Whoever turns it off mutes every page. */
   isMute = true;
+  /** Counts as covered by other windows, as the owner's own can be. */
+  isCovered = false;
 
   constructor(root) {
     this.layout = { dataDir: join(root, "data") };
@@ -95,8 +97,8 @@ export class App {
 
   async start(more = []) {
     const port = await freePort();
-    const flags = [...this.flags, ...more, `--remote-debugging-port=${port}`, ...(this.isMute ? ["--mute-audio"] : []), "--disable-features=CalculateNativeWinOcclusion"];
-    this.spawn({ FERESA_NO_FOCUS: "1", FERESA_OFF_SCREEN: "1" }, flags);
+    const flags = [...this.flags, ...more, `--remote-debugging-port=${port}`, ...(this.isMute ? ["--mute-audio"] : []), ...(this.isCovered ? [] : ["--disable-features=CalculateNativeWinOcclusion"])];
+    this.spawn({ FERESA_NO_FOCUS: "1", FERESA_OFF_SCREEN: "1", ...(this.isCovered ? { FERESA_COVERED: "1" } : {}) }, flags);
     this.browser = await until("the debugging port", 30_000, () => chromium.connectOverCDP(`http://127.0.0.1:${port}`), 50);
     this.page = await until("the interface", 30_000, async () =>
       this.browser.contexts().flatMap((context) => context.pages()).find((page) => page.url().startsWith("feresa://app") && !page.url().endsWith("/empty")),

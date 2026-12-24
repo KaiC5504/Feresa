@@ -3,7 +3,7 @@
 import { freePort, until } from "../e2e-lib.mjs";
 
 /** To be called before `app.start()`. What it returns runs `work(electron, ...args)` there, once the app is up. */
-export async function reachMain(app) {
+export async function reachMain(app, within = 10_000) {
   const port = await freePort();
   const spawn = app.spawn.bind(app);
   app.spawn = (env, args = []) => spawn(env, [...args, `--inspect=127.0.0.1:${port}`]);
@@ -39,7 +39,7 @@ export async function reachMain(app) {
     const answered = new Promise((resolve, reject) => {
       waiting.set(id, resolve);
       // A page with a question open answers nothing.
-      setTimeout(() => reject(new Error(`the main process did not answer ${work} ${JSON.stringify(args)}`)), 10_000).unref();
+      setTimeout(() => reject(new Error(`the main process did not answer ${work} ${JSON.stringify(args)}`)), within).unref();
     });
     line.send(JSON.stringify({ id, method: "Runtime.evaluate", params: { expression, awaitPromise: true, returnByValue: true } }));
     const { result, exceptionDetails } = await answered;

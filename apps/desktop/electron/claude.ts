@@ -166,6 +166,7 @@ export class Claude {
       tools: this.tools,
       close: () => this.shell.emit("feresa://browser/closed", id),
       picture: () => this.picture(id),
+      isMinimised: () => this.shell.window?.isMinimized() ?? false,
     };
     return new Hand(page, around, page.work.turn).run(task);
   }

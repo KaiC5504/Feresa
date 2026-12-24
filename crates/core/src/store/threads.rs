@@ -111,6 +111,16 @@ pub fn create(
     session_id: &SessionId,
     agent: AgentKind,
 ) -> anyhow::Result<Option<ThreadChange>> {
+    create_as(db, ThreadId(new_id()), session_id, agent)
+}
+
+/// `create` under an id made elsewhere.
+pub fn create_as(
+    db: &mut Connection,
+    id: ThreadId,
+    session_id: &SessionId,
+    agent: AgentKind,
+) -> anyhow::Result<Option<ThreadChange>> {
     let tx = db.transaction()?;
     let Some(before) = sessions::get(&tx, session_id)? else {
         return Ok(None);
@@ -123,7 +133,7 @@ pub fn create(
     };
     let now = now_ms();
     let thread = Thread {
-        id: ThreadId(new_id()),
+        id,
         session_id: session_id.clone(),
         agent,
         title,

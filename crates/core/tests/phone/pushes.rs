@@ -24,6 +24,7 @@ const QUIET: Duration = Duration::from_millis(700);
 
 pub struct Pushed {
     pub token: String,
+    pub kind: String,
     body: Value,
 }
 
@@ -49,6 +50,8 @@ impl Pushed {
 pub struct FakeApple {
     pub base: String,
     pushed: mpsc::UnboundedReceiver<Pushed>,
+    /// Those that show nothing, which every start of a core sends.
+    pub wakes: mpsc::UnboundedReceiver<Pushed>,
     answers: Arc<Mutex<Answers>>,
 }
 
@@ -73,15 +76,17 @@ impl FakeApple {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         let (tell, pushed) = mpsc::unbounded_channel();
+        let (tell_wake, wakes) = mpsc::unbounded_channel();
         let answers: Arc<Mutex<Answers>> = Arc::default();
         let next = answers.clone();
         tokio::spawn(async move {
             while let Ok((socket, _)) = listener.accept().await {
-                let (tell, next) = (tell.clone(), next.clone());
+                let (tell, tell_wake, next) = (tell.clone(), tell_wake.clone(), next.clone());
                 tokio::spawn(async move {
                     let mut connection = h2::server::handshake(socket).await.unwrap();
                     while let Some(Ok((request, mut reply))) = connection.accept().await {
-                        let (tell, next) = (tell.clone(), next.clone());
+                        let (tell, tell_wake, next) =
+                            (tell.clone(), tell_wake.clone(), next.clone());
                         tokio::spawn(async move {
                             let (head, mut stream) = request.into_parts();
                             let mut body = Vec::new();
@@ -89,12 +94,17 @@ impl FakeApple {
                                 body.extend_from_slice(&part);
                             }
                             let token = head.uri.path().rsplit('/').next().unwrap().to_owned();
-                            let body = serde_json::from_slice(&body).unwrap();
+                            let body: Value = serde_json::from_slice(&body).unwrap();
+                            let kind = head.headers["apns-push-type"].to_str().unwrap().to_owned();
+                            let tell = match body["aps"]["content-available"].is_null() {
+                                true => tell,
+                                false => tell_wake,
+                            };
                             let ((status, reason), after) = {
                                 let mut answers = next.lock().unwrap();
                                 (answers.to(&token), answers.after)
                             };
-                            let _ = tell.send(Pushed { token, body });
+                            let _ = tell.send(Pushed { token, kind, body });
                             feresa_testing::pause(
                                 after,
                                 "a push service that takes its time to answer",
@@ -115,11 +125,12 @@ impl FakeApple {
         FakeApple {
             base,
             pushed,
+            wakes,
             answers,
         }
     }
 
-    fn will_answer(&self, status: u16, reason: &'static str) {
+    pub fn will_answer(&self, status: u16, reason: &'static str) {
         self.answers
             .lock()
             .unwrap()
@@ -211,7 +222,7 @@ pub async fn tell_pc(link: &mut Link, push: PushSetup) {
     assert_eq!(link.ask(Request::SetPush { push }).await, Reply::Done {});
 }
 
-async fn give_key(lab: &mut Lab) {
+pub async fn give_key(lab: &mut Lab) {
     let folder = lab.folders.path();
     set(&mut lab.window, folder, NAMED, &new_key(), None)
         .await

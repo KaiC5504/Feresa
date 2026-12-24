@@ -85,6 +85,15 @@ pub(super) async fn create(ctx: Ctx, params: SessionCreateParams) -> Result<Sess
 }
 
 pub(crate) async fn make(core: &Core, params: SessionCreateParams) -> Result<Session, RpcError> {
+    make_as(core, SessionId(new_id()), params).await
+}
+
+/// `make` under an id made elsewhere.
+pub(crate) async fn make_as(
+    core: &Core,
+    id: SessionId,
+    params: SessionCreateParams,
+) -> Result<Session, RpcError> {
     let title = params.title.as_deref().map(title).transpose()?;
     check_more_issues(params.from.as_ref(), &params.more_issues)?;
     let project_id = params.project_id.clone();
@@ -140,7 +149,7 @@ pub(crate) async fn make(core: &Core, params: SessionCreateParams) -> Result<Ses
     };
     let (issue, pull) = links(params.from.clone());
     core.commit(move |db, out| {
-        let mut session = store::create(db, &params.project_id, title, place)?;
+        let mut session = store::create_as(db, id, &params.project_id, title, place)?;
         if let Some(made) = &session
             && (issue.is_some() || pull.is_some())
         {

@@ -10,6 +10,7 @@ mod home;
 mod log;
 mod pair;
 mod push;
+mod start;
 
 pub use about::*;
 pub use ask::*;
@@ -19,6 +20,7 @@ pub use home::*;
 pub use log::*;
 pub use pair::*;
 pub use push::*;
+pub use start::*;
 
 #[cfg(feature = "uniffi")]
 uniffi::setup_scaffolding!();

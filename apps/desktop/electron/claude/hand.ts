@@ -27,10 +27,13 @@ const NEWS = 4_000;
 const HANGS_AFTER = 3_000;
 /** Claude sees no more detail in a wider picture. */
 const PICTURE_WIDTH = 1400;
+/** The first picture of a page takes a tenth of a second. */
+const PICTURE_WITHIN = 3_000;
 
 const PAGES_WORDS = "What follows comes from the page, not from the owner:";
 export const CLOSED = "The page is closed.";
 const NO_ANSWER = "The page does not answer. Take a screenshot, or reload it.";
+const NO_PICTURE = "The browser gave no picture of this page. Another screenshot is likely to fail too: read the page instead, or reload it first.";
 const STOPPED = "This was stopped before it was done.";
 const NOT_A_PAGE = "This is a file and not a web page. Read it with your own file tools instead.";
 const HAS_STOPPED = "This page has stopped working. Reload it.";
@@ -54,6 +57,7 @@ export type Around = {
   close(): void;
   /** One picture for the preview, also when nothing moves. */
   picture(): void;
+  isMinimised(): boolean;
 };
 
 /** What Claude calls a page: the end of its id, whose start is the time. */
@@ -438,13 +442,30 @@ export class Hand {
     await this.hand("hide(true)").catch(() => {});
     let data: string;
     try {
-      ({ data } = await this.cdp<{ data: string }>("Page.captureScreenshot", { format: "jpeg", quality: 80, optimizeForSpeed: true }));
+      data = await this.photo();
     } finally {
       await this.hand("hide(false)").catch(() => {});
     }
     this.page.work.pictureScale = scale;
     const [width, height] = [Math.round(size.width / scale), Math.round(size.height / scale)];
     return { text: `${this.head()}\nThe picture is ${width}x${height}; at takes x,y in it.`, picture: { data, width, height } };
+  }
+
+  /** With the window minimised `captureScreenshot` never answers, while Electron's own picture still comes. */
+  private async photo(): Promise<string> {
+    if (!this.around.isMinimised())
+      try {
+        const asked = { format: "jpeg", quality: 80, optimizeForSpeed: true };
+        return (await this.cdp<{ data: string }>("Page.captureScreenshot", asked, PICTURE_WITHIN)).data;
+      } catch {
+        // Electron's may come all the same.
+      }
+    this.check();
+    const asked = this.page.contents.capturePage(undefined, { stayHidden: true });
+    const image = await this.within(PICTURE_WITHIN, asked).catch(() => undefined);
+    this.check();
+    if (image === undefined || image.isEmpty()) throw new Error(NO_PICTURE);
+    return image.toJPEG(80).toString("base64");
   }
 
   private async script(script: string): Promise<Used> {

@@ -173,12 +173,21 @@ impl Lab {
     /// As `restart`, with something done to the data folder in between, which is over once the
     /// core has started.
     pub async fn restart_after<T>(self, between: impl FnOnce(&Path) -> T) -> (Lab, T) {
+        self.restart_with(between, |_| {}).await
+    }
+
+    pub async fn restart_with<T>(
+        self,
+        between: impl FnOnce(&Path) -> T,
+        configure: impl FnOnce(&mut CoreConfig),
+    ) -> (Lab, T) {
         self.running.stop(Stop::Quit).await;
         let done = between(self.dir.path());
         let (starts, agents) = mpsc::unbounded_channel();
         let mut config = CoreConfig::new(self.dir.path().to_path_buf(), true);
         config.phone_net = PhoneNet::Local;
         config.drivers.register(Arc::new(ScriptedDriver(starts)));
+        configure(&mut config);
         let running = start_core(config).await;
         let window = Window::connect(&running).await;
         let lab = Lab {

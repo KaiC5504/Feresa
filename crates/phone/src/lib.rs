@@ -23,7 +23,7 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use feresa_phone_protocol::{
     Answer, Answered, AppInfo, ChangedFile, ChatPage, Diff, LogLevel, MOST_PICTURE_BYTES,
-    MOST_PICTURES, PushSetup, Reply, Request, SentPicture,
+    MOST_PICTURES, NewSession, OpenIssue, PushSetup, Reply, Request, SentPicture, StartOptions,
     card::{self, Card},
 };
 use futures_util::FutureExt;
@@ -35,7 +35,7 @@ use uuid::Uuid;
 
 use drive::Driver;
 use link::What;
-use messages::SavedMessage;
+use messages::{NEW_SESSION, SavedMessage};
 use state::{Clock, Shared};
 
 pub use demo::{Demo, demo};
@@ -112,6 +112,7 @@ impl Phone {
             pc_name: String::new(),
             seen_ms: None,
             current: false,
+            waiting: Vec::new(),
         })
     }
 
@@ -275,21 +276,85 @@ impl Phone {
     ) -> Result<(), PhoneError> {
         let shared = self.shared.clone();
         self.run(async move {
-            let size: usize = pictures.iter().map(|picture| picture.data.len()).sum();
-            if pictures.len() > MOST_PICTURES || size > MOST_PICTURE_BYTES {
-                let message = "Those pictures are too big to send at once.".into();
-                return Err(PhoneError::Failed { message });
-            }
-            if text.len() > MOST_TEXT {
-                let message = "That message is too long to send.".into();
-                return Err(PhoneError::Failed { message });
-            }
+            fits(&text, &pictures)?;
             let _need = shared.need();
-            let sent = keep_message(&shared, thread_id, text, pictures)?;
+            let sent = keep_message(&shared, To::Chat(thread_id), text, pictures)?;
             within(Duration::from_millis(within_ms), sent).await
         })
         .await
         .unwrap_or_else(|| Err(broken()))
+    }
+
+    /// Keeps a new session with its first message, and returns its chat at once. The PC makes the
+    /// session on the connection there is or the next one, once.
+    pub async fn start(
+        &self,
+        picks: SessionPicks,
+        text: String,
+        pictures: Vec<NewPicture>,
+    ) -> Result<String, PhoneError> {
+        let shared = self.shared.clone();
+        self.run(async move {
+            fits(&text, &pictures)?;
+            let thread_id = Uuid::now_v7().to_string();
+            let to = To::New(thread_id.clone(), picks);
+            // It is told of like any message nobody waits for.
+            drop(keep_message(&shared, to, text, pictures)?);
+            Ok(thread_id)
+        })
+        .await
+        .unwrap_or_else(|| Err(broken()))
+    }
+
+    /// Connects if a message waits, and returns once none does; `false` when one still waits
+    /// after `within_ms`.
+    pub async fn deliver(&self, within_ms: u64) -> bool {
+        let shared = self.shared.clone();
+        self.run(async move {
+            if !shared.lock().anything_waits() {
+                return true;
+            }
+            let _need = shared.need();
+            let gone = shared.until(|state| (!state.anything_waits()).then_some(()));
+            timeout(Duration::from_millis(within_ms), gone)
+                .await
+                .is_ok()
+        })
+        .await
+        .unwrap_or_default()
+    }
+
+    /// What a new session can start with, as the PC last said.
+    pub fn saved_start_options(&self) -> Option<StartOptions> {
+        safely(|| saved::load_start(&self.shared.dir)).flatten()
+    }
+
+    pub async fn start_options(&self) -> Result<StartOptions, PhoneError> {
+        let Reply::StartOptions(options) = self.call(Request::StartOptions {}).await? else {
+            return Err(broken());
+        };
+        let _disk = self
+            .shared
+            .disk
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        // Not into the folder of a pairing that ended meanwhile.
+        if self.shared.lock().pairing.is_some() {
+            saved::put_start(&self.shared.dir, &options);
+        }
+        Ok(options)
+    }
+
+    /// The project's open issues that match.
+    pub async fn issues(
+        &self,
+        project_id: String,
+        query: String,
+    ) -> Result<Vec<OpenIssue>, PhoneError> {
+        match self.call(Request::Issues { project_id, query }).await? {
+            Reply::Issues { issues } => Ok(issues),
+            _ => Err(broken()),
+        }
     }
 
     /// The chat's messages its page does not show yet, oldest first.
@@ -297,7 +362,7 @@ impl Phone {
         safely(|| self.shared.lock().waiting_messages(&thread_id)).unwrap_or_default()
     }
 
-    /// Takes a refused message out of the chat, to be written anew.
+    /// Takes a message that `can_change` out of the chat, to be written anew.
     pub fn take_back(&self, send_id: String) -> Option<TakenBack> {
         safely(|| self.shared.with(|state| state.take_back(&send_id))).flatten()
     }
@@ -548,13 +613,53 @@ fn safely<T>(work: impl FnOnce() -> T) -> Option<T> {
     catch_unwind(AssertUnwindSafe(work)).ok()
 }
 
+/// Whether one message can carry it all.
+fn fits(text: &str, pictures: &[NewPicture]) -> Result<(), PhoneError> {
+    let size: usize = pictures.iter().map(|picture| picture.data.len()).sum();
+    let message = if pictures.len() > MOST_PICTURES || size > MOST_PICTURE_BYTES {
+        "Those pictures are too big to send at once."
+    } else if text.len() > MOST_TEXT {
+        "That message is too long to send."
+    } else {
+        return Ok(());
+    };
+    Err(PhoneError::Failed {
+        message: message.into(),
+    })
+}
+
+enum To {
+    Chat(String),
+    /// A chat of a session that is not there yet.
+    New(String, SessionPicks),
+}
+
 /// Keeps the message, on disk first, and starts it on its way.
 fn keep_message(
     shared: &Shared,
-    thread_id: String,
+    to: To,
     text: String,
     pictures: Vec<NewPicture>,
 ) -> Result<oneshot::Receiver<Result<(), PhoneError>>, PhoneError> {
+    let (thread_id, title, project, start) = match to {
+        To::Chat(thread_id) => {
+            let (title, project) = shared.chat_names(&thread_id);
+            (thread_id, title, project, None)
+        }
+        To::New(thread_id, picks) => {
+            let session = NewSession {
+                session_id: Uuid::now_v7().to_string(),
+                thread_id: thread_id.clone(),
+                project_id: picks.project_id,
+                worktree: picks.worktree,
+                issue: picks.issue,
+                model: picks.model,
+                effort: picks.effort,
+                mode: picks.mode,
+            };
+            (thread_id, NEW_SESSION.into(), picks.project, Some(session))
+        }
+    };
     // Held throughout, so that the saver does not take the pictures for left ones.
     let _disk = shared.disk.lock().unwrap_or_else(PoisonError::into_inner);
     if shared.lock().pairing.is_none() {
@@ -582,6 +687,10 @@ fn keep_message(
         text,
         pictures: sent,
         at_ms: shared.now_ms(),
+        title,
+        project,
+        tried_ms: None,
+        start,
         refused: None,
     };
     Ok(shared.with(|state| state.keep_message(message, bytes)))

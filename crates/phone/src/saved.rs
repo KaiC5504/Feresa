@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, PoisonError};
 use std::time::{Duration, SystemTime};
 
-use feresa_phone_protocol::{Answer, ChatPage, HomeSession, PushSetup};
+use feresa_phone_protocol::{Answer, ChatPage, HomeSession, PushSetup, StartOptions};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -24,6 +24,8 @@ const PUSH: &str = "push.json";
 const LOG: &str = "log.jsonl";
 const CHATS: &str = "chats";
 const MESSAGES: &str = "messages.json";
+/// What a new session can start with.
+const START: &str = "start.json";
 /// Pictures of messages that are not with the PC yet.
 const OUTGOING: &str = "outgoing";
 /// Pictures in chats, as the PC sent them.
@@ -138,6 +140,14 @@ pub fn put_picture(dir: &Path, picture_id: &str, bytes: &[u8]) {
     keep_the_newest(&pictures, SAVED_PICTURES);
 }
 
+pub fn load_start(dir: &Path) -> Option<StartOptions> {
+    read(&dir.join(START))
+}
+
+pub fn put_start(dir: &Path, options: &StartOptions) {
+    put(&dir.join(START), Some(options));
+}
+
 /// Removes everything a pairing left.
 pub fn erase(dir: &Path) {
     erase_all_but(dir, &[]);
@@ -145,7 +155,7 @@ pub fn erase(dir: &Path) {
 
 fn erase_all_but(dir: &Path, kept: &[&str]) {
     // The log first: what is left of it once the pairing is gone counts as written since.
-    for file in [LOG, PAIRING, HOME, OUTBOX, PUSH, MESSAGES] {
+    for file in [LOG, PAIRING, HOME, OUTBOX, PUSH, MESSAGES, START] {
         if !kept.contains(&file) {
             let _ = fs::remove_file(dir.join(file));
         }

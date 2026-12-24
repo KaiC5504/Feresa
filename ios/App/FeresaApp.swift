@@ -69,7 +69,9 @@ final class Delegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterD
         _ app: UIApplication, didReceiveRemoteNotification info: [AnyHashable: Any]
     ) async -> UIBackgroundFetchResult {
         logLine("push", "woken by a push")
-        await Model.shared.sendPush()
+        async let told: Void = Model.shared.sendPush()
+        async let delivered = Model.shared.deliver()
+        _ = await (told, delivered)
         return .newData
     }
 
@@ -159,6 +161,7 @@ struct Root: View {
                         case .chat(let thread): ChatScreen(thread: thread)
                         case .ask(let thread, let item): AskPage(thread: thread, item: item)
                         case .settings: SettingsPage()
+                        case .newSession: NewSessionPage()
                         }
                     }
                 }

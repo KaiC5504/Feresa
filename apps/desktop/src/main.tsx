@@ -6,6 +6,7 @@ import { createFakeConnection } from "./client/fake";
 import { createWsConnection } from "./client/ws";
 import { besideAfar, createFakeAfar } from "./dev/afar";
 import { createFakeDisk } from "./dev/fakeDisk";
+import { createFakeUpdates } from "./dev/fakeUpdates";
 import { fixtures, startPicks } from "./dev/fixtures";
 import type { Dial } from "./devices/hub";
 import { pick } from "./picker/request";
@@ -23,13 +24,14 @@ const host = detectHost();
 const browser = host?.browser ?? createFakeBrowser();
 themeTooltips();
 applyStars(document.documentElement);
+const updates = host ?? createFakeUpdates();
 let connection: Connection;
 let dial: Dial | undefined;
 if (host === undefined) {
   const afar = new URLSearchParams(location.search).has("afar");
   const fake = createFakeConnection({ ...fixtures, ...startPicks, ...(afar ? besideAfar : {}) });
   // The measured checks change what the fakes hold from the page, without mouse or keyboard.
-  Object.assign(window, { feresaFake: fake, feresaPick: pick, feresaBrowser: browser });
+  Object.assign(window, { feresaFake: fake, feresaPick: pick, feresaBrowser: browser, feresaUpdates: updates });
   connection = fake;
   if (afar) {
     const laptop = createFakeAfar({ ownWork: { "laptop-feresa": { has_remote: true, commits: 1, files: 0 } } });
@@ -53,7 +55,7 @@ const app = () => (
       pickFolder={pickFolder}
       disk={disk}
       shell={host}
-      updates={host}
+      updates={updates}
       browser={browser}
       simulators={host?.simulators}
     />
