@@ -32,6 +32,15 @@ pub struct Picked {
 
 /// The ignored files that go along, and what does not.
 pub async fn pick(folder: &Path) -> anyhow::Result<Picked> {
+    pick_within(folder, &LIMITS).await
+}
+
+/// As `pick`, however large the files are.
+pub(crate) async fn pick_all(folder: &Path) -> anyhow::Result<Picked> {
+    pick_within(folder, &Limits::NONE).await
+}
+
+async fn pick_within(folder: &Path, limits: &Limits) -> anyhow::Result<Picked> {
     let args = [
         "-c",
         "core.longpaths=true",
@@ -50,7 +59,7 @@ pub async fn pick(folder: &Path) -> anyhow::Result<Picked> {
         left_out: Vec::new(),
         folders: Vec::new(),
     };
-    let mut room = LIMITS.room();
+    let mut room = limits.room();
     let listed = String::from_utf8_lossy(&said.stdout);
     let listed: Vec<_> = listed.split('\0').filter(|path| !path.is_empty()).collect();
     for path in &listed {

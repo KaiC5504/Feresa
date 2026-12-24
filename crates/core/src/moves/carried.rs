@@ -21,12 +21,13 @@ use anyhow::Context;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+pub(crate) use self::disk::link_on_the_way;
 use self::disk::{
     Stuck, There, check_path, copy, copy_file, delete, is, look, make_folders, mark,
     no_link_on_the_way, patiently, state,
 };
-pub(super) use self::disk::{is_real_folder, link_on_the_way, read_list};
-pub(super) use self::waiting::is_waiting;
+pub(super) use self::disk::{is_real_folder, read_list};
+pub(crate) use self::waiting::is_waiting;
 use self::waiting::{clear_leftovers, close};
 use super::exchange::{has_links, patiently_blocking, put};
 

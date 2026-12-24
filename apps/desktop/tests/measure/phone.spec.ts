@@ -40,7 +40,8 @@ async function open(from: Browser, options: BrowserContextOptions): Promise<Page
   await page.evaluate(() =>
     (window as unknown as Win).feresaFake.request("phone.set_push_key", { path: "C:\\AuthKey_AB12CD34EF.p8" }),
   );
-  await page.getByRole("button", { name: "Phone", exact: true }).click();
+  await page.getByRole("button", { name: "Devices", exact: true }).click();
+  await page.getByRole("button", { name: /^(Open|Set up) / }).first().click();
   await page.locator(".phone-code").waitFor();
   return page;
 }

@@ -410,7 +410,7 @@ describe("the Devices page", () => {
     await tell({ ...list, pairing: { ...pairing, confirm: { ...confirm, confirmed_here: true } } });
     await tell(paired() as never);
     expect(view.queryByRole("heading", { name: "The other device is not showing up" })).toBeNull();
-    view.getByText("Sessions can move between these.");
+    view.getByText("Sessions and files can move between these.");
     view.getByRole("button", { name: "Unpair Laptop" });
   });
 

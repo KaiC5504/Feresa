@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
-use feresa_protocol::{RpcError, SshEntry, SshFile, SshFolder};
+use feresa_protocol::{DevicePlaceKind, RpcError, SshEntry, SshFile, SshFolder};
 use futures_util::StreamExt;
 use futures_util::future::join_all;
 use tokio::process::Command;
@@ -77,7 +77,8 @@ impl SshSetup {
             settings: home.join(".ssh").join("config"),
             settings_named: false,
             file_server: None,
-            downloads: crate::paths::downloads().unwrap_or_else(|| home.join("Downloads")),
+            downloads: crate::paths::place(DevicePlaceKind::Downloads)
+                .unwrap_or_else(|| home.join("Downloads")),
         }
     }
 

@@ -4,6 +4,8 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use feresa_protocol::DevicePlaceKind;
+
 pub fn app_name(dev: bool) -> &'static str {
     if dev { "Feresa Dev" } else { "Feresa" }
 }
@@ -27,41 +29,48 @@ pub fn default_backup_dir(data_dir: &Path) -> PathBuf {
     data_dir.with_file_name(name)
 }
 
-/// Where Windows keeps Downloads now, which can be another drive.
+/// Where the owner has a folder of that kind, which on Windows can be moved.
 #[cfg(windows)]
-pub fn downloads() -> Option<PathBuf> {
+pub(crate) fn place(kind: DevicePlaceKind) -> Option<PathBuf> {
+    use std::ffi::OsString;
     use std::os::windows::ffi::OsStringExt;
     use windows_sys::Win32::System::Com::CoTaskMemFree;
     use windows_sys::Win32::UI::Shell::{
-        FOLDERID_Downloads, KF_FLAG_DONT_VERIFY, SHGetKnownFolderPath,
+        FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_Downloads, FOLDERID_Profile,
+        SHGetKnownFolderPath,
     };
 
-    let mut text = std::ptr::null_mut();
-    // SAFETY: the id and `text` outlive the call; a null token means the current user.
-    let result = unsafe {
-        SHGetKnownFolderPath(
-            &FOLDERID_Downloads,
-            KF_FLAG_DONT_VERIFY as u32,
-            std::ptr::null_mut(),
-            &mut text,
-        )
+    let id = match kind {
+        DevicePlaceKind::Home => FOLDERID_Profile,
+        DevicePlaceKind::Desktop => FOLDERID_Desktop,
+        DevicePlaceKind::Documents => FOLDERID_Documents,
+        DevicePlaceKind::Downloads => FOLDERID_Downloads,
     };
-    let path = (result == 0 && !text.is_null()).then(|| {
-        // SAFETY: on success `text` is a string that ends in a zero.
+    let mut text = std::ptr::null_mut();
+    // SAFETY: `id` and `text` are there for the call, and no user's token means this one's.
+    let answered = unsafe { SHGetKnownFolderPath(&id, 0, std::ptr::null_mut(), &mut text) };
+    let path = (answered == 0 && !text.is_null()).then(|| {
+        // SAFETY: Windows gave a text that ends with a zero.
         let wide = unsafe {
-            let len = (0..).take_while(|&i| *text.add(i) != 0).count();
+            let len = (0..).take_while(|at| *text.add(*at) != 0).count();
             std::slice::from_raw_parts(text, len)
         };
-        PathBuf::from(std::ffi::OsString::from_wide(wide))
+        PathBuf::from(OsString::from_wide(wide))
     });
-    // SAFETY: Windows allocated `text`, or left it null, which this takes too.
+    // SAFETY: the text is this caller's to free, also when it is null.
     unsafe { CoTaskMemFree(text.cast()) };
     path
 }
 
 #[cfg(not(windows))]
-pub fn downloads() -> Option<PathBuf> {
-    None
+pub(crate) fn place(kind: DevicePlaceKind) -> Option<PathBuf> {
+    let home = env::var_os("HOME").map(PathBuf::from)?;
+    Some(match kind {
+        DevicePlaceKind::Home => home,
+        DevicePlaceKind::Desktop => home.join("Desktop"),
+        DevicePlaceKind::Documents => home.join("Documents"),
+        DevicePlaceKind::Downloads => home.join("Downloads"),
+    })
 }
 
 /// The bytes that are free for this program on the drive of a folder that exists.
