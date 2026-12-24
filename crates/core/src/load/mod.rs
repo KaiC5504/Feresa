@@ -346,7 +346,8 @@ impl LoadMonitor {
         let Some(threads) = threads else { return };
         let mut state = self.state();
         let share = somebody.then(|| threads.share());
-        if state.share != share {
+        let changed = state.share != share;
+        if changed {
             tracing::info!(share, "somebody came to the PC or left it");
             state.share = share;
         }
@@ -360,8 +361,12 @@ impl LoadMonitor {
         };
         for family in families {
             if let Err(err) = family.keep_to(theirs, threads.all) {
-                // One whose agent has just ended is no loss.
-                tracing::debug!("a chat's commands keep the threads they had: {err}");
+                // Said once and not with every reading.
+                if changed {
+                    tracing::warn!("a chat's commands keep the threads they had: {err}");
+                } else {
+                    tracing::debug!("a chat's commands keep the threads they had: {err}");
+                }
             }
         }
     }

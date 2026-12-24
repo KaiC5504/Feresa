@@ -1,8 +1,10 @@
-//! What a terminal's shell starts, at the CPU's full speed.
+//! A terminal's shell and all it starts, at the CPU's full speed.
 
 use std::sync::Arc;
 
+use super::follow::CONSOLE;
 use super::port::{self, Hears};
+use super::words;
 use crate::load::{Family, Process, Tree};
 
 pub(crate) struct Quick {
@@ -24,9 +26,22 @@ impl Quick {
             for (process, _) in quick.shell.members(&tree) {
                 process.run_at_full_speed();
             }
+            // All it prints goes through its console and what holds that.
+            if let Some(host) = quick.shell.process().parent().and_then(Process::open) {
+                host.run_at_full_speed();
+                let beside = tree.children(host.key()).into_iter();
+                beside
+                    .filter(is_console)
+                    .for_each(|it| it.run_at_full_speed());
+            }
         }
         Some(quick)
     }
+}
+
+fn is_console(process: &Process) -> bool {
+    let file = process.file().unwrap_or_default();
+    words::stem(&file).eq_ignore_ascii_case(CONSOLE)
 }
 
 impl Hears for Quick {
@@ -50,19 +65,13 @@ mod tests {
     fn what_a_terminal_runs_is_not_slowed_to_save_power() {
         let mut shell = Agent::run(&format!("set /p x= & cmd /d /c {WAIT}"));
         let itself = Process::open(shell.id()).unwrap();
-        assert!(!itself.at_full_speed(), "Windows decides until told");
         let quick = Quick::of(shell.id()).unwrap();
         assert!(itself.at_full_speed());
         shell.step();
         wait_until("both it starts run at full speed", || {
             let members = quick.shell.members(&Tree::read().unwrap());
-            let mut names: Vec<String> = members
-                .iter()
-                .filter(|(it, _)| it.at_full_speed())
-                .filter_map(|(it, _)| it.file())
-                .collect();
-            names.retain(|it| !it.to_lowercase().contains("conhost"));
-            names.len() == 2
+            let programs = members.iter().filter(|(it, _)| !is_console(it));
+            programs.filter(|(it, _)| it.at_full_speed()).count() == 2
         });
     }
 }

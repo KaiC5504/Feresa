@@ -10,9 +10,9 @@ use windows_sys::Win32::Foundation::{DuplicateHandle, ERROR_MORE_DATA};
 use windows_sys::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, IsProcessInJob, JOB_OBJECT_LIMIT_AFFINITY,
     JOB_OBJECT_LIMIT_SUBSET_AFFINITY, JOBOBJECT_BASIC_ACCOUNTING_INFORMATION,
-    JOBOBJECT_BASIC_LIMIT_INFORMATION, JOBOBJECT_BASIC_PROCESS_ID_LIST,
-    JobObjectBasicAccountingInformation, JobObjectBasicLimitInformation,
-    JobObjectBasicProcessIdList, QueryInformationJobObject, SetInformationJobObject,
+    JOBOBJECT_BASIC_PROCESS_ID_LIST, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+    JobObjectBasicAccountingInformation, JobObjectBasicProcessIdList,
+    JobObjectExtendedLimitInformation, QueryInformationJobObject, SetInformationJobObject,
 };
 use windows_sys::Win32::System::SystemServices::JOB_OBJECT_QUERY;
 use windows_sys::Win32::System::Threading::{
@@ -89,13 +89,13 @@ impl Family {
         let Some(job) = &self.job else {
             return Ok(());
         };
-        let mut limits = JOBOBJECT_BASIC_LIMIT_INFORMATION::default();
+        let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
         let size = size_of_val(&limits) as u32;
         // SAFETY: the job is open, and `limits` is what this class fills, with its size.
         let read = unsafe {
             QueryInformationJobObject(
                 job.as_raw_handle(),
-                JobObjectBasicLimitInformation,
+                JobObjectExtendedLimitInformation,
                 (&raw mut limits).cast(),
                 size,
                 ptr::null_mut(),
@@ -104,22 +104,24 @@ impl Family {
         if read == 0 {
             return Err(io::Error::last_os_error());
         }
-        let now = match limits.LimitFlags & JOB_OBJECT_LIMIT_AFFINITY {
+        let basic = &mut limits.BasicLimitInformation;
+        let now = match basic.LimitFlags & JOB_OBJECT_LIMIT_AFFINITY {
             0 => all,
-            _ => limits.Affinity,
+            _ => basic.Affinity,
         };
         if now == threads {
             return Ok(());
         }
         // Taking the limit away would leave each program where it is, so all threads are one too.
-        // The other flag lets a program still choose among them, as some measurements do.
-        limits.LimitFlags |= JOB_OBJECT_LIMIT_AFFINITY | JOB_OBJECT_LIMIT_SUBSET_AFFINITY;
-        limits.Affinity = threads;
+        // The other flag lets a program choose among them until the next change, as some
+        // measurements do, and Windows takes it only in the extended structure.
+        basic.LimitFlags |= JOB_OBJECT_LIMIT_AFFINITY | JOB_OBJECT_LIMIT_SUBSET_AFFINITY;
+        basic.Affinity = threads;
         // SAFETY: the job is open, and `limits` is what this class takes, with its size.
         let set = unsafe {
             SetInformationJobObject(
                 job.as_raw_handle(),
-                JobObjectBasicLimitInformation,
+                JobObjectExtendedLimitInformation,
                 (&raw const limits).cast(),
                 size,
             )

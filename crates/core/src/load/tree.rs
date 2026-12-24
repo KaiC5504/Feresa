@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 use std::io;
-use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+use std::os::windows::io::{AsHandle, AsRawHandle, FromRawHandle, OwnedHandle};
 use std::ptr;
 
 use windows_sys::Wdk::System::Threading::{
@@ -19,10 +19,9 @@ use windows_sys::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_ME
 use windows_sys::Win32::System::SystemInformation::GetSystemTimeAsFileTime;
 use windows_sys::Win32::System::Threading::{
     GetExitCodeProcess, GetPriorityClass, GetProcessTimes, OpenProcess, PROCESS_ACCESS_RIGHTS,
-    PROCESS_POWER_THROTTLING_CURRENT_VERSION, PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
-    PROCESS_POWER_THROTTLING_STATE, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_INFORMATION,
-    PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, ProcessPowerThrottling, QueryFullProcessImageNameW,
-    SetPriorityClass, SetProcessInformation, TerminateProcess, WaitForSingleObject,
+    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_INFORMATION, PROCESS_SYNCHRONIZE,
+    PROCESS_TERMINATE, QueryFullProcessImageNameW, SetPriorityClass, TerminateProcess,
+    WaitForSingleObject,
 };
 
 /// A process for good: its id, which Windows gives out again, and when it started.
@@ -64,7 +63,7 @@ impl Tree {
 
     /// What `parent` started that still runs. One older than its parent belongs to another process
     /// that had the parent's id, and one newer than the tree has taken the id of an ended one.
-    fn children(&self, (parent, started): Key) -> Vec<Process> {
+    pub fn children(&self, (parent, started): Key) -> Vec<Process> {
         let ids = self.children.get(&parent).map_or(&[][..], Vec::as_slice);
         ids.iter()
             .filter(|&&id| id != parent)
@@ -261,36 +260,22 @@ impl Process {
             .is_some_and(|handle| unsafe { SetPriorityClass(handle.as_raw_handle(), class) } != 0)
     }
 
-    /// Windows slows a program down to save power when none of its windows can be seen, which on a
-    /// laptop made the same work take five times as long. What it starts does not take this over.
     pub fn run_at_full_speed(&self) {
-        let speed = PROCESS_POWER_THROTTLING_STATE {
-            Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION,
-            ControlMask: PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
-            StateMask: 0,
-        };
         let Some(process) = open(self.id, PROCESS_SET_INFORMATION) else {
             return;
         };
-        // SAFETY: the handle is open with the right this needs, and `speed` is what this class
-        // takes, with its size.
-        let set = unsafe {
-            SetProcessInformation(
-                process.as_raw_handle(),
-                ProcessPowerThrottling,
-                (&raw const speed).cast(),
-                size_of_val(&speed) as u32,
-            )
-        };
-        if set == 0 {
-            let err = io::Error::last_os_error();
+        if let Err(err) = feresa_agents::at_full_speed(process.as_handle()) {
             tracing::debug!("a program may be slowed to save power: {err}");
         }
     }
 
     #[cfg(test)]
     pub fn at_full_speed(&self) -> bool {
-        use windows_sys::Win32::System::Threading::GetProcessInformation;
+        use windows_sys::Win32::System::Threading::{
+            GetProcessInformation, PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+            PROCESS_POWER_THROTTLING_EXECUTION_SPEED, PROCESS_POWER_THROTTLING_STATE,
+            ProcessPowerThrottling,
+        };
         let mut speed = PROCESS_POWER_THROTTLING_STATE {
             Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION,
             ..Default::default()

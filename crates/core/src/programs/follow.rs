@@ -37,7 +37,7 @@ pub(crate) const MAC: &str = "mac";
 static MAC_CHANGED: LazyLock<watch::Sender<()>> = LazyLock::new(|| watch::Sender::new(()));
 
 /// Windows' own helper for a program without a window.
-const CONSOLE: &str = "conhost";
+pub(super) const CONSOLE: &str = "conhost";
 
 /// Hears when the connections to the Mac may have changed.
 pub(crate) fn mac_changes() -> watch::Receiver<()> {
@@ -939,9 +939,11 @@ mod tests {
                 .eq(wanted)
         });
         assert_eq!(shell.priority(), ABOVE_NORMAL_PRIORITY_CLASS);
-        let members = follower.family().members(&Tree::read().unwrap());
-        assert!(members.iter().all(|(it, _)| it.at_full_speed()));
         assert!(shell.at_full_speed());
+        wait_until("all of it runs at full speed", || {
+            let members = follower.family().members(&Tree::read().unwrap());
+            members.iter().all(|(it, _)| it.at_full_speed())
+        });
     }
 
     #[test]
