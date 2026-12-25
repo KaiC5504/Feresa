@@ -16,6 +16,8 @@ use std::time::Duration;
 
 use feresa_agents::driver::Output;
 use feresa_agents::{AgentDriver, Input, McpLaunch, Running, ThreadStart};
+use feresa_core::instance::INSTANCE_FILE;
+use feresa_core::router::Router;
 use feresa_core::store::projects::{self, NewProject};
 use feresa_core::store::sessions::{self, Place};
 use feresa_core::store::threads;
@@ -24,11 +26,13 @@ use feresa_protocol::*;
 use futures_util::future::BoxFuture;
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
+use tokio::net::TcpListener;
 use tokio::sync::mpsc;
-use tokio_tungstenite::connect_async;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::handshake::server::{Request, Response};
 use tokio_tungstenite::tungstenite::http::HeaderValue;
+use tokio_tungstenite::{accept_hdr_async, connect_async};
 
 use crate::tools::Server;
 use feresa_testing::pause;
@@ -593,17 +597,20 @@ async fn mcp_reconnects_after_core_restart() {
     assert!(!is_error, "{text}");
     running.stop(Stop::Quit).await;
 
-    let (text, is_error) = server
-        .call_tool(
-            "draft_issue",
-            json!({"title": "While away", "body": "Two.", "labels": LABELS}),
-        )
-        .await;
-    assert!(is_error);
-    assert!(text.contains("Feresa is not running"), "{text}");
-
+    let away = tokio::spawn(async move {
+        let draft = json!({"title": "While away", "body": "Two.", "labels": LABELS});
+        let answer = server.call_tool("draft_issue", draft).await;
+        (server, answer)
+    });
+    pause(
+        Duration::from_millis(300),
+        "the call may as well come after the core",
+    )
+    .await;
     let running = start_in(dir.path(), |_| {}).await;
     assert_ne!(running.port, first_port);
+    let (mut server, (text, is_error)) = away.await.unwrap();
+    assert!(!is_error, "{text}");
     let (text, is_error) = server
         .call_tool(
             "draft_issue",
@@ -617,7 +624,170 @@ async fn mcp_reconnects_after_core_restart() {
         .into_iter()
         .map(|draft| draft.title)
         .collect();
-    assert_eq!(titles, ["Before", "After"]);
+    assert_eq!(titles, ["Before", "While away", "After"]);
+    running.stop(Stop::Quit).await;
+}
+
+async fn drafts_of(core: &Core, project: &ProjectId) -> Vec<IssueDraft> {
+    drafts::list(core, project.clone()).await.unwrap()
+}
+
+/// The answer to one request, on a connection of its own.
+async fn ask(running: &RunningCore, request: &Value) -> Value {
+    let mut ws = window(running, &[]).await;
+    ws.send(Message::text(request.to_string())).await.unwrap();
+    loop {
+        let frame = next(&mut ws).await;
+        if frame["id"] == request["id"] {
+            return frame;
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_request_asked_again_is_done_once_also_by_the_next_core() {
+    let dir = feresa_testing::tempdir().unwrap();
+    let folder = feresa_testing::tempdir().unwrap();
+    let running = start_in(dir.path(), |_| {}).await;
+    let (project, thread) = seed(&running.core, folder.path()).await;
+    let create = |once: &str, title: &str| {
+        let params =
+            json!({"thread_id": thread, "title": title, "body": "Late.", "labels": LABELS});
+        json!({"id": 2, "once": once, "method": DraftCreate::NAME, "params": params})
+    };
+    let made = ask(&running, &create("a", "Tick")).await;
+    assert!(made["result"]["id"].is_string(), "{made}");
+    assert_eq!(ask(&running, &create("a", "Tick")).await, made);
+    let refused = ask(&running, &create("b", "")).await;
+    assert!(refused["error"].is_object(), "{refused}");
+    running.stop(Stop::Handover).await;
+
+    let running = start_in(dir.path(), |_| {}).await;
+    assert_eq!(ask(&running, &create("a", "Tick")).await, made);
+    assert_eq!(ask(&running, &create("b", "")).await, refused);
+    assert_eq!(drafts_of(&running.core, &project).await.len(), 1);
+    ask(&running, &create("c", "Tock")).await;
+    assert_eq!(drafts_of(&running.core, &project).await.len(), 2);
+    running.stop(Stop::Quit).await;
+}
+
+/// Stands between an MCP server and `core`: passes its request on, and goes away instead of giving
+/// it the answer. Returns that answer.
+async fn lose_one_answer(listener: TcpListener, core: &RunningCore) -> Value {
+    let (stream, _) = listener.accept().await.unwrap();
+    let accept = |_: &Request, mut response: Response| {
+        response.headers_mut().insert(
+            "Sec-WebSocket-Protocol",
+            HeaderValue::from_static("feresa.v1"),
+        );
+        Ok(response)
+    };
+    let mut ws = accept_hdr_async(stream, accept).await.unwrap();
+    loop {
+        let message = ws.next().await.unwrap().unwrap();
+        let request: Value = serde_json::from_str(message.to_text().unwrap()).unwrap();
+        if request["method"] != Hello::NAME {
+            return ask(core, &request).await;
+        }
+        let hello = json!({"id": request["id"], "result": {}});
+        ws.send(Message::text(hello.to_string())).await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn a_tool_whose_answer_was_lost_gets_it_from_the_next_core() {
+    let dir = feresa_testing::tempdir().unwrap();
+    let folder = feresa_testing::tempdir().unwrap();
+    let running = start_in(dir.path(), |_| {}).await;
+    let (project, thread) = seed(&running.core, folder.path()).await;
+    let mut server = Server::start(dir.path(), &thread);
+    server.initialize().await;
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let file = dir.path().join(INSTANCE_FILE);
+    let mut instance: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    instance["port"] = listener.local_addr().unwrap().port().into();
+    std::fs::write(&file, instance.to_string()).unwrap();
+    let draft = json!({"title": "Tick", "body": "Late.", "labels": LABELS});
+    let asking = tokio::spawn(async move {
+        let answer = server.call_tool("draft_issue", draft).await;
+        (server, answer)
+    });
+    let lost = lose_one_answer(listener, &running).await;
+    running.stop(Stop::Handover).await;
+
+    let running = start_in(dir.path(), |_| {}).await;
+    let (mut server, (text, is_error)) = asking.await.unwrap();
+    assert!(!is_error, "{text}");
+    let made = drafts_of(&running.core, &project).await;
+    assert_eq!(made.len(), 1);
+    assert_eq!(lost["result"]["id"], made[0].id);
+    assert_eq!(text, draft_result_text(&made[0].id));
+
+    // It reads the draft before it changes it, and only the change is written down.
+    let change = json!({"draft": made[0].id, "title": "Tock"});
+    let (text, is_error) = server.call_tool("update_draft_issue", change).await;
+    assert!(!is_error, "{text}");
+    let written = running.core.store.call(|db| {
+        let count = db.query_row("SELECT count(*) FROM once", [], |row| row.get::<_, i64>(0))?;
+        Ok(count)
+    });
+    assert_eq!(written.await.unwrap(), 2);
+    running.stop(Stop::Quit).await;
+}
+
+#[tokio::test]
+async fn a_tool_cut_off_by_a_crash_is_not_done_again_and_says_so() {
+    let dir = feresa_testing::tempdir().unwrap();
+    let folder = feresa_testing::tempdir().unwrap();
+    let running = start_in(dir.path(), |_| {}).await;
+    let (project, thread) = seed(&running.core, folder.path()).await;
+    running.stop(Stop::Quit).await;
+
+    let (made, mut making) = mpsc::unbounded_channel();
+    let mut router = Router::new();
+    router.on::<Hello, _, _>(|_, params| async move {
+        Ok(HelloResult {
+            protocol_version: params.protocol_version,
+            core_version: "0".into(),
+            dev: true,
+            restored_from_ms: None,
+        })
+    });
+    router.on::<DraftCreate, _, _>(move |ctx, params| {
+        let made = made.clone();
+        async move {
+            drafts::create(&ctx.core, params).await?;
+            let _ = made.send(());
+            std::future::pending().await
+        }
+    });
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    let config = CoreConfig::new(dir.path().to_path_buf(), true);
+    let crashing = runtime.spawn(async move { start(config, router).await.unwrap() });
+    let crashing = crashing.await.unwrap();
+
+    let mut server = Server::start(dir.path(), &thread);
+    let asking = tokio::spawn(async move {
+        let draft = json!({"title": "Tick", "body": "Late.", "labels": LABELS});
+        server.call_tool("draft_issue", draft).await
+    });
+    tokio::time::timeout(TIMEOUT, making.recv())
+        .await
+        .expect("the draft was never made")
+        .unwrap();
+    runtime.shutdown_background();
+    drop(crashing);
+
+    let running = start_in(dir.path(), |_| {}).await;
+    let (text, is_error) = asking.await.unwrap();
+    assert!(is_error);
+    assert_eq!(text, MAYBE_DONE);
+    assert_eq!(drafts_of(&running.core, &project).await.len(), 1);
     running.stop(Stop::Quit).await;
 }
 

@@ -174,6 +174,7 @@ impl Client {
         self.next_id += 1;
         let frame = ClientFrame::Request {
             id,
+            once: None,
             method: method.into(),
             params,
         };
@@ -1983,6 +1984,7 @@ async fn record_events_arrive_in_commit_order() {
     for n in 0..UPDATES {
         let frame = ClientFrame::Request {
             id: a.next_id,
+            once: None,
             method: SessionUpdate::NAME.into(),
             params: json!({ "session_id": session.id, "title": format!("Title {n}") }),
         };

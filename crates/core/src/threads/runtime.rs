@@ -24,7 +24,7 @@ use feresa_protocol::{
     Item, ItemBody, ItemId, McpServer, NoticeKind, OnSessionChanged, OnThreadAlert,
     OnThreadChanged, OnThreadEvent, ProjectId, ReadMark, RpcError, SessionId, SlashCommand,
     StepStatus, ThreadAlert, ThreadEvent, ThreadEventData, ThreadId, ThreadMeta, ThreadSendResult,
-    ThreadSnapshot, ThreadState, ThreadStatus, ToolKind, TurnId, TurnOutcome,
+    ThreadSnapshot, ThreadState, ThreadStatus, ToolKind, TurnId, TurnOutcome, UPDATING,
 };
 use rusqlite::Connection;
 use tokio::runtime::Handle;
@@ -308,7 +308,7 @@ pub(super) async fn run(
             return refuse(&core, &id, generation, commands, err);
         }
         if task.handed_over {
-            let err = unavailable("Feresa is updating.");
+            let err = unavailable(UPDATING);
             return refuse(&core, &id, generation, commands, err);
         }
         if task.on_old_program() {
