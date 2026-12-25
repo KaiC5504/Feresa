@@ -2,7 +2,7 @@
 
 import { ps, sleep } from "../e2e-lib.mjs";
 
-/** How it stands, and the colour near its middle after a click there. */
+/** How it stands, whether it was in front before a click near its middle, and the colour there after it. */
 const seen = (handle) =>
   ps(`
 Add-Type -Namespace Win -Name Seen -MemberDefinition @'
@@ -15,6 +15,8 @@ Add-Type -Namespace Win -Name Seen -MemberDefinition @'
 public struct Box { public int Left, Top, Right, Bottom; }
 '@
 $h = [IntPtr]${handle}
+# A press brings a window to the front, so where it stood is asked first.
+$front = [Win.Seen]::GetForegroundWindow() -eq $h
 $at = [IntPtr](600 -bor (400 -shl 16))
 [void][Win.Seen]::PostMessageW($h, 0x200, [IntPtr]0, $at)
 [void][Win.Seen]::PostMessageW($h, 0x201, [IntPtr]1, $at)
@@ -22,7 +24,7 @@ $at = [IntPtr](600 -bor (400 -shl 16))
 $box = New-Object Win.Seen+Box; [void][Win.Seen]::GetWindowRect($h, [ref]$box)
 $picture = New-Object System.Drawing.Bitmap 1000, 700
 $g = [System.Drawing.Graphics]::FromImage($picture); $to = $g.GetHdc(); [void][Win.Seen]::PrintWindow($h, $to, 2); $g.ReleaseHdc($to)
-"$([Win.Seen]::IsWindowVisible($h)) $([Win.Seen]::IsZoomed($h)) $([Win.Seen]::GetForegroundWindow() -eq $h) $($box.Left -lt -10000) $($picture.GetPixel(600, 400).Name)"`);
+"$([Win.Seen]::IsWindowVisible($h)) $([Win.Seen]::IsZoomed($h)) $front $($box.Left -lt -10000) $($picture.GetPixel(600, 400).Name)"`);
 
 /** Covers the page in one colour, and says how its window stands and whether it was drawn and heard a click. */
 export async function look(page, pid) {

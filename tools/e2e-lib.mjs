@@ -24,8 +24,9 @@ const PROTOCOL = Number(
   readFileSync(join(repo, "crates/protocol/src/lib.rs"), "utf8").match(/PROTOCOL_VERSION: u32 = (\d+)/)[1],
 );
 
+/** Without a console window, which would come to the front of whatever is looked at. */
 export function ps(script) {
-  return execFileSync("pwsh", ["-NoProfile", "-Command", script], { encoding: "utf8" }).trim();
+  return execFileSync("pwsh", ["-NoProfile", "-Command", script], { encoding: "utf8", windowsHide: true }).trim();
 }
 
 function rows(filter) {
