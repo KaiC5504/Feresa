@@ -4,7 +4,8 @@
 //! skill on a PC with a skill lock, one that reads a paired iPhone's log, one that finishes the
 //! session, one that sets the steps of its work, one that opens a file
 //! for the owner, two for the programs the session started, one that
-//! moves it to another device, six for the window's web pages, three for its iOS simulator and one that reads a longer guide.
+//! moves it to another device, six for the window's web pages, three for its iOS simulator, three for another
+//! device's screen and one that reads a longer guide.
 //! It runs as long as the agent does, across updates of the core (`calls`). Stdout carries nothing
 //! but JSON-RPC.
 
@@ -23,10 +24,10 @@ use feresa_protocol::{
     DraftGet, DraftIdParams, DraftPost, DraftState, DraftUpdate, DraftUpdateParams, Empty, FileAsk,
     FileAskParams, FolderAsk, FoldersParams, IssueDraft, MAYBE_DONE, MCP_SERVER, MoveCheck,
     MoveRunning, PageAnswer, PhoneLogRead, PhoneStatusGet, ProgramId, ProgramStop,
-    ProgramStopParams, ProgramsList, ProgramsListParams, RunningKind, RunningThing, SessionFinish,
-    SessionFinishParams, SessionMove, SessionMoveCheck, SessionMoveCheckParams, SessionMoveParams,
-    SimulatorUse, SimulatorUseParams, SkillPropose, SkillProposeParams, ThreadGet, ThreadGetParams,
-    ThreadId, draft_result_text, skill_result_text,
+    ProgramStopParams, ProgramsList, ProgramsListParams, RunningKind, RunningThing, ScreenUse,
+    ScreenUseParams, SessionFinish, SessionFinishParams, SessionMove, SessionMoveCheck,
+    SessionMoveCheckParams, SessionMoveParams, SimulatorUse, SimulatorUseParams, SkillPropose,
+    SkillProposeParams, ThreadGet, ThreadGetParams, ThreadId, draft_result_text, skill_result_text,
 };
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -188,13 +189,12 @@ impl Server {
         })
     }
 
-    /// `None` for a tool that is not one of the browser's or the simulator's.
+    /// `None` for a tool that is not one of the browser's, the simulator's or the screen's.
     fn browse(&self, name: &str, arguments: &Value) -> Option<Result<PageAnswer, String>> {
-        let simulator = name.starts_with("simulator_");
         let task = match name {
-            "simulator_open" => "open",
-            "simulator_look" => "look",
-            "simulator_act" => "act",
+            "simulator_open" | "screen_open" => "open",
+            "simulator_look" | "screen_look" => "look",
+            "simulator_act" | "screen_act" => "act",
             "browser_open" => "open",
             "browser_read" => "read",
             "browser_act" => "act",
@@ -208,9 +208,14 @@ impl Server {
             arguments.insert("tool".into(), task.into());
         }
         let thread_id = self.thread_id.clone();
-        if simulator {
+        if name.starts_with("simulator_") {
             return Some(parse(name, arguments).and_then(|task| {
                 self.call_window::<SimulatorUse>(SimulatorUseParams { thread_id, task })
+            }));
+        }
+        if name.starts_with("screen_") {
+            return Some(parse(name, arguments).and_then(|task| {
+                self.call_window::<ScreenUse>(ScreenUseParams { thread_id, task })
             }));
         }
         Some(
@@ -1015,6 +1020,40 @@ fn tools(has_phone: bool) -> Value {
                     "text": {
                         "type": "string",
                         "description": "type: goes into the field that has the cursor. press: home, lock, switcher, enter, backspace, tab, escape, up, down, left or right.",
+                    },
+                },
+                "required": ["action"],
+                "additionalProperties": false,
+            },
+        },
+        {
+            "name": "screen_open",
+            "description": "Take up the screen of another of the owner's computers, such as the laptop, shown in this session's Screen tab. Without a name it takes the one in the tab or the only one paired. Answers with a picture.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "device": {"type": "string", "description": "The computer's name in Feresa."},
+                },
+                "additionalProperties": false,
+            },
+        },
+        {
+            "name": "screen_look",
+            "description": "See that computer's screen as a picture. Its mouse pointer is not in it.",
+            "inputSchema": {"type": "object", "properties": {}, "additionalProperties": false},
+        },
+        {
+            "name": "screen_act",
+            "description": "Do one thing with that computer's mouse or keyboard. Answers with a picture of the screen once it is still. Refused while its lock screen or an admin prompt is in view: those are the owner's.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": {"type": "string", "enum": ["click", "double_click", "right_click", "drag", "scroll", "type", "press"]},
+                    "at": {"type": "string", "description": "click, double_click, right_click, drag, scroll: x,y in the last picture."},
+                    "to": {"type": "string", "description": "drag: where it ends, x,y."},
+                    "text": {
+                        "type": "string",
+                        "description": "type: goes where the keyboard's focus is. press: a key or several held together, such as enter, ctrl+c, alt+f4 or win+r. scroll: up, down, left or right, with how many notches after it, such as down 5.",
                     },
                 },
                 "required": ["action"],

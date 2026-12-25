@@ -25,8 +25,9 @@ export function createNewTerminal(state: AppState, attempt: Attempt) {
 }
 
 /**
- * What the tab strip's add button offers: a chat, a terminal, a page and the simulator where there are any, the SSH
- * hosts in a list of their own, then the session's closed chats; only those while it is not here, or its device not `reached`.
+ * What the tab strip's add button offers: a chat, a terminal, a page, the simulator and another computer's screen
+ * where there are any, the SSH hosts in a list of their own, then the session's closed chats; only those while it is
+ * not here, or its device not `reached`.
  */
 export function newTabEntries(
   state: AppState,
@@ -35,12 +36,15 @@ export function newTabEntries(
     newTerminal(): void;
     newPage?(): void;
     openSimulator?(): void;
+    /** The computers whose screens can be shown. */
+    screens?: { id: string; name: string }[];
+    openScreen?(device: string): void;
     hosts?: string[];
     openHost?(host: string): void;
     reached?: boolean;
   },
 ): MenuEntry[] {
-  const { newPage, openSimulator, hosts = [], reached = true } = offers;
+  const { newPage, openSimulator, screens = [], hosts = [], reached = true } = offers;
   const entry = (icon: IconName, label: string, onSelect: () => void): MenuEntry => ({
     label,
     icon: () => <Icon name={icon} />,
@@ -58,11 +62,19 @@ export function newTabEntries(
     icon: () => <Icon name="server" />,
     entries: hosts.map((host) => entry("server", host, () => offers.openHost?.(host))),
   };
+  const openScreen = (id: string) => () => offers.openScreen?.(id);
+  const screen: MenuEntry[] =
+    screens.length === 0
+      ? []
+      : screens.length === 1
+        ? [entry("laptop", "Screen", openScreen(screens[0]!.id))]
+        : [{ label: "Screen", icon: () => <Icon name="laptop" />, entries: screens.map(({ id, name }) => entry("laptop", name, openScreen(id))) }];
   return [
     entry("chat", "Chat", offers.newChat),
     entry("prompt", "Terminal", offers.newTerminal),
     ...(newPage === undefined ? [] : [entry("globe", "Browser", newPage)]),
     ...(openSimulator === undefined ? [] : [entry("phone", "Simulator", openSimulator)]),
+    ...screen,
     ...(hosts.length === 0 ? [] : [{ line: true } as const, sshHosts]),
     ...closed,
   ];

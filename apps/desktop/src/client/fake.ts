@@ -793,6 +793,7 @@ export function createFakeConnection(seed: {
       moves: 0,
       commands: deviceTasks.helping.length,
       files: 0,
+      screens: 0,
       arriving: false,
     }),
     "thread.mark_read": ({ thread_id }) => {

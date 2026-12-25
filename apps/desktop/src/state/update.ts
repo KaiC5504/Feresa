@@ -459,8 +459,8 @@ export function createUpdater(
     if (!build.with_core) return true;
     if (conn.state() !== "open" || moving().length > 0) return false;
     try {
-      const { agents, moves, commands, files, arriving } = await conn.request("core.at_work", {});
-      if (moves + commands + files > 0 || arriving) return false;
+      const { agents, moves, commands, files, screens, arriving } = await conn.request("core.at_work", {});
+      if (moves + commands + files > 0 || screens > 0 || arriving) return false;
       return gapless(build) || (agents === 0 && (build.seamless || (await running()) === ""));
     } catch {
       return false;

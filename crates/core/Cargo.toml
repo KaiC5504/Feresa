@@ -16,6 +16,7 @@ feresa-helper-protocol.workspace = true
 feresa-link.workspace = true
 feresa-phone-protocol.workspace = true
 feresa-protocol.workspace = true
+feresa-screen.workspace = true
 futures-util.workspace = true
 getrandom.workspace = true
 ignore.workspace = true

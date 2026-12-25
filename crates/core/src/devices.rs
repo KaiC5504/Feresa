@@ -9,6 +9,7 @@ use std::fmt;
 use std::fs::{self, File};
 use std::io::{self, ErrorKind, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 
@@ -33,11 +34,13 @@ use crate::{Core, moves as moving, updates};
 
 pub(crate) mod files;
 mod pairing;
+pub(crate) mod screen;
 pub(crate) mod versions;
 pub(crate) mod window;
 
 use pairing::{Pairing, asked_to_pair};
 pub(crate) use pairing::{confirm_digits, pick, pick_address, start_pairing, stop_pairing};
+pub use screen::{ScreenPart, SystemScreen};
 use versions::Versions;
 
 const KEY_FILE: &str = "device.key";
@@ -68,6 +71,8 @@ pub struct Devices {
     opening: tokio::sync::Mutex<()>,
     serving: Arc<Semaphore>,
     pub(crate) files: files::Files,
+    /// Screens that are shown here, or on another device, through this core.
+    screens: AtomicU32,
     /// What a window of another device asks through.
     router: OnceLock<Arc<Router>>,
 }
@@ -197,6 +202,7 @@ impl Devices {
             opening: tokio::sync::Mutex::default(),
             serving: Arc::new(Semaphore::new(SERVED)),
             files: files::Files::default(),
+            screens: AtomicU32::new(0),
             router: OnceLock::new(),
         }
     }
@@ -286,7 +292,9 @@ impl Devices {
                 match self.reply(&mut stream, to, SILENCE).await? {
                     Reply::Working => {}
                     Reply::Answer(answer) => return Ok(answer),
-                    Reply::Received => return Err(ErrorKind::InvalidData.into()),
+                    Reply::Received | Reply::NotSetUp => {
+                        return Err(ErrorKind::InvalidData.into());
+                    }
                 }
             }
         };
@@ -355,6 +363,10 @@ impl Devices {
     /// A stream for one command that the device is to run.
     pub(crate) async fn open_run(&self, to: &DeviceId, run: Run) -> io::Result<Stream> {
         self.open(to, &Opening::Run(run)).await
+    }
+
+    pub(crate) fn screens_shown(&self) -> u32 {
+        self.screens.load(Ordering::SeqCst)
     }
 
     /// What the owner calls the device.
@@ -762,6 +774,7 @@ async fn serve(core: &Arc<Core>, from: DeviceId, mut stream: Stream) {
         }
         Some(Opening::Files(batch)) => return files::take(core, from, *batch, stream).await,
         Some(Opening::Window) => return window::serve(core, stream).await,
+        Some(Opening::Screen { set_up }) => return screen::serve(core, stream, set_up).await,
         Some(Opening::Ask(ask)) => Reply::Answer(work_out(core, from, ask, &mut stream).await),
     };
     // The device that asked may be gone, and then it asks again.
@@ -878,6 +891,7 @@ pub(crate) async fn forget_runs_left(core: &Arc<Core>, folder: PathBuf) {
 
 /// Refused while a session is on its way to or from the device.
 pub(crate) async fn unpair(core: &Arc<Core>, id: DeviceId) -> Result<(), RpcError> {
+    let screens = core.config.screen.clone();
     change(core, move |db, state| {
         let Some(device) = store::get(db, &id)? else {
             return Ok(Err(not_found("That device is not paired.")));
@@ -894,6 +908,7 @@ pub(crate) async fn unpair(core: &Arc<Core>, id: DeviceId) -> Result<(), RpcErro
         state.files.remove(&id);
         state.online.remove(&id);
         state.versions.unpaired(&id);
+        screen::forget(&screens, id);
         Ok(Ok(()))
     })
     .await

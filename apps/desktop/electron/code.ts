@@ -10,6 +10,7 @@ import { Life } from "./life";
 import { moveIn } from "./moved";
 import { native } from "./native";
 import { PARTITION, Pages } from "./pages";
+import { pictures } from "./pictures";
 import { type Commands, Shell } from "./shell";
 import { SignIns } from "./signIns";
 import { Simulators } from "./simulator/simulators";
@@ -99,6 +100,7 @@ function run(life: Life, starter: Starter, kept: Kept | undefined): Running {
     ...fromChrome.commands,
     ...signIns.around(pages.commands),
     ...simulators.commands,
+    ...pictures,
     ...updates.commands,
     // Before anything is swapped or covered by a picture: an update that has begun does not wait as long.
     update_swap: async (args) => {

@@ -130,7 +130,7 @@ function holdWrites(page: Page) {
 
 const describeBox = (page: Page) => page.findByRole("textbox", { name: "Describe the problem" }) as Promise<HTMLTextAreaElement>;
 const valueOf = (page: Page, name: string) => (page.getByRole("textbox", { name }) as HTMLInputElement).value;
-const HINT = "Claude reads the project if it needs to. Nothing is posted until you press Create issue.";
+const askStatus = (page: Page) => page.container.querySelector(".gh-ask-status[aria-live=polite]")!.textContent;
 const runOf = (page: Page, at = 0) => callsOf(page.conn, "github.write_issue")[at]!.run;
 
 describe("a created issue", () => {
@@ -165,7 +165,7 @@ describe("claude writes the issue", () => {
     const write = page.getByRole("button", { name: "Write" });
     expect(write).toHaveProperty("disabled", true);
     expect(write.querySelector(".claude-mark")).not.toBeNull();
-    page.getByText(HINT);
+    expect(askStatus(page)).toBe("");
     page.getByText("or write it yourself");
 
     fireEvent.input(box, { target: { value: "  The model menu widens when I point at Default  " } });
@@ -271,7 +271,7 @@ describe("claude writes the issue", () => {
     expect(page.getByRole("button", { name: "Stop writing" })).toBe(write);
     expect(write.textContent).toBe("Stop");
     expect(page.queryByRole("button", { name: "Write" })).toBeNull();
-    page.getByText("Claude is writing the issue…");
+    expect(askStatus(page)).toBe("Claude is writing the issue…");
     expect(box.readOnly).toBe(true);
     expect(box.value).toBe("Ctrl+Tab lands on closed chats");
     expect(page.getByRole("button", { name: "Create issue" })).toHaveProperty("disabled", true);
@@ -284,7 +284,7 @@ describe("claude writes the issue", () => {
     picked.getByText("keys");
     picked.getByText("ui");
     expect(picked.queryByText("made-up")).toBeNull();
-    page.getByText(HINT);
+    expect(askStatus(page)).toBe("");
     expect(page.getByRole("button", { name: "Create issue" })).toHaveProperty("disabled", false);
     expect(callsOf(page.conn, "github.create_issue")).toEqual([]);
   });
@@ -385,7 +385,7 @@ describe("claude writes the issue", () => {
     await page.findByRole("list", { name: "Issues" });
     fireEvent.click(page.getByRole("button", { name: "New issue" }));
     await describeBox(page);
-    page.getByText("Claude is writing the issue…");
+    expect(askStatus(page)).toBe("Claude is writing the issue…");
 
     writes[0]!.resolve({ title: "Panel flickers", body: "It flickers.", labels: [] });
     await settle();
@@ -401,7 +401,7 @@ describe("claude writes the issue", () => {
     page.state().showGithub({ projectId: "kazumi", form: "new_issue" });
     await settle();
     expect((await describeBox(page)).value).toBe("");
-    page.getByText(HINT);
+    expect(askStatus(page)).toBe("");
     writes[0]!.resolve({ title: "Panel flickers", body: "It flickers.", labels: [] });
     await settle();
     expect(valueOf(page, "Title")).toBe("");
@@ -429,7 +429,7 @@ describe("claude writes the issue", () => {
     fireEvent.click(await page.findByRole("button", { name: "New issue" }));
     expect((await describeBox(page)).value).toBe("");
     expect(valueOf(page, "Title")).toBe("");
-    page.getByText(HINT);
+    expect(askStatus(page)).toBe("");
   });
 
   it("write_waits_while_the_issue_is_being_created", async () => {

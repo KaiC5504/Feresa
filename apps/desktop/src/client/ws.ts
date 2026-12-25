@@ -52,6 +52,10 @@ function reasonOf(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
 
+/** A connection to a path of the core, which is told the token as the protocol. */
+export const openSocket = ({ port, token }: { port: number; token: string }, path: string) =>
+  new WebSocket(`ws://127.0.0.1:${port}${path}`, ["feresa.v1", `feresa.token.${token}`]);
+
 export function createWsConnection(
   endpoint: () => Promise<{ port: number; token: string; path?: string; rolled_back?: boolean }>,
   client: string,
@@ -123,7 +127,7 @@ export function createWsConnection(
   }
 
   function dial(port: number, token: string, path: string): Line {
-    const ws = new WebSocket(`ws://127.0.0.1:${port}${path}`, ["feresa.v1", `feresa.token.${token}`]);
+    const ws = openSocket({ port, token }, path);
     let said: Failure | undefined;
     const ended = new Promise<void>((resolve) =>
       ws.addEventListener("close", ({ code, reason }) => {

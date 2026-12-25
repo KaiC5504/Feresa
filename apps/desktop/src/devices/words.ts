@@ -26,16 +26,17 @@ export function megabytes(bytes: number): number {
   return bytes === 0 ? 0 : Math.max(1, Math.round(bytes / 1_000_000));
 }
 
-function doneFirst({ agents, moves, commands, files }: AtWork): string {
+function doneFirst({ agents, moves, commands, files, screens }: AtWork): string {
   const counted = [
     [agents, "agent"],
     [moves, "move"],
     [commands, "command"],
     [files, "transfer"],
+    [screens, "shown screen"],
   ] as const;
   const parts = counted.flatMap(([n, what]) => (n === 0 ? [] : [`${n} ${what}${n === 1 ? "" : "s"}`]));
   if (parts.length === 0) return "it is idle";
-  return `${parts.join(" and ")} ${agents + moves + commands + files === 1 ? "is" : "are"} done`;
+  return `${parts.join(" and ")} ${agents + moves + commands + files + screens === 1 ? "is" : "are"} done`;
 }
 
 /** Where a newer version for another device stands. */

@@ -1,0 +1,12 @@
+{
+  "event": "screen.asked",
+  "data": {
+    "id": 6,
+    "thread_id": "t1",
+    "session_id": "s1",
+    "task": {
+      "tool": "open",
+      "device": "Laptop"
+    }
+  }
+}

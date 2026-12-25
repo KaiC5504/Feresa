@@ -71,7 +71,7 @@ function show(
   });
   if (rolledBack) Object.assign(conn, { rolledBack: () => true });
   const steps: string[] = [];
-  const work = { agents: sessions.filter((s) => s.status === "running").length, moves: 0, commands: 0, files: 0, arriving: false };
+  const work = { agents: sessions.filter((s) => s.status === "running").length, moves: 0, commands: 0, files: 0, screens: 0, arriving: false };
   const request = conn.request.bind(conn);
   conn.request = async (method, params) => {
     if (method === "core.at_work") return { ...work } as Awaited<ReturnType<typeof conn.request<typeof method>>>;
@@ -660,12 +660,14 @@ describe("an update without a gap", () => {
     expect(steps).toEqual(["settled", ...tried, ...tried]);
   });
 
-  it("a_move_or_a_command_of_another_device_holds_it_back", async () => {
+  it("a_command_of_another_device_or_its_screen_holds_it_back", async () => {
     const { steps, work } = show(coreAlone);
-    Object.assign(work, { commands: 1 });
-    await vi.advanceTimersByTimeAsync(10_000);
-    expect(steps).toEqual(["settled"]);
-    Object.assign(work, { commands: 0 });
+    for (const one of ["commands", "screens"]) {
+      Object.assign(work, { [one]: 1 });
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(steps).toEqual(["settled"]);
+      Object.assign(work, { [one]: 0 });
+    }
     await vi.advanceTimersByTimeAsync(3_000);
     expect(steps).toEqual(goesIn);
   });

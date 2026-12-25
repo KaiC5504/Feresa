@@ -12,6 +12,8 @@ export type IconName =
   | "folder-plus"
   | "panel"
   | "laptop"
+  | "moon"
+  | "fit"
   | "desktop"
   | "devices"
   | "bin"
@@ -75,6 +77,8 @@ const paths: Record<IconName, string> = {
   bin: "M4.5 7h15M9.5 7V4.5h5V7M6.5 7l.8 12.5h9.4L17.5 7M10.2 10.8v5M13.8 10.8v5",
   panel: "M5 4h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2zM15 4v16",
   laptop: "M5 5h14v11H5zM2 20h20",
+  moon: "M19 14a8 8 0 1 1-9-10 6 6 0 0 0 9 10z",
+  fit: "M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5",
   desktop: "M3 5h18v12H3zM9 21h6M12 17v4",
   devices: "M10 16H3V5h16v4M6 20h4M14 13h7v7h-7z",
   back: "M15 6l-6 6 6 6",

@@ -110,8 +110,15 @@ pub(crate) struct Files {
     hashes: Mutex<HashMap<PathBuf, (u64, SystemTime, String)>>,
 }
 
-/// Counts as a batch on its way until it is dropped.
-struct UnderWay<'a>(&'a AtomicU32);
+/// Counts as one under way until it is dropped.
+pub(super) struct UnderWay<'a>(&'a AtomicU32);
+
+impl UnderWay<'_> {
+    pub(super) fn count(all: &AtomicU32) -> UnderWay<'_> {
+        all.fetch_add(1, Ordering::SeqCst);
+        UnderWay(all)
+    }
+}
 
 impl Drop for UnderWay<'_> {
     fn drop(&mut self) {
@@ -125,8 +132,7 @@ impl Files {
     }
 
     fn count(&self) -> UnderWay<'_> {
-        self.under_way.fetch_add(1, Ordering::SeqCst);
-        UnderWay(&self.under_way)
+        UnderWay::count(&self.under_way)
     }
 
     /// Blocks.

@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use feresa_link::{Stream, frame};
 use feresa_protocol::DeviceId;
-use futures_util::{SinkExt, StreamExt, sink, stream};
+use futures_util::{Sink, SinkExt, StreamExt, sink, stream};
 use tokio::sync::watch;
 use tokio::time::timeout;
 use tokio_tungstenite::tungstenite::Message;
@@ -29,10 +29,11 @@ const MAX_REASON: usize = 120;
 
 /// Whether another device may ask for it or hear of it: not what belongs to this one or to the window in front of it.
 fn may_from_afar(name: &str) -> bool {
-    const OWN: [&str; 8] = [
+    const OWN: [&str; 9] = [
         "core.",
         "browser.",
         "simulator.",
+        "screen.",
         "mac.",
         "ssh.",
         "phone.",
@@ -81,6 +82,11 @@ pub(crate) async fn reach(
             (AWAY, format!("{} went away.", core.devices.name_of(&to)))
         }
     };
+    close(&mut to_window, code, &reason).await;
+}
+
+/// Tells a window why it ends.
+pub(super) async fn close(window: &mut (impl Sink<Message> + Unpin), code: u16, reason: &str) {
     let mut end = reason.len().min(MAX_REASON);
     while !reason.is_char_boundary(end) {
         end -= 1;
@@ -89,7 +95,7 @@ pub(crate) async fn reach(
         code: CloseCode::from(code),
         reason: reason[..end].into(),
     };
-    let _ = timeout(SILENCE, to_window.send(Message::Close(Some(close)))).await;
+    let _ = timeout(SILENCE, window.send(Message::Close(Some(close)))).await;
 }
 
 async fn open(core: &Core, to: &DeviceId) -> Result<Stream, (u16, String)> {

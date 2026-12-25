@@ -1,0 +1,62 @@
+; The virtual display of a Screen tab.
+
+[Version]
+Signature   = "$Windows NT$"
+Class       = Display
+ClassGuid   = {4D36E968-E325-11CE-BFC1-08002BE10318}
+ClassVer    = 2.0
+Provider    = %Feresa%
+CatalogFile = FeresaScreen.cat
+DriverVer   =
+PnpLockdown = 1
+
+[Manufacturer]
+%Feresa% = Standard,NT$ARCH$.10.0...22000
+
+[Standard.NT$ARCH$.10.0...22000]
+%Device% = Screen_Install, FeresaScreen
+
+[SourceDisksFiles]
+FeresaScreen.dll = 1
+
+[SourceDisksNames]
+1 = %Disk%
+
+[DestinationDirs]
+DefaultDestDir = 13
+
+[Screen_Install.NT]
+Include   = WUDFRD.inf
+Needs     = WUDFRD.NT
+CopyFiles = Screen_Files
+
+[Screen_Files]
+FeresaScreen.dll
+
+[Screen_Install.NT.hw]
+Include = WUDFRD.inf
+Needs   = WUDFRD.NT.HW
+AddReg  = Screen_Settings
+
+[Screen_Settings]
+HKR,, "UpperFilters", 0x00010000, "IndirectKmd"
+HKR, "WUDF", "DeviceGroupId", 0x00000000, "FeresaScreenGroup"
+
+[Screen_Install.NT.Services]
+Include = WUDFRD.inf
+Needs   = WUDFRD.NT.Services
+
+[Screen_Install.NT.Wdf]
+UmdfService                = FeresaScreen, Screen_Umdf
+UmdfServiceOrder           = FeresaScreen
+UmdfKernelModeClientPolicy = AllowKernelModeClients
+
+[Screen_Umdf]
+UmdfLibraryVersion = $UMDFVERSION$
+ServiceBinary      = %13%\FeresaScreen.dll
+UmdfExtensions     = IddCx0102
+
+[Strings]
+Feresa = "Feresa"
+Device = "Feresa screen"
+Disk   = "Feresa screen"

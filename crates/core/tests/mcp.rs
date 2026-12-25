@@ -148,6 +148,9 @@ async fn initialize_lists_the_tools_with_instructions() {
             "simulator_open",
             "simulator_look",
             "simulator_act",
+            "screen_open",
+            "screen_look",
+            "screen_act",
             "guide"
         ]
     );
@@ -208,7 +211,7 @@ async fn initialize_lists_the_tools_with_instructions() {
     assert_eq!(garbled["id"], Value::Null);
     // Still answering after the bad line.
     let again = server.request("tools/list", json!({})).await;
-    assert_eq!(again["result"]["tools"].as_array().unwrap().len(), 21);
+    assert_eq!(again["result"]["tools"].as_array().unwrap().len(), 24);
 }
 
 #[tokio::test]
@@ -993,6 +996,9 @@ async fn a_browser_tool_is_answered_by_the_window_with_the_browser() {
         .call_tool("browser_act", json!({"action": "dance"}))
         .await;
     assert!(is_error && text.contains("Wrong arguments"), "{text}");
+    let scroll = json!({"action": "scroll", "at": "5,5", "text": "down 3"});
+    let (text, is_error) = server.call_tool("screen_act", scroll).await;
+    assert!(is_error && text.contains("its screen tab"), "{text}");
 
     let serve = json!({"id": 2, "method": BrowserServe::NAME, "params": {}});
     let call = json!({"name": "browser_act", "arguments": click});
