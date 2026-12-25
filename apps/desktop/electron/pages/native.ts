@@ -50,7 +50,8 @@ export interface PageAsks {
   answer(id: number, allow: boolean): void;
   end(page: string): number[];
   takeAnswers(): { ticket: number; allow: boolean }[];
-  keep(): unknown;
+  /** `open` has each ask with the tickets that wait for it. */
+  keep(): { open: [ask: { id: number }, tickets: number[]][] };
 }
 
 interface PagesNative {

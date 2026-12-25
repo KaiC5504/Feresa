@@ -36,6 +36,17 @@ pub fn end_within(at_most: Duration) {
 /// The flag a taking-over window gets, with the pid and window handle of the one it replaces.
 pub const TAKE_OVER: &str = "--take-over";
 
+/// Beside `TAKE_OVER`: the web pages stay in the window of the older program, which goes on for them and is reached by
+/// this pipe. A change to what the two say to each other needs another flag. A build names its own in its manifest, so that
+/// none is given one it would not understand.
+pub const LEAVES_PAGES: &str = "--leaves-pages-1";
+
+pub fn pages_stay(args: impl IntoIterator<Item = String>) -> Option<String> {
+    let mut args = args.into_iter();
+    args.find(|arg| arg == LEAVES_PAGES)?;
+    args.next()
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Predecessor {
     pub pid: u32,
@@ -66,6 +77,21 @@ fn ready_event(pid: u32) -> Vec<u16> {
 pub struct ReadyEvent(OwnedHandle);
 
 impl ReadyEvent {
+    /// The one that `pid` waits for.
+    pub fn of(pid: u32) -> io::Result<Self> {
+        const SYNCHRONIZE: u32 = 0x0010_0000;
+        let name = ready_event(pid);
+        // SAFETY: the name is NUL-terminated and outlives the call; a null handle is checked, and the fresh one is
+        // owned here.
+        unsafe {
+            let raw = OpenEventW(SYNCHRONIZE, 0, name.as_ptr());
+            if raw.is_null() {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(Self(OwnedHandle::from_raw_handle(raw)))
+        }
+    }
+
     pub fn mine() -> io::Result<Self> {
         let name = ready_event(std::process::id());
         // SAFETY: the name is NUL-terminated and outlives the call; a null handle is checked, and
@@ -100,18 +126,21 @@ pub struct Handoff {
 
 impl Handoff {
     /// Starts the new window outside this one's job, so it outlives this window's exit, and lets it
-    /// take the foreground this window may hold.
-    pub fn start(install_dir: &Path, hwnd: isize) -> io::Result<Handoff> {
+    /// take the foreground this window may hold. `pages` is the pipe for the pages that stay here.
+    pub fn start(install_dir: &Path, hwnd: isize, pages: Option<&str>) -> io::Result<Handoff> {
         const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
         const ERROR_ACCESS_DENIED: i32 = 5;
         let pid = std::process::id();
         let ready = ReadyEvent::mine()?;
         let exe = install_dir.join(DESKTOP_EXE);
-        let args = [
+        let mut args = vec![
             TAKE_OVER.into(),
             pid.to_string().into(),
             hwnd.to_string().into(),
         ];
+        if let Some(pipe) = pages {
+            args.extend([LEAVES_PAGES.into(), pipe.into()]);
+        }
         let child = match quiet::start(&exe, &args, CREATE_BREAKAWAY_FROM_JOB) {
             Err(err) if err.raw_os_error() == Some(ERROR_ACCESS_DENIED) => {
                 quiet::start(&exe, &args, 0)?
@@ -125,19 +154,24 @@ impl Handoff {
 
     /// Waits for the new window to say it is on screen, or to exit first.
     pub fn wait(&self, at_most: Duration) -> Outcome {
-        let handles = [self.ready.as_raw_handle(), self.child.as_raw_handle()];
-        let millis = u32::try_from(at_most.as_millis()).unwrap_or(u32::MAX);
-        // SAFETY: both handles stay open for the call.
-        match unsafe { WaitForMultipleObjects(2, handles.as_ptr(), 0, millis) } {
-            WAIT_OBJECT_0 => Outcome::Ready,
-            n if n == WAIT_OBJECT_0 + 1 => Outcome::Exited,
-            _ => Outcome::TimedOut,
-        }
+        wait_for(&self.ready, &self.child, at_most)
     }
 
     /// Stops a new window that never got ready, so it cannot show up after its update was undone.
     pub fn abandon(self) {
         self.child.end();
+    }
+}
+
+/// Waits for `child` to say by `ready` that it is on screen, or to exit first.
+pub fn wait_for(ready: &ReadyEvent, child: &Started, at_most: Duration) -> Outcome {
+    let handles = [ready.as_raw_handle(), child.as_raw_handle()];
+    let millis = u32::try_from(at_most.as_millis()).unwrap_or(u32::MAX);
+    // SAFETY: both handles stay open for the call.
+    match unsafe { WaitForMultipleObjects(2, handles.as_ptr(), 0, millis) } {
+        WAIT_OBJECT_0 => Outcome::Ready,
+        n if n == WAIT_OBJECT_0 + 1 => Outcome::Exited,
+        _ => Outcome::TimedOut,
     }
 }
 
@@ -327,6 +361,24 @@ mod tests {
             predecessor(args(&["feresa.exe", "--take-over", "x", "1"])),
             None
         );
+    }
+
+    #[test]
+    fn a_window_hears_that_the_pages_stay_and_where() {
+        let stays = args(&[
+            "feresa.exe",
+            "--take-over",
+            "4242",
+            "1",
+            LEAVES_PAGES,
+            "feresa-pages-ab",
+        ]);
+        assert_eq!(pages_stay(stays), Some("feresa-pages-ab".into()));
+        assert_eq!(
+            pages_stay(args(&["feresa.exe", "--take-over", "4242", "1"])),
+            None
+        );
+        assert_eq!(pages_stay(args(&["feresa.exe", LEAVES_PAGES])), None);
     }
 
     #[test]

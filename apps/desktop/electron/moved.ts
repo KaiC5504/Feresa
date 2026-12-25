@@ -2,6 +2,7 @@ import { cp, mkdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { app, BrowserWindow, session, type Session } from "electron";
+import { MOVED } from "./folders";
 import type { Shell } from "./shell";
 
 /** Where the interface was served from in the window before Electron, which kept its things under that name. */
@@ -83,7 +84,7 @@ async function writeAll({ settings, drafts }: Kept, database: string) {
 }
 
 /** The answer of `work` in an empty page of `address`. */
-async function inPage<T>(of: Session, address: string, work: string): Promise<T> {
+export async function inPage<T>(of: Session, address: string, work: string): Promise<T> {
   const window = new BrowserWindow({ show: false, webPreferences: { session: of, sandbox: true, contextIsolation: true } });
   try {
     await window.loadURL(address);
@@ -146,7 +147,7 @@ async function pagesIn(data: string, pages: string) {
  */
 export async function moveIn({ program }: Shell, empty: string, pages: string, areUsed: boolean) {
   const own = app.getPath("userData");
-  const done = join(own, "moved");
+  const done = join(own, MOVED);
   if (await isThere(done)) return;
   const moves = await Promise.allSettled([
     interfaceIn(program.data, join(own, "Partitions"), empty),

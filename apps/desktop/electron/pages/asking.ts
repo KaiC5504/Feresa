@@ -108,6 +108,10 @@ export class Asking {
     });
   }
 
+  tellAgain() {
+    for (const [ask] of this.asks.keep().open) this.shell.emit("feresa://browser/ask", ask);
+  }
+
   /** The owner's own answer is on its way to who waits for it. */
   private answering = false;
 

@@ -22,6 +22,8 @@ const windowOnly: UpdateReady = {
   seamless: false,
   helper_changed: false,
 };
+/** Its window can come while the pages stay in this one. */
+const leavesPages: UpdateReady = { ...windowOnly, leaves_pages: true };
 const withCore: UpdateReady = { ...windowOnly, with_core: true };
 const seamless: UpdateReady = { ...windowOnly, with_core: true, seamless: true };
 /** Its core warms up beside the running one, and the window is the same. */
@@ -118,8 +120,8 @@ function show(
     },
     coreChanged: async () => void steps.push("core changed"),
     undoUpdate: async () => void steps.push("undo"),
-    relaunch: async (takeOver) => {
-      steps.push(takeOver ? "take over" : "relaunch");
+    relaunch: async (takeOver, pagesStay) => {
+      steps.push(takeOver ? (pagesStay ? "take over, pages stay" : "take over") : "relaunch");
       if (failures-- > 0) throw new Error("The new Feresa closed before it showed. Nothing was changed.");
     },
     swapInterface: async (_withCore, handOver) => {
@@ -690,6 +692,107 @@ describe("an update with pages open", () => {
     goTo("Chat");
     await vi.advanceTimersByTimeAsync(1_500);
     expect(steps).toEqual(WENT_IN);
+  });
+
+  /** Whether the pages are in the window from before an update; it goes once they come over. */
+  function elsewhere(browser: ReturnType<typeof createFakeBrowser>, steps: string[], areThere: boolean) {
+    let come = () => {};
+    browser.elsewhere = {
+      are: () => areThere,
+      mayStay: () => !areThere,
+      since: 0,
+      async comeHome() {
+        areThere = false;
+        steps.push("home");
+        come();
+      },
+      onHome(handler) {
+        come = handler;
+        return () => {};
+      },
+    };
+  }
+
+  it.each([
+    ["Page a", undefined],
+    ["Page a", "playing"],
+    ["Chat", "typed"],
+    ["Chat", "downloading"],
+    ["Chat", "popup"],
+  ] as const)("a_page_stays_in_the_window_from_before_and_holds_nothing_back: %s in front, %s", async (front, holds) => {
+    const { steps, browser, stage } = await showPages(front, null);
+    elsewhere(browser, steps, false);
+    if (holds !== undefined) browser.emit.state(pageState("b", { holds }));
+    stage(leavesPages);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(steps).toEqual(["settled", "swap window", "take over, pages stay"]);
+  });
+
+  it("a_build_that_does_not_know_how_pages_stay_waits_for_them", async () => {
+    const { steps, browser, stage } = await showPages("Chat", null);
+    elsewhere(browser, steps, false);
+    browser.emit.state(pageState("b", { holds: "typed" }));
+    stage(windowOnly);
+    await vi.advanceTimersByTimeAsync(MINUTE);
+    expect(steps).toEqual(["settled"]);
+  });
+
+  it.each([windowOnly, leavesPages])("a_pressed_update_takes_nothing_from_a_page_in_the_window_from_before: %o", async (build) => {
+    const { steps, browser, stage, trayAsks } = await showPages("Chat", null);
+    elsewhere(browser, steps, true);
+    browser.emit.state(pageState("b", { holds: "typed" }));
+    stage(build);
+    await settle();
+    trayAsks();
+    await vi.advanceTimersByTimeAsync(MINUTE);
+    expect(steps).toEqual(["settled"]);
+
+    browser.emit.state(pageState("b"));
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(steps.slice(0, 3)).toEqual(["settled", "home", "swap window"]);
+  });
+
+  it("pages_stay_where_they_are_when_one_begins_to_hold_something_while_they_hand_over", async () => {
+    const { steps, browser, stage } = await showPages("Chat", null);
+    elsewhere(browser, steps, true);
+    const { settle: handOver } = browser;
+    let isHandedOver = () => {};
+    browser.settle = async (tabs) => {
+      await new Promise<void>((resolve) => (isHandedOver = resolve));
+      return handOver(tabs);
+    };
+    stage(windowOnly);
+    await vi.advanceTimersByTimeAsync(1_000);
+    browser.emit.state(pageState("b", { holds: "typed" }));
+    isHandedOver();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(steps).toEqual(["settled"]);
+  });
+
+  it("claudes_work_in_a_page_still_holds_back_an_update_that_leaves_the_pages", async () => {
+    const { steps, browser, stage } = await showPages("Chat", null);
+    elsewhere(browser, steps, false);
+    browser.emit.state(pageState("b", { holds: "claude" }));
+    stage(leavesPages);
+    await vi.advanceTimersByTimeAsync(MINUTE);
+    expect(steps).toEqual(["settled"]);
+  });
+
+  it("pages_that_hold_nothing_come_along", async () => {
+    const { steps, browser, stage } = await showPages("Chat", null);
+    elsewhere(browser, steps, false);
+    stage(leavesPages);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(steps).toEqual(WENT_IN);
+  });
+
+  it("a_window_whose_pages_are_still_in_the_one_before_is_replaced_only_once_they_have_come_over", async () => {
+    const { steps, browser, stage } = await showPages("Page a", null);
+    elsewhere(browser, steps, true);
+    browser.emit.state(pageState("b", { holds: "typed" }));
+    stage(windowOnly);
+    await vi.advanceTimersByTimeAsync(MINUTE);
+    expect(steps).toEqual(["settled"]);
   });
 
   it("an_update_waits_for_a_page_with_typed_text_behind_a_chat", async () => {

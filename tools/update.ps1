@@ -101,6 +101,9 @@ $placed = node (Join-Path $PSScriptRoot 'electron\place.mjs') $window $name $Dat
 if ($LASTEXITCODE -ne 0) { throw 'Nothing was staged: the window could not be copied.' }
 # A paired laptop puts the window together itself, and learns this from the manifest.
 $manifest.window_program = "$(Get-Content -Raw (Join-Path $placed 'whole'))".Trim()
+$takeover = Get-Content -Raw (Join-Path $repo 'crates\shell\src\takeover.rs')
+if ($takeover -notmatch 'LEAVES_PAGES: &str = "([^"]+)"') { throw 'Nothing was staged: takeover.rs does not say how the web pages stay.' }
+$manifest.leaves_pages = $Matches[1]
 $update = Join-Path $DataDir 'update'
 New-Item -ItemType Directory -Force $update | Out-Null
 # The manifest goes last, so the app never sees one whose programs are still being copied.

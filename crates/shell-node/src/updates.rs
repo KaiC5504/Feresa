@@ -78,10 +78,18 @@ pub async fn updates_undo() -> Result<()> {
     with(Updates::undo).await
 }
 
-/// `replaced` is this window's handle when the new one takes its place on screen.
+/// `replaced` is this window's handle when the new one takes its place on screen, and `pages` the pipe by which it
+/// reaches the web pages that stay here.
 #[napi]
-pub async fn updates_relaunch(replaced: Option<i64>) -> Result<()> {
-    with(move |updates| updates.relaunch(replaced.map(|window| window as isize), || {})).await
+pub async fn updates_relaunch(replaced: Option<i64>, pages: Option<String>) -> Result<()> {
+    with(move |updates| {
+        updates.relaunch(
+            replaced.map(|window| window as isize),
+            pages.as_deref(),
+            || {},
+        )
+    })
+    .await
 }
 
 #[napi]
@@ -103,12 +111,13 @@ pub async fn updates_predecessor_gone() -> Result<()> {
 }
 
 /// `takesOver` is the window to take the place of, with its program; `after` is an update's
-/// program that is gone already.
+/// program that is gone already. `pages` is the pipe to the window whose web pages stay there.
 #[napi]
 pub fn started_as(args: Vec<String>) -> Value {
     json!({
         "takesOver": takeover::predecessor(args.clone())
             .map(|old| json!({ "pid": old.pid, "window": old.hwnd })),
+        "pages": takeover::pages_stay(args.clone()),
         "after": update::replaces(args),
     })
 }

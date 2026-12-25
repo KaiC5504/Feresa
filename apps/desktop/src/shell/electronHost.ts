@@ -1,17 +1,29 @@
 import type { WebviewTag } from "electron";
 import { createSignal } from "solid-js";
-import type { Area, BrowserShell, Hole, OpenedPage } from "../browser/shell";
+import type { Area, BrowserShell, Hole, OpenedPage, PagesElsewhere } from "../browser/shell";
+import { setPagesFocused } from "./focus";
 import { freeOf } from "./freeOf";
-import { carry } from "./carry";
+import { carry, takeCarried } from "./carry";
 import type { Host } from "./host";
 import { drawBox, type PageBox } from "./pageBox";
-import { type Bridge, createShellBrowser, createShellHost } from "./shellHost";
+import { type Bridge, commandsOf, createShellBrowser, createShellHost } from "./shellHost";
 import "./electronHost.css";
 
 type Shell = Pick<Bridge, "invoke" | "listen" | "onFileDrag">;
 
 /** What the preload script gives the page. */
 export const electronShell = () => (window as unknown as { feresaShell?: Shell }).feresaShell;
+
+/** How the window has its web pages. `since` is of an update whose window before still has them, and `carried` comes from there. */
+let given: { mayStay?: boolean; since?: number; carried?: string } = {};
+
+/** Before anything of the interface is made. */
+export async function askForPages() {
+  const shell = electronShell();
+  if (shell === undefined) return;
+  given = await shell.invoke("pages_given");
+  if (given.carried !== undefined) takeCarried(given.carried);
+}
 
 type Kept = { box: HTMLElement; /** None for a page in a view of its own. */ view?: WebviewTag; ready: Promise<void> };
 
@@ -203,6 +215,78 @@ function createElectronBrowser(bridge: Bridge): BrowserShell {
   };
 }
 
+/** The pages are in the window from before an update. It lies over this one, so what shows over a page needs a hole there. */
+function createBrowserElsewhere(bridge: Bridge): BrowserShell {
+  const command = commandsOf(bridge);
+  const shell = createShellBrowser(bridge);
+  const far = Object.keys(shell).filter((name) => !name.startsWith("on") && name !== "engine");
+  let front: string | null = null;
+  let last: Area | undefined;
+  let holes: Hole[] = [];
+  const show = () => command<void>("pages_show", { id: front, area: last, holes });
+  return {
+    ...shell,
+    ...Object.fromEntries(far.map((method) => [method, (...args: unknown[]) => command("pages_call", { method, args })])),
+    engine: "Chromium",
+    place(id, area) {
+      front = id;
+      last = area ?? last;
+      return show();
+    },
+    holes(next) {
+      holes = next;
+      return show();
+    },
+    focus: (id) => command("pages_focus", { id }),
+  };
+}
+
+function createBrowser(bridge: Bridge): BrowserShell {
+  let now = given.since === undefined ? createElectronBrowser(bridge) : createBrowserElsewhere(bridge);
+  let isElsewhere = given.since !== undefined;
+  const heard = new Set<() => void>();
+  bridge.listen<boolean>("feresa://pages/focused", setPagesFocused);
+  bridge.listen<null>("feresa://pages/home", () => {
+    if (!isElsewhere) return;
+    isElsewhere = false;
+    given.mayStay = true;
+    setPagesFocused(false);
+    now = createElectronBrowser(bridge);
+    for (const handler of heard) handler();
+  });
+  const elsewhere: PagesElsewhere = {
+    are: () => isElsewhere,
+    mayStay: () => !isElsewhere && given.mayStay === true,
+    since: given.since ?? 0,
+    comeHome: () => commandsOf(bridge)("pages_come_home"),
+    onHome(handler) {
+      heard.add(handler);
+      return () => void heard.delete(handler);
+    },
+  };
+  // Whoever has it keeps it for good, while the pages move.
+  return new Proxy({} as BrowserShell, {
+    get: (_target, name) => (name === "elsewhere" ? elsewhere : (Reflect.get(now, name) as unknown)),
+  });
+}
+
+/** In the window from before an update, which goes on for its pages alone: does what the new window asks of them. */
+export function hostPages() {
+  const { invoke, listen, onFileDrag } = electronShell()!;
+  const nothing = () => {};
+  const browser = createElectronBrowser({
+    invoke,
+    listen,
+    onFileDrag,
+    window: { minimize: nothing, toggleMaximize: nothing, close: nothing, isMaximized: () => false },
+  });
+  return async (method: string, args: unknown[]) => {
+    const work = Reflect.get(browser, method) as unknown;
+    if (typeof work !== "function") throw new Error(`The window from before the update has no ${method}.`);
+    return (work as (...all: unknown[]) => unknown)(...args);
+  };
+}
+
 export function createElectronHost({ invoke, listen: hear, onFileDrag }: Shell): Host {
   const ends: (() => void)[] = [];
   const listen: Shell["listen"] = (event, handler) => {
@@ -226,7 +310,7 @@ export function createElectronHost({ invoke, listen: hear, onFileDrag }: Shell):
   };
   return {
     ...createShellHost(bridge),
-    browser: createElectronBrowser(bridge),
+    browser: createBrowser(bridge),
     close: () => ends.forEach((end) => end()),
   };
 }

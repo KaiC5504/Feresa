@@ -21,6 +21,7 @@ const load = (name) => import(pathToFileURL(own.resolve(name)).href);
  * another replaces the window. The names in it are from the repository's root.
  */
 export const LASTING = [
+  "apps/desktop/electron/beside/said.ts",
   "apps/desktop/electron/kept.ts",
   "apps/desktop/electron/pages/mark.ts",
   "apps/desktop/electron/pages/stores.ts",
@@ -90,7 +91,7 @@ async function harden(exe, dev) {
 /** Gives the name of the build, which changes with anything in it. */
 export async function packWindow(native, folder, dev) {
   // Vite and Electron's own files say things of their own; only the name may reach the caller's output.
-  for (const line of ["npx vite build", "npx vite build -c vite.electron.config.ts"])
+  for (const line of ["npx vite build", "npx vite build -c vite.electron.config.ts", "npx vite build -c vite.electron.config.ts --mode code"])
     if (spawnSync(line, { cwd: desktop, shell: true, stdio: ["ignore", 2, 2] }).status !== 0) throw new Error(`${line} failed`);
   rmSync(folder, { recursive: true, force: true });
   cpSync(join(desktop, "node_modules", "electron", "dist"), folder, { recursive: true });

@@ -32,6 +32,8 @@ const ALWAYS_AWAKE = { backgroundThrottling: false };
 
 /** Feresa's window. */
 export class Window {
+  /** In place of hiding, when the owner closes it. */
+  onClose: (() => void) | undefined;
   private hasAppeared = false;
   private isEnding = false;
 
@@ -99,7 +101,8 @@ export class Window {
     heard.on("close", (event) => {
       if (this.isEnding) return;
       event.preventDefault();
-      window.hide();
+      if (this.onClose === undefined) window.hide();
+      else this.onClose();
     });
     const { webContents } = window;
     webContents.session.setPermissionRequestHandler((_contents, permission, answer) => answer(PERMISSIONS.has(permission)));

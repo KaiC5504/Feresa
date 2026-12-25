@@ -20,6 +20,8 @@ export class Shell {
   window: BrowserWindow | undefined;
   /** An update has started the window that goes on from this one. */
   isReplaced = false;
+  /** Hears all that the interface is told, for another window that shows it. */
+  overheard: ((event: string, payload: unknown) => void) | undefined;
   /** What the interface is to hear once it listens, while an update puts the next one in its place. */
   private held: Held | undefined;
   private readonly heard = new Map<string, ((payload: never) => void)[]>();
@@ -53,6 +55,7 @@ export class Shell {
   }
 
   tell(event: string, payload: unknown) {
+    this.overheard?.(event, payload);
     if (this.held !== undefined) return void this.held.told.push([event, payload]);
     if (this.window !== undefined && !this.window.isDestroyed()) this.window.webContents.send("event", event, payload);
   }

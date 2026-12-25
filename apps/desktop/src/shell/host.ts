@@ -44,6 +44,8 @@ export interface UpdateReady {
   no_gap?: boolean;
   /** This window is the staged one already, interface and all. */
   same_window?: boolean;
+  /** Its window can come while the web pages stay in this one. */
+  leaves_pages?: boolean;
   /** The device that sent it. Such a build puts itself in once nothing runs, a new core too. */
   sent_from?: string;
 }
@@ -82,8 +84,9 @@ export interface UpdateShell {
   /**
    * Starts the new window and exits this one. Taking over, the new window paints while this one
    * stays up and shows in its place before it goes; otherwise it starts once this one has gone.
+   * With `pagesStay` this window goes on for its web pages, over the new one, once the interface here has ended.
    */
-  relaunch(takeOver: boolean): Promise<void>;
+  relaunch(takeOver: boolean, pagesStay?: boolean): Promise<void>;
   /**
    * Puts the new interface in place of this one, in this window. `handOver` comes last before this one goes, and calls
    * it off by throwing. One that does not start gives way to this one again.

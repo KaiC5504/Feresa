@@ -120,8 +120,6 @@ export default async function check(says) {
       const signing = await popup();
       const core = coreFile(app.layout).pid;
       stage(withInterface("two", `globalThis.interfaceIs = "two";`, true), true);
-      await page.getByRole("status").getByRole("button", { name: "Update", exact: true }).waitFor({ timeout: 20_000 });
-      await page.getByRole("status").getByRole("button", { name: "Update" }).click();
       await swapsTo("two");
       if (!(await look()).from.endsWith("/styles-two.css")) fail("the new interface has the styles of the one before");
       if (JSON.stringify(await popup()) !== JSON.stringify(signing)) fail("the sign-in window was not left as it was");

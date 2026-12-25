@@ -5,6 +5,7 @@ import { ConnectionContext } from "../client/connection";
 import { createFakeConnection } from "../client/fake";
 import { fixtures } from "../dev/fixtures";
 import { createFakeBrowser, type FakeBrowser } from "./fake";
+import { STAYS_MS } from "./home";
 import type { PageKey, PageState } from "./shell";
 
 // The chat has its own tests; here it only has to show which chat is in front and hold its message box.
@@ -583,6 +584,33 @@ describe("page tabs", () => {
     expect(icons["Claude Code"]).toHaveLength(1);
     expect(icons["Claude Code"]).not.toEqual(icons["https://example.com/a"]);
     expect(app.front()).toBe("https://example.com/a");
+  });
+
+  it("a_page_left_in_the_window_from_before_an_update_for_too_long_offers_a_reload", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    try {
+      remember("page:a", remembered("a"));
+      const browser = createFakeBrowser();
+      let areThere = true;
+      const comeHome = vi.fn(async () => void (areThere = false));
+      browser.elsewhere = { are: () => areThere, mayStay: () => false, since: Date.now() - STAYS_MS + 60_000, comeHome, onHome: () => () => {} };
+      const app = await show(browser);
+      vi.advanceTimersByTime(5_000);
+      expect(app.queryByRole("group", { name: "Page from before an update" })).toBeNull();
+      browser.elsewhere.since -= 60_000;
+      vi.advanceTimersByTime(5_000);
+      expect(comeHome).not.toHaveBeenCalled();
+      const card = within(app.getByRole("group", { name: "Page from before an update" }));
+      // It takes no press before it has stood at one place for a moment.
+      await vi.waitFor(() => {
+        fireEvent.click(card.getByRole("button", { name: "Reload" }));
+        expect(comeHome).toHaveBeenCalled();
+      });
+      expect(comeHome).toHaveBeenCalledTimes(1);
+      expect(app.queryByRole("group", { name: "Page from before an update" })).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("a_full_screen_page_takes_the_whole_window_until_it_ends", async () => {

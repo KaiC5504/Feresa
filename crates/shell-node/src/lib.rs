@@ -9,6 +9,7 @@ mod downloads;
 mod files;
 mod from_chrome;
 mod lasting;
+mod page_window;
 mod pages;
 mod program;
 mod signins;

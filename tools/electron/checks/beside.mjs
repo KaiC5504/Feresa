@@ -1,0 +1,307 @@
+// An update that replaces the window while a web page holds what cannot be handed over leaves the pages in the window from
+// before, which lies over the new one and shows nothing but the page. They come over once they hold nothing.
+
+import { appendFileSync, existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import { join } from "node:path";
+import { coreFile, DESKTOP, freePort, processes, running, sleep, stamp, start, until } from "../../e2e-lib.mjs";
+import { electronPage, fail, release } from "../app.mjs";
+import { anotherProgram, pagesAt, withInstalled } from "../replaced.mjs";
+import { place, SHOW, show, windowsOf } from "../windows.mjs";
+
+const FORM = `<!doctype html><title>Form</title><style>body{height:5000px}</style><input id=name><input type=password id=secret>
+<script>born = String(Math.random()); beats = 0; breaks = 0; const line = new EventSource("/line"); line.onmessage = () => beats++; line.onerror = () => breaks++;</script>`;
+
+async function site() {
+  const port = await freePort();
+  const lines = new Set();
+  const server = createServer((request, answer) => {
+    const { url } = request;
+    if (url === "/line") {
+      answer.writeHead(200, { "content-type": "text/event-stream" });
+      const beat = setInterval(() => answer.write("data: 1\n\n"), 200);
+      lines.add(answer);
+      return void answer.on("close", () => (clearInterval(beat), lines.delete(answer)));
+    }
+    const signIn = url === "/sign-in" ? { "set-cookie": "who=owner; Max-Age=86400" } : {};
+    answer.writeHead(200, { "content-type": "text/html", ...signIn }).end(url === "/form" ? FORM : `<!doctype html><title>Page ${url.slice(1)}</title><input aria-label="Name"><p id=who>${request.headers.cookie ?? "nobody"}`);
+  });
+  await new Promise((done) => server.listen(port, "127.0.0.1", done));
+  return { address: `http://127.0.0.1:${port}`, close: () => (server.closeAllConnections(), server.close()) };
+}
+
+const processOf = ({ dataDir }, build) =>
+  processes(DESKTOP)
+    .filter(({ path }) => path.toLowerCase().startsWith(join(dataDir, "window", build).toLowerCase() + "\\"))
+    .sort((one, other) => one.created - other.created)[0]?.pid;
+
+const near = (one, other, by = 2) => one !== null && one.every((value, i) => Math.abs(value - other[i]) <= by);
+
+/** A page with a typed password and an open connection, in a Feresa that is asked to put an update in. */
+async function withPassword({ layout, app, begin }, web) {
+  const { browser, page, port } = await begin();
+  await app.newSession();
+  await app.say("say hello");
+  await page.getByRole("button", { name: "Stop", exact: true }).waitFor({ state: "hidden" });
+  await sleep(1_000);
+  await app.visit(`${web.address}/sign-in`, "Page sign-in");
+  await app.visit(`${web.address}/form`, "Form");
+  const pages = pagesAt(port);
+  await pages.type("/form", "#name", "half a name");
+  await pages.type("/form", "#secret", "hush");
+  const own = () => pages.run("/form", "JSON.stringify({ born, breaks, name: document.querySelector('#name').value, secret: secret.value })");
+  const wanted = await own();
+  if (!wanted.includes('"hush"') || !wanted.includes("half a name")) fail(`the page did not start as it should: ${wanted}`);
+  const old = processOf(layout, "before");
+  layout.started.add(old);
+  /** The page is the very one from before, and its connection goes on. */
+  const isSame = async (when) => {
+    if (!running(old)) fail(`${when}: the window with the page is gone`);
+    const now = await own();
+    if (now !== wanted) fail(`${when}: the page is ${now}, and was ${wanted}`);
+    const beats = await pages.run("/form", "beats");
+    await until(`${when}: the connection to go on`, 5_000, async () => (await pages.run("/form", "beats")) > beats + 2);
+  };
+  return { browser, page, pages, old, isSame };
+}
+
+async function lives(web, says) {
+  await withInstalled("beside", async (installed) => {
+    const { layout, app, stage } = installed;
+    const { browser: first, pages, old, isSame } = await withPassword(installed, web);
+    const staged = Date.now();
+    stage("after", anotherProgram);
+    await until("the update to go in by itself", 90_000, async () => processOf(layout, "after") !== undefined, 1_000);
+    const { browser, page, port } = await electronPage(layout, staged);
+    app.page = page;
+    page.setDefaultTimeout(10_000);
+    await page.getByRole("tab", { name: "Form", selected: true }).waitFor({ timeout: 30_000 });
+    const pid = await until("the new window's program", 10_000, async () => processOf(layout, "after"));
+    layout.started.add(pid);
+    const oldWindow = () => windowsOf(old)[0];
+    const own = windowsOf(pid)[0].handle;
+    await until("the older window to belong to the new one", 20_000, async () => oldWindow().owner === own);
+    await isSame("after the update");
+    says("a page with a typed password and an open connection goes on through an update that replaces the window");
+
+    const scale = await page.evaluate("devicePixelRatio");
+    const boxOf = async (locator) => {
+      const { x, y, width, height } = await locator.boundingBox();
+      return [x, y, width, height].map((value) => Math.round(value * scale));
+    };
+    const area = page.locator(".page-area");
+    const lies = async (when) => {
+      let seen;
+      const does = async () => {
+        const [over, under, wanted] = [oldWindow(), windowsOf(pid)[0], await boxOf(area)];
+        seen = JSON.stringify({ over, under, wanted });
+        return over.visible && over.cloaked === 0 && over.order < under.order && near(over.client, under.client, 1) && near(over.shape, wanted);
+      };
+      await until(`${when}: the page's window to lie over its place`, 10_000, does).catch((error) => fail(`${error.message}: ${seen}`));
+    };
+    await lies("after the update");
+
+    await page.getByRole("button", { name: "New tab", exact: true }).click();
+    const menu = page.getByRole("menu").first();
+    await menu.waitFor();
+    const [x, y, width, height] = await boxOf(menu);
+    const [left, top, wide, high] = await boxOf(area);
+    const over = [Math.max(x, left) + 20, Math.max(y, top) + 20];
+    if (over[0] > Math.min(x + width, left + wide) || over[1] > Math.min(y + height, top + high)) fail("the menu does not lie over the page, so this proves nothing");
+    await until("a hole for the menu", 5_000, async () => {
+      const [{ shows }] = windowsOf(old, [over, [left + wide - 40, top + high - 40]]);
+      return !shows[0] && shows[1];
+    });
+    await page.keyboard.press("Escape");
+    await until("the hole to close", 5_000, async () => windowsOf(old, [over])[0].shows[0]);
+
+    await page.getByRole("tab", { name: "Chat" }).or(page.getByRole("tab").first()).first().click();
+    await until("the page's window to hide behind the chat", 5_000, async () => oldWindow().cloaked !== 0);
+    await page.getByRole("tab", { name: "Form" }).click();
+    await lies("back from the chat");
+    says("its window lies over the page's place, makes room for a menu and hides behind a chat");
+
+    const [{ client }] = windowsOf(pid);
+    place(own, [client[0] - 60, client[1] + 40, 1900, 1100], true);
+    await lies("maximized");
+    place(own, [client[0] + 60, client[1] + 40, 1010, 690]);
+    await lies("at another size");
+    show(own, SHOW.minimized);
+    await until("the page's window to go with the new one", 5_000, async () => (({ visible, minimized, cloaked }) => !visible || minimized || cloaked !== 0)(oldWindow()));
+    show(own, SHOW.back);
+    await lies("back from the taskbar");
+    await isSame("after all that");
+    says("it goes along when the window moves, changes its size, or is maximized or minimized");
+
+    await app.visit(`${web.address}/two`, "Page two");
+    if (!(await pages.addresses()).some((url) => url.endsWith("/two"))) fail("a new page did not open beside the others");
+    await lies("a new page");
+    await page.getByRole("tab", { name: "Form" }).click();
+    await lies("the first page again");
+
+    await page.getByRole("tab").first().click();
+    await app.say([`use browser_open ${JSON.stringify({ url: `${web.address}/for-claude` })}`, 'use browser_act {"action":"type","at":"e1","text":"Ada"}'].join("\n"));
+    await until("Claude's text in a page beside the others", 30_000, async () => (await pages.addresses()).some((url) => url.endsWith("/for-claude")) && (await pages.run("/for-claude", "document.querySelector('input').value")) === "Ada");
+    await page.getByRole("button", { name: "Stop", exact: true }).waitFor({ state: "hidden", timeout: 30_000 });
+    says("Claude opens a page there and types in it");
+
+    await page.getByRole("tab", { name: "Form" }).click();
+    await lies("the first page after Claude's");
+    await page.getByRole("button", { name: "Add project" }).click();
+    const dialog = page.getByRole("dialog").first();
+    await dialog.waitFor();
+    const [dx, dy, dw, dh] = await boxOf(dialog);
+    await until("the page to give way to a dialog", 5_000, async () => {
+      const [{ cloaked, shows }] = windowsOf(old, [[dx + dw / 2, dy + dh / 2]]);
+      return cloaked !== 0 || !shows[0];
+    });
+    await page.keyboard.press("Escape");
+    await dialog.waitFor({ state: "hidden" });
+    await lies("after the dialog");
+
+    const core = coreFile(layout).pid;
+    stage("later", (folder) => {
+      anotherProgram(folder);
+      appendFileSync(join(folder, "code", "code.cjs"), "\n// later");
+    });
+    const theLater = stamp(join(layout.updateDir, DESKTOP)).sha256;
+    await until("an update inside the window", 90_000, async () => stamp(join(layout.install, DESKTOP)).sha256 === theLater && !existsSync(layout.updateDir), 1_000);
+    await sleep(2_000);
+    if (!running(pid) || coreFile(layout).pid !== core) fail("the update did not go into the window");
+    await isSame("after an update inside the window");
+    await page.getByRole("tab").first().click();
+    await until("the page's window to hide for the new interface", 5_000, async () => oldWindow().cloaked !== 0);
+    await page.getByRole("tab", { name: "Form" }).click();
+    await lies("after an update inside the window");
+    says("a second update goes into the new window, and the page still goes on in the older one");
+
+    // The pages may come over now, but not under the owner's eyes.
+    await pages.run("/form", "secret.value = ''; secret.dispatchEvent(new Event('input', { bubbles: true })); 0");
+    await sleep(5_000);
+    if (!running(old)) fail("the page came over while it was in front");
+    await page.getByRole("tab").first().click();
+    await first.close().catch(() => {});
+    await until("the older window to end", 30_000, async () => !running(old));
+    await page.getByRole("tab", { name: "Form" }).click();
+    const now = pagesAt(port);
+    await until("the page in the new window", 20_000, async () => (await now.run("/form", "document.querySelector('#name').value")) === "half a name");
+    const files = join(layout.dataDir, "electron-2");
+    await until("the older window's folder to go", 10_000, async () => !existsSync(join(layout.dataDir, "electron")));
+    if (readFileSync(join(layout.dataDir, "electron-now"), "utf8") !== JSON.stringify({ folder: "electron-2" })) fail("the next start does not know its folder");
+    if (!existsSync(join(files, "Partitions", "pages"))) fail("the pages' files did not come over");
+    const signedIn = async (at) => {
+      await app.visit(`${web.address}/again`, "Page again");
+      const who = await at.run("/again", "who.textContent");
+      if (who !== "who=owner") fail(`the site knows ${who}`);
+    };
+    await signedIn(now);
+    says("once it holds nothing and is not in front it comes over with its words, and the sign-ins with it");
+
+    await page.evaluate(() => void feresaShell.invoke("exit_app"));
+    await browser.close().catch(() => {});
+    await until("Feresa to quit", 20_000, async () => !running(pid));
+    const again = Date.now();
+    start(layout, { FERESA_CLAUDE_EXE: join(release, "feresa-fake-claude.exe"), FERESA_LINK_LOOPBACK: "1", FERESA_PHONE_NET: "off" });
+    const later = await electronPage(layout, again);
+    app.page = later.page;
+    await later.page.getByRole("tab", { name: "Page again" }).first().waitFor({ timeout: 30_000 });
+    await later.page.getByRole("tab", { name: "Page two" }).click();
+    await signedIn(pagesAt(later.port));
+    await later.browser.close().catch(() => {});
+    says("the next start is signed in too");
+  });
+}
+
+/** A new window that cannot start leaves everything with the one that runs. */
+async function fails(web, says) {
+  await withInstalled("beside-fails", async (installed) => {
+    const { page, isSame, browser } = await withPassword(installed, web);
+    installed.stage("after", (app) => writeFileSync(join(app, "main.cjs"), "process.exit(1);\n"));
+    await until("Feresa to say that it failed", 90_000, async () => (await page.getByText(/did not|could not|closed before/i).count()) > 0);
+    await isSame("after an update that failed");
+    const [window] = windowsOf(processOf(installed.layout, "before"));
+    if (window.owner !== 0 || window.shape !== null || window.cloaked !== 0) fail(`the window is not whole any more: ${JSON.stringify(window)}`);
+    await page.getByRole("tab").first().click();
+    await page.getByRole("textbox", { name: "Message" }).waitFor();
+    await browser.close().catch(() => {});
+    says("a new window that does not start leaves the page and Feresa as they were");
+  });
+}
+
+/** The owner types on in the chat while the new window comes. */
+async function typesOn(web, says) {
+  await withInstalled("beside-types", async (installed) => {
+    const { layout, stage } = installed;
+    const { page, isSame } = await withPassword(installed, web);
+    await page.getByRole("tab").first().click();
+    const box = page.getByRole("textbox", { name: "Message" });
+    await box.fill("Before. ");
+    await sleep(1_000);
+    const staged = Date.now();
+    // Typing holds back the update, so it begins only once the older window waits for the new one.
+    const lines = () => readdirSync("\\\\.\\pipe\\").filter((name) => name.startsWith("feresa-pages-"));
+    const others = new Set(lines());
+    stage("after", anotherProgram);
+    await until("the update to go in by itself", 90_000, async () => lines().some((name) => !others.has(name)), 20);
+    await box.focus({ timeout: 1_000 });
+    let [sent, taken] = ["Before. ", 0];
+    const isTaken = () => page.evaluate(() => feresaInterface.pages !== undefined);
+    const text = "every letter of this has to arrive, in its order; ";
+    for (let i = 0; taken < 30; i++) {
+      if (i > 1_500) fail("the new window did not take over from one that is typed in");
+      await page.evaluate((key) => feresaShell.invoke("dev_press", { key }), text[i % text.length]);
+      sent += text[i % text.length];
+      if (taken > 0 || (await isTaken())) taken++;
+      await sleep(i % 25 === 24 ? 600 : 40);
+    }
+    layout.started.add(processOf(layout, "after"));
+    const next = await electronPage(layout, staged);
+    installed.app.page = next.page;
+    const now = next.page.getByRole("textbox", { name: "Message" });
+    let has;
+    await until("all that was typed to be in the new window", 10_000, async () => (has = await now.inputValue()) === sent).catch(() => fail(`typed ${JSON.stringify(sent)}, and the new window has ${JSON.stringify(has)}`));
+    await isSame("after an update during typing");
+    await next.browser.close().catch(() => {});
+    says(`all ${sent.length} letters typed in the chat while the new window came are in it, in their order`);
+  });
+}
+
+/** The new window dies when nothing but the pages is left in the older one. */
+async function dies(web, says) {
+  await withInstalled("beside-dies", async (installed) => {
+    const { layout, app } = installed;
+    const { browser, old } = await withPassword(installed, web);
+    const staged = Date.now();
+    installed.stage("after", (folder) => {
+      anotherProgram(folder);
+      const code = join(folder, "code", "code.cjs");
+      const all = readFileSync(code, "utf8");
+      const dying = all.replaceAll(".signalReady(", ".signalReady(process.exit(1),");
+      if (dying === all) fail("the new window would not die, so this proves nothing");
+      writeFileSync(code, dying);
+    });
+    await until("the older window to end", 90_000, async () => !running(old), 200);
+    await browser.close().catch(() => {});
+    const back = await until("Feresa from before the update to start again", 30_000, async () => processOf(layout, "before"));
+    layout.started.add(back);
+    const next = await electronPage(layout, staged);
+    app.page = next.page;
+    await next.page.getByRole("tab", { name: "Form" }).waitFor({ timeout: 30_000 });
+    await app.visit(`${web.address}/again`, "Page again");
+    const who = await pagesAt(next.port).run("/again", "who.textContent");
+    if (who !== "who=owner") fail(`the site knows ${who}`);
+    await next.browser.close().catch(() => {});
+    says("when the new window dies just after it took over, Feresa from before starts again, signed in");
+  });
+}
+
+export default async function beside(says) {
+  const web = await site();
+  try {
+    const ended = await Promise.allSettled([lives, fails, typesOn, dies].map((check) => check(web, says)));
+    const failed = ended.flatMap(({ reason }) => (reason === undefined ? [] : [reason.stack]));
+    if (failed.length > 0) fail(failed.join("\n\n"));
+  } finally {
+    web.close();
+  }
+}
