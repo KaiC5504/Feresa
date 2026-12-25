@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::iter;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -10,7 +10,7 @@ use feresa_protocol::{
     FileWritten, FilesExistParams, FilesFolderParams, FilesNamedParams, FolderListing, RpcError,
     SessionId,
 };
-use ignore::{WalkBuilder, WalkState};
+use ignore::{DirEntry, WalkBuilder, WalkState};
 
 use super::folders::session_of;
 use crate::router::{Ctx, blocking, not_found, unavailable};
@@ -161,67 +161,95 @@ fn find(
     Ok(found.into_iter().map(|(_, path)| path.to_owned()).collect())
 }
 
-/// The files of the folder searched last, so that each key typed in a search does not walk it anew.
+/// The files of the folders searched just now, so that each key typed in a search does not walk
+/// them anew.
 #[derive(Default)]
 pub(crate) struct FilesListed {
-    last: Mutex<Option<Listed>>,
+    /// By folder, and whether with the files git ignores.
+    folders: Mutex<HashMap<(PathBuf, bool), Folder>>,
 }
 
+type Folder = Arc<Mutex<Option<Listed>>>;
+
 struct Listed {
-    root: PathBuf,
-    with_ignored: bool,
     at: Instant,
     paths: Arc<Vec<String>>,
 }
 
+impl Listed {
+    fn is_fresh(&self) -> bool {
+        self.at.elapsed() < LISTED_FOR
+    }
+}
+
 impl FilesListed {
     fn paths(&self, root: &Path, with_ignored: bool) -> Arc<Vec<String>> {
+        let folder = {
+            let mut folders = self.folders.lock().unwrap_or_else(PoisonError::into_inner);
+            // One that is locked is being walked.
+            folders.retain(|_, folder| {
+                folder
+                    .try_lock()
+                    .map_or(true, |listed| listed.as_ref().is_none_or(Listed::is_fresh))
+            });
+            folders
+                .entry((root.to_owned(), with_ignored))
+                .or_default()
+                .clone()
+        };
         // Held through the walk: the next key waits for this one's rather than making its own.
-        let mut last = self.last.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(known) = &*last
-            && known.root == root
-            && known.with_ignored == with_ignored
-            && known.at.elapsed() < LISTED_FOR
-        {
+        let mut listed = folder.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(known) = listed.as_ref().filter(|known| known.is_fresh()) {
             return known.paths.clone();
         }
-        let at = Instant::now();
-        let paths = Arc::new(walk(root, with_ignored));
-        *last = Some(Listed {
-            root: root.to_owned(),
-            with_ignored,
-            at,
+        let paths = Arc::new(walk(root, with_ignored, MAX_WALKED));
+        // From its end on, or a walk longer than that would be of no use to the keys that waited.
+        *listed = Some(Listed {
+            at: Instant::now(),
             paths: paths.clone(),
         });
         paths
     }
 }
 
-fn walk(root: &Path, with_ignored: bool) -> Vec<String> {
-    let walked = AtomicUsize::new(0);
-    let (send, receive) = mpsc::channel();
-    WalkBuilder::new(root)
+fn walk(root: &Path, with_ignored: bool, most: usize) -> Vec<String> {
+    let mut walker = WalkBuilder::new(root);
+    walker
         .hidden(false)
         .require_git(false)
-        .filter_entry(|entry| entry.file_name() != ".git")
-        .build_parallel()
-        .run(|| {
-            let (send, walked) = (send.clone(), &walked);
-            Box::new(move |entry| {
-                if walked.fetch_add(1, Ordering::Relaxed) >= MAX_WALKED {
-                    return WalkState::Quit;
-                }
-                if let Ok(entry) = entry
-                    && let Some(kind) = entry.file_type()
-                    && (kind.is_file() || kind.is_dir() && with_ignored)
-                {
-                    let _ = send.send((kind.is_dir(), entry.into_path()));
-                }
-                WalkState::Continue
-            })
-        });
+        .filter_entry(|entry| entry.file_name() != ".git");
+    let wanted = |entry: DirEntry| {
+        let kind = entry.file_type()?;
+        (kind.is_file() || kind.is_dir() && with_ignored)
+            .then(|| (kind.is_dir(), entry.into_path()))
+    };
+    let walked = AtomicUsize::new(0);
+    let (send, receive) = mpsc::channel();
+    walker.build_parallel().run(|| {
+        let (send, walked) = (send.clone(), &walked);
+        Box::new(move |entry| {
+            if walked.fetch_add(1, Ordering::Relaxed) >= most {
+                return WalkState::Quit;
+            }
+            if let Some(found) = entry.ok().and_then(wanted) {
+                let _ = send.send(found);
+            }
+            WalkState::Continue
+        })
+    });
     drop(send);
-    let (folders, mut files): (Vec<_>, Vec<_>) = receive.into_iter().partition(|(dir, _)| *dir);
+    let found: Vec<_> = if walked.into_inner() > most {
+        // Which ones the threads came to first differs each time; one walk in order does not.
+        walker
+            .build()
+            .take(most)
+            .flatten()
+            .filter_map(wanted)
+            .collect()
+    } else {
+        receive.into_iter().collect()
+    };
+    let (folders, mut files): (Vec<_>, Vec<_>) = found.into_iter().partition(|(dir, _)| *dir);
     if with_ignored {
         let walked: HashSet<PathBuf> = files.iter().map(|(_, path)| path.clone()).collect();
         let ignored = folders
@@ -307,6 +335,24 @@ mod tests {
     }
 
     #[test]
+    fn a_folder_with_too_many_files_lists_the_same_ones_each_time() {
+        let dir = tempfile::tempdir().unwrap();
+        for folder in 0..20 {
+            let folder = dir.path().join(folder.to_string());
+            std::fs::create_dir(&folder).unwrap();
+            for file in 0..20 {
+                std::fs::write(folder.join(file.to_string()), "").unwrap();
+            }
+        }
+        let first = walk(dir.path(), false, 100);
+        assert!((80..100).contains(&first.len()), "{}", first.len());
+        for _ in 0..5 {
+            assert_eq!(walk(dir.path(), false, 100), first);
+        }
+        assert_eq!(walk(dir.path(), false, 421).len(), 400);
+    }
+
+    #[test]
     fn a_walk_is_used_for_the_next_key_and_only_for_that_folder() {
         let (one, other) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
         std::fs::write(one.path().join("a.txt"), "").unwrap();
@@ -314,7 +360,12 @@ mod tests {
         let first = listed.paths(one.path(), false);
         assert_eq!(*first, ["a.txt"]);
         assert!(listed.paths(other.path(), false).is_empty());
+        assert!(Arc::ptr_eq(&first, &listed.paths(one.path(), false)));
         std::fs::write(one.path().join("b.txt"), "").unwrap();
+        for folder in listed.folders.lock().unwrap().values() {
+            folder.lock().unwrap().as_mut().unwrap().at -= LISTED_FOR;
+        }
         assert_eq!(listed.paths(one.path(), false).len(), 2);
+        assert_eq!(listed.folders.lock().unwrap().len(), 1);
     }
 }

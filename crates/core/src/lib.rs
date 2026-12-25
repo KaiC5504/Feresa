@@ -817,9 +817,9 @@ pub async fn start(mut config: CoreConfig, router: Router) -> Result<RunningCore
     })
 }
 
-/// In an update the core before has made a backup just now.
+/// An update makes a backup before it lets this core start.
 async fn keep_backing_up(core: Arc<Core>, in_update: bool) {
-    if !in_update {
+    if !in_update && core.store.opened_unsaved() {
         core.store.back_up().await;
     }
     let mut every = tokio::time::interval_at(Instant::now() + BACKUP_EVERY, BACKUP_EVERY);

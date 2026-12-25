@@ -6,7 +6,7 @@ const BULLET = /^ {0,3}([*+-]|\d{1,9}[.)])/;
 const ENDS_BLANK = /\n[ \t]*\n[ \t]*$/;
 const BLANK_BETWEEN = /\n.*\n/;
 /** An address for links such as `[this][name]`, or the start of one: it changes blocks far before it. */
-const ADDRESS = /^[ \t>]*(?:(?:[*+-]|\d{1,9}[.)])[ \t]+)*\[[^\n]*\]:/m;
+const ADDRESS = /^[ \t>]*(?:(?:[*+-]|\d{1,9}[.)])[ \t]+)*\[(?:[^\n]*|(?:\\[^]|[^[\]\\])+)\]:/m;
 
 /** `tokens` as they stand, and from where in the text on they are read again as it grows. */
 type Kept = { tokens: Token[]; at: number; lead: string; join(fresh: Token[]): Token[] | undefined };
@@ -90,6 +90,15 @@ function keep(text: string, tokens: Token[]): Kept | undefined {
   return undefined;
 }
 
+/** The start of the line from which on an address can still be in the making: its name may span lines. */
+function unfinishedFrom(text: string) {
+  const line = text.lastIndexOf("\n") + 1;
+  let open = text.lastIndexOf("[");
+  while (open > 0 && text[open - 1] === "\\") open = text.lastIndexOf("[", open - 1);
+  if (open < 0 || open >= line || /(?:^|[^\\])\]/.test(text.slice(open, line))) return line;
+  return text.lastIndexOf("\n", open) + 1;
+}
+
 /**
  * Reads a text into Markdown blocks. One that only grew since the last time is read again from near
  * its end on, and the blocks, list items and table rows before that are the very objects of the last time.
@@ -113,8 +122,7 @@ export function createGrowingLexer(md: Marked) {
   return (next: string): TokensList => {
     if (tokens !== undefined && next === text) return tokens;
     const isLonger = tokens !== undefined && next.startsWith(text);
-    // Only its unfinished line on is new to look through.
-    hasAddress = (isLonger && hasAddress) || ADDRESS.test(isLonger ? next.slice(text.lastIndexOf("\n") + 1) : next);
+    hasAddress = (isLonger && hasAddress) || ADDRESS.test(isLonger ? next.slice(unfinishedFrom(text)) : next);
     tokens = (isLonger ? grown(next) : undefined) ?? md.lexer(next);
     text = next;
     return tokens;

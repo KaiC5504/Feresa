@@ -8,7 +8,7 @@ afterEach(cleanup);
 const PIECES = [
   "Some words ", "`code` and **bold**", "\n", "\n\n", "- item\n", "- ", "- a\n\n", "  - nested\n", "1. one\n", "2. two\n", "- [x] done\n", "# Title\n",
   "```\n", "let a = 1;\n", "- ```\n  b\n  ```\n", "> quote\n", "| a | b |\n| --- | :-: |\n", "| 1 | 2 |\n", "| 3 | `4` |\n", "| <b>5 | 6 |\n", "<b>open ", "- <i>item\n",
-  "[link](https://a.b) ", "[x](src/main.ts) ",
+  "[link](https://a.b) ", "[x](src/main.ts) ", "[foo\n", "bar]: https://a.b\n", "[foo bar] ",
 ];
 
 function random(seed: number) {

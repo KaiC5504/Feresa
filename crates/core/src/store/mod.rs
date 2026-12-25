@@ -58,7 +58,15 @@ impl Backups {
         if self.saved_at.load(Ordering::Relaxed) == changes {
             return Ok(None);
         }
-        let path = backup::snapshot_file(&self.db_path, &self.dir)?;
+        let path = match backup::snapshot_file(&self.db_path, &self.dir) {
+            Ok(path) => path,
+            Err(err) => {
+                // With the data folder gone, the open connection may hold the only copy.
+                tracing::warn!("copying the database through its open connection: {err:#}");
+                let db = db.lock().unwrap_or_else(PoisonError::into_inner);
+                backup::snapshot(&db, &self.dir)?
+            }
+        };
         self.saved_at.store(changes, Ordering::Relaxed);
         Ok(Some(path))
     }
@@ -111,6 +119,12 @@ impl Store {
             db: Arc::new(Mutex::new(db)),
             backups,
         })
+    }
+
+    /// Whether the database it opened holds something that no snapshot has yet.
+    pub(crate) fn opened_unsaved(&self) -> bool {
+        let saved_at = |backups: &Arc<Backups>| backups.saved_at.load(Ordering::Relaxed);
+        self.backups.as_ref().map(saved_at) == Some(UNSAVED)
     }
 
     /// Snapshots the database into the backup folder unless nothing changed since the last
