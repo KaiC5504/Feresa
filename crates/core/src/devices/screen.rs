@@ -1,11 +1,11 @@
 //! A window that shows the screen of another device. Its own core seals what the window says with this device's key;
-//! the core there passes the sealed bytes on to the service with the screen and can neither read nor add to them.
+//! the core there passes the sealed bytes on to the service with the screen, which does nothing for anybody else.
 
 use std::io::{self, ErrorKind};
 use std::sync::Arc;
 use std::time::Duration;
 
-use feresa_link::Stream;
+use feresa_link::{PeerId, Stream};
 use feresa_protocol::{
     DeviceId, SCREEN_AWAY, SCREEN_NOT_SET_UP, SCREEN_SET_UP, SCREEN_UPDATE, ScreenTold,
 };
@@ -36,6 +36,9 @@ pub trait ScreenPart: Send + Sync {
 
     /// Asks at this device to put it in, for the devices with these ids. An error is for the owner.
     fn set_up(&self, ids: Vec<String>) -> BoxFuture<'_, Result<(), String>>;
+
+    /// Has it let the device with this id in no more.
+    fn forget(&self, id: PeerId) -> BoxFuture<'_, io::Result<()>>;
 }
 
 /// Feresa's own service.
@@ -61,6 +64,27 @@ impl ScreenPart for SystemScreen {
             done.unwrap_or_else(|err| Err(err.to_string()))
         })
     }
+
+    fn forget(&self, id: PeerId) -> BoxFuture<'_, io::Result<()>> {
+        Box::pin(async move {
+            match feresa_screen::connect().await? {
+                Some(mut pipe) => seal::forget(&mut pipe, &id.0).await,
+                None => Ok(()),
+            }
+        })
+    }
+}
+
+/// Has this device's screen forget one that is no longer paired.
+pub(super) fn forget(screen: &Option<Arc<dyn ScreenPart>>, id: DeviceId) {
+    let (Some(screen), Ok(id)) = (screen.clone(), id.0.parse()) else {
+        return;
+    };
+    tokio::spawn(async move {
+        if let Err(err) = screen.forget(id).await {
+            tracing::warn!("the screen's service still knows a device that was unpaired: {err}");
+        }
+    });
 }
 
 /// Why a window is closed: the code, and the reason for the owner.

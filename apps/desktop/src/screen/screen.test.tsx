@@ -18,11 +18,12 @@ vi.mock("./measure", async (original) => ({
   measureScreen: async () => ({ width: 2560, height: 1440, hz: 155 }),
 }));
 vi.mock("./video", () => ({
-  createVideo(on: { drawn(): void; shown(seq: number): void }) {
+  createVideo(on: { drawn(): void; shown(seq: number): void; lost(): void }) {
     let changes = 0;
     return {
       canvas: Object.assign(document.createElement("canvas"), { width: 2560, height: 1440 }),
-      take(_: boolean, seq: number) {
+      take(isKey: boolean, seq: number) {
+        if (!isKey) return on.lost();
         changes++;
         on.shown(seq);
         on.drawn();
@@ -58,11 +59,11 @@ class Socket extends EventTarget {
   tell(told: ScreenTold) {
     this.dispatchEvent(new MessageEvent("message", { data: JSON.stringify(told) }));
   }
-  picture(seq: number) {
+  picture(seq: number, isKey = true) {
     const data = new ArrayBuffer(8);
     const head = new DataView(data);
     head.setUint8(0, 1);
-    head.setUint8(1, 1);
+    head.setUint8(1, isKey ? 1 : 0);
     head.setUint32(2, seq, true);
     this.dispatchEvent(new MessageEvent("message", { data }));
   }
@@ -71,8 +72,8 @@ class Socket extends EventTarget {
     this.readyState = WebSocket.CLOSED;
     this.dispatchEvent(new CloseEvent("close", { code, reason }));
   }
-  /** What was done with the mouse and the keys. */
-  inputs = () => this.asks.filter(({ ask }) => !["start", "watch", "shown", "key_frame", "own_screen"].includes(ask));
+  /** What was done with the mouse and the keys, by the owner and by Claude. */
+  inputs = () => this.asks.map((one) => (one.ask === "from_claude" ? one.input : one)).filter(({ ask }) => !["start", "watch", "shown", "key_frame", "own_screen"].includes(ask));
 }
 
 async function show({ tabs = {}, only = false, guarded = false as boolean | "not said" } = {}) {
@@ -104,6 +105,7 @@ async function show({ tabs = {}, only = false, guarded = false as boolean | "not
       return socket as unknown as WebSocket;
     }),
     save: vi.fn(async () => "Laptop.png"),
+    copied: async () => undefined,
     onSeen(handler: typeof see) {
       see = handler;
       handler(true);
@@ -358,6 +360,9 @@ describe("Claude's use of a screen", () => {
       { ask: "wheel", x: 0, y: -120 },
       { ask: "wheel", x: 0, y: -120 },
     ]);
+    // The laptop itself refuses those while an admin prompt is there.
+    const unmarked = app.last().asks.filter(({ ask }) => ["type", "key", "move", "wheel", "button"].includes(ask));
+    expect(unmarked).toEqual([]);
   });
 
   it.each([true, "not said"] as const)("nothing_is_done_while_the_lock_screen_or_an_admin_prompt_is_in_view_%s", async (guarded) => {
@@ -371,11 +376,23 @@ describe("Claude's use of a screen", () => {
     expect((await app.ask({ tool: "act", action: "press", text: "enter" })).failed).toBeUndefined();
   });
 
+  it("a_picture_that_was_lost_is_always_asked_for_in_the_end", async () => {
+    const app = await show({ only: true });
+    await app.ask({ tool: "open" });
+    const socket = app.last();
+    const asked = () => socket.asks.filter(({ ask }) => ask === "key_frame").length;
+    socket.picture(2, false);
+    await vi.waitFor(() => expect(asked()).toBeGreaterThan(0));
+    const before = asked();
+    socket.picture(3, false);
+    await vi.waitFor(() => expect(asked()).toBe(before + 1), { timeout: 3000 });
+  });
+
   it("a_prompt_that_comes_during_a_drag_stops_it_there", async () => {
     const app = await show({ only: true });
     await app.ask({ tool: "open" });
     const socket = app.last();
-    socket.onAsk = (ask) => ask.ask === "move" && ask.x > 0.25 && socket.tell({ told: "guarded", on: true });
+    socket.onAsk = (ask) => ask.ask === "from_claude" && ask.input.ask === "move" && ask.input.x > 0.25 && socket.tell({ told: "guarded", on: true });
     const answer = await app.ask({ tool: "act", action: "drag", at: "0,0", to: "800,0" });
     expect(answer).toEqual({ failed: true, text: expect.stringContaining("stopped part way") });
     const moves = socket.inputs().filter(({ ask }) => ask === "move");

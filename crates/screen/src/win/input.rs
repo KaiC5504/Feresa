@@ -2,12 +2,16 @@
 //! prompt's.
 
 use std::collections::BTreeSet;
+use std::sync::atomic::Ordering::Relaxed;
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use feresa_protocol::{ScreenAsk, ScreenButton};
+use feresa_protocol::{ScreenAsk, ScreenButton, ScreenTold};
 use windows::Win32::Foundation::{HANDLE, RECT};
+use windows::Win32::System::RemoteDesktop::{
+    WTS_CURRENT_SESSION, WTSFreeMemory, WTSINFOEXW, WTSQuerySessionInformationW, WTSSessionInfoEx,
+};
 use windows::Win32::System::StationsAndDesktops::{
     CloseDesktop, DESKTOP_ACCESS_FLAGS, DESKTOP_CONTROL_FLAGS, GetUserObjectInformationW, HDESK,
     OpenInputDesktop, SetThreadDesktop, UOI_NAME,
@@ -18,12 +22,15 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     MOUSE_EVENT_FLAGS, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN,
     MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_MOVE,
     MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_VIRTUALDESK, MOUSEEVENTF_WHEEL,
-    MOUSEEVENTF_XDOWN, MOUSEEVENTF_XUP, MOUSEINPUT, SendInput,
+    MOUSEEVENTF_XDOWN, MOUSEEVENTF_XUP, MOUSEINPUT, SendInput, VK_PAUSE,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
 };
 
+use windows::core::PWSTR;
+
+use super::agent::Shared;
 use super::keys::scan_of;
 use super::text_of;
 
@@ -85,9 +92,34 @@ impl Desktop {
         self.looked.elapsed() >= LOOK_EVERY && self.follow()
     }
 
-    /// Whether it is the owner's own, not the one of the sign-in and the admin prompts.
-    pub(super) fn is_plain(&self) -> bool {
-        self.name.eq_ignore_ascii_case("Default")
+    /// Whether the lock screen or an admin prompt is there, not the owner's own desktop.
+    pub(super) fn is_guarded(&self) -> bool {
+        !self.name.eq_ignore_ascii_case("Default") || is_locked()
+    }
+}
+
+/// Whether the lock screen is up, whose picture is on the owner's own desktop.
+fn is_locked() -> bool {
+    const UNLOCKED: i32 = 1;
+    let (mut info, mut len) = (PWSTR::null(), 0);
+    // SAFETY: Windows gives a whole struct, freed here.
+    unsafe {
+        let asked = WTSQuerySessionInformationW(
+            None,
+            WTS_CURRENT_SESSION,
+            WTSSessionInfoEx,
+            &mut info,
+            &mut len,
+        );
+        if asked.is_err() {
+            return true;
+        }
+        let flags = (*info.0.cast::<WTSINFOEXW>())
+            .Data
+            .WTSInfoExLevel1
+            .SessionFlags;
+        WTSFreeMemory(info.0.cast());
+        flags != UNLOCKED
     }
 }
 
@@ -123,6 +155,17 @@ fn key(scan: u16, flags: KEYBD_EVENT_FLAGS) -> INPUT {
 }
 
 fn pressed(code: &str, down: bool) -> Option<INPUT> {
+    // Its place is a row of three codes, which `SendInput` does not take.
+    if code == "Pause" {
+        let flags = if down {
+            KEYBD_EVENT_FLAGS(0)
+        } else {
+            KEYEVENTF_KEYUP
+        };
+        let mut input = key(0, flags);
+        input.Anonymous.ki.wVk = VK_PAUSE;
+        return Some(input);
+    }
     let (scan, extended) = scan_of(code)?;
     let mut flags = KEYEVENTF_SCANCODE;
     if extended {
@@ -179,15 +222,32 @@ fn moved(x: f32, y: f32, place: &Place) -> INPUT {
     )
 }
 
+/// Moves the pointer by a point, upon which Windows gives the picture of a screen where nothing moves.
+pub(super) fn stir(right: bool) {
+    let by = if right { 1 } else { -1 };
+    send_here(&[mouse(by, 0, 0, MOUSEEVENTF_MOVE)]);
+}
+
 /// Does what is asked until nobody asks any more, and then lets go of everything.
-pub(super) fn run(asks: &Receiver<ScreenAsk>, place: &Place) {
+pub(super) fn run(asks: &Receiver<ScreenAsk>, place: &Place, shared: &Shared) {
     let mut desktop = Desktop::new();
     let mut keys = BTreeSet::new();
     let mut buttons = Vec::new();
     loop {
         let ask = asks.recv().ok();
         let done = ask.is_none();
-        let inputs = match ask.unwrap_or(ScreenAsk::LetGo) {
+        let (ask, from_claude) = match ask.unwrap_or(ScreenAsk::LetGo) {
+            ScreenAsk::FromClaude { input } => (*input, true),
+            ask => (ask, false),
+        };
+        if from_claude {
+            desktop.follow();
+            if desktop.is_guarded() {
+                shared.out.told(&ScreenTold::Guarded { on: true });
+                continue;
+            }
+        }
+        let inputs = match ask {
             ScreenAsk::Move { x, y } => vec![moved(x, y, place)],
             ScreenAsk::Button {
                 button: which,
@@ -232,23 +292,27 @@ pub(super) fn run(asks: &Receiver<ScreenAsk>, place: &Place) {
                 .collect(),
             _ => Vec::new(),
         };
-        desktop.keep_up();
-        send(&inputs, &mut desktop);
-        if done {
+        if from_claude {
+            send_here(&inputs);
+        } else {
+            desktop.keep_up();
+            send(&inputs, &mut desktop);
+        }
+        if done || shared.done.load(Relaxed) && keys.is_empty() && buttons.is_empty() {
             return;
         }
     }
 }
 
-fn send(inputs: &[INPUT], desktop: &mut Desktop) {
-    if inputs.is_empty() {
-        return;
-    }
+/// Whether anything went in: nothing does when another desktop came to the front since the last look.
+fn send_here(inputs: &[INPUT]) -> bool {
     // SAFETY: a slice of whole inputs and their size.
-    let sent = || unsafe { SendInput(inputs, size_of::<INPUT>() as i32) };
-    // Nothing goes in when another desktop came to the front since the last look.
-    if sent() == 0 && desktop.follow() {
-        sent();
+    unsafe { SendInput(inputs, size_of::<INPUT>() as i32) != 0 }
+}
+
+fn send(inputs: &[INPUT], desktop: &mut Desktop) {
+    if !inputs.is_empty() && !send_here(inputs) && desktop.follow() {
+        send_here(inputs);
     }
 }
 

@@ -1,6 +1,6 @@
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { app } from "electron";
+import { app, clipboard } from "electron";
 import type { Commands } from "./shell";
 
 /** Puts it in Downloads under the name and the time, and answers with the file's name. */
@@ -12,6 +12,10 @@ export async function savePicture(name: string, png: Uint8Array): Promise<string
   return file;
 }
 
+/** How password managers mark what is for nobody else. */
+const PRIVATE = 'electron application/osclipboard;format="ExcludeClipboardContentFromMonitorProcessing"';
+
 export const pictures: Commands = {
+  clipboard_text: async () => ((await clipboard.has(PRIVATE)) ? null : clipboard.readText()),
   picture_save: ({ name, png }: { name: string; png: Uint8Array }) => savePicture(String(name), png),
 };

@@ -18,26 +18,24 @@ use windows::Win32::Graphics::Direct3D11::{
     D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, ID3D11Texture2D,
 };
 use windows::Win32::Graphics::Dxgi::{
-    CreateDXGIFactory1, DXGI_ERROR_WAIT_TIMEOUT, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE,
-    DXGI_OUTDUPL_FRAME_INFO, IDXGIAdapter1, IDXGIFactory6, IDXGIOutput1, IDXGIOutputDuplication,
+    CreateDXGIFactory1, DXGI_ERROR_ACCESS_LOST, DXGI_ERROR_WAIT_TIMEOUT,
+    DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE, DXGI_OUTDUPL_FRAME_INFO, IDXGIAdapter1, IDXGIFactory6,
+    IDXGIOutput1, IDXGIOutputDuplication,
 };
 use windows::Win32::Graphics::Gdi::{
     BI_RGB, BITMAP, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, CreateDIBSection,
     DIB_RGB_COLORS, DeleteDC, DeleteObject, GetObjectW, SelectObject,
 };
-use windows::Win32::System::RemoteDesktop::{
-    WTS_CURRENT_SESSION, WTSFreeMemory, WTSINFOEXW, WTSQuerySessionInformationW, WTSSessionInfoEx,
-};
 use windows::Win32::UI::WindowsAndMessaging::{
     CURSOR_SHOWING, CURSORINFO, DI_NORMAL, DrawIconEx, GetCursorInfo, GetIconInfo, HCURSOR, HICON,
     ICONINFO,
 };
-use windows::core::{Error, Interface, PWSTR, Result};
+use windows::core::{Error, HRESULT, Interface, Result};
 
 use super::agent::Shared;
 use super::display::{Size, Virtual};
 use super::encode::Encoder;
-use super::input::{Desktop, Place};
+use super::input::{Desktop, Place, stir};
 use super::text_of;
 
 /// Bits for each point of each picture: enough for text to be sharp the moment it stands still.
@@ -51,7 +49,11 @@ const EASY: Duration = Duration::from_millis(60);
 /// A picture that stands still is sent this often again, each time sharper.
 const SHARPER: u32 = 12;
 const SHARPER_EVERY: Duration = Duration::from_millis(16);
+/// Our own, in the range Windows leaves to programs.
+const OTHER_DESKTOP: HRESULT = HRESULT(0xa004_0001_u32 as i32);
 const TRIES: u32 = 40;
+/// The first picture of a screen may take this long before something has to move.
+const STILL: Duration = Duration::from_millis(150);
 const TRY_AGAIN: Duration = Duration::from_millis(100);
 
 /// What has been sent and what is known to have arrived.
@@ -216,32 +218,6 @@ fn device_on(card: &IDXGIAdapter1) -> Result<(ID3D11Device, ID3D11DeviceContext)
     }
 }
 
-/// Whether the lock screen is up, whose picture is on the owner's own desktop.
-fn is_locked() -> bool {
-    const LOCKED: i32 = 0;
-    let (mut info, mut len) = (PWSTR::null(), 0);
-    // SAFETY: Windows gives a whole struct, freed here.
-    unsafe {
-        if WTSQuerySessionInformationW(
-            None,
-            WTS_CURRENT_SESSION,
-            WTSSessionInfoEx,
-            &mut info,
-            &mut len,
-        )
-        .is_err()
-        {
-            return false;
-        }
-        let flags = (*info.0.cast::<WTSINFOEXW>())
-            .Data
-            .WTSInfoExLevel1
-            .SessionFlags;
-        WTSFreeMemory(info.0.cast());
-        flags == LOCKED
-    }
-}
-
 /// Shows the screen until nobody asks for it any more. An error is the end of it, in words for the owner.
 pub(super) fn run(
     shared: &Arc<Shared>,
@@ -266,8 +242,12 @@ pub(super) fn run(
         let mut tries = 0;
         while !shared.done.load(Relaxed) && shared.own_screen.load(Relaxed) == own_screen {
             desktop.follow();
+            looks.guard(shared, &desktop);
+            if let Some(display) = &display {
+                display.stay_alone();
+            }
+            let before = shared.sent();
             let shown = open(name.as_deref(), place, encoder.as_ref()).and_then(|source| {
-                tries = 0;
                 show(
                     shared,
                     source,
@@ -278,7 +258,14 @@ pub(super) fn run(
                 )
             });
             if let Err(err) = shown {
-                // Windows takes the picture away whenever the desktop or the display changes.
+                // Windows takes the picture away whenever the desktop or the display changes. After anything else the
+                // encoder, or the graphics card's driver under it, may be of no more use.
+                if ![DXGI_ERROR_ACCESS_LOST, OTHER_DESKTOP].contains(&err.code()) {
+                    encoder = None;
+                }
+                if shared.sent() != before {
+                    tries = 0;
+                }
                 tries += 1;
                 if tries > TRIES {
                     return Err(format!(
@@ -335,16 +322,23 @@ fn show(
     let frame = Duration::from_secs(1) / size.hz;
     let (mut seen, mut fresh, mut left, mut last) = (false, false, 0, Instant::now());
     let mut second = Instant::now();
+    let (mut stirred, mut right) = (Instant::now(), false);
     loop {
         if shared.done.load(Relaxed) || shared.own_screen.load(Relaxed) != own_screen {
             return Ok(());
         }
         if desktop.keep_up() {
-            return Err(Error::new(E_FAIL, "another desktop came to the front"));
+            return Err(Error::new(
+                OTHER_DESKTOP,
+                "another desktop came to the front",
+            ));
         }
         looks.tell(shared, desktop);
         let wait = if fresh { Duration::ZERO } else { frame };
         if take(&source, encoder, wait, !seen)? {
+            if fresh {
+                shared.way.lock().unwrap().skipped += 1;
+            }
             (seen, fresh) = (true, true);
             left = SHARPER;
         }
@@ -370,15 +364,17 @@ fn show(
         }
         let asked = shared.key_frame.load(Relaxed);
         if !seen {
+            if stirred.elapsed() >= STILL {
+                right = !right;
+                stir(right);
+                stirred = Instant::now();
+            }
             continue;
         }
         if !(fresh || asked || (left > 0 && last.elapsed() >= SHARPER_EVERY)) {
             continue;
         }
         if shared.way.lock().unwrap().is_full() {
-            if fresh {
-                shared.way.lock().unwrap().skipped += 1;
-            }
             // The newest picture is kept, and goes once there is room.
             sleep(Duration::from_millis(1));
             continue;
@@ -465,13 +461,17 @@ impl Looks {
                 shared.out.told(&ScreenTold::Pointer { png, x, y });
             }
         }
-        if self.guarded.is_none() || self.looked.elapsed() >= LOOK_EVERY {
-            self.looked = Instant::now();
-            let on = !desktop.is_plain() || is_locked();
-            if self.guarded != Some(on) {
-                self.guarded = Some(on);
-                shared.out.told(&ScreenTold::Guarded { on });
-            }
+        if self.looked.elapsed() >= LOOK_EVERY {
+            self.guard(shared, desktop);
+        }
+    }
+
+    fn guard(&mut self, shared: &Shared, desktop: &Desktop) {
+        self.looked = Instant::now();
+        let on = desktop.is_guarded();
+        if self.guarded != Some(on) {
+            self.guarded = Some(on);
+            shared.out.told(&ScreenTold::Guarded { on });
         }
     }
 }

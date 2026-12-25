@@ -102,6 +102,7 @@ function createShellScreens(bridge: Bridge): ScreenShell {
   const command = commandsOf(bridge);
   return {
     connect: async (path) => openSocket(await command<CoreEndpoint>("core_endpoint"), path),
+    copied: async () => (await command<string | null>("clipboard_text")) ?? undefined,
     save: (name, png) => command("picture_save", { name, png }),
     onSeen(handler) {
       void command<boolean>("window_is_seen").then(handler);

@@ -883,6 +883,7 @@ pub(crate) async fn forget_runs_left(core: &Arc<Core>, folder: PathBuf) {
 
 /// Refused while a session is on its way to or from the device.
 pub(crate) async fn unpair(core: &Arc<Core>, id: DeviceId) -> Result<(), RpcError> {
+    let screens = core.config.screen.clone();
     change(core, move |db, state| {
         let Some(device) = store::get(db, &id)? else {
             return Ok(Err(not_found("That device is not paired.")));
@@ -899,6 +900,7 @@ pub(crate) async fn unpair(core: &Arc<Core>, id: DeviceId) -> Result<(), RpcErro
         state.files.remove(&id);
         state.online.remove(&id);
         state.versions.unpaired(&id);
+        screen::forget(&screens, id);
         Ok(Ok(()))
     })
     .await

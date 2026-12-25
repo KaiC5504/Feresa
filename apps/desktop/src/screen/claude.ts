@@ -143,7 +143,7 @@ export function createClaudeScreens(conn: Connection, state: AppState, screens: 
   async function act(screen: DeviceScreen, name: string, ask: Ask, task: Extract<ScreenTask, { tool: "act" }>): Promise<string> {
     let begun = false;
     let holds = false;
-    /** The one way Claude's input goes there: each is checked by itself, as the lock screen can come between two. */
+    /** The one way Claude's input goes there: each is checked by itself, as the lock screen can come between two, and marked as Claude's, for the check there. */
     const input = (one: ScreenAsk) => {
       works.goOn(ask);
       if (screen.guarded() !== false) {
@@ -152,7 +152,7 @@ export function createClaudeScreens(conn: Connection, state: AppState, screens: 
             `${begun ? "This was stopped part way" : "Nothing was done"}. Ask the owner to deal with it, in this session's Screen tab or on ${name} itself, and go on once they say so.`,
         );
       }
-      if (!screen.send(one)) throw new Error(`The connection to ${name} dropped. ${WORDS.again}`);
+      if (!screen.send({ ask: "from_claude", input: one })) throw new Error(`The connection to ${name} dropped. ${WORDS.again}`);
       begun = true;
       ask.begun = true;
       if ("down" in one) holds = one.down;

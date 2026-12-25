@@ -61,6 +61,7 @@ export function createDeviceScreen(
   let started: ScreenHere | undefined;
   let ended: string | undefined;
   let askedKey = -Infinity;
+  let askingKey: number | undefined;
   let watchedFrom = { at: 0, changes: 0 };
 
   function send(ask: ScreenAsk): boolean {
@@ -69,17 +70,24 @@ export function createDeviceScreen(
     return true;
   }
 
+  /** Not too often, but always in the end: without one no picture may come any more. */
+  function askKeyFrame() {
+    if (askingKey !== undefined) return;
+    const wait = Math.max(0, askedKey + KEY_FRAME_EVERY_MS - performance.now());
+    askingKey = window.setTimeout(() => {
+      askingKey = undefined;
+      askedKey = performance.now();
+      send({ ask: "key_frame" });
+    }, wait);
+  }
+
   const video = createVideo({
     drawn: () => setDrawn(true),
     shown: (seq) => send({ ask: "shown", seq }),
-    lost() {
-      if (performance.now() - askedKey < KEY_FRAME_EVERY_MS) return;
-      askedKey = performance.now();
-      send({ ask: "key_frame" });
-    },
+    lost: askKeyFrame,
   });
   const sound = createSound();
-  const clipboard = shareClipboard(send);
+  const clipboard = shareClipboard(send, shell.copied);
 
   function heard(told: ScreenTold) {
     switch (told.told) {
@@ -117,6 +125,8 @@ export function createDeviceScreen(
   /** Forgets the connection there was, and answers with the number of the next one. */
   function leave(): number {
     clearTimeout(again);
+    clearTimeout(askingKey);
+    askingKey = undefined;
     const before = socket;
     socket = undefined;
     ended = undefined;

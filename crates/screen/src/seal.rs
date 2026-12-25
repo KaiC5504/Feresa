@@ -16,6 +16,8 @@ use crate::PART_VERSION;
 pub type Id = [u8; 32];
 
 const SAID: &[u8] = b"feresa screen 1";
+/// In place of a version.
+const FORGET: u32 = u32::MAX;
 const MAX_HELLO: usize = 256;
 const MAX_FRAME: usize = 16 << 20;
 
@@ -96,7 +98,23 @@ fn agree(own: EphemeralPrivateKey, theirs: &[u8], both: &[u8]) -> io::Result<[Le
     .map_err(|_| broken("the shares do not fit"))?
 }
 
-/// The asking device's side; `key` is its secret key.
+/// What came of a device that knocked.
+#[derive(Debug)]
+pub enum Met {
+    In(Box<(Sealer, Opener)>),
+    /// Take this one off the list. Anybody on the device may ask for it, as nobody gets in by it.
+    Forget(Id),
+    /// Not on the list, or it cannot prove that it is the one it says.
+    Stranger,
+}
+
+/// Takes `id` off the list of the service at `to`.
+pub async fn forget(to: &mut (impl AsyncWrite + Unpin), id: &Id) -> io::Result<()> {
+    write(to, &[&FORGET.to_le_bytes()[..], id].concat()).await
+}
+
+/// The asking device's side; `key` is its secret key. It proves who it is, but is not told who answers: the core
+/// there could answer in the service's place.
 pub async fn knock(
     from: &mut (impl AsyncRead + Unpin),
     to: &mut (impl AsyncWrite + Unpin),
@@ -126,36 +144,40 @@ pub async fn knock(
     ))))
 }
 
-/// The other side. `None` for a device that is not `trusted` or cannot prove that it is the one it says.
+/// The other side, which lets in only a device that is `trusted`.
 pub async fn answer(
     from: &mut (impl AsyncRead + Unpin),
     to: &mut (impl AsyncWrite + Unpin),
     trusted: &[Id],
-) -> io::Result<Option<(Sealer, Opener)>> {
+) -> io::Result<Met> {
     let hello = read(from, MAX_HELLO).await?;
     let Some((version, rest)) = hello.split_first_chunk::<4>() else {
         return Err(broken("no hello"));
     };
-    if u32::from_le_bytes(*version) != PART_VERSION {
+    let version = u32::from_le_bytes(*version);
+    if ![PART_VERSION, FORGET].contains(&version) {
         write(to, &[1]).await?;
-        return Ok(None);
+        return Ok(Met::Stranger);
     }
     let Some((id, theirs)) = rest.split_first_chunk::<32>() else {
         return Err(broken("no hello"));
     };
+    if version == FORGET {
+        return Ok(Met::Forget(*id));
+    }
     if !trusted.contains(id) {
         write(to, &[2]).await?;
-        return Ok(None);
+        return Ok(Met::Stranger);
     }
     let (own, public) = share()?;
     write(to, &[&[0], &public[..]].concat()).await?;
     let both = shares(theirs, &public);
     let signed = read(from, MAX_HELLO).await?;
     if Signer::new(&ED25519, id).verify(&both, &signed).is_err() {
-        return Ok(None);
+        return Ok(Met::Stranger);
     }
     let [asks, tells] = agree(own, theirs, &both)?;
-    Ok(Some((Sealer::new(tells), Opener::new(asks))))
+    Ok(Met::In(Box::new((Sealer::new(tells), Opener::new(asks)))))
 }
 
 fn nonce(count: &mut u64) -> Nonce {
@@ -249,10 +271,7 @@ mod tests {
         pair.public_key().as_ref().try_into().unwrap()
     }
 
-    async fn meet(
-        key: [u8; 32],
-        trusted: Vec<Id>,
-    ) -> (io::Result<Knocked>, Option<(Sealer, Opener)>) {
+    async fn meet(key: [u8; 32], trusted: Vec<Id>) -> (io::Result<Knocked>, Met) {
         let (here, there) = duplex(1 << 16);
         let (mut from, mut to) = split(here);
         let (mut their_from, mut their_to) = split(there);
@@ -266,11 +285,11 @@ mod tests {
     #[tokio::test]
     async fn a_trusted_device_and_the_service_understand_each_other() {
         let (knocked, answered) = meet(KEY, vec![id_of(&KEY)]).await;
-        let (Knocked::In(both), Some((mut tells, mut listens))) = (knocked.unwrap(), answered)
-        else {
+        let (Knocked::In(both), Met::In(theirs)) = (knocked.unwrap(), answered) else {
             panic!("not let in");
         };
         let (mut asks, mut hears) = *both;
+        let (mut tells, mut listens) = *theirs;
         for said in [Said::Text("{}".into()), Said::Bytes(vec![1, 2, 3])] {
             let mut wire = Vec::new();
             asks.write(&mut wire, &said).await.unwrap();
@@ -285,7 +304,7 @@ mod tests {
     async fn a_device_that_is_not_on_the_list_is_turned_away() {
         let (knocked, answered) = meet(KEY, vec![id_of(&[8; 32])]).await;
         assert!(matches!(knocked, Ok(Knocked::Unknown)));
-        assert!(answered.is_none());
+        assert!(matches!(answered, Met::Stranger));
     }
 
     #[tokio::test]
@@ -305,16 +324,16 @@ mod tests {
         };
         let (answered, ()) =
             tokio::join!(answer(&mut their_from, &mut their_to, &trusted), pretend);
-        assert!(answered.unwrap().is_none());
+        assert!(matches!(answered.unwrap(), Met::Stranger));
     }
 
     #[tokio::test]
     async fn a_frame_that_was_changed_or_sent_twice_is_refused() {
         let (knocked, answered) = meet(KEY, vec![id_of(&KEY)]).await;
-        let (Knocked::In(mut both), Some((_, mut listens))) = (knocked.unwrap(), answered) else {
+        let (Knocked::In(mut both), Met::In(mut theirs)) = (knocked.unwrap(), answered) else {
             panic!("not let in");
         };
-        let asks = &mut both.0;
+        let (asks, listens) = (&mut both.0, &mut theirs.1);
         let mut wire = Vec::new();
         asks.write(&mut wire, &Said::Text("yes".into()))
             .await
@@ -338,7 +357,15 @@ mod tests {
         write(&mut asked, &hello).await.unwrap();
         let mut answered = Vec::new();
         let got = answer(&mut &asked[..], &mut answered, &[]).await.unwrap();
-        assert!(got.is_none());
+        assert!(matches!(got, Met::Stranger));
         assert_eq!(answered, [1, 0, 0, 0, 1]);
+    }
+
+    #[tokio::test]
+    async fn a_device_can_be_taken_off_the_list() {
+        let mut asked = Vec::new();
+        forget(&mut asked, &[9; 32]).await.unwrap();
+        let got = answer(&mut &asked[..], &mut Vec::new(), &[[9; 32]]).await;
+        assert!(matches!(got.unwrap(), Met::Forget(id) if id == [9; 32]));
     }
 }

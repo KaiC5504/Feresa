@@ -102,11 +102,11 @@ it("keys_are_named_as_people_say_them", () => {
 
 describe("the clipboards", () => {
   afterEach(() => vi.unstubAllGlobals());
-  const share = (text: string) => {
+  const share = (text: string | undefined) => {
     const here = { text };
-    vi.stubGlobal("navigator", { clipboard: { readText: async () => here.text, writeText: async (to: string) => void (here.text = to) } });
+    vi.stubGlobal("navigator", { clipboard: { writeText: async (to: string) => void (here.text = to) } });
     const sent: ScreenAsk[] = [];
-    return { here, sent, clipboard: shareClipboard((ask) => sent.push(ask) > 0) };
+    return { here, sent, clipboard: shareClipboard((ask) => sent.push(ask) > 0, async () => here.text) };
   };
   const settle = () => new Promise((done) => setTimeout(done, 0));
 
@@ -120,6 +120,12 @@ describe("the clipboards", () => {
     clipboard.focus(true);
     await settle();
     expect(sent).toEqual([{ ask: "clipboard", text: "from here" }]);
+  });
+  it("keep_what_a_password_manager_marked", async () => {
+    const { sent, clipboard } = share(undefined);
+    clipboard.focus(true);
+    await settle();
+    expect(sent).toEqual([]);
   });
   it("are_two_otherwise", async () => {
     const { here, sent, clipboard } = share("a password");

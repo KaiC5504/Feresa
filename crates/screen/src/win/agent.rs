@@ -4,11 +4,11 @@
 use std::io::{self, BufReader, Read, Write};
 use std::process::ExitCode;
 use std::sync::atomic::Ordering::Relaxed;
-use std::sync::atomic::{AtomicBool, AtomicU32};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize};
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::thread::{sleep, spawn};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use feresa_protocol::{SCREEN_PICTURE, SCREEN_SOUND, ScreenAsk, ScreenTold};
 use windows::Win32::Foundation::RECT;
@@ -31,12 +31,19 @@ const MAX_ASK: usize = 16 << 20;
 /// How long the last words may take to go out.
 const LAST_WORDS: Duration = Duration::from_millis(300);
 
-pub(super) struct Out(Sender<Said>);
+/// What the speakers play in 200 ms. More than that waiting to go out would only come late.
+const MOST_SOUND: usize = 48_000 * 4 / 5;
+
+pub(super) struct Out {
+    said: Sender<Said>,
+    /// The bytes of sound that are still to go out.
+    sound: Arc<AtomicUsize>,
+}
 
 impl Out {
     fn say(&self, said: Said) {
         // Nobody left to hear it: the process is about to end.
-        let _ = self.0.send(said);
+        let _ = self.said.send(said);
     }
 
     pub(super) fn told(&self, told: &ScreenTold) {
@@ -51,6 +58,10 @@ impl Out {
     }
 
     pub(super) fn sound(&self, samples: &[u8]) {
+        if self.sound.load(Relaxed) > MOST_SOUND {
+            return;
+        }
+        self.sound.fetch_add(samples.len() + 1, Relaxed);
         self.say(Said::Bytes([&[SCREEN_SOUND], samples].concat()));
     }
 }
@@ -68,6 +79,10 @@ pub(super) struct Shared {
 }
 
 impl Shared {
+    pub(super) fn sent(&self) -> u32 {
+        self.seq.load(Relaxed)
+    }
+
     /// Goes on over a change of the display, so that no number means two pictures.
     pub(super) fn next_seq(&self) -> u32 {
         self.seq.fetch_add(1, Relaxed)
@@ -94,7 +109,7 @@ fn read(from: &mut impl Read) -> io::Result<Option<ScreenAsk>> {
 }
 
 /// Writes what is said until nobody reads it any more.
-fn write(said: &std::sync::mpsc::Receiver<Said>) {
+fn write(said: &std::sync::mpsc::Receiver<Said>, sound: &AtomicUsize) {
     let mut to = io::stdout().lock();
     for one in said {
         let bytes = one.to_bytes();
@@ -102,6 +117,11 @@ fn write(said: &std::sync::mpsc::Receiver<Said>) {
         let wrote = to.write_all(&len).and_then(|()| to.write_all(&bytes));
         if wrote.and_then(|()| to.flush()).is_err() {
             return;
+        }
+        if let Said::Bytes(bytes) = &one
+            && bytes[0] == SCREEN_SOUND
+        {
+            sound.fetch_sub(bytes.len(), Relaxed);
         }
     }
 }
@@ -140,7 +160,11 @@ fn listen(from: &mut impl Read, shared: &Shared, press: &Sender<ScreenAsk>) {
 
 pub fn run() -> ExitCode {
     let (say, said) = channel::<Said>();
-    spawn(move || write(&said));
+    let sound = Arc::new(AtomicUsize::new(0));
+    spawn({
+        let sound = sound.clone();
+        move || write(&said, &sound)
+    });
     let mut from = BufReader::new(io::stdin());
     let Ok(Some(ScreenAsk::Start {
         width,
@@ -159,7 +183,7 @@ pub fn run() -> ExitCode {
         let _ = MFStartup(MF_VERSION, MFSTARTUP_FULL);
     }
     let shared = Arc::new(Shared {
-        out: Out(say),
+        out: Out { said: say, sound },
         desk: Desk::default(),
         way: Mutex::default(),
         bits: AtomicU32::new(0),
@@ -172,8 +196,8 @@ pub fn run() -> ExitCode {
     let place = Arc::new(Mutex::new(RECT::default()));
     let (press, presses) = channel();
     let pressing = spawn({
-        let place = place.clone();
-        move || input::run(&presses, &place)
+        let (place, shared) = (place.clone(), shared.clone());
+        move || input::run(&presses, &place, &shared)
     });
     spawn({
         let shared = shared.clone();
@@ -184,7 +208,7 @@ pub fn run() -> ExitCode {
         move || sound::run(&shared)
     });
     spawn({
-        let shared = shared.clone();
+        let (shared, press) = (shared.clone(), press.clone());
         move || listen(&mut from, &shared, &press)
     });
     let size = Size {
@@ -194,13 +218,18 @@ pub fn run() -> ExitCode {
     };
     // SAFETY: a plain call; it counts for as long as this thread runs.
     unsafe { SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED) };
-    match video::run(&shared, &place, size) {
-        // The keys are let go before the process ends.
-        Ok(()) => drop(pressing.join()),
-        Err(why) => {
-            shared.out.told(&ScreenTold::Ended { why });
-            sleep(LAST_WORDS);
-        }
+    let done = video::run(&shared, &place, size);
+    // No key stays down when the process ends.
+    shared.done.store(true, Relaxed);
+    let _ = press.send(ScreenAsk::LetGo);
+    drop(press);
+    let since = Instant::now();
+    while !pressing.is_finished() && since.elapsed() < LAST_WORDS {
+        sleep(Duration::from_millis(5));
+    }
+    if let Err(why) = done {
+        shared.out.told(&ScreenTold::Ended { why });
+        sleep(LAST_WORDS);
     }
     ExitCode::SUCCESS
 }

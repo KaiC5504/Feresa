@@ -8,10 +8,12 @@ use std::thread::sleep;
 use std::time::{Duration, Instant};
 
 use windows::Win32::Devices::DeviceAndDriverInstallation::{
-    SP_COPY_STYLE, SPOST_PATH, SUOI_FORCEDELETE, SetupCopyOEMInfW, SetupUninstallOEMInfW,
+    DIGCF_ALLCLASSES, DiUninstallDevice, SP_COPY_STYLE, SP_DEVINFO_DATA, SPOST_PATH,
+    SUOI_FORCEDELETE, SetupCopyOEMInfW, SetupDiDestroyDeviceInfoList, SetupDiEnumDeviceInfo,
+    SetupDiGetClassDevsW, SetupUninstallOEMInfW,
 };
 use windows::Win32::Foundation::{
-    CloseHandle, ERROR_CANCELLED, ERROR_SERVICE_ALREADY_RUNNING, ERROR_SERVICE_EXISTS,
+    CloseHandle, ERROR_CANCELLED, ERROR_SERVICE_ALREADY_RUNNING, ERROR_SERVICE_EXISTS, HWND,
     WAIT_OBJECT_0,
 };
 use windows::Win32::Security::Cryptography::{
@@ -116,6 +118,37 @@ pub(super) fn trusted() -> Vec<Id> {
     }
     let text = String::from_utf16_lossy(&text[..len as usize / 2]);
     text.split('\0').filter_map(id_of).collect()
+}
+
+fn trust(ids: &[Id]) -> WinResult<()> {
+    let hex = |id: &Id| {
+        id.iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>()
+    };
+    let list: Vec<u16> = ids
+        .iter()
+        .flat_map(|id| wide(&hex(id)))
+        .chain([0])
+        .collect();
+    // SAFETY: the length is that of the list.
+    unsafe {
+        RegSetKeyValueW(
+            HKEY_LOCAL_MACHINE,
+            &HSTRING::from(SETTINGS),
+            w!("Devices"),
+            REG_MULTI_SZ.0,
+            Some(list.as_ptr().cast()),
+            (list.len() * 2) as u32,
+        )
+    }
+    .ok()
+}
+
+pub(super) fn forget(id: &Id) -> WinResult<()> {
+    let mut left = trusted();
+    left.retain(|it| it != id);
+    trust(&left)
 }
 
 struct Service(SC_HANDLE);
@@ -333,6 +366,28 @@ fn is_ours(inf: &[u8]) -> bool {
     inf.windows(ours.len()).any(|at| at == ours)
 }
 
+/// Windows remembers the display and its monitor after they went, and keeps a driver as long as it does.
+fn forget_devices() {
+    for of in [w!("SWD\\FeresaScreen"), w!("DISPLAY\\FKA0001")] {
+        // SAFETY: the list is closed once, after its last use.
+        unsafe {
+            let Ok(all) = SetupDiGetClassDevsW(None, of, None, DIGCF_ALLCLASSES) else {
+                continue;
+            };
+            let mut device = SP_DEVINFO_DATA {
+                cbSize: size_of::<SP_DEVINFO_DATA>() as u32,
+                ..Default::default()
+            };
+            let mut at = 0;
+            while SetupDiEnumDeviceInfo(all, at, &mut device).is_ok() {
+                at += 1;
+                let _ = DiUninstallDevice(HWND::default(), all, &device, 0, None);
+            }
+            let _ = SetupDiDestroyDeviceInfoList(all);
+        }
+    }
+}
+
 fn drop_driver(name: &str) -> WinResult<()> {
     // SAFETY: a plain call.
     unsafe { SetupUninstallOEMInfW(&HSTRING::from(name), SUOI_FORCEDELETE, None) }.ok()
@@ -357,13 +412,25 @@ fn add_driver(inf: &Path) -> WinResult<String> {
     Ok(name.to_string_lossy().into_owned())
 }
 
+/// The service says that it stopped a moment before its program lets go of its files.
+fn once_free<T>(what: impl Fn() -> io::Result<T>) -> io::Result<T> {
+    let since = Instant::now();
+    loop {
+        match what() {
+            Err(_) if since.elapsed() < STOPS_WITHIN => sleep(Duration::from_millis(100)),
+            done => return done,
+        }
+    }
+}
+
 fn put_in(ids: &[String]) -> Result<(), String> {
     let why =
         |what: &'static str| move |err: windows::core::Error| format!("{what}: {}", err.message());
     let file = |what: &'static str| move |err: io::Error| format!("{what}: {err}");
-    if ids.is_empty() || ids.iter().any(|id| id_of(id).is_none()) {
+    let trusted: Option<Vec<Id>> = ids.iter().map(|id| id_of(id)).collect();
+    let Some(trusted) = trusted.filter(|ids| !ids.is_empty()) else {
         return Err("No device was named.".into());
-    }
+    };
     let home = home();
     fs::create_dir_all(home.join("driver")).map_err(file("The folder could not be made"))?;
     if let Ok(before) = service(SERVICE_ALL_ACCESS, SC_MANAGER_CONNECT) {
@@ -371,13 +438,14 @@ fn put_in(ids: &[String]) -> Result<(), String> {
     }
     let own = std::env::current_exe().map_err(file("The program was not found"))?;
     let program = home.join(PROGRAM);
-    fs::copy(own, &program).map_err(file("The program could not be copied"))?;
+    once_free(|| fs::copy(&own, &program)).map_err(file("The program could not be copied"))?;
 
     for name in STORES {
         let store = Store::open(name).map_err(why("The certificates could not be opened"))?;
         store.clear();
         store.add().map_err(why("The certificate was not taken"))?;
     }
+    forget_devices();
     let before = drivers();
     for (name, bytes) in DRIVER {
         fs::write(home.join("driver").join(name), bytes)
@@ -390,20 +458,7 @@ fn put_in(ids: &[String]) -> Result<(), String> {
         let _ = drop_driver(old);
     }
 
-    let list: Vec<u16> = ids.iter().flat_map(|id| wide(id)).chain([0]).collect();
-    // SAFETY: the length is that of the list.
-    unsafe {
-        RegSetKeyValueW(
-            HKEY_LOCAL_MACHINE,
-            &HSTRING::from(SETTINGS),
-            w!("Devices"),
-            REG_MULTI_SZ.0,
-            Some(list.as_ptr().cast()),
-            (list.len() * 2) as u32,
-        )
-    }
-    .ok()
-    .map_err(why("The devices could not be written down"))?;
+    trust(&trusted).map_err(why("The devices could not be written down"))?;
     start(&program).map_err(why("The service did not start"))
 }
 
@@ -418,6 +473,7 @@ fn take_out() -> Result<(), String> {
             left.push(format!("the service: {}", err.message()));
         }
     }
+    forget_devices();
     for name in drivers() {
         if let Err(err) = drop_driver(&name) {
             left.push(format!("the display {name}: {}", err.message()));
@@ -432,7 +488,7 @@ fn take_out() -> Result<(), String> {
     // SAFETY: a plain call.
     let _ = unsafe { RegDeleteTreeW(HKEY_LOCAL_MACHINE, &HSTRING::from(SETTINGS)) };
     if home().exists()
-        && let Err(err) = fs::remove_dir_all(home())
+        && let Err(err) = once_free(|| fs::remove_dir_all(home()))
     {
         left.push(format!("its folder: {err}"));
     }
@@ -446,6 +502,11 @@ fn take_out() -> Result<(), String> {
 /// Needs an administrator, and leaves the reason in a file when it does not work.
 pub fn install(ids: &[String]) -> ExitCode {
     let done = put_in(ids);
+    let program = home().join(PROGRAM);
+    if done.is_err() && is_set_up() && program.exists() {
+        // The one from before works on.
+        let _ = start(&program);
+    }
     let said = home().join(SAID);
     let _ = fs::write(said, done.as_ref().err().map_or("", String::as_str));
     if done.is_ok() {

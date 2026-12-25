@@ -5,4 +5,4 @@ export type ScreenAsk = { "ask": "start", width: number, height: number, hz: num
 /**
  * What this device is called there.
  */
-from: string, } | { "ask": "own_screen", on: boolean, } | { "ask": "watch", on: boolean, } | { "ask": "shown", seq: number, } | { "ask": "key_frame" } | { "ask": "move", x: number, y: number, } | { "ask": "button", button: ScreenButton, down: boolean, } | { "ask": "wheel", x: number, y: number, } | { "ask": "key", code: string, down: boolean, } | { "ask": "type", text: string, } | { "ask": "let_go" } | { "ask": "clipboard", text: string, };
+from: string, } | { "ask": "own_screen", on: boolean, } | { "ask": "watch", on: boolean, } | { "ask": "shown", seq: number, } | { "ask": "key_frame" } | { "ask": "move", x: number, y: number, } | { "ask": "button", button: ScreenButton, down: boolean, } | { "ask": "wheel", x: number, y: number, } | { "ask": "key", code: string, down: boolean, } | { "ask": "type", text: string, } | { "ask": "let_go" } | { "ask": "from_claude", input: ScreenAsk, } | { "ask": "clipboard", text: string, };

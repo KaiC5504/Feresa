@@ -1,15 +1,20 @@
 //! The service on the device whose screen it is. It has the rights that the lock screen and the admin prompts ask
 //! for, and hands them to nobody whose key is not on its list: what comes over the pipe is sealed by the other
-//! device itself, so the core that passes it on, or any program that pretends to be it, can ask for nothing.
+//! device itself, so the core that passes it on, or any program that pretends to be it, can ask for nothing. Whatever
+//! can use that other device's key can.
 
 use std::ffi::c_void;
 use std::fs::{File, OpenOptions};
 use std::io::{self, ErrorKind, Read, Write};
 use std::os::windows::io::{AsRawHandle, FromRawHandle, IntoRawHandle, OwnedHandle};
+use std::pin::pin;
 use std::process::ExitCode;
 use std::sync::Arc;
+use std::sync::atomic::AtomicIsize;
+use std::sync::atomic::Ordering::Relaxed;
 use std::time::Duration;
 
+use feresa_protocol::ScreenTold;
 use tokio::net::windows::named_pipe::{NamedPipeClient, NamedPipeServer, ServerOptions};
 use tokio::sync::{Mutex, Notify, mpsc, watch};
 use tokio::time::{sleep, timeout};
@@ -33,13 +38,14 @@ use windows::Win32::System::JobObjects::{
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
     SetInformationJobObject,
 };
-use windows::Win32::System::Pipes::{CreatePipe, GetNamedPipeServerProcessId};
-use windows::Win32::System::RemoteDesktop::{ProcessIdToSessionId, WTSGetActiveConsoleSessionId};
+use windows::Win32::System::Pipes::{CreatePipe, GetNamedPipeServerSessionId};
+use windows::Win32::System::RemoteDesktop::WTSGetActiveConsoleSessionId;
 use windows::Win32::System::Services::{
     RegisterServiceCtrlHandlerExW, SERVICE_ACCEPT_SHUTDOWN, SERVICE_ACCEPT_STOP,
     SERVICE_CONTROL_INTERROGATE, SERVICE_CONTROL_SHUTDOWN, SERVICE_CONTROL_STOP, SERVICE_RUNNING,
-    SERVICE_STATUS, SERVICE_STATUS_CURRENT_STATE, SERVICE_STATUS_HANDLE, SERVICE_STOPPED,
-    SERVICE_TABLE_ENTRYW, SERVICE_WIN32_OWN_PROCESS, SetServiceStatus, StartServiceCtrlDispatcherW,
+    SERVICE_STATUS, SERVICE_STATUS_CURRENT_STATE, SERVICE_STATUS_HANDLE, SERVICE_STOP_PENDING,
+    SERVICE_STOPPED, SERVICE_TABLE_ENTRYW, SERVICE_WIN32_OWN_PROCESS, SetServiceStatus,
+    StartServiceCtrlDispatcherW,
 };
 use windows::Win32::System::Threading::{
     CREATE_NO_WINDOW, CREATE_SUSPENDED, CreateProcessAsUserW, GetCurrentProcess,
@@ -48,9 +54,9 @@ use windows::Win32::System::Threading::{
 };
 use windows::core::{HSTRING, PCWSTR, PWSTR, w};
 
-use super::install::{home, trusted};
+use super::install::{forget, home, trusted};
 use super::{PIPE, SERVICE, wide};
-use crate::seal::{self, Opener, Said, Sealer};
+use crate::seal::{self, Met, Opener, Said, Sealer};
 
 /// What a client needs of the pipe: to read and to write, but not to make another instance of it, which would let it
 /// pretend to be the service.
@@ -61,10 +67,14 @@ const WHO_MAY: PCWSTR = w!("D:P(A;;GA;;;SY)(A;;0x12019B;;;IU)");
 const HELLO: Duration = Duration::from_secs(10);
 /// How long the part with the picture may take to put the device's own screen back.
 const TIDY: Duration = Duration::from_secs(6);
+/// Longer than this no network keeps a picture.
+const STUCK: Duration = Duration::from_secs(10);
+const LAST_WORDS: Duration = Duration::from_secs(1);
 const MAX_FRAME: usize = 64 << 20;
 const MAX_LOG: u64 = 1 << 20;
 
 static STOP: Notify = Notify::const_new();
+static STATUS: AtomicIsize = AtomicIsize::new(0);
 
 /// To a file beside the program, as nobody sees what a service prints.
 fn log(line: &str) {
@@ -103,7 +113,13 @@ pub fn run() -> ExitCode {
 }
 
 fn tell(handle: SERVICE_STATUS_HANDLE, state: SERVICE_STATUS_CURRENT_STATE) {
+    let stopping = state == SERVICE_STOP_PENDING;
     let status = SERVICE_STATUS {
+        dwWaitHint: if stopping {
+            (TIDY + STUCK).as_millis() as u32
+        } else {
+            0
+        },
         dwServiceType: SERVICE_WIN32_OWN_PROCESS,
         dwCurrentState: state,
         dwControlsAccepted: SERVICE_ACCEPT_STOP | SERVICE_ACCEPT_SHUTDOWN,
@@ -118,15 +134,15 @@ unsafe extern "system" fn main(_: u32, _: *mut PWSTR) {
     let handle =
         unsafe { RegisterServiceCtrlHandlerExW(&HSTRING::from(SERVICE), Some(control), None) };
     let Ok(handle) = handle else { return };
+    STATUS.store(handle.0 as isize, Relaxed);
     tell(handle, SERVICE_RUNNING);
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build();
     match runtime {
         Ok(runtime) => runtime.block_on(async {
-            tokio::select! {
-                Err(err) = listen() => log(&format!("cannot go on: {err}")),
-                () = STOP.notified() => {}
+            if let Err(err) = listen().await {
+                log(&format!("cannot go on: {err}"));
             }
         }),
         Err(err) => log(&format!("cannot start: {err}")),
@@ -136,7 +152,13 @@ unsafe extern "system" fn main(_: u32, _: *mut PWSTR) {
 
 unsafe extern "system" fn control(what: u32, _: u32, _: *mut c_void, _: *mut c_void) -> u32 {
     match what {
-        SERVICE_CONTROL_STOP | SERVICE_CONTROL_SHUTDOWN => STOP.notify_one(),
+        SERVICE_CONTROL_STOP | SERVICE_CONTROL_SHUTDOWN => {
+            tell(
+                SERVICE_STATUS_HANDLE(STATUS.load(Relaxed) as *mut _),
+                SERVICE_STOP_PENDING,
+            );
+            STOP.notify_one();
+        }
         SERVICE_CONTROL_INTERROGATE => {}
         _ => return ERROR_CALL_NOT_IMPLEMENTED.0,
     }
@@ -187,21 +209,36 @@ impl Drop for Rights {
 
 /// Whose turn it is. The screen is shown to one device at a time, and the newest one gets it.
 struct Turns {
-    newest: watch::Sender<u64>,
+    /// Its number, and why the one before it ends.
+    newest: watch::Sender<(u64, &'static str)>,
     one: Mutex<()>,
+}
+
+impl Turns {
+    fn next(&self, why: &'static str) -> u64 {
+        self.newest.send_modify(|it| *it = (it.0 + 1, why));
+        self.newest.borrow().0
+    }
 }
 
 async fn listen() -> io::Result<()> {
     let rights = Rights::new()?;
     let turns = Arc::new(Turns {
-        newest: watch::Sender::new(0),
+        newest: watch::Sender::new((0, "")),
         one: Mutex::new(()),
     });
     let mut next = rights.pipe(true)?;
     let all = tokio::task::LocalSet::new();
     all.run_until(async {
         loop {
-            next.connect().await?;
+            tokio::select! {
+                connected = next.connect() => connected?,
+                () = STOP.notified() => {
+                    turns.next("Feresa's service there was stopped.");
+                    let _ = timeout(TIDY + STUCK, turns.one.lock()).await;
+                    return Ok(());
+                }
+            }
             let pipe = std::mem::replace(&mut next, rights.pipe(false)?);
             let turns = turns.clone();
             tokio::task::spawn_local(async move {
@@ -218,22 +255,31 @@ async fn meet(mut pipe: NamedPipeServer, turns: &Turns) -> io::Result<()> {
     let (mut from, mut to) = tokio::io::split(&mut pipe);
     let known = trusted();
     let answer = timeout(HELLO, seal::answer(&mut from, &mut to, &known)).await??;
-    let Some((sealer, opener)) = answer else {
-        // It still has to read why.
-        sleep(Duration::from_secs(1)).await;
-        return Ok(());
+    let (sealer, opener) = match answer {
+        Met::In(both) => *both,
+        Met::Forget(id) => {
+            forget(&id)?;
+            // It may be the one that is looking.
+            turns.next("The two devices are no longer paired.");
+            return Ok(());
+        }
+        Met::Stranger => {
+            // It still has to read why.
+            sleep(Duration::from_secs(1)).await;
+            return Ok(());
+        }
     };
-    let mut turn = turns.newest.subscribe();
-    turns.newest.send_modify(|it| *it += 1);
-    turn.mark_unchanged();
-    let mine = *turns.newest.borrow();
+    let mine = turns.next("Another device shows this screen now.");
     let _one = turns.one.lock().await;
-    if *turns.newest.borrow() != mine {
+    let mut turn = turns.newest.subscribe();
+    if turn.borrow().0 != mine {
         return Ok(());
     }
     let agent = Agent::start()?;
-    let taken = async {
-        let _ = turn.wait_for(|newest| *newest != mine).await;
+    let over = async {
+        turn.wait_for(|newest| newest.0 != mine)
+            .await
+            .map_or("", |it| it.1)
     };
     let Agent {
         ask,
@@ -243,8 +289,7 @@ async fn meet(mut pipe: NamedPipeServer, turns: &Turns) -> io::Result<()> {
     } = agent;
     tokio::select! {
         ended = pass_on(&mut from, opener, ask) => ended,
-        ended = pass_back(&mut to, sealer, told) => ended,
-        () = taken => Ok(()),
+        ended = pass_back(&mut to, sealer, told, over) => ended,
     }?;
     // It hears that nobody asks any more, lets go of the keys and puts the screen back; the job ends one that hangs.
     let _ = timeout(TIDY, ended).await;
@@ -278,13 +323,23 @@ async fn pass_back(
     to: &mut (impl tokio::io::AsyncWrite + Unpin),
     mut sealer: Sealer,
     mut told: mpsc::Receiver<Vec<u8>>,
+    over: impl Future<Output = &'static str>,
 ) -> io::Result<()> {
-    while let Some(bytes) = told.recv().await {
+    let mut over = pin!(over);
+    let why = loop {
+        let bytes = tokio::select! {
+            biased;
+            why = &mut over => break why,
+            bytes = told.recv() => bytes,
+        };
+        let Some(bytes) = bytes else { return Ok(()) };
         let said = Said::from_bytes(&bytes)?;
-        if sealer.write(to, &said).await.is_err() {
-            break;
+        if !matches!(timeout(STUCK, sealer.write(to, &said)).await, Ok(Ok(()))) {
+            return Ok(());
         }
-    }
+    };
+    let told = serde_json::to_string(&ScreenTold::Ended { why: why.into() })?;
+    let _ = timeout(LAST_WORDS, sealer.write(to, &Said::Text(told))).await;
     Ok(())
 }
 
@@ -480,11 +535,8 @@ fn open() -> windows::core::Result<OwnedHandle> {
 }
 
 fn session_of_server(pipe: &OwnedHandle) -> windows::core::Result<u32> {
-    let (mut server, mut session) = (0, u32::MAX);
-    // SAFETY: plain queries on an open pipe.
-    unsafe {
-        GetNamedPipeServerProcessId(HANDLE(pipe.as_raw_handle()), &mut server)?;
-        ProcessIdToSessionId(server, &mut session)?;
-    }
+    let mut session = u32::MAX;
+    // SAFETY: a plain query on an open pipe.
+    unsafe { GetNamedPipeServerSessionId(HANDLE(pipe.as_raw_handle()), &mut session)? };
     Ok(session)
 }

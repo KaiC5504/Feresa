@@ -27,11 +27,11 @@ use windows::Win32::System::Ole::CF_UNICODETEXT;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DispatchMessageW, GetClientRect, GetMessageW,
-    GetSystemMetrics, HWND_TOPMOST, LWA_ALPHA, MSG, PostMessageW, RegisterClassW, SM_CXSCREEN,
-    SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SetLayeredWindowAttributes,
+    GetSystemMetrics, HWND_TOPMOST, IsWindowVisible, LWA_ALPHA, MSG, PostMessageW, RegisterClassW,
+    SM_CXSCREEN, SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SetLayeredWindowAttributes,
     SetWindowDisplayAffinity, SetWindowPos, ShowWindow, WDA_EXCLUDEFROMCAPTURE, WM_APP,
-    WM_CLIPBOARDUPDATE, WM_PAINT, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-    WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    WM_CLIPBOARDUPDATE, WM_DISPLAYCHANGE, WM_PAINT, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 use windows::core::{Result, w};
 
@@ -134,6 +134,8 @@ unsafe extern "system" fn answer(window: HWND, what: u32, w: WPARAM, l: LPARAM) 
         WM_CLIPBOARDUPDATE => with_own(|own| heard(window, own)),
         PUT_TEXT => with_own(|own| put(window, own)),
         SHOW_SIGN => show(window, w.0 != 0),
+        // SAFETY: a plain query on this thread's own window.
+        WM_DISPLAYCHANGE if unsafe { IsWindowVisible(window) }.as_bool() => show(window, true),
         WM_PAINT => paint(window),
         // SAFETY: what Windows sent, passed on.
         _ => return unsafe { DefWindowProcW(window, what, w, l) },

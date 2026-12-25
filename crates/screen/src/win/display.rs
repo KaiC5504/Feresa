@@ -129,6 +129,8 @@ pub(super) struct Virtual {
     device: HSWDEVICE,
     /// The device's own screens as they were.
     before: Layout,
+    /// Only this one.
+    only: Layout,
     _tell: Box<Sender<HRESULT>>,
     /// `\\.\DISPLAY5` or the like.
     pub name: String,
@@ -173,6 +175,7 @@ impl Virtual {
         let mut own = Virtual {
             device,
             before,
+            only: Default::default(),
             _tell: tell,
             name: String::new(),
         };
@@ -223,7 +226,18 @@ impl Virtual {
             sleep(Duration::from_millis(100));
         }
         own.name = device_of(&path);
+        own.only = only;
         Ok(own)
+    }
+}
+
+impl Virtual {
+    /// Windows may turn the device's own screens on again when one is plugged in or it wakes.
+    pub(super) fn stay_alone(&self) {
+        let others = |(paths, _): Layout| paths.iter().any(|path| name_of(path) != NAME);
+        if layout(QDC_ONLY_ACTIVE_PATHS).is_ok_and(others) {
+            let _ = apply(&self.only);
+        }
     }
 }
 

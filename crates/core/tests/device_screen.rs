@@ -9,13 +9,14 @@ use std::io;
 use std::sync::{Arc, Mutex};
 
 use feresa_core::ScreenPart;
-use feresa_link::Stream;
 use feresa_link::memory::Network;
+use feresa_link::{PeerId, Stream};
 use feresa_protocol::*;
-use feresa_screen::seal::{self, Id, Said};
+use feresa_screen::seal::{self, Id, Met, Said};
 use futures_util::future::BoxFuture;
 use ring::signature::{Ed25519KeyPair, KeyPair};
 use tokio::io::{duplex, split};
+use tokio::sync::watch;
 use tokio_tungstenite::tungstenite::Message;
 
 use pair::{Device, pair};
@@ -29,6 +30,7 @@ struct PlayedScreen {
     refuses: Option<String>,
     asked_for: Mutex<Vec<String>>,
     opened: Mutex<u32>,
+    forgotten: watch::Sender<Option<PeerId>>,
 }
 
 impl ScreenPart for PlayedScreen {
@@ -41,9 +43,10 @@ impl ScreenPart for PlayedScreen {
         tokio::spawn(async move {
             let (mut from, mut to) = split(there);
             let answer = seal::answer(&mut from, &mut to, &trusted).await;
-            let Ok(Some((mut sealer, mut opener))) = answer else {
+            let Ok(Met::In(both)) = answer else {
                 return;
             };
+            let (mut sealer, mut opener) = *both;
             while let Ok(said) = opener.read(&mut from).await {
                 sealer.write(&mut to, &said).await.unwrap();
                 let picture = Said::Bytes(vec![SCREEN_PICTURE]);
@@ -62,6 +65,11 @@ impl ScreenPart for PlayedScreen {
         *self.asked_for.lock().unwrap() = ids;
         let done = self.refuses.clone().map_or(Ok(()), Err);
         Box::pin(async { done })
+    }
+
+    fn forget(&self, id: PeerId) -> BoxFuture<'_, io::Result<()>> {
+        self.forgotten.send_replace(Some(id));
+        Box::pin(async { Ok(()) })
     }
 }
 
@@ -163,6 +171,7 @@ async fn an_unpaired_device_does_not_reach_the_screen() {
     assert_eq!(*screen.opened.lock().unwrap(), 1);
 
     let device_id = laptop.paired_with().await.id;
+    let was: PeerId = device_id.0.parse().unwrap();
     let unpair = DeviceUnpairParams { device_id };
     laptop.client.call::<DeviceUnpair>(unpair).await.unwrap();
     assert_eq!(window.until_closed().await.0, SCREEN_AWAY);
@@ -176,6 +185,8 @@ async fn an_unpaired_device_does_not_reach_the_screen() {
     );
     assert_eq!(*screen.opened.lock().unwrap(), 1);
     assert!(screen.asked_for.lock().unwrap().is_empty());
+    let mut forgotten = screen.forgotten.subscribe();
+    forgotten.wait_for(|id| *id == Some(was)).await.unwrap();
 }
 
 #[tokio::test]

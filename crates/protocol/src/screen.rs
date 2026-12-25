@@ -80,6 +80,11 @@ pub enum ScreenAsk {
     },
     /// No key or button is held any more.
     LetGo,
+    /// One of the above from Claude. It is dropped while the lock screen or an admin prompt is in view, which is
+    /// looked at there right before it, as word of that may still be on its way here.
+    FromClaude {
+        input: Box<ScreenAsk>,
+    },
     Clipboard {
         text: String,
     },

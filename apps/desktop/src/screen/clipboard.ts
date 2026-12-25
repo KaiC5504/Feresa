@@ -5,7 +5,7 @@ const MOST = 500_000;
 const COMES_WITHIN = 1_000;
 
 /** Makes one of this device's clipboard and the other's, for as long as the owner works there. Only text goes over. */
-export function shareClipboard(send: (ask: ScreenAsk) => boolean) {
+export function shareClipboard(send: (ask: ScreenAsk) => boolean, copied: () => Promise<string | undefined>) {
   /** What both have, as far as is known here. */
   let both: string | undefined;
   let here = false;
@@ -13,7 +13,7 @@ export function shareClipboard(send: (ask: ScreenAsk) => boolean) {
 
   async function give() {
     // Refused while another program has the clipboard open; the next look finds it.
-    const text = await navigator.clipboard?.readText().catch(() => undefined);
+    const text = await copied().catch(() => undefined);
     if (!here || !text || text === both || text.length > MOST) return;
     if (send({ ask: "clipboard", text })) both = text;
   }

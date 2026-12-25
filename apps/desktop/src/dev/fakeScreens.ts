@@ -163,6 +163,7 @@ export function createFakeScreens() {
       fake.saved.push({ name, bytes: png.length });
       return `${name}.png`;
     },
+    copied: async () => undefined,
     onSeen(handler: (seen: boolean) => void) {
       handler(true);
       return () => {};
