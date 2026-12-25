@@ -22,7 +22,7 @@ The owner's own words for each are in §2.
 - **The owner names the device, and a moving session never leaves the owner's network** (§20): Claude always asks which device a session moves to, and the owner's computers talk only over the owner's own network.
 - **Our own, not somebody else's** (§2): "We make ours and only ours". No ready-made tool or program does a feature's work.
 - **Checks stay out of the way** (§2): no sound, nothing on the owner's screen, never taking the front.
-- **Normal use first** (§2): rare cases hold nothing up; they are named in the report, and go into an issue when they are to be done later.
+- **Normal use first** (§2): rare cases hold nothing up; they are named in the report and drafted as issues, which the owner posts when they are to be done later.
 - **No extra apps to install** for a feature (Tailscale was rejected). Everything lives in the Windows app and the iPhone app.
 - **A session's Claude removes only what its session made** (§3, §13): "do not want accident". Feresa does the removing, never on a guess; any other folder goes only on the owner's click.
 - **Only the owner approves a skill** (§22), on its card and behind the Windows admin prompt. Nothing in a skill is ever run before that, and no tool of Claude's can approve one.

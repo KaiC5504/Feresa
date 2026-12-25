@@ -92,11 +92,11 @@ const shells = new Set(["bash", "bat", "batch", "cmd", "powershell"]);
 
 /** What the block's head says for a fence's `lang`, and whether it holds commands. */
 function named(lang: string | undefined) {
-  if (!lang) return { name: "", shell: false };
+  if (!lang) return { name: "", usual: "", shell: false };
   const given = lang.toLowerCase();
   const usual = aliases[given] ?? given;
   const name = names[given] ?? names[usual] ?? (usual in loaders ? usual[0]!.toUpperCase() + usual.slice(1) : lang);
-  return { name, shell: shells.has(usual) };
+  return { name, usual, shell: shells.has(usual) };
 }
 
 let core: Promise<HLJSApi> | undefined;
@@ -118,29 +118,68 @@ export async function highlight(code: string, lang: string): Promise<string | un
   return hljs.highlight(code, { language: name, ignoreIllegals: true }).value;
 }
 
+const PROMPT = /^\s*(?:\$|PS [^>]*>|[A-Za-z]:\\[^>]*>)\s+/;
+
+/** The quote `line` leaves open, given the one it starts in. */
+function openQuote(line: string, quote: string, escapes: string) {
+  for (let i = 0; i < line.length; i++) {
+    const c = line[i]!;
+    if (c === escapes && quote !== "'") i++;
+    else if (quote !== "") quote = c === quote ? "" : quote;
+    else if (c === "'" || c === '"') quote = c;
+    else if (c === "#" && (i === 0 || /\s/.test(line[i - 1]!))) break;
+  }
+  return quote;
+}
+
+/** What ends the text that starts under `line`: a heredoc's word or PowerShell's closing mark. */
+function textEnd(line: string, shell: string) {
+  if (shell === "powershell") {
+    const mark = /@(['"])\s*$/.exec(line);
+    return mark ? `${mark[1]}@` : undefined;
+  }
+  return /(?<!<)<<-?\s*(['"]?)(\w+)\1/.exec(line)?.[2];
+}
+
 /**
  * The program of each command stands out and comments step back. highlight.js marks the flags instead,
  * and half of a name like `git-filter-repo`.
  */
-function commands(code: string) {
-  let goesOn = false;
-  return code
-    .split("\n")
+function commands(code: string, shell: string) {
+  const goesOn = shell === "powershell" ? "`" : shell === "bash" ? "\\" : "^";
+  const lines = code.split("\n");
+  // With prompts in it, a line without one is what a command printed.
+  const prompts = lines.some((line) => PROMPT.test(line));
+  let quote = "";
+  let end: string | undefined;
+  let more = false;
+  return lines
     .map((line) => {
-      const [, indent, first, rest] = /^(\s*)(\S*)(.*)$/.exec(line)!;
-      const comment = first!.startsWith("#");
-      const program = !goesOn && /^[\w.~/\\:-]+$/.test(first!);
-      goesOn = !comment && /[\\`^]$/.test(line);
-      if (comment) return `${indent}<span class="hljs-comment">${escape(first! + rest)}</span>`;
+      if (end !== undefined) {
+        if (line.trim().startsWith(end)) end = undefined;
+        return escape(line);
+      }
+      const prompt = PROMPT.exec(line)?.[0] ?? "";
+      const inside = more || quote !== "";
+      if (prompts && prompt === "" && !inside) return escape(line);
+      const [, indent, first, rest] = /^(\s*)(\S*)(.*)$/.exec(line.slice(prompt.length))!;
+      if (!inside && first!.startsWith("#")) {
+        return `${escape(prompt) + indent}<span class="hljs-comment">${escape(first! + rest)}</span>`;
+      }
+      end = quote === "" ? textEnd(line, shell) : undefined;
+      if (end === undefined) quote = openQuote(line, quote, goesOn);
+      more = quote === "" && line.endsWith(goesOn);
       const [, args, note] = /^(.*?)(\s#\s[^"']*)?$/.exec(rest!)!;
+      const program = !inside && /^[\w.~/\\:-]+$/.test(first!);
       const start = program ? `<span class="hljs-keyword">${escape(first!)}</span>` : escape(first!);
-      return `${indent}${start}${escape(args!)}${note ? `<span class="hljs-comment">${escape(note)}</span>` : ""}`;
+      return `${escape(prompt) + indent}${start}${escape(args!)}${note ? `<span class="hljs-comment">${escape(note)}</span>` : ""}`;
     })
     .join("\n");
 }
 
 async function coloured(code: string, lang: string) {
-  return named(lang).shell ? commands(code) : highlight(code, lang);
+  const { shell, usual } = named(lang);
+  return shell ? commands(code, usual) : highlight(code, lang);
 }
 
 const timers = new WeakMap<HTMLButtonElement, ReturnType<typeof setTimeout>>();

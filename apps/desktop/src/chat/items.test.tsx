@@ -871,6 +871,26 @@ describe("markdown", () => {
     expect(view.container.querySelector("pre")!.textContent).toBe(code);
   });
 
+  it("only_programs_stand_out_in_commands_over_several_lines", async () => {
+    const programs = async (lang: string, lines: string[], inList: boolean) => {
+      const fence = ["```" + lang, ...lines, "```"].map((line) => (inList ? `  ${line}` : line)).join("\n");
+      const view = render(() => <Markdown text={inList ? `- Run:\n\n${fence}\n` : fence} />);
+      await vi.waitFor(() => expect(view.container.querySelector("code.hljs")).not.toBeNull());
+      expect(view.container.querySelector("pre")!.textContent).toBe(lines.join("\n"));
+      const got = [...view.container.querySelectorAll(".hljs-keyword")].map((e) => e.textContent);
+      cleanup();
+      return got;
+    };
+    for (const inList of [false, true]) {
+      expect(await programs("bash", ['git commit -m "First', "", 'Second line"', "git push"], inList)).toEqual(["git", "git"]);
+      expect(await programs("bash", ["cat <<'EOF' > a.txt", "it's here", "EOF", "ls"], inList)).toEqual(["cat", "ls"]);
+      expect(await programs("powershell", ["$x = @'", "foo bar", "'@", "git status"], inList)).toEqual(["git"]);
+      expect(await programs("powershell", ["cd C:\\Temp\\", "git log `", "  --all", "npm test"], inList)).toEqual(["cd", "git", "npm"]);
+      expect(await programs("console", ["$ npm test", "ok 3 passed"], inList)).toEqual(["npm"]);
+      expect(await programs("powershell", ["PS C:\\> git status", "On branch main"], inList)).toEqual(["git"]);
+    }
+  });
+
   it("copy_says_so_when_the_clipboard_is_missing_or_refuses", async () => {
     for (const board of [undefined, { writeText: () => Promise.reject(new Error("denied")) }]) {
       clipboard(board);
