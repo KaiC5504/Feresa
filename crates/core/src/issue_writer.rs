@@ -4,27 +4,40 @@
 
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, VecDeque};
+use std::fs;
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD as BASE64;
 use feresa_agents::Install;
 use feresa_agents::claude::oneshot::{self, OneShot, System};
-use feresa_protocol::{GithubWriteIssueParams, ProjectId, RpcError, WrittenIssue};
+use feresa_protocol::{
+    GithubWriteIssueParams, IssueFile, PRIORITIES, ProjectId, RpcError, WrittenIssue,
+};
 use futures_util::future::BoxFuture;
+use serde::Deserialize;
 use tokio::sync::oneshot::error::TryRecvError;
 use tokio::sync::oneshot::{Receiver, Sender, channel};
 
 use crate::Core;
 use crate::github;
 use crate::prefs;
-use crate::router::{agent_missing, bad_request, conflict, internal, unavailable};
+use crate::router::{agent_missing, bad_request, blocking, conflict, internal, unavailable};
+use crate::store::random_id;
 
 const TIMEOUT: Duration = Duration::from_secs(5 * 60);
 const TOOLS: [&str; 3] = ["Read", "Grep", "Glob"];
-const SCHEMA: &str = r#"{"type":"object","properties":{"title":{"type":"string"},"body":{"type":"string"},"labels":{"type":"array","items":{"type":"string"}}},"required":["title","body","labels"],"additionalProperties":false}"#;
-const ASK: &str = "The user describes a problem in this project. Write it up as a GitHub issue: a short title, and a body in GitHub Markdown that says what happens and what should happen instead. Read the project's CLAUDE.md first if there is one, and follow it. Read the project's other files if that helps, and change nothing.";
+const SCHEMA: &str = r#"{"type":"object","properties":{"title":{"type":"string"},"body":{"type":"string"},"labels":{"type":"array","items":{"type":"string"}},"priority":{"type":"string","enum":["high","medium","low"]}},"required":["title","body","labels","priority"],"additionalProperties":false}"#;
+const ASK: &str = "The user describes a problem in this project. Write it up as a GitHub issue: a short title, and a body in GitHub Markdown that says what happens and what should happen instead. Read the project's CLAUDE.md first if there is one, and follow it. Read the project's other files if that helps, and change nothing. Give it a priority: high (before other work), medium (soon) or low (can wait).";
+/// After the owner's words. The issue may be public, and the files cannot go with it.
+const FILES_ASK: &str = "The user added these files to show the problem. Read every one before you write. They are not attached to the issue, so put what matters in them into words:";
+/// Under the data folder; holds a folder for each run that was given files.
+const FILES_DIR: &str = "issue-files";
+/// The most characters of a file's own name that its copy keeps, from the end.
+const LONGEST_NAME: usize = 80;
 const STOPPED: &str = "Stopped before Claude finished.";
 /// How many runs stopped before they began are remembered.
 const STOPPED_EARLY: usize = 64;
@@ -34,19 +47,31 @@ pub struct IssueAsk {
     pub text: String,
     /// The project's folder, which Claude may read.
     pub cwd: PathBuf,
+    /// The folder with the owner's files, if there are any, which Claude may read too.
+    pub files: Option<PathBuf>,
     /// The project's labels, the only ones Claude is offered.
     pub labels: Vec<String>,
     pub model: Option<String>,
     pub effort: Option<String>,
 }
 
+/// Claude's issue as it answered.
+#[derive(Debug, Clone, Deserialize)]
+pub struct IssueAnswer {
+    pub title: String,
+    pub body: String,
+    pub labels: Vec<String>,
+    /// `high`, `medium` or `low`.
+    pub priority: String,
+}
+
 pub trait IssueWriter: Send + Sync {
-    /// Claude's issue as it answered. Once `stop` is ready the run ends, answering `Interrupted`.
+    /// Once `stop` is ready the run ends, answering `Interrupted`.
     fn write(
         &self,
         ask: IssueAsk,
         stop: BoxFuture<'static, ()>,
-    ) -> BoxFuture<'static, io::Result<WrittenIssue>>;
+    ) -> BoxFuture<'static, io::Result<IssueAnswer>>;
 }
 
 /// Asks the installed `claude` on the owner's own login.
@@ -59,7 +84,7 @@ impl IssueWriter for ClaudeIssueWriter {
         &self,
         ask: IssueAsk,
         stop: BoxFuture<'static, ()>,
-    ) -> BoxFuture<'static, io::Result<WrittenIssue>> {
+    ) -> BoxFuture<'static, io::Result<IssueAnswer>> {
         let install = self.install.clone();
         let opts = OneShot {
             model: ask.model,
@@ -67,6 +92,7 @@ impl IssueWriter for ClaudeIssueWriter {
             system: System::Append(system_prompt(&ask.labels)),
             tools: TOOLS.map(String::from).to_vec(),
             cwd: ask.cwd,
+            folders: ask.files.into_iter().collect(),
             timeout: TIMEOUT,
         };
         Box::pin(async move {
@@ -85,7 +111,7 @@ impl IssueWriter for NoIssueWriter {
         &self,
         _: IssueAsk,
         _: BoxFuture<'static, ()>,
-    ) -> BoxFuture<'static, io::Result<WrittenIssue>> {
+    ) -> BoxFuture<'static, io::Result<IssueAnswer>> {
         Box::pin(std::future::ready(Err(io::Error::new(
             io::ErrorKind::Unsupported,
             "this core has no issue writer",
@@ -93,8 +119,18 @@ impl IssueWriter for NoIssueWriter {
     }
 }
 
-/// What Feresa adds to Claude Code's own system prompt.
+fn is_priority(label: &str) -> bool {
+    PRIORITIES.iter().any(|p| p.eq_ignore_ascii_case(label))
+}
+
+/// What Feresa adds to Claude Code's own system prompt. The priority is asked for apart from the
+/// labels, so its labels are not among those offered.
 pub fn system_prompt(labels: &[String]) -> String {
+    let labels: Vec<&str> = labels
+        .iter()
+        .map(String::as_str)
+        .filter(|label| !is_priority(label))
+        .collect();
     if labels.is_empty() {
         format!("{ASK} Leave the labels empty.")
     } else {
@@ -208,12 +244,84 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// The owner's files for one run, deleted when it is over.
+struct Files {
+    folder: PathBuf,
+    paths: Vec<PathBuf>,
+}
+
+impl Files {
+    fn write(folder: PathBuf, files: Vec<IssueFile>) -> Result<Self, RpcError> {
+        let mut kept = Files {
+            folder,
+            paths: Vec::new(),
+        };
+        let failed = |err: io::Error| internal(anyhow::anyhow!("keeping a file for Claude: {err}"));
+        fs::create_dir_all(&kept.folder).map_err(failed)?;
+        for (at, file) in files.into_iter().enumerate() {
+            let bytes = BASE64
+                .decode(&file.data_base64)
+                .map_err(|_| bad_request("A file is not valid base64."))?;
+            let path = kept.folder.join(copy_name(at + 1, &file.name));
+            fs::write(&path, bytes).map_err(failed)?;
+            kept.paths.push(path);
+        }
+        Ok(kept)
+    }
+
+    fn ask(&self) -> String {
+        let paths: Vec<String> = self
+            .paths
+            .iter()
+            .map(|path| format!("- {}", path.display()))
+            .collect();
+        format!("{FILES_ASK}\n{}", paths.join("\n"))
+    }
+}
+
+impl Drop for Files {
+    fn drop(&mut self) {
+        if let Err(err) = fs::remove_dir_all(&self.folder) {
+            tracing::warn!("cannot delete {}: {err}", self.folder.display());
+        }
+    }
+}
+
+/// A name Windows takes, whatever the window sent. The number keeps two files of one name apart
+/// and makes no copy a `CLAUDE.md` or a `CON`.
+fn copy_name(number: usize, name: &str) -> String {
+    let safe: Vec<char> = name
+        .chars()
+        .map(|c| match c {
+            '.' | '-' | '_' | ' ' | '(' | ')' => c,
+            c if c.is_alphanumeric() => c,
+            _ => '_',
+        })
+        .collect();
+    let end: String = safe[safe.len().saturating_sub(LONGEST_NAME)..]
+        .iter()
+        .collect();
+    let named = format!("{number}-{end}");
+    named.trim_end_matches(['.', ' ']).to_owned()
+}
+
+/// Deletes what a core that did not end by itself left of the owner's files.
+pub(crate) fn delete_left_files(data_dir: &Path) {
+    let folder = data_dir.join(FILES_DIR);
+    match fs::remove_dir_all(&folder) {
+        Err(err) if err.kind() != io::ErrorKind::NotFound => {
+            tracing::warn!("cannot delete {}: {err}", folder.display());
+        }
+        _ => {}
+    }
+}
+
 pub(crate) async fn write(
     core: &Core,
     params: GithubWriteIssueParams,
 ) -> Result<WrittenIssue, RpcError> {
     let text = params.text.trim();
-    if text.is_empty() {
+    if text.is_empty() && params.files.is_empty() {
         return Err(bad_request("Describe the problem first."));
     }
     // Begun before any await, so a stop that comes while the project is looked up finds it.
@@ -231,12 +339,26 @@ pub(crate) async fn write(
         .call(|db| prefs::picks(db))
         .await
         .map_err(internal)?;
+    let files = if params.files.is_empty() {
+        None
+    } else {
+        let folder = core
+            .config
+            .data_dir
+            .join(FILES_DIR)
+            .join(random_id("").map_err(internal)?);
+        Some(blocking(move || Files::write(folder, params.files)).await??)
+    };
     if !matches!(stopped.try_recv(), Err(TryRecvError::Empty)) {
         return Err(conflict(STOPPED));
     }
     let ask = IssueAsk {
-        text: text.to_owned(),
+        text: match &files {
+            Some(files) => format!("{text}\n\n{}", files.ask()).trim_start().to_owned(),
+            None => text.to_owned(),
+        },
         cwd: PathBuf::from(&project.path),
+        files: files.as_ref().map(|files| files.folder.clone()),
         labels: labels.clone(),
         model: picks.model,
         effort: picks.effort,
@@ -268,24 +390,36 @@ fn failed(err: io::Error) -> RpcError {
     }
 }
 
-/// The issue with a trimmed title and only the project's own labels, in the project's spelling.
-fn tidy(mut issue: WrittenIssue, labels: &[String]) -> Result<WrittenIssue, RpcError> {
-    issue.title = issue.title.trim().to_owned();
-    if issue.title.is_empty() {
+/// The issue with a trimmed title, only the project's own labels, in the project's spelling, and
+/// one priority. A project without the priority labels gets Claude's all the same.
+fn tidy(issue: IssueAnswer, labels: &[String]) -> Result<WrittenIssue, RpcError> {
+    let title = issue.title.trim().to_owned();
+    if title.is_empty() {
         return Err(unavailable("Claude's answer had no title."));
     }
+    let priority = format!("priority: {}", issue.priority.trim());
+    let priority = PRIORITIES
+        .into_iter()
+        .find(|known| known.eq_ignore_ascii_case(&priority))
+        .ok_or_else(|| unavailable("Claude's answer had no priority."))?;
     let mut kept: Vec<String> = Vec::new();
     for wanted in &issue.labels {
         if let Some(label) = labels
             .iter()
             .find(|l| l.eq_ignore_ascii_case(wanted.trim()))
+            && !is_priority(label)
             && !kept.contains(label)
         {
             kept.push(label.clone());
         }
     }
-    issue.labels = kept;
-    Ok(issue)
+    let own = labels.iter().find(|l| l.eq_ignore_ascii_case(priority));
+    kept.push(own.map_or_else(|| priority.to_owned(), String::clone));
+    Ok(WrittenIssue {
+        title,
+        body: issue.body,
+        labels: kept,
+    })
 }
 
 #[cfg(test)]
@@ -296,11 +430,12 @@ mod tests {
         list.iter().map(|name| name.to_string()).collect()
     }
 
-    fn issue(title: &str, labels: &[&str]) -> WrittenIssue {
-        WrittenIssue {
+    fn issue(title: &str, labels: &[&str]) -> IssueAnswer {
+        IssueAnswer {
             title: title.into(),
             body: "It crashes.".into(),
             labels: names(labels),
+            priority: "low".into(),
         }
     }
 
@@ -313,6 +448,8 @@ mod tests {
             "{prompt}"
         );
         assert!(system_prompt(&[]).ends_with(" Leave the labels empty."));
+        let prompt = system_prompt(&names(&["Priority: high", "bug"]));
+        assert!(prompt.ends_with(" or none: bug."), "{prompt}");
     }
 
     #[test]
@@ -323,7 +460,32 @@ mod tests {
         )
         .unwrap();
         assert_eq!(tidied.title, "Crash on start");
-        assert_eq!(tidied.labels, ["bug", "ui"]);
+        assert_eq!(tidied.labels, ["bug", "ui", "priority: low"]);
+    }
+
+    #[test]
+    fn an_issue_has_exactly_one_priority_whatever_its_labels_say() {
+        let project = names(&["bug", "priority: high", "Priority: Low"]);
+        let labels = ["priority: high", "bug", "priority: low"];
+        let tidied = tidy(issue("Crash", &labels), &project).unwrap();
+        assert_eq!(tidied.labels, ["bug", "Priority: Low"]);
+
+        for priority in ["", "urgent"] {
+            let mut without = issue("Crash", &labels);
+            without.priority = priority.into();
+            let err = tidy(without, &project).unwrap_err();
+            assert_eq!(err.message, "Claude's answer had no priority.");
+        }
+    }
+
+    #[test]
+    fn a_copy_stays_in_its_folder_and_keeps_its_extension() {
+        assert_eq!(copy_name(1, "Bild ä.png"), "1-Bild ä.png");
+        assert_eq!(copy_name(2, r"..\..\C:/x.txt"), "2-.._.._C__x.txt");
+        assert_eq!(copy_name(3, "ends. . "), "3-ends");
+        assert_eq!(copy_name(4, ""), "4-");
+        let long = copy_name(5, &format!("{}.png", "é".repeat(300)));
+        assert!(long.ends_with("é.png") && long.chars().count() == 82);
     }
 
     #[test]

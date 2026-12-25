@@ -127,7 +127,7 @@ fn main() -> ExitCode {
             {
                 return review_skill(&args);
             }
-            return write_issue(prompt);
+            return write_issue(prompt, arg(&args, "--add-dir"));
         }
         emit(&json!({"type": "result", "subtype": "success", "is_error": false, "result": TITLE}));
         return ExitCode::SUCCESS;
@@ -205,9 +205,9 @@ fn refuse_to_resume(id: &str) -> ExitCode {
 }
 
 /// The rest of the issue writer's run as `--output-format stream-json --verbose` prints it: the
-/// result with the issue as its structured output, made from the description and the folder it
-/// runs in.
-fn write_issue(description: &str) -> ExitCode {
+/// result with the issue as its structured output, made from the description, the folder it runs
+/// in and what the files in `files` say.
+fn write_issue(description: &str, files: Option<&str>) -> ExitCode {
     if description.contains(SLOW_ISSUE) {
         std::thread::sleep(Duration::from_secs(60));
     }
@@ -219,10 +219,28 @@ fn write_issue(description: &str) -> ExitCode {
         return ExitCode::from(1);
     }
     let folder = std::env::current_dir().unwrap_or_default();
+    let mut body = format!(
+        "Written by the fake claude in {} from: {description}",
+        folder.display()
+    );
+    let mut paths: Vec<PathBuf> = files
+        .and_then(|folder| fs::read_dir(folder).ok())
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.path())
+        .collect();
+    paths.sort();
+    for path in paths {
+        let bytes = fs::read(&path).unwrap_or_default();
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        body += &format!("\n{name} says: {}", String::from_utf8_lossy(&bytes));
+    }
     let issue = json!({
         "title": ISSUE_TITLE,
-        "body": format!("Written by the fake claude in {} from: {description}", folder.display()),
+        "body": body,
         "labels": ISSUE_LABELS,
+        "priority": "medium",
     });
     // As Claude Code 2.1.332 answers: the issue as text in `result` and as JSON beside it.
     emit(

@@ -27,6 +27,8 @@ pub struct OneShot {
     /// is refused, since nobody is there to answer.
     pub tools: Vec<String>,
     pub cwd: PathBuf,
+    /// Folders the tools may reach besides `cwd`.
+    pub folders: Vec<PathBuf>,
     pub timeout: Duration,
 }
 
@@ -266,7 +268,11 @@ fn args(opts: &OneShot, schema: Option<&str>) -> Vec<OsString> {
         System::Replace(system) => args.extend(["--system-prompt", system]),
         System::Append(system) => args.extend(["--append-system-prompt", system]),
     }
-    args.into_iter().map(OsString::from).collect()
+    let mut args: Vec<OsString> = args.into_iter().map(OsString::from).collect();
+    for folder in &opts.folders {
+        args.extend(["--add-dir".into(), folder.into()]);
+    }
+    args
 }
 
 #[cfg(test)]
@@ -289,6 +295,7 @@ mod tests {
             system,
             tools: Vec::new(),
             cwd: PathBuf::from(r"C:\scratch"),
+            folders: Vec::new(),
             timeout: Duration::from_secs(30),
         }
     }
@@ -306,6 +313,7 @@ mod tests {
             model: Some("opus".into()),
             effort: Some("high".into()),
             tools: ["Read", "Grep", "Glob"].map(String::from).to_vec(),
+            folders: vec![PathBuf::from(r"C:\files")],
             ..opts(System::Append("Write an issue.".into()))
         };
         assert_eq!(
@@ -336,6 +344,8 @@ mod tests {
                 "--disable-slash-commands",
                 "--append-system-prompt",
                 "Write an issue.",
+                "--add-dir",
+                r"C:\files",
             ]
         );
     }
