@@ -160,11 +160,11 @@ export class App {
 
   async newTab(what) {
     await this.page.getByRole("button", { name: "New tab", exact: true }).click();
-    await this.page.getByRole("menuitem", { name: what }).click();
+    await this.page.getByRole("menuitem", { name: what, exact: true }).click();
   }
 
   async visit(address, title) {
-    await this.newTab("Browser page");
+    await this.newTab("Browser");
     const box = this.page.getByRole("combobox", { name: "Address" });
     await box.fill(address);
     await box.press("Enter");

@@ -473,7 +473,7 @@ export default async function check(says) {
       const kept = JSON.stringify([["a", "1"], ["b", "two"], ["before", "words"]]);
       await when("all of it on the disk", () => readFileSync(onDisk, "utf8") === kept);
       writeFileSync(join(folder, "other.html"), "<!doctype html><title>Other</title><script>heard = []; onstorage = ({ key, newValue }) => heard.push([key, newValue].join()); localStorage.early = 'yes'</script>");
-      await app.newTab("Browser page");
+      await app.newTab("Browser");
       await page.getByRole("combobox", { name: "Address" }).last().fill(join(folder, "other.html"));
       await page.getByRole("combobox", { name: "Address" }).last().press("Enter");
       const inOther = (work) => inPage(main, "/site/other.html", work);
