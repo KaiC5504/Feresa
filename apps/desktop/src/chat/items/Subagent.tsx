@@ -1,8 +1,9 @@
 import { For, Show } from "solid-js";
 import { ChatIcon } from "../icons";
+import { heldReason } from "../runs";
 import { Fold } from "./Fold";
 import { ItemView } from "./ItemView";
-import { bodyOf, foldState, type ItemProps, stepStatusText } from "./shared";
+import { bodyOf, foldState, type ItemProps, shownStatus, stepStatusText } from "./shared";
 
 export function Subagent(props: ItemProps) {
   const body = bodyOf(props.item, "subagent");
@@ -18,7 +19,7 @@ export function Subagent(props: ItemProps) {
         inBackground() ? (
           <span class="step-status">In background</span>
         ) : (
-          <span class={`step-status step-${body().status}`}>{stepStatusText[body().status]}</span>
+          <span class={`step-status step-${shownStatus(body())}`}>{stepStatusText[shownStatus(body())]}</span>
         )
       }
     >
@@ -32,7 +33,7 @@ export function Subagent(props: ItemProps) {
           )}
         </For>
         <Show when={body().summary}>
-          <p class="subagent-summary">{body().summary}</p>
+          <p class="subagent-summary">{heldReason(body()) ?? body().summary}</p>
         </Show>
       </div>
     </Fold>

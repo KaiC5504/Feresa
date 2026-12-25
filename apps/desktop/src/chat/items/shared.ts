@@ -2,6 +2,7 @@ import type { Accessor } from "solid-js";
 import type { Item } from "../../protocol/Item";
 import type { ItemBody } from "../../protocol/ItemBody";
 import type { StepStatus } from "../../protocol/StepStatus";
+import { heldReason } from "../runs";
 import type { ThreadStore } from "../threadStore";
 
 export type ItemProps = { item: Accessor<Item>; store: ThreadStore };
@@ -27,11 +28,17 @@ export function foldState(props: ItemProps) {
   return props.store.local(props.item().id, "open", false);
 }
 
-export const stepStatusText: Record<StepStatus, string> = {
+/** A step's status as its row tells it: a call Feresa kept from running has not failed. */
+export function shownStatus(body: BodyOf<"tool_step" | "subagent">): StepStatus | "held" {
+  return heldReason(body) === undefined ? body.status : "held";
+}
+
+export const stepStatusText: Record<StepStatus | "held", string> = {
   pending: "Waiting",
   running: "Running",
   done: "Done",
   failed: "Failed",
   denied: "Denied",
   stopped: "Stopped",
+  held: "Held",
 };
