@@ -357,14 +357,18 @@ mod tests {
         let (one, other) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
         std::fs::write(one.path().join("a.txt"), "").unwrap();
         let listed = FilesListed::default();
+        let listed_at = |at: Instant| {
+            for folder in listed.folders.lock().unwrap().values() {
+                folder.lock().unwrap().as_mut().unwrap().at = at;
+            }
+        };
         let first = listed.paths(one.path(), false);
+        listed_at(Instant::now() + Duration::from_secs(3600));
         assert_eq!(*first, ["a.txt"]);
         assert!(listed.paths(other.path(), false).is_empty());
         assert!(Arc::ptr_eq(&first, &listed.paths(one.path(), false)));
         std::fs::write(one.path().join("b.txt"), "").unwrap();
-        for folder in listed.folders.lock().unwrap().values() {
-            folder.lock().unwrap().as_mut().unwrap().at -= LISTED_FOR;
-        }
+        listed_at(Instant::now() - LISTED_FOR);
         assert_eq!(listed.paths(one.path(), false).len(), 2);
         assert_eq!(listed.folders.lock().unwrap().len(), 1);
     }

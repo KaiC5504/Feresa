@@ -130,7 +130,7 @@ Each instruction goes to the one place that fits it, so a new one never crowds o
   - One build folder shared by all worktrees was tried and refused: Cargo took one worktree's build for another's and called code that does not compile finished.
 - **Rules that follow**: agent output is parsed away from the interface and painted at most once per frame, so streaming never delays typing; long chats build only what is on screen; the window appears first and everything else loads after it; nothing of the browser runs before the first page; the measured checks (`npm run measure`) have limits that fail, and run by hand on a change to the window's speed or motion; CI does not run them.
 - **What the owner waits for grows with what changed, not with what is there** ("make this whole app 100x faster"):
-  - A backup copies the database through a connection of its own, so nothing waits for it (only when the database's folder is gone does it go through the connection the core holds, which may be the only copy), and the one at the core's start is made once the core serves (§13).
+  - A backup copies the database through a connection of its own, so nothing waits for it, and the one at the core's start is made once the core serves (§13).
   - A reply that comes in is read again only from near its end, and what is finished on the page stays as it is: whole blocks, a list's items, a table's rows, the code so far. It must look at every step as if it had come at once, which `growingView.test.tsx` checks. A reply with link addresses (`[a]: https://…`) is read whole each time, as an address changes text far above it.
   - The files of a folder are listed once for the keys typed in the file picker within 2 s, so a file made in that time can be missing from it.
   - `cargo test --release -p feresa-core --test speed -- --ignored --nocapture` times the core with 60 sessions and a database of some 400 MB, and `stream.spec.ts` the page as a 100 KB reply comes in; both are run by hand.
@@ -294,7 +294,8 @@ The owner asked for GitHub as "the part of Orca they miss and need now": issues 
 
 The owner's whole data folder once vanished while Feresa ran, cause unknown: "make sure future will not happen again."
 
-- **Backups beside the data folder**, in `%LOCALAPPDATA%\Feresa Backups` (`Feresa Dev Backups` for the dev app; `FERESA_BACKUP_DIR` overrides): a copy of `feresa.db` right after the core starts (before it does when the database has to be migrated), every 30 minutes while something changed, and when it stops cleanly. The newest 20 are kept, plus the newest of each of the last 14 days.
+- **Backups beside the data folder**, in `%LOCALAPPDATA%\Feresa Backups` (`Feresa Dev Backups` for the dev app; `FERESA_BACKUP_DIR` overrides): a copy of `feresa.db` right after the core starts, before a migration too, every 30 minutes while something changed, and when it stops cleanly. The newest 20 are kept, plus the newest of each of the last 14 days.
+- **The backups' own connection is open from the start**, so they go on copying the right database when its folder vanishes while Feresa runs, or another one turns up in its place.
 - **A missing database comes back by itself** from the newest backup that passes SQLite's check, and the window says so.
 - **An update never runs on missing data**: the new core makes a fresh backup first, and the update stops if it cannot or the database is gone.
 - **A moved session stays moved**: the core backs up at once when a session changes device, on both, so a backup put back does not make it run in two places (§20).

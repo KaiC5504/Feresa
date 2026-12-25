@@ -23,7 +23,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::Context;
 use rusqlite::types::Type;
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
@@ -36,10 +36,10 @@ pub struct Store {
 }
 
 struct Backups {
-    db_path: PathBuf,
     dir: PathBuf,
-    /// Held while a snapshot is made, so that no two are at once.
-    making: Mutex<()>,
+    /// The database once more, for snapshots alone and one at a time. Open from the start: should
+    /// the data folder vanish, its path leads nowhere or to another database.
+    source: Mutex<Connection>,
     /// The connection's change count at the last snapshot, or `UNSAVED`.
     saved_at: AtomicU64,
 }
@@ -49,7 +49,7 @@ const UNSAVED: u64 = u64::MAX;
 impl Backups {
     /// `None` when nothing changed since the last snapshot.
     fn make(&self, db: &Mutex<Connection>) -> anyhow::Result<Option<PathBuf>> {
-        let _making = self.making.lock().unwrap_or_else(PoisonError::into_inner);
+        let source = self.source.lock().unwrap_or_else(PoisonError::into_inner);
         // Counted before the copy: what changes meanwhile may not be in it.
         let changes = db
             .lock()
@@ -58,18 +58,22 @@ impl Backups {
         if self.saved_at.load(Ordering::Relaxed) == changes {
             return Ok(None);
         }
-        let path = match backup::snapshot_file(&self.db_path, &self.dir) {
-            Ok(path) => path,
-            Err(err) => {
-                // With the data folder gone, the open connection may hold the only copy.
-                tracing::warn!("copying the database through its open connection: {err:#}");
-                let db = db.lock().unwrap_or_else(PoisonError::into_inner);
-                backup::snapshot(&db, &self.dir)?
-            }
-        };
+        let path = backup::snapshot(&source, &self.dir)?;
         self.saved_at.store(changes, Ordering::Relaxed);
         Ok(Some(path))
     }
+}
+
+fn open_again(db_path: &Path) -> anyhow::Result<Connection> {
+    let db = Connection::open_with_flags(
+        db_path,
+        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .context("opening the database once more for its backups")?;
+    db.busy_timeout(Duration::from_secs(5))?;
+    // SQLite opens the files beside the database only with the first read.
+    db.query_row("SELECT count(*) FROM sqlite_schema", [], |_| Ok(()))?;
+    Ok(db)
 }
 
 impl Store {
@@ -107,14 +111,14 @@ impl Store {
         turn::create_table(&db)?;
         // A new database holds nothing worth a copy yet.
         let saved = !existed || (backed_up && migrated == 0);
-        let backups = backup_dir.map(|dir| {
-            Arc::new(Backups {
-                db_path: db_path.to_owned(),
+        let backups = match backup_dir {
+            Some(dir) => Some(Arc::new(Backups {
                 dir,
-                making: Mutex::default(),
+                source: Mutex::new(open_again(db_path)?),
                 saved_at: AtomicU64::new(if saved { db.total_changes() } else { UNSAVED }),
-            })
-        });
+            })),
+            None => None,
+        };
         Ok(Store {
             db: Arc::new(Mutex::new(db)),
             backups,
