@@ -215,7 +215,14 @@ export function WorkCard(props: {
 }) {
   return (
     <Show when={!props.browsing.claudeCard.short()}>
-      <div ref={(card) => props.hold(card)} class="popover page-note" role="group" aria-label={props.label}>
+      <div
+        ref={(card) => props.hold(card)}
+        class="popover page-note"
+        role="group"
+        aria-label={props.label}
+        // The keyboard stays with the simulator or the screen.
+        onMouseDown={(event) => event.preventDefault()}
+      >
         <ClaudeMark size={16} />
         <span class="page-note-what" title={props.work.what}>
           {props.work.what}

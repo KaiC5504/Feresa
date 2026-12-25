@@ -411,7 +411,12 @@ describe("Claude's use of a screen", () => {
     const before = app.last().inputs().length;
     expect(await app.ask({ tool: "act", action: "click", at: "1,1" })).toMatchObject({ failed: true, text: expect.stringContaining("took the screen over") });
     expect(app.last().inputs()).toHaveLength(before);
-    fireEvent.click(card().getByRole("button", { name: "Shorten" }));
+    const buttons = app.container.querySelector(".screen-pill")!;
+    await vi.waitFor(() => expect(buttons.classList).not.toContain("is-up"), { timeout: 5000 });
+    const shorten = card().getByRole("button", { name: "Shorten" });
+    expect(fireEvent.mouseDown(shorten)).toBe(false);
+    fireEvent.click(shorten);
+    expect(buttons.classList).toContain("is-up");
     expect(app.queryByRole("group", { name: "Claude on this screen" })).toBeNull();
     const logo = app.getByRole("button", { name: "Show Claude's card" });
     expect(logo.closest("[role=toolbar]")).not.toBeNull();
