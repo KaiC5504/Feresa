@@ -1,6 +1,6 @@
-// Renders the app's icon files, the vector master docs/icon/feresa-fin.svg and 4096 px copies from
-// the fin in fin.ts: `node tools/make-icons.mjs`, on Node 22.18 or later, which reads the imported
-// fin.ts as TypeScript.
+// Renders the app's icon files, the iPhone app's icon, the vector master docs/icon/feresa-logo.svg and
+// 4096 px copies from the logo in logo.ts: `node tools/make-icons.mjs`, on Node 22.18 or later, which
+// reads the imported logo.ts as TypeScript.
 // Windows blurs any icon it has to resize, so every size it asks for at display scales from 100 to
 // 400 % is drawn at exactly that size, straight from the vector, by headless Chrome or Edge.
 import { spawnSync } from "node:child_process";
@@ -8,13 +8,14 @@ import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { finPaths } from "../apps/desktop/src/shell/fin.ts";
+import { logoPath } from "../apps/desktop/src/shell/logo.ts";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const masters = join(root, "docs", "icon");
 const out = join(root, "apps", "desktop", "icons");
 /** The tray and window icons. */
 const shared = join(root, "crates", "shell", "icons");
+const phone = join(root, "ios", "App", "Assets.xcassets", "AppIcon.appiconset", "icon.png");
 
 const INKS = { black: "#111", white: "#fff" };
 const SCALES = [1, 1.25, 1.5, 1.75, 2, 2.25, 2.5, 3, 3.5, 4];
@@ -24,20 +25,37 @@ const OS_SIZES = [...new Set(SCALES.flatMap((scale) => [Math.round(16 * scale), 
 );
 const ICO_SIZES = [...new Set([...OS_SIZES, 80, 128, 256])].sort((a, b) => a - b);
 const POSTER = 4096;
+const PHONE = 1024;
 
-function svg(size, ink) {
-  const { fin, line } = finPaths(size);
-  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${size} ${size}" width="${size}" height="${size}"><g fill="${INKS[ink]}"><path d="${fin}"/><path d="${line}"/></g></svg>`;
+const picture = (size, view, inside) =>
+  `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${view} ${view}" width="${size}" height="${size}">${inside}</svg>`;
+const svg = (size, ink) => picture(size, 48, `<path fill="${INKS[ink]}" d="${logoPath(size)}"/>`);
+
+/** The logo under a small constellation, on black that lightens towards the bottom. */
+function phoneSvg() {
+  const joined = [[559, 153], [678, 239], [815, 179], [904, 320]];
+  const faint = [
+    [36, 27, 5, 0.5], [79, 6, 6, 0.4], [126, 102, 6, 0.7], [250, 36, 3, 0.3], [448, 21, 6, 0.4], [185, 187, 5, 0.3], [21, 239, 6, 0.7],
+    [271, 232, 3, 0.6], [388, 243, 3, 0.6], [158, 300, 3, 0.3], [523, 311, 6, 0.5], [192, 375, 6, 0.3], [770, 94, 4, 0.3], [954, 32, 4, 0.6],
+    [747, 139, 3, 0.7], [926, 207, 4, 0.4], [64, 470, 4, 0.5], [120, 842, 5, 0.4], [905, 838, 4, 0.5], [962, 690, 5, 0.4], [236, 935, 4, 0.4],
+    [742, 944, 5, 0.3], [968, 482, 4, 0.6], [44, 688, 3, 0.6],
+  ];
+  const dots = (list) => list.map(([x, y, r, o]) => `<circle cx="${x}" cy="${y}" r="${r}" opacity="${o}"/>`).join("");
+  return picture(PHONE, PHONE, `<linearGradient id="sky" x2="0" y2="1"><stop stop-color="#0a0a0a"/><stop offset="1" stop-color="#2a2a2c"/></linearGradient>
+    <rect width="${PHONE}" height="${PHONE}" fill="url(#sky)"/><g fill="#fff">${dots(faint)}${dots(joined.map(([x, y]) => [x, y, 30, 0.15]))}
+    <path d="M${joined.join("L")}" fill="none" stroke="#fff" stroke-width="6" opacity="0.5"/>${dots(joined.map(([x, y]) => [x, y, 13, 1]))}
+    <path transform="translate(152 262) scale(15)" d="${logoPath(PHONE)}"/></g>`);
 }
 
 const jobs = [];
-const job = (key, size, ink) => jobs.push({ key, size, src: `data:image/svg+xml;base64,${Buffer.from(svg(size, ink)).toString("base64")}` });
+const job = (key, size, drawing) => jobs.push({ key, size, src: `data:image/svg+xml;base64,${Buffer.from(drawing).toString("base64")}` });
 for (const ink of Object.keys(INKS)) {
-  for (const size of OS_SIZES) job(`fin-${size}-${ink}.png`, size, ink);
-  job(`poster-${ink}`, POSTER, ink);
+  for (const size of OS_SIZES) job(`logo-${size}-${ink}.png`, size, svg(size, ink));
+  job(`poster-${ink}`, POSTER, svg(POSTER, ink));
 }
-// The program file's own icon cannot follow the theme, so it is the black fin (decisions §7).
-for (const size of ICO_SIZES) job(`ico-${size}`, size, "black");
+// The program file's own icon cannot follow the theme, so it is the black logo (decisions §7).
+for (const size of ICO_SIZES) job(`ico-${size}`, size, svg(size, "black"));
+job("phone", PHONE, phoneSvg());
 
 function browser() {
   const found = [
@@ -126,8 +144,9 @@ try {
     writeFileSync(join(shared, key), png(key));
   }
   writeFileSync(join(out, "icon.ico"), ico(ICO_SIZES.map((size) => ({ size, data: png(`ico-${size}`) }))));
-  for (const ink of Object.keys(INKS)) writeFileSync(join(masters, `feresa-fin-${POSTER}-${ink}.png`), png(`poster-${ink}`));
-  writeFileSync(join(masters, "feresa-fin.svg"), `${svg(48, "black")}\n`);
+  for (const ink of Object.keys(INKS)) writeFileSync(join(masters, `feresa-logo-${POSTER}-${ink}.png`), png(`poster-${ink}`));
+  writeFileSync(phone, png("phone"));
+  writeFileSync(join(masters, "feresa-logo.svg"), `${svg(48, "black")}\n`);
   console.log(`window and tray sizes: ${OS_SIZES.join(", ")}`);
   console.log(`icon.ico sizes: ${ICO_SIZES.join(", ")}`);
 } finally {

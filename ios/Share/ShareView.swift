@@ -27,7 +27,7 @@ struct ShareView: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 10) {
-                Fin().fill(.white).frame(width: 26, height: 26).accessibilityHidden(true)
+                Logo().fill(.white).frame(width: 26, height: 26).accessibilityHidden(true)
                 Text("Feresa").type(20, .semibold).tracking(-0.4)
                 Spacer()
             }

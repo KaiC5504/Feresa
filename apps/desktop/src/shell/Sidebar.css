@@ -77,7 +77,7 @@
   height: 24px;
 }
 
-/* GitHub, Add project folder and Phone as icons, the first centred under the fin; any error goes under them. */
+/* GitHub, Add project folder and Phone as icons, the first centred under the logo; any error goes under them. */
 .sidebar-strip {
   display: flex;
   flex-wrap: wrap;

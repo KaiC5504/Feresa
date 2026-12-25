@@ -133,7 +133,7 @@ struct HomePage: View {
 
     private var header: some View {
         HStack(spacing: 10) {
-            Fin().fill(.white).frame(width: 28, height: 28)
+            Logo().fill(.white).frame(width: 28, height: 28)
             Text("Feresa").type(24, .semibold).tracking(-0.5)
             Spacer()
             Button("Files", systemImage: "folder") { model.path.append(.files) }

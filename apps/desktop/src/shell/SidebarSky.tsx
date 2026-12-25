@@ -15,10 +15,11 @@ const stars = (() => {
 })();
 
 // Across in percent, so the shape spans any sidebar width; down in pixels, so it keeps its height.
+// It begins after the logo, whose gaps would show a star behind it.
 const nodes: [number, number][] = [
-  [7.9, 34], [20.7, 22], [34.3, 40], [45.7, 28], [60.7, 52], [76.4, 30], [90, 46], [82.9, 82], [64.3, 94],
+  [20.7, 22], [34.3, 40], [45.7, 28], [60.7, 52], [76.4, 30], [90, 46], [82.9, 82], [64.3, 94],
 ];
-const links = [[0, 1], [1, 2], [2, 3], [3, 4], [4, 5], [5, 6], [6, 7], [7, 8], [8, 4]].map(
+const links = [[0, 1], [1, 2], [2, 3], [3, 4], [4, 5], [5, 6], [6, 7], [7, 3]].map(
   ([from, to]) => [nodes[from!]!, nodes[to!]!] as const,
 );
 
