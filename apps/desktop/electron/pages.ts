@@ -8,6 +8,7 @@ import { Downloads } from "./downloads";
 import type { DownloadsNative, KeptPage, KeptPages, Matches } from "./kept";
 import type { Life } from "./life";
 import { native } from "./native";
+import { Ads } from "./pages/ads";
 import { Asking } from "./pages/asking";
 import { Boxes } from "./pages/boxes";
 import { Carried, type Kept } from "./pages/carried";
@@ -90,6 +91,7 @@ export class Pages {
   private readonly pages = new Map<string, OpenPage>();
   private readonly byNumber = new Map<number, OpenPage>();
   private readonly searches = new WeakMap<OpenPage, Search>();
+  private readonly ads: Ads;
   private readonly asking: Asking;
   private readonly boxes: Boxes;
   private readonly popups: Popups;
@@ -119,6 +121,7 @@ export class Pages {
     for (const { id, opener } of there) find(id)!.opener = opener === undefined ? undefined : find(opener);
     this.front = from?.front;
     this.asking = new Asking(shell, this.folder, pageOf, toClaude, from?.asking);
+    this.ads = new Ads(this.folder, life);
     this.stores = new Stores(join(this.folder, "local-storage.json"), () => this.pages.values(), life, from?.stored);
     this.carried = new Carried(join(this.folder, "carried"), from?.carried);
     this.boxes = new Boxes(shell, pageOf, this.stores, find, from?.boxes);
@@ -153,6 +156,7 @@ export class Pages {
     this.popups = new Popups(shell, drives, find, from?.popups);
     this.commands = {
       ...this.own,
+      ...this.ads.commands,
       ...this.asking.commands,
       ...this.boxes.commands,
       ...this.downloads.commands,
@@ -232,13 +236,15 @@ export class Pages {
     this.started = true;
     this.asking.guard(pages);
     this.downloads.listen(pages);
+    this.ads.start();
     // Every file a page asks for comes by here before the disk is touched: Windows would send the owner's sign-in to
     // the server of one that is not on this computer.
-    pages.webRequest.onBeforeRequest(({ id, url, method, resourceType, webContentsId }, answer) => {
+    pages.webRequest.onBeforeRequest((request, answer) => {
+      const { id, url, method, resourceType, webContentsId } = request;
       const page = webContentsId === undefined ? undefined : this.byNumber.get(webContentsId);
       const isTop = resourceType === "mainFrame";
       if (isTop || resourceType === "subFrame") page?.trips.went(id, url, method === "POST", !isTop, page.shown);
-      if (!/^file:/i.test(url)) return answer({});
+      if (!/^file:/i.test(url)) return this.ads.judge(request, page, (cancel) => answer({ cancel }));
       if (page === undefined) return answer({ cancel: true });
       page.files.mayRead(url, [...page.servers]).then(
         (may) => answer({ cancel: !may }),
@@ -315,6 +321,7 @@ export class Pages {
     if (kept?.search !== undefined) this.searches.set(page, { ...kept.search, turn: Promise.resolve() });
     this.popups.listen(page);
     this.boxes.listen(page);
+    this.ads.listen(page);
     this.stores.listen(page, kept !== undefined, kept?.stored);
     const arrived = (failed: boolean) => {
       this.asking.end(id);

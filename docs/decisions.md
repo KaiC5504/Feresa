@@ -415,7 +415,7 @@ Attach, Add project folder, the browser's Open file (§19) and Add files in the 
 
 The owner checks dev servers, local pages and some everyday sites without leaving Feresa: "Dev browser, but sometimes because I do uses it for some stuff so need to make sure cookies are saved and imported", and "importantly need to be able to display local HTML file". It does not replace Chrome: no extensions, no password manager, no sync. In the app are browser tabs, Claude's use of them, developer tools and the cookies from Chrome, as below.
 
-**What it is made of**: "A. dont use outsiders stuff. We make ours and only ours because that is the most matches for my whole system." Pages are `<webview>` parts of the interface, on the Chromium that Feresa's window runs on, driven by Feresa itself (`apps/desktop/electron`, `crates/shell/src/browser`), with no ready-made browser tool and no debugging port. A page gets no script bridge and no host objects, so it cannot reach Feresa's commands. Its data is in `browser` in the data folder, apart from the interface's own and shared by every session and project.
+**What it is made of**: "A. dont use outsiders stuff. We make ours and only ours because that is the most matches for my whole system." Pages are `<webview>` parts of the interface, on the Chromium that Feresa's window runs on, driven by Feresa itself (`apps/desktop/electron`, `crates/shell/src/browser`), with no ready-made browser tool and no debugging port. One part is not ours: the engine that reads and matches the rules for ads (below). A page gets no script bridge and no host objects, so it cannot reach Feresa's commands. Its data is in `browser` in the data folder, apart from the interface's own and shared by every session and project.
 
 **The look**, picked from two rounds of samples:
 
@@ -436,6 +436,15 @@ The owner checks dev servers, local pages and some everyday sites without leavin
 - **A page loads when its tab is first shown**, so a restart loads only the one in front. Out of view it goes on with its scripts and sound; after 10 minutes out of view and silent it is put to sleep. A page that dies or hangs offers Reload, which ends its process first, as does Claude's own reload.
 - **Feresa's menus, hints and cards over a page** lie over it, and the page stays live under them, a dialog too. A click in a page closes an open menu.
 - **History** keeps 90 days. Clear empties the history and the list of downloads together; the files and the bookmarks stay. Error pages are not kept.
+
+**Ads** (#207) are blocked on websites by itself, for the owner and for Claude.
+
+- **How**: what an ad needs is not loaded, and its empty space is hidden, in frames too. The address the owner opens is never blocked, only what a page loads.
+- **Left alone**: local files and servers on this PC or in the home network.
+- **The rules** come from EasyList and uBlock Origin's own lists (both GPL-3.0), matched by Brave's engine (`adblock`, MPL-2.0), as our own would be a large rule matcher rebuilt for no gain. Feresa ships a copy of the lists and fetches new ones once a day; what is not a whole list is thrown away and the last good one stays.
+- **Only ads**, not trackers: blocking those breaks more pages.
+- **The switch**: "Block ads" with On and Off at the top of the card behind the icon at the start of the address. It holds for the whole site (`a.com` and `www.a.com`), is remembered, and reloads the page.
+- **Not YouTube's ads in videos** ("I have youtube premium so ignore youtube"): those need scripts run inside the page, and Feresa runs none there that came from the network. A site that refuses visitors with an ad blocker needs the switch for the same reason.
 
 **Claude at work in a page**: "Small live preview, best, so I know claude is working and I can view in full screen". Picked from samples: the preview card of §9, a card in the page's top right corner, and Claude's orange pointer in the page. Where the browser shows Claude at work, "✦ should display real claude logo".
 

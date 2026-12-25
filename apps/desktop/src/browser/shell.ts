@@ -127,6 +127,10 @@ export interface BrowserShell {
   answer(ask: number, allow: boolean): Promise<void>;
   permissions(site: string): Promise<{ permission: SitePermission; allowed: boolean }[]>;
   setPermission(site: string, permission: SitePermission, allowed: boolean | null): Promise<void>;
+  /** Null for the owner's own pages, where ads are never blocked. */
+  blocksAds(site: string): Promise<boolean | null>;
+  /** For what its pages load from then on. */
+  setBlocksAds(site: string, on: boolean): Promise<void>;
   /** The running and unfinished ones, also from before a restart. Does not start the browser. */
   downloads(): Promise<Download[]>;
   downloadAct(id: string, action: "pause" | "resume" | "cancel" | "open" | "show"): Promise<void>;

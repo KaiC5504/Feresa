@@ -176,6 +176,11 @@ export function createBrowsing(
     permissions: (site: string) => shell.permissions(site),
     setPermission: (site: string, permission: SitePermission, allowed: boolean | null) =>
       shell.setPermission(site, permission, allowed),
+    blocksAds: (site: string) => shell.blocksAds(site),
+    async setBlocksAds(page: string, site: string, on: boolean) {
+      await shell.setBlocksAds(site, on);
+      await shell.act(page, "reload");
+    },
   };
 }
 

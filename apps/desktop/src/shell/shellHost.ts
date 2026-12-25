@@ -52,6 +52,8 @@ export function createShellBrowser(bridge: Bridge): BrowserShell {
     answer: (ask, allow) => command("browser_answer", { ask, allow }),
     permissions: (site) => command("browser_permissions", { site }),
     setPermission: (site, permission, allowed) => command("browser_set_permission", { site, permission, allowed }),
+    blocksAds: (site) => command("browser_blocks_ads", { site }),
+    setBlocksAds: (site, on) => command("browser_set_blocks_ads", { site, on }),
     downloads: () => command("browser_downloads"),
     downloadAct: (id, action) => command("browser_download_act", { id, action }),
     forgetDownloads: () => command("browser_forget_downloads"),

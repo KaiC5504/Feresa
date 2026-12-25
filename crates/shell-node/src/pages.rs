@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use feresa_shell::browser::address;
+use feresa_shell::browser::ads::Ads;
 use feresa_shell::browser::asks::{self, Asks, Kept, Permission, Waits, Wish};
 use feresa_shell::browser::changes::{self, Files};
 use feresa_shell::browser::keys;
@@ -307,6 +308,61 @@ impl SitePermissions {
         let site = asks::web_site(&site).map_err(refused)?;
         let kept = self.decided.set(&site, read(permission)?, allowed);
         kept.map_err(|_| refused("The choice could not be kept."))
+    }
+}
+
+/// What of a site is an ad.
+#[napi]
+pub struct AdBlock {
+    ads: Arc<Ads>,
+}
+
+#[napi]
+impl AdBlock {
+    #[napi(constructor)]
+    pub fn new(folder: String) -> Self {
+        let ads = Arc::new(Ads::new(Path::new(&folder)));
+        Self { ads }
+    }
+
+    #[napi]
+    pub async fn load(&self) -> Result<()> {
+        let ads = self.ads.clone();
+        aside(move || ads.load()).await
+    }
+
+    #[napi]
+    pub fn due(&self) -> Result<Value> {
+        let due = self.ads.due().into_iter();
+        value(due.map(|list| (list.name, list.url)).collect::<Vec<_>>())
+    }
+
+    #[napi]
+    pub async fn keep(&self, name: String, text: String) -> Result<bool> {
+        let ads = self.ads.clone();
+        let kept = aside(move || ads.keep(&name, &text)).await?;
+        kept.map_err(|err| refused(err.to_string()))
+    }
+
+    #[napi]
+    pub fn is_on(&self, page: String) -> Option<bool> {
+        self.ads.is_on(&page)
+    }
+
+    #[napi]
+    pub fn set(&self, page: String, on: bool) -> Result<()> {
+        let kept = self.ads.set(&page, on);
+        kept.map_err(|_| refused("The choice could not be kept."))
+    }
+
+    #[napi]
+    pub fn blocks(&self, address: String, page: String, from: String, kind: String) -> bool {
+        self.ads.blocks(&address, &page, &from, &kind)
+    }
+
+    #[napi]
+    pub fn style(&self, address: String, page: String) -> Option<String> {
+        self.ads.style(&address, &page)
     }
 }
 

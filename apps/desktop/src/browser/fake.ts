@@ -1,4 +1,5 @@
 import type { BrowserShell, Copied, Download, OpenedPage, PageAsk, PageKey, PageState, ToolEvent } from "./shell";
+import { isLocal } from "./site";
 
 export type FakeBrowser = BrowserShell & {
   /** Each call's method and arguments. */
@@ -67,6 +68,7 @@ export function createFakeBrowser(files: Record<string, string> = {}): FakeBrows
   const answers: FakeBrowser["answers"] = {};
 
   const open = new Set<string>();
+  const showsAds = new Set<string>();
   const unfinished = new Map<string, Download>();
 
   /** The shell's events come after the call that caused them, never during it. */
@@ -150,6 +152,15 @@ export function createFakeBrowser(files: Record<string, string> = {}): FakeBrows
     },
     async setPermission(...args) {
       calls.push(["setPermission", ...args]);
+    },
+    async blocksAds(...args) {
+      calls.push(["blocksAds", ...args]);
+      return isLocal(args[0]) ? null : !showsAds.has(args[0]);
+    },
+    async setBlocksAds(...args) {
+      calls.push(["setBlocksAds", ...args]);
+      if (args[1]) showsAds.delete(args[0]);
+      else showsAds.add(args[0]);
     },
     async downloads() {
       calls.push(["downloads"]);

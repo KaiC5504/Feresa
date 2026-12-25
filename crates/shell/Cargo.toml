@@ -5,9 +5,11 @@ edition.workspace = true
 publish = false
 
 [dependencies]
+adblock = { version = "0.14", default-features = false, features = ["embedded-domain-resolver", "full-regex-handling"] }
 base64.workspace = true
 feresa-helper-protocol.workspace = true
 feresa-protocol.workspace = true
+flate2 = "1"
 psl = "2"
 rustls.workspace = true
 serde.workspace = true
