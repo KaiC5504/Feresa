@@ -3,7 +3,7 @@ mod changes;
 mod core;
 mod devices;
 mod drafts;
-mod files;
+pub(crate) mod files;
 mod folders;
 mod fork;
 mod github;

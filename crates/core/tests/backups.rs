@@ -148,6 +148,42 @@ async fn an_unchanged_database_is_not_backed_up_again() {
 }
 
 #[tokio::test]
+async fn two_backups_asked_for_at_once_make_one() {
+    let data = feresa_testing::tempdir().unwrap();
+    let backups = feresa_testing::tempdir().unwrap();
+    let store = Store::open(
+        &data.path().join("feresa.db"),
+        Some(backups.path().to_path_buf()),
+    )
+    .unwrap();
+    store
+        .call(|db| Ok(db.execute("INSERT INTO prefs (key, json) VALUES ('k', '1')", [])?))
+        .await
+        .unwrap();
+    let made = tokio::join!(store.back_up(), store.back_up());
+    assert!(
+        matches!(made, (Some(_), None) | (None, Some(_))),
+        "{made:?}"
+    );
+    assert_eq!(backup::list(backups.path()).unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn a_start_with_nothing_to_migrate_backs_up_once_it_serves() {
+    let data = feresa_testing::tempdir().unwrap();
+    let backups = feresa_testing::tempdir().unwrap();
+    drop(Store::open(&data.path().join("feresa.db"), None).unwrap());
+    let mut config = CoreConfig::new(data.path().to_path_buf(), true);
+    config.backup_dir = Some(backups.path().to_path_buf());
+    let running = start(config, base_router()).await.unwrap();
+    feresa_testing::until("the backup of the start", || {
+        !backup::list(backups.path()).unwrap().is_empty()
+    })
+    .await;
+    running.stop(Stop::Quit).await;
+}
+
+#[tokio::test]
 async fn a_first_run_starts_empty_and_a_clean_stop_backs_up_what_changed() {
     let data = feresa_testing::tempdir().unwrap();
     let backups = feresa_testing::tempdir().unwrap();

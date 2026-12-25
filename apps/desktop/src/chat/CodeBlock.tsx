@@ -1,5 +1,5 @@
 import type { HLJSApi, LanguageFn } from "highlight.js";
-import { createEffect, createSignal, on, onCleanup, Show } from "solid-js";
+import { createEffect, createRenderEffect, createSignal, on, onCleanup, Show } from "solid-js";
 import "./CodeBlock.css";
 
 type Loader = () => Promise<{ default: LanguageFn }>;
@@ -139,6 +139,18 @@ export function finishCodeBlocks(root: HTMLElement) {
   }
 }
 
+/** Code that is still coming in: what is added goes after the text there is, which the browser need not lay out again. */
+function PlainCode(props: { code: string }) {
+  const text = document.createTextNode("");
+  createRenderEffect((shown: string) => {
+    const { code } = props;
+    if (code.startsWith(shown)) text.appendData(code.slice(shown.length));
+    else text.data = code;
+    return code;
+  }, "");
+  return <code>{text}</code>;
+}
+
 export function CodeBlock(props: { code: string; lang?: string; closed: boolean }) {
   const [html, setHtml] = createSignal<string>();
   let button!: HTMLButtonElement;
@@ -167,7 +179,7 @@ export function CodeBlock(props: { code: string; lang?: string; closed: boolean 
         </button>
       </div>
       <pre class="code-pre">
-        <Show when={html()} fallback={<code>{props.code}</code>}>
+        <Show when={html()} fallback={<PlainCode code={props.code} />}>
           {(out) => <code class="hljs" innerHTML={out()} />}
         </Show>
       </pre>

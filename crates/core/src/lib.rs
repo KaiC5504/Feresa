@@ -83,6 +83,7 @@ use crate::claude_update::{ClaudeReleases, ClaudeUpdates};
 use crate::devices::Devices;
 use crate::events::{EventBus, Outbox};
 use crate::github::{GhRunner, SystemGh};
+use crate::handlers::files::FilesListed;
 use crate::instance::InstanceFile;
 pub use crate::instance::InstanceLock;
 use crate::issue_writer::{IssueWriter, NoIssueWriter};
@@ -320,6 +321,7 @@ pub struct Core {
     pub(crate) programs: programs::Programs,
     pub(crate) work_throughs: WorkThroughs,
     pub(crate) once: Once,
+    pub(crate) files_listed: FilesListed,
     /// Woken by `core.shutdown`; whoever runs the core stops it with `Stop::Quit`.
     pub shutdown: Notify,
     /// Woken by `core.handover`; whoever runs the core stops it with `Stop::Handover`.
@@ -650,7 +652,7 @@ pub async fn start(mut config: CoreConfig, router: Router) -> Result<RunningCore
     };
     let in_update = waited.is_some();
     let (lock, store, restored) =
-        tokio::task::spawn_blocking(move || open_data_dir(&data_dir, backup_dir, taken, in_update))
+        tokio::task::spawn_blocking(move || open_data_dir(&data_dir, backup_dir, taken))
             .await
             .context("opening the data folder failed")??;
     store.take_turn(&config.data_dir.join(DB_FILE)).await?;
@@ -729,6 +731,7 @@ pub async fn start(mut config: CoreConfig, router: Router) -> Result<RunningCore
         programs: programs::Programs::default(),
         work_throughs: WorkThroughs::default(),
         once: Once::default(),
+        files_listed: FilesListed::default(),
         shutdown: Notify::new(),
         handover: Notify::new(),
         handing_over: AtomicBool::new(false),
@@ -774,7 +777,7 @@ pub async fn start(mut config: CoreConfig, router: Router) -> Result<RunningCore
         .config
         .backup_dir
         .is_some()
-        .then(|| tokio::spawn(keep_backing_up(core.clone())));
+        .then(|| tokio::spawn(keep_backing_up(core.clone(), in_update)));
     let leftovers = tokio::spawn(leftovers::keep_sweeping(core.clone()));
     let build_files = tokio::spawn(build_files::keep_small(core.clone()));
     let run_files = tokio::spawn(runs::keep_small(core.clone()));
@@ -814,7 +817,11 @@ pub async fn start(mut config: CoreConfig, router: Router) -> Result<RunningCore
     })
 }
 
-async fn keep_backing_up(core: Arc<Core>) {
+/// In an update the core before has made a backup just now.
+async fn keep_backing_up(core: Arc<Core>, in_update: bool) {
+    if !in_update {
+        core.store.back_up().await;
+    }
     let mut every = tokio::time::interval_at(Instant::now() + BACKUP_EVERY, BACKUP_EVERY);
     every.set_missed_tick_behavior(MissedTickBehavior::Delay);
     loop {
@@ -829,7 +836,6 @@ fn open_data_dir(
     data_dir: &Path,
     backup_dir: Option<PathBuf>,
     taken: Option<InstanceLock>,
-    in_update: bool,
 ) -> Result<(InstanceLock, Store, Option<Restored>), StartError> {
     let lock = match taken {
         Some(lock) => lock,
@@ -840,7 +846,7 @@ fn open_data_dir(
         Some(dir) => restore_if_missing(&db_path, dir),
         None => None,
     };
-    let store = Store::open_as(&db_path, backup_dir, in_update)?;
+    let store = Store::open(&db_path, backup_dir)?;
     issue_writer::delete_left_files(data_dir);
     Ok((lock, store, restored))
 }

@@ -32,31 +32,43 @@ use crate::backup;
 /// The SQLite database, `feresa.db` in the data folder.
 pub struct Store {
     db: Arc<Mutex<Connection>>,
-    backups: Option<Backups>,
+    backups: Option<Arc<Backups>>,
 }
 
 struct Backups {
+    db_path: PathBuf,
     dir: PathBuf,
+    /// Held while a snapshot is made, so that no two are at once.
+    making: Mutex<()>,
     /// The connection's change count at the last snapshot, or `UNSAVED`.
-    saved_at: Arc<AtomicU64>,
+    saved_at: AtomicU64,
 }
 
 const UNSAVED: u64 = u64::MAX;
 
+impl Backups {
+    /// `None` when nothing changed since the last snapshot.
+    fn make(&self, db: &Mutex<Connection>) -> anyhow::Result<Option<PathBuf>> {
+        let _making = self.making.lock().unwrap_or_else(PoisonError::into_inner);
+        // Counted before the copy: what changes meanwhile may not be in it.
+        let changes = db
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .total_changes();
+        if self.saved_at.load(Ordering::Relaxed) == changes {
+            return Ok(None);
+        }
+        let path = backup::snapshot_file(&self.db_path, &self.dir)?;
+        self.saved_at.store(changes, Ordering::Relaxed);
+        Ok(Some(path))
+    }
+}
+
 impl Store {
     /// With a backup folder, a database that already existed is snapshotted before any
-    /// migration touches it, so a migration can always be undone.
+    /// migration touches it, so a migration can always be undone. With nothing to migrate the
+    /// first `back_up` makes the snapshot, and nobody waits for it.
     pub fn open(db_path: &Path, backup_dir: Option<PathBuf>) -> anyhow::Result<Store> {
-        Store::open_as(db_path, backup_dir, false)
-    }
-
-    /// `open` for a core that takes over in an update, which has made a backup just before: one
-    /// more is made only when there is something to migrate.
-    pub(crate) fn open_as(
-        db_path: &Path,
-        backup_dir: Option<PathBuf>,
-        in_update: bool,
-    ) -> anyhow::Result<Store> {
         let existed = db_path.exists();
         let mut db =
             Connection::open(db_path).with_context(|| format!("opening {}", db_path.display()))?;
@@ -68,7 +80,7 @@ impl Store {
         );
         db.pragma_update(None, "foreign_keys", true)?;
         let backed_up = match &backup_dir {
-            Some(dir) if existed && !(in_update && migrations::is_current(&db)?) => {
+            Some(dir) if existed && !migrations::is_current(&db)? => {
                 match backup::snapshot(&db, dir) {
                     Ok(path) => {
                         tracing::info!(path = %path.display(), "backed up the database");
@@ -87,13 +99,13 @@ impl Store {
         turn::create_table(&db)?;
         // A new database holds nothing worth a copy yet.
         let saved = !existed || (backed_up && migrated == 0);
-        let backups = backup_dir.map(|dir| Backups {
-            dir,
-            saved_at: Arc::new(AtomicU64::new(if saved {
-                db.total_changes()
-            } else {
-                UNSAVED
-            })),
+        let backups = backup_dir.map(|dir| {
+            Arc::new(Backups {
+                db_path: db_path.to_owned(),
+                dir,
+                making: Mutex::default(),
+                saved_at: AtomicU64::new(if saved { db.total_changes() } else { UNSAVED }),
+            })
         });
         Ok(Store {
             db: Arc::new(Mutex::new(db)),
@@ -102,23 +114,16 @@ impl Store {
     }
 
     /// Snapshots the database into the backup folder unless nothing changed since the last
-    /// snapshot. Returns the snapshot made; a backup that fails is logged, never passed on, so
-    /// the core carries on without it.
+    /// snapshot. It reads through a connection of its own, so everything else goes on meanwhile.
+    /// Returns the snapshot made; a backup that fails is logged, never passed on, so the core
+    /// carries on without it.
     pub async fn back_up(&self) -> Option<PathBuf> {
         let backups = self.backups.as_ref()?;
-        let dir = backups.dir.clone();
-        let saved_at = backups.saved_at.clone();
-        let made = self
-            .call(move |db| {
-                let changes = db.total_changes();
-                if saved_at.load(Ordering::Relaxed) == changes {
-                    return Ok(None);
-                }
-                let path = backup::snapshot(db, &dir)?;
-                saved_at.store(changes, Ordering::Relaxed);
-                Ok(Some(path))
-            })
-            .await;
+        let (backups, db) = (backups.clone(), self.db.clone());
+        let made = tokio::task::spawn_blocking(move || backups.make(&db))
+            .await
+            .context("the backup task failed")
+            .flatten();
         match made {
             Ok(Some(path)) => {
                 tracing::info!(path = %path.display(), "backed up the database");
