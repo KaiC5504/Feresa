@@ -280,11 +280,12 @@ export function NewIssue(props: { store: GithubStore; project: Project; onBack()
                 {writing() ? "Stop" : "Write"}
               </button>
             </div>
-            <p class="gh-ask-hint" aria-live="polite">
-              <ClaudeMark size={16} />
-              {writing()
-                ? "Claude is writing the issue…"
-                : "Claude reads the project if it needs to. Nothing is posted until you press Create issue."}
+            {/* Always there, as a screen reader announces only what changes inside it. */}
+            <p class="gh-ask-status" aria-live="polite">
+              <Show when={writing()}>
+                <ClaudeMark size={16} />
+                Claude is writing the issue…
+              </Show>
             </p>
           </div>
           <div class="gh-or">or write it yourself</div>
