@@ -8,8 +8,8 @@
 //! started. The turn ends at `N` once the answer has come. The command goes through the hooks the
 //! host registered in `initialize`: a refusal is its failed result, and text a hook adds shows in
 //! the answer as `told: <text>`. `compact slowly` compacts the conversation, which takes 40
-//! intervals, or N with `compact slowly N`. `draft an issue` calls `draft_issue` on the `feresa`
-//! server of `--mcp-config`, as Claude Code would, and shows the call and its answer;
+//! intervals, or N with `compact slowly N`; `compact until <file>` takes until the file is there.
+//! `draft an issue` calls `draft_issue` on the `feresa` server of `--mcp-config`, as Claude Code would, and shows the call and its answer;
 //! `propose a batch` calls `propose_issue_batch` there with issues 1 and 2, and
 //! `move to <device> [wait|stop]` calls `move_session` there, `finish the session` calls
 //! `finish_session`, and `ask to delete <folder>` calls `ask_to_delete`. Lines `use <tool> <JSON arguments>` at the start
@@ -406,6 +406,12 @@ fn tool_use(text: &str) -> Option<(String, Value, String)> {
     Some((tool.into(), arguments, rest.trim().into()))
 }
 
+/// The file `compact until <file>` waits for.
+fn compact_until(text: &str) -> Option<PathBuf> {
+    let file = text.trim().strip_prefix("compact until ")?;
+    Some(file.trim().into())
+}
+
 /// How many intervals `compact slowly` takes.
 fn compaction(text: &str) -> Option<u32> {
     let text = text.trim().to_ascii_lowercase();
@@ -503,8 +509,7 @@ struct Fake {
     task_after: Duration,
     resume_turn: bool,
     count: Option<Count>,
-    /// A compaction under way, and when it ends.
-    compact: Option<(Turn, Instant)>,
+    compact: Option<Compaction>,
     long: Option<Long>,
     asking: Option<Asking>,
     starting: Option<Starting>,
@@ -535,6 +540,13 @@ struct Task {
     /// Otherwise a command.
     agent: bool,
     description: &'static str,
+}
+
+/// A compaction under way. Past `ends` it still waits for the file `until`.
+struct Compaction {
+    turn: Turn,
+    ends: Instant,
+    until: Option<PathBuf>,
 }
 
 /// A command the turn waits on.
@@ -664,7 +676,7 @@ impl Fake {
             .filter(|c| c.next <= c.to)
             .map(|c| c.next_at);
         let task = self.tasks.iter().map(|task| task.ends).min();
-        let compact = self.compact.as_ref().map(|(_, ends)| *ends);
+        let compact = self.compact.as_ref().map(|compact| compact.ends);
         let hook = self.count.as_ref().and_then(|c| c.ask.until());
         let long = self.long.as_ref().map(|long| long.ends);
         let times = tick
@@ -888,14 +900,20 @@ impl Fake {
             self.end_turn(&turn, &last, false);
             return;
         }
-        if let Some(ticks) = compaction(&message.text) {
+        let until = compact_until(&message.text);
+        let ticks = until.as_ref().map(|_| 0);
+        if let Some(ticks) = ticks.or_else(|| compaction(&message.text)) {
             emit(&json!({
                 "type": "system",
                 "subtype": "status",
                 "status": "compacting",
                 "session_id": self.session,
             }));
-            self.compact = Some((turn, Instant::now() + self.interval * ticks));
+            self.compact = Some(Compaction {
+                turn,
+                ends: Instant::now() + self.interval * ticks,
+                until,
+            });
             return;
         }
         if let Some(input) = move_to(&message.text) {
@@ -1107,9 +1125,12 @@ impl Fake {
             self.command_result(&long.tool_use_id, Ok("Built."));
             self.read_on(long.turn);
         }
-        if self.compact.as_ref().is_some_and(|(_, ends)| *ends <= now)
-            && let Some((turn, _)) = self.compact.take()
+        if let Some(compact) = self.compact.as_mut().filter(|it| it.ends <= now)
+            && compact.until.as_ref().is_some_and(|file| !file.exists())
         {
+            compact.ends = now + LOOK_AGAIN;
+        }
+        if let Some(Compaction { turn, .. }) = self.compact.take_if(|it| it.ends <= now) {
             emit(&json!({
                 "type": "system",
                 "subtype": "compact_boundary",

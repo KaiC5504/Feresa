@@ -250,7 +250,13 @@ impl Client {
 
     /// The devices once `wanted` is true of them, hearing of each change by its event.
     pub async fn until(&mut self, wanted: impl Fn(&Devices) -> bool) -> Devices {
-        let devices = self.devices().await;
+        let before = self.heard.len();
+        let mut devices = self.devices().await;
+        // The core can tell of a change ahead of an answer it made without it.
+        let mut meanwhile = self.heard[before..].iter().rev();
+        if let Some((_, data)) = meanwhile.find(|(name, _)| name == OnDevicesChanged::NAME) {
+            devices = serde_json::from_value(data.clone()).unwrap();
+        }
         if wanted(&devices) {
             return devices;
         }

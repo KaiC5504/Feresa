@@ -71,6 +71,7 @@ pub struct Phone {
     saver: Option<JoinHandle<()>>,
     /// Held while files are to go on moving with the app off the screen.
     moving: Mutex<Option<Need>>,
+    goodbye: Duration,
 }
 
 /// How tests stand in for the world around the phone.
@@ -81,6 +82,8 @@ pub struct Surroundings {
     pub clock: Clock,
     /// While set, a PC next to the phone counts as reached over the internet.
     pub far: watch::Receiver<bool>,
+    /// How long unpairing tries to tell the PC.
+    pub goodbye: Duration,
 }
 
 #[uniffi::export]
@@ -99,6 +102,7 @@ impl Phone {
             local: false,
             clock: Arc::new(SystemTime::now),
             far: watch::channel(false).1,
+            goodbye: GOODBYE,
         };
         let phone = || Self::within(surroundings, dir, key, push_key, app, listener);
         safely(phone).unwrap_or_else(|| Err(broken()))
@@ -477,7 +481,7 @@ impl Phone {
     /// Tells the PC if it can be reached within 3 seconds, then forgets everything. `false` when
     /// the PC does not know, and so keeps this phone on its list.
     pub async fn unpair(&self) -> bool {
-        let shared = self.shared.clone();
+        let (shared, goodbye_within) = (self.shared.clone(), self.goodbye);
         self.run(async move {
             let mut told = true;
             let (epoch, paired) = {
@@ -504,7 +508,7 @@ impl Phone {
                         told = goodbye => told,
                     }
                 };
-                told = timeout(GOODBYE, either).await.unwrap_or(false);
+                told = timeout(goodbye_within, either).await.unwrap_or(false);
             }
             shared.forget(epoch);
             told
@@ -593,6 +597,7 @@ impl Phone {
             runtime: Some(runtime),
             saver: Some(saver),
             moving: Mutex::default(),
+            goodbye: surroundings.goodbye,
         }))
     }
 

@@ -1,16 +1,22 @@
 //! What still runs in a session as it is asked to move.
 
+use std::path::PathBuf;
+
 use feresa_protocol::*;
 
 use crate::lab::*;
 use crate::pair::Device;
 
-/// A turn of twenty seconds that asks nothing.
-const A_WHILE: &str = "compact slowly 80";
-/// One that only a stop ends in time.
+/// A turn that asks nothing, and that only a stop ends in time.
 const FOR_LONG: &str = "compact slowly 4000";
 /// A turn that soon asks to run a command, and waits for the answer.
 pub const ASKS: &str = "count to 500 slowly";
+
+/// A turn that asks nothing, and the file that ends it once written.
+fn held(lab: &Lab) -> (String, PathBuf) {
+    let end = lab.root.join("end");
+    (format!("compact until {}", end.display()), end)
+}
 
 pub async fn until_status(device: &Device, chat: &ThreadId, wanted: ThreadStatus) {
     stored_until(device, chat, &format!("never {wanted:?}"), |status, _| {
@@ -59,7 +65,8 @@ async fn other_chats_wait_or_stop() {
         let other = lab.new_chat().await;
         ask(&mut lab.pc, &other, "hello").await;
         let waits = running == MoveRunning::Wait;
-        send(&mut lab.pc, &other, if waits { A_WHILE } else { FOR_LONG }).await;
+        let (turn, end) = held(&lab);
+        send(&mut lab.pc, &other, &turn).await;
         until_status(&lab.pc, &other, ThreadStatus::Running).await;
 
         let mut way = lab.there();
@@ -77,6 +84,9 @@ async fn other_chats_wait_or_stop() {
         params.running = Some(running);
         let begun = way.start(params).await.unwrap();
         assert_eq!(begun.phase == MovePhase::Waiting, waits, "{begun:?}");
+        if waits {
+            std::fs::write(end, "").unwrap();
+        }
         way.until(MovePhase::Done).await;
         let items = stored_until(&lab.laptop, &other, "it never rested", |status, _| {
             status == ThreadStatus::Idle
@@ -153,7 +163,8 @@ async fn another_sessions_turn_in_the_folder_can_only_wait() {
     ask(&mut lab.pc, &other, "hello").await;
     send(&mut lab.pc, &chat, ASKS).await;
     until_status(&lab.pc, &chat, ThreadStatus::NeedsApproval).await;
-    send(&mut lab.pc, &other, A_WHILE).await;
+    let (turn, end) = held(&lab);
+    send(&mut lab.pc, &other, &turn).await;
     until_status(&lab.pc, &other, ThreadStatus::Running).await;
 
     let mut way = lab.there();
@@ -175,6 +186,7 @@ async fn another_sessions_turn_in_the_folder_can_only_wait() {
     params.running = Some(MoveRunning::Stop);
     let begun = way.start(params).await.unwrap();
     assert_eq!(begun.phase, MovePhase::Waiting);
+    std::fs::write(end, "").unwrap();
     way.until(MovePhase::Done).await;
     let (status, items) = stored(&lab.pc, &other).await;
     assert_eq!(status, ThreadStatus::Idle);
@@ -188,7 +200,8 @@ async fn an_owner_message_cancels_a_waiting_move() {
     ask(&mut lab.pc, &chat, "hello").await;
     let other = lab.new_chat().await;
     ask(&mut lab.pc, &other, "hello").await;
-    send(&mut lab.pc, &other, A_WHILE).await;
+    let (turn, end) = held(&lab);
+    send(&mut lab.pc, &other, &turn).await;
     until_status(&lab.pc, &other, ThreadStatus::Running).await;
     let mut way = lab.there();
     let mut params = way.params();
@@ -199,6 +212,7 @@ async fn an_owner_message_cancels_a_waiting_move() {
     let sent = send(&mut lab.pc, &chat, "wait, one more").await;
     let mut way = lab.there();
     way.until(MovePhase::Cancelled).await;
+    std::fs::write(end, "").unwrap();
     until_answered(&lab.pc, &chat, &sent).await;
     until_status(&lab.pc, &other, ThreadStatus::Idle).await;
     feresa_testing::pause(
@@ -222,7 +236,7 @@ async fn a_waiting_move_can_be_cancelled_and_only_then() {
     let none = lab.pc.client.call::<SessionMoveCancel>(cancel()).await;
     assert_eq!(none.unwrap_err().code, ErrorCode::Conflict);
     ask(&mut lab.pc, &chat, "hello").await;
-    send(&mut lab.pc, &chat, A_WHILE).await;
+    send(&mut lab.pc, &chat, FOR_LONG).await;
     until_status(&lab.pc, &chat, ThreadStatus::Running).await;
     let mut way = lab.there();
     let mut params = way.params();
@@ -248,7 +262,8 @@ async fn a_second_move_answers_conflict() {
     let mut lab = Lab::new(WORKTREE).await;
     let chat = lab.thread.clone();
     ask(&mut lab.pc, &chat, "hello").await;
-    send(&mut lab.pc, &chat, A_WHILE).await;
+    let (turn, end) = held(&lab);
+    send(&mut lab.pc, &chat, &turn).await;
     until_status(&lab.pc, &chat, ThreadStatus::Running).await;
     let mut way = lab.there();
     let mut params = way.params();
@@ -256,6 +271,7 @@ async fn a_second_move_answers_conflict() {
     way.start(params.clone()).await.unwrap();
     let second = way.start(params.clone()).await.unwrap_err();
     assert_eq!(second.code, ErrorCode::Conflict);
+    std::fs::write(end, "").unwrap();
     way.until(MovePhase::Done).await;
     let third = way.start(params).await.unwrap_err();
     assert_eq!(third.code, ErrorCode::Conflict);
@@ -266,7 +282,8 @@ async fn a_waiting_move_starts_only_after_the_messages_the_agent_already_has() {
     let mut lab = Lab::new(WORKTREE).await;
     let chat = lab.thread.clone();
     ask(&mut lab.pc, &chat, "hello").await;
-    send(&mut lab.pc, &chat, A_WHILE).await;
+    let (turn, end) = held(&lab);
+    send(&mut lab.pc, &chat, &turn).await;
     until_status(&lab.pc, &chat, ThreadStatus::Running).await;
     send(&mut lab.pc, &chat, "one?").await;
     let mut way = lab.there();
@@ -275,9 +292,10 @@ async fn a_waiting_move_starts_only_after_the_messages_the_agent_already_has() {
     params.thread_id = Some(chat.clone());
     let begun = way.start(params).await.unwrap();
     assert_eq!(begun.phase, MovePhase::Waiting);
+    std::fs::write(end, "").unwrap();
     way.until(MovePhase::Done).await;
     let told = lab.told(&lab.pc, &chat).await;
-    assert_eq!(told, ["hello", A_WHILE, "one?"]);
+    assert_eq!(told, ["hello", turn.as_str(), "one?"]);
     let (_, items) = stored(&lab.pc, &chat).await;
     let last = items
         .iter()
