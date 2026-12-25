@@ -3,7 +3,7 @@ import { createRequire } from "node:module";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { app, ipcMain, protocol } from "electron";
-import type { Code, Kept, Running, Starter } from "./kept";
+import type { Code, Kept, Old, Running, Starter } from "./kept";
 
 // Starts the window's program, and puts the one an update brings in its place while the window goes on. An update that
 // changes this file replaces the window.
@@ -37,7 +37,17 @@ function load(folder: string): Loaded {
     for (const part of PARTS) copyFileSync(join(folder, part), join(from, part));
   }
   loaded.add(file(from));
-  return { ...(createRequire(__filename)(join(from, PARTS[0]!)) as Code), folder: from };
+  const require = createRequire(__filename);
+  try {
+    return { ...(require(join(from, PARTS[0]!)) as Code), folder: from };
+  } catch (error) {
+    // Its native module may have come first, with threads of its own.
+    (require.cache[join(from, PARTS[1]!)]?.exports as Old["native"] | undefined)?.close();
+    throw error;
+  } finally {
+    // They would stay there after the program's end, with all that it holds.
+    for (const part of PARTS) delete require.cache[join(from, part)];
+  }
 }
 
 function isSame(one: string, other: string) {

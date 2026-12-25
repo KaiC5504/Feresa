@@ -23,6 +23,8 @@ fn cargo(folder: &Path, args: &[&str]) -> Child {
     let mut command = Command::new("cargo");
     command.args(args).arg("--offline").current_dir(folder);
     command.env("CARGO_TERM_COLOR", "never");
+    // It is off in a command that Feresa runs on another device, and the tests count its folders.
+    command.env("CARGO_INCREMENTAL", "1");
     start(command.env_remove("CARGO_TARGET_DIR"))
 }
 
