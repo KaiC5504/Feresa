@@ -277,3 +277,16 @@ pub(super) async fn serve(core: &Arc<Core>, mut stream: Stream, set_up: bool) {
         () = core.devices.closing() => {}
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use ring::signature::{Ed25519KeyPair, KeyPair};
+
+    #[test]
+    fn a_device_proves_the_id_it_is_paired_under() {
+        let seed = [7; 32];
+        let paired_as = iroh::SecretKey::from_bytes(&seed).public();
+        let proves = Ed25519KeyPair::from_seed_unchecked(&seed).unwrap();
+        assert_eq!(proves.public_key().as_ref(), paired_as.as_bytes());
+    }
+}
