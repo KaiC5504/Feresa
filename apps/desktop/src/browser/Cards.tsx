@@ -138,7 +138,7 @@ export function Cards(props: { page: string; browsing: Browsing; claude: ClaudeP
         <ReloadCard hold={hold} onReload={() => void props.attempt?.("The page was not reloaded.", props.homecoming!.reload)} />
       </Show>
       <Show when={!covered() && props.claude.workIn(props.page)}>
-        {(work) => <WorkCard label="Claude on this page" work={work()} hold={hold} claude={props.claude} />}
+        {(work) => <WorkCard label="Claude on this page" work={work()} hold={hold} claude={props.claude} browsing={props.browsing} />}
       </Show>
       <Show when={!covered() && props.browsing.tools.of(props.page).picking()}>
         <PickCard hold={hold} onStop={() => props.browsing.tools.stopPicking(props.page)} />
@@ -201,6 +201,9 @@ function IconButton(props: { icon: IconName; label: string; keys?: string; onCli
   );
 }
 
+type CardOf = Pick<Browsing, "claudeCard">;
+
+/** Goes while it is shortened, with a `WorkLogo` in its place. */
 export function WorkCard(props: {
   label: string;
   work: ClaudeWork;
@@ -208,33 +211,69 @@ export function WorkCard(props: {
   command?: boolean;
   hold: Hold;
   claude: Pick<ClaudeWorks, "takeOver" | "giveBack" | "stop">;
+  browsing: CardOf;
 }) {
   return (
-    <div ref={(card) => props.hold(card)} class="popover page-note" role="group" aria-label={props.label}>
-      <ClaudeMark size={16} />
-      <span class="page-note-what" title={props.work.what}>
-        {props.work.what}
-      </span>
-      <Show when={!props.command}>
-        <Show
-          when={props.work.taken}
-          fallback={
-            <Button size="sm" onClick={() => props.claude.takeOver(props.work.place)}>
-              Take over
+    <Show when={!props.browsing.claudeCard.short()}>
+      <div
+        ref={(card) => props.hold(card)}
+        class="popover page-note"
+        role="group"
+        aria-label={props.label}
+        // The keyboard stays with the simulator or the screen.
+        onMouseDown={(event) => event.preventDefault()}
+      >
+        <ClaudeMark size={16} />
+        <span class="page-note-what" title={props.work.what}>
+          {props.work.what}
+        </span>
+        <Show when={!props.command}>
+          <Show
+            when={props.work.taken}
+            fallback={
+              <Button size="sm" onClick={() => props.claude.takeOver(props.work.place)}>
+                Take over
+              </Button>
+            }
+          >
+            <Button size="sm" kind="primary" onClick={() => props.claude.giveBack(props.work.place)}>
+              Give back
             </Button>
-          }
-        >
-          <Button size="sm" kind="primary" onClick={() => props.claude.giveBack(props.work.place)}>
-            Give back
+          </Show>
+        </Show>
+        <Show when={!props.work.over}>
+          <Button size="sm" onClick={() => props.claude.stop(props.work)}>
+            Stop
           </Button>
         </Show>
-      </Show>
-      <Show when={!props.work.over}>
-        <Button size="sm" onClick={() => props.claude.stop(props.work)}>
-          Stop
-        </Button>
-      </Show>
-    </div>
+        <IconButton icon="up" label="Shorten" onClick={props.browsing.claudeCard.shorten} />
+      </div>
+    </Show>
+  );
+}
+
+/** The shortened `WorkCard`, in the buttons around the page. A click opens the card again. */
+export function WorkLogo(props: {
+  work?: ClaudeWork;
+  /** Beside the other buttons, which stay where they are when it comes and goes. */
+  apart?: boolean;
+  browsing: CardOf;
+}) {
+  return (
+    <Show when={props.browsing.claudeCard.short() && props.work}>
+      {(work) => (
+        <button
+          type="button"
+          class="work-logo"
+          classList={{ "is-apart": props.apart, "is-taken": work().taken }}
+          aria-label="Show Claude's card"
+          title={work().what}
+          onClick={props.browsing.claudeCard.open}
+        >
+          <ClaudeMark size={16} />
+        </button>
+      )}
+    </Show>
   );
 }
 

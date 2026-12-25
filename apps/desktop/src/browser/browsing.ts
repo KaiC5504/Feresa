@@ -15,6 +15,8 @@ import { pageOf, siteOf } from "./site";
 import { createTools } from "./tools";
 import { keepVisits } from "./visits";
 
+const CARD_KEY = "feresa.claude.card";
+
 export type Popup = "menu" | "history" | "bookmarks" | "downloads" | "site" | "send" | "size";
 /** `site` is the one of the page in front, when it has one. */
 export type BrowserQuestion = { kind: "forget" } | { kind: "cookies"; site?: string } | { kind: "chrome"; folder: string };
@@ -49,6 +51,16 @@ export function createBrowsing(
   const [copied, setCopied] = createSignal<Copied | undefined>(carry("copied cookies", (): Copied | undefined => copied()));
   onCleanup(shell.onCopied(setCopied));
   createEffect(on(pages.front, () => setPopup(), { defer: true }));
+
+  const [short, setShort] = createSignal(localStorage.getItem(CARD_KEY) === "short");
+  function shorten(now: boolean) {
+    setShort(now);
+    try {
+      localStorage.setItem(CARD_KEY, now ? "short" : "open");
+    } catch {
+      // A full or blocked storage only forgets it for the next start.
+    }
+  }
 
   /** Hands the keyboard back to the page, or to the address of one that is still new. */
   function giveBack() {
@@ -86,6 +98,15 @@ export function createBrowsing(
     attempt,
     tools,
     sending,
+    /** The card of Claude at work, on every page, simulator and screen: shortened to its logo until the owner opens it. */
+    claudeCard: {
+      short,
+      shorten() {
+        shorten(true);
+        giveBack();
+      },
+      open: () => shorten(false),
+    },
 
     popup,
     /** Opens it with the keyboard in it. */

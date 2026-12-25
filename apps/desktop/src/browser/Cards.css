@@ -99,6 +99,56 @@
   color: var(--text);
 }
 
+.work-logo {
+  position: relative;
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: var(--r-pill);
+}
+
+.work-logo:hover {
+  background: var(--tone);
+}
+
+.work-logo.is-apart {
+  position: absolute;
+  width: 42px;
+  height: 42px;
+  border: 1px solid var(--line-2);
+  background: var(--pop);
+}
+
+.work-logo.is-apart:hover {
+  background: var(--raised);
+}
+
+/* The page is the owner's, and Claude waits for it. */
+.work-logo.is-taken::after {
+  content: "";
+  position: absolute;
+  top: calc(50% - 11px);
+  left: calc(50% + 4px);
+  width: 7px;
+  height: 7px;
+  border-radius: var(--r-pill);
+  background: var(--warn);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .work-logo {
+    animation: work-logo 180ms;
+  }
+}
+
+@keyframes work-logo {
+  from {
+    opacity: 0;
+  }
+}
+
 .page-note.page-note-more {
   width: auto;
   padding: 6px 14px;

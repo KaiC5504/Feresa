@@ -130,7 +130,7 @@ describe("the Simulator tab", () => {
     const [open, setOpen] = createSignal(["s1", "s2"]);
     const state = { hasSimulator: (id: string) => open().includes(id), lists: () => ({ state: "ready" }) } as unknown as AppState;
     let simulators!: ReturnType<typeof createSimulators>;
-    const browsing = { sending: { thing: () => undefined } } as unknown as Browsing;
+    const browsing = { sending: { thing: () => undefined }, claudeCard: { short: () => false } } as unknown as Browsing;
     vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({} as never);
     vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
     const view = render(() => {

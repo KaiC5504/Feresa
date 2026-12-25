@@ -1,6 +1,6 @@
 import { createEffect, createSignal, For, on, onCleanup, onMount, Show } from "solid-js";
 import type { Browsing } from "../browser/browsing";
-import { createHolds, SendCard, WorkCard } from "../browser/Cards";
+import { createHolds, SendCard, WorkCard, WorkLogo } from "../browser/Cards";
 import { shownWhen } from "../browser/site";
 import type { Attempt } from "../flows/Notice";
 import { Button } from "../ui/Button";
@@ -271,6 +271,7 @@ function Phone(props: Props & { one: UsedSimulator; onAnother(): void }) {
           </div>
         </div>
         <div class="sim-rail" role="toolbar" aria-label="Simulator" aria-orientation="vertical">
+          <WorkLogo apart work={props.claude?.atWork(props.sessionId)?.work} browsing={props.browsing} />
           <Tool icon={pad ? "tablet" : "phone"} label="Another simulator" onClick={props.onAnother} />
           <hr />
           <Tool icon="home" label="Home" disabled={!running()} onClick={() => void buttons.home()} />
@@ -304,7 +305,7 @@ function Notes(props: {
   return (
     <>
       <Show when={props.at}>
-        {(at) => <WorkCard label="Claude on this simulator" work={at().work} command={at().command} hold={hold} claude={props.claude!} />}
+        {(at) => <WorkCard label="Claude on this simulator" work={at().work} command={at().command} hold={hold} claude={props.claude!} browsing={props.browsing} />}
       </Show>
       <Show when={props.thing()} keyed>
         {(thing) => <SendCard thing={thing} page={props.page} hold={hold} browsing={props.browsing} />}

@@ -1,6 +1,6 @@
 import { type Accessor, createEffect, createMemo, createSignal, type JSX, Match, on, onCleanup, onMount, Show, Switch, untrack } from "solid-js";
 import type { Browsing } from "../browser/browsing";
-import { createHolds, SendCard, WorkCard } from "../browser/Cards";
+import { createHolds, SendCard, WorkCard, WorkLogo } from "../browser/Cards";
 import type { Attempt } from "../flows/Notice";
 import type { ScreenButton } from "../protocol/ScreenButton";
 import { isFeresas } from "../simulator/keys";
@@ -104,6 +104,10 @@ export function ScreenTab(props: Props) {
   onCleanup(hands.letGo);
 
   const pill = createPill(live);
+  const work = () => props.claude?.atWork(props.sessionId)?.work;
+  // The logo is beside the buttons, so they come up for a moment to show it.
+  const isShort = createMemo(() => work() !== undefined && props.browsing.claudeCard.short());
+  createEffect(() => isShort() && pill.introduce());
   const [saving, setSaving] = createSignal(false);
   const [saved, setSaved] = createSignal<string>();
   let savedGoes: number | undefined;
@@ -147,6 +151,7 @@ export function ScreenTab(props: Props) {
         // The keyboard stays with the screen.
         onMouseDown={(event) => event.preventDefault()}
       >
+        <WorkLogo apart work={work()} browsing={props.browsing} />
         <Tool
           icon="moon"
           label={own() ? `Turn ${name()}’s own screen off` : `Turn ${name()}’s own screen on`}
@@ -280,15 +285,14 @@ function createPill(live: Accessor<boolean>) {
     if (near || over) setUp(true);
     else goes = window.setTimeout(() => setUp(false), after);
   }
-  createEffect(
-    on(live, (now, before) => {
-      if (!now || before === true) return;
-      setUp(true);
-      look(INTRODUCED_MS);
-    }),
-  );
+  function introduce() {
+    setUp(true);
+    look(INTRODUCED_MS);
+  }
+  createEffect(on(live, (now, before) => now && before !== true && introduce()));
   return {
     isUp,
+    introduce,
     pointed(now: boolean) {
       if (now === near) return;
       near = now;
@@ -351,7 +355,7 @@ function Notes(props: Props & { column(): HTMLElement; tab: string; saved?: stri
   return (
     <>
       <Show when={props.claude?.atWork(props.sessionId)}>
-        {(at) => <WorkCard label="Claude on this screen" work={at().work} hold={hold} claude={props.claude!} />}
+        {(at) => <WorkCard label="Claude on this screen" work={at().work} hold={hold} claude={props.claude!} browsing={props.browsing} />}
       </Show>
       <Show when={props.browsing.sending.thing(props.tab)} keyed>
         {(thing) => <SendCard thing={thing} page={props.tab} hold={hold} browsing={props.browsing} />}
