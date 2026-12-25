@@ -8,6 +8,7 @@ use feresa_agents::host::{HelperOptions, ProcessHost};
 use feresa_agents::{AgentDriver, ClaudeDriver, Install, find_claude};
 use feresa_core::claude_home::SystemClaudeHome;
 use feresa_core::claude_update::Releases;
+use feresa_core::devices::SystemScreen;
 use feresa_core::issue_writer::ClaudeIssueWriter;
 use feresa_core::load::SystemLoad;
 use feresa_core::skills::{ClaudeSkillReviewer, SystemSkillLock};
@@ -21,7 +22,10 @@ use feresa_protocol::{AgentKind, PROTOCOL_VERSION, ThreadId};
 
 const USAGE: &str = "usage: feresa-core [--dev] [--data-dir <path>] [--backup] [--version]
        feresa-core mcp --data-dir <path> --thread <id>
-       feresa-core on <device> [--data-dir <path>] -- <command>";
+       feresa-core on <device> [--data-dir <path>] -- <command>
+       feresa-core screen-remove";
+
+type Mode = fn() -> ExitCode;
 
 enum Run {
     Core(Args),
@@ -36,6 +40,10 @@ enum Run {
         data_dir: Option<PathBuf>,
         words: Vec<String>,
     },
+    /// The service with this device's screen (`feresa_screen`).
+    Screen(Mode),
+    /// Puts that service in for the devices with these ids, as an administrator.
+    ScreenInstall(Vec<String>),
 }
 
 struct Args {
@@ -86,6 +94,20 @@ fn parse_args() -> Result<Run, String> {
             words,
         });
     }
+    let screen: [(&str, Mode); 3] = [
+        ("screen-service", feresa_screen::service),
+        ("screen-agent", feresa_screen::agent),
+        ("screen-remove", feresa_screen::remove),
+    ];
+    for (name, run) in screen {
+        if given.next_if(|arg| arg == name).is_some() {
+            return Ok(Run::Screen(run));
+        }
+    }
+    if given.next_if(|arg| arg == "screen-install").is_some() {
+        let ids = given.map(|id| id.into_string().map_err(|_| "an id is not text"));
+        return Ok(Run::ScreenInstall(ids.collect::<Result<_, _>>()?));
+    }
     let mut args = Args {
         dev: cfg!(debug_assertions),
         data_dir: None,
@@ -123,6 +145,8 @@ fn main() -> ExitCode {
             data_dir,
             words,
         }) => std::process::exit(runs::cli::run(device, data_dir, &words)),
+        Ok(Run::Screen(run)) => run(),
+        Ok(Run::ScreenInstall(ids)) => feresa_screen::install(&ids),
         Err(err) => {
             eprintln!("{err}\n{USAGE}");
             ExitCode::from(2)
@@ -178,6 +202,7 @@ async fn run(args: Args) -> ExitCode {
     }
     config.phone_net = phone_net();
     config.load_source = Some(Arc::new(SystemLoad::default()));
+    config.screen = Some(Arc::new(SystemScreen));
     // Debug builds run the fake or a Claude Code picked for a check, and leave the install alone.
     if !cfg!(debug_assertions) {
         let log = data_dir.join("logs").join("claude-update.log");

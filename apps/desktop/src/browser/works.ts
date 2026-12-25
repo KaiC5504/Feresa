@@ -6,9 +6,9 @@ import type { Thread } from "../protocol/Thread";
 import { carry } from "../shell/carry";
 import { messageOf } from "../state/app";
 
-/** A page or simulator a chat's Claude uses, from its first use until its turn ends. */
+/** A page, a simulator or a screen a chat's Claude uses, from its first use until its turn ends. */
 export type ClaudeWork = {
-  /** The page's id or the simulator's. */
+  /** The page's id, the simulator's or the device's. */
   place: string;
   thread: string;
   session: string;

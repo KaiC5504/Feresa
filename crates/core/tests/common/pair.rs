@@ -90,6 +90,12 @@ impl Device {
         Client::dial(running, &format!("/device/{}", to.0)).await
     }
 
+    /// A window of its own on the screen of a device, or one that asks to set it up with `more`.
+    pub async fn screen_of(&self, to: &DeviceId, more: &str) -> Client {
+        let running = self.running.as_ref().expect("the core runs");
+        Client::dial(running, &format!("/screen/{}{more}", to.0)).await
+    }
+
     /// The one device it is paired with.
     pub async fn paired_with(&mut self) -> feresa_protocol::Device {
         let mut devices = self.client.devices().await.devices;
@@ -179,6 +185,21 @@ impl Client {
                 }
                 Some(Ok(_)) => {}
                 ended => panic!("no reason came: {ended:?}"),
+            }
+        }
+    }
+
+    pub async fn say(&mut self, text: &str) {
+        self.ws.send(Message::text(text)).await.unwrap();
+    }
+
+    /// The next text or bytes, as they came.
+    pub async fn hear(&mut self) -> Message {
+        loop {
+            let message = tokio::time::timeout(TIMEOUT, self.ws.next()).await;
+            let message = message.expect("timed out").expect("closed").unwrap();
+            if message.is_text() || message.is_binary() {
+                return message;
             }
         }
     }

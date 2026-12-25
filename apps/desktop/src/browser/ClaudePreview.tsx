@@ -1,6 +1,7 @@
 import { createEffect, createSignal, Show } from "solid-js";
 import { ClaudeMark } from "../chat/ClaudeMark";
 import { ChatIcon } from "../chat/icons";
+import type { ClaudeScreens } from "../screen/claude";
 import type { ClaudeSimulators } from "../simulator/claude";
 import type { ClaudePages } from "./claude";
 import type { Pages } from "./pages";
@@ -37,6 +38,24 @@ export function SimulatorPreview(props: { claude: ClaudeSimulators; onOpen(sessi
           label="Claude's simulator"
           opens="Open the simulator"
           phone
+          claude={props.claude}
+          work={work()}
+          where={props.claude.nameOf(work().place)}
+          onOpen={() => props.onOpen(work().session)}
+        />
+      )}
+    </Show>
+  );
+}
+
+/** Another device's screen that Claude uses, the same way. */
+export function ScreenPreview(props: { claude: ClaudeScreens; onOpen(session: string): void }) {
+  return (
+    <Show when={props.claude.previewed()}>
+      {(work) => (
+        <Preview
+          label="Claude's screen"
+          opens="Open the screen"
           claude={props.claude}
           work={work()}
           where={props.claude.nameOf(work().place)}
