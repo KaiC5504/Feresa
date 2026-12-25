@@ -412,8 +412,17 @@ pub struct GithubWriteIssueParams {
     /// The window's own name for this run, new for each, so `github.write_issue_stop` ends this
     /// run and no other.
     pub run: String,
-    /// The owner's own words about the problem.
+    /// The owner's own words about the problem; may be empty when there are files.
     pub text: String,
+    /// Pictures and files that show it, for Claude to read. They do not go into the issue.
+    #[serde(default)]
+    pub files: Vec<IssueFile>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct IssueFile {
+    pub name: String,
+    pub data_base64: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -429,7 +438,7 @@ pub struct WrittenIssue {
     pub title: String,
     /// GitHub Markdown.
     pub body: String,
-    /// Only labels the project has.
+    /// Labels the project has, and always one of `PRIORITIES`, even when the project lacks it.
     #[serde(default)]
     pub labels: Vec<String>,
 }

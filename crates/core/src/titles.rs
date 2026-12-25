@@ -53,6 +53,7 @@ impl Titler for ClaudeTitler {
             system: System::Replace(SYSTEM.into()),
             tools: Vec::new(),
             cwd: self.cwd.clone(),
+            folders: Vec::new(),
             timeout: TIMEOUT,
         };
         Box::pin(async move { oneshot::ask(&install, &text, &opts).await })

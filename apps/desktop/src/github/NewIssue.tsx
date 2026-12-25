@@ -1,23 +1,34 @@
 import { createSignal, For, onMount, Show } from "solid-js";
+import { base64Length, FILES_MB, IMAGE_TYPES, MAX_FILES, readFile } from "../chat/attachments";
 import { ClaudeMark } from "../chat/ClaudeMark";
+import type { DraftImage } from "../chat/draftImages";
+import { FileChip } from "../chat/FileChip";
+import { ImageCard } from "../chat/ImageCard";
 import { Menu, type Point } from "../flows/Menu";
 import type { GithubLink } from "../protocol/GithubLink";
 import type { Project } from "../protocol/Project";
 import { messageOf } from "../state/app";
 import { GhIcon } from "./icons";
+import { PRIORITIES } from "./lists";
 import { MarkdownField } from "./MarkdownField";
 import { Crumb, labelColor } from "./parts";
 import type { GithubStore } from "./store";
 
 type Form = { title: string; body: string; labels: string[]; assignees: string[] };
-/** The form, the words for Claude, the name of Claude's run while it writes, and the last thing that failed. */
-type Page = { form: Form; ask: string; writing?: string; problem?: string };
+/**
+ * The form, the words and files for Claude, the name of Claude's run while it writes, whether an answer of
+ * Claude's landed, and the last thing that failed.
+ */
+type Page = { form: Form; ask: string; files: DraftImage[]; writing?: string; answered?: boolean; problem?: string };
 
-const EMPTY: Page = { form: { title: "", body: "", labels: [], assignees: [] }, ask: "" };
+const EMPTY: Page = { form: { title: "", body: "", labels: [], assignees: [] }, ask: "", files: [] };
 
 // Each project's page stays until the window closes, so leaving it loses nothing and Claude's
 // answer still lands when it comes while the owner is elsewhere.
 const [pages, setPages] = createSignal<Readonly<Record<string, Page>>>({});
+
+const TOO_LARGE = `That is too large to send: the files for one issue must stay under ${FILES_MB} MB in all.`;
+const UNREADABLE = "That could not be read. A folder cannot be pasted, only the files in it.";
 
 const pageOf = (projectId: string) => pages()[projectId] ?? EMPTY;
 const keep = (projectId: string, part: Partial<Page>) =>
@@ -101,21 +112,59 @@ export function NewIssue(props: { store: GithubStore; project: Project; onBack()
 
   const change = (part: Partial<Form>) => keep(props.project.id, { form: { ...form(), ...part } });
 
+  const canWrite = () => (page().ask.trim() !== "" || page().files.length > 0) && !writing() && !creating();
+  /** The project's labels, and once Claude gave a priority also those it lacks, so another can be picked. */
+  const labels = () => {
+    const own = meta()?.labels ?? [];
+    if (!page().answered) return own;
+    return [...own, ...PRIORITIES.filter((name) => !own.some((label) => label.name === name)).map((name) => ({ name }))];
+  };
+
+  async function addFiles(pasted: File[]) {
+    const projectId = props.project.id;
+    try {
+      const read = await Promise.all(pasted.map(readFile));
+      const files = [...pageOf(projectId).files, ...read];
+      if (files.reduce((sum, file) => sum + file.data_base64.length, 0) > MAX_FILES) throw new Error(TOO_LARGE);
+      keep(projectId, { files, problem: undefined });
+    } catch (error) {
+      keep(projectId, { problem: error instanceof DOMException ? UNREADABLE : messageOf(error) });
+    }
+  }
+
+  function onPaste(event: ClipboardEvent) {
+    const pasted = [...(event.clipboardData?.files ?? [])];
+    if (pasted.length === 0) return;
+    event.preventDefault();
+    if (writing()) return;
+    // Read only once it is known to fit: a video would fill the window's memory first.
+    if (pasted.reduce((sum, file) => sum + base64Length(file.size), 0) > MAX_FILES) keep(props.project.id, { problem: TOO_LARGE });
+    else void addFiles(pasted);
+  }
+
   async function write() {
     const projectId = props.project.id;
     const text = page().ask.trim();
-    if (text === "" || writing() || creating()) return;
+    const files = page().files;
+    if (!canWrite()) return;
     const run = crypto.randomUUID();
     keep(projectId, { writing: run, problem: undefined });
     try {
-      const written = await props.store.writeIssue(projectId, run, text);
+      const written = await props.store.writeIssue(
+        projectId,
+        run,
+        text,
+        files.map(({ name, data_base64 }) => ({ name, data_base64 })),
+      );
       if (pageOf(projectId).writing !== run) return;
       const known = props.store.meta(projectId)?.value?.labels.map((label) => label.name);
-      const labels = known === undefined ? written.labels : written.labels.filter((name) => known.includes(name));
+      const labels = known === undefined ? written.labels : written.labels.filter((name) => known.includes(name) || PRIORITIES.includes(name));
       keep(projectId, {
         form: { ...pageOf(projectId).form, title: written.title, body: written.body, labels },
         ask: "",
+        files: pageOf(projectId).files.filter((file) => !files.includes(file)),
         writing: undefined,
+        answered: true,
       });
     } catch (error) {
       if (pageOf(projectId).writing === run) keep(projectId, { writing: undefined, problem: messageOf(error) });
@@ -163,14 +212,32 @@ export function NewIssue(props: { store: GithubStore; project: Project; onBack()
         <h2 class="gh-item-title gh-form-title">New issue</h2>
         <div class="gh-form">
           <div class="gh-ask">
+            <Show when={page().files.length > 0}>
+              <div class="gh-ask-files">
+                <For each={page().files}>
+                  {(file) => {
+                    const remove = () => keep(props.project.id, { files: page().files.filter((f) => f !== file) });
+                    return (
+                      <Show
+                        when={IMAGE_TYPES[file.media_type]}
+                        fallback={<FileChip path={file.name} title={file.name} onRemove={writing() ? undefined : remove} />}
+                      >
+                        <ImageCard image={file} onRemove={writing() ? undefined : remove} />
+                      </Show>
+                    );
+                  }}
+                </For>
+              </div>
+            </Show>
             <div class="gh-ask-row">
               <textarea
                 aria-label="Describe the problem"
-                placeholder="Describe the problem; Claude writes the issue"
+                placeholder="Describe the problem, and paste pictures or files that show it; Claude writes the issue"
                 rows={2}
                 value={page().ask}
                 readOnly={writing()}
                 onInput={(event) => keep(props.project.id, { ask: event.currentTarget.value })}
+                onPaste={onPaste}
                 onKeyDown={(event) => {
                   if (event.key === "Enter" && event.ctrlKey) {
                     event.preventDefault();
@@ -184,7 +251,7 @@ export function NewIssue(props: { store: GithubStore; project: Project; onBack()
                 class="gh-pill"
                 classList={{ "gh-primary": !writing() }}
                 aria-label={writing() ? "Stop writing" : undefined}
-                disabled={!writing() && (page().ask.trim() === "" || creating())}
+                disabled={!writing() && !canWrite()}
                 onClick={() => (writing() ? stop() : void write())}
               >
                 <Show when={!writing()}>
@@ -213,7 +280,7 @@ export function NewIssue(props: { store: GithubStore; project: Project; onBack()
             <Picker
               name="Labels"
               one="label"
-              all={meta()?.labels ?? []}
+              all={labels()}
               picked={form().labels}
               onChange={(labels) => change({ labels })}
             />
