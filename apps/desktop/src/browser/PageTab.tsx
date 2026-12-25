@@ -5,7 +5,7 @@ import { Button } from "../ui/Button";
 import { Icon, type IconName } from "../ui/Icon";
 import { AddressBox } from "./AddressBox";
 import type { Browsing } from "./browsing";
-import { Cards } from "./Cards";
+import { Cards, WorkLogo } from "./Cards";
 import type { ClaudePages } from "./claude";
 import type { Homecoming } from "./home";
 import { BookmarkList, DownloadList, HistoryList } from "./Lists";
@@ -138,6 +138,7 @@ export function PageTab(props: {
           onClick={() => act(page()?.loading ? "stop" : "reload")}
         />
         <AddressBox id={props.id} pages={props.pages} browsing={props.browsing} ref={(el) => (box = el)} />
+        <WorkLogo work={props.claude.workIn(props.id)} browsing={props.browsing} />
         <button
           type="button"
           class="page-button page-star"

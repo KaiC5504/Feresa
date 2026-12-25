@@ -107,6 +107,11 @@
   translate: -50% 0;
 }
 
+.screen-pill > .work-logo {
+  top: -1px;
+  right: calc(100% + 8px);
+}
+
 .screen-pill > hr {
   width: 1px;
   height: 16px;

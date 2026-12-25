@@ -185,11 +185,17 @@ it("one_the_owner_took_over_is_refused_until_it_is_given_back", async () => {
   const app = await show();
   await app.ask({ tool: "open", simulator: A });
   fireEvent.click(within(app.preview()!).getByRole("button", { name: "Open the simulator" }));
-  vi.spyOn(performance, "now").mockReturnValue(1e6);
+  let now = 1e6;
+  vi.spyOn(performance, "now").mockImplementation(() => (now += 1000));
   const card = () => within(app.getByRole("group", { name: "Claude on this simulator" }));
   fireEvent.click(card().getByRole("button", { name: "Take over" }));
   expect(await app.ask({ tool: "act", action: "tap", at: "1,1" })).toMatchObject({ failed: true, text: expect.stringContaining("took the simulator over") });
   expect(app.orders).toEqual([]);
+  fireEvent.click(card().getByRole("button", { name: "Shorten" }));
+  expect(app.queryByRole("group", { name: "Claude on this simulator" })).toBeNull();
+  const logo = app.getByRole("button", { name: "Show Claude's card" });
+  expect(logo.closest("[role=toolbar]")).not.toBeNull();
+  fireEvent.click(logo);
   fireEvent.click(card().getByRole("button", { name: "Give back" }));
   vi.mocked(performance.now).mockRestore();
   expect((await app.ask({ tool: "look" })).failed).toBeUndefined();

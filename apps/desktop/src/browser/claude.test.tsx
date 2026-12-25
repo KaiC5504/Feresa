@@ -141,6 +141,55 @@ describe("Claude's pages", () => {
     await waitFor(() => expect(app.asked).toHaveBeenCalledWith("thread.stop", { thread_id: THREAD }));
   });
 
+  it("the_shortened_card_is_a_logo_beside_the_address_until_it_is_opened_again", async () => {
+    const app = await show();
+    await app.use({ tool: "open", url: "http://localhost:5173/" });
+    fireEvent.click(within(app.preview()!).getByRole("button", { name: "Open the page" }));
+    let now = 1e6;
+    vi.spyOn(performance, "now").mockImplementation(() => (now += 1000));
+    const card = () => app.queryByRole("group", { name: "Claude on this page" });
+    const logo = () => app.queryByRole("button", { name: "Show Claude's card" });
+    expect(logo()).toBeNull();
+
+    fireEvent.click(within(card()!).getByRole("button", { name: "Shorten" }));
+    expect(card()).toBeNull();
+    expect(logo()!.closest(".page-row")).not.toBeNull();
+    expect(app.calls("rest")).toEqual([]);
+    expect(app.asked).not.toHaveBeenCalledWith("thread.stop", expect.anything());
+
+    const before = logo()!.title;
+    expect((await app.use({ tool: "read" })).failed).toBeUndefined();
+    expect(card()).toBeNull();
+    expect(logo()!.title).not.toBe(before);
+
+    await app.ends();
+    expect(logo()).toBeNull();
+    await app.use({ tool: "read" });
+    expect(card()).toBeNull();
+
+    fireEvent.click(logo()!);
+    expect(logo()).toBeNull();
+    fireEvent.click(within(card()!).getByRole("button", { name: "Take over" }));
+    fireEvent.click(within(card()!).getByRole("button", { name: "Shorten" }));
+    expect(logo()!.classList).toContain("is-taken");
+    await app.ends();
+    fireEvent.click(logo()!);
+    fireEvent.click(within(card()!).getByRole("button", { name: "Give back" }));
+    expect(card()).toBeNull();
+    expect(logo()).toBeNull();
+  });
+
+  it("the_card_stays_shortened_in_the_next_start", async () => {
+    localStorage.setItem("feresa.claude.card", "short");
+    const app = await show();
+    await app.use({ tool: "open", url: "http://localhost:5173/" });
+    fireEvent.click(within(app.preview()!).getByRole("button", { name: "Open the page" }));
+    expect(app.queryByRole("group", { name: "Claude on this page" })).toBeNull();
+    fireEvent.click(app.getByRole("button", { name: "Show Claude's card" }));
+    expect(app.getByRole("group", { name: "Claude on this page" })).toBeTruthy();
+    expect(localStorage.getItem("feresa.claude.card")).toBe("open");
+  });
+
   it("taking_over_answers_what_is_under_way_at_once", async () => {
     const app = await show();
     await app.use({ tool: "open", url: "http://localhost:5173/" });

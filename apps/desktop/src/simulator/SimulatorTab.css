@@ -111,6 +111,7 @@
 }
 
 .sim-rail {
+  position: relative;
   display: flex;
   flex: none;
   flex-direction: column;
@@ -120,6 +121,11 @@
   border: 1px solid var(--line);
   border-radius: var(--r-pill);
   background: var(--surface);
+}
+
+.sim-rail > .work-logo {
+  bottom: calc(100% + 8px);
+  left: -1px;
 }
 
 .sim-rail > hr {
