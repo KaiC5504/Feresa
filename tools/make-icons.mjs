@@ -32,20 +32,21 @@ const picture = (size, view, inside) =>
   `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${view} ${view}" width="${size}" height="${size}">${inside}</svg>`;
 const svg = (size, ink) => picture(size, 48, `<path fill="${INKS[ink]}" d="${logoPath(size)}"/>`);
 
-/** The logo under a small constellation, on black that lightens towards the bottom. */
+/** The logo in the middle under a small constellation, on black that lightens towards the bottom. Its outline
+ * stands 32 to the right of the middle, as the moon weighs more than the star and it would look off to the left. */
 function phoneSvg() {
-  const joined = [[559, 153], [678, 239], [815, 179], [904, 320]];
+  const joined = [[574, 122], [672, 192], [785, 143], [880, 238]];
   const faint = [
     [36, 27, 5, 0.5], [79, 6, 6, 0.4], [126, 102, 6, 0.7], [250, 36, 3, 0.3], [448, 21, 6, 0.4], [185, 187, 5, 0.3], [21, 239, 6, 0.7],
-    [271, 232, 3, 0.6], [388, 243, 3, 0.6], [158, 300, 3, 0.3], [523, 311, 6, 0.5], [192, 375, 6, 0.3], [770, 94, 4, 0.3], [954, 32, 4, 0.6],
-    [747, 139, 3, 0.7], [926, 207, 4, 0.4], [64, 470, 4, 0.5], [120, 842, 5, 0.4], [905, 838, 4, 0.5], [962, 690, 5, 0.4], [236, 935, 4, 0.4],
-    [742, 944, 5, 0.3], [968, 482, 4, 0.6], [44, 688, 3, 0.6],
+    [271, 232, 3, 0.6], [388, 163, 3, 0.6], [158, 320, 3, 0.3], [330, 92, 5, 0.5], [90, 400, 6, 0.3], [770, 54, 4, 0.3], [954, 32, 4, 0.6],
+    [640, 70, 3, 0.7], [962, 330, 4, 0.4], [64, 540, 4, 0.5], [120, 842, 5, 0.4], [905, 838, 4, 0.5], [962, 690, 5, 0.4], [236, 935, 4, 0.4],
+    [742, 944, 5, 0.3], [968, 482, 4, 0.6], [44, 688, 3, 0.6], [330, 812, 5, 0.5], [588, 846, 4, 0.6], [470, 960, 5, 0.35], [826, 752, 3, 0.6],
   ];
   const dots = (list) => list.map(([x, y, r, o]) => `<circle cx="${x}" cy="${y}" r="${r}" opacity="${o}"/>`).join("");
   return picture(PHONE, PHONE, `<linearGradient id="sky" x2="0" y2="1"><stop stop-color="#0a0a0a"/><stop offset="1" stop-color="#2a2a2c"/></linearGradient>
-    <rect width="${PHONE}" height="${PHONE}" fill="url(#sky)"/><g fill="#fff">${dots(faint)}${dots(joined.map(([x, y]) => [x, y, 30, 0.15]))}
-    <path d="M${joined.join("L")}" fill="none" stroke="#fff" stroke-width="6" opacity="0.5"/>${dots(joined.map(([x, y]) => [x, y, 13, 1]))}
-    <path transform="translate(152 262) scale(15)" d="${logoPath(PHONE)}"/></g>`);
+    <rect width="${PHONE}" height="${PHONE}" fill="url(#sky)"/><g fill="#fff">${dots(faint)}${dots(joined.map(([x, y]) => [x, y, 26, 0.15]))}
+    <path d="M${joined.join("L")}" fill="none" stroke="#fff" stroke-width="6" opacity="0.5"/>${dots(joined.map(([x, y]) => [x, y, 11.5, 1]))}
+    <path transform="translate(184 152) scale(15)" d="${logoPath(PHONE)}"/></g>`);
 }
 
 const jobs = [];
