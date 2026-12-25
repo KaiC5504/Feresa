@@ -65,7 +65,9 @@ impl NextCore {
                     differs: Some(differs),
                     ..
                 }) => {
-                    return Err(format!("The new core reads the data differently: {differs}"));
+                    return Err(format!(
+                        "The new core reads the data differently: {differs}"
+                    ));
                 }
                 Some(ready) => {
                     next.waiting = ready;
@@ -166,7 +168,12 @@ mod tests {
         assert!(refused("next differs", READY_WAIT).contains("made to"));
         assert!(refused("exit 1", READY_WAIT).contains("closed before"));
         let (data, silent) = start("silent", Duration::from_secs(1));
-        assert!(silent.err().expect("it says nothing").contains("within 1 s"));
+        assert!(
+            silent
+                .err()
+                .expect("it says nothing")
+                .contains("within 1 s")
+        );
         let pid = fs::read_to_string(data.path().join("stand-in.pid")).unwrap();
         assert!(image_of(pid.trim().parse().unwrap()).is_none());
     }

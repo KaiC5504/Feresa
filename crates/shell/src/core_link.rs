@@ -278,7 +278,10 @@ enum Runs {
 /// not pass.
 fn runs(pid: u32, core_exe: &Path) -> Option<Runs> {
     let image = image_of(pid)?;
-    let (running, expected) = (image.file_name()?.to_str()?, core_exe.file_name()?.to_str()?);
+    let (running, expected) = (
+        image.file_name()?.to_str()?,
+        core_exe.file_name()?.to_str()?,
+    );
     if running.eq_ignore_ascii_case(expected) {
         Some(Runs::Installed)
     } else {

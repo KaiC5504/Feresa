@@ -1,8 +1,9 @@
 //! Whether this version reads the data as the running core does. Both read while the work goes on,
 //! so only what the running core says twice in a row is judged, and a difference counts only when
-//! it is still there after several looks.
+//! it is still there, and what the running core says still the same, after several looks. A message
+//! that is being written is ahead of what is saved of it at every look, but never by the same.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 use std::time::Duration;
@@ -59,7 +60,7 @@ pub(super) async fn with_running(data_dir: &Path) -> anyhow::Result<Option<Strin
     let mut asker = Asker::connect(data_dir)
         .await
         .map_err(|why| anyhow!("cannot ask the running core: {why}"))?;
-    let mut open: Option<BTreeSet<String>> = None;
+    let mut open: Option<Seen> = None;
     for look in 0..LOOKS {
         if look > 0 {
             tokio::time::sleep(BETWEEN_LOOKS).await;
@@ -70,10 +71,10 @@ pub(super) async fn with_running(data_dir: &Path) -> anyhow::Result<Option<Strin
         let second = ask(&mut asker, &here).await?;
         let differs = differing(&first, &own.seen, &second);
         let still = match open.take() {
-            Some(open) => open.intersection(&differs).cloned().collect(),
+            Some(open) => stood_still(&open, differs),
             None => differs,
         };
-        let Some(one) = still.first() else {
+        let Some(one) = still.keys().next() else {
             return Ok(None);
         };
         if look + 1 == LOOKS {
@@ -85,13 +86,19 @@ pub(super) async fn with_running(data_dir: &Path) -> anyhow::Result<Option<Strin
 }
 
 /// What the running core said the same before and after, and this version does not say.
-fn differing(first: &Seen, own: &Seen, second: &Seen) -> BTreeSet<String> {
+fn differing(first: &Seen, own: &Seen, second: &Seen) -> Seen {
     let said = first
         .iter()
         .filter(|(at, value)| second.get(*at) == Some(value));
     said.filter(|(at, value)| !own.get(*at).is_some_and(|own| covers(own, value)))
-        .map(|(at, _)| at.clone())
+        .map(|(at, value)| (at.clone(), value.clone()))
         .collect()
+}
+
+/// Of what differs now, that which the running core said the same at the look before.
+fn stood_still(before: &Seen, mut now: Seen) -> Seen {
+    now.retain(|at, value| before.get(at) == Some(value));
+    now
 }
 
 /// A newer version may say more, never less or something else.
@@ -265,7 +272,18 @@ mod tests {
             ("moving", json!(3)),
             ("only here", json!(1)),
         ]);
-        let differs: Vec<_> = differing(&first, &own, &second).into_iter().collect();
-        assert_eq!(differs, ["gone", "less", "other"]);
+        let differs = differing(&first, &own, &second);
+        assert_eq!(Vec::from_iter(differs.keys()), ["gone", "less", "other"]);
+    }
+
+    #[test]
+    fn a_message_that_grows_from_look_to_look_is_no_difference() {
+        let before = seen(&[("lost", json!("a")), ("written", json!("one"))]);
+        let now = seen(&[
+            ("lost", json!("a")),
+            ("new", json!(1)),
+            ("written", json!("one two")),
+        ]);
+        assert_eq!(Vec::from_iter(stood_still(&before, now).keys()), ["lost"]);
     }
 }

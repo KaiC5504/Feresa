@@ -196,7 +196,7 @@ async fn run(args: Args) -> ExitCode {
             Err(err) => return not_started(err),
         }
     };
-    if fault.as_deref() == Some("crash") {
+    if args.next && fault.as_deref() == Some("crash") {
         std::thread::spawn(|| {
             std::thread::sleep(Duration::from_millis(400));
             std::process::abort();

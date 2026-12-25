@@ -15,7 +15,8 @@
 //   silent   a core that never gets ready is ended and offered with a button.
 // It only ever stops processes it started, by pid.
 
-import { mkdirSync, readdirSync, rmSync } from "node:fs";
+import { cpSync, mkdirSync, readdirSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   attach,
@@ -139,6 +140,8 @@ async function swapsRun(built) {
         await sleep(40);
       }
     })();
+    // Awaited below; a run that fails before that closes the page under it.
+    typing.catch(() => {});
 
     const cores = [run.core];
     const times = [];
@@ -256,7 +259,13 @@ async function crashRun(built) {
   }
 }
 
+/** The logs of the last run, and its window as it was, kept outside the scratch folder that goes. */
 async function end(run) {
+  const kept = join(tmpdir(), "feresa-core-switch-e2e-last");
+  rmSync(kept, { recursive: true, force: true });
+  cpSync(join(run.layout.dataDir, "logs"), kept, { recursive: true });
+  cpSync(join(run.layout.scratch, "window.log"), join(kept, "window.log"));
+  await Promise.race([run.page.screenshot({ path: join(kept, "window.png") }).catch(() => {}), sleep(3_000)]);
   leave(run.browser);
   run.client?.close();
   await cleanUp(run.layout);
