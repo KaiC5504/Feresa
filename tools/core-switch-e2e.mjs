@@ -7,7 +7,8 @@
 //   swaps    a turn counts, a terminal prints numbers and something is typed into the message box the whole time, while
 //            N builds whose core alone differs are staged one after the other. Each goes in by itself: no click, no
 //            dialog, the same window and page. The numbers on screen never stand still past GAP_LIMIT_MS, the chat
-//            and the terminal skip and repeat nothing, no key is lost, the helper and what it runs keep their pids,
+//            and the terminal skip and repeat nothing, every message sent meanwhile
+//            is there once, the helper and what it runs keep their pids,
 //            and of the cores before only spares are left, which end by themselves;
 //   differs  a core that reads the data differently is taken out again and offered with a button, which puts it in;
 //   crash    a core that fails right after its turn gives way to the one before, which goes on with the same process,
@@ -44,6 +45,8 @@ import {
 /** The fake claude writes a number every 50 ms, and a busy PC adds some. */
 const GAP_LIMIT_MS = 400;
 const NUMBER_EVERY_MS = 50;
+/** How many letters a message has that is sent while the cores change. */
+const MESSAGE = 30;
 const LOOP = "for ($i=0;;$i++){ $i; Start-Sleep -m 50 }";
 
 const option = (name) => (process.argv.includes(name) ? process.argv[process.argv.indexOf(name) + 1] : undefined);
@@ -95,6 +98,7 @@ async function startWork(run, countTo) {
   const [session] = await client.request("session.list", { project_id: project.id });
   const { id } = await client.request("terminal.create", { session_id: session.id });
   run.terminal = id;
+  run.session = session.id;
   await until("the shell's prompt", 30_000, async () => (await scrollback(client, id)).includes(">"));
   await client.request("terminal.input", { terminal_id: id, data: `${LOOP}\r` });
   await until("the count to run", 60_000, async () => (await shownNumbers(page)).length > 20);
@@ -140,10 +144,17 @@ async function swapsRun(built) {
     const box = page.getByRole("textbox", { name: "Message" });
     await box.click();
     let typed = "";
+    const sent = [];
     let isTyping = true;
     const typing = (async () => {
       while (isTyping) {
-        const key = "abcdefghijklmnopqrstuvwxyz"[typed.length % 26];
+        // Now and then it is sent, which queues it behind the turn that counts.
+        if (typed.length === MESSAGE) {
+          await page.keyboard.press("Enter");
+          sent.push(typed);
+          typed = "";
+        }
+        const key = "abcdefghijklmnopqrstuvwxyz"[(sent.length + typed.length) % 26];
         await page.keyboard.type(key);
         typed += key;
         await sleep(40);
@@ -178,8 +189,7 @@ async function swapsRun(built) {
     log(`swaps: without a swap the worst pause is ${calm.at(-1)} ms, the median ${calm[calm.length >> 1]} ms`);
     if (Math.max(...around) > GAP_LIMIT_MS) fail(`the numbers on screen stood still past ${GAP_LIMIT_MS} ms`);
     const text = await box.evaluate((e) => e.value ?? e.innerText);
-    if (text !== typed) fail(`${typed.length} keys were typed, and ${text.length} are there`);
-    log(`swaps: all ${typed.length} keys typed meanwhile are there`);
+    if (text !== typed) fail(`"${typed}" was typed, and "${text}" is there`);
     const strange = said.filter((it) => it !== "Updated, nothing was stopped");
     if (strange.length > 0) fail(`the window said ${JSON.stringify(strange)}`);
     if ((await page.evaluate(() => performance.timeOrigin)) !== timeOrigin) fail("the page was loaded again");
@@ -191,6 +201,14 @@ async function swapsRun(built) {
     log(`swaps: the chat counts ${numbers[0]} to ${numbers.at(-1)} without a break`);
 
     run.client = await Core.open(layout);
+    const [chat] = await run.client.request("thread.list", { session_id: run.session });
+    const queued = await until("every message sent", 10_000, async () => {
+      const items = await run.client.request("thread.items", { thread_id: chat.id, start: 0, limit: 1_000 });
+      const texts = items.filter(({ body }) => body.type === "user_message" && body.queued).map(({ body }) => body.text);
+      return texts.length >= sent.length ? texts : undefined;
+    });
+    if (queued.join() !== sent.join()) fail(`sent were ${sent}, and queued are ${queued}`);
+    log(`swaps: all ${sent.length} messages typed and sent meanwhile are there once, in order`);
     if (helperFile(layout).pid !== helper) fail("the helper changed");
     const now = childrenOf(helper).map(({ pid }) => pid);
     if (kept.some((pid) => !now.includes(pid))) fail(`the helper ran ${kept}, and now ${now}`);

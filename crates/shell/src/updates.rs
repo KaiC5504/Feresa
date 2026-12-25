@@ -47,6 +47,8 @@ pub struct Updates {
 struct Leftovers {
     settled: bool,
     predecessor_running: bool,
+    /// Some still ran, as the core before an update does for a while.
+    left: bool,
 }
 
 impl Updates {
@@ -73,6 +75,7 @@ impl Updates {
             leftovers: Mutex::new(Leftovers {
                 settled: false,
                 predecessor_running: taking_over,
+                left: false,
             }),
             offers: Box::new(offers),
         });
@@ -106,7 +109,7 @@ impl Updates {
         let mut leftovers = self.leftovers.lock().unwrap();
         leftovers.predecessor_running = false;
         if leftovers.settled {
-            self.remove_leftovers();
+            self.remove_leftovers(&mut leftovers);
         }
     }
 
@@ -115,7 +118,7 @@ impl Updates {
         let mut leftovers = self.leftovers.lock().unwrap();
         leftovers.settled = true;
         if !leftovers.predecessor_running {
-            self.remove_leftovers();
+            self.remove_leftovers(&mut leftovers);
         }
         if let Some(core_reached) = &*self.core_reached.lock().unwrap() {
             // Fails only once the watch has ended, with the app.
@@ -123,8 +126,12 @@ impl Updates {
         }
     }
 
-    fn remove_leftovers(&self) {
-        update::remove_leftovers(&self.install_dir);
+    fn remove_leftovers(&self, leftovers: &mut Leftovers) {
+        // While an update is under way they are what `undo` puts back.
+        leftovers.left = match self.swapped.try_lock() {
+            Ok(swapped) if swapped.is_none() => !update::remove_leftovers(&self.install_dir),
+            _ => true,
+        };
         if let Some(window) = &self.window {
             window_files::remove_older(window);
         }
@@ -195,6 +202,11 @@ impl Updates {
                 Err(RecvTimeoutError::Disconnected) => return,
             }
             wait = if DEV { DEV_CHECK_EVERY } else { CHECK_EVERY };
+            let mut leftovers = self.leftovers.lock().unwrap();
+            if leftovers.left {
+                self.remove_leftovers(&mut leftovers);
+            }
+            drop(leftovers);
             let stamp = std::fs::metadata(update::manifest_path(&self.update_dir()))
                 .and_then(|m| m.modified())
                 .ok();
@@ -293,6 +305,7 @@ impl Updates {
         };
         update::clear(&self.update_dir());
         self.publish(&Verdict::Nothing);
+        self.leftovers.lock().unwrap().left = true;
         put_back
     }
 

@@ -640,10 +640,12 @@ fn rename_patiently(from: &Path, to: &Path) -> io::Result<()> {
 /// Deletes what an update left behind, once the new build has shown it works. A leftover is
 /// deleted only while its program is in place, so the last working copy is never the one to go;
 /// one still running stays until the next time.
-pub fn remove_leftovers(install_dir: &Path) {
+/// Whether all of them are gone.
+pub fn remove_leftovers(install_dir: &Path) -> bool {
     let Ok(entries) = fs::read_dir(install_dir) else {
-        return;
+        return false;
     };
+    let mut all_gone = true;
     for entry in entries.flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
         let program = [DESKTOP_EXE, CORE_EXE, HELPER_EXE]
@@ -653,9 +655,11 @@ pub fn remove_leftovers(install_dir: &Path) {
             && install_dir.join(program).is_file()
         {
             // Deleting a running program fails with access denied, which no short wait changes.
-            let _ = patiently(&[ERROR_SHARING_VIOLATION], || fs::remove_file(entry.path()));
+            all_gone &=
+                patiently(&[ERROR_SHARING_VIOLATION], || fs::remove_file(entry.path())).is_ok();
         }
     }
+    all_gone
 }
 
 /// Records which build is now installed, so an older one is never offered later.
