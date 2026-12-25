@@ -40,9 +40,15 @@ export class Window {
     private readonly shell: Shell,
     private readonly takeOver?: TakeOver,
   ) {
-    app.on("before-quit", () => {
+    shell.life.to(app).on("before-quit", () => {
       this.isEnding = true;
     });
+  }
+
+  /** The window is there, of the program from before this one. */
+  goOn() {
+    this.hasAppeared = true;
+    if (this.shell.window !== undefined) this.listen(this.shell.window);
   }
 
   open(address: string) {
@@ -58,7 +64,7 @@ export class Window {
       backgroundColor: "#131313",
       ...place(shell),
       webPreferences: {
-        preload: join(__dirname, "preload.cjs"),
+        preload: join(shell.starter.folder, "preload.cjs"),
         sandbox: true,
         contextIsolation: true,
         webviewTag: true,
@@ -72,18 +78,25 @@ export class Window {
     if (this.takeOver === undefined) window.once("ready-to-show", () => this.appear());
     setTimeout(() => this.appear(), this.takeOver === undefined ? SHOW_ANYWAY_AFTER : TAKE_OVER_ANYWAY_AFTER);
     if (shell.noFocus && !(this.takeOver !== undefined && shell.takesPlace)) window.showInactive();
+    this.listen(window);
+    void window.loadURL(address);
+  }
+
+  private listen(window: BrowserWindow) {
+    const { shell } = this;
+    const heard = shell.life.to(window);
     const told = () => shell.emit("window", window.isMaximized());
-    window.on("maximize", told);
-    window.on("unmaximize", told);
+    heard.on("maximize", told);
+    heard.on("unmaximize", told);
     // The page always takes itself for visible, as it is kept awake.
     const seen = () => shell.emit("seen", this.isSeen());
-    window.on("show", seen);
-    window.on("hide", seen);
-    window.on("minimize", seen);
-    window.on("restore", seen);
-    window.on("page-title-updated", (event) => event.preventDefault());
+    heard.on("show", seen);
+    heard.on("hide", seen);
+    heard.on("minimize", seen);
+    heard.on("restore", seen);
+    heard.on("page-title-updated", (event) => event.preventDefault());
     // The program lives on in the tray so it can show notifications; Quit is in the tray's menu.
-    window.on("close", (event) => {
+    heard.on("close", (event) => {
       if (this.isEnding) return;
       event.preventDefault();
       window.hide();
@@ -91,17 +104,17 @@ export class Window {
     const { webContents } = window;
     webContents.session.setPermissionRequestHandler((_contents, permission, answer) => answer(PERMISSIONS.has(permission)));
     webContents.session.setPermissionCheckHandler((_contents, permission) => PERMISSIONS.has(permission));
-    editMenu(webContents);
+    editMenu(webContents, shell.life);
+    const page = shell.life.to(webContents);
     // Links go out through `open_external` only: one from model output can be followed without the chat's click handler.
     webContents.setWindowOpenHandler(() => ({ action: "deny" }));
-    webContents.on("will-navigate", (event) => event.preventDefault());
-    webContents.on("will-attach-webview", (event, preferences, params) => {
+    page.on("will-navigate", (event) => event.preventDefault());
+    page.on("will-attach-webview", (event, preferences, params) => {
       if (params.partition !== PARTITION || !/^about:blank(#empty)?$/.test(params.src ?? "")) event.preventDefault();
       // Chromium takes a history only for a page that has loaded nothing at all yet.
       if (params.src !== "about:blank") params.src = "";
       guard(preferences);
     });
-    void window.loadURL(address);
   }
 
   /** Only the first call counts, so a window closed to the tray meanwhile is not shown again. */

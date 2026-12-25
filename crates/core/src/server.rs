@@ -1,7 +1,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use feresa_protocol::{ClientFrame, DeviceId, Hello, Method, RpcError};
+use feresa_protocol::{ClientFrame, DeviceId, Hello, Method, RpcError, UPDATING};
 use futures_util::{Sink, SinkExt, Stream, StreamExt};
 use serde_json::Value;
 use tokio::net::{TcpListener, TcpStream};
@@ -17,6 +17,7 @@ use tokio_tungstenite::{WebSocketStream, accept_hdr_async_with_config};
 use crate::Core;
 use crate::devices::{screen, window};
 use crate::events::{Conn, OUTBOUND_QUEUE};
+use crate::once::once;
 use crate::router::{Ctx, Router, bad_request, unavailable};
 
 const SUBPROTOCOL: &str = "feresa.v1";
@@ -165,7 +166,7 @@ async fn read_frames<E: std::fmt::Display>(
     stream: &mut (impl Stream<Item = Result<Message, E>> + Unpin),
     conn: &Conn,
     core: &Arc<Core>,
-    router: &Router,
+    router: &Arc<Router>,
     allowed: fn(&str) -> bool,
     requests: &mut JoinSet<()>,
 ) -> End {
@@ -195,15 +196,20 @@ async fn read_frames<E: std::fmt::Display>(
                 "Each frame must be a JSON request with an id.",
             ));
         };
-        let (method, params) = match request {
-            Ok(ClientFrame::Request { method, params, .. }) => (method, params),
+        let (once_id, method, params) = match request {
+            Ok(ClientFrame::Request {
+                once,
+                method,
+                params,
+                ..
+            }) => (once, method, params),
             Err(err) => {
                 conn.reply(id, Err(err));
                 continue;
             }
         };
         if core.handing_over() {
-            conn.reply(id, Err(unavailable("Feresa is updating.")));
+            conn.reply(id, Err(unavailable(UPDATING)));
             continue;
         }
         if !allowed(&method) {
@@ -234,10 +240,20 @@ async fn read_frames<E: std::fmt::Display>(
             continue;
         }
 
+        let conn = conn.clone();
+        if let Some(once_id) = once_id {
+            let router = router.clone();
+            requests.spawn(async move {
+                let core = ctx.core.clone();
+                let work = || router.dispatch(ctx, &method, params);
+                conn.reply(id, once(&core, &once_id, work).await);
+            });
+            continue;
+        }
+
         // Dispatched here rather than in the spawned task, so a thread.close and the thread.open
         // right behind it reach the thread in the order they were sent.
         let reply = router.dispatch(ctx, &method, params);
-        let conn = conn.clone();
         requests.spawn(async move {
             conn.reply(id, reply.await);
         });

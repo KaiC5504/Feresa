@@ -1,5 +1,5 @@
-import { randomUUID } from "node:crypto";
 import type { Cdp } from "../cdp";
+import { MARK } from "./mark";
 import { rust } from "./native";
 
 export type Watched = {
@@ -39,7 +39,7 @@ const SIDE_BUTTONS = `(() => {
   }, true);
 })()`;
 
-const PRINTS = `feresa-prints-${randomUUID()}`;
+const PRINTS = `feresa-prints-${MARK}`;
 
 /**
  * Says when the page stands still for the print dialog, which only the page itself hears of. A question is the one word

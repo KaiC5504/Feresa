@@ -1,7 +1,7 @@
 // The owner's page tabs: what they open, ask and say, how they are found, sleep and fail, and what a local one may read.
 
 import { createServer } from "node:http";
-import { closeSync, mkdirSync, openSync, readFileSync, writeFileSync } from "node:fs";
+import { closeSync, mkdirSync, openSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { freePort, ps, sleep, until } from "../../e2e-lib.mjs";
@@ -471,9 +471,10 @@ export default async function check(says) {
       await sleep(1_500);
       closeSync(reads);
       const kept = JSON.stringify([["a", "1"], ["b", "two"], ["before", "words"]]);
-      await when("all of it on the disk", () => readFileSync(onDisk, "utf8") === kept);
+      // Reading it all the time would hold back the very save: Windows replaces no file that is being read.
+      await when("all of it on the disk", () => statSync(onDisk).size === kept.length && readFileSync(onDisk, "utf8") === kept);
       writeFileSync(join(folder, "other.html"), "<!doctype html><title>Other</title><script>heard = []; onstorage = ({ key, newValue }) => heard.push([key, newValue].join()); localStorage.early = 'yes'</script>");
-      await app.newTab("Browser page");
+      await app.newTab("Browser");
       await page.getByRole("combobox", { name: "Address" }).last().fill(join(folder, "other.html"));
       await page.getByRole("combobox", { name: "Address" }).last().press("Enter");
       const inOther = (work) => inPage(main, "/site/other.html", work);

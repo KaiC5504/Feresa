@@ -1,8 +1,9 @@
-import { type ChildProcessByStdio, spawn } from "node:child_process";
+import { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import type { Readable, Writable } from "node:stream";
 import type { BrowserWindow } from "electron";
 import type { Simulator, SimulatorOrder, SimulatorState } from "../../src/simulator/shell";
+import type { KeptSimulators, Simulating, Ssh } from "../kept";
+import { Life } from "../life";
 import { savePicture } from "../pictures";
 import type { Commands, Shell } from "../shell";
 import { PartReader } from "./parts";
@@ -26,16 +27,7 @@ const WATCHES_AGAIN = 5_000;
 const versionOf = (source: string) => createHash("sha256").update(source).digest("hex").slice(0, 12);
 const VERSION = versionOf(source);
 
-type Ssh = ChildProcessByStdio<Writable, Readable, Readable>;
-type Running = {
-  ssh?: Ssh;
-  begun: boolean;
-  resting: boolean;
-  ended: boolean;
-  /** Its tab is closed, and only a command that still uses it keeps it. */
-  leaving: boolean;
-  rests?: NodeJS.Timeout;
-};
+type Running = Pick<Simulating, "ssh" | "tries" | "begun" | "resting" | "leaving" | "restsUntil" | "said"> & { reader: PartReader; rests?: () => void };
 
 const isUdid = (udid: unknown): udid is string => typeof udid === "string" && /^[0-9A-F-]{36}$/.test(udid);
 const lines = (text: string) => text.replace(/\r/g, "").trim();
@@ -51,12 +43,17 @@ function connect(kind: "sim" | "plain"): Ssh {
 const filled = (script: string, names: Record<string, string>) =>
   script.replace(/\r/g, "").replace(/__([A-Z]+)__/g, (_, name: string) => names[name]!.replace(/\r/g, ""));
 
-/** The exit code, 255 also when there is no ssh to start. */
-const ended = (ssh: Ssh) =>
-  new Promise<number>((done) => {
-    ssh.on("error", () => done(UNREACHED));
-    ssh.on("close", (code) => done(code ?? UNREACHED));
-  });
+/** Told the exit code, 255 also when there is no ssh to start. */
+function whenEnded(ssh: Ssh, life: Life, done: (code: number) => void) {
+  const heard = life.to(ssh);
+  let isTold = false;
+  const tell = (code: number) => {
+    if (!isTold) done(code);
+    isTold = true;
+  };
+  heard.on("error", () => tell(UNREACHED));
+  heard.on("close", (code) => tell(code ?? UNREACHED));
+}
 
 function unreached(said: string): string {
   if (/could not resolve|not known/i.test(said)) return "This PC's ssh knows no computer named “mac”.";
@@ -72,7 +69,7 @@ async function ask(what: string): Promise<Buffer> {
     ssh.stdout.on("data", (chunk: Buffer) => out.push(chunk));
     ssh.stderr.on("data", (chunk: Buffer) => (said += chunk));
     ssh.stdin.end(what);
-    const code = await ended(ssh);
+    const code = await new Promise<number>((done) => whenEnded(ssh, new Life(), done));
     if (code === 0) return Buffer.concat(out);
     if (code !== UNREACHED) throw new Error(lines(said) || lines(Buffer.concat(out).toString()) || "The Mac could not do that.");
     if (tries === TRIES || !/timed out|reset|closed/i.test(said)) throw new Error(unreached(said));
@@ -106,21 +103,41 @@ export class Simulators {
   /** The one in view. */
   private front: string | undefined;
   /** Those Claude uses, whose picture goes on out of view. */
-  private readonly claudes = new Set<string>();
+  private readonly claudes: Set<string>;
   /** The commands' connections to the Mac, by this PC's port, and the simulators each was seen to use. */
-  private readonly commandsUse = new Map<number, Set<string>>();
+  private readonly commandsUse: Map<number, Set<string>>;
   /** All that the watch has said, which it says once: also of a port the core has not told of yet, or tells of again. */
-  private readonly watched = new Map<number, Set<string>>();
-  private watch: Ssh | undefined;
-  private watchEnds: NodeJS.Timeout | undefined;
+  private readonly watched: Map<number, Set<string>>;
+  private watch: { ssh: Ssh; rest: string } | undefined;
+  private watchEnds: (() => void) | undefined;
   private followed: BrowserWindow | undefined;
 
-  constructor(private readonly shell: Shell) {
-    setInterval(() => this.running.forEach((one) => this.tell(one, { do: "here" })), HERE_EVERY);
+  constructor(
+    private readonly shell: Shell,
+    kept?: KeptSimulators,
+  ) {
+    this.front = kept?.front;
+    this.claudes = new Set(kept?.claudes);
+    this.commandsUse = new Map(kept?.commandsUse);
+    this.watched = new Map(kept?.watched);
+    for (const [udid, { rest, words, restsUntil, ...one }] of kept?.running ?? []) {
+      this.attend(udid, { ...one, restsUntil: undefined, reader: this.reader(udid, { rest, words, begun: one.begun }) });
+      if (restsUntil !== undefined) this.restFor(udid, restsUntil - Date.now());
+    }
+    if (kept?.watch !== undefined) this.hearWatch(kept.watch);
+    if (kept?.isFollowed && shell.window !== undefined) this.follow(shell.window);
+    if (kept !== undefined) this.watchOrNot();
+    shell.life.every(HERE_EVERY, () => this.running.forEach((one) => this.tell(one, { do: "here" })));
     shell.beforeExit(() => {
-      this.watch?.kill();
+      this.watch?.ssh.kill();
       for (const udid of [...this.running.keys()]) this.leave(udid, this.isUsed(udid) ? { do: "keep" } : undefined);
     });
+  }
+
+  keep(): KeptSimulators {
+    const running = [...this.running].map(([udid, { reader, rests: _, ...one }]): [string, Simulating] => [udid, { ...one, rest: reader.rest, words: reader.words }]);
+    const { front, claudes, commandsUse, watched, watch, followed } = this;
+    return { running: new Map(running), front, claudes, commandsUse, watched, watch, isFollowed: followed !== undefined };
   }
 
   private say(state: SimulatorState) {
@@ -128,40 +145,52 @@ export class Simulators {
   }
 
   private tell({ ssh, begun }: Running, order: object) {
-    if (begun && ssh?.stdin.writable) ssh.stdin.write(`${JSON.stringify(order)}\n`);
+    if (begun && ssh.stdin.writable) ssh.stdin.write(`${JSON.stringify(order)}\n`);
   }
 
-  private async start(udid: string, one: Running) {
-    this.say({ udid, state: "starting", step: "reaching" });
-    let why: string | undefined;
-    for (let tries = 1; !one.ended; tries++) {
-      const ssh = connect("sim");
-      one.ssh = ssh;
-      let said = "";
-      const reader = new PartReader({
+  private start(udid: string, tries = 1, before?: Running) {
+    if (tries === 1) this.say({ udid, state: "starting", step: "reaching" });
+    const ssh = connect("sim");
+    const { resting = false, leaving = false, restsUntil, rests } = before ?? {};
+    this.attend(udid, { ssh, tries, begun: false, resting, leaving, restsUntil, said: "", reader: this.reader(udid), ...(rests === undefined ? {} : { rests }) });
+    ssh.stdin.write(filled(script, { UDID: udid, VERSION, TOKEN: randomUUID(), LONGEST: String(LONGEST), SOURCE: source }));
+  }
+
+  private reader(udid: string, from?: ConstructorParameters<typeof PartReader>[1]) {
+    return new PartReader(
+      {
         step: (step) => this.say({ udid, state: "starting", step }),
         begin: () => {
+          const one = this.running.get(udid)!;
           one.begun = true;
           this.say({ udid, state: "running" });
           if (one.resting) this.tell(one, { do: "rest" });
         },
         part: (part) => this.shell.emit("feresa://simulator/part", { udid, ...part }),
-      });
-      ssh.stdout.on("data", (chunk: Buffer) => reader.push(chunk));
-      ssh.stderr.on("data", (chunk: Buffer) => (said = (said + chunk).slice(-4_000)));
-      ssh.stdin.write(filled(script, { UDID: udid, VERSION, TOKEN: randomUUID(), LONGEST: String(LONGEST), SOURCE: source }));
-      const code = await ended(ssh);
-      if (one.ended) break;
-      const asleep = !one.begun && code === UNREACHED && /timed out|reset|closed/i.test(said);
-      if (asleep && tries < TRIES) continue;
-      why = code === UNREACHED ? (one.begun ? "The Mac went out of reach." : unreached(said)) : lines(said) || lines(reader.words) || "The simulator was shut down on the Mac.";
-      break;
-    }
-    clearTimeout(one.rests);
+      },
+      from,
+    );
+  }
+
+  private attend(udid: string, one: Running) {
+    this.running.set(udid, one);
+    const { ssh, reader } = one;
+    const life = this.shell.life.part();
     // One left and shown again at once has another connection by now.
-    if (this.running.get(udid) !== one) return;
-    this.running.delete(udid);
-    this.say({ udid, state: "off", ...(why === undefined ? {} : { why }) });
+    const isIt = () => this.running.get(udid) === one;
+    life.to(ssh.stdout).on("data", (chunk: Buffer) => isIt() && reader.push(chunk));
+    life.to(ssh.stderr).on("data", (chunk: Buffer) => (one.said = (one.said + chunk).slice(-4_000)));
+    whenEnded(ssh, life, (code) => {
+      life.end();
+      if (!isIt()) return;
+      const { begun, said, tries } = one;
+      const asleep = !begun && code === UNREACHED && /timed out|reset|closed/i.test(said);
+      if (asleep && tries < TRIES) return this.start(udid, tries + 1, one);
+      const why = code === UNREACHED ? (begun ? "The Mac went out of reach." : unreached(said)) : lines(said) || lines(reader.words) || "The simulator was shut down on the Mac.";
+      one.rests?.();
+      this.running.delete(udid);
+      this.say({ udid, state: "off", why });
+    });
   }
 
   private isUsed(udid: string) {
@@ -176,9 +205,13 @@ export class Simulators {
       for (const udid of this.watched.get(port) ?? []) this.uses(port, udid);
     }
     for (const [udid, one] of [...this.running]) if (one.leaving && !this.isUsed(udid)) this.leave(udid);
-    clearTimeout(this.watchEnds);
-    if (ports.length > 0) this.startWatch();
-    else this.watchEnds = setTimeout(() => this.watch?.kill(), WATCHES_ON);
+    this.watchOrNot();
+  }
+
+  private watchOrNot() {
+    this.watchEnds?.();
+    if (this.commandsUse.size > 0) this.startWatch();
+    else if (this.watch !== undefined) this.watchEnds = this.shell.life.after(WATCHES_ON, () => this.watch?.ssh.kill());
   }
 
   private uses(port: number, udid: string) {
@@ -191,11 +224,18 @@ export class Simulators {
   private startWatch() {
     if (this.watch !== undefined) return;
     const ssh = connect("plain");
-    this.watch = ssh;
-    let rest = "";
-    ssh.stdout.on("data", (chunk: Buffer) => {
-      const said = (rest + chunk).split("\n");
-      rest = said.pop()!;
+    this.hearWatch({ ssh, rest: "" });
+    ssh.stderr.resume();
+    ssh.stdin.end(watching.replace(/\r/g, ""));
+  }
+
+  private hearWatch(watch: NonNullable<KeptSimulators["watch"]>) {
+    this.watch = watch;
+    const { ssh } = watch;
+    const life = this.shell.life.part();
+    life.to(ssh.stdout).on("data", (chunk: Buffer) => {
+      const said = (watch.rest + chunk).split("\n");
+      watch.rest = said.pop()!;
       for (const line of said) {
         const [, what] = /^closed (simulator|emulator)$/.exec(line) ?? [];
         if (what !== undefined) this.shell.emit("feresa://simulator/closed", { what });
@@ -207,24 +247,19 @@ export class Simulators {
         this.uses(Number(port), udid);
       }
     });
-    ssh.stderr.resume();
-    ssh.stdin.end(watching.replace(/\r/g, ""));
-    void ended(ssh).then(() => {
+    whenEnded(ssh, life, () => {
+      life.end();
       this.watch = undefined;
       this.watched.clear();
-      if (this.commandsUse.size > 0) this.watchEnds = setTimeout(() => this.startWatch(), WATCHES_AGAIN);
+      if (this.commandsUse.size > 0) this.watchEnds = this.shell.life.after(WATCHES_AGAIN, () => this.startWatch());
     });
   }
 
   private show(udid: string) {
     const one = this.running.get(udid);
-    if (one === undefined) {
-      const fresh: Running = { begun: false, resting: false, ended: false, leaving: false };
-      this.running.set(udid, fresh);
-      void this.start(udid, fresh);
-      return;
-    }
-    clearTimeout(one.rests);
+    if (one === undefined) return this.start(udid);
+    one.rests?.();
+    one.restsUntil = undefined;
     one.resting = false;
     one.leaving = false;
     this.tell(one, { do: "show" });
@@ -237,8 +272,9 @@ export class Simulators {
     this.followed = window;
     const away = () => this.front !== undefined && !this.claudes.has(this.front) && this.rest(this.front);
     const back = () => this.front !== undefined && this.running.has(this.front) && this.show(this.front);
-    for (const event of ["hide", "minimize"] as const) window.on(event as "hide", away);
-    for (const event of ["show", "restore"] as const) window.on(event as "show", back);
+    const heard = this.shell.life.to(window);
+    for (const event of ["hide", "minimize"] as const) heard.on(event as "hide", away);
+    for (const event of ["show", "restore"] as const) heard.on(event as "show", back);
   }
 
   private rest(udid: string) {
@@ -246,15 +282,18 @@ export class Simulators {
     if (one === undefined || one.resting) return;
     one.resting = true;
     this.tell(one, { do: "rest" });
-    const over = () => {
-      if (this.isUsed(udid)) {
-        one.rests = setTimeout(over, RESTS_FOR);
-        return;
-      }
+    this.restFor(udid, RESTS_FOR);
+  }
+
+  private restFor(udid: string, ms: number) {
+    const one = this.running.get(udid);
+    if (one === undefined) return;
+    one.restsUntil = Date.now() + ms;
+    one.rests = this.shell.life.after(Math.max(0, ms), () => {
+      if (this.isUsed(udid)) return this.restFor(udid, RESTS_FOR);
       this.leave(udid);
       this.say({ udid, state: "off", why: "It was out of view for 30 minutes." });
-    };
-    one.rests = setTimeout(over, RESTS_FOR);
+    });
   }
 
   /** Its tab is closed. A command that uses it has it until it ends. */
@@ -270,10 +309,9 @@ export class Simulators {
     const one = this.running.get(udid);
     if (one === undefined) return;
     this.running.delete(udid);
-    one.ended = true;
-    clearTimeout(one.rests);
+    one.rests?.();
     // Told before the program has begun, it waits in the connection for it.
-    one.ssh?.stdin.end(last === undefined ? undefined : `${JSON.stringify(last)}\n`);
+    one.ssh.stdin.end(last === undefined ? undefined : `${JSON.stringify(last)}\n`);
   }
 
   private async save(udid: string, name: string) {

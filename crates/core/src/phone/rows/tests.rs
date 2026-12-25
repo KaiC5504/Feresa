@@ -118,6 +118,54 @@ fn steps_fold_into_one_row_told_as_the_window_tells_it() {
 }
 
 #[test]
+fn a_call_feresa_held_is_not_told_as_failed() {
+    let failed = |id, message: &str| {
+        let mut step = tool(id, ToolKind::Command, "Build", None, StepStatus::Failed);
+        let ItemBody::ToolStep(body) = &mut step.body else {
+            unreachable!()
+        };
+        body.result = Some(ToolResult::Error {
+            message: message.into(),
+        });
+        step
+    };
+    let agent = |id, summary: &str| {
+        let body = ItemBody::Subagent {
+            label: "Explore".into(),
+            prompt: "Look".into(),
+            status: StepStatus::Failed,
+            background: false,
+            latest_step: None,
+            summary: Some(summary.into()),
+        };
+        item(id, body)
+    };
+    let held = "PreToolUse:Bash hook error: Feresa held this call; nothing is wrong with it.";
+    let stopped = "PreToolUse:Bash hook error: Feresa stopped this: it posts the issue.";
+    let agent_held =
+        "PreToolUse:Agent hook error: Feresa held this call; nothing is wrong with it.";
+    let items = [
+        failed("a", held),
+        failed("b", stopped),
+        agent("c", agent_held),
+    ];
+    assert_eq!(titles(&items)[0].1, "Ran 2 commands, started 1 agent");
+    let items = [
+        failed("a", "Exit code 1\nFeresa held this call"),
+        agent("b", "Out of turns"),
+        failed(
+            "c",
+            "PreToolUse:Bash hook error: Feresa could not read this command, so it was not run.",
+        ),
+        failed("d", "Feresa did not answer in time."),
+    ];
+    assert_eq!(
+        titles(&items)[0].1,
+        "Ran 3 commands, started 1 agent, 4 failed"
+    );
+}
+
+#[test]
 fn only_what_a_sub_agent_asks_gets_a_row_and_raw_items_get_none() {
     let mut step = tool("b", ToolKind::Read, "x", None, StepStatus::Done);
     step.parent_id = Some(ItemId("a".into()));

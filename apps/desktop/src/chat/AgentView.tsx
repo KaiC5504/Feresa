@@ -6,7 +6,8 @@ import { Pulsar } from "../ui/Pulsar";
 import { Skeleton } from "../ui/Skeleton";
 import "./AgentView.css";
 import { ItemView } from "./items/ItemView";
-import { stepStatusText } from "./items/shared";
+import { shownStatus, stepStatusText } from "./items/shared";
+import { heldReason } from "./runs";
 import type { ThreadStore } from "./threadStore";
 
 const END_SLACK = 2;
@@ -96,10 +97,10 @@ export function AgentView(props: { store: ThreadStore; id: string }) {
             >
               <Show when={it().status !== "done" || result() !== undefined || it().summary}>
                 <section class="agent-result" aria-label="Result">
-                  <h2 class={`agent-label step-${it().status}`}>
-                    {it().status === "done" ? "Result" : stepStatusText[it().status]}
+                  <h2 class={`agent-label step-${shownStatus(it())}`}>
+                    {it().status === "done" ? "Result" : stepStatusText[shownStatus(it())]}
                   </h2>
-                  <Show when={result()} keyed fallback={it().summary && <p>{it().summary}</p>}>
+                  <Show when={result()} keyed fallback={it().summary && <p>{heldReason(it()) ?? it().summary}</p>}>
                     {(id) => <ItemView id={id} store={store} />}
                   </Show>
                 </section>

@@ -1,5 +1,6 @@
 import { EventEmitter } from "node:events";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { Life } from "../../electron/life";
 import type { Shell } from "../../electron/shell";
 import { listed, Simulators } from "../../electron/simulator/simulators";
 
@@ -44,6 +45,7 @@ beforeEach(() => {
     },
     beforeExit: (work: () => void) => (quit = work),
     window: undefined,
+    life: new Life(),
   } as unknown as Shell;
   const { commands } = new Simulators(shell);
   run = (command, more) => commands[command]!({ udid: UDID, ...more } as never);

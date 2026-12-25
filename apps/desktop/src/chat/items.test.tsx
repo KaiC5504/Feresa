@@ -530,7 +530,7 @@ describe("step paths", () => {
 });
 
 describe("runs of steps", () => {
-  type Status = "running" | "done" | "pending";
+  type Status = "running" | "done" | "pending" | "failed";
   const command = (id: string, status: Status, line = `echo ${id}`) =>
     makeItem(id, { type: "tool_step", kind: "command", title: `Run ${id}`, detail: line, status, input: {} });
   const read = (id: string, status: Status = "done") =>
@@ -648,6 +648,45 @@ describe("runs of steps", () => {
     await settle();
     expect(line(view, "t1")!.textContent).toContain("Ran 1 command · 1 failed");
     expect(line(view, "t1")!.querySelector(".run-check")).toBeNull();
+  });
+
+  it("a_call_feresa_held_is_not_shown_as_failed", async () => {
+    const failed = (id: string, message: string) => {
+      const item = command(id, "failed");
+      return { ...item, body: { ...item.body, result: { type: "error", message } } as never };
+    };
+    const agent = (id: string, summary: string) =>
+      makeItem(id, { type: "subagent", label: "Explore", prompt: "Look", status: "failed", summary });
+    const view = renderChat({
+      items: [
+        say("a", "Building."),
+        failed("c1", "PreToolUse:Bash hook error: Feresa held this call; nothing is wrong with it."),
+        failed("c2", "PreToolUse:Bash hook error: Feresa stopped this: it posts the issue."),
+        agent("c3", "PreToolUse:Agent hook error: Feresa held this call; nothing is wrong with it."),
+        say("b", "Again."),
+        failed("d1", "Exit code 1\nFeresa held this call"),
+        agent("d2", "Out of turns"),
+        failed("d3", "PreToolUse:Bash hook error: Feresa could not read this command, so it was not run."),
+        failed("d4", "Feresa did not answer in time."),
+      ],
+    });
+    await settle();
+    expect(line(view, "c1")!.querySelector(".run-failed")).toBeNull();
+    expect(line(view, "c1")!.querySelector(".run-check")).not.toBeNull();
+    expect(line(view, "d1")!.textContent).toContain("Ran 3 commands, started 1 agent · 4 failed");
+
+    fireEvent.click(line(view, "c1")!);
+    fireEvent.click(line(view, "d1")!);
+    await settle();
+    const row = (id: string) => view.container.querySelector<HTMLElement>(`[data-item-id="${id}"]`)!;
+    for (const id of ["c1", "c2", "c3"]) expect(row(id).querySelector(".step-held")?.textContent).toBe("Held");
+    for (const id of ["d1", "d2", "d3", "d4"]) expect(row(id).querySelector(".step-failed")?.textContent).toBe("Failed");
+
+    fireEvent.click(row("c1").querySelector("button")!);
+    fireEvent.click(row("d1").querySelector("button")!);
+    await settle();
+    expect(row("c1").querySelector("p.step-held")?.textContent).toBe("Feresa held this call; nothing is wrong with it.");
+    expect(row("d1").querySelector(".step-error")?.textContent).toBe("Exit code 1\nFeresa held this call");
   });
 
   it("older_steps_joining_the_first_run_keep_the_place_and_the_open_run", async () => {

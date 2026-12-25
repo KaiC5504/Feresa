@@ -3,7 +3,7 @@
 use std::fs;
 use std::path::Path;
 use std::sync::Arc;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
@@ -47,6 +47,7 @@ impl App {
         let surroundings = Surroundings {
             local: true,
             far: tokio::sync::watch::channel(false).1,
+            goodbye: Duration::from_secs(60),
             clock: Arc::new(SystemTime::now),
         };
         let dir = self.dir.path().join("own").to_str().unwrap().to_owned();

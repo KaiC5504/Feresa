@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use feresa_shell::browser::address;
-use feresa_shell::browser::asks::{self, Asks, Permission, Wish};
+use feresa_shell::browser::asks::{self, Asks, Kept, Permission, Waits, Wish};
 use feresa_shell::browser::changes::{self, Files};
 use feresa_shell::browser::keys;
 use feresa_shell::browser::permissions::Decided;
@@ -91,16 +91,23 @@ fn locked<T>(of: &Mutex<T>) -> MutexGuard<'_, T> {
 
 /// The files the local page in one tab was made from.
 #[napi]
-#[derive(Default)]
 pub struct PageFiles {
     files: Arc<Mutex<Files>>,
 }
 
 #[napi]
 impl PageFiles {
+    /// `kept`: of the page's one before.
     #[napi(constructor)]
-    pub fn new() -> Self {
-        Self::default()
+    pub fn new(kept: Option<Value>) -> Result<Self> {
+        let files = kept.map(read).transpose()?.unwrap_or_default();
+        let files = Arc::new(Mutex::new(files));
+        Ok(Self { files })
+    }
+
+    #[napi]
+    pub fn keep(&self) -> Result<Value> {
+        value(&*locked(&self.files))
     }
 
     /// Whether the page may read the file, which is then watched. `servers`: those whose path the
@@ -178,16 +185,22 @@ pub async fn stays_here(url: String) -> Result<bool> {
 
 /// The ways a page and its frames went, for the downloads that come of them.
 #[napi]
-#[derive(Default)]
 pub struct PageTrips {
     trips: Trips,
 }
 
 #[napi]
 impl PageTrips {
+    /// `kept`: of the page's one before.
     #[napi(constructor)]
-    pub fn new() -> Self {
-        Self::default()
+    pub fn new(kept: Option<Value>) -> Result<Self> {
+        let trips = kept.map(read).transpose()?.unwrap_or_default();
+        Ok(Self { trips })
+    }
+
+    #[napi]
+    pub fn keep(&self) -> Result<Value> {
+        value(&self.trips)
     }
 
     #[napi]
@@ -306,7 +319,7 @@ struct Ticket {
     answers: Answers,
 }
 
-impl Ticket {
+impl Waits for Ticket {
     fn is(mut self, allow: bool) {
         self.allow = allow;
     }
@@ -331,17 +344,32 @@ struct Wanted {
 
 /// What pages ask the owner for. `take_answers` has every ticket that is decided.
 #[napi]
-#[derive(Default)]
 pub struct PageAsks {
-    asks: Asks,
+    asks: Asks<Ticket>,
     answers: Answers,
 }
 
 #[napi]
 impl PageAsks {
+    /// `kept`: of the one before, whose tickets are answered here from now on.
     #[napi(constructor)]
-    pub fn new() -> Self {
-        Self::default()
+    pub fn new(kept: Option<Value>) -> Result<Self> {
+        let answers = Answers::default();
+        let waits = |number| Ticket {
+            number,
+            allow: false,
+            answers: answers.clone(),
+        };
+        let asks = match kept {
+            Some(kept) => Asks::from_kept(read::<Kept<u32>>(kept)?, waits),
+            None => Asks::default(),
+        };
+        Ok(Self { asks, answers })
+    }
+
+    #[napi]
+    pub fn keep(&self) -> Result<Value> {
+        value(self.asks.keep(|ticket| ticket.number))
     }
 
     /// The ask to show, if the owner is to see one.
@@ -353,12 +381,11 @@ impl PageAsks {
             (None, Some(scheme)) => Wish::Program { scheme },
             (None, None) => return Err(refused("Nothing is asked for.")),
         };
-        let ticket = Ticket {
+        let answer = Ticket {
             number: ticket,
             allow: false,
             answers: self.answers.clone(),
         };
-        let answer = Box::new(move |allow| ticket.is(allow));
         let (page, site) = (wanted.page, wanted.site);
         value(self.asks.add(&page, site, wish, wanted.by_owner, answer))
     }

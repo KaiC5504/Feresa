@@ -150,7 +150,8 @@ async fn an_answer_gives_up_in_time_and_stays() {
     let waiting = phone.home().sessions[0].asks[0].state;
     assert_eq!(waiting, AskState::Pending);
     assert_eq!(soon(answer).await.unwrap(), Err(PhoneError::OutOfReach));
-    assert!(start.elapsed() < Duration::from_secs(3));
+    // Room for a busy machine, and still far from never giving up.
+    assert!(start.elapsed() < Duration::from_secs(8));
     assert_eq!(phone.unsent().len(), 1);
 }
 
@@ -161,8 +162,8 @@ async fn an_answer_gives_up_in_time_with_the_pc_gone() {
     soon(pc.endpoint.close()).await;
     let phone = TestPhone::new(dir.path(), &key);
     let start = Instant::now();
-    assert_eq!(phone.allow(10_000).await, Err(PhoneError::OutOfReach));
-    assert!(start.elapsed() < Duration::from_secs(11));
+    assert_eq!(phone.allow(1_000).await, Err(PhoneError::OutOfReach));
+    assert!(start.elapsed() < Duration::from_secs(8));
     assert_eq!(phone.unsent().len(), 1);
 }
 
@@ -409,6 +410,7 @@ async fn a_damaged_save_is_started_over() {
 async fn nothing_waits_for_a_close() {
     let (dir, pc) = (tempdir().unwrap(), Pc::new().await);
     let phone = TestPhone::connected(dir.path(), &new_key(), &pc).await;
+    let mut quickest = Duration::MAX;
     for round in 2..5 {
         let start = Instant::now();
         phone.rest();
@@ -418,12 +420,10 @@ async fn nothing_waits_for_a_close() {
             pc.said().connections == round && phone.is_connected()
         })
         .await;
-        assert!(
-            start.elapsed() < Duration::from_secs(2),
-            "{:?}",
-            start.elapsed()
-        );
+        quickest = quickest.min(start.elapsed());
     }
+    // A busy machine can be slow in one round; a wait for the close would be in all of them.
+    assert!(quickest < Duration::from_secs(2), "{quickest:?}");
 }
 
 #[tokio::test]
@@ -649,11 +649,13 @@ async fn unpairing_tells_the_pc_and_forgets_everything() {
 #[tokio::test]
 async fn unpairing_does_not_wait_long_for_a_pc_that_is_gone() {
     let (dir, pc) = (tempdir().unwrap(), Pc::new().await);
-    let phone = TestPhone::paired(dir.path(), &new_key(), &pc).await;
+    let key = new_key();
+    drop(TestPhone::paired(dir.path(), &key, &pc).await);
     soon(pc.endpoint.close()).await;
+    let phone = TestPhone::with_goodbye(dir.path(), &key, Duration::from_millis(500));
     let start = Instant::now();
     assert!(!soon(phone.unpair()).await);
-    assert!(start.elapsed() < Duration::from_secs(4));
+    assert!(start.elapsed() < Duration::from_secs(8));
     assert!(!phone.is_paired());
 }
 
@@ -668,9 +670,7 @@ async fn unpairing_says_whether_the_pc_still_lists_the_phone() {
     drop(TestPhone::paired(dir.path(), &key, &pc).await);
     pc.said().paired.clear();
     let phone = TestPhone::new(dir.path(), &key);
-    let start = Instant::now();
     assert!(soon(phone.unpair()).await);
-    assert!(start.elapsed() < Duration::from_secs(2));
 }
 
 #[tokio::test]

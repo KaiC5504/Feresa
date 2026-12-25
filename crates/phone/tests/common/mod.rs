@@ -586,12 +586,19 @@ impl std::ops::Deref for TestPhone {
 impl TestPhone {
     /// The same `dir` and key again are the same phone, started anew.
     pub fn new(dir: &Path, key: &[u8]) -> Self {
+        // A busy machine may need longer to connect than the app would wait.
+        Self::with_goodbye(dir, key, LIMIT)
+    }
+
+    /// One that tries for `goodbye` to tell the PC that it is unpaired.
+    pub fn with_goodbye(dir: &Path, key: &[u8], goodbye: Duration) -> Self {
         let ahead_ms = Arc::new(AtomicU64::new(0));
         let ahead = ahead_ms.clone();
         let (far, is_far) = watch::channel(false);
         let surroundings = Surroundings {
             local: true,
             far: is_far,
+            goodbye,
             clock: Arc::new(move || {
                 SystemTime::now() + Duration::from_millis(ahead.load(Ordering::Relaxed))
             }),

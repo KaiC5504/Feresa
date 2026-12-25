@@ -1,5 +1,7 @@
+import { EventEmitter } from "node:events";
 import { describe, expect, it, vi } from "vitest";
 import { FromChrome } from "./fromChrome";
+import { Life } from "./life";
 
 const { native } = vi.hoisted(() => ({
   native: { fromChromeListen: vi.fn(), fromChromeCookies: vi.fn(() => [{}]), fromChromeDone: vi.fn() },
@@ -10,11 +12,12 @@ vi.mock("./updates", () => ({ installDir: "C:\\Feresa" }));
 /** `comeBack` is the owner's return to Feresa's window. */
 function setUp(isFocused: boolean) {
   let copy: (id: number) => void = () => {};
-  const waiting: (() => void)[] = [];
+  const window = Object.assign(new EventEmitter(), { isFocused: () => isFocused });
   const told: unknown[] = [];
   const shell = {
     noFocus: false,
-    window: { isFocused: () => isFocused, once: (_: string, then: () => void) => waiting.push(then) },
+    window,
+    life: new Life(),
     on: (_: string, handler: typeof copy) => (copy = handler),
     emit: (...what: unknown[]) => told.push(what),
   };
@@ -25,7 +28,7 @@ function setUp(isFocused: boolean) {
     copy(id);
     await new Promise((done) => setTimeout(done, 0));
   };
-  return { press, told, comeBack: () => waiting.splice(0).forEach((then) => then()) };
+  return { press, told, comeBack: () => window.emit("focus") };
 }
 
 describe("what came from Chrome", () => {

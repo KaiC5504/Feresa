@@ -28,18 +28,20 @@ struct Copy {
 }
 
 static COPY: Mutex<Option<Copy>> = Mutex::new(None);
+static SERVING: Mutex<Option<desk::Serving>> = Mutex::new(None);
 static NEXT: AtomicU32 = AtomicU32::new(1);
 
-/// Waits for Chrome's extension from now on: `chrome/cookies` gives the number of a copy to take.
+/// Waits for Chrome's extension until `rest`: `chrome/cookies` gives the number of a copy to take.
 /// `program` is the installed `feresa.exe`, which Chrome starts.
 #[napi]
 pub fn from_chrome_listen(program: String) {
+    rest();
     let program = PathBuf::from(program);
     let data = places::data_dir();
     if let Err(err) = setup::renew(&data, &program) {
         eprintln!("cannot renew Chrome's extension: {err}");
     }
-    desk::serve(pipe_name(&data), program, |cookies| {
+    let serving = desk::serve(pipe_name(&data), program, |cookies| {
         let (told, reply) = channel();
         let id = NEXT.fetch_add(1, Ordering::Relaxed);
         *COPY.lock().unwrap() = Some(Copy { id, cookies, told });
@@ -49,6 +51,13 @@ pub fn from_chrome_listen(program: String) {
             Reply::Refused(NO_ANSWER.into())
         })
     });
+    *SERVING.lock().unwrap() = Some(serving);
+}
+
+pub fn rest() {
+    if let Some(serving) = SERVING.lock().unwrap().take() {
+        serving.end();
+    }
 }
 
 /// Gives the folder with the extension, for the owner to load in Chrome.

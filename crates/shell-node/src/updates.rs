@@ -15,10 +15,10 @@ use crate::{aside, emit, refused, value};
 
 static UPDATES: OnceLock<Arc<Updates>> = OnceLock::new();
 
-/// Tells `update-offered` whenever what is offered changes. `window` is the folder it runs from.
+/// Tells `update-offered` whenever what is offered changes, until `rest`. `window` is the folder it runs from.
 #[napi]
 pub fn updates_watch(install_dir: String, window: Option<String>, taking_over: bool) {
-    UPDATES.get_or_init(|| {
+    let updates = UPDATES.get_or_init(|| {
         Updates::watching(
             places::data_dir(),
             PathBuf::from(install_dir),
@@ -27,6 +27,13 @@ pub fn updates_watch(install_dir: String, window: Option<String>, taking_over: b
             |ready| emit("update-offered", ready),
         )
     });
+    updates.go_on();
+}
+
+pub fn rest() {
+    if let Some(updates) = UPDATES.get() {
+        updates.rest();
+    }
 }
 
 async fn with<T: Send + 'static>(

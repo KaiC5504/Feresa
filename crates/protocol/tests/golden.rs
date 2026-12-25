@@ -42,7 +42,9 @@ fn event<E: EventKind>(name: &str) -> E::Data {
 
 #[test]
 fn request_thread_send() {
-    let ClientFrame::Request { id, method, params } = golden("request_thread_send.json");
+    let ClientFrame::Request {
+        id, method, params, ..
+    } = golden("request_thread_send.json");
     assert_eq!(id, 7);
     assert_eq!(method, ThreadSend::NAME);
     let params: ThreadSendParams = round_trip(&params);
@@ -835,6 +837,7 @@ fn event_names_are_unique_and_match_the_table() {
         "ssh.transfer",
         "thread.alert",
         "draft.changed",
+        "github.issue_so_far",
         "files.asked",
         "skill.changed",
         "devices.changed",

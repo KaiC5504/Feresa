@@ -6,9 +6,10 @@
 //! for the owner, two for the programs the session started, one that
 //! moves it to another device, six for the window's web pages, three for its iOS simulator, three for another
 //! device's screen and one that reads a longer guide.
-//! Each call to the core reads `core.json` and opens a connection of its own, so the server outlives
-//! a core restart. Stdout carries nothing but JSON-RPC.
+//! It runs as long as the agent does, across updates of the core (`calls`). Stdout carries nothing
+//! but JSON-RPC.
 
+pub(crate) mod calls;
 mod phone_log;
 mod programs;
 
@@ -16,31 +17,24 @@ use std::cell::OnceCell;
 use std::io::{self, BufRead, Write};
 use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use feresa_protocol::{
-    BrowserUse, BrowserUseParams, ClientFrame, Device, DeviceList, DraftCreate, DraftCreateParams,
+    AgentCall, BrowserUse, BrowserUseParams, Device, DeviceList, DraftCreate, DraftCreateParams,
     DraftGet, DraftIdParams, DraftPost, DraftState, DraftUpdate, DraftUpdateParams, Empty, FileAsk,
-    FileAskParams, FolderAsk, FoldersParams, Hello, HelloParams, IssueDraft, MCP_SERVER, Method,
-    MoveCheck, MoveRunning, PROTOCOL_VERSION, PageAnswer, PhoneLogRead, PhoneStatusGet, ProgramId,
-    ProgramStop, ProgramStopParams, ProgramsList, ProgramsListParams, RunningKind, RunningThing,
-    ScreenUse, ScreenUseParams, ServerFrame, SessionFinish, SessionFinishParams, SessionMove,
-    SessionMoveCheck, SessionMoveCheckParams, SessionMoveParams, SimulatorUse, SimulatorUseParams,
-    SkillPropose, SkillProposeParams, ThreadGet, ThreadGetParams, ThreadId, draft_result_text,
-    skill_result_text,
+    FileAskParams, FolderAsk, FoldersParams, IssueDraft, MAYBE_DONE, MCP_SERVER, MoveCheck,
+    MoveRunning, PageAnswer, PhoneLogRead, PhoneStatusGet, ProgramId, ProgramStop,
+    ProgramStopParams, ProgramsList, ProgramsListParams, RunningKind, RunningThing, ScreenUse,
+    ScreenUseParams, SessionFinish, SessionFinishParams, SessionMove, SessionMoveCheck,
+    SessionMoveCheckParams, SessionMoveParams, SimulatorUse, SimulatorUseParams, SkillPropose,
+    SkillProposeParams, ThreadGet, ThreadGetParams, ThreadId, draft_result_text, skill_result_text,
 };
-use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
-use tokio_tungstenite::connect_async;
-use tokio_tungstenite::tungstenite::Message;
-use tokio_tungstenite::tungstenite::client::IntoClientRequest;
-use tokio_tungstenite::tungstenite::http::HeaderValue;
 
 use crate::browser_use::COMES_BACK_WITHIN;
 use crate::drafts::type_and_priority;
-use crate::instance::{INSTANCE_FILE, InstanceFile};
 use crate::runs::cli::spelled;
 use crate::skills::{SkillLock, SystemSkillLock};
 use crate::store::now_ms;
@@ -75,12 +69,10 @@ const BATCH_SHOWN: &str = "Shown to the owner as a card in this chat. They can u
 const NO_ANSWER: &str = "Feresa did not answer in time.";
 const MOVE_ACCEPTED: &str = "The move starts when this turn ends. End your turn now.";
 const NOT_RUNNING: &str = "Feresa is not running. Open Feresa and try again.";
-const LOOK_AGAIN: Duration = Duration::from_millis(200);
 /// The core finishes what it was asked, also once nobody waits for the answer any more.
 const MOVE_UNANSWERED: &str = "Feresa has no answer yet, and the move may still start. If it does, the card in this chat shows it. Do not call move_session again for this move: tell the owner to look at the card, and end your turn now.";
 /// Answered when a client's `initialize` names no version of its own.
 const LATEST_VERSION: &str = "2025-06-18";
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// Posting waits on `gh`, which gives up after 30 s.
 const CALL_TIMEOUT: Duration = Duration::from_secs(60);
 /// Git reads every worktree of the session, which can be big.
@@ -103,6 +95,7 @@ pub fn serve(data_dir: PathBuf, thread_id: ThreadId) -> io::Result<()> {
         thread_id,
         runtime,
         patience: CALL_TIMEOUT,
+        comes_back: calls::COMES_BACK,
         has_phone: OnceCell::new(),
     };
     let mut stdout = io::stdout().lock();
@@ -127,6 +120,8 @@ struct Server {
     runtime: tokio::runtime::Runtime,
     /// How long most calls to the core may take.
     patience: Duration,
+    /// How long to wait for a core while none runs.
+    comes_back: Duration,
     has_phone: OnceCell<bool>,
 }
 
@@ -230,23 +225,9 @@ impl Server {
         )
     }
 
-    /// `call` for what Claude does in the window, which goes on across an update: none runs for a
-    /// moment while it changes the core.
-    fn call_window<M: Method>(&self, params: M::Params) -> Result<M::Result, String>
-    where
-        M::Params: Clone,
-    {
-        let since = Instant::now();
-        // The core itself waits as long for the window before it asks.
-        let patience = self.patience + COMES_BACK_WITHIN;
-        loop {
-            match self.answer_in_time::<M>(params.clone(), patience) {
-                Some(Err(why)) if why == NOT_RUNNING && since.elapsed() < COMES_BACK_WITHIN => {
-                    std::thread::sleep(LOOK_AGAIN);
-                }
-                answer => return answer.unwrap_or_else(|| Err(NO_ANSWER.into())),
-            }
-        }
+    /// `call` for what Claude does in the window, which the core too waits for after an update.
+    fn call_window<M: AgentCall>(&self, params: M::Params) -> Result<M::Result, String> {
+        self.call_within::<M>(params, self.patience + COMES_BACK_WITHIN)
     }
 
     fn draft(&self, arguments: Value) -> Result<String, String> {
@@ -314,9 +295,7 @@ impl Server {
             thread_id: self.thread_id.clone(),
             scratch_repositories: args.scratch_repositories,
         };
-        let report = self
-            .answer_in_time::<SessionFinish>(params, FINISH_TIMEOUT)
-            .unwrap_or_else(|| Err(NO_ANSWER.into()))?;
+        let report = self.call_within::<SessionFinish>(params, FINISH_TIMEOUT)?;
         Ok(report.text())
     }
 
@@ -338,9 +317,7 @@ impl Server {
             thread_id: self.thread_id.clone(),
             folders: args.folders,
         };
-        let asked = self
-            .answer_in_time::<FolderAsk>(params, FINISH_TIMEOUT)
-            .unwrap_or_else(|| Err(NO_ANSWER.into()))?;
+        let asked = self.call_within::<FolderAsk>(params, FINISH_TIMEOUT)?;
         if asked.shown.is_empty() {
             return Err(format!(
                 "None of these can be deleted, so the owner was not asked:\n{}",
@@ -472,22 +449,36 @@ impl Server {
         phone_log::told(&status.phones, &page)
     }
 
-    /// One call on a connection of its own; the error is the message to give Claude.
-    fn call<M: Method>(&self, params: M::Params) -> Result<M::Result, String> {
-        self.answer_in_time::<M>(params, self.patience)
-            .unwrap_or_else(|| Err(NO_ANSWER.into()))
+    /// The error is the message to give Claude.
+    fn call<M: AgentCall>(&self, params: M::Params) -> Result<M::Result, String> {
+        self.call_within::<M>(params, self.patience)
     }
 
-    /// `None` when no answer came in time: the core may still do what it was asked.
-    fn answer_in_time<M: Method>(
+    fn call_within<M: AgentCall>(
+        &self,
+        params: M::Params,
+        limit: Duration,
+    ) -> Result<M::Result, String> {
+        let unanswered = if M::acts(&params) {
+            MAYBE_DONE
+        } else {
+            NO_ANSWER
+        };
+        self.answer_in_time::<M>(params, limit)
+            .unwrap_or_else(|| Err(unanswered.into()))
+    }
+
+    /// `None` when there is no answer: the core may have done what it was asked, or still do it.
+    fn answer_in_time<M: AgentCall>(
         &self,
         params: M::Params,
         limit: Duration,
     ) -> Option<Result<M::Result, String>> {
-        let call = call_core::<M>(&self.data_dir, params);
+        let call = calls::call::<M>(&self.data_dir, params, self.comes_back, |_| ());
         self.runtime
             .block_on(async { tokio::time::timeout(limit, call).await })
             .ok()
+            .flatten()
     }
 }
 
@@ -1108,80 +1099,11 @@ fn propose_skill() -> Value {
     })
 }
 
-async fn call_core<M: Method>(data_dir: &Path, params: M::Params) -> Result<M::Result, String> {
-    call_hearing::<M>(data_dir, params, |_, _| ()).await
-}
-
-/// Reads `core.json`, connects with its token, says hello and makes the one call, passing on the
-/// events that arrive meanwhile.
-pub(crate) async fn call_hearing<M: Method>(
-    data_dir: &Path,
-    params: M::Params,
-    mut hear: impl FnMut(&str, Value),
-) -> Result<M::Result, String> {
-    let instance = std::fs::read(data_dir.join(INSTANCE_FILE)).map_err(|_| NOT_RUNNING)?;
-    let instance: InstanceFile =
-        serde_json::from_slice(&instance).map_err(|_| "Feresa's core.json cannot be read.")?;
-    let mut request = format!("ws://127.0.0.1:{}/", instance.port)
-        .into_client_request()
-        .map_err(|err| err.to_string())?;
-    let protocols = format!("feresa.v1, feresa.token.{}", instance.token);
-    let protocols = HeaderValue::from_str(&protocols).map_err(|err| err.to_string())?;
-    request
-        .headers_mut()
-        .insert("Sec-WebSocket-Protocol", protocols);
-    let (mut ws, _) = tokio::time::timeout(CONNECT_TIMEOUT, connect_async(request))
-        .await
-        .map_err(|_| NOT_RUNNING)?
-        .map_err(|_| NOT_RUNNING)?;
-
-    let hello = HelloParams {
-        protocol_version: PROTOCOL_VERSION,
-        client: HELLO_CLIENT.into(),
-    };
-    let calls = [
-        (1, Hello::NAME, serde_json::to_value(hello)),
-        (2, M::NAME, serde_json::to_value(params)),
-    ];
-    let mut result = Value::Null;
-    for (id, method, params) in calls {
-        let frame = ClientFrame::Request {
-            id,
-            method: method.into(),
-            params: params.map_err(|err| err.to_string())?,
-        };
-        let text = serde_json::to_string(&frame).map_err(|err| err.to_string())?;
-        ws.send(Message::text(text))
-            .await
-            .map_err(|err| err.to_string())?;
-        result = loop {
-            let message = ws
-                .next()
-                .await
-                .ok_or("Feresa closed the connection.")?
-                .map_err(|err| err.to_string())?;
-            let Message::Text(text) = message else {
-                continue;
-            };
-            match serde_json::from_str::<ServerFrame>(&text) {
-                Ok(ServerFrame::Result { id: got, result }) if got == id => break result,
-                Ok(ServerFrame::Error { id: got, error }) if got == id => {
-                    return Err(error.message);
-                }
-                Ok(ServerFrame::Event { event, data }) => hear(&event, data),
-                _ => {}
-            }
-        };
-    }
-    let _ = ws.close(None).await;
-    serde_json::from_value(result).map_err(|err| err.to_string())
-}
-
 #[cfg(test)]
 mod tests {
     use feresa_protocol::{
-        AgentKind, DeviceId, DeviceKind, Devices, HelloResult, Move, RpcError, SessionId, Thread,
-        ThreadStatus,
+        AgentKind, DeviceId, DeviceKind, Devices, Hello, HelloResult, Move, PROTOCOL_VERSION,
+        RpcError, SessionId, Thread, ThreadStatus,
     };
 
     use super::*;
@@ -1265,22 +1187,36 @@ mod tests {
         router
     }
 
-    #[test]
-    fn a_move_without_an_answer_in_time_is_not_called_a_failure() {
-        let dir = tempfile::tempdir().unwrap();
-        let core = tokio::runtime::Runtime::new().unwrap();
-        let config = CoreConfig::new(dir.path().to_path_buf(), true);
-        let _running = core.block_on(start(config, silent_about_moves())).unwrap();
-        let server = Server {
-            data_dir: dir.path().to_path_buf(),
+    fn server(data_dir: &Path, comes_back: Duration) -> Server {
+        Server {
+            data_dir: data_dir.to_path_buf(),
             thread_id: ThreadId("t-1".into()),
             runtime: tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()
                 .unwrap(),
             patience: Duration::from_secs(3),
+            comes_back,
             has_phone: OnceCell::new(),
-        };
+        }
+    }
+
+    #[test]
+    fn a_call_that_no_core_takes_says_that_feresa_is_not_running() {
+        let dir = tempfile::tempdir().unwrap();
+        let server = server(dir.path(), Duration::ZERO);
+        let draft = json!({"title": "Tick", "body": "Late.", "labels": ["bug"]});
+        let answer = server.draft(draft);
+        assert_eq!(answer, Err(NOT_RUNNING.into()));
+    }
+
+    #[test]
+    fn a_move_without_an_answer_in_time_is_not_called_a_failure() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = tokio::runtime::Runtime::new().unwrap();
+        let config = CoreConfig::new(dir.path().to_path_buf(), true);
+        let _running = core.block_on(start(config, silent_about_moves())).unwrap();
+        let server = server(dir.path(), calls::COMES_BACK);
         let asked = json!({"name": "move_session", "arguments": {"device": "Laptop"}});
         let answer = server.call_tool(&asked).unwrap();
         let text = answer["content"][0]["text"].as_str().unwrap();

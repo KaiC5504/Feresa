@@ -4,7 +4,8 @@ import { Focus } from "./claude/focus";
 import { CLOSED, Hand, handIn, lastCall, short, type Used, world } from "./claude/hand";
 import type { SharedTools } from "./claude/types";
 import { WORLD } from "./claude/typing";
-import { workOf } from "./claude/work";
+import { goesOnWith, knownOf, workOf } from "./claude/work";
+import type { KeptClaude } from "./kept";
 import { native } from "./native";
 import type { Page, Pages } from "./pages";
 import { isOfStores } from "./pages/stores";
@@ -29,10 +30,25 @@ export class Claude {
     private readonly shell: Shell,
     private readonly pages: Pages,
     private readonly tools: SharedTools,
+    kept?: KeptClaude,
   ) {
     this.focus = new Focus(shell, pages);
     this.commands = { ...this.commands, ...this.focus.commands };
     pages.toClaude = (page, text) => workOf(page).kept.note(text);
+    this.pictured = kept?.pictured;
+    for (const { page: id, ...work } of kept?.works ?? []) {
+      const page = pages.find(id);
+      if (page !== undefined) goesOnWith(page, work);
+    }
+    for (const page of pages.all()) if (page.claude) this.listen(page);
+  }
+
+  keep(): KeptClaude {
+    const works = this.pages.all().flatMap((page) => {
+      const work = knownOf(page);
+      return work === undefined ? [] : [{ page: page.id, kept: work.kept.keep(), documents: work.documents }];
+    });
+    return { pictured: this.pictured, works };
   }
 
   /** The page stays live wherever it is, until `rest`. */
@@ -41,14 +57,26 @@ export class Claude {
     page.claude = true;
     page.wake();
     const { contents, cdp } = page;
+    workOf(page).kept.turnOn(true);
+    this.listen(page);
+    contents.setBackgroundThrottling(false);
+    cdp.tell("Emulation.setFocusEmulationEnabled", { enabled: true });
+    this.tools.setMouse(page.id);
+    page.tell();
+    this.picture(page.id);
+  }
+
+  private listen(page: Page) {
+    const { contents, cdp } = page;
     const { kept, documents } = workOf(page);
-    kept.turnOn(true);
+    const life = page.life.part();
     const newDocument = () => {
       kept.newDocument();
       documents.clear();
     };
-    contents.on("did-navigate", newDocument);
-    contents.on("render-process-gone", newDocument);
+    const heard = life.to(contents);
+    heard.on("did-navigate", newDocument);
+    heard.on("render-process-gone", newDocument);
     const ends = [
       cdp.on((method, params, session) => {
         if (session === undefined) this.heard(page, method, params);
@@ -57,23 +85,17 @@ export class Claude {
       cdp.turnOn("Network", { maxTotalBufferSize: 1000, maxResourceBufferSize: 1000 }),
       cdp.turnOn("Page"),
     ];
-    contents.setBackgroundThrottling(false);
-    cdp.tell("Emulation.setFocusEmulationEnabled", { enabled: true });
     page.work.release = () => {
       kept.turnOn(false);
       if (!contents.isDestroyed()) {
-        contents.off("did-navigate", newDocument);
-        contents.off("render-process-gone", newDocument);
         contents.setBackgroundThrottling(true);
         cdp.tell("Page.stopScreencast");
         cdp.tell("Page.setInterceptFileChooserDialog", { enabled: false });
         cdp.tell("Emulation.setFocusEmulationEnabled", { enabled: false });
       }
       for (const end of ends) end();
+      life.end();
     };
-    this.tools.setMouse(page.id);
-    page.tell();
-    this.picture(page.id);
   }
 
   private rest(page: Page) {

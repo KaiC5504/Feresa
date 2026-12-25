@@ -8,8 +8,8 @@
 //! started. The turn ends at `N` once the answer has come. The command goes through the hooks the
 //! host registered in `initialize`: a refusal is its failed result, and text a hook adds shows in
 //! the answer as `told: <text>`. `compact slowly` compacts the conversation, which takes 40
-//! intervals, or N with `compact slowly N`. `draft an issue` calls `draft_issue` on the `feresa`
-//! server of `--mcp-config`, as Claude Code would, and shows the call and its answer;
+//! intervals, or N with `compact slowly N`; `compact until <file>` takes until the file is there.
+//! `draft an issue` calls `draft_issue` on the `feresa` server of `--mcp-config`, as Claude Code would, and shows the call and its answer;
 //! `propose a batch` calls `propose_issue_batch` there with issues 1 and 2, and
 //! `move to <device> [wait|stop]` calls `move_session` there, `finish the session` calls
 //! `finish_session`, and `ask to delete <folder>` calls `ask_to_delete`. Lines `use <tool> <JSON arguments>` at the start
@@ -127,7 +127,9 @@ fn main() -> ExitCode {
             {
                 return review_skill(&args);
             }
-            return write_issue(prompt, arg(&args, "--add-dir"));
+            let live = args.iter().any(|a| a == "--include-partial-messages");
+            let effort = arg(&args, "--effort").unwrap_or("no");
+            return write_issue(prompt, effort, arg(&args, "--add-dir"), live);
         }
         emit(&json!({"type": "result", "subtype": "success", "is_error": false, "result": TITLE}));
         return ExitCode::SUCCESS;
@@ -205,9 +207,9 @@ fn refuse_to_resume(id: &str) -> ExitCode {
 }
 
 /// The rest of the issue writer's run as `--output-format stream-json --verbose` prints it: the
-/// result with the issue as its structured output, made from the description, the folder it runs
-/// in and what the files in `files` say.
-fn write_issue(description: &str, files: Option<&str>) -> ExitCode {
+/// result with the issue as its structured output, made from the description, the effort, the folder
+/// it runs in and what the files in `files` say. With `live` the issue comes in pieces first.
+fn write_issue(description: &str, effort: &str, files: Option<&str>, live: bool) -> ExitCode {
     if description.contains(SLOW_ISSUE) {
         std::thread::sleep(Duration::from_secs(60));
     }
@@ -220,7 +222,7 @@ fn write_issue(description: &str, files: Option<&str>) -> ExitCode {
     }
     let folder = std::env::current_dir().unwrap_or_default();
     let mut body = format!(
-        "Written by the fake claude in {} from: {description}",
+        "Written by the fake claude at {effort} effort in {} from: {description}",
         folder.display()
     );
     let mut paths: Vec<PathBuf> = files
@@ -242,6 +244,23 @@ fn write_issue(description: &str, files: Option<&str>) -> ExitCode {
         "labels": ISSUE_LABELS,
         "priority": "medium",
     });
+    if live {
+        // The title first, as Claude writes it: in the order of the schema.
+        let text = format!(
+            r#"{{"title": {}, "body": {}}}"#,
+            issue["title"], issue["body"]
+        );
+        let block = json!({"type": "tool_use", "name": "StructuredOutput", "input": {}});
+        emit(&json!({"type": "stream_event", "event":
+            {"type": "content_block_start", "index": 1, "content_block": block}}));
+        for piece in text.chars().collect::<Vec<_>>().chunks(20) {
+            let piece: String = piece.iter().collect();
+            emit(
+                &json!({"type": "stream_event", "event": {"type": "content_block_delta", "index": 1,
+                "delta": {"type": "input_json_delta", "partial_json": piece}}}),
+            );
+        }
+    }
     // As Claude Code 2.1.332 answers: the issue as text in `result` and as JSON beside it.
     emit(
         &json!({"type": "result", "subtype": "success", "is_error": false,
@@ -424,6 +443,12 @@ fn tool_use(text: &str) -> Option<(String, Value, String)> {
     Some((tool.into(), arguments, rest.trim().into()))
 }
 
+/// The file `compact until <file>` waits for.
+fn compact_until(text: &str) -> Option<PathBuf> {
+    let file = text.trim().strip_prefix("compact until ")?;
+    Some(file.trim().into())
+}
+
 /// How many intervals `compact slowly` takes.
 fn compaction(text: &str) -> Option<u32> {
     let text = text.trim().to_ascii_lowercase();
@@ -521,8 +546,7 @@ struct Fake {
     task_after: Duration,
     resume_turn: bool,
     count: Option<Count>,
-    /// A compaction under way, and when it ends.
-    compact: Option<(Turn, Instant)>,
+    compact: Option<Compaction>,
     long: Option<Long>,
     asking: Option<Asking>,
     starting: Option<Starting>,
@@ -553,6 +577,13 @@ struct Task {
     /// Otherwise a command.
     agent: bool,
     description: &'static str,
+}
+
+/// A compaction under way. Past `ends` it still waits for the file `until`.
+struct Compaction {
+    turn: Turn,
+    ends: Instant,
+    until: Option<PathBuf>,
 }
 
 /// A command the turn waits on.
@@ -682,7 +713,7 @@ impl Fake {
             .filter(|c| c.next <= c.to)
             .map(|c| c.next_at);
         let task = self.tasks.iter().map(|task| task.ends).min();
-        let compact = self.compact.as_ref().map(|(_, ends)| *ends);
+        let compact = self.compact.as_ref().map(|compact| compact.ends);
         let hook = self.count.as_ref().and_then(|c| c.ask.until());
         let long = self.long.as_ref().map(|long| long.ends);
         let times = tick
@@ -906,14 +937,20 @@ impl Fake {
             self.end_turn(&turn, &last, false);
             return;
         }
-        if let Some(ticks) = compaction(&message.text) {
+        let until = compact_until(&message.text);
+        let ticks = until.as_ref().map(|_| 0);
+        if let Some(ticks) = ticks.or_else(|| compaction(&message.text)) {
             emit(&json!({
                 "type": "system",
                 "subtype": "status",
                 "status": "compacting",
                 "session_id": self.session,
             }));
-            self.compact = Some((turn, Instant::now() + self.interval * ticks));
+            self.compact = Some(Compaction {
+                turn,
+                ends: Instant::now() + self.interval * ticks,
+                until,
+            });
             return;
         }
         if let Some(input) = move_to(&message.text) {
@@ -1125,9 +1162,12 @@ impl Fake {
             self.command_result(&long.tool_use_id, Ok("Built."));
             self.read_on(long.turn);
         }
-        if self.compact.as_ref().is_some_and(|(_, ends)| *ends <= now)
-            && let Some((turn, _)) = self.compact.take()
+        if let Some(compact) = self.compact.as_mut().filter(|it| it.ends <= now)
+            && compact.until.as_ref().is_some_and(|file| !file.exists())
         {
+            compact.ends = now + LOOK_AGAIN;
+        }
+        if let Some(Compaction { turn, .. }) = self.compact.take_if(|it| it.ends <= now) {
             emit(&json!({
                 "type": "system",
                 "subtype": "compact_boundary",

@@ -160,6 +160,20 @@ pub fn download_holds(page: String) -> Result<bool> {
     Ok(desk()?.holds(page))
 }
 
+/// Whether one is under way that only this copy of the module can bring to its end.
+#[napi]
+pub fn downloads_at_work() -> bool {
+    DESK.get().is_some_and(Desk::is_at_work)
+}
+
+/// For good: another copy of the module has the list from here on.
+#[napi]
+pub fn downloads_end() {
+    if let Some(desk) = DESK.get() {
+        desk.end();
+    }
+}
+
 #[napi]
 pub async fn downloads_list() -> Result<Value> {
     let desk = desk()?;

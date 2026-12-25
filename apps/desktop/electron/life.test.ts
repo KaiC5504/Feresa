@@ -1,0 +1,50 @@
+import { EventEmitter } from "node:events";
+import { expect, test, vi } from "vitest";
+import { Life } from "./life";
+
+test("nothing is heard and nothing comes due once it is over", () => {
+  vi.useFakeTimers();
+  const life = new Life();
+  const page = new EventEmitter();
+  const heard = vi.fn();
+  life.to(page).on("a", heard);
+  life.to(page).once("a", heard);
+  life.part().to(page).on("a", heard);
+  life.after(10, heard);
+  life.every(10, heard);
+  page.emit("a");
+  expect(heard).toHaveBeenCalledTimes(3);
+  page.emit("a");
+  expect(heard).toHaveBeenCalledTimes(5);
+  vi.advanceTimersByTime(10);
+  expect(heard).toHaveBeenCalledTimes(7);
+  life.end();
+  page.emit("a");
+  vi.advanceTimersByTime(100);
+  expect(heard).toHaveBeenCalledTimes(7);
+  expect(page.listenerCount("a")).toBe(0);
+  life.to(page).on("a", heard);
+  life.after(1, heard);
+  vi.advanceTimersByTime(1);
+  expect(page.listenerCount("a")).toBe(0);
+  expect(heard).toHaveBeenCalledTimes(7);
+  vi.useRealTimers();
+});
+
+test("it keeps nothing of what has been", () => {
+  vi.useFakeTimers();
+  const life = new Life();
+  const page = new EventEmitter();
+  const part = life.part();
+  part.to(page).on("a", () => {});
+  life.to(page).once("a", () => {});
+  life.after(1, () => {});
+  const stop = life.every(1, () => {});
+  expect(life.size).toBeGreaterThan(3);
+  page.emit("a");
+  vi.advanceTimersByTime(1);
+  stop();
+  part.end();
+  expect(life.size).toBe(0);
+  vi.useRealTimers();
+});

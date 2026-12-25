@@ -8,15 +8,16 @@ mod claude;
 mod downloads;
 mod files;
 mod from_chrome;
+mod lasting;
 mod pages;
 mod program;
 mod signins;
 mod updates;
 mod window;
 
-use std::sync::OnceLock;
+use std::sync::{Arc, Mutex, PoisonError};
 
-use napi::bindgen_prelude::spawn_blocking;
+use napi::bindgen_prelude::{spawn_blocking, start_async_runtime};
 use napi::threadsafe_function::{
     ThreadsafeFunction, ThreadsafeFunctionCallMode, UnknownReturnValue,
 };
@@ -29,19 +30,29 @@ use serde_json::{Value, json};
 /// Weak, so it does not keep the window's program alive.
 type Listener = ThreadsafeFunction<Value, UnknownReturnValue, Value, Status, false, true>;
 
-static LISTENER: OnceLock<Listener> = OnceLock::new();
+static LISTENER: Mutex<Option<Arc<Listener>>> = Mutex::new(None);
 
-/// Hears every event, as `{ event, payload }`.
+/// Hears every event, as `{ event, payload }`, in place of who heard them before.
 #[napi]
-pub fn listen(listener: Listener) -> Result<()> {
+pub fn listen(listener: Listener) {
+    // An update that failed closed this copy, and is tried again.
+    start_async_runtime();
+    let mut heard = LISTENER.lock().unwrap_or_else(PoisonError::into_inner);
+    *heard = Some(Arc::new(listener));
+}
+
+/// Whoever heard them would otherwise stay in memory with all that they hold.
+fn unheard() {
     LISTENER
-        .set(listener)
-        .map_err(|_| refused("Something listens already."))
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .take();
 }
 
 /// From any thread.
 fn emit(event: &str, payload: impl Serialize) {
-    let Some(listener) = LISTENER.get() else {
+    let listener = LISTENER.lock().unwrap_or_else(PoisonError::into_inner);
+    let Some(listener) = listener.clone() else {
         return;
     };
     let told = json!({ "event": event, "payload": payload });

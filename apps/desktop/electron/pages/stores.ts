@@ -1,7 +1,9 @@
-import { randomUUID } from "node:crypto";
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
+import type { KeptPages } from "../kept";
+import type { Life } from "../life";
+import { MARK } from "./mark";
 import type { OpenPage } from "./page";
 import { inFrames, WORLD } from "./watch";
 
@@ -11,8 +13,8 @@ const SAVE_AFTER = 1_000;
 const TRIES_WITHIN = 4_000;
 const TELL_AFTER = 50;
 
-const LOAD = `feresa-load-${randomUUID()}`;
-const STORE = `feresa-store-${randomUUID()}`;
+const LOAD = `feresa-load-${MARK}`;
+const STORE = `feresa-store-${MARK}`;
 const BINDING = "feresaStores";
 
 type Which = "localStorage" | "sessionStorage";
@@ -148,9 +150,28 @@ export class Stores {
   constructor(
     private readonly file: string,
     private readonly pages: () => Iterable<OpenPage>,
-  ) {}
+    private readonly life: Life,
+    from?: KeptPages["stored"],
+  ) {
+    this.kept = from?.all;
+    if (from?.isUnsaved) void this.saveSoon();
+  }
 
-  listen(page: OpenPage) {
+  get isSettled() {
+    return this.news.length === 0;
+  }
+
+  keep(): KeptPages["stored"] {
+    return { all: this.kept, isUnsaved: this.isUnsaved };
+  }
+
+  ofTab(page: OpenPage): Kept | undefined {
+    return this.tabs.get(page);
+  }
+
+  /** `isOpen`: its line has the scripts already. */
+  listen(page: OpenPage, isOpen: boolean, stored?: Kept) {
+    if (stored !== undefined) this.tabs.set(page, stored);
     const { cdp } = page;
     const bind = () => cdp.tell("Runtime.addBinding", { name: BINDING, executionContextName: WORLD });
     const start = () => {
@@ -158,22 +179,23 @@ export class Stores {
       cdp.tell("Page.addScriptToEvaluateOnNewDocument", { source: PASSES_ON, worldName: WORLD });
       cdp.tell("Page.addScriptToEvaluateOnNewDocument", { source: STORAGE });
     };
-    start();
-    const { contents } = page;
+    if (!isOpen) start();
+    const { contents, life } = page;
+    const heard = life.to(contents);
     // A page has the binding only with this domain on, turned on in the page's own process. A site could notice that.
-    let off: (() => void) | undefined;
-    contents.on("did-navigate", (_event, url) => {
+    let off = isOpen && page.shown.startsWith("file:") ? cdp.turnOn("Runtime") : undefined;
+    heard.on("did-navigate", (_event, url) => {
       if (!url.startsWith("file:")) return;
       off ??= cdp.turnOn("Runtime");
       bind();
     });
-    contents.on("did-start-navigation", ({ isMainFrame, url }) => {
+    heard.on("did-start-navigation", ({ isMainFrame, url }) => {
       if (!isMainFrame || url.startsWith("file:")) return;
       off?.();
       off = undefined;
     });
     // The scripts for new documents went with the line.
-    contents.debugger.on("detach", () => setTimeout(() => page.alive && start()));
+    life.to(contents.debugger).on("detach", () => life.after(0, () => page.alive && start()));
     cdp.on((method, { name, payload }: { name: string; payload: string }) => {
       if (method === "Runtime.bindingCalled" && name === BINDING) this.change(page, payload);
     });
@@ -223,7 +245,7 @@ export class Stores {
       if (size > MOST) return;
       kept.set(change.key, change.value);
     }
-    if (this.news.push({ page, change }) === 1) setTimeout(() => this.tell(), TELL_AFTER);
+    if (this.news.push({ page, change }) === 1) this.life.after(TELL_AFTER, () => this.tell());
     if (kept === this.kept) void this.saveSoon();
   }
 
@@ -247,6 +269,7 @@ export class Stores {
     // Windows replaces no file that another program reads at that moment.
     for (let wait = SAVE_AFTER; this.isUnsaved; wait = Math.min(2 * wait, TRIES_WITHIN)) {
       await sleep(wait);
+      if (this.life.isOver) return;
       this.save();
     }
     this.isSaving = false;

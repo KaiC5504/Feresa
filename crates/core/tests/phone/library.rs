@@ -1,7 +1,7 @@
 //! The iPhone app's own library against a real core.
 
 use std::sync::Arc;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use feresa_agents::Input;
 use feresa_phone::{
@@ -36,6 +36,7 @@ async fn the_apps_own_library_pairs_answers_and_follows_a_chat() {
     let surroundings = Surroundings {
         local: true,
         far: tokio::sync::watch::channel(false).1,
+        goodbye: Duration::from_secs(60),
         clock: Arc::new(SystemTime::now),
     };
     let dir = dir.path().to_str().unwrap().to_owned();

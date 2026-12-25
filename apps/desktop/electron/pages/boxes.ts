@@ -1,5 +1,6 @@
 import { BlockList } from "node:net";
 import { app, type Certificate } from "electron";
+import type { BoxFrom, KeptPages } from "../kept";
 import type { Commands, Shell } from "../shell";
 import type { OpenPage } from "./page";
 import { isOfStores, type Stores } from "./stores";
@@ -34,30 +35,37 @@ function isAtHome(host: string): boolean {
   return !host.includes(".") || /\.(localhost|local|internal|home\.arpa)$/.test(host);
 }
 
-type Open = { page: OpenPage; box: PageBox; answered: (answer: BoxAnswer | undefined) => void };
+type Open = { page: OpenPage; box: PageBox; from: BoxFrom };
 
 /** What a page or its loading has to say, which the interface draws over the page: Electron would open a window of its own, or say nothing. */
 export class Boxes {
-  private last = 0;
+  private last: number;
   private open: Open[] = [];
   /** The sites whose certificate the owner took as it is, until Feresa ends. */
-  private readonly trusted = new Set<string>();
+  private readonly trusted: Set<string>;
 
   constructor(
     private readonly shell: Shell,
     private readonly pageOf: (contents: Electron.WebContents) => OpenPage | undefined,
     private readonly stores: Stores,
+    find: (id: string) => OpenPage | undefined,
+    kept?: KeptPages["boxes"],
   ) {
-    app.on("login", (event, contents, _details, { host, realm, isProxy }, answer) => {
+    this.last = kept?.last ?? 0;
+    this.trusted = new Set(kept?.trusted);
+    for (const { page: id, box, from } of kept?.open ?? []) {
+      const page = find(id);
+      if (page !== undefined) this.add({ page, box, from });
+    }
+    const heard = shell.life.to(app);
+    heard.on("login", (event, contents, _details, { host, realm, isProxy }, answer) => {
       const page = contents && pageOf(contents);
       if (!page || page.claude) return;
       event.preventDefault();
       const text = realm === "" ? "" : `It says: ${realm}`;
-      this.show(page, { kind: "sign_in", title: `Sign in to ${isProxy ? "the proxy " : ""}${host}`, text, yes: "Sign in", no: "Cancel" }, (given) =>
-        given?.accept ? answer(given.user, given.password) : answer(),
-      );
+      this.show(page, { kind: "sign_in", title: `Sign in to ${isProxy ? "the proxy " : ""}${host}`, text, yes: "Sign in", no: "Cancel" }, { kind: "login", answer });
     });
-    app.on("certificate-error", (event, contents, url, _error, certificate, answer, isMainFrame) => {
+    heard.on("certificate-error", (event, contents, url, _error, certificate, answer, isMainFrame) => {
       const page = pageOf(contents);
       if (page === undefined) return;
       const name = trustOf(url, certificate);
@@ -68,19 +76,45 @@ export class Boxes {
     });
   }
 
-  /** Returns what closes it without an answer. */
-  show(page: OpenPage, box: Omit<PageBox, "id">, answered: Open["answered"]): () => void {
-    const one = { page, box: { ...box, id: ++this.last }, answered };
-    this.open.push(one);
+  keep(): KeptPages["boxes"] {
+    return { last: this.last, open: this.open.map(({ page, box, from }) => ({ page: page.id, box, from })), trusted: this.trusted };
+  }
+
+  private show(page: OpenPage, box: Omit<PageBox, "id">, from: BoxFrom) {
+    this.add({ page, box: { ...box, id: ++this.last }, from });
     this.tell(page);
-    return () => this.end(one, undefined);
+  }
+
+  private add(one: Open) {
+    this.open.push(one);
+    if (one.from.kind === "failed") one.page.unfail = () => this.end(one, undefined);
+  }
+
+  /** No answer: it was closed. */
+  private answered({ page, from }: Open, given: BoxAnswer | undefined) {
+    switch (from.kind) {
+      case "login":
+        return given?.accept ? from.answer(given.user, given.password) : from.answer();
+      case "dialog":
+        return given !== undefined && from.answer(given.accept, given.text ?? "");
+      case "leave":
+        page.asksToLeave = false;
+        if (!given?.accept) return;
+        page.leaves = true;
+        return from.again?.();
+      case "failed":
+        page.unfail = undefined;
+        if (given === undefined) return;
+        if (!given.accept && from.refused !== undefined) this.trusted.add(from.refused);
+        return page.reload();
+    }
   }
 
   private end(one: Open, answer: BoxAnswer | undefined) {
     if (!this.open.includes(one)) return;
     this.open = this.open.filter((other) => other !== one);
     this.tell(one.page);
-    one.answered(answer);
+    this.answered(one, answer);
   }
 
   /** One at a time, in the order they came. */
@@ -93,21 +127,19 @@ export class Boxes {
     return this.open.some((one) => one.page === page);
   }
 
-  endAll(page: OpenPage) {
-    for (const one of this.open.filter((one) => one.page === page)) this.end(one, undefined);
+  endAll(page: OpenPage, kind?: BoxFrom["kind"]) {
+    for (const one of this.open.filter((one) => one.page === page && (kind === undefined || one.from.kind === kind))) this.end(one, undefined);
   }
 
   /** `alert`, `confirm`, `prompt`, and the question before it is left. */
   listen(page: OpenPage) {
     const { contents } = page;
     type Dialog = { frame?: { origin?: string; url?: string } | null; dialogType: string; messageText: string; defaultPromptText: string };
-    const internal = contents as unknown as {
-      removeAllListeners(event: string): void;
+    const internal = page.life.to(contents) as unknown as {
       on(event: "-run-dialog", handler: (dialog: Dialog, answer: (accept: boolean, text: string) => void) => void): void;
       on(event: "-cancel-dialogs", handler: () => void): void;
     };
-    let dialogs: (() => void)[] = [];
-    internal.removeAllListeners("-run-dialog");
+    contents.removeAllListeners("-run-dialog" as "destroyed");
     internal.on("-run-dialog", ({ frame, dialogType, messageText, defaultPromptText }, answer) => {
       if (isOfPrinting(messageText)) {
         page.prints = defaultPromptText !== "";
@@ -123,29 +155,19 @@ export class Boxes {
       const site = origin?.startsWith("http") ? new URL(origin).host : "This page";
       const kind = dialogType === "alert" || dialogType === "prompt" ? dialogType : "confirm";
       const more = { ...(kind === "alert" ? {} : { no: "Cancel" }), ...(kind === "prompt" ? { value: defaultPromptText } : {}) };
-      dialogs.push(this.show(page, { kind, title: `${site} says`, text: messageText, yes: "OK", ...more }, (given) => given !== undefined && answer(given.accept, given.text ?? "")));
+      this.show(page, { kind, title: `${site} says`, text: messageText, yes: "OK", ...more }, { kind: "dialog", answer });
     });
-    internal.removeAllListeners("-cancel-dialogs");
-    const closeAll = () => {
-      const all = dialogs;
-      dialogs = [];
-      for (const close of all) close();
-    };
+    contents.removeAllListeners("-cancel-dialogs" as "destroyed");
+    const closeAll = () => this.endAll(page, "dialog");
     internal.on("-cancel-dialogs", closeAll);
     // Also when it was answered over the DevTools protocol.
     page.cdp.on((method) => method === "Page.javascriptDialogClosed" && closeAll());
-    contents.on("will-prevent-unload", (event) => {
+    page.life.to(contents).on("will-prevent-unload", (event) => {
       if (page.leaves) return event.preventDefault();
       if (page.claude || page.asksToLeave) return;
-      const again = page.wentLast;
       page.asksToLeave = true;
       // The answer is due at once, so the page stays, and leaves once more after a yes.
-      this.show(page, { kind: "leave", title: "Leave this page?", text: "What you changed on it may not be saved.", yes: "Leave", no: "Stay" }, (given) => {
-        page.asksToLeave = false;
-        if (!given?.accept) return;
-        page.leaves = true;
-        again?.();
-      });
+      this.show(page, { kind: "leave", title: "Leave this page?", text: "What you changed on it may not be saved.", yes: "Leave", no: "Stay" }, { kind: "leave", again: page.wentLast });
     });
   }
 
@@ -156,12 +178,7 @@ export class Boxes {
       ? "The site could not prove who it is. Somebody may be reading along, so do not type anything there that must stay secret."
       : (REASONS[code] ?? `The browser says ${words || code}.`);
     const anyway = refused === undefined ? {} : { no: "Open anyway" };
-    page.unfail = this.show(page, { kind: "failed", title: "This page did not open", text, yes: "Try again", ...anyway }, (given) => {
-      page.unfail = undefined;
-      if (given === undefined) return;
-      if (!given.accept && refused !== undefined) this.trusted.add(refused);
-      page.reload();
-    });
+    this.show(page, { kind: "failed", title: "This page did not open", text, yes: "Try again", ...anyway }, { kind: "failed", refused });
   }
 
   readonly commands: Commands = {

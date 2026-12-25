@@ -134,6 +134,7 @@ struct Work {
     going: Vec<PathBuf>,
     /// The files of an ended Feresa are being moved to their names.
     taking_left: bool,
+    has_ended: bool,
 }
 
 /// Where a new download is to be written, by its id.
@@ -172,9 +173,13 @@ impl Desk {
                 owns: HashMap::new(),
                 going: Vec::new(),
                 taking_left: false,
+                has_ended: false,
             };
             for turn in all {
                 turn(&mut work);
+                if work.has_ended {
+                    break;
+                }
             }
         });
         Self {
@@ -307,6 +312,18 @@ impl Desk {
     pub fn forget(&self) -> Result<(), String> {
         self.ask(|work| work.change(Downloads::forget_ended));
         self.record.save().map_err(|err| steps::not_cleared(&err))
+    }
+
+    /// Whether something is under way that another desk could not go on with.
+    pub fn is_at_work(&self) -> bool {
+        self.ask(|work| work.taking_left || !work.going.is_empty() || work.downloads.is_at_work())
+            .unwrap_or_default()
+    }
+
+    /// For good: another desk has the list from here on.
+    pub fn end(&self) {
+        self.turn(|work| work.has_ended = true);
+        let _ = self.record.save();
     }
 
     /// Before an exit: until each fast one has paused and each cancelled one has gone, or `within`

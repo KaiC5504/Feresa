@@ -29,6 +29,7 @@ pub mod mcp;
 pub mod meanwhile;
 #[doc(hidden)]
 pub mod moves;
+mod once;
 pub mod paths;
 mod phone;
 mod prefs;
@@ -87,6 +88,7 @@ use crate::issue_writer::{IssueWriter, NoIssueWriter};
 use crate::live::{LiveChildren, TakingBack};
 use crate::load::{LoadMonitor, LoadSource};
 use crate::moves::Moving;
+use crate::once::Once;
 use crate::phone::Phones;
 use crate::router::{Router, internal, not_found};
 pub use crate::runs::RunLimits;
@@ -306,6 +308,7 @@ pub struct Core {
     pub(crate) commands: made::Commands,
     pub(crate) programs: programs::Programs,
     pub(crate) work_throughs: WorkThroughs,
+    pub(crate) once: Once,
     /// Woken by `core.shutdown`; whoever runs the core stops it with `Stop::Quit`.
     pub shutdown: Notify,
     /// Woken by `core.handover`; whoever runs the core stops it with `Stop::Handover`.
@@ -630,6 +633,7 @@ pub async fn start(mut config: CoreConfig, router: Router) -> Result<RunningCore
         commands: made::Commands::default(),
         programs: programs::Programs::default(),
         work_throughs: WorkThroughs::default(),
+        once: Once::default(),
         shutdown: Notify::new(),
         handover: Notify::new(),
         handing_over: AtomicBool::new(false),

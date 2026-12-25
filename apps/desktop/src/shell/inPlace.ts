@@ -124,6 +124,7 @@ export async function swapInterface(window: Swapping, handOver: () => Promise<vo
   try {
     leaveAgain = leaveCarried();
     place.end?.();
+    delete place.end;
     await window.takeIn();
     const { script: next, needs } = await loadNext();
     if (next !== own) {
@@ -142,6 +143,12 @@ export async function swapInterface(window: Swapping, handOver: () => Promise<vo
     await window.swapped(true);
   } catch (error) {
     console.error("the new interface did not start", error);
+    // It can fail with the window's program after it has started, and two of them would both put in the next update.
+    try {
+      place.end?.();
+    } catch (failure) {
+      console.error("the new interface did not end", failure);
+    }
     await window.swapped(false).catch(() => {});
     for (const sheet of sheets()) if (!styles.includes(sheet)) sheet.remove();
     document.head.append(...styles);

@@ -158,14 +158,19 @@ div.fold-line {
 }
 
 .step-note,
+.step-held,
 .step-error {
   margin-top: 8px;
   color: var(--text-3);
   font-size: 0.9em;
 }
 
+.step-held,
 .step-error {
   margin-top: 0;
+}
+
+.step-error {
   color: var(--del);
 }
 

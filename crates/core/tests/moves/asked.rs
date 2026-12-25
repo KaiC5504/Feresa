@@ -23,6 +23,20 @@ async fn answer(lab: &Lab, arguments: Value) -> String {
     text
 }
 
+/// What the chat's own Claude was told by the tool it called, once it was.
+async fn told_by_the_tool(lab: &Lab, chat: &ThreadId) -> String {
+    let told = |items: &[Item]| {
+        items.iter().find_map(|item| match &item.body {
+            ItemBody::ToolStep(step) => step.result.as_ref().map(|it| format!("{it:?}")),
+            _ => None,
+        })
+    };
+    let items = stored_until(&lab.pc, chat, "the tool never answered", |_, items| {
+        told(items).is_some()
+    });
+    told(&items.await).unwrap()
+}
+
 #[tokio::test]
 async fn one_other_device_is_still_asked_about() {
     let mut lab = Lab::new(WORKTREE).await;
@@ -75,6 +89,8 @@ async fn what_else_runs_is_listed_until_the_owner_chose() {
     assert_eq!(move_at(&mut lab.pc, &lab.session).await, None);
 
     send(&mut lab.pc, &chat, "move to Laptop stop").await;
+    let told = told_by_the_tool(&lab, &chat).await;
+    assert!(told.contains(ACCEPTED), "{told}");
     lab.there().until(MovePhase::Done).await;
     let items = stored_until(&lab.laptop, &other, "it never rested", |status, _| {
         status == ThreadStatus::Idle
@@ -152,12 +168,7 @@ async fn the_move_starts_only_after_the_turn_ends() {
     send(&mut lab.pc, &chat, "move to Laptop").await;
     lab.there().until(MovePhase::Done).await;
 
-    let (_, items) = stored(&lab.pc, &chat).await;
-    let answered = items.iter().find_map(|item| match &item.body {
-        ItemBody::ToolStep(step) => Some(format!("{:?}", step.result)),
-        _ => None,
-    });
-    let answered = answered.expect("the call is in the chat");
+    let answered = told_by_the_tool(&lab, &chat).await;
     assert!(answered.contains(ACCEPTED), "{answered}");
     assert!(answered.contains(r#"- \"The other one\""#), "{answered}");
 

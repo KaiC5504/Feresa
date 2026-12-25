@@ -7,8 +7,9 @@ import { ChatIcon, type ChatIconName } from "../icons";
 import { namedPage } from "../links";
 import { useLocalPages, useOpenUrl } from "../linksContext";
 import { shownPath } from "../paths";
+import { heldReason } from "../runs";
 import { Fold } from "./Fold";
-import { bodyOf, foldState, type ItemProps, stepStatusText } from "./shared";
+import { bodyOf, foldState, type ItemProps, shownStatus, stepStatusText } from "./shared";
 
 const icons: Record<ToolKind, ChatIconName> = {
   command: "terminal",
@@ -72,8 +73,9 @@ export function ToolStep(props: ItemProps) {
   const end = () => {
     const step = body();
     if (step.status !== "done") {
-      const label = step.status === "running" && step.elapsed_s !== undefined ? elapsed(step.elapsed_s) : stepStatusText[step.status];
-      return <span class={`step-status step-${step.status}`}>{label}</span>;
+      const status = shownStatus(step);
+      const label = step.status === "running" && step.elapsed_s !== undefined ? elapsed(step.elapsed_s) : stepStatusText[status];
+      return <span class={`step-status step-${status}`}>{label}</span>;
     }
     const out = step.result;
     if (out?.type === "diff") {
@@ -114,6 +116,7 @@ export function ToolStep(props: ItemProps) {
         <Match when={resultOf("diff")}>{(out) => <DiffView files={out().files} workdir={props.store.workdir()} />}</Match>
         <Match when={resultOf("command")}>{(out) => <Output text={out().output} truncated={out().truncated} />}</Match>
         <Match when={resultOf("text")}>{(out) => <Output text={out().text} truncated={out().truncated} />}</Match>
+        <Match when={heldReason(body())}>{(why) => <p class="step-held">{why()}</p>}</Match>
         <Match when={resultOf("error")}>{(out) => <p class="step-error">{out().message}</p>}</Match>
       </Switch>
     </Fold>

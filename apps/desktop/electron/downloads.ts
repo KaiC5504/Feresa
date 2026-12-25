@@ -1,5 +1,6 @@
 import { type DownloadItem, session, type Session, shell as system, type WebContents } from "electron";
 import type { Download } from "../src/browser/shell";
+import type { DownloadsNative, DownloadState as State, KeptPages } from "./kept";
 import { nativeAs } from "./native";
 import type { OpenPage } from "./pages/page";
 import { PARTITION } from "./pages";
@@ -7,31 +8,7 @@ import type { Commands, Shell } from "./shell";
 
 const RESTS_WITHIN = 1_000;
 
-type State = "running" | "paused" | "finished" | "cancelled" | "stopped";
-
-interface DownloadsNative {
-  downloadsOpen(folder: string, userAgent: string): void;
-  /** Null when the owner was told already why not. Throws for a page that may start no more. */
-  downloadStart(starting: {
-    page: string;
-    host: string;
-    url: string;
-    addresses: string[];
-    from: string | null;
-    isTop: boolean;
-    total: number;
-    name: string;
-  }): { id: string; file: string } | null;
-  downloadTold(id: string, progress: { received: number; total: number; canResume: boolean; state: State }): void;
-  downloadCookies(ask: number, all: { cookies: object[] }): void;
-  downloadHolds(page: string): boolean;
-  downloadsList(): Promise<Download[]>;
-  downloadAct(id: string, action: "pause" | "resume" | "cancel"): Promise<void>;
-  downloadFile(id: string): Promise<string>;
-  downloadsForget(): Promise<void>;
-  downloadsRest(within: number): Promise<void>;
-}
-const rust = nativeAs<DownloadsNative>();
+const own = nativeAs<DownloadsNative>();
 
 const SAME_SITE = { no_restriction: "None", lax: "Lax", strict: "Strict", unspecified: undefined };
 
@@ -46,17 +23,24 @@ type Knows = {
 /** Chromium's own downloads, which the list in `crates/shell` drives, with Feresa's faster downloader beside them. */
 export class Downloads {
   private readonly items = new Map<string, DownloadItem>();
+  /** The module of an earlier program for as long as something is under way there. */
+  private rust: DownloadsNative;
+  private isOpen: boolean;
 
   constructor(
     private readonly shell: Shell,
     private readonly folder: string,
     private readonly knows: Knows,
+    kept?: KeptPages["downloads"],
   ) {
+    this.rust = kept?.rust ?? own;
+    this.isOpen = kept?.isOpen ?? false;
+    for (const [id, item] of kept?.items ?? []) this.listenTo(id, item);
     shell.on<Download>("downloads/told", (download) => {
       shell.emit("feresa://browser/download", download);
       const page = knows.find(download.page);
       if (page !== undefined) {
-        page.downloading = rust.downloadHolds(page.id);
+        page.downloading = this.rust.downloadHolds(page.id);
         page.changed();
       }
     });
@@ -69,18 +53,35 @@ export class Downloads {
     });
     shell.on<{ ask: number; url: string }>("downloads/cookies", async ({ ask, url }) => {
       const all = await session.fromPartition(PARTITION).cookies.get({ url });
-      rust.downloadCookies(ask, { cookies: all.map(({ name, value, path, sameSite }) => ({ name, value, path, sameSite: SAME_SITE[sameSite] })) });
+      this.rust.downloadCookies(ask, { cookies: all.map(({ name, value, path, sameSite }) => ({ name, value, path, sameSite: SAME_SITE[sameSite] })) });
     });
   }
 
   /** Not before Electron is ready, which the session needs. Only the first call counts. */
   private open() {
-    rust.downloadsOpen(this.folder, session.fromPartition(PARTITION).getUserAgent());
+    this.isOpen = true;
+    this.rust.downloadsOpen(this.folder, session.fromPartition(PARTITION).getUserAgent());
+  }
+
+  keep(): KeptPages["downloads"] {
+    return { items: this.items, rust: this.rust, isOpen: this.isOpen };
+  }
+
+  isWith(native: DownloadsNative) {
+    return this.rust === native;
+  }
+
+  /** The list goes over by its file, so only one module may have it at a time. */
+  takeOver() {
+    if (this.rust === own || this.rust.downloadsAtWork()) return;
+    if (this.isOpen) this.rust.downloadsEnd();
+    this.rust = own;
+    if (this.isOpen) this.open();
   }
 
   listen(pages: Session) {
     this.open();
-    pages.on("will-download", (event, item, contents) => this.starting(event, item, contents));
+    this.shell.life.to(pages).on("will-download", (event, item, contents) => this.starting(event, item, contents));
   }
 
   private starting(event: Electron.Event, item: DownloadItem, contents: WebContents) {
@@ -94,7 +95,7 @@ export class Downloads {
     const way = page.trips.wayTo(asked);
     let begun: { id: string; file: string } | null = null;
     try {
-      begun = rust.downloadStart({
+      begun = this.rust.downloadStart({
         page: shows.id,
         host: page.id,
         // One that carries its whole file is as long as that file.
@@ -122,25 +123,32 @@ export class Downloads {
 
   private follow(id: string, item: DownloadItem, file: string) {
     item.setSavePath(file);
+    this.listenTo(id, item);
+  }
+
+  private listenTo(id: string, item: DownloadItem) {
     this.items.set(id, item);
-    item.on("updated", (_event, state) => this.tell(id, item, state === "interrupted" ? "stopped" : undefined));
-    item.once("done", (_event, state) => {
+    const life = this.shell.life.part();
+    const heard = life.to(item);
+    heard.on("updated", (_event, state) => this.tell(id, item, state === "interrupted" ? "stopped" : undefined));
+    heard.once("done", (_event, state) => {
+      life.end();
       this.items.delete(id);
       this.tell(id, item, state === "completed" ? "finished" : state === "cancelled" ? "cancelled" : "stopped", false);
     });
   }
 
   private tell(id: string, item: DownloadItem, state: State = item.isPaused() ? "paused" : "running", canResume = item.canResume()) {
-    rust.downloadTold(id, { received: item.getReceivedBytes(), total: item.getTotalBytes(), canResume, state });
+    this.rust.downloadTold(id, { received: item.getReceivedBytes(), total: item.getTotalBytes(), canResume, state });
   }
 
   /** Before an exit, so that each can go on where it was. */
   rest() {
-    return rust.downloadsRest(RESTS_WITHIN);
+    return this.rust.downloadsRest(RESTS_WITHIN);
   }
 
   private async show(id: string, action: "open" | "show") {
-    const file = await rust.downloadFile(id);
+    const file = await this.rust.downloadFile(id);
     if (action === "show") return system.showItemInFolder(file);
     const why = await system.openPath(file);
     if (why !== "") throw new Error(`The file was not opened: ${why}`);
@@ -149,15 +157,15 @@ export class Downloads {
   readonly commands: Commands = {
     browser_downloads: () => {
       this.open();
-      return rust.downloadsList();
+      return this.rust.downloadsList();
     },
     browser_download_act: ({ id, action }: { id: string; action: "pause" | "resume" | "cancel" | "open" | "show" }) => {
       this.open();
-      return action === "open" || action === "show" ? this.show(id, action) : rust.downloadAct(id, action);
+      return action === "open" || action === "show" ? this.show(id, action) : this.rust.downloadAct(id, action);
     },
     browser_forget_downloads: () => {
       this.open();
-      return rust.downloadsForget();
+      return this.rust.downloadsForget();
     },
   };
 }
