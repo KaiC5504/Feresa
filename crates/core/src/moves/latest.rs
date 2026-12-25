@@ -11,10 +11,18 @@ use anyhow::Context;
 use crate::git::{self, Extra};
 use crate::worktrees;
 
-/// A device that was off for long has much to fetch.
-const FETCHING: Duration = Duration::from_secs(60);
-/// Killing git while it writes the files of a folder would leave them half updated.
-const WRITING: Duration = Duration::from_secs(20 * 60);
+/// A device that was off for long has much to fetch; `STALLED` ends a fetch that stands still.
+const FETCHING: Duration = Duration::from_secs(5 * 60);
+const STALLED: &[&str] = &[
+    "-c",
+    "http.lowSpeedLimit=1000",
+    "-c",
+    "http.lowSpeedTime=20",
+];
+/// A project's own `post-merge` hook counts too.
+const WRITING: Duration = Duration::from_secs(5 * 60);
+/// The first status of a big project, with nothing in the disk cache.
+const LOOKING: Duration = Duration::from_secs(60);
 
 /// How the default branch came out.
 pub(super) struct Latest {
@@ -26,6 +34,8 @@ pub(super) struct Latest {
 }
 
 enum State {
+    /// There is no `origin`.
+    Alone,
     UpToDate,
     /// The session itself is on it, so it is as it was sent.
     Own,
@@ -36,12 +46,7 @@ enum State {
 
 /// Fetches `origin`'s default branch and fast-forwards the local one, which stays as it is with
 /// commits of its own, with uncommitted changes, or when it is `own`, the session's branch.
-/// `None` without an `origin`.
-pub(super) async fn bring_up(repo: &Path, own: Option<&str>) -> Option<Latest> {
-    let origin = git::output(repo, &["remote", "get-url", "origin"]).await;
-    if !origin.is_ok_and(|said| said.status.success()) {
-        return None;
-    }
+pub(super) async fn bring_up(repo: &Path, own: Option<&str>) -> Latest {
     let remote = match git::github_origin(repo).await {
         Some(_) => "GitHub",
         None => "origin",
@@ -55,10 +60,18 @@ pub(super) async fn bring_up(repo: &Path, own: Option<&str>) -> Option<Latest> {
         tracing::error!("cannot bring the default branch up to date: {err:#}");
         latest.state = State::NotFetched("Git could not update it".into());
     }
-    Some(latest)
+    latest
 }
 
 async fn update(repo: &Path, own: Option<&str>, latest: &mut Latest) -> anyhow::Result<()> {
+    let args = ["remote", "get-url", "origin"];
+    let origin = git::output(repo, &args).await?;
+    // Exits 2 when there is none.
+    if origin.status.code() == Some(2) {
+        latest.state = State::Alone;
+        return Ok(());
+    }
+    git::succeeded(repo, &args, origin.status, &origin.stderr)?;
     let known = worktrees::origin_head(repo).await?;
     let known = known.and_then(|head| Some(head.strip_prefix("origin/")?.to_owned()));
     let branch = match known {
@@ -92,6 +105,7 @@ async fn update(repo: &Path, own: Option<&str>, latest: &mut Latest) -> anyhow::
         "-q",
         "--no-tags",
         "--no-write-fetch-head",
+        "--no-auto-maintenance",
         "--no-recurse-submodules",
         "origin",
         &spec,
@@ -151,7 +165,7 @@ async fn forward(
     };
     let shown = dunce::simplified(&folder).display();
     let args = ["status", "--porcelain", "--untracked-files=no"];
-    let status = git::output_within(&folder, &args, FETCHING).await?;
+    let status = git::output_within(&folder, &args, LOOKING).await?;
     git::succeeded(&folder, &args, status.status, &status.stderr)?;
     if !status.stdout.is_empty() {
         return Ok(Some(format!("{shown} has uncommitted changes")));
@@ -165,17 +179,86 @@ async fn forward(
         "--no-overwrite-ignore",
         theirs,
     ];
-    let merged = in_english(&folder, &args, WRITING).await?;
-    if merged.status.success() {
+    let was = worktrees::rev(repo, ours).await?;
+    let said = match in_english(&folder, &args, WRITING).await {
+        Ok(merged) if merged.status.success() => return Ok(None),
+        Ok(merged) => String::from_utf8_lossy(&merged.stderr).into_owned(),
+        Err(err) => format!("{err:#}"),
+    };
+    tracing::warn!("git would not fast-forward {shown}: {}", said.trim());
+    // A hook that fails or takes too long comes after the merge.
+    if worktrees::is_ancestor(repo, theirs, ours).await? {
         return Ok(None);
     }
-    let said = String::from_utf8_lossy(&merged.stderr);
-    tracing::warn!("git would not fast-forward {shown}: {}", said.trim());
+    put_back(&folder, &was, theirs).await?;
     Ok(Some(if said.contains("would be overwritten") {
         format!("files in {shown} that are not in Git are in the way")
     } else {
         format!("Git could not update {shown}")
     }))
+}
+
+/// Takes back what a merge had written before it failed, as on Windows when a program has one of
+/// the files open. Git leaves those files as changes, which would hold back every later update.
+/// A file that is not as the merge writes it is left alone.
+async fn put_back(folder: &Path, was: &str, theirs: &str) -> anyhow::Result<()> {
+    let args = ["diff-tree", "-r", "-z", "--no-renames", was, theirs];
+    let listed = git::run(folder, &args).await?;
+    let listed = String::from_utf8_lossy(&listed);
+    let mut fields = listed.split('\0');
+    let (mut gone, mut there) = (Vec::new(), Vec::new());
+    // `:<mode> <mode> <id> <id> <kind>`, then the path.
+    while let (Some(about), Some(path)) = (fields.next(), fields.next()) {
+        let about: Vec<_> = about.split(' ').collect();
+        let [_, _, _, id, kind] = about[..] else {
+            anyhow::bail!("git listed a change as {about:?}");
+        };
+        let file = folder.join(path).symlink_metadata();
+        match (kind, file) {
+            ("D", Err(_)) => gone.push(path),
+            ("D", Ok(_)) | (_, Err(_)) => {}
+            (_, Ok(file)) if file.is_file() && !path.contains('\n') => {
+                there.push((path, id, kind));
+            }
+            _ => {}
+        }
+    }
+    let asked: String = there.iter().map(|it| format!("{}\n", it.0)).collect();
+    let mut restore = gone;
+    if !there.is_empty() {
+        let args = ["hash-object", "--stdin-paths"];
+        let extra = Extra {
+            limit: LOOKING,
+            stdin: asked.as_bytes(),
+            ..Extra::default()
+        };
+        let said = git::output_with(folder, &args, &extra).await?;
+        git::succeeded(folder, &args, said.status, &said.stderr)?;
+        let now = String::from_utf8_lossy(&said.stdout);
+        for ((path, id, kind), now) in there.into_iter().zip(now.lines()) {
+            if now != id {
+                continue;
+            }
+            if kind == "A" {
+                std::fs::remove_file(folder.join(path))?;
+            } else {
+                restore.push(path);
+            }
+        }
+    }
+    if restore.is_empty() {
+        return Ok(());
+    }
+    let restore = restore.join("\0");
+    let args = ["checkout-index", "-f", "-z", "--stdin"];
+    let extra = Extra {
+        limit: WRITING,
+        stdin: restore.as_bytes(),
+        ..Extra::default()
+    };
+    // The index is still that of before the merge.
+    let said = git::output_with(folder, &args, &extra).await?;
+    git::succeeded(folder, &args, said.status, &said.stderr)
 }
 
 /// The folder that has the branch checked out.
@@ -197,7 +280,7 @@ async fn folder_on(repo: &Path, branch: &str) -> anyhow::Result<Option<PathBuf>>
 
 /// Runs a git command that talks to `origin`. The error says why it did not work, for the owner.
 async fn ask_origin(repo: &Path, args: &[&str], remote: &str) -> Result<Output, String> {
-    match in_english(repo, args, FETCHING).await {
+    match in_english(repo, &[STALLED, args].concat(), FETCHING).await {
         Ok(said) if said.status.success() => Ok(said),
         Ok(said) => {
             let said = String::from_utf8_lossy(&said.stderr);
@@ -206,7 +289,7 @@ async fn ask_origin(repo: &Path, args: &[&str], remote: &str) -> Result<Output, 
         }
         Err(err) => {
             tracing::warn!("origin could not be asked: {err:#}");
-            Err(format!("{remote} did not answer in time"))
+            Err(format!("fetching it from {remote} took too long"))
         }
     }
 }
@@ -228,7 +311,7 @@ fn why_not(said: &str, remote: &str) -> String {
         "could not read username",
         "could not read password",
         "authentication failed",
-        "permission denied",
+        "permission denied (",
         "error: 401",
         "error: 403",
         "repository not found",
@@ -261,6 +344,11 @@ impl Latest {
         let Some(branch) = branch else {
             let why = match state {
                 State::NotFetched(why) | State::Behind(why) => why,
+                State::Alone => {
+                    return format!(
+                        "The default branch on {you} was not checked: the project there is not on GitHub."
+                    );
+                }
                 State::UpToDate | State::Own => "Git could not update it",
             };
             return format!("The default branch on {you} may be out of date: {why}.");
@@ -270,7 +358,7 @@ impl Latest {
                 return format!("{branch} on {you} may be out of date: {why}.");
             }
             State::UpToDate => format!("{branch} on {you} is up to date with {remote}."),
-            State::Own => String::new(),
+            State::Own | State::Alone => String::new(),
             State::Behind(why) => format!(
                 "{branch} on {you} is not up to date: {why}. origin/{branch} is up to date."
             ),
@@ -366,7 +454,7 @@ mod tests {
             let app = one_behind(dir.path()).await;
             git(&app, args).await;
             std::fs::write(app.join("mine.txt"), "in nobody's way\n").unwrap();
-            let latest = bring_up(&app, None).await.unwrap();
+            let latest = bring_up(&app, None).await;
             assert_eq!(
                 latest.words(&app, "Laptop", "main").await,
                 "main on Laptop is up to date with origin.",
@@ -407,7 +495,7 @@ mod tests {
                 commit(&app, file, "the owner's\n").await;
             }
             let before = at(&app, "main").await;
-            let latest = bring_up(&app, None).await.unwrap();
+            let latest = bring_up(&app, None).await;
             let State::Behind(said) = &latest.state else {
                 panic!("{file} did not hold main back");
             };
@@ -426,12 +514,43 @@ mod tests {
         }
     }
 
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn a_folder_with_a_file_in_use_stays_whole() {
+        use std::os::windows::fs::OpenOptionsExt;
+        const READ_AND_WRITE: u32 = 3;
+        let dir = tempfile::tempdir().unwrap();
+        let app = one_behind(dir.path()).await;
+        let origin = dir.path().join("origin");
+        commit(&origin, "z.txt", "first\n").await;
+        bring_up(&app, None).await;
+        git(&origin, &["rm", "-q", "new.txt"]).await;
+        commit(&origin, "a.txt", "third\n").await;
+        commit(&origin, "b.txt", "added\n").await;
+        commit(&origin, "z.txt", "second\n").await;
+        let before = at(&app, "main").await;
+
+        let mut open = std::fs::OpenOptions::new();
+        let open = open.read(true).share_mode(READ_AND_WRITE);
+        let held = open.open(app.join("z.txt")).unwrap();
+        let latest = bring_up(&app, None).await;
+        assert!(matches!(latest.state, State::Behind(_)));
+        assert_eq!(at(&app, "main").await, before);
+        assert_eq!(git(&app, &["status", "--porcelain"]).await, "");
+
+        drop(held);
+        let latest = bring_up(&app, None).await;
+        assert!(matches!(latest.state, State::UpToDate));
+        assert_eq!(at(&app, "main").await, at(&origin, "main").await);
+        assert_eq!(git(&app, &["status", "--porcelain"]).await, "");
+    }
+
     #[tokio::test]
     async fn a_session_on_main_itself_stays_as_it_was_sent() {
         let dir = tempfile::tempdir().unwrap();
         let app = one_behind(dir.path()).await;
         let before = at(&app, "main").await;
-        let latest = bring_up(&app, Some("main")).await.unwrap();
+        let latest = bring_up(&app, Some("main")).await;
         assert_eq!(
             latest.words(&app, "Laptop", "main").await,
             "The session works on main itself, which is 1 commit behind origin."
@@ -450,7 +569,7 @@ mod tests {
         let args = ["-c", editor, "rebase", "-q", "-i", "--root", "main"];
         git(&app, &args).await;
         assert_eq!(git(&app, &["branch", "--show-current"]).await, "");
-        let latest = bring_up(&app, None).await.unwrap();
+        let latest = bring_up(&app, None).await;
         assert!(matches!(latest.state, State::Behind(_)));
         assert_eq!(at(&app, "main").await, before);
     }

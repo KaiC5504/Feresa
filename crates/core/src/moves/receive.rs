@@ -313,9 +313,8 @@ async fn land(core: &Arc<Core>, coming: &mut Coming, arriving: &Arriving) -> Res
     let bundle = staging.join(PARTS[0]);
     let mut latest = None;
     if let Target::New { folder } = &target {
-        latest = make_project(&bundle, folder, &prepare, &record)
-            .await
-            .map_err(failed("The project could not be set up"))?;
+        let made = make_project(&bundle, folder, &prepare, &record).await;
+        latest = Some(made.map_err(failed("The project could not be set up"))?);
     }
     go_on()?;
 
@@ -336,9 +335,12 @@ async fn land(core: &Arc<Core>, coming: &mut Coming, arriving: &Arriving) -> Res
         place,
     };
     let keep = |undo: &WorkUndo| record.keep(|it| it.work = Some(undo.clone()));
+    let one_at_a_time = core.moving.repo(target.repo());
+    let landing = one_at_a_time.lock().await;
     let landed = work::install_recording(&bundle, &prepare.work, to, keep)
         .await
         .map_err(failed("The work could not be put in place"))?;
+    drop(landing);
     let undo = landed.undo.clone();
     record
         .keep(|it| it.work = Some(undo))
@@ -404,7 +406,9 @@ async fn land(core: &Arc<Core>, coming: &mut Coming, arriving: &Arriving) -> Res
 
     let repo = target.repo();
     if matches!(target, Target::Here { .. }) {
-        latest = latest::bring_up(repo, Some(&landed.branch)).await;
+        let _held = one_at_a_time.lock().await;
+        go_on()?;
+        latest = Some(latest::bring_up(repo, Some(&landed.branch)).await);
         go_on()?;
     }
     coming.plan.latest = match latest {
@@ -469,7 +473,7 @@ async fn make_project(
     folder: &Path,
     prepare: &Prepare,
     record: &Record,
-) -> anyhow::Result<Option<Latest>> {
+) -> anyhow::Result<Latest> {
     let missing = folder.ancestors().take_while(|it| !it.exists());
     let mut made = MadeProject {
         folder: folder.to_owned(),

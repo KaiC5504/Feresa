@@ -120,3 +120,28 @@ async fn a_project_sent_whole_is_up_to_date_too_and_still_goes_when_the_move_fai
     assert_eq!(main_of(&folder), main_of(&origin));
     assert_eq!(read(&folder, "one.txt").trim(), "newest");
 }
+
+#[tokio::test]
+async fn a_session_on_main_itself_comes_back_to_it_as_it_was() {
+    let mut lab = Lab::new(FOLDER).await;
+    let chat = lab.thread.clone();
+    ask(&mut lab.pc, &chat, "hello").await;
+    add_origin(&lab);
+    let pc = lab.root.join("pc/app");
+    let old = main_of(&pc);
+    let mut way = lab.there();
+    let params = way.params();
+    way.go(params).await;
+
+    merge_into(&lab, "one.txt");
+    let mut way = lab.back();
+    let params = way.params();
+    let done = way.go(params).await;
+    assert_eq!(
+        done.notes,
+        ["The session works on main itself, which is 1 commit behind origin."]
+    );
+    let back = lab.session_at(&lab.pc).await.unwrap();
+    assert_eq!(Path::new(&back.workdir), pc);
+    assert_eq!(main_of(&pc), old);
+}
