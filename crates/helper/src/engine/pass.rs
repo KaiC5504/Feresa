@@ -287,6 +287,10 @@ impl State {
                                 handles.stdin = None;
                             }
                         }
+                        // With everything saved there was no record to come.
+                        if child.last_seq == 0 && child.kept.is_empty() {
+                            child.last_seq = rest.last_seq;
+                        }
                         if rest.last_seq != child.last_seq {
                             return Err(io::Error::other(format!(
                                 "child {id} came with records up to {} of {}",

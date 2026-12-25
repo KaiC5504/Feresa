@@ -320,11 +320,17 @@ async fn a_helper_that_cannot_hand_over_keeps_its_children_beside_the_new_one() 
     second.say("alone;");
     second.hear("alone;").await;
 
+    // Nothing of an idle one is left to be passed on, and it goes over all the same.
     host.detach().await;
+    let new_process = Process::open(new);
     place.install_new();
     let host = place.core().await;
     assert_ne!(host.helper_pid(), new, "this one can hand over");
+    assert!(!place.data.path().join("helper-2.json").exists());
     second.attach(&host).await;
+    second.say("after;");
+    second.hear("after;").await;
+    until("the one before stops standing by", || !new_process.alive()).await;
     second.end().await;
     host.shutdown().await;
 }

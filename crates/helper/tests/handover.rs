@@ -2,6 +2,7 @@
 //! here. Every stream is numbered, so a lost, doubled or moved byte shows.
 
 use std::fs;
+use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
@@ -16,6 +17,7 @@ use tokio::io::AsyncWriteExt;
 use tokio::net::windows::named_pipe::{ClientOptions, NamedPipeClient};
 use tokio::time::timeout;
 use windows_sys::Win32::Foundation::WAIT_TIMEOUT;
+use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
 use windows_sys::Win32::System::Threading::{
     OpenProcess, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, TerminateProcess, WaitForSingleObject,
 };
@@ -461,6 +463,60 @@ async fn a_new_helper_that_dies_before_it_reads_changes_nothing() {
         core.more(3).await;
         core.check().await.unwrap();
     }
+}
+
+#[tokio::test]
+async fn a_silent_child_whose_records_are_all_saved_goes_over_too() {
+    let place = Place::new("").await;
+    let mut core = Core::new(&place).await;
+    let first = core.helper;
+    let slurp = core.spawn(&["slurp"], false).await;
+    core.write(slurp, b"one").await;
+    core.more(1).await;
+    assert_eq!(core.hand_over().await, None);
+    assert_ne!(core.helper, first);
+    core.write(slurp, b"two").await;
+    let child = core.streams[slurp].id;
+    core.send(ToHelper::CloseStdin { child }).await;
+    core.records_until(|streams| exit_of(&streams[0]).is_some())
+        .await;
+    let seqs: Vec<u64> = core.streams[slurp]
+        .records
+        .iter()
+        .map(|it| it.seq)
+        .collect();
+    assert_eq!(seqs, (1..=seqs.len() as u64).collect::<Vec<_>>());
+    let text = String::from_utf8(output(&core.streams[slurp]).unwrap()).unwrap();
+    assert!(text.starts_with("6 "), "{text}");
+}
+
+#[tokio::test]
+async fn a_new_helper_that_cannot_say_where_it_is_leaves_the_children_to_the_old_one() {
+    let place = Place::new("").await;
+    let mut core = Core::new(&place).await;
+    let first = core.helper;
+    core.spawn(&["stream", "20"], false).await;
+    core.more(3).await;
+    let held = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ)
+        .open(place.data.path().join("helper.json"))
+        .unwrap();
+    core.send(ToHelper::HandOver).await;
+    while core.next().await.is_some() {}
+    until("the new one gives up", || {
+        place.log().contains("cannot be found by a core")
+    })
+    .await;
+    drop(held);
+    until("the old one is back", || {
+        place.log().contains("going on with every child")
+    })
+    .await;
+    core.again().await;
+    assert_eq!(core.helper, first);
+    core.more(3).await;
+    core.check().await.unwrap();
 }
 
 #[tokio::test]

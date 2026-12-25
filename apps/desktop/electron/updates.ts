@@ -202,7 +202,10 @@ export class Updates {
     update_take_in: ({ withCore }: { withCore: boolean }) => this.takeIn(withCore),
     update_taken_in: ({ shows }: { shows: boolean }) => this.takenIn(shows),
     update_next_core: () => native.updatesNextCore(),
-    update_core_changed: () => native.updatesStayed(true),
+    update_core_changed: () => {
+      native.coreUpdated();
+      return native.updatesStayed(true);
+    },
     update_undo: () => native.updatesUndo(),
     update_relaunch: ({ takeOver }: { takeOver: boolean }) => this.relaunch(takeOver),
     update_settled: () => this.settled(),

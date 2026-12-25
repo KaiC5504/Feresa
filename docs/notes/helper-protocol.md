@@ -158,7 +158,8 @@ for what they do.
    unwritten Stdin and the Stderr tail of each child; then All, with the token and the last child
    number.
 4. New: Holding once every child's records join up, and from then on it reads. Old: gives up the
-   pipe, the file and the lock, then Go. New: takes them, then Serving.
+   pipe and the lock, then Go. New: takes them, writes its own file over the old one's, then
+   Serving.
 
 A failure before Serving ends the new one and the old one goes on. The core gets `not_handed_over`
 and starts a second helper beside it.

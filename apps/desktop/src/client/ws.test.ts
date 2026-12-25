@@ -191,6 +191,41 @@ describe("changeOver", () => {
     expect(keys).toEqual(["a", "b", "c", "d"]);
   });
 
+  it("what_the_core_before_never_read_goes_to_the_next", async () => {
+    const [before, { next, serve }] = [await core(), await waitingCore()];
+    const connection = connect(async () => ({ port: before.port, token: "t" }));
+    await untilOpen(connection);
+    before.answer = (frame, socket) => {
+      if (frame.method === "core.handover") socket.send(JSON.stringify({ id: frame.id, result: {} }));
+    };
+    let typed: Promise<unknown> | undefined;
+    const over = connection.changeOver!({ port: next.port, token: "n" }, () => {
+      const handedOver = connection.request("core.handover", { next: 1 });
+      typed = connection.request("terminal.input", { terminal_id: "t1", data: "a" });
+      return handedOver;
+    });
+    await until(() => before.frames.some(({ method }) => method === "terminal.input"));
+    before.drop();
+    await serve();
+    await over;
+    expect(await typed).toEqual({ echo: "terminal.input" });
+    expect(next.frames.filter(({ method }) => method === "terminal.input")).toHaveLength(1);
+  });
+
+  it("what_is_dropped_without_a_hand_over_is_not_asked_twice", async () => {
+    const [before, { next }] = [await core(), await waitingCore()];
+    const connection = connect(async () => ({ port: before.port, token: "t" }));
+    await untilOpen(connection);
+    before.answer = () => {};
+    const over = connection.changeOver!({ port: next.port, token: "n" }, () => connection.request("core.handover", { next: 1 }));
+    const asked = connection.request("project.list", {});
+    void Promise.allSettled([over, asked]);
+    await until(() => before.frames.some(({ method }) => method === "project.list"));
+    before.drop();
+    await expect(over).rejects.toThrow("dropped");
+    await expect(asked).rejects.toThrow("dropped");
+  });
+
   it("a_core_that_does_not_hand_over_stays", async () => {
     const [before, { next }] = [await core(), await waitingCore()];
     const connection = connect(async () => ({ port: before.port, token: "t" }));

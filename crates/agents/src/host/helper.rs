@@ -45,6 +45,8 @@ use crate::alone::spawn_alone_std;
 
 /// How often a helper that is about to have its name is looked for: chats stand still meanwhile.
 const NAMED_LOOK: Duration = Duration::from_millis(5);
+/// Longer than a helper that hands over leaves its name and lock to nobody.
+const BETWEEN_HELPERS: Duration = Duration::from_millis(500);
 const POLL: Duration = Duration::from_millis(25);
 /// How long a busy pipe, or one served by the wrong process, is tried again.
 const CONNECT_WAIT: Duration = Duration::from_secs(2);
@@ -262,6 +264,7 @@ async fn retire(host: Weak<HelperHost>, old: Arc<Conn>) {
 /// have two agents. An error when one still runs, so nothing may be resumed.
 pub async fn take_over(opts: HelperOptions) -> io::Result<TakenOver> {
     let mut tried_again = false;
+    let mut looked_again = false;
     let mut ended_one = false;
     let mut gave_up = false;
     loop {
@@ -285,6 +288,12 @@ pub async fn take_over(opts: HelperOptions) -> io::Result<TakenOver> {
             .is_err_and(|err| err.kind() == io::ErrorKind::InvalidData);
         if !refused && !damaged && !tried_again && helper_runs(&opts.data_dir, slot)? {
             tried_again = true;
+            continue;
+        }
+        // While one helper hands over to the next, neither can be found for a moment.
+        if !looked_again && !helper_runs(&opts.data_dir, slot)? {
+            looked_again = true;
+            tokio::time::sleep(BETWEEN_HELPERS).await;
             continue;
         }
         let ended = end_unreachable(&opts, slot).await?;
@@ -622,16 +631,26 @@ struct Queue {
     /// Every child the helper holds, with the seq of its Exit once that has come.
     held: HashMap<u64, Option<u64>>,
     shelter: Option<Shelter>,
+    /// The seq each child's records were up to when the helper was reached.
+    reached_at: HashMap<u64, u64>,
 }
 
 /// While the helper before this one stands by, a helper that dies takes with it only what it had
 /// been sent and not yet recorded. That is kept here, to be sent again.
 struct Shelter {
     until: Instant,
-    sent: Vec<Frame>,
+    /// Each with the seq from which a record can be of it: one from before says nothing about it.
+    sent: Vec<(u64, Frame)>,
     /// Children whose records are not through yet, up to the seq at which they are; what is sent to
     /// them waits, since a record may still say it had arrived. 0 stands for new children.
     waiting: HashMap<u64, u64>,
+}
+
+fn reached_at(children: &[ChildInfo]) -> HashMap<u64, u64> {
+    children
+        .iter()
+        .map(|info| (info.child, info.last_seq))
+        .collect()
 }
 
 impl PipeOutbox {
@@ -645,6 +664,7 @@ impl PipeOutbox {
                 frames: Some(frames),
                 held,
                 shelter: None,
+                reached_at: reached_at(children),
             }),
             emptied: watch::Sender::new(children.is_empty()),
         }
@@ -652,6 +672,7 @@ impl PipeOutbox {
 
     fn push(&self, frame: Frame) -> bool {
         let mut queue = lock(&self.queue);
+        let after = queue.reached_at.get(&frame.child).copied().unwrap_or(0);
         if let Some(shelter) = &mut queue.shelter {
             if shelter.waiting.is_empty() && Instant::now() >= shelter.until {
                 queue.shelter = None;
@@ -659,7 +680,7 @@ impl PipeOutbox {
                 frame.kind,
                 kind::SPAWN | kind::WRITE | kind::CLOSE_STDIN | kind::RESIZE | kind::KILL
             ) {
-                shelter.sent.push(frame.clone());
+                shelter.sent.push((after, frame.clone()));
                 if shelter.waiting.contains_key(&frame.child) {
                     return queue.frames.is_some();
                 }
@@ -682,9 +703,12 @@ impl PipeOutbox {
     }
 
     /// The first frame like this that was sent has arrived.
-    fn arrived(&self, like: impl Fn(&Frame) -> bool) {
+    fn arrived(&self, like: impl Fn(u64, &Frame) -> bool) {
         if let Some(shelter) = &mut lock(&self.queue).shelter
-            && let Some(at) = shelter.sent.iter().position(like)
+            && let Some(at) = shelter
+                .sent
+                .iter()
+                .position(|(after, frame)| like(*after, frame))
         {
             shelter.sent.remove(at);
         }
@@ -695,10 +719,14 @@ impl PipeOutbox {
     fn recorded(&self, child: u64, seq: u64, body: &RecordBody) {
         match body {
             RecordBody::In { .. } => {
-                self.arrived(|frame| frame.child == child && frame.kind == kind::WRITE);
+                self.arrived(|after, frame| {
+                    seq > after && frame.child == child && frame.kind == kind::WRITE
+                });
             }
             RecordBody::StdinClosed => {
-                self.arrived(|frame| frame.child == child && frame.kind == kind::CLOSE_STDIN);
+                self.arrived(|after, frame| {
+                    seq > after && frame.child == child && frame.kind == kind::CLOSE_STDIN
+                });
             }
             RecordBody::Out { .. } | RecordBody::Exit { .. } => {}
         }
@@ -708,7 +736,7 @@ impl PipeOutbox {
                 *exit = Some(seq);
             }
             if let Some(shelter) = &mut queue.shelter {
-                shelter.sent.retain(|frame| frame.child != child);
+                shelter.sent.retain(|(_, frame)| frame.child != child);
             }
         }
         queue.through(child, seq);
@@ -733,7 +761,7 @@ impl Queue {
         }
         shelter.waiting.remove(&child);
         if let Some(frames) = &self.frames {
-            for frame in shelter.sent.iter().filter(|frame| frame.child == child) {
+            for (_, frame) in shelter.sent.iter().filter(|(_, it)| it.child == child) {
                 let _ = frames.send(frame.clone());
             }
         }
@@ -828,7 +856,7 @@ impl ConnShared {
                 message,
                 not_found,
             } => {
-                self.outbox.arrived(|frame| spawns(frame, &key));
+                self.outbox.arrived(|_, frame| spawns(frame, &key));
                 let Some(pending) = self.state().pending.remove(&key) else {
                     return;
                 };
@@ -883,7 +911,7 @@ impl ConnShared {
     }
 
     fn spawned(&self, key: String, child: u64, pid: u32) {
-        self.outbox.arrived(|frame| spawns(frame, &key));
+        self.outbox.arrived(|_, frame| spawns(frame, &key));
         lock(&self.outbox.queue).held.insert(child, None);
         let mut state = self.state();
         let Some(pending) = state.pending.remove(&key) else {
@@ -1004,6 +1032,7 @@ impl ConnShared {
         *lock(&self.writer) = Some(tokio::spawn(send_all(self.weak.upgrade()?, queued, write)));
 
         let mut gone = Vec::new();
+        lock(&self.outbox.queue).reached_at = reached_at(&welcome.children);
         let mut state = self.state();
         state.routes.retain(|&child, route| {
             let Some(info) = welcome.children.iter().find(|info| info.child == child) else {

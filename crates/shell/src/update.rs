@@ -256,7 +256,11 @@ pub fn compare(
         seamless,
         helper_changed,
         in_place: false,
-        no_gap: seamless && installed.running_core_gives_turns,
+        // One that fails goes back to the running core, which this window could then not talk to
+        // had it come with another protocol.
+        no_gap: seamless
+            && installed.running_core_gives_turns
+            && installed.running_protocol == Some(staged.protocol_version),
         same_window: staged.window.is_some() && staged.window == installed.window,
         sent_from: staged.sent_from.clone(),
         manifest: Box::new(staged.clone()),
@@ -554,7 +558,8 @@ pub fn put_back_desktop(install_dir: &Path) -> Result<(), String> {
 }
 
 /// Whether the core an update replaced can take over again: it is still beside the new one, it
-/// speaks `protocol` (this window's), and it knows every database step on disk.
+/// speaks `protocol` (this window's), and it knows every database step on disk, or enough of them
+/// for the database to say that the others only added to it.
 pub fn old_core_fits(install_dir: &Path, data_dir: &Path, protocol: u32) -> bool {
     let old = install_dir.join(old_name(CORE_EXE));
     if !old.is_file() {
@@ -563,29 +568,40 @@ pub fn old_core_fits(install_dir: &Path, data_dir: &Path, protocol: u32) -> bool
     let Some(on_disk) = schema_on_disk(data_dir) else {
         return false;
     };
-    core_version(&old).is_some_and(|version| {
-        version.protocol == protocol && version.schema.is_some_and(|schema| on_disk <= schema)
-    })
+    let fits =
+        |schema: u32| on_disk.steps <= schema || (1..=schema).contains(&on_disk.only_added_since);
+    core_version(&old)
+        .is_some_and(|version| version.protocol == protocol && version.schema.is_some_and(fits))
 }
 
-/// The database's step count, its `user_version` (bytes 60 to 63 of the header, big-endian).
+#[derive(Debug, PartialEq)]
+pub struct Schema {
+    pub steps: u32,
+    /// The steps after this many only add; 0 when nothing says so.
+    pub only_added_since: u32,
+}
+
+/// The database's step count, its `user_version` (bytes 60 to 63 of the header, big-endian), and
+/// its `application_id` (bytes 68 to 71).
 /// `None` when it cannot be told: no database, or a write-ahead log holding frames, which may
 /// carry a step the header does not show yet.
-pub fn schema_on_disk(data_dir: &Path) -> Option<u32> {
+pub fn schema_on_disk(data_dir: &Path) -> Option<Schema> {
     const LOG_HEADER: u64 = 32;
     match fs::metadata(data_dir.join(format!("{DB_FILE}-wal"))) {
         Ok(log) if log.len() > LOG_HEADER => return None,
         Err(err) if err.kind() != io::ErrorKind::NotFound => return None,
         _ => {}
     }
-    let mut header = [0u8; 64];
+    let mut header = [0u8; 72];
     fs::File::open(data_dir.join(DB_FILE))
         .ok()?
         .read_exact(&mut header)
         .ok()?;
-    header
-        .starts_with(b"SQLite format 3\0")
-        .then(|| u32::from_be_bytes([header[60], header[61], header[62], header[63]]))
+    let number = |at: usize| u32::from_be_bytes(std::array::from_fn(|i| header[at + i]));
+    header.starts_with(b"SQLite format 3\0").then(|| Schema {
+        steps: number(60),
+        only_added_since: number(68),
+    })
 }
 
 /// A name no other file has, beside `path`, for a file that must move out of the way. The helper
@@ -669,8 +685,17 @@ pub fn record_installed(install_dir: &Path, manifest: &Manifest) {
     }
 }
 
-pub fn clear(update_dir: &Path) {
+/// Removes the staged build once it is in. One staged meanwhile stays, also while its programs are
+/// still being copied, which is before its manifest is there. Returns whether nothing is left.
+pub fn clear(update_dir: &Path, went_in: u64) -> bool {
+    let staged = fs::read(manifest_path(update_dir))
+        .ok()
+        .and_then(|text| parse_manifest(&text).ok());
+    if staged.is_none_or(|staged| staged.built_ms != went_in) {
+        return !update_dir.exists();
+    }
     let _ = fs::remove_dir_all(update_dir);
+    true
 }
 
 /// The flag a relaunched window gets, with the pid of the window it replaces.
@@ -1054,8 +1079,13 @@ mod tests {
 
         let runs_children = Installed {
             running_core_helper: false,
+            ..gives_turns.clone()
+        };
+        let speaks_another = Installed {
+            running_protocol: staged.protocol_version.checked_sub(1),
             ..gives_turns
         };
+        assert!(!ready(compare(&staged, &speaks_another, false, true, false)).no_gap);
         assert!(!ready(compare(&staged, &runs_children, false, true, false)).no_gap);
         assert!(!ready(compare(&staged, &helper_installed(), false, true, false)).no_gap);
     }
@@ -1299,7 +1329,7 @@ mod tests {
 
         record_installed(install.path(), &ready.manifest);
         assert_eq!(installed_built_ms(install.path()), Some(2_000));
-        clear(update.path());
+        clear(update.path(), 2_000);
         assert!(!update.path().exists());
     }
 
@@ -1524,7 +1554,32 @@ mod tests {
         let mut header = vec![0u8; 100];
         header[..16].copy_from_slice(b"SQLite format 3\0");
         header[60..64].copy_from_slice(&schema.to_be_bytes());
+        header[68..72].copy_from_slice(&3u32.to_be_bytes());
         fs::write(dir.join(DB_FILE), header).unwrap();
+    }
+
+    fn schema(steps: u32) -> Option<Schema> {
+        Some(Schema {
+            steps,
+            only_added_since: 3,
+        })
+    }
+
+    #[test]
+    fn a_build_staged_meanwhile_is_left_there() {
+        let staged = tempfile::tempdir().unwrap();
+        let update = staged.path().join("update");
+        fs::create_dir(&update).unwrap();
+        let manifest = stage(&update, "window", "core", 2);
+        assert!(!clear(&update, manifest.built_ms - 1));
+        assert!(update.join(CORE_EXE).is_file());
+        // Its programs are copied before its manifest is there.
+        fs::rename(manifest_path(&update), staged.path().join("later")).unwrap();
+        assert!(!clear(&update, manifest.built_ms));
+        assert!(update.join(CORE_EXE).is_file());
+        fs::rename(staged.path().join("later"), manifest_path(&update)).unwrap();
+        assert!(clear(&update, manifest.built_ms));
+        assert!(!update.exists());
     }
 
     #[test]
@@ -1535,12 +1590,12 @@ mod tests {
         assert_eq!(schema_on_disk(data.path()), None);
 
         database(data.path(), 5);
-        assert_eq!(schema_on_disk(data.path()), Some(5));
+        assert_eq!(schema_on_disk(data.path()), schema(5));
         // An empty log, or one with only its header, holds no step.
         write(data.path(), "feresa.db-wal", "");
-        assert_eq!(schema_on_disk(data.path()), Some(5));
+        assert_eq!(schema_on_disk(data.path()), schema(5));
         fs::write(data.path().join("feresa.db-wal"), [0u8; 32]).unwrap();
-        assert_eq!(schema_on_disk(data.path()), Some(5));
+        assert_eq!(schema_on_disk(data.path()), schema(5));
         fs::write(data.path().join("feresa.db-wal"), [0u8; 33]).unwrap();
         assert_eq!(schema_on_disk(data.path()), None);
     }

@@ -211,7 +211,7 @@ async fn the_next_core_answers_whoever_connected_before_its_turn() {
 #[tokio::test]
 async fn the_core_before_goes_on_when_the_next_one_crashes() {
     let mut lab = Lab::new().await;
-    let mut next = Program::start(lab.data(), true, "crash");
+    let mut next = Program::start(lab.data(), true, "");
     let ready = next_of(lab.data(), next.pid()).await;
     lab.hand_over(next.pid()).await;
     let mut client = Client::connect(ready.port, &ready.token).await;
@@ -221,7 +221,8 @@ async fn the_core_before_goes_on_when_the_next_one_crashes() {
         .ask("project.add", json!({ "path": added }))
         .await
         .unwrap();
-    until("the next core to crash", || !next.runs()).await;
+    next.0.kill().unwrap();
+    until("the next core to be gone", || !next.runs()).await;
 
     let old = lab.old.pid();
     let at = core_of(lab.data(), old).await;

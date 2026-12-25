@@ -39,7 +39,7 @@ type OpenWaiter = { turn: number; open: (socket: WebSocket) => void; fail: () =>
 type Failure = { failure: string; final: boolean };
 type Line = { ws: WebSocket; port: number; opened: Promise<boolean>; ended: Promise<void>; said(): Failure | undefined };
 /** From the core at `from` to the next one, which is still to answer while it `isOpen`. */
-type Change = { from: WebSocket | undefined; isOpen: boolean };
+type Change = { from: WebSocket | undefined; isOpen: boolean; isAccepted: boolean };
 
 /** Fails requests in flight when the socket closes, told apart from the core's own error answers. */
 class Dropped extends NotConnected {
@@ -221,11 +221,14 @@ export function createWsConnection(
     const line = dial(port, token, "");
     const from = socket;
     const before = inUse;
-    const own: Change = { from, isOpen: true };
+    const own: Change = { from, isOpen: true, isAccepted: false };
     change = own;
     let isOver = false;
     try {
       await handOver();
+      own.isAccepted = true;
+      // Should this one fail too, that is news again.
+      setRolledBack(false);
       if (socket === from) socket = undefined;
       const failed = await greet(line);
       await answeredAll(from);
@@ -311,9 +314,11 @@ export function createWsConnection(
       try {
         return (await send(ws, method, params)) as Methods[M]["result"];
       } catch (err) {
-        // The core before took nothing more on while it handed over: the next one is asked.
+        // The core before took nothing more on while it handed over: the next one is asked. What it left without an
+        // answer it never read, as it hands over only once it has answered all it was asked.
         const refused = err instanceof RpcFailure && err.message === UPDATING;
-        if (!refused || change?.from !== ws) throw err;
+        const unread = err instanceof Dropped && change?.isAccepted === true;
+        if ((!refused && !unread) || change?.from !== ws) throw err;
         return (await send(await whenOpen(method, turn, true), method, params)) as Methods[M]["result"];
       }
     },

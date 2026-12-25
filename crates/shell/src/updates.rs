@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use serde::Deserialize;
 
@@ -19,6 +19,9 @@ const DEV_CHECK_EVERY: Duration = Duration::from_secs(3);
 /// How long the first look waits for the page to reach its core, whose files say what an update
 /// would stop. An update is offered without it too, as it may be what mends the core.
 const CORE_WAIT: Duration = Duration::from_secs(15);
+/// A build that finds no moment to go in is tried again and again, and only so many backups are
+/// kept: more of the same would push out the older ones.
+const BACK_UP_AGAIN: Duration = Duration::from_secs(60 * 60);
 const CORE_STOP_WAIT: Duration = Duration::from_secs(10);
 /// A new window shows within a few seconds even when its page fails to paint.
 const TAKE_OVER_WAIT: Duration = Duration::from_secs(30);
@@ -30,6 +33,8 @@ pub struct Updates {
     window: Option<PathBuf>,
     ready: Mutex<Option<Ready>>,
     swapped: Mutex<Option<Swap>>,
+    /// The build the data was last backed up for, and when.
+    backed_up: Mutex<Option<(u64, Instant)>>,
     /// The core of the build swapped in, while it warms up and waits for its turn.
     next: Mutex<Option<NextCore>>,
     /// The build whose interface the window shows.
@@ -70,6 +75,7 @@ impl Updates {
             window,
             ready: Mutex::new(None),
             swapped: Mutex::new(None),
+            backed_up: Mutex::new(None),
             next: Mutex::new(None),
             shown: Mutex::new(shown),
             leftovers: Mutex::new(Leftovers {
@@ -235,7 +241,7 @@ impl Updates {
         match &verdict {
             Verdict::Ready(ready) if ready.fits_offer(with_core, seamless, in_place) => {
                 if ready.with_core {
-                    update::back_up(&self.update_dir().join(update::CORE_EXE), &self.data_dir)?;
+                    self.back_up(ready.built_ms)?;
                 }
                 *swapped = Some(update::swap(&self.update_dir(), &self.install_dir, ready)?);
                 Ok(ready.seamless)
@@ -252,6 +258,16 @@ impl Updates {
                 Err("There is no update ready any more.".into())
             }
         }
+    }
+
+    fn back_up(&self, built_ms: u64) -> Result<(), String> {
+        let mut backed_up = self.backed_up.lock().unwrap();
+        if backed_up.is_some_and(|(of, at)| of == built_ms && at.elapsed() < BACK_UP_AGAIN) {
+            return Ok(());
+        }
+        update::back_up(&self.update_dir().join(update::CORE_EXE), &self.data_dir)?;
+        *backed_up = Some((built_ms, Instant::now()));
+        Ok(())
     }
 
     /// Starts the core that was swapped in beside the running one, and returns once it only waits
@@ -294,6 +310,7 @@ impl Updates {
             return Ok(());
         };
         self.took_over();
+        let went_in = swap.manifest.as_ref().map_or(0, |it| it.built_ms);
         let put_back = if shows {
             if let Some(manifest) = swap.manifest.take() {
                 *self.shown.lock().unwrap() = manifest.window.clone();
@@ -303,9 +320,12 @@ impl Updates {
         } else {
             update::put_back_desktop(&self.install_dir)
         };
-        update::clear(&self.update_dir());
+        let is_clear = update::clear(&self.update_dir(), went_in);
         self.publish(&Verdict::Nothing);
         self.leftovers.lock().unwrap().left = true;
+        if !is_clear && let Some(look_again) = &*self.core_reached.lock().unwrap() {
+            let _ = look_again.send(());
+        }
         put_back
     }
 
@@ -371,8 +391,8 @@ impl Updates {
         }
         if let Some(manifest) = manifest {
             update::record_installed(&self.install_dir, &manifest);
+            update::clear(&self.update_dir(), manifest.built_ms);
         }
-        update::clear(&self.update_dir());
         Ok(())
     }
 }

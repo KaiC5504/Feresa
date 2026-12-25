@@ -197,6 +197,9 @@ export function App(props: {
   // Only the WebSocket connection keeps its last failure, the core's hello and its endpoint's word; the fake one has none.
   const { lastError, hello, rolledBack } = local as Partial<Pick<WsConnection, "lastError" | "hello" | "rolledBack">>;
   const [rollbackDismissed, setRollbackDismissed] = createSignal(false);
+  createEffect(() => {
+    if (!rolledBack?.()) setRollbackDismissed(false);
+  });
   const notice = createNotice();
   const browsing = props.browser && createBrowsing(props.browser, chatConnection, state, pages, notice);
   const claudePages = props.browser && createClaudePages(props.browser, conn, state, pages, notice.attempt);

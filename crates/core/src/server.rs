@@ -209,12 +209,13 @@ async fn read_frames<E: std::fmt::Display>(
             conn.reply(id, Err(unavailable(UPDATING)));
             continue;
         }
-        // The hand-over itself waits for every other one to end.
+        // The hand-over itself waits for every other one to end. It may have begun, and let go of
+        // the lock again, since the look above.
         let asking = match method == CoreHandover::NAME {
             true => None,
             false => match core.asked.clone().try_read_owned() {
-                Ok(asking) => Some(asking),
-                Err(_) => {
+                Ok(asking) if !core.handing_over() => Some(asking),
+                _ => {
                     conn.reply(id, Err(unavailable(UPDATING)));
                     continue;
                 }

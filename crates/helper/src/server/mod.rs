@@ -242,8 +242,19 @@ async fn run(
         take_main_name: Notify::new(),
     });
     let mut core_is_due = took_over;
+    let mut is_first = true;
     loop {
-        shared.announce(names.slot)?;
+        if let Err(err) = shared.announce_soon(names.slot).await {
+            if took_over && is_first {
+                // The helper before this one goes on with the children once this one has ended.
+                shared.engine.give_away();
+            }
+            shared
+                .log
+                .line(format_args!("cannot be found by a core: {err:#}"));
+            return Err(err);
+        }
+        is_first = false;
         shared.log.line(format_args!(
             "{} on {}, build {}",
             if core_is_due { "took over" } else { "started" },
@@ -286,10 +297,23 @@ impl Shared {
         .context("writing the helper's file")
     }
 
+    /// `announce`, waiting out whatever holds the file for a moment.
+    async fn announce_soon(&self, slot: Slot) -> anyhow::Result<()> {
+        let deadline = tokio::time::Instant::now() + NAMES_WAIT;
+        loop {
+            match self.announce(slot) {
+                Err(_) if tokio::time::Instant::now() < deadline => {
+                    tokio::time::sleep(NAMES_AGAIN).await;
+                }
+                done => return done,
+            }
+        }
+    }
+
     /// Takes the main name once the helper that had it is gone.
     async fn take_main(&self) -> anyhow::Result<Names> {
         let names = Names::take_soon(&self.data_dir, Slot::Main).await?;
-        self.announce(Slot::Main)?;
+        self.announce_soon(Slot::Main).await?;
         let _ = HelperFile::remove_in(&self.data_dir, Slot::Second);
         *self.slot.lock().unwrap_or_else(PoisonError::into_inner) = Slot::Main;
         Ok(names)

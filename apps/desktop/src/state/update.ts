@@ -585,7 +585,7 @@ export function createUpdater(
     if (!nothingRuns() || held()) return;
     if (!(await settlePages().catch(() => false)) || !(await quietFor(ready()))) return;
     const build = ready();
-    if (applying || held() || !waitingForQuiet() || build?.with_core !== true) return;
+    if (applying || held() || !waitingForQuiet() || build?.with_core !== true || Date.now() < busyUntil) return;
     // The swap checks files and backs up the data, long enough for an agent, a terminal or a move to start.
     const calledOff = async () => !(await quietFor(build)) || held();
     await attempt("Feresa could not update.", async () => {
