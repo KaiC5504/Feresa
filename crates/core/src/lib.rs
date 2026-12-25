@@ -74,7 +74,7 @@ use feresa_protocol::{DeviceKind, PROTOCOL_VERSION, RpcError, Session, SessionId
 use tokio::net::TcpListener;
 use tokio::sync::{Notify, watch};
 use tokio::task::{JoinError, JoinHandle};
-use tokio::time::{Instant, MissedTickBehavior};
+use tokio::time::Instant;
 
 use crate::backup::Restored;
 use crate::browser_use::BrowserUse;
@@ -112,7 +112,6 @@ pub const DB_FILE: &str = "feresa.db";
 const TERMINALS_DIR: &str = "terminals";
 pub const TAPES_DIR: &str = "tapes";
 const PHONE_CODE_LIFE: Duration = Duration::from_secs(5 * 60);
-const BACKUP_EVERY: Duration = Duration::from_secs(30 * 60);
 /// How long a hand-over waits for the requests that are being carried out.
 const QUIET_WITHIN: Duration = Duration::from_secs(3);
 const QUIET_POLL: Duration = Duration::from_millis(2);
@@ -777,7 +776,7 @@ pub async fn start(mut config: CoreConfig, router: Router) -> Result<RunningCore
         .config
         .backup_dir
         .is_some()
-        .then(|| tokio::spawn(keep_backing_up(core.clone(), in_update)));
+        .then(|| tokio::spawn(back_up_at_start(core.clone(), in_update)));
     let leftovers = tokio::spawn(leftovers::keep_sweeping(core.clone()));
     let build_files = tokio::spawn(build_files::keep_small(core.clone()));
     let run_files = tokio::spawn(runs::keep_small(core.clone()));
@@ -818,14 +817,8 @@ pub async fn start(mut config: CoreConfig, router: Router) -> Result<RunningCore
 }
 
 /// An update makes a backup before it lets this core start.
-async fn keep_backing_up(core: Arc<Core>, in_update: bool) {
+async fn back_up_at_start(core: Arc<Core>, in_update: bool) {
     if !in_update && core.store.opened_unsaved() {
-        core.store.back_up().await;
-    }
-    let mut every = tokio::time::interval_at(Instant::now() + BACKUP_EVERY, BACKUP_EVERY);
-    every.set_missed_tick_behavior(MissedTickBehavior::Delay);
-    loop {
-        every.tick().await;
         core.store.back_up().await;
     }
 }
