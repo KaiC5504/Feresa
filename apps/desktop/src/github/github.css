@@ -1528,6 +1528,14 @@
   color: var(--text-2);
 }
 
+.gh-ask-files {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
 .gh-ask-hint {
   display: flex;
   align-items: center;

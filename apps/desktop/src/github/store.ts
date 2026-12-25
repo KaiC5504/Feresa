@@ -12,6 +12,7 @@ import type { GithubMeta } from "../protocol/GithubMeta";
 import type { GithubPull } from "../protocol/GithubPull";
 import type { GithubStatus } from "../protocol/GithubStatus";
 import type { GithubSummary } from "../protocol/GithubSummary";
+import type { IssueFile } from "../protocol/IssueFile";
 import type { PrPreview } from "../protocol/PrPreview";
 import { messageOf, type StartFailure } from "../state/app";
 import { linkOf, numbersWords } from "./links";
@@ -29,6 +30,8 @@ const FRESH_FOR_MS = 30_000;
 const AHEAD_AT_ONCE = 2;
 /** A pull request fetched ahead has its files fetched too when it changes at most this many; more run to megabytes. */
 const AHEAD_FILES_AT_MOST = 50;
+/** The grey GitHub gives a label it makes along with an issue. */
+const NEW_LABEL = "ededed";
 /** How long "Started 3 sessions" stays; github.css fades it out over its last 360 ms. */
 const SAID_MS = 2400;
 
@@ -400,12 +403,28 @@ export function createGithubStore(conn: Connection) {
 
     async createIssue(params: GithubCreateIssueParams): Promise<GithubLink> {
       const link = await conn.request("github.create_issue", params);
+      const known = meta.get(params.project_id)?.value;
+      lists.add(params.project_id, {
+        kind: "issue",
+        number: link.number,
+        title: link.title,
+        state: "open",
+        draft: false,
+        author: known?.viewer ?? "",
+        ...(known?.viewer_avatar_url === undefined ? {} : { avatar_url: known.viewer_avatar_url }),
+        created_ms: Date.now(),
+        // Older than any answer of GitHub's, so the first one takes its place whatever this PC's clock says.
+        updated_ms: 0,
+        comments: 0,
+        labels: params.labels.map((name) => known?.labels.find((label) => label.name === name) ?? { name, color: NEW_LABEL }),
+        url: link.url,
+      });
       void counts.load(params.project_id, () => conn.request("github.counts", { project_id: params.project_id }));
       return link;
     },
 
-    writeIssue: (projectId: string, run: string, text: string) =>
-      conn.request("github.write_issue", { project_id: projectId, run, text }),
+    writeIssue: (projectId: string, run: string, text: string, files: IssueFile[]) =>
+      conn.request("github.write_issue", { project_id: projectId, run, text, files }),
 
     stopWritingIssue: (projectId: string, run: string) => conn.request("github.write_issue_stop", { project_id: projectId, run }),
 

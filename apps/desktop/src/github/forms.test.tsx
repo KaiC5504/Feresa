@@ -2,6 +2,7 @@ import { cleanup, fireEvent, waitFor, within } from "@solidjs/testing-library";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { RpcFailure } from "../client/connection";
 import { githubFixtures } from "../dev/githubFixtures";
+import type { GithubPage } from "../protocol/GithubPage";
 import type { PrPreview } from "../protocol/PrPreview";
 import type { WrittenIssue } from "../protocol/WrittenIssue";
 import { forgetNewIssuePages } from "./NewIssue";
@@ -121,6 +122,31 @@ const valueOf = (page: Page, name: string) => (page.getByRole("textbox", { name 
 const HINT = "Claude reads the project if it needs to. Nothing is posted until you press Create issue.";
 const runOf = (page: Page, at = 0) => callsOf(page.conn, "github.write_issue")[at]!.run;
 
+describe("a created issue", () => {
+  it("is_in_the_list_on_going_back_while_githubs_search_leaves_it_out", async () => {
+    const page = renderPage();
+    await page.findByRole("list", { name: "Issues" });
+    await settle();
+    const request = page.conn.request.bind(page.conn);
+    page.conn.request = (async (method: string, params: unknown) => {
+      const answer = await request(method as "hello", params as never);
+      if (method !== "github.list") return answer;
+      const list = answer as unknown as GithubPage;
+      return { ...list, items: list.items.filter((s) => s.number !== NEW_ISSUE), total: list.total - 1 };
+    }) as typeof page.conn.request;
+
+    fireEvent.click(page.getByRole("button", { name: "New issue" }));
+    fireEvent.input(page.getByRole("textbox", { name: "Title" }), { target: { value: "Keys stick" } });
+    fireEvent.click(page.getByRole("button", { name: "Create issue" }));
+    await settle();
+    fireEvent.click(page.getByRole("button", { name: "Issues" }));
+    within(await page.findByRole("list", { name: "Issues" })).getByText("Keys stick");
+    await settle();
+    await settle();
+    within(page.getByRole("list", { name: "Issues" })).getByText("Keys stick");
+  });
+});
+
 describe("claude writes the issue", () => {
   it("write_fills_the_form_and_nothing_is_posted_until_create_issue", async () => {
     const page = renderPage({ view: { form: "new_issue" } });
@@ -136,7 +162,7 @@ describe("claude writes the issue", () => {
     await settle();
 
     expect(callsOf(page.conn, "github.write_issue")).toEqual([
-      { project_id: "feresa", run: expect.any(String), text: "The model menu widens when I point at Default" },
+      { project_id: "feresa", run: expect.any(String), text: "The model menu widens when I point at Default", files: [] },
     ]);
     expect(valueOf(page, "Title")).toBe("Fake issue from a description");
     expect(valueOf(page, "Description")).toBe("Written by the fake claude from: The model menu widens when I point at Default");
@@ -153,10 +179,73 @@ describe("claude writes the issue", () => {
         project_id: "feresa",
         title: "Fake issue from a description",
         body: "Written by the fake claude from: The model menu widens when I point at Default",
-        labels: ["bug"],
+        labels: ["bug", "priority: medium"],
         assignees: [],
       },
     ]);
+  });
+
+  it("pasted_pictures_and_files_go_to_claude_and_can_be_taken_out", async () => {
+    const page = renderPage({ view: { form: "new_issue" } });
+    const writes = holdWrites(page);
+    const box = await describeBox(page);
+    const paste = (...files: File[]) => fireEvent.paste(box, { clipboardData: { files } });
+    const write = page.getByRole("button", { name: "Write" });
+
+    // Words alone are left to the box itself.
+    expect(paste()).toBe(true);
+    expect(paste(new File(["shot"], "image.png", { type: "image/png" }), new File(["one"], "core.log"), new File(["two"], "old.txt"))).toBe(false);
+    const picture = (await page.findByRole("button", { name: "Remove image.png" })).parentElement!;
+    expect(picture.querySelector("img")!.getAttribute("src")).toBe(`data:image/png;base64,${btoa("shot")}`);
+    fireEvent.click(page.getByRole("button", { name: "Remove old.txt" }));
+    expect(page.queryByText("old.txt")).toBeNull();
+
+    // They say enough without a word.
+    expect(write).toHaveProperty("disabled", false);
+    fireEvent.click(write);
+    expect(callsOf(page.conn, "github.write_issue")[0]).toMatchObject({
+      text: "",
+      files: [
+        { name: "image.png", data_base64: btoa("shot") },
+        { name: "core.log", data_base64: btoa("one") },
+      ],
+    });
+    expect(page.queryByRole("button", { name: "Remove core.log" })).toBeNull();
+    writes[0]!.reject(new RpcFailure("unavailable", "Claude did not finish within 5 minutes."));
+    await settle();
+    page.getByRole("button", { name: "Remove core.log" });
+
+    fireEvent.click(write);
+    writes[1]!.resolve({ title: "Crash", body: "It crashes.", labels: ["priority: low"] });
+    await settle();
+    expect(page.queryByText("core.log")).toBeNull();
+    expect(page.queryByText("image.png")).toBeNull();
+  });
+
+  it("files_too_large_to_send_are_refused_before_they_are_read", async () => {
+    const page = renderPage({ view: { form: "new_issue" } });
+    const box = await describeBox(page);
+    const huge = new File(["x"], "video.mp4");
+    Object.defineProperty(huge, "size", { value: 30_000_000 });
+    fireEvent.paste(box, { clipboardData: { files: [huge] } });
+    expect(page.getByRole("alert").textContent).toBe("That is too large to send: the files for one issue must stay under 24 MB in all.");
+    expect(page.queryByText("video.mp4")).toBeNull();
+  });
+
+  it("a_priority_the_project_has_no_label_for_lands_and_can_be_changed", async () => {
+    const page = renderPage({ view: { form: "new_issue" } });
+    fireEvent.input(await describeBox(page), { target: { value: "The panel flickers" } });
+    await settle();
+    fireEvent.click(page.getByRole("button", { name: "Write" }));
+    await settle();
+    const picked = within(page.getByRole("group", { name: "Labels" }));
+    picked.getByText("priority: medium");
+    fireEvent.click(picked.getByRole("button", { name: "Remove priority: medium" }));
+    fireEvent.click(page.getByRole("button", { name: "Add label" }));
+    fireEvent.click(within(page.getByRole("menu", { name: "Labels" })).getByRole("menuitemcheckbox", { name: "priority: high" }));
+    fireEvent.click(page.getByRole("button", { name: "Create issue" }));
+    await settle();
+    expect(callsOf(page.conn, "github.create_issue")[0]).toMatchObject({ labels: ["bug", "priority: high"] });
   });
 
   it("while_claude_writes_stop_shows_and_only_the_projects_labels_land", async () => {

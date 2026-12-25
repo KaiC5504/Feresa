@@ -1,4 +1,5 @@
 import type { FileAttachment } from "../protocol/FileAttachment";
+import type { DraftImage } from "./draftImages";
 import { fileName } from "./fileDrop";
 import { shownPath } from "./paths";
 import { mentionText } from "./pickers/MentionPicker";
@@ -42,6 +43,29 @@ export function middleTruncate(name: string, max = 26): string {
   if (name.length <= max) return name;
   const tail = Math.min(Math.max(extension(name).length + 5, Math.floor((max - 1) / 3)), max - 6);
   return `${name.slice(0, max - 1 - tail)}…${name.slice(-tail)}`;
+}
+
+/** The pictures Claude takes as they are. */
+export const IMAGE_TYPES: Record<string, true> = { "image/png": true, "image/jpeg": true, "image/gif": true, "image/webp": true };
+// The core takes requests of up to 32 MiB (its WebSocket frame limit) and closes the connection on a
+// larger one. Files go as base64, a third larger than they are, and leave 1 MiB of that for the text.
+export const MAX_MESSAGE = 32 * 1024 * 1024 - 64 * 1024;
+export const MAX_FILES = MAX_MESSAGE - 1024 * 1024;
+export const FILES_MB = Math.floor((MAX_FILES * 3) / 4 / 1_000_000);
+
+export const base64Length = (bytes: number) => Math.ceil(bytes / 3) * 4;
+
+/** A pasted or picked file as it is sent. */
+export function readFile(file: File): Promise<DraftImage> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const url = String(reader.result);
+      resolve({ name: file.name || "Pasted image", media_type: file.type, data_base64: url.slice(url.indexOf(",") + 1) });
+    };
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(file);
+  });
 }
 
 const isAbsolute = (path: string) => /^(?:[a-z]:[\\/]|[\\/]{2})/i.test(path);
