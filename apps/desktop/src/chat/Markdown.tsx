@@ -1,8 +1,9 @@
 import createDOMPurify from "dompurify";
 import { Marked, Renderer, type Token, type Tokens, type TokensList } from "marked";
-import { createEffect, createMemo, For, Match, on, onCleanup, Switch } from "solid-js";
+import { type Accessor, createEffect, createMemo, createSignal, For, Match, on, onCleanup, type Setter, Switch } from "solid-js";
 import { CodeBlock, codeBlockHtml, copyText, finishCodeBlocks } from "./CodeBlock";
 import { namedFile } from "../files/names";
+import { createGrowingLexer } from "./growing";
 import { leadsToFile, linkedFile, linkedPage, namedPage } from "./links";
 import { useLocalPages, useOpenUrl } from "./linksContext";
 import "./Markdown.css";
@@ -51,14 +52,77 @@ function isClosed(raw: string, style: Tokens.Code["codeBlockStyle"]) {
   return style === "indented" || /\n\s*(```|~~~)\s*$/.test(raw);
 }
 
-type Block = { kind: "code"; code: string; lang?: string; closed: boolean } | { kind: "html"; html: string };
+type Code = { code: string; closed: boolean };
+type Block =
+  | { kind: "code"; lang?: string; now: Accessor<Code>; set: Setter<Code> }
+  | { kind: "html"; element: HTMLElement; parts?: Parts };
 
-function HtmlBlock(props: { html: string }) {
+/** A list's items or a table's rows, and the element they are in, for the next ones to go into. */
+type Parts = { tokens: readonly unknown[]; holder: Element };
+
+const partsOf = (token: Token): readonly unknown[] | undefined =>
+  token.type === "list" ? (token as Tokens.List).items : token.type === "table" ? (token as Tokens.Table).rows : undefined;
+
+/** HTML of the text's own can be left open in one item and reach into the next, so those are only made together. */
+function holdsHtml(part: unknown): boolean {
+  if (Array.isArray(part)) return part.some(holdsHtml);
+  const { type, tokens, items, header, rows } = part as Partial<Tokens.List & Tokens.Table & { tokens: Token[] }>;
+  return (type as string) === "html" || [tokens, items, header, rows].some((inside) => Array.isArray(inside) && holdsHtml(inside));
+}
+
+function elementOf(token: Token, links: TokensList["links"]): HTMLElement {
   const element = document.createElement("div");
   element.className = "md-block";
-  element.innerHTML = props.html;
+  element.innerHTML = purify.sanitize(md.parser(Object.assign([token], { links }) as TokensList), purifyOptions);
   finishCodeBlocks(element);
   return element;
+}
+
+function holderOf(token: Token, element: HTMLElement): Element | undefined {
+  const holder = token.type === "table" ? element.querySelector(":scope > table > tbody") : element.firstElementChild;
+  return holder?.children.length === partsOf(token)?.length ? (holder ?? undefined) : undefined;
+}
+
+/** Makes a list or a table into `token`, which it is the start of; false when it has to be made anew. */
+function growParts(block: Block & { kind: "html" }, token: Token, links: TokensList["links"]): boolean {
+  const { parts } = block;
+  const now = partsOf(token);
+  if (parts === undefined || now === undefined) return false;
+  let same = 0;
+  while (same < now.length && now[same] === parts.tokens[same]) same++;
+  const fresh = now.slice(same);
+  if (same === 0 || fresh.length === 0 || holdsHtml(fresh)) return false;
+  const made = elementOf({ ...token, [token.type === "list" ? "items" : "rows"]: fresh } as Token, links);
+  const from = holderOf({ ...token, [token.type === "list" ? "items" : "rows"]: fresh } as Token, made);
+  if (from === undefined) return false;
+  const last = parts.holder.children[same - 1]!;
+  while (last.nextSibling !== null) last.nextSibling.remove();
+  if (from.firstChild instanceof Element) parts.holder.append("\n");
+  parts.holder.append(...from.childNodes);
+  parts.tokens = now;
+  return true;
+}
+
+function toBlock(token: Token, links: TokensList["links"]): Block {
+  if (token.type === "code") {
+    const code = token as Tokens.Code;
+    const [now, set] = createSignal(codeOf(code), { equals: (a, b) => a.code === b.code && a.closed === b.closed });
+    return { kind: "code", lang: code.lang || undefined, now, set };
+  }
+  const element = elementOf(token, links);
+  const tokens = partsOf(token);
+  const holder = tokens === undefined || holdsHtml(token) ? undefined : holderOf(token, element);
+  return { kind: "html", element, parts: tokens && holder && { tokens, holder } };
+}
+
+const codeOf = ({ text, raw, codeBlockStyle }: Tokens.Code): Code => ({ code: text, closed: isClosed(raw, codeBlockStyle) });
+
+/** Takes the block that ended the text on to what it has grown to; false when that takes a new one. */
+function grow(block: Block, token: Token, links: TokensList["links"]): boolean {
+  if (block.kind === "html") return growParts(block, token, links);
+  if (token.type !== "code" || (token.lang || undefined) !== block.lang) return false;
+  block.set(codeOf(token as Tokens.Code));
+  return true;
 }
 
 /** The links and inline code under `root` that name a local page or a file and do not lead to it yet. */
@@ -85,26 +149,39 @@ function linkTo(address: string, element: HTMLElement) {
 }
 
 /**
- * Renders `text` block by block, keeping each finished block's DOM: while a reply streams,
- * only its last block is parsed into new nodes. In a chat's message, once it is `done`, the local
+ * Renders `text` block by block, keeping each finished block's DOM: while a reply streams, only its
+ * last block changes, and of a list or a table only the last items or rows. In a chat's message, once it is `done`, the local
  * pages and files it names become links.
  */
 export function Markdown(props: { text: string; done?: boolean }) {
   let root!: HTMLDivElement;
-  let cache = new Map<string, Block>();
+  const lex = createGrowingLexer(md);
+  let shown: { token: Token; block: Block }[] = [];
+  let links = "{}";
 
   const blocks = createMemo(() => {
-    const tokens = md.lexer(props.text);
-    const next = new Map<string, Block>();
-    const out: Block[] = [];
-    for (const token of tokens) {
-      if (token.type === "space" || token.type === "def") continue;
-      const block = next.get(token.raw) ?? cache.get(token.raw) ?? toBlock(token, tokens);
-      next.set(token.raw, block);
-      out.push(block);
+    const tokens = lex(props.text);
+    const before = links;
+    links = JSON.stringify(tokens.links);
+    // A new address turns `[names]` in finished blocks into links.
+    const stays = ({ type, raw }: Token) => links === before || type === "code" || !raw.includes("[");
+    const drawn = tokens.filter((token) => token.type !== "space" && token.type !== "def");
+    let same = 0;
+    while (same < drawn.length && drawn[same] === shown[same]?.token) same++;
+    const left = shown.slice(same);
+    const next = shown.slice(0, same);
+    for (const token of drawn.slice(same)) {
+      const at = !stays(token) ? -1 : left.findIndex((one) => one.token.raw === token.raw && one.token.type === token.type);
+      const last = left.at(-1);
+      let block = at === -1 ? undefined : left.splice(at, 1)[0]!.block;
+      if (block === undefined && last !== undefined && next.length === shown.length - 1 && grow(last.block, token, tokens.links)) {
+        block = last.block;
+        left.pop();
+      }
+      next.push({ token, block: block ?? toBlock(token, tokens.links) });
     }
-    cache = next;
-    return out;
+    shown = next;
+    return next.map(({ block }) => block);
   });
 
   const findPages = useLocalPages();
@@ -154,21 +231,12 @@ export function Markdown(props: { text: string; done?: boolean }) {
         {(block) => (
           <Switch>
             <Match when={block.kind === "code" && block}>
-              {(code) => <CodeBlock code={code().code} lang={code().lang} closed={code().closed} />}
+              {(code) => <CodeBlock code={code().now().code} lang={code().lang} closed={code().now().closed} />}
             </Match>
-            <Match when={block.kind === "html" && block}>{(html) => <HtmlBlock html={html().html} />}</Match>
+            <Match when={block.kind === "html" && block}>{(html) => html().element}</Match>
           </Switch>
         )}
       </For>
     </div>
   );
-}
-
-function toBlock(token: Token, all: TokensList): Block {
-  if (token.type === "code") {
-    const code = token as Tokens.Code;
-    return { kind: "code", code: code.text, lang: code.lang || undefined, closed: isClosed(code.raw, code.codeBlockStyle) };
-  }
-  const one = Object.assign([token], { links: all.links }) as TokensList;
-  return { kind: "html", html: purify.sanitize(md.parser(one), purifyOptions) };
 }

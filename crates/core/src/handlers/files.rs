@@ -1,12 +1,16 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::iter;
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, PoisonError, mpsc};
+use std::time::{Duration, Instant};
 
 use feresa_protocol::{
     FileAskParams, FileAsked, FileRead, FileReadParams, FileSearchParams, FileWriteParams,
     FileWritten, FilesExistParams, FilesFolderParams, FilesNamedParams, FolderListing, RpcError,
     SessionId,
 };
-use ignore::WalkBuilder;
+use ignore::{DirEntry, WalkBuilder, WalkState};
 
 use super::folders::session_of;
 use crate::router::{Ctx, blocking, not_found, unavailable};
@@ -15,6 +19,8 @@ use crate::session_files;
 const MAX_RESULTS: u32 = 1000;
 /// Enough for very large repositories; past it a search answers with what it has seen.
 const MAX_WALKED: usize = 200_000;
+/// Long enough for the next keys of a word, too short to miss a file made meanwhile for long.
+const LISTED_FOR: Duration = Duration::from_secs(2);
 
 pub(super) async fn search(ctx: Ctx, params: FileSearchParams) -> Result<Vec<String>, RpcError> {
     let session = ctx.core.session(&params.session_id).await?;
@@ -24,7 +30,18 @@ pub(super) async fn search(ctx: Ctx, params: FileSearchParams) -> Result<Vec<Str
         session.workdir
     };
     let limit = params.limit.min(MAX_RESULTS) as usize;
-    blocking(move || find(Path::new(&workdir), &params.query, limit, params.works_in)).await?
+    let core = ctx.core;
+    blocking(move || {
+        let root = Path::new(&workdir);
+        find(
+            &core.files_listed,
+            root,
+            &params.query,
+            limit,
+            params.works_in,
+        )
+    })
+    .await?
 }
 
 pub(super) async fn exist(ctx: Ctx, params: FilesExistParams) -> Result<Vec<bool>, RpcError> {
@@ -107,6 +124,7 @@ pub(super) async fn ask(ctx: Ctx, params: FileAskParams) -> Result<FileAsked, Rp
 /// order, ignoring case; best match first. `with_ignored` adds the files git ignores, such as
 /// `.env`, but not what is in a folder it ignores.
 fn find(
+    listed: &FilesListed,
     root: &Path,
     query: &str,
     limit: usize,
@@ -124,91 +142,168 @@ fn find(
         .chars()
         .flat_map(char::to_lowercase)
         .collect();
-    let walker = WalkBuilder::new(root)
-        .hidden(false)
-        .require_git(false)
-        .filter_entry(|entry| entry.file_name() != ".git")
-        .build();
-    let (mut files, mut folders) = (Vec::new(), Vec::new());
-    for entry in walker.take(MAX_WALKED).flatten() {
-        match entry.file_type() {
-            Some(kind) if kind.is_file() => files.push(entry.into_path()),
-            Some(kind) if kind.is_dir() && with_ignored => folders.push(entry.into_path()),
-            _ => {}
-        }
-    }
-    if with_ignored {
-        let walked: HashSet<&Path> = files.iter().map(PathBuf::as_path).collect();
-        let ignored: Vec<PathBuf> = folders
-            .iter()
-            .filter_map(|folder| std::fs::read_dir(folder).ok())
-            .flat_map(Iterator::flatten)
-            .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
-            .filter(|entry| entry.file_name() != ".git")
-            .map(|entry| entry.path())
-            .filter(|path| !walked.contains(path.as_path()))
-            .collect();
-        files.extend(ignored);
-    }
-    let mut found: Vec<(u32, String)> = Vec::new();
-    for path in files {
-        let Some(path) = path.strip_prefix(root).ok().and_then(|path| path.to_str()) else {
-            continue;
-        };
-        let path = path.replace('\\', "/");
-        if let Some(score) = score(&query, &path) {
-            found.push((score, path));
-        }
-    }
-    found.sort_by(|(a_score, a), (b_score, b)| {
+    let paths = listed.paths(root, with_ignored);
+    let mut found: Vec<(u32, &str)> = paths
+        .iter()
+        .filter_map(|path| Some((score(&query, path)?, path.as_str())))
+        .collect();
+    let best_first = |(a_score, a): &(u32, &str), (b_score, b): &(u32, &str)| {
         b_score
             .cmp(a_score)
             .then(a.len().cmp(&b.len()))
             .then(a.cmp(b))
+    };
+    if limit < found.len() {
+        found.select_nth_unstable_by(limit, best_first);
+        found.truncate(limit);
+    }
+    found.sort_unstable_by(best_first);
+    Ok(found.into_iter().map(|(_, path)| path.to_owned()).collect())
+}
+
+/// The files of the folders searched just now, so that each key typed in a search does not walk
+/// them anew.
+#[derive(Default)]
+pub(crate) struct FilesListed {
+    /// By folder, and whether with the files git ignores.
+    folders: Mutex<HashMap<(PathBuf, bool), Folder>>,
+}
+
+type Folder = Arc<Mutex<Option<Listed>>>;
+
+struct Listed {
+    at: Instant,
+    paths: Arc<Vec<String>>,
+}
+
+impl Listed {
+    fn is_fresh(&self) -> bool {
+        self.at.elapsed() < LISTED_FOR
+    }
+}
+
+impl FilesListed {
+    fn paths(&self, root: &Path, with_ignored: bool) -> Arc<Vec<String>> {
+        let folder = {
+            let mut folders = self.folders.lock().unwrap_or_else(PoisonError::into_inner);
+            // One that is locked is being walked.
+            folders.retain(|_, folder| {
+                folder
+                    .try_lock()
+                    .map_or(true, |listed| listed.as_ref().is_none_or(Listed::is_fresh))
+            });
+            folders
+                .entry((root.to_owned(), with_ignored))
+                .or_default()
+                .clone()
+        };
+        // Held through the walk: the next key waits for this one's rather than making its own.
+        let mut listed = folder.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(known) = listed.as_ref().filter(|known| known.is_fresh()) {
+            return known.paths.clone();
+        }
+        let paths = Arc::new(walk(root, with_ignored, MAX_WALKED));
+        // From its end on, or a walk longer than that would be of no use to the keys that waited.
+        *listed = Some(Listed {
+            at: Instant::now(),
+            paths: paths.clone(),
+        });
+        paths
+    }
+}
+
+fn walk(root: &Path, with_ignored: bool, most: usize) -> Vec<String> {
+    let mut walker = WalkBuilder::new(root);
+    walker
+        .hidden(false)
+        .require_git(false)
+        .filter_entry(|entry| entry.file_name() != ".git");
+    let wanted = |entry: DirEntry| {
+        let kind = entry.file_type()?;
+        (kind.is_file() || kind.is_dir() && with_ignored)
+            .then(|| (kind.is_dir(), entry.into_path()))
+    };
+    let walked = AtomicUsize::new(0);
+    let (send, receive) = mpsc::channel();
+    walker.build_parallel().run(|| {
+        let (send, walked) = (send.clone(), &walked);
+        Box::new(move |entry| {
+            if walked.fetch_add(1, Ordering::Relaxed) >= most {
+                return WalkState::Quit;
+            }
+            if let Some(found) = entry.ok().and_then(wanted) {
+                let _ = send.send(found);
+            }
+            WalkState::Continue
+        })
     });
-    Ok(found
-        .into_iter()
-        .take(limit)
-        .map(|(_, path)| path)
-        .collect())
+    drop(send);
+    let found: Vec<_> = if walked.into_inner() > most {
+        // Which ones the threads came to first differs each time; one walk in order does not.
+        walker
+            .build()
+            .take(most)
+            .flatten()
+            .filter_map(wanted)
+            .collect()
+    } else {
+        receive.into_iter().collect()
+    };
+    let (folders, mut files): (Vec<_>, Vec<_>) = found.into_iter().partition(|(dir, _)| *dir);
+    if with_ignored {
+        let walked: HashSet<PathBuf> = files.iter().map(|(_, path)| path.clone()).collect();
+        let ignored = folders
+            .iter()
+            .filter_map(|(_, folder)| std::fs::read_dir(folder).ok())
+            .flat_map(Iterator::flatten)
+            .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
+            .filter(|entry| entry.file_name() != ".git")
+            .map(|entry| (false, entry.path()))
+            .filter(|(_, path)| !walked.contains(path));
+        files.extend(ignored);
+    }
+    files
+        .iter()
+        .filter_map(|(_, path)| path.strip_prefix(root).ok()?.to_str())
+        .map(|path| path.replace('\\', "/"))
+        .collect()
 }
 
 /// How well `query` (lower case) matches `path`, or `None` when it is not a subsequence.
 /// Matched from the end, so a match in the file name beats one in the folders; runs of
 /// characters and starts of words count extra.
 fn score(query: &[char], path: &str) -> Option<u32> {
-    let chars: Vec<char> = path.chars().collect();
-    let name_start = chars.iter().rposition(|c| *c == '/').map_or(0, |i| i + 1);
+    let name_start = path.rfind('/').map_or(0, |i| i + 1);
     let mut wanted = query.len();
     let mut score = 0;
-    let mut previous: Option<usize> = None;
-    for i in (0..chars.len()).rev() {
-        if wanted == 0 {
-            break;
-        }
-        if !chars[i]
-            .to_lowercase()
-            .eq(std::iter::once(query[wanted - 1]))
-        {
+    let mut ran_on = false;
+    let mut left = path.char_indices().rev().peekable();
+    while wanted > 0 {
+        let (i, char) = left.next()?;
+        let is_wanted = if char.is_ascii() {
+            char.to_ascii_lowercase() == query[wanted - 1]
+        } else {
+            char.to_lowercase().eq(iter::once(query[wanted - 1]))
+        };
+        if !is_wanted {
+            ran_on = false;
             continue;
         }
-        score += 1;
-        if previous == Some(i + 1) {
-            score += 4;
-        }
-        let word_start = i == 0
-            || matches!(chars[i - 1], '/' | '_' | '-' | '.' | ' ')
-            || (chars[i].is_uppercase() && chars[i - 1].is_lowercase());
+        score += if ran_on { 5 } else { 1 };
+        let word_start = left.peek().is_none_or(|(_, before)| {
+            matches!(before, '/' | '_' | '-' | '.' | ' ')
+                || (char.is_uppercase() && before.is_lowercase())
+        });
         if word_start {
             score += 3;
         }
         if i >= name_start {
             score += 2;
         }
-        previous = Some(i);
+        ran_on = true;
         wanted -= 1;
     }
-    (wanted == 0).then_some(score)
+    Some(score)
 }
 
 #[cfg(test)]
@@ -227,5 +322,54 @@ mod tests {
         assert!(in_name > in_folder, "{in_name} vs {in_folder}");
         assert_eq!(score(&query, "README.md"), None);
         assert_eq!(score(&lower(""), "anything"), Some(0));
+    }
+
+    #[test]
+    fn letters_in_a_row_and_starts_of_words_count_extra() {
+        // A letter is 1, one right before the last found 4 more, a word's start 3, the name 2.
+        assert_eq!(score(&lower("ab"), "ab"), Some(3 + 7 + 3));
+        assert_eq!(score(&lower("ab"), "axb"), Some(3 + 3 + 3));
+        assert_eq!(score(&lower("fb"), "fooBar"), Some(6 + 6));
+        assert_eq!(score(&lower("é"), "É/x"), Some(4));
+        assert_eq!(score(&lower("abc"), "ab"), None);
+    }
+
+    #[test]
+    fn a_folder_with_too_many_files_lists_the_same_ones_each_time() {
+        let dir = tempfile::tempdir().unwrap();
+        for folder in 0..20 {
+            let folder = dir.path().join(folder.to_string());
+            std::fs::create_dir(&folder).unwrap();
+            for file in 0..20 {
+                std::fs::write(folder.join(file.to_string()), "").unwrap();
+            }
+        }
+        let first = walk(dir.path(), false, 100);
+        assert!((80..100).contains(&first.len()), "{}", first.len());
+        for _ in 0..5 {
+            assert_eq!(walk(dir.path(), false, 100), first);
+        }
+        assert_eq!(walk(dir.path(), false, 421).len(), 400);
+    }
+
+    #[test]
+    fn a_walk_is_used_for_the_next_key_and_only_for_that_folder() {
+        let (one, other) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        std::fs::write(one.path().join("a.txt"), "").unwrap();
+        let listed = FilesListed::default();
+        let listed_at = |at: Instant| {
+            for folder in listed.folders.lock().unwrap().values() {
+                folder.lock().unwrap().as_mut().unwrap().at = at;
+            }
+        };
+        let first = listed.paths(one.path(), false);
+        listed_at(Instant::now() + Duration::from_secs(3600));
+        assert_eq!(*first, ["a.txt"]);
+        assert!(listed.paths(other.path(), false).is_empty());
+        assert!(Arc::ptr_eq(&first, &listed.paths(one.path(), false)));
+        std::fs::write(one.path().join("b.txt"), "").unwrap();
+        listed_at(Instant::now() - LISTED_FOR);
+        assert_eq!(listed.paths(one.path(), false).len(), 2);
+        assert_eq!(listed.folders.lock().unwrap().len(), 1);
     }
 }

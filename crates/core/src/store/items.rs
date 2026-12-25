@@ -1,3 +1,6 @@
+use std::panic::resume_unwind;
+use std::thread;
+
 use anyhow::Context;
 use feresa_agents::claude::Position;
 use feresa_protocol::{Item, ItemId, SessionId, ThreadId, ThreadMeta};
@@ -63,18 +66,45 @@ pub fn load(db: &Connection, thread_id: &ThreadId) -> anyhow::Result<Stored> {
     };
     let mut statement =
         db.prepare_cached("SELECT json FROM items WHERE thread_id = ?1 ORDER BY pos")?;
-    let items = statement
+    let rows = statement
         .query_map([&thread_id.0], |row| row.get::<_, String>(0))?
-        .map(|json| {
-            let json = json?;
-            serde_json::from_str(&json).context("reading a stored item")
-        })
-        .collect::<anyhow::Result<_>>()?;
+        .collect::<Result<Vec<_>, _>>()?;
+    let items = parse(&rows)?;
     Ok(Stored {
         seq,
         meta,
         items,
         agent,
+    })
+}
+
+/// Fewer rows than this are read sooner than another thread has started.
+const ROWS_A_THREAD: usize = 250;
+const MOST_THREADS: usize = 8;
+
+/// Reads the rows of a chat, a long one on several threads: someone waits for it to open.
+fn parse(rows: &[String]) -> anyhow::Result<Vec<Item>> {
+    let read = |rows: &[String]| -> anyhow::Result<Vec<Item>> {
+        rows.iter()
+            .map(|json| serde_json::from_str(json).context("reading a stored item"))
+            .collect()
+    };
+    let cores = thread::available_parallelism().map_or(1, usize::from);
+    let threads = (rows.len() / ROWS_A_THREAD).clamp(1, cores.min(MOST_THREADS));
+    if threads == 1 {
+        return read(rows);
+    }
+    thread::scope(|scope| {
+        let mut parts = rows.chunks(rows.len().div_ceil(threads));
+        let first = parts.next().unwrap_or_default();
+        let others: Vec<_> = parts.map(|part| scope.spawn(move || read(part))).collect();
+        let mut items = read(first)?;
+        items.reserve_exact(rows.len() - items.len());
+        for other in others {
+            let part = other.join().unwrap_or_else(|panic| resume_unwind(panic));
+            items.extend(part?);
+        }
+        Ok(items)
     })
 }
 
@@ -229,6 +259,21 @@ mod tests {
             pos,
             json: serde_json::to_string(&item).unwrap(),
         }
+    }
+
+    #[test]
+    fn a_long_chat_is_read_in_its_order_and_not_at_all_with_a_spoilt_row() {
+        let mut rows: Vec<String> = (0..2_777)
+            .map(|n| row(&n.to_string(), n, "words").json)
+            .collect();
+        let ids: Vec<String> = parse(&rows)
+            .unwrap()
+            .into_iter()
+            .map(|it| it.id.0)
+            .collect();
+        assert_eq!(ids, (0..2_777).map(|n| n.to_string()).collect::<Vec<_>>());
+        rows[2_000] = "{".into();
+        assert!(parse(&rows).is_err());
     }
 
     #[test]
