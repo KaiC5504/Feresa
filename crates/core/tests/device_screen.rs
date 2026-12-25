@@ -7,6 +7,7 @@ mod played;
 
 use std::io;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use feresa_core::ScreenPart;
 use feresa_link::memory::Network;
@@ -16,7 +17,7 @@ use feresa_screen::seal::{self, Id, Met, Said};
 use futures_util::future::BoxFuture;
 use ring::signature::{Ed25519KeyPair, KeyPair};
 use tokio::io::{duplex, split};
-use tokio::sync::watch;
+use tokio::sync::{oneshot, watch};
 use tokio_tungstenite::tungstenite::Message;
 
 use pair::{Device, pair};
@@ -28,6 +29,8 @@ struct PlayedScreen {
     /// Whom it lets in; `None` while it is not set up.
     trusted: Mutex<Option<Vec<Id>>>,
     refuses: Option<String>,
+    /// Keeps it from saying that it is not set up until this comes.
+    held: Mutex<Option<oneshot::Receiver<()>>>,
     asked_for: Mutex<Vec<String>>,
     opened: Mutex<u32>,
     forgotten: watch::Sender<Option<PeerId>>,
@@ -37,7 +40,13 @@ impl ScreenPart for PlayedScreen {
     fn open(&self) -> BoxFuture<'_, io::Result<Option<Stream>>> {
         *self.opened.lock().unwrap() += 1;
         let Some(trusted) = self.trusted.lock().unwrap().clone() else {
-            return Box::pin(async { Ok(None) });
+            let held = self.held.lock().unwrap().take();
+            return Box::pin(async {
+                if let Some(held) = held {
+                    held.await.unwrap();
+                }
+                Ok(None)
+            });
         };
         let (here, there) = duplex(1 << 16);
         tokio::spawn(async move {
@@ -135,6 +144,27 @@ async fn a_device_without_the_part_gets_it_for_the_devices_it_is_paired_with() {
     assert_eq!(code, SCREEN_SET_UP);
     let asked_for = screen.asked_for.lock().unwrap().clone();
     assert_eq!(asked_for, [laptop.paired_with().await.id.0]);
+}
+
+/// The tab begins to talk as soon as it is connected, which nobody reads when it gets no further.
+#[tokio::test]
+async fn a_window_that_already_talks_hears_why_it_ends() {
+    let (answer, held) = oneshot::channel();
+    let screen = Arc::new(PlayedScreen {
+        held: Mutex::new(Some(held)),
+        ..PlayedScreen::default()
+    });
+    let (mut pc, _laptop) = two_with(screen).await;
+    let id = pc.paired_with().await.id;
+    let mut window = pc.screen_of(&id, "").await;
+    window.say(r#"{"ask":"key_frame"}"#).await;
+    answer.send(()).unwrap();
+    feresa_testing::pause(
+        Duration::from_millis(300),
+        "a slow core only answers later, and the reason is still there to read",
+    )
+    .await;
+    assert_eq!(window.until_closed().await.0, SCREEN_NOT_SET_UP);
 }
 
 #[tokio::test]

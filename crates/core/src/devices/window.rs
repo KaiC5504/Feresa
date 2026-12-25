@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use feresa_link::{Stream, frame};
 use feresa_protocol::DeviceId;
-use futures_util::{Sink, SinkExt, StreamExt, sink, stream};
+use futures_util::{SinkExt, StreamExt, sink, stream};
 use tokio::sync::watch;
 use tokio::time::timeout;
 use tokio_tungstenite::tungstenite::Message;
@@ -47,10 +47,9 @@ fn may_from_afar(name: &str) -> bool {
 pub(crate) async fn reach(
     core: &Arc<Core>,
     to: DeviceId,
-    window: Ws,
+    mut window: Ws,
     mut stop: watch::Receiver<bool>,
 ) {
-    let (mut to_window, mut from_window) = window.split();
     let opened = tokio::select! {
         opened = open(core, &to) => opened,
         () = server::stopped(&mut stop) => return,
@@ -58,6 +57,7 @@ pub(crate) async fn reach(
     let (code, reason) = match opened {
         Err(refused) => refused,
         Ok(Stream { mut send, mut recv }) => {
+            let (mut to_window, mut from_window) = (&mut window).split();
             let asked = async {
                 while let Some(Ok(message)) = from_window.next().await {
                     if let Message::Text(text) = message
@@ -82,11 +82,11 @@ pub(crate) async fn reach(
             (AWAY, format!("{} went away.", core.devices.name_of(&to)))
         }
     };
-    close(&mut to_window, code, &reason).await;
+    close(&mut window, code, &reason).await;
 }
 
 /// Tells a window why it ends.
-pub(super) async fn close(window: &mut (impl Sink<Message> + Unpin), code: u16, reason: &str) {
+pub(super) async fn close(window: &mut Ws, code: u16, reason: &str) {
     let mut end = reason.len().min(MAX_REASON);
     while !reason.is_char_boundary(end) {
         end -= 1;
@@ -95,7 +95,13 @@ pub(super) async fn close(window: &mut (impl Sink<Message> + Unpin), code: u16, 
         code: CloseCode::from(code),
         reason: reason[..end].into(),
     };
-    let _ = timeout(SILENCE, window.send(Message::Close(Some(close)))).await;
+    let told = async {
+        if window.send(Message::Close(Some(close))).await.is_ok() {
+            // Windows resets a connection dropped with something unread, and the reason is lost with it.
+            while let Some(Ok(_)) = window.next().await {}
+        }
+    };
+    let _ = timeout(SILENCE, told).await;
 }
 
 async fn open(core: &Core, to: &DeviceId) -> Result<Stream, (u16, String)> {
