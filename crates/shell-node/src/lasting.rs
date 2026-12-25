@@ -4,7 +4,7 @@
 use napi::bindgen_prelude::shutdown_async_runtime;
 use napi_derive::napi;
 
-use crate::{downloads, from_chrome, updates, window};
+use crate::{downloads, from_chrome, unheard, updates, window};
 
 /// Ends what goes on by itself, which the next copy begins again. So does this one when it is asked
 /// to: the next may fail.
@@ -19,5 +19,6 @@ pub fn rest() {
 #[napi]
 pub fn close() {
     downloads::downloads_end();
+    unheard();
     shutdown_async_runtime();
 }
