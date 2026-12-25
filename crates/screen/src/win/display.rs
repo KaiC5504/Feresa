@@ -127,13 +127,11 @@ unsafe extern "system" fn made(
 
 pub(super) struct Virtual {
     device: HSWDEVICE,
+    size: Size,
+    card: LUID,
     /// The device's own screens as they were.
     before: Layout,
-    /// Only this one.
-    only: Layout,
     _tell: Box<Sender<HRESULT>>,
-    /// `\\.\DISPLAY5` or the like.
-    pub name: String,
 }
 
 impl Virtual {
@@ -172,35 +170,49 @@ impl Virtual {
                 Some((&raw const *tell).cast()),
             )?
         };
-        let mut own = Virtual {
+        let own = Virtual {
             device,
+            size,
+            card,
             before,
-            only: Default::default(),
             _tell: tell,
-            name: String::new(),
         };
         told.recv_timeout(COMES_WITHIN)
             .map_err(|_| Error::new(E_FAIL, "the display was not made in time"))?
             .ok()?;
         let since = Instant::now();
-        let mut path = loop {
-            let all = layout(QDC_ALL_PATHS)?.0;
-            let ours = |path: &DISPLAYCONFIG_PATH_INFO| {
-                path.targetInfo.targetAvailable.as_bool() && name_of(path) == NAME
-            };
-            if let Some(path) = all.into_iter().find(ours) {
-                break path;
-            }
+        // Windows arranges the new display by itself at first, and refuses or undoes ours meanwhile.
+        while !own.is_alone()? {
+            let done = own.turn_on();
             if since.elapsed() > COMES_WITHIN {
-                return Err(Error::new(E_FAIL, "Windows did not see the display"));
+                return Err(done
+                    .err()
+                    .unwrap_or_else(|| Error::new(E_FAIL, "Windows keeps another display on")));
             }
-            sleep(Duration::from_millis(30));
-        };
+            sleep(Duration::from_millis(50));
+        }
+        Ok(own)
+    }
+
+    /// While the display is being made Windows shows it on the graphics card for a moment, under another name.
+    fn is_ours(&self, path: &DISPLAYCONFIG_PATH_INFO) -> bool {
+        path.targetInfo.targetAvailable.as_bool()
+            && path.sourceInfo.adapterId != self.card
+            && name_of(path) == NAME
+    }
+
+    /// Turns every other display off.
+    fn turn_on(&self) -> Result<()> {
+        let all = layout(QDC_ALL_PATHS)?.0;
+        let mut path = all
+            .into_iter()
+            .find(|path| self.is_ours(path))
+            .ok_or_else(|| Error::new(E_FAIL, "Windows did not see the display"))?;
         path.flags = DISPLAYCONFIG_PATH_ACTIVE;
         path.sourceInfo.Anonymous.modeInfoIdx = 0;
         path.targetInfo.Anonymous.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
         path.targetInfo.refreshRate = DISPLAYCONFIG_RATIONAL {
-            Numerator: size.hz,
+            Numerator: self.size.hz,
             Denominator: 1,
         };
         path.targetInfo.scanLineOrdering = DISPLAYCONFIG_SCANLINE_ORDERING_PROGRESSIVE;
@@ -210,34 +222,45 @@ impl Virtual {
             adapterId: path.sourceInfo.adapterId,
             Anonymous: DISPLAYCONFIG_MODE_INFO_0 {
                 sourceMode: DISPLAYCONFIG_SOURCE_MODE {
-                    width: size.width,
-                    height: size.height,
+                    width: self.size.width,
+                    height: self.size.height,
                     pixelFormat: DISPLAYCONFIG_PIXELFORMAT_32BPP,
                     position: POINTL { x: 0, y: 0 },
                 },
             },
         };
-        // Windows may still be arranging the new display by itself, and refuses meanwhile.
-        let only = (vec![path], vec![mode]);
-        while let Err(why) = apply(&only) {
-            if since.elapsed() > COMES_WITHIN {
-                return Err(why);
-            }
-            sleep(Duration::from_millis(100));
-        }
-        own.name = device_of(&path);
-        own.only = only;
-        Ok(own)
+        apply(&(vec![path], vec![mode]))
     }
-}
 
-impl Virtual {
-    /// Windows may turn the device's own screens on again when one is plugged in or it wakes.
-    pub(super) fn stay_alone(&self) {
-        let others = |(paths, _): Layout| paths.iter().any(|path| name_of(path) != NAME);
-        if layout(QDC_ONLY_ACTIVE_PATHS).is_ok_and(others) {
-            let _ = apply(&self.only);
+    /// Whether it is the only one that is on, at the size and rate that were asked for.
+    fn is_alone(&self) -> Result<bool> {
+        let (on, modes) = layout(QDC_ONLY_ACTIVE_PATHS)?;
+        let fits = |path: &DISPLAYCONFIG_PATH_INFO| {
+            let rate = path.targetInfo.refreshRate;
+            // SAFETY: a path that is on has its mode among those that came with it.
+            let mode = unsafe {
+                modes
+                    .get(path.sourceInfo.Anonymous.modeInfoIdx as usize)
+                    .map(|mode| mode.Anonymous.sourceMode)
+            };
+            self.is_ours(path)
+                && rate.Numerator.div_ceil(rate.Denominator.max(1)) == self.size.hz
+                && mode
+                    .is_some_and(|it| (it.width, it.height) == (self.size.width, self.size.height))
+        };
+        Ok(!on.is_empty() && on.iter().all(fits))
+    }
+
+    /// The name of it now, such as `\\.\DISPLAY5`. Windows may have turned the device's own screens on again, as
+    /// when one is plugged in or it wakes; they go off first.
+    pub(super) fn name(&self) -> Result<String> {
+        if !self.is_alone()? {
+            self.turn_on()?;
         }
+        let on = layout(QDC_ONLY_ACTIVE_PATHS)?.0;
+        let ours = on.iter().find(|path| self.is_ours(path));
+        ours.map(device_of)
+            .ok_or_else(|| Error::new(E_FAIL, "Feresa's display is off"))
     }
 }
 

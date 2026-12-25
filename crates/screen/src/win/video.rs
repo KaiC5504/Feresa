@@ -238,16 +238,14 @@ pub(super) fn run(
                 made.map_err(|err| format!("Feresa's display did not come up: {}", err.message()))?,
             )
         };
-        let name = display.as_ref().map(|it| it.name.clone());
         let mut tries = 0;
         while !shared.done.load(Relaxed) && shared.own_screen.load(Relaxed) == own_screen {
             desktop.follow();
             looks.guard(shared, &desktop);
-            if let Some(display) = &display {
-                display.stay_alone();
-            }
             let before = shared.sent();
-            let shown = open(name.as_deref(), place, encoder.as_ref()).and_then(|source| {
+            let name = display.as_ref().map(Virtual::name).transpose();
+            let source = name.and_then(|name| open(name.as_deref(), place, encoder.as_ref()));
+            let shown = source.and_then(|source| {
                 show(
                     shared,
                     source,
