@@ -254,7 +254,11 @@ async fn a_backup_folder_that_is_a_junction_takes_backups_and_gives_them_back() 
     assert_eq!(kept.len(), 1);
     assert_eq!(prefs(&kept[0].path), ["k"]);
 
-    std::fs::remove_file(data.join("feresa.db")).unwrap();
+    // Windows refuses while the stopped core's last handles are still closing.
+    feresa_testing::until("the database deleted", || {
+        std::fs::remove_file(data.join("feresa.db")).is_ok()
+    })
+    .await;
     let running = start(config(), base_router()).await.unwrap();
     assert!(running.core.restored_from_ms.is_some());
     running.stop(Stop::Quit).await;
