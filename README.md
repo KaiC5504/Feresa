@@ -120,3 +120,5 @@ docs/                  brief, decisions, progress and protocol notes
 ## License
 
 Feresa is licensed under the [GNU General Public License v3.0](LICENSE). The bundled Geist and Geist Mono fonts are under the SIL Open Font License; their licence files are in `apps/desktop/src/styles/fitted`.
+
+The browser blocks ads with the lists of [EasyList](https://easylist.to/) (GPL-3.0 or CC BY-SA 3.0) and [uBlock Origin](https://github.com/uBlockOrigin/uAssets) (GPL-3.0), read by [adblock-rust](https://github.com/brave/adblock-rust) (MPL-2.0).

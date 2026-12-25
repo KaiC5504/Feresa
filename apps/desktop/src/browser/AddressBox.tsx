@@ -95,7 +95,7 @@ export function AddressBox(props: {
             </Show>
           </button>
           <Show when={props.browsing.popup() === "site" && site()} keyed>
-            {(at) => <SitePermissions site={at} browsing={props.browsing} anchor={() => anchor} />}
+            {(at) => <SitePermissions page={props.id} site={at} browsing={props.browsing} anchor={() => anchor} />}
           </Show>
         </div>
       </Show>

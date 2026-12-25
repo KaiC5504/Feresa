@@ -316,6 +316,32 @@ describe("the address row", () => {
     ]);
   });
 
+  it("ads_are_shown_again_from_the_site_icon_and_the_page_reloads", async () => {
+    const app = await show();
+    app.click("Site permissions");
+    await settle();
+    const ads = within(app.getByRole("group", { name: "Block ads" }));
+    const chosen = () => ads.getByRole("button", { pressed: true }).textContent;
+    expect(chosen()).toBe("On");
+    fireEvent.click(ads.getByRole("button", { name: "On" }));
+    await settle();
+    expect(app.calls("setBlocksAds")).toEqual([]);
+    fireEvent.click(ads.getByRole("button", { name: "Off" }));
+    await settle();
+    expect(chosen()).toBe("Off");
+    expect(app.calls("setBlocksAds")).toEqual([["setBlocksAds", "https://example.com", false]]);
+    expect(app.calls("act").at(-1)).toEqual(["act", expect.any(String), "reload"]);
+  });
+
+  it("the_owners_own_pages_have_no_switch_for_ads", async () => {
+    const app = await show();
+    app.browser.emit.state(pageState({ url: "http://localhost:5173/" }));
+    app.click("Site permissions");
+    await settle();
+    app.getByText("This site has asked for nothing yet.");
+    expect(app.queryByRole("group", { name: "Block ads" })).toBeNull();
+  });
+
   it("permissions_that_cannot_be_read_are_not_called_none", async () => {
     const browser = createFakeBrowser();
     vi.spyOn(browser, "permissions").mockRejectedValue(new Error("no browser"));

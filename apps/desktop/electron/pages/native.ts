@@ -42,6 +42,22 @@ export interface SitePermissions {
   set(site: string, permission: SitePermission, allowed: boolean | null): void;
 }
 
+export interface AdBlock {
+  /** Nothing is blocked before it has ended. */
+  load(): Promise<void>;
+  /** The lists to fetch again. */
+  due(): [name: string, address: string][];
+  /** False for what is not that list. `load` then reads what was kept. */
+  keep(name: string, text: string): Promise<boolean>;
+  /** Null where none are ever blocked. */
+  isOn(page: string): boolean | null;
+  set(page: string, on: boolean): void;
+  /** `page` is what the tab shows, `from` the document in it that asks. */
+  blocks(address: string, page: string, from: string, kind: string): boolean;
+  /** The CSS that hides ads in the document at `address`. */
+  style(address: string, page: string): string | null;
+}
+
 export type Wanted = { page: string; site: string; permission?: SitePermission; scheme?: string; byOwner: boolean };
 
 /** Every ticket is answered in `takeAnswers`, at once when the owner is not to be asked. */
@@ -73,6 +89,7 @@ interface PagesNative {
   SiteZooms: new (folder: string) => SiteZooms;
   SitePermissions: new (folder: string) => SitePermissions;
   PageAsks: new (kept?: unknown) => PageAsks;
+  AdBlock: new (folder: string) => AdBlock;
 }
 
 export const rust = nativeAs<PagesNative>();

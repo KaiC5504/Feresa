@@ -18,10 +18,11 @@ const CHOICES = [
   { label: "Ask", allowed: null },
 ] as const;
 
-/** What the site may use, as the owner answered it, and a way to change each answer. */
-export function SitePermissions(props: { site: string; browsing: Browsing; anchor(): HTMLElement }) {
+/** Whether its ads are blocked, what the site may use, as the owner answered it, and a way to change each. */
+export function SitePermissions(props: { page: string; site: string; browsing: Browsing; anchor(): HTMLElement }) {
   const [answers, setAnswers] = createSignal<{ permission: SitePermission; allowed: boolean | null }[]>();
   const [failed, setFailed] = createSignal(false);
+  const [blocksAds, setBlocksAds] = createSignal<boolean | null>(null);
   let asked = 0;
 
   async function read() {
@@ -34,6 +35,18 @@ export function SitePermissions(props: { site: string; browsing: Browsing; ancho
   // A card can be answered while this is open.
   createEffect(on(props.browsing.answered, () => void read()));
 
+  void props.browsing
+    .blocksAds(props.site)
+    .then(setBlocksAds)
+    .catch(() => {});
+
+  const changeAds = (on: boolean) => {
+    if (blocksAds() === on) return;
+    void props.browsing.attempt("Ad blocking was not changed.", async () => {
+      await props.browsing.setBlocksAds(props.page, props.site, on);
+      setBlocksAds(on);
+    });
+  };
   const change = (permission: SitePermission, allowed: boolean | null) =>
     props.browsing.attempt("The permission was not changed.", async () => {
       await props.browsing.setPermission(props.site, permission, allowed);
@@ -45,6 +58,18 @@ export function SitePermissions(props: { site: string; browsing: Browsing; ancho
       <h2 class="page-pop-head page-pop-title">
         {shownOrigin(props.site)}
       </h2>
+      <Show when={blocksAds() !== null}>
+        <div class="site-permission" role="group" aria-label="Block ads">
+          <span>Block ads</span>
+          <For each={[true, false]}>
+            {(on) => (
+              <button type="button" aria-pressed={blocksAds() === on} onClick={() => changeAds(on)}>
+                {on ? "On" : "Off"}
+              </button>
+            )}
+          </For>
+        </div>
+      </Show>
       <Show when={answers()?.length === 0}>
         <p class="entry-none">This site has asked for nothing yet.</p>
       </Show>
