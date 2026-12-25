@@ -59,7 +59,7 @@ pub(super) fn write(data_dir: &Path, program: &Path, dev: bool, ink: Ink) -> io:
     put("geist-400.woff2", regular)?;
     put("geist-600.woff2", bold)?;
     for size in [16, 20, 24, 32, 48, 96] {
-        put(&format!("fin-{size}.png"), icons::fin(size, ink))?;
+        put(&format!("logo-{size}.png"), icons::logo(size, ink))?;
     }
     // Last, as `renew` goes by it.
     put("manifest.json", include_bytes!("extension/manifest.json"))?;

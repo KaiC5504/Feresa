@@ -22,7 +22,7 @@ function setup(first?: typeof load, workdir = "D:\\Repos\\Apps\\Feresa") {
   const view = render(() => (
     <ConnectionContext.Provider value={conn}>
       <Show when={shown()}>
-        <LoadRings workdir={workdir} />
+        <LoadRings folder={{ path: workdir, of: "session" }} />
       </Show>
     </ConnectionContext.Provider>
   ));

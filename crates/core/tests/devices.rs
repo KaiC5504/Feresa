@@ -456,8 +456,11 @@ async fn two_that_pick_each_other_at_once_pair() {
 /// stream, and one the device opened itself.
 async fn both_ask(pc: &mut Device, network: &Network, lower: bool) -> (Played, Stream, Stream) {
     pc.client.call::<DevicePairStart>(Empty {}).await.unwrap();
-    for key in 1.. {
-        let mut other = Played::start(network, key).await;
+    // The core's id is random and can be near either end, so there is no small number of keys to try.
+    for n in 1u64.. {
+        let mut key = [0; 32];
+        key[..8].copy_from_slice(&n.to_le_bytes());
+        let mut other = Played::start_as(network, key).await;
         if (other.link.id() < other.id_at(pc)) != lower {
             continue;
         }

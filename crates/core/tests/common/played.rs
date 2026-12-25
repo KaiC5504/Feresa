@@ -105,7 +105,11 @@ pub struct Played {
 
 impl Played {
     pub async fn start(network: &Network, key: u8) -> Played {
-        let (link, events) = network.start([key; 32], "Laptop".into()).await.unwrap();
+        Played::start_as(network, [key; 32]).await
+    }
+
+    pub async fn start_as(network: &Network, key: [u8; 32]) -> Played {
+        let (link, events) = network.start(key, "Laptop".into()).await.unwrap();
         Played { link, events }
     }
 

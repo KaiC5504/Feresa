@@ -23,7 +23,7 @@ export function FromChrome(props: { folder: string; onClose(): void }) {
         <ToCopy text={props.folder} what="the folder" />
       </>
     ),
-    () => <p>Press Feresa's fin in Chrome's toolbar, now and whenever you want them again. It can be under the puzzle icon.</p>,
+    () => <p>Press Feresa's logo in Chrome's toolbar, now and whenever you want them again. It can be under the puzzle icon.</p>,
   ];
   return (
     <Dialog title="Cookies from Chrome" busy={false} onClose={props.onClose} actions={<Button onClick={props.onClose}>Done</Button>}>
