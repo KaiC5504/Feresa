@@ -24,6 +24,8 @@ const windowOnly: UpdateReady = {
 };
 const withCore: UpdateReady = { ...windowOnly, with_core: true };
 const seamless: UpdateReady = { ...windowOnly, with_core: true, seamless: true };
+/** Its core warms up beside the running one, and the window is the same. */
+const coreAlone: UpdateReady = { ...seamless, no_gap: true, in_place: true, same_window: true };
 const RESTART_BODY = "Agents and terminals stop and carry on after the restart.";
 
 function session(id: string, status: Session["status"]): Session {
@@ -53,6 +55,8 @@ function show(
     rolledBack = false,
     browser = undefined as FakeBrowser | undefined,
     threads = [] as Thread[],
+    nextCoreFails = false,
+    noMoment = false,
   } = {},
 ) {
   const conn = createFakeConnection({
@@ -72,7 +76,9 @@ function show(
   conn.request = async (method, params) => {
     if (method === "core.at_work") return { ...work } as Awaited<ReturnType<typeof conn.request<typeof method>>>;
     if (method === "core.handover") {
-      steps.push("handover");
+      const { next } = params as { next?: number };
+      steps.push(next === undefined ? "handover" : `handover to ${next}`);
+      if (noMoment) throw new RpcFailure("conflict", "Feresa has work under way.");
       // A core from before protocol 4 answers an unknown method this way.
       if (olderCore) throw new RpcFailure("bad_request", "Unknown method `core.handover`.");
     }
@@ -82,6 +88,10 @@ function show(
     }
     if (method === "core.taken_back" && takenBack !== undefined) return takenBack() as ReturnType<typeof conn.request<typeof method>>;
     return request(method, params);
+  };
+  conn.changeOver = async ({ port }, handOver) => {
+    await handOver();
+    steps.push(`over to ${port}`);
   };
   let asked = () => {};
   let staged = (_: UpdateReady) => {};
@@ -101,6 +111,12 @@ function show(
       steps.push(with_core ? "swap with core" : "swap window");
       return seamless;
     },
+    nextCore: async () => {
+      steps.push("next core");
+      if (nextCoreFails) throw new Error("The new core reads the data differently: sessions");
+      return { pid: 7, port: 7007, token: "next" };
+    },
+    coreChanged: async () => void steps.push("core changed"),
     undoUpdate: async () => void steps.push("undo"),
     relaunch: async (takeOver) => {
       steps.push(takeOver ? "take over" : "relaunch");
@@ -581,6 +597,79 @@ const listed = (dialog: ReturnType<typeof within>) => dialog.queryAllByRole("lis
 
 /** A page has a status of its own beside it. */
 const updateBar = () => within(document.querySelector<HTMLElement>(".app-update")!);
+
+describe("an update without a gap", () => {
+  const goesIn = ["settled", "swap with core", "next core", "handover to 7", "over to 7007", "core changed"];
+
+  it("a_core_alone_changes_by_itself_while_an_agent_works_and_the_owner_types", async () => {
+    const { view, steps, conn } = show(coreAlone, { takenBack: async () => ({ all: true }) });
+    await settle();
+    const typing = setInterval(() => fireEvent.keyDown(document.body, { key: "a" }), 100);
+    await vi.advanceTimersByTimeAsync(3_000);
+    clearInterval(typing);
+    expect(steps).toEqual(goesIn);
+    expect(conn.state()).toBe("open");
+    expect(view.queryByRole("button", { name: "Update" })).toBeNull();
+    expect(view.getByText("Updated, nothing was stopped")).toBeTruthy();
+    await vi.advanceTimersByTimeAsync(6_000);
+    expect(view.queryByText("Updated, nothing was stopped")).toBeNull();
+  });
+
+  it("the_window_that_stayed_takes_the_next_update_too", async () => {
+    const { steps, stage } = show(coreAlone);
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(steps).toEqual(goesIn);
+    stage({ ...coreAlone, built_ms: 2 });
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(steps).toEqual([...goesIn, ...goesIn.slice(1)]);
+  });
+
+  it("it_goes_in_while_a_page_is_in_front", async () => {
+    const { steps, settled } = await showPages("Page a", coreAlone);
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(steps).toEqual(goesIn);
+    expect(settled()).toBe(0);
+  });
+
+  it("with_a_new_interface_too_it_waits_until_the_window_is_left_alone", async () => {
+    const { steps } = show({ ...coreAlone, same_window: false });
+    await settle();
+    fireEvent.keyDown(document.body, { key: "a" });
+    await vi.advanceTimersByTimeAsync(500);
+    expect(steps).toEqual(["settled"]);
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(steps).toEqual(["settled", "swap with core", "next core", "handover to 7", "in place"]);
+  });
+
+  it("a_core_that_reads_the_data_differently_waits_for_the_button_and_goes_in_with_the_gap", async () => {
+    const { view, steps } = show(coreAlone, { nextCoreFails: true });
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(steps).toEqual(["settled", "swap with core", "next core", "undo"]);
+    fireEvent.click(view.getByRole("button", { name: "Update" }));
+    await settle();
+    expect(steps.slice(4)).toEqual(["swap with core", "handover", "in place"]);
+  });
+
+  it("a_core_that_is_asked_things_all_the_time_is_tried_again_later", async () => {
+    const { view, steps } = show(coreAlone, { noMoment: true });
+    const tried = ["swap with core", "next core", "handover to 7", "undo"];
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(steps).toEqual(["settled", ...tried]);
+    expect(view.queryByRole("button", { name: "Update" })).toBeNull();
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(steps).toEqual(["settled", ...tried, ...tried]);
+  });
+
+  it("a_move_or_a_command_of_another_device_holds_it_back", async () => {
+    const { steps, work } = show(coreAlone);
+    Object.assign(work, { commands: 1 });
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(steps).toEqual(["settled"]);
+    Object.assign(work, { commands: 0 });
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(steps).toEqual(goesIn);
+  });
+});
 
 describe("an update with pages open", () => {
   it("an_update_waits_while_a_page_is_in_front", async () => {

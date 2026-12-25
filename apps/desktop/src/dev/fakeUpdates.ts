@@ -16,6 +16,8 @@ export function createFakeUpdates(): UpdateShell & { stage(ready: UpdateReady | 
     },
     onUpdateAsked: () => () => {},
     swapUpdate: async (offered) => offered.seamless,
+    nextCore: async () => ({ pid: 1, port: 1, token: "" }),
+    coreChanged: async () => {},
     undoUpdate: async () => {},
     relaunch: async () => {},
     swapInterface: async (_withCore, handOver) => handOver(),

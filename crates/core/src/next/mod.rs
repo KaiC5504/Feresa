@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::Context;
+use feresa_protocol::PROTOCOL_VERSION;
 use serde::{Deserialize, Serialize};
 use tokio::net::TcpListener;
 use tokio::sync::oneshot;
@@ -139,6 +140,23 @@ impl Next {
     }
 }
 
+/// Takes `went_back` out of this core's own `core.json`.
+pub(crate) fn forget_going_back(data_dir: &Path) {
+    let written = fs::read(data_dir.join(INSTANCE_FILE))
+        .map_err(anyhow::Error::from)
+        .and_then(|text| Ok(serde_json::from_slice::<InstanceFile>(&text)?))
+        .and_then(|it| {
+            InstanceFile {
+                went_back: false,
+                ..it
+            }
+            .write(data_dir)
+        });
+    if let Err(err) = written {
+        tracing::warn!("cannot rewrite {INSTANCE_FILE}: {err:#}");
+    }
+}
+
 /// A core that has handed over, for as long as the next one may fail.
 pub struct Spare {
     pub(crate) data_dir: PathBuf,
@@ -158,6 +176,14 @@ impl Spare {
             if since.elapsed() >= spare_for {
                 return None;
             }
+            // The window that comes with it could not talk to this one, or yet another core has
+            // taken over, whose spare the next one is.
+            if self.instance().is_some_and(|it| {
+                it.protocol_version != PROTOCOL_VERSION
+                    || ![self.next.pid, std::process::id()].contains(&it.pid)
+            }) {
+                return None;
+            }
             if since.elapsed() >= begins_within && self.named() == Some(std::process::id()) {
                 tracing::error!("the next core has not begun; ending it");
                 self.next.end();
@@ -175,6 +201,11 @@ impl Spare {
             tokio::time::sleep(LOOK_EVERY).await;
         }
         None
+    }
+
+    fn instance(&self) -> Option<InstanceFile> {
+        let text = fs::read(self.data_dir.join(INSTANCE_FILE)).ok()?;
+        serde_json::from_slice(&text).ok()
     }
 
     /// The core that `core.json` names.

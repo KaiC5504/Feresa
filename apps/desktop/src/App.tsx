@@ -211,18 +211,21 @@ export function App(props: {
       await state.openTerminal(sessionId, host);
       hosts.opened(host);
     });
-  const [updated, setUpdated] = createSignal(handover !== undefined);
-  const nothingStopped = handover && createNothingStopped(local, stateHere, handover);
-  if (handover !== undefined) {
+  const [nothingStopped, setNothingStopped] = createSignal<() => boolean | undefined>(() => undefined);
+  /** The update the window tells about, for as long as it does. */
+  const [updated, setUpdated] = createSignal(handover);
+  createEffect(() => {
+    const update = updated();
+    if (update === undefined) return;
+    const nothingStopped = createNothingStopped(local, stateHere, update);
+    setNothingStopped(() => nothingStopped);
     let seen = 0;
     const timer = setInterval(() => {
-      if (document.hasFocus() && nothingStopped?.() !== undefined) seen += UPDATED_TICK_MS;
-      if (seen < UPDATED_FOR_MS) return;
-      setUpdated(false);
-      clearInterval(timer);
+      if (document.hasFocus() && nothingStopped() !== undefined) seen += UPDATED_TICK_MS;
+      if (seen >= UPDATED_FOR_MS) setUpdated(undefined);
     }, UPDATED_TICK_MS);
     onCleanup(() => clearInterval(timer));
-  }
+  });
   const [sidebarHidden, setSidebarHidden] = createSignal(handover?.sidebarHidden ?? false);
   const sidebarMotion = createPanelMotion(() => !sidebarHidden());
   const [panelHidden, setPanelHidden] = createSignal(localStorage.getItem(PANEL_KEY) === "hidden");
@@ -599,6 +602,7 @@ export function App(props: {
             },
           },
           unread: () => notice.message() !== undefined,
+          coreChanged: () => setUpdated({ nothingStopped: true, handedOver: true }),
         });
   if (props.updates !== undefined) onCleanup(props.updates.onUpdateAsked(() => void askToUpdate()));
 
@@ -1117,9 +1121,9 @@ export function App(props: {
                   message={rolledBack?.() && !rollbackDismissed() ? ROLLED_BACK : undefined}
                   onDismiss={() => setRollbackDismissed(true)}
                 />
-                <Show when={updated() && !rolledBack?.() && nothingStopped?.() !== undefined}>
+                <Show when={updated() !== undefined && !rolledBack?.() && nothingStopped()() !== undefined}>
                   <div class="banner" role="status">
-                    {nothingStopped?.() ? "Updated, nothing was stopped" : "Feresa updated."}
+                    {nothingStopped()() ? "Updated, nothing was stopped" : "Feresa updated."}
                   </div>
                 </Show>
               </div>

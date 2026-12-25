@@ -16,6 +16,7 @@ import type { ChangesDiscardParams } from "./ChangesDiscardParams";
 import type { ChangesListParams } from "./ChangesListParams";
 import type { ChatPrograms } from "./ChatPrograms";
 import type { ContextReport } from "./ContextReport";
+import type { CoreHandoverParams } from "./CoreHandoverParams";
 import type { DeleteCheck } from "./DeleteCheck";
 import type { DeviceCheckProjectParams } from "./DeviceCheckProjectParams";
 import type { DeviceFolders } from "./DeviceFolders";
@@ -307,7 +308,7 @@ export interface Methods {
   "programs.watch": { params: ProgramsWatchParams; result: Empty };
   "programs.stop": { params: ProgramStopParams; result: ProgramStopped };
   "core.shutdown": { params: Empty; result: Empty };
-  "core.handover": { params: Empty; result: Empty };
+  "core.handover": { params: CoreHandoverParams; result: Empty };
   "core.taken_back": { params: Empty; result: TakenBack };
   "core.at_work": { params: Empty; result: AtWork };
   "github.status": { params: Empty; result: GithubStatus };

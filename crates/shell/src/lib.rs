@@ -5,6 +5,7 @@ pub mod core_link;
 pub mod dropped;
 pub mod icons;
 pub mod links;
+pub mod next_core;
 pub mod picker;
 pub mod places;
 pub mod quiet;

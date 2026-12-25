@@ -8,6 +8,7 @@ use std::time::{Duration, SystemTime};
 
 use serde::Deserialize;
 
+use crate::next_core::{NextCore, Waiting};
 use crate::places::DEV;
 use crate::takeover::{Handoff, Outcome};
 use crate::update::{self, Installed, Ready, Swap, Verdict};
@@ -29,6 +30,10 @@ pub struct Updates {
     window: Option<PathBuf>,
     ready: Mutex<Option<Ready>>,
     swapped: Mutex<Option<Swap>>,
+    /// The core of the build swapped in, while it warms up and waits for its turn.
+    next: Mutex<Option<NextCore>>,
+    /// The build whose interface the window shows.
+    shown: Mutex<Option<String>>,
     leftovers: Mutex<Leftovers>,
     /// None while it rests, and then it offers nothing.
     core_reached: Mutex<Option<Sender<()>>>,
@@ -53,6 +58,9 @@ impl Updates {
         taking_over: bool,
         offers: impl Fn(Option<Ready>) + Send + Sync + 'static,
     ) -> Arc<Self> {
+        let shown = window
+            .as_ref()
+            .and_then(|folder| Some(folder.file_name()?.to_str()?.to_owned()));
         let updates = Arc::new(Updates {
             core_reached: Mutex::new(None),
             data_dir,
@@ -60,6 +68,8 @@ impl Updates {
             window,
             ready: Mutex::new(None),
             swapped: Mutex::new(None),
+            next: Mutex::new(None),
+            shown: Mutex::new(shown),
             leftovers: Mutex::new(Leftovers {
                 settled: false,
                 predecessor_running: taking_over,
@@ -131,6 +141,8 @@ impl Updates {
             /// Cores from before the helper leave it out.
             #[serde(default)]
             helper: bool,
+            /// Cores that cannot give their turn to a waiting one leave it out.
+            went_back: Option<bool>,
         }
         let running = std::fs::read(self.data_dir.join("core.json"))
             .ok()
@@ -138,11 +150,13 @@ impl Updates {
         let version = update::core_version(&self.install_dir.join(update::CORE_EXE));
         Installed {
             running_protocol: running.as_ref().map(|i| i.protocol_version),
-            running_core_helper: running.is_some_and(|i| i.helper),
+            running_core_helper: running.as_ref().is_some_and(|i| i.helper),
+            running_core_gives_turns: running.is_some_and(|i| i.went_back.is_some()),
             running_helper_protocol: update::running_helper(&self.data_dir, &self.install_dir),
             protocol: version.map(|v| v.protocol),
             schema: version.and_then(|v| v.schema),
             window_program: self.window.as_deref().and_then(window_files::program),
+            window: self.shown.lock().unwrap().clone(),
             built_ms: update::installed_built_ms(&self.install_dir),
         }
     }
@@ -228,7 +242,17 @@ impl Updates {
         }
     }
 
+    /// Starts the core that was swapped in beside the running one, and returns once it only waits
+    /// for its turn. An error says why it cannot take over that way; it is gone then.
+    pub fn next_core(&self) -> Result<Waiting, String> {
+        let mut next = self.next.lock().unwrap();
+        let core_exe = self.install_dir.join(update::CORE_EXE);
+        let started = NextCore::start(&self.data_dir, &core_exe, DEV)?;
+        Ok(next.insert(started).waiting().clone())
+    }
+
     pub fn undo(&self) -> Result<(), String> {
+        self.next.lock().unwrap().take();
         match self.swapped.lock().unwrap().take() {
             Some(swap) => update::rollback(swap),
             None => Ok(()),
@@ -246,7 +270,7 @@ impl Updates {
             return Err("The new programs are not in place.".into());
         };
         if with_core {
-            update::wait_for_core_to_stop(&self.data_dir, CORE_STOP_WAIT);
+            self.wait_for_core();
         }
         Ok(window_files::folder(&self.data_dir, name))
     }
@@ -257,8 +281,10 @@ impl Updates {
         let Some(mut swap) = self.swapped.lock().unwrap().take() else {
             return Ok(());
         };
+        self.took_over();
         let put_back = if shows {
             if let Some(manifest) = swap.manifest.take() {
+                *self.shown.lock().unwrap() = manifest.window.clone();
                 update::record_installed(&self.install_dir, &manifest);
             }
             Ok(())
@@ -268,6 +294,20 @@ impl Updates {
         update::clear(&self.update_dir());
         self.publish(&Verdict::Nothing);
         put_back
+    }
+
+    /// The core that was swapped in is the one that runs, or the one before has stopped for it.
+    fn wait_for_core(&self) {
+        let mut next = self.next.lock().unwrap();
+        update::wait_for_core_to_stop(&self.data_dir, next.as_mut(), CORE_STOP_WAIT);
+        drop(next);
+        self.took_over();
+    }
+
+    fn took_over(&self) {
+        if let Some(next) = self.next.lock().unwrap().take() {
+            next.runs_on();
+        }
     }
 
     /// Starts the new window, after which this one is to exit. With the handle of `replaced` the
@@ -280,7 +320,7 @@ impl Updates {
             return Err("The new programs are not in place.".into());
         };
         if swap.with_core {
-            update::wait_for_core_to_stop(&self.data_dir, CORE_STOP_WAIT);
+            self.wait_for_core();
         }
         let manifest = swap.manifest.take();
         let undo = |swap: Swap, err: String| match update::rollback(swap) {

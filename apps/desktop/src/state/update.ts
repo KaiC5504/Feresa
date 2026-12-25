@@ -1,7 +1,7 @@
 import { type Accessor, createEffect, createMemo, createSignal, on, onCleanup } from "solid-js";
 import { type Connection, RpcFailure } from "../client/connection";
 import type { Attempt } from "../flows/Notice";
-import { detectHost, type UpdateReady, type UpdateShell } from "../shell/host";
+import { detectHost, type NextCore, type UpdateReady, type UpdateShell } from "../shell/host";
 import { type AppState, messageOf } from "./app";
 import { type Activity, createActivity, quiet } from "./idle";
 import { countWorking, type Going } from "./sessions";
@@ -52,6 +52,8 @@ const QUIET_EVERY_MS = 2_000;
 const PAGE_WAIT_MS = 10 * 60_000;
 /** How long after a sent version could not be put in place it is tried again. */
 const AGAIN_MS = 10 * 60_000;
+/** How long after the core had no moment without a request it is asked for one again. */
+const BUSY_AGAIN_MS = 30_000;
 /** How often an update looks whether Claude still waits for a page. */
 const BUSY_LOOK_MS = 50;
 /** How long the pages get to save their sign-ins and scroll positions. */
@@ -154,8 +156,6 @@ export interface Updater {
 const covers = (agreed: UpdateReady, now: UpdateReady) =>
   agreed.with_core === now.with_core && (now.seamless || !agreed.seamless) && (now.in_place === true || agreed.in_place !== true);
 
-const goesInByItself = (build: UpdateReady) => !build.with_core || build.sent_from !== undefined;
-
 /** The staged programs were not put in place, so nothing has changed. */
 class NotSwapped extends Error {}
 
@@ -189,6 +189,8 @@ export function createUpdater(
     pages?: { front(): boolean; holding(): Holding[]; busy?(): boolean; settle(stays: boolean): Promise<Holding[]> };
     /** Something the owner has yet to read that the next window would not show. */
     unread?: () => boolean;
+    /** An update changed the core alone, under this window. */
+    coreChanged?: () => void;
   } = {},
 ): Updater {
   const [ready, setReady] = createSignal<UpdateReady>();
@@ -221,6 +223,12 @@ export function createUpdater(
 
   // An automatic update that failed waits for the owner, who then gets the plain relaunch.
   const [failedBuild, setFailedBuild] = createSignal<number>();
+  /** A build whose core cannot warm up beside the running one, or reads the data differently: the owner puts it in. */
+  const [needsGap, setNeedsGap] = createSignal<number>();
+  const gapless = (build: UpdateReady) => build.no_gap === true && needsGap() !== build.built_ms;
+  /** Only the core changes, so nothing in the window has to wait for it. */
+  const unseen = (build: UpdateReady) => gapless(build) && build.same_window === true && conn.changeOver !== undefined;
+  const goesInByItself = (build: UpdateReady) => !build.with_core || gapless(build) || build.sent_from !== undefined;
   const waiting = () => {
     const status = ready();
     return status !== undefined && goesInByItself(status) && failedBuild() !== status.built_ms;
@@ -272,8 +280,17 @@ export function createUpdater(
   });
   const heldByPages = () => overdue() && heldByPageAlone();
 
-  /** `calledOff` is asked once the programs are swapped; false when it was. */
-  async function apply(offered: UpdateReady, takeOver: boolean, calledOff?: () => boolean | Promise<boolean>): Promise<boolean> {
+  let busyUntil = 0;
+  /**
+   * `calledOff` is asked once the programs are swapped; false when it was. One that goes in `byItself` does so without a
+   * gap or not at all, where it was to have none.
+   */
+  async function apply(
+    offered: UpdateReady,
+    takeOver: boolean,
+    calledOff?: () => boolean | Promise<boolean>,
+    byItself = false,
+  ): Promise<boolean> {
     const { with_core: withCore } = offered;
     const stays = takeOver && inPlace(offered);
     // A core that cannot be asked to stop would still hold the data folder when the new one starts.
@@ -282,20 +299,35 @@ export function createUpdater(
     const seamless = await shell.swapUpdate({ ...offered, in_place: stays }).catch((error: unknown) => {
       throw new NotSwapped(messageOf(error));
     });
-    if (calledOff !== undefined && (await calledOff())) {
+    const isOff = async () => calledOff !== undefined && (await calledOff());
+    if (await isOff()) {
       await shell.undoUpdate();
       return false;
     }
+    let next: NextCore | undefined;
+    if (withCore && seamless && gapless(offered)) {
+      next = await shell.nextCore().catch((error: unknown) => {
+        console.warn("the next core cannot take over beside the running one", error);
+        setNeedsGap(offered.built_ms);
+        return undefined;
+      });
+      // Warming up takes long enough for something to start.
+      if ((next === undefined && byItself) || (await isOff())) {
+        await shell.undoUpdate();
+        return false;
+      }
+    }
+    if (next !== undefined && offered.same_window === true && conn.changeOver !== undefined) return changeCore(next);
     async function leave() {
       const broke = breaksMove();
       let handedOver = false;
       if (withCore) {
         try {
-          if (seamless) handedOver = await handOver();
+          if (seamless) handedOver = await handOver(next);
           if (!handedOver) await conn.request("core.shutdown", {});
         } catch (error) {
           await shell.undoUpdate();
-          throw error;
+          throw noMoment(error) ? new CalledOff() : error;
         }
       }
       leaveHandover({ ...options.keep?.(), nothingStopped: !withCore || (handedOver && !broke), handedOver });
@@ -303,7 +335,6 @@ export function createUpdater(
     if (stays) {
       let isLeft = false;
       try {
-        const isOff = async () => calledOff !== undefined && (await calledOff());
         await swapInterface(withCore, isOff, async () => {
           isLeft = true;
           await leave();
@@ -315,7 +346,12 @@ export function createUpdater(
         throw error;
       }
     }
-    await leave();
+    try {
+      await leave();
+    } catch (error) {
+      if (error instanceof CalledOff) return false;
+      throw error;
+    }
     try {
       await shell.relaunch(takeOver);
     } catch (error) {
@@ -351,10 +387,33 @@ export function createUpdater(
     }
   }
 
-  /** False when the core is too old to hand over, so it has to be stopped. */
-  async function handOver(): Promise<boolean> {
+  /** This window goes over to the next core as it is. */
+  async function changeCore(next: NextCore): Promise<boolean> {
     try {
-      await conn.request("core.handover", {});
+      await conn.changeOver!(next, () => conn.request("core.handover", { next: next.pid }));
+    } catch (error) {
+      await shell.undoUpdate();
+      if (noMoment(error)) return false;
+      throw error;
+    }
+    staysHere = true;
+    setReady(undefined);
+    await shell.coreChanged();
+    options.coreChanged?.();
+    return true;
+  }
+
+  /** The core was asked things all the time, so there was no moment to hand over in. */
+  function noMoment(error: unknown): boolean {
+    if (!(error instanceof RpcFailure && error.code === "conflict")) return false;
+    busyUntil = Date.now() + BUSY_AGAIN_MS;
+    return true;
+  }
+
+  /** False when the core is too old to hand over, so it has to be stopped. */
+  async function handOver(next: NextCore | undefined): Promise<boolean> {
+    try {
+      await conn.request("core.handover", next === undefined ? {} : { next: next.pid });
       return true;
     } catch (error) {
       if (unknownMethod(error)) return false;
@@ -373,28 +432,36 @@ export function createUpdater(
   const disturbsNothing = () => !costsSomething() && quiet(activity.moment());
   let settling = false;
   let applying = false;
+  /** Only the core changed, and this window goes on. */
+  let staysHere = false;
   /** Once relaunched this window is on its way out, so only one that failed or was put off lets another try. */
   async function once(update: () => Promise<boolean>): Promise<boolean> {
     if (applying) return true;
     applying = true;
     try {
-      return (applying = await update());
+      const wentIn = await update();
+      applying = wentIn && !staysHere;
+      return wentIn;
     } catch (error) {
       applying = false;
       throw error;
+    } finally {
+      staysHere = false;
     }
   }
 
   /**
    * Whether an update with a new core finds this device idle: the owner may be away from it, so
-   * it waits even for what the helper would carry over, but for a terminal only when that would end.
+   * it waits even for what the helper would carry over, but for a terminal only when that would end. One without a gap
+   * waits only for what the running core does itself.
    */
   async function stopsNothing(build: UpdateReady): Promise<boolean> {
     if (!build.with_core) return true;
     if (conn.state() !== "open" || moving().length > 0) return false;
     try {
       const { agents, moves, commands, files, arriving } = await conn.request("core.at_work", {});
-      return agents + moves + commands + files === 0 && !arriving && (build.seamless || (await running()) === "");
+      if (moves + commands + files > 0 || arriving) return false;
+      return gapless(build) || (agents === 0 && (build.seamless || (await running()) === ""));
     } catch {
       return false;
     }
@@ -405,20 +472,23 @@ export function createUpdater(
     if (!waiting()) return;
     const timer = setInterval(async () => {
       const found = ready();
-      if (applying || settling || found === undefined || !disturbsNothing()) return;
+      if (applying || settling || found === undefined || Date.now() < busyUntil) return;
+      if (!unseen(found) && !disturbsNothing()) return;
       if (found.with_core && Date.now() - lookedAt < QUIET_EVERY_MS) return;
       settling = true;
       lookedAt = Date.now();
-      const isReady = (await stopsNothing(found)) && (await settlePages().catch(() => false));
+      const isReady = (await stopsNothing(found)) && (unseen(found) || (await settlePages().catch(() => false)));
       settling = false;
       if (!isReady) return;
       const offered = ready();
-      if (applying || offered === undefined || !waiting() || !disturbsNothing()) return;
+      if (applying || offered === undefined || !waiting()) return;
       if (offered.built_ms !== found.built_ms || !covers(found, offered)) return;
+      if (!unseen(offered) && !disturbsNothing()) return;
+      const calledOff = async () => (!unseen(offered) && costsSomething()) || !(await stopsNothing(offered));
       const putIn = async () => {
         try {
           // The swap checks files and backs up the data, long enough for something to start.
-          await once(() => apply(offered, true, async () => costsSomething() || !(await stopsNothing(offered))));
+          await once(() => apply(offered, true, calledOff, gapless(offered)));
         } catch (error) {
           setFailedBuild(offered.built_ms);
           throw error;
@@ -441,7 +511,7 @@ export function createUpdater(
     const timer = setInterval(() => {
       const agreed = agreedTo();
       const now = ready();
-      if (applying || agreed === undefined) return;
+      if (applying || agreed === undefined || Date.now() < busyUntil) return;
       if (now === undefined || !covers(agreed.build, now)) return void setAgreedTo(undefined);
       if (blocking() !== undefined || !quiet(activity.moment())) return;
       if (now.with_core && !agreed.breaksMove && breaksMove()) return;

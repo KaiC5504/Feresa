@@ -7,6 +7,11 @@ export interface Connection {
   /** Returns the unsubscribe function. */
   on<E extends keyof Events>(event: E, handler: (data: Events[E]) => void): () => void;
   state: Accessor<"connecting" | "open" | "closed">;
+  /**
+   * Goes over to the core that waits at `next` once `handOver`, which asks the one before to give it its turn, is
+   * answered. What is asked meanwhile waits for the new one. Only the window's own line to its core has it.
+   */
+  changeOver?(next: { port: number; token: string }, handOver: () => Promise<unknown>): Promise<void>;
 }
 
 /** A request the core answered with an error. */

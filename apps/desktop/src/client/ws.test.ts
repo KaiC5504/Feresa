@@ -104,6 +104,137 @@ afterEach(async () => {
   await Promise.all(cores.splice(0).map((c) => c.stop()));
 });
 
+describe("changeOver", () => {
+  const untilOpen = (connection: WsConnection) => until(() => connection.state() === "open");
+
+  /** A core whose listener queues what connects until `serve`, as one that waits for its turn does. */
+  async function waitingCore() {
+    const next = await core();
+    const greetings: (() => void)[] = [];
+    const { hello } = next;
+    next.hello = (frame, socket) => void greetings.push(() => hello(frame, socket));
+    const serve = async () => {
+      await until(() => greetings.length > 0);
+      next.hello = hello;
+      for (const greeting of greetings.splice(0)) greeting();
+    };
+    return { next, serve };
+  }
+
+  it("what_is_asked_during_the_change_is_answered_by_the_next_core_and_nobody_sees_it_closed", async () => {
+    const [before, { next, serve }] = [await core(), await waitingCore()];
+    let port = before.port;
+    const connection = connect(async () => ({ port, token: "t" }));
+    await untilOpen(connection);
+    const seen: string[] = [];
+    let again = 0;
+    connection.onReconnect(() => again++);
+    connection.on("session.changed" as never, (data: unknown) => void seen.push(String(data)));
+    before.answer = (frame, socket) => {
+      const refused = { code: "unavailable", message: "Feresa is updating." };
+      socket.send(JSON.stringify(frame.method === "core.handover" ? { id: frame.id, result: {} } : { id: frame.id, error: refused }));
+    };
+    const early = connection.request("project.list", {});
+    const over = connection.changeOver!({ port: next.port, token: "n" }, () => connection.request("core.handover", { next: 1 }));
+    const during = connection.request("session.list", {});
+    await until(() => before.frames.some(({ method }) => method === "core.handover"));
+    const states: string[] = [];
+    const looks = setInterval(() => states.push(connection.state()), 1);
+    port = next.port;
+    // The core before goes first, as a real one may.
+    before.drop();
+    await new Promise((resolve) => realSetTimeout(resolve, 50));
+    const late = connection.request("device.list" as never, {} as never);
+    await serve();
+    await over;
+    clearInterval(looks);
+    expect(await during).toEqual({ echo: "session.list" });
+    expect(await late).toEqual({ echo: "device.list" });
+    // Asked before the change began, so its refusal is told as it always was.
+    await early.catch(() => {});
+    expect(new Set(states)).toEqual(new Set(["open"]));
+    expect(again).toBe(1);
+    next.send({ event: "session.changed", data: "from the next" });
+    await until(() => seen.length > 0);
+    expect(seen).toEqual(["from the next"]);
+    expect(before.sockets).toHaveLength(0);
+  });
+
+  it("what_the_core_before_refused_and_what_waited_go_out_in_the_order_they_were_asked", async () => {
+    const [before, { next, serve }] = [await core(), await waitingCore()];
+    const connection = connect(async () => ({ port: before.port, token: "t" }));
+    await untilOpen(connection);
+    const refusals: (() => void)[] = [];
+    before.answer = (frame, socket) => {
+      const refused = { code: "unavailable", message: "Feresa is updating." };
+      if (frame.method === "core.handover") socket.send(JSON.stringify({ id: frame.id, result: {} }));
+      else refusals.push(() => socket.send(JSON.stringify({ id: frame.id, error: refused })));
+    };
+    const type = (key: string) => connection.request("terminal.input", { terminal_id: "t1", data: key });
+    let typed: Promise<unknown>[] = [];
+    const over = connection.changeOver!({ port: next.port, token: "n" }, () => {
+      const handedOver = connection.request("core.handover", { next: 1 });
+      typed = [type("a"), type("b")];
+      return handedOver;
+    });
+    await until(() => refusals.length === 2);
+    await until(() => next.sockets.length === 1);
+    typed.push(type("c"));
+    await serve();
+    // The refusals come last of all, after the next core has said hello.
+    await until(() => next.frames.length === 1);
+    for (const refuse of refusals) refuse();
+    typed.push(type("d"));
+    await over;
+    await Promise.all(typed);
+    const keys = next.frames.slice(1).map(({ params }) => (params as { data: string }).data);
+    expect(keys).toEqual(["a", "b", "c", "d"]);
+  });
+
+  it("a_core_that_does_not_hand_over_stays", async () => {
+    const [before, { next }] = [await core(), await waitingCore()];
+    const connection = connect(async () => ({ port: before.port, token: "t" }));
+    await untilOpen(connection);
+    const refused = connection.changeOver!({ port: next.port, token: "n" }, () => Promise.reject(new RpcFailure("conflict", "busy")));
+    await expect(refused).rejects.toThrow("busy");
+    expect(await connection.request("project.list", {})).toEqual({ echo: "project.list" });
+    expect(next.frames).toEqual([]);
+    expect(connection.state()).toBe("open");
+    // It is the one whose loss counts, too.
+    before.drop();
+    await until(() => before.frames.filter(({ method }) => method === "hello").length === 2);
+  });
+
+  it("without_the_next_core_it_connects_to_whatever_runs_then", async () => {
+    const [before, next, after] = [await core(), await core(), await core()];
+    let port = before.port;
+    const connection = connect(async () => ({ port, token: "t" }));
+    await untilOpen(connection);
+    next.hello = (_frame, socket) => socket.terminate();
+    port = after.port;
+    await connection.changeOver!({ port: next.port, token: "n" }, async () => {});
+    expect(await connection.request("project.list", {})).toEqual({ echo: "project.list" });
+    expect(after.frames.map(({ method }) => method)).toEqual(["hello", "project.list"]);
+  });
+
+  it("the_next_core_can_be_changed_and_lost_like_the_first", async () => {
+    const [first, second, third] = [await core(), await core(), await core()];
+    let port = first.port;
+    const connection = connect(async () => ({ port, token: "t" }));
+    await untilOpen(connection);
+    for (const next of [second, third]) {
+      await connection.changeOver!({ port: next.port, token: "n" }, async () => {});
+      expect(await connection.request("project.list", {})).toEqual({ echo: "project.list" });
+      expect(next.frames.at(-1)?.method).toBe("project.list");
+    }
+    port = first.port;
+    third.drop();
+    await until(() => connection.state() !== "open");
+    await untilOpen(connection);
+    expect(first.frames.filter(({ method }) => method === "hello")).toHaveLength(2);
+  });
+});
+
 describe("createWsConnection", () => {
   it("says_hello_then_resolves_requests_by_id", async () => {
     const fake = await core();

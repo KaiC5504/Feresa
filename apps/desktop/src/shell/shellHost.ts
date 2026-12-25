@@ -9,6 +9,7 @@ import type {
   Host,
   OpenedPicker,
   ToastAction,
+  NextCore,
   UpdateReady,
 } from "./host";
 import { interfaceShows, swapInterface } from "./inPlace";
@@ -114,6 +115,8 @@ export function createShellHost(bridge: Bridge): Omit<Host, "close"> {
     onUpdateAsked: (handler) => bridge.listen<null>("feresa://update-asked", () => handler()),
     swapUpdate: ({ with_core, seamless, in_place = false }) =>
       command<boolean>("update_swap", { withCore: with_core, seamless, inPlace: in_place }),
+    nextCore: () => command<NextCore>("update_next_core"),
+    coreChanged: () => command<void>("update_core_changed"),
     undoUpdate: () => command<void>("update_undo"),
     relaunch: (takeOver) => command<void>("update_relaunch", { takeOver }),
     swapInterface: (withCore, handOver) =>

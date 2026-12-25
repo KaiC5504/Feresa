@@ -39,6 +39,10 @@ export interface UpdateReady {
   helper_changed: boolean;
   /** Only the interface differs in the window, which then takes it in as it is, its web pages untouched. */
   in_place?: boolean;
+  /** The next core warms up beside the running one and takes over in one step, so nobody notices it. */
+  no_gap?: boolean;
+  /** This window is the staged one already, interface and all. */
+  same_window?: boolean;
   /** The device that sent it. Such a build puts itself in once nothing runs, a new core too. */
   sent_from?: string;
 }
@@ -49,6 +53,13 @@ export interface CoreEndpoint {
   token: string;
   /** The core an update put in failed to start, so the one from before it is running again. */
   rolled_back?: boolean;
+}
+
+/** A core that waits beside the running one for its turn. */
+export interface NextCore {
+  pid: number;
+  port: number;
+  token: string;
 }
 
 /** Swapping in a staged build: the programs first, then a new window in place of this one. */
@@ -62,6 +73,10 @@ export interface UpdateShell {
    * Answers whether the build put in is seamless, which it may be where a restart was offered.
    */
   swapUpdate(offered: Pick<UpdateReady, "with_core" | "seamless" | "in_place">): Promise<boolean>;
+  /** Starts the core that was swapped in and lets it warm up. Refused when it cannot take over from the running one. */
+  nextCore(): Promise<NextCore>;
+  /** The update was only a core, which runs now. */
+  coreChanged(): Promise<void>;
   undoUpdate(): Promise<void>;
   /**
    * Starts the new window and exits this one. Taking over, the new window paints while this one

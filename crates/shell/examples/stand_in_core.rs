@@ -1,6 +1,7 @@
 //! Plays the core for core_link's and update's tests. `stand-in.mode` in the data folder picks the
 //! part: `serve` writes core.json and accepts connections, `silent` never answers and writes its
-//! pid to `stand-in.pid`, no mode only waits, `exit <code>` exits at once with that code. A mode
+//! pid to `stand-in.pid`, `next` waits for its turn as `next.json` says, `next differs` says there that
+//! it reads the data differently, no mode only waits, `exit <code>` exits at once with that code. A mode
 //! file of several lines gives each start the next line, the last one staying. `--version` prints
 //! `stand-in.version` from beside the program.
 
@@ -33,6 +34,18 @@ fn main() {
         process::exit(0);
     });
 
+    if let Some(differs) = mode.strip_prefix("next") {
+        let differs = match differs.trim() {
+            "" => "null".to_owned(),
+            _ => r#""made to by a check""#.to_owned(),
+        };
+        let file = format!(
+            r#"{{"port":1,"token":"next","pid":{},"differs":{differs}}}"#,
+            process::id()
+        );
+        fs::write(data_dir.join("next.json.tmp"), file).unwrap();
+        fs::rename(data_dir.join("next.json.tmp"), data_dir.join("next.json")).unwrap();
+    }
     if mode != "serve" {
         if mode == "silent" {
             fs::write(data_dir.join("stand-in.pid"), process::id().to_string()).unwrap();

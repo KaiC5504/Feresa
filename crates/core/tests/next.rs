@@ -7,7 +7,7 @@
 )]
 
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -24,12 +24,27 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::http::HeaderValue;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
 
+/// The core in a folder without the helper, which would start another core for each one that ends
+/// here.
+fn program_alone(data: &Path) -> PathBuf {
+    let built = Path::new(env!("CARGO_BIN_EXE_feresa-core"));
+    let folder = data.join("programs");
+    let own = folder.join(built.file_name().unwrap());
+    if !own.is_file() {
+        fs::create_dir_all(&folder).unwrap();
+        fs::hard_link(built, &own)
+            .or_else(|_| fs::copy(built, &own).map(|_| ()))
+            .unwrap();
+    }
+    own
+}
+
 /// A core this test started, ended with it.
 struct Program(Child);
 
 impl Program {
     fn start(data: &Path, next: bool, fault: &str) -> Program {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_feresa-core"));
+        let mut command = Command::new(program_alone(data));
         command
             .arg("--dev")
             .arg("--data-dir")

@@ -525,6 +525,10 @@ impl RunningCore {
             }
         };
         if let Some(next) = next {
+            if core.config.went_back {
+                // It would otherwise read as if the next core had failed.
+                next::forget_going_back(&core.config.data_dir);
+            }
             match core.store.hand_to(next.pid).await {
                 Ok(()) => {
                     // Its core.json stays: the next core puts its own in its place, and until

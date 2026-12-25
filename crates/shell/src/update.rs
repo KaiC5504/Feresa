@@ -12,6 +12,7 @@ use feresa_helper_protocol::{HelperFile, is_program, negotiate};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use crate::next_core::NextCore;
 use crate::window_files;
 
 pub const DESKTOP_EXE: &str = "feresa.exe";
@@ -140,6 +141,8 @@ pub struct Installed {
     pub running_protocol: Option<u32>,
     /// The running core's children live in the helper, from its `core.json`.
     pub running_core_helper: bool,
+    /// The running core can give its turn to one that waits, from its `core.json`.
+    pub running_core_gives_turns: bool,
     /// What the running helper speaks; see `running_helper`.
     pub running_helper_protocol: Option<[u32; 2]>,
     /// The installed core program's, from `--version`.
@@ -147,6 +150,8 @@ pub struct Installed {
     pub schema: Option<u32>,
     /// The program of the window that runs.
     pub window_program: Option<String>,
+    /// The build whose interface the window shows.
+    pub window: Option<String>,
     /// From the manifest of the build last swapped in.
     pub built_ms: Option<u64>,
 }
@@ -181,6 +186,11 @@ pub struct Ready {
     pub helper_changed: bool,
     /// Only the interface differs from the window that runs, which can take it in as it is.
     pub in_place: bool,
+    /// The next core warms up beside the running one and takes over in one step, so nobody
+    /// notices it.
+    pub no_gap: bool,
+    /// The window that runs is the staged one, interface and all.
+    pub same_window: bool,
     /// The device that sent it. Such a build puts itself in once nothing runs, a new core too.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sent_from: Option<String>,
@@ -238,13 +248,16 @@ pub fn compare(
         return Verdict::Nothing;
     }
     let with_core = !window_only(staged, installed, core_changed);
+    let seamless = with_core && hands_over(staged, installed);
     Verdict::Ready(Ready {
         app_version: staged.app_version.clone(),
         built_ms: staged.built_ms,
         with_core,
-        seamless: with_core && hands_over(staged, installed),
+        seamless,
         helper_changed,
         in_place: false,
+        no_gap: seamless && installed.running_core_gives_turns,
+        same_window: staged.window.is_some() && staged.window == installed.window,
         sent_from: staged.sent_from.clone(),
         manifest: Box::new(staged.clone()),
     })
@@ -712,11 +725,25 @@ pub fn running(pid: u32) -> Option<OwnedHandle> {
 }
 
 /// Waits for a stopping core to remove its `core.json`, so the new window starts a new core
-/// rather than finding the old one on its way out.
-pub fn wait_for_core_to_stop(data_dir: &Path, at_most: Duration) {
+/// rather than finding the old one on its way out. `next`: the core that takes over from it, which
+/// puts its own there.
+pub fn wait_for_core_to_stop(data_dir: &Path, next: Option<&mut NextCore>, at_most: Duration) {
+    #[derive(serde::Deserialize)]
+    struct Named {
+        pid: u32,
+    }
     let deadline = Instant::now() + at_most;
-    while data_dir.join("core.json").exists() && Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(50));
+    let mut next = next;
+    while let Ok(text) = fs::read(data_dir.join("core.json"))
+        && Instant::now() < deadline
+    {
+        if let Some(next) = &mut next
+            && (next.has_ended()
+                || serde_json::from_slice::<Named>(&text).is_ok_and(|it| it.pid == next.pid()))
+        {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(5));
     }
 }
 
@@ -749,10 +776,12 @@ mod tests {
         Installed {
             running_protocol: Some(protocol),
             running_core_helper: false,
+            running_core_gives_turns: false,
             running_helper_protocol: None,
             protocol: Some(protocol),
             schema: Some(9),
             window_program: None,
+            window: None,
             built_ms: Some(1_000),
         }
     }
@@ -996,6 +1025,35 @@ mod tests {
             let update = ready(compare(&staged, &installed, false, true, false));
             assert!(update.with_core && !update.seamless, "{installed:?}");
         }
+    }
+
+    #[test]
+    fn a_gap_is_left_out_only_when_the_running_core_hands_over_and_gives_turns() {
+        let staged = Manifest {
+            window: Some("shown".into()),
+            ..helper_build("c", [1, 1])
+        };
+        let gives_turns = Installed {
+            running_core_gives_turns: true,
+            window: Some("shown".into()),
+            ..helper_installed()
+        };
+        let update = ready(compare(&staged, &gives_turns, false, true, false));
+        assert!(update.no_gap && update.same_window);
+
+        let other_window = Installed {
+            window: Some("another".into()),
+            ..gives_turns.clone()
+        };
+        let update = ready(compare(&staged, &other_window, false, true, false));
+        assert!(update.no_gap && !update.same_window);
+
+        let runs_children = Installed {
+            running_core_helper: false,
+            ..gives_turns
+        };
+        assert!(!ready(compare(&staged, &runs_children, false, true, false)).no_gap);
+        assert!(!ready(compare(&staged, &helper_installed(), false, true, false)).no_gap);
     }
 
     #[test]
@@ -1377,6 +1435,8 @@ mod tests {
                 seamless: false,
                 helper_changed: true,
                 in_place: false,
+                no_gap: false,
+                same_window: false,
                 sent_from: None,
                 manifest: Box::new(manifest),
             };
