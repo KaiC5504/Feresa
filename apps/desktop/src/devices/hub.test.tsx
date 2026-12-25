@@ -47,7 +47,10 @@ async function turn(conn: FakeConnection, online: boolean) {
 
 beforeAll(stubLayout);
 beforeEach(() => localStorage.clear());
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
 
 describe("the sessions of another device", () => {
   it("are in the same project, each with the device it runs on", async () => {
@@ -73,6 +76,36 @@ describe("the sessions of another device", () => {
       expect.objectContaining({ thread_id: "laptop-tidy-chat" }),
     );
     expect(view.container.querySelector(".composer-where")?.textContent).toContain("Laptop");
+  });
+
+  it("leave the rings of the right panel to the device the window is on", async () => {
+    vi.stubGlobal("innerWidth", 1440);
+    const { load } = fixtures;
+    const laptop = createFakeAfar({ load: { ...load, cpu: 77, threads: 8, drives: [{ letter: "D", free: 5e9, total: 9e9, low: true }] } });
+    const { conn } = await withLaptop(laptop);
+    const readout = () => screen.getByRole("group", { name: "PC load" });
+    const values = () => [...readout().querySelectorAll(".load-value")].map((it) => it.textContent);
+    const drives = () => [...screen.getByRole("tooltip", { hidden: true }).children].slice(2).map((it) => it.firstChild!.textContent);
+    const show = async (title: string) => {
+      fireEvent.click(row(title)!);
+      await vi.waitFor(() => expect(document.querySelector(".composer-where")?.textContent).toContain("Laptop"));
+    };
+    expect(values()).toEqual(["14%", "41%", "535 GB"]);
+    expect(drives()).toEqual(["D: (this session)", "C: (temporary files)"]);
+
+    await show(TITLE);
+    expect(values()).toEqual(["14%", "41%", "535 GB"]);
+    expect(drives()).toEqual(["D: (this project)", "C: (temporary files)"]);
+    conn.emit("load.changed", { ...load, cpu: 21 });
+    laptop.emit("load.changed", { ...load, cpu: 78 });
+    await settle();
+    expect(values()[0]).toBe("21%");
+
+    // Of a project only the laptop has, no folder is here.
+    await show("Pack list");
+    await vi.waitFor(() => expect(drives()).toEqual(["C: (temporary files)"]));
+    expect(values()).toEqual(["21%", "41%", "277 GB"]);
+    expect(called(laptop, "load.watch")).toEqual([]);
   });
 
   it("stay greyed while it is off, and the chat can still be read", async () => {

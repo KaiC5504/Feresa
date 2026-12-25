@@ -86,7 +86,6 @@ const PASSED: (keyof Events)[] = [
   "programs.changed",
   "draft.changed",
   "skill.changed",
-  "load.changed",
 ];
 
 function read<T>(key: string): T | undefined {
