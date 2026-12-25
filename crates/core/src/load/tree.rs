@@ -414,8 +414,15 @@ pub(crate) mod tests {
 
     impl Drop for Agent {
         fn drop(&mut self) {
+            let agent = Process::open(self.child.id());
             // SAFETY: the job is open, with every right.
             unsafe { TerminateJobObject(self.job.as_raw_handle(), 1) };
+            // On a busy PC it may have started something before it was in the job.
+            if let (Some(agent), Ok(tree)) = (agent, Tree::read()) {
+                for left in tree.under(agent.key()) {
+                    let _ = left.terminate();
+                }
+            }
             let _ = self.child.wait();
         }
     }
