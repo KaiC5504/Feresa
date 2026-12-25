@@ -93,7 +93,7 @@ describe("items", () => {
     expect(link.getAttribute("target")).toBe("_blank");
     expect(link.getAttribute("rel")).toBe("noreferrer");
     expect(row.getByText("this").tagName).toBe("STRONG");
-    row.getByText("rust");
+    row.getByText("Rust");
     row.getByRole("button", { name: "Copy" });
     expect(container.querySelector(".code-block pre")?.textContent).toBe("fn main() {}");
   });
@@ -830,6 +830,45 @@ describe("markdown", () => {
     expect(writes).toEqual(["cargo test"]);
     expect(button.textContent).toBe("Copied");
     await vi.waitFor(() => expect(block.querySelector("code.hljs")).not.toBeNull());
+  });
+
+  it("a_block_names_its_language_and_marks_commands_also_inside_a_list", () => {
+    const head = (lang: string, inList: boolean) => {
+      const fence = ["```" + lang, "x", "```"].map((line) => (inList ? `  ${line}` : line)).join("\n");
+      const view = render(() => <Markdown text={inList ? `- Run:\n\n${fence}\n` : fence} />);
+      const block = view.container.querySelector<HTMLElement>(".code-block")!;
+      const got = [block.querySelector(".code-lang")!.textContent, block.dataset.shell !== undefined];
+      cleanup();
+      return got;
+    };
+    for (const inList of [false, true]) {
+      expect(head("powershell", inList)).toEqual(["PowerShell", true]);
+      expect(head("pwsh", inList)).toEqual(["PowerShell", true]);
+      expect(head("sh", inList)).toEqual(["Terminal", true]);
+      expect(head("ts", inList)).toEqual(["TypeScript", false]);
+      expect(head("rust", inList)).toEqual(["Rust", false]);
+      expect(head("brainfuck", inList)).toEqual(["brainfuck", false]);
+      expect(head("", inList)).toEqual(["", false]);
+    }
+  });
+
+  it("the_program_of_each_command_stands_out_and_the_text_stays_as_written", async () => {
+    const code = [
+      "# Clean <up>",
+      "python -m pip install git-filter-repo",
+      "git commit \\",
+      "  -m 'a # b' # said \"twice\"",
+      "npm test # the lot",
+      "$key = 'x'",
+      "",
+      "cd C:\\Temp",
+    ].join("\n");
+    const view = render(() => <Markdown text={"```bash\n" + code + "\n```"} />);
+    await vi.waitFor(() => expect(view.container.querySelector("code.hljs")).not.toBeNull());
+    const texts = (kind: string) => [...view.container.querySelectorAll(`.hljs-${kind}`)].map((e) => e.textContent);
+    expect(texts("keyword")).toEqual(["python", "git", "npm", "cd"]);
+    expect(texts("comment")).toEqual(["# Clean <up>", " # the lot"]);
+    expect(view.container.querySelector("pre")!.textContent).toBe(code);
   });
 
   it("copy_says_so_when_the_clipboard_is_missing_or_refuses", async () => {

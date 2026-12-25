@@ -6,6 +6,8 @@
   --composer: #262626;
   /* What lies over a web page: solid, and a step above the surface. */
   --pop: #242424;
+  /* Under commands and code in a reply, darker than the chat. */
+  --code-bg: #101010;
   --text: #eeeeee;
   --text-2: #b4b4b4;
   --text-3: #8e8e8e;

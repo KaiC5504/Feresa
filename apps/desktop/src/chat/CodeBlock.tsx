@@ -61,6 +61,44 @@ const aliases: Record<string, string> = {
   yml: "yaml",
 };
 
+/** Names that a capital first letter does not make. */
+const names: Record<string, string> = {
+  bat: "Command Prompt",
+  batch: "Command Prompt",
+  cmd: "Command Prompt",
+  console: "Terminal",
+  cpp: "C++",
+  csharp: "C#",
+  css: "CSS",
+  html: "HTML",
+  ini: "INI",
+  javascript: "JavaScript",
+  json: "JSON",
+  jsx: "JSX",
+  powershell: "PowerShell",
+  sh: "Terminal",
+  shell: "Terminal",
+  sql: "SQL",
+  svg: "SVG",
+  toml: "TOML",
+  tsx: "TSX",
+  typescript: "TypeScript",
+  xml: "XML",
+  yaml: "YAML",
+  zsh: "Zsh",
+};
+
+const shells = new Set(["bash", "bat", "batch", "cmd", "powershell"]);
+
+/** What the block's head says for a fence's `lang`, and whether it holds commands. */
+function named(lang: string | undefined) {
+  if (!lang) return { name: "", shell: false };
+  const given = lang.toLowerCase();
+  const usual = aliases[given] ?? given;
+  const name = names[given] ?? names[usual] ?? (usual in loaders ? usual[0]!.toUpperCase() + usual.slice(1) : lang);
+  return { name, shell: shells.has(usual) };
+}
+
 let core: Promise<HLJSApi> | undefined;
 const loaded = new Map<string, Promise<void>>();
 
@@ -78,6 +116,31 @@ export async function highlight(code: string, lang: string): Promise<string | un
   }
   await ready;
   return hljs.highlight(code, { language: name, ignoreIllegals: true }).value;
+}
+
+/**
+ * The program of each command stands out and comments step back. highlight.js marks the flags instead,
+ * and half of a name like `git-filter-repo`.
+ */
+function commands(code: string) {
+  let goesOn = false;
+  return code
+    .split("\n")
+    .map((line) => {
+      const [, indent, first, rest] = /^(\s*)(\S*)(.*)$/.exec(line)!;
+      const comment = first!.startsWith("#");
+      const program = !goesOn && /^[\w.~/\\:-]+$/.test(first!);
+      goesOn = !comment && /[\\`^]$/.test(line);
+      if (comment) return `${indent}<span class="hljs-comment">${escape(first! + rest)}</span>`;
+      const [, args, note] = /^(.*?)(\s#\s[^"']*)?$/.exec(rest!)!;
+      const start = program ? `<span class="hljs-keyword">${escape(first!)}</span>` : escape(first!);
+      return `${indent}${start}${escape(args!)}${note ? `<span class="hljs-comment">${escape(note)}</span>` : ""}`;
+    })
+    .join("\n");
+}
+
+async function coloured(code: string, lang: string) {
+  return named(lang).shell ? commands(code) : highlight(code, lang);
 }
 
 const timers = new WeakMap<HTMLButtonElement, ReturnType<typeof setTimeout>>();
@@ -110,9 +173,10 @@ function escape(text: string) {
  * sanitiser without its copy button; `finishCodeBlocks` adds that and the highlighting afterwards.
  */
 export function codeBlockHtml(code: string, lang: string | undefined, closed: boolean) {
-  const label = `<span class="code-lang">${lang ? escape(lang) : ""}</span>`;
+  const { name, shell } = named(lang);
+  const label = `<span class="code-lang">${escape(name)}</span>`;
   const highlightAs = lang && closed ? ` data-lang="${escape(lang)}"` : "";
-  return `<div class="code-block"${highlightAs}><div class="code-head">${label}</div><pre class="code-pre"><code>${escape(code)}</code></pre></div>`;
+  return `<div class="code-block"${highlightAs}${shell ? " data-shell" : ""}><div class="code-head">${label}</div><pre class="code-pre"><code>${escape(code)}</code></pre></div>`;
 }
 
 /** Gives each sanitised code block under `root` its copy button and, once loaded, its highlighting. */
@@ -131,7 +195,7 @@ export function finishCodeBlocks(root: HTMLElement) {
   for (const block of root.querySelectorAll<HTMLElement>(".code-block[data-lang]")) {
     const code = block.querySelector("pre > code");
     if (code === null) continue;
-    void highlight(code.textContent ?? "", block.dataset.lang!).then((out) => {
+    void coloured(code.textContent ?? "", block.dataset.lang!).then((out) => {
       if (out === undefined) return;
       code.innerHTML = out;
       code.classList.add("hljs");
@@ -151,7 +215,7 @@ export function CodeBlock(props: { code: string; lang?: string; closed: boolean 
       onCleanup(() => {
         current = false;
       });
-      void highlight(code, lang).then((out) => {
+      void coloured(code, lang).then((out) => {
         if (current && out !== undefined) setHtml(out);
       });
     }),
@@ -159,9 +223,9 @@ export function CodeBlock(props: { code: string; lang?: string; closed: boolean 
   onCleanup(() => clearTimeout(timers.get(button)));
 
   return (
-    <div class="code-block">
+    <div class="code-block" data-shell={named(props.lang).shell ? "" : undefined}>
       <div class="code-head">
-        <span class="code-lang">{props.lang ?? ""}</span>
+        <span class="code-lang">{named(props.lang).name}</span>
         <button ref={button} type="button" class="code-copy" onClick={() => void copyText(props.code, button)}>
           <span class="code-copy-label">Copy</span>
         </button>
