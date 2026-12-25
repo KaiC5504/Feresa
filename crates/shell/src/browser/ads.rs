@@ -72,6 +72,8 @@ struct Rules {
     engine: Engine,
     /// What is hidden on every site that has no exception for it.
     everywhere: Vec<String>,
+    /// What the lists say is hidden nowhere after all, which the engine does not take.
+    nowhere: HashSet<String>,
 }
 
 impl Rules {
@@ -80,23 +82,27 @@ impl Rules {
         // The engine gives these only for the names that a page has, which it would have to be asked
         // for again with every change of the page.
         let mut names = HashSet::new();
-        let mut not = HashSet::new();
+        let mut nowhere = HashSet::new();
         for text in texts {
             let text = for_feresa(&text);
             for line in text.lines() {
                 if let Some(selector) = line.strip_prefix("##") {
                     names.extend(names_in(selector).map(String::from));
                 } else if let Some(selector) = line.strip_prefix("#@#") {
-                    not.insert(selector.to_string());
+                    nowhere.insert(selector.to_string());
                 }
             }
             set.add_filter_list(text, ParseOptions::default());
         }
         let engine = Engine::new_with_filter_set(set);
-        let mut everywhere = engine.hidden_class_id_selectors(&names, &names, &not);
+        let mut everywhere = engine.hidden_class_id_selectors(&names, &names, &nowhere);
         everywhere.sort_unstable();
         everywhere.dedup();
-        Self { engine, everywhere }
+        Self {
+            engine,
+            everywhere,
+            nowhere,
+        }
     }
 
     fn block(&self, address: &str, from: &str, kind: &str) -> bool {
@@ -115,7 +121,9 @@ impl Rules {
                 let _ = writeln!(style, "{selector}{{display:none!important}}");
             }
         };
-        own.hide_selectors.iter().for_each(&mut hide);
+        let its = own.hide_selectors.iter();
+        its.filter(|selector| !self.nowhere.contains(*selector))
+            .for_each(&mut hide);
         if !is_frame && !own.generichide {
             let all = self.everywhere.iter();
             all.filter(|selector| !own.exceptions.contains(*selector))
@@ -136,7 +144,9 @@ fn names_in(selector: &str) -> impl Iterator<Item = &str> {
 }
 
 /// The lines of a list that are meant for a browser like this one. Those that put a script into the
-/// page are left out: Feresa runs nothing there that came from the network.
+/// page are left out: Feresa runs nothing there that came from the network. So are those that count on
+/// a harmless copy in place of what they block and overrule every exception for it: without the copy
+/// they break video players.
 fn for_feresa(text: &str) -> String {
     let mut kept = String::with_capacity(text.len());
     let mut within = Vec::new();
@@ -149,7 +159,11 @@ fn for_feresa(text: &str) -> String {
             }
         } else if line.starts_with("!#endif") {
             within.pop();
-        } else if within.iter().all(|holds| *holds) && !line.contains("#+js(") {
+        } else if within.iter().all(|holds| *holds)
+            && !line.contains("#+js(")
+            && !line.contains("redirect-rule=")
+            && !(line.contains("redirect=") && line.contains("important"))
+        {
             kept.push_str(line);
             kept.push('\n');
         }
@@ -180,7 +194,10 @@ fn site(address: &str) -> Option<String> {
         Host::Domain(name) => {
             let name = name.trim_end_matches('.');
             let last = name.rsplit_once('.')?.1;
-            let is_own = matches!(last, "localhost" | "local" | "lan" | "internal" | "arpa");
+            let is_own = matches!(
+                last,
+                "localhost" | "test" | "local" | "lan" | "internal" | "arpa"
+            );
             (!is_own).then(|| psl::domain_str(name).unwrap_or(name).into())
         }
         Host::Ipv4(ip) => {
@@ -287,7 +304,8 @@ impl Ads {
                 .is_some_and(|rules| rules.block(address, from, kind))
     }
 
-    /// The CSS that hides ads in a document. A frame gets only what is meant for its own site.
+    /// The CSS that hides ads in a document. A frame does without the long list of
+    /// class names and ids.
     pub fn style(&self, address: &str, page: &str) -> Option<String> {
         if self.is_on(page) != Some(true) {
             return None;
@@ -344,6 +362,7 @@ mod tests {
             "about:blank",
             "http://localhost:5173/",
             "http://a.localhost:5173/",
+            "http://shop.test/",
             "http://127.0.0.1:80/",
             "http://[::1]/",
             "http://192.168.1.5/",
@@ -382,17 +401,35 @@ mod tests {
 
     #[test]
     fn a_site_can_have_rules_and_exceptions_of_its_own() {
-        let list = "##.ad\n##.promo\n##.gone > b\n###top\n#@#.gone > b\nexample.com#@#.promo\nexample.com##.own\nother.example##.others";
+        let list = "##.ad\n##.promo\n##.gone > b\n##[title=\"ad\"]\n###top\n#@#.gone > b\n#@#[title=\"ad\"]\nexample.com#@#.promo\nexample.com##.own\nother.example##.others";
         let (_folder, ads) = ads(list);
         let style = ads.style(NEWS, NEWS).unwrap();
         let hides = |selector: &str| style.contains(&format!("{selector}{{display"));
         assert!(hides(".ad") && hides("#top") && hides(".own"), "{style}");
         assert!(
-            !hides(".promo") && !hides(".gone > b") && !hides(".others"),
+            !hides(".promo")
+                && !hides(".gone > b")
+                && !hides("[title")
+                && !hides("ad\"]")
+                && !hides(".others"),
             "{style}"
         );
         let in_frame = ads.style("https://other.example/", NEWS).unwrap();
         assert_eq!(in_frame, ".others{display:none!important}\n");
+    }
+
+    #[test]
+    fn a_rule_that_counts_on_a_copy_does_not_overrule_an_exception() {
+        let list = "||player.example/ads.js\n@@||player.example/ads.js$domain=example.com\n\
+                    ||player.example/ads.js$script,redirect=noop.js,domain=example.com,important\n\
+                    ||example.com/images/$image,redirect-rule=1x1.gif,important";
+        let (_folder, ads) = ads(list);
+        let player = "https://player.example/ads.js";
+        let other = "https://other.example/";
+        assert!(ads.blocks(player, other, other, "script"));
+        assert!(!ads.blocks(player, NEWS, NEWS, "script"));
+        let picture = "https://www.example.com/images/a.jpg";
+        assert!(!ads.blocks(picture, NEWS, NEWS, "image"));
     }
 
     #[test]

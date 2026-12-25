@@ -40,6 +40,9 @@ const DRESS = `(style) => {
 
 const isWeb = (address: string) => /^https?:/i.test(address);
 
+/** With its lists, once they are read: this program starts again when the update after it fails. */
+let read: AdBlock | undefined;
+
 /** Runs in the document of a frame, which may be gone by then. */
 function runIn(frame: WebFrameMain, script: string, given: unknown) {
   if (!frame.isDestroyed()) void frame.executeJavaScript(`(${script})(${JSON.stringify(given)}); 0`).catch(() => {});
@@ -56,18 +59,33 @@ export class Ads {
     folder: string,
     private readonly life: Life,
   ) {
-    this.rules = new rust.AdBlock(folder);
+    this.rules = read ?? new rust.AdBlock(folder);
+    this.isReady = read !== undefined;
   }
 
   start() {
-    this.ready = this.rules
-      .load()
-      .catch((error: Error) => console.error(`ads are not blocked: ${error.message}`))
-      .then(() => {
-        this.isReady = true;
-      });
+    if (!this.isReady) this.ready = this.reads();
     this.life.after(FIRST_FETCH_AFTER, () => void this.refresh());
     this.life.every(LOOKS_EVERY, () => void this.refresh());
+  }
+
+  private reads(): Promise<void> {
+    return new Promise((done) => {
+      const end = () => {
+        this.isReady = true;
+        done();
+      };
+      // A page's request that waits is to be answered also when an update ends this program first.
+      this.life.then(end);
+      // Not at once: a program that breaks off while it starts has no use for the lists.
+      this.life.after(0, () => {
+        void this.rules
+          .load()
+          .then(() => (read = this.rules))
+          .catch((error: Error) => console.error(`ads are not blocked: ${error.message}`))
+          .then(end);
+      });
+    });
   }
 
   private async refresh() {
