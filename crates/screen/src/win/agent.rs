@@ -124,7 +124,11 @@ fn listen(from: &mut impl Read, shared: &Shared, press: &Sender<ScreenAsk>) {
                 }
             }
             ScreenAsk::Shown { seq } => shared.way.lock().unwrap().shown(seq),
-            ScreenAsk::KeyFrame => shared.key_frame.store(true, Relaxed),
+            ScreenAsk::KeyFrame => {
+                // Those it skipped until then are never said to be shown.
+                *shared.way.lock().unwrap() = Way::default();
+                shared.key_frame.store(true, Relaxed);
+            }
             ScreenAsk::Clipboard { text } => shared.desk.put_text(text),
             pressed => {
                 let _ = press.send(pressed);
