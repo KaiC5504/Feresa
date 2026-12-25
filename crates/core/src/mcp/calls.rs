@@ -26,6 +26,7 @@ pub(crate) const COMES_BACK: Duration = Duration::from_secs(20);
 const MOST_CUT_OFF: u32 = 3;
 const LOOK_AGAIN: Duration = Duration::from_millis(200);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+const ANSWERS_WITHIN: Duration = Duration::from_secs(30);
 
 /// What the caller hears before the answer.
 pub(crate) enum Heard<'a> {
@@ -107,6 +108,43 @@ pub(crate) async fn call<M: AgentCall>(
 
 type Ws = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
+/// Several requests to the running core on one connection, in the protocol that core speaks.
+pub(crate) struct Asker {
+    ws: Ws,
+    asked: u64,
+}
+
+impl Asker {
+    pub(crate) async fn connect(data_dir: &Path) -> Result<Asker, String> {
+        let speaks = instance(data_dir)?.protocol_version;
+        let mut asker = Asker {
+            ws: connect(data_dir).await?,
+            asked: 0,
+        };
+        let hello = HelloParams {
+            protocol_version: speaks,
+            client: HELLO_CLIENT.into(),
+        };
+        let hello = serde_json::to_value(hello).map_err(|err| err.to_string())?;
+        asker.ask(Hello::NAME, hello).await?;
+        Ok(asker)
+    }
+
+    pub(crate) async fn ask(&mut self, method: &str, params: Value) -> Result<Value, String> {
+        self.asked += 1;
+        let request = ClientFrame::Request {
+            id: self.asked,
+            once: None,
+            method: method.into(),
+            params,
+        };
+        let mut deaf = |_: Heard<'_>| ();
+        let answer = tokio::time::timeout(ANSWERS_WITHIN, ask(&mut self.ws, &request, &mut deaf));
+        let answer = answer.await.map_err(|_| format!("no answer to {method}"))?;
+        answer.unwrap_or_else(|| Err(NOT_RUNNING.into()))
+    }
+}
+
 async fn try_once(
     data_dir: &Path,
     request: &ClientFrame,
@@ -141,11 +179,14 @@ async fn try_once(
     tried
 }
 
+fn instance(data_dir: &Path) -> Result<InstanceFile, String> {
+    let instance = std::fs::read(data_dir.join(INSTANCE_FILE)).map_err(|_| NOT_RUNNING)?;
+    serde_json::from_slice(&instance).map_err(|_| "Feresa's core.json cannot be read.".into())
+}
+
 /// Connects to the core that `core.json` names now.
 async fn connect(data_dir: &Path) -> Result<Ws, String> {
-    let instance = std::fs::read(data_dir.join(INSTANCE_FILE)).map_err(|_| NOT_RUNNING)?;
-    let instance: InstanceFile =
-        serde_json::from_slice(&instance).map_err(|_| "Feresa's core.json cannot be read.")?;
+    let instance = instance(data_dir)?;
     let mut request = format!("ws://127.0.0.1:{}/", instance.port)
         .into_client_request()
         .map_err(|err| err.to_string())?;

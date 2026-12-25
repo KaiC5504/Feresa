@@ -6,8 +6,7 @@
 // then, each time on a fresh scratch install started with FERESA_NO_FOCUS=1:
 //   1. a turn counting to 300 streams with its permission card open, and a terminal prints a
 //      number every 50 ms;
-//   2. a build whose core differs is staged and Update clicked: no dialog may appear, and a
-//      message sent in the old window right after the click must arrive exactly once;
+//   2. a build whose core differs is staged, and goes in by itself: no dialog may appear;
 //   3. the fake claude, the helper and the shell keep their pids while the core's changes; the
 //      chat reads exactly 1 to 300 with no "Starting Claude again"; Allow works after the swap;
 //      the background agent runs, then shows done; the terminal's numbers run on unbroken,
@@ -57,7 +56,6 @@ const MEMORY_LIMIT = 6 * 1024 * 1024;
 const FIRST_WORD_SENDS = 20;
 const FIRST_WORD_NOISE_MS = 5;
 const COUNT_TO = 300;
-const GAP_MESSAGE = "sent in the gap";
 const LOOP = "for ($i=0;;$i++){ $i; Start-Sleep -m 50 }";
 
 const option = (name) => (process.argv.includes(name) ? process.argv[process.argv.indexOf(name) + 1] : undefined);
@@ -187,7 +185,7 @@ function helperTree(layout) {
 }
 
 /** Starts a fresh install with a project, and returns the page, the core connection and the session. */
-async function setUp(built, { helper = true, update = false } = {}) {
+async function setUp(built, { helper = true } = {}) {
   const layout = scratchLayout("feresa-helper-e2e-");
   const project = join(layout.scratch, "project");
   mkdirSync(project, { recursive: true });
@@ -201,8 +199,6 @@ async function setUp(built, { helper = true, update = false } = {}) {
   const corePid = coreFile(layout).pid;
   layout.started.add(corePid);
   if (coreFile(layout).helper !== helper) fail(`core.json says helper: ${!helper}`);
-  // Staged now, so the shell's minute check has seen it by the time the turn runs.
-  if (update) stage(layout, { desktop: false, core: true });
   const core = await Core.open(layout);
   const { id: projectId } = await core.request("project.add", { path: project });
   return { layout, browser, page, core, corePid, projectId, window: app.pid };
@@ -255,7 +251,7 @@ async function numbersAfter(page, since, more = 5) {
 }
 
 /** Checks after an update or a crash. */
-async function checkCarriedOn(run, { kind, before, gapSent }) {
+async function checkCarriedOn(run, { kind, before }) {
   const { layout, page } = run;
   const { pid: newCore, core } = await reopen(layout, before.core);
   run.core = core;
@@ -279,14 +275,6 @@ async function checkCarriedOn(run, { kind, before, gapSent }) {
     fail(`the chat does not read exactly 1 to ${COUNT_TO}: ${numbers.length} numbers, ${numbers.slice(0, 5)}..${numbers.slice(-5)}`);
   }
   if ((await page.getByText("Starting Claude again", { exact: false }).count()) > 0) fail("the chat says Starting Claude again");
-  if (gapSent) {
-    const sent = await until("the message sent in the gap", 30_000, async () => {
-      const n = await page.locator(".user-text", { hasText: GAP_MESSAGE }).count();
-      return n > 0 ? n : undefined;
-    }).catch(() => 0);
-    if (sent !== 1) fail(`the message sent in the old window during the swap shows ${sent} times`);
-    log(`${kind}: the message sent in the old window during the swap arrived once`);
-  }
   log(`${kind}: the chat reads exactly 1 to ${COUNT_TO}, no "Starting Claude again"`);
 
   const counted = run.terminal.numbers();
@@ -324,10 +312,8 @@ async function keepEvidence(run, name) {
 
 /** Steps 1 to 3. */
 async function updateRun(built) {
-  const run = await setUp(built, { update: true });
+  const run = await setUp(built);
   try {
-    // The banner first: the turn must still run when Update is clicked.
-    await run.page.getByRole("status").getByRole("button", { name: "Update", exact: true }).waitFor({ timeout: 90_000 });
     await startWork(run);
     const before = { core: run.corePid, ...helperTree(run.layout) };
     if (before.claude.length !== 1 || before.shells.length !== 1) fail(`the helper runs ${JSON.stringify(before)}`);
@@ -336,16 +322,8 @@ async function updateRun(built) {
     before.counted = Math.max(...run.terminal.numbers());
     const lastBefore = await lastShown(old);
     await recordNumbers(old);
-    const clickedAt = await clickUpdate(old);
-    // What the owner may do in the old window before it goes: send.
-    const box = old.getByRole("textbox", { name: "Message" });
-    const gapSent = box
-      .fill(GAP_MESSAGE, { timeout: 2_000 })
-      .then(() => box.press("Enter", { timeout: 2_000 }))
-      .then(
-        () => true,
-        () => false,
-      );
+    const stagedAt = Date.now();
+    stage(run.layout, { desktop: false, core: true });
     // The old window shows its numbers until it goes, and a still picture of it stands there until
     // the new one shows.
     let oldGone;
@@ -367,15 +345,13 @@ async function updateRun(built) {
     await until("the old window to go", 60_000, async () => (alive(run.window) ? undefined : (oldGone = Date.now())), 20);
     if (dialog) fail("a seamless update showed a dialog");
     leave(run.browser);
-    ({ browser: run.browser, page: run.page } = await attach(run.layout, null, clickedAt));
+    ({ browser: run.browser, page: run.page } = await attach(run.layout, null, stagedAt));
     const began = await run.page.evaluate(() => performance.timeOrigin);
-    log(`update: after the click the old window went at ${oldGone - clickedAt} ms, the new page began at ${Math.round(began - clickedAt)} ms`);
+    log(`update: the old window went ${oldGone - stagedAt} ms after the build was staged, the new page began at ${Math.round(began - stagedAt)} ms`);
     const onScreen = oldTimes.filter((t) => t < oldGone);
     onScreen.push(await until("the next number", 30_000, async () => ((await lastShown(run.page)) > oldLast ? Date.now() : undefined), 50));
-    const gap = longestPause(onScreen, clickedAt);
+    const gap = longestPause(onScreen, stagedAt);
     log(`update: the numbers on screen stood still for at most ${gap} ms around the swap`);
-    const sent = await gapSent;
-    log(`update: no dialog${sent ? ", a message sent in the old window right after the click" : ""}`);
     // Looked for at once: it goes after 5 s in front, and the debugging connection counts as in front.
     const pill = run.page
       .getByRole("status")
@@ -385,7 +361,7 @@ async function updateRun(built) {
         () => true,
         () => false,
       );
-    await checkCarriedOn(run, { kind: "update", before, gapSent: sent });
+    await checkCarriedOn(run, { kind: "update", before });
     if (!(await pill)) fail('the new window did not say "Updated, nothing was stopped"');
     log('update: "Updated, nothing was stopped" showed');
     return gap;
@@ -419,7 +395,7 @@ async function crashRun(built) {
     log(`crash: killed core ${before.core} mid-stream`);
     const gap = longestPause(await numbersAfter(run.page, killedAt), killedAt);
     log(`crash: the numbers on screen stood still for at most ${gap} ms around the kill`);
-    await checkCarriedOn(run, { kind: "crash", before, gapSent: false });
+    await checkCarriedOn(run, { kind: "crash", before });
 
     // 5. A helper the staged core cannot speak to: today's restart, asked first.
     const box = run.page.getByRole("textbox", { name: "Message" });
@@ -543,7 +519,7 @@ try {
   const gaps = [];
   if (only === undefined || only === "update") for (let i = 0; i < gapRuns; i++) gaps.push(await updateRun(built));
   const crashGap = only === undefined || only === "crash" ? await crashRun(built) : undefined;
-  log(`gaps after a click: ${gaps.join(", ")} ms (median ${median(gaps)}); after a crash: ${crashGap} ms`);
+  log(`gaps in an update: ${gaps.join(", ")} ms (median ${median(gaps)}); after a crash: ${crashGap} ms`);
   const over = [...gaps, crashGap ?? 0].filter((gap) => gap > GAP_LIMIT_MS);
   if (over.length > 0) fail(`the numbers on screen stood still past ${GAP_LIMIT_MS} ms: ${over.join(", ")} ms`);
   if (only === undefined || only === "speed") await speedChecks(built);

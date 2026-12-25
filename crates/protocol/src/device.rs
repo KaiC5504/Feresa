@@ -161,6 +161,9 @@ pub struct AtWork {
     /// Batches of files on their way to or from another device, and files to or from an SSH host.
     #[serde(default)]
     pub files: u32,
+    /// Screens shown between this device and another.
+    #[serde(default)]
+    pub screens: u32,
     /// A newer version is being taken in, which a new core would cut off.
     #[serde(default)]
     pub arriving: bool,

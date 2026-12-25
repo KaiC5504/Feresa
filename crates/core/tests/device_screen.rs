@@ -101,7 +101,7 @@ fn key_of(device: &Device) -> Id {
 #[tokio::test]
 async fn a_window_sees_and_uses_the_screen_of_another_device() {
     let screen = Arc::new(PlayedScreen::default());
-    let (mut pc, _laptop) = two_with(screen.clone()).await;
+    let (mut pc, mut laptop) = two_with(screen.clone()).await;
     *screen.trusted.lock().unwrap() = Some(vec![key_of(&pc)]);
     let id = pc.paired_with().await.id;
     let mut window = pc.screen_of(&id, "").await;
@@ -109,6 +109,12 @@ async fn a_window_sees_and_uses_the_screen_of_another_device() {
     let said = window.hear().await;
     assert_eq!(said, Message::text(r#"{"ask":"key_frame"}"#));
     assert_eq!(window.hear().await, Message::binary(vec![SCREEN_PICTURE]));
+
+    // A new core at either device would cut it off.
+    for device in [&mut pc, &mut laptop] {
+        let work = device.client.call::<CoreAtWork>(Empty {}).await;
+        assert_eq!(work.unwrap().screens, 1);
+    }
 }
 
 #[tokio::test]

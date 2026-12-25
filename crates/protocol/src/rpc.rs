@@ -138,6 +138,14 @@ pub struct ImageInput {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 pub struct Empty {}
 
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, TS)]
+pub struct CoreHandoverParams {
+    /// The core that waits for its turn, by its process.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub next: Option<u32>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 pub struct HelloParams {
     pub protocol_version: u32,
@@ -1018,8 +1026,10 @@ methods! {
     ProgramStop = "programs.stop": ProgramStopParams => ProgramStopped;
     CoreShutdown = "core.shutdown": Empty => Empty;
     /// Answers, then saves every chat and terminal and exits, leaving the agents and shells
-    /// running in the helper for the next core. Requests after it answer `unavailable`.
-    CoreHandover = "core.handover": Empty => Empty;
+    /// running in the helper for the next core. Requests after it answer `unavailable`. With
+    /// `next` it waits for a moment in which nothing is being asked, and is a `conflict` when none
+    /// comes.
+    CoreHandover = "core.handover": CoreHandoverParams => Empty;
     /// What became of the agents and shells the last core left running. Answers once each was
     /// taken back, or as soon as one was not.
     CoreTakenBack = "core.taken_back": Empty => TakenBack;

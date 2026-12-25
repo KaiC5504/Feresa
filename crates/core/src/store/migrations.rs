@@ -281,10 +281,24 @@ pub const MIGRATIONS: &[&str] = &[
     ",
 ];
 
+/// The steps after this many only add, so a core that knows at least these can go on with the
+/// database as a later one left it: the one before an update does when the new one fails. The
+/// database says so itself, in its `application_id`, as that core cannot know the later steps.
+const ONLY_ADDED_SINCE: usize = 20;
+
+pub(crate) fn is_current(db: &Connection) -> rusqlite::Result<bool> {
+    let version: i64 = db.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+    Ok(version >= MIGRATIONS.len() as i64)
+}
+
 /// Brings the database up to the latest schema; returns how many migrations ran.
 pub(crate) fn migrate(db: &mut Connection) -> anyhow::Result<usize> {
     let version: i64 = db.query_row("PRAGMA user_version", [], |row| row.get(0))?;
     let current = usize::try_from(version).context("the schema version is negative")?;
+    let since: i64 = db.query_row("PRAGMA application_id", [], |row| row.get(0))?;
+    if current > MIGRATIONS.len() && (1..=MIGRATIONS.len() as i64).contains(&since) {
+        return Ok(0);
+    }
     anyhow::ensure!(
         current <= MIGRATIONS.len(),
         "the database was written by a newer Feresa (schema {current}; this build knows up to {})",
@@ -298,6 +312,9 @@ pub(crate) fn migrate(db: &mut Connection) -> anyhow::Result<usize> {
         tx.pragma_update(None, "user_version", next as i64)?;
         tx.commit()?;
     }
+    if since != ONLY_ADDED_SINCE as i64 {
+        db.pragma_update(None, "application_id", ONLY_ADDED_SINCE as i64)?;
+    }
     Ok(MIGRATIONS.len() - current)
 }
 
@@ -307,6 +324,42 @@ mod tests {
 
     use super::*;
     use crate::store::{Store, drafts, sessions, threads};
+
+    #[test]
+    fn a_migration_only_adds_so_the_core_before_can_go_on() {
+        for script in &MIGRATIONS[ONLY_ADDED_SINCE..] {
+            let script = script.to_uppercase();
+            for word in [
+                "DROP ",
+                "RENAME ",
+                "DELETE ",
+                "UPDATE ",
+                "UNIQUE INDEX",
+                "TRIGGER",
+            ] {
+                assert!(!script.contains(word), "{word} in {script}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_later_database_opens_only_when_it_says_what_came_after_was_added() {
+        let known = MIGRATIONS.len() as i64;
+        let mut db = Connection::open_in_memory().unwrap();
+        migrate(&mut db).unwrap();
+        db.pragma_update(None, "user_version", known + 1).unwrap();
+        assert_eq!(migrate(&mut db).unwrap(), 0);
+        let schema = |db: &Connection| -> i64 {
+            db.query_row("PRAGMA user_version", [], |row| row.get(0))
+                .unwrap()
+        };
+        assert_eq!(schema(&db), known + 1);
+        for since in [0, known + 1] {
+            db.pragma_update(None, "application_id", since).unwrap();
+            let refused = migrate(&mut db).unwrap_err().to_string();
+            assert!(refused.contains("newer Feresa"), "{refused}");
+        }
+    }
 
     #[tokio::test]
     async fn an_older_database_moves_up_with_every_session_here() {

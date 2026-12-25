@@ -21,6 +21,10 @@ commands: number,
  */
 files: number, 
 /**
+ * Screens shown between this device and another.
+ */
+screens: number, 
+/**
  * A newer version is being taken in, which a new core would cut off.
  */
 arriving: boolean, };

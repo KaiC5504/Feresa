@@ -173,9 +173,9 @@ export const runsFromInstall = (layout, file) =>
 
 /**
  * Stages the installed programs, each changed by bytes added at its end, which Windows ignores.
- * `helperProtocol` overrides the range the core's version line gives.
+ * `helperProtocol` overrides the range the core's version line gives, and `window` names the build of the window.
  */
-export function stage(layout, { desktop, core, helper = false, helperProtocol }) {
+export function stage(layout, { desktop, core, helper = false, helperProtocol, window }) {
   const { install, updateDir } = layout;
   mkdirSync(updateDir, { recursive: true });
   rmSync(join(updateDir, "manifest.json"), { force: true });
@@ -200,6 +200,7 @@ export function stage(layout, { desktop, core, helper = false, helperProtocol })
     desktop: stamp(join(updateDir, DESKTOP)),
     core: stamp(join(updateDir, CORE)),
   };
+  if (window !== undefined) manifest.window = window;
   if (helperInstalled(layout)) manifest.helper = stamp(join(updateDir, HELPER));
   if (helperProtocol !== undefined) manifest.helper_protocol = helperProtocol;
   else if (helperMin !== undefined) manifest.helper_protocol = [Number(helperMin), Number(helperMax)];

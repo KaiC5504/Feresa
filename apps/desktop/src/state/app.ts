@@ -344,6 +344,7 @@ export function holdSends(conn: Connection, device?: () => string): Connection {
   return {
     state: conn.state,
     on: (event, handler) => conn.on(event, handler),
+    changeOver: conn.changeOver,
     async request(method, params) {
       if (!SENDS.has(method)) return conn.request(method, params);
       const deadline = Date.now() + HOLD_MS;

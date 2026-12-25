@@ -18,6 +18,7 @@ use tokio::task::spawn_blocking;
 use tokio::time::timeout;
 use tokio_tungstenite::tungstenite::Message;
 
+use super::files::UnderWay;
 use super::{SILENCE, device_key, window};
 use crate::Core;
 use crate::moves::wire::{self, Answer, Opening, Reply};
@@ -102,6 +103,7 @@ pub(crate) async fn reach(
         None => (path, false),
     };
     let to = DeviceId(id.to_owned());
+    let _shown = UnderWay::count(&core.devices.screens);
     let done = async {
         if set_up {
             put_in(core, &to).await
@@ -247,6 +249,7 @@ async fn show(
 
 /// Lets a paired device at this one's screen, or puts the part for it in.
 pub(super) async fn serve(core: &Arc<Core>, mut stream: Stream, set_up: bool) {
+    let _shown = UnderWay::count(&core.devices.screens);
     let work = async {
         let refuse = |why: String| Reply::Answer(Answer::Refused(why));
         let Some(part) = core.config.screen.clone() else {

@@ -2343,6 +2343,7 @@ async fn instance_file_is_written_and_removed() {
             pid: std::process::id(),
             protocol_version: PROTOCOL_VERSION,
             helper: false,
+            went_back: false,
         }
     );
     assert_eq!(instance.token.len(), 64);
@@ -2471,7 +2472,10 @@ async fn a_send_after_handover_began_is_refused_not_lost() {
         })
         .await
         .unwrap();
-    client.call::<CoreHandover>(Empty {}).await.unwrap();
+    client
+        .call::<CoreHandover>(CoreHandoverParams::default())
+        .await
+        .unwrap();
     let refused = assert_code(
         client
             .call::<ThreadSend>(ThreadSendParams {
@@ -2509,16 +2513,17 @@ fn instance_of(dir: &Path) -> InstanceFile {
 async fn serve_helper(dir: &Path) -> tokio::task::JoinHandle<()> {
     use feresa_helper::server::{RestartRule, ServerConfig, Trust, serve};
     let cfg = ServerConfig {
-        data_dir: dir.to_path_buf(),
-        core_exe: dir.join("no core here").join("feresa-core.exe"),
         dev: true,
-        trust: Trust::ThisProcess,
-        limits: feresa_helper::engine::Limits::default(),
         restart: RestartRule {
             max: 0,
             ..RestartRule::default()
         },
         no_core_exit: Duration::from_secs(600),
+        ..ServerConfig::new(
+            dir.to_path_buf(),
+            dir.join("no core here").join("feresa-core.exe"),
+            Trust::ThisProcess,
+        )
     };
     let server = tokio::spawn(async move {
         serve(cfg).await.unwrap();

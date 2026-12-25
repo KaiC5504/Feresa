@@ -9,7 +9,6 @@ use feresa_agents::host::{
     Child, ChildKey, HelperOptions, LocalHost, Mode, ProcessHost, Record, RecordBody, SpawnSpec,
     WriteError, connect_or_start, tape_path,
 };
-use feresa_helper::engine::Limits;
 use feresa_helper::server::{RestartRule, ServerConfig, Trust, serve};
 use feresa_helper_protocol::{HelperFile, read_tape};
 use tempfile::TempDir;
@@ -46,16 +45,17 @@ impl Fixture {
             Kind::Helper => {
                 let data_dir = dir.path().join("data");
                 let cfg = ServerConfig {
-                    data_dir: data_dir.clone(),
-                    core_exe: dir.path().join("no core here").join("feresa-core.exe"),
                     dev: true,
-                    trust: Trust::ThisProcess,
-                    limits: Limits::default(),
                     restart: RestartRule {
                         max: 0,
                         ..RestartRule::default()
                     },
                     no_core_exit: Duration::from_secs(600),
+                    ..ServerConfig::new(
+                        data_dir.clone(),
+                        dir.path().join("no core here").join("feresa-core.exe"),
+                        Trust::ThisProcess,
+                    )
                 };
                 let server = tokio::spawn(async move {
                     serve(cfg).await.unwrap();

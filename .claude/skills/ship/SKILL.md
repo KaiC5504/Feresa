@@ -62,7 +62,7 @@ If the main checkout has local changes or cannot fast-forward, stop and tell the
 Right after the push, say what was pushed and that CI is still running. A PR still has to be merged and staged (§3.5, §4) when its CI passes: do that then, and add one line. Say which kind of update it is, from what changed since the last staged build (`git diff --name-only <old>..<new>`):
 
 - only `apps/desktop` (window): **window only**, goes in by itself at a quiet moment;
-- `crates/` or `Cargo.lock`: **core handed over**, waits for the owner's Update click, nothing stops (a changed helper program is swapped in and used from the next time a helper starts);
+- `crates/` or `Cargo.lock`: **core handed over**, goes in by itself, nothing stops; the Update button shows only when the new core cannot take over beside the running one, or speaks another `PROTOCOL_VERSION`. A changed helper takes the agents and shells over while they run;
 - `PROTOCOL` in `crates/helper-protocol/src/lib.rs` raised past what the running helper speaks: **core restarted**, waits for the owner's Update click, which lists what would stop.
 
 Once merged, remove the worktree and branch if the work is finished, stopping only processes you started.

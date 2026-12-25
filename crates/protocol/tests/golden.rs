@@ -299,7 +299,10 @@ fn core_shutdown() {
 
 #[test]
 fn core_handover() {
-    let (Empty {}, Empty {}) = method::<CoreHandover>("method_core_handover.json");
+    let (params, Empty {}) = method::<CoreHandover>("method_core_handover.json");
+    assert_eq!(params.next, Some(4242));
+    let older: CoreHandoverParams = serde_json::from_str("{}").unwrap();
+    assert_eq!(older.next, None);
 }
 
 #[test]

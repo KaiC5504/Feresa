@@ -80,7 +80,7 @@ pub fn snapshot_file(db_path: &Path, dir: &Path) -> anyhow::Result<PathBuf> {
     snapshot(&db, dir)
 }
 
-fn copy_into(db: &Connection, temp: &Path) -> anyhow::Result<()> {
+pub(crate) fn copy_into(db: &Connection, temp: &Path) -> anyhow::Result<()> {
     let mut copy =
         Connection::open(temp).with_context(|| format!("creating {}", temp.display()))?;
     // The whole file is synced once at the end instead.

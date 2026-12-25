@@ -9,7 +9,6 @@ use std::process::Command;
 use std::task::Poll;
 use std::time::{Duration, Instant};
 
-use feresa_helper::engine::Limits;
 use feresa_helper::server::{RestartRule, ServerConfig, Trust, serve};
 use feresa_helper_protocol::{
     FromHelper, Hello, HelperFile, MAGIC, Mode, PROTOCOL, Record, RecordBody, Spawn, ToHelper,
@@ -39,16 +38,16 @@ fn scratch() -> TempDir {
 
 fn config(data_dir: &Path) -> ServerConfig {
     ServerConfig {
-        data_dir: data_dir.to_path_buf(),
-        core_exe: data_dir.join("no core here").join("feresa-core.exe"),
-        dev: false,
-        trust: Trust::ThisProcess,
-        limits: Limits::default(),
         restart: RestartRule {
             max: 0,
             ..RestartRule::default()
         },
         no_core_exit: Duration::from_secs(600),
+        ..ServerConfig::new(
+            data_dir.to_path_buf(),
+            data_dir.join("no core here").join("feresa-core.exe"),
+            Trust::ThisProcess,
+        )
     }
 }
 

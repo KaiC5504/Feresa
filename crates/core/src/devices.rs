@@ -9,6 +9,7 @@ use std::fmt;
 use std::fs::{self, File};
 use std::io::{self, ErrorKind, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 
@@ -70,6 +71,8 @@ pub struct Devices {
     opening: tokio::sync::Mutex<()>,
     serving: Arc<Semaphore>,
     pub(crate) files: files::Files,
+    /// Screens that are shown here, or on another device, through this core.
+    screens: AtomicU32,
     /// What a window of another device asks through.
     router: OnceLock<Arc<Router>>,
 }
@@ -199,6 +202,7 @@ impl Devices {
             opening: tokio::sync::Mutex::default(),
             serving: Arc::new(Semaphore::new(SERVED)),
             files: files::Files::default(),
+            screens: AtomicU32::new(0),
             router: OnceLock::new(),
         }
     }
@@ -359,6 +363,10 @@ impl Devices {
     /// A stream for one command that the device is to run.
     pub(crate) async fn open_run(&self, to: &DeviceId, run: Run) -> io::Result<Stream> {
         self.open(to, &Opening::Run(run)).await
+    }
+
+    pub(crate) fn screens_shown(&self) -> u32 {
+        self.screens.load(Ordering::SeqCst)
     }
 
     /// What the owner calls the device.

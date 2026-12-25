@@ -10,11 +10,11 @@
 //      window kept the page's storage and the tabs, whose pages load when they are looked at, and
 //      said "Updated, nothing was stopped", the core kept running, the helper's file was swapped,
 //      and the pages go with their session;
-//   2. stages a build whose core differs too, clicks Update, confirms "Update and restart", and
-//      checks the data was backed up, both were replaced and the new window reached the new core;
+//   2. stages a build whose core differs too, which goes in by itself as well (without a helper: clicks Update and
+//      confirms "Update and restart"), and checks the data was backed up, both were replaced and the new window reached
+//      the new core;
 //   3. quits, stages a build whose window differs and starts Feresa: it puts itself in, unasked;
-//   4. quits, stages a build whose core differs too and starts Feresa: it is offered as one that
-//      stops nothing, and hands over once Update is clicked.
+//   4. quits, stages a build whose core differs too and starts Feresa: that one goes in by itself too.
 // It only ever stops processes it started, by pid.
 
 import { existsSync, mkdirSync, readdirSync } from "node:fs";
@@ -55,10 +55,14 @@ const log = (line) => console.log(`[update-e2e] ${line}`);
 
 /** The helper before the update, which keeps running from its renamed file. */
 let firstHelper;
+/** The core before a hand-over stays for a while, in case the next one fails. */
+let spare;
 
 /** A helper an update left running from its old file keeps that file until it exits. */
 const leftoverGone = (file) =>
-  !existsSync(join(install, file)) || (file === "feresa-helper.old.exe" && firstHelper !== undefined && running(firstHelper));
+  !existsSync(join(install, file)) ||
+  (file === "feresa-helper.old.exe" && firstHelper !== undefined && running(firstHelper)) ||
+  (file === "feresa-core.old.exe" && spare !== undefined && running(spare));
 
 /** Shows in the list of every window after the first one, which starts with nothing. */
 const PROJECT = "Harbor";
@@ -195,7 +199,7 @@ try {
 
   // 2. The window and the core.
   stage(layout, { desktop: true, core: true });
-  await clickUpdate(page);
+  if (firstHelper === undefined) await clickUpdate(page);
   // Beside a helper the core hands over without asking; without one the dialog asks first.
   const dialog = page.getByRole("dialog", { name: "Update and restart Feresa?" });
   let asked = false;
@@ -211,7 +215,8 @@ try {
     await dialog.getByRole("button", { name: "Update and restart" }).click();
   }
   await until("the old window to exit", 30_000, async () => !running(second.pid));
-  await until("the old core to exit", 30_000, async () => !running(firstCore));
+  if (asked) await until("the old core to exit", 30_000, async () => !running(firstCore));
+  else spare = firstCore;
   const snapshots = existsSync(backupDir) ? readdirSync(backupDir).filter((f) => /^feresa-\d{8}-\d{6}Z\.db$/.test(f)) : [];
   if (snapshots.length === 0) throw new Error("the core update made no backup of the data");
   leave(browser);
@@ -238,15 +243,9 @@ try {
 
     // 4. The core too, staged before the start.
     const both = await startWithStaged(fourth, { desktop: true, core: true });
-    ({ browser, page } = await attach(layout, PROJECT));
-    const [before, helper] = [coreFile(layout).pid, helperFile(layout).pid];
+    const [before, helper] = await until("the core and its helper", 20_000, async () => [coreFile(layout).pid, helperFile(layout).pid], 50);
     started.add(before);
     started.add(helper);
-    await page.getByRole("status").getByRole("button", { name: "Update", exact: true }).waitFor({ timeout: 20_000 });
-    if ((await page.getByText("Running chats restart and pick up again.").count()) > 0) {
-      throw new Error("an update staged before the start was offered as a restart");
-    }
-    await clickUpdate(page);
     const fifth = await nextWindow(both.pid);
     started.add(coreFile(layout).pid);
     if (coreFile(layout).pid === before) throw new Error("the core was not replaced");

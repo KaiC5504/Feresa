@@ -2,6 +2,7 @@ use std::fs::{self, OpenOptions};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use anyhow::Context;
 use feresa_agents::host::{HelperOptions, ProcessHost};
@@ -11,16 +12,17 @@ use feresa_core::claude_update::Releases;
 use feresa_core::devices::SystemScreen;
 use feresa_core::issue_writer::ClaudeIssueWriter;
 use feresa_core::load::SystemLoad;
+use feresa_core::next::{Next, Turn};
 use feresa_core::skills::{ClaudeSkillReviewer, SystemSkillLock};
 use feresa_core::titles::ClaudeTitler;
 use feresa_core::{
-    CoreConfig, DB_FILE, PhoneNet, StartError, Stop, backup, base_router, load, lock_data_dir, mcp,
-    open_host, paths, runs, start,
+    CoreConfig, DB_FILE, InstanceLock, PhoneNet, RunningCore, StartError, Stop, backup,
+    base_router, load, lock_data_dir, mcp, open_host, paths, runs, start,
 };
 use feresa_link::net::{Bind, IrohLinks};
 use feresa_protocol::{AgentKind, PROTOCOL_VERSION, ThreadId};
 
-const USAGE: &str = "usage: feresa-core [--dev] [--data-dir <path>] [--backup] [--version]
+const USAGE: &str = "usage: feresa-core [--dev] [--data-dir <path>] [--next] [--backup] [--version]
        feresa-core mcp --data-dir <path> --thread <id>
        feresa-core on <device> [--data-dir <path>] -- <command>
        feresa-core screen-remove";
@@ -48,6 +50,8 @@ enum Run {
 
 struct Args {
     dev: bool,
+    /// Waits beside the running core for its turn.
+    next: bool,
     data_dir: Option<PathBuf>,
     backup: bool,
     version: bool,
@@ -110,6 +114,7 @@ fn parse_args() -> Result<Run, String> {
     }
     let mut args = Args {
         dev: cfg!(debug_assertions),
+        next: false,
         data_dir: None,
         backup: false,
         version: false,
@@ -117,6 +122,7 @@ fn parse_args() -> Result<Run, String> {
     while let Some(arg) = given.next() {
         match arg.to_str() {
             Some("--dev") => args.dev = true,
+            Some("--next") => args.next = true,
             Some("--backup") => args.backup = true,
             Some("--version") => args.version = true,
             Some("--data-dir") => {
@@ -169,6 +175,7 @@ async fn run(args: Args) -> ExitCode {
     load::run_at_full_speed();
     let data_dir = args
         .data_dir
+        .clone()
         .unwrap_or_else(|| paths::default_data_dir(args.dev));
     // Tests and scripts point this into their own scratch folder.
     let backup_dir = std::env::var_os("FERESA_BACKUP_DIR")
@@ -182,13 +189,107 @@ async fn run(args: Args) -> ExitCode {
         return ExitCode::FAILURE;
     }
 
-    let lock = match lock_data_dir(&data_dir) {
-        Ok(lock) => lock,
-        Err(err) => return not_started(err),
+    let fault = fault();
+    let mut begins = if args.next {
+        if fault.as_deref() == Some("silent") {
+            std::future::pending::<()>().await;
+        }
+        let next = match Next::get_ready(&data_dir, fault.as_deref() == Some("differs")).await {
+            Ok(next) => next,
+            Err(err) => return not_started(err.into()),
+        };
+        // Looked up beside the running core, so the switch does not wait for it.
+        let install = find_install().await;
+        if let Err(err) = next.announce() {
+            return not_started(err.into());
+        }
+        match next.turn().await {
+            Some(turn) => Begins {
+                turn: Some(turn),
+                install,
+                ..Begins::default()
+            },
+            None => return ExitCode::SUCCESS,
+        }
+    } else {
+        match lock_data_dir(&data_dir) {
+            Ok(lock) => Begins {
+                lock: Some(lock),
+                ..Begins::default()
+            },
+            Err(err) => return not_started(err),
+        }
     };
-    let mut config = CoreConfig::new(data_dir.clone(), args.dev);
-    config.backup_dir = Some(backup_dir);
-    config.lock = Some(lock);
+    if args.next && fault.as_deref() == Some("crash") {
+        std::thread::spawn(|| {
+            std::thread::sleep(Duration::from_millis(400));
+            std::process::abort();
+        });
+    }
+    loop {
+        let install = begins.install.clone();
+        let running = match begin(&args, &data_dir, &backup_dir, begins).await {
+            Ok(running) => running,
+            Err(err) => return not_started(err),
+        };
+        let how = tokio::select! {
+            result = tokio::signal::ctrl_c() => {
+                if let Err(err) = result {
+                    tracing::error!("cannot wait for Ctrl+C, stopping now: {err}");
+                }
+                Stop::Interrupted
+            }
+            () = running.shutdown_requested() => {
+                tracing::info!("a client asked the core to stop");
+                Stop::Quit
+            }
+            () = running.handover_requested() => {
+                tracing::info!("a client asked the core to hand over");
+                Stop::Handover
+            }
+        };
+        let Some(spare) = running.stop(how).await else {
+            return ExitCode::SUCCESS;
+        };
+        let Some(lock) = spare.wait().await else {
+            return ExitCode::SUCCESS;
+        };
+        begins = Begins {
+            lock: Some(lock),
+            install,
+            went_back: true,
+            ..Begins::default()
+        };
+    }
+}
+
+/// How a core comes to run here: as the first, as the next one of an update, or again.
+#[derive(Default)]
+struct Begins {
+    lock: Option<InstanceLock>,
+    turn: Option<Turn>,
+    install: Option<Install>,
+    went_back: bool,
+}
+
+/// Debug builds play a next core that fails: `silent`, `differs` or `crash`.
+fn fault() -> Option<String> {
+    cfg!(debug_assertions)
+        .then(|| std::env::var("FERESA_NEXT_FAULT").ok())
+        .flatten()
+}
+
+async fn begin(
+    args: &Args,
+    data_dir: &Path,
+    backup_dir: &Path,
+    begins: Begins,
+) -> Result<RunningCore, StartError> {
+    let mut config = CoreConfig::new(data_dir.to_owned(), args.dev);
+    config.backup_dir = Some(backup_dir.to_owned());
+    config.lock = begins.lock;
+    config.turn = begins.turn;
+    config.went_back = begins.went_back;
     config.claude_home = Arc::new(SystemClaudeHome {
         exe: stand_in_claude(),
     });
@@ -215,18 +316,14 @@ async fn run(args: Args) -> ExitCode {
     config.install_dir = std::env::current_exe()
         .ok()
         .and_then(|exe| Some(exe.parent()?.to_owned()));
-    let opened = match open_host(HelperOptions {
-        data_dir: data_dir.clone(),
+    let opened = open_host(HelperOptions {
+        data_dir: data_dir.to_owned(),
         helper_exe: helper_exe(),
         dev: args.dev,
         tapes: config.tapes_dir(),
         trust_this_process: false,
     })
-    .await
-    {
-        Ok(opened) => opened,
-        Err(err) => return not_started(err),
-    };
+    .await?;
     let host = opened.host;
     config.host = Some(host.clone());
     config.ended_a_helper = opened.ended_a_helper;
@@ -235,7 +332,11 @@ async fn run(args: Args) -> ExitCode {
     config
         .drivers
         .find_with(move |kind| Box::pin(find_driver(kind, finder_host.clone())));
-    if let Some(install) = find_install().await {
+    let install = match begins.install {
+        Some(install) => Some(install),
+        None => find_install().await,
+    };
+    if let Some(install) = install {
         config.drivers.register(Arc::new(ClaudeDriver {
             install: install.clone(),
             host,
@@ -246,34 +347,13 @@ async fn run(args: Args) -> ExitCode {
         config.skill_reviewer = Arc::new(ClaudeSkillReviewer {
             install: install.clone(),
         });
-        match make_scratch(&data_dir) {
+        match make_scratch(data_dir) {
             Ok(cwd) => config.titler = Arc::new(ClaudeTitler { install, cwd }),
             Err(err) => tracing::warn!("chats keep their cut titles: {err:#}"),
         }
     }
 
-    let running = match start(config, base_router()).await {
-        Ok(running) => running,
-        Err(err) => return not_started(err),
-    };
-    let how = tokio::select! {
-        result = tokio::signal::ctrl_c() => {
-            if let Err(err) = result {
-                tracing::error!("cannot wait for Ctrl+C, stopping now: {err}");
-            }
-            Stop::Interrupted
-        }
-        () = running.shutdown_requested() => {
-            tracing::info!("a client asked the core to stop");
-            Stop::Quit
-        }
-        () = running.handover_requested() => {
-            tracing::info!("a client asked the core to hand over");
-            Stop::Handover
-        }
-    };
-    running.stop(how).await;
-    ExitCode::SUCCESS
+    start(config, base_router()).await
 }
 
 /// `FERESA_PHONE_NET=local` keeps a debug build's phone link on this PC, and `off` closes it.

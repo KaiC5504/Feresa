@@ -8,6 +8,7 @@ use std::sync::{Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use feresa_helper_protocol::is_program;
 use serde::{Deserialize, Serialize};
 
 use crate::places::DEV;
@@ -17,6 +18,8 @@ const INSTANCE_FILE: &str = "core.json";
 const START_WAIT: Duration = Duration::from_secs(10);
 const POLL: Duration = Duration::from_millis(25);
 const CONNECT_WAIT: Duration = Duration::from_millis(250);
+/// How long the core an update replaced may take to be gone, or to go on in place of the new one.
+const CHANGE_OVER_WAIT: Duration = Duration::from_secs(4);
 
 const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
 const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
@@ -142,6 +145,9 @@ struct InstanceFile {
     port: u16,
     token: String,
     pid: u32,
+    /// The core an update brought failed, and this is the one from before it.
+    #[serde(default)]
+    went_back: bool,
 }
 
 fn ensure_core_within(
@@ -151,12 +157,15 @@ fn ensure_core_within(
     wait: Duration,
 ) -> Result<Endpoint, NoCore> {
     let instance = data_dir.join(INSTANCE_FILE);
+    if let Some(endpoint) = from_before_an_update(&instance, core_exe) {
+        return Ok(endpoint);
+    }
     // The core removes its file only on a clean stop, so after a reboot or a kill it is stale.
     let mut stale = fs::read(&instance).ok();
     if let Some(endpoint) = stale.as_deref().and_then(|text| answering(text, core_exe)) {
         return Ok(endpoint);
     }
-    let mut core = start(data_dir, core_exe, dev).map_err(|message| NoCore {
+    let mut core = start(data_dir, core_exe, dev, false).map_err(|message| NoCore {
         message,
         stopped: true,
     })?;
@@ -208,9 +217,24 @@ fn answering(text: &[u8], core_exe: &Path) -> Option<Endpoint> {
     let file: InstanceFile = serde_json::from_slice(text).ok()?;
     // Before the port: a dead port costs the whole connect wait, and after a reboot something
     // else may hold it.
-    if !runs_the_core(file.pid, core_exe) {
-        return None;
+    match runs(file.pid, core_exe)? {
+        Runs::Installed => reach(file),
+        Runs::Replaced if file.went_back => went_back(file, core_exe),
+        Runs::Replaced => None,
     }
+}
+
+/// The core that failed goes, as its program would be started next time.
+fn went_back(file: InstanceFile, core_exe: &Path) -> Option<Endpoint> {
+    let mut endpoint = reach(file)?;
+    if let Some(Err(err)) = core_exe.parent().map(update::put_back_core) {
+        eprintln!("{err}");
+    }
+    endpoint.rolled_back = true;
+    Some(endpoint)
+}
+
+fn reach(file: InstanceFile) -> Option<Endpoint> {
     TcpStream::connect_timeout(
         &SocketAddr::from((Ipv4Addr::LOCALHOST, file.port)),
         CONNECT_WAIT,
@@ -223,13 +247,45 @@ fn answering(text: &[u8], core_exe: &Path) -> Option<Endpoint> {
     })
 }
 
-/// The process is alive and runs a program named like `core_exe`, so a reused pid does not pass.
-fn runs_the_core(pid: u32, core_exe: &Path) -> bool {
-    match (image_of(pid), core_exe.file_name()) {
-        (Some(image), Some(expected)) => image
-            .file_name()
-            .is_some_and(|running| running.eq_ignore_ascii_case(expected)),
-        _ => false,
+/// While `core.json` names a core whose program an update has replaced, another one is about to
+/// take over, or has failed to. Starting one then would only get in the way. One that is still
+/// there after that never heard of the update.
+fn from_before_an_update(instance: &Path, core_exe: &Path) -> Option<Endpoint> {
+    let deadline = Instant::now() + CHANGE_OVER_WAIT;
+    loop {
+        let text = fs::read(instance).ok()?;
+        let file: InstanceFile = serde_json::from_slice(&text).ok()?;
+        if !matches!(runs(file.pid, core_exe)?, Runs::Replaced) {
+            return None;
+        }
+        if file.went_back {
+            return went_back(file, core_exe);
+        }
+        if Instant::now() >= deadline {
+            return reach(file);
+        }
+        thread::sleep(POLL);
+    }
+}
+
+enum Runs {
+    Installed,
+    /// A copy that an update set aside while it ran.
+    Replaced,
+}
+
+/// Whether the process is alive and runs a program named like `core_exe`, so a reused pid does
+/// not pass.
+fn runs(pid: u32, core_exe: &Path) -> Option<Runs> {
+    let image = image_of(pid)?;
+    let (running, expected) = (
+        image.file_name()?.to_str()?,
+        core_exe.file_name()?.to_str()?,
+    );
+    if running.eq_ignore_ascii_case(expected) {
+        Some(Runs::Installed)
+    } else {
+        is_program(running, expected).then_some(Runs::Replaced)
     }
 }
 
@@ -271,8 +327,14 @@ pub fn image_of(pid: u32) -> Option<PathBuf> {
     Some(PathBuf::from(OsString::from_wide(&name[..len as usize])))
 }
 
-/// The core gets its own hidden console and leaves the app's job, so closing the app leaves it running.
-fn start(data_dir: &Path, core_exe: &Path, dev: bool) -> Result<Child, String> {
+/// The core gets its own hidden console and leaves the app's job, so closing the app leaves it
+/// running. As the `next` one it waits beside the running core for its turn.
+pub(crate) fn start(
+    data_dir: &Path,
+    core_exe: &Path,
+    dev: bool,
+    next: bool,
+) -> Result<Child, String> {
     let mut command = Command::new(core_exe);
     command
         .arg("--data-dir")
@@ -282,6 +344,9 @@ fn start(data_dir: &Path, core_exe: &Path, dev: bool) -> Result<Child, String> {
         .stderr(Stdio::null());
     if dev {
         command.arg("--dev");
+    }
+    if next {
+        command.arg("--next");
     }
     let flags = CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP;
     let spawned = match command
@@ -518,6 +583,60 @@ mod tests {
             2,
         );
         assert!(finish(data.path(), started).rolled_back);
+    }
+
+    /// The core from before an update, running from where the update set its program aside.
+    fn spare(install: &Path, data: &Path) -> Child {
+        fs::write(data.join("stand-in.mode"), "serve").unwrap();
+        let core = Command::new(install.join("feresa-core.old.exe"))
+            .arg("--data-dir")
+            .arg(data)
+            .spawn()
+            .unwrap();
+        feresa_testing::until_blocking("the spare to serve", || data.join("core.json").is_file());
+        core
+    }
+
+    #[test]
+    fn the_core_before_that_went_on_is_used_and_put_back() {
+        let install = swapped_install();
+        let data = tempfile::tempdir().unwrap();
+        let mut spare = spare(install.path(), data.path());
+        let core_exe = install.path().join("feresa-core.exe");
+        let written = fs::read_to_string(data.path().join("core.json")).unwrap();
+        fs::write(
+            data.path().join("core.json"),
+            written.replace('}', r#","went_back":true}"#),
+        )
+        .unwrap();
+
+        // Starting another one fails the test: it would exit at once.
+        fs::write(data.path().join("stand-in.mode"), "exit 7").unwrap();
+        let endpoint = ensure_core(data.path(), &core_exe, false);
+        let again = ensure_core(data.path(), &core_exe, false);
+        spare.kill().unwrap();
+        spare.wait().unwrap();
+        assert!(endpoint.unwrap_or_else(|err| panic!("{err}")).rolled_back);
+        assert_eq!(fs::read(&core_exe).unwrap(), fs::read(stand_in()).unwrap());
+        // Its program has its own name again, so nothing more went back.
+        assert!(!again.unwrap_or_else(|err| panic!("{err}")).rolled_back);
+    }
+
+    #[test]
+    fn a_core_whose_program_was_replaced_is_given_time_to_hand_over() {
+        let install = swapped_install();
+        let data = tempfile::tempdir().unwrap();
+        let mut spare = spare(install.path(), data.path());
+        let core_exe = install.path().join("feresa-core.exe");
+        let asked = Instant::now();
+        let endpoint = ensure_core(data.path(), &core_exe, false);
+        let waited = asked.elapsed();
+        spare.kill().unwrap();
+        spare.wait().unwrap();
+        // It never went, so it is still the core.
+        assert!(!endpoint.unwrap_or_else(|err| panic!("{err}")).rolled_back);
+        assert!(waited >= CHANGE_OVER_WAIT);
+        assert_ne!(fs::read(&core_exe).unwrap(), fs::read(stand_in()).unwrap());
     }
 
     #[test]

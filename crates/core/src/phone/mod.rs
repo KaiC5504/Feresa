@@ -264,6 +264,12 @@ impl Phones {
     /// Lets every phone go, within about three seconds, and `making` more when a session
     /// is being made for one. No request of theirs reaches a chat after it.
     pub(crate) async fn stop(&self, making: Duration) {
+        self.let_go(making).await;
+        self.close().await;
+    }
+
+    /// The first part of `stop`, which waits for nothing on the network.
+    pub(crate) async fn let_go(&self, making: Duration) {
         let tasks = lock(&self.tasks).take();
         for conn in self
             .lock()
@@ -284,6 +290,10 @@ impl Phones {
                 tasks.shutdown().await;
             }
         });
+    }
+
+    /// The last part of `stop`.
+    pub(crate) async fn close(&self) {
         let endpoint = self.running.lock().await.endpoint.take();
         if let Some(endpoint) = endpoint
             && tokio::time::timeout(STOP_GRACE, endpoint.close())

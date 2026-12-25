@@ -13,6 +13,7 @@ pub mod refused;
 pub mod sessions;
 pub mod terminals;
 pub mod threads;
+pub(crate) mod turn;
 pub mod work_through;
 
 use std::path::{Path, PathBuf};
@@ -46,6 +47,16 @@ impl Store {
     /// With a backup folder, a database that already existed is snapshotted before any
     /// migration touches it, so a migration can always be undone.
     pub fn open(db_path: &Path, backup_dir: Option<PathBuf>) -> anyhow::Result<Store> {
+        Store::open_as(db_path, backup_dir, false)
+    }
+
+    /// `open` for a core that takes over in an update, which has made a backup just before: one
+    /// more is made only when there is something to migrate.
+    pub(crate) fn open_as(
+        db_path: &Path,
+        backup_dir: Option<PathBuf>,
+        in_update: bool,
+    ) -> anyhow::Result<Store> {
         let existed = db_path.exists();
         let mut db =
             Connection::open(db_path).with_context(|| format!("opening {}", db_path.display()))?;
@@ -57,22 +68,23 @@ impl Store {
         );
         db.pragma_update(None, "foreign_keys", true)?;
         let backed_up = match &backup_dir {
-            Some(dir) if existed => match backup::snapshot(&db, dir) {
-                Ok(path) => {
-                    tracing::info!(path = %path.display(), "backed up the database");
-                    true
+            Some(dir) if existed && !(in_update && migrations::is_current(&db)?) => {
+                match backup::snapshot(&db, dir) {
+                    Ok(path) => {
+                        tracing::info!(path = %path.display(), "backed up the database");
+                        true
+                    }
+                    Err(err) => {
+                        tracing::error!("cannot back up the database before migrating it: {err:#}");
+                        false
+                    }
                 }
-                Err(err) => {
-                    tracing::error!("cannot back up the database before migrating it: {err:#}");
-                    false
-                }
-            },
+            }
             _ => false,
         };
         let migrated = migrations::migrate(&mut db)?;
-        sessions::create_branch_table(&db)?;
-        sessions::create_left_active_table(&db)?;
-        threads::create_background_table(&db)?;
+        create_own_tables(&db)?;
+        turn::create_table(&db)?;
         // A new database holds nothing worth a copy yet.
         let saved = !existed || (backed_up && migrated == 0);
         let backups = backup_dir.map(|dir| Backups {
@@ -120,6 +132,23 @@ impl Store {
         }
     }
 
+    /// Makes this the one core that writes; whoever wrote before is refused from here on.
+    pub(crate) async fn take_turn(&self, db_path: &Path) -> anyhow::Result<()> {
+        let path = db_path.to_owned();
+        self.call(move |db| {
+            db.commit_hook(None::<fn() -> bool>)?;
+            turn::take(db, &path)?;
+            Ok(())
+        })
+        .await
+    }
+
+    /// Leaves the database to the core `next_pid`: this one writes nothing after it.
+    pub(crate) async fn hand_to(&self, next_pid: u32) -> anyhow::Result<()> {
+        self.call(move |db| Ok(turn::hand_to(db, next_pid).map(drop)?))
+            .await
+    }
+
     /// Runs `f` on the database off the async threads.
     pub async fn call<T: Send + 'static>(
         &self,
@@ -135,6 +164,13 @@ impl Store {
         .await
         .context("the database task failed")?
     }
+}
+
+/// What a core knows beside the database, in tables that only its own connection sees.
+pub(crate) fn create_own_tables(db: &Connection) -> rusqlite::Result<()> {
+    sessions::create_branch_table(db)?;
+    sessions::create_left_active_table(db)?;
+    threads::create_background_table(db)
 }
 
 pub(crate) fn new_id() -> String {
@@ -257,16 +293,14 @@ pub(crate) mod testing {
     use rusqlite::Connection;
 
     use super::sessions::{self, Place};
-    use super::{migrations, projects, threads};
+    use super::{migrations, projects};
 
     /// An empty database at the latest schema.
     pub fn db() -> Connection {
         let mut db = Connection::open_in_memory().unwrap();
         db.pragma_update(None, "foreign_keys", true).unwrap();
         migrations::migrate(&mut db).unwrap();
-        sessions::create_branch_table(&db).unwrap();
-        sessions::create_left_active_table(&db).unwrap();
-        threads::create_background_table(&db).unwrap();
+        super::create_own_tables(&db).unwrap();
         db
     }
 

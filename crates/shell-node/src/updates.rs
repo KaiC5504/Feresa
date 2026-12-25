@@ -67,6 +67,12 @@ pub async fn updates_stayed(shows: bool) -> Result<()> {
     with(move |updates| updates.stayed(shows)).await
 }
 
+/// Where the core that was swapped in waits for its turn.
+#[napi]
+pub async fn updates_next_core() -> Result<Value> {
+    value(with(Updates::next_core).await?)
+}
+
 #[napi]
 pub async fn updates_undo() -> Result<()> {
     with(Updates::undo).await

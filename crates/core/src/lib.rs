@@ -29,6 +29,7 @@ pub mod mcp;
 pub mod meanwhile;
 #[doc(hidden)]
 pub mod moves;
+pub mod next;
 mod once;
 pub mod paths;
 mod phone;
@@ -62,7 +63,7 @@ use std::io;
 use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use anyhow::Context;
@@ -72,7 +73,7 @@ use feresa_link::net::Bind;
 use feresa_protocol::{DeviceKind, PROTOCOL_VERSION, RpcError, Session, SessionId};
 use tokio::net::TcpListener;
 use tokio::sync::{Notify, watch};
-use tokio::task::JoinHandle;
+use tokio::task::{JoinError, JoinHandle};
 use tokio::time::{Instant, MissedTickBehavior};
 
 use crate::backup::Restored;
@@ -88,6 +89,7 @@ use crate::issue_writer::{IssueWriter, NoIssueWriter};
 use crate::live::{LiveChildren, TakingBack};
 use crate::load::{LoadMonitor, LoadSource};
 use crate::moves::Moving;
+use crate::next::{Process, Spare, Turn};
 use crate::once::Once;
 use crate::phone::Phones;
 use crate::router::{Router, internal, not_found};
@@ -110,6 +112,9 @@ const TERMINALS_DIR: &str = "terminals";
 pub const TAPES_DIR: &str = "tapes";
 const PHONE_CODE_LIFE: Duration = Duration::from_secs(5 * 60);
 const BACKUP_EVERY: Duration = Duration::from_secs(30 * 60);
+/// How long a hand-over waits for the requests that are being carried out.
+const QUIET_WITHIN: Duration = Duration::from_secs(3);
+const QUIET_POLL: Duration = Duration::from_millis(2);
 
 pub struct CoreConfig {
     pub data_dir: PathBuf,
@@ -140,6 +145,10 @@ pub struct CoreConfig {
     /// The data folder's lock, when it was taken before the host was reached; `start` takes it
     /// otherwise.
     pub lock: Option<InstanceLock>,
+    /// The turn this core waited for, as the next one of an update; its lock is in there.
+    pub turn: Option<Turn>,
+    /// The core after this one failed, and this one goes on.
+    pub went_back: bool,
     /// Runs `gh` for everything GitHub.
     pub gh: Arc<dyn GhRunner>,
     /// Keeps Claude Code on its newest release; `None` leaves it as it is.
@@ -223,6 +232,8 @@ impl CoreConfig {
             host: None,
             ended_a_helper: false,
             lock: None,
+            turn: None,
+            went_back: false,
             gh: Arc::new(SystemGh::new()),
             claude_releases: None,
             links: None,
@@ -314,6 +325,10 @@ pub struct Core {
     /// Woken by `core.handover`; whoever runs the core stops it with `Stop::Handover`.
     pub handover: Notify,
     handing_over: AtomicBool,
+    /// Read by every request while it is carried out, so a hand-over can wait until none is.
+    pub(crate) asked: Arc<tokio::sync::RwLock<()>>,
+    /// The core that waits for this one to hand over.
+    next: Mutex<Option<Process>>,
     /// When this core started from a backup because the database was missing: the time that
     /// backup was made.
     pub restored_from_ms: Option<i64>,
@@ -324,6 +339,22 @@ impl Core {
         self.handing_over.store(true, Ordering::SeqCst);
         // A stored permit, so the stop happens even if nothing is waiting for it yet.
         self.handover.notify_one();
+    }
+
+    /// Hands over to `next` in a moment in which nothing is being asked; false when none came.
+    pub(crate) async fn hand_over_to(&self, next: Process) -> bool {
+        let until = Instant::now() + QUIET_WITHIN;
+        loop {
+            if let Ok(_quiet) = self.asked.try_write() {
+                *self.next.lock().unwrap_or_else(PoisonError::into_inner) = Some(next);
+                self.begin_handover();
+                return true;
+            }
+            if Instant::now() >= until {
+                return false;
+            }
+            tokio::time::sleep(QUIET_POLL).await;
+        }
     }
 
     /// From then on every request answers `unavailable`.
@@ -391,7 +422,10 @@ impl RunningCore {
     /// Closes every connection, saves every loaded thread and writes every terminal's
     /// scrollback, then ends or leaves the children as `how` says, closes the link to other
     /// devices, backs up the database, removes `core.json` and releases the instance lock.
-    pub async fn stop(self, how: Stop) {
+    ///
+    /// A core that hands over to one that waits lets that one begin before it does what takes
+    /// time, and answers with what it needs to go on if that one fails.
+    pub async fn stop(self, how: Stop) -> Option<Spare> {
         let RunningCore {
             core,
             stop,
@@ -408,8 +442,14 @@ impl RunningCore {
             lock,
             ..
         } = self;
+        let mut next = None;
         if how == Stop::Handover {
             core.handing_over.store(true, Ordering::SeqCst);
+            next = core
+                .next
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take();
         }
         let _ = stop.send(true);
         // Before the chats are let go, which would otherwise look like ended ones.
@@ -427,10 +467,25 @@ impl RunningCore {
             async move { Devices::close(&core).await }
         });
         // Before the chats are saved: a phone's request could load one again after that.
-        let (server, ()) = tokio::join!(server, core.phones.stop(core.config.phone_waits.making));
-        if let Err(err) = server {
-            tracing::error!("the server task failed: {err}");
-        }
+        let making = core.config.phone_waits.making;
+        let served = |ended: Result<(), JoinError>| {
+            if let Err(err) = ended {
+                tracing::error!("the server task failed: {err}");
+            }
+        };
+        // Nothing is being asked in a hand-over to a core that waits, so its connections can
+        // close by themselves.
+        let server = match next {
+            Some(_) => {
+                core.phones.let_go(making).await;
+                Some(server)
+            }
+            None => {
+                let (server, ()) = tokio::join!(server, core.phones.stop(making));
+                served(server);
+                None
+            }
+        };
         core.ssh.transfers.stop_all().await;
         match how {
             Stop::Quit => {
@@ -468,9 +523,38 @@ impl RunningCore {
             backups.abort();
             let _ = backups.await;
         }
-        if let Err(err) = unlinked.await {
-            tracing::error!("closing the link to other devices failed: {err}");
+        let unlinked = async {
+            if let Err(err) = unlinked.await {
+                tracing::error!("closing the link to other devices failed: {err}");
+            }
+        };
+        if let Some(next) = next {
+            if core.config.went_back {
+                // It would otherwise read as if the next core had failed.
+                next::forget_going_back(&core.config.data_dir);
+            }
+            match core.store.hand_to(next.pid).await {
+                Ok(()) => {
+                    // Its core.json stays: the next core puts its own in its place, and until
+                    // then it says that one has not begun.
+                    drop(lock);
+                    tracing::info!(next = next.pid, "handed over");
+                    let data_dir = core.config.data_dir.clone();
+                    // The spare watches the next core from here on, whatever these still wait for.
+                    tokio::spawn(async move {
+                        let closed = async {
+                            if let Some(server) = server {
+                                served(server.await);
+                            }
+                        };
+                        tokio::join!(closed, core.phones.close(), unlinked);
+                    });
+                    return Some(Spare { data_dir, next });
+                }
+                Err(err) => tracing::error!("cannot give the next core its turn: {err:#}"),
+            }
         }
+        unlinked.await;
         // Before core.json goes, so an update waiting for that finds the snapshot made.
         core.store.back_up().await;
         let data_dir = core.config.data_dir.clone();
@@ -483,6 +567,7 @@ impl RunningCore {
         // that starts right after it.
         drop(lock);
         tracing::info!("core stopped");
+        None
     }
 }
 
@@ -559,20 +644,30 @@ pub fn lock_data_dir(data_dir: &Path) -> Result<InstanceLock, StartError> {
 pub async fn start(mut config: CoreConfig, router: Router) -> Result<RunningCore, StartError> {
     let data_dir = config.data_dir.clone();
     let backup_dir = config.backup_dir.clone();
-    let taken = config.lock.take();
+    let (taken, waited) = match config.turn.take() {
+        Some(turn) => (Some(turn.lock), Some((turn.listener, turn.token))),
+        None => (config.lock.take(), None),
+    };
+    let in_update = waited.is_some();
     let (lock, store, restored) =
-        tokio::task::spawn_blocking(move || open_data_dir(&data_dir, backup_dir, taken))
+        tokio::task::spawn_blocking(move || open_data_dir(&data_dir, backup_dir, taken, in_update))
             .await
             .context("opening the data folder failed")??;
+    store.take_turn(&config.data_dir.join(DB_FILE)).await?;
 
-    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
-        .await
-        .context("binding 127.0.0.1")?;
+    let (listener, token) = match waited {
+        Some(waited) => waited,
+        None => {
+            let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+                .await
+                .context("binding 127.0.0.1")?;
+            (listener, instance::new_token()?)
+        }
+    };
     let port = listener
         .local_addr()
         .context("reading the bound port")?
         .port();
-    let token = instance::new_token()?;
     let host = config
         .host
         .clone()
@@ -637,6 +732,8 @@ pub async fn start(mut config: CoreConfig, router: Router) -> Result<RunningCore
         shutdown: Notify::new(),
         handover: Notify::new(),
         handing_over: AtomicBool::new(false),
+        asked: Arc::default(),
+        next: Mutex::default(),
         restored_from_ms: restored.map(|restored| restored.made_ms),
     });
     if !strays.is_empty() {
@@ -659,6 +756,7 @@ pub async fn start(mut config: CoreConfig, router: Router) -> Result<RunningCore
         pid: std::process::id(),
         protocol_version: PROTOCOL_VERSION,
         helper: core.host.kind() == HostKind::Helper,
+        went_back: core.config.went_back,
     };
     let data_dir = core.config.data_dir.clone();
     tokio::task::spawn_blocking(move || instance.write(&data_dir))
@@ -731,6 +829,7 @@ fn open_data_dir(
     data_dir: &Path,
     backup_dir: Option<PathBuf>,
     taken: Option<InstanceLock>,
+    in_update: bool,
 ) -> Result<(InstanceLock, Store, Option<Restored>), StartError> {
     let lock = match taken {
         Some(lock) => lock,
@@ -741,7 +840,7 @@ fn open_data_dir(
         Some(dir) => restore_if_missing(&db_path, dir),
         None => None,
     };
-    let store = Store::open(&db_path, backup_dir)?;
+    let store = Store::open_as(&db_path, backup_dir, in_update)?;
     issue_writer::delete_left_files(data_dir);
     Ok((lock, store, restored))
 }

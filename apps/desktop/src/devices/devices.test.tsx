@@ -49,7 +49,7 @@ describe("devices", () => {
       await settle();
       return document.querySelector(".device-update")!.textContent;
     };
-    const idle = { agents: 0, moves: 0, commands: 0, files: 0, arriving: false };
+    const idle = { agents: 0, moves: 0, commands: 0, files: 0, screens: 0, arriving: false };
     expect(await told({ type: "off" }, false)).toBe("Gets the version of today, 00:42 once it is on.");
     expect(await told({ type: "sending", sent: 118_000_000, total: 236_000_000 })).toBe(
       "Getting the version of today, 00:42, 118 of 236 MB",
@@ -61,6 +61,7 @@ describe("devices", () => {
     expect(await told({ type: "waiting", work: { ...idle, agents: 2, commands: 1 } })).toBe(
       `${there} 2 agents and 1 command are done.`,
     );
+    expect(await told({ type: "waiting", work: { ...idle, screens: 1 } })).toBe(`${there} 1 shown screen is done.`);
     expect(await told({ type: "failed", why: "It stopped answering." })).toBe(
       "The version of today, 00:42 could not be sent. It stopped answering.",
     );

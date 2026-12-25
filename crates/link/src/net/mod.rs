@@ -12,7 +12,7 @@ use std::collections::{HashMap, VecDeque};
 use std::io::{self, ErrorKind};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use futures_util::future::{BoxFuture, FutureExt, Shared};
 use iroh::endpoint::{
@@ -48,6 +48,9 @@ const LAST_RETRY: Duration = Duration::from_secs(30);
 
 /// How long the other devices have to answer that this one closes. They are told at once.
 const CLOSING: Duration = Duration::from_secs(3);
+/// A little longer than the core before may take for that.
+const PORT_WAIT: Duration = Duration::from_secs(4);
+const PORT_AGAIN: Duration = Duration::from_millis(50);
 
 /// Connections that have not greeted or shown a paired key yet.
 const UNKNOWN: usize = 64;
@@ -128,12 +131,23 @@ fn new_run() -> io::Result<Run> {
 async fn open_endpoint(bind: Bind, key: SecretKey) -> io::Result<Endpoint> {
     let bound = match bind {
         Bind::Loopback => endpoint(bind, &key, 0).await,
-        Bind::Lan => match endpoint(bind, &key, usual_port(&key)).await {
+        Bind::Lan => match at_port(bind, &key, usual_port(&key)).await {
             Ok(endpoint) => Ok(endpoint),
             Err(_) => endpoint(bind, &key, 0).await,
         },
     };
     bound.map_err(io::Error::other)
+}
+
+/// The core before this one may still be closing its link, and other devices remember the port.
+async fn at_port(bind: Bind, key: &SecretKey, port: u16) -> Result<Endpoint, BindError> {
+    let deadline = Instant::now() + PORT_WAIT;
+    loop {
+        match endpoint(bind, key, port).await {
+            Err(_) if Instant::now() < deadline => tokio::time::sleep(PORT_AGAIN).await,
+            done => return done,
+        }
+    }
 }
 
 async fn endpoint(bind: Bind, key: &SecretKey, port: u16) -> Result<Endpoint, BindError> {
@@ -673,6 +687,25 @@ mod tests {
             assert!(!reached(Bind::Lan, ip), "{ip}");
         }
         assert!(reached(Bind::Loopback, "127.0.0.1"));
+    }
+
+    #[tokio::test]
+    async fn the_port_of_a_link_that_still_closes_is_waited_for() {
+        let key = SecretKey::from_bytes(&[2; 32]);
+        let (before, _events) = start(Bind::Loopback, key.to_bytes(), "before".into())
+            .await
+            .unwrap();
+        let address = &before.addresses()[0];
+        let port = address.port();
+        assert!(endpoint(Bind::Loopback, &key, port).await.is_err());
+        let closing = async {
+            before.close().await;
+            drop(before);
+        };
+        let (next, ()) = tokio::join!(at_port(Bind::Loopback, &key, port), closing);
+        let next = next.unwrap();
+        assert_eq!(next.bound_sockets()[0].port(), port);
+        next.close().await;
     }
 
     #[test]
