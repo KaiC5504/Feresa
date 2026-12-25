@@ -9,7 +9,7 @@ const PIECES = [
   "1. one\n", "2. two\n", "2) other\n", "- [ ] to do\n", "- [x] done\n", "  - nested\n", "  more of it\n", "- a\n\n", "- ", "-", "--", "---\n", "===\n",
   "# Title\n", "#", "```\n", "```ts\n", "let a = 1;\n", "~~~\n", "> quote\n", "> - in a quote\n", "| a | b |\n", "| --- | --- |\n", "| 1 | 2 |\n",
   "| 3 | `4` |\n", "|", "| :-: |", "<div>\n", "</div>\n", "<b>", "<!-- ", "-->", "[link](https://a.b)", "[ref]", "[ref]: https://c.d\n",
-  "[ref]: https://c.d \"tit", "[two\n", "words]: https://g.h\n", "[two words] ", "\\[", "\"", "***", "_", "\\", "&amp;", "https://e.f ", "é", "🙂", "\r\n",
+  "[ref]: https://c.d \"tit", "[two\n", "words]: https://g.h\n", "[two words] ", "- > [q]: https://q.r\n", "[q] ", "<a href=\"x\">", "</a>", "\\[", "\"", "***", "_", "\\", "&amp;", "https://e.f ", "é", "🙂", "\r\n",
 ];
 
 /** A small seeded generator, so that a failure can be run again. */

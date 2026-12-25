@@ -23,7 +23,7 @@ const REPLIES: Record<string, string> = {
 };
 
 /** The most a frame may take at the median. Laying a long table or list out again is Chromium's share. */
-const LIMIT_MS: Record<string, number> = { prose: 16, code: 20, list: 60, table: 200 };
+const LIMIT_MS: Record<string, number> = { prose: 12, code: 16, list: 60, table: 200 };
 
 let server: PreviewServer;
 let browser: Browser;

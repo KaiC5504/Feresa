@@ -157,16 +157,21 @@ export function Markdown(props: { text: string; done?: boolean }) {
   let root!: HTMLDivElement;
   const lex = createGrowingLexer(md);
   let shown: { token: Token; block: Block }[] = [];
+  let links = "{}";
 
   const blocks = createMemo(() => {
     const tokens = lex(props.text);
+    const before = links;
+    links = JSON.stringify(tokens.links);
+    // A new address turns `[names]` in finished blocks into links.
+    const stays = ({ type, raw }: Token) => links === before || type === "code" || !raw.includes("[");
     const drawn = tokens.filter((token) => token.type !== "space" && token.type !== "def");
     let same = 0;
     while (same < drawn.length && drawn[same] === shown[same]?.token) same++;
     const left = shown.slice(same);
     const next = shown.slice(0, same);
     for (const token of drawn.slice(same)) {
-      const at = left.findIndex((one) => one.token.raw === token.raw && one.token.type === token.type);
+      const at = !stays(token) ? -1 : left.findIndex((one) => one.token.raw === token.raw && one.token.type === token.type);
       const last = left.at(-1);
       let block = at === -1 ? undefined : left.splice(at, 1)[0]!.block;
       if (block === undefined && last !== undefined && next.length === shown.length - 1 && grow(last.block, token, tokens.links)) {

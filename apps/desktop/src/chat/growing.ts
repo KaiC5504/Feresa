@@ -5,11 +5,14 @@ const BULLET = /^ {0,3}([*+-]|\d{1,9}[.)])/;
 /** What the lexer takes for a blank line between two items, which makes the whole list loose. */
 const ENDS_BLANK = /\n[ \t]*\n[ \t]*$/;
 const BLANK_BETWEEN = /\n.*\n/;
-/** An address for links such as `[this][name]`, or the start of one: it changes blocks far before it. */
-const ADDRESS = /^[ \t>]*(?:(?:[*+-]|\d{1,9}[.)])[ \t]+)*\[(?:[^\n]*|(?:\\[^]|[^[\]\\])+)\]:/m;
+/**
+ * What changes blocks far from it: an address for links such as `[this][name]`, or the start of one, and
+ * an `<a>` of the text's own, in which the lexer makes no links until it is closed.
+ */
+const FAR_REACHING = /^(?:[ \t>]|(?:[*+-]|\d{1,9}[.)])[ \t])*\[(?:[^\n]*|(?:\\[^]|[^[\]\\])+)\]:|<a /im;
 
-/** `tokens` as they stand, and from where in the text on they are read again as it grows. */
-type Kept = { tokens: Token[]; at: number; lead: string; join(fresh: Token[]): Token[] | undefined };
+/** From where in the text on it is read again as it grows, and what makes the blocks whole again. */
+type Kept = { at: number; lead: string; join(fresh: Token[]): Token[] | undefined };
 
 const lengthOf = (tokens: { raw: string }[]) => tokens.reduce((sum, { raw }) => sum + raw.length, 0);
 
@@ -35,7 +38,6 @@ function keptItems(list: Tokens.List, before: Token[], start: number): Kept | un
   const lead = isLoose ? `${bullet}    x\n\n` : "";
   const length = lengthOf(items);
   return {
-    tokens: before,
     at: start + length,
     lead,
     join([first, ...rest]) {
@@ -58,7 +60,6 @@ function keptRows(table: Tokens.Table, before: Token[], start: number): Kept | u
   const lead = `${lines[0]}\n${lines[1]}\n`;
   const length = lead.length + lines.slice(2, 2 + count).reduce((sum, line) => sum + line.length + 1, 0);
   return {
-    tokens: before,
     at: start + length,
     lead,
     join([first, ...rest]) {
@@ -85,7 +86,7 @@ function keep(text: string, tokens: Token[]): Kept | undefined {
     at -= tokens[i]!.raw.length;
     if (tokens[i - 1]!.type !== "space" || !text.includes("\n", at)) continue;
     const before = tokens.slice(0, i);
-    return { tokens: before, at, lead: "", join: (fresh) => [...before, ...fresh] };
+    return { at, lead: "", join: (fresh) => [...before, ...fresh] };
   }
   return undefined;
 }
@@ -106,12 +107,12 @@ function unfinishedFrom(text: string) {
 export function createGrowingLexer(md: Marked) {
   let text = "";
   let tokens: TokensList | undefined;
-  let hasAddress = false;
+  let isFarReaching = false;
 
   function grown(next: string): TokensList | undefined {
     if (tokens === undefined) return undefined;
     // The lexer turns these into plain line ends, so its blocks no longer say where they are in the text.
-    if (next.includes("\r", text.length) || hasAddress || lengthOf(tokens) !== text.length) return undefined;
+    if (next.includes("\r", text.length) || isFarReaching || lengthOf(tokens) !== text.length) return undefined;
     const kept = keep(text, tokens);
     if (kept === undefined) return undefined;
     const fresh = md.lexer(kept.lead + next.slice(kept.at));
@@ -122,7 +123,7 @@ export function createGrowingLexer(md: Marked) {
   return (next: string): TokensList => {
     if (tokens !== undefined && next === text) return tokens;
     const isLonger = tokens !== undefined && next.startsWith(text);
-    hasAddress = (isLonger && hasAddress) || ADDRESS.test(isLonger ? next.slice(unfinishedFrom(text)) : next);
+    isFarReaching = (isLonger && isFarReaching) || FAR_REACHING.test(isLonger ? next.slice(unfinishedFrom(text)) : next);
     tokens = (isLonger ? grown(next) : undefined) ?? md.lexer(next);
     text = next;
     return tokens;

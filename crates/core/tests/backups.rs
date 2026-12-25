@@ -203,7 +203,11 @@ async fn a_database_whose_folder_went_missing_is_still_backed_up() {
     // Another database where this one was.
     junction(&link, other.path());
     store
-        .call(|db| Ok(db.execute("INSERT INTO prefs (key, json) VALUES ('l', '1')", [])?))
+        .call(|db| {
+            db.execute("INSERT INTO prefs (key, json) VALUES ('l', '1')", [])?;
+            // With an empty WAL the other database opens without an error.
+            Ok(db.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?)
+        })
         .await
         .unwrap();
     assert_eq!(prefs(&store.back_up().await.unwrap()), ["k", "l"]);

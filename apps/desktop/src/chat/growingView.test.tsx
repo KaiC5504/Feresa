@@ -8,7 +8,7 @@ afterEach(cleanup);
 const PIECES = [
   "Some words ", "`code` and **bold**", "\n", "\n\n", "- item\n", "- ", "- a\n\n", "  - nested\n", "1. one\n", "2. two\n", "- [x] done\n", "# Title\n",
   "```\n", "let a = 1;\n", "- ```\n  b\n  ```\n", "> quote\n", "| a | b |\n| --- | :-: |\n", "| 1 | 2 |\n", "| 3 | `4` |\n", "| <b>5 | 6 |\n", "<b>open ", "- <i>item\n",
-  "[link](https://a.b) ", "[x](src/main.ts) ", "[foo\n", "bar]: https://a.b\n", "[foo bar] ",
+  "[link](https://a.b) ", "[x](src/main.ts) ", "[foo\n", "bar]: https://a.b\n", "[foo bar] ", "[foo bar]\n\n", "<a href=\"x\">", "https://e.f ",
 ];
 
 function random(seed: number) {
@@ -50,6 +50,14 @@ describe("a message drawn as it grows", () => {
     setText("```\na\nb\nc");
     expect(view.container.querySelector("code")!.firstChild).toBe(code);
     expect(code!.textContent).toBe("a\nb\nc");
+  });
+
+  it("links a name once its address has come", () => {
+    const [text, setText] = createSignal("See [ref]\n\n- [ref]\n\nMore.\n\n");
+    const view = render(() => <Markdown text={text()} />);
+    expect(view.container.querySelectorAll("a")).toHaveLength(0);
+    setText((now) => `${now}[ref]: https://c.d`);
+    expect([...view.container.querySelectorAll("a")].map((a) => a.getAttribute("href"))).toEqual(["https://c.d", "https://c.d"]);
   });
 
   it("shows the same list twice", () => {
