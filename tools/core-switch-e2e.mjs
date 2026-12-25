@@ -59,6 +59,15 @@ const updateButton = (page) => page.getByRole("status").getByRole("button", { na
 
 async function setUp(built, fault = "") {
   const layout = scratchLayout("feresa-core-switch-e2e-");
+  try {
+    return await startOn(layout, built, fault);
+  } catch (error) {
+    await cleanUp(layout);
+    throw error;
+  }
+}
+
+async function startOn(layout, built, fault) {
   const project = join(layout.scratch, "project");
   mkdirSync(project, { recursive: true });
   installDev(layout, built);
