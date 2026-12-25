@@ -148,6 +148,91 @@ async fn an_unchanged_database_is_not_backed_up_again() {
 }
 
 #[tokio::test]
+async fn two_backups_asked_for_at_once_make_one() {
+    let data = feresa_testing::tempdir().unwrap();
+    let backups = feresa_testing::tempdir().unwrap();
+    let store = Store::open(
+        &data.path().join("feresa.db"),
+        Some(backups.path().to_path_buf()),
+    )
+    .unwrap();
+    store
+        .call(|db| Ok(db.execute("INSERT INTO prefs (key, json) VALUES ('k', '1')", [])?))
+        .await
+        .unwrap();
+    let made = tokio::join!(store.back_up(), store.back_up());
+    assert!(
+        matches!(made, (Some(_), None) | (None, Some(_))),
+        "{made:?}"
+    );
+    assert_eq!(backup::list(backups.path()).unwrap().len(), 1);
+}
+
+fn junction(link: &Path, target: &Path) {
+    let mut mklink = std::process::Command::new("cmd");
+    mklink.args(["/c", "mklink", "/J"]).args([link, target]);
+    mklink.stdout(std::process::Stdio::null());
+    let made = feresa_agents::spawn_alone_std(&mut mklink).unwrap().wait();
+    assert!(made.unwrap().success());
+}
+
+fn prefs(database: &Path) -> Vec<String> {
+    let db = Connection::open(database).unwrap();
+    let mut keys = db.prepare("SELECT key FROM prefs ORDER BY key").unwrap();
+    let keys = keys.query_map([], |row| row.get(0)).unwrap();
+    keys.collect::<Result<_, _>>().unwrap()
+}
+
+#[tokio::test]
+async fn a_database_whose_folder_went_missing_is_still_backed_up() {
+    let real = feresa_testing::tempdir().unwrap();
+    let other = feresa_testing::tempdir().unwrap();
+    let links = feresa_testing::tempdir().unwrap();
+    let backups = feresa_testing::tempdir().unwrap();
+    let link = links.path().join("data");
+    junction(&link, real.path());
+    drop(Store::open(&other.path().join("feresa.db"), None).unwrap());
+    let store = Store::open(&link.join("feresa.db"), Some(backups.path().to_path_buf())).unwrap();
+    store
+        .call(|db| Ok(db.execute("INSERT INTO prefs (key, json) VALUES ('k', '1')", [])?))
+        .await
+        .unwrap();
+    std::fs::remove_dir(&link).unwrap();
+    assert_eq!(prefs(&store.back_up().await.unwrap()), ["k"]);
+
+    // Another database where this one was.
+    junction(&link, other.path());
+    store
+        .call(|db| {
+            db.execute("INSERT INTO prefs (key, json) VALUES ('l', '1')", [])?;
+            // With an empty WAL the other database opens without an error.
+            Ok(db.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?)
+        })
+        .await
+        .unwrap();
+    assert_eq!(prefs(&store.back_up().await.unwrap()), ["k", "l"]);
+    std::fs::remove_dir(&link).unwrap();
+}
+
+#[tokio::test]
+async fn a_start_with_nothing_to_migrate_backs_up_once_it_serves() {
+    let data = feresa_testing::tempdir().unwrap();
+    let backups = feresa_testing::tempdir().unwrap();
+    let db_path = data.path().join("feresa.db");
+    drop(Store::open(&db_path, None).unwrap());
+    drop(Store::open(&db_path, Some(backups.path().to_path_buf())).unwrap());
+    assert!(backup::list(backups.path()).unwrap().is_empty());
+    let mut config = CoreConfig::new(data.path().to_path_buf(), true);
+    config.backup_dir = Some(backups.path().to_path_buf());
+    let running = start(config, base_router()).await.unwrap();
+    feresa_testing::until("the backup of the start", || {
+        !backup::list(backups.path()).unwrap().is_empty()
+    })
+    .await;
+    running.stop(Stop::Quit).await;
+}
+
+#[tokio::test]
 async fn a_first_run_starts_empty_and_a_clean_stop_backs_up_what_changed() {
     let data = feresa_testing::tempdir().unwrap();
     let backups = feresa_testing::tempdir().unwrap();
