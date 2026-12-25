@@ -1,15 +1,16 @@
 // End-to-end check of an update that only the core is part of, on Feresa Dev in scratch folders, with the fake claude.
 //
-//   node tools/core-switch-e2e.mjs [--swaps N] [--only swaps|differs|crash|silent] [--no-build]
+//   node tools/core-switch-e2e.mjs [--swaps N] [--only swaps|helper|sends|differs|crash|silent] [--no-build]
 //
 // Builds the debug app into target\next (tools/update.ps1 -Dev) and the fake claude beside it, then, each on a fresh
 // scratch install started with FERESA_NO_FOCUS=1:
 //   swaps    a turn counts, a terminal prints numbers and something is typed into the message box the whole time, while
 //            N builds whose core alone differs are staged one after the other. Each goes in by itself: no click, no
 //            dialog, the same window and page. The numbers on screen never stand still past GAP_LIMIT_MS, the chat
-//            and the terminal skip and repeat nothing, every message sent meanwhile
-//            is there once, the helper and what it runs keep their pids,
+//            and the terminal skip and repeat nothing, no key is lost, the helper and what it runs keep their pids,
 //            and of the cores before only spares are left, which end by themselves;
+//   helper   the same with a new helper in every build, which takes over the agent and the shell as they run;
+//   sends    the same as swaps, with a message sent every second;
 //   differs  a core that reads the data differently is taken out again and offered with a button, which puts it in;
 //   crash    a core that fails right after its turn gives way to the one before, which goes on with the same process,
 //            and whose program is back in place;
@@ -126,9 +127,31 @@ const watchPage = (page) =>
   });
 
 /** Stages a build whose core alone differs. */
-const stageCore = (run) => stage(run.layout, { desktop: false, core: true, window: run.name });
+const stageCore = (run, helper = false) => stage(run.layout, { desktop: false, core: true, helper, window: run.name });
 
-async function swapsRun(built) {
+function judgePauses(shown, times) {
+  const pauses = shown.slice(1).map((at, i) => ({ at, ms: at - shown[i] }));
+  const around = times.map((time) => Math.max(...pauses.filter(({ at }) => at > time - 1_000 && at < time + 1_000).map(({ ms }) => ms)));
+  const calm = pauses.filter(({ at }) => times.every((time) => Math.abs(at - time) > 1_000)).map(({ ms }) => ms).sort((a, b) => a - b);
+  log(`swaps: ${swaps} cores went in by themselves; the numbers on screen stood still for at most ${around.join(", ")} ms`);
+  log(`swaps: without a swap the worst pause is ${calm.at(-1)} ms, the median ${calm[calm.length >> 1]} ms`);
+  if (!around.every(Number.isFinite)) fail("no numbers showed around a swap");
+  if (Math.max(...around) > GAP_LIMIT_MS) fail(`the numbers on screen stood still past ${GAP_LIMIT_MS} ms`);
+}
+
+async function judgeSent(run, sent) {
+  const [chat] = await run.client.request("thread.list", { session_id: run.session });
+  const queued = await until("every message sent", 10_000, async () => {
+    const items = await run.client.request("thread.items", { thread_id: chat.id, start: 0, limit: 1_000 });
+    const texts = items.filter(({ body }) => body.type === "user_message" && body.queued).map(({ body }) => body.text);
+    return texts.length >= sent.length ? texts : undefined;
+  });
+  if (queued.join() !== sent.join()) fail(`sent were ${sent}, and queued are ${queued}`);
+  log(`swaps: all ${sent.length} messages typed and sent meanwhile are there once, in order`);
+  if (sent.length < 5) fail("too few messages were sent");
+}
+
+async function swapsRun(built, { sends = false, helper: changesHelper = false } = {}) {
   const run = await setUp(built);
   const { layout, page, client } = run;
   try {
@@ -148,8 +171,8 @@ async function swapsRun(built) {
     let isTyping = true;
     const typing = (async () => {
       while (isTyping) {
-        // Now and then it is sent, which queues it behind the turn that counts.
-        if (typed.length === MESSAGE) {
+        // Sent, it queues behind the turn that counts.
+        if (sends && typed.length === MESSAGE) {
           await page.keyboard.press("Enter");
           sent.push(typed);
           typed = "";
@@ -166,7 +189,7 @@ async function swapsRun(built) {
     const cores = [run.core];
     const times = [];
     for (let swap = 1; swap <= swaps; swap++) {
-      const manifest = stageCore(run);
+      const manifest = stageCore(run, changesHelper);
       const pid = await until(`core ${swap} to take over`, 60_000, async () => {
         const now = coreFile(layout).pid;
         return now === cores.at(-1) ? undefined : now;
@@ -182,12 +205,8 @@ async function swapsRun(built) {
     await typing;
 
     const { shown, said } = await page.evaluate(() => window.__seen);
-    const pauses = shown.slice(1).map((at, i) => ({ at, ms: at - shown[i] }));
-    const around = times.map((time) => Math.max(...pauses.filter(({ at }) => at > time - 1_000 && at < time + 1_000).map(({ ms }) => ms)));
-    const calm = pauses.filter(({ at }) => times.every((time) => Math.abs(at - time) > 1_000)).map(({ ms }) => ms).sort((a, b) => a - b);
-    log(`swaps: ${swaps} cores went in by themselves; the numbers on screen stood still for at most ${around.join(", ")} ms`);
-    log(`swaps: without a swap the worst pause is ${calm.at(-1)} ms, the median ${calm[calm.length >> 1]} ms`);
-    if (Math.max(...around) > GAP_LIMIT_MS) fail(`the numbers on screen stood still past ${GAP_LIMIT_MS} ms`);
+    // The queue pushes the count out of the window, which then no longer draws it.
+    if (!sends) judgePauses(shown, times);
     const text = await box.evaluate((e) => e.value ?? e.innerText);
     if (text !== typed) fail(`"${typed}" was typed, and "${text}" is there`);
     const strange = said.filter((it) => it !== "Updated, nothing was stopped");
@@ -195,21 +214,18 @@ async function swapsRun(built) {
     if ((await page.evaluate(() => performance.timeOrigin)) !== timeOrigin) fail("the page was loaded again");
     process.kill(run.window, 0);
 
-    const numbers = await shownNumbers(page);
-    const broken = numbers.findIndex((n, i) => i > 0 && n !== numbers[i - 1] + 1);
-    if (broken !== -1) fail(`the chat goes from ${numbers[broken - 1]} to ${numbers[broken]}`);
-    log(`swaps: the chat counts ${numbers[0]} to ${numbers.at(-1)} without a break`);
+    if (!sends) {
+      const numbers = await shownNumbers(page);
+      const broken = numbers.findIndex((n, i) => i > 0 && n !== numbers[i - 1] + 1);
+      if (numbers.length < 100) fail(`the chat shows ${numbers.length} numbers`);
+      if (broken !== -1) fail(`the chat goes from ${numbers[broken - 1]} to ${numbers[broken]}`);
+      log(`swaps: the chat counts ${numbers[0]} to ${numbers.at(-1)} without a break`);
+    }
 
     run.client = await Core.open(layout);
-    const [chat] = await run.client.request("thread.list", { session_id: run.session });
-    const queued = await until("every message sent", 10_000, async () => {
-      const items = await run.client.request("thread.items", { thread_id: chat.id, start: 0, limit: 1_000 });
-      const texts = items.filter(({ body }) => body.type === "user_message" && body.queued).map(({ body }) => body.text);
-      return texts.length >= sent.length ? texts : undefined;
-    });
-    if (queued.join() !== sent.join()) fail(`sent were ${sent}, and queued are ${queued}`);
-    log(`swaps: all ${sent.length} messages typed and sent meanwhile are there once, in order`);
-    if (helperFile(layout).pid !== helper) fail("the helper changed");
+    if (sends) await judgeSent(run, sent);
+    if ((helperFile(layout).pid === helper) === changesHelper) fail(`the helper is ${changesHelper ? "still the same" : "another"}`);
+    // Started by the first helper, whichever runs now: Windows keeps that as their parent.
     const now = childrenOf(helper).map(({ pid }) => pid);
     if (kept.some((pid) => !now.includes(pid))) fail(`the helper ran ${kept}, and now ${now}`);
     // Its screen is painted again now and then, so a number may come twice but none is left out.
@@ -217,7 +233,7 @@ async function swapsRun(built) {
     const last = Math.max(...[...printed].filter((n) => printed.has(n - 1) && printed.has(n - 2)));
     const missing = Array.from({ length: Math.min(last, 500) }, (_, i) => last - i).filter((n) => !printed.has(n));
     if (missing.length > 0) fail(`the terminal left out ${missing}`);
-    log(`swaps: helper ${helper} and what it runs (${kept}) are the same; the terminal counts to ${last} without a break`);
+    log(`swaps: helper ${helper} -> ${helperFile(layout).pid}, what it ran (${kept}) runs on; the terminal counts to ${last} without a break`);
 
     const left = corePrograms(layout).map(({ pid }) => pid);
     if (left.some((pid) => ![cores.at(-1), cores.at(-2)].includes(pid))) fail(`of the cores ${cores} still run ${left}`);
@@ -300,6 +316,8 @@ async function end(run) {
 
 const PARTS = {
   swaps: swapsRun,
+  helper: (built) => swapsRun(built, { helper: true }),
+  sends: (built) => swapsRun(built, { sends: true }),
   differs: (built) => refusedRun(built, "differs", 60_000),
   crash: crashRun,
   silent: (built) => refusedRun(built, "silent", 90_000),
