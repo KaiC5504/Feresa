@@ -5,7 +5,7 @@ use std::io;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use feresa_agents::host::{LocalHost, ProcessHost};
 use feresa_agents::{AgentDriver, ClaudeDriver, Input, Running, ThreadStart, find_claude};
@@ -98,6 +98,7 @@ pub async fn library(lab: &mut Lab) -> (Arc<Phone>, feresa_testing::TempDir) {
         local: true,
         clock: Arc::new(SystemTime::now),
         far: tokio::sync::watch::channel(false).1,
+        goodbye: Duration::from_secs(60),
     };
     let folder = dir.path().to_str().unwrap().to_owned();
     let ears = Arc::new(NoEars);
