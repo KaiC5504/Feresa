@@ -133,6 +133,8 @@ import type { QueueRemoveParams } from "./QueueRemoveParams";
 import type { RewindCheck } from "./RewindCheck";
 import type { RewindParams } from "./RewindParams";
 import type { RewindUndoParams } from "./RewindUndoParams";
+import type { ScreenAsked } from "./ScreenAsked";
+import type { ScreenUseParams } from "./ScreenUseParams";
 import type { Session } from "./Session";
 import type { SessionCreateParams } from "./SessionCreateParams";
 import type { SessionDeleteCheckParams } from "./SessionDeleteCheckParams";
@@ -373,6 +375,7 @@ export interface Methods {
   "browser.use": { params: BrowserUseParams; result: PageAnswer };
   "browser.answer": { params: BrowserAnswerParams; result: Empty };
   "simulator.use": { params: SimulatorUseParams; result: PageAnswer };
+  "screen.use": { params: ScreenUseParams; result: PageAnswer };
   "mac.closed": { params: MacClosed; result: Empty };
   "phone.status": { params: Empty; result: PhoneStatus };
   "phone.pair_start": { params: Empty; result: PhoneStatus };
@@ -410,5 +413,6 @@ export interface Events {
   "programs.changed": ChatPrograms;
   "browser.asked": BrowserAsked;
   "simulator.asked": SimulatorAsked;
+  "screen.asked": ScreenAsked;
   "mac.commands": MacCommands;
 }

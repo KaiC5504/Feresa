@@ -1,4 +1,4 @@
-//! Claude's use of the window's web pages and of its iOS simulator: each task goes to the window that
+//! Claude's use of the window's web pages, of its iOS simulator and of another device's screen: each task goes to the window that
 //! has them, and its answer back to the chat's MCP server that waits for it.
 
 use std::collections::HashMap;
@@ -7,8 +7,8 @@ use std::time::Duration;
 
 use feresa_protocol::{
     BrowserAsked, BrowserUseParams, FileAsked, MacClosed, MacCommands, MacProgram, OnBrowserAsked,
-    OnFileAsked, OnMacCommands, OnSimulatorAsked, PageAnswer, RpcError, SessionId, SimulatorAsked,
-    SimulatorUseParams, ThreadId,
+    OnFileAsked, OnMacCommands, OnScreenAsked, OnSimulatorAsked, PageAnswer, RpcError, ScreenAsked,
+    ScreenUseParams, SessionId, SimulatorAsked, SimulatorUseParams, ThreadId,
 };
 use tokio::sync::{Notify, oneshot};
 
@@ -23,6 +23,9 @@ const WINDOW_LEFT: &str =
     "Feresa's window closed before it answered. Read the page before going on.";
 const WINDOW_LEFT_SIMULATOR: &str =
     "Feresa's window closed before it answered. Look at the simulator before going on.";
+const NO_WINDOW_SCREEN: &str = "Feresa's window is closed, and its screen tab with it.";
+const WINDOW_LEFT_SCREEN: &str =
+    "Feresa's window closed before it answered. Look at the screen before going on.";
 const CLOSED_SIMULATOR: &str = "Feresa closed Simulator.app on the Mac, where nothing may show on the screen. A command of this chat may have opened it: if one did, take that step out of its script. The simulator runs without it: use simulator_open, then simulator_look and simulator_act.";
 const CLOSED_EMULATOR: &str = "Feresa closed an Android emulator on the Mac, where they never run. A command of this chat may have started it: if one did, take that step out of its script, and use an emulator on this PC.";
 /// An update puts the next interface or window in place within this time.
@@ -168,6 +171,29 @@ pub(crate) async fn run_simulator(
         words,
         |window, id, thread_id, session_id| {
             window.send::<OnSimulatorAsked>(&SimulatorAsked {
+                id,
+                thread_id,
+                session_id,
+                task,
+            });
+        },
+    )
+    .await
+}
+
+pub(crate) async fn run_screen(
+    core: &Core,
+    params: ScreenUseParams,
+) -> Result<PageAnswer, RpcError> {
+    let ScreenUseParams { thread_id, task } = params;
+    let late = "The screen did not answer in time.";
+    let words = [NO_WINDOW_SCREEN, WINDOW_LEFT_SCREEN, late];
+    ask(
+        core,
+        thread_id,
+        words,
+        |window, id, thread_id, session_id| {
+            window.send::<OnScreenAsked>(&ScreenAsked {
                 id,
                 thread_id,
                 session_id,

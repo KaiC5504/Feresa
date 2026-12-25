@@ -41,8 +41,8 @@ use feresa_protocol::{
     ProgramsWatch, ProjectAdd, ProjectCommands, ProjectList, ProjectOwnWork, ProjectRemove,
     ProjectRemoveCheck, ProjectReorder, ProjectSetStartSettings, ProjectStartSettings,
     ProjectUntracked, ProjectUpdate, QuestionAnswer, QueueEdit, QueueHold, QueueMove, QueueRemove,
-    RewindCheckGet, RpcError, SessionCreate, SessionDelete, SessionDeleteCheck, SessionFinish,
-    SessionFromOwn, SessionList, SessionMadeSizes, SessionMove, SessionMoveCancel,
+    RewindCheckGet, RpcError, ScreenUse, SessionCreate, SessionDelete, SessionDeleteCheck,
+    SessionFinish, SessionFromOwn, SessionList, SessionMadeSizes, SessionMove, SessionMoveCancel,
     SessionMoveCheck, SessionReorder, SessionTake, SessionUpdate, SimulatorUse, SkillApprove,
     SkillFileGet, SkillGet, SkillPropose, SkillReject, SkillReviewAgain, SshFileGet, SshFolderGet,
     SshHosts, SshSave, SshSend, SshTransferStop, SshTransfers, TerminalClose, TerminalCreate,
@@ -214,6 +214,7 @@ pub(crate) fn register(router: &mut Router) {
     router.on::<BrowserUse, _, _>(browser::run);
     router.on::<BrowserAnswer, _, _>(browser::answer);
     router.on::<SimulatorUse, _, _>(browser::run_simulator);
+    router.on::<ScreenUse, _, _>(browser::run_screen);
     router.on::<MacClosedTell, _, _>(browser::mac_closed);
     router.on::<PhoneStatusGet, _, _>(phone::status);
     router.on::<PhonePairStart, _, _>(phone::pair_start);

@@ -102,7 +102,7 @@ pub enum ScreenTold {
         x: u32,
         y: u32,
     },
-    /// Whether the lock screen or an admin prompt is in view.
+    /// Whether the lock screen or an admin prompt is in view: told once after the first `Ready`, then as it changes.
     Guarded {
         on: bool,
     },

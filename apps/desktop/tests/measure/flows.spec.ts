@@ -193,7 +193,7 @@ describe.each(SCALES)("flows at display scale %s", (scale) => {
     await click('[aria-label="New tab"]');
     await page.locator(".menu").waitFor();
     const menu = expectReadable(await page.evaluate(audit, ".menu"), "new tab menu");
-    expect(menu.texts).toEqual(["Chat", "Terminal", "Browser", "SSH hosts", "Closed chats", "Codex"]);
+    expect(menu.texts).toEqual(["Chat", "Terminal", "Browser", "Screen", "SSH hosts", "Closed chats", "Codex"]);
     await page.getByRole("menuitem", { name: "SSH hosts" }).hover();
     const hosts = expectReadable(await page.evaluate(audit, '.menu[aria-label="SSH hosts"]'), "hosts menu");
     expect(hosts.texts).toEqual(["vps", "backup-box", "media-box"]);

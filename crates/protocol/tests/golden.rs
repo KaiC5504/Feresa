@@ -794,6 +794,7 @@ fn method_names_are_unique_and_match_the_table() {
         "browser.use",
         "browser.answer",
         "simulator.use",
+        "screen.use",
         "mac.closed",
         "phone.log",
         "phone.status",
@@ -845,6 +846,7 @@ fn event_names_are_unique_and_match_the_table() {
         "programs.changed",
         "browser.asked",
         "simulator.asked",
+        "screen.asked",
         "mac.commands",
         "work_through.changed",
     ]);
@@ -1203,6 +1205,21 @@ fn claudes_use_of_the_simulator() {
     assert_eq!(closed.what, MacProgram::Emulator);
     let mac = event::<OnMacCommands>("event_mac_commands.json");
     assert_eq!(mac.commands[0].port, 49584);
+}
+
+#[test]
+fn claudes_use_of_another_devices_screen() {
+    let (asked, answer) = method::<ScreenUse>("method_screen_use.json");
+    assert!(matches!(
+        asked.task,
+        ScreenTask::Act {
+            action: ScreenDeed::DoubleClick,
+            ..
+        }
+    ));
+    assert!(answer.image.is_some());
+    let asked = event::<OnScreenAsked>("event_screen_asked.json");
+    assert!(matches!(asked.task, ScreenTask::Open { device: Some(_) }));
 }
 
 #[test]
