@@ -1159,11 +1159,20 @@ impl Mapper {
                     .and_then(|s| s.get("status"))
                     .and_then(Value::as_str)
                     .and_then(subagent_status);
+                // The chat tells a call Feresa refused from a failed one by the reason.
+                let refused = Some(content_text(content))
+                    .filter(|text| is_error && text.contains(" hook error: Feresa "));
                 self.update(&item_id, out, |body| {
                     if let ItemBody::Subagent {
-                        status, background, ..
+                        status,
+                        background,
+                        summary,
+                        ..
                     } = body
                     {
+                        if let Some(why) = refused {
+                            *summary = Some(shortened(&why, MAX_FIELD));
+                        }
                         if launched {
                             *background = true;
                         } else {
@@ -3274,6 +3283,36 @@ mod tests {
                 _ => None,
             })
             .unwrap_or_else(|| panic!("no item {id} in {effects:?}"))
+    }
+
+    #[test]
+    fn only_an_agent_feresa_refused_says_why() {
+        let mut mapper = in_a_turn(&[]);
+        let input = serde_json::json!({"description": "Explore", "prompt": "Look"});
+        mapper.line(&tool_use_line("toolu_1", "Agent", input), 1);
+        let why = "PreToolUse:Agent hook error: Feresa held this call.";
+        let effects = mapper.line(&tool_result_line("toolu_1", why, true), 2);
+        let ItemBody::Subagent {
+            status, summary, ..
+        } = last_body(&effects, "toolu_1")
+        else {
+            panic!("an agent's call is an agent");
+        };
+        assert_eq!(
+            (status, summary.as_deref()),
+            (StepStatus::Failed, Some(why))
+        );
+        let input = serde_json::json!({"description": "Explore", "prompt": "Look"});
+        mapper.line(&tool_use_line("toolu_2", "Agent", input), 3);
+        let effects = mapper.line(&tool_result_line("toolu_2", "No such agent.", true), 4);
+        assert!(matches!(
+            last_body(&effects, "toolu_2"),
+            ItemBody::Subagent {
+                status: StepStatus::Failed,
+                summary: None,
+                ..
+            }
+        ));
     }
 
     #[test]

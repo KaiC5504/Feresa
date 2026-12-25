@@ -8,7 +8,7 @@ use feresa_phone_protocol::{
 };
 use feresa_protocol::{
     Approval, Decision, DraftState, FileAttachment, GithubLink, IssueDraft, Item, ItemBody,
-    NoticeKind, SessionPlace, StepStatus, Thread, ThreadStatus, ToolKind, ToolStep,
+    NoticeKind, SessionPlace, StepStatus, Thread, ThreadStatus, ToolKind, ToolResult, ToolStep,
 };
 
 const TITLE_CHARS: usize = 120;
@@ -465,12 +465,34 @@ fn step_state(body: &ItemBody) -> StepState {
     }
     match body {
         ItemBody::ToolStep(ToolStep { status, .. }) | ItemBody::Subagent { status, .. }
-            if matches!(status, StepStatus::Failed | StepStatus::Denied) =>
+            if matches!(status, StepStatus::Failed | StepStatus::Denied) && !held(body) =>
         {
             StepState::Failed
         }
         _ => StepState::Done,
     }
+}
+
+/// Whether Feresa kept the call from running, which is no failure: `heldReason` in `runs.ts`.
+fn held(body: &ItemBody) -> bool {
+    let said = match body {
+        ItemBody::ToolStep(ToolStep {
+            result: Some(ToolResult::Error { message }),
+            ..
+        }) => message,
+        ItemBody::Subagent {
+            summary: Some(summary),
+            ..
+        } => summary,
+        _ => return false,
+    };
+    let behind = said
+        .strip_prefix("PreToolUse:")
+        .and_then(|said| said.split_once(" hook error: "));
+    let said = behind.map_or(said.as_str(), |(_, said)| said);
+    ["Feresa held this ", "Feresa stopped this"]
+        .iter()
+        .any(|start| said.starts_with(start))
 }
 
 fn is_running(step: &ToolStep) -> bool {

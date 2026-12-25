@@ -126,9 +126,22 @@ export function running(body: ItemBody): string | undefined {
 
 export type Summary = { icon: ChatIconName; text: string; failed: number; running?: string };
 
+// How the core's refusals of a call begin (`crates/core/src/phone/rows.rs` knows them too), behind
+// what Claude Code puts before a hook's words.
+const HELD = /^(?:PreToolUse:\S+ hook error: )?(Feresa (?:held|stopped) this\b[^]*)$/;
+
+/** Why Feresa kept the call from running; undefined for one that ran, or failed by itself. */
+export function heldReason(body: ItemBody): string | undefined {
+  if ((body.type !== "tool_step" && body.type !== "subagent") || body.status !== "failed") return undefined;
+  const said = body.type === "subagent" ? body.summary : body.result?.type === "error" ? body.result.message : undefined;
+  return said?.match(HELD)?.[1];
+}
+
 function failed(body: ItemBody): boolean {
   return (
-    ((body.type === "tool_step" || body.type === "subagent") && (body.status === "failed" || body.status === "denied"))
+    (body.type === "tool_step" || body.type === "subagent") &&
+    (body.status === "failed" || body.status === "denied") &&
+    heldReason(body) === undefined
   );
 }
 
