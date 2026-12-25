@@ -41,6 +41,9 @@ export type Holding = {
   why: "claude" | "typed" | "playing" | "downloading" | "popup" | "running" | "answers" | "unsaved";
 };
 
+/** What a page goes on with when an update leaves it in this window. Claude's work goes through the interface, which ends. */
+const STAY_WITH_PAGE = new Set<Holding["why"]>(["typed", "playing", "downloading", "popup"]);
+
 const HANDOVER_KEY = "feresa.handover";
 /** Older than this, a handover is from an update that never finished, not from this start. */
 const HANDOVER_FRESH_MS = 2 * 60_000;
@@ -186,7 +189,15 @@ export function createUpdater(
     moving?: () => Going[];
     /** The web pages: whether one is in front, what replacing the window would take, and whether Claude waits for one. */
     /** `settle` keeps what the pages hold for the next window, and gives those that have not handed theirs over. */
-    pages?: { front(): boolean; holding(): Holding[]; busy?(): boolean; settle(stays: boolean): Promise<Holding[]> };
+    /** With `mayStay` they can go on in this window, over the next one. `comeHome` brings those over that did so before, while `may` allows it. */
+    pages?: {
+      front(): boolean;
+      holding(): Holding[];
+      busy?(): boolean;
+      settle(stays: boolean): Promise<Holding[]>;
+      mayStay?(): boolean;
+      comeHome?(may: () => boolean): Promise<boolean>;
+    };
     /** Something the owner has yet to read that the next window would not show. */
     unread?: () => boolean;
     /** An update changed the core alone, under this window. */
@@ -240,24 +251,35 @@ export function createUpdater(
 
   const { pages } = options;
   const inPlace = (build: UpdateReady | undefined) => build?.in_place === true && failedBuild() !== build.built_ms;
+  /** The pages can go on in this window while another takes its place. */
+  const mayStay = (build: UpdateReady | undefined) => !inPlace(build) && pages?.mayStay?.() === true && (build === undefined || (build.leaves_pages === true && failedBuild() !== build.built_ms));
   /** Pages notice nothing of an update inside the window, but the text of a file is in the interface that goes. */
-  const holding = () => (pages?.holding() ?? []).filter(({ why }) => why === "unsaved" || !inPlace(ready()));
-  const held = createMemo(() => holding().length > 0 || (!inPlace(ready()) && pages?.front() === true));
+  const holding = () =>
+    (pages?.holding() ?? []).filter(({ why }) => why === "unsaved" || (!inPlace(ready()) && !(STAY_WITH_PAGE.has(why) && mayStay(ready()))));
+  const isInFront = () => pages?.front() === true;
+  const held = createMemo(() => holding().length > 0 || (!inPlace(ready()) && !mayStay(ready()) && isInFront()));
+  /** The next window would take something from a page. */
+  const wouldLose = () => isInFront() || (pages?.holding() ?? []).some(({ why }) => STAY_WITH_PAGE.has(why));
+  /** The pages have handed over what they hold, so they can also open in the next window. */
+  let areSettled = false;
   /** What a pressed update waits for. Simulators are asked about instead, as they run until they are shut down. */
   const blocking = () => holding().find(({ why }) => why !== "running");
   /** A page that a pressed update waits for though nothing in it is known to hold one. */
   const [slow, setSlow] = createSignal<Holding>();
   /**
    * Before any program is swapped, so an update put off after it has changed nothing. False when a page has yet to hand
-   * over what it holds.
+   * over what it holds, or `may` answers no for those in the window before this one.
    */
-  async function settlePages(): Promise<boolean> {
+  async function settlePages(may: () => boolean): Promise<boolean> {
     setSlow(undefined);
     if (pages === undefined) return true;
+    if (!inPlace(ready()) && (await pages.comeHome?.(may)) === false) return false;
+    const stay = mayStay(ready()) && wouldLose();
     let timer: ReturnType<typeof setTimeout> | undefined;
     const late = new Promise<never>((_, reject) => (timer = setTimeout(() => reject(new Error("The open pages and files did not hand over what they hold.")), SETTLE_MS)));
-    const [owing] = await Promise.race([pages.settle(inPlace(ready())), late]).finally(() => clearTimeout(timer));
+    const [owing] = await Promise.race([pages.settle(inPlace(ready()) || stay), late]).finally(() => clearTimeout(timer));
     setSlow(owing);
+    areSettled = !stay;
     return owing === undefined;
   }
 
@@ -353,7 +375,7 @@ export function createUpdater(
       throw error;
     }
     try {
-      await shell.relaunch(takeOver);
+      await shell.relaunch(takeOver, takeOver && mayStay(offered) && (wouldLose() || !areSettled));
     } catch (error) {
       dropHandover();
       throw error;
@@ -477,7 +499,7 @@ export function createUpdater(
       if (found.with_core && Date.now() - lookedAt < QUIET_EVERY_MS) return;
       settling = true;
       lookedAt = Date.now();
-      const isReady = (await stopsNothing(found)) && (unseen(found) || (await settlePages().catch(() => false)));
+      const isReady = (await stopsNothing(found)) && (unseen(found) || (await settlePages(() => !held()).catch(() => false)));
       settling = false;
       if (!isReady) return;
       const offered = ready();
@@ -525,7 +547,7 @@ export function createUpdater(
   /** `agreed`: the owner knows that it calls a move off. */
   const applyByHand = (offered: UpdateReady, agreed = breaksMove()) =>
     once(async () => {
-      const isKept = await settlePages();
+      const isKept = await settlePages(() => blocking() === undefined);
       const now = ready() ?? offered;
       const later = () => setAgreedTo({ build: now, breaksMove: agreed });
       if (!covers(offered, now)) {
@@ -583,7 +605,7 @@ export function createUpdater(
       build?.seamless ? !breaksMove() && state.beingDeleted() === 0 : (await running()) === "";
     setNothingRuns(await quietFor(ready()));
     if (!nothingRuns() || held()) return;
-    if (!(await settlePages().catch(() => false)) || !(await quietFor(ready()))) return;
+    if (!(await settlePages(() => !held()).catch(() => false)) || !(await quietFor(ready()))) return;
     const build = ready();
     if (applying || held() || !waitingForQuiet() || build?.with_core !== true || Date.now() < busyUntil) return;
     // The swap checks files and backs up the data, long enough for an agent, a terminal or a move to start.

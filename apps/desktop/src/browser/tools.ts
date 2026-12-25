@@ -134,6 +134,19 @@ export function createTools(shell: BrowserShell, state: AppState, pages: Pages) 
   );
 
   onCleanup(
+    shell.elsewhere?.onHome(() => {
+      // The pages open anew, and nobody listens to them yet.
+      for (const { tools } of all.values())
+        batch(() => {
+          tools.level = "off";
+          tools.setPicking();
+          tools.setOpen(false);
+          tools.setDevice(undefined);
+          tools.setTurned(false);
+        });
+    }) ?? (() => {}),
+  );
+  onCleanup(
     shell.onTool(({ page, event, told }) => {
       const tools = all.get(page)?.tools;
       if (tools === undefined) return;

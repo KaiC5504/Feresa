@@ -2,22 +2,20 @@ import { readFile } from "node:fs/promises";
 import { basename, extname, join, normalize, sep } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { app, type IpcMainInvokeEvent, session } from "electron";
-import { Claude } from "./claude";
+import { Elsewhere } from "./beside/elsewhere";
+import { PagesHost } from "./beside/host";
+import { Browser } from "./browser";
 import { files } from "./files";
-import { FromChrome } from "./fromChrome";
 import type { Kept, Old, Running, Starter } from "./kept";
 import { Life } from "./life";
 import { moveIn } from "./moved";
 import { native } from "./native";
-import { PARTITION, Pages } from "./pages";
 import { pictures } from "./pictures";
 import { type Commands, Shell } from "./shell";
-import { SignIns } from "./signIns";
 import { Simulators } from "./simulator/simulators";
 import { toasts } from "./toasts";
-import { Tools } from "./tools";
 import { FeresaTray } from "./tray";
-import { coreExe, Updates } from "./updates";
+import { coreExe, pagesStayAt, Updates } from "./updates";
 import { Window } from "./window";
 
 const ORIGIN = "feresa://app";
@@ -72,12 +70,10 @@ function run(life: Life, starter: Starter, kept: Kept | undefined): Running {
   const updates = new Updates(shell, kept?.updates, kept?.isBack);
   const window = new Window(shell, updates.takeOver);
   const tray = new FeresaTray(shell, window, kept?.tray);
-  const signIns = new SignIns(shell, kept?.signIns);
-  const fromChrome = new FromChrome(shell, signIns, kept?.copied);
   updates.onOffered = (ready) => tray.setUpdateReady(ready !== null);
-  const pages = new Pages(shell, kept?.pages);
-  const tools = new Tools(shell, pages, kept?.tools);
-  const claude = new Claude(shell, pages, tools, kept?.claude);
+  const drivesPages = kept === undefined ? pagesStayAt === null : kept.elsewhere === undefined;
+  let browser = drivesPages ? new Browser(shell, kept?.browser) : undefined;
+  let elsewhere = drivesPages ? undefined : new Elsewhere(shell, `${ORIGIN}${EMPTY}`, pagesCome, kept?.elsewhere);
   const simulators = new Simulators(shell, kept?.simulators);
   const core = () => native.coreEndpoint(coreExe, updates.isAfterUpdate);
   // One that came back is itself among them.
@@ -93,12 +89,12 @@ function run(life: Life, starter: Starter, kept: Kept | undefined): Running {
     ...files,
     ...window.commands,
     ...toasts(shell, window),
-    ...pages.commands,
-    ...tools.commands,
-    ...claude.commands,
-    ...signIns.commands,
-    ...fromChrome.commands,
-    ...signIns.around(pages.commands),
+    page_ready: () => {
+      elsewhere?.isLoaded();
+      return window.commands.page_ready!(undefined as never);
+    },
+    pages_given: () => ({ mayStay: process.platform === "win32" }),
+    ...(browser ?? elsewhere)!.commands,
     ...simulators.commands,
     ...pictures,
     ...updates.commands,
@@ -107,11 +103,43 @@ function run(life: Life, starter: Starter, kept: Kept | undefined): Running {
       for (const until = Date.now() + SETTLES_WITHIN; !isSettled() && Date.now() < until; ) await sleep(50);
       return updates.commands.update_swap!(args);
     },
-    // The checks cannot click the tray.
-    ...(shell.program.dev ? { dev_tell: ({ event }: { event: string }) => shell.emit(event, null) } : {}),
+    // The checks cannot click the tray, and their keys go past this program.
+    ...(shell.program.dev
+      ? {
+          dev_tell: ({ event }: { event: string }) => shell.emit(event, null),
+          dev_press: ({ key: keyCode }: { key: string }) => {
+            for (const type of ["keyDown", "char", "keyUp"] as const) shell.window?.webContents.sendInputEvent({ type, keyCode });
+          },
+        }
+      : {}),
   };
   let [asked, changing] = [0, 0];
-  const isSettled = () => !isEnding && changing === 0 && signIns.isSettled && fromChrome.isSettled && pages.isSettled;
+  const isSettled = () => !isEnding && changing === 0 && (browser ?? elsewhere)!.isSettled;
+  followPages();
+
+  /** The window from before the update has gone, and its pages open here from now on. */
+  function pagesCome() {
+    browser = new Browser(shell);
+    for (const name of Object.keys(elsewhere!.commands)) delete commands[name];
+    elsewhere = undefined;
+    Object.assign(commands, browser.commands, { pages_given: () => ({ mayStay: true }) });
+    followPages();
+  }
+
+  function followPages() {
+    updates.elsewhere = elsewhere;
+    updates.hostPages =
+      browser &&
+      (() => {
+        const host = new PagesHost(shell, browser!.pages, () => {
+          tray.end();
+          window.onClose = () => host.closes();
+          // What came before the interface listened again is for the new window's.
+          shell.release();
+        });
+        return host;
+      });
+  }
 
   const isInterface = ({ senderFrame }: IpcMainInvokeEvent) =>
     senderFrame !== null && senderFrame === shell.window?.webContents.mainFrame && senderFrame.origin === ORIGIN;
@@ -155,16 +183,16 @@ function run(life: Life, starter: Starter, kept: Kept | undefined): Running {
   const own: Old = { native, isBusy: () => asked > 0 };
   life.every(SWEEPS_EVERY, () => {
     if (updates.isProving) return;
-    pages.takeDownloads();
+    browser?.pages.takeDownloads();
     for (const old of olds) {
-      if (old.isBusy() || pages.downloadsWith(old.native)) continue;
+      if (old.isBusy() || browser?.pages.downloadsWith(old.native)) continue;
       olds.delete(old);
       old.native.close();
     }
   });
 
-  // Chromium writes these a few seconds late, and may not get those.
-  shell.beforeExit(() => [session.defaultSession, session.fromPartition(PARTITION)].forEach((one) => one.flushStorageData()));
+  // Chromium writes it a few seconds late, and may not get those.
+  shell.beforeExit(() => session.defaultSession.flushStorageData());
   const heard = life.to(app);
   heard.on("will-quit", () => native.endWithin(GONE_WITHIN));
   let ended = false;
@@ -200,12 +228,18 @@ function run(life: Life, starter: Starter, kept: Kept | undefined): Running {
       core().catch((error: Error) => console.error(error.message));
       void app.whenReady().then(async () => {
         knowAs();
+        if (elsewhere !== undefined) await elsewhere.begin(pagesStayAt!).catch((error: Error) => elsewhere!.fail(error));
         // Without it the window opens as new, which is better than not at all.
-        await moveIn(shell, `${ORIGIN}${EMPTY}`, signIns.folder, signIns.hasProfile).catch((error: Error) => console.error(error.message));
+        else await moveIn(shell, `${ORIGIN}${EMPTY}`, browser!.signIns.folder, browser!.signIns.hasProfile).catch((error: Error) => console.error(error.message));
         window.open(`${ORIGIN}/`);
         updates.prepare();
-        tray.build();
-        tray.followTaskbar();
+        const buildTray = () => {
+          tray.build();
+          tray.followTaskbar();
+        };
+        // The older window has its own until then.
+        if (elsewhere === undefined) buildTray();
+        else updates.onTookOver = buildTray;
       });
     }
   } else {
@@ -226,11 +260,8 @@ function run(life: Life, starter: Starter, kept: Kept | undefined): Running {
       shell: shell.keep(),
       updates: updates.keep(),
       tray: tray.keep(),
-      signIns: signIns.keep(),
-      copied: fromChrome.copied,
-      pages: pages.keep(),
-      tools: tools.keep(),
-      claude: claude.keep(),
+      browser: browser?.keep(),
+      elsewhere: elsewhere?.keep(),
       simulators: simulators.keep(),
       olds: [...olds, own],
     }),

@@ -1,6 +1,7 @@
 import { type Accessor, batch, createEffect, createSignal, onCleanup } from "solid-js";
 import { type Connection, NotConnected, RpcFailure } from "../client/connection";
 import type { FileRead } from "../protocol/FileRead";
+import { onKeepNow } from "../shell/carry";
 import { type AppState, messageOf } from "../state/app";
 import { dropDraft, keepDraft, keptDrafts } from "./drafts";
 
@@ -320,6 +321,7 @@ export function createOpenFiles(conn: Connection, state: Pick<AppState, "lists" 
   const flush = async () => void (await Promise.all([...files.values()].map((file) => file.flush())));
   const onHide = () => void flush();
   window.addEventListener("pagehide", onHide);
+  onCleanup(onKeepNow(flush));
   onCleanup(() => {
     window.removeEventListener("pagehide", onHide);
     onHide();

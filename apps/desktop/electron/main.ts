@@ -3,6 +3,7 @@ import { createRequire } from "node:module";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { app, ipcMain, protocol } from "electron";
+import { bringPages, folderBeside, folderNow } from "./folders";
 import type { Code, Kept, Old, Running, Starter } from "./kept";
 
 // Starts the window's program, and puts the one an update brings in its place while the window goes on. An update that
@@ -12,6 +13,8 @@ import type { Code, Kept, Old, Running, Starter } from "./kept";
 const SETTLES_WITHIN = 3_000;
 /** A program that fails at once has failed by then. */
 const PROVES_ITSELF_WITHIN = 500;
+/** As `crates/shell/src/takeover.rs` has it: the web pages stay in the window before this one, which goes on. */
+const LEAVES_PAGES = "--leaves-pages-1";
 const PARTS = ["code.cjs", "feresa-shell.node"];
 
 type Loaded = Code & { folder: string };
@@ -131,10 +134,10 @@ const starter: Starter = {
 
 const program = code.program();
 mkdirSync(program.data, { recursive: true });
-copies = join(program.data, "electron", "code");
 app.setName(program.name);
 app.setAppUserModelId(program.appId);
-app.setPath("userData", join(program.data, "electron"));
+app.setPath("userData", process.argv.includes(LEAVES_PAGES) ? folderBeside(program.data) : folderNow(program.data));
+copies = join(app.getPath("userData"), "code");
 // Windows calls a window off the screen covered, and Chromium then stops drawing it. One check wants just that.
 if (env("FERESA_NO_FOCUS") === "1" && env("FERESA_COVERED") !== "1") app.commandLine.appendSwitch("disable-features", "CalculateNativeWinOcclusion");
 // For the checks, also of a window that an update starts; the owner's Feresa opens no port.
@@ -157,4 +160,5 @@ void app.whenReady().then(() => {
   }
 });
 
+if (!process.argv.includes(LEAVES_PAGES) && app.requestSingleInstanceLock()) bringPages(program.data);
 running = code.start(starter);

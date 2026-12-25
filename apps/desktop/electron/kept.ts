@@ -1,5 +1,5 @@
 import type { ChildProcessByStdio } from "node:child_process";
-import type { Readable, Writable } from "node:stream";
+import type { Duplex, Readable, Writable } from "node:stream";
 import type { BrowserWindow, DownloadItem, Rectangle, Referrer, Tray, View, WebContents, WebContentsView } from "electron";
 import type { Watched } from "./pages/watch";
 
@@ -11,6 +11,7 @@ import type { Watched } from "./pages/watch";
 // change to it there does not compile until this file follows.
 type Rect = { x: number; y: number; width: number; height: number };
 type Area = Rect & { radius: number; joined?: true; screen?: true };
+type Hole = Rect & { radius: number };
 type Screen = { width: number; height: number; density: number };
 type ToolLevel = "off" | "errors" | "all";
 type SitePermission = "camera" | "microphone" | "location" | "notifications" | "clipboard";
@@ -88,14 +89,23 @@ export type Kept = {
   shell: KeptShell;
   updates: KeptUpdates;
   tray: { tray: Tray | undefined; isUpdateReady: boolean };
+  /** None while the web pages are in the window from before an update. */
+  browser: KeptBrowser | undefined;
+  elsewhere: KeptElsewhere | undefined;
+  simulators: KeptSimulators;
+  olds: Old[];
+};
+
+export type KeptBrowser = {
   signIns: KeptSignIns;
   copied: { came: number; missed: number } | undefined;
   pages: KeptPages;
   tools: KeptTools;
   claude: KeptClaude;
-  simulators: KeptSimulators;
-  olds: Old[];
 };
+
+/** `socket` goes to the program that has the pages, and `shows` is what it shows of them. */
+export type KeptElsewhere = { since: number; socket: Duplex; pid: number; shows: { id: string | null; area?: Area; holes: Hole[] } };
 
 export type Held = { told: [string, unknown][]; over: Promise<void>; end(): void };
 export type KeptShell = { window: BrowserWindow | undefined; held: Held | undefined };

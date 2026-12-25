@@ -2,7 +2,7 @@ import { createEffect, createSignal } from "solid-js";
 import type { Connection } from "../client/connection";
 import type { createNotice } from "../flows/Notice";
 import type { ImageInput } from "../protocol/ImageInput";
-import { carry } from "../shell/carry";
+import { carriesTyped, carry } from "../shell/carry";
 import type { AppState } from "../state/app";
 import { parseTabKey } from "../state/tabs";
 import type { Pages } from "./pages";
@@ -99,6 +99,7 @@ export function createSending(
 ) {
   const [things, setThings] = createSignal<Record<string, Thing | undefined>>(carry("page things", (): Record<string, Thing | undefined> => things()) ?? {});
   const [words, setWords] = createSignal<Record<string, string>>(carry("page words", (): Record<string, string> => words()) ?? {});
+  carriesTyped("page words", () => words());
   const [sending, setSending] = createSignal(false);
   /** The chat each session had in front last. */
   const lastChats = new Map<string, string>();

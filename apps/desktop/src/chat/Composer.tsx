@@ -12,6 +12,7 @@ import {
   Switch,
   untrack,
 } from "solid-js";
+import { onKeepNow } from "../shell/carry";
 import { messageOf } from "../state/app";
 import "./Composer.css";
 import type { AgentKind } from "../protocol/AgentKind";
@@ -144,6 +145,7 @@ export function Composer(props: {
     }
   }
   onCleanup(save);
+  onCleanup(onKeepNow(() => saveTimer !== undefined && save()));
   onMount(() => {
     box.value = draft();
     if (props.edit === undefined) return;

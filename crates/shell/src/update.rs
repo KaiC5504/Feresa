@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::next_core::NextCore;
+use crate::takeover::LEAVES_PAGES;
 use crate::window_files;
 
 pub const DESKTOP_EXE: &str = "feresa.exe";
@@ -52,6 +53,9 @@ pub struct Manifest {
     /// The name of the folder with the window's files.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub window: Option<String>,
+    /// The flag by which its window comes while the web pages stay in the one before it (`takeover::LEAVES_PAGES`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub leaves_pages: Option<String>,
     /// The device that sent the build; `None` when it was staged here.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sent_from: Option<String>,
@@ -191,6 +195,8 @@ pub struct Ready {
     pub no_gap: bool,
     /// The window that runs is the staged one, interface and all.
     pub same_window: bool,
+    /// Its window can come while the web pages stay in the one that runs.
+    pub leaves_pages: bool,
     /// The device that sent it. Such a build puts itself in once nothing runs, a new core too.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sent_from: Option<String>,
@@ -262,6 +268,7 @@ pub fn compare(
             && installed.running_core_gives_turns
             && installed.running_protocol == Some(staged.protocol_version),
         same_window: staged.window.is_some() && staged.window == installed.window,
+        leaves_pages: staged.leaves_pages.as_deref() == Some(LEAVES_PAGES),
         sent_from: staged.sent_from.clone(),
         manifest: Box::new(staged.clone()),
     })
@@ -797,6 +804,7 @@ mod tests {
             helper: None,
             helper_protocol: None,
             window: None,
+            leaves_pages: None,
             sent_from: None,
         }
     }
@@ -1054,6 +1062,20 @@ mod tests {
             let update = ready(compare(&staged, &installed, false, true, false));
             assert!(update.with_core && !update.seamless, "{installed:?}");
         }
+    }
+
+    #[test]
+    fn the_pages_stay_only_for_a_build_that_knows_the_very_flag_it_would_get() {
+        let knows = |flag: Option<&str>| {
+            let staged = Manifest {
+                leaves_pages: flag.map(Into::into),
+                ..manifest_for("w", "c", 4, 2_000)
+            };
+            ready(compare(&staged, &installed(4), true, false, false)).leaves_pages
+        };
+        assert!(knows(Some(LEAVES_PAGES)));
+        assert!(!knows(Some("--leaves-pages-0")));
+        assert!(!knows(None));
     }
 
     #[test]
@@ -1471,6 +1493,7 @@ mod tests {
                 in_place: false,
                 no_gap: false,
                 same_window: false,
+                leaves_pages: false,
                 sent_from: None,
                 manifest: Box::new(manifest),
             };

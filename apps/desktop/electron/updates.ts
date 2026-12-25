@@ -4,6 +4,8 @@ import { app, type BrowserWindow } from "electron";
 import type { NextCore, UpdateReady } from "../src/shell/host";
 import type { KeptUpdates } from "./kept";
 import { nativeAs } from "./native";
+import type { Elsewhere } from "./beside/elsewhere";
+import type { PagesHost } from "./beside/host";
 import type { Commands, Shell } from "./shell";
 
 const PREDECESSOR_GOES_WITHIN = 60_000;
@@ -20,10 +22,10 @@ interface Native {
   coreUpdated(): void;
   updatesNextCore(): Promise<NextCore>;
   updatesUndo(): Promise<void>;
-  updatesRelaunch(replaced: number | null): Promise<void>;
+  updatesRelaunch(replaced: number | null, pages: string | null): Promise<void>;
   updatesSettled(): Promise<void>;
   updatesPredecessorGone(): Promise<void>;
-  startedAs(args: string[]): { takesOver: { pid: number; window: number } | null; after: number | null };
+  startedAs(args: string[]): { takesOver: { pid: number; window: number } | null; after: number | null; pages: string | null };
   waitForExit(pid: number, atMostMs: number): Promise<boolean>;
   copyPlace(window: number, old: number): void;
   showInPlace(window: number, old: number): void;
@@ -33,6 +35,8 @@ interface Native {
 
 const native = nativeAs<Native>();
 const started = native.startedAs(process.argv);
+/** The pipe to the window from before an update, when the web pages stay in that one. */
+export const pagesStayAt = started.takesOver === null ? null : started.pages;
 const INSTALL_DIR = "--install-dir=";
 /** Where Feresa's own programs are. Only the installed `feresa.exe`, which starts this one, says it. */
 export const installDir = process.argv.find((arg) => arg.startsWith(INSTALL_DIR))?.slice(INSTALL_DIR.length);
@@ -48,6 +52,12 @@ export class Updates {
   wentBack = false;
   /** Hears whether an update can be put in, for the tray. */
   onOffered: ((ready: UpdateReady | null) => void) | undefined;
+  /** Where the web pages are until they come over from the window before this one. */
+  elsewhere: Elsewhere | undefined;
+  /** Keeps the web pages in this window while an update brings the next one. */
+  hostPages: (() => PagesHost) | undefined;
+  /** This window took the place of another. */
+  onTookOver: (() => void) | undefined;
   /** An update started this program, and may have swapped the core as well. */
   readonly isAfterUpdate: boolean;
   private withCore = false;
@@ -129,7 +139,16 @@ export class Updates {
       const own = this.handle()!;
       native.showInPlace(own, from.window);
       await Promise.race([this.drawn(window).catch(() => {}), sleep(DRAWN_WITHIN)]);
-      if (native.isDrawn(own, from.window) && !this.shell.noFocus) window.focus();
+      if (native.isDrawn(own, from.window) && !this.shell.noFocus && this.elsewhere === undefined) window.focus();
+    }
+    if (this.elsewhere !== undefined) {
+      try {
+        await this.elsewhere.takeOver();
+      } catch (error) {
+        return this.elsewhere.fail(error as Error);
+      }
+      this.onTookOver?.();
+      return native.signalReady(from.pid);
     }
     native.signalReady(from.pid);
     await native.waitForExit(from.pid, PREDECESSOR_GOES_WITHIN);
@@ -185,8 +204,21 @@ export class Updates {
     this.offered(null);
   }
 
-  private async relaunch(takeOver: boolean) {
-    await native.updatesRelaunch(takeOver ? (this.handle() ?? null) : null);
+  private async relaunch(takeOver: boolean, pagesStay: boolean) {
+    const host = takeOver && pagesStay ? this.hostPages?.() : undefined;
+    try {
+      await native.updatesRelaunch(takeOver ? (this.handle() ?? null) : null, (await host?.listen()) ?? null);
+    } catch (error) {
+      if (host?.isHosting) {
+        // Only the pages are left here, so what was there before the update starts anew.
+        if (installDir !== undefined) app.relaunch({ execPath: join(installDir, `feresa${exe}`), args: [] });
+        return host.settled();
+      }
+      host?.close();
+      throw error;
+    }
+    if (host?.isHosting) return host.settled();
+    host?.close();
     this.shell.isReplaced = true;
     this.shell.window?.hide();
     app.quit();
@@ -207,7 +239,7 @@ export class Updates {
       return native.updatesStayed(true);
     },
     update_undo: () => native.updatesUndo(),
-    update_relaunch: ({ takeOver }: { takeOver: boolean }) => this.relaunch(takeOver),
+    update_relaunch: ({ takeOver, pagesStay }: { takeOver: boolean; pagesStay: boolean }) => this.relaunch(takeOver, pagesStay),
     update_settled: () => this.settled(),
   };
 }

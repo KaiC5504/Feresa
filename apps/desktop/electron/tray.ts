@@ -38,6 +38,12 @@ export class FeresaTray {
     this.listen(this.tray);
   }
 
+  /** Another window has its own from here on. */
+  end() {
+    this.tray?.destroy();
+    this.tray = undefined;
+  }
+
   private listen(tray: Tray) {
     tray.setContextMenu(this.menu());
     const heard = this.shell.life.to(tray);

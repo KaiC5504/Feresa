@@ -1,5 +1,5 @@
 import { join } from "node:path";
-import type { Kept } from "./kept";
+import type { KeptBrowser } from "./kept";
 import { nativeAs } from "./native";
 import type { Commands, Shell } from "./shell";
 import type { SignIns } from "./signIns";
@@ -27,7 +27,7 @@ export class FromChrome {
   constructor(
     private readonly shell: Shell,
     private readonly signIns: SignIns,
-    public copied?: Kept["copied"],
+    public copied?: KeptBrowser["copied"],
   ) {
     this.tellInFeresa();
     if (program === undefined) return;

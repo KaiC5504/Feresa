@@ -1,8 +1,8 @@
-// Updates: with a new core and a click, of the window alone by itself, and back when the new one does not start.
+// Updates: with a new core or of the window alone, and back when the new one does not start.
 
 import { appendFileSync, copyFileSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { cleanUp, clickUpdate, CORE, coreFile, DESKTOP, HELPER, helperFile, leave, processes, ps, running, scratchLayout, stamp, start, until } from "../../e2e-lib.mjs";
+import { cleanUp, clickUpdate, CORE, coreFile, DESKTOP, HELPER, helperFile, holdUpdate, leave, letUpdateIn, processes, ps, running, scratchLayout, stamp, start, until } from "../../e2e-lib.mjs";
 import { electronPage, fail, launcher, packed, release, target } from "../app.mjs";
 import { look } from "../look.mjs";
 import { placeWindow } from "../place.mjs";
@@ -70,6 +70,7 @@ export default async function update(says) {
     start(layout, env);
     let page;
     ({ browser, page } = await electronPage(layout, since));
+    await holdUpdate(page);
     await page.getByText("Add a project to start").first().waitFor({ timeout: 30_000 });
     const before = windowOf(layout, "before") ?? fail("the installed window does not run from its folder");
     started.add(before.pid);
@@ -78,7 +79,7 @@ export default async function update(says) {
     const helper = helperFile(layout).pid;
     await page.evaluate(() => localStorage.setItem("feresa.check", "kept"));
 
-    since = await clickUpdate(page);
+    since = await letUpdateIn(page);
     await until("the installed window to go", 60_000, async () => !running(before.pid));
     leave(browser);
     ({ browser, page } = await electronPage(layout, since));
@@ -93,7 +94,8 @@ export default async function update(says) {
     await isUsable(first);
     if ((await page.evaluate(() => localStorage.getItem("feresa.check"))) !== "kept") fail("the window that took over lost the settings");
     if (helperFile(layout).pid !== helper || !running(helper)) fail("the helper, with every agent, did not live through it");
-    await until("the old programs to go", 20_000, async () => readdirSync(install).every((file) => !/^feresa(-core)?\.old/.test(file)));
+    const isGone = (program) => readdirSync(install).every((file) => !file.startsWith(`${program}.old`));
+    await until("the old window's program to go", 20_000, async () => isGone("feresa"));
     says("an update with a new core puts in a window that is drawn, hears the mouse and has the settings, and the helper with the agents stays");
 
     const core = coreFile(layout).pid;
@@ -109,6 +111,8 @@ export default async function update(says) {
     if ((await page.evaluate(() => localStorage.getItem("feresa.check"))) !== "kept") fail("the second window lost the settings");
     if (coreFile(layout).pid !== core || !running(core)) fail("the core did not live through a window's update");
     await until("the first window's files to go", 20_000, async () => !existsSync(join(dataDir, "window", "first")));
+    // It stays for 3 minutes, in case the new one fails, and Feresa looks once a minute.
+    await until("the old core to go", 270_000, async () => isGone("feresa-core"));
     says("a window alone updates by itself, with the settings, and the core goes on");
 
     leave(browser);

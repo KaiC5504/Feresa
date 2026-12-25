@@ -321,13 +321,22 @@ export async function launch(layout, env = {}) {
   return window;
 }
 
+/** The debugging port of the window that began last, after `since`, which it writes into either folder (`electron/folders.ts`). */
+export function portOfWindow(dataDir, since) {
+  const [last] = ["electron", "electron-2"]
+    .map((folder) => join(dataDir, folder, "DevToolsActivePort"))
+    .filter((file) => existsSync(file) && statSync(file).mtimeMs >= since)
+    .sort((one, other) => statSync(other).mtimeMs - statSync(one).mtimeMs);
+  return last === undefined ? undefined : Number(readFileSync(last, "utf8").split("\n")[0]);
+}
+
 /** The app's page once it shows `ready`, which an empty data folder shows once the lists came back; `null` waits for nothing. `since` is a time before the window began, when it is known. */
 export async function attach(layout, ready = "Add a project to start", since = undefined) {
-  const file = join(layout.dataDir, "electron", "DevToolsActivePort");
   const browser = await until("the page's debugging port", 60_000, async () => {
     // The port of a window that is gone can still take a connection, and never answers.
-    if (statSync(file).mtimeMs < (since ?? windowOf(layout).created)) return undefined;
-    const at = `http://127.0.0.1:${readFileSync(file, "utf8").split("\n")[0]}`;
+    const port = portOfWindow(layout.dataDir, since ?? windowOf(layout).created);
+    if (port === undefined) return undefined;
+    const at = `http://127.0.0.1:${port}`;
     const answer = await fetch(`${at}/json/version`, { signal: AbortSignal.timeout(1_000) });
     return answer.ok ? chromium.connectOverCDP(at) : undefined;
   }, 50);
@@ -346,6 +355,23 @@ export async function clickUpdate(page) {
   await page.getByRole("status").getByRole("button", { name: "Update", exact: true }).waitFor({ timeout: 90_000 });
   const at = Date.now();
   await page.getByRole("status").getByRole("button", { name: "Update" }).click();
+  return at;
+}
+
+/** An update that goes in by itself waits from here on, as with a menu of the owner's open, until `letUpdateIn`. */
+export const holdUpdate = (page) =>
+  page.evaluate(() => {
+    const menu = Object.assign(document.createElement("div"), { id: "holds-update" });
+    menu.setAttribute("role", "menu");
+    document.body.append(menu);
+  });
+
+/** Waits for the shell's minute check to see the staged build, runs `before`, and lets it in; returns when. */
+export async function letUpdateIn(page, before = async () => {}) {
+  await until("the staged build", 90_000, () => page.evaluate(async () => (await feresaShell.invoke("update_status")) !== null));
+  await before();
+  const at = Date.now();
+  await page.evaluate(() => document.getElementById("holds-update").remove());
   return at;
 }
 

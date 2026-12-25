@@ -346,8 +346,13 @@ impl Updates {
     /// Starts the new window, after which this one is to exit. With the handle of `replaced` the
     /// new window paints while that one stays on screen and takes its place, and `hide` then takes
     /// it away; without, it waits for this one to exit first, the plain way kept for when a
-    /// take-over failed.
-    pub fn relaunch(&self, replaced: Option<isize>, hide: impl FnOnce()) -> Result<(), String> {
+    /// take-over failed. With the pipe of `pages` this one goes on for its web pages.
+    pub fn relaunch(
+        &self,
+        replaced: Option<isize>,
+        pages: Option<&str>,
+        hide: impl FnOnce(),
+    ) -> Result<(), String> {
         let mut swapped = self.swapped.lock().unwrap();
         let Some(mut swap) = swapped.take() else {
             return Err("The new programs are not in place.".into());
@@ -362,7 +367,7 @@ impl Updates {
         };
         match replaced {
             Some(window) => {
-                let handoff = match Handoff::start(&self.install_dir, window) {
+                let handoff = match Handoff::start(&self.install_dir, window, pages) {
                     Ok(handoff) => handoff,
                     Err(err) => {
                         return Err(undo(swap, format!("The new Feresa did not start: {err}")));

@@ -7,6 +7,7 @@ import { AddressBox } from "./AddressBox";
 import type { Browsing } from "./browsing";
 import { Cards } from "./Cards";
 import type { ClaudePages } from "./claude";
+import type { Homecoming } from "./home";
 import { BookmarkList, DownloadList, HistoryList } from "./Lists";
 import { NewPage } from "./NewPage";
 import { Item, PageMenu } from "./PageMenu";
@@ -40,6 +41,7 @@ export function PageTab(props: {
   pages: Pages;
   browsing: Browsing;
   claude: ClaudePages;
+  homecoming?: Homecoming;
   /** A side panel is easing open or shut, and the area with it. */
   moving: boolean;
   attempt: Attempt;
@@ -261,7 +263,7 @@ export function PageTab(props: {
             />
           )}
         </Show>
-        <Cards page={props.id} browsing={props.browsing} claude={props.claude} />
+        <Cards page={props.id} browsing={props.browsing} claude={props.claude} homecoming={props.homecoming} attempt={props.attempt} />
         <Switch>
           <Match when={props.pages.problem(props.id)}>
             {(problem) => (

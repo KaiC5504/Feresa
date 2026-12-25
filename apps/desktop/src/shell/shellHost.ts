@@ -27,7 +27,7 @@ export interface Bridge {
 }
 
 /** The shell refuses with a plain string; an Error carries it to the owner's notice. */
-const commandsOf =
+export const commandsOf =
   (bridge: Bridge) =>
   <T>(name: string, args?: Record<string, unknown>): Promise<T> =>
     bridge.invoke<T>(name, args).catch((reason: unknown) => {
@@ -134,7 +134,7 @@ export function createShellHost(bridge: Bridge): Omit<Host, "close"> {
     nextCore: () => command<NextCore>("update_next_core"),
     coreChanged: () => command<void>("update_core_changed"),
     undoUpdate: () => command<void>("update_undo"),
-    relaunch: (takeOver) => command<void>("update_relaunch", { takeOver }),
+    relaunch: (takeOver, pagesStay = false) => command<void>("update_relaunch", { takeOver, pagesStay }),
     swapInterface: (withCore, handOver) =>
       swapInterface(
         {

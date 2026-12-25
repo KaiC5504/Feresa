@@ -1,3 +1,4 @@
+import { pagesFocused } from "../shell/focus";
 import { type Accessor, batch, createEffect, createMemo, createRoot, createSignal, on, onCleanup } from "solid-js";
 import { chatDraftKey, moveDraft, type Returned, takeDraft } from "../chat/drafts";
 import { latestMeta, rememberPick } from "../chat/metaCache";
@@ -391,7 +392,8 @@ export function createAppState(
   const journal = { projects: createJournal(), sessions: createJournal(), threads: createJournal() };
   const [lists, setLists] = createSignal<Loading>({ state: "loading" });
   const [everOpen, setEverOpen] = createSignal(false);
-  const [windowFocused, setWindowFocused] = createSignal(document.hasFocus());
+  const [ownFocused, setOwnFocused] = createSignal(document.hasFocus());
+  const windowFocused = createMemo(() => ownFocused() || pagesFocused());
   const [wanted, setWanted] = createSignal<{ projectId?: string; sessionId?: string }>({
     sessionId: localStorage.getItem(SESSION_KEY) ?? undefined,
   });
@@ -1017,8 +1019,8 @@ export function createAppState(
     }),
   );
 
-  const onFocus = () => setWindowFocused(true);
-  const onBlur = () => setWindowFocused(false);
+  const onFocus = () => setOwnFocused(true);
+  const onBlur = () => setOwnFocused(false);
   window.addEventListener("focus", onFocus);
   window.addEventListener("blur", onBlur);
   onCleanup(() => {

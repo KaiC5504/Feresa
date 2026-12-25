@@ -12,6 +12,7 @@ import { fixtures, startPicks } from "./dev/fixtures";
 import type { Dial } from "./devices/hub";
 import { pick } from "./picker/request";
 import { closeHost, detectHost } from "./shell/host";
+import { askForPages, hostPages } from "./shell/electronHost";
 import { begin } from "./shell/inPlace";
 import { hidePointerWhileTyping } from "./shell/typing";
 import { WindowContext } from "./shell/window";
@@ -34,6 +35,7 @@ async function start(): Promise<() => void> {
     for (const one of ends.splice(0).reverse()) one();
   };
   try {
+    await askForPages();
     await show(ends);
   } catch (error) {
     end();
@@ -100,4 +102,4 @@ async function show(ends: (() => void)[]) {
   );
 }
 
-begin(start);
+begin(start, hostPages);

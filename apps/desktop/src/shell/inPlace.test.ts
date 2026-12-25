@@ -15,7 +15,7 @@ it("ends an interface that started when the window's program fails after it", as
     setTimeout(() => (globalThis as { feresaInterface?: { shows?: () => void } }).feresaInterface?.shows?.());
     return () => void running--;
   };
-  begin(start);
+  begin(start, () => async () => undefined);
   await vi.waitFor(() => expect(running).toBe(1));
 
   const swapped = vi.fn(async (shows: boolean) => {
