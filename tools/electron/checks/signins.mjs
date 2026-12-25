@@ -163,6 +163,25 @@ export default async function check(says) {
       if (!(await notices()).includes(SIGN_IN_AGAIN)) fail(`with a damaged file it says "${await notices()}"`);
       expect("the damaged file", readFileSync(join(app.root, "data", "browser", "sign-ins.unreadable.bin"), "utf8"), "damaged");
       says("a damaged file is set aside and told");
+
+      // No file and no hidden page: nothing of an earlier run opens it.
+      await clear(null);
+      await again();
+      await signIn();
+      await until("a first sign-in on the disk", 6_000, async () => namesIn(sessions) === "a-deep c-parent d-other p-framed", 200);
+      says("a sign-in is kept too when there was none before it");
+
+      await clear(null);
+      await app.page.getByRole("button", { name: /^Close .*localhost/ }).evaluateAll((all) => all.forEach((one) => one.click()));
+      const pages = `electron.webContents.getAllWebContents().filter((one) => one.session === electron.session.fromPartition("persist:pages"))`;
+      await until("only the hidden page", 5_000, () => main(`${pages}.length === 1`), 50);
+      await main(`${pages}[0].forcefullyCrashRenderer()`);
+      await until("no page", 5_000, () => main(`${pages}.length === 0`), 50);
+      await signIn();
+      await until("a later sign-in on the disk", 6_000, async () => namesIn(sessions) === "a-deep c-parent d-other p-framed", 200);
+      await again();
+      expect("after a restart it is sent", await sentTo(SITE, "/deep"), "a-deep b-dated c-parent");
+      says("and one made after every tab and the hidden page were gone");
       await sleep(0);
     });
   } finally {

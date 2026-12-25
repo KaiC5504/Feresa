@@ -103,12 +103,15 @@ export class SignIns {
     });
     await this.back;
     this.usedAt = Date.now();
+    this.open();
     void this.tick();
   }
 
-  /** False when not everything is on the disk. */
+  /** False when not everything is on the disk. Without the hidden page no page was open since the last save. */
   async save(): Promise<boolean> {
     if (!this.isBack || this.keeper === undefined) return true;
+    // Chromium itself writes the cookies with an end date only every half minute, too late for a PC that shuts down.
+    void session.fromPartition(PARTITION).cookies.flushStore().catch(() => {});
     return this.inLine(() => this.write(false));
   }
 
@@ -143,6 +146,13 @@ export class SignIns {
       await files.signInsSave(answer, false);
       return answer;
     });
+  }
+
+  /** A page another one opened counts too, and that is no `webview`. */
+  private get isInUse() {
+    const pages = session.fromPartition(PARTITION);
+    const keeper = this.keeper?.view.webContents;
+    return webContents.getAllWebContents().some((one) => one !== keeper && !one.isDestroyed() && one.session === pages);
   }
 
   private notice(text: string) {
@@ -194,8 +204,10 @@ export class SignIns {
     while (this.ticking) {
       await sleep(SAVE_EVERY, undefined, { ref: false });
       if (this.shell.life.isOver) return;
-      const pages = session.fromPartition(PARTITION);
-      if (webContents.getAllWebContents().some((one) => one.getType() === "webview" && one.session === pages)) this.usedAt = Date.now();
+      if (this.isInUse) {
+        this.usedAt = Date.now();
+        this.open();
+      }
       const isRestoring = files.signInsAreRestoring();
       const isSaved = await this.save().catch(() => false);
       if (isSaved && !isRestoring && Date.now() - this.usedAt >= KEEP_IDLE) {
@@ -248,7 +260,10 @@ export class SignIns {
     const webPreferences: WebPreferences = { partition: PARTITION };
     guard(webPreferences);
     const view = new WebContentsView({ webPreferences });
-    return this.keepIn(view, view.webContents.loadURL("about:blank"));
+    const ready = view.webContents.loadURL("about:blank");
+    // Whoever asks through it hears of a failure.
+    ready.catch(() => {});
+    return this.keepIn(view, ready);
   }
 
   private keepIn(view: WebContentsView, ready: Promise<void>) {
