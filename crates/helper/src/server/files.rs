@@ -7,7 +7,7 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, anyhow};
-use feresa_helper_protocol::HELPER_LOCK;
+use feresa_helper_protocol::Slot;
 use sha2::{Digest, Sha256};
 use windows_sys::Win32::Foundation::SYSTEMTIME;
 use windows_sys::Win32::System::SystemInformation::GetLocalTime;
@@ -15,10 +15,10 @@ use windows_sys::Win32::System::SystemInformation::GetLocalTime;
 /// Past it the log starts again, keeping the one before as `helper.old.log`.
 const LOG_LIMIT: u64 = 1 << 20;
 
-/// The exclusive lock on `helper.lock`, held while the helper runs; Windows releases it when
+/// The exclusive lock on the slot's lock file, held while the helper runs; Windows releases it when
 /// the process dies.
-pub(super) fn lock(data_dir: &Path) -> anyhow::Result<File> {
-    let path = data_dir.join(HELPER_LOCK);
+pub(super) fn lock(data_dir: &Path, slot: Slot) -> anyhow::Result<File> {
+    let path = data_dir.join(slot.lock());
     let file = OpenOptions::new()
         .create(true)
         .truncate(false)

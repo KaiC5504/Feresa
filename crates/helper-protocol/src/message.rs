@@ -28,6 +28,8 @@ pub mod kind {
     pub const REPLACED: u16 = 15;
     pub const STDIN_CLOSED: u16 = 16;
     pub const EXIT: u16 = 17;
+    pub const HAND_OVER: u16 = 18;
+    pub const TAKE_MAIN_NAME: u16 = 19;
 
     pub const FIRST_BINARY: u16 = 256;
     pub const WRITE: u16 = 256;
@@ -49,6 +51,7 @@ pub mod codes {
     pub const TOO_LARGE: &str = "too_large";
     /// A frame that does not parse for its kind, or a kind the helper does not know.
     pub const BAD_MESSAGE: &str = "bad_message";
+    pub const NOT_HANDED_OVER: &str = "not_handed_over";
 }
 
 /// The core's first frame. Byte-stable forever.
@@ -145,6 +148,11 @@ pub enum ToHelper {
     },
     Detach,
     Shutdown,
+    /// Since version 2: start the helper file beside this one and pass every child to it. The
+    /// pipe closes when it is done; an Error `not_handed_over` comes first when it failed.
+    HandOver,
+    /// Since version 2: the helper that had the data folder's main name is gone, so take it.
+    TakeMainName,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -283,6 +291,8 @@ impl ToHelper {
             }
             ToHelper::Detach => empty_frame(kind::DETACH, 0),
             ToHelper::Shutdown => empty_frame(kind::SHUTDOWN, 0),
+            ToHelper::HandOver => empty_frame(kind::HAND_OVER, 0),
+            ToHelper::TakeMainName => empty_frame(kind::TAKE_MAIN_NAME, 0),
         }
     }
 
@@ -335,6 +345,8 @@ impl ToHelper {
             }
             kind::DETACH => ToHelper::Detach,
             kind::SHUTDOWN => ToHelper::Shutdown,
+            kind::HAND_OVER => ToHelper::HandOver,
+            kind::TAKE_MAIN_NAME => ToHelper::TakeMainName,
             other => return Err(MessageError::UnknownKind(other)),
         })
     }
@@ -478,7 +490,7 @@ pub(crate) fn json_frame(kind: u16, child: u64, body: &impl Serialize) -> Frame 
     }
 }
 
-fn empty_frame(kind: u16, child: u64) -> Frame {
+pub(crate) fn empty_frame(kind: u16, child: u64) -> Frame {
     Frame {
         kind,
         child,

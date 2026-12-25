@@ -10,22 +10,24 @@ use std::ffi::c_void;
 use std::fs::File;
 use std::io;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+use std::path::Path;
 use std::ptr;
 use std::sync::{Arc, PoisonError, RwLock};
 
 use feresa_helper_protocol::{Mode, Spawn};
 use windows_sys::Win32::Foundation::{
-    ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, HANDLE, HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE,
-    SetHandleInformation,
+    ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, HANDLE, HANDLE_FLAG_INHERIT,
+    INVALID_HANDLE_VALUE, SetHandleInformation,
 };
 use windows_sys::Win32::System::Console::{HPCON, SetConsoleCtrlHandler};
 use windows_sys::Win32::System::Pipes::CreatePipe;
 use windows_sys::Win32::System::Threading::{
-    CREATE_NO_WINDOW, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateProcessW,
-    DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT, InitializeProcThreadAttributeList,
-    LPPROC_THREAD_ATTRIBUTE_LIST, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
-    PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE, PROCESS_INFORMATION, ResumeThread, STARTF_USESTDHANDLES,
-    STARTUPINFOEXW, TerminateProcess, UpdateProcThreadAttribute,
+    CREATE_BREAKAWAY_FROM_JOB, CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW, CREATE_SUSPENDED,
+    CREATE_UNICODE_ENVIRONMENT, CreateProcessW, DeleteProcThreadAttributeList,
+    EXTENDED_STARTUPINFO_PRESENT, InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST,
+    PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE, PROCESS_INFORMATION,
+    ResumeThread, STARTF_USESTDHANDLES, STARTUPINFOEXW, TerminateProcess,
+    UpdateProcThreadAttribute,
 };
 
 use super::SpawnError;
@@ -232,6 +234,75 @@ pub(super) fn start(spawn: &Spawn) -> Result<Started, SpawnError> {
         pty,
         job,
     })
+}
+
+/// `exe` started outside every job it may leave, with one end of each of two pipes as its stdin
+/// and stdout and no other handle of this process.
+pub(super) fn start_beside(
+    exe: &Path,
+    args: &[String],
+) -> io::Result<(OwnedHandle, u32, File, File)> {
+    let mut line = command_line(&exe.to_string_lossy(), args)?;
+    // Taken before the pipes, so on an early return they close before it is let go.
+    let _inheritable = INHERITABLE.read().unwrap_or_else(PoisonError::into_inner);
+    let (its_input, to) = pipe()?;
+    let (from, its_output) = pipe()?;
+    let inherited = [its_input.as_raw_handle(), its_output.as_raw_handle()];
+    let mut attributes = Attributes::new()?;
+    // SAFETY: the list holds a pointer to `inherited`, which outlives the list's only use.
+    unsafe {
+        attributes.set(
+            PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+            inherited.as_ptr().cast(),
+            size_of_val(&inherited),
+        )
+    }?;
+    for handle in inherited {
+        set_inheritable(handle)?;
+    }
+    let mut info = STARTUPINFOEXW::default();
+    info.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
+    info.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+    info.StartupInfo.hStdInput = inherited[0];
+    info.StartupInfo.hStdOutput = inherited[1];
+    info.StartupInfo.hStdError = INVALID_HANDLE_VALUE;
+    info.lpAttributeList = attributes.list();
+    let mut create = |flags| {
+        let mut process = PROCESS_INFORMATION::default();
+        // SAFETY: the command line is mutable and NUL-terminated, `info` carries an initialized
+        // attribute list, and the null pointers ask for this process's environment and folder.
+        check(unsafe {
+            CreateProcessW(
+                ptr::null(),
+                line.as_mut_ptr(),
+                ptr::null(),
+                ptr::null(),
+                1,
+                EXTENDED_STARTUPINFO_PRESENT | flags,
+                ptr::null(),
+                ptr::null(),
+                &info.StartupInfo,
+                &mut process,
+            )
+        })
+        .map(|()| process)
+    };
+    let flags = CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP;
+    let process = match create(flags | CREATE_BREAKAWAY_FROM_JOB) {
+        Err(err) if err.raw_os_error() == Some(ERROR_ACCESS_DENIED as i32) => create(flags),
+        other => other,
+    }?;
+    // SAFETY: CreateProcessW succeeded, so both handles are open and ours alone.
+    let handle = unsafe {
+        drop(OwnedHandle::from_raw_handle(process.hThread));
+        OwnedHandle::from_raw_handle(process.hProcess)
+    };
+    Ok((
+        handle,
+        process.dwProcessId,
+        File::from(to),
+        File::from(from),
+    ))
 }
 
 /// An anonymous pipe, both ends not inheritable: `(read, write)`.

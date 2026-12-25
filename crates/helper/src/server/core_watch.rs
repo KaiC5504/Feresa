@@ -56,6 +56,11 @@ impl CoreWatch {
         }
     }
 
+    /// A core was here until just now and is to come back at once, or it has gone too.
+    pub(super) fn expected(&mut self, within: Duration) {
+        self.restart_at = Some(Instant::now() + within);
+    }
+
     pub(super) fn connected(&mut self) {
         self.restart_at = None;
         self.alone_since = None;

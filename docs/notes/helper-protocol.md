@@ -44,7 +44,8 @@ The core sends Hello first; the helper answers Welcome, or Error then closes the
 
 No common version: Error `version`. Wrong magic, token or calling program: Error `refused`.
 
-This build speaks `PROTOCOL = [1, 1]`. Every core speaks the current helper protocol and the one
+This build speaks `PROTOCOL = [1, 2]`. Version 2 added HandOver and TakeMainName; everything else is
+as in 1, and a core sends neither to a helper that answered version 1. Every core speaks the current helper protocol and the one
 before, so an ordinary update never waits for the helper.
 
 ## Core to helper
@@ -61,6 +62,8 @@ before, so an ordinary update never waits for the helper.
 | 11 | Saved | child | `{"seq"}`: records up to it are in the core's files and their effects in its database; forget them |
 | 12 | Detach | 0 | `{}`: leaving on purpose, keep every child |
 | 13 | Shutdown | 0 | `{}`: end every child, wait up to 5 s per tree, exit |
+| 18 | HandOver | 0 | `{}`, since 2: pass every child to the helper in the core's install folder |
+| 19 | TakeMainName | 0 | `{}`, since 2: the helper with the main name is gone, so take it |
 | 256 | Write | child | header `{"after","tag","last"}`, payload: the bytes for stdin |
 
 Spawn fields:
@@ -92,7 +95,7 @@ so the core rejoins them the same way (`ChunkJoiner`).
 | 258 | In | child | header `{"seq","at_ms","after","tag","last"}`, payload: the bytes written |
 
 Error codes (`codes`): `version`, `refused`, `no_such_child`, `stdin_queue_full` (the core ends the
-agent), `stdin_closed`, `too_large`, `bad_message`.
+agent), `stdin_closed`, `too_large`, `bad_message`, `not_handed_over` (the helper goes on as before).
 
 ## Records
 
@@ -133,6 +136,42 @@ Nothing is ever dropped at a limit: reading pauses and the child waits.
 - `helper.json` in the data folder (`HelperFile`): `{"pid","pipe","token","build","protocol":[min,max]}`,
   written to a temp file and renamed into place.
 - `helper.lock` in the data folder: held by the running helper; one helper per data folder.
+- A second helper, beside one that could not hand its children over, has `helper-2.json`,
+  `helper-2.lock` and the pipe name with `-2` (`Slot`). New children start in the newer helper, and
+  the core speaks to both. Child numbers belong to one helper each. When the older one has no child
+  left the core sends it Shutdown, then TakeMainName to the newer one.
+
+## Handing over to another build
+
+A core whose own build differs from the running helper's sends HandOver. The helper starts the
+`feresa-helper.exe` itself, with `--successor`, and speaks to it over that program's stdin and
+stdout, so nothing else can ask for the children. The talk has a version range of its own, `HANDOVER`,
+sent in the first message. Code: `crates/helper-protocol/src/handover.rs` for the messages (kinds 32
+to 45, 288 and 289, plus the records, CloseStdin and Saved as above), `crates/helper/src/engine/pass.rs`
+for what they do.
+
+1. Each side first rebuilds a pseudoconsole of its own from its three handles and uses it (the old
+   one only when a child has a console). When that fails nothing is passed.
+2. New: Ready with its versions and build. Old: Child with copies of the child's handles, and its
+   unsaved records, while it still reads.
+3. Old: parks its readers, then sends the records made since, Rest (offset, size, last seq), the
+   unwritten Stdin and the Stderr tail of each child; then All, with the token and the last child
+   number.
+4. New: Holding once every child's records join up, and from then on it reads. Old: gives up the
+   pipe, the file and the lock, then Go. New: takes them, then Serving.
+
+A failure before Serving ends the new one and the old one goes on. The core gets `not_handed_over`
+and starts a second helper beside it.
+
+**The spare.** For `SPARE_SECS` (10 s) after Serving the old helper keeps its handles and reads
+nothing. The new one tells it every record, Saved, stdin byte written, size and new child, in
+order. When the new one dies in that time the old one takes the pipe name back and carries on, and
+the core connects to it again without its agents noticing. Leave, sent at a Quit or before a
+further hand-over, lets it go early.
+
+Output is copied from the child's pipe, recorded and told to the spare, and only then taken off
+the pipe (Took), so a death at any point neither loses nor doubles it. Stdin cannot be looked at
+first: the piece under way when the new helper dies (up to 16 KiB) may reach the child twice.
 
 ## Tapes
 

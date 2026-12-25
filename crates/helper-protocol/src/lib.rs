@@ -3,6 +3,7 @@
 //! description is `docs/notes/helper-protocol.md`.
 
 mod frame;
+mod handover;
 mod message;
 mod names;
 mod record;
@@ -11,17 +12,18 @@ mod tape;
 pub use frame::{
     Frame, FrameError, Header, read_frame, read_frame_async, write_frame, write_frame_async,
 };
+pub use handover::{HANDOVER, Pass, PassedAll, PassedChild, PassedHandles, PassedRest, Ready};
 pub use message::{
     ChildInfo, ChunkJoiner, FromHelper, Hello, MessageError, Mode, Spawn, ToHelper, Welcome, codes,
     kind, write_chunks,
 };
-pub use names::{HELPER_FILE, HELPER_LOCK, HelperFile, is_program, pipe_name};
+pub use names::{HELPER_FILE, HELPER_LOCK, HelperFile, Slot, is_program, pipe_name};
 pub use record::{Record, RecordBody};
 pub use tape::{TAPE_FORMAT, Tape, TapeError, TapeWriter, read_tape};
 
 pub const MAGIC: &str = "feresa-helper";
 /// The protocol versions this build speaks, `[min, max]`.
-pub const PROTOCOL: [u32; 2] = [1, 1];
+pub const PROTOCOL: [u32; 2] = [1, 2];
 
 /// The most a frame's length field may say: the kind, the child and the body.
 pub const MAX_FRAME: usize = 1 << 20;
@@ -42,6 +44,8 @@ pub const ALL_UNSAVED: usize = 256 << 20;
 /// Stdin bytes queued for one child past which a Write is refused.
 pub const STDIN_QUEUE: usize = 16 << 20;
 pub const STDERR_TAIL: usize = 64 << 10;
+/// How long a helper that handed over stands by to go on, should the new one die.
+pub const SPARE_SECS: u64 = 10;
 
 /// The highest version in both `[min, max]` ranges.
 pub fn negotiate(core: [u32; 2], helper: [u32; 2]) -> Option<u32> {

@@ -6,31 +6,39 @@ mod auth;
 mod core_watch;
 mod files;
 
-use std::fs;
+use std::fs::{self, File};
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use anyhow::Context;
 use feresa_helper_protocol::{
-    Frame, FromHelper, HelperFile, MAGIC, MAX_FRAME, MessageError, PROTOCOL, ToHelper, Welcome,
-    codes, negotiate, pipe_name, read_frame, read_frame_async, write_frame_async,
+    Frame, FromHelper, HelperFile, MAGIC, MAX_FRAME, MessageError, PROTOCOL, SPARE_SECS, Slot,
+    ToHelper, Welcome, codes, negotiate, read_frame, read_frame_async, write_frame_async,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::windows::named_pipe::NamedPipeServer;
-use tokio::task::JoinSet;
+use tokio::sync::Notify;
+use tokio::task::{AbortHandle, JoinSet};
 use tokio::time::{sleep_until, timeout};
 
 pub use self::core_watch::RestartRule;
 use self::core_watch::{CoreWatch, start_core};
 use self::files::Log;
-use crate::engine::{Engine, EngineError, Limits, Outlet};
+use crate::engine::{
+    Engine, EngineError, Limits, Outlet, StoodBy, Successor, take_from_predecessor,
+};
 
 const HELLO_WAIT: Duration = Duration::from_secs(5);
 /// How long a last frame gets to be read before the instance is disconnected, which would
 /// throw it away.
 const LINGER: Duration = Duration::from_secs(1);
 const SHUTDOWN_PER_TREE: Duration = Duration::from_secs(5);
+/// How long the names may still be held by the helper that just let go of them.
+const NAMES_WAIT: Duration = Duration::from_secs(5);
+const NAMES_AGAIN: Duration = Duration::from_millis(5);
+/// How long a core that asked for a hand-over has to connect to the new helper.
+const CORE_BACK: Duration = Duration::from_secs(10);
 const READ_CHUNK: usize = 64 << 10;
 
 pub struct ServerConfig {
@@ -44,6 +52,32 @@ pub struct ServerConfig {
     pub restart: RestartRule,
     /// With no core connected this long, every child is ended and `serve` returns.
     pub no_core_exit: Duration,
+    pub slot: Slot,
+    /// The versions it speaks, `[min, max]`.
+    pub protocol: [u32; 2],
+    /// The program the children are handed to when a core asks for it.
+    pub successor: PathBuf,
+    /// How long this helper stands by after a hand-over, to go on should the new one die.
+    pub spare: Duration,
+}
+
+impl ServerConfig {
+    /// The data folder's main helper, with everything as it is outside of tests.
+    pub fn new(data_dir: PathBuf, core_exe: PathBuf, trust: Trust) -> ServerConfig {
+        ServerConfig {
+            successor: core_exe.with_file_name("feresa-helper.exe"),
+            data_dir,
+            core_exe,
+            dev: false,
+            trust,
+            limits: Limits::default(),
+            restart: RestartRule::default(),
+            no_core_exit: Duration::from_secs(30 * 60),
+            slot: Slot::Main,
+            protocol: PROTOCOL,
+            spare: Duration::from_secs(SPARE_SECS),
+        }
+    }
 }
 
 /// Which program may connect.
@@ -64,14 +98,34 @@ struct Shared {
     data_dir: PathBuf,
     core_exe: PathBuf,
     trust: Trust,
+    protocol: [u32; 2],
     log: Log,
+    slot: Mutex<Slot>,
+    /// A core asked this helper to take the main name.
+    take_main_name: Notify,
+}
+
+impl Shared {
+    fn slot(&self) -> Slot {
+        *self.slot.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn remove_file(&self) {
+        let _ = HelperFile::remove_in(&self.data_dir, self.slot());
+    }
+}
+
+/// One instance of the pipe, and the slot whose name it has.
+struct Instance {
+    pipe: NamedPipeServer,
+    slot: Slot,
 }
 
 enum Outcome {
-    Accepted(NamedPipeServer, u32),
+    Accepted(Instance, u32),
     /// Refused, or gone before it said Hello.
-    Free(NamedPipeServer),
-    Ended(u64, End, NamedPipeServer),
+    Free(Instance),
+    Ended(u64, End, Instance),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -80,55 +134,204 @@ enum End {
     Shutdown,
     Vanished,
     Replaced,
+    HandOver,
 }
 
-/// Runs the data folder's helper until a core says Shutdown or none has connected for
-/// `no_core_exit`. Refuses to start while another process holds `helper.lock` or the pipe name.
+/// Runs the data folder's helper until a core says Shutdown, none has connected for
+/// `no_core_exit`, or another helper has taken over. Refuses to start while another process holds
+/// the slot's lock or pipe name.
 pub async fn serve(cfg: ServerConfig) -> anyhow::Result<()> {
     fs::create_dir_all(&cfg.data_dir)
         .with_context(|| format!("making {}", cfg.data_dir.display()))?;
     let log = Log::open(&cfg.data_dir);
-    let name = pipe_name(&cfg.data_dir);
-    let refused = |err: anyhow::Error| {
+    let started = async {
+        let build = files::own_build()?;
+        let names = Names::take(&cfg.data_dir, cfg.slot)?;
+        let token = auth::new_token()?;
+        Ok((build, names, token))
+    };
+    let (build, names, token) = started.await.map_err(|err: anyhow::Error| {
         log.line(format_args!("not starting: {err:#}"));
         err
-    };
-    let _lock = files::lock(&cfg.data_dir).map_err(refused)?;
-    let security = auth::PipeSecurity::new()
-        .context("making the pipe's security")
-        .map_err(refused)?;
-    let instances = security
-        .instances(&name)
-        .with_context(|| format!("another program holds the pipe {name}"))
-        .map_err(refused)?;
-    let token = auth::new_token().map_err(refused)?;
-    let build = files::own_build().map_err(refused)?;
-    HelperFile {
-        pid: std::process::id(),
-        pipe: name.clone(),
-        token: token.clone(),
-        build: build.clone(),
-        protocol: PROTOCOL,
-    }
-    .write(&cfg.data_dir)
-    .context("writing helper.json")
-    .map_err(refused)?;
-    log.line(format_args!("started on {name}, build {build}"));
+    })?;
+    let engine = Engine::new(cfg.limits);
+    run(cfg, log, engine, token, build, names, false).await
+}
 
+/// `serve`, for a helper started by the one it takes over from.
+pub async fn succeed(cfg: ServerConfig) -> anyhow::Result<()> {
+    let log = Log::open(&cfg.data_dir);
+    let build = files::own_build()?;
+    let (limits, own) = (cfg.limits, build.clone());
+    let taken = tokio::task::spawn_blocking(move || {
+        let taken = take_from_predecessor(limits, &own)?;
+        taken.names_free();
+        std::io::Result::Ok(taken)
+    });
+    let taken = taken.await?.map_err(|err| {
+        log.line(format_args!("cannot take over: {err}"));
+        err
+    })?;
+    match Names::take_soon(&cfg.data_dir, cfg.slot).await {
+        Ok(names) => run(cfg, log, taken.engine, taken.token, build, names, true).await,
+        Err(err) => {
+            // The helper before this one goes on with the children once this one has ended.
+            taken.engine.give_away();
+            log.line(format_args!("cannot take over: {err:#}"));
+            Err(err)
+        }
+    }
+}
+
+/// What only one helper of a slot has: the lock and the pipe's name.
+struct Names {
+    slot: Slot,
+    _lock: File,
+    security: auth::PipeSecurity,
+    instances: Vec<NamedPipeServer>,
+}
+
+impl Names {
+    fn take(data_dir: &std::path::Path, slot: Slot) -> anyhow::Result<Names> {
+        let lock = files::lock(data_dir, slot)?;
+        let security = auth::PipeSecurity::new().context("making the pipe's security")?;
+        let name = slot.pipe(data_dir);
+        let instances = security
+            .instances(&name)
+            .with_context(|| format!("another program holds the pipe {name}"))?;
+        Ok(Names {
+            slot,
+            _lock: lock,
+            security,
+            instances,
+        })
+    }
+
+    async fn take_soon(data_dir: &std::path::Path, slot: Slot) -> anyhow::Result<Names> {
+        let deadline = tokio::time::Instant::now() + NAMES_WAIT;
+        loop {
+            match Names::take(data_dir, slot) {
+                Ok(names) => return Ok(names),
+                Err(err) if tokio::time::Instant::now() >= deadline => return Err(err),
+                Err(_) => tokio::time::sleep(NAMES_AGAIN).await,
+            }
+        }
+    }
+}
+
+/// Serves cores under `names`, handing over when one asks and going on when that comes to nothing.
+async fn run(
+    cfg: ServerConfig,
+    log: Log,
+    engine: Arc<Engine>,
+    token: String,
+    build: String,
+    mut names: Names,
+    took_over: bool,
+) -> anyhow::Result<()> {
     let shared = Arc::new(Shared {
-        engine: Engine::new(cfg.limits),
+        engine,
         token,
         build,
         data_dir: cfg.data_dir.clone(),
         core_exe: cfg.core_exe.clone(),
         trust: cfg.trust.clone(),
+        protocol: cfg.protocol,
         log,
+        slot: Mutex::new(names.slot),
+        take_main_name: Notify::new(),
     });
+    let mut core_is_due = took_over;
+    loop {
+        shared.announce(names.slot)?;
+        shared.log.line(format_args!(
+            "{} on {}, build {}",
+            if core_is_due { "took over" } else { "started" },
+            names.slot.pipe(&cfg.data_dir),
+            shared.build
+        ));
+        shared.engine.serving();
+        let Some(successor) = serve_cores(&cfg, &shared, names, core_is_due).await? else {
+            return Ok(());
+        };
+        shared.log.line(format_args!(
+            "handed over to the helper {}; nobody read for {:.2} ms",
+            successor.pid,
+            successor.gap.as_secs_f64() * 1000.0
+        ));
+        let (engine, spare) = (shared.engine.clone(), cfg.spare);
+        match tokio::task::spawn_blocking(move || engine.stand_by(successor, spare)).await? {
+            StoodBy::Over => return Ok(()),
+            StoodBy::TakenBack => {
+                shared
+                    .log
+                    .line("the new helper is gone; going on with every child");
+                names = Names::take_soon(&cfg.data_dir, shared.slot()).await?;
+                core_is_due = true;
+            }
+        }
+    }
+}
+
+impl Shared {
+    fn announce(&self, slot: Slot) -> anyhow::Result<()> {
+        HelperFile {
+            pid: std::process::id(),
+            pipe: slot.pipe(&self.data_dir),
+            token: self.token.clone(),
+            build: self.build.clone(),
+            protocol: self.protocol,
+        }
+        .write_in(&self.data_dir, slot)
+        .context("writing the helper's file")
+    }
+
+    /// Takes the main name once the helper that had it is gone.
+    async fn take_main(&self) -> anyhow::Result<Names> {
+        let names = Names::take_soon(&self.data_dir, Slot::Main).await?;
+        self.announce(Slot::Main)?;
+        let _ = HelperFile::remove_in(&self.data_dir, Slot::Second);
+        *self.slot.lock().unwrap_or_else(PoisonError::into_inner) = Slot::Main;
+        Ok(names)
+    }
+}
+
+fn successor_args(cfg: &ServerConfig, slot: Slot) -> Vec<String> {
+    let mut args = vec![
+        "--data-dir".to_string(),
+        cfg.data_dir.to_string_lossy().into_owned(),
+        "--successor".to_string(),
+    ];
+    if cfg.dev {
+        args.push("--dev".to_string());
+    }
+    if slot == Slot::Second {
+        args.push("--second".to_string());
+    }
+    if let Trust::Exe(exe) = &cfg.trust {
+        args.extend(["--trust".to_string(), exe.to_string_lossy().into_owned()]);
+    }
+    args
+}
+
+/// Returns the helper that has every child now, with the names let go; None when this one is to
+/// end.
+async fn serve_cores(
+    cfg: &ServerConfig,
+    shared: &Arc<Shared>,
+    mut names: Names,
+    core_is_due: bool,
+) -> anyhow::Result<Option<Successor>> {
     let mut tasks = JoinSet::new();
-    for pipe in instances {
-        tasks.spawn(listen(shared.clone(), pipe));
+    let mut listening: Vec<AbortHandle> = Vec::new();
+    for pipe in std::mem::take(&mut names.instances) {
+        let slot = names.slot;
+        listening.push(tasks.spawn(listen(shared.clone(), Instance { pipe, slot })));
     }
     let mut watch = CoreWatch::new(cfg.restart, cfg.no_core_exit);
+    if core_is_due {
+        watch.expected(CORE_BACK);
+    }
     let mut current = None;
     let mut connections = 0;
     loop {
@@ -138,32 +341,64 @@ pub async fn serve(cfg: ServerConfig) -> anyhow::Result<()> {
             done = tasks.join_next() => {
                 let outcome = match done.expect("every instance is always in a task") {
                     Ok(outcome) => outcome,
+                    Err(err) if err.is_cancelled() => continue,
                     Err(err) => {
                         shared.log.line(format_args!("a connection failed: {err}"));
-                        let pipe = security.instance(&name, false).map_err(|err| {
+                        let slot = names.slot;
+                        let name = slot.pipe(&cfg.data_dir);
+                        let pipe = names.security.instance(&name, false).map_err(|err| {
                             shared.log.line(format_args!("no pipe instance in its place: {err}"));
                             err
                         })?;
-                        tasks.spawn(listen(shared.clone(), pipe));
+                        listening.push(tasks.spawn(listen(shared.clone(), Instance { pipe, slot })));
                         continue;
                     }
                 };
-                match outcome {
-                    Outcome::Accepted(pipe, version) => {
+                let free = match outcome {
+                    Outcome::Accepted(instance, version) => {
                         connections += 1;
                         current = Some(connections);
                         watch.connected();
-                        tasks.spawn(session(shared.clone(), connections, pipe, version));
+                        tasks.spawn(session(shared.clone(), connections, instance, version));
+                        continue;
                     }
-                    Outcome::Free(pipe) => {
-                        let _ = pipe.disconnect();
-                        tasks.spawn(listen(shared.clone(), pipe));
-                    }
+                    Outcome::Free(instance) => instance,
                     Outcome::Ended(_, End::Shutdown, _) => {
                         shared.log.line("shut down by the core");
-                        return Ok(());
+                        return Ok(None);
                     }
-                    Outcome::Ended(id, end, pipe) => {
+                    Outcome::Ended(id, End::HandOver, mut instance) => {
+                        let exe = cfg.successor.clone();
+                        let args = successor_args(cfg, names.slot);
+                        let of = shared.clone();
+                        let passed = tokio::task::spawn_blocking(move || {
+                            of.engine.hand_over(&exe, &args, &of.token)
+                        });
+                        match passed.await? {
+                            Ok(successor) => {
+                                tasks.shutdown().await;
+                                return Ok(Some(successor));
+                            }
+                            Err(why) => {
+                                shared.log.line(format_args!("cannot hand over: {why}"));
+                                let error = FromHelper::Error {
+                                    child: None,
+                                    code: codes::NOT_HANDED_OVER.to_string(),
+                                    message: why,
+                                };
+                                if send(&mut instance.pipe, &error).await.is_ok() {
+                                    linger(&mut instance.pipe).await;
+                                }
+                                if current == Some(id) {
+                                    current = None;
+                                    watch.detached();
+                                    watch.expected(CORE_BACK);
+                                }
+                                instance
+                            }
+                        }
+                    }
+                    Outcome::Ended(id, end, instance) => {
                         if current == Some(id) {
                             current = None;
                             if end == End::Detached {
@@ -175,9 +410,30 @@ pub async fn serve(cfg: ServerConfig) -> anyhow::Result<()> {
                                 shared.log.line("the core went without a word; started too often to try again");
                             }
                         }
-                        let _ = pipe.disconnect();
-                        tasks.spawn(listen(shared.clone(), pipe));
+                        instance
                     }
+                };
+                let _ = free.pipe.disconnect();
+                // One with the name this helper had before is not needed any more.
+                if free.slot == names.slot {
+                    listening.push(tasks.spawn(listen(shared.clone(), free)));
+                    listening.retain(|task| !task.is_finished());
+                }
+            }
+            () = shared.take_main_name.notified(), if names.slot == Slot::Second => {
+                match shared.take_main().await {
+                    Ok(main) => {
+                        names = main;
+                        for task in listening.drain(..) {
+                            task.abort();
+                        }
+                        for pipe in std::mem::take(&mut names.instances) {
+                            let slot = names.slot;
+                            listening.push(tasks.spawn(listen(shared.clone(), Instance { pipe, slot })));
+                        }
+                        shared.log.line("took the main name");
+                    }
+                    Err(err) => shared.log.line(format_args!("cannot take the main name: {err:#}")),
                 }
             }
             _ = sleep_until(restart_at.unwrap_or_else(far)), if restart_at.is_some() => {
@@ -193,8 +449,8 @@ pub async fn serve(cfg: ServerConfig) -> anyhow::Result<()> {
             _ = sleep_until(give_up_at.unwrap_or_else(far)), if give_up_at.is_some() => {
                 shared.log.line("no core for too long: ending every child");
                 shared.engine.shutdown(SHUTDOWN_PER_TREE).await;
-                let _ = HelperFile::remove(&cfg.data_dir);
-                return Ok(());
+                shared.remove_file();
+                return Ok(None);
             }
         }
     }
@@ -207,14 +463,15 @@ fn far() -> tokio::time::Instant {
 /// Waits for a client on a free instance and checks it: the program, then its Hello. A used
 /// instance is disconnected before it comes here; a new one must not be, as a client can be on it
 /// from the moment it is made.
-async fn listen(shared: Arc<Shared>, mut pipe: NamedPipeServer) -> Outcome {
+async fn listen(shared: Arc<Shared>, mut instance: Instance) -> Outcome {
+    let pipe = &mut instance.pipe;
     if pipe.connect().await.is_err() {
         // Keeps a connect that goes on failing from spinning the loop.
         tokio::time::sleep(Duration::from_millis(50)).await;
-        return Outcome::Free(pipe);
+        return Outcome::Free(instance);
     }
-    match greet(&shared, &mut pipe).await {
-        Ok(version) => Outcome::Accepted(pipe, version),
+    match greet(&shared, pipe).await {
+        Ok(version) => Outcome::Accepted(instance, version),
         Err((code, why)) => {
             shared.log.line(format_args!("refused a connection: {why}"));
             let message = if code == codes::VERSION {
@@ -227,10 +484,10 @@ async fn listen(shared: Arc<Shared>, mut pipe: NamedPipeServer) -> Outcome {
                 code: code.to_string(),
                 message,
             };
-            if send(&mut pipe, &error).await.is_ok() {
-                linger(&mut pipe).await;
+            if send(pipe, &error).await.is_ok() {
+                linger(pipe).await;
             }
-            Outcome::Free(pipe)
+            Outcome::Free(instance)
         }
     }
 }
@@ -251,12 +508,12 @@ async fn greet(shared: &Shared, pipe: &mut NamedPipeServer) -> Result<u32, (&'st
     if hello.magic != MAGIC || hello.token != shared.token {
         return Err(refused("a wrong magic or token".to_string()));
     }
-    negotiate(hello.versions, PROTOCOL).ok_or_else(|| {
+    negotiate(hello.versions, shared.protocol).ok_or_else(|| {
         (
             codes::VERSION,
             format!(
-                "the core speaks {:?}, the helper {PROTOCOL:?}",
-                hello.versions
+                "the core speaks {:?}, the helper {:?}",
+                hello.versions, shared.protocol
             ),
         )
     })
@@ -277,15 +534,17 @@ async fn linger(pipe: &mut NamedPipeServer) {
 }
 
 /// Serves one core until it detaches, says Shutdown, vanishes or is replaced.
-async fn session(shared: Arc<Shared>, id: u64, pipe: NamedPipeServer, version: u32) -> Outcome {
+async fn session(shared: Arc<Shared>, id: u64, instance: Instance, version: u32) -> Outcome {
     let mut session = Session {
         outlet: shared.engine.open_outlet(),
         shared,
-        pipe,
+        pipe: instance.pipe,
         read: Vec::new(),
     };
     let end = session.run(version).await;
-    Outcome::Ended(id, end, session.pipe)
+    let slot = instance.slot;
+    let pipe = session.pipe;
+    Outcome::Ended(id, end, Instance { pipe, slot })
 }
 
 struct Session {
@@ -413,10 +672,15 @@ impl Session {
                 None
             }
             Ok(ToHelper::Detach) => return Some(End::Detached),
+            Ok(ToHelper::HandOver) => return Some(End::HandOver),
+            Ok(ToHelper::TakeMainName) => {
+                self.shared.take_main_name.notify_one();
+                None
+            }
             Ok(ToHelper::Shutdown) => {
                 // The pipe stays open until every child has ended, so the core can wait on it.
                 engine.shutdown(SHUTDOWN_PER_TREE).await;
-                let _ = HelperFile::remove(&self.shared.data_dir);
+                self.shared.remove_file();
                 return Some(End::Shutdown);
             }
         };
