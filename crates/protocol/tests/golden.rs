@@ -836,6 +836,7 @@ fn event_names_are_unique_and_match_the_table() {
         "ssh.transfer",
         "thread.alert",
         "draft.changed",
+        "github.issue_so_far",
         "files.asked",
         "skill.changed",
         "devices.changed",

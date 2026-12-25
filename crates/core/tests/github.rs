@@ -2163,10 +2163,25 @@ async fn write_issue_runs_claude_in_the_project_and_keeps_only_its_labels() {
     assert_eq!(
         written.body,
         format!(
-            "Written by the fake claude in {} from: The list jumps to the top",
+            "Written by the fake claude at medium effort in {} from: The list jumps to the top",
             project.path
         )
     );
+    // It came piece by piece before that: the title first, then the text up to its end.
+    let first = core.client.next_event::<OnIssueSoFar>().await;
+    assert_eq!(first.run, "a");
+    assert!(
+        written.title.starts_with(&first.title) && first.title != written.title,
+        "{first:?}"
+    );
+    assert_eq!(first.body, "");
+    let mut last = first;
+    while last.body != written.body {
+        let next = core.client.next_event::<OnIssueSoFar>().await;
+        assert!(next.body.starts_with(&last.body), "{next:?} after {last:?}");
+        last = next;
+    }
+    assert_eq!(last.title, written.title);
     // The fake answers `bug`, `auth` and a made-up label; cli/cli has only `auth`, and no
     // priority labels.
     assert_eq!(written.labels, ["auth", "priority: medium"]);

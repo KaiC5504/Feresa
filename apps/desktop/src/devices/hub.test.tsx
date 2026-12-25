@@ -1,14 +1,16 @@
 import { cleanup, fireEvent, screen, within } from "@solidjs/testing-library";
+import { createRoot } from "solid-js";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { settle, stubLayout } from "../chat/testing";
 import { NotConnected, RpcFailure } from "../client/connection";
-import type { FakeConnection } from "../client/fake";
+import { createFakeConnection, type FakeConnection } from "../client/fake";
 import { createFakeAfar, type FakeAfar } from "../dev/afar";
 import { fixtures } from "../dev/fixtures";
 import type { Devices } from "../protocol/Devices";
 import type { Move } from "../protocol/Move";
 import type { Session } from "../protocol/Session";
 import type { AppShell } from "../shell/host";
+import { createHub } from "./hub";
 import { called, card, LAPTOP, moveOf, open } from "./testing";
 
 const KEPT = `feresa.afar.${LAPTOP}`;
@@ -231,6 +233,24 @@ describe("the sessions of another device", () => {
     toast({ thread_id: "laptop-tidy-chat", action: "open" });
     await settle();
     expect(row("Tidy the settings page")?.getAttribute("aria-selected")).toBe("true");
+  });
+});
+
+describe("an issue Claude writes", () => {
+  it.each(["this PC", "the laptop"])("is heard as it is written on %s", async (where) => {
+    const conn = createFakeConnection({ ...fixtures, devices: devices(true) });
+    const laptop = createFakeAfar();
+    await createRoot(async (dispose) => {
+      const hub = createHub(conn, () => laptop);
+      await turn(conn, true);
+      const heard = vi.fn();
+      hub.conn.on("github.issue_so_far", heard);
+      const soFar = { run: "a", title: "The list jumps", body: "" };
+      (where === "this PC" ? conn : laptop).emit("github.issue_so_far", soFar);
+      await settle();
+      expect(heard.mock.calls).toEqual([[soFar]]);
+      dispose();
+    });
   });
 });
 

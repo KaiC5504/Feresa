@@ -15,11 +15,20 @@ import { Crumb, labelColor } from "./parts";
 import type { GithubStore } from "./store";
 
 type Form = { title: string; body: string; labels: string[]; assignees: string[] };
-/**
- * The form, the words and files for Claude, the name of Claude's run while it writes, whether an answer of
- * Claude's landed, and the last thing that failed.
- */
-type Page = { form: Form; ask: string; files: DraftImage[]; writing?: string; answered?: boolean; problem?: string };
+type Page = {
+  form: Form;
+  /** The words and files for Claude. */
+  ask: string;
+  files: DraftImage[];
+  /** The name of Claude's run while it writes. */
+  writing?: string;
+  /** What the form said before that run, for when it ends without an issue. */
+  before?: Pick<Form, "title" | "body">;
+  /** An answer of Claude's landed. */
+  answered?: boolean;
+  /** The last thing that failed. */
+  problem?: string;
+};
 
 const EMPTY: Page = { form: { title: "", body: "", labels: [], assignees: [] }, ask: "", files: [] };
 
@@ -33,6 +42,12 @@ const UNREADABLE = "That could not be read. A folder cannot be pasted, only the 
 const pageOf = (projectId: string) => pages()[projectId] ?? EMPTY;
 const keep = (projectId: string, part: Partial<Page>) =>
   setPages((all) => ({ ...all, [projectId]: { ...(all[projectId] ?? EMPTY), ...part } }));
+
+/** Ends the writing without an issue: the form is again as it was before Claude began one. */
+function unwrite(projectId: string, part: Partial<Page> = {}) {
+  const { form, before } = pageOf(projectId);
+  keep(projectId, { ...part, form: { ...form, ...before }, writing: undefined, before: undefined });
+}
 
 /** Drops every project's page, as a new window starts without them. */
 export function forgetNewIssuePages() {
@@ -148,13 +163,17 @@ export function NewIssue(props: { store: GithubStore; project: Project; onBack()
     const files = page().files;
     if (!canWrite()) return;
     const run = crypto.randomUUID();
-    keep(projectId, { writing: run, problem: undefined });
+    const { title, body } = form();
+    keep(projectId, { writing: run, before: { title, body }, problem: undefined });
     try {
       const written = await props.store.writeIssue(
         projectId,
         run,
         text,
         files.map(({ name, data_base64 }) => ({ name, data_base64 })),
+        (soFar) => {
+          if (pageOf(projectId).writing === run) keep(projectId, { form: { ...pageOf(projectId).form, ...soFar } });
+        },
       );
       if (pageOf(projectId).writing !== run) return;
       const known = props.store.meta(projectId)?.value?.labels.map((label) => label.name);
@@ -164,10 +183,11 @@ export function NewIssue(props: { store: GithubStore; project: Project; onBack()
         ask: "",
         files: pageOf(projectId).files.filter((file) => !files.includes(file)),
         writing: undefined,
+        before: undefined,
         answered: true,
       });
     } catch (error) {
-      if (pageOf(projectId).writing === run) keep(projectId, { writing: undefined, problem: messageOf(error) });
+      if (pageOf(projectId).writing === run) unwrite(projectId, { problem: messageOf(error) });
     }
   }
 
@@ -179,7 +199,7 @@ export function NewIssue(props: { store: GithubStore; project: Project; onBack()
     const projectId = props.project.id;
     const run = page().writing;
     if (run === undefined) return;
-    keep(projectId, { writing: undefined });
+    unwrite(projectId);
     stopRun(projectId, run);
   }
 
@@ -270,11 +290,11 @@ export function NewIssue(props: { store: GithubStore; project: Project; onBack()
           <div class="gh-or">or write it yourself</div>
           <label>
             <span class="gh-field-label">Title</span>
-            <input class="gh-input" value={form().title} onInput={(event) => change({ title: event.currentTarget.value })} />
+            <input class="gh-input" value={form().title} readOnly={writing()} onInput={(event) => change({ title: event.currentTarget.value })} />
           </label>
           <div>
             <span class="gh-field-label">Description</span>
-            <MarkdownField label="Description" tall value={form().body} onInput={(body) => change({ body })} />
+            <MarkdownField label="Description" tall value={form().body} readOnly={writing()} onInput={(body) => change({ body })} />
           </div>
           <div class="gh-pickers">
             <Picker

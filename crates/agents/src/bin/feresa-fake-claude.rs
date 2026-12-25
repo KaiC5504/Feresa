@@ -127,7 +127,9 @@ fn main() -> ExitCode {
             {
                 return review_skill(&args);
             }
-            return write_issue(prompt, arg(&args, "--add-dir"));
+            let live = args.iter().any(|a| a == "--include-partial-messages");
+            let effort = arg(&args, "--effort").unwrap_or("no");
+            return write_issue(prompt, effort, arg(&args, "--add-dir"), live);
         }
         emit(&json!({"type": "result", "subtype": "success", "is_error": false, "result": TITLE}));
         return ExitCode::SUCCESS;
@@ -205,9 +207,9 @@ fn refuse_to_resume(id: &str) -> ExitCode {
 }
 
 /// The rest of the issue writer's run as `--output-format stream-json --verbose` prints it: the
-/// result with the issue as its structured output, made from the description, the folder it runs
-/// in and what the files in `files` say.
-fn write_issue(description: &str, files: Option<&str>) -> ExitCode {
+/// result with the issue as its structured output, made from the description, the effort, the folder
+/// it runs in and what the files in `files` say. With `live` the issue comes in pieces first.
+fn write_issue(description: &str, effort: &str, files: Option<&str>, live: bool) -> ExitCode {
     if description.contains(SLOW_ISSUE) {
         std::thread::sleep(Duration::from_secs(60));
     }
@@ -220,7 +222,7 @@ fn write_issue(description: &str, files: Option<&str>) -> ExitCode {
     }
     let folder = std::env::current_dir().unwrap_or_default();
     let mut body = format!(
-        "Written by the fake claude in {} from: {description}",
+        "Written by the fake claude at {effort} effort in {} from: {description}",
         folder.display()
     );
     let mut paths: Vec<PathBuf> = files
@@ -242,6 +244,23 @@ fn write_issue(description: &str, files: Option<&str>) -> ExitCode {
         "labels": ISSUE_LABELS,
         "priority": "medium",
     });
+    if live {
+        // The title first, as Claude writes it: in the order of the schema.
+        let text = format!(
+            r#"{{"title": {}, "body": {}}}"#,
+            issue["title"], issue["body"]
+        );
+        let block = json!({"type": "tool_use", "name": "StructuredOutput", "input": {}});
+        emit(&json!({"type": "stream_event", "event":
+            {"type": "content_block_start", "index": 1, "content_block": block}}));
+        for piece in text.chars().collect::<Vec<_>>().chunks(20) {
+            let piece: String = piece.iter().collect();
+            emit(
+                &json!({"type": "stream_event", "event": {"type": "content_block_delta", "index": 1,
+                "delta": {"type": "input_json_delta", "partial_json": piece}}}),
+            );
+        }
+    }
     // As Claude Code 2.1.332 answers: the issue as text in `result` and as JSON beside it.
     emit(
         &json!({"type": "result", "subtype": "success", "is_error": false,

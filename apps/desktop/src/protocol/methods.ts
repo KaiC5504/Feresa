@@ -87,6 +87,7 @@ import type { HelloResult } from "./HelloResult";
 import type { ImageGetParams } from "./ImageGetParams";
 import type { ImageInput } from "./ImageInput";
 import type { IssueDraft } from "./IssueDraft";
+import type { IssueSoFar } from "./IssueSoFar";
 import type { Item } from "./Item";
 import type { Load } from "./Load";
 import type { LoadWatchParams } from "./LoadWatchParams";
@@ -398,6 +399,7 @@ export interface Events {
   "ssh.transfer": SshTransfer;
   "thread.alert": ThreadAlert;
   "draft.changed": IssueDraft;
+  "github.issue_so_far": IssueSoFar;
   "files.asked": FileAsked;
   "skill.changed": SkillProposal;
   "work_through.changed": WorkThroughChanged;

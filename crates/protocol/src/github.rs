@@ -432,6 +432,14 @@ pub struct GithubWriteIssueStopParams {
     pub run: String,
 }
 
+/// What Claude has written so far of the issue asked for with `run`: each time the whole of it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct IssueSoFar {
+    pub run: String,
+    pub title: String,
+    pub body: String,
+}
+
 /// The issue Claude wrote, for the New issue form; nothing is posted.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 pub struct WrittenIssue {
