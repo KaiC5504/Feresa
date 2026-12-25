@@ -66,7 +66,7 @@ export default async function check(says) {
     await withApp(async (app) => {
       const data = app.layout.dataDir;
       const cookie = { name: "dated", value: "1", domain: "127.0.0.1", path: "/", expires: Date.now() / 1000 + 86400, size: 6, httpOnly: false, secure: false, session: false };
-      const save = `require(${JSON.stringify(join(packed, "resources", "app", "feresa-shell.node"))}).signInsSave({ cookies: [${JSON.stringify(cookie)}] }, true).then((done) => process.exit(done ? 0 : 1))`;
+      const save = `require(${JSON.stringify(join(packed, "resources", "app", "code", "feresa-shell.node"))}).signInsSave({ cookies: [${JSON.stringify(cookie)}] }, true).then((done) => process.exit(done ? 0 : 1))`;
       const env = { ...process.env, FERESA_DATA_DIR: data, FERESA_BACKUP_DIR: join(app.root, "backups") };
       if (spawnSync(process.execPath, ["-e", save], { env }).status !== 0) fail("no sign-in was left");
       await leftIn(join(data, "webview", "EBWebView", "Default"), "http://tauri.localhost/", settingAndDraft);

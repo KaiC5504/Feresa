@@ -50,7 +50,7 @@ export default async function check(says) {
       const sessions = join(app.root, "data", "browser", "sign-ins.bin");
       const copy = join(app.root, "backups", "sign-ins.bin");
       const profile = join(app.root, "data", "electron", "Partitions", "pages");
-      const native = join(packed, "resources", "app", "feresa-shell.node");
+      const native = join(packed, "resources", "app", "code", "feresa-shell.node");
 
       /** Runs the shell's own code outside of any window. */
       const shell = (root, script) => {

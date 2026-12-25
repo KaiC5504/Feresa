@@ -1,5 +1,7 @@
 //! Notifications, and the icons that follow the taskbar's mode.
 
+use std::sync::Mutex;
+
 use feresa_shell::{icons, places, toast};
 use napi::Result;
 use napi::bindgen_prelude::Buffer;
@@ -24,10 +26,19 @@ pub async fn show_toast(notification: Value) -> Result<()> {
         .map_err(refused)
 }
 
-/// Tells `taskbar` at once, and whenever its light or dark mode may have changed.
+static WATCHING: Mutex<Option<icons::Watching>> = Mutex::new(None);
+
+/// Tells `taskbar` at once, and whenever its light or dark mode may have changed, until `rest`.
 #[napi]
 pub fn watch_taskbar() {
-    icons::watch(|| emit("taskbar", ()));
+    rest();
+    *WATCHING.lock().unwrap() = icons::watch(|| emit("taskbar", ()));
+}
+
+pub fn rest() {
+    if let Some(watching) = WATCHING.lock().unwrap().take() {
+        watching.end();
+    }
 }
 
 /// A PNG.

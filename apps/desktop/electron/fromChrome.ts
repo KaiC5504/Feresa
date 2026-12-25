@@ -1,4 +1,5 @@
 import { join } from "node:path";
+import type { Kept } from "./kept";
 import { nativeAs } from "./native";
 import type { Commands, Shell } from "./shell";
 import type { SignIns } from "./signIns";
@@ -20,12 +21,15 @@ const program = installDir === undefined ? undefined : join(installDir, "feresa.
 
 /** Puts the cookies that Feresa's extension in Chrome sends into the browser. */
 export class FromChrome {
-  private copied: { came: number; missed: number } | undefined;
+  private taking = 0;
 
+  /** `copied`: what the owner has yet to be told. */
   constructor(
     private readonly shell: Shell,
     private readonly signIns: SignIns,
+    public copied?: Kept["copied"],
   ) {
+    this.tellInFeresa();
     if (program === undefined) return;
     shell.on<number>("chrome/cookies", (copy) => void this.take(copy));
     copies.fromChromeListen(program);
@@ -38,6 +42,10 @@ export class FromChrome {
     },
   };
 
+  get isSettled() {
+    return this.taking === 0;
+  }
+
   /** Two copies before the owner is back are told once, as the last one. */
   private tell() {
     if (this.copied !== undefined) this.shell.emit("feresa://browser/copied", this.copied);
@@ -45,13 +53,23 @@ export class FromChrome {
   }
 
   private async take(copy: number) {
-    const answer = await this.signIns.putIn(() => copies.fromChromeCookies(copy)).catch(() => null);
-    const copied = copies.fromChromeDone(copy, answer);
-    if (copied === null) return;
-    const { window } = this.shell;
-    this.copied = copied;
+    this.taking++;
+    try {
+      const answer = await this.signIns.putIn(() => copies.fromChromeCookies(copy)).catch(() => null);
+      const copied = copies.fromChromeDone(copy, answer);
+      if (copied === null) return;
+      this.copied = copied;
+      this.tellInFeresa();
+    } finally {
+      this.taking--;
+    }
+  }
+
+  private tellInFeresa() {
+    if (this.copied === undefined) return;
+    const { life, window } = this.shell;
     // The owner is still in Chrome, and what Feresa shows goes away by itself.
     if (window === undefined || window.isFocused() || this.shell.noFocus) this.tell();
-    else window.once("focus", () => this.tell());
+    else life.to(window).once("focus", () => this.tell());
   }
 }

@@ -30,7 +30,8 @@ pub struct Updates {
     ready: Mutex<Option<Ready>>,
     swapped: Mutex<Option<Swap>>,
     leftovers: Mutex<Leftovers>,
-    core_reached: Sender<()>,
+    /// None while it rests, and then it offers nothing.
+    core_reached: Mutex<Option<Sender<()>>>,
     /// Hears what is offered from now on, if anything.
     offers: Box<dyn Fn(Option<Ready>) + Send + Sync>,
 }
@@ -52,9 +53,8 @@ impl Updates {
         taking_over: bool,
         offers: impl Fn(Option<Ready>) + Send + Sync + 'static,
     ) -> Arc<Self> {
-        let (core_reached, core_reaches) = mpsc::channel();
         let updates = Arc::new(Updates {
-            core_reached,
+            core_reached: Mutex::new(None),
             data_dir,
             install_dir,
             window,
@@ -66,9 +66,26 @@ impl Updates {
             }),
             offers: Box::new(offers),
         });
-        let watched = updates.clone();
-        thread::spawn(move || watched.watch(&core_reaches));
+        updates.go_on();
         updates
+    }
+
+    /// Looks for a staged build again after `rest`.
+    pub fn go_on(self: &Arc<Self>) {
+        let mut core_reached = self.core_reached.lock().unwrap();
+        if core_reached.is_some() {
+            return;
+        }
+        let (reached, reaches) = mpsc::channel();
+        *core_reached = Some(reached);
+        let watched = self.clone();
+        thread::spawn(move || watched.watch(&reaches));
+    }
+
+    /// Another one looks from here on. What this one has swapped in is still its own to `stay`,
+    /// `undo` or `relaunch`.
+    pub fn rest(&self) {
+        self.core_reached.lock().unwrap().take();
     }
 
     pub fn offered(&self) -> Option<Ready> {
@@ -90,8 +107,10 @@ impl Updates {
         if !leftovers.predecessor_running {
             self.remove_leftovers();
         }
-        // Fails only once the watch has ended, with the app.
-        let _ = self.core_reached.send(());
+        if let Some(core_reached) = &*self.core_reached.lock().unwrap() {
+            // Fails only once the watch has ended, with the app.
+            let _ = core_reached.send(());
+        }
     }
 
     fn remove_leftovers(&self) {
@@ -144,7 +163,9 @@ impl Updates {
             Verdict::Nothing => None,
         };
         *self.ready.lock().unwrap() = ready.clone();
-        (self.offers)(ready);
+        if self.core_reached.lock().unwrap().is_some() {
+            (self.offers)(ready);
+        }
     }
 
     /// Looks at the manifest's time stamp every minute and compares programs only when it changed,

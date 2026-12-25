@@ -1,6 +1,7 @@
 import { BrowserWindow, type Rectangle, screen as screens, type WebContents } from "electron";
 import type { Screen, ToolLevel } from "../src/browser/shell";
 import type { SharedTools } from "./claude/types";
+import type { KeptTools } from "./kept";
 import type { Page, Pages } from "./pages";
 import type { Commands, Shell } from "./shell";
 import { HEARD, isWanted, METHODS, withoutCookies } from "./toolTalk";
@@ -38,12 +39,34 @@ export class Tools implements SharedTools {
   private readonly of = new WeakMap<Page, PageTools>();
   /** The phone's page the owner's mouse is over. */
   private over: string | undefined;
-  private looking: NodeJS.Timeout | undefined;
+  private looking: (() => void) | undefined;
+  private front: string | undefined;
 
   constructor(
     private readonly shell: Shell,
     private readonly pages: Pages,
-  ) {}
+    kept?: KeptTools,
+  ) {
+    for (const { page: id, level, drawn, ...more } of kept?.of ?? []) {
+      const page = pages.find(id);
+      if (page === undefined) continue;
+      const tools: PageTools = { ...more, level, ends: this.hear(page, level) };
+      if (drawn !== undefined) tools.drawn = { ...drawn, end: page.cdp.hold() };
+      this.of.set(page, tools);
+    }
+    this.over = kept?.over;
+    if (kept?.front !== undefined) this.setFront(kept.front);
+  }
+
+  keep(): KeptTools {
+    const of = this.pages.all().flatMap((page) => {
+      const tools = this.of.get(page);
+      if (tools === undefined) return [];
+      const { ends: _, drawn, ...more } = tools;
+      return [{ page: page.id, ...more, ...(drawn === undefined ? {} : { drawn: { screen: drawn.screen, scale: drawn.scale } }) }];
+    });
+    return { of, front: this.front, over: this.over };
+  }
 
   private get(id: string): { page: Page; tools: PageTools } | undefined {
     const page = this.pages.find(id);
@@ -71,25 +94,25 @@ export class Tools implements SharedTools {
   private listen(id: string, level: ToolLevel) {
     const found = this.get(id);
     if (found === undefined || found.tools.level === level) return;
-    const {
-      page: { cdp },
-      tools,
-    } = found;
+    const { page, tools } = found;
     tools.level = level;
     // The new ones first, so that what both listen to stays on.
     const before = tools.ends;
-    tools.ends = DOMAINS[level].map((domain) => cdp.turnOn(domain, domain === "Network" ? KEEPS : {}));
-    if (level !== "off") {
-      tools.ends.push(
-        cdp.on((event, told, session) => {
-          if (session !== undefined || !HEARD.has(event) || !isWanted(level, event, told)) return;
-          this.tell(id, event, event.startsWith("Network.") ? withoutCookies(told) : told);
-        }),
-      );
-    }
+    tools.ends = this.hear(page, level);
     for (const end of before.reverse()) end();
     if (level === "off") this.tell(id, AGAIN, {});
-    else void cdp.tellAgain(CONSOLE, () => this.tell(id, AGAIN, {})).catch(() => {});
+    else void page.cdp.tellAgain(CONSOLE, () => this.tell(id, AGAIN, {})).catch(() => {});
+  }
+
+  /** What it gives back ends it. */
+  private hear({ id, cdp }: Page, level: ToolLevel): (() => void)[] {
+    const ends = DOMAINS[level].map((domain) => cdp.turnOn(domain, domain === "Network" ? KEEPS : {}));
+    if (level === "off") return ends;
+    const heard = cdp.on((event, told, session) => {
+      if (session !== undefined || !HEARD.has(event) || !isWanted(level, event, told)) return;
+      this.tell(id, event, event.startsWith("Network.") ? withoutCookies(told) : told);
+    });
+    return [...ends, heard];
   }
 
   /** Shows the page as on its screen, drawn as large as its area, or as in any window. */
@@ -132,16 +155,17 @@ export class Tools implements SharedTools {
    * The interface hears neither that it comes there nor that it leaves.
    */
   private setFront(id: string | undefined) {
-    clearInterval(this.looking);
+    this.looking?.();
+    this.front = id;
     const look = () => {
-      if (id !== undefined && this.get(id)?.tools.screen === undefined) clearInterval(this.looking);
+      if (id !== undefined && this.get(id)?.tools.screen === undefined) this.looking?.();
       const [before, now] = [this.over, id !== undefined && this.isMouseOver(id) ? id : undefined];
       if (before === now) return;
       this.over = now;
       for (const page of [before, now]) if (page !== undefined) this.setMouse(page);
     };
     look();
-    if (id !== undefined) this.looking = setInterval(look, LOOK_FOR_MOUSE_EVERY);
+    if (id !== undefined) this.looking = this.shell.life.every(LOOK_FOR_MOUSE_EVERY, look);
   }
 
   private isMouseOver(id: string): boolean {

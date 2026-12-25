@@ -1,9 +1,10 @@
-// Puts Feresa's window together: Electron, the interface, the main program and the native module, as
-// one folder to run from.
+// Puts Feresa's window together, as one folder to run from: Electron with the starter of its program in
+// `resources/app`, the program and the native module in `code` there, and the interface in `page`.
 //
 //   node tools/electron/pack.mjs <native module> <folder> [--dev]    prints the build's name
 
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { copyFileSync, cpSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join } from "node:path";
@@ -14,6 +15,29 @@ import { nameOf } from "./place.mjs";
 const desktop = join(repo, "apps", "desktop");
 const own = createRequire(join(desktop, "package.json"));
 const load = (name) => import(pathToFileURL(own.resolve(name)).href);
+
+/**
+ * What a program that runs hands to the next one, and what it leaves in the pages: a build in which one of these is
+ * another replaces the window. The names in it are from the repository's root.
+ */
+export const LASTING = [
+  "apps/desktop/electron/kept.ts",
+  "apps/desktop/electron/pages/mark.ts",
+  "apps/desktop/electron/pages/stores.ts",
+  "apps/desktop/electron/pages/watch.ts",
+  "crates/shell/src/browser/asks.rs",
+  "crates/shell/src/browser/changes.rs",
+  "crates/shell/src/browser/claude/hand.js",
+  "crates/shell/src/browser/claude/work.rs",
+  "crates/shell/src/browser/trips.rs",
+  "crates/shell/src/browser/watch.js",
+];
+
+function lasting() {
+  const all = createHash("sha256");
+  for (const file of LASTING) all.update(readFileSync(join(repo, file), "utf8").replace(/\r/g, "")).update("\0");
+  return all.digest("hex");
+}
 
 /** Windows shows these for the program: in the taskbar, in Task Manager and on a pin. */
 async function name(exe, product, version) {
@@ -76,7 +100,8 @@ export async function packWindow(native, folder, dev) {
   const app = join(folder, "resources", "app");
   cpSync(join(desktop, "dist-electron"), app, { recursive: true });
   cpSync(join(desktop, "dist"), join(app, "page"), { recursive: true });
-  copyFileSync(native, join(app, "feresa-shell.node"));
+  copyFileSync(native, join(app, "code", "feresa-shell.node"));
+  writeFileSync(join(app, "lasting"), lasting());
   writeFileSync(join(app, "package.json"), JSON.stringify({ name: "feresa", version, main: "main.cjs" }));
   return nameOf(folder);
 }

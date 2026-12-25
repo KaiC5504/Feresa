@@ -14,6 +14,8 @@ export interface PageFiles {
   haveChanged(): Promise<boolean>;
   /** The page is about to show them. False when it did already. */
   takeChanges(): boolean;
+  /** For the next one of the page. */
+  keep(): unknown;
 }
 
 /** The ways a page and its frames went, for the downloads that come of them. */
@@ -23,6 +25,7 @@ export interface PageTrips {
   went(id: number, address: string, posted: boolean, isFrames: boolean, shown: string): void;
   sender(shown: string): string | null;
   wayTo(address: string): { addresses: string[]; isTop: boolean };
+  keep(): unknown;
 }
 
 export interface SiteZooms {
@@ -47,6 +50,7 @@ export interface PageAsks {
   answer(id: number, allow: boolean): void;
   end(page: string): number[];
   takeAnswers(): { ticket: number; allow: boolean }[];
+  keep(): unknown;
 }
 
 interface PagesNative {
@@ -63,11 +67,11 @@ interface PagesNative {
   areOneSite(one: string, other: string): boolean;
   staysHere(url: string): Promise<boolean>;
   watchScript(): string;
-  PageFiles: new () => PageFiles;
-  PageTrips: new () => PageTrips;
+  PageFiles: new (kept?: unknown) => PageFiles;
+  PageTrips: new (kept?: unknown) => PageTrips;
   SiteZooms: new (folder: string) => SiteZooms;
   SitePermissions: new (folder: string) => SitePermissions;
-  PageAsks: new () => PageAsks;
+  PageAsks: new (kept?: unknown) => PageAsks;
 }
 
 export const rust = nativeAs<PagesNative>();

@@ -8,21 +8,31 @@ interface ClaudeNative {
   /** Down and up. Throws for a key that is not Claude's to press. */
   claudeKeys(written: string): [KeyEvent, KeyEvent];
   fileIsHere(path: string): Promise<boolean>;
-  ClaudeWork: new () => ClaudeWork;
+  ClaudeWork: new (kept?: unknown) => ClaudeWork;
 }
 
 export const native = nativeAs<ClaudeNative>();
 
 /** What is kept of a page from Claude's first use of it to its end. */
 export class Work {
-  readonly kept = new native.ClaudeWork();
+  readonly kept: ClaudeWork;
   /** A dialog that asks something gets a yes. */
   saysYes = false;
   /** The request that asked for each frame's document. */
-  readonly documents = new Map<string, string>();
+  readonly documents: Map<string, string>;
+
+  constructor(from?: { kept: unknown; documents: Map<string, string> }) {
+    this.kept = new native.ClaudeWork(from?.kept);
+    this.documents = new Map(from?.documents);
+  }
 }
 
 const works = new WeakMap<Page, Work>();
+
+export const goesOnWith = (page: Page, from: { kept: unknown; documents: Map<string, string> }) => void works.set(page, new Work(from));
+
+/** Nothing for a page that Claude never used. */
+export const knownOf = (page: Page) => works.get(page);
 
 export function workOf(page: Page): Work {
   let work = works.get(page);

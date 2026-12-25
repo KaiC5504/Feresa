@@ -17,8 +17,12 @@ export type Program = {
 };
 
 export interface Native {
-  /** Only once: `events.ts` shares it out. */
+  /** In place of who listened before. */
   listen(heard: (told: { event: string; payload: unknown }) => void): void;
+  /** Ends what goes on by itself until this module is used again. */
+  rest(): void;
+  /** For good, once nothing waits for an answer of this module. */
+  close(): void;
   program(): Program;
   coreEndpoint(coreExe: string, afterUpdate: boolean): Promise<CoreEndpoint>;
   hidesPointerWhileTyping(): boolean;

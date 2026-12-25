@@ -1,13 +1,13 @@
 // An update that changes only the interface goes into the window that runs, and the web pages in it notice nothing.
 
-import { appendFileSync, copyFileSync, cpSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { join } from "node:path";
-import { CORE, coreFile, DESKTOP, freePort, HELPER, ps, running, sleep, stamp, until } from "../../e2e-lib.mjs";
-import { fail, packed, release, target, withApp } from "../app.mjs";
+import { coreFile, DESKTOP, freePort, running, sleep, until } from "../../e2e-lib.mjs";
+import { fail, target, withApp } from "../app.mjs";
 import { record, strangers } from "../frames.mjs";
 import { inPage, press, reachMain } from "../main-process.mjs";
-import { placeWindow } from "../place.mjs";
+import { forget, installFor, withInterface } from "../staging.mjs";
 
 const HOME = `<!doctype html><title>Home</title><body style="margin:0;background:rgb(10,200,30)"><input id=name><textarea id=words></textarea><video id=v muted></video><canvas id=c></canvas>
 <button id=open style="position:fixed;bottom:0;left:0" onclick="popup = window.open('/sign-in','sign','width=400,height=300')">Open</button><div style="height:4000px"></div><script>
@@ -25,65 +25,11 @@ async function site() {
   return { address: `http://127.0.0.1:${port}/`, close: () => (server.closeAllConnections(), server.close()) };
 }
 
-/** The packed window with an interface of its own: `line` runs in it first. With `newStyles` its stylesheet is another file. */
-function another(name, line, newStyles = false) {
-  const folder = join(target, `interface-${name}`);
-  rmSync(folder, { recursive: true, force: true });
-  cpSync(packed, folder, { recursive: true });
-  const page = join(folder, "resources", "app", "page");
-  const [, script] = readFileSync(join(page, "index.html"), "utf8").match(/<script type="module"[^>]* src="\/assets\/([^"]+)"/);
-  if (newStyles) {
-    const html = readFileSync(join(page, "index.html"), "utf8");
-    const [, sheet] = html.match(/<link rel="stylesheet"[^>]* href="\/assets\/([^"]+)"/);
-    renameSync(join(page, "assets", sheet), join(page, "assets", `styles-${name}.css`));
-    writeFileSync(join(page, "index.html"), html.replaceAll(sheet, `styles-${name}.css`));
-  }
-  // As in a real build, whatever uses the changed script has a new name too: a module is loaded once for each address.
-  const parts = readdirSync(join(page, "assets"));
-  const own = new Map(parts.filter((file) => file.endsWith(".js")).map((file) => [file, file.replace(/\.js$/, `-${name}.js`)]));
-  for (const file of [join(page, "index.html"), ...[...own.keys()].map((one) => join(page, "assets", one))])
-    writeFileSync(file, readFileSync(file, "utf8").replace(/[\w.-]+\.js\b/g, (found) => own.get(found) ?? found));
-  for (const [from, to] of own) renameSync(join(page, "assets", from), join(page, "assets", to));
-  const main = join(page, "assets", own.get(script));
-  writeFileSync(main, `${line}\n${readFileSync(main, "utf8")}`);
-  return { name, folder };
-}
-
 export default async function check(says) {
   const web = await site();
   try {
     await withApp(async (app) => {
-      const { dataDir } = app.layout;
-      const [install, updateDir] = [join(app.root, "install"), join(dataDir, "update")];
-      mkdirSync(install, { recursive: true });
-      for (const name of [CORE, HELPER]) copyFileSync(join(release, name), join(install, name));
-      writeFileSync(join(install, DESKTOP), "before");
-      app.folder = placeWindow(packed, "before", dataDir);
-      app.flags = [`--install-dir=${install}`];
-      const [, app_version, protocol, schema, least, most] = ps(`& '${join(release, CORE)}' --version`).match(
-        /^feresa-core (\S+) \(protocol (\d+), schema (\d+), helper-protocol (\d+)-(\d+)\)/,
-      );
-      const stage = ({ name, folder }, newCore = false, brokenCore = false) => {
-        placeWindow(folder, name, dataDir);
-        mkdirSync(updateDir, { recursive: true });
-        writeFileSync(join(updateDir, DESKTOP), name);
-        for (const file of [CORE, HELPER]) copyFileSync(join(install, file), join(updateDir, file));
-        // It ends at once, as it is given no folder of a helper's.
-        if (brokenCore) copyFileSync(join(release, "feresa-fake-claude.exe"), join(updateDir, CORE));
-        if (newCore) appendFileSync(join(updateDir, CORE), "another");
-        const manifest = {
-          app_version,
-          protocol_version: Number(protocol),
-          schema_version: Number(schema),
-          built_ms: Date.now(),
-          desktop: stamp(join(updateDir, DESKTOP)),
-          core: stamp(join(updateDir, CORE)),
-          helper: stamp(join(updateDir, HELPER)),
-          helper_protocol: [Number(least), Number(most)],
-          window: name,
-        };
-        writeFileSync(join(updateDir, "manifest.json"), JSON.stringify(manifest));
-      };
+      const { install, stage } = installFor(app);
       const main = await reachMain(app);
       await app.start();
       await app.addProject();
@@ -150,7 +96,7 @@ export default async function check(says) {
       };
 
       const first = await shows("swap", async () => {
-        stage(another("one", `globalThis.interfaceIs = "one";`));
+        stage(withInterface("one", `globalThis.interfaceIs = "one";`));
         await swapsTo("one");
       });
       await isSame();
@@ -173,7 +119,7 @@ export default async function check(says) {
       const popup = () => inPage(main, "/sign-in", "({ born, typed: password.value })");
       const signing = await popup();
       const core = coreFile(app.layout).pid;
-      stage(another("two", `globalThis.interfaceIs = "two";`, true), true);
+      stage(withInterface("two", `globalThis.interfaceIs = "two";`, true), true);
       await page.getByRole("status").getByRole("button", { name: "Update", exact: true }).waitFor({ timeout: 20_000 });
       await page.getByRole("status").getByRole("button", { name: "Update" }).click();
       await swapsTo("two");
@@ -197,7 +143,7 @@ export default async function check(says) {
         five: 'globalThis.feresaCarried = new Proxy({}, { get: () => { throw new Error("It breaks as it draws."); } });',
       };
       for (const [name, line] of Object.entries(broken)) {
-        stage(another(name, line, true));
+        stage(withInterface(name, line, true));
         await page.getByText("Feresa went back to the version before", { exact: false }).waitFor({ timeout: 40_000 });
         if (!(await page.evaluate(() => globalThis.interfaceIs === "two"))) fail("another interface is there");
         await isSame();
@@ -207,7 +153,7 @@ export default async function check(says) {
       }
       says("an interface that does not start gives its place back to the one before, with every page as it is");
 
-      stage(another("four", `globalThis.interfaceIs = "four";`), true, true);
+      stage(withInterface("four", `globalThis.interfaceIs = "four";`), true, true);
       await page.getByRole("status").getByRole("button", { name: "Update", exact: true }).waitFor({ timeout: 90_000 });
       await page.getByRole("status").getByRole("button", { name: "Update" }).click();
       await page.getByText("Feresa went back to the version before", { exact: false }).waitFor({ timeout: 60_000 });
@@ -220,6 +166,6 @@ export default async function check(says) {
     });
   } finally {
     web.close();
-    for (const name of ["one", "two", "three", "four", "five"]) rmSync(join(target, `interface-${name}`), { recursive: true, force: true });
+    forget(["one", "two", "three", "four", "five"]);
   }
 }

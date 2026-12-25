@@ -1,4 +1,5 @@
 import type { WebContents } from "electron";
+import type { Life } from "./life";
 
 export type Told = (method: string, params: never, session: string | undefined) => void;
 
@@ -18,14 +19,20 @@ function together(all: Params[]): Params {
 /** A page's line to the DevTools protocol. Chromium gives us one a page, so whoever needs it shares it. */
 export class Cdp {
   /** The sessions of the page's frames that run in processes of their own. */
-  readonly frames = new Set<string>();
+  readonly frames: Set<string>;
   private holders = 0;
   /** What is on, each with what its users asked for. */
   private readonly uses = new Map<string, Params[]>();
   private readonly heard = new Set<Told>();
 
-  constructor(private readonly contents: WebContents) {
-    const { debugger: line } = contents;
+  /** `frames`: those of a line that is open already. */
+  constructor(
+    private readonly contents: WebContents,
+    private readonly life: Life,
+    frames: Iterable<string> = [],
+  ) {
+    this.frames = new Set(frames);
+    const line = life.to(contents.debugger);
     line.on("message", (_event, method, params, session) => {
       if (method === "Target.attachedToTarget") this.hasFrame(params.sessionId);
       else if (method === "Target.detachedFromTarget") this.frames.delete(params.sessionId);
@@ -34,7 +41,7 @@ export class Cdp {
     line.on("detach", () => {
       this.frames.clear();
       // A page that is closing loses the line as well, and taken again at once it would never get to its end.
-      setTimeout(() => {
+      life.after(0, () => {
         if (this.holders > 0 && !contents.isDestroyed()) this.open();
       });
     });
@@ -65,6 +72,8 @@ export class Cdp {
       if (!held) return;
       held = false;
       this.holders--;
+      // Another program has the line by then.
+      if (this.life.isOver) return;
       if (this.holders === 0 && !this.contents.isDestroyed() && this.contents.debugger.isAttached()) this.contents.debugger.detach();
     };
   }
@@ -85,7 +94,7 @@ export class Cdp {
       users.splice(users.indexOf(params), 1);
       if (users.length === 0) {
         this.uses.delete(domain);
-        this.tell(`${domain}.disable`);
+        if (!this.life.isOver) this.tell(`${domain}.disable`);
       }
       release();
     };

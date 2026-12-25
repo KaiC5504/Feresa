@@ -1,8 +1,9 @@
 import { type ContextMenuParams, clipboard, Menu, type MenuItemConstructorOptions, type WebContents } from "electron";
+import type { Life } from "./life";
 
 /** The menu of a right click where the interface has none of its own: for text, a link or a picture. */
-export function editMenu(contents: WebContents) {
-  contents.on("context-menu", (_event, on) => {
+export function editMenu(contents: WebContents, life: Life) {
+  life.to(contents).on("context-menu", (_event, on) => {
     const items = itemsFor(contents, on);
     if (items.length > 0) Menu.buildFromTemplate(items).popup();
   });

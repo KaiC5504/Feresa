@@ -3,6 +3,8 @@ import { fileURLToPath } from "node:url";
 import type { WebContents } from "electron";
 import type { PageAction, PageState } from "../../src/browser/shell";
 import { Cdp } from "../cdp";
+import type { KeptPage, PagePlain } from "../kept";
+import type { Life } from "../life";
 import type { Page } from "../pages";
 import { type Field, fieldsOf, fillFields, fillSession, type Kept } from "./carried";
 import { type PageFiles, type PageTrips, rust } from "./native";
@@ -25,6 +27,13 @@ const CLICK_COUNTS_FOR = 1_000;
 const isBlank = (url: string) => url === "" || url.split(/[?#]/)[0] === BLANK;
 const whole = (url: string) => url.split("#")[0];
 
+/** All of `PagePlain`, by the compiler's word. */
+const PLAIN = Object.keys({
+  claude: 0, work: 0, servers: 0, isPopup: 0, asked: 0, leftBlank: 0, scrollDown: 0, fields: 0, fieldsOf: 0, owesSince: 0, filled: 0, comesBack: 0,
+  downloading: 0, gone: 0, hung: 0, inFront: 0, asleep: 0, hiddenSince: 0, leaves: 0, asksToLeave: 0, wentLast: 0, untrusted: 0, press: 0, keyAt: 0,
+  claudeAt: 0, failed: 0, prints: 0, fullScreen: 0, hasShown: 0, icon: 0, iconOnWay: 0, watched: 0, told: 0, toldAt: 0,
+} satisfies Record<keyof PagePlain, 0>) as (keyof PagePlain)[];
+
 /** What a page tells of itself to whoever drives them all. */
 export type Hears = {
   tell(state: PageState): void;
@@ -33,14 +42,14 @@ export type Hears = {
   lost(page: OpenPage, words: string[]): void;
 };
 
-export class OpenPage implements Page {
+export class OpenPage implements Page, PagePlain {
   readonly cdp: Cdp;
   claude = false;
-  readonly work: Page["work"] = { turn: 0, nextRef: 1 };
-  readonly files: PageFiles = new rust.PageFiles();
-  readonly trips: PageTrips = new rust.PageTrips();
+  work: Page["work"] = { turn: 0, nextRef: 1 };
+  readonly files: PageFiles;
+  readonly trips: PageTrips;
   /** Those whose path the owner typed here, the only ones it may load files from. */
-  readonly servers = new Set<string>();
+  servers = new Set<string>();
   opener: OpenPage | undefined;
   /** It can reach the page that opened it, which would end with the window. */
   isPopup = false;
@@ -50,15 +59,15 @@ export class OpenPage implements Page {
   leftBlank = false;
   scrollDown: number | undefined;
   /** What the owner had put into its fields in the window before this one. */
-  private fields: Field[] | undefined;
+  fields: Field[] | undefined;
   /** Whose they are: no other site may see them. */
-  private fieldsOf: string | undefined;
+  fieldsOf: string | undefined;
   private isFilling = false;
   /** Since when it owes what it holds to an update. */
-  private owesSince: number | undefined;
-  private filled: (() => void) | undefined;
+  owesSince: number | undefined;
+  filled: (() => void) | undefined;
   /** Its history comes back, and the document may be one that can only be sent for again. */
-  private comesBack: string | undefined;
+  comesBack: string | undefined;
   downloading = false;
   gone = false;
   hung = false;
@@ -75,33 +84,42 @@ export class OpenPage implements Page {
   /** Takes away the word that it did not open. */
   unfail: (() => void) | undefined;
   press: { button: string; ctrl: boolean; shift: boolean; at: number } | undefined;
-  private keyAt = 0;
-  private claudeAt = 0;
-  private answers: NodeJS.Timeout | undefined;
-  private failed = false;
+  keyAt = 0;
+  claudeAt = 0;
+  private answers: (() => void) | undefined;
+  failed = false;
   /** It stands still until the print dialog is closed. */
   prints = false;
-  private fullScreen = false;
-  private hasShown = false;
-  private icon: string | undefined;
-  private nextIcon: string | undefined;
+  fullScreen = false;
+  hasShown = false;
+  icon: string | undefined;
+  /** The newest one named, until it is there. */
+  iconOnWay: string | undefined;
   private fetchesIcon = false;
-  private watched: Watched = { typed: false, stuck: false, playing: false, scroll: 0, took: false };
+  watched: Watched = { typed: false, stuck: false, playing: false, scroll: 0, took: false };
   private askedAt: number | undefined;
-  private told = "";
-  private toldAt = 0;
-  private waits: NodeJS.Timeout | undefined;
+  told = "";
+  toldAt = 0;
+  private waits: (() => void) | undefined;
 
   constructor(
     readonly id: string,
     readonly contents: WebContents,
     private readonly hears: Hears,
+    /** Ends with the page, or before it with this program. */
+    readonly life: Life,
+    kept?: KeptPage,
   ) {
-    this.cdp = new Cdp(contents);
+    this.cdp = new Cdp(contents, life, kept?.frames);
+    this.files = new rust.PageFiles(kept?.files);
+    this.trips = new rust.PageTrips(kept?.trips);
+    if (kept !== undefined) Object.assign(this, kept.plain);
     this.cdp.turnOn("Page");
-    listen(this.cdp);
+    if (kept === undefined) listen(this.cdp);
     // The scripts for new documents went with the line.
-    contents.debugger.on("detach", () => setTimeout(() => !contents.isDestroyed() && listen(this.cdp)));
+    life.to(contents.debugger).on("detach", () => life.after(0, () => !contents.isDestroyed() && listen(this.cdp)));
+    // Whatever Claude still does by the program that ends is over.
+    life.then(() => this.work.turn++);
     this.cdp.on((method, params: { sessionId: string; url: string; reason: string; frameId: string }) => {
       if (method === "Target.attachedToTarget") {
         // Only a frame of another site gets a process of its own.
@@ -115,8 +133,30 @@ export class OpenPage implements Page {
     });
   }
 
+  keep(): Omit<KeptPage, "search" | "stored"> {
+    const { turn, nextRef, pictureScale } = this.work;
+    const plain = Object.fromEntries(PLAIN.map((name) => [name, this[name]])) as unknown as PagePlain;
+    return {
+      id: this.id,
+      contents: this.contents,
+      opener: this.opener?.id,
+      plain: { ...plain, work: { turn, nextRef, ...(pictureScale === undefined ? {} : { pictureScale }) } },
+      files: this.files.keep(),
+      trips: this.trips.keep(),
+      frames: [...this.cdp.frames],
+    };
+  }
+
+  /** With what the program before had begun and not finished. */
+  goOn() {
+    if (this.iconOnWay !== undefined) void this.fetchIcon(this.iconOnWay);
+    if (this.fields !== undefined && !this.contents.isLoading()) this.stopped();
+    this.changed();
+  }
+
+  /** False too once another program has it. */
   get alive() {
-    return !this.contents.isDestroyed();
+    return !this.life.isOver && !this.contents.isDestroyed();
   }
 
   /** The address of the document that shows, not of one on its way. */
@@ -299,10 +339,10 @@ export class OpenPage implements Page {
   /** The owner clicked or typed in it. Chromium says nothing of a page that hangs while Feresa's line to it is open. */
   wasUsed(hasQuestion: () => boolean) {
     if (this.answers !== undefined || this.gone || this.claude) return;
-    const timer = setTimeout(() => {
+    const timer = this.life.after(HANGS_AFTER, () => {
       this.answers = undefined;
       if (this.alive && !this.gone && !this.claude && !this.prints && !hasQuestion() && !this.contents.isDevToolsOpened()) this.hangs();
-    }, HANGS_AFTER);
+    });
     this.answers = timer;
     const over = () => {
       if (this.answers === timer) this.stopWaiting();
@@ -314,7 +354,7 @@ export class OpenPage implements Page {
   }
 
   private stopWaiting() {
-    clearTimeout(this.answers);
+    this.answers?.();
     this.answers = undefined;
   }
 
@@ -417,7 +457,7 @@ export class OpenPage implements Page {
 
   /** Only what the interface has not heard yet. */
   tell() {
-    clearTimeout(this.waits);
+    this.waits?.();
     this.waits = undefined;
     if (!this.alive) return;
     this.toldAt = Date.now();
@@ -433,20 +473,21 @@ export class OpenPage implements Page {
     if (this.waits !== undefined) return;
     const wait = this.toldAt + TELL_EVERY - Date.now();
     if (wait <= 0) this.tell();
-    else this.waits = setTimeout(() => this.tell(), wait);
+    else this.waits = this.life.after(wait, () => this.tell());
   }
 
   /** One at a time, and of those that came meanwhile only the newest: a page can name another without end. */
   async fetchIcon(address: string) {
-    this.nextIcon = address;
+    this.iconOnWay = address;
     if (this.fetchesIcon) return;
     this.fetchesIcon = true;
-    while (this.nextIcon !== undefined && this.alive) {
-      const next = this.nextIcon;
-      this.nextIcon = undefined;
+    while (this.iconOnWay !== undefined && this.alive) {
+      const next: string = this.iconOnWay;
       const at = this.shown;
       const icon = await this.iconOf(next).catch(() => undefined);
-      if (!this.alive || this.shown !== at) continue;
+      if (!this.alive) return;
+      if (this.iconOnWay === next) this.iconOnWay = undefined;
+      if (this.shown !== at) continue;
       this.icon = icon;
       this.changed();
     }

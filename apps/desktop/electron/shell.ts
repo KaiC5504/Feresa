@@ -1,4 +1,6 @@
 import type { BrowserWindow } from "electron";
+import type { Held, KeptShell, Starter, Told } from "./kept";
+import type { Life } from "./life";
 import { native, type Program } from "./native";
 
 const env = (name: string) => process.env[name] || undefined;
@@ -19,20 +21,38 @@ export class Shell {
   /** An update has started the window that goes on from this one. */
   isReplaced = false;
   /** What the interface is to hear once it listens, while an update puts the next one in its place. */
-  private held: { told: [string, unknown][]; over: Promise<void>; end(): void } | undefined;
+  private held: Held | undefined;
   private readonly heard = new Map<string, ((payload: never) => void)[]>();
   private readonly last: (() => unknown)[] = [];
 
-  constructor() {
-    native.listen(({ event, payload }) => {
-      const handlers = this.heard.get(event);
-      if (handlers === undefined) this.emit(event, payload);
-      else for (const handler of handlers) handler(payload as never);
-    });
+  constructor(
+    readonly life: Life,
+    readonly starter: Starter,
+    kept?: KeptShell,
+  ) {
+    this.window = kept?.window;
+    this.held = kept?.held;
+    native.listen((told) => starter.heard(told));
   }
 
-  /** To the interface. */
+  keep(): KeptShell {
+    return { window: this.window, held: this.held };
+  }
+
+  /** What a native module tells, also that of a program from before this one. */
+  hears({ event, payload }: Told) {
+    const handlers = this.heard.get(event);
+    if (handlers === undefined) this.emit(event, payload);
+    else for (const handler of handlers) handler(payload as never);
+  }
+
+  /** To the interface. What this program still finishes after its end is told by the one in its place. */
   emit(event: string, payload: unknown) {
+    if (this.life.isOver) this.starter.emit(event, payload);
+    else this.tell(event, payload);
+  }
+
+  tell(event: string, payload: unknown) {
     if (this.held !== undefined) return void this.held.told.push([event, payload]);
     if (this.window !== undefined && !this.window.isDestroyed()) this.window.webContents.send("event", event, payload);
   }
