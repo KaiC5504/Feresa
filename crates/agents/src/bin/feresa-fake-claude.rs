@@ -128,7 +128,8 @@ fn main() -> ExitCode {
                 return review_skill(&args);
             }
             let live = args.iter().any(|a| a == "--include-partial-messages");
-            return write_issue(prompt, arg(&args, "--add-dir"), live);
+            let effort = arg(&args, "--effort").unwrap_or("no");
+            return write_issue(prompt, effort, arg(&args, "--add-dir"), live);
         }
         emit(&json!({"type": "result", "subtype": "success", "is_error": false, "result": TITLE}));
         return ExitCode::SUCCESS;
@@ -206,9 +207,9 @@ fn refuse_to_resume(id: &str) -> ExitCode {
 }
 
 /// The rest of the issue writer's run as `--output-format stream-json --verbose` prints it: the
-/// result with the issue as its structured output, made from the description, the folder it runs
-/// in and what the files in `files` say. With `live` the issue comes in pieces first.
-fn write_issue(description: &str, files: Option<&str>, live: bool) -> ExitCode {
+/// result with the issue as its structured output, made from the description, the effort, the folder
+/// it runs in and what the files in `files` say. With `live` the issue comes in pieces first.
+fn write_issue(description: &str, effort: &str, files: Option<&str>, live: bool) -> ExitCode {
     if description.contains(SLOW_ISSUE) {
         std::thread::sleep(Duration::from_secs(60));
     }
@@ -221,7 +222,7 @@ fn write_issue(description: &str, files: Option<&str>, live: bool) -> ExitCode {
     }
     let folder = std::env::current_dir().unwrap_or_default();
     let mut body = format!(
-        "Written by the fake claude in {} from: {description}",
+        "Written by the fake claude at {effort} effort in {} from: {description}",
         folder.display()
     );
     let mut paths: Vec<PathBuf> = files

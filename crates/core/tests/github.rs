@@ -2163,7 +2163,7 @@ async fn write_issue_runs_claude_in_the_project_and_keeps_only_its_labels() {
     assert_eq!(
         written.body,
         format!(
-            "Written by the fake claude in {} from: The list jumps to the top",
+            "Written by the fake claude at medium effort in {} from: The list jumps to the top",
             project.path
         )
     );
