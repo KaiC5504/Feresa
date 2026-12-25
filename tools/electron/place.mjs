@@ -10,13 +10,14 @@ import { dirname, join, relative, sep } from "node:path";
 /** Written last; a folder without it is not used. */
 const WHOLE = "whole";
 
-const INTERFACE = join("resources", "app", "page") + sep;
+/** What a window that runs can take in: the interface, and the program without its starter. */
+const CHANGES = ["page", "code"].map((part) => join("resources", "app", part) + sep);
 
 /** The name of a packed window, which changes with anything in it. */
 export const nameOf = (folder) => hashOf(folder, () => true);
 
-/** The same for all but the interface: a window that runs can take in one with the same program (`window_files.rs`). */
-export const programOf = (folder) => hashOf(folder, (path) => !path.startsWith(INTERFACE));
+/** The same for what stays with a window: one that runs can take in a build with the same (`window_files.rs`). */
+export const programOf = (folder) => hashOf(folder, (path) => !CHANGES.some((part) => path.startsWith(part)));
 
 function hashOf(folder, counts) {
   const all = createHash("sha256");

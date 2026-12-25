@@ -9,14 +9,21 @@ const BEGINS = Buffer.from("\0feresa\n");
  * the program's messages.
  */
 export class PartReader {
-  private rest: Buffer = Buffer.alloc(0);
-  private begun = false;
+  /** What came and is not whole yet. */
+  rest: Buffer;
+  private begun: boolean;
   /** What was said that is not a step: why it did not start. */
-  words = "";
+  words: string;
 
+  /** `from`: where another one stopped reading. */
   constructor(
     private readonly on: { step(step: SimulatorStep): void; begin(): void; part(part: Omit<SimulatorPart, "udid">): void },
-  ) {}
+    from: { rest: Buffer; begun: boolean; words: string } = { rest: Buffer.alloc(0), begun: false, words: "" },
+  ) {
+    this.rest = from.rest;
+    this.begun = from.begun;
+    this.words = from.words;
+  }
 
   push(chunk: Buffer) {
     this.rest = this.rest.length === 0 ? chunk : Buffer.concat([this.rest, chunk]);

@@ -1,27 +1,19 @@
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
-import { type NavigationEntry, safeStorage } from "electron";
+import { safeStorage } from "electron";
 import type { Cdp } from "../cdp";
+import type { CarriedPage as Kept, Field } from "../kept";
 import { inPage } from "./watch";
 
-/** What the owner put into a field of a page: text, a tick, or the ones picked of a list. */
-export type Field = { path: [selector: string, at: number][]; value?: string; checked?: boolean; picked?: string[] };
-
-export type Kept = {
-  /** As the interface knows the address. */
-  url: string;
-  entries: NavigationEntry[];
-  index: number;
-  fields: Field[];
-  /** The tab's own storage of the site it shows. */
-  session?: { origin: string; items: [string, string][] };
-};
+export type { Field, Kept };
 
 /** What the pages of a window that an update replaces hand to the next one, each until its tab is shown again. */
 export class Carried {
-  private read: Map<string, Kept> | undefined;
-
-  constructor(private readonly file: string) {}
+  constructor(
+    private readonly file: string,
+    /** What of it was read before. */
+    public read?: Map<string, Kept>,
+  ) {}
 
   private get all(): Map<string, Kept> {
     if (this.read !== undefined) return this.read;

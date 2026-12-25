@@ -53,9 +53,10 @@ export function contextMenu(page: OpenPage, at: ContextMenuParams, shell: Shell,
     );
   groups.push([{ label: "Inspect", click: () => contents.inspectElement(at.x, at.y) }]);
   const shown = groups.map((group) => group.filter(({ visible }) => visible !== false)).filter((group) => group.length > 0);
-  Menu.buildFromTemplate(shown.flatMap((group, i) => (i === 0 ? group : [{ type: "separator" as const }, ...group]))).popup(
-    shell.window === undefined ? {} : { window: shell.window },
-  );
+  const menu = Menu.buildFromTemplate(shown.flatMap((group, i) => (i === 0 ? group : [{ type: "separator" as const }, ...group])));
+  const { life, window } = shell;
+  const forget = life.then(() => menu.closePopup(window));
+  menu.popup({ ...(window === undefined ? {} : { window }), callback: forget });
 }
 
 /** Nothing of a local page: the browser itself would fetch its files, also those of a server. */

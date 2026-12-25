@@ -5,14 +5,16 @@ import { app, type Input, session, type Session, type WebContents, webContents, 
 import type { Area, PageAction, PageState, Rect, Settled } from "../src/browser/shell";
 import type { Cdp } from "./cdp";
 import { Downloads } from "./downloads";
+import type { DownloadsNative, KeptPage, KeptPages, Matches } from "./kept";
+import type { Life } from "./life";
 import { native } from "./native";
 import { Asking } from "./pages/asking";
 import { Boxes } from "./pages/boxes";
 import { Carried, type Kept } from "./pages/carried";
 import { contextMenu, savePage } from "./pages/menu";
 import { isFeresas, rust, type SiteZooms } from "./pages/native";
-import { OpenPage } from "./pages/page";
-import { type Coming, Popups } from "./pages/popups";
+import { type Hears, OpenPage } from "./pages/page";
+import { type Coming, type Drives, Popups } from "./pages/popups";
 import { Stores } from "./pages/stores";
 import type { Commands, Shell } from "./shell";
 import { openChromiumsTools } from "./tools";
@@ -37,6 +39,7 @@ export type Page = {
   id: string;
   contents: WebContents;
   cdp: Cdp;
+  life: Life;
   /** Claude works in it. */
   claude: boolean;
   /** What Claude's tools keep of it. `presses`, `clicks`: the key or the press of the mouse that comes is Claude's. */
@@ -78,7 +81,6 @@ function plainUserAgent(own: string): string {
   return `Mozilla/5.0 ${system} AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${process.versions.chrome.split(".")[0]}.0.0.0 Safari/537.36`;
 }
 
-type Matches = { at: number; of: number };
 type Search = { text: string; found: Matches; turn: Promise<unknown> };
 
 /** The page tabs. The interface makes each as a part of its own document; this drives what is in them. */
@@ -101,24 +103,38 @@ export class Pages {
   private started = false;
   private isEnding = false;
 
-  constructor(private readonly shell: Shell) {
+  constructor(
+    private readonly shell: Shell,
+    from?: KeptPages,
+  ) {
+    const { life } = shell;
     app.userAgentFallback = plainUserAgent(app.userAgentFallback);
     this.folder = join(shell.program.data, "browser");
     mkdirSync(this.folder, { recursive: true });
     const pageOf = (contents: WebContents | null | undefined) => contents?.id === undefined ? undefined : this.byNumber.get(contents.id);
     const toClaude = (page: Page, text: string) => this.toClaude(page, text);
-    this.asking = new Asking(shell, this.folder, pageOf, toClaude);
-    this.stores = new Stores(join(this.folder, "local-storage.json"), () => this.pages.values());
-    this.carried = new Carried(join(this.folder, "carried"));
-    this.boxes = new Boxes(shell, pageOf, this.stores);
-    this.downloads = new Downloads(shell, this.folder, {
-      pageOf,
-      toClaude,
-      find: (id) => this.pages.get(id),
-      closeItself: (page) => this.closedItself(page),
-      notice: (text) => this.asking.noticeNowAndThen(text),
-    });
-    this.popups = new Popups(shell, {
+    const find = (id: string) => this.pages.get(id);
+    const there = from?.pages.filter(({ contents }) => !contents.isDestroyed()) ?? [];
+    for (const one of there) this.make(one.contents, one.id, one);
+    for (const { id, opener } of there) find(id)!.opener = opener === undefined ? undefined : find(opener);
+    this.front = from?.front;
+    this.asking = new Asking(shell, this.folder, pageOf, toClaude, from?.asking);
+    this.stores = new Stores(join(this.folder, "local-storage.json"), () => this.pages.values(), life, from?.stored);
+    this.carried = new Carried(join(this.folder, "carried"), from?.carried);
+    this.boxes = new Boxes(shell, pageOf, this.stores, find, from?.boxes);
+    this.downloads = new Downloads(
+      shell,
+      this.folder,
+      {
+        pageOf,
+        toClaude,
+        find,
+        closeItself: (page) => this.closedItself(page),
+        notice: (text) => this.asking.noticeNowAndThen(text),
+      },
+      from?.downloads,
+    );
+    const drives: Drives = {
       preferences: () => {
         const preferences: WebPreferences = {};
         guard(preferences);
@@ -133,19 +149,62 @@ export class Pages {
       },
       refused: (page) => this.asking.noticeNowAndThen(`${rust.addressName(page.contents.getURL())} tried to open a page.`),
       program: (page, address) => this.asking.program(page, address, page.contents.getURL()),
-    });
+    };
+    this.popups = new Popups(shell, drives, find, from?.popups);
     this.commands = {
       ...this.own,
       ...this.asking.commands,
       ...this.boxes.commands,
       ...this.downloads.commands,
     };
-    app.on("before-quit", () => {
+    life.to(app).on("before-quit", () => {
       this.isEnding = true;
     });
     shell.beforeExit(() => Promise.all([this.stores.save(), this.zooms.save(), this.downloads.rest()]));
     // Without an update after all, only the tabs not shown yet still wait for theirs.
     shell.beforeExit(() => shell.isReplaced || this.carried.save());
+    if (from?.started) this.start(session.fromPartition(PARTITION));
+    for (const one of there) {
+      const page = find(one.id)!;
+      this.drive(page, one);
+      page.goOn();
+    }
+  }
+
+  get isSettled() {
+    return this.stores.isSettled && ![...this.pages.values()].some((page) => page.isHalfway && page.alive);
+  }
+
+  keep(): KeptPages {
+    this.saveZooms();
+    const pages = [...this.pages.values()].filter((page) => page.alive);
+    return {
+      started: this.started,
+      front: this.front,
+      pages: pages.map((page) => {
+        const { text, found } = this.searches.get(page) ?? {};
+        return { ...page.keep(), search: text === undefined ? undefined : { text, found: found! }, stored: this.stores.ofTab(page) };
+      }),
+      carried: this.carried.read,
+      stored: this.stores.keep(),
+      asking: this.asking.keep(),
+      boxes: this.boxes.keep(),
+      popups: this.popups.keep(),
+      downloads: this.downloads.keep(),
+    };
+  }
+
+  /** From the program before, once nothing is under way there. */
+  takeDownloads() {
+    this.downloads.takeOver();
+  }
+
+  downloadsWith(native: unknown) {
+    return this.downloads.isWith(native as DownloadsNative);
+  }
+
+  all(): OpenPage[] {
+    return [...this.pages.values()];
   }
 
   private get zooms() {
@@ -181,11 +240,11 @@ export class Pages {
         () => answer({ cancel: true }),
       );
     });
-    setInterval(() => this.tick(), TICK);
-    setInterval(() => {
+    this.shell.life.every(TICK, () => this.tick());
+    this.shell.life.every(FILES_EVERY, () => {
       const page = this.front === undefined ? undefined : this.find(this.front);
       void page?.showChanges().catch(() => {});
-    }, FILES_EVERY);
+    });
   }
 
   private tick() {
@@ -222,63 +281,79 @@ export class Pages {
 
   private setUp(contents: WebContents, id: string, opener?: OpenPage): OpenPage {
     this.start(session.fromPartition(PARTITION));
+    const page = this.make(contents, id);
+    page.opener = opener;
+    this.drive(page);
+    return page;
+  }
+
+  private make(contents: WebContents, id: string, kept?: KeptPage): OpenPage {
     const { shell } = this;
-    const page = new OpenPage(id, contents, {
+    const hears: Hears = {
       tell: (state) => shell.emit("feresa://browser/state", state),
       act: (of, action) => this.act(of, action),
       lost: ({ contents }, words) =>
         this.asking.notice(`${rust.addressName(contents.getURL())} has no place any more for what you typed there: ${words.join("\n").slice(0, MAX_LOST)}`),
-    });
-    page.opener = opener;
+    };
+    const page = new OpenPage(id, contents, hears, shell.life.part(), kept);
     this.pages.set(id, page);
+    this.byNumber.set(contents.id, page);
+    return page;
+  }
+
+  /** `kept`: it was open in the program before this one. */
+  private drive(page: OpenPage, kept?: KeptPage) {
+    const { shell } = this;
+    const { contents, id, life } = page;
     const number = contents.id;
-    this.byNumber.set(number, page);
+    const heard = life.to(contents);
+    if (kept?.search !== undefined) this.searches.set(page, { ...kept.search, turn: Promise.resolve() });
     this.popups.listen(page);
     this.boxes.listen(page);
-    this.stores.listen(page);
+    this.stores.listen(page, kept !== undefined, kept?.stored);
     const arrived = (failed: boolean) => {
       this.asking.end(id);
       page.arrived(failed);
       this.searches.delete(page);
       this.zoomForSite(page);
     };
-    contents.on("did-start-navigation", ({ isMainFrame, isSameDocument, url }) => {
+    heard.on("did-start-navigation", ({ isMainFrame, isSameDocument, url }) => {
       if (isMainFrame && !isSameDocument) page.navigationStarted(url);
     });
-    contents.on("did-navigate", () => {
+    heard.on("did-navigate", () => {
       arrived(false);
       page.tell();
     });
-    contents.on("did-navigate-in-page", () => page.changed());
-    contents.on("page-title-updated", () => page.changed());
-    contents.on("did-start-loading", () => page.changed());
-    contents.on("did-stop-loading", () => page.stopped());
-    contents.on("did-fail-load", (_event, code, words, _url, isMainFrame) => {
+    heard.on("did-navigate-in-page", () => page.changed());
+    heard.on("page-title-updated", () => page.changed());
+    heard.on("did-start-loading", () => page.changed());
+    heard.on("did-stop-loading", () => page.stopped());
+    heard.on("did-fail-load", (_event, code, words, _url, isMainFrame) => {
       const ABORTED = -3;
       if (!isMainFrame || code === ABORTED || page.failedToComeBack(code)) return;
       arrived(true);
       this.boxes.failed(page, code, words);
       page.tell();
     });
-    contents.on("render-process-gone", () => {
+    heard.on("render-process-gone", () => {
       this.asking.end(id);
       this.boxes.endAll(page);
       page.failedToRun(false);
     });
-    contents.on("enter-html-full-screen", () => page.isFullScreen(true));
-    contents.on("leave-html-full-screen", () => page.isFullScreen(false));
-    contents.on("audio-state-changed", () => page.changed());
-    contents.on("page-favicon-updated", (_event, [address]) => {
+    heard.on("enter-html-full-screen", () => page.isFullScreen(true));
+    heard.on("leave-html-full-screen", () => page.isFullScreen(false));
+    heard.on("audio-state-changed", () => page.changed());
+    heard.on("page-favicon-updated", (_event, [address]) => {
       if (address !== undefined) void page.fetchIcon(address);
     });
-    contents.on("zoom-changed", (_event, direction) => this.act(page, direction === "in" ? "zoom_in" : "zoom_out"));
-    contents.on("context-menu", (_event, at) => contextMenu(page, at, shell, (url, from) => this.popups.openTab(page, url, true, from)));
-    contents.on("before-input-event", (event, input) => {
+    heard.on("zoom-changed", (_event, direction) => this.act(page, direction === "in" ? "zoom_in" : "zoom_out"));
+    heard.on("context-menu", (_event, at) => contextMenu(page, at, shell, (url, from) => this.popups.openTab(page, url, true, from)));
+    heard.on("before-input-event", (event, input) => {
       if (input.type !== "keyDown") return;
       if (page.work.presses) page.pressedByClaude();
       else if (this.key(page, input, event.defaultPrevented)) event.preventDefault();
     });
-    contents.on("input-event", (_event, input) => {
+    heard.on("input-event", (_event, input) => {
       if (input.type !== "mouseDown" && input.type !== "keyDown" && input.type !== "rawKeyDown") return;
       page.wasUsed(() => this.boxes.has(page));
       if (input.type !== "mouseDown") return;
@@ -291,16 +366,16 @@ export class Pages {
       shell.emit("feresa://browser/pressed", null);
     });
     if (this.popups.has(page) || contents.getType() !== "webview")
-      contents.on("focus", () => {
+      heard.on("focus", () => {
         // A page that opens takes the keyboard for itself; it gets it by a click, or when the interface gives it.
         if (!page.inFront && shell.window?.isDestroyed() === false) shell.window.webContents.focus();
       });
-    contents.once("destroyed", () => {
+    heard.once("destroyed", () => {
       this.byNumber.delete(number);
       // The pages end with the window too, and their tabs are to be there next time.
       if (this.pages.get(id) === page && !this.isEnding) this.closedItself(page);
+      life.end();
     });
-    return page;
   }
 
   /** Whether the key is not for the page. `isKept`: it came while Claude pressed there, and goes on to where the owner types. */
@@ -389,9 +464,11 @@ export class Pages {
   private afresh(page: OpenPage, work: () => void) {
     if (!page.hung) return work();
     const { scrollDown } = page;
+    page.isHalfway = true;
     // The word that it ended would come after the new load began, and count against it.
     page.contents.once("render-process-gone", () =>
       setTimeout(() => {
+        page.isHalfway = false;
         if (!page.alive) return;
         page.scrollDown = scrollDown;
         work();
@@ -451,7 +528,7 @@ export class Pages {
         contents.on("found-in-page", heard);
       });
       const answer = await Promise.race([found, sleep(FINDS_WITHIN)]);
-      if (page.alive) contents.off("found-in-page", heard);
+      if (!contents.isDestroyed()) contents.off("found-in-page", heard);
       return (search.found = answer ?? search.found);
     });
     search.turn = turn.catch(() => {});

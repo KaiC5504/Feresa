@@ -2,6 +2,7 @@ import { dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { app, type BrowserWindow } from "electron";
 import type { UpdateReady } from "../src/shell/host";
+import type { KeptUpdates } from "./kept";
 import { nativeAs } from "./native";
 import type { Commands, Shell } from "./shell";
 
@@ -38,25 +39,63 @@ export const installDir = process.argv.find((arg) => arg.startsWith(INSTALL_DIR)
 const exe = process.platform === "win32" ? ".exe" : "";
 export const coreExe = process.env.FERESA_CORE_EXE || join(installDir ?? dirname(process.execPath), `feresa-core${exe}`);
 
-/** An update started this window, and may have swapped the core as well. */
-export const afterUpdate = started.takesOver !== null || started.after !== null;
-
 /** Offers staged builds, and takes over from the window a build replaces. */
 export class Updates {
   /** Where the interface's files are looked for: an update puts its own first, and what still runs of the one before goes on. */
-  readonly interfaces = [join(__dirname, "page")];
+  readonly interfaces: string[];
   /** The interface of an update did not start, and the one from before it is back. */
   wentBack = false;
   /** Hears whether an update can be put in, for the tray. */
   onOffered: ((ready: UpdateReady | null) => void) | undefined;
+  /** An update started this program, and may have swapped the core as well. */
+  readonly isAfterUpdate: boolean;
+  private withCore = false;
+  /** Tells the program from before how its update ended, until it has. */
+  private stayed: KeptUpdates["stayed"] | undefined;
+  /** The core was reached before this program looked for updates. */
+  private hasSettled = false;
+  private watches = false;
 
-  constructor(private readonly shell: Shell) {
-    shell.on<UpdateReady | null>("update-offered", (ready) => {
-      this.onOffered?.(ready);
-      shell.emit("feresa://update", ready);
-    });
+  /** `isBack`: the program an update brought has failed, and this is the one from before it. */
+  constructor(
+    private readonly shell: Shell,
+    kept?: KeptUpdates,
+    private isBack = false,
+  ) {
+    this.interfaces = kept?.interfaces ?? [join(shell.starter.folder, "page")];
+    this.wentBack = isBack || (kept?.wentBack ?? false);
+    this.isAfterUpdate = kept?.withCore ?? (started.takesOver !== null || started.after !== null);
+    if (isBack) this.interfaces.shift();
+    else this.stayed = kept?.stayed;
+    shell.on("update-offered", (ready: UpdateReady | null) => this.offered(ready));
+    if (!this.isProving) this.watch(kept === undefined && started.takesOver !== null);
+  }
+
+  /** The interface has yet to say that this program works. */
+  get isProving() {
+    return this.stayed !== undefined;
+  }
+
+  keep(): KeptUpdates {
+    return { interfaces: [...this.interfaces], wentBack: this.wentBack, withCore: this.withCore, stayed: this.stayed ?? ((shows) => native.updatesStayed(shows)) };
+  }
+
+  private offered(ready: UpdateReady | null) {
+    this.onOffered?.(ready);
+    this.shell.emit("feresa://update", ready);
+  }
+
+  private watch(takesOver: boolean) {
     // Without a folder of installed programs this window cannot tell what to swap, so it offers no updates.
-    if (installDir !== undefined) native.updatesWatch(installDir, dirname(process.execPath), started.takesOver !== null);
+    if (installDir === undefined) return;
+    native.updatesWatch(installDir, dirname(process.execPath), takesOver);
+    this.watches = true;
+    if (this.hasSettled) void this.settled();
+  }
+
+  private async settled() {
+    this.hasSettled = true;
+    if (this.watches) await native.updatesSettled();
   }
 
   private handle(): number | undefined {
@@ -116,17 +155,33 @@ export class Updates {
   }
 
   private async takeIn(withCore: boolean) {
+    const app = join(await native.updatesStay(), "resources", "app");
     this.wentBack = false;
-    this.interfaces.unshift(join(await native.updatesStay(), "resources", "app", "page"));
+    this.isBack = false;
+    this.withCore = withCore;
+    this.interfaces.unshift(join(app, "page"));
     if (withCore) native.coreUpdated();
+    await this.shell.starter.swap(join(app, "code"));
   }
 
   private async takenIn(shows: boolean) {
-    if (!shows) {
-      this.wentBack = true;
-      if (this.interfaces.length > 1) this.interfaces.shift();
+    const { starter } = this.shell;
+    const { stayed } = this;
+    if (stayed === undefined) {
+      if (shows && this.isBack) throw new Error("The new Feresa did not stay up.");
+      if (!shows && !this.isBack) {
+        this.wentBack = true;
+        if (this.interfaces.length > 1) this.interfaces.shift();
+      }
+      return native.updatesStayed(shows);
     }
-    await native.updatesStayed(shows);
+    if (shows) await starter.stays();
+    else starter.goBack();
+    await stayed(shows);
+    if (!shows) return;
+    this.stayed = undefined;
+    this.watch(false);
+    this.offered(null);
   }
 
   private async relaunch(takeOver: boolean) {
@@ -147,8 +202,6 @@ export class Updates {
     update_taken_in: ({ shows }: { shows: boolean }) => this.takenIn(shows),
     update_undo: () => native.updatesUndo(),
     update_relaunch: ({ takeOver }: { takeOver: boolean }) => this.relaunch(takeOver),
-    update_settled: async () => {
-      if (installDir !== undefined) await native.updatesSettled();
-    },
+    update_settled: () => this.settled(),
   };
 }

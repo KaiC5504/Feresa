@@ -793,6 +793,15 @@ impl Downloads {
         all
     }
 
+    /// Whether one is under way that only this list can bring to its end.
+    pub fn is_at_work(&self) -> bool {
+        self.all.values().any(|it| match it.engine {
+            Engine::Left | Engine::Over => false,
+            Engine::Fast(_) => it.state == Shown::Running,
+            _ => true,
+        })
+    }
+
     pub fn state(&self, id: &str) -> Option<Shown> {
         self.all.get(id).map(|it| it.state)
     }

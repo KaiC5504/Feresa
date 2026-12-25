@@ -1,7 +1,7 @@
 //! What pages ask the owner for: the camera and its like, or to start another program. An ask that
 //! ends in any other way than his answer is a no.
 
-use std::time::{Duration, Instant};
+use std::time::{Duration, SystemTime};
 
 use serde::{Deserialize, Serialize};
 use url::Url;
@@ -32,14 +32,14 @@ pub struct SitePermission {
     pub allowed: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Wish {
     Permission { permission: Permission },
     Program { scheme: String },
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PageAsk {
     pub id: u64,
     pub page: String,
@@ -48,23 +48,43 @@ pub struct PageAsk {
     pub wish: Wish,
 }
 
-/// Dropping one without calling it is a no.
-type Answer = Box<dyn FnOnce(bool)>;
+/// Who waits for the owner's answer. Dropping one without it is a no.
+pub trait Waits {
+    fn is(self, allow: bool);
+}
 
-#[derive(Default)]
-pub struct Asks {
+pub struct Asks<W> {
     last: u64,
-    open: Vec<(PageAsk, Vec<Answer>)>,
+    open: Vec<(PageAsk, Vec<W>)>,
+    refused: Vec<Refused>,
+}
+
+impl<W> Default for Asks<W> {
+    fn default() -> Self {
+        Self {
+            last: 0,
+            open: Vec::new(),
+            refused: Vec::new(),
+        }
+    }
+}
+
+/// All of it, for the code an update puts in the place of this. `T` stands for who waits.
+#[derive(Serialize, Deserialize)]
+pub struct Kept<T> {
+    last: u64,
+    open: Vec<(PageAsk, Vec<T>)>,
     refused: Vec<Refused>,
 }
 
 /// The owner's no, for every page of the site.
+#[derive(Clone, Serialize, Deserialize)]
 struct Refused {
     /// Only for this page, as local files are not one site.
     page: Option<String>,
     site: String,
     wish: Wish,
-    at: Instant,
+    at: SystemTime,
 }
 
 impl Refused {
@@ -74,7 +94,29 @@ impl Refused {
     }
 }
 
-impl Asks {
+impl<W: Waits> Asks<W> {
+    pub fn keep<T>(&self, of: impl Fn(&W) -> T) -> Kept<T> {
+        let open = self.open.iter();
+        Kept {
+            last: self.last,
+            open: open
+                .map(|(ask, all)| (ask.clone(), all.iter().map(&of).collect()))
+                .collect(),
+            refused: self.refused.clone(),
+        }
+    }
+
+    pub fn from_kept<T>(kept: Kept<T>, waits: impl Fn(T) -> W) -> Self {
+        let open = kept.open.into_iter();
+        Self {
+            last: kept.last,
+            open: open
+                .map(|(ask, all)| (ask, all.into_iter().map(&waits).collect()))
+                .collect(),
+            refused: kept.refused,
+        }
+    }
+
     /// The ask to show, unless the owner is asked this already or a script asks again after his no.
     pub fn add(
         &mut self,
@@ -82,7 +124,7 @@ impl Asks {
         site: String,
         wish: Wish,
         by_owner: bool,
-        answer: Answer,
+        answer: W,
     ) -> Option<PageAsk> {
         let of_page = |ask: &PageAsk| ask.page == page;
         let same = |ask: &PageAsk| of_page(ask) && ask.site == site && ask.wish == wish;
@@ -93,7 +135,8 @@ impl Asks {
             }
             return None;
         }
-        self.refused.retain(|no| no.at.elapsed() < NO_LASTS);
+        self.refused
+            .retain(|no| no.at.elapsed().is_ok_and(|since| since < NO_LASTS));
         let mut refused = self.refused.iter();
         let is_refused = !by_owner && refused.any(|no| no.is_for(page, &site, &wish));
         if is_refused || self.open.iter().filter(|(ask, _)| of_page(ask)).count() >= MOST_OPEN {
@@ -124,11 +167,11 @@ impl Asks {
                 page: (site == LOCAL).then_some(page),
                 site,
                 wish,
-                at: Instant::now(),
+                at: SystemTime::now(),
             });
         }
         for answer in answers {
-            answer(allow);
+            answer.is(allow);
         }
     }
 
@@ -246,8 +289,8 @@ mod tests {
     /// What the browser is told: no as soon as the answer is dropped.
     struct Told(Rc<RefCell<Vec<bool>>>, bool);
 
-    impl Told {
-        fn answer(mut self, allow: bool) {
+    impl Waits for Told {
+        fn is(mut self, allow: bool) {
             self.1 = allow;
         }
     }
@@ -260,14 +303,13 @@ mod tests {
 
     #[derive(Default)]
     struct Asked {
-        asks: Asks,
+        asks: Asks<Told>,
         told: Rc<RefCell<Vec<bool>>>,
     }
 
     impl Asked {
         fn add(&mut self, page: &str, wish: Wish, by_owner: bool) -> Option<PageAsk> {
-            let told = Told(self.told.clone(), false);
-            let answer = Box::new(move |allow| told.answer(allow));
+            let answer = Told(self.told.clone(), false);
             let site = "https://a.com".to_string();
             self.asks.add(page, site, wish, by_owner, answer)
         }
@@ -317,7 +359,7 @@ mod tests {
         assert_eq!(asked.add("p", mail(), false), None, "loaded anew");
         assert_eq!(asked.add("q", mail(), false), None, "another page of it");
         for no in &mut asked.asks.refused {
-            no.at = Instant::now().checked_sub(NO_LASTS).unwrap();
+            no.at = SystemTime::now() - NO_LASTS;
         }
         assert!(asked.add("p", mail(), false).is_some(), "long ago");
         assert!(!asked.told.borrow().contains(&true));
@@ -325,15 +367,44 @@ mod tests {
 
     #[test]
     fn a_no_to_one_local_page_is_not_for_another() {
-        let mut asks = Asks::default();
-        let add = |asks: &mut Asks, page: &str| {
-            asks.add(page, LOCAL.into(), mail(), false, Box::new(|_| ()))
+        let mut asks = Asks::<Told>::default();
+        let add = |asks: &mut Asks<Told>, page: &str| {
+            let nobody = Told(Rc::default(), false);
+            asks.add(page, LOCAL.into(), mail(), false, nobody)
         };
         let ask = add(&mut asks, "p").unwrap();
         asks.answer(ask.id, false);
         asks.end("p");
         assert_eq!(add(&mut asks, "p"), None);
         assert!(add(&mut asks, "q").is_some());
+    }
+
+    #[test]
+    fn what_is_open_and_refused_goes_on_in_the_next_ones() {
+        let mut asked = Asked::default();
+        let no = asked.add("p", mail(), false).unwrap();
+        asked.asks.answer(no.id, false);
+        let program = Wish::Program {
+            scheme: "zoom".into(),
+        };
+        let open = asked.add("p", program, false).unwrap();
+        asked.told.borrow_mut().clear();
+
+        let kept = asked.asks.keep(|_| 7u32);
+        let kept = serde_json::to_string(&kept).unwrap();
+        let kept: Kept<u32> = serde_json::from_str(&kept).unwrap();
+        let told = asked.told.clone();
+        asked.asks = Asks::from_kept(kept, |ticket| {
+            assert_eq!(ticket, 7);
+            Told(told.clone(), false)
+        });
+        asked.told.borrow_mut().clear();
+
+        assert_eq!(asked.add("p", mail(), false), None, "still refused");
+        asked.asks.answer(open.id, true);
+        assert!(asked.told.borrow().contains(&true));
+        let next = asked.add("q", mail(), true).unwrap();
+        assert!(next.id > open.id);
     }
 
     #[test]

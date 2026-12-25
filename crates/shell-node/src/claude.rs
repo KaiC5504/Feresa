@@ -9,7 +9,7 @@ use napi::Result;
 use napi_derive::napi;
 use serde_json::Value;
 
-use crate::{aside, refused};
+use crate::{aside, read, refused, value};
 
 #[napi]
 pub fn claude_hand() -> &'static str {
@@ -30,16 +30,22 @@ pub async fn file_is_here(path: String) -> Result<bool> {
 }
 
 #[napi]
-#[derive(Default)]
 pub struct ClaudeWork {
     work: Work,
 }
 
 #[napi]
 impl ClaudeWork {
+    /// `kept`: of the page's one before.
     #[napi(constructor)]
-    pub fn new() -> Self {
-        Self::default()
+    pub fn new(kept: Option<Value>) -> Result<Self> {
+        let work = kept.map(read).transpose()?.unwrap_or_default();
+        Ok(Self { work })
+    }
+
+    #[napi]
+    pub fn keep(&self) -> Result<Value> {
+        value(&self.work)
     }
 
     /// Notes are taken only while it is on.

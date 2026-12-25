@@ -63,6 +63,7 @@ impl Browser {
         self.next_id += 1;
         let frame = ClientFrame::Request {
             id,
+            once: None,
             method: M::NAME.into(),
             params: serde_json::to_value(params).unwrap(),
         };

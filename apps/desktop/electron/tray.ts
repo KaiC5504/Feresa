@@ -1,4 +1,5 @@
 import { Menu, nativeImage, screen, Tray } from "electron";
+import type { Kept } from "./kept";
 import { nativeAs } from "./native";
 import type { Shell } from "./shell";
 import type { Window } from "./window";
@@ -15,19 +16,33 @@ const native = nativeAs<Icons>();
 /** Feresa beside the clock. The window's program lives on there when the window is closed. */
 export class FeresaTray {
   private tray: Tray | undefined;
-  private isUpdateReady = false;
+  private isUpdateReady: boolean;
 
   constructor(
     private readonly shell: Shell,
     private readonly window: Window,
-  ) {}
+    kept?: Kept["tray"],
+  ) {
+    this.tray = kept?.tray;
+    this.isUpdateReady = kept?.isUpdateReady ?? false;
+    if (this.tray !== undefined) this.listen(this.tray);
+  }
+
+  keep(): Kept["tray"] {
+    return { tray: this.tray, isUpdateReady: this.isUpdateReady };
+  }
 
   build() {
     this.tray = new Tray(this.icon());
     this.tray.setToolTip(this.shell.program.name);
-    this.tray.setContextMenu(this.menu());
-    this.tray.on("click", () => this.window.reveal());
-    this.tray.on("double-click", () => this.window.reveal());
+    this.listen(this.tray);
+  }
+
+  private listen(tray: Tray) {
+    tray.setContextMenu(this.menu());
+    const heard = this.shell.life.to(tray);
+    heard.on("click", () => this.window.reveal());
+    heard.on("double-click", () => this.window.reveal());
   }
 
   setUpdateReady(ready: boolean) {
@@ -39,11 +54,13 @@ export class FeresaTray {
   followTaskbar() {
     const draw = () => this.draw();
     this.shell.on("taskbar", draw);
-    screen.on("display-metrics-changed", draw);
-    screen.on("display-added", draw);
-    screen.on("display-removed", draw);
+    const { life, window } = this.shell;
+    const screens = life.to(screen);
+    screens.on("display-metrics-changed", draw);
+    screens.on("display-added", draw);
+    screens.on("display-removed", draw);
     // To a screen of another scale, maybe.
-    this.shell.window?.on("moved", draw);
+    if (window !== undefined) life.to(window).on("moved", draw);
     draw();
     native.watchTaskbar();
   }

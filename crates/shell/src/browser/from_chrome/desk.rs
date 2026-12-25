@@ -1,11 +1,13 @@
 //! The window's side: it waits at a pipe for what Chrome's extension sends, one copy at a time.
 
-use std::fs::File;
+use std::fs::{File, OpenOptions};
 use std::io;
 use std::os::windows::io::{AsRawHandle, FromRawHandle};
 use std::path::Path;
 use std::ptr;
-use std::thread;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use windows_sys::Win32::Foundation::{ERROR_NO_DATA, ERROR_PIPE_CONNECTED, INVALID_HANDLE_VALUE};
@@ -23,6 +25,7 @@ use crate::core_link::image_of;
 const BUFFER: u32 = 64 * 1024;
 /// The window an update replaces may still have the pipe.
 const TRY_EVERY: Duration = Duration::from_secs(1);
+const CALLS_AGAIN: Duration = Duration::from_millis(20);
 const NOT_WHOLE: &str = "The copy did not arrive whole, so nothing was changed. Press again.";
 
 pub struct Desk(File);
@@ -101,18 +104,48 @@ impl Desk {
     }
 }
 
-/// Answers on a thread of its own for as long as the window runs.
+/// Ends what `serve` began, once the copy under way is over.
+pub struct Serving {
+    pipe: String,
+    is_over: Arc<AtomicBool>,
+    thread: JoinHandle<()>,
+}
+
+impl Serving {
+    pub fn end(self) {
+        self.is_over.store(true, Ordering::SeqCst);
+        // It waits for a caller, and this is one. Between two callers it takes none.
+        thread::spawn(move || {
+            while !self.thread.is_finished() {
+                let _ = OpenOptions::new().read(true).write(true).open(&self.pipe);
+                thread::sleep(CALLS_AGAIN);
+            }
+        });
+    }
+}
+
+/// Answers on a thread of its own, until that is ended.
 pub fn serve(
     pipe: String,
     program: impl AsRef<Path> + Send + 'static,
     import: impl Fn(Vec<Cookie>) -> Reply + Send + 'static,
-) {
-    thread::spawn(move || {
-        loop {
+) -> Serving {
+    let is_over = Arc::new(AtomicBool::new(false));
+    let (own_pipe, ends) = (pipe.clone(), is_over.clone());
+    let thread = thread::spawn(move || {
+        let goes_on = || !is_over.load(Ordering::SeqCst);
+        while goes_on() {
             if let Ok(mut desk) = Desk::open(&pipe) {
-                while desk.take(program.as_ref(), &import).is_ok() {}
+                while goes_on() && desk.take(program.as_ref(), &import).is_ok() {}
             }
-            thread::sleep(TRY_EVERY);
+            if goes_on() {
+                thread::sleep(TRY_EVERY);
+            }
         }
     });
+    Serving {
+        pipe: own_pipe,
+        is_over: ends,
+        thread,
+    }
 }

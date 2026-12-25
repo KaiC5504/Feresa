@@ -3,6 +3,7 @@
 use std::collections::{HashSet, VecDeque};
 use std::fmt::Write as _;
 
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// More would only cost Claude tokens; the newest count.
@@ -11,6 +12,7 @@ const WORDS: usize = 200;
 const NOTES: usize = 10;
 const LONG: usize = 300;
 
+#[derive(Serialize, Deserialize)]
 struct Request {
     id: String,
     kind: String,
@@ -20,7 +22,7 @@ struct Request {
     failed: bool,
 }
 
-#[derive(Default)]
+#[derive(Default, Serialize, Deserialize)]
 pub struct Work {
     pub is_on: bool,
     requests: VecDeque<Request>,

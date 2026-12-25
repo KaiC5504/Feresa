@@ -165,22 +165,35 @@ fn icon_handle(size: u32, png: &'static [u8]) -> Option<isize> {
     Some(icon as isize)
 }
 
+/// What ends `watch`.
+pub struct Watching {
+    over: isize,
+}
+
+impl Watching {
+    pub fn end(self) {
+        use windows_sys::Win32::System::Threading::SetEvent;
+        // SAFETY: the thread closes the event only once this has set it, and it is set once.
+        unsafe { SetEvent(self.over as _) };
+    }
+}
+
 /// The icon thread: calls `redraw` once at the start, in case the mode changed while the window was being
 /// made, then whenever a value under the taskbar's theme key is written.
-pub fn watch(redraw: impl Fn() + Send + 'static) {
-    use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
+pub fn watch(redraw: impl Fn() + Send + 'static) -> Option<Watching> {
+    use windows_sys::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0};
     use windows_sys::Win32::System::Registry::{
-        REG_NOTIFY_CHANGE_LAST_SET, RegNotifyChangeKeyValue,
+        REG_NOTIFY_CHANGE_LAST_SET, RegCloseKey, RegNotifyChangeKeyValue,
     };
-    use windows_sys::Win32::System::Threading::{CreateEventW, INFINITE, WaitForSingleObject};
+    use windows_sys::Win32::System::Threading::{CreateEventW, INFINITE, WaitForMultipleObjects};
 
     // SAFETY: an unnamed auto-reset event with default security; no pointers are kept.
-    let written = unsafe { CreateEventW(std::ptr::null(), 0, 0, std::ptr::null()) };
-    if written.is_null() {
+    let event = || unsafe { CreateEventW(std::ptr::null(), 0, 0, std::ptr::null()) } as isize;
+    let (written, over) = (event(), event());
+    if written == 0 || over == 0 {
         eprintln!("cannot start the icon thread");
-        return;
+        return None;
     }
-    let written = written as isize;
     thread::spawn(move || {
         let Some(key) = open_theme_key() else {
             return redraw();
@@ -188,7 +201,7 @@ pub fn watch(redraw: impl Fn() + Send + 'static) {
         loop {
             // Armed before the redraw reads the mode, so a write at any moment after this wakes the
             // wait below.
-            // SAFETY: the key and the event stay open for the life of the program.
+            // SAFETY: the key and the event stay open until this thread closes them.
             let status = unsafe {
                 RegNotifyChangeKeyValue(key as _, 0, REG_NOTIFY_CHANGE_LAST_SET, written as _, 1)
             };
@@ -197,13 +210,22 @@ pub fn watch(redraw: impl Fn() + Send + 'static) {
                 eprintln!("cannot watch the taskbar's mode: error {status}");
                 return;
             }
-            // SAFETY: the event stays open for the life of the program.
-            if unsafe { WaitForSingleObject(written as _, INFINITE) } != WAIT_OBJECT_0 {
-                eprintln!("the icon thread stopped");
-                return;
+            let either = [over as _, written as _];
+            // SAFETY: both events stay open until this thread closes them.
+            match unsafe { WaitForMultipleObjects(2, either.as_ptr(), 0, INFINITE) } {
+                WAIT_OBJECT_0 => break,
+                found if found == WAIT_OBJECT_0 + 1 => {}
+                _ => return eprintln!("the icon thread stopped"),
             }
         }
+        // SAFETY: nothing uses them any more; the key goes first, which would set `written`.
+        unsafe {
+            RegCloseKey(key as _);
+            CloseHandle(written as _);
+            CloseHandle(over as _);
+        }
     });
+    Some(Watching { over })
 }
 
 /// The taskbar's theme key, opened to be watched.

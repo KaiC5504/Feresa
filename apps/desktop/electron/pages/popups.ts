@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { type HandlerDetails, View, type WebContents, WebContentsView, type WindowOpenHandlerResponse } from "electron";
 import type { Area, Rect } from "../../src/browser/shell";
+import type { KeptPages } from "../kept";
 import type { Shell } from "../shell";
 import type { OpenPage } from "./page";
 import { rust } from "./native";
@@ -26,15 +27,36 @@ export type Drives = {
  * the interface can take in: it is a view over the interface. Every other is an element like the owner's own pages.
  */
 export class Popups {
-  readonly coming = new Map<string, Coming>();
+  readonly coming: Map<string, Coming>;
   private readonly views = new Map<OpenPage, { clip: View; view: WebContentsView }>();
-  private readonly live = new Set<string>();
+  private readonly live: Set<string>;
   private front: { id: string; area: Area; free: Rect } | undefined;
 
   constructor(
     private readonly shell: Shell,
     private readonly drives: Drives,
-  ) {}
+    pageOf: (id: string) => OpenPage | undefined,
+    kept?: KeptPages["popups"],
+  ) {
+    this.live = new Set(kept?.live);
+    this.front = kept?.front;
+    this.coming = new Map(
+      kept?.coming.flatMap(([id, { opener: name, url, from }]) => {
+        const opener = pageOf(name);
+        return opener === undefined ? [] : [[id, { opener, url, from }]];
+      }),
+    );
+    for (const { page: id, clip, view } of kept?.views ?? []) {
+      const page = pageOf(id);
+      if (page !== undefined) this.follow(page, clip, view);
+    }
+  }
+
+  keep(): KeptPages["popups"] {
+    const coming = [...this.coming].map(([id, { opener, url, from }]): KeptPages["popups"]["coming"][number] => [id, { opener: opener.id, url, from }]);
+    const views = [...this.views].map(([page, { clip, view }]) => ({ page: page.id, clip, view }));
+    return { coming, views, live: this.live, front: this.front };
+  }
 
   listen(page: OpenPage) {
     let told: Told[] = [];
@@ -105,14 +127,19 @@ export class Popups {
     const page = this.drives.setUp(view.webContents, id, opener);
     page.isPopup = true;
     if (url !== "" && url !== "about:blank") page.asked = url;
+    this.follow(page, clip, view);
+    this.drives.opened({ id, opener, url, behind, native: true });
+  }
+
+  private follow(page: OpenPage, clip: View, view: WebContentsView) {
     this.views.set(page, { clip, view });
+    const heard = page.life.to(view.webContents);
     // A page could make its own area move Feresa's window.
-    view.webContents.on("did-navigate", () => void view.webContents.insertCSS("* { -webkit-app-region: no-drag !important }", { cssOrigin: "user" }).catch(() => {}));
-    view.webContents.once("destroyed", () => {
+    heard.on("did-navigate", () => void view.webContents.insertCSS("* { -webkit-app-region: no-drag !important }", { cssOrigin: "user" }).catch(() => {}));
+    heard.once("destroyed", () => {
       this.views.delete(page);
       if (this.shell.window?.isDestroyed() === false) this.shell.window.contentView.removeChildView(clip);
     });
-    this.drives.opened({ id, opener, url, behind, native: true });
   }
 
   has(page: OpenPage) {

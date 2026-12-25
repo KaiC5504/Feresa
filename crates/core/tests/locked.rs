@@ -670,6 +670,7 @@ impl Client {
         self.next_id += 1;
         let frame = ClientFrame::Request {
             id,
+            once: None,
             method: method.into(),
             params,
         };

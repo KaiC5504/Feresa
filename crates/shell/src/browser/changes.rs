@@ -5,6 +5,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
+use serde::{Deserialize, Serialize};
+
 /// A page can ask for files without end.
 const MOST: usize = 500;
 
@@ -16,7 +18,7 @@ pub fn stamp(path: &Path) -> Option<Stamp> {
     Some((file.modified().ok()?, file.len()))
 }
 
-#[derive(Default)]
+#[derive(Default, Serialize, Deserialize)]
 pub struct Files {
     read: HashMap<PathBuf, Option<Stamp>>,
     /// What had changed when last looked, which may still be half written.

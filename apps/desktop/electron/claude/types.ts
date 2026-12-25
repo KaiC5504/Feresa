@@ -12,6 +12,8 @@ export interface ClaudeWork {
   forgetWords(): void;
   /** `earlier`: what the page itself knows of its requests. */
   log(earlier: unknown): string;
+  /** For the next one of the page. */
+  keep(): unknown;
 }
 
 export type KeyEvent = { key: string; modifiers: number; text?: string };

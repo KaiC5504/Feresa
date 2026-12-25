@@ -1,6 +1,7 @@
 import type { Session, WebContents } from "electron";
 import { shell as system } from "electron";
 import type { SitePermission } from "../../src/browser/shell";
+import type { KeptPages, Ticket } from "../kept";
 import type { Commands, Shell } from "../shell";
 import type { OpenPage } from "./page";
 import { type PageAsks, rust, type SitePermissions, type Wanted } from "./native";
@@ -13,10 +14,10 @@ const HARMLESS = new Set(["fullscreen", "automatic-fullscreen", "pointerLock", "
 
 /** What pages ask the owner for. An ask that ends in any other way than his answer is a no. */
 export class Asking {
-  private readonly asks: PageAsks = new rust.PageAsks();
-  private readonly tickets = new Map<number, (allow: boolean) => void>();
-  private last = 0;
-  private noticedAt = 0;
+  private readonly asks: PageAsks;
+  private readonly tickets: Map<number, Ticket>;
+  private last: number;
+  private noticedAt: number;
   private kept: SitePermissions | undefined;
 
   constructor(
@@ -24,7 +25,17 @@ export class Asking {
     private readonly folder: string,
     private readonly pageOf: (contents: WebContents | null) => OpenPage | undefined,
     private readonly toClaude: (page: OpenPage, text: string) => void,
-  ) {}
+    from?: KeptPages["asking"],
+  ) {
+    this.asks = new rust.PageAsks(from?.asks);
+    this.tickets = new Map(from?.tickets);
+    this.last = from?.last ?? 0;
+    this.noticedAt = from?.noticedAt ?? 0;
+  }
+
+  keep(): KeptPages["asking"] {
+    return { asks: this.asks.keep(), tickets: this.tickets, last: this.last, noticedAt: this.noticedAt };
+  }
 
   private get decided() {
     return (this.kept ??= new rust.SitePermissions(this.folder));
@@ -57,17 +68,17 @@ export class Asking {
   private async permission(page: OpenPage, site: string, permission: SitePermission): Promise<boolean> {
     const known = this.decided.isAllowed(site, permission);
     if (known !== null) return known;
-    let decided = false;
-    const allow = await this.ask(page, { page: page.id, site, permission, byOwner: page.byOwner() }, () => (decided = true));
+    return this.ask(page, { page: page.id, site, permission, byOwner: page.byOwner() });
+  }
+
+  private decide({ site, permission }: Ticket, allow: boolean) {
     // Every file has the same site, so an answer for one must not be kept for all.
-    if (decided && site.startsWith("http")) {
-      try {
-        this.decided.set(site, permission, allow);
-      } catch (error) {
-        console.error(`an answer to a page was not kept: ${(error as Error).message}`);
-      }
+    if (permission === undefined || !site.startsWith("http")) return;
+    try {
+      this.decided.set(site, permission, allow);
+    } catch (error) {
+      console.error(`an answer to a page was not kept: ${(error as Error).message}`);
     }
-    return allow;
   }
 
   program(page: OpenPage, address: string, from: string) {
@@ -83,13 +94,11 @@ export class Asking {
     }
   }
 
-  private ask(page: OpenPage, wanted: Wanted, answered = () => {}): Promise<boolean> {
+  private ask(page: OpenPage, wanted: Wanted): Promise<boolean> {
     return new Promise((resolve) => {
       const ticket = ++this.last;
-      this.tickets.set(ticket, (allow) => {
-        if (this.answering) answered();
-        resolve(allow);
-      });
+      const { site, permission } = wanted;
+      this.tickets.set(ticket, { site, done: resolve, ...(permission === undefined ? {} : { permission }) });
       const ask = this.asks.add(wanted, ticket);
       if (ask !== null) {
         this.toClaude(page, "The page asks for something only the owner can allow, on its tab.");
@@ -104,8 +113,11 @@ export class Asking {
 
   private pass() {
     for (const { ticket, allow } of this.asks.takeAnswers()) {
-      this.tickets.get(ticket)?.(allow);
+      const asked = this.tickets.get(ticket);
       this.tickets.delete(ticket);
+      if (asked === undefined) continue;
+      if (this.answering) this.decide(asked, allow);
+      asked.done(allow);
     }
   }
 

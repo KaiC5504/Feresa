@@ -271,6 +271,14 @@ pub const MIGRATIONS: &[&str] = &[
     ALTER TABLE threads ADD COLUMN read_after TEXT NOT NULL DEFAULT '[]';
     UPDATE threads SET read_ms = CAST(strftime('%s', 'now') AS INTEGER) * 1000;
     ",
+    // 20: requests that are done a single time; one without an answer was begun
+    "
+    CREATE TABLE once (
+        id TEXT PRIMARY KEY,
+        at_ms INTEGER NOT NULL,
+        answer TEXT
+    );
+    ",
 ];
 
 /// Brings the database up to the latest schema; returns how many migrations ran.

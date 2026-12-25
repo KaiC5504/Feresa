@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { app, session, webContents, WebContentsView, type WebPreferences } from "electron";
 import { Cdp } from "./cdp";
+import type { KeptSignIns } from "./kept";
 import { nativeAs } from "./native";
 import { guard, PARTITION } from "./pages";
 import type { Commands, Shell } from "./shell";
@@ -46,17 +47,52 @@ export class SignIns {
   /** In that folder once the sign-ins are: Chromium makes the folder itself before any page is open. */
   private readonly mark = join(this.folder, "has-sign-ins");
   /** Without it the second copy goes in. */
-  readonly hasProfile = existsSync(this.mark);
+  readonly hasProfile: boolean;
   private back: Promise<void> | undefined;
   private isBack = false;
   private keeper: { view: WebContentsView; cdp: Cdp; ready: Promise<void> } | undefined;
   private line: Promise<unknown> = Promise.resolve();
+  private inLineNow = 0;
   private ticking = false;
   private usedAt = 0;
   private saidSignInAgain = false;
 
-  constructor(private readonly shell: Shell) {
+  constructor(
+    private readonly shell: Shell,
+    kept?: KeptSignIns,
+  ) {
     shell.beforeExit(() => this.save());
+    this.hasProfile = kept?.hasProfile ?? existsSync(this.mark);
+    if (kept === undefined) return;
+    this.saidSignInAgain = kept.saidSignInAgain;
+    if (kept.keeper !== undefined && !kept.keeper.webContents.isDestroyed()) this.keepIn(kept.keeper, Promise.resolve());
+    if (!kept.isBack) return;
+    this.usedAt = kept.usedAt;
+    this.back = this.goOn().catch((error: unknown) => {
+      this.back = undefined;
+      throw error;
+    });
+    this.back.then(
+      () => this.tick(),
+      (error: Error) => console.error(error.message),
+    );
+  }
+
+  get isSettled() {
+    return this.inLineNow === 0 && (this.back === undefined || this.isBack);
+  }
+
+  keep(): KeptSignIns {
+    const { hasProfile, isBack, keeper, usedAt, saidSignInAgain } = this;
+    return { hasProfile, isBack, keeper: keeper?.view, usedAt, saidSignInAgain };
+  }
+
+  /** The browser has them all, and the files are as the program before left them: only this module does not know yet. */
+  private async goOn() {
+    await files.signInsFind(true);
+    files.signInsMissing(null);
+    files.signInsAreBack();
+    this.isBack = true;
   }
 
   /** Resolves once every sign-in is in the browser again: no page may load before that. */
@@ -67,7 +103,7 @@ export class SignIns {
     });
     await this.back;
     this.usedAt = Date.now();
-    if (!this.ticking) void this.tick();
+    void this.tick();
   }
 
   /** False when not everything is on the disk. */
@@ -139,7 +175,11 @@ export class SignIns {
   /** One after another, so that an older list is never written over a newer one. */
   private inLine<T>(work: () => Promise<T>): Promise<T> {
     const done = this.line.then(work);
-    this.line = done.catch(() => {});
+    this.inLineNow++;
+    this.line = done.then(
+      () => void this.inLineNow--,
+      () => void this.inLineNow--,
+    );
     return done;
   }
 
@@ -149,9 +189,11 @@ export class SignIns {
   }
 
   private async tick() {
+    if (this.ticking) return;
     this.ticking = true;
     while (this.ticking) {
       await sleep(SAVE_EVERY, undefined, { ref: false });
+      if (this.shell.life.isOver) return;
       const pages = session.fromPartition(PARTITION);
       if (webContents.getAllWebContents().some((one) => one.getType() === "webview" && one.session === pages)) this.usedAt = Date.now();
       const isRestoring = files.signInsAreRestoring();
@@ -206,14 +248,20 @@ export class SignIns {
     const webPreferences: WebPreferences = { partition: PARTITION };
     guard(webPreferences);
     const view = new WebContentsView({ webPreferences });
+    return this.keepIn(view, view.webContents.loadURL("about:blank"));
+  }
+
+  private keepIn(view: WebContentsView, ready: Promise<void>) {
     const { webContents: contents } = view;
-    const cdp = new Cdp(contents);
+    const life = this.shell.life.part();
+    const cdp = new Cdp(contents, life);
     cdp.hold();
-    contents.once("render-process-gone", () => {
+    const heard = life.to(contents);
+    heard.once("render-process-gone", () => {
       if (this.keeper?.view === view) this.dismiss();
     });
-    this.keeper = { view, cdp, ready: contents.loadURL("about:blank") };
-    return this.keeper;
+    heard.once("destroyed", () => life.end());
+    return (this.keeper = { view, cdp, ready });
   }
 
   private dismiss() {

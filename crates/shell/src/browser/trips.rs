@@ -2,6 +2,7 @@
 
 use std::collections::VecDeque;
 
+use serde::{Deserialize, Serialize};
 use url::Url;
 
 use super::cookies::is_same_site;
@@ -11,6 +12,7 @@ const MOST: usize = 32;
 
 /// The way of a navigation, of the page or a frame. The browser also goes to addresses that nobody
 /// else can read, which are None.
+#[derive(Serialize, Deserialize)]
 struct Trip {
     id: u64,
     first: Option<Url>,
@@ -29,7 +31,7 @@ pub struct Way {
     pub is_top: bool,
 }
 
-#[derive(Default)]
+#[derive(Default, Serialize, Deserialize)]
 pub struct Trips {
     all: VecDeque<Trip>,
     /// A form that was sent is no longer among them.

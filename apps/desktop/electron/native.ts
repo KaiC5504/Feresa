@@ -1,24 +1,20 @@
 import { createRequire } from "node:module";
 import { join } from "node:path";
 import type { CoreEndpoint, DiskListing, DroppedFile, DroppedImage, OpenedPicker } from "../src/shell/host";
+import type { Program } from "./kept";
 
 const module = createRequire(__filename)(join(__dirname, "feresa-shell.node")) as unknown;
 
 /** The Rust half of the shell (`crates/shell-node`), as the functions that `T` names. */
 export const nativeAs = <T>() => module as T;
 
-export type Program = {
-  dev: boolean;
-  name: string;
-  appId: string;
-  data: string;
-  backups: string;
-  downloads: string;
-};
-
 export interface Native {
-  /** Only once: `events.ts` shares it out. */
+  /** In place of who listened before. */
   listen(heard: (told: { event: string; payload: unknown }) => void): void;
+  /** Ends what goes on by itself until this module is used again. */
+  rest(): void;
+  /** For good, once nothing waits for an answer of this module. */
+  close(): void;
   program(): Program;
   coreEndpoint(coreExe: string, afterUpdate: boolean): Promise<CoreEndpoint>;
   hidesPointerWhileTyping(): boolean;

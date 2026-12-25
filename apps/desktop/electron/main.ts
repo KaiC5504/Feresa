@@ -1,170 +1,150 @@
-import { mkdirSync } from "node:fs";
-import { readFile } from "node:fs/promises";
-import { basename, extname, join, normalize, sep } from "node:path";
+import { copyFileSync, mkdirSync, readFileSync, rmSync, statSync } from "node:fs";
+import { createRequire } from "node:module";
+import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { app, ipcMain, type IpcMainInvokeEvent, protocol, session } from "electron";
-import { Claude } from "./claude";
-import { files } from "./files";
-import { FromChrome } from "./fromChrome";
-import { moveIn } from "./moved";
-import { native } from "./native";
-import { PARTITION, Pages } from "./pages";
-import { type Commands, Shell } from "./shell";
-import { SignIns } from "./signIns";
-import { Simulators } from "./simulator/simulators";
-import { toasts } from "./toasts";
-import { Tools } from "./tools";
-import { FeresaTray } from "./tray";
-import { afterUpdate, coreExe, Updates } from "./updates";
-import { Window } from "./window";
+import { app, ipcMain, protocol } from "electron";
+import type { Code, Kept, Running, Starter } from "./kept";
 
-const ORIGIN = "feresa://app";
-const EMPTY = "/empty";
-/** What is still to be saved gets this long when the program ends. */
-const ENDS_WITHIN = 5_000;
-/** Chromium now and then takes seconds to end, and in an update the screen stands still meanwhile. */
-const GONE_WITHIN = 1_000;
+// Starts the window's program, and puts the one an update brings in its place while the window goes on. An update that
+// changes this file replaces the window.
 
-const POLICY = [
-  "default-src 'self'",
-  "connect-src 'self' ws://127.0.0.1:*",
-  "img-src 'self' data:",
-  "font-src 'self' data:",
-  "style-src 'self' 'unsafe-inline'",
-].join("; ");
-const TYPES: Record<string, string> = {
-  ".html": "text/html; charset=utf-8",
-  ".js": "text/javascript; charset=utf-8",
-  ".css": "text/css; charset=utf-8",
-  ".svg": "image/svg+xml",
-  ".png": "image/png",
-  ".woff2": "font/woff2",
-  ".ttf": "font/ttf",
+/** The interface is behind a picture of itself meanwhile. */
+const SETTLES_WITHIN = 3_000;
+/** A program that fails at once has failed by then. */
+const PROVES_ITSELF_WITHIN = 500;
+const PARTS = ["code.cjs", "feresa-shell.node"];
+
+type Loaded = Code & { folder: string };
+
+const env = (name: string) => process.env[name] || undefined;
+
+/** Files, by what they are on the disk, not by name. */
+const loaded = new Set<string>();
+let copies = "";
+
+/** With a native module that no program of this window has used. */
+function load(folder: string): Loaded {
+  const file = (of: string) => {
+    const { dev, ino } = statSync(join(of, PARTS[1]!), { bigint: true });
+    return `${dev} ${ino}`;
+  };
+  let from = folder;
+  // Builds share equal files as hard links, and Windows gives out one that is loaded again with all it holds. The
+  // program from before would end the next one's.
+  if (loaded.has(file(folder))) {
+    from = join(copies, `${process.pid}-${loaded.size}`);
+    mkdirSync(from, { recursive: true });
+    for (const part of PARTS) copyFileSync(join(folder, part), join(from, part));
+  }
+  loaded.add(file(from));
+  return { ...(createRequire(__filename)(join(from, PARTS[0]!)) as Code), folder: from };
+}
+
+function isSame(one: string, other: string) {
+  try {
+    return PARTS.every((part) => readFileSync(join(one, part)).equals(readFileSync(join(other, part))));
+  } catch {
+    return false;
+  }
+}
+
+let code = load(join(__dirname, "code"));
+let running: Running;
+/** What there is to go back to while the new program has yet to prove itself. */
+let before: { code: Loaded; kept: Kept } | undefined;
+let swappedAt = 0;
+
+function put(next: Loaded, kept: Kept) {
+  const last = code;
+  try {
+    running.end();
+    running = next.start(starter, kept);
+    code = next;
+  } catch (error) {
+    running = last.start(starter, { ...kept, isBack: true });
+    throw error;
+  }
+}
+
+function proven() {
+  before = undefined;
+  process.off("uncaughtException", failed);
+}
+
+function goBack() {
+  if (before === undefined) return;
+  const { code: last, kept } = before;
+  proven();
+  let now = kept;
+  try {
+    now = running.keep();
+  } catch (error) {
+    console.error("the new program did not hand back what it holds", error);
+  }
+  code = last;
+  try {
+    running.end();
+    running = last.start(starter, { ...now, isBack: true });
+  } catch (error) {
+    console.error("what the new program handed back was of no use", error);
+    running = last.start(starter, { ...kept, isBack: true });
+  }
+}
+
+function failed(error: Error) {
+  console.error("the new program failed", error);
+  goBack();
+}
+
+const starter: Starter = {
+  folder: __dirname,
+  heard: (told) => running.hears(told),
+  emit: (event, payload) => running.emit(event, payload),
+  async swap(folder) {
+    if (isSame(code.folder, folder)) return;
+    const next = load(folder);
+    for (const until = Date.now() + SETTLES_WITHIN; !running.isSettled(); await sleep(10))
+      if (Date.now() > until) throw new Error("Something in the window did not come to its end.");
+    const [last, kept] = [code, running.keep()];
+    put(next, kept);
+    before = { code: last, kept };
+    swappedAt = Date.now();
+    process.on("uncaughtException", failed);
+  },
+  goBack,
+  async stays() {
+    await sleep(Math.max(0, swappedAt + PROVES_ITSELF_WITHIN - Date.now()));
+    if (before === undefined) throw new Error("The new Feresa did not stay up.");
+    proven();
+  },
 };
 
-const shell = new Shell();
-const { program } = shell;
+const program = code.program();
 mkdirSync(program.data, { recursive: true });
+copies = join(program.data, "electron", "code");
 app.setName(program.name);
 app.setAppUserModelId(program.appId);
 app.setPath("userData", join(program.data, "electron"));
 // Windows calls a window off the screen covered, and Chromium then stops drawing it. One check wants just that.
-if (shell.noFocus && process.env.FERESA_COVERED !== "1") app.commandLine.appendSwitch("disable-features", "CalculateNativeWinOcclusion");
+if (env("FERESA_NO_FOCUS") === "1" && env("FERESA_COVERED") !== "1") app.commandLine.appendSwitch("disable-features", "CalculateNativeWinOcclusion");
 // For the checks, also of a window that an update starts; the owner's Feresa opens no port.
-if (program.dev && process.env.FERESA_DEBUG_PORT) app.commandLine.appendSwitch("remote-debugging-port", process.env.FERESA_DEBUG_PORT);
-if (program.dev && process.env.FERESA_SCALE) app.commandLine.appendSwitch("force-device-scale-factor", process.env.FERESA_SCALE);
+if (program.dev && env("FERESA_DEBUG_PORT")) app.commandLine.appendSwitch("remote-debugging-port", env("FERESA_DEBUG_PORT"));
+if (program.dev && env("FERESA_SCALE")) app.commandLine.appendSwitch("force-device-scale-factor", env("FERESA_SCALE"));
 protocol.registerSchemesAsPrivileged([
   { scheme: "feresa", privileges: { standard: true, secure: true, supportFetchAPI: true, codeCache: true } },
 ]);
 
-const updates = new Updates(shell);
-const window = new Window(shell, updates.takeOver);
-const tray = new FeresaTray(shell, window);
-const signIns = new SignIns(shell);
-const fromChrome = new FromChrome(shell, signIns);
-updates.onOffered = (ready) => tray.setUpdateReady(ready !== null);
-const pages = new Pages(shell);
-const tools = new Tools(shell, pages);
-const claude = new Claude(shell, pages, tools);
-const simulators = new Simulators(shell);
-const core = () => native.coreEndpoint(coreExe, afterUpdate);
-
-const commands: Commands = {
-  core_endpoint: async () => {
-    // One asked for by an interface on its way out would start the core before the update is done with it.
-    await shell.listens();
-    const endpoint = await core();
-    return updates.wentBack ? { ...endpoint, rolled_back: true } : endpoint;
-  },
-  ...files,
-  ...window.commands,
-  ...toasts(shell, window),
-  ...pages.commands,
-  ...tools.commands,
-  ...claude.commands,
-  ...signIns.commands,
-  ...fromChrome.commands,
-  ...signIns.around(pages.commands),
-  ...simulators.commands,
-  ...updates.commands,
-  // The checks cannot click the tray.
-  ...(program.dev ? { dev_tell: ({ event }: { event: string }) => shell.emit(event, null) } : {}),
-};
-
-const isInterface = ({ senderFrame }: IpcMainInvokeEvent) =>
-  senderFrame !== null && senderFrame === shell.window?.webContents.mainFrame && senderFrame.origin === ORIGIN;
-
-ipcMain.handle("command", async (event, name: string, args: unknown) => {
-  try {
-    if (!isInterface(event)) throw new Error("Not for this page.");
-    if (!Object.hasOwn(commands, name)) throw new Error(`This window has no ${name}.`);
-    return { value: await commands[name]!((args ?? {}) as never) };
-  } catch (error) {
-    return { refused: error instanceof Error ? error.message : String(error) };
-  }
-});
-
+ipcMain.handle("command", (event, name: string, args: unknown) => running.command(event, name, args));
 // Only the preload script can send this, so the page cannot name a file that was not dropped.
-ipcMain.handle("dropped", (event, paths: string[]) => {
-  if (isInterface(event)) native.dropped(paths);
-});
-
-async function serve(request: Request): Promise<Response> {
-  const { host, pathname } = new URL(request.url);
-  if (host === "app" && pathname === EMPTY) return new Response("<!doctype html>", { headers: { "content-type": TYPES[".html"]! } });
-  const name = pathname === "/" ? "index.html" : decodeURIComponent(pathname);
-  for (const folder of updates.interfaces) {
-    const path = normalize(join(folder, name));
-    if (host !== "app" || !path.startsWith(folder + sep)) return new Response(null, { status: 404 });
-    const file = await readFile(path).catch(() => undefined);
-    if (file === undefined) continue;
-    return new Response(new Uint8Array(file), {
-      headers: {
-        "content-type": TYPES[extname(path)] ?? "application/octet-stream",
-        "content-security-policy": POLICY,
-        "x-content-type-options": "nosniff",
-      },
-    });
+ipcMain.handle("dropped", (event, paths: string[]) => running.dropped(event, paths));
+void app.whenReady().then(() => {
+  protocol.handle("feresa", (request) => running.serve(request));
+  if (!app.hasSingleInstanceLock()) return;
+  try {
+    rmSync(copies, { recursive: true, force: true });
+  } catch {
+    // The window this one takes over from still runs from there.
   }
-  return new Response(`${basename(name)} is not there.`, { status: 404 });
-}
-
-// Chromium writes these a few seconds late, and may not get those.
-shell.beforeExit(() => [session.defaultSession, session.fromPartition(PARTITION)].forEach((one) => one.flushStorageData()));
-app.on("will-quit", () => native.endWithin(GONE_WITHIN));
-
-let ended = false;
-app.on("before-quit", (event) => {
-  if (ended) return;
-  event.preventDefault();
-  void Promise.race([shell.finish(), sleep(ENDS_WITHIN)]).then(() => {
-    ended = true;
-    app.quit();
-  });
 });
 
-if (app.requestSingleInstanceLock()) {
-  app.on("second-instance", () => window.reveal());
-  // Starts the core while the window and page load; the page's first ask waits for it.
-  core().catch((error: Error) => console.error(error.message));
-  app.on("window-all-closed", () => {
-    // `moveIn` closes windows of its own before Feresa's is there.
-    if (shell.window !== undefined) app.quit();
-  });
-  void app.whenReady().then(async () => {
-    protocol.handle("feresa", serve);
-    // An update that failed leaves the core from before it, which only knows the window it had then.
-    session.defaultSession.webRequest.onBeforeSendHeaders({ urls: ["ws://127.0.0.1/*"] }, ({ requestHeaders }, answer) =>
-      answer({ requestHeaders: { ...requestHeaders, Origin: "http://tauri.localhost" } }),
-    );
-    // Without it the window opens as new, which is better than not at all.
-    await moveIn(shell, `${ORIGIN}${EMPTY}`, signIns.folder, signIns.hasProfile).catch((error: Error) => console.error(error.message));
-    window.open(`${ORIGIN}/`);
-    updates.prepare();
-    tray.build();
-    tray.followTaskbar();
-  });
-} else {
-  ended = true;
-  app.quit();
-}
+running = code.start(starter);
