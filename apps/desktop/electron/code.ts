@@ -59,6 +59,9 @@ export function start(starter: Starter, kept?: Kept): Running {
   } catch (error) {
     life.end();
     native.rest();
+    // The program from before goes on with the same `kept`, and closes this module with the others.
+    const failedAt = Date.now();
+    if (kept?.isBack !== true) kept?.olds.push({ native, isBusy: () => Date.now() - failedAt < ENDS_WITHIN });
     throw error;
   }
 }

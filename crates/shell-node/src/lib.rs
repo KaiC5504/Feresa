@@ -41,6 +41,14 @@ pub fn listen(listener: Listener) {
     *heard = Some(Arc::new(listener));
 }
 
+/// Whoever heard them would otherwise stay in memory with all that they hold.
+fn unheard() {
+    LISTENER
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .take();
+}
+
 /// From any thread.
 fn emit(event: &str, payload: impl Serialize) {
     let listener = LISTENER.lock().unwrap_or_else(PoisonError::into_inner);
