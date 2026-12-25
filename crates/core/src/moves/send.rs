@@ -622,15 +622,6 @@ async fn hand_over(core: &Arc<Core>, leaving: &mut Leaving) -> Result<(), Stoppe
         Ok(saving)
     });
     *leaving = handed_over.await.map_err(broke(NOT_SAVED))?;
-    if core.config.backup_dir.is_some() && core.store.back_up().await.is_none() {
-        leaving.plan.notes.push(
-            "Feresa's database could not be backed up after the move, so do not go back to an older backup."
-                .into(),
-        );
-        if let Err(Stopped(why)) = save(core, leaving).await {
-            tracing::error!("{why}");
-        }
-    }
     Ok(())
 }
 

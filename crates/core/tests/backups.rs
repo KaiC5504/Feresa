@@ -233,6 +233,35 @@ async fn a_start_with_nothing_to_migrate_backs_up_once_it_serves() {
 }
 
 #[tokio::test]
+async fn a_backup_folder_that_is_a_junction_takes_backups_and_gives_them_back() {
+    let root = feresa_testing::tempdir().unwrap();
+    let elsewhere = feresa_testing::tempdir().unwrap();
+    let (data, backups) = (root.path().join("data"), root.path().join("backups"));
+    junction(&backups, elsewhere.path());
+    let config = || {
+        let mut config = CoreConfig::new(data.clone(), true);
+        config.backup_dir = Some(backups.clone());
+        config
+    };
+    let running = start(config(), base_router()).await.unwrap();
+    let store = &running.core.store;
+    store
+        .call(|db| Ok(db.execute("INSERT INTO prefs (key, json) VALUES ('k', '1')", [])?))
+        .await
+        .unwrap();
+    running.stop(Stop::Quit).await;
+    let kept = backup::list(elsewhere.path()).unwrap();
+    assert_eq!(kept.len(), 1);
+    assert_eq!(prefs(&kept[0].path), ["k"]);
+
+    std::fs::remove_file(data.join("feresa.db")).unwrap();
+    let running = start(config(), base_router()).await.unwrap();
+    assert!(running.core.restored_from_ms.is_some());
+    running.stop(Stop::Quit).await;
+    std::fs::remove_dir(&backups).unwrap();
+}
+
+#[tokio::test]
 async fn a_first_run_starts_empty_and_a_clean_stop_backs_up_what_changed() {
     let data = feresa_testing::tempdir().unwrap();
     let backups = feresa_testing::tempdir().unwrap();

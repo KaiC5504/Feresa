@@ -153,7 +153,6 @@ async fn use_here_again(core: &Arc<Core>, id: &SessionId) -> Result<Session, Rpc
         .await
         .map_err(internal)?;
     let (session, device, ended) = taken?;
-    core.store.back_up().await;
     wake(core, session.id.clone());
     let at_work = core.clone();
     core.moving.spawn(async move {

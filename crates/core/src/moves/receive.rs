@@ -681,7 +681,6 @@ pub(super) async fn arrive(core: &Arc<Core>, coming: Coming, above: u64) -> anyh
         tracing::error!("cannot show the terminals of a session that moved here: {err:#}");
     }
 
-    core.store.back_up().await;
     forget_way_back(core, &coming.id, &staging, &record).await;
     wake(core, coming.session_id);
     Ok(())
