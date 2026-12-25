@@ -6,11 +6,12 @@ import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { freePort, running, sleep, until } from "../../e2e-lib.mjs";
 import { fail, withApp } from "../app.mjs";
+import { record, strangers } from "../frames.mjs";
 import { inPage, press, reachMain } from "../main-process.mjs";
 import { forget, installFor, withProgram } from "../staging.mjs";
 
 const HOME = `<!doctype html><title>Home</title><body style="margin:0;background:rgb(10,200,30)"><input id=name><input id=keys><video id=v muted></video><canvas id=c></canvas>
-<a id=slow href=/slow.bin>Slow</a><button id=place onclick="navigator.geolocation.getCurrentPosition(() => said = 'yes', (e) => said = 'no ' + e.code)">Where</button>
+<a id=slow href=/slow.bin>Slow</a><a id=fast href=/fast.bin>Fast</a><button id=place onclick="navigator.geolocation.getCurrentPosition(() => said = 'yes', (e) => said = 'no ' + e.code)">Where</button>
 <button id=open onclick="popup = window.open('/sign-in','sign','width=400,height=300')">Open</button><div style="height:4000px"></div><script>
 said = ""; born = Math.random(); heard = []; addEventListener("message", (event) => heard.push(event.data));
 const paint = c.getContext("2d"); setInterval(() => paint.fillRect(Math.random() * 99, 0, 9, 9), 50); v.srcObject = c.captureStream(); v.play();
@@ -22,16 +23,29 @@ const PAGES = {
   "/claude": `<!doctype html><title>Claudes</title><button onclick="this.textContent = 'Pressed'">Press me</button><script>born = Math.random()</script>`,
 };
 const BIG = randomBytes(40 * 1024 * 1024);
+const PARTED = BIG.subarray(0, 24 * 1024 * 1024);
+/** Of a frame, as in the check of the interface. */
+const STRANGE = 0.015;
 const PACE = 2 * 1024 * 1024;
 
 async function site() {
   const port = await freePort();
-  const server = createServer(async ({ url }, answer) => {
-    if (url !== "/slow.bin") return answer.writeHead(200, { "content-type": "text/html" }).end(PAGES[url] ?? "");
-    // No parts of it are to be had, so only Chromium can fetch it.
-    answer.writeHead(200, { "content-type": "application/octet-stream", "content-length": BIG.length });
-    for (let at = 0; at < BIG.length && !answer.destroyed; at += PACE / 20) {
-      answer.write(BIG.subarray(at, at + PACE / 20));
+  const server = createServer(async ({ url, headers }, answer) => {
+    if (!url.endsWith(".bin")) return answer.writeHead(200, { "content-type": "text/html" }).end(PAGES[url] ?? "");
+    // Of the slow one no parts are to be had, so only Chromium can fetch it.
+    const isParted = url === "/fast.bin";
+    const [, from, to] = (isParted && /^bytes=(\d+)-(\d*)$/.exec(headers.range ?? "")) || [];
+    const all = isParted ? PARTED : BIG;
+    const part = from === undefined ? all : all.subarray(Number(from), to ? Number(to) + 1 : all.length);
+    answer.writeHead(from === undefined ? 200 : 206, {
+      "content-type": "application/octet-stream",
+      "content-length": part.length,
+      etag: '"one"',
+      ...(isParted ? { "accept-ranges": "bytes" } : {}),
+      ...(from === undefined ? {} : { "content-range": `bytes ${from}-${Number(from) + part.length - 1}/${all.length}` }),
+    });
+    for (let at = 0; at < part.length && !answer.destroyed; at += PACE / 20) {
+      answer.write(part.subarray(at, at + PACE / 20));
       await sleep(50);
     }
     answer.end();
@@ -71,6 +85,11 @@ export default async function check(says) {
       await app.visit(home, "Home");
       await press(main, home, "#name");
       await main((electron, at) => globalThis.pageAt(at).insertText("half a name"), home);
+      const down = async (name) => (await call("browser_downloads")).find(({ url }) => url.endsWith(name));
+      await press(main, home, "#fast");
+      const { id: fast, path: fastFile } = await until("Feresa's own downloader", 15_000, async () => ((one) => one?.resumes === true && one)(await down("fast.bin")));
+      await call("browser_download_act", { id: fast, action: "pause" });
+      await until("its pause", 5_000, async () => (await down("fast.bin")).state === "paused");
       await press(main, home, "#slow");
       await press(main, home, "#place");
       const allow = page.getByRole("button", { name: "Allow", exact: true });
@@ -84,7 +103,7 @@ export default async function check(says) {
       const [signing, before] = [await signIn(), await own()];
       const claudes = await inPage(main, "/claude", "born");
       if (before.typed !== "half a name" || !before.plays || signing.typed !== "secret") fail(`the pages did not start as they should: ${JSON.stringify([before, signing])}`);
-      const [download] = await until("the download", 10_000, async () => ((all) => all[0]?.received > 0 && all)(await call("browser_downloads")));
+      const download = await until("the download", 10_000, async () => ((one) => one?.received > 0 && one)(await down("slow.bin")));
 
       const isSame = async () => {
         if (app.window.exitCode !== null || !running(pid)) fail("the window was replaced");
@@ -150,7 +169,7 @@ export default async function check(says) {
       await stopped();
       says("Claude goes on in the page it had, by the names it knew");
 
-      const now = (await call("browser_downloads")).find(({ id }) => id === download.id);
+      const now = await down("slow.bin");
       if (now === undefined || now.received <= download.received) fail(`the download is at ${JSON.stringify(now)}`);
 
       const broken = {
@@ -169,14 +188,28 @@ export default async function check(says) {
       says("one that does not load, does not start or fails 400 ms later gives its place back, and every page is as it was");
 
       const file = await until("the whole download", 60_000, async () => {
-        const [left] = await call("browser_downloads");
+        const left = await down("slow.bin");
         return left === undefined && download.path;
       });
       if (hashOf(readFileSync(file)) !== hashOf(BIG)) fail("the download is not what was sent");
+      says("a download goes on through all of it to the same bytes");
+
+      const stop = await record(page);
       stage(withProgram("two"));
       await goesTo("two");
+      await sleep(1_000);
+      const frames = await stop();
+      const worst = Math.max(...(await strangers(frames)));
+      if (frames.length < 3) fail(`only ${frames.length} pictures were taken`);
+      if (worst > STRANGE) fail(`${worst * 100} % of a picture was neither what was there before nor what is now`);
       await isSame();
-      says("a download goes on through all of it to the same bytes");
+      says(`none of ${frames.length} pictures of it shows anything else`);
+
+      // By now the module of a program from before has nothing left to do, and the list is another one's.
+      await call("browser_download_act", { id: fast, action: "resume" });
+      await until("the paused download", 30_000, async () => (await down("fast.bin")) === undefined);
+      if (hashOf(readFileSync(fastFile)) !== hashOf(PARTED)) fail("the paused download is not what was sent");
+      says("one that was paused before goes on in the program that came last");
     });
   } finally {
     web.close();

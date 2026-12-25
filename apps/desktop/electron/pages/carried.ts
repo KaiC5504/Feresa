@@ -2,13 +2,10 @@ import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node
 import { dirname } from "node:path";
 import { safeStorage } from "electron";
 import type { Cdp } from "../cdp";
-import type { CarriedPage as Kept } from "../kept";
+import type { CarriedPage as Kept, Field } from "../kept";
 import { inPage } from "./watch";
 
-/** What the owner put into a field of a page: text, a tick, or the ones picked of a list. */
-export type Field = { path: [selector: string, at: number][]; value?: string; checked?: boolean; picked?: string[] };
-
-export type { Kept };
+export type { Field, Kept };
 
 /** What the pages of a window that an update replaces hand to the next one, each until its tab is shown again. */
 export class Carried {

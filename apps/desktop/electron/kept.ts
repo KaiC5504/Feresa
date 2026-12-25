@@ -1,15 +1,50 @@
 import type { ChildProcessByStdio } from "node:child_process";
 import type { Readable, Writable } from "node:stream";
 import type { BrowserWindow, DownloadItem, Rectangle, Referrer, Tray, View, WebContents, WebContentsView } from "electron";
-import type { Area, Download, Rect, Screen, SitePermission, ToolLevel } from "../src/browser/shell";
-import type { PageBox } from "../src/shell/pageBox";
-import type { Program } from "./native";
-import type { Field } from "./pages/carried";
 import type { Watched } from "./pages/watch";
 
 // What the window's program hands to the one an update puts in its place, and how the starter, which stays, deals with
 // both. A build in which this file is another replaces the window (`tools/electron/pack.mjs`), so nothing here needs a
 // version. Whatever is no plain value is the browser's own, or ends what the program before began.
+
+// It names no shape of a file that may change without that. What the interface has too is written out again, so that a
+// change to it there does not compile until this file follows.
+type Rect = { x: number; y: number; width: number; height: number };
+type Area = Rect & { radius: number; joined?: true; screen?: true };
+type Screen = { width: number; height: number; density: number };
+type ToolLevel = "off" | "errors" | "all";
+type SitePermission = "camera" | "microphone" | "location" | "notifications" | "clipboard";
+type PageBox = {
+  id: number;
+  kind: "alert" | "confirm" | "prompt" | "leave" | "sign_in" | "failed";
+  title: string;
+  text: string;
+  yes: string;
+  no?: string;
+  value?: string;
+};
+type Download = {
+  id: string;
+  page: string;
+  url: string;
+  path: string;
+  received: number;
+  total?: number;
+  speed?: number;
+  state: "running" | "paused" | "done" | "cancelled" | "failed";
+  resumes?: true;
+};
+/** What the owner put into a field of a page: text, a tick, or the ones picked of a list. */
+export type Field = { path: [selector: string, at: number][]; value?: string; checked?: boolean; picked?: string[] };
+
+export type Program = {
+  dev: boolean;
+  name: string;
+  appId: string;
+  data: string;
+  backups: string;
+  downloads: string;
+};
 
 export type Told = { event: string; payload: unknown };
 

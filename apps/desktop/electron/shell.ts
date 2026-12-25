@@ -1,7 +1,7 @@
 import type { BrowserWindow } from "electron";
-import type { Held, KeptShell, Starter, Told } from "./kept";
+import type { Held, KeptShell, Program, Starter, Told } from "./kept";
 import type { Life } from "./life";
-import { native, type Program } from "./native";
+import { native } from "./native";
 
 const env = (name: string) => process.env[name] || undefined;
 
