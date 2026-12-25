@@ -82,6 +82,9 @@ pub enum Answer {
     Prepared(Prepared),
     Installed {
         left_out: Vec<String>,
+        /// How the default branch there compares with `origin`, in sentences for the owner.
+        #[serde(default)]
+        latest: Option<String>,
     },
     Live,
     Cancelled {
@@ -385,9 +388,10 @@ pub(crate) async fn read_reply(stream: &mut Stream, device: &str) -> io::Result<
     }
     Ok(match reply? {
         Reply::Answer(Answer::Refused(why)) => Reply::Answer(Answer::Refused(one_line(&why))),
-        Reply::Answer(Answer::Installed { left_out }) => {
+        Reply::Answer(Answer::Installed { left_out, latest }) => {
             let left_out = lines(&left_out);
-            Reply::Answer(Answer::Installed { left_out })
+            let latest = latest.map(|said| one_line(&said));
+            Reply::Answer(Answer::Installed { left_out, latest })
         }
         Reply::Answer(Answer::Cancelled { left }) => {
             let left = lines(&left);
@@ -691,13 +695,16 @@ mod tests {
             other => panic!("{other:?}"),
         }
 
-        let answer = json!({"answer": {"installed": {"left_out": vec![long.clone(); 700]}}});
+        let answer = json!({"answer": {"installed": {
+            "left_out": vec![long.clone(); 700], "latest": long,
+        }}});
         let message = json!({"version": LINK_VERSION, "said": answer});
         match read_reply(&mut said(message).await, "Laptop")
             .await
             .unwrap()
         {
-            Reply::Answer(Answer::Installed { left_out }) => {
+            Reply::Answer(Answer::Installed { left_out, latest }) => {
+                is_clean(&latest.unwrap());
                 assert_eq!(left_out.len(), 200);
                 left_out.iter().for_each(|name| is_clean(name));
             }

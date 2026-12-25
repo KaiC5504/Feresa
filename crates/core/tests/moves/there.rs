@@ -9,6 +9,10 @@ use feresa_protocol::*;
 use crate::lab::*;
 use crate::pair::Device;
 
+/// What the card and Claude's note say of a project without an `origin`.
+const NO_ORIGIN: &str =
+    "The default branch on Laptop was not checked: the project there is not on GitHub.";
+
 /// The files of a folder, but not what git keeps.
 fn is_empty(folder: &Path) -> bool {
     match std::fs::read_dir(folder) {
@@ -44,10 +48,8 @@ async fn a_worktree_session_moves_and_answers_there() {
     assert_eq!(check.missing_project, None);
     let params = way.params();
     let done = way.go(params).await;
-    assert!(
-        done.left_out.is_empty() && done.notes.is_empty(),
-        "{done:?}"
-    );
+    assert!(done.left_out.is_empty(), "{done:?}");
+    assert_eq!(done.notes, [NO_ORIGIN]);
 
     assert_eq!(lab.runs_on().await, ["Laptop"]);
     let left = lab.session_at(&lab.pc).await.unwrap();
@@ -252,6 +254,7 @@ async fn claude_goes_on_there_with_what_it_was_given() {
     let text = format!(
         "Moved from PC to Laptop\n\
          - Folder: {new} (was {old})\n\
+         - Default branch: {NO_ORIGIN}\n\
          - Left out: cert.pem (a key or certificate)\n\n\
          Next\n1. Run the tests."
     );
@@ -291,7 +294,8 @@ async fn the_note_goes_with_the_next_message_when_there_is_nothing_to_go_on_with
         ("hello", "/cost", "again")
     );
     assert!(told[2].starts_with("Moved from PC to Laptop\n- Folder: "));
-    assert!(told[2].ends_with(")\n\nmore"), "{told:?}");
+    let end = format!("{NO_ORIGIN}\n\nmore");
+    assert!(told[2].ends_with(&end), "{told:?}");
 }
 
 #[tokio::test]

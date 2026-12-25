@@ -123,6 +123,9 @@ fn note(prepare: &Prepare, plan: &Incoming, landed: &Landed) -> String {
             now_and_before(&landed.branch, &prepare.work.branch),
         );
     }
+    if let Some(latest) = &plan.latest {
+        list("Default branch", latest.clone());
+    }
     if !sent.stopped.is_empty() {
         list("Stopped by the move", names(&sent.stopped, MOST_NAMES));
     }

@@ -6,6 +6,7 @@ mod check;
 pub mod conversations;
 pub(crate) mod exchange;
 pub mod ignored;
+mod latest;
 mod plan;
 mod receive;
 pub mod records;
@@ -18,7 +19,7 @@ pub mod work;
 use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::future::Future;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -101,6 +102,7 @@ pub(crate) struct Moving {
     /// Those whose parts are on their way.
     under_way: Mutex<HashMap<MoveId, UnderWay>>,
     arriving: Mutex<HashMap<MoveId, Arc<Arriving>>>,
+    repos: Mutex<HashMap<PathBuf, Arc<tokio::sync::Mutex<()>>>>,
 }
 
 struct UnderWay {
@@ -167,6 +169,13 @@ impl Moving {
     /// Kept after the move, so what comes too late for a cancelled one still finds it so.
     fn arriving(&self, id: &MoveId) -> Arc<Arriving> {
         lock(&self.arriving).entry(id.clone()).or_default().clone()
+    }
+
+    /// Held while a move changes the branches of the project: a landing fails when one it looked
+    /// at is moved by another session that arrives at the same time.
+    fn repo(&self, path: &Path) -> Arc<tokio::sync::Mutex<()>> {
+        let mut repos = lock(&self.repos);
+        repos.entry(path.to_owned()).or_default().clone()
     }
 
     /// Counts the bytes of the move from now on.

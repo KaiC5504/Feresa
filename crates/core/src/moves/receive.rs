@@ -16,6 +16,7 @@ use rusqlite::Connection;
 use tokio::time::timeout;
 
 use super::check::{self, NotReady};
+use super::latest::{self, Latest};
 use super::plan::{Coming, Incoming, Kept, Landed, Target};
 use super::records::{Cleared, Records};
 use super::send::{PARTS, last_sent};
@@ -252,6 +253,7 @@ pub(super) async fn install(core: &Arc<Core>, from: &DeviceId, id: &MoveId) -> A
         MoveState::Ready => {
             return Answer::Installed {
                 left_out: coming.plan.stayed,
+                latest: coming.plan.latest,
             };
         }
         _ => return unknown(),
@@ -260,6 +262,7 @@ pub(super) async fn install(core: &Arc<Core>, from: &DeviceId, id: &MoveId) -> A
     match land(core, &mut coming, &arriving).await {
         Ok(()) => Answer::Installed {
             left_out: coming.plan.stayed,
+            latest: coming.plan.latest,
         },
         Err(Stopped(why)) => {
             if let Err(err) = undo(core, coming).await {
@@ -308,10 +311,10 @@ async fn land(core: &Arc<Core>, coming: &mut Coming, arriving: &Arriving) -> Res
     let aside = staging.join(ASIDE);
 
     let bundle = staging.join(PARTS[0]);
+    let mut latest = None;
     if let Target::New { folder } = &target {
-        make_project(&bundle, folder, &prepare, &record)
-            .await
-            .map_err(failed("The project could not be set up"))?;
+        let made = make_project(&bundle, folder, &prepare, &record).await;
+        latest = Some(made.map_err(failed("The project could not be set up"))?);
     }
     go_on()?;
 
@@ -332,9 +335,12 @@ async fn land(core: &Arc<Core>, coming: &mut Coming, arriving: &Arriving) -> Res
         place,
     };
     let keep = |undo: &WorkUndo| record.keep(|it| it.work = Some(undo.clone()));
+    let one_at_a_time = core.moving.repo(target.repo());
+    let landing = one_at_a_time.lock().await;
     let landed = work::install_recording(&bundle, &prepare.work, to, keep)
         .await
         .map_err(failed("The work could not be put in place"))?;
+    drop(landing);
     let undo = landed.undo.clone();
     record
         .keep(|it| it.work = Some(undo))
@@ -398,6 +404,18 @@ async fn land(core: &Arc<Core>, coming: &mut Coming, arriving: &Arriving) -> Res
     .map_err(failed("The conversations could not be put in place"))?;
     go_on()?;
 
+    let repo = target.repo();
+    if matches!(target, Target::Here { .. }) {
+        let _held = one_at_a_time.lock().await;
+        go_on()?;
+        latest = Some(latest::bring_up(repo, Some(&landed.branch)).await);
+        go_on()?;
+    }
+    coming.plan.latest = match latest {
+        Some(latest) => Some(latest.words(repo, &you, &landed.branch).await),
+        None => None,
+    };
+
     coming.state = MoveState::Ready;
     coming.plan.stayed = stayed
         .iter()
@@ -455,7 +473,7 @@ async fn make_project(
     folder: &Path,
     prepare: &Prepare,
     record: &Record,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<Latest> {
     let missing = folder.ancestors().take_while(|it| !it.exists());
     let mut made = MadeProject {
         folder: folder.to_owned(),
@@ -465,8 +483,11 @@ async fn make_project(
     record.keep(|it| it.project = Some(made.clone()))?;
     let (origin, head) = (prepare.origin.as_deref(), prepare.origin_head.as_deref());
     work::set_up_project(bundle, folder, origin, head).await?;
+    // Before its refs are noted, or an undo would take the newer ones for the owner's work.
+    let latest = latest::bring_up(folder, None).await;
     made.refs = Some(refs_of(folder).await?);
-    record.keep(|it| it.project = Some(made))
+    record.keep(|it| it.project = Some(made))?;
+    Ok(latest)
 }
 
 /// Where the work goes: back where the session was before, unless another one is at work there,

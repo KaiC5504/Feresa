@@ -494,7 +494,7 @@ async fn a_device_that_says_it_is_working_is_waited_for() {
     reply(&mut stream, LINK_VERSION, installed).await;
     let answer = asking.await.unwrap().unwrap();
     assert!(
-        matches!(&answer, Answer::Installed { left_out } if left_out == &["a.p8"]),
+        matches!(&answer, Answer::Installed { left_out, .. } if left_out == &["a.p8"]),
         "{answer:?}"
     );
 
