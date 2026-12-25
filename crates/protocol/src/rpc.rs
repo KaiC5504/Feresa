@@ -17,18 +17,18 @@ use crate::{
     GithubItemParams, GithubLink, GithubListParams, GithubMeta, GithubPage, GithubPrPreviewParams,
     GithubProjectParams, GithubPull, GithubPullChecks, GithubSetStateParams, GithubStatus,
     GithubSummary, GithubSummaryParams, GithubWriteIssueParams, GithubWriteIssueStopParams,
-    IssueDraft, Item, ItemId, Load, LocalFiles, MacClosed, MacCommands, MadeSize, Move, MoveCheck,
-    PageAnswer, PageSuggestion, PageVisit, PhoneLogPage, PhoneLogParams, PhoneRemoveParams,
-    PhoneSendFilesParams, PhoneSetPushKeyParams, PhoneStatus, PhoneStopFilesParams, PrPreview,
-    ProgramStopParams, ProgramStopped, Programs, ProgramsListParams, ProgramsWatchParams, Project,
-    ProjectCheck, ProjectId, ReadMark, Session, SessionId, SessionMoveCancelParams,
-    SessionMoveCheckParams, SessionMoveParams, SessionTakeParams, SimulatorAsked,
-    SimulatorUseParams, SkillApproveParams, SkillFileParams, SkillFileShown, SkillIdParams,
-    SkillProposal, SkillProposeParams, SlashCommand, SshFile, SshFolder, SshFolderParams,
-    SshPathParams, SshSendParams, SshSent, SshTransfer, SshTransferParams, Terminal,
-    TerminalAttach, TerminalId, TerminalOutput, TerminalRemoved, Thread, ThreadAlert, ThreadEvent,
-    ThreadId, ThreadMeta, WorkThrough, WorkThroughChanged, WorkThroughParams,
-    WorkThroughStartParams, WrittenIssue,
+    IssueDraft, IssueSoFar, Item, ItemId, Load, LocalFiles, MacClosed, MacCommands, MadeSize, Move,
+    MoveCheck, PageAnswer, PageSuggestion, PageVisit, PhoneLogPage, PhoneLogParams,
+    PhoneRemoveParams, PhoneSendFilesParams, PhoneSetPushKeyParams, PhoneStatus,
+    PhoneStopFilesParams, PrPreview, ProgramStopParams, ProgramStopped, Programs,
+    ProgramsListParams, ProgramsWatchParams, Project, ProjectCheck, ProjectId, ReadMark, Session,
+    SessionId, SessionMoveCancelParams, SessionMoveCheckParams, SessionMoveParams,
+    SessionTakeParams, SimulatorAsked, SimulatorUseParams, SkillApproveParams, SkillFileParams,
+    SkillFileShown, SkillIdParams, SkillProposal, SkillProposeParams, SlashCommand, SshFile,
+    SshFolder, SshFolderParams, SshPathParams, SshSendParams, SshSent, SshTransfer,
+    SshTransferParams, Terminal, TerminalAttach, TerminalId, TerminalOutput, TerminalRemoved,
+    Thread, ThreadAlert, ThreadEvent, ThreadId, ThreadMeta, WorkThrough, WorkThroughChanged,
+    WorkThroughParams, WorkThroughStartParams, WrittenIssue,
 };
 
 pub trait Method {
@@ -1206,6 +1206,8 @@ events! {
     OnSshTransfer = "ssh.transfer": SshTransfer;
     OnThreadAlert = "thread.alert": ThreadAlert;
     OnDraftChanged = "draft.changed": IssueDraft;
+    /// Only to the connection whose `github.write_issue` it belongs to.
+    OnIssueSoFar = "github.issue_so_far": IssueSoFar;
     /// To the last connection that sent `browser.serve`.
     OnFileAsked = "files.asked": FileAsked;
     OnSkillChanged = "skill.changed": SkillProposal;
