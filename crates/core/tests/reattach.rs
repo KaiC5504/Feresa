@@ -1098,7 +1098,9 @@ async fn handover_leaves_agents_and_terminals_running() {
     a.send(&lab.thread, "count to 9 slowly").await;
     a.follow(&mut chat, counts_once, |s| counted(s).len() >= 2)
         .await;
-    a.call::<CoreHandover>(Empty {}).await.unwrap();
+    a.call::<CoreHandover>(CoreHandoverParams::default())
+        .await
+        .unwrap();
     // What `main` does once a client asks.
     tokio::time::timeout(TIMEOUT, first.handover_requested())
         .await

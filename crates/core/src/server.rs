@@ -1,7 +1,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use feresa_protocol::{ClientFrame, DeviceId, Hello, Method, RpcError, UPDATING};
+use feresa_protocol::{ClientFrame, CoreHandover, DeviceId, Hello, Method, RpcError, UPDATING};
 use futures_util::{Sink, SinkExt, Stream, StreamExt};
 use serde_json::Value;
 use tokio::net::{TcpListener, TcpStream};
@@ -209,6 +209,17 @@ async fn read_frames<E: std::fmt::Display>(
             conn.reply(id, Err(unavailable(UPDATING)));
             continue;
         }
+        // The hand-over itself waits for every other one to end.
+        let asking = match method == CoreHandover::NAME {
+            true => None,
+            false => match core.asked.clone().try_read_owned() {
+                Ok(asking) => Some(asking),
+                Err(_) => {
+                    conn.reply(id, Err(unavailable(UPDATING)));
+                    continue;
+                }
+            },
+        };
         if !allowed(&method) {
             conn.reply(
                 id,
@@ -244,6 +255,7 @@ async fn read_frames<E: std::fmt::Display>(
                 let core = ctx.core.clone();
                 let work = || router.dispatch(ctx, &method, params);
                 conn.reply(id, once(&core, &once_id, work).await);
+                drop(asking);
             });
             continue;
         }
@@ -253,6 +265,7 @@ async fn read_frames<E: std::fmt::Display>(
         let reply = router.dispatch(ctx, &method, params);
         requests.spawn(async move {
             conn.reply(id, reply.await);
+            drop(asking);
         });
     }
 }

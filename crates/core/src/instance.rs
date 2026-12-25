@@ -22,17 +22,28 @@ pub struct InstanceFile {
     /// this core.
     #[serde(default)]
     pub helper: bool,
+    /// An update's core failed, and this is the one from before it.
+    #[serde(default)]
+    pub went_back: bool,
 }
 
 impl InstanceFile {
-    /// Writes a temp file and renames it into place, so a reader never sees half a file.
     pub(crate) fn write(&self, data_dir: &Path) -> anyhow::Result<()> {
-        let temp = data_dir.join(format!("{INSTANCE_FILE}.tmp"));
-        fs::write(&temp, serde_json::to_vec_pretty(self)?)
-            .with_context(|| format!("writing {}", temp.display()))?;
-        let path = data_dir.join(INSTANCE_FILE);
-        fs::rename(&temp, &path).with_context(|| format!("renaming {} into place", temp.display()))
+        write_whole(data_dir, INSTANCE_FILE, self)
     }
+}
+
+/// Writes a temp file and renames it into place, so a reader never sees half a file.
+pub(crate) fn write_whole(
+    data_dir: &Path,
+    name: &str,
+    what: &impl Serialize,
+) -> anyhow::Result<()> {
+    let temp = data_dir.join(format!("{name}.tmp"));
+    fs::write(&temp, serde_json::to_vec_pretty(what)?)
+        .with_context(|| format!("writing {}", temp.display()))?;
+    fs::rename(&temp, data_dir.join(name))
+        .with_context(|| format!("renaming {} into place", temp.display()))
 }
 
 pub(crate) fn remove_instance_file(data_dir: &Path) -> io::Result<()> {
@@ -48,14 +59,27 @@ pub struct InstanceLock {
     _file: File,
 }
 
-pub(crate) fn lock(data_dir: &Path) -> Result<InstanceLock, StartError> {
-    let path = data_dir.join(LOCK_FILE);
-    let file = OpenOptions::new()
+fn lock_file(path: &Path) -> anyhow::Result<File> {
+    OpenOptions::new()
         .create(true)
         .truncate(false)
         .write(true)
-        .open(&path)
-        .with_context(|| format!("opening {}", path.display()))?;
+        .open(path)
+        .with_context(|| format!("opening {}", path.display()))
+}
+
+/// `lock`, once the core that holds it has let go of it.
+pub(crate) fn lock_once_free(data_dir: &Path) -> anyhow::Result<InstanceLock> {
+    let path = data_dir.join(LOCK_FILE);
+    let file = lock_file(&path)?;
+    file.lock()
+        .with_context(|| format!("waiting for {}", path.display()))?;
+    Ok(InstanceLock { _file: file })
+}
+
+pub(crate) fn lock(data_dir: &Path) -> Result<InstanceLock, StartError> {
+    let path = data_dir.join(LOCK_FILE);
+    let file = lock_file(&path)?;
     match file.try_lock() {
         Ok(()) => Ok(InstanceLock { _file: file }),
         Err(TryLockError::WouldBlock) => Err(StartError::AlreadyRunning),

@@ -2343,6 +2343,7 @@ async fn instance_file_is_written_and_removed() {
             pid: std::process::id(),
             protocol_version: PROTOCOL_VERSION,
             helper: false,
+            went_back: false,
         }
     );
     assert_eq!(instance.token.len(), 64);
@@ -2471,7 +2472,10 @@ async fn a_send_after_handover_began_is_refused_not_lost() {
         })
         .await
         .unwrap();
-    client.call::<CoreHandover>(Empty {}).await.unwrap();
+    client
+        .call::<CoreHandover>(CoreHandoverParams::default())
+        .await
+        .unwrap();
     let refused = assert_code(
         client
             .call::<ThreadSend>(ThreadSendParams {

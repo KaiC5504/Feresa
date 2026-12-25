@@ -281,6 +281,11 @@ pub const MIGRATIONS: &[&str] = &[
     ",
 ];
 
+pub(crate) fn is_current(db: &Connection) -> rusqlite::Result<bool> {
+    let version: i64 = db.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+    Ok(version == MIGRATIONS.len() as i64)
+}
+
 /// Brings the database up to the latest schema; returns how many migrations ran.
 pub(crate) fn migrate(db: &mut Connection) -> anyhow::Result<usize> {
     let version: i64 = db.query_row("PRAGMA user_version", [], |row| row.get(0))?;
@@ -307,6 +312,17 @@ mod tests {
 
     use super::*;
     use crate::store::{Store, drafts, sessions, threads};
+
+    /// A core that handed over goes on with the database as the next one left it.
+    #[test]
+    fn a_migration_only_adds_so_the_core_before_can_go_on() {
+        for script in &MIGRATIONS[20..] {
+            let script = script.to_uppercase();
+            for word in ["DROP ", "RENAME ", "DELETE ", "UPDATE "] {
+                assert!(!script.contains(word), "{word}in {script}");
+            }
+        }
+    }
 
     #[tokio::test]
     async fn an_older_database_moves_up_with_every_session_here() {
