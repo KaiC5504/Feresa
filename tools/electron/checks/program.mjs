@@ -1,4 +1,4 @@
-// An update that changes the window's program, the native module too, goes into the window that runs: whatever is open
+// An update that changes the window's program, with its native module or without, goes into the window that runs: whatever is open
 // goes on, and a program that fails gives its place back.
 
 import { createHash, randomBytes } from "node:crypto";
@@ -136,7 +136,8 @@ export default async function check(says) {
           }, 40);
         });
       }, home);
-      stage(withProgram("one"), true);
+      // Its native module is the same file as that of the program that runs, as when only TypeScript changed.
+      stage(withProgram("one", "", true), true);
       const update = page.getByRole("status").getByRole("button", { name: "Update", exact: true });
       await update.waitFor({ timeout: 20_000 });
       await main(() => void (keys.longest = 0));
@@ -195,7 +196,7 @@ export default async function check(says) {
       says("a download goes on through all of it to the same bytes");
 
       const stop = await record(page);
-      stage(withProgram("two"));
+      stage(withProgram("two", "", true));
       await goesTo("two");
       await sleep(1_000);
       const frames = await stop();

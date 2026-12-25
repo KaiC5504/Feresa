@@ -17,7 +17,7 @@ const own = createRequire(join(desktop, "package.json"));
 const load = (name) => import(pathToFileURL(own.resolve(name)).href);
 
 /**
- * What a program that runs hands to the next one, and what it leaves in the pages: a build in which one of these is
+ * What a program that runs hands to the next one, and what it leaves in the pages and on the Mac: a build in which one of these is
  * another replaces the window. The names in it are from the repository's root.
  */
 export const LASTING = [
@@ -25,6 +25,10 @@ export const LASTING = [
   "apps/desktop/electron/pages/mark.ts",
   "apps/desktop/electron/pages/stores.ts",
   "apps/desktop/electron/pages/watch.ts",
+  "apps/desktop/electron/simulator/parts.ts",
+  "apps/desktop/electron/simulator/run.sh",
+  "apps/desktop/electron/simulator/simulator.m",
+  "apps/desktop/electron/simulator/watch.sh",
   "crates/shell/src/browser/asks.rs",
   "crates/shell/src/browser/changes.rs",
   "crates/shell/src/browser/claude/hand.js",

@@ -44,17 +44,17 @@ export const withInterface = (name, line, newStyles = false) =>
 const says = (name) => `{ const own = exports.start; exports.start = (starter, kept) => {
   const running = own(starter, kept); globalThis.programIs = ${JSON.stringify(name)}; globalThis.programStarter = starter; return running; }; }`;
 
-/** Writes the window's program and its native module, both of them others than the packed ones, into `code`. */
-export function writeProgram(code, name, line = "") {
+/** Writes the window's program, another than the packed one, into `code`, and its native module, which is another too unless `sharesModule`. */
+export function writeProgram(code, name, line = "", sharesModule = false) {
   mkdirSync(code, { recursive: true });
   const own = join(packed, "resources", "app", "code");
   writeFileSync(join(code, "code.cjs"), `${readFileSync(join(own, "code.cjs"), "utf8")}\n${says(name)}\n${line}\n`);
   copyFileSync(join(own, "feresa-shell.node"), join(code, "feresa-shell.node"));
-  appendFileSync(join(code, "feresa-shell.node"), name);
+  if (!sharesModule) appendFileSync(join(code, "feresa-shell.node"), name);
 }
 
 /** One with a program of its own, at the end of which `line` runs. */
-export const withProgram = (name, line) => copyOf(name, (app) => writeProgram(join(app, "code"), name, line));
+export const withProgram = (name, line, sharesModule) => copyOf(name, (app) => writeProgram(join(app, "code"), name, line, sharesModule));
 
 /** Installs the packed window for `app`, which is still to start. Gives what stages a build for it. */
 export function installFor(app) {

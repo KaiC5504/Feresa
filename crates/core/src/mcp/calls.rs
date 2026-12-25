@@ -22,6 +22,8 @@ use crate::store::new_id;
 
 /// An update is over in 3 s and a crashed core is back after 1 s, on a PC that is not busy.
 pub(crate) const COMES_BACK: Duration = Duration::from_secs(20);
+/// It may be the call itself that ends the core.
+const MOST_CUT_OFF: u32 = 3;
 const LOOK_AGAIN: Duration = Duration::from_millis(200);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -77,7 +79,7 @@ pub(crate) async fn call<M: AgentCall>(
         params,
     };
     let mut away_since = Instant::now();
-    let mut cut_off = false;
+    let mut cut_off = 0;
     loop {
         match try_once(data_dir, &request, &mut hear).await {
             Tried::Answered(Err(why)) if why == MAYBE_DONE => return None,
@@ -87,12 +89,15 @@ pub(crate) async fn call<M: AgentCall>(
                 }));
             }
             Tried::CutOff => {
-                cut_off = true;
+                cut_off += 1;
                 away_since = Instant::now();
                 hear(Heard::CutOff);
+                if cut_off == MOST_CUT_OFF {
+                    return None;
+                }
             }
             Tried::NotTaken(why) if away_since.elapsed() >= comes_back => {
-                return (!cut_off).then_some(Err(why));
+                return (cut_off == 0).then_some(Err(why));
             }
             Tried::NotTaken(_) => {}
         }

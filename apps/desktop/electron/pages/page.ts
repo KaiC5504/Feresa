@@ -66,6 +66,8 @@ export class OpenPage implements Page, PagePlain {
   /** Since when it owes what it holds to an update. */
   owesSince: number | undefined;
   filled: (() => void) | undefined;
+  /** Something is under way in it that another program could not finish. */
+  isHalfway = false;
   /** Its history comes back, and the document may be one that can only be sent for again. */
   comesBack: string | undefined;
   downloading = false;
@@ -198,7 +200,11 @@ export class OpenPage implements Page, PagePlain {
     this.fields = fields.length === 0 ? undefined : fields;
     this.fieldsOf = new URL(url).origin;
     this.comesBack = url;
-    if (session !== undefined) this.filled = await fillSession(this.cdp, session).catch(() => undefined);
+    if (session !== undefined) {
+      this.isHalfway = true;
+      this.filled = await fillSession(this.cdp, session).catch(() => undefined);
+      this.isHalfway = false;
+    }
     await this.contents.navigationHistory.restore({ entries, index }).catch(() => {});
   }
 

@@ -7,7 +7,7 @@ use std::path::Path;
 use std::ptr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::thread;
+use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use windows_sys::Win32::Foundation::{ERROR_NO_DATA, ERROR_PIPE_CONNECTED, INVALID_HANDLE_VALUE};
@@ -25,6 +25,7 @@ use crate::core_link::image_of;
 const BUFFER: u32 = 64 * 1024;
 /// The window an update replaces may still have the pipe.
 const TRY_EVERY: Duration = Duration::from_secs(1);
+const CALLS_AGAIN: Duration = Duration::from_millis(20);
 const NOT_WHOLE: &str = "The copy did not arrive whole, so nothing was changed. Press again.";
 
 pub struct Desk(File);
@@ -107,13 +108,19 @@ impl Desk {
 pub struct Serving {
     pipe: String,
     is_over: Arc<AtomicBool>,
+    thread: JoinHandle<()>,
 }
 
 impl Serving {
     pub fn end(self) {
         self.is_over.store(true, Ordering::SeqCst);
-        // It waits for a caller, and this is one.
-        let _ = OpenOptions::new().read(true).write(true).open(self.pipe);
+        // It waits for a caller, and this is one. Between two callers it takes none.
+        thread::spawn(move || {
+            while !self.thread.is_finished() {
+                let _ = OpenOptions::new().read(true).write(true).open(&self.pipe);
+                thread::sleep(CALLS_AGAIN);
+            }
+        });
     }
 }
 
@@ -124,11 +131,8 @@ pub fn serve(
     import: impl Fn(Vec<Cookie>) -> Reply + Send + 'static,
 ) -> Serving {
     let is_over = Arc::new(AtomicBool::new(false));
-    let serving = Serving {
-        pipe: pipe.clone(),
-        is_over: is_over.clone(),
-    };
-    thread::spawn(move || {
+    let (own_pipe, ends) = (pipe.clone(), is_over.clone());
+    let thread = thread::spawn(move || {
         let goes_on = || !is_over.load(Ordering::SeqCst);
         while goes_on() {
             if let Ok(mut desk) = Desk::open(&pipe) {
@@ -139,5 +143,9 @@ pub fn serve(
             }
         }
     });
-    serving
+    Serving {
+        pipe: own_pipe,
+        is_over: ends,
+        thread,
+    }
 }

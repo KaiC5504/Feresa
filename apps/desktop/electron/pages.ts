@@ -172,7 +172,7 @@ export class Pages {
   }
 
   get isSettled() {
-    return this.stores.isSettled;
+    return this.stores.isSettled && ![...this.pages.values()].some((page) => page.isHalfway && page.alive);
   }
 
   keep(): KeptPages {
@@ -464,9 +464,11 @@ export class Pages {
   private afresh(page: OpenPage, work: () => void) {
     if (!page.hung) return work();
     const { scrollDown } = page;
+    page.isHalfway = true;
     // The word that it ended would come after the new load began, and count against it.
     page.contents.once("render-process-gone", () =>
       setTimeout(() => {
+        page.isHalfway = false;
         if (!page.alive) return;
         page.scrollDown = scrollDown;
         work();
@@ -526,7 +528,7 @@ export class Pages {
         contents.on("found-in-page", heard);
       });
       const answer = await Promise.race([found, sleep(FINDS_WITHIN)]);
-      if (page.alive) contents.off("found-in-page", heard);
+      if (!contents.isDestroyed()) contents.off("found-in-page", heard);
       return (search.found = answer ?? search.found);
     });
     search.turn = turn.catch(() => {});

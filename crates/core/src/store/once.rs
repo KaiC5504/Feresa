@@ -6,7 +6,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use super::now_ms;
 
-/// Longer than a command on another device runs, whose asker may come back at its end.
+/// Far longer than anyone asks again.
 const KEPT_FOR: Duration = Duration::from_secs(2 * 24 * 60 * 60);
 
 #[derive(Debug, PartialEq, Eq)]

@@ -26,6 +26,8 @@ const ENDS_WITHIN = 5_000;
 /** Chromium now and then takes seconds to end, and in an update the screen stands still meanwhile. */
 const GONE_WITHIN = 1_000;
 const SWEEPS_EVERY = 1_000;
+/** Sign-ins on their way back into the browser take this long at most. */
+const SETTLES_WITHIN = 12_000;
 
 const POLICY = [
   "default-src 'self'",
@@ -95,10 +97,16 @@ function run(life: Life, starter: Starter, kept: Kept | undefined): Running {
     ...signIns.around(pages.commands),
     ...simulators.commands,
     ...updates.commands,
+    // Before anything is swapped or covered by a picture: an update that has begun does not wait as long.
+    update_swap: async (args) => {
+      for (const until = Date.now() + SETTLES_WITHIN; !isSettled() && Date.now() < until; ) await sleep(50);
+      return updates.commands.update_swap!(args);
+    },
     // The checks cannot click the tray.
     ...(shell.program.dev ? { dev_tell: ({ event }: { event: string }) => shell.emit(event, null) } : {}),
   };
   let [asked, changing] = [0, 0];
+  const isSettled = () => !isEnding && changing === 0 && signIns.isSettled && fromChrome.isSettled && pages.isSettled;
 
   const isInterface = ({ senderFrame }: IpcMainInvokeEvent) =>
     senderFrame !== null && senderFrame === shell.window?.webContents.mainFrame && senderFrame.origin === ORIGIN;
@@ -208,7 +216,7 @@ function run(life: Life, starter: Starter, kept: Kept | undefined): Running {
     serve,
     hears: (told) => shell.hears(told),
     emit: (event, payload) => shell.tell(event, payload),
-    isSettled: () => !isEnding && changing === 0 && signIns.isSettled && fromChrome.isSettled && pages.isSettled,
+    isSettled,
     keep: () => ({
       shell: shell.keep(),
       updates: updates.keep(),

@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -17,8 +17,36 @@ const PARTS = ["code.cjs", "feresa-shell.node"];
 type Loaded = Code & { folder: string };
 
 const env = (name: string) => process.env[name] || undefined;
-const load = (folder: string): Loaded => ({ ...(createRequire(__filename)(join(folder, PARTS[0]!)) as Code), folder });
-const isSame = (one: string, other: string) => PARTS.every((part) => readFileSync(join(one, part)).equals(readFileSync(join(other, part))));
+
+/** Files, by what they are on the disk, not by name. */
+const loaded = new Set<string>();
+let copies = "";
+
+/** With a native module that no program of this window has used. */
+function load(folder: string): Loaded {
+  const file = (of: string) => {
+    const { dev, ino } = statSync(join(of, PARTS[1]!), { bigint: true });
+    return `${dev} ${ino}`;
+  };
+  let from = folder;
+  // Builds share equal files as hard links, and Windows gives out one that is loaded again with all it holds. The
+  // program from before would end the next one's.
+  if (loaded.has(file(folder))) {
+    from = join(copies, `${process.pid}-${loaded.size}`);
+    mkdirSync(from, { recursive: true });
+    for (const part of PARTS) copyFileSync(join(folder, part), join(from, part));
+  }
+  loaded.add(file(from));
+  return { ...(createRequire(__filename)(join(from, PARTS[0]!)) as Code), folder: from };
+}
+
+function isSame(one: string, other: string) {
+  try {
+    return PARTS.every((part) => readFileSync(join(one, part)).equals(readFileSync(join(other, part))));
+  } catch {
+    return false;
+  }
+}
 
 let code = load(join(__dirname, "code"));
 let running: Running;
@@ -28,8 +56,8 @@ let swappedAt = 0;
 
 function put(next: Loaded, kept: Kept) {
   const last = code;
-  running.end();
   try {
+    running.end();
     running = next.start(starter, kept);
     code = next;
   } catch (error) {
@@ -53,7 +81,14 @@ function goBack() {
   } catch (error) {
     console.error("the new program did not hand back what it holds", error);
   }
-  put(last, { ...now, isBack: true });
+  code = last;
+  try {
+    running.end();
+    running = last.start(starter, { ...now, isBack: true });
+  } catch (error) {
+    console.error("what the new program handed back was of no use", error);
+    running = last.start(starter, { ...kept, isBack: true });
+  }
 }
 
 function failed(error: Error) {
@@ -86,6 +121,7 @@ const starter: Starter = {
 
 const program = code.program();
 mkdirSync(program.data, { recursive: true });
+copies = join(program.data, "electron", "code");
 app.setName(program.name);
 app.setAppUserModelId(program.appId);
 app.setPath("userData", join(program.data, "electron"));
@@ -101,6 +137,14 @@ protocol.registerSchemesAsPrivileged([
 ipcMain.handle("command", (event, name: string, args: unknown) => running.command(event, name, args));
 // Only the preload script can send this, so the page cannot name a file that was not dropped.
 ipcMain.handle("dropped", (event, paths: string[]) => running.dropped(event, paths));
-void app.whenReady().then(() => protocol.handle("feresa", (request) => running.serve(request)));
+void app.whenReady().then(() => {
+  protocol.handle("feresa", (request) => running.serve(request));
+  if (!app.hasSingleInstanceLock()) return;
+  try {
+    rmSync(copies, { recursive: true, force: true });
+  } catch {
+    // The window this one takes over from still runs from there.
+  }
+});
 
 running = code.start(starter);
