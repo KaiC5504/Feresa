@@ -4,6 +4,7 @@ import { createBrowsing } from "./browser/browsing";
 import { createClaudePages } from "./browser/claude";
 import { ClaudePreview, ScreenPreview, SimulatorPreview } from "./browser/ClaudePreview";
 import { editAddress, PagePicture, PageTab } from "./browser/PageTab";
+import { createHomecoming } from "./browser/home";
 import { createPages, pageKey } from "./browser/pages";
 import { BrowserQuestions } from "./browser/Questions";
 import type { BrowserShell, PageKey } from "./browser/shell";
@@ -94,7 +95,7 @@ import { createSimulators } from "./simulator/simulators";
 import { SimulatorTab } from "./simulator/SimulatorTab";
 import { createAppState, type DeleteOptions, holdSends, messageOf, StartFailed, type TabRef } from "./state/app";
 import { createDevices, underWay } from "./state/devices";
-import { createActivity } from "./state/idle";
+import { createActivity, quiet } from "./state/idle";
 import { createNotifier } from "./state/notify";
 import { countWorking, isArriving, movesUnderWay } from "./state/sessions";
 import { createNothingStopped, createUpdater, takeHandover, type Updater } from "./state/update";
@@ -618,10 +619,14 @@ export function App(props: {
               await openFiles.flush();
               return stays ? [] : pages.settle();
             },
+            // A simulator would end with the interface that shows it.
+            mayStay: () => pages.mayStay() && (simulators?.holding() ?? []).length === 0,
+            comeHome: (may) => pages.comeHome(false, may),
           },
           unread: () => notice.message() !== undefined,
           coreChanged: () => setUpdated({ nothingStopped: true, handedOver: true }),
         });
+  const homecoming = createHomecoming(pages, () => state.lists().state === "ready" && claudePages?.busy() !== true && quiet(activity.moment()));
   if (props.updates !== undefined) onCleanup(props.updates.onUpdateAsked(() => void askToUpdate()));
 
   async function askToUpdate() {
@@ -1302,6 +1307,7 @@ export function App(props: {
                           pages={pages}
                           browsing={browsing!}
                           claude={claudePages!}
+                          homecoming={homecoming}
                           moving={sidebarMotion.moving() || panelMotion.moving()}
                           attempt={notice.attempt}
                         />

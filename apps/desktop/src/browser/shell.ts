@@ -82,7 +82,22 @@ export type Copied = { came: number; missed: number };
 
 export type PageKey = { page: string; code: string; ctrl: boolean; shift: boolean; alt: boolean };
 
+/** After an update the open pages can stay in the window from before it, which then lies over this one. */
+export interface PagesElsewhere {
+  /** Whether they do now. */
+  are(): boolean;
+  /** Whether an update may leave them in this window. */
+  mayStay(): boolean;
+  /** When the update came. */
+  since: number;
+  /** Ends that window. The pages open here anew, each with what `settle` kept of it. */
+  comeHome(): Promise<void>;
+  /** They are in this window from now on, and none of them is open yet. */
+  onHome(handler: () => void): () => void;
+}
+
 export interface BrowserShell {
+  elsewhere?: PagesElsewhere;
   /** Whose own developer tools the action `devtools` opens. */
   engine: "Edge" | "Chromium";
   /** Pages are drawn as part of the interface, which can lie over them: they need no holes and no picture. */

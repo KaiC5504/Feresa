@@ -203,6 +203,11 @@ export class Pages {
     return this.downloads.isWith(native as DownloadsNative);
   }
 
+  /** For an interface that may not have heard what pages ask the owner. */
+  asksAgain() {
+    this.asking.tellAgain();
+  }
+
   all(): OpenPage[] {
     return [...this.pages.values()];
   }

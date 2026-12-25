@@ -1,10 +1,28 @@
-import { dropCarried, leaveCarried } from "./carry";
+import { dropCarried, keepNow, leaveCarried, packCarried, packTyped } from "./carry";
 
 /** Starts the interface in `#root` and answers with what takes it away, with all it listens to. */
 export type Start = () => Promise<() => void>;
 
 /** Every build has to know this place: the interface that runs starts the next one by it. */
-type Place = { start?: Start; end?: () => void; shows?: () => void; swaps?: true };
+type Place = {
+  start?: Start;
+  end?: () => void;
+  shows?: () => void;
+  swaps?: true;
+  /** For the window that an update brings while the web pages stay in this one. */
+  carried?: () => string;
+  typed?: () => string;
+  /** Stores what the owner has typed, which otherwise waits a moment. */
+  keepNow?: () => Promise<void>;
+  cursor?: () => Cursor | undefined;
+  putCursor?: (cursor: Cursor) => void;
+  /** Ends the interface around the pages. `pages` then does what the new window asks of them. */
+  leavePages?: () => void;
+  pages?: Pages;
+};
+/** Where the owner types a message, and what stands there. */
+export type Cursor = { start: number; end: number; text: string };
+type Pages = (method: string, args: unknown[]) => Promise<unknown>;
 const place = ((globalThis as { feresaInterface?: Place }).feresaInterface ??= {});
 
 /** What the window does for a swap. */
@@ -24,9 +42,17 @@ export interface Swapping {
 const SHOWS_WITHIN = 8_000;
 const COMPOSER = ".app-chat .composer-input";
 
-/** For the interface's own script, once it has loaded. */
-export function begin(start: Start) {
+/** For the interface's own script, once it has loaded. `hostPages` drives the pages with no interface around them. */
+export function begin(start: Start, hostPages: () => Pages) {
   place.start = start;
+  Object.assign(place, { carried: packCarried, typed: packTyped, keepNow, cursor: cursorNow, putCursor });
+  place.leavePages = () => {
+    leaveCarried();
+    place.end?.();
+    delete place.end;
+    place.pages = hostPages();
+    dropCarried();
+  };
   if (place.swaps) return;
   void start().then((end) => {
     place.end = end;
@@ -86,17 +112,18 @@ async function loadNext(): Promise<{ script: string; needs: Set<string> }> {
   return { script: new URL(script, document.baseURI).href, needs };
 }
 
-/** Puts the cursor back where the owner was typing a message. */
-function keepCursor(): () => void {
+function cursorNow(): Cursor | undefined {
   const box = document.activeElement;
-  if (!(box instanceof HTMLTextAreaElement) || !box.matches(COMPOSER)) return () => {};
-  const { selectionStart, selectionEnd, value } = box;
-  return () => {
-    const now = document.querySelector<HTMLTextAreaElement>(COMPOSER);
-    if (now === null || now.value !== value) return;
-    now.focus({ preventScroll: true });
-    now.setSelectionRange(selectionStart, selectionEnd);
-  };
+  if (!(box instanceof HTMLTextAreaElement) || !box.matches(COMPOSER)) return undefined;
+  return { start: box.selectionStart, end: box.selectionEnd, text: box.value };
+}
+
+/** Puts the cursor back where the owner was typing a message. */
+function putCursor({ start, end, text }: Cursor) {
+  const box = document.querySelector<HTMLTextAreaElement>(COMPOSER);
+  if (box === null || box.value !== text) return;
+  box.focus({ preventScroll: true });
+  box.setSelectionRange(start, end);
 }
 
 /**
@@ -118,7 +145,7 @@ export async function swapInterface(window: Swapping, handOver: () => Promise<vo
   const styles = sheets();
   const script = document.querySelector<HTMLScriptElement>('script[type="module"][src]');
   const own = script?.src;
-  const putCursor = keepCursor();
+  const cursor = cursorNow();
   let leaveAgain = () => {};
   place.swaps = true;
   try {
@@ -139,7 +166,7 @@ export async function swapInterface(window: Swapping, handOver: () => Promise<vo
     place.end = await place.start!();
     await window.listens();
     await Promise.race([shown, new Promise((resolve) => setTimeout(resolve, SHOWS_WITHIN))]);
-    putCursor();
+    if (cursor !== undefined) putCursor(cursor);
     await window.swapped(true);
   } catch (error) {
     console.error("the new interface did not start", error);

@@ -2,9 +2,11 @@ import { createEffect, createSignal, For, type JSX, onCleanup, onMount, Show } f
 import { ClaudeMark } from "../chat/ClaudeMark";
 import { Button } from "../ui/Button";
 import { Icon, type IconName } from "../ui/Icon";
+import type { Attempt } from "../flows/Notice";
 import type { Browsing } from "./browsing";
 import type { ClaudePages } from "./claude";
 import { DownloadRow } from "./DownloadRow";
+import type { Homecoming } from "./home";
 import { goesOn, type ListedDownload } from "./downloads";
 import type { Thing } from "./sending";
 import type { Copied, PageAsk, SitePermission } from "./shell";
@@ -107,7 +109,7 @@ function isIn(card: HTMLElement, { clientX, clientY }: PointerEvent): boolean {
 }
 
 /** What floats over the page at its top right: Claude at work, then what is sent to the chat, then Find, then what came from Chrome, then questions, then downloads. */
-export function Cards(props: { page: string; browsing: Browsing; claude: ClaudePages }) {
+export function Cards(props: { page: string; browsing: Browsing; claude: ClaudePages; homecoming?: Homecoming; attempt?: Attempt }) {
   const asks = () => props.browsing.asksOf(props.page).slice(0, MOST_ASKS);
   const downloads = () => props.browsing.downloads;
   const more = () => downloads().cards().length - MOST_DOWNLOADS;
@@ -132,6 +134,9 @@ export function Cards(props: { page: string; browsing: Browsing; claude: ClaudeP
   const hold = createHolds(() => column);
   return (
     <div class="page-notes" ref={column}>
+      <Show when={!covered() && props.homecoming?.isOverdue()}>
+        <ReloadCard hold={hold} onReload={() => void props.attempt?.("The page was not reloaded.", props.homecoming!.reload)} />
+      </Show>
       <Show when={!covered() && props.claude.workIn(props.page)}>
         {(work) => <WorkCard label="Claude on this page" work={work()} hold={hold} claude={props.claude} />}
       </Show>
@@ -229,6 +234,22 @@ export function WorkCard(props: {
           Stop
         </Button>
       </Show>
+    </div>
+  );
+}
+
+/** The page has been in the window from before an update for as long as it may. */
+function ReloadCard(props: { hold: Hold; onReload(): void }) {
+  return (
+    <div ref={(card) => props.hold(card)} class="popover page-note" role="group" aria-label="Page from before an update">
+      <Icon name="reload" />
+      <p class="page-note-text page-note-lines">
+        <b>This page is still in the Feresa from before an update</b>
+        <span>Reload brings it over. What plays or downloads in it stops.</span>
+      </p>
+      <Button size="sm" kind="primary" onClick={() => props.onReload()}>
+        Reload
+      </Button>
     </div>
   );
 }

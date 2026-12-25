@@ -1,5 +1,5 @@
 import { batch, createEffect, createMemo, createSignal, on, onCleanup, untrack } from "solid-js";
-import { carry } from "../shell/carry";
+import { carriesTyped, carry } from "../shell/carry";
 import { type AppState, messageOf } from "../state/app";
 import { tabKey } from "../state/tabs";
 import type { Handover, Holding } from "../state/update";
@@ -93,6 +93,7 @@ export function createPages(
   const [drafts, setDrafts] = createSignal<ReadonlyMap<string, Draft>>(
     kept?.drafts ?? new Map(Object.entries(typed).map(([id, text]) => [id, { text }])),
   );
+  carriesTyped("addresses", () => drafts());
   let downloads: () => Iterable<Download> = () => [];
   let worded: () => string[] = () => [];
   const [area, setArea] = createSignal<Area | undefined>(undefined, { equals: sameArea });
@@ -204,6 +205,38 @@ export function createPages(
     ];
   }
 
+  /** Has the shell keep what the pages hold for the next window, and say how far down each is, for `scroll`. Gives those that did not answer. */
+  async function settle(): Promise<Holding[]> {
+    if (shell === undefined || made().size === 0) return [];
+    const tabs = state.sessions().flatMap(({ id }) => state.pagesOf(id).map((page) => page.id));
+    const { scroll, owing } = await shell.settle(tabs);
+    for (const [id, at] of Object.entries(scroll)) scrolls.set(id, at);
+    return owing.filter((id) => state.hasPage(id)).map((page) => ({ page, title: nameOf(page), why: "answers" }));
+  }
+
+  /** The files that end with the window. */
+  async function unfinishedDownloads(): Promise<string[]> {
+    const answered = shell && (await within(shell.downloads(), DOWNLOADS_MS));
+    return (answered ?? [...downloads()]).filter(unfinished).map(({ path }) => fileName(path));
+  }
+
+  const areElsewhere = () => shell?.elsewhere?.are() === true;
+  /**
+   * Opens the pages in this window that an update left in the one before it. False when one has yet to hand over what it
+   * holds or `may` answers no, asked before and after that, unless they are to come `anyway`.
+   */
+  async function comeHome(anyway = false, may: () => boolean = () => true): Promise<boolean> {
+    if (!areElsewhere()) return true;
+    if (!anyway && !may()) return false;
+    const owing = await settle().catch((error: unknown) => {
+      if (!anyway) throw error;
+      return [];
+    });
+    if (!anyway && (owing.length > 0 || (await unfinishedDownloads()).length > 0 || !may())) return false;
+    await shell!.elsewhere!.comeHome();
+    return true;
+  }
+
   /** Resolves true once the page can take a call, or false when it closed or never opened. */
   async function ready(id: string) {
     await opening.get(id);
@@ -311,6 +344,17 @@ export function createPages(
       }
     });
 
+    onCleanup(
+      shell.elsewhere?.onHome(() => {
+        // Each opens again when its tab is shown, with what `settle` kept of it.
+        batch(() => {
+          asked.clear();
+          setStates({});
+          setMade(new Map());
+        });
+      }) ?? (() => {}),
+    );
+
     /** The page now in front takes over a keyboard that was in a page, never one the owner is using in the interface. */
     const passKeyboard = () => {
       if (!document.hasFocus()) focusFront();
@@ -393,14 +437,14 @@ export function createPages(
     followWords(of: () => string[]) {
       worded = of;
     },
-    /** Has the shell keep what the pages hold for the next window, and say how far down each is, for `scroll`. Gives those that did not answer. */
-    async settle(): Promise<Holding[]> {
-      if (shell === undefined || made().size === 0) return [];
-      const tabs = state.sessions().flatMap(({ id }) => state.pagesOf(id).map((page) => page.id));
-      const { scroll, owing } = await shell.settle(tabs);
-      for (const [id, at] of Object.entries(scroll)) scrolls.set(id, at);
-      return owing.filter((id) => state.hasPage(id)).map((page) => ({ page, title: nameOf(page), why: "answers" }));
-    },
+    settle,
+    /** An update left them in the window before this one, where they go on. */
+    areElsewhere,
+    /** When that was. */
+    elsewhereSince: () => shell?.elsewhere?.since ?? 0,
+    /** Whether an update can leave them in this window. */
+    mayStay: () => shell?.elsewhere?.mayStay() === true,
+    comeHome,
     /** How far down each page is, as last heard, also from the window before this one. */
     scroll(): Record<string, number> | undefined {
       const all = [...scrolls].filter(([id]) => state.hasPage(id));
@@ -414,11 +458,7 @@ export function createPages(
       });
       return all.length === 0 ? undefined : Object.fromEntries(all);
     },
-    /** The files Quit would end. */
-    async unfinishedDownloads(): Promise<string[]> {
-      const answered = shell && (await within(shell.downloads(), DOWNLOADS_MS));
-      return (answered ?? [...downloads()]).filter(unfinished).map(({ path }) => fileName(path));
-    },
+    unfinishedDownloads,
     /** Where the page in front goes, as `PageTab` lays it out. */
     area,
     setArea,

@@ -16,7 +16,7 @@ use std::{env, io, process, ptr};
 
 use feresa_shell::browser::from_chrome::hand_over;
 use feresa_shell::quiet::{self, Started};
-use feresa_shell::takeover::{Predecessor, ReadyEvent};
+use feresa_shell::takeover::{Outcome, Predecessor, ReadyEvent};
 use feresa_shell::{places, takeover, update, window_files};
 use windows_sys::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -34,6 +34,8 @@ const WINDOW: &str = match option_env!("FERESA_WINDOW") {
 const GOES_WITHIN: Duration = Duration::from_secs(60);
 /// The window shows by itself within a few seconds, even when its page fails to paint.
 const SHOWS_WITHIN: Duration = Duration::from_secs(30);
+/// The old window gives up on this program soon after.
+const SHOWS_BESIDE_WITHIN: Duration = Duration::from_secs(27);
 
 fn main() {
     if let Some(extension) = hand_over::asked_by(env::args()) {
@@ -60,6 +62,9 @@ fn start() -> Result<(), String> {
         );
     }
     if let Some(old) = takeover::predecessor(env::args()) {
+        if takeover::pages_stay(env::args()).is_some() {
+            return stand_beside(&install, old);
+        }
         return take_over(&install, old);
     }
     if let Some(pid) = update::replaces(env::args()) {
@@ -79,6 +84,23 @@ fn open(install: &Path, args: impl IntoIterator<Item = String>) -> Result<Starte
         .collect();
     quiet::start(&exe, &args, 0)
         .map_err(|err| format!("Feresa's window did not start ({}): {err}", exe.display()))
+}
+
+/// The old window stays for its web pages, and puts the programs back when this fails.
+fn stand_beside(install: &Path, old: Predecessor) -> Result<(), String> {
+    let ready = ReadyEvent::of(old.pid)
+        .map_err(|err| format!("The older window does not wait for this one: {err}"))?;
+    let child = open(install, env::args().skip(1))?;
+    // SAFETY: a plain call with a pid.
+    unsafe { AllowSetForegroundWindow(child.id()) };
+    match takeover::wait_for(&ready, &child, SHOWS_BESIDE_WITHIN) {
+        Outcome::Ready => Ok(()),
+        Outcome::Exited => process::exit(1),
+        Outcome::TimedOut => {
+            child.end();
+            process::exit(1)
+        }
+    }
 }
 
 /// Stands in for the old window while that one goes and the new one comes.

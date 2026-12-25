@@ -138,10 +138,10 @@ export default async function check(says) {
       }, home);
       // Its native module is the same file as that of the program that runs, as when only TypeScript changed.
       stage(withProgram("one", "", true), true);
-      const update = page.getByRole("status").getByRole("button", { name: "Update", exact: true });
-      await update.waitFor({ timeout: 20_000 });
+      // The keys would hold back an update that goes in by itself, so it is asked for as from the tray.
+      await until("the staged build", 90_000, async () => (await call("update_status")) !== null);
       await main(() => void (keys.longest = 0));
-      await update.click();
+      await call("dev_tell", { event: "feresa://update-asked" });
       await goesTo("one");
       const { sent, longest } = await main(() => (clearInterval(keys.timer), { sent: keys.sent, longest: keys.longest }));
       await until("every key", 5_000, async () => (await inPage(main, home, "keys.value")) === sent).catch(async () => fail(`${sent} was typed and ${await inPage(main, home, "keys.value")} came`));

@@ -43,7 +43,7 @@ export function createBrowsing(
   const [forgotten, setForgotten] = createSignal({});
   const [answered, setAnswered] = createSignal({});
   const askGone = (id: number) => setAsks((all) => all.filter((ask) => ask.id !== id));
-  onCleanup(shell.onAsk((ask) => setAsks((all) => [...all, ask])));
+  onCleanup(shell.onAsk((ask) => setAsks((all) => [...all.filter(({ id }) => id !== ask.id), ask])));
   onCleanup(shell.onAskGone(askGone));
   onCleanup(shell.onNotice(tell));
   const [copied, setCopied] = createSignal<Copied | undefined>(carry("copied cookies", (): Copied | undefined => copied()));

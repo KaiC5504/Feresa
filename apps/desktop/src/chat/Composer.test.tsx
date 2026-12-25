@@ -4,6 +4,7 @@ import { ConnectionContext, RpcFailure } from "../client/connection";
 import { createFakeConnection } from "../client/fake";
 import { CHAT_THREAD_ID, chatFixtures, chatMeta } from "../dev/chatFixtures";
 import type { ThreadMeta } from "../protocol/ThreadMeta";
+import { keepNow } from "../shell/carry";
 import { ChatView } from "./ChatView";
 import { forgetHeldImages, keepFiles } from "./draftImages";
 import { chatDraftKey } from "./drafts";
@@ -69,6 +70,16 @@ describe("composer", () => {
     await settle();
     expect(sends(view)).toEqual([{ thread_id: "chat-thread", text: "First line\nsecond", images: [], mentions: [] }]);
     expect(box.value).toBe("");
+  });
+
+  it("a_window_that_takes_over_finds_the_very_last_letter_typed", async () => {
+    const view = renderChat();
+    await settle();
+    type(view.getByRole("textbox", { name: "Message" }) as HTMLTextAreaElement, "Half a sent");
+    const drafts = () => Object.values({ ...localStorage });
+    expect(drafts()).not.toContain("Half a sent");
+    await keepNow();
+    expect(drafts()).toContain("Half a sent");
   });
 
   it("a_chat_with_background_agents_working_keeps_send", async () => {

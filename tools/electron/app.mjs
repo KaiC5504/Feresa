@@ -2,11 +2,11 @@
 // fake claude. It only ever stops processes it started, by pid.
 
 import { spawn, spawnSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
-import { chromium, Core, freePort, processesNaming, ps, repo, sleep, until } from "../e2e-lib.mjs";
+import { chromium, Core, freePort, portOfWindow, processesNaming, ps, repo, sleep, until } from "../e2e-lib.mjs";
 import { packWindow } from "./pack.mjs";
 
 const desktop = join(repo, "apps", "desktop");
@@ -202,18 +202,17 @@ export class App {
   }
 }
 
-/** The page of a window that began after `since`. Chromium writes the port it took into its folder. */
+/** The page of a window that began after `since`. */
 export async function electronPage({ dataDir }, since) {
-  const file = join(dataDir, "electron", "DevToolsActivePort");
-  const portOf = () => Number(readFileSync(file, "utf8").split("\n")[0]);
+  let port;
   const browser = await until("the new window's port", 60_000, () => {
-    if (statSync(file).mtimeMs < since) return undefined;
-    return chromium.connectOverCDP(`http://127.0.0.1:${portOf()}`);
+    port = portOfWindow(dataDir, since);
+    return port === undefined ? undefined : chromium.connectOverCDP(`http://127.0.0.1:${port}`);
   });
   const page = await until("the new window's page", 30_000, async () =>
     browser.contexts().flatMap((context) => context.pages()).find((one) => one.url() === "feresa://app/"),
   );
-  return { browser, page, port: portOf() };
+  return { browser, page, port };
 }
 
 /** Runs `work` with an app in a scratch folder, which is gone afterwards. */

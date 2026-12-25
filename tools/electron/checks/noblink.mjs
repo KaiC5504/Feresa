@@ -3,7 +3,7 @@
 
 import { appendFileSync, copyFileSync, cpSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { cleanUp, clickUpdate, CORE, coreFile, DESKTOP, HELPER, helperFile, processes, ps, scratchLayout, sleep, stamp, start, until } from "../../e2e-lib.mjs";
+import { cleanUp, CORE, coreFile, DESKTOP, HELPER, helperFile, holdUpdate, letUpdateIn, processes, ps, scratchLayout, sleep, stamp, start, until } from "../../e2e-lib.mjs";
 import { electronPage, fail, launcher, packed, release, target } from "../app.mjs";
 import { strangers } from "../frames.mjs";
 import { onScreen } from "../onscreen.mjs";
@@ -47,6 +47,7 @@ export default async function noblink(says) {
       start(layout, { FERESA_CLAUDE_EXE: join(release, "feresa-fake-claude.exe"), FERESA_LINK_LOOPBACK: "1", FERESA_PHONE_NET: "off", FERESA_TAKE_PLACE: "1", ...(scale ? { FERESA_SCALE: String(scale) } : {}) });
       const { browser, page } = await electronPage(layout, 0);
       await page.getByText("Add a project to start").first().waitFor({ timeout: 30_000 });
+      await holdUpdate(page);
       const { pid } = helperFile(layout);
       for (const one of [pid, coreFile(layout).pid]) started.add(one);
       move(processes(DESKTOP).filter(({ path }) => path.toLowerCase().startsWith(join(dataDir, "window").toLowerCase())).sort((a, b) => a.created - b.created)[0].pid, maximized);
@@ -59,12 +60,13 @@ export default async function noblink(says) {
         join(updateDir, "manifest.json"),
         JSON.stringify({ app_version, protocol_version: Number(protocol), schema_version: Number(schema), built_ms: Date.now(), ...stamps, helper_protocol: [Number(least), Number(most)], window: "after" }),
       );
-      await page.getByRole("status").getByRole("button", { name: "Update", exact: true }).waitFor({ timeout: 90_000 });
-      const end = await onScreen(scratch, TOP - 100);
-      await sleep(300);
-      const clicked = await clickUpdate(page);
+      let end;
+      const began = await letUpdateIn(page, async () => {
+        end = await onScreen(scratch, TOP - 100);
+        await sleep(300);
+      });
       await browser.close().catch(() => {});
-      const next = await electronPage(layout, clicked);
+      const next = await electronPage(layout, began);
       await next.page.getByText("Add a project to start").first().waitFor({ timeout: 30_000 });
       await sleep(3_000);
       const frames = await end();
