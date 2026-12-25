@@ -2513,16 +2513,17 @@ fn instance_of(dir: &Path) -> InstanceFile {
 async fn serve_helper(dir: &Path) -> tokio::task::JoinHandle<()> {
     use feresa_helper::server::{RestartRule, ServerConfig, Trust, serve};
     let cfg = ServerConfig {
-        data_dir: dir.to_path_buf(),
-        core_exe: dir.join("no core here").join("feresa-core.exe"),
         dev: true,
-        trust: Trust::ThisProcess,
-        limits: feresa_helper::engine::Limits::default(),
         restart: RestartRule {
             max: 0,
             ..RestartRule::default()
         },
         no_core_exit: Duration::from_secs(600),
+        ..ServerConfig::new(
+            dir.to_path_buf(),
+            dir.join("no core here").join("feresa-core.exe"),
+            Trust::ThisProcess,
+        )
     };
     let server = tokio::spawn(async move {
         serve(cfg).await.unwrap();

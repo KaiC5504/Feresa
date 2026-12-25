@@ -4,17 +4,18 @@
 //! `--late <ms>` writes `helper.json` that long after its pipe is there;
 //! `--squat` makes it a stranger that holds the pipe's name, reports how many bytes its
 //! one client sent it, and exits. `--serve <core>` runs the real helper's server for that one core
-//! program; `--wait` does nothing for a while, as a child for it.
+//! program; `--wait` does nothing for a while, as a child for it, and `--echo` says back each line
+//! it reads until one says `end`. Beside a file `serve-for`, which holds that program and the newest
+//! protocol version to speak, it is the real helper however it is started.
 
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use feresa_agents::host::helper_build;
-use feresa_helper::engine::Limits;
 use feresa_helper::server::{self, RestartRule, ServerConfig, Trust};
 use feresa_helper_protocol::{
-    FromHelper, HELPER_LOCK, HelperFile, PROTOCOL, ToHelper, Welcome, codes, pipe_name,
+    FromHelper, HELPER_LOCK, HelperFile, PROTOCOL, Slot, ToHelper, Welcome, codes, pipe_name,
     read_frame_async, write_frame_async,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -32,12 +33,23 @@ async fn main() {
         let at = args.iter().position(|arg| arg == flag)?;
         args.get(at + 1).cloned()
     };
+    if args.iter().any(|arg| arg == "--echo") {
+        return echo();
+    }
     let dir = PathBuf::from(value("--data-dir").expect("--data-dir <dir>"));
     if args.iter().any(|arg| arg == "--wait") {
         return tokio::time::sleep(IDLE_EXIT).await;
     }
     if let Some(core) = value("--serve") {
-        return serve_for_real(dir, core.into()).await;
+        return serve_for_real(dir, core.into(), PROTOCOL[1], &args).await;
+    }
+    let beside = std::env::current_exe()
+        .expect("own path")
+        .with_file_name("serve-for");
+    if let Ok(told) = fs::read_to_string(beside) {
+        let (core, version) = told.split_once('\n').expect("a program and a version");
+        let version = version.trim().parse().expect("a version");
+        return serve_for_real(dir, core.into(), version, &args).await;
     }
     if args.iter().any(|arg| arg == "--squat") {
         return squat(&dir).await;
@@ -56,21 +68,40 @@ async fn main() {
     serve(&dir, &build, mute.unwrap_or(0), late).await;
 }
 
-async fn serve_for_real(data_dir: PathBuf, core_exe: PathBuf) {
-    server::serve(ServerConfig {
-        data_dir,
-        core_exe: core_exe.clone(),
+fn echo() {
+    for line in std::io::stdin().lines() {
+        let line = line.expect("a line");
+        println!("{line}");
+        if line == "end" {
+            return;
+        }
+    }
+}
+
+async fn serve_for_real(data_dir: PathBuf, core_exe: PathBuf, version: u32, args: &[String]) {
+    let has = |flag: &str| args.iter().any(|arg| arg == flag);
+    let cfg = ServerConfig {
         dev: true,
-        trust: Trust::Exe(core_exe),
-        limits: Limits::default(),
         restart: RestartRule {
             max: 0,
             ..RestartRule::default()
         },
         no_core_exit: IDLE_EXIT,
-    })
-    .await
-    .expect("serve the data folder");
+        slot: match has("--second") {
+            true => Slot::Second,
+            false => Slot::Main,
+        },
+        protocol: [PROTOCOL[0], version],
+        successor: std::env::current_exe()
+            .expect("own path")
+            .with_file_name("feresa-helper.exe"),
+        ..ServerConfig::new(data_dir, core_exe.clone(), Trust::Exe(core_exe))
+    };
+    let served = match has("--successor") {
+        true => server::succeed(cfg).await,
+        false => server::serve(cfg).await,
+    };
+    served.expect("serve the data folder");
 }
 
 async fn serve(dir: &Path, build: &str, mut mute: u32, late: Duration) {

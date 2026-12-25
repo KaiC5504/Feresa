@@ -8,23 +8,30 @@
 mod child;
 mod console;
 mod job;
+mod pass;
 pub(crate) mod spawn;
 
 use std::collections::{BTreeMap, VecDeque};
 use std::error::Error;
 use std::fmt;
+use std::fs::File;
+use std::io::Write as _;
+use std::os::windows::io::{AsRawHandle, OwnedHandle};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use feresa_helper_protocol::{
-    ALL_UNSAVED, CHILD_UNSAVED, ChildInfo, MAX_OUT, MAX_SPAWN_TAG, Mode, Record, RecordBody,
+    ALL_UNSAVED, CHILD_UNSAVED, ChildInfo, MAX_OUT, MAX_SPAWN_TAG, Mode, Pass, Record, RecordBody,
     STDERR_TAIL, STDIN_QUEUE, Spawn, WINDOW, codes,
 };
 use tokio::sync::Notify;
+use windows_sys::Win32::Foundation::WAIT_TIMEOUT;
+use windows_sys::Win32::System::Threading::WaitForSingleObject;
 
 use self::console::Pty;
 use self::job::Job;
 
+pub use self::pass::{StoodBy, Successor, Taken, take_from_predecessor};
 pub use self::spawn::start_alone;
 
 /// What a record weighs against the limits on top of its bytes, so empty ones count too.
@@ -135,6 +142,16 @@ struct State {
     cursor: u64,
     /// Shutting down: no new child, and output is read whatever the limits.
     ending: bool,
+    /// Another helper holds the children: no thread here touches one.
+    parked: bool,
+    /// The way to the helper before or after this one while both hold the children.
+    peer: Option<File>,
+    /// The process of the helper before this one, while that one stands by.
+    before: Option<OwnedHandle>,
+    /// In a helper standing by: children the other one started, with no threads here yet.
+    adopted: Vec<u64>,
+    /// Another helper keeps the children, so dropping the engine ends none.
+    given_away: bool,
 }
 
 struct ChildState {
@@ -142,8 +159,8 @@ struct ChildState {
     pid: u32,
     tag: String,
     size: Option<[u16; 2]>,
-    pty: Option<Arc<Pty>>,
-    job: Job,
+    /// None once it has exited.
+    handles: Option<Handles>,
     last_seq: u64,
     out_offset: u64,
     /// Every record not yet saved, with its weight, in seq order.
@@ -155,14 +172,37 @@ struct ChildState {
     in_flight: VecDeque<(u64, usize)>,
     in_flight_bytes: usize,
     stdin: VecDeque<Vec<u8>>,
+    /// How much of the first in `stdin` has been written.
+    stdin_at: usize,
     stdin_queued: usize,
     close_stdin: bool,
+    stdin_done: bool,
+    /// A write to stdin is under way here, or in the helper before this one.
+    writing: bool,
+    held_back: bool,
+    /// The threads that read stdout and stderr, and whether each is at it.
+    readers: [child::Reader; 2],
+    /// In a helper standing by: output the other one has recorded but perhaps not yet taken off
+    /// the pipe.
+    recorded: Option<Vec<u8>>,
     stdout_done: bool,
     stderr_done: bool,
     stderr: child::Tail,
     /// The root exited and the job was ended; the writer stops once its queue is empty.
     tree_ended: bool,
     exited: bool,
+}
+
+/// The helper's ends of a running child. Threads that use one hold a copy, so that a helper
+/// standing by can let go of it.
+struct Handles {
+    stdin: Option<Arc<File>>,
+    stdout: Arc<File>,
+    stderr: Option<Arc<File>>,
+    process: Arc<OwnedHandle>,
+    // After the pipes: a console closed while nobody reads its output may wait forever.
+    pty: Option<Arc<Pty>>,
+    job: Job,
 }
 
 impl Engine {
@@ -202,44 +242,46 @@ impl Engine {
         state.last_child += 1;
         let id = state.last_child;
         let attached = state.outlet.is_some();
-        let console = matches!(spawn.mode, Mode::Console { .. });
-        state.children.insert(
-            id,
-            ChildState {
-                key: spawn.key,
+        let (stdin, stdout, stderr) = match started.io {
+            spawn::Io::Piped {
+                stdin,
+                stdout,
+                stderr,
+            } => (stdin, stdout, Some(Arc::new(stderr))),
+            spawn::Io::Console { input, output } => (input, output, None),
+        };
+        let size = match spawn.mode {
+            Mode::Console { cols, rows } => Some([cols, rows]),
+            Mode::Piped => None,
+        };
+        let child = ChildState {
+            attached,
+            size,
+            stderr_done: stderr.is_none(),
+            stdin_queued: spawn.input.len(),
+            stdin: VecDeque::from_iter((!spawn.input.is_empty()).then_some(spawn.input)),
+            ..ChildState::new(
+                spawn.key,
                 pid,
-                tag: spawn.tag,
-                size: match spawn.mode {
-                    Mode::Console { cols, rows } => Some([cols, rows]),
-                    Mode::Piped => None,
-                },
-                pty: started.pty.clone(),
-                job: started.job,
-                last_seq: 0,
-                out_offset: 0,
-                kept: VecDeque::new(),
-                unsaved: 0,
-                attached,
-                next_send: 1,
-                in_flight: VecDeque::new(),
-                in_flight_bytes: 0,
-                stdin_queued: spawn.input.len(),
-                stdin: VecDeque::from_iter((!spawn.input.is_empty()).then_some(spawn.input)),
-                close_stdin: false,
-                stdout_done: false,
-                stderr_done: console,
-                stderr: child::Tail::default(),
-                tree_ended: false,
-                exited: false,
-            },
-        );
+                spawn.tag,
+                Some(Handles {
+                    stdin: Some(Arc::new(stdin)),
+                    stdout: Arc::new(stdout),
+                    stderr,
+                    process: Arc::new(started.process),
+                    pty: started.pty,
+                    job: started.job,
+                }),
+            )
+        };
+        state.children.insert(id, child);
+        state.pass_new(id);
         drop(state);
-        if let Err(err) = child::run(&self.inner, id, started.process, started.io, started.pty) {
-            let mut state = self.inner.lock();
-            if let Some(child) = state.remove(id) {
-                child.job.terminate();
+        if let Err(err) = child::run(&self.inner, id) {
+            let removed = self.inner.lock().remove(id);
+            if let Some(child) = removed {
+                child.terminate();
             }
-            drop(state);
             self.inner.changed.notify_all();
             return Err(SpawnError {
                 message: format!("cannot watch the child: {err}"),
@@ -288,7 +330,10 @@ impl Engine {
 
     /// Closes stdin once every queued write has gone; a StdinClosed record follows.
     pub fn close_stdin(&self, child: u64) -> Result<(), EngineError> {
-        self.inner.lock().child(child)?.close_stdin = true;
+        let mut state = self.inner.lock();
+        state.child(child)?.close_stdin = true;
+        state.tell(|| Pass::CloseStdin(child));
+        drop(state);
         self.inner.changed.notify_all();
         Ok(())
     }
@@ -301,7 +346,9 @@ impl Engine {
             if entry.size.is_some() {
                 entry.size = Some([cols, rows]);
             }
-            entry.pty.clone()
+            let pty = entry.handles.as_ref().and_then(|it| it.pty.clone());
+            state.tell(|| Pass::Size(child, [cols, rows]));
+            pty
         };
         if let Some(pty) = pty {
             pty.resize(cols, rows);
@@ -311,7 +358,7 @@ impl Engine {
 
     /// Ends the child's whole tree; its Exit record follows.
     pub fn kill(&self, child: u64) -> Result<(), EngineError> {
-        self.inner.lock().child(child)?.job.terminate();
+        self.inner.lock().child(child)?.terminate();
         Ok(())
     }
 
@@ -332,20 +379,9 @@ impl Engine {
     /// Forgets the child's records up to `seq`; once its Exit is saved, the child is gone.
     pub fn saved(&self, child: u64, seq: u64) -> Result<(), EngineError> {
         let mut state = self.inner.lock();
-        let entry = state.child(child)?;
-        let mut freed = 0;
-        while let Some((record, weight)) = entry.kept.front()
-            && record.seq <= seq
-        {
-            freed += weight;
-            entry.kept.pop_front();
-        }
-        entry.unsaved -= freed;
-        let forget = entry.exited && entry.kept.is_empty();
-        state.unsaved -= freed;
-        if forget {
-            state.remove(child);
-        }
+        state.child(child)?;
+        state.forget(child, seq);
+        state.tell(|| Pass::Saved(child, seq));
         drop(state);
         self.inner.changed.notify_all();
         Ok(())
@@ -393,13 +429,16 @@ impl Engine {
     /// Ends every tree and waits until each has reported its exit, at most `per_tree` each.
     /// No child starts after it.
     pub async fn shutdown(&self, per_tree: Duration) {
-        let ids: Vec<u64> = {
+        let (ids, processes): (Vec<u64>, Vec<OwnedHandle>) = {
             let mut state = self.inner.lock();
             state.ending = true;
+            state.leave_peer();
+            let handles = state.children.values().filter_map(|it| it.handles.as_ref());
+            let processes = handles.flat_map(|it| it.job.processes()).collect();
             for child in state.children.values() {
-                child.job.terminate();
+                child.terminate();
             }
-            state.children.keys().copied().collect()
+            (state.children.keys().copied().collect(), processes)
         };
         self.inner.changed.notify_all();
         for id in ids {
@@ -407,6 +446,14 @@ impl Engine {
             while !self.exited(id) && Instant::now() < deadline {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
+        }
+        let deadline = Instant::now() + per_tree;
+        // SAFETY: every handle is open for as long as `processes` lives.
+        let ended = |it: &OwnedHandle| unsafe {
+            WaitForSingleObject(it.as_raw_handle(), 0) != WAIT_TIMEOUT
+        };
+        while !processes.iter().all(ended) && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(1)).await;
         }
     }
 
@@ -419,12 +466,16 @@ impl Engine {
 impl Drop for Engine {
     fn drop(&mut self) {
         let mut state = self.inner.lock();
+        if state.given_away || state.parked {
+            return;
+        }
         state.ending = true;
+        state.leave_peer();
         if let Some((_, outlet)) = state.outlet.take() {
             outlet.notify_one();
         }
         for child in state.children.values() {
-            child.job.terminate();
+            child.terminate();
         }
         drop(state);
         self.inner.changed.notify_all();
@@ -544,25 +595,79 @@ impl State {
         if child.exited {
             return;
         }
+        let record = Record {
+            seq: child.last_seq + 1,
+            at_ms: now_ms(),
+            body,
+        };
+        if self.peer.is_some() {
+            let pass = Pass::Record(id, record.clone());
+            self.tell(|| pass);
+        }
+        self.keep(id, record);
+        if self.children.get(&id).is_some_and(|child| child.attached) {
+            self.wake_outlet();
+        }
+    }
+
+    /// Adds the record as it is.
+    fn keep(&mut self, id: u64, record: Record) {
+        let Some(child) = self.children.get_mut(&id) else {
+            return;
+        };
         let weight = RECORD_OVERHEAD
-            + match &body {
+            + match &record.body {
                 RecordBody::Out { bytes, .. } => bytes.len(),
                 RecordBody::In { tag, bytes, .. } => tag.len() + bytes.len(),
                 RecordBody::StdinClosed => 0,
                 RecordBody::Exit { stderr_tail, .. } => stderr_tail.len(),
             };
-        child.exited = matches!(body, RecordBody::Exit { .. });
-        child.last_seq += 1;
-        let record = Record {
-            seq: child.last_seq,
-            at_ms: now_ms(),
-            body,
-        };
+        child.exited = matches!(record.body, RecordBody::Exit { .. });
+        child.last_seq = record.seq;
         child.kept.push_back((record, weight));
         child.unsaved += weight;
         self.unsaved += weight;
-        if child.attached {
-            self.wake_outlet();
+    }
+
+    /// Forgets the child's records up to `seq`, and the child itself once its Exit is one.
+    fn forget(&mut self, id: u64, seq: u64) {
+        let Some(child) = self.children.get_mut(&id) else {
+            return;
+        };
+        let mut freed = 0;
+        while let Some((record, weight)) = child.kept.front()
+            && record.seq <= seq
+        {
+            freed += weight;
+            child.kept.pop_front();
+        }
+        child.unsaved -= freed;
+        let forget = child.exited && child.kept.is_empty();
+        self.unsaved -= freed;
+        if forget {
+            self.remove(id);
+        }
+    }
+
+    /// Says it to the helper that also holds the children, if there is one. Under the lock, so it
+    /// hears of every change in the order they were made.
+    fn tell(&mut self, pass: impl FnOnce() -> Pass) {
+        let Some(peer) = &mut self.peer else {
+            return;
+        };
+        let sent = pass()
+            .to_frame()
+            .encode()
+            .and_then(|bytes| peer.write_all(&bytes));
+        if sent.is_err() {
+            self.peer = None;
+        }
+    }
+
+    fn leave_peer(&mut self) {
+        if !self.parked {
+            self.tell(|| Pass::Leave);
+            self.peer = None;
         }
     }
 
@@ -574,6 +679,56 @@ impl State {
 }
 
 impl ChildState {
+    fn new(key: String, pid: u32, tag: String, handles: Option<Handles>) -> ChildState {
+        ChildState {
+            key,
+            pid,
+            tag,
+            size: None,
+            handles,
+            last_seq: 0,
+            out_offset: 0,
+            kept: VecDeque::new(),
+            unsaved: 0,
+            attached: false,
+            next_send: 1,
+            in_flight: VecDeque::new(),
+            in_flight_bytes: 0,
+            stdin: VecDeque::new(),
+            stdin_at: 0,
+            stdin_queued: 0,
+            close_stdin: false,
+            stdin_done: false,
+            writing: false,
+            held_back: false,
+            readers: Default::default(),
+            recorded: None,
+            stdout_done: false,
+            stderr_done: false,
+            stderr: child::Tail::default(),
+            tree_ended: false,
+            exited: false,
+        }
+    }
+
+    fn terminate(&self) {
+        if let Some(handles) = &self.handles {
+            handles.job.terminate();
+        }
+    }
+
+    /// `n` more bytes of the queue have been written. A write counts as queued until all of it is.
+    fn wrote(&mut self, n: usize) {
+        self.stdin_at += n;
+        while let Some(first) = self.stdin.front()
+            && self.stdin_at >= first.len()
+        {
+            self.stdin_at -= first.len();
+            self.stdin_queued -= first.len();
+            self.stdin.pop_front();
+        }
+    }
+
     fn first_kept(&self) -> u64 {
         self.kept
             .front()

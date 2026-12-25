@@ -23,6 +23,44 @@ pub fn pipe_name(data_dir: &Path) -> String {
     name
 }
 
+/// A data folder's helpers: the main one, and the second one that runs beside a helper that could
+/// not hand its children over, until that one has none left.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Slot {
+    Main,
+    Second,
+}
+
+impl Slot {
+    pub fn other(self) -> Slot {
+        match self {
+            Slot::Main => Slot::Second,
+            Slot::Second => Slot::Main,
+        }
+    }
+
+    pub fn file(self) -> &'static str {
+        match self {
+            Slot::Main => HELPER_FILE,
+            Slot::Second => "helper-2.json",
+        }
+    }
+
+    pub fn lock(self) -> &'static str {
+        match self {
+            Slot::Main => HELPER_LOCK,
+            Slot::Second => "helper-2.lock",
+        }
+    }
+
+    pub fn pipe(self, data_dir: &Path) -> String {
+        match self {
+            Slot::Main => pipe_name(data_dir),
+            Slot::Second => format!("{}-2", pipe_name(data_dir)),
+        }
+    }
+}
+
 /// Whether a program file named `running` is `exe` or a copy an update set aside while it ran:
 /// `<stem>.old.exe`, or either name with `.<pid>-<n>.failed` after it.
 pub fn is_program(running: &str, exe: &str) -> bool {
@@ -57,20 +95,32 @@ pub struct HelperFile {
 impl HelperFile {
     /// `NotFound` with no helper file, `InvalidData` for one that does not parse.
     pub fn read(data_dir: &Path) -> io::Result<HelperFile> {
-        let bytes = fs::read(data_dir.join(HELPER_FILE))?;
+        HelperFile::read_in(data_dir, Slot::Main)
+    }
+
+    pub fn read_in(data_dir: &Path, slot: Slot) -> io::Result<HelperFile> {
+        let bytes = fs::read(data_dir.join(slot.file()))?;
         serde_json::from_slice(&bytes)
             .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))
     }
 
-    /// Writes a temp file and renames it into place, so a reader never sees half a file.
     pub fn write(&self, data_dir: &Path) -> io::Result<()> {
-        let temp = data_dir.join(format!("{HELPER_FILE}.tmp"));
+        self.write_in(data_dir, Slot::Main)
+    }
+
+    /// Writes a temp file and renames it into place, so a reader never sees half a file.
+    pub fn write_in(&self, data_dir: &Path, slot: Slot) -> io::Result<()> {
+        let temp = data_dir.join(format!("{}.tmp", slot.file()));
         fs::write(&temp, serde_json::to_vec_pretty(self)?)?;
-        fs::rename(&temp, data_dir.join(HELPER_FILE))
+        fs::rename(&temp, data_dir.join(slot.file()))
     }
 
     pub fn remove(data_dir: &Path) -> io::Result<()> {
-        match fs::remove_file(data_dir.join(HELPER_FILE)) {
+        HelperFile::remove_in(data_dir, Slot::Main)
+    }
+
+    pub fn remove_in(data_dir: &Path, slot: Slot) -> io::Result<()> {
+        match fs::remove_file(data_dir.join(slot.file())) {
             Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
             other => other,
         }

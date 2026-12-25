@@ -1,6 +1,9 @@
 //! `HelperHost`: the core's end of `feresa-helper`'s pipe. It finds the helper through
 //! `helper.json` or starts one, greets it, and then runs one writer task that sends everything
 //! in order and one reader task that hands each record to its child.
+//!
+//! A running helper of another build is asked to hand its children to the installed one. One that
+//! cannot keeps them until they end, beside a second helper that gets every new child.
 
 use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
@@ -12,12 +15,12 @@ use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
 use feresa_helper_protocol::{
-    ChildInfo, Frame, FromHelper, HELPER_LOCK, Hello, HelperFile, MAGIC, MAX_SPAWN, MAX_SPAWN_TAG,
-    PROTOCOL, TapeWriter, ToHelper, Welcome, codes, is_program, pipe_name, read_frame_async,
+    ChildInfo, Frame, FromHelper, Hello, HelperFile, MAGIC, MAX_SPAWN, MAX_SPAWN_TAG, PROTOCOL,
+    SPARE_SECS, Slot, TapeWriter, ToHelper, Welcome, codes, is_program, kind, read_frame_async,
     write_frame_async,
 };
 use sha2::{Digest, Sha256};
@@ -40,6 +43,8 @@ use super::{
 };
 use crate::alone::spawn_alone_std;
 
+/// How often a helper that is about to have its name is looked for: chats stand still meanwhile.
+const NAMED_LOOK: Duration = Duration::from_millis(5);
 const POLL: Duration = Duration::from_millis(25);
 /// How long a busy pipe, or one served by the wrong process, is tried again.
 const CONNECT_WAIT: Duration = Duration::from_secs(2);
@@ -53,6 +58,12 @@ const SHUTDOWN_SLACK: Duration = Duration::from_secs(5);
 const END_WAIT: Duration = Duration::from_secs(5);
 /// How long Detach waits for the writes before it, should the helper stop reading.
 const LEAVE_WAIT: Duration = Duration::from_secs(10);
+/// How long a hand-over may take: the helper gives up on the new one well before.
+const HAND_OVER_WAIT: Duration = Duration::from_secs(40);
+/// How long a helper that let go of its pipe's name, or went back to it, has to be there again.
+const NAMED_AGAIN: Duration = Duration::from_secs(15);
+/// The first version in which a helper can hand its children over.
+const HANDS_OVER: u32 = 2;
 const READ_BUFFER: usize = 64 << 10;
 
 #[derive(Debug, Clone)]
@@ -73,6 +84,8 @@ pub struct HelperHost {
     build: Option<String>,
     first_children: Vec<ChildInfo>,
     conn: Mutex<Arc<Conn>>,
+    /// An older helper that keeps the children it could not hand over until they end.
+    retiring: Mutex<Option<Arc<Conn>>>,
     reconnecting: tokio::sync::Mutex<()>,
     left: AtomicBool,
 }
@@ -85,19 +98,163 @@ pub struct TakenOver {
     pub ended_one: bool,
 }
 
-/// Finds the data folder's helper, or starts `helper_exe`, and greets it. An idle helper of
-/// another build than `helper_exe` is shut down and the new file started in its place.
+/// Finds the data folder's helper, or starts `helper_exe`, and greets it. A helper of another
+/// build than `helper_exe` hands its children to the new file, or, when it cannot, keeps them
+/// beside it; an idle one is shut down for it.
 pub async fn connect_or_start(opts: HelperOptions) -> io::Result<Arc<HelperHost>> {
+    connect(opts).await.map_err(|(_, err)| err)
+}
+
+async fn connect(opts: HelperOptions) -> Result<Arc<HelperHost>, (Slot, io::Error)> {
     let build = helper_build(&opts.helper_exe).ok();
-    let conn = establish(&opts, build.as_deref()).await?;
-    Ok(Arc::new(HelperHost {
-        first_children: conn.welcome.children.clone(),
+    let (conn, retiring) = newest(&opts, build.as_deref()).await?;
+    let mut first_children = Vec::new();
+    for conn in retiring.iter().chain([&conn]) {
+        first_children.extend(conn.children.iter().cloned());
+    }
+    let host = Arc::new(HelperHost {
+        first_children,
         opts,
         build,
         conn: Mutex::new(conn),
+        retiring: Mutex::new(retiring.clone()),
         reconnecting: tokio::sync::Mutex::new(()),
         left: AtomicBool::new(false),
-    }))
+    });
+    if let Some(retiring) = retiring {
+        tokio::spawn(retire(Arc::downgrade(&host), retiring));
+    }
+    Ok(host)
+}
+
+/// The helper new children go to, and an older one that still has some of its own.
+async fn newest(
+    opts: &HelperOptions,
+    build: Option<&str>,
+) -> Result<(Arc<Conn>, Option<Arc<Conn>>), (Slot, io::Error)> {
+    let main = reach(opts, Slot::Main).await?;
+    let second = reach(opts, Slot::Second).await?;
+    let (conn, older) = match (main, second) {
+        (None, None) => {
+            let started = establish(opts, build, Slot::Main).await;
+            return started
+                .map(|it| (it, None))
+                .map_err(|err| (Slot::Main, err));
+        }
+        (Some(main), None) => (main, None),
+        // The second is always the later one.
+        (Some(main), Some(second)) if !main.children.is_empty() => (second, Some(main)),
+        (main, Some(second)) => {
+            if let Some(main) = main {
+                main.shutdown().await;
+            }
+            second.take_main_name();
+            second.leave(Some(ToHelper::Detach)).await;
+            (reach_again(opts, Slot::Main).await?, None)
+        }
+    };
+    let slot = conn.slot();
+    if !conn.outdated(build) {
+        return Ok((conn, older));
+    }
+    if conn.children.is_empty() {
+        tracing::info!(
+            pid = conn.pid(),
+            "replacing an idle helper of another build"
+        );
+        conn.shutdown().await;
+        return match (establish(opts, None, slot).await, older) {
+            (Ok(new), older) => Ok((new, older)),
+            (Err(err), Some(older)) => {
+                tracing::error!("the new helper cannot be started, so the old one goes on: {err}");
+                Ok((older, None))
+            }
+            (Err(err), None) => Err((slot, err)),
+        };
+    }
+    let conn = if conn.version >= HANDS_OVER {
+        let old = conn.pid();
+        let why = conn.hand_over().await;
+        let conn = reach_again(opts, slot).await?;
+        if conn.pid() != old {
+            tracing::info!(old, new = conn.pid(), "the helper handed its children over");
+            conn.shelter();
+            return Ok((conn, older));
+        }
+        tracing::warn!(
+            why = why.as_deref(),
+            "the helper could not hand its children over"
+        );
+        conn
+    } else {
+        conn
+    };
+    if older.is_some() {
+        return Ok((conn, older));
+    }
+    match establish(opts, None, slot.other()).await {
+        Ok(new) => {
+            tracing::info!(
+                old = conn.pid(),
+                new = new.pid(),
+                "an older helper keeps its children until they end"
+            );
+            Ok((new, Some(conn)))
+        }
+        Err(err) => {
+            tracing::error!("the new helper cannot be started, so the old one goes on: {err}");
+            Ok((conn, None))
+        }
+    }
+}
+
+/// The slot's helper greeted, or None when none runs there.
+async fn reach(opts: &HelperOptions, slot: Slot) -> Result<Option<Arc<Conn>>, (Slot, io::Error)> {
+    let found = async {
+        match find(opts, slot).await? {
+            Some(link) => greet(opts, link, slot).await.map(Some),
+            None => Ok(None),
+        }
+    };
+    found.await.map_err(|err| (slot, err))
+}
+
+/// `reach` for a helper that has just taken the slot's name, or is about to.
+async fn reach_again(opts: &HelperOptions, slot: Slot) -> Result<Arc<Conn>, (Slot, io::Error)> {
+    let deadline = Instant::now() + NAMED_AGAIN;
+    loop {
+        match reach(opts, slot).await {
+            Ok(Some(conn)) => return Ok(conn),
+            Err(err) if Instant::now() >= deadline => return Err(err),
+            Ok(None) if Instant::now() >= deadline => {
+                let gone = io::Error::new(io::ErrorKind::TimedOut, "Feresa's helper is gone");
+                return Err((slot, gone));
+            }
+            _ => tokio::time::sleep(NAMED_LOOK).await,
+        }
+    }
+}
+
+/// Ends an older helper once its last child is gone, and gives the one beside it the main name.
+async fn retire(host: Weak<HelperHost>, old: Arc<Conn>) {
+    old.emptied().await;
+    let alive = old.shared.state().alive;
+    let Some(host) = host.upgrade() else {
+        return;
+    };
+    if host.left.load(Ordering::SeqCst) {
+        return;
+    }
+    if alive {
+        tracing::info!(pid = old.pid(), "an older helper has no child left");
+        old.shutdown().await;
+    } else if helper_runs(&host.opts.data_dir, old.slot()).unwrap_or(true) {
+        return;
+    }
+    *lock(&host.retiring) = None;
+    if old.slot() == Slot::Main {
+        host.current().take_main_name();
+    }
 }
 
 /// `connect_or_start`, but a helper that runs and cannot be reached is ended, its children with
@@ -106,47 +263,52 @@ pub async fn connect_or_start(opts: HelperOptions) -> io::Result<Arc<HelperHost>
 pub async fn take_over(opts: HelperOptions) -> io::Result<TakenOver> {
     let mut tried_again = false;
     let mut ended_one = false;
+    let mut gave_up = false;
     loop {
-        let err = match connect_or_start(opts.clone()).await {
+        let (slot, err) = match connect(opts.clone()).await {
             Ok(host) => {
                 return Ok(TakenOver {
                     host: Some(host),
                     ended_one,
                 });
             }
-            Err(err) => err,
+            Err(failed) => failed,
         };
-        tracing::error!("cannot reach the helper: {err}");
+        tracing::error!(?slot, "cannot reach the helper: {err}");
         let refused = matches!(
             err.kind(),
             io::ErrorKind::PermissionDenied | io::ErrorKind::Unsupported
         );
         // On an overloaded PC a healthy helper can answer late, or still be about to write its
         // file. One whose file is damaged never can: the file holds the token.
-        let damaged = HelperFile::read(&opts.data_dir)
+        let damaged = HelperFile::read_in(&opts.data_dir, slot)
             .is_err_and(|err| err.kind() == io::ErrorKind::InvalidData);
-        if !refused && !damaged && !tried_again && helper_runs(&opts.data_dir)? {
+        if !refused && !damaged && !tried_again && helper_runs(&opts.data_dir, slot)? {
             tried_again = true;
             continue;
         }
-        let gave_up = ended_one;
-        let ended = end_unreachable(&opts).await?;
+        let ended = end_unreachable(&opts, slot).await?;
         ended_one |= ended;
         if gave_up || !ended {
+            // Nothing may be resumed beside a helper that still runs, whichever failed.
+            for slot in [Slot::Main, Slot::Second] {
+                ended_one |= end_unreachable(&opts, slot).await?;
+            }
             return Ok(TakenOver {
                 host: None,
                 ended_one,
             });
         }
+        gave_up = slot == Slot::Main;
     }
 }
 
-/// Ends the data folder's helper without its pipe. False when none runs.
-async fn end_unreachable(opts: &HelperOptions) -> io::Result<bool> {
-    if !helper_runs(&opts.data_dir)? {
+/// Ends the slot's helper without its pipe. False when none runs.
+async fn end_unreachable(opts: &HelperOptions, slot: Slot) -> io::Result<bool> {
+    if !helper_runs(&opts.data_dir, slot)? {
         return Ok(false);
     }
-    let failed = match end_process(opts) {
+    let failed = match end_process(opts, slot) {
         Ok(pid) => {
             tracing::warn!(pid, "ended a helper that could not be reached");
             None
@@ -155,7 +317,7 @@ async fn end_unreachable(opts: &HelperOptions) -> io::Result<bool> {
     };
     // Also when it could not be ended: it may have been on its way out.
     let deadline = Instant::now() + END_WAIT;
-    while helper_runs(&opts.data_dir)? {
+    while helper_runs(&opts.data_dir, slot)? {
         if Instant::now() >= deadline {
             let why = failed.map_or_else(|| "it did not end".into(), |err| err.to_string());
             return Err(io::Error::other(format!(
@@ -167,11 +329,11 @@ async fn end_unreachable(opts: &HelperOptions) -> io::Result<bool> {
     Ok(true)
 }
 
-/// A helper holds `helper.lock` for its whole life, and Windows lets go of it when it dies.
-fn helper_runs(data_dir: &Path) -> io::Result<bool> {
+/// A helper holds its slot's lock while it serves, and Windows lets go of it when it dies.
+fn helper_runs(data_dir: &Path, slot: Slot) -> io::Result<bool> {
     let lock = match OpenOptions::new()
         .write(true)
-        .open(data_dir.join(HELPER_LOCK))
+        .open(data_dir.join(slot.lock()))
     {
         Ok(lock) => lock,
         Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(false),
@@ -186,8 +348,8 @@ fn helper_runs(data_dir: &Path) -> io::Result<bool> {
 
 /// Goes by a looser name than `runs_the_helper`, since a name that one refuses is a reason to be
 /// here; a pid reused since `helper.json` was written still does not pass.
-fn end_process(opts: &HelperOptions) -> io::Result<u32> {
-    let pid = match HelperFile::read(&opts.data_dir) {
+fn end_process(opts: &HelperOptions, slot: Slot) -> io::Result<u32> {
+    let pid = match HelperFile::read_in(&opts.data_dir, slot) {
         Ok(file) => file.pid,
         // Whoever serves the pipe is asked nothing, and is checked below.
         Err(err)
@@ -196,7 +358,7 @@ fn end_process(opts: &HelperOptions) -> io::Result<u32> {
                 io::ErrorKind::NotFound | io::ErrorKind::InvalidData
             ) =>
         {
-            server_pid(&ClientOptions::new().open(pipe_name(&opts.data_dir))?)?
+            server_pid(&ClientOptions::new().open(slot.pipe(&opts.data_dir))?)?
         }
         // Held open by another program for a moment, say: no sign that the helper is lost.
         Err(err) => return Err(err),
@@ -232,11 +394,49 @@ pub fn helper_build(exe: &Path) -> io::Result<String> {
 impl HelperHost {
     /// The process id of the helper the core is talking to.
     pub fn helper_pid(&self) -> u32 {
-        self.current().welcome.pid
+        self.current().pid()
     }
 
     fn current(&self) -> Arc<Conn> {
         lock(&self.conn).clone()
+    }
+
+    /// An older helper that still has children of its own.
+    fn older(&self) -> Option<Arc<Conn>> {
+        lock(&self.retiring).clone()
+    }
+
+    /// Whether every child `older` was said to have ended has.
+    async fn older_ended(&self) -> io::Result<()> {
+        loop {
+            let Some(mut conn) = self.older() else {
+                return Ok(());
+            };
+            let orphans = {
+                let state = conn.shared.state();
+                match state.alive {
+                    true => None,
+                    false => Some(state.orphans.clone()),
+                }
+            };
+            if let Some(orphans) = orphans {
+                if orphans.is_empty() {
+                    return Ok(());
+                }
+                let Some(fresh) = reach(&self.opts, conn.slot())
+                    .await
+                    .map_err(|(_, err)| err)?
+                else {
+                    return Ok(());
+                };
+                fresh.end(&orphans);
+                *lock(&self.retiring) = Some(fresh.clone());
+                conn = fresh;
+            }
+            if conn.orphans_ended().await {
+                return Ok(());
+            }
+        }
     }
 
     /// The live connection, made again when the last one was lost.
@@ -263,7 +463,7 @@ impl HelperHost {
             }
         }
         let orphans = current.shared.state().orphans.clone();
-        let fresh = establish(&self.opts, self.build.as_deref()).await?;
+        let fresh = establish(&self.opts, self.build.as_deref(), current.slot()).await?;
         fresh.end(&orphans);
         *lock(&self.conn) = fresh.clone();
         Ok(fresh)
@@ -285,6 +485,11 @@ impl ProcessHost for HelperHost {
     fn attach(&self, key: &ChildKey, from_seq: u64) -> BoxFuture<'_, io::Result<Child>> {
         let key = key.clone();
         Box::pin(async move {
+            if let Some(older) = self.older()
+                && older.children.iter().any(|info| info.key == key.0)
+            {
+                return older.attach(key, from_seq, &self.opts.tapes);
+            }
             // Without its kind: `NotFound`, for a missing helper file, would say that the child is
             // gone.
             let conn = self.connection().await.map_err(|err| {
@@ -303,7 +508,7 @@ impl ProcessHost for HelperHost {
             loop {
                 let conn = self.connection().await?;
                 if conn.orphans_ended().await {
-                    return Ok(());
+                    return self.older_ended().await;
                 }
             }
         })
@@ -312,40 +517,59 @@ impl ProcessHost for HelperHost {
     fn detach(&self) -> BoxFuture<'_, ()> {
         Box::pin(async move {
             self.left.store(true, Ordering::SeqCst);
-            self.current().leave(Some(ToHelper::Detach)).await;
+            for conn in self.older().into_iter().chain([self.current()]) {
+                conn.leave(Some(ToHelper::Detach)).await;
+            }
         })
     }
 
     fn leave(&self) -> BoxFuture<'_, ()> {
         Box::pin(async move {
             self.left.store(true, Ordering::SeqCst);
-            self.current().leave(None).await;
+            for conn in self.older().into_iter().chain([self.current()]) {
+                conn.leave(None).await;
+            }
         })
     }
 
     fn shutdown(&self) -> BoxFuture<'_, ()> {
         Box::pin(async move {
             self.left.store(true, Ordering::SeqCst);
-            self.current().shutdown().await;
+            for conn in self.older().into_iter().chain([self.current()]) {
+                conn.shutdown().await;
+            }
         })
     }
 }
 
 /// One connection to one helper.
 struct Conn {
-    welcome: Welcome,
-    /// `None` when the helper is this process.
-    process: Option<OwnedHandle>,
+    version: u32,
+    build: String,
+    /// As they were when it was greeted.
+    children: Vec<ChildInfo>,
     shared: Arc<ConnShared>,
-    writer: Mutex<Option<JoinHandle<()>>>,
     reader: Mutex<Option<JoinHandle<()>>>,
 }
 
 struct ConnShared {
+    weak: Weak<ConnShared>,
+    opts: HelperOptions,
+    slot: Mutex<Slot>,
+    server: Mutex<Server>,
     outbox: Arc<PipeOutbox>,
+    writer: Mutex<Option<JoinHandle<()>>>,
+    /// What the helper said against a hand-over.
+    not_handed_over: Mutex<Option<String>>,
     state: Mutex<ConnState>,
     /// Told when a child leaves `ending` and when the pipe is lost.
     ending_changed: watch::Sender<()>,
+}
+
+struct Server {
+    pid: u32,
+    /// `None` when the helper is this process.
+    process: Option<OwnedHandle>,
 }
 
 struct ConnState {
@@ -382,33 +606,186 @@ struct Route {
     key: String,
     delivery: Delivery,
     shared: Arc<ChildShared>,
+    last_seq: u64,
 }
 
 /// The writer task's queue. Taking the sender out closes it, so nothing slips in after a
 /// farewell.
 struct PipeOutbox {
-    frames: Mutex<Option<mpsc::UnboundedSender<Frame>>>,
+    queue: Mutex<Queue>,
+    /// Told when the last child this helper holds is forgotten.
+    emptied: watch::Sender<bool>,
+}
+
+struct Queue {
+    frames: Option<mpsc::UnboundedSender<Frame>>,
+    /// Every child the helper holds, with the seq of its Exit once that has come.
+    held: HashMap<u64, Option<u64>>,
+    shelter: Option<Shelter>,
+}
+
+/// While the helper before this one stands by, a helper that dies takes with it only what it had
+/// been sent and not yet recorded. That is kept here, to be sent again.
+struct Shelter {
+    until: Instant,
+    sent: Vec<Frame>,
+    /// Children whose records are not through yet, up to the seq at which they are; what is sent to
+    /// them waits, since a record may still say it had arrived. 0 stands for new children.
+    waiting: HashMap<u64, u64>,
 }
 
 impl PipeOutbox {
+    fn new(frames: mpsc::UnboundedSender<Frame>, children: &[ChildInfo]) -> PipeOutbox {
+        let held = children
+            .iter()
+            .map(|info| (info.child, (!info.alive).then_some(info.last_seq)))
+            .collect();
+        PipeOutbox {
+            queue: Mutex::new(Queue {
+                frames: Some(frames),
+                held,
+                shelter: None,
+            }),
+            emptied: watch::Sender::new(children.is_empty()),
+        }
+    }
+
     fn push(&self, frame: Frame) -> bool {
-        lock(&self.frames)
+        let mut queue = lock(&self.queue);
+        if let Some(shelter) = &mut queue.shelter {
+            if shelter.waiting.is_empty() && Instant::now() >= shelter.until {
+                queue.shelter = None;
+            } else if matches!(
+                frame.kind,
+                kind::SPAWN | kind::WRITE | kind::CLOSE_STDIN | kind::RESIZE | kind::KILL
+            ) {
+                shelter.sent.push(frame.clone());
+                if shelter.waiting.contains_key(&frame.child) {
+                    return queue.frames.is_some();
+                }
+            }
+        }
+        queue
+            .frames
             .as_ref()
             .is_some_and(|frames| frames.send(frame).is_ok())
     }
 
     fn close(&self) -> Option<mpsc::UnboundedSender<Frame>> {
-        lock(&self.frames).take()
+        lock(&self.queue).frames.take()
+    }
+
+    fn sheltered(&self) -> bool {
+        let queue = lock(&self.queue);
+        let sheltered = |it: &Shelter| Instant::now() < it.until || !it.waiting.is_empty();
+        queue.frames.is_some() && queue.shelter.as_ref().is_some_and(sheltered)
+    }
+
+    /// The first frame like this that was sent has arrived.
+    fn arrived(&self, like: impl Fn(&Frame) -> bool) {
+        if let Some(shelter) = &mut lock(&self.queue).shelter
+            && let Some(at) = shelter.sent.iter().position(like)
+        {
+            shelter.sent.remove(at);
+        }
+    }
+
+    /// A record of the child has come: what it shows to have arrived is not sent again, and once
+    /// its records are through, what is left is.
+    fn recorded(&self, child: u64, seq: u64, body: &RecordBody) {
+        match body {
+            RecordBody::In { .. } => {
+                self.arrived(|frame| frame.child == child && frame.kind == kind::WRITE);
+            }
+            RecordBody::StdinClosed => {
+                self.arrived(|frame| frame.child == child && frame.kind == kind::CLOSE_STDIN);
+            }
+            RecordBody::Out { .. } | RecordBody::Exit { .. } => {}
+        }
+        let mut queue = lock(&self.queue);
+        if matches!(body, RecordBody::Exit { .. }) {
+            if let Some(exit) = queue.held.get_mut(&child) {
+                *exit = Some(seq);
+            }
+            if let Some(shelter) = &mut queue.shelter {
+                shelter.sent.retain(|frame| frame.child != child);
+            }
+        }
+        queue.through(child, seq);
+    }
+
+    fn forgotten(&self, child: u64) {
+        let mut queue = lock(&self.queue);
+        if queue.held.remove(&child).is_some() && queue.held.is_empty() {
+            self.emptied.send_replace(true);
+        }
+    }
+}
+
+impl Queue {
+    /// The child's records have come up to `seq`.
+    fn through(&mut self, child: u64, seq: u64) {
+        let Some(shelter) = &mut self.shelter else {
+            return;
+        };
+        if shelter.waiting.get(&child).is_none_or(|&due| seq < due) {
+            return;
+        }
+        shelter.waiting.remove(&child);
+        if let Some(frames) = &self.frames {
+            for frame in shelter.sent.iter().filter(|frame| frame.child == child) {
+                let _ = frames.send(frame.clone());
+            }
+        }
     }
 }
 
 impl Outbox for PipeOutbox {
     fn send(&self, message: ToHelper) -> bool {
-        self.push(message.to_frame())
+        let sent = self.push(message.to_frame());
+        if let ToHelper::Saved { child, seq } = message {
+            let exit = lock(&self.queue).held.get(&child).copied().flatten();
+            if exit.is_some_and(|exit| seq >= exit) {
+                self.forgotten(child);
+            }
+        }
+        sent
     }
 }
 
 impl ConnShared {
+    fn new(
+        opts: HelperOptions,
+        slot: Slot,
+        server: Server,
+        frames: mpsc::UnboundedSender<Frame>,
+        children: &[ChildInfo],
+    ) -> Arc<ConnShared> {
+        Arc::new_cyclic(|weak| ConnShared {
+            weak: weak.clone(),
+            opts,
+            slot: Mutex::new(slot),
+            server: Mutex::new(server),
+            outbox: Arc::new(PipeOutbox::new(frames, children)),
+            writer: Mutex::new(None),
+            not_handed_over: Mutex::new(None),
+            ending_changed: watch::Sender::new(()),
+            state: Mutex::new(ConnState {
+                alive: true,
+                leaving: false,
+                replaced: false,
+                unattached: children
+                    .iter()
+                    .map(|child| (child.key.clone(), child.clone()))
+                    .collect(),
+                pending: HashMap::new(),
+                routes: HashMap::new(),
+                orphans: Vec::new(),
+                ending: HashMap::new(),
+            }),
+        })
+    }
+
     fn state(&self) -> MutexGuard<'_, ConnState> {
         lock(&self.state)
     }
@@ -417,11 +794,13 @@ impl ConnShared {
         match message {
             FromHelper::Record { child, record } => {
                 let last = matches!(record.body, RecordBody::Exit { .. });
+                self.outbox.recorded(child, record.seq, &record.body);
                 let mut state = self.state();
                 if state.ending.contains_key(&child) {
                     if last {
                         state.ending.remove(&child);
                         drop(state);
+                        self.outbox.forgotten(child);
                         self.ending_changed.send_replace(());
                     } else {
                         // Or the helper holds back the ones after it, and the exit with them.
@@ -432,8 +811,11 @@ impl ConnShared {
                     }
                     return;
                 }
-                match state.routes.get(&child) {
-                    Some(route) => route.delivery.push(Event::Record(record)),
+                match state.routes.get_mut(&child) {
+                    Some(route) => {
+                        route.last_seq = record.seq;
+                        route.delivery.push(Event::Record(record));
+                    }
                     None => tracing::debug!(child, "a record for a child nobody holds"),
                 }
                 if last {
@@ -446,6 +828,7 @@ impl ConnShared {
                 message,
                 not_found,
             } => {
+                self.outbox.arrived(|frame| spawns(frame, &key));
                 let Some(pending) = self.state().pending.remove(&key) else {
                     return;
                 };
@@ -465,6 +848,10 @@ impl ConnShared {
                 message,
             } => {
                 tracing::warn!(?child, %code, %message, "the helper reported an error");
+                if code == codes::NOT_HANDED_OVER {
+                    *lock(&self.not_handed_over) = Some(message);
+                    return;
+                }
                 if let Some(child) = child
                     && code == codes::NO_SUCH_CHILD
                     && self.state().ending.remove(&child).is_some()
@@ -496,6 +883,8 @@ impl ConnShared {
     }
 
     fn spawned(&self, key: String, child: u64, pid: u32) {
+        self.outbox.arrived(|frame| spawns(frame, &key));
+        lock(&self.outbox.queue).held.insert(child, None);
         let mut state = self.state();
         let Some(pending) = state.pending.remove(&key) else {
             return;
@@ -518,6 +907,7 @@ impl ConnShared {
                 key,
                 delivery,
                 shared: shared.clone(),
+                last_seq: 0,
             },
         );
         drop(state);
@@ -549,6 +939,8 @@ impl ConnShared {
         };
         self.outbox.close();
         self.ending_changed.send_replace(());
+        // So that whoever waits for its last child does not wait for good.
+        self.outbox.emptied.send_replace(true);
         if !leaving {
             tracing::warn!("the pipe to Feresa's helper closed");
         }
@@ -566,7 +958,152 @@ impl ConnShared {
     }
 }
 
+impl ConnShared {
+    /// Goes on with the helper that took its children back when the one it had handed them to
+    /// died. Nobody who holds a child notices. None when there is no such helper.
+    async fn revive(&self) -> Option<PipeReader> {
+        if self.state().leaving {
+            return None;
+        }
+        tracing::warn!("the new helper is gone; going back to the one before it");
+        let (frames, queued) = mpsc::unbounded_channel();
+        let children: Vec<u64> = self.state().routes.keys().copied().collect();
+        {
+            let mut queue = lock(&self.outbox.queue);
+            // Closed means the core is leaving.
+            queue.frames.as_ref()?;
+            queue.frames = Some(frames.clone());
+            let shelter = queue.shelter.as_mut()?;
+            shelter.waiting = children
+                .into_iter()
+                .chain([0])
+                .map(|it| (it, u64::MAX))
+                .collect();
+        }
+        let slot = *lock(&self.slot);
+        let deadline = Instant::now() + NAMED_AGAIN;
+        let greeted = loop {
+            if let Ok(Some(link)) = find(&self.opts, slot).await
+                && let Ok(greeted) = say_hello(&self.opts, link).await
+            {
+                break greeted;
+            }
+            if Instant::now() >= deadline || self.state().leaving {
+                return None;
+            }
+            tokio::time::sleep(NAMED_LOOK).await;
+        };
+        let Greeted {
+            read,
+            write,
+            welcome,
+            process,
+        } = greeted;
+        let pid = welcome.pid;
+        *lock(&self.server) = Server { pid, process };
+        *lock(&self.writer) = Some(tokio::spawn(send_all(self.weak.upgrade()?, queued, write)));
+
+        let mut gone = Vec::new();
+        let mut state = self.state();
+        state.routes.retain(|&child, route| {
+            let Some(info) = welcome.children.iter().find(|info| info.child == child) else {
+                gone.push(child);
+                route.delivery.push(Event::Lost);
+                return false;
+            };
+            let from_seq = route.last_seq + 1;
+            let _ = frames.send(ToHelper::Replay { child, from_seq }.to_frame());
+            let mut queue = lock(&self.outbox.queue);
+            if let Some(shelter) = &mut queue.shelter {
+                shelter.waiting.insert(child, info.last_seq);
+            }
+            queue.through(child, route.last_seq);
+            true
+        });
+        let started: Vec<ChildInfo> = welcome
+            .children
+            .into_iter()
+            .filter(|info| state.pending.contains_key(&info.key))
+            .collect();
+        drop(state);
+        for child in gone {
+            if let Some(shelter) = &mut lock(&self.outbox.queue).shelter {
+                shelter.waiting.remove(&child);
+            }
+            self.outbox.forgotten(child);
+        }
+        for info in started {
+            self.spawned(info.key, info.child, info.pid);
+            let from_seq = 1;
+            let child = info.child;
+            let _ = frames.send(ToHelper::Replay { child, from_seq }.to_frame());
+        }
+        lock(&self.outbox.queue).through(0, u64::MAX);
+        Some(read)
+    }
+}
+
+fn spawns(frame: &Frame, key: &str) -> bool {
+    frame.kind == kind::SPAWN
+        && matches!(ToHelper::from_frame(frame.clone()), Ok(ToHelper::Spawn(spawn)) if spawn.key == key)
+}
+
 impl Conn {
+    fn pid(&self) -> u32 {
+        lock(&self.shared.server).pid
+    }
+
+    fn slot(&self) -> Slot {
+        *lock(&self.shared.slot)
+    }
+
+    /// Whether the installed helper is another build. One in this process never is.
+    fn outdated(&self, build: Option<&str>) -> bool {
+        lock(&self.shared.server).process.is_some()
+            && build.is_some_and(|build| build != self.build)
+    }
+
+    /// Asks the helper to hand its children to the installed one, and returns once its pipe has
+    /// closed, with what it said against it.
+    async fn hand_over(&self) -> Option<String> {
+        self.shared.state().leaving = true;
+        self.shared.outbox.send(ToHelper::HandOver);
+        let reader = lock(&self.reader).take();
+        if let Some(mut reader) = reader
+            && tokio::time::timeout(HAND_OVER_WAIT, &mut reader)
+                .await
+                .is_err()
+        {
+            reader.abort();
+            let _ = reader.await;
+        }
+        self.shared.lost();
+        lock(&self.shared.not_handed_over).take()
+    }
+
+    /// The helper before this one stands by from now on, for a while.
+    fn shelter(&self) {
+        lock(&self.shared.outbox.queue).shelter = Some(Shelter {
+            until: Instant::now() + Duration::from_secs(SPARE_SECS),
+            sent: Vec::new(),
+            waiting: HashMap::new(),
+        });
+    }
+
+    fn take_main_name(&self) {
+        if self.slot() == Slot::Second {
+            self.shared.outbox.send(ToHelper::TakeMainName);
+            *lock(&self.shared.slot) = Slot::Main;
+        }
+    }
+
+    /// Returns once the helper holds no child, or is lost.
+    async fn emptied(&self) {
+        // Fails only when the sender is gone, and `self` holds it.
+        let mut emptied = self.shared.outbox.emptied.subscribe();
+        let _ = emptied.wait_for(|emptied| *emptied).await;
+    }
+
     async fn spawn(&self, spec: SpawnSpec, tapes: &Path) -> io::Result<Child> {
         let key = spec.key.0.clone();
         let spawn = ToHelper::Spawn(spawn_message(&spec)?).to_frame();
@@ -637,6 +1174,7 @@ impl Conn {
             key: made.key.0.clone(),
             delivery,
             shared: shared.clone(),
+            last_seq: from_seq.saturating_sub(1),
         };
         state.routes.insert(info.child, route);
         drop(state);
@@ -679,7 +1217,7 @@ impl Conn {
             state.orphans.extend_from_slice(keys);
             return;
         }
-        for info in &self.welcome.children {
+        for info in &self.children {
             if keys.contains(&info.key) && state.unattached.remove(&info.key).is_some() {
                 self.shared
                     .outbox
@@ -752,10 +1290,11 @@ impl Conn {
         self.finish_writer().await;
         let wait = SHUTDOWN_PER_TREE * trees as u32 + SHUTDOWN_SLACK;
         let reader = lock(&self.reader).take();
-        if let Some(process) = &self.process {
+        let process = lock(&self.shared.server).process.take();
+        if let Some(process) = &process {
             if !exited_within(process, wait).await {
                 tracing::warn!(
-                    pid = self.welcome.pid,
+                    pid = self.pid(),
                     "the helper did not stop in time; ending it"
                 );
                 // SAFETY: the handle is open and carries PROCESS_TERMINATE.
@@ -777,7 +1316,7 @@ impl Conn {
     }
 
     async fn finish_writer(&self) {
-        let writer = lock(&self.writer).take();
+        let writer = lock(&self.shared.writer).take();
         if let Some(mut writer) = writer
             && tokio::time::timeout(LEAVE_WAIT, &mut writer).await.is_err()
         {
@@ -804,20 +1343,17 @@ struct Link {
     process: Option<OwnedHandle>,
 }
 
-async fn establish(opts: &HelperOptions, build: Option<&str>) -> io::Result<Arc<Conn>> {
+async fn establish(opts: &HelperOptions, build: Option<&str>, slot: Slot) -> io::Result<Arc<Conn>> {
     let mut replaced = false;
     loop {
-        let link = match find(opts).await? {
+        let link = match find(opts, slot).await? {
             Some(link) => link,
-            None => start_and_find(opts).await?,
+            None => start_and_find(opts, slot).await?,
         };
-        let conn = greet(opts, link).await?;
-        let outdated = conn.process.is_some()
-            && conn.welcome.children.is_empty()
-            && build.is_some_and(|build| build != conn.welcome.helper_build);
-        if outdated && !replaced {
+        let conn = greet(opts, link, slot).await?;
+        if conn.children.is_empty() && conn.outdated(build) && !replaced {
             tracing::info!(
-                pid = conn.welcome.pid,
+                pid = conn.pid(),
                 "replacing an idle helper of another build"
             );
             conn.shutdown().await;
@@ -828,13 +1364,13 @@ async fn establish(opts: &HelperOptions, build: Option<&str>) -> io::Result<Arc<
     }
 }
 
-/// The helper `helper.json` names, connected; `None` when none answers on the pipe.
-async fn find(opts: &HelperOptions) -> io::Result<Option<Link>> {
-    let name = pipe_name(&opts.data_dir);
+/// The helper the slot's file names, connected; `None` when none answers on the pipe.
+async fn find(opts: &HelperOptions, slot: Slot) -> io::Result<Option<Link>> {
+    let name = slot.pipe(&opts.data_dir);
     let deadline = Instant::now() + CONNECT_WAIT;
     loop {
         // Read again each time: a helper that is starting has its pipe before its file.
-        let file = match HelperFile::read(&opts.data_dir) {
+        let file = match HelperFile::read_in(&opts.data_dir, slot) {
             Ok(file) => file,
             Err(err)
                 if matches!(
@@ -905,18 +1441,19 @@ fn runs_the_helper(image: &Path, helper_exe: &Path) -> bool {
 
 /// Starts the helper and waits for it to answer on its pipe. Another helper that comes up
 /// meanwhile, say because another start won the data folder, does as well.
-async fn start_and_find(opts: &HelperOptions) -> io::Result<Link> {
-    let mut started = start(opts)?;
+async fn start_and_find(opts: &HelperOptions, slot: Slot) -> io::Result<Link> {
+    let mut started = start(opts, slot)?;
     let deadline = Instant::now() + START_WAIT;
     let mut exited = None;
     loop {
-        if let Some(link) = find(opts).await? {
+        if let Some(link) = find(opts, slot).await? {
             return Ok(link);
         }
         if exited.is_none() {
             exited = started.try_wait()?;
         }
-        if Instant::now() >= deadline {
+        // No other core starts a second helper, so nothing else can come up there.
+        if Instant::now() >= deadline || (slot == Slot::Second && exited.is_some()) {
             let exe = opts.helper_exe.display();
             return Err(io::Error::new(
                 io::ErrorKind::TimedOut,
@@ -934,7 +1471,7 @@ async fn start_and_find(opts: &HelperOptions) -> io::Result<Link> {
 }
 
 /// Outside the core's job, so the helper outlives the core; no console, no inherited stdio.
-fn start(opts: &HelperOptions) -> io::Result<std::process::Child> {
+fn start(opts: &HelperOptions, slot: Slot) -> io::Result<std::process::Child> {
     let mut command = Command::new(&opts.helper_exe);
     command
         .arg("--data-dir")
@@ -944,6 +1481,9 @@ fn start(opts: &HelperOptions) -> io::Result<std::process::Child> {
         .stderr(Stdio::null());
     if opts.dev {
         command.arg("--dev");
+    }
+    if slot == Slot::Second {
+        command.arg("--second");
     }
     let flags = CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP;
     match spawn_alone_std(command.creation_flags(flags | CREATE_BREAKAWAY_FROM_JOB)) {
@@ -956,8 +1496,17 @@ fn start(opts: &HelperOptions) -> io::Result<std::process::Child> {
     }
 }
 
-/// Hello, then Welcome; the reader and writer tasks start after it.
-async fn greet(opts: &HelperOptions, link: Link) -> io::Result<Arc<Conn>> {
+type PipeReader = BufReader<ReadHalf<NamedPipeClient>>;
+
+struct Greeted {
+    read: PipeReader,
+    write: WriteHalf<NamedPipeClient>,
+    welcome: Welcome,
+    process: Option<OwnedHandle>,
+}
+
+/// Hello, then Welcome.
+async fn say_hello(opts: &HelperOptions, link: Link) -> io::Result<Greeted> {
     let Link {
         pipe,
         file,
@@ -1011,34 +1560,38 @@ async fn greet(opts: &HelperOptions, link: Link) -> io::Result<Arc<Conn>> {
             ),
         ));
     }
-    let (frames, queued) = mpsc::unbounded_channel();
-    let shared = Arc::new(ConnShared {
-        ending_changed: watch::Sender::new(()),
-        outbox: Arc::new(PipeOutbox {
-            frames: Mutex::new(Some(frames)),
-        }),
-        state: Mutex::new(ConnState {
-            alive: true,
-            leaving: false,
-            replaced: false,
-            unattached: welcome
-                .children
-                .iter()
-                .map(|child| (child.key.clone(), child.clone()))
-                .collect(),
-            pending: HashMap::new(),
-            routes: HashMap::new(),
-            orphans: Vec::new(),
-            ending: HashMap::new(),
-        }),
-    });
-    let writer = tokio::spawn(send_all(shared.clone(), queued, write));
-    let reader = tokio::spawn(receive_all(shared.clone(), read));
-    Ok(Arc::new(Conn {
+    Ok(Greeted {
+        read,
+        write,
         welcome,
         process,
+    })
+}
+
+/// The reader and writer tasks start once the helper has answered.
+async fn greet(opts: &HelperOptions, link: Link, slot: Slot) -> io::Result<Arc<Conn>> {
+    let Greeted {
+        read,
+        write,
+        welcome,
+        process,
+    } = say_hello(opts, link).await?;
+    let (frames, queued) = mpsc::unbounded_channel();
+    let pid = welcome.pid;
+    let shared = ConnShared::new(
+        opts.clone(),
+        slot,
+        Server { pid, process },
+        frames,
+        &welcome.children,
+    );
+    *lock(&shared.writer) = Some(tokio::spawn(send_all(shared.clone(), queued, write)));
+    let reader = tokio::spawn(receive_all(shared.clone(), read));
+    Ok(Arc::new(Conn {
+        version: welcome.version,
+        build: welcome.helper_build,
+        children: welcome.children,
         shared,
-        writer: Mutex::new(Some(writer)),
         reader: Mutex::new(Some(reader)),
     }))
 }
@@ -1060,18 +1613,27 @@ async fn send_all(
         }
         if let Err(err) = written.and(pipe.flush().await) {
             tracing::warn!(%err, "could not write to Feresa's helper");
-            shared.lost();
+            // The reader hears of it too, and goes back to the helper before this one.
+            if !shared.outbox.sheltered() {
+                shared.lost();
+            }
             return;
         }
     }
 }
 
-async fn receive_all(shared: Arc<ConnShared>, mut pipe: BufReader<ReadHalf<NamedPipeClient>>) {
+async fn receive_all(shared: Arc<ConnShared>, mut pipe: PipeReader) {
     loop {
         let frame = match read_frame_async(&mut pipe).await {
             Ok(frame) => frame,
             Err(err) => {
                 tracing::debug!(%err, "the pipe to Feresa's helper ended");
+                if shared.outbox.sheltered()
+                    && let Some(again) = shared.revive().await
+                {
+                    pipe = again;
+                    continue;
+                }
                 break;
             }
         };
@@ -1151,31 +1713,22 @@ mod tests {
     #[test]
     fn a_connection_lost_before_it_ends_the_orphans_leaves_them_to_the_next() {
         let (frames, _written) = mpsc::unbounded_channel();
-        let conn = Conn {
-            welcome: Welcome {
-                version: PROTOCOL[1],
-                helper_build: "test".into(),
-                pid: std::process::id(),
-                children: Vec::new(),
-            },
+        let server = Server {
+            pid: std::process::id(),
             process: None,
-            shared: Arc::new(ConnShared {
-                ending_changed: watch::Sender::new(()),
-                outbox: Arc::new(PipeOutbox {
-                    frames: Mutex::new(Some(frames)),
-                }),
-                state: Mutex::new(ConnState {
-                    alive: true,
-                    leaving: false,
-                    replaced: false,
-                    unattached: HashMap::new(),
-                    pending: HashMap::new(),
-                    routes: HashMap::new(),
-                    orphans: Vec::new(),
-                    ending: HashMap::new(),
-                }),
-            }),
-            writer: Mutex::new(None),
+        };
+        let opts = HelperOptions {
+            data_dir: "data".into(),
+            helper_exe: "helper".into(),
+            dev: true,
+            tapes: "tapes".into(),
+            trust_this_process: true,
+        };
+        let conn = Conn {
+            version: PROTOCOL[1],
+            build: "test".into(),
+            children: Vec::new(),
+            shared: ConnShared::new(opts, Slot::Main, server, frames, &[]),
             reader: Mutex::new(None),
         };
         conn.shared.lost();

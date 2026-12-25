@@ -283,9 +283,12 @@ impl Session {
                 let _ = engine.saved(child, seq);
                 return;
             }
-            ToHelper::Hello(_) | ToHelper::Spawn(_) | ToHelper::Detach | ToHelper::Shutdown => {
-                return;
-            }
+            ToHelper::Hello(_)
+            | ToHelper::Spawn(_)
+            | ToHelper::Detach
+            | ToHelper::Shutdown
+            | ToHelper::HandOver
+            | ToHelper::TakeMainName => return,
         };
         if let Err(err) = result {
             tracing::warn!(child, %err, "the in-process host refused a command");

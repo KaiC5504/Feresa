@@ -1,14 +1,17 @@
 //! A stand-in child for the engine's tests. Its arguments are steps, run in order: `echo`,
-//! `tree N`, `sleep`, `flood N`, `exit C`, `stderr N`, `console`, `squat <pipe>`.
+//! `tree N`, `sleep`, `flood N`, `exit C`, `stderr N`, `console`, `squat <pipe>`, `stream N`,
+//! `slurp`.
 //!
 //! Copied as `feresa-core.exe`, it is the server tests' fake core instead: it notes each start,
 //! greets the helper and leaves without a word.
 
 use std::fs::OpenOptions;
-use std::io::{self, BufRead, BufWriter, Write};
+use std::io::{self, BufRead, BufWriter, Read, Write};
 use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -54,6 +57,8 @@ fn main() {
             }
             "stderr" => to_stderr(number()),
             "console" => console(),
+            "stream" => stream(number()),
+            "slurp" => slurp(),
             "squat" => squat(steps.next().expect("squat needs a pipe name")),
             other => panic!("unknown step {other}"),
         }
@@ -112,6 +117,50 @@ fn to_stderr(n: i64) {
         let _ = writeln!(output, "err {i}");
     }
     let _ = output.flush();
+}
+
+/// `line 1`, `line 2` and so on, `burst` at a time, until a line comes in, then `last <n>`.
+fn stream(burst: i64) {
+    let stop = Arc::new(AtomicBool::new(false));
+    let told = stop.clone();
+    thread::spawn(move || {
+        let _ = io::stdin().lock().read_line(&mut String::new());
+        told.store(true, Ordering::SeqCst);
+    });
+    let mut output = io::stdout().lock();
+    let mut i = 0;
+    while !stop.load(Ordering::SeqCst) {
+        let lines: String = (i + 1..=i + burst)
+            .map(|i| format!("line {i}\r\n"))
+            .collect();
+        i += burst;
+        if output
+            .write_all(lines.as_bytes())
+            .and(output.flush())
+            .is_err()
+        {
+            return;
+        }
+        thread::sleep(Duration::from_millis(1));
+    }
+    let _ = write!(output, "last {i}\r\n");
+    let _ = output.flush();
+}
+
+/// Reads stdin slowly to its end, then prints how much came and a sum that any lost, doubled or
+/// moved byte changes.
+fn slurp() {
+    let mut input = io::stdin().lock();
+    let mut buffer = vec![0; 32 << 10];
+    let (mut count, mut sum) = (0u64, 7u64);
+    while let Ok(read @ 1..) = input.read(&mut buffer) {
+        for &byte in &buffer[..read] {
+            sum = sum.wrapping_mul(31).wrapping_add(byte.into());
+        }
+        count += read as u64;
+        thread::sleep(Duration::from_millis(5));
+    }
+    println!("{count} {sum}");
 }
 
 /// Inside a console: `ready`, then `echo=<line>` for each typed line, or `size=<cols>x<rows>`
