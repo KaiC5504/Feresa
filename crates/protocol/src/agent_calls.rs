@@ -68,4 +68,8 @@ agent_calls! {
         SimulatorTask::Open { .. } | SimulatorTask::Act { .. } => true,
         SimulatorTask::Look {} => false,
     };
+    ScreenUse: |asked| match asked.task {
+        ScreenTask::Open { .. } | ScreenTask::Act { .. } => true,
+        ScreenTask::Look {} => false,
+    };
 }

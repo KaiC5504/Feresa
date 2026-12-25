@@ -2,7 +2,7 @@ import { batch, createEffect, createMemo, createSignal, lazy, Match, on, onClean
 import "./App.css";
 import { createBrowsing } from "./browser/browsing";
 import { createClaudePages } from "./browser/claude";
-import { ClaudePreview, SimulatorPreview } from "./browser/ClaudePreview";
+import { ClaudePreview, ScreenPreview, SimulatorPreview } from "./browser/ClaudePreview";
 import { editAddress, PagePicture, PageTab } from "./browser/PageTab";
 import { createPages, pageKey } from "./browser/pages";
 import { BrowserQuestions } from "./browser/Questions";
@@ -84,6 +84,10 @@ import { SessionMarks } from "./shell/SessionMarks";
 import { type TabStatus, TabStrip } from "./shell/TabStrip";
 import { TitleBar } from "./shell/TitleBar";
 import { createHosts } from "./ssh/hosts";
+import { createClaudeScreens } from "./screen/claude";
+import { createScreens } from "./screen/screens";
+import { ScreenTab } from "./screen/ScreenTab";
+import type { ScreenShell } from "./screen/shell";
 import type { SimulatorShell } from "./simulator/shell";
 import { createClaudeSimulators } from "./simulator/claude";
 import { createSimulators } from "./simulator/simulators";
@@ -163,6 +167,7 @@ export function App(props: {
   updates?: UpdateShell;
   browser?: BrowserShell;
   simulators?: SimulatorShell;
+  screens?: ScreenShell;
 }) {
   const local = useConnection();
   const hub = createHub(local, props.dial);
@@ -202,6 +207,8 @@ export function App(props: {
   const claudePages = props.browser && createClaudePages(props.browser, conn, state, pages, notice.attempt);
   const simulators = props.simulators && createSimulators(props.simulators, state);
   const claudeSimulators = simulators && createClaudeSimulators(conn, state, simulators, notice.attempt);
+  const screens = props.screens && createScreens(props.screens, state, devices);
+  const claudeScreens = screens && createClaudeScreens(conn, state, screens, notice.attempt);
   const restored = createRestoredNotice(() => hello?.());
   const newChat = createNewChat(state, notice.attempt);
   const newTerminal = createNewTerminal(state, notice.attempt);
@@ -236,9 +243,9 @@ export function App(props: {
   /** Whether something else has the tabs' place. */
   const tabsCovered = () => state.covered() || isArriving(state.selectedSession());
   // The panel shows for any tab of a session once its tabs are up, with the chat's cards while a chat is in front.
-  // A session still arriving has no tabs yet, and a web page or the simulator has the island to itself.
+  // A session still arriving has no tabs yet, and a web page, the simulator or a screen has the island to itself.
   const panelSession = () =>
-    shownKey() === undefined || tabsCovered() || pages.front() !== undefined || simulatorShown()
+    shownKey() === undefined || tabsCovered() || pages.front() !== undefined || otherShown()
       ? undefined
       : state.selectedSession()?.id;
   // Usage windows belong to the account, so the last ones any chat reported stay shown in every chat.
@@ -379,7 +386,7 @@ export function App(props: {
     () =>
       tabsCovered() ||
       pages.front() !== undefined ||
-      simulatorShown() ||
+      otherShown() ||
       asking() !== undefined ||
       menu() !== undefined ||
       pickRequest() !== undefined,
@@ -600,7 +607,7 @@ export function App(props: {
           pages: {
             front: () => pages.front() !== undefined,
             holding: () => [...unkept(), ...pages.holding(), ...(simulators?.holding() ?? [])],
-            busy: () => claudePages?.busy() === true || claudeSimulators?.busy() === true,
+            busy: () => claudePages?.busy() === true || claudeSimulators?.busy() === true || claudeScreens?.busy() === true,
             async settle(stays) {
               await openFiles.flush();
               return stays ? [] : pages.settle();
@@ -694,6 +701,7 @@ export function App(props: {
     if (tab.kind === "terminal") return state.terminal(tab.id)?.title ?? "Terminal";
     if (tab.kind === "page") return pages.nameOf(tab.id);
     if (tab.kind === "simulator") return simulators?.of(tab.id)?.name ?? "Simulator";
+    if (tab.kind === "screen") return devices.device(state.screenOf(tab.id) ?? "")?.name ?? "Screen";
     if (tab.kind === "host") return state.hostOnTheWay(tab.id) ?? "";
     if (tab.kind === "agent") return state.agentName(tab);
     if (tab.path === "*") return "All changes";
@@ -705,6 +713,7 @@ export function App(props: {
   };
   const tabIcon = (tab: TabRef): IconName | undefined => {
     if (tab.kind === "simulator") return "phone";
+    if (tab.kind === "screen") return "laptop";
     if (tab.kind === "file") return "file";
     if (tab.kind === "agent") return "agents";
     const onHost = tab.kind === "host" || (tab.kind === "terminal" && state.terminal(tab.id)?.host !== undefined);
@@ -723,7 +732,7 @@ export function App(props: {
         label: tabLabel(tab),
         status: thread === undefined ? (waits ? ("needs_you" as const) : undefined) : threadTabStatus(thread),
         unread: thread !== undefined && state.unreadChat(thread.id),
-        claude: thread?.agent === "claude" || (tab.kind === "page" && claudePages?.workIn(tab.id)?.over === false) || (tab.kind === "simulator" && claudeSimulators?.atWork(tab.id)?.work.over === false),
+        claude: thread?.agent === "claude" || (tab.kind === "page" && claudePages?.workIn(tab.id)?.over === false) || (tab.kind === "simulator" && claudeSimulators?.atWork(tab.id)?.work.over === false) || (tab.kind === "screen" && claudeScreens?.atWork(tab.id)?.work.over === false),
         ...(thread === undefined ? {} : { device }),
         page: tab.kind === "page" ? { icon: pages.of(tab.id)?.icon } : undefined,
         icon: tabIcon(tab),
@@ -737,7 +746,8 @@ export function App(props: {
     (state.selectedSession()?.place === undefined && afarInView()?.away === undefined) || state.closedTabs().length > 0;
   const keyOf = (tab: TabRef | undefined) => (tab === undefined ? undefined : tabKey(tab));
   const shownKey = createMemo(() => keyOf(state.shownTab()));
-  const simulatorShown = () => shownKey()?.startsWith("simulator:") === true;
+  /** Whether the tab in view shows something that is not in this window. */
+  const otherShown = () => /^(simulator|screen):/.test(shownKey() ?? "");
   // As the tab in view, it stays while the next session's tabs load.
   const shownFile = createMemo<OpenFile | undefined>((before) => {
     const key = shownKey();
@@ -848,6 +858,8 @@ export function App(props: {
         newTerminal: () => void newTerminal(),
         newPage: props.browser && !afarInView() ? () => newPage() : undefined,
         openSimulator: simulators && !afarInView() ? () => state.openSimulator(state.selectedSession()!.id) : undefined,
+        screens: screens && !afarInView() ? screens.offered() : [],
+        openScreen: (device) => state.openScreen(state.selectedSession()!.id, device),
         hosts: afarInView() ? [] : hosts.names(),
         openHost: (host) => void openHost(state.selectedSession()!.id, host),
         reached: afarInView()?.away === undefined,
@@ -1319,6 +1331,22 @@ export function App(props: {
                               attempt={notice.attempt}
                             />
                           ) : undefined;
+                        if (tab.kind === "screen")
+                          return screens && browsing ? (
+                            <Show when={state.screenOf(tab.id)} keyed>
+                              {(device) => (
+                                <ScreenTab
+                                  sessionId={tab.id}
+                                  deviceId={device}
+                                  screens={screens}
+                                  browsing={browsing}
+                                  claude={claudeScreens}
+                                  attempt={notice.attempt}
+                                  onClose={() => state.closeTab(tab)}
+                                />
+                              )}
+                            </Show>
+                          ) : undefined;
                         return session === undefined || tab.kind !== "diff" ? undefined : (
                           <OnDevice hub={hub} sessionId={session.id}>
                             <DiffTab
@@ -1411,6 +1439,9 @@ export function App(props: {
                       {(claude) => (
                         <SimulatorPreview claude={claude()} onOpen={(id) => state.selectTab({ kind: "simulator", id })} />
                       )}
+                    </Show>
+                    <Show when={claudeScreens}>
+                      {(claude) => <ScreenPreview claude={claude()} onOpen={(id) => state.selectTab({ kind: "screen", id })} />}
                     </Show>
                     <Show when={chatStore()} keyed>
                       {(store) => (

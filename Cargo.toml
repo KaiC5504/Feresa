@@ -18,6 +18,7 @@ feresa-helper-protocol = { path = "crates/helper-protocol" }
 feresa-helper = { path = "crates/helper" }
 feresa-link = { path = "crates/link" }
 feresa-phone-protocol = { path = "crates/phone-protocol" }
+feresa-screen = { path = "crates/screen" }
 feresa-shell = { path = "crates/shell" }
 feresa-testing = { path = "crates/testing" }
 anyhow = "1"

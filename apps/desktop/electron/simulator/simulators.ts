@@ -1,11 +1,10 @@
 import { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { writeFile } from "node:fs/promises";
-import { join } from "node:path";
-import { app, type BrowserWindow } from "electron";
+import type { BrowserWindow } from "electron";
 import type { Simulator, SimulatorOrder, SimulatorState } from "../../src/simulator/shell";
 import type { KeptSimulators, Simulating, Ssh } from "../kept";
 import { Life } from "../life";
+import { savePicture } from "../pictures";
 import type { Commands, Shell } from "../shell";
 import { PartReader } from "./parts";
 import copySource from "./copy.m?raw";
@@ -319,11 +318,7 @@ export class Simulators {
     // simctl writes a picture only to a file.
     const picture = await ask(`f=$(mktemp); xcrun simctl io ${udid} screenshot --type=png "$f" > /dev/null 2>&1; cat "$f"; rm -f "$f"\n`);
     if (picture.length === 0) throw new Error("The simulator gave no picture.");
-    const now = new Date();
-    const at = [now.getFullYear(), now.getMonth() + 1, now.getDate(), now.getHours(), now.getMinutes(), now.getSeconds()].map((n) => String(n).padStart(2, "0"));
-    const file = `${name.replace(/[^\p{L}\p{N} ()._-]/gu, "")} ${at.slice(0, 3).join("-")} ${at.slice(3).join(".")}.png`;
-    await writeFile(join(app.getPath("downloads"), file), picture, { flag: "wx" });
-    return file;
+    return savePicture(name, picture);
   }
 
   private readonly on =

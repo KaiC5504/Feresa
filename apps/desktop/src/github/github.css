@@ -1541,13 +1541,17 @@
   margin-bottom: 10px;
 }
 
-.gh-ask-hint {
+.gh-ask-status {
   display: flex;
   align-items: center;
   gap: 8px;
   margin-top: 6px;
   color: var(--text-3);
   font-size: 12.5px;
+}
+
+.gh-ask-status:empty {
+  margin-top: 0;
 }
 
 .gh-or {

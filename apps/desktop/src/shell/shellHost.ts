@@ -1,4 +1,6 @@
 import type { BrowserShell } from "../browser/shell";
+import { openSocket } from "../client/ws";
+import type { ScreenShell } from "../screen/shell";
 import type { SimulatorShell } from "../simulator/shell";
 import type {
   CoreEndpoint,
@@ -96,12 +98,26 @@ function createShellSimulators(bridge: Bridge): SimulatorShell {
   };
 }
 
+function createShellScreens(bridge: Bridge): ScreenShell {
+  const command = commandsOf(bridge);
+  return {
+    connect: async (path) => openSocket(await command<CoreEndpoint>("core_endpoint"), path),
+    copied: async () => (await command<string | null>("clipboard_text")) ?? undefined,
+    save: (name, png) => command("picture_save", { name, png }),
+    onSeen(handler) {
+      void command<boolean>("window_is_seen").then(handler);
+      return bridge.listen("seen", handler);
+    },
+  };
+}
+
 export function createShellHost(bridge: Bridge): Omit<Host, "close"> {
   const command = commandsOf(bridge);
   return {
     window: bridge.window,
     browser: createShellBrowser(bridge),
     simulators: createShellSimulators(bridge),
+    screens: createShellScreens(bridge),
     coreEndpoint: () => bridge.invoke<CoreEndpoint>("core_endpoint"),
     openExternal: (url) => bridge.invoke<void>("open_external", { url }),
     hidesPointerWhileTyping: () => bridge.invoke<boolean>("hides_pointer_while_typing"),

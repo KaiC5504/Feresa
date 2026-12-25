@@ -42,6 +42,10 @@ function reasonOf(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
 
+/** A connection to a path of the core, which is told the token as the protocol. */
+export const openSocket = ({ port, token }: { port: number; token: string }, path: string) =>
+  new WebSocket(`ws://127.0.0.1:${port}${path}`, ["feresa.v1", `feresa.token.${token}`]);
+
 export function createWsConnection(
   endpoint: () => Promise<{ port: number; token: string; path?: string; rolled_back?: boolean }>,
   client: string,
@@ -131,7 +135,7 @@ export function createWsConnection(
 
   /** Resolves once the socket closes, whether or not it ever opened. */
   async function session(port: number, token: string, path: string, reconnect: boolean): Promise<Outcome> {
-    const ws = new WebSocket(`ws://127.0.0.1:${port}${path}`, ["feresa.v1", `feresa.token.${token}`]);
+    const ws = openSocket({ port, token }, path);
     let said: { failure: string; final: boolean } | undefined;
     const ended = new Promise<void>((resolve) =>
       ws.addEventListener("close", ({ code, reason }) => {

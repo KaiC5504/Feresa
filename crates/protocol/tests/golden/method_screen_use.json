@@ -1,0 +1,18 @@
+{
+  "method": "screen.use",
+  "params": {
+    "thread_id": "t1",
+    "task": {
+      "tool": "act",
+      "action": "double_click",
+      "at": "200,700"
+    }
+  },
+  "result": {
+    "text": "Double-clicked 200,700.",
+    "image": {
+      "media_type": "image/jpeg",
+      "data_base64": "/9j/"
+    }
+  }
+}
