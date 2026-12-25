@@ -225,6 +225,27 @@ describe("lists of a project with many issues", () => {
     expect(page.numbers()).toEqual([125]);
   });
 
+  it("an_item_made_in_the_app_stays_while_githubs_search_runs_behind_and_githubs_own_replaces_it", async () => {
+    const page = setup(manyIssues(130));
+    await page.open();
+    const made: GithubSummary = { ...manyIssues(131)[0]!, title: "As sent", created_ms: START, updated_ms: 0 };
+    page.lists.add("p", made);
+    expect(page.numbers()[0]).toBe(131);
+
+    vi.setSystemTime(START + MINUTE);
+    await page.open();
+    expect(page.numbers().slice(0, 2)).toEqual([131, 130]);
+    page.lists.refresh("p", "issue");
+    await quiet(page.github.calls);
+    expect(page.numbers().slice(0, 2)).toEqual([131, 130]);
+
+    // GitHub's clock is behind this PC's.
+    page.github.issues = [{ ...made, title: "As GitHub has it", created_ms: START - MINUTE, updated_ms: START - MINUTE }, ...page.github.issues];
+    await page.open();
+    expect(page.list().items[0]!.title).toBe("As GitHub has it");
+    expect(page.numbers().slice(0, 2)).toEqual([131, 130]);
+  });
+
   it("a_change_of_filter_reads_again_after_a_failure_and_asks_nothing_twice", async () => {
     const page = setup(manyIssues(130));
     await page.open();

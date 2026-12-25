@@ -46,7 +46,7 @@ describe.each([1, 1.5])("Feresa's interface over a page at display scale %s", (s
     await page.goto(server.resolvedUrls!.local[0]!);
     await page.locator(".sidebar-row").first().waitFor();
     await page.getByRole("button", { name: "New tab" }).click();
-    await page.getByRole("menuitem", { name: "Browser page" }).click();
+    await page.getByRole("menuitem", { name: "Browser" }).click();
     await page.getByRole("combobox", { name: "Address" }).fill("example.com");
     await page.keyboard.press("Enter");
     await page.waitForFunction(() => (window as unknown as Shell).feresaBrowser.calls.some(([name]) => name === "place"));

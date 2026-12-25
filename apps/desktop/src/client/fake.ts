@@ -1109,13 +1109,13 @@ export function createFakeConnection(seed: {
     "github.create_issue": ({ project_id, title, body, labels, assignees }) =>
       open(project_id, "issue", title, labels, { body, assignees }),
     // Claude's run as the fake claude answers it, labels checked against the project's as the core does.
-    "github.write_issue": ({ text }) => {
-      if (text.trim() === "") throw new RpcFailure("bad_request", "Describe the problem first.");
+    "github.write_issue": ({ text, files }) => {
+      if (text.trim() === "" && files.length === 0) throw new RpcFailure("bad_request", "Describe the problem first.");
       const known = new Set((github.meta?.labels ?? []).map((label) => label.name));
       return {
         title: "Fake issue from a description",
         body: `Written by the fake claude from: ${text.trim()}`,
-        labels: ["bug", "made-up-label"].filter((name) => known.has(name)),
+        labels: [...["bug", "made-up-label"].filter((name) => known.has(name)), "priority: medium"],
       };
     },
     "github.write_issue_stop": () => ({}),

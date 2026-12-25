@@ -101,7 +101,7 @@ export function createLists(conn: Connection, fetchAhead: (projectId: string, ki
   const readFrom = new Map<string, number>();
   // How many more items were known than GitHub counted after the last whole read.
   const surplus = new Map<string, number>();
-  // When an item was closed or reopened here, which GitHub's search may not show yet.
+  // When an item was made, closed or reopened here, which GitHub's search may not show yet.
   const moved = new Map<string, number>();
   const fetched = new Map<string, number>();
   const asks = new Map<string, number>();
@@ -390,6 +390,11 @@ export function createLists(conn: Connection, fetchAhead: (projectId: string, ki
     /** What the list shown is, to keep its scroll by. */
     keyOf: (projectId: string, kind: GithubKind) => listKey(projectId, kind, filter(projectId, kind)),
     find: (projectId: string, kind: GithubKind, number: number) => known(projectId, kind).get(number),
+    /** Takes in an item made here, which GitHub's search may not show yet. */
+    add(projectId: string, summary: GithubSummary) {
+      moved.set(itemKey(projectId, summary.kind, summary.number), Date.now());
+      merge(projectId, summary.kind, [summary]);
+    },
     /** Changes an item in its project's lists; another project's #12 is another item. */
     change(projectId: string, kind: GithubKind, number: number, change: (summary: GithubSummary) => GithubSummary) {
       const old = known(projectId, kind).get(number);

@@ -26,7 +26,7 @@ export function createNewTerminal(state: AppState, attempt: Attempt) {
 
 /**
  * What the tab strip's add button offers: a chat, a terminal, a page and the simulator where there are any, the SSH
- * hosts, then the session's closed chats; only those while it is not here, or its device not `reached`.
+ * hosts in a list of their own, then the session's closed chats; only those while it is not here, or its device not `reached`.
  */
 export function newTabEntries(
   state: AppState,
@@ -53,12 +53,17 @@ export function newTabEntries(
     state.closedTabs().map((thread) => entry("chat", thread.title, () => state.openTab(thread.id))),
   );
   if (!reached || state.selectedSession()?.place !== undefined) return closed.slice(1);
+  const sshHosts: MenuEntry = {
+    label: "SSH hosts",
+    icon: () => <Icon name="server" />,
+    entries: hosts.map((host) => entry("server", host, () => offers.openHost?.(host))),
+  };
   return [
     entry("chat", "Chat", offers.newChat),
     entry("prompt", "Terminal", offers.newTerminal),
-    ...(newPage === undefined ? [] : [entry("globe", "Browser page", newPage)]),
-    ...(openSimulator === undefined ? [] : [entry("phone", "iOS simulator", openSimulator)]),
-    ...part("SSH hosts", hosts.map((host) => entry("server", host, () => offers.openHost?.(host)))),
+    ...(newPage === undefined ? [] : [entry("globe", "Browser", newPage)]),
+    ...(openSimulator === undefined ? [] : [entry("phone", "Simulator", openSimulator)]),
+    ...(hosts.length === 0 ? [] : [{ line: true } as const, sshHosts]),
     ...closed,
   ];
 }

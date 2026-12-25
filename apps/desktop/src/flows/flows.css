@@ -63,7 +63,16 @@
   font-weight: 400;
 }
 
+.menu-more {
+  display: grid;
+  flex: none;
+  margin-left: auto;
+  padding-left: 16px;
+  color: var(--text-3);
+}
+
 .menu-item:hover,
+.menu-item[aria-expanded="true"],
 .menu-item:focus-visible {
   background: var(--tone);
   color: var(--text);

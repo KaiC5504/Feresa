@@ -76,6 +76,7 @@ fn options(folder: PathBuf) -> OneShot {
         system: System::Append(ASK.into()),
         tools: TOOLS.map(String::from).to_vec(),
         cwd: folder,
+        folders: Vec::new(),
         timeout: TIMEOUT,
     }
 }

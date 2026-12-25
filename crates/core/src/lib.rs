@@ -738,6 +738,7 @@ fn open_data_dir(
         None => None,
     };
     let store = Store::open(&db_path, backup_dir)?;
+    issue_writer::delete_left_files(data_dir);
     Ok((lock, store, restored))
 }
 

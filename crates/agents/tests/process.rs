@@ -288,6 +288,7 @@ fn one_shot(timeout: Duration) -> (Install, OneShot) {
         system: System::Replace("Name the chat.".into()),
         tools: Vec::new(),
         cwd: std::env::temp_dir(),
+        folders: Vec::new(),
         timeout,
     };
     (install, opts)

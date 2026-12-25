@@ -95,7 +95,7 @@ describe.each([1, 1.5])("the update pill at display scale %s", (scale) => {
 
   it("floats over a web page, below its address row, and shows through it", async () => {
     await page.getByRole("button", { name: "New tab" }).click();
-    await page.getByRole("menuitem", { name: "Browser page" }).click();
+    await page.getByRole("menuitem", { name: "Browser" }).click();
     await page.getByRole("combobox", { name: "Address" }).fill("example.com");
     await page.keyboard.press("Enter");
     await page.waitForFunction(() => (window as unknown as Shell).feresaBrowser.calls.some(([name]) => name === "place"));

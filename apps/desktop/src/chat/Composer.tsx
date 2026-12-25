@@ -16,7 +16,7 @@ import { messageOf } from "../state/app";
 import "./Composer.css";
 import type { AgentKind } from "../protocol/AgentKind";
 import type { FileAttachment } from "../protocol/FileAttachment";
-import { thumbnail, withAttachments } from "./attachments";
+import { base64Length, FILES_MB, IMAGE_TYPES, MAX_FILES, MAX_MESSAGE, readFile, thumbnail, withAttachments } from "./attachments";
 import {
   type DraftFile,
   type DraftImage,
@@ -40,6 +40,7 @@ import {
   readDroppedImage,
 } from "./fileDrop";
 import { ChatIcon } from "./icons";
+import { ImageCard } from "./ImageCard";
 import { MentionPicker, mentionItems, mentionText } from "./pickers/MentionPicker";
 import { type AgentPick, ModelPicker } from "./pickers/ModelPicker";
 import { ModePicker } from "./pickers/ModePicker";
@@ -74,18 +75,10 @@ export type ComposerStore = Pick<
   send(...args: [...Parameters<ThreadStore["send"]>, shown?: Shown]): Promise<void>;
 };
 
-const IMAGE_TYPES: Record<string, true> = { "image/png": true, "image/jpeg": true, "image/gif": true, "image/webp": true };
-// The core takes requests of up to 32 MiB (its WebSocket frame limit) and closes the connection on a
-// larger one. Images go as base64, a third larger than the file, and leave 1 MiB of that for the text.
-const MAX_MESSAGE = 32 * 1024 * 1024 - 64 * 1024;
-const MAX_IMAGES = MAX_MESSAGE - 1024 * 1024;
-const IMAGES_MB = Math.floor((MAX_IMAGES * 3) / 4 / 1_000_000);
-const TOO_LARGE = `That image is too large to send: the images in one message must stay under ${IMAGES_MB} MB in all.`;
+const TOO_LARGE = `That image is too large to send: the images in one message must stay under ${FILES_MB} MB in all.`;
 const SEARCH_PAUSE_MS = 150;
 /** How long a send waits for a draft's images and files to load before it goes without them. */
 const IMAGES_WAIT_MS = 1500;
-
-const base64Length = (bytes: number) => Math.ceil(bytes / 3) * 4;
 
 /** The trigger the caret sits in: `@query` after a space or at the start, or `/query` as the whole draft. */
 function triggerAt(text: string, caret: number): Trigger | undefined {
@@ -95,18 +88,6 @@ function triggerAt(text: string, caret: number): Trigger | undefined {
   const mention = /(^|\s)@([^\s@]*)$/.exec(before);
   if (mention) return { kind: "mention", start: before.length - mention[2]!.length - 1, query: mention[2]! };
   return undefined;
-}
-
-function readImage(file: File): Promise<Attached> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => {
-      const url = String(reader.result);
-      resolve({ name: file.name || "Pasted image", media_type: file.type, data_base64: url.slice(url.indexOf(",") + 1) });
-    };
-    reader.onerror = () => reject(reader.error);
-    reader.readAsDataURL(file);
-  });
 }
 
 export function Composer(props: {
@@ -400,12 +381,12 @@ export function Composer(props: {
       return true;
     }
     const held = images().reduce((sum, image) => sum + image.data_base64.length, 0);
-    if (found.reduce((sum, file) => sum + base64Length(file.size), held) > MAX_IMAGES) {
+    if (found.reduce((sum, file) => sum + base64Length(file.size), held) > MAX_FILES) {
       setProblem(TOO_LARGE);
       return true;
     }
     setProblem(undefined);
-    const read = await Promise.all(found.map(readImage));
+    const read = await Promise.all(found.map(readFile));
     setImages([...images(), ...read]);
     return true;
   }
@@ -477,7 +458,7 @@ export function Composer(props: {
     const read: Attached[] = [];
     try {
       for (const path of paths) {
-        const image = await readDroppedImage(path, Math.floor(((MAX_IMAGES - held) * 3) / 4));
+        const image = await readDroppedImage(path, Math.floor(((MAX_FILES - held) * 3) / 4));
         if (image.kind === "too_large") return setProblem(TOO_LARGE);
         if (image.kind === "unsupported") {
           return setProblem(`Feresa can send PNG, JPEG, GIF and WebP images, and ${fileName(path)} is none of them.`);
@@ -544,22 +525,7 @@ export function Composer(props: {
         <Show when={images().length > 0}>
           <div class="composer-images">
             <For each={images()}>
-              {(image) => (
-                <span class="composer-image">
-                  <img src={`data:${image.media_type};base64,${image.data_base64}`} alt="" />
-                  <span class="composer-image-name" data-truncate>
-                    {image.name}
-                  </span>
-                  <button
-                    type="button"
-                    class="composer-image-remove"
-                    aria-label={`Remove ${image.name}`}
-                    onClick={() => setImages(images().filter((i) => i !== image))}
-                  >
-                    <ChatIcon name="close" />
-                  </button>
-                </span>
-              )}
+              {(image) => <ImageCard image={image} onRemove={() => setImages(images().filter((i) => i !== image))} />}
             </For>
           </div>
         </Show>

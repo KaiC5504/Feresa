@@ -2120,6 +2120,7 @@ fn write(project: &Project, run: &str, text: &str) -> GithubWriteIssueParams {
         project_id: project.id.clone(),
         run: run.into(),
         text: text.into(),
+        files: Vec::new(),
     }
 }
 
@@ -2166,9 +2167,90 @@ async fn write_issue_runs_claude_in_the_project_and_keeps_only_its_labels() {
             project.path
         )
     );
-    // The fake answers `bug`, `auth` and a made-up label; cli/cli has only `auth`.
-    assert_eq!(written.labels, ["auth"]);
+    // The fake answers `bug`, `auth` and a made-up label; cli/cli has only `auth`, and no
+    // priority labels.
+    assert_eq!(written.labels, ["auth", "priority: medium"]);
     assert!(posts(&gh).is_empty());
+    core.stop().await;
+}
+
+#[tokio::test]
+async fn write_issue_gives_claude_the_files_and_deletes_them_after() {
+    let gh = FakeGh::new();
+    gh.reply("query Meta(", fixture("meta.json"));
+    let mut core = TestCore::start_writing(gh.clone()).await;
+    let project = core.github_project().await;
+    let file = |name: &str, data_base64: &str| IssueFile {
+        name: name.into(),
+        data_base64: data_base64.into(),
+    };
+    let kept = core.dir.path().join("data").join("issue-files");
+    let left = || std::fs::read_dir(&kept).unwrap().count();
+
+    let mut ask = write(&project, "a", "");
+    ask.files = vec![file("log.txt", "b25l"), file(r"..\..\log.txt", "dHdv")];
+    let written = core.client.call::<GithubWriteIssue>(ask).await.unwrap();
+    let (asked, read) = written.body.split_once("\n1-log.txt says: ").unwrap();
+    assert_eq!(read, "one\n2-.._.._log.txt says: two");
+    let named: Vec<&str> = asked
+        .lines()
+        .filter_map(|line| line.strip_prefix("- "))
+        .collect();
+    assert_eq!(named.len(), 2, "{asked}");
+    assert!(named[0].starts_with(kept.to_str().unwrap()), "{asked}");
+    assert!(named[1].ends_with(r"\2-.._.._log.txt"), "{asked}");
+    assert_eq!(left(), 0);
+
+    let mut ask = write(&project, "b", "The list jumps");
+    ask.files = vec![file("log.txt", "b25l"), file("cut.png", "not base64")];
+    let err = assert_code(
+        core.client.call::<GithubWriteIssue>(ask).await,
+        ErrorCode::BadRequest,
+    );
+    assert_eq!(err.message, "A file is not valid base64.");
+    assert_eq!(left(), 0);
+    core.stop().await;
+}
+
+#[tokio::test]
+async fn a_stopped_write_leaves_none_of_its_files() {
+    let gh = FakeGh::new();
+    gh.reply("query Meta(", fixture("meta.json"));
+    let mut core = TestCore::start_writing(gh.clone()).await;
+    let project = core.github_project().await;
+    let kept = core.dir.path().join("data").join("issue-files");
+    let left = || std::fs::read_dir(&kept).map_or(0, |folders| folders.count());
+    let mut writer = Client::connect(core.running.port, &core.running.token).await;
+    let mut slow = write(&project, "a", "Something is off, take your time");
+    slow.files = vec![IssueFile {
+        name: "log.txt".into(),
+        data_base64: "b25l".into(),
+    }];
+    let running = tokio::spawn(async move { writer.call::<GithubWriteIssue>(slow).await });
+    feresa_testing::until("the file is kept for Claude", || left() == 1).await;
+
+    core.client
+        .call::<GithubWriteIssueStop>(stop(&project, "a"))
+        .await
+        .unwrap();
+    assert_code(running.await.unwrap(), ErrorCode::Conflict);
+    feresa_testing::until("the file is gone", || left() == 0).await;
+    core.stop().await;
+}
+
+#[tokio::test]
+async fn a_starting_core_deletes_files_an_earlier_one_left_and_nothing_else() {
+    let core = TestCore::start_with(FakeGh::new(), |config| {
+        for folder in ["issue-files/x", "images/x"] {
+            let folder = config.data_dir.join(folder);
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::write(folder.join("1-shot.png"), "shot").unwrap();
+        }
+    })
+    .await;
+    let data = core.dir.path().join("data");
+    assert!(!data.join("issue-files").exists());
+    assert!(data.join("images/x/1-shot.png").exists());
     core.stop().await;
 }
 
@@ -2340,13 +2422,13 @@ async fn write_issue_says_why_it_could_not() {
         ErrorCode::Unavailable,
     );
     assert_eq!(err.message, "Claude Code said: The fake was asked to fail.");
-    // Without the project's labels Claude still writes, and every label it gives goes.
+    // Without the project's labels Claude still writes, and all it gives but the priority goes.
     let written = core
         .client
         .call::<GithubWriteIssue>(write(&project, "c", "The list jumps"))
         .await
         .unwrap();
-    assert!(written.labels.is_empty());
+    assert_eq!(written.labels, ["priority: medium"]);
     core.stop().await;
 
     let mut core = TestCore::start(FakeGh::new()).await;

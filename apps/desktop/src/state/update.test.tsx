@@ -592,7 +592,7 @@ describe("an update with pages open", () => {
 
     // A new page has nothing yet, and is in front all the same.
     fireEvent.click(view.getByRole("button", { name: "New tab" }));
-    fireEvent.click(view.getByRole("menuitem", { name: "Browser page" }));
+    fireEvent.click(view.getByRole("menuitem", { name: "Browser" }));
     await vi.advanceTimersByTimeAsync(MINUTE);
     expect(steps).toEqual(["settled"]);
 
@@ -639,7 +639,7 @@ describe("an update with pages open", () => {
       throw new Error("The browser did not start.");
     };
     fireEvent.click(view.getByRole("button", { name: "New tab" }));
-    fireEvent.click(view.getByRole("menuitem", { name: "Browser page" }));
+    fireEvent.click(view.getByRole("menuitem", { name: "Browser" }));
     const box = view.getByRole("combobox", { name: "Address" }) as HTMLInputElement;
     fireEvent.input(box, { target: { value: "localhost:5173" } });
     fireEvent.submit(box.form!);

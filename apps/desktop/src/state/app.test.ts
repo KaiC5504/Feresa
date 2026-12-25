@@ -1283,14 +1283,16 @@ describe("app state", () => {
     const shown = (reached: boolean) =>
       newTabEntries(state, { newChat() {}, newTerminal() {}, hosts: ["vps", "backup-box"], openHost, reached });
     const said = (entries: MenuEntry[]) => entries.map((e) => ("label" in e ? e.label : "heading" in e ? `# ${e.heading}` : "-"));
-    const hosts = ["Chat", "Terminal", "-", "# SSH hosts", "vps", "backup-box"];
+    const hosts = ["Chat", "Terminal", "-", "SSH hosts"];
     expect(said(shown(true))).toEqual(hosts);
     const codex = state.thread("issue-view-codex")!.title;
     state.closeTab(chat("issue-view-codex"));
     expect(said(shown(true))).toEqual([...hosts, "-", "# Closed chats", codex]);
     expect(said(shown(false))).toEqual(["# Closed chats", codex]);
-    const vps = shown(true)[4]!;
-    if ("onSelect" in vps) vps.onSelect();
+    const row = shown(true)[3]!;
+    const names = "entries" in row ? row.entries : [];
+    expect(said(names)).toEqual(["vps", "backup-box"]);
+    if ("onSelect" in names[0]!) names[0].onSelect();
     expect(openHost).toHaveBeenCalledExactlyOnceWith("vps");
   });
 
