@@ -55,4 +55,11 @@ describe("logo", () => {
     expect(read("ios/Shared/Look.swift")).toContain(`"${logoPath(4096)}"`);
     expect(read("crates/shell/src/browser/from_chrome/extension/popup.html")).toContain(`d="${logoPath(16)}"`);
   });
+
+  it("the_iphone_icon_has_no_alpha_channel_which_the_app_store_refuses", () => {
+    const icon = readFileSync(join(root, "ios/App/Assets.xcassets/AppIcon.appiconset/icon.png"));
+    expect([icon.readUInt32BE(16), icon.readUInt32BE(20)]).toEqual([1024, 1024]);
+    // The PNG header's colour type: 2 is RGB, 6 has alpha.
+    expect(icon[25]).toBe(2);
+  });
 });

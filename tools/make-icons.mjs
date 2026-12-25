@@ -8,6 +8,7 @@ import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { crc32, deflateSync } from "node:zlib";
 import { logoPath } from "../apps/desktop/src/shell/logo.ts";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -84,8 +85,11 @@ const jobs = ${JSON.stringify(jobs)};
       await image.decode();
       const canvas = document.createElement("canvas");
       canvas.width = canvas.height = job.size;
-      canvas.getContext("2d").drawImage(image, 0, 0, job.size, job.size);
-      done[job.key] = canvas.toDataURL("image/png").split(",")[1];
+      const context = canvas.getContext("2d");
+      context.drawImage(image, 0, 0, job.size, job.size);
+      done[job.key] = job.key === "phone"
+        ? new Uint8Array(context.getImageData(0, 0, job.size, job.size).data.buffer).toBase64()
+        : canvas.toDataURL("image/png").split(",")[1];
     }
   } catch (error) {
     done.error = current + ": " + error;
@@ -96,6 +100,39 @@ const jobs = ${JSON.stringify(jobs)};
   document.body.append(pre);
 })();
 </script></body>`;
+
+/** A PNG without the alpha channel that a browser always writes and the App Store refuses in an app icon. */
+function opaquePng(size, rgba) {
+  const stride = 1 + size * 3;
+  const rows = Buffer.alloc(size * stride);
+  for (let y = 0; y < size; y++) {
+    // Each row as its difference from the one above, which packs a gradient well.
+    rows[y * stride] = 2;
+    for (let x = 0; x < size; x++) {
+      for (let c = 0; c < 3; c++) {
+        const at = (y * size + x) * 4 + c;
+        rows[y * stride + 1 + x * 3 + c] = rgba[at] - (y ? rgba[at - size * 4] : 0);
+      }
+    }
+  }
+  const chunk = (type, data) => {
+    const body = Buffer.concat([Buffer.from(type), data]);
+    const [length, check] = [Buffer.alloc(4), Buffer.alloc(4)];
+    length.writeUInt32BE(data.length);
+    check.writeUInt32BE(crc32(body));
+    return Buffer.concat([length, body, check]);
+  };
+  const header = Buffer.alloc(13);
+  header.writeUInt32BE(size, 0);
+  header.writeUInt32BE(size, 4);
+  header.set([8, 2], 8);
+  return Buffer.concat([
+    Buffer.from("\x89PNG\r\n\x1a\n", "latin1"),
+    chunk("IHDR", header),
+    chunk("IDAT", deflateSync(rows, { level: 9 })),
+    chunk("IEND", Buffer.alloc(0)),
+  ]);
+}
 
 function ico(images) {
   const head = Buffer.alloc(6 + 16 * images.length);
@@ -145,7 +182,7 @@ try {
   }
   writeFileSync(join(out, "icon.ico"), ico(ICO_SIZES.map((size) => ({ size, data: png(`ico-${size}`) }))));
   for (const ink of Object.keys(INKS)) writeFileSync(join(masters, `feresa-logo-${POSTER}-${ink}.png`), png(`poster-${ink}`));
-  writeFileSync(phone, png("phone"));
+  writeFileSync(phone, opaquePng(PHONE, png("phone")));
   writeFileSync(join(masters, "feresa-logo.svg"), `${svg(48, "black")}\n`);
   console.log(`window and tray sizes: ${OS_SIZES.join(", ")}`);
   console.log(`icon.ico sizes: ${ICO_SIZES.join(", ")}`);
