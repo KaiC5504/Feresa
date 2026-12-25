@@ -1,0 +1,181 @@
+.screen-tab {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  border-radius: inherit;
+  background: #0c0c0c;
+}
+
+.screen-tab > .page-notes {
+  width: min(360px, calc(100% - 28px));
+}
+
+.screen-stage {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  border-radius: inherit;
+  outline: none;
+  touch-action: none;
+}
+
+.screen-stage > canvas {
+  position: absolute;
+  top: 0;
+  left: 0;
+  display: block;
+  max-width: none;
+}
+
+.screen-over {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  border-radius: inherit;
+  background: #0c0c0c;
+  color: var(--text-2);
+}
+
+/* The last picture stays, dimmed, while the connection comes back. */
+.screen-over.has-picture {
+  background: rgb(12 12 12 / 0.86);
+}
+
+.screen-busy {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  text-align: center;
+}
+
+.screen-says {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  max-width: 380px;
+  text-align: center;
+  text-wrap: balance;
+}
+
+.screen-says > .icon {
+  margin-bottom: 10px;
+  color: var(--text-3);
+  scale: 1.6;
+}
+
+.screen-says > h2 {
+  color: var(--text);
+  font-size: 16px;
+  font-weight: 500;
+}
+
+.screen-says > .btn {
+  margin-top: 12px;
+}
+
+.screen-why {
+  color: var(--del);
+}
+
+.screen-pill {
+  position: absolute;
+  left: 50%;
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 4px;
+  border: 1px solid var(--line-2);
+  border-radius: var(--r-pill);
+  background: var(--pop);
+  box-shadow: 0 12px 30px -8px #000;
+  opacity: 0;
+  pointer-events: none;
+  translate: -50% 10px;
+}
+
+.screen-pill.is-up,
+.screen-pill:focus-within {
+  opacity: 1;
+  pointer-events: auto;
+  translate: -50% 0;
+}
+
+.screen-pill > hr {
+  width: 1px;
+  height: 16px;
+  margin: 0 3px;
+  border: 0;
+  background: var(--line-2);
+}
+
+.screen-tool {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: var(--r-pill);
+  color: var(--text-2);
+}
+
+.screen-tool:hover:enabled {
+  background: var(--tone);
+  color: var(--text);
+}
+
+.screen-tool[aria-pressed="true"] {
+  background: var(--raised);
+  color: var(--text);
+}
+
+.screen-tool:disabled {
+  opacity: 0.4;
+}
+
+/* Said for a moment, and then out of the way of what it is about. */
+.screen-guarded {
+  position: absolute;
+  top: 14px;
+  left: 50%;
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 14px 6px 10px;
+  border: 1px solid var(--line-2);
+  border-radius: var(--r-pill);
+  background: var(--pop);
+  box-shadow: 0 12px 30px -8px #000;
+  color: var(--text-2);
+  font-size: 13px;
+  pointer-events: none;
+  translate: -50% 0;
+  animation: screen-guarded 4s forwards;
+}
+
+@keyframes screen-guarded {
+  0%,
+  100% {
+    opacity: 0;
+  }
+
+  6%,
+  90% {
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .screen-pill {
+    transition:
+      opacity 180ms,
+      translate 420ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+}

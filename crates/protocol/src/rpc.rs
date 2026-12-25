@@ -21,13 +21,13 @@ use crate::{
     PageAnswer, PageSuggestion, PageVisit, PhoneLogPage, PhoneLogParams, PhoneRemoveParams,
     PhoneSendFilesParams, PhoneSetPushKeyParams, PhoneStatus, PhoneStopFilesParams, PrPreview,
     ProgramStopParams, ProgramStopped, Programs, ProgramsListParams, ProgramsWatchParams, Project,
-    ProjectCheck, ProjectId, ReadMark, Session, SessionId, SessionMoveCancelParams,
-    SessionMoveCheckParams, SessionMoveParams, SessionTakeParams, SimulatorAsked,
-    SimulatorUseParams, SkillApproveParams, SkillFileParams, SkillFileShown, SkillIdParams,
-    SkillProposal, SkillProposeParams, SlashCommand, SshFile, SshFolder, SshFolderParams,
-    SshPathParams, SshSendParams, SshSent, SshTransfer, SshTransferParams, Terminal,
-    TerminalAttach, TerminalId, TerminalOutput, TerminalRemoved, Thread, ThreadAlert, ThreadEvent,
-    ThreadId, ThreadMeta, WorkThrough, WorkThroughChanged, WorkThroughParams,
+    ProjectCheck, ProjectId, ReadMark, ScreenAsked, ScreenUseParams, Session, SessionId,
+    SessionMoveCancelParams, SessionMoveCheckParams, SessionMoveParams, SessionTakeParams,
+    SimulatorAsked, SimulatorUseParams, SkillApproveParams, SkillFileParams, SkillFileShown,
+    SkillIdParams, SkillProposal, SkillProposeParams, SlashCommand, SshFile, SshFolder,
+    SshFolderParams, SshPathParams, SshSendParams, SshSent, SshTransfer, SshTransferParams,
+    Terminal, TerminalAttach, TerminalId, TerminalOutput, TerminalRemoved, Thread, ThreadAlert,
+    ThreadEvent, ThreadId, ThreadMeta, WorkThrough, WorkThroughChanged, WorkThroughParams,
     WorkThroughStartParams, WrittenIssue,
 };
 
@@ -1135,6 +1135,8 @@ methods! {
     BrowserAnswer = "browser.answer": BrowserAnswerParams => Empty;
     /// As `browser.use`, for the iOS simulator; the window answers with `browser.answer` too.
     SimulatorUse = "simulator.use": SimulatorUseParams => PageAnswer;
+    /// As `browser.use`, for the screen of another device; the window answers with `browser.answer` too.
+    ScreenUse = "screen.use": ScreenUseParams => PageAnswer;
     /// The window closed a program on the Mac that the chat's command had started, which its Claude
     /// is told.
     MacClosedTell = "mac.closed": MacClosed => Empty;
@@ -1220,6 +1222,8 @@ events! {
     OnBrowserAsked = "browser.asked": BrowserAsked;
     /// As `browser.asked`.
     OnSimulatorAsked = "simulator.asked": SimulatorAsked;
+    /// As `browser.asked`.
+    OnScreenAsked = "screen.asked": ScreenAsked;
     /// All there are now, to the last connection that sent `browser.serve`.
     OnMacCommands = "mac.commands": MacCommands;
 }

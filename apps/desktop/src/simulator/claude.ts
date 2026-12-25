@@ -1,5 +1,7 @@
 import { batch, createEffect, createMemo, createSignal, on, onCleanup } from "solid-js";
-import { type Ask, type ClaudeWork, createWorks, isWorking } from "../browser/works";
+import { createPreviews } from "../browser/previews";
+import { createUnseen } from "../browser/unseen";
+import { type Ask, type ClaudeWork, createWorks } from "../browser/works";
 import type { Connection } from "../client/connection";
 import type { Attempt } from "../flows/Notice";
 import type { ImageInput } from "../protocol/ImageInput";
@@ -57,7 +59,6 @@ const KEYS: Record<string, string> = {
 /** What a command opened on the Mac is seen at most this long after its connection has ended. */
 const MAY_HAVE_OPENED_MS = 30_000;
 
-const PREVIEW_EVERY_MS = 300;
 const PREVIEW_W = 400;
 
 type Use = MacCommand & { udid: string };
@@ -93,10 +94,6 @@ export function createClaudeSimulators(conn: Connection, state: AppState, simula
 
   const [commands, setCommands] = createSignal<MacCommand[]>([]);
   const [uses, setUses] = createSignal<Use[]>([]);
-  /** Tabs that opened by themselves and the owner has not looked at yet, with the chat each opened for. */
-  const [unseen, setUnseen] = createSignal<Record<string, string>>(carry("simulators unseen", (): Record<string, string> => unseen()) ?? {});
-  /** The chats known to be done; any other may be at work. */
-  const [idle, setIdle] = createSignal<ReadonlySet<string>>(new Set());
 
   const projectOf = (session: string) => {
     const project = state.sessions().find(({ id }) => id === session)?.project_id;
@@ -108,12 +105,12 @@ export function createClaudeSimulators(conn: Connection, state: AppState, simula
     const now = simulators.of(session);
     if (now?.udid === one.udid) return true;
     const had = state.hasSimulator(session);
-    if (had && now !== undefined && unseen()[session] === undefined) return false;
+    if (had && now !== undefined && !unseen.has(session)) return false;
     batch(() => {
       if (!had) {
         state.openSimulator(session, { behind: true });
         if (!state.hasSimulator(session)) return;
-        setUnseen((all) => ({ ...all, [session]: thread }));
+        unseen.opened(session, thread);
       }
       simulators.choose(session, one);
     });
@@ -324,12 +321,6 @@ export function createClaudeSimulators(conn: Connection, state: AppState, simula
   // Which simulator a command uses is only seen on the Mac.
   onCleanup(conn.on("mac.commands", ({ commands }) => setCommands(commands)));
   createEffect(
-    on(conn.state, (now) => {
-      // The commands go on meanwhile; the core tells of them as soon as it is back.
-      if (now !== "open") setIdle(new Set<string>());
-    }),
-  );
-  createEffect(
     on(
       commands,
       (now) => {
@@ -363,17 +354,6 @@ export function createClaudeSimulators(conn: Connection, state: AppState, simula
       for (const thread_id of new Set([...commands().map((one) => one.thread_id), ...lately])) {
         void conn.request("mac.closed", { thread_id, what }).catch(() => {});
       }
-    }),
-  );
-  onCleanup(
-    conn.on("thread.changed", (thread) => {
-      if (idle().has(thread.id) !== isWorking(thread)) return;
-      setIdle((all) => {
-        const next = new Set(all);
-        if (isWorking(thread)) next.delete(thread.id);
-        else next.add(thread.id);
-        return next;
-      });
     }),
   );
 
@@ -413,41 +393,19 @@ export function createClaudeSimulators(conn: Connection, state: AppState, simula
   });
   onCleanup(() => screens.forEach((screen) => screen.close()));
 
-  createEffect(() => {
-    const shown = state.shownTab();
-    if (shown?.kind === "simulator" && unseen()[shown.id] !== undefined) setUnseen(({ [shown.id]: _, ...rest }) => rest);
-  });
-  createEffect(() => {
-    if (state.lists().state !== "ready") return;
-    for (const [session, thread] of Object.entries(unseen())) {
-      if (state.hasSimulator(session)) {
-        if (!idle().has(thread) || atWork(session) !== undefined) continue;
-        state.closeTab({ kind: "simulator", id: session });
-      }
-      setUnseen(({ [session]: _, ...rest }) => rest);
-    }
-  });
+  const unseen = createUnseen("simulator", conn, state, state.hasSimulator, (session) => atWork(session) !== undefined);
 
-  const [previews, setPreviews] = createSignal(0);
-  const [picture, setPicture] = createSignal<string>();
   const previewed = createMemo(() => {
     const session = state.selectedSession()?.id;
     const at = session === undefined ? undefined : atWork(session)?.work;
     return at?.over === false ? at : undefined;
   });
-  createEffect(
-    on([() => previewed()?.place, () => previews() > 0], ([udid, wanted]) => {
-      setPicture();
-      if (udid === undefined || !wanted) return;
-      let drawn = 0;
-      const every = setInterval(() => {
-        const screen = screens.get(udid);
-        if (document.hidden || screen === undefined || screen.changes() === drawn) return;
-        drawn = screen.changes();
-        setPicture(screen.picture(simulators.isTurned(udid), PREVIEW_W));
-      }, PREVIEW_EVERY_MS);
-      onCleanup(() => clearInterval(every));
-    }),
+  const previews = createPreviews(
+    () => previewed()?.place,
+    (udid) => {
+      const screen = screens.get(udid);
+      return screen && { changes: screen.changes, picture: () => screen.picture(simulators.isTurned(udid), PREVIEW_W) };
+    },
   );
 
   return {
@@ -455,13 +413,8 @@ export function createClaudeSimulators(conn: Connection, state: AppState, simula
     atWork,
     isUsedByCommand: (udid: string) => uses().some((use) => use.udid === udid),
     previewed,
-    picture,
+    ...previews,
     nameOf: (udid: string) => simulators.list()?.find((one) => one.udid === udid)?.name ?? simulators.of(previewed()?.session ?? "")?.name ?? "",
-    /** Pictures come while a preview is on the screen. Call as it is made. */
-    watch() {
-      setPreviews((count) => count + 1);
-      onCleanup(() => setPreviews((count) => count - 1));
-    },
     takeOver: works.takeOver,
     giveBack: works.giveBack,
     stop: works.stop,

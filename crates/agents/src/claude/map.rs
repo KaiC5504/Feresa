@@ -18,10 +18,11 @@ use feresa_protocol::{
     ModelEfforts, NoticeKind, OPEN_FILE_TOOL, PAGE_ACT_TOOL, PAGE_LOG_TOOL, PAGE_LOOK_TOOL,
     PAGE_OPEN_TOOL, PAGE_READ_TOOL, PAGE_RUN_TOOL, PHONE_LOG_TOOL, POST_TOOL, PROGRAMS_TOOL,
     PROGRESS_TOOL, Question, QuestionOption, QuestionPrompt, RateLimit, RemoteControl,
-    SIMULATOR_ACT_TOOL, SIMULATOR_LOOK_TOOL, SIMULATOR_OPEN_TOOL, SKILL_TOOL, STOP_PROGRAM_TOOL,
-    SlashCommand, StepStatus, TaskKind, ThreadEvent, ThreadMeta, ThreadStatus, TodoEntry,
-    TodoStatus, ToolKind, ToolResult, ToolStep, TurnId, TurnOutcome, UPDATE_TOOL, Usage,
-    asked_folders_in, draft_id_in, finish_facts_in, finish_still_here_in, skill_id_in,
+    SCREEN_ACT_TOOL, SCREEN_LOOK_TOOL, SCREEN_OPEN_TOOL, SIMULATOR_ACT_TOOL, SIMULATOR_LOOK_TOOL,
+    SIMULATOR_OPEN_TOOL, SKILL_TOOL, STOP_PROGRAM_TOOL, SlashCommand, StepStatus, TaskKind,
+    ThreadEvent, ThreadMeta, ThreadStatus, TodoEntry, TodoStatus, ToolKind, ToolResult, ToolStep,
+    TurnId, TurnOutcome, UPDATE_TOOL, Usage, asked_folders_in, draft_id_in, finish_facts_in,
+    finish_still_here_in, skill_id_in,
 };
 use serde_json::{Map, Value};
 
@@ -2300,6 +2301,7 @@ fn capitalised(word: &str) -> String {
 /// How every use of Feresa's own browser is titled; the chat counts them by it.
 const PAGE_STEP: &str = "Browser";
 const SIMULATOR_STEP: &str = "iOS simulator";
+const SCREEN_STEP: &str = "Screen";
 
 /// The kind of a tool call, the title it is shown with and the detail under it.
 fn describe(name: &str, input: &Value) -> (ToolKind, String, Option<String>) {
@@ -2371,12 +2373,19 @@ fn describe(name: &str, input: &Value) -> (ToolKind, String, Option<String>) {
             SIMULATOR_STEP.into(),
             Some("Look at the screen".into()),
         ),
-        PAGE_ACT_TOOL | SIMULATOR_ACT_TOOL => {
+        SCREEN_OPEN_TOOL => (
+            ToolKind::Mcp,
+            SCREEN_STEP.into(),
+            Some(field("device").map_or("Open".into(), |name| format!("Open {name}"))),
+        ),
+        SCREEN_LOOK_TOOL => (ToolKind::Mcp, SCREEN_STEP.into(), Some("Look at it".into())),
+        PAGE_ACT_TOOL | SIMULATOR_ACT_TOOL | SCREEN_ACT_TOOL => {
             let said = [field("action"), field("at"), field("to"), field("text")];
             let said: Vec<_> = said.into_iter().flatten().collect();
-            let said = capitalised(&said.join(" "));
+            let said = capitalised(&said.join(" ").replacen("_click", " click", 1));
             let step = match name {
                 PAGE_ACT_TOOL => PAGE_STEP,
+                SCREEN_ACT_TOOL => SCREEN_STEP,
                 _ => SIMULATOR_STEP,
             };
             (ToolKind::Mcp, step.into(), Some(said))

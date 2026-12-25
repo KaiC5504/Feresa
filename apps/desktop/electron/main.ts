@@ -9,6 +9,7 @@ import { FromChrome } from "./fromChrome";
 import { moveIn } from "./moved";
 import { native } from "./native";
 import { PARTITION, Pages } from "./pages";
+import { pictures } from "./pictures";
 import { type Commands, Shell } from "./shell";
 import { SignIns } from "./signIns";
 import { Simulators } from "./simulator/simulators";
@@ -86,6 +87,7 @@ const commands: Commands = {
   ...fromChrome.commands,
   ...signIns.around(pages.commands),
   ...simulators.commands,
+  ...pictures,
   ...updates.commands,
   // The checks cannot click the tray.
   ...(program.dev ? { dev_tell: ({ event }: { event: string }) => shell.emit(event, null) } : {}),
