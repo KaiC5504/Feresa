@@ -15,20 +15,26 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use feresa_agents::Install;
 use feresa_agents::claude::oneshot::{self, OneShot, System};
 use feresa_protocol::{
-    GithubWriteIssueParams, IssueFile, PRIORITIES, ProjectId, RpcError, WrittenIssue,
+    GithubWriteIssueParams, IssueFile, IssueSoFar, OnIssueSoFar, PRIORITIES, ProjectId, RpcError,
+    WrittenIssue,
 };
 use futures_util::future::BoxFuture;
 use serde::Deserialize;
+use serde_json::Value;
 use tokio::sync::oneshot::error::TryRecvError;
 use tokio::sync::oneshot::{Receiver, Sender, channel};
 
 use crate::Core;
+use crate::events::Conn;
 use crate::github;
 use crate::prefs;
 use crate::router::{agent_missing, bad_request, blocking, conflict, internal, unavailable};
 use crate::store::random_id;
 
 const TIMEOUT: Duration = Duration::from_secs(5 * 60);
+/// Whatever the chats run at: it understands the owner as well as a higher one, a quarter to two
+/// fifths sooner.
+const EFFORT: &str = "medium";
 const TOOLS: [&str; 3] = ["Read", "Grep", "Glob"];
 const SCHEMA: &str = r#"{"type":"object","properties":{"title":{"type":"string"},"body":{"type":"string"},"labels":{"type":"array","items":{"type":"string"}},"priority":{"type":"string","enum":["high","medium","low"]}},"required":["title","body","labels","priority"],"additionalProperties":false}"#;
 const ASK: &str = "The user describes a problem in this project. Write it up as a GitHub issue: a short title, and a body in GitHub Markdown that says what happens and what should happen instead. Read the project's CLAUDE.md first if there is one, and follow it. Read the project's other files if that helps, and change nothing. Give it a priority: high (before other work), medium (soon) or low (can wait).";
@@ -52,7 +58,6 @@ pub struct IssueAsk {
     /// The project's labels, the only ones Claude is offered.
     pub labels: Vec<String>,
     pub model: Option<String>,
-    pub effort: Option<String>,
 }
 
 /// Claude's issue as it answered.
@@ -65,11 +70,15 @@ pub struct IssueAnswer {
     pub priority: String,
 }
 
+/// Hears the title and the body as far as they are written.
+pub type SoFar = Box<dyn FnMut(&str, &str) + Send>;
+
 pub trait IssueWriter: Send + Sync {
     /// Once `stop` is ready the run ends, answering `Interrupted`.
     fn write(
         &self,
         ask: IssueAsk,
+        so_far: SoFar,
         stop: BoxFuture<'static, ()>,
     ) -> BoxFuture<'static, io::Result<IssueAnswer>>;
 }
@@ -83,12 +92,13 @@ impl IssueWriter for ClaudeIssueWriter {
     fn write(
         &self,
         ask: IssueAsk,
+        mut so_far: SoFar,
         stop: BoxFuture<'static, ()>,
     ) -> BoxFuture<'static, io::Result<IssueAnswer>> {
         let install = self.install.clone();
         let opts = OneShot {
             model: ask.model,
-            effort: ask.effort,
+            effort: Some(EFFORT.into()),
             system: System::Append(system_prompt(&ask.labels)),
             tools: TOOLS.map(String::from).to_vec(),
             cwd: ask.cwd,
@@ -96,7 +106,13 @@ impl IssueWriter for ClaudeIssueWriter {
             timeout: TIMEOUT,
         };
         Box::pin(async move {
-            let answer = oneshot::ask_json(&install, &ask.text, &opts, SCHEMA, stop).await?;
+            let mut heard = |answer: Value| {
+                let text = |key: &str| answer[key].as_str().unwrap_or_default();
+                so_far(text("title"), text("body"));
+            };
+            let answer =
+                oneshot::ask_json_live(&install, &ask.text, &opts, SCHEMA, &mut heard, stop)
+                    .await?;
             serde_json::from_value(answer)
                 .map_err(|_| io::Error::other("Claude's answer was not an issue."))
         })
@@ -110,6 +126,7 @@ impl IssueWriter for NoIssueWriter {
     fn write(
         &self,
         _: IssueAsk,
+        _: SoFar,
         _: BoxFuture<'static, ()>,
     ) -> BoxFuture<'static, io::Result<IssueAnswer>> {
         Box::pin(std::future::ready(Err(io::Error::new(
@@ -318,6 +335,7 @@ pub(crate) fn delete_left_files(data_dir: &Path) {
 
 pub(crate) async fn write(
     core: &Core,
+    conn: &Conn,
     params: GithubWriteIssueParams,
 ) -> Result<WrittenIssue, RpcError> {
     let text = params.text.trim();
@@ -361,15 +379,22 @@ pub(crate) async fn write(
         files: files.as_ref().map(|files| files.folder.clone()),
         labels: labels.clone(),
         model: picks.model,
-        effort: picks.effort,
     };
     let stop = Box::pin(async move {
         let _ = stopped.await;
     });
+    let (conn, run) = (conn.clone(), params.run.clone());
+    let so_far = Box::new(move |title: &str, body: &str| {
+        conn.send::<OnIssueSoFar>(&IssueSoFar {
+            run: run.clone(),
+            title: title.to_owned(),
+            body: body.to_owned(),
+        });
+    });
     let written = core
         .config
         .issue_writer
-        .write(ask, stop)
+        .write(ask, so_far, stop)
         .await
         .map_err(failed)?;
     tidy(written, &labels)

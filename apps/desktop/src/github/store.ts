@@ -423,8 +423,13 @@ export function createGithubStore(conn: Connection) {
       return link;
     },
 
-    writeIssue: (projectId: string, run: string, text: string, files: IssueFile[]) =>
-      conn.request("github.write_issue", { project_id: projectId, run, text, files }),
+    /** `onSoFar` hears the title and the body as far as Claude has written them, until it is done. */
+    writeIssue(projectId: string, run: string, text: string, files: IssueFile[], onSoFar: (written: { title: string; body: string }) => void) {
+      const off = conn.on("github.issue_so_far", ({ run: of, title, body }) => {
+        if (of === run) onSoFar({ title, body });
+      });
+      return conn.request("github.write_issue", { project_id: projectId, run, text, files }).finally(off);
+    },
 
     stopWritingIssue: (projectId: string, run: string) => conn.request("github.write_issue_stop", { project_id: projectId, run }),
 

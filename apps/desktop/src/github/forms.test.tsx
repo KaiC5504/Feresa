@@ -58,6 +58,17 @@ describe("new issue", () => {
     expect((page.getByRole("textbox", { name: "Description" }) as HTMLTextAreaElement).value).toContain("**Steps**");
   });
 
+  it("a_description_dragged_to_a_height_keeps_it_through_the_preview", async () => {
+    const page = renderPage({ view: { form: "new_issue" } });
+    const body = (await page.findByRole("textbox", { name: "Description" })) as HTMLTextAreaElement;
+    // As the browser does for a drag of the corner.
+    body.style.height = "420px";
+    fireEvent.click(page.getByRole("tab", { name: "Preview" }));
+    fireEvent.click(page.getByRole("tab", { name: "Preview" }));
+    fireEvent.click(page.getByRole("tab", { name: "Write" }));
+    expect(page.getByRole("textbox", { name: "Description" }).style.height).toBe("420px");
+  });
+
   it("labels_and_assignees_come_from_meta", async () => {
     const page = renderPage({ view: { form: "new_issue" } });
     fireEvent.input(await page.findByRole("textbox", { name: "Title" }), { target: { value: "Keys" } });
@@ -276,6 +287,51 @@ describe("claude writes the issue", () => {
     page.getByText(HINT);
     expect(page.getByRole("button", { name: "Create issue" })).toHaveProperty("disabled", false);
     expect(callsOf(page.conn, "github.create_issue")).toEqual([]);
+  });
+
+  it("the_form_fills_in_as_claude_writes_and_is_as_before_when_that_is_stopped_or_fails", async () => {
+    const page = renderPage({ view: { form: "new_issue" } });
+    const writes = holdWrites(page);
+    fireEvent.input(await describeBox(page), { target: { value: "The panel flickers" } });
+    fireEvent.input(page.getByRole("textbox", { name: "Title" }), { target: { value: "My own title" } });
+    const button = page.getByRole("button", { name: "Write" });
+    const title = page.getByRole("textbox", { name: "Title" }) as HTMLInputElement;
+    const body = page.getByRole("textbox", { name: "Description" }) as HTMLTextAreaElement;
+    const wrote = async (at: number, title: string, body: string) => {
+      page.conn.emit("github.issue_so_far", { run: runOf(page, at) as string, title, body });
+      await settle();
+    };
+
+    fireEvent.click(button);
+    expect(title.value).toBe("My own title");
+    // What Claude writes would take the place of anything typed now.
+    expect([title.readOnly, body.readOnly]).toEqual([true, true]);
+    await wrote(0, "Panel fl", "");
+    expect(title.value).toBe("Panel fl");
+    await wrote(0, "Panel flickers", "It fli");
+    expect([title.value, body.value]).toEqual(["Panel flickers", "It fli"]);
+    page.conn.emit("github.issue_so_far", { run: "another window's", title: "Not this", body: "" });
+    await settle();
+    expect(title.value).toBe("Panel flickers");
+    expect(page.getByRole("button", { name: "Create issue" })).toHaveProperty("disabled", true);
+
+    fireEvent.click(button);
+    expect([title.value, body.value]).toEqual(["My own title", ""]);
+    await wrote(0, "Panel flickers late", "It flickers");
+    expect(title.value).toBe("My own title");
+    expect([title.readOnly, body.readOnly]).toEqual([false, false]);
+
+    fireEvent.click(button);
+    await wrote(1, "Panel", "It");
+    writes[1]!.reject(new RpcFailure("unavailable", "Claude did not finish within 5 minutes."));
+    await settle();
+    expect([title.value, body.value]).toEqual(["My own title", ""]);
+
+    fireEvent.click(button);
+    await wrote(2, "Panel", "It");
+    writes[2]!.resolve({ title: "Panel flickers", body: "It flickers.", labels: ["priority: low"] });
+    await settle();
+    expect([title.value, body.value]).toEqual(["Panel flickers", "It flickers."]);
   });
 
   it("stop_ends_the_run_and_its_answer_is_dropped", async () => {

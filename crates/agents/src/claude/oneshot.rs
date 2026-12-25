@@ -51,7 +51,8 @@ enum End {
 /// `PermissionDenied`. A run that outlasts `opts.timeout` has its whole process tree ended and
 /// answers `TimedOut`; a failed run answers with what Claude Code said, or else its stderr.
 pub async fn ask(install: &Install, prompt: &str, opts: &OneShot) -> io::Result<String> {
-    let (stdout, exit) = run_checked(install, prompt, opts, None, std::future::pending()).await?;
+    let (stdout, exit) =
+        run_checked(install, prompt, opts, None, None, std::future::pending()).await?;
     let result = finished(&stdout, &exit)?;
     Ok(result["result"].as_str().unwrap_or_default().to_owned())
 }
@@ -65,7 +66,22 @@ pub async fn ask_json(
     schema: &str,
     stop: impl Future<Output = ()>,
 ) -> io::Result<Value> {
-    let (stdout, exit) = run_checked(install, prompt, opts, Some(schema), stop).await?;
+    let (stdout, exit) = run_checked(install, prompt, opts, Some(schema), None, stop).await?;
+    answer_of(&stdout, &exit)
+}
+
+/// As `ask_json`; `so_far` gets the answer again and again while Claude writes it, cut off where
+/// it had come to. An answer begun again starts over.
+pub async fn ask_json_live(
+    install: &Install,
+    prompt: &str,
+    opts: &OneShot,
+    schema: &str,
+    so_far: &mut (dyn FnMut(Value) + Send),
+    stop: impl Future<Output = ()>,
+) -> io::Result<Value> {
+    let (stdout, exit) =
+        run_checked(install, prompt, opts, Some(schema), Some(so_far), stop).await?;
     answer_of(&stdout, &exit)
 }
 
@@ -75,14 +91,22 @@ async fn run_checked(
     prompt: &str,
     opts: &OneShot,
     schema: Option<&str>,
+    mut so_far: Option<&mut (dyn FnMut(Value) + Send)>,
     stop: impl Future<Output = ()>,
 ) -> io::Result<(String, Exit)> {
-    let args = args(opts, schema);
+    let args = args(opts, schema, so_far.is_some());
     let mut said_account = false;
+    let mut written = Written::default();
     let check = |line: &str| {
         let Ok(message) = serde_json::from_str::<Value>(line) else {
             return Ok(());
         };
+        if let Some(so_far) = &mut so_far
+            && said_account
+            && let Some(answer) = written.hear(&message)
+        {
+            so_far(answer);
+        }
         if message["type"] == "system" && message["subtype"] == "init" {
             said_account = true;
             return on_the_subscription(&message);
@@ -97,6 +121,64 @@ async fn run_checked(
         Ok(())
     };
     run(install, prompt, opts, args, check, stop).await
+}
+
+/// The structured output as its pieces come, which Claude Code streams as a tool's input.
+#[derive(Default)]
+struct Written {
+    /// The block of the message that holds it.
+    block: Option<Value>,
+    json: String,
+}
+
+impl Written {
+    /// The answer so far, when `message` added to it.
+    fn hear(&mut self, message: &Value) -> Option<Value> {
+        if message["type"] != "stream_event" {
+            return None;
+        }
+        let event = &message["event"];
+        if event["type"] == "content_block_start" {
+            let ours = event["content_block"]["name"] == "StructuredOutput";
+            self.block = ours.then(|| event["index"].clone());
+            self.json.clear();
+        }
+        if self.block.as_ref() != Some(&event["index"]) {
+            return None;
+        }
+        let piece = event["delta"]["partial_json"].as_str()?;
+        self.json.push_str(piece);
+        closed(&self.json)
+    }
+}
+
+/// JSON cut off anywhere, read as if it ended there; `None` where that says nothing, as in the
+/// middle of a key.
+fn closed(json: &str) -> Option<Value> {
+    let mut open = Vec::new();
+    let (mut in_string, mut escaped) = (false, false);
+    for c in json.chars() {
+        match c {
+            _ if escaped => escaped = false,
+            '\\' if in_string => escaped = true,
+            '"' => in_string = !in_string,
+            _ if in_string => {}
+            '{' => open.push('}'),
+            '[' => open.push(']'),
+            '}' | ']' => drop(open.pop()),
+            _ => {}
+        }
+    }
+    let mut whole = json
+        .strip_suffix('\\')
+        .filter(|_| escaped)
+        .unwrap_or(json)
+        .to_owned();
+    if in_string {
+        whole.push('"');
+    }
+    whole.extend(open.iter().rev());
+    serde_json::from_str(&whole).ok()
 }
 
 /// `claude -p` on the owner's own sign-in starts with an `init` message whose `apiKeySource` is
@@ -235,8 +317,8 @@ fn json_in(text: &str) -> Option<Value> {
     value.is_object().then_some(value)
 }
 
-/// `schema` asks for JSON of that shape.
-fn args(opts: &OneShot, schema: Option<&str>) -> Vec<OsString> {
+/// `schema` asks for JSON of that shape, `live` for the pieces of it as they are written.
+fn args(opts: &OneShot, schema: Option<&str>, live: bool) -> Vec<OsString> {
     let mut args: Vec<&str> = vec!["-p"];
     if let Some(model) = &opts.model {
         args.extend(["--model", model]);
@@ -248,6 +330,9 @@ fn args(opts: &OneShot, schema: Option<&str>) -> Vec<OsString> {
     args.extend(["--output-format", "stream-json", "--verbose"]);
     if let Some(schema) = schema {
         args.extend(["--json-schema", schema]);
+    }
+    if live {
+        args.push("--include-partial-messages");
     }
     args.push("--no-session-persistence");
     let tools = opts.tools.join(",");
@@ -282,7 +367,7 @@ mod tests {
     use super::*;
 
     fn strings(opts: &OneShot, schema: Option<&str>) -> Vec<String> {
-        args(opts, schema)
+        args(opts, schema, false)
             .into_iter()
             .map(|arg| arg.into_string().unwrap())
             .collect()
@@ -347,6 +432,45 @@ mod tests {
                 "--add-dir",
                 r"C:\files",
             ]
+        );
+    }
+
+    #[test]
+    fn an_answer_can_be_read_while_it_is_written() {
+        let whole = r#"{"title": "A \"b\"", "body": "\u00e4 #\n{x", "labels": ["bug"]}"#;
+        let mut written = Written::default();
+        let mut event =
+            |event: Value| written.hear(&json!({"type": "stream_event", "event": event}));
+        let piece = |index: u32, json: &str| json!({"type": "content_block_delta", "index": index, "delta": {"type": "input_json_delta", "partial_json": json}});
+
+        // Another tool's input is no answer.
+        event(
+            json!({"type": "content_block_start", "index": 0, "content_block": {"name": "Read"}}),
+        );
+        assert_eq!(event(piece(0, r#"{"file_path": "a"}"#)), None);
+
+        let start = json!({"type": "content_block_start", "index": 1, "content_block": {"name": "StructuredOutput"}});
+        event(start.clone());
+        let mut heard: Vec<Value> = Vec::new();
+        for c in whole.chars() {
+            heard.extend(event(piece(1, &c.to_string())));
+        }
+        let titles: Vec<&str> = heard.iter().filter_map(|a| a["title"].as_str()).collect();
+        assert_eq!(titles[..5], ["", "A", "A ", "A ", "A \""]);
+        // No text is ever anything but the start of the whole one.
+        let answer: Value = serde_json::from_str(whole).unwrap();
+        for part in &heard {
+            for key in ["title", "body"] {
+                let text = part[key].as_str().unwrap_or_default();
+                assert!(answer[key].as_str().unwrap().starts_with(text), "{part}");
+            }
+        }
+        assert_eq!(heard.last(), Some(&answer));
+
+        event(start);
+        assert_eq!(
+            event(piece(1, r#"{"title": "B"#)),
+            Some(json!({"title": "B"}))
         );
     }
 
