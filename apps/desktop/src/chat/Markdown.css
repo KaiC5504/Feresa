@@ -45,6 +45,10 @@
   margin: 4px 0 0;
 }
 
+.md li > .code-block {
+  margin: 8px 0;
+}
+
 .md strong {
   font-weight: 650;
 }

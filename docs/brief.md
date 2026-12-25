@@ -22,7 +22,7 @@ The owner's own words for each are in §2.
 - **The owner names the device, and a moving session never leaves the owner's network** (§20): Claude always asks which device a session moves to, and the owner's computers talk only over the owner's own network.
 - **Our own, not somebody else's** (§2): "We make ours and only ours". No ready-made tool or program does a feature's work.
 - **Checks stay out of the way** (§2): no sound, nothing on the owner's screen, never taking the front.
-- **Normal use first** (§2): rare cases hold nothing up; they are named in the report, and go into an issue when they are to be done later.
+- **Normal use first** (§2): rare cases hold nothing up; they are named in the report and drafted as issues, which the owner posts when they are to be done later.
 - **No extra apps to install** for a feature (Tailscale was rejected). Everything lives in the Windows app and the iPhone app.
 - **A session's Claude removes only what its session made** (§3, §13): "do not want accident". Feresa does the removing, never on a guess; any other folder goes only on the owner's click.
 - **Only the owner approves a skill** (§22), on its card and behind the Windows admin prompt. Nothing in a skill is ever run before that, and no tool of Claude's can approve one.
@@ -44,6 +44,7 @@ Island (§6), dark only, plain greys, colour only for meaning, blue always means
 - Accent **Frost** `#c2e4ff`; on the light selected tab the running mark is `#2e7ab8`. Finished plan and panel marks are grey `#8e8e8e`; GitHub "done" is violet `#b9a7ff`.
 - **Geist** 14 px and **Geist Mono** 12.5 px, as hinted static copies made by `tools/fit-fonts.py`; Fraunces for page titles. No `backdrop-filter` anywhere: it turns ClearType off. The composer is solid `#262626`.
 - Chat column up to 1000 px, centred in the room the resizable right panel leaves. The composer is T3 Code's one-line layout with Feresa's pickers; the agent is picked inside the model chip (§10).
+- Commands and code in a reply are Terminal blocks: darker than the chat, the language's name on top, a white Copy button (§11). Replies themselves are short and skimmable, by the rule every chat gets (§3).
 - Right panel cards, in order: Progress, Running; the Files button swaps them for the session's file tree (§25). Context and usage are small bars in the line under the message box (§10). The session's issues and its pull request, or its changes until there is one, are small marks at the end of the tab row, and the pull request's mark shows how its checks go (§9). A session's pull request also shows as a mark after its branch in the sidebar (§8). CPU, RAM and disk stay at the very bottom, under the cards; the Claudes that overload the PC are told by themselves (§5).
 - A web page is a tab in the session's strip: one address row, the page under it, no right panel. History, Bookmarks and Downloads are a small pop-up at its menu button; questions, downloads and Find are cards in its top right corner. A new page shows "your work first" (§19).
 - Attach, Add project folder and the browser's Open file open Feresa's own picker, Places; no click in it may redraw it (§18).
