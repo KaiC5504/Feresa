@@ -233,7 +233,7 @@ pub(super) fn run(
             None
         } else {
             let card = best_card().and_then(|it| unsafe { it.GetDesc1() });
-            let made = card.and_then(|card| Virtual::new(size, card.AdapterLuid));
+            let made = card.and_then(|card| Virtual::new(size, card.AdapterLuid, &shared.done));
             Some(
                 made.map_err(|err| format!("Feresa's display did not come up: {}", err.message()))?,
             )
