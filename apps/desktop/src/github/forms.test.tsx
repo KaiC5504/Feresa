@@ -240,9 +240,9 @@ describe("claude writes the issue", () => {
     await settle();
     const picked = within(page.getByRole("group", { name: "Labels" }));
     picked.getByText("priority: medium");
+    fireEvent.click(picked.getByRole("button", { name: "Remove priority: medium" }));
     fireEvent.click(page.getByRole("button", { name: "Add label" }));
     fireEvent.click(within(page.getByRole("menu", { name: "Labels" })).getByRole("menuitemcheckbox", { name: "priority: high" }));
-    fireEvent.click(picked.getByRole("button", { name: "Remove priority: medium" }));
     fireEvent.click(page.getByRole("button", { name: "Create issue" }));
     await settle();
     expect(callsOf(page.conn, "github.create_issue")[0]).toMatchObject({ labels: ["bug", "priority: high"] });

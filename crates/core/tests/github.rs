@@ -2212,6 +2212,48 @@ async fn write_issue_gives_claude_the_files_and_deletes_them_after() {
 }
 
 #[tokio::test]
+async fn a_stopped_write_leaves_none_of_its_files() {
+    let gh = FakeGh::new();
+    gh.reply("query Meta(", fixture("meta.json"));
+    let mut core = TestCore::start_writing(gh.clone()).await;
+    let project = core.github_project().await;
+    let kept = core.dir.path().join("data").join("issue-files");
+    let left = || std::fs::read_dir(&kept).map_or(0, |folders| folders.count());
+    let mut writer = Client::connect(core.running.port, &core.running.token).await;
+    let mut slow = write(&project, "a", "Something is off, take your time");
+    slow.files = vec![IssueFile {
+        name: "log.txt".into(),
+        data_base64: "b25l".into(),
+    }];
+    let running = tokio::spawn(async move { writer.call::<GithubWriteIssue>(slow).await });
+    feresa_testing::until("the file is kept for Claude", || left() == 1).await;
+
+    core.client
+        .call::<GithubWriteIssueStop>(stop(&project, "a"))
+        .await
+        .unwrap();
+    assert_code(running.await.unwrap(), ErrorCode::Conflict);
+    feresa_testing::until("the file is gone", || left() == 0).await;
+    core.stop().await;
+}
+
+#[tokio::test]
+async fn a_starting_core_deletes_files_an_earlier_one_left_and_nothing_else() {
+    let core = TestCore::start_with(FakeGh::new(), |config| {
+        for folder in ["issue-files/x", "images/x"] {
+            let folder = config.data_dir.join(folder);
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::write(folder.join("1-shot.png"), "shot").unwrap();
+        }
+    })
+    .await;
+    let data = core.dir.path().join("data");
+    assert!(!data.join("issue-files").exists());
+    assert!(data.join("images/x/1-shot.png").exists());
+    core.stop().await;
+}
+
+#[tokio::test]
 async fn write_issue_stop_ends_the_run() {
     let gh = FakeGh::new();
     gh.reply("query Meta(", fixture("meta.json"));

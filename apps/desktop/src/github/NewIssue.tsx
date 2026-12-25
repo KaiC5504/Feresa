@@ -15,8 +15,11 @@ import { Crumb, labelColor } from "./parts";
 import type { GithubStore } from "./store";
 
 type Form = { title: string; body: string; labels: string[]; assignees: string[] };
-/** The form, the words and files for Claude, the name of Claude's run while it writes, and the last thing that failed. */
-type Page = { form: Form; ask: string; files: DraftImage[]; writing?: string; problem?: string };
+/**
+ * The form, the words and files for Claude, the name of Claude's run while it writes, whether an answer of
+ * Claude's landed, and the last thing that failed.
+ */
+type Page = { form: Form; ask: string; files: DraftImage[]; writing?: string; answered?: boolean; problem?: string };
 
 const EMPTY: Page = { form: { title: "", body: "", labels: [], assignees: [] }, ask: "", files: [] };
 
@@ -110,10 +113,10 @@ export function NewIssue(props: { store: GithubStore; project: Project; onBack()
   const change = (part: Partial<Form>) => keep(props.project.id, { form: { ...form(), ...part } });
 
   const canWrite = () => (page().ask.trim() !== "" || page().files.length > 0) && !writing() && !creating();
-  /** The project's labels, and the priorities it lacks once Claude picked one, so another can be picked. */
+  /** The project's labels, and once Claude gave a priority also those it lacks, so another can be picked. */
   const labels = () => {
     const own = meta()?.labels ?? [];
-    if (!form().labels.some((name) => PRIORITIES.includes(name))) return own;
+    if (!page().answered) return own;
     return [...own, ...PRIORITIES.filter((name) => !own.some((label) => label.name === name)).map((name) => ({ name }))];
   };
 
@@ -161,6 +164,7 @@ export function NewIssue(props: { store: GithubStore; project: Project; onBack()
         ask: "",
         files: pageOf(projectId).files.filter((file) => !files.includes(file)),
         writing: undefined,
+        answered: true,
       });
     } catch (error) {
       if (pageOf(projectId).writing === run) keep(projectId, { writing: undefined, problem: messageOf(error) });
