@@ -13,7 +13,7 @@ import { groupSessions, isComingProject, type SessionGroups, statusHere } from "
 import { Icon } from "../ui/Icon";
 import { createPixelRatio } from "../ui/pixelRatio";
 import { StatusMark } from "../ui/StatusMark";
-import { finPaths } from "./fin";
+import { logoPath } from "./logo";
 import { prefersReducedMotion } from "./panelMotion";
 import { SidebarSky } from "./SidebarSky";
 import { createSortable, keepFocus, slideFrom, step } from "./sortable";
@@ -146,7 +146,7 @@ export function Sidebar(props: {
     <nav class="sidebar" aria-label="Sessions">
       <SidebarSky shots={shots()} />
       <div class="sidebar-top motion-piece" data-drag-region>
-        <FinMark />
+        <LogoMark />
         Feresa
         {props.toggle}
       </div>
@@ -253,21 +253,19 @@ export function Sidebar(props: {
   );
 }
 
-/** The app's fin in the window's text grey, drawn on whole device pixels: about 24 px, sized to the drawing. */
-function FinMark() {
+/** The app's logo in the window's text grey, drawn on whole device pixels: about 24 px. */
+function LogoMark() {
   const ratio = createPixelRatio();
   const size = () => Math.round(24 * ratio());
-  const paths = createMemo(() => finPaths(size()));
   return (
     <svg
       class="sidebar-mark"
-      viewBox={`0 0 ${size()} ${size()}`}
+      viewBox="0 0 48 48"
       style={{ width: `${size() / ratio()}px`, height: `${size() / ratio()}px` }}
       aria-hidden="true"
       fill="var(--text)"
     >
-      <path d={paths().fin} />
-      <path d={paths().line} />
+      <path d={logoPath(size())} />
     </svg>
   );
 }

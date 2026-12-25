@@ -80,7 +80,7 @@ While Feresa runs (until Quit, its window open or closed) and a phone is paired,
 
 ### The PC's Phone page: its own page [owner]
 
-A phone icon under the fin opens it, like the GitHub page. On the left the code to scan, which turns into the two joined stars and "Add another" once a phone is paired. On the right the paired phones, each with Remove, then the push key with Send a test and Change, and a line saying the PC stays awake.
+A phone icon under the logo opens it, like the GitHub page. On the left the code to scan, which turns into the two joined stars and "Add another" once a phone is paired. On the right the paired phones, each with Remove, then the push key with Send a test and Change, and a line saying the PC stays awake.
 
 ### Settings on the phone: plain page [owner]
 
@@ -88,7 +88,7 @@ A button at the top of Home opens it: the PC and how it is connected; Notify me,
 
 ### The app icon: night sky [owner]
 
-The white fin over its line, on black that lightens towards the bottom, with a small constellation above it and faint stars. The same in light and dark mode.
+The white logo, on black that lightens towards the bottom, with a small constellation above it and faint stars. The same in light and dark mode.
 
 ## 3. Approaches
 

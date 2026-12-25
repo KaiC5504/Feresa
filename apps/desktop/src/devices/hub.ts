@@ -67,9 +67,11 @@ type Params = Record<string, unknown>;
 
 /** Told only by the device that has the session. */
 const OF_SESSIONS = ["thread.changed", "thread.alert", "terminal.changed"] as const;
+/** Passed on whichever device tells it: each names something only one device has. */
+const AS_TOLD = ["terminal.removed", "github.issue_so_far"] as const;
 const MERGED: ReadonlySet<keyof Events> = new Set<keyof Events>([
   ...OF_SESSIONS,
-  "terminal.removed",
+  ...AS_TOLD,
   "move.changed",
   "session.changed",
   "session.removed",
@@ -84,7 +86,6 @@ const PASSED: (keyof Events)[] = [
   "programs.changed",
   "draft.changed",
   "skill.changed",
-  "load.changed",
 ];
 
 function read<T>(key: string): T | undefined {
@@ -516,7 +517,7 @@ export function createHub(local: Connection, dial?: Dial): Hub {
       far.conn.on(event, (data) => {
         if (view().sessions.get(data.session_id)?.from === far.id) speaker.say(event, data);
       });
-    far.conn.on("terminal.removed", (data) => speaker.say("terminal.removed", data));
+    for (const event of AS_TOLD) far.conn.on(event, (data) => speaker.say(event, data));
     far.conn.on("move.changed", (move) => {
       if (leavesFrom(far, move)) speaker.say("move.changed", move);
     });
@@ -548,7 +549,7 @@ export function createHub(local: Connection, dial?: Dial): Hub {
         if (view().sessions.get(data.session_id)?.from === undefined) speaker.say(event, data);
       }),
     );
-  onCleanup(local.on("terminal.removed", (data) => speaker.say("terminal.removed", data)));
+  for (const event of AS_TOLD) onCleanup(local.on(event, (data) => speaker.say(event, data)));
   onCleanup(local.on("move.changed", (move) => speaker.say("move.changed", move)));
   let heard = 0;
   onCleanup(

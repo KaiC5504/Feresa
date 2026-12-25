@@ -55,7 +55,7 @@ import { createRestoredNotice } from "./flows/restored";
 import { UpdatePill, waitsUntil } from "./flows/UpdatePill";
 import { pickedAgent, type Start, StartPage, startDraftKey } from "./flows/StartPage";
 import { StartSettingsDialog } from "./flows/StartSettings";
-import { LoadRings } from "./panel/LoadRings";
+import { type FolderHere, LoadRings } from "./panel/LoadRings";
 import { PanelCards } from "./panel/PanelCards";
 import { PhonePage } from "./phone/PhonePage";
 import { createPhoneStore } from "./phone/store";
@@ -342,6 +342,14 @@ export function App(props: {
     });
   };
   const sessionNamed = (id: string) => state.sessions().find((s) => s.id === id);
+  /** The folder on this device a session is about: its own, or its project's here when another device has the session. */
+  const folderHere = (sessionId: string | undefined): FolderHere | undefined => {
+    const session = sessionNamed(sessionId ?? "");
+    if (session === undefined) return undefined;
+    if (hub.deviceOf(session.id) === undefined) return { path: session.workdir, of: "session" };
+    const project = state.projects().find((p) => p.id === session.project_id);
+    return project && hub.onlyOn(project.id) === undefined ? { path: project.path, of: "project" } : undefined;
+  };
   const afarInView = () => hub.deviceOf(state.selectedSession()?.id ?? "");
   /** The addresses the shell gave for the local pages chats name; no other file opens from a link. */
   const localPages = new Set<string>();
@@ -1380,12 +1388,7 @@ export function App(props: {
                 foot={
                   <>
                     <Helping />
-                    <OnDevice hub={hub} sessionId={panelShown()}>
-                      <LoadRings
-                        workdir={state.sessions().find((s) => s.id === panelShown())?.workdir}
-                        device={hub.deviceOf(panelShown() ?? "")?.name}
-                      />
-                    </OnDevice>
+                    <LoadRings folder={folderHere(panelShown())} />
                   </>
                 }
               >

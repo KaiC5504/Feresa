@@ -7,10 +7,10 @@
   "permissions": ["cookies", "nativeMessaging"],
   "host_permissions": ["<all_urls>"],
   "incognito": "not_allowed",
-  "icons": { "16": "fin-16.png", "32": "fin-32.png", "48": "fin-48.png", "96": "fin-96.png" },
+  "icons": { "16": "logo-16.png", "32": "logo-32.png", "48": "logo-48.png", "96": "logo-96.png" },
   "action": {
     "default_title": "Copy this profile's cookies to Feresa",
     "default_popup": "popup.html",
-    "default_icon": { "16": "fin-16.png", "20": "fin-20.png", "24": "fin-24.png", "32": "fin-32.png", "48": "fin-48.png" }
+    "default_icon": { "16": "logo-16.png", "20": "logo-20.png", "24": "logo-24.png", "32": "logo-32.png", "48": "logo-48.png" }
   }
 }

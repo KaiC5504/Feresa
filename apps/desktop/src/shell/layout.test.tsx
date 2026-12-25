@@ -8,6 +8,7 @@ import { fixtures } from "../dev/fixtures";
 import type { Project } from "../protocol/Project";
 import type { Session } from "../protocol/Session";
 import type { Thread } from "../protocol/Thread";
+import { logoPath } from "./logo";
 import { Frame } from "./Frame";
 import { Island } from "./Island";
 import { createPanelMotion } from "./panelMotion";
@@ -695,13 +696,12 @@ describe("fake connection", () => {
 });
 
 describe("brand", () => {
-  it("the_sidebar_shows_the_fin_next_to_the_name", () => {
+  it("the_sidebar_shows_the_logo_next_to_the_name", () => {
     const view = render(() => <Sidebar projects={[]} sessions={[]} onSelect={() => {}} onNewSession={() => {}} />);
     const mark = view.container.querySelector(".sidebar-top svg.sidebar-mark");
     expect(mark).not.toBeNull();
-    expect(mark!.getAttribute("viewBox")).toBe("0 0 24 24");
     expect((mark as SVGElement).style.width).toBe("24px");
-    expect(mark!.querySelectorAll("path")).toHaveLength(2);
+    expect(mark!.querySelector("path")!.getAttribute("d")).toBe(logoPath(24));
   });
 });
 

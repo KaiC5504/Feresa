@@ -26,15 +26,19 @@ function Ring(props: { name: string; percent: number | undefined; value: string 
   );
 }
 
-/** How busy the PC is, or the other `device` a session runs on, at the very bottom of the right panel. */
-export function LoadRings(props: { workdir: string | undefined; device?: string }) {
+/** A folder on this device, and whether it is the session's own or its project's. */
+export interface FolderHere {
+  path: string;
+  of: "session" | "project";
+}
+
+/** How busy this device is, whichever one the session runs on. Without a `folder`, Disk is the drive of temporary files. */
+export function LoadRings(props: { folder: FolderHere | undefined }) {
   const load = createLoad(useConnection());
   const driveNamed = (letter: string | undefined) => load()?.drives.find((d) => d.letter === letter);
-  const own = () => driveNamed(/^[a-z](?=:)/i.exec(props.workdir ?? "")?.[0].toUpperCase());
-  const temp = () => {
-    const drive = driveNamed(load()?.temp_drive);
-    return drive?.letter === own()?.letter ? undefined : drive;
-  };
+  const own = () => driveNamed(/^[a-z](?=:)/i.exec(props.folder?.path ?? "")?.[0].toUpperCase());
+  const temp = () => driveNamed(load()?.temp_drive);
+  const disk = () => (props.folder === undefined ? temp() : own());
   const share = (part: number, whole: number) => Math.round((part / whole) * 100);
   const ram = () => {
     const now = load();
@@ -47,22 +51,21 @@ export function LoadRings(props: { workdir: string | undefined; device?: string 
     const now = load();
     if (now === undefined) return [];
     const rows = [
-      ...(props.device === undefined ? [] : [["Device", props.device]]),
       ["CPU", `${now.cpu}% of ${now.threads} threads`],
       ["RAM", `${(now.ram_used / GB).toFixed(1)} of ${(now.ram_total / GB).toFixed(1)} GB`],
     ];
     const [here, files] = [own(), temp()];
-    if (here) rows.push([`${here.letter}: (this session)`, left(here)]);
-    if (files) rows.push([`${files.letter}: (temporary files)`, left(files)]);
+    if (here) rows.push([`${here.letter}: (this ${props.folder!.of})`, left(here)]);
+    if (files && files.letter !== here?.letter) rows.push([`${files.letter}: (temporary files)`, left(files)]);
     return rows;
   };
 
   return (
     <div class="load motion-piece">
-      <div class="load-parts" role="group" aria-label={`${props.device ?? "PC"} load`} aria-describedby="load-details" tabindex="0">
+      <div class="load-parts" role="group" aria-label="PC load" aria-describedby="load-details" tabindex="0">
         <Ring name="CPU" percent={load()?.cpu} value={percent(load()?.cpu)} high={load()?.cpu_high} />
         <Ring name="RAM" percent={ram()} value={percent(ram())} high={load()?.ram_high} />
-        <Ring name="Disk" percent={used(own())} value={shownSize(own()?.free) || undefined} high={own()?.low} />
+        <Ring name="Disk" percent={used(disk())} value={shownSize(disk()?.free) || undefined} high={disk()?.low} />
       </div>
       <Show when={load()}>
         <div class="load-details" id="load-details" role="tooltip">

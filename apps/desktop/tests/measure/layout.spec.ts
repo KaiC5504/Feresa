@@ -801,11 +801,11 @@ describe.each(SCALES)("at display scale %s", (scale) => {
     expect(at.aboveEnd).toBeGreaterThanOrEqual(0);
   });
 
-  it("lays GitHub and Add project folder out as named icons under the brand, the first under the fin", async () => {
+  it("lays GitHub and Add project folder out as named icons under the brand, the first under the logo", async () => {
     const strip = await page.evaluate(() => {
       const rect = (el: Element) => el.getBoundingClientRect();
       const brand = rect(document.querySelector(".sidebar-top")!);
-      const fin = rect(document.querySelector(".sidebar-mark")!);
+      const logo = rect(document.querySelector(".sidebar-mark")!);
       const buttons = [...document.querySelectorAll<HTMLElement>(".sidebar-top + .sidebar-strip button")];
       const list = rect(document.querySelector(".sidebar-list")!);
       return {
@@ -814,7 +814,7 @@ describe.each(SCALES)("at display scale %s", (scale) => {
           const r = rect(b);
           return { left: r.left, top: r.top, width: r.width, height: r.height };
         }),
-        finMiddle: fin.left + fin.width / 2,
+        logoMiddle: logo.left + logo.width / 2,
         brandBottom: brand.bottom,
         listTop: list.top,
         gone: [".sidebar-github", ".sidebar-action", ".sidebar .btn"].map((q) => document.querySelectorAll(q).length),
@@ -828,7 +828,7 @@ describe.each(SCALES)("at display scale %s", (scale) => {
     type Box = (typeof strip.boxes)[number];
     const [github, add] = strip.boxes as [Box, Box];
     for (const box of [github, add]) expect([box.width, box.height]).toEqual([32, 32]);
-    expect(github.left + 16).toBeCloseTo(strip.finMiddle, 1);
+    expect(github.left + 16).toBeCloseTo(strip.logoMiddle, 1);
     expect(add.left - (github.left + 32)).toBeCloseTo(4, 1);
     expect(add.top).toBeCloseTo(github.top, 2);
     expect(github.top - strip.brandBottom).toBeCloseTo(2, 1);

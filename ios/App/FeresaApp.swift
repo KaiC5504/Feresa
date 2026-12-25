@@ -241,7 +241,7 @@ private struct LockCover: View {
             Sky().ignoresSafeArea()
             VStack(spacing: 28) {
                 Spacer()
-                Fin().fill(.white).frame(width: 84, height: 84)
+                Logo().fill(.white).frame(width: 84, height: 84)
                 Spacer()
                 Button("Open Feresa") { Task { await lock.open() } }.buttonStyle(PillButton(main: true))
             }

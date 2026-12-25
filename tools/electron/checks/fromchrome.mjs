@@ -147,7 +147,7 @@ export default async function check(says) {
           const answer = (page) => until("an answer in Chrome", 30_000, () => page.value(`document.getElementById("track")?.hidden && document.getElementById("says").textContent`), 50);
           const windows = async () => (await chrome.send("Target.getTargets")).targetInfos.filter(({ url }) => url === `${extension}popup.html`).map(({ targetId }) => targetId);
           const tab = await chrome.open(`${extension}popup.html`);
-          expect("in a tab the extension says", await answer(tab), "Press Feresa's fin in Chrome's toolbar to copy your cookies.");
+          expect("in a tab the extension says", await answer(tab), "Press Feresa's logo in Chrome's toolbar to copy your cookies.");
           const before = await windows();
           await tab.value("chrome.action.openPopup()");
           const [id] = await until("the button's window", 10_000, async () => {

@@ -1,4 +1,4 @@
-//! The fin is black on a light taskbar and white on a dark one. Windows keeps the taskbar's light
+//! The logo is black on a light taskbar and white on a dark one. Windows keeps the taskbar's light
 //! or dark mode apart from the apps' mode, and the taskbar's is the one the icons sit on.
 
 use std::collections::HashMap;
@@ -14,15 +14,15 @@ pub enum Ink {
     White,
 }
 
-/// Each drawing as (size, black fin, white fin).
+/// Each drawing as (size, black logo, white logo).
 type Drawings = [(u32, &'static [u8], &'static [u8])];
 
 macro_rules! drawn {
     ($($size:literal),*) => {
         &[$((
             $size,
-            include_bytes!(concat!("../icons/fin-", stringify!($size), "-black.png")),
-            include_bytes!(concat!("../icons/fin-", stringify!($size), "-white.png")),
+            include_bytes!(concat!("../icons/logo-", stringify!($size), "-black.png")),
+            include_bytes!(concat!("../icons/logo-", stringify!($size), "-white.png")),
         )),*]
     };
 }
@@ -67,8 +67,8 @@ pub fn apps_ink() -> Ink {
     }
 }
 
-/// The fin as a PNG, in a size that there is.
-pub fn fin(size: u32, ink: Ink) -> &'static [u8] {
+/// The logo as a PNG, in a size that there is.
+pub fn logo(size: u32, ink: Ink) -> &'static [u8] {
     let drawings = if SMALL.iter().any(|(drawn, _, _)| *drawn == size) {
         SMALL
     } else {
@@ -290,7 +290,7 @@ mod tests {
     }
 
     #[test]
-    fn a_light_taskbar_gets_the_black_fin() {
+    fn a_light_taskbar_gets_the_black_logo() {
         assert_eq!(ink_for(Some(1)), Ink::Black);
         assert_eq!(ink_for(Some(0)), Ink::White);
         assert_eq!(ink_for(None), Ink::White);

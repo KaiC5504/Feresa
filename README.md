@@ -1,6 +1,6 @@
 # Feresa
 
-<img src="docs/icon/feresa-fin.svg" alt="Feresa's fin icon" width="96" align="right">
+<img src="docs/icon/feresa-logo.svg" alt="Feresa's logo, a crescent moon ringed by a comet" width="96" align="right">
 
 Feresa is a Windows desktop app for working with AI coding agents. It runs the Claude Code CLI you already have installed and signed in, and puts chats, sessions, worktrees, terminals, changes and GitHub in one window.
 

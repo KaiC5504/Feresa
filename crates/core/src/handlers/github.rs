@@ -78,7 +78,7 @@ pub(super) async fn write_issue(
     ctx: Ctx,
     params: GithubWriteIssueParams,
 ) -> Result<WrittenIssue, RpcError> {
-    issue_writer::write(&ctx.core, params).await
+    issue_writer::write(&ctx.core, &ctx.conn, params).await
 }
 
 pub(super) async fn write_issue_stop(
