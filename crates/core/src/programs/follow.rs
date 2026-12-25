@@ -283,9 +283,14 @@ impl State {
         let it = self.seen.get(&key)?;
         let cpu = it.process.cpu_now().unwrap_or(0);
         let label = it.of.as_ref()?;
+        // On a busy PC its command may have ended too by the time this one's end is heard of.
+        let end = it.process.end_time().unwrap_or(u64::MAX);
+        let ran_then = |it: &&Seen| {
+            it.is_command() && it.process.end_time().is_none_or(|its_end| end <= its_end)
+        };
         let Some(item) = label.item.clone() else {
-            // Of a script whose start was not seen, which can only be from a command that runs.
-            let commands = self.running().filter(|it| it.is_command());
+            // Of a script whose start was not seen, which can only be from a command that ran.
+            let commands = self.seen.values().filter(ran_then);
             let items = commands.filter_map(|it| it.of.as_ref()?.item.clone());
             let items: Vec<ItemId> = items.collect();
             if let ([only], true) = (&items[..], it.lost) {
@@ -300,7 +305,7 @@ impl State {
                     .as_ref()
                     .is_some_and(|of| of.item.as_ref() == Some(&item))
             };
-            if self.running().any(|it| it.is_command() && of_it(it)) {
+            if self.seen.values().filter(ran_then).any(of_it) {
                 *self.used.entry(item).or_default() += cpu;
             }
             return None;
@@ -852,7 +857,7 @@ mod tests {
 
     use super::*;
     use crate::load::open_process;
-    use crate::load::tree::tests::{Agent, wait_until};
+    use crate::load::tree::tests::{Agent, in_time, wait_until};
 
     const NESTED: &str = "ping -n 600 127.0.0.1";
 
@@ -980,8 +985,8 @@ mod tests {
     fn a_commands_connection_to_the_mac_is_told_of_until_it_ends() {
         let dir = tempfile::tempdir().unwrap();
         let ssh = dir.path().join("ssh.exe");
-        // It waits for a signal of that name, as a connection waits for the Mac.
-        let waits = Path::new(&std::env::var("SystemRoot").unwrap()).join("System32/waitfor.exe");
+        // It waits for input with that word in it, as a connection waits for the Mac.
+        let waits = Path::new(&std::env::var("SystemRoot").unwrap()).join("System32/findstr.exe");
         std::fs::copy(waits, &ssh).unwrap();
         let ssh = ssh.display();
         let (mut agent, follower) = followed(&format!("cmd /d /c \"{ssh} mac & rem {NESTED}\""));
@@ -1004,46 +1009,68 @@ mod tests {
 
     #[test]
     fn a_command_that_ends_is_told_of_with_the_cpu_time_of_all_it_started() {
-        // Windows counts CPU time in steps of some 16 ms and misses some on a busy PC.
-        let work = "for /l %i in (1,1,3000000) do @rem";
-        let mut agent = Agent::run(&format!(
-            "set /p x= & cmd /d /c cmd /d /c {work} & set /p x="
-        ));
-        let (tell, told) = std::sync::mpsc::channel();
-        let on_end: OnEnd = Box::new(move |ran| {
-            let _ = tell.send(ran);
-        });
-        let follower = Follower::of(agent.id(), &[], Some(on_end)).unwrap();
-        follower.asked("call", work, None, true);
-        agent.step();
-        let ran = told.recv_timeout(Duration::from_secs(60)).unwrap();
-        assert_eq!((ran.command.as_str(), ran.shell), (work, Shell::Bash));
-        // The outer one only waits.
-        assert!(ran.cpu >= 500_000, "{ran:?}");
-        assert!(ran.took >= 500_000, "{ran:?}");
-        assert!(follower.state().used.is_empty());
+        for heard_late in [false, true] {
+            // Windows counts CPU time in steps of some 16 ms and misses some on a busy PC.
+            let work = "for /l %i in (1,1,1000000) do @rem";
+            let mut agent = Agent::run(&format!(
+                "set /p x= & cmd /d /c cmd /d /c \"set /p x= & {work}\" & set /p x="
+            ));
+            let (tell, told) = std::sync::mpsc::channel();
+            let on_end: OnEnd = Box::new(move |ran| {
+                let _ = tell.send(ran);
+            });
+            let follower = Follower::of(agent.id(), &[], Some(on_end)).unwrap();
+            follower.asked("call", work, Some("Work"), true);
+            agent.step();
+            let mut command = None;
+            wait_until("all of the command runs", || {
+                command = find(&follower, "Work").filter(|it| it.inside.len() == 2);
+                command.is_some()
+            });
+            let command = Process::open(command.unwrap().pid.unwrap()).unwrap();
+            // Windows' word on an end waits for this.
+            let state = heard_late.then(|| follower.state());
+            agent.step();
+            wait_until("the command ends", || !command.running());
+            drop(state);
+
+            let mut ran = None;
+            wait_until("its end is told of", || {
+                ran = told.try_recv().ok();
+                ran.is_some()
+            });
+            let ran = ran.unwrap();
+            assert_eq!((ran.command.as_str(), ran.shell), (work, Shell::Bash));
+            // The outer one only waits.
+            assert!(ran.cpu >= 500_000, "heard late: {heard_late}, {ran:?}");
+            assert!(ran.took >= 500_000, "{ran:?}");
+            assert!(follower.state().used.is_empty());
+        }
     }
 
     #[test]
     fn one_inside_a_command_ends_alone() {
-        let (mut agent, follower) = followed(&format!("cmd /d /c \"{NESTED} & {NESTED}\""));
+        // One that ends by itself has another after it, so the command goes on all the same.
+        let (mut agent, follower) =
+            followed(&format!("cmd /d /c \"for /l %i in (1,1,600) do {NESTED}\""));
         follower.asked("call", NESTED, None, true);
         agent.step();
-        let ping = |but: u32| {
+        let ping = |but: Option<&ProgramId>| {
             let command = find(&follower, NESTED)?;
             let mut inside = command.inside.into_iter();
-            inside.find(|it| it.name.to_lowercase().starts_with("ping") && it.pid != but)
+            inside.find(|it| it.name.to_lowercase().starts_with("ping") && Some(&it.id) != but)
         };
         let mut first = None;
-        wait_until("the first runs", || {
-            first = ping(0);
+        let runs = in_time(|| {
+            first = ping(None);
             first.is_some()
         });
-        let first = first.unwrap();
-        let stopped = follower.stop(&first.id.0).unwrap();
-        let first = first.pid;
+        assert!(runs, "the first does not run: {:#?}", follower.list());
+        let first = first.unwrap().id;
+        let stopped = follower.stop(&first.0).unwrap();
         assert_eq!((stopped.ended, stopped.left), (1, vec![]));
-        wait_until("the command goes on", || ping(first).is_some());
+        let goes_on = in_time(|| ping(Some(&first)).is_some());
+        assert!(goes_on, "no other after {first:?}: {:#?}", follower.list());
     }
 
     #[test]

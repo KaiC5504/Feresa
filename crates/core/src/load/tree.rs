@@ -137,6 +137,12 @@ impl Process {
         times(&self.handle).map(|(_, ended, _)| ended)
     }
 
+    /// The same, but already while Windows still clears it away.
+    pub fn end_time(&self) -> Option<u64> {
+        let (_, ended, _) = times(&self.handle)?;
+        (ended != 0).then_some(ended)
+    }
+
     /// Only of one that has ended.
     pub fn exit_code(&self) -> Option<i32> {
         let mut code = 0;
@@ -351,7 +357,7 @@ pub(crate) mod tests {
     use windows_sys::Win32::System::JobObjects::{
         AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
         JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
-        SetInformationJobObject,
+        SetInformationJobObject, TerminateJobObject,
     };
     use windows_sys::Win32::System::Threading::{CREATE_NO_WINDOW, NORMAL_PRIORITY_CLASS};
 
@@ -369,7 +375,7 @@ pub(crate) mod tests {
     pub struct Agent {
         child: Child,
         /// Holds the orphans too, which its tree does not reach.
-        _job: OwnedHandle,
+        job: OwnedHandle,
     }
 
     impl Agent {
@@ -388,7 +394,7 @@ pub(crate) mod tests {
             let held =
                 unsafe { AssignProcessToJobObject(job.as_raw_handle(), child.as_raw_handle()) };
             assert!(held != 0, "{}", io::Error::last_os_error());
-            Agent { child, _job: job }
+            Agent { child, job }
         }
 
         pub fn id(&self) -> u32 {
@@ -408,12 +414,15 @@ pub(crate) mod tests {
 
     impl Drop for Agent {
         fn drop(&mut self) {
-            let _ = Command::new("taskkill")
-                .args(["/t", "/f", "/pid", &self.child.id().to_string()])
-                .creation_flags(CREATE_NO_WINDOW)
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status();
+            let agent = Process::open(self.child.id());
+            // SAFETY: the job is open, with every right.
+            unsafe { TerminateJobObject(self.job.as_raw_handle(), 1) };
+            // On a busy PC it may have started something before it was in the job.
+            if let (Some(agent), Ok(tree)) = (agent, Tree::read()) {
+                for left in tree.under(agent.key()) {
+                    let _ = left.terminate();
+                }
+            }
             let _ = self.child.wait();
         }
     }
@@ -439,15 +448,21 @@ pub(crate) mod tests {
         job
     }
 
-    pub fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
-        // What runs at low priority hardly moves while CI's other tests fill its few cores.
-        let end = Instant::now() + Duration::from_secs(240);
+    pub fn wait_until(what: &str, done: impl FnMut() -> bool) {
+        assert!(in_time(done), "timed out: {what}");
+    }
+
+    /// Whether it is `done` before the test has to give up.
+    pub fn in_time(mut done: impl FnMut() -> bool) -> bool {
+        // What runs at low priority hardly moves while CI's other tests fill its few cores. CI ends
+        // the whole test program after 300 s, and with it what this test has to say.
+        let end = Instant::now() + Duration::from_secs(150);
         while Instant::now() < end {
             if done() {
-                return;
+                return true;
             }
             feresa_testing::look_again_blocking();
         }
-        panic!("timed out: {what}");
+        false
     }
 }
