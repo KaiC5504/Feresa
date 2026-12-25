@@ -409,7 +409,10 @@ async fn carry(
         move_id: leaving.id.clone(),
     };
     match ask(core, leaving, install).await? {
-        Answer::Installed { left_out } => leaving.plan.left_out.extend(left_out),
+        Answer::Installed { left_out, latest } => {
+            leaving.plan.left_out.extend(left_out);
+            leaving.plan.notes.extend(latest);
+        }
         Answer::Refused(why) => return stopped(why),
         _ => return stopped(format!("{name} gave an answer that makes no sense.")),
     }

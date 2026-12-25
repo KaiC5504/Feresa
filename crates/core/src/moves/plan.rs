@@ -52,6 +52,8 @@ pub(super) struct Incoming {
     pub landed: Option<Landed>,
     /// Ignored files changed here, which stayed as they were.
     pub stayed: Vec<String>,
+    /// How the default branch here compares with `origin`, in sentences for the owner.
+    pub latest: Option<String>,
     /// The project it is in, once the session is there.
     pub project_id: Option<ProjectId>,
     pub notes: Vec<String>,

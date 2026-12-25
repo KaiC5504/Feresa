@@ -6,6 +6,7 @@ mod check;
 pub mod conversations;
 pub(crate) mod exchange;
 pub mod ignored;
+mod latest;
 mod plan;
 mod receive;
 pub mod records;

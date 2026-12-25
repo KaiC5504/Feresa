@@ -14,6 +14,7 @@ mod tools;
 mod asked;
 mod failing;
 mod lab;
+mod latest;
 mod recovering;
 mod refused;
 mod there;
