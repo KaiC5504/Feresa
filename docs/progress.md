@@ -141,7 +141,7 @@ Measured numbers from the last runs, at 100 to 175 % display scale:
 | Typing while 200 deltas a second stream | median ≤ 16 ms, worst ≤ 50 ms | median 5 to 6 ms, worst 7 to 9 ms |
 | 200 KB paste, then typing | paste ≤ 200 ms; keys median ≤ 16 ms, worst ≤ 50 ms | paste 80 to 83 ms, keys median 7 ms; beside a build at 100 % CPU, 190 ms and a median of 17 ms (a miss) |
 | 2,000-item chat, last item painted | median of 7 first opens, each on a fresh page, < 60 ms | 54 to 55 ms on a quiet PC; 57 to 66 ms with other work running, a miss: thin room |
-| One more word on a 100 KB reply, median frame | prose < 12 ms, code < 16, a list < 60, a table < 200 | 7, 10.9, 30.1 and 121.8 ms; script is 1 to 2 ms of it, the rest Chromium's style, layout and paint |
+| One more word on a 100 KB reply, median frame | prose < 12 ms, code < 16, a list < 60, a table < 200 | 8, 12.4, 29.8 and 126.3 ms; script is 1 to 2 ms of it, the rest Chromium's style, layout and paint |
 | Switching sessions | message box still, same size, on 15 frames | passes |
 | Typing beside a terminal taking 2 MB of output | median ≤ 16 ms, worst ≤ 50 ms | median 4 to 5 ms, worst 42 to 48 ms: one of the first keys on a fresh page waits on a 70 to 80 ms frame; thin room |
 | Switching between long and short chats (sessions and tabs) | the chat left, then the next one at its end, no frame between; snapshot to painted < 60 ms | passes; 3 to 12 ms, and 33 to 37 ms for the first long-to-short switch in a fresh browser |
@@ -153,7 +153,7 @@ The core with 60 sessions, a 393 MB database and a folder of 20,000 files (`crat
 
 | Measure | Median |
 |---|---|
-| Start until the window is let in | 7.9 ms |
+| Start until the window is let in | 17 to 18 ms |
 | Listing the sessions, also during a backup | 0.6 ms |
 | First open of a chat of 2,000 items, of 20,000 | 7.9 ms, 69 ms |
 | A key in the file picker | 0.8 ms; the first one, which lists the folder, 19 ms |
