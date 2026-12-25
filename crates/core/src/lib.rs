@@ -51,6 +51,7 @@ mod work_through;
 mod works_in;
 mod worktrees;
 
+pub use devices::ScreenPart;
 pub use phone::{PhoneNet, PhoneWaits};
 pub use threads::{Drivers, Policy};
 
@@ -173,6 +174,8 @@ pub struct CoreConfig {
     /// How long counting a folder's size may take while someone waits for it.
     pub size_timeout: Duration,
     pub ssh: SshSetup,
+    /// Shows this device's screen on the owner's other devices; `None` never does.
+    pub screen: Option<Arc<dyn ScreenPart>>,
 }
 
 impl CoreConfig {
@@ -238,6 +241,7 @@ impl CoreConfig {
             git_bash: None,
             size_timeout: made::SIZE_TIMEOUT,
             ssh,
+            screen: None,
         }
     }
 

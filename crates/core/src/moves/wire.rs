@@ -285,6 +285,12 @@ pub(crate) enum Opening {
     /// A window there wants to work with the sessions here. Once `Received` is the answer, the
     /// stream carries what a window and its core say to each other, one frame each.
     Window,
+    /// A window there wants to show this device's screen. Once `Received` is the answer, the stream
+    /// goes to the service with the screen (`feresa_screen`). With `set_up` it only asks here to put
+    /// that service in.
+    Screen {
+        set_up: bool,
+    },
 }
 
 /// What comes back. Anything but `Working` is the last.
@@ -295,6 +301,8 @@ pub(crate) enum Reply {
     Answer(Answer),
     /// The part is here, whole, or all the files are.
     Received,
+    /// The service with this device's screen is not here.
+    NotSetUp,
 }
 
 #[derive(Serialize, Deserialize)]

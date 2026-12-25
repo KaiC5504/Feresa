@@ -153,12 +153,32 @@ struct Device {
 };
 struct Monitor {
     Pictures* pictures;
+    HANDLE pointer;
 };
 WDF_DECLARE_CONTEXT_TYPE(Device);
 WDF_DECLARE_CONTEXT_TYPE(Monitor);
 
 void LetGo(WDFOBJECT monitor) {
     delete std::exchange(WdfObjectGet_Monitor(monitor)->pictures, nullptr);
+}
+
+void OnMonitorGone(WDFOBJECT monitor) {
+    LetGo(monitor);
+    if (const HANDLE pointer = std::exchange(WdfObjectGet_Monitor(monitor)->pointer, nullptr)) CloseHandle(pointer);
+}
+
+/** Keeps the mouse pointer out of the pictures: the device they are shown on draws its own, which never lags. */
+void TakePointer(IDDCX_MONITOR monitor) {
+    HANDLE& moved = WdfObjectGet_Monitor(monitor)->pointer;
+    if (moved == nullptr) moved = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    if (moved == nullptr) return;
+    IDARG_IN_SETUP_HWCURSOR in{};
+    in.CursorInfo.Size = sizeof(in.CursorInfo);
+    in.CursorInfo.AlphaCursorSupport = TRUE;
+    in.CursorInfo.ColorXorCursorSupport = IDDCX_XOR_CURSOR_SUPPORT_FULL;
+    in.CursorInfo.MaxX = in.CursorInfo.MaxY = 256;
+    in.hNewCursorDataAvailable = moved;
+    IddCxMonitorSetupHardwareCursor(monitor, &in);
 }
 
 NTSTATUS OnReady(IDDCX_ADAPTER adapter, const IDARG_IN_ADAPTER_INIT_FINISHED* in) {
@@ -170,7 +190,7 @@ NTSTATUS OnReady(IDDCX_ADAPTER adapter, const IDARG_IN_ADAPTER_INIT_FINISHED* in
 
     WDF_OBJECT_ATTRIBUTES attributes;
     WDF_OBJECT_ATTRIBUTES_INIT_CONTEXT_TYPE(&attributes, Monitor);
-    attributes.EvtCleanupCallback = LetGo;
+    attributes.EvtCleanupCallback = OnMonitorGone;
     IDDCX_MONITOR_INFO info{};
     info.Size = sizeof(info);
     info.MonitorType = DISPLAYCONFIG_OUTPUT_TECHNOLOGY_HDMI;
@@ -231,7 +251,10 @@ NTSTATUS OnSwapChain(IDDCX_MONITOR monitor, const IDARG_IN_SETSWAPCHAIN* in) {
     LetGo(monitor);
     if (ComPtr<ID3D11Device> device = DeviceOn(in->RenderAdapterLuid)) {
         WdfObjectGet_Monitor(monitor)->pictures = new (std::nothrow) Pictures(in->hSwapChain, std::move(device), in->hNextSurfaceAvailable);
-        if (WdfObjectGet_Monitor(monitor)->pictures != nullptr) return STATUS_SUCCESS;
+        if (WdfObjectGet_Monitor(monitor)->pictures != nullptr) {
+            TakePointer(monitor);
+            return STATUS_SUCCESS;
+        }
     }
     // Windows then tries again with a new one.
     WdfObjectDelete(in->hSwapChain);

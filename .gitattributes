@@ -6,3 +6,5 @@ apps/desktop/electron/simulator/watch.sh text eol=lf
 apps/desktop/electron/simulator/copy.sh text eol=lf
 apps/desktop/electron/simulator/copy.m text eol=lf
 apps/desktop/electron/simulator/simulator.m text eol=lf
+# Signed, so not a byte may change.
+drivers/screen/package/* -text

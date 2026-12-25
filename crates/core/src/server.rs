@@ -15,7 +15,7 @@ use tokio_tungstenite::tungstenite::{Message, Utf8Bytes};
 use tokio_tungstenite::{WebSocketStream, accept_hdr_async_with_config};
 
 use crate::Core;
-use crate::devices::window;
+use crate::devices::{screen, window};
 use crate::events::{Conn, OUTBOUND_QUEUE};
 use crate::router::{Ctx, Router, bad_request, unavailable};
 
@@ -117,6 +117,9 @@ async fn connection(stream: TcpStream, shared: Arc<Shared>, stop: watch::Receive
 
     if let Some(device) = path.strip_prefix(window::PATH) {
         return window::reach(&shared.core, DeviceId(device.to_owned()), ws, stop).await;
+    }
+    if let Some(device) = path.strip_prefix(screen::PATH) {
+        return screen::reach(&shared.core, device, ws, stop).await;
     }
     let (sink, stream) = ws.split();
     talk(&shared.core, &shared.router, sink, stream, stop, |_| true).await;
