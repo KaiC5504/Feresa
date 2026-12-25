@@ -118,7 +118,7 @@ describe("page tabs", () => {
     expect(app.browser.calls).toEqual([]);
 
     // A new page has nothing to show either: the address row alone, with the keyboard in it.
-    app.menu("Browser page");
+    app.menu("Browser");
     expect(document.activeElement).toBe(app.address());
     expect(app.front()).toBe("New page");
     await settle();
@@ -185,7 +185,7 @@ describe("page tabs", () => {
   it("a_popup_or_ctrl_t_page_stands_right_after_its_page_with_more_pages_behind", async () => {
     const app = await show();
     for (const address of ["a.test", "b.test", "c.test"]) {
-      app.menu("Browser page");
+      app.menu("Browser");
       fireEvent.submit(app.type(address).form!);
       await settle();
     }
@@ -341,7 +341,7 @@ describe("page tabs", () => {
     remember("page:a", remembered("a"));
     const app = await show();
     app.type("github.c");
-    app.menu("Browser page");
+    app.menu("Browser");
     expect(app.address().value).toBe("");
     app.type("local");
     fireEvent.click(app.getByRole("tab", { name: "https://example.com/a" }));
@@ -370,7 +370,7 @@ describe("page tabs", () => {
   it("the_right_panel_is_not_shown_with_a_page_in_front", async () => {
     const app = await show();
     app.getByRole("complementary", { name: "Session details" });
-    app.menu("Browser page");
+    app.menu("Browser");
     expect(app.queryByRole("complementary", { name: "Session details" })).toBeNull();
     fireEvent.click(app.getByRole("tab", { name: "Codex" }));
     app.getByRole("complementary", { name: "Session details" });
@@ -410,7 +410,7 @@ describe("page tabs", () => {
     const browser = createFakeBrowser();
     const go = vi.spyOn(browser, "go").mockRejectedValueOnce(new Error("no browser"));
     const app = await show(browser);
-    app.menu("Browser page");
+    app.menu("Browser");
     fireEvent.submit(app.type("how to fly a kite").form!);
     expect(app.front()).toBe("how to fly a kite");
     await settle();

@@ -54,7 +54,7 @@ Web pages as tabs of a session (`docs/decisions.md` §19). Each page is a `<webv
 - **Cookies from Chrome**: `crates/shell/src/browser/from_chrome` has the extension (`extension/`), what puts it in the data folder and names `feresa.exe` to Chrome in the registry (`setup.rs`), that program's side (`hand_over.rs`) and the window's (`desk.rs`); `electron/fromChrome.ts` puts the cookies in. Only an installed Feresa has it, since Chrome needs a program that stays in one place. A debug build is `dev.feresa.cookies` to Chrome, a release `app.feresa.cookies`.
 - **On disk**: Chromium's own data is in `electron\Partitions\pages` of the data folder, where `has-sign-ins` says that the sign-ins were put into it (without it the next page tab reads the second copy); its `browser` has `sign-ins.bin` (the cookies without an end date), `zoom.json`, `downloads.json` and `local-storage.json` (what local pages keep in `localStorage`). The second copy of the sign-ins is `sign-ins.bin` in the backup folder. `browser\EBWebView` is what the Tauri window kept; the Electron one copied the pages' storage from it once.
 
-To try it, run the dev app with scratch folders and pick "Browser page" from the tab row's + menu (`node tools/electron.mjs build`, then `open`, does the first part). With `FERESA_DATA_DIR` set, downloads go to `downloads` in that folder, not to the owner's.
+To try it, run the dev app with scratch folders and pick "Browser" from the tab row's + menu (`node tools/electron.mjs build`, then `open`, does the first part). With `FERESA_DATA_DIR` set, downloads go to `downloads` in that folder, not to the owner's.
 
 Its checks open real windows, but off every screen, without taking the front and without sound; they use scratch folders and the fake `claude`, and end only what they started.
 
@@ -103,7 +103,7 @@ SwiftUI in `ios/` (an XcodeGen project), over a Rust library, `crates/phone`, th
 
 `watch.sh` runs there while a session's command is connected to the Mac, and says which simulator each connection uses (`crates/core/src/programs/mac.rs` finds the connections). Claude's tools go the way of the browser's: `simulator.use`, `simulator.asked`, then `apps/desktop/src/simulator/claude.ts`, over what it shares with the browser in `browser/works.ts`.
 
-By hand, in a dev app: + menu, "iOS simulator", pick one, and wait until its home screen has icons. Tap an app, scroll, swipe up from the bottom, type in the search, turn it, and close the tab; `xcrun simctl list devices booted` on the Mac then no longer lists it. After a new Xcode, do this first.
+By hand, in a dev app: + menu, "Simulator", pick one, and wait until its home screen has icons. Tap an app, scroll, swipe up from the bottom, type in the search, turn it, and close the tab; `xcrun simctl list devices booted` on the Mac then no longer lists it. After a new Xcode, do this first.
 
 ## SSH host tabs
 

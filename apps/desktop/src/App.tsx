@@ -685,7 +685,7 @@ export function App(props: {
     if (tab.kind === "chat") return state.thread(tab.id)?.title ?? "";
     if (tab.kind === "terminal") return state.terminal(tab.id)?.title ?? "Terminal";
     if (tab.kind === "page") return pages.nameOf(tab.id);
-    if (tab.kind === "simulator") return simulators?.of(tab.id)?.name ?? "iOS simulator";
+    if (tab.kind === "simulator") return simulators?.of(tab.id)?.name ?? "Simulator";
     if (tab.kind === "host") return state.hostOnTheWay(tab.id) ?? "";
     if (tab.kind === "agent") return state.agentName(tab);
     if (tab.path === "*") return "All changes";

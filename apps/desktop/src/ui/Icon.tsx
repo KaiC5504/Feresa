@@ -26,6 +26,7 @@ export type IconName =
   | "download"
   | "up"
   | "down"
+  | "right"
   | "history"
   | "file"
   | "cookie"
@@ -86,6 +87,7 @@ const paths: Record<IconName, string> = {
   download: "M12 4v11M7 11l5 5 5-5M5 20h14",
   up: "M6 15l6-6 6 6",
   down: "M6 9l6 6 6-6",
+  right: "M9 6l6 6-6 6",
   history: "M12 4a8 8 0 1 0 0 16 8 8 0 0 0 0-16zM12 8v4l3 2",
   file: "M7 3h7l4 4v14H7zM14 3v4h4",
   cookie: "M12 4a8 8 0 1 0 8 8 4 4 0 0 1-4-4 4 4 0 0 1-4-4z",
