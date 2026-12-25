@@ -6,12 +6,17 @@ use std::path::{Path, PathBuf};
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
-use feresa_protocol::{DeviceRun, DeviceRunOutput, DeviceRunParams, EventKind, OnDeviceRunOutput};
+use feresa_protocol::{
+    DeviceRun, DeviceRunOutput, DeviceRunParams, EventKind, MAYBE_DONE, OnDeviceRunOutput,
+};
 
-use crate::{mcp, paths};
+use crate::mcp::calls::{self, Heard};
+use crate::paths;
 
 /// What it ends with when the command did not run to its end.
 const FAILED: i32 = 125;
+const CUT_OFF: &str =
+    "The connection to Feresa was lost. What the command printed since may be missing.";
 
 fn usual_data_dir() -> PathBuf {
     paths::default_data_dir(cfg!(debug_assertions))
@@ -78,21 +83,26 @@ pub fn run(device: String, data_dir: Option<PathBuf>, words: &[String]) -> i32 {
         Err(err) => return failed(&err.to_string()),
     };
     let data_dir = data_dir.unwrap_or_else(usual_data_dir);
-    let ran = runtime.block_on(mcp::call_hearing::<DeviceRun>(
+    let ran = runtime.block_on(calls::call::<DeviceRun>(
         &data_dir,
         params,
-        |event, data| {
-            if event == OnDeviceRunOutput::NAME
-                && let Ok(output) = serde_json::from_value::<DeviceRunOutput>(data)
-                && let Ok(bytes) = STANDARD.decode(output.data)
-            {
-                print(output.err, &bytes);
+        calls::COMES_BACK,
+        |heard| match heard {
+            Heard::Event(event, data) => {
+                if event == OnDeviceRunOutput::NAME
+                    && let Ok(output) = serde_json::from_value::<DeviceRunOutput>(data)
+                    && let Ok(bytes) = STANDARD.decode(output.data)
+                {
+                    print(output.err, &bytes);
+                }
             }
+            Heard::CutOff => eprintln!("feresa: {CUT_OFF}"),
         },
     ));
     match ran {
-        Ok(ended) => ended.code,
-        Err(why) => failed(&why),
+        Some(Ok(ended)) => ended.code,
+        Some(Err(why)) => failed(&why),
+        None => failed(MAYBE_DONE),
     }
 }
 

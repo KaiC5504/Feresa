@@ -68,6 +68,11 @@ pub enum ErrorCode {
 pub enum ClientFrame {
     Request {
         id: u64,
+        /// Made by whoever asks, for a request that does something: the core does what it asks a
+        /// single time, and answers the same again to any other request with it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        once: Option<String>,
         method: String,
         params: serde_json::Value,
     },
