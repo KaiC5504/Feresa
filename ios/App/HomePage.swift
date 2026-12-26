@@ -231,20 +231,22 @@ private struct RollingWord: View {
 }
 
 struct AwayCard: View {
-    var then = "Messages you send now go out when it is back."
     @Environment(Model.self) private var model
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 11) {
                 StatusMark(kind: .idle)
-                Text("Can't reach your PC").type(17, .semibold)
+                Text(model.hasSeveral ? "Can't reach your devices" : "Can't reach your PC").type(17, .semibold)
                 Spacer()
                 if let seen = model.home.seenMs {
                     Text(lastSeen(seen)).type(14).foregroundStyle(Color.text3)
                 }
             }
-            Text("It may be asleep, off or without internet. \(then)")
+            Text(
+                model.hasSeveral
+                    ? "They may be asleep, off or without internet. Messages you send now go out when they are back."
+                    : "It may be asleep, off or without internet. Messages you send now go out when it is back.")
                 .type(15.5)
                 .foregroundStyle(Color.text2)
         }
@@ -272,7 +274,7 @@ private struct WaitingEntry: View {
                     HStack(alignment: .firstTextBaseline, spacing: 11) {
                         Text(message.title.isEmpty ? "Chat" : message.title).type(17, .semibold).lineLimit(1)
                         Spacer(minLength: 0)
-                        Text(message.project).type(14).foregroundStyle(Color.text3).lineLimit(1)
+                        Text(model.place(message.project, of: message.threadId)).type(14).foregroundStyle(Color.text3).lineLimit(1)
                     }
                     if !message.text.isEmpty {
                         Text(message.text).type(15.5).foregroundStyle(Color.text2).lineLimit(3)
@@ -405,10 +407,14 @@ private struct TitleLine: View {
 private struct PlaceLine: View {
     let session: HomeSession
     var withProject = true
+    @Environment(Model.self) private var model
 
     var body: some View {
-        if !place.isEmpty || session.pull != nil {
+        // Nil while there is only one.
+        let device = model.device(model.home.on[session.sessionId])
+        if device != nil || !place.isEmpty || session.pull != nil {
             HStack(spacing: 8) {
+                if let device { DeviceLabel(device: device).layoutPriority(1) }
                 if !place.isEmpty { Text(place).lineLimit(1).truncationMode(.middle) }
                 if let pull = session.pull { PullBadge(pull: pull) }
             }

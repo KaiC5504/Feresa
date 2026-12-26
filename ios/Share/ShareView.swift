@@ -8,15 +8,19 @@ import SwiftUI
     let total: Int
     var copied = 0
     var unread = 0
-    let folder: String?
+    let devices: [Shares.Setup.Device]
+    var picked: String?
     let photos: Bool
     var done: () -> Void = {}
     var cancel: () -> Void = {}
 
-    init(total: Int, photos: Bool, folder: String?) {
+    var device: Shares.Setup.Device? { devices.first { $0.id == picked } ?? devices.first }
+
+    init(total: Int, photos: Bool, setup: Shares.Setup?) {
         self.total = total
         self.photos = photos
-        self.folder = folder
+        devices = setup?.devices ?? []
+        picked = setup?.last
     }
 }
 
@@ -44,6 +48,7 @@ struct ShareView: View {
                     Text(title).type(21, .semibold).tracking(-0.3).padding(.top, 6)
                     if sharing.state == .copying { MoveBar(fraction: fraction).frame(maxWidth: 220) }
                     Text(words).type(16).foregroundStyle(Color.text2)
+                    if sharing.devices.count > 1, [.copying, .ready].contains(sharing.state) { devices.padding(.top, 4) }
                     if sharing.unread > 0, sharing.state != .copying, sharing.state != .failed {
                         Text(sharing.unread == 1 ? "One could not be read and is left out." : "\(sharing.unread) could not be read and are left out.")
                             .type(15).foregroundStyle(Color.failed)
@@ -71,6 +76,34 @@ struct ShareView: View {
         .foregroundStyle(Color.text1)
         .animation(still ? nil : .glide, value: sharing.state)
         .preferredColorScheme(.dark)
+    }
+
+    private var devices: some View {
+        VStack(spacing: 0) {
+            ForEach(sharing.devices) { device in
+                let on = device.id == sharing.device?.id
+                if device.id != sharing.devices.first?.id { Rectangle().fill(Color.hair).frame(height: 1) }
+                Button { sharing.picked = device.id } label: {
+                    HStack(spacing: 14) {
+                        Image(systemName: device.laptop ? "laptopcomputer" : "desktopcomputer")
+                            .type(17).foregroundStyle(Color.text2).frame(width: 26).accessibilityHidden(true)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(device.name).type(16.5)
+                            Text(PcPath.name(device.folder)).type(14).foregroundStyle(Color.text3)
+                        }
+                        .lineLimit(1)
+                        Spacer(minLength: 8)
+                        Image(systemName: "checkmark").type(15, .semibold).opacity(on ? 1 : 0).accessibilityHidden(true)
+                    }
+                    .frame(minHeight: 60)
+                    .contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(on ? .isSelected : [])
+            }
+        }
+        .padding(.horizontal, 16)
+        .surface()
     }
 
     private var fraction: Double { Double(sharing.copied) / Double(max(sharing.total, 1)) }
@@ -104,7 +137,8 @@ struct ShareView: View {
         case .unpaired: "Open Feresa and scan the code on your PC. Then share this again."
         case .failed: "Nothing of it could be read."
         case .copying: "\(sharing.copied) of \(sharing.total)"
-        case .ready: "Goes to \(PcPath.name(sharing.folder)) on your PC, as soon as you open Feresa."
+        case .ready where sharing.devices.count > 1: "Goes as soon as you open Feresa. To which device?"
+        case .ready: "Goes to \(PcPath.name(sharing.device?.folder)) on your PC, as soon as you open Feresa."
         }
     }
 }

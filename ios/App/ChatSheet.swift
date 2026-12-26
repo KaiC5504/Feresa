@@ -54,7 +54,7 @@ struct ChatSheet: View {
         .foregroundStyle(Color.text1)
         .presentationBackground(Color.surface)
         .presentationDragIndicator(.visible)
-        .task(id: model.home.current) { await readFiles() }
+        .task(id: model.isCurrent(thread)) { await readFiles() }
     }
 
     @ViewBuilder private func sections(_ about: About) -> some View {
@@ -79,7 +79,7 @@ struct ChatSheet: View {
                     Button("Show all \(files.count)") { allFiles = true }.buttonStyle(QuietButton())
                 }
             } else {
-                Text(files != nil ? "Nothing changed" : trouble ?? (model.away ? "Can't reach your PC" : "Looking…"))
+                Text(files != nil ? "Nothing changed" : trouble ?? (model.isAway(thread) ? "Can't reach \(model.pc(of: thread))" : "Looking…"))
                     .type(15.5)
                     .foregroundStyle(Color.text3)
                     .frame(minHeight: 44)
@@ -159,7 +159,7 @@ private struct StopButton: View {
                 }
             }
             .buttonStyle(PillButton())
-            .disabled(stopping || model.away)
+            .disabled(stopping || model.isAway(thread))
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 8)
@@ -336,7 +336,7 @@ private struct DiffPage: View {
                     }
                     if diff.cut { words("The rest is too long for the phone.") }
                 } else {
-                    words(trouble ?? (model.away ? "Can't reach your PC" : "Opening…"))
+                    words(trouble ?? (model.isAway(thread) ? "Can't reach \(model.pc(of: thread))" : "Opening…"))
                 }
             }
             .padding(.bottom, 24)
@@ -344,7 +344,7 @@ private struct DiffPage: View {
         .background(Color.surface)
         .navigationTitle(path.split(separator: "/").last.map(String.init) ?? path)
         .navigationBarTitleDisplayMode(.inline)
-        .task(id: model.home.current) {
+        .task(id: model.isCurrent(thread)) {
             guard diff == nil else { return }
             do { diff = try await model.diff(thread, path) } catch PhoneError.OutOfReach {} catch {
                 trouble = error.localizedDescription
@@ -406,7 +406,7 @@ private struct SettingsSection: View {
                 Text(trouble).type(14.5).foregroundStyle(Color.failed).padding(.vertical, 8)
             }
         }
-        .disabled(model.away)
+        .disabled(model.isAway(thread))
     }
 }
 
@@ -452,8 +452,8 @@ struct ModelChip: View {
                     .contentShape(.capsule)
             }
             .menuOrder(.fixed)
-            .disabled(model.away)
-            .opacity(model.away ? 0.35 : 1)
+            .disabled(model.isAway(thread))
+            .opacity(model.isAway(thread) ? 0.35 : 1)
             .accessibilityLabel("Model and effort")
         }
     }

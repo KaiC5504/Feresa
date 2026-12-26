@@ -109,7 +109,7 @@ struct MessageBox: View {
                 .contentTransition(.symbolEffect(.replace))
         }
         .buttonStyle(RoundPress())
-        .disabled(loading > 0 || (stops ? stopping || model.away : written.isEmpty || starting))
+        .disabled(loading > 0 || (stops ? stopping || model.isAway(thread) : written.isEmpty || starting))
         .accessibilityLabel(stops ? "Stop" : "Send")
     }
 
@@ -228,7 +228,7 @@ struct WaitingRow: View {
                 Label(message.pictures == 1 ? "1 picture" : "\(message.pictures) pictures", systemImage: "photo")
             }
             WaitingWords(message: message).multilineTextAlignment(.trailing)
-            if message.canChange, message.refused != nil || model.away { WaitingButtons(message: message) }
+            if message.canChange, message.refused != nil || model.isAway(message.threadId) { WaitingButtons(message: message) }
         }
         .type(14)
         .foregroundStyle(Color.text3)
@@ -241,16 +241,17 @@ struct WaitingRow: View {
 struct WaitingWords: View {
     let message: WaitingMessage
     @Environment(Model.self) private var model
+    private var device: PairedDevice? { model.device(message.device) }
 
     var body: some View {
         if let refused = message.refused {
             Text("Not sent. \(refused)").foregroundStyle(Color.failed)
-        } else if !model.away {
+        } else if !(device?.isAway ?? model.away) {
             Text(message.starts ? "Starting the session…" : "Sending…")
         } else if message.canChange {
-            Text(message.starts ? "Starts when your PC is back" : "Goes when your PC is back")
+            Text("\(message.starts ? "Starts" : "Goes") when \(model.name(device)) is back")
         } else {
-            Text("Your PC may have it already. It is sent again when your PC is back, and arrives once.")
+            Text("\(model.name(device).leading) may have it already. It is sent again when \(model.name(device)) is back, and arrives once.")
         }
     }
 }

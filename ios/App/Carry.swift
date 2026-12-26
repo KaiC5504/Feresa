@@ -94,14 +94,20 @@ final class Carry {
         }
     }
 
+    private static func place(of transfers: [Transfer]) -> String {
+        let devices = Set(transfers.map(\.device))
+        return devices.count > 1 ? "your devices" : Model.shared.name(Model.shared.device(devices.first))
+    }
+
     private static func words(_ open: [Transfer], _ gathering: [Gathering]) -> (title: String, line: String) {
         let moving = open.filter { $0.state == .moving }
         if moving.isEmpty {
             if let first = gathering.first { return (first.title, "\(first.done) of \(first.total)") }
-            return ("Waiting for your PC", open.count == 1 ? open[0].title : "\(open.count) to go")
+            return ("Waiting for \(place(of: open))", open.count == 1 ? open[0].title : "\(open.count) to go")
         }
         let coming = moving.filter(\.incoming).count
-        let title = coming == 0 ? "Sending to your PC" : coming == moving.count ? "Coming from your PC" : "To and from your PC"
+        let place = place(of: moving)
+        let title = coming == 0 ? "Sending to \(place)" : coming == moving.count ? "Coming from \(place)" : "To and from \(place)"
         return (title, FileSize.part(moving.reduce(0) { $0 + $1.moved }, of: moving.reduce(0) { $0 + $1.bytes }))
     }
 }

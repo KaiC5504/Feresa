@@ -34,7 +34,8 @@ enum Page: Hashable {
 @Observable final class Model {
     static let shared = Model()
 
-    private(set) var home = HomeView(sessions: [], link: .unpaired, pcName: "", seenMs: nil, current: false, waiting: [])
+    private(set) var home = HomeView(
+        sessions: [], on: [:], devices: [], link: .unpaired, pcName: "", seenMs: nil, current: false, waiting: [])
     private(set) var paired = false { didSet { files.tellShare() } }
     private(set) var chats: [String: ChatPage] = [:]
     /// Answers on their way, by item.
@@ -48,8 +49,8 @@ enum Page: Hashable {
     /// Written but not sent yet, by chat.
     var written: [String: Written] = Written.saved() { didSet { Written.save(written) } }
     var startDraft = StartDraft.saved() { didSet { startDraft.save() } }
-    /// What a new session can start with, as the PC last said.
-    var startOptions: StartOptions?
+    /// What a new session can start with on each device, as it last said.
+    var startOptions: [String: StartOptions] = [:]
     /// The owner's messages a chat's page does not show yet, oldest first.
     var waiting: [String: [WaitingMessage]] = [:]
     /// Why the last thing asked of a chat did not work.
@@ -58,7 +59,7 @@ enum Page: Hashable {
     /// The picture that is open large.
     var shownPicture: PictureLink?
     @ObservationIgnored let pictures = NSCache<NSString, UIImage>()
-    /// Unpaired without the PC knowing, so it still lists this iPhone.
+    /// Unpaired without any device knowing, so they still list this iPhone.
     var pcNotTold = false
     /// Why nothing works at all, in words for the owner.
     private(set) var trouble: String?
@@ -73,6 +74,7 @@ enum Page: Hashable {
     @ObservationIgnored private(set) var phone: Phone?
     @ObservationIgnored private var inFront = false
 
+    /// No device can be reached.
     var away: Bool { home.link == .away }
     /// Known to have no PC, unlike an app that could not read its keys yet.
     var isUnpaired: Bool { phone != nil && !paired }
@@ -180,7 +182,7 @@ enum Page: Hashable {
         drafts = [:]
         written = [:]
         startDraft = StartDraft()
-        startOptions = nil
+        startOptions = [:]
         waiting = [:]
         chatTrouble = [:]
         shownPicture = nil
@@ -255,7 +257,9 @@ enum Page: Hashable {
 
     private func shows(_ thread: String) -> Bool { path.contains { $0.isAbout(thread) } }
 
-    func show(thread: String, item: String) {
+    /// `device` is what sent the owner here says of where the chat is, which Home may not know yet.
+    func show(thread: String, item: String, on device: String? = nil) {
+        if let device { phone?.isOn(threadId: thread, device: device) }
         let ask = home.sessions.flatMap(\.asks).first { $0.itemId == item }
         let page: Page = if let ask, ask.hasOwnPage { .ask(thread: thread, item: item) } else { .chat(thread: thread) }
         if path.last != page { path = [page] }
@@ -293,9 +297,16 @@ enum Page: Hashable {
     }
 
     /// A second press while the first is on its way gets what the first comes to.
-    func answer(thread: String, item: String, _ answer: Answer) async -> Outcome {
+    func answer(thread: String, item: String, on device: String? = nil, _ answer: Answer) async -> Outcome {
         start()
         guard let phone, paired else { return .refused(trouble ?? PhoneError.NotPaired.description) }
+        if let device {
+            // Unpaired while it was off, it goes on asking until it hears of that.
+            guard phone.devices().contains(where: { $0.id == device }) else {
+                return .refused("That device is no longer paired. Remove this iPhone in Feresa there too.")
+            }
+            phone.isOn(threadId: thread, device: device)
+        }
         if let first = going[item] { return await first.value }
         let sending = Task { await send(phone, thread, item, answer) }
         going[item] = sending
@@ -344,19 +355,18 @@ enum Page: Hashable {
         Log.shared.takeFromExtensions()
         let setup = await cards.setup()
         do {
-            try await phone.setPush(push: setup)
+            try await phone.setPush(push: setup, cards: cards.tokens(phone.devices().first?.id))
         } catch {
             logLine("push", "setup not sent yet: \(error.kind)", .warn)
         }
     }
 
-    var card: Card? { phone?.card() }
     var isInFront: Bool { inFront }
     var isShowingFiles: Bool { inFront && !lock.covers && path.last == .files }
 
     /// Whether the owner can see this on screen now, as it is on the PC.
     func isShown(thread: String, item: String) -> Bool {
-        guard inFront, !lock.covers, home.current, path.last?.isAbout(thread) ?? true else { return false }
+        guard inFront, !lock.covers, device(of: thread)?.current == true, path.last?.isAbout(thread) ?? true else { return false }
         return home.sessions.contains { $0.asks.contains { $0.itemId == item } }
     }
 
@@ -366,6 +376,7 @@ enum Page: Hashable {
     private var homeMoves: Animation? { path.isEmpty ? .glide : nil }
 
     fileprivate func homeChanged(_ new: HomeView) {
+        let others = new.devices.map(\.id) != home.devices.map(\.id)
         withAnimation(homeMoves) { home = new }
         // Which of them can still be changed goes with the link.
         for thread in waiting.keys where shows(thread) { readWaiting(thread) }
@@ -373,6 +384,8 @@ enum Page: Hashable {
         Log.shared.takeFromExtensions()
         cards.homeChanged()
         clearAnswered()
+        files.tellShare()
+        if others { Task { await sendPush() } }
     }
 
     fileprivate func chatChanged(_ page: ChatPage) {
@@ -397,7 +410,7 @@ enum Page: Hashable {
             refusals[item] = why
             readUnsent()
         }
-        if !inFront { Task { await note("Your PC did not take your answer", why, thread: thread, item: item) } }
+        if !inFront { Task { await note("\(pc(of: thread).leading) did not take your answer", why, thread: thread, item: item) } }
     }
 
     fileprivate func messageRefused(_ thread: String, _ error: PhoneError) {
@@ -405,7 +418,7 @@ enum Page: Hashable {
         if let start = waiting[thread]?.first(where: { $0.starts && $0.refused != nil }) {
             let why = start.refused ?? error.localizedDescription
             if inFront, path.last?.isAbout(thread) == true { return takeBack(start, in: thread) }
-            Task { await note("Your PC could not start the session", why, thread: thread, item: thread) }
+            Task { await note("\(pc(of: thread).leading) could not start the session", why, thread: thread, item: thread) }
         } else if error == .NotFound {
             // With its chat gone, there is nowhere else to read it.
             for message in waiting[thread] ?? [] where message.refused != nil {
@@ -417,7 +430,7 @@ enum Page: Hashable {
             }
         } else if !inFront || path.last?.isAbout(thread) != true {
             let why = error.localizedDescription
-            Task { await note("Your PC did not take your message", why, thread: thread, item: thread) }
+            Task { await note("\(pc(of: thread).leading) did not take your message", why, thread: thread, item: thread) }
         }
     }
 
@@ -427,19 +440,23 @@ enum Page: Hashable {
         note.title = title
         note.body = body
         note.userInfo = ["thread": thread, "item": item]
+        if let device = device(of: thread) { note.userInfo["device"] = device.id }
         try? await UNUserNotificationCenter.current().add(
             UNNotificationRequest(identifier: (final ? Self.finalNote : "unsent-") + item, content: note, trigger: nil))
     }
 
     /// A notification about something answered since has nothing left to say.
     private func clearAnswered() {
-        guard home.current else { return }
+        let current = Set(home.devices.filter(\.current).map(\.id))
+        guard !current.isEmpty else { return }
+        let first = home.devices.first?.id
         let waiting = Set(home.sessions.flatMap(\.asks).filter { $0.state == .pending }.map(\.itemId))
         Task {
             let center = UNUserNotificationCenter.current()
             let done = await center.deliveredNotifications().filter {
-                guard !$0.request.identifier.hasPrefix(Self.finalNote),
-                    let item = $0.request.content.userInfo["item"] as? String
+                let info = $0.request.content.userInfo
+                guard !$0.request.identifier.hasPrefix(Self.finalNote), let item = info["item"] as? String,
+                    let device = info["device"] as? String ?? first, current.contains(device)
                 else { return false }
                 return !waiting.contains(item)
             }
@@ -469,7 +486,7 @@ enum Page: Hashable {
         return nil
     }
 
-    func show(_ demo: Demo, card: Bool) {
+    func show(_ demo: Demo, cards shown: Bool) {
         self.demo = demo
         inFront = true
         waiting[demo.chat.threadId] = demo.waiting
@@ -477,7 +494,8 @@ enum Page: Hashable {
         paired = true
         chats[demo.chat.threadId] = demo.chat
         files.show(demo)
-        if card, let made = demo.card { cards.show(made) }
+        guard shown else { return }
+        for one in demo.cards { if let card = one.card { cards.show(card, of: one.device) } }
     }
     #endif
 }

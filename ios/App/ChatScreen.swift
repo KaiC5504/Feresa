@@ -50,7 +50,7 @@ struct ChatScreen: View {
                     if start > 0 || page.firstItem > 0 { ProgressView().frame(maxWidth: .infinity).id("older") }
                     ForEach(lines[start...], id: \.id) { line in
                         LineView(
-                            line: line, thread: thread, can: Can(page.about, away: model.away),
+                            line: line, thread: thread, can: Can(page.about, away: model.isAway(thread)),
                             toggle: { toggle(line.id) }, turnBack: turnBack
                         )
                         .equatable()
@@ -72,7 +72,7 @@ struct ChatScreen: View {
                 .padding(.vertical, 12)
                 .coordinateSpace(.named("lines"))
             } else {
-                Text(trouble ?? (model.away ? "Can't reach your PC, and this chat is not saved on your iPhone." : "Opening…"))
+                Text(trouble ?? (model.isAway(thread) ? "Can't reach \(model.pc(of: thread)), and this chat is not saved on your iPhone." : "Opening…"))
                     .foregroundStyle(Color.text2)
                     .multilineTextAlignment(.center)
                     .frame(maxWidth: .infinity)
@@ -144,7 +144,7 @@ struct ChatScreen: View {
             top = first
             changedAbove = was != nil && was != first && !atEnd
         }
-        .task(id: Above(start: top, from: page?.firstItem ?? 0, wanted: nearTop, current: model.home.current)) {
+        .task(id: Above(start: top, from: page?.firstItem ?? 0, wanted: nearTop, current: model.isCurrent(thread))) {
             guard nearTop, let page else { return }
             if start > 0 {
                 top = lines[max(0, start - Self.atOnce)].id
@@ -170,7 +170,7 @@ struct ChatScreen: View {
             if let page { MessageBox(thread: thread, about: page.about) }
         }
         .safeAreaInset(edge: .top, spacing: 0) { if let words = linkWords { LinkLine(words: words) } }
-        .chatBar(title: page?.title ?? "", project: page?.project ?? "", mark: page?.mark.kind, open: page?.about == nil ? nil : { sheet = true })
+        .chatBar(title: page?.title ?? "", project: model.place(page?.project ?? "", of: thread), mark: page?.mark.kind, open: page?.about == nil ? nil : { sheet = true })
         .sheet(isPresented: $sheet) { ChatSheet(thread: thread) }
         .sheet(item: $rewinding) { RewindPage(thread: thread, row: $0.row) }
         .alert("Start from the branch's last commit?", isPresented: asksToFork, presenting: forkFrom) { item in
@@ -242,10 +242,10 @@ struct ChatScreen: View {
     }
 
     private var linkWords: String? {
-        switch model.home.link {
+        switch model.device(of: thread)?.link ?? model.home.link {
         case .connected, .unpaired: forking ? "Forking…" : nil
         case .connecting: "Reconnecting…"
-        case .away: "Can't reach your PC"
+        case .away: "Can't reach \(model.pc(of: thread))"
         }
     }
 
@@ -428,7 +428,7 @@ private struct RowView: View {
         case .you(let text, let pictures, let pictureIds, let files, let queued, _):
             YouRow(
                 text: text, pictures: Int(pictures), links: pictureIds.map { PictureLink(thread: thread, id: $0) },
-                files: files, queued: queued, sendNow: { sendNow() },
+                files: files, queued: queued, away: model.isAway(thread), sendNow: { sendNow() },
                 rewind: can.rewind && !queued ? { turnBack(.rewind) } : nil)
         case .reply(let text, _, _):
             MarkdownText(text: text) {
@@ -532,7 +532,7 @@ private struct RetryButton: View {
         }
         .buttonStyle(PillButton())
         .frame(width: 130)
-        .disabled(going || model.away)
+        .disabled(going || model.isAway(thread))
     }
 }
 
@@ -542,9 +542,10 @@ private struct YouRow: View {
     let links: [PictureLink]
     let files: [String]
     let queued: Bool
+    /// Its device can't be reached.
+    let away: Bool
     let sendNow: () -> Void
     let rewind: (() -> Void)?
-    @Environment(Model.self) private var model
 
     var body: some View {
         VStack(alignment: .trailing, spacing: 5) {
@@ -558,7 +559,7 @@ private struct YouRow: View {
             if links.isEmpty, pictures > 0 { Label(pictures == 1 ? "1 picture" : "\(pictures) pictures", systemImage: "photo") }
             if queued {
                 Text("Waiting for its turn")
-                Button("Send now", action: sendNow).buttonStyle(LineButton()).disabled(model.away)
+                Button("Send now", action: sendNow).buttonStyle(LineButton()).disabled(away)
             }
         }
         .type(14)

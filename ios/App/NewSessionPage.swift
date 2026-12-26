@@ -15,6 +15,9 @@ struct NewSessionPage: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
+            if model.hasSeveral {
+                DeviceChips(picked: model.startDevice?.id) { model.pick($0) }.padding(.top, 14)
+            }
             if let picks = model.startPicks, !picks.options.projects.isEmpty {
                 projects(picks)
                 message
@@ -47,7 +50,9 @@ struct NewSessionPage: View {
         }
         // It would stand over the cover.
         .onChange(of: model.lock.covers) { _, covers in if covers { pickingIssue = false } }
-        .task(id: model.home.current) { await model.readStartOptions() }
+        .task(id: Asked(device: model.startDevice?.id, current: model.startDevice?.current == true)) {
+            await model.readStartOptions()
+        }
         .task {
             #if DEBUG
             if DemoScreen.asked == .issues { return pickingIssue = true }
@@ -60,10 +65,18 @@ struct NewSessionPage: View {
         }
     }
 
+    private struct Asked: Equatable {
+        let device: String?
+        let current: Bool
+    }
+
+    private var isAway: Bool { model.startDevice?.isAway ?? model.away }
+
     private var nothing: String {
+        let pc = model.name(model.startDevice)
         if let trouble = model.chatTrouble[Self.key] { return trouble }
-        if model.startOptions != nil { return "Add a project in Feresa on your PC first." }
-        return model.away ? "Can't reach your PC, and your projects are not on your iPhone yet." : "Asking your PC…"
+        if model.startPicks != nil { return "Add a project in Feresa on \(pc) first." }
+        return isAway ? "Can't reach \(pc), and its projects are not on your iPhone yet." : "Asking \(pc)…"
     }
 
     private func projects(_ picks: StartPicks) -> some View {
@@ -98,7 +111,7 @@ struct NewSessionPage: View {
             .padding(.horizontal, 20)
         }
         .scrollIndicators(.hidden)
-        .padding(.top, 14)
+        .padding(.top, model.hasSeveral ? 4 : 14)
     }
 
     private var message: some View {
@@ -125,8 +138,8 @@ struct NewSessionPage: View {
     @ViewBuilder private var trouble: some View {
         if let trouble = model.chatTrouble[Self.key] {
             Text(trouble).type(14.5).foregroundStyle(Color.failed).padding(.init(top: 8, leading: 24, bottom: 0, trailing: 24))
-        } else if model.away {
-            Text("Your PC is out of reach. The session starts when it is back.")
+        } else if isAway {
+            Text("\(model.name(model.startDevice).leading) is out of reach. The session starts when it is back.")
                 .type(14.5).foregroundStyle(Color.text3)
                 .padding(.init(top: 8, leading: 24, bottom: 0, trailing: 24))
         }

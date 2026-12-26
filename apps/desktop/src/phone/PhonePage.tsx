@@ -57,7 +57,7 @@ export function PhonePage(props: { store: PhoneStore; onBack(): void }) {
           Devices
         </button>
         <h1 class="phone-title">Phone</h1>
-        <p class="phone-lead">Read and answer your agents from your iPhone.</p>
+        <p class="phone-lead">Read and answer your agents from your iPhone. Paired here, it reaches your other paired devices too.</p>
         <Show when={!store.away() && store.status()?.problem}>
           {(problem) => (
             <p class="phone-problem" role="status">
@@ -108,7 +108,7 @@ export function PhonePage(props: { store: PhoneStore; onBack(): void }) {
                 <PushKeyCard store={store} />
               </Show>
             </section>
-            <p class="phone-awake">While a phone is paired, this PC stays awake. Its screen can still turn off.</p>
+            <p class="phone-awake">While a phone is paired, this PC stays awake, a laptop only while it is plugged in. Its screen can still turn off.</p>
           </div>
         </div>
       </div>
@@ -116,7 +116,7 @@ export function PhonePage(props: { store: PhoneStore; onBack(): void }) {
         {(phone) => (
           <ConfirmDialog
             title={`Remove “${phone.name}”?`}
-            body="It can no longer read or answer your agents. To use it again, scan a new code."
+            body="It can no longer reach this device or any of your others. To use it again, scan a new code."
             action="Remove"
             onConfirm={() => store.remove(phone.id)}
             onClose={() => {

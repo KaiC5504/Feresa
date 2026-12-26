@@ -7,6 +7,8 @@ import UniformTypeIdentifiers
 /// Files on their way out of Photos or Files, before the library has them.
 struct Gathering: Identifiable {
     let id = UUID()
+    /// The one they are for.
+    let device: String
     let total: Int
     let photos: Bool
     var done = 0
@@ -21,18 +23,23 @@ struct Gathering: Identifiable {
     }
 }
 
-/// Files that go to the PC and come from it, from the app's side.
+/// Files that go to the devices and come from them, from the app's side.
 @Observable final class Files {
     private(set) var transfers: [Transfer] = []
     private(set) var gathering: [Gathering] = []
     /// What the owner should know about files that are on no card.
     private(set) var notices: [String] = []
-    /// Where on the PC files go; `nil` is its Downloads.
-    var folder = UserDefaults.standard.string(forKey: "filesFolder") {
-        didSet {
-            UserDefaults.standard.set(folder, forKey: "filesFolder")
-            tellShare()
-        }
+    /// Where files go on each device; one that is not here takes them in its Downloads.
+    private var chosen = UserDefaults.standard.dictionary(forKey: "filesFolders") as? [String: String] ?? [:] {
+        didSet { UserDefaults.standard.set(chosen, forKey: "filesFolders") }
+    }
+    /// Picked by a build that knew one device, which is the first now.
+    private var chosenBefore = UserDefaults.standard.string(forKey: "filesFolder") {
+        didSet { UserDefaults.standard.set(chosenBefore, forKey: "filesFolder") }
+    }
+    /// The device whose row is open on the Files page.
+    var unfolded = UserDefaults.standard.string(forKey: "filesDevice") {
+        didSet { UserDefaults.standard.set(unfolded, forKey: "filesDevice") }
     }
     private var lookedMs = UserDefaults.standard.object(forKey: "filesLooked") as? Int64 ?? 0
 
@@ -41,6 +48,8 @@ struct Gathering: Identifiable {
     /// Whose files went into Photos, or are going there now.
     @ObservationIgnored private var landing: Set<String> = []
     @ObservationIgnored private var takingShares = false
+    /// What the share button knows of the devices.
+    @ObservationIgnored private var told: [Shares.Setup.Device]?
 
     private var model: Model { .shared }
     private nonisolated static let outgoing = FileManager.default.temporaryDirectory.appending(path: "outgoing")
@@ -51,6 +60,16 @@ struct Gathering: Identifiable {
     /// The PC sent something the Files page has not shown yet, or something went wrong.
     var hasNews: Bool {
         !notices.isEmpty || transfers.contains { $0.incoming && $0.state == .done && $0.atMs > lookedMs }
+    }
+
+    func folder(on device: String) -> String? {
+        chosen[device] ?? (device == model.home.devices.first?.id ? chosenBefore : nil)
+    }
+
+    func use(_ folder: String?, on device: String) {
+        if device == model.home.devices.first?.id { chosenBefore = nil }
+        chosen[device] = folder
+        tellShare()
     }
 
     func start(_ phone: Phone) {
@@ -112,7 +131,9 @@ struct Gathering: Identifiable {
         gathering = []
         transfers = []
         notices = []
-        folder = nil
+        chosen = [:]
+        chosenBefore = nil
+        unfolded = nil
         landing = []
         carry.stop()
         Shares.forget()
@@ -121,9 +142,9 @@ struct Gathering: Identifiable {
 
     // MARK: Sending
 
-    func send(_ photos: [PhotosPickerItem]) {
+    func send(_ photos: [PhotosPickerItem], to device: String) {
         let still = photos.allSatisfy { $0.supportedContentTypes.contains { $0.conforms(to: .image) } }
-        gather(photos, photos: still, name: { _ in nil }) { photo in
+        gather(photos, to: device, photos: still, name: { _ in nil }) { photo in
             guard let original = try await photo.loadTransferable(type: Original.self) else {
                 throw CocoaError(.fileReadUnknown)
             }
@@ -131,8 +152,8 @@ struct Gathering: Identifiable {
         }
     }
 
-    func send(_ files: [URL]) {
-        gather(files, photos: false, name: \.lastPathComponent) { try await Self.copy($0) }
+    func send(_ files: [URL], to device: String) {
+        gather(files, to: device, photos: false, name: \.lastPathComponent) { try await Self.copy($0) }
     }
 
     func cancel(_ one: Gathering) {
@@ -144,15 +165,15 @@ struct Gathering: Identifiable {
 
     /// Takes copies of the originals, a few at a time as each may have to come from iCloud first, and hands them over.
     private func gather<Source: Sendable>(
-        _ sources: [Source], photos: Bool, name: @escaping (Source) -> String?,
+        _ sources: [Source], to device: String, photos: Bool, name: @escaping (Source) -> String?,
         _ take: @escaping @Sendable (Source) async throws -> Shares.Item
     ) {
         guard !sources.isEmpty, model.phone != nil || isDemo else { return }
-        let one = Gathering(total: sources.count, photos: photos)
+        let one = Gathering(device: device, total: sources.count, photos: photos)
         withAnimation(.glide) { gathering.insert(one, at: 0) }
         carryOn()
         logLine("files", "getting \(sources.count) ready")
-        let to = folder
+        let to = folder(on: device)
         tasks[one.id] = Task {
             let time = MoreTime()
             defer { time.end() }
@@ -176,7 +197,7 @@ struct Gathering: Identifiable {
             if !unread.isEmpty { tell(Self.unreadable(unread.map(name), of: sources.count, photos: photos)) }
             if !got.isEmpty {
                 do {
-                    let id = try await hand(got, to: to)
+                    let id = try await hand(got, to: device, in: to)
                     if Task.isCancelled, let id { model.phone?.dropTransfer(id: id) }
                 } catch {
                     Self.discard(got)
@@ -192,10 +213,10 @@ struct Gathering: Identifiable {
 
     /// Gives the library the copies in `outgoing`; the same `id` again sends nothing twice.
     @discardableResult
-    private func hand(_ items: [Shares.Item], to: String?, id: String? = nil) async throws -> String? {
+    private func hand(_ items: [Shares.Item], to device: String?, in folder: String?, id: String? = nil) async throws -> String? {
         #if DEBUG
         if isDemo {
-            show(items, to: to)
+            show(items, to: device, in: folder)
             return nil
         }
         #endif
@@ -203,7 +224,7 @@ struct Gathering: Identifiable {
         let files = items.map {
             NewFile(path: Self.outgoing.appending(path: $0.file).path, name: $0.name, modifiedMs: $0.modifiedMs)
         }
-        let sent = try await phone.sendFiles(files: files, folder: to, id: id)
+        let sent = try await phone.sendFiles(device: device, files: files, folder: folder, id: id)
         logLine("files", "\(sent): handed over \(files.count)")
         return sent
     }
@@ -242,18 +263,34 @@ struct Gathering: Identifiable {
 
     // MARK: The share button
 
-    func tellShare() { Shares.setup = model.paired ? .init(folder: folder) : nil }
+    func tellShare() {
+        guard model.paired else {
+            told = nil
+            return Shares.setup = nil
+        }
+        let devices = model.home.devices.map {
+            Shares.Setup.Device(id: $0.id, name: $0.name, laptop: $0.laptop, folder: folder(on: $0.id))
+        }
+        if devices == told { return }
+        told = devices
+        Shares.setup = .init(devices: devices, last: Shares.setup?.last)
+    }
 
     func takeShares() async {
         guard model.paired, model.phone != nil || isDemo, !takingShares else { return }
         takingShares = true
         defer { takingShares = false }
         for (folder, share) in Shares.ready() {
+            if let device = share.device, model.device(device) == nil {
+                try? FileManager.default.removeItem(at: folder)
+                tell("What you shared was for a device that is no longer paired, so it was not sent.")
+                continue
+            }
             do {
                 // The share stays whole until the library has it, as iOS may end the app at any moment.
                 let copies = try await Self.copies(share.items, in: folder)
                 do {
-                    try await hand(copies, to: share.folder, id: folder.lastPathComponent)
+                    try await hand(copies, to: share.device, in: share.folder, id: folder.lastPathComponent)
                 } catch {
                     Self.discard(copies)
                     throw error
@@ -318,7 +355,7 @@ struct Gathering: Identifiable {
             let told = "filesPhotosTold"
             if !UserDefaults.standard.bool(forKey: told) {
                 UserDefaults.standard.set(true, forKey: told)
-                tell("Feresa may not add to Photos, so pictures from your PC are only in the Files app, in On My iPhone, Feresa.")
+                tell("Feresa may not add to Photos, so pictures that come are only in the Files app, in On My iPhone, Feresa.")
             }
             return
         }
@@ -354,9 +391,9 @@ struct Gathering: Identifiable {
         }
     }
 
-    // MARK: The PC's folders
+    // MARK: A device's folders
 
-    func folders(_ path: String?) async throws -> PcFolders {
+    func folders(_ path: String?, on device: String) async throws -> PcFolders {
         #if DEBUG
         if var folders = model.demo?.folders {
             folders.path = path ?? folders.path
@@ -364,7 +401,7 @@ struct Gathering: Identifiable {
         }
         #endif
         guard let phone = model.phone else { throw PhoneError.NotPaired }
-        return try await phone.folders(path: path)
+        return try await phone.folders(device: device, path: path)
     }
 
     #if DEBUG
@@ -386,15 +423,15 @@ struct Gathering: Identifiable {
         changed([made([name], bytes: UInt64(picture.count), incoming: true)])
     }
 
-    private func show(_ items: [Shares.Item], to: String?) {
+    private func show(_ items: [Shares.Item], to device: String?, in folder: String?) {
         let sizes = items.map { (try? Data(contentsOf: Self.outgoing.appending(path: $0.file)))?.count ?? 0 }
-        changed([made(items.map(\.name), bytes: UInt64(sizes.reduce(0, +)), incoming: false, to: to)] + transfers)
+        changed([made(items.map(\.name), bytes: UInt64(sizes.reduce(0, +)), incoming: false, on: device, in: folder)] + transfers)
     }
 
-    private func made(_ names: [String], bytes: UInt64, incoming: Bool, to: String? = nil) -> Transfer {
+    private func made(_ names: [String], bytes: UInt64, incoming: Bool, on device: String? = nil, in folder: String? = nil) -> Transfer {
         Transfer(
-            id: UUID().uuidString, incoming: incoming, first: names.first ?? "", count: UInt32(names.count), bytes: bytes,
-            moved: bytes, atMs: Int64(Date().timeIntervalSince1970 * 1000), folder: to, state: .done,
+            id: UUID().uuidString, device: device ?? model.home.devices.first?.id ?? "", incoming: incoming, first: names.first ?? "", count: UInt32(names.count), bytes: bytes,
+            moved: bytes, atMs: Int64(Date().timeIntervalSince1970 * 1000), folder: folder, state: .done,
             files: incoming ? names : [], notes: [], fresh: incoming)
     }
     #else

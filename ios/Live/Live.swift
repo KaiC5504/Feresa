@@ -10,11 +10,11 @@ struct FeresaLiveBundle: WidgetBundle {
 struct LiveCard: Widget {
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: FeresaCard.self) { context in
-            LockCard(shown: drawn(context.state))
+            LockCard(shown: drawn(context))
                 .activityBackgroundTint(Color(hex: 0x101011).opacity(0.92))
                 .activitySystemActionForegroundColor(.white)
         } dynamicIsland: { context in
-            let shown = Shown(context.state)
+            let shown = Shown(context)
             return DynamicIsland {
                 // iOS cuts anything past 160 points, camera included, so the title sits beside the camera's row.
                 DynamicIslandExpandedRegion(.leading, priority: 1) {
@@ -33,8 +33,9 @@ struct LiveCard: Widget {
     }
 }
 
-private func drawn(_ state: FeresaCard.ContentState) -> Shown {
-    let shown = Shown(state)
+private func drawn(_ context: ActivityViewContext<FeresaCard>) -> Shown {
+    let shown = Shown(context)
+    let state = shown.state
     let counts = "\(state.kind.rawValue), waiting: \(state.waiting), working: \(state.working)"
     let text = shown.words == nil ? "drawn without its text" : "drawn"
     Common.note(.card, "\(text): \(counts)", bad: shown.words == nil)
@@ -44,17 +45,19 @@ private func drawn(_ state: FeresaCard.ContentState) -> Shown {
 /// The card's state with its text put back.
 struct Shown {
     let state: FeresaCard.ContentState
+    let device: String?
     let words: CardWords?
 
-    init(_ state: FeresaCard.ContentState) {
-        self.state = state
+    init(_ context: ActivityViewContext<FeresaCard>) {
+        state = context.state
+        device = context.attributes.device
         words = Secrets.unseal(state.sealed, as: CardWords.self)
     }
 
     var waits: Bool { state.kind != .working }
     var mark: StatusMark.Kind { waits ? .needsYou : .running }
     var count: Int { waits ? state.waiting : state.working }
-    var link: URL? { OpenLink.to(thread: state.thread, item: state.item) }
+    var link: URL? { OpenLink.to(thread: state.thread, item: state.item, device: device) }
 
     var title: String {
         if let words { return words.title }
@@ -92,6 +95,12 @@ private struct LockCard: View {
                 if shown.state.waiting > 1 {
                     Text("+\(shown.state.waiting - 1) more").font(.system(size: 15, weight: .medium))
                         .foregroundStyle(Color.text2)
+                }
+                // Beside the title, as a line of its own does not fit in the 160 points.
+                if let device = shown.words?.device {
+                    Text(device).font(.system(size: 14)).foregroundStyle(Color.text3).lineLimit(1)
+                        .frame(maxWidth: 120, alignment: .trailing)
+                        .fixedSize(horizontal: true, vertical: false)
                 }
             }
             if shown.waits {
@@ -168,10 +177,10 @@ private struct Actions: View {
                 .frame(maxWidth: .infinity, minHeight: 36, alignment: .leading)
         } else if answerable {
             HStack(spacing: 10) {
-                Button(intent: DenyIntent(thread: shown.state.thread, item: shown.state.item)) {
+                Button(intent: DenyIntent(thread: shown.state.thread, item: shown.state.item, device: shown.device)) {
                     label("Deny", .raised)
                 }
-                Button(intent: AllowIntent(thread: shown.state.thread, item: shown.state.item)) {
+                Button(intent: AllowIntent(thread: shown.state.thread, item: shown.state.item, device: shown.device)) {
                     label("Allow once", Color(hex: 0x3d3d3d))
                 }
             }
