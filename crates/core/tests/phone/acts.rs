@@ -155,8 +155,10 @@ async fn a_turn_is_stopped_from_the_phone() {
 #[tokio::test]
 async fn a_queued_message_is_sent_now() {
     let desk = Desk::new().await;
-    // Its command ends by itself only after the test has given up.
-    desk.says("run a long command", Vec::new()).await;
+    // The file never comes, so only sending now gets the agent past its command.
+    let never = desk.lab.folders.path().join("never");
+    let command = format!("run a long command until {}", never.display());
+    desk.says(&command, Vec::new()).await;
     until("the command runs", || {
         let rows = desk.page().rows;
         rows.iter()

@@ -16,7 +16,8 @@
 //! of a message call that tool there one after the other; the rest of the message is then answered as
 //! always, or the last call's answer is repeated when there is no rest. `run a long command` waits
 //! on a command for `FAKE_CLAUDE_TASK_MS`, or until the host moves it to the background, and then
-//! answers together with whatever was sent meanwhile. `ask me something` asks three questions, with
+//! answers together with whatever was sent meanwhile; with `run a long command until <file>` the turn
+//! waits for the file as well. `ask me something` asks three questions, with
 //! previews in the first and several answers allowed in the second. `say` and a text is answered with that text.
 //! `start <command>` really runs the command in `cmd`, in the background, and leaves it to end by itself; its task ends
 //! with it, but not before `FAKE_CLAUDE_TASK_MS`. Any other message is answered
@@ -449,6 +450,16 @@ fn compact_until(text: &str) -> Option<PathBuf> {
     Some(file.trim().into())
 }
 
+/// The command of `run a long command`, with the file it waits for if one is named.
+fn long_command(text: &str) -> Option<Option<PathBuf>> {
+    let text = text.trim();
+    if text.eq_ignore_ascii_case(LONG_PROMPT) {
+        return Some(None);
+    }
+    let file = text.strip_prefix(LONG_PROMPT)?.strip_prefix(" until ")?;
+    Some(Some(file.trim().into()))
+}
+
 /// How many intervals `compact slowly` takes.
 fn compaction(text: &str) -> Option<u32> {
     let text = text.trim().to_ascii_lowercase();
@@ -586,12 +597,13 @@ struct Compaction {
     until: Option<PathBuf>,
 }
 
-/// A command the turn waits on.
+/// A command the turn waits on. Past `ends` it still waits for the file `until`.
 struct Long {
     turn: Turn,
     tool_use_id: String,
     task_id: String,
     ends: Instant,
+    until: Option<PathBuf>,
 }
 
 /// A command that waits for the hook before it.
@@ -970,7 +982,7 @@ impl Fake {
                     ask: Ask::NotYet,
                 });
             }
-            None if message.text.trim().eq_ignore_ascii_case(LONG_PROMPT) => {
+            None if let Some(until) = long_command(&message.text) => {
                 let tool_use_id = self.id("toolu");
                 let task_id = self.id("task");
                 self.calls(
@@ -993,6 +1005,7 @@ impl Fake {
                     tool_use_id,
                     task_id,
                     ends: Instant::now() + self.task_after,
+                    until,
                 });
             }
             None if message.text.starts_with(START_PROMPT) => {
@@ -1158,6 +1171,11 @@ impl Fake {
     }
 
     fn run_due(&mut self, now: Instant) {
+        if let Some(long) = self.long.as_mut().filter(|it| it.ends <= now)
+            && long.until.as_ref().is_some_and(|file| !file.exists())
+        {
+            long.ends = now + LOOK_AGAIN;
+        }
         if let Some(long) = self.long.take_if(|long| long.ends <= now) {
             self.command_result(&long.tool_use_id, Ok("Built."));
             self.read_on(long.turn);
