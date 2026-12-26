@@ -125,6 +125,8 @@ export default async function check(says) {
       };
       const middle = ({ x, y, width, height }) => [x + width / 2, y + height / 2];
       const loaded = (part) => when(`${part} loaded`, () => inPage(main, part, "document.readyState === 'complete'").catch(() => false));
+      // The tab has the name of a page in its history at once, and Chromium drops every press until the page has painted.
+      const painted = (part) => when(`${part} painted`, () => inPage(main, part, "performance.getEntriesByType('paint').length > 0"));
       await page.evaluate(() => {
         window.told = {};
         window.presses = 0;
@@ -315,10 +317,25 @@ export default async function check(says) {
           home,
           button,
         );
-      await side("back");
-      await tab("Grabs", true).waitFor();
-      await side("forward");
-      await tab("Home", true).waitFor();
+      const leadsTo = async (button, name, part) => {
+        await side(button);
+        await tab(name, true)
+          .waitFor()
+          .catch(async (error) => {
+            const at = await main(
+              (electron, home) =>
+                electron.webContents
+                  .getAllWebContents()
+                  .filter((one) => one.getURL().startsWith(home))
+                  .map((one) => ({ url: one.getURL(), index: one.navigationHistory.getActiveIndex(), of: one.navigationHistory.length(), loading: one.isLoading() })),
+              home,
+            );
+            fail(`the mouse's ${button} button did not lead to ${name}; the pages are ${JSON.stringify(at)}: ${error.message}`);
+          });
+        await painted(part);
+      };
+      await leadsTo("back", "Grabs", "/grabs");
+      await leadsTo("forward", "Home", home);
       const before = await tab("Linked").count();
       await inPage(main, home, "scrollTo(0, 0)");
       await press(main, home, "#link", { button: "middle" });
