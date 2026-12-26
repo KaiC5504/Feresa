@@ -5,7 +5,7 @@ edition.workspace = true
 publish = false
 
 [dependencies]
-adblock = { version = "0.14", default-features = false, features = ["embedded-domain-resolver", "full-regex-handling"] }
+adblock = { version = "0.14", default-features = false, features = ["css-validation", "embedded-domain-resolver", "full-regex-handling"] }
 base64.workspace = true
 feresa-helper-protocol.workspace = true
 feresa-protocol.workspace = true

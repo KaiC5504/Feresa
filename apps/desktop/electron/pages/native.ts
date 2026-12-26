@@ -1,6 +1,7 @@
 import type { Input } from "electron";
 import type { SitePermission } from "../../src/browser/shell";
 import { nativeAs } from "../native";
+import type { Special } from "./hiding";
 
 /** The files the local page in one tab was made from. */
 export interface PageFiles {
@@ -56,6 +57,9 @@ export interface AdBlock {
   blocks(address: string, page: string, from: string, kind: string): boolean;
   /** The CSS that hides ads in the document at `address`. */
   style(address: string, page: string): string | null;
+  /** For the document at `address`, before its own scripts run. */
+  script(address: string, page: string): string | null;
+  special(address: string, page: string): Special[];
 }
 
 export type Wanted = { page: string; site: string; permission?: SitePermission; scheme?: string; byOwner: boolean };

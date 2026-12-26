@@ -444,7 +444,8 @@ The owner checks dev servers, local pages and some everyday sites without leavin
 - **The rules** come from EasyList and uBlock Origin's own lists (both GPL-3.0), matched by Brave's engine (`adblock`, MPL-2.0), as our own would be a large rule matcher rebuilt for no gain. Feresa ships a copy of the lists and fetches new ones once a day; what is not a whole list is thrown away and the last good one stays.
 - **Only ads**, not trackers: blocking those breaks more pages.
 - **The switch**: "Block ads" with On and Off at the top of the card behind the icon at the start of the address. It holds for the whole site (`a.com` and `www.a.com`), is remembered, and reloads the page.
-- **Not YouTube's ads in videos** ("I have youtube premium so ignore youtube"): those need scripts run inside the page, and Feresa runs none there that came from the network. A site that refuses visitors with an ad blocker needs the switch for the same reason.
+- **Sites that look for an ad blocker** ("Feresa doesn't hide the bar while still blocking the ads no way?"): uBlock's own small scripts run in the page before the site's, and keep it from finding out. They ship with Feresa, from one release that was read first. The lists fetched each day only name them and give their settings, so no code comes from the network; the scripts uBlock keeps for trusted lists, which could, are left out. A site changes its check now and then and shows its bar until the lists catch up, and then the switch helps.
+- **Not on YouTube** ("I have youtube premium so ignore youtube"): no script runs there, so its ads in videos are not blocked.
 
 **Claude at work in a page**: "Small live preview, best, so I know claude is working and I can view in full screen". Picked from samples: the preview card of §9, a card in the page's top right corner, and Claude's orange pointer in the page. Where the browser shows Claude at work, "✦ should display real claude logo".
 

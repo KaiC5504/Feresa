@@ -8,8 +8,10 @@ use std::time::{Duration, SystemTime};
 use std::{fmt::Write, fs};
 
 use adblock::Engine;
+use adblock::cosmetic_filter_cache::{ProceduralOrActionFilter, UrlSpecificResources};
 use adblock::lists::{FilterSet, ParseOptions};
 use adblock::request::Request;
+use adblock::resources::Resource;
 use flate2::read::GzDecoder;
 use url::{Host, Url};
 
@@ -52,12 +54,19 @@ const LISTS: [List; 4] = [
     },
 ];
 
+/// uBlock's own scripts, which the lists only name. `tools/ad-scripts.mjs` packs them.
+const SCRIPTS: &[u8] = include_bytes!("ads/scripts.json.gz");
+
+fn unpacked(shipped: &[u8]) -> String {
+    let mut text = String::new();
+    let read = GzDecoder::new(shipped).read_to_string(&mut text);
+    read.expect("what is shipped is whole");
+    text
+}
+
 impl List {
     fn shipped(&self) -> String {
-        let mut text = String::new();
-        let read = GzDecoder::new(self.shipped).read_to_string(&mut text);
-        read.expect("the shipped list is whole");
-        text
+        unpacked(self.shipped)
     }
 
     /// A network that wants a sign-in first answers with a page of its own, and a line that breaks
@@ -94,7 +103,10 @@ impl Rules {
             }
             set.add_filter_list(text, ParseOptions::default());
         }
-        let engine = Engine::new_with_filter_set(set);
+        let mut engine = Engine::new_with_filter_set(set);
+        let scripts: Vec<Resource> =
+            serde_json::from_str(&unpacked(SCRIPTS)).expect("the shipped scripts are whole");
+        engine.use_resources(scripts);
         let mut everywhere = engine.hidden_class_id_selectors(&names, &names, &nowhere);
         everywhere.sort_unstable();
         everywhere.dedup();
@@ -129,8 +141,20 @@ impl Rules {
             all.filter(|selector| !own.exceptions.contains(*selector))
                 .for_each(hide);
         }
+        for (selector, look) in special(&own).iter().filter_map(|one| one.as_css()) {
+            if !selector.contains(['{', '}']) && !look.contains(['{', '}']) {
+                let _ = writeln!(style, "{selector}{{{look}}}");
+            }
+        }
         style
     }
+}
+
+/// What is hidden by more than a selector of CSS.
+fn special(own: &UrlSpecificResources) -> Vec<ProceduralOrActionFilter> {
+    let all = own.procedural_actions.iter();
+    all.filter_map(|one| serde_json::from_str(one).ok())
+        .collect()
 }
 
 /// The classes and ids in a selector.
@@ -143,10 +167,9 @@ fn names_in(selector: &str) -> impl Iterator<Item = &str> {
     })
 }
 
-/// The lines of a list that are meant for a browser like this one. Those that put a script into the
-/// page are left out: Feresa runs nothing there that came from the network. So are those that count on
-/// a harmless copy in place of what they block and overrule every exception for it: without the copy
-/// they break video players.
+/// The lines of a list that are meant for a browser like this one. Those that count on a harmless copy
+/// in place of what they block and overrule every exception for it are left out: without the copy they
+/// break video players.
 fn for_feresa(text: &str) -> String {
     let mut kept = String::with_capacity(text.len());
     let mut within = Vec::new();
@@ -160,7 +183,6 @@ fn for_feresa(text: &str) -> String {
         } else if line.starts_with("!#endif") {
             within.pop();
         } else if within.iter().all(|holds| *holds)
-            && !line.contains("#+js(")
             && !line.contains("redirect-rule=")
             && !(line.contains("redirect=") && line.contains("important"))
         {
@@ -209,6 +231,12 @@ fn site(address: &str) -> Option<String> {
             (!is_own && !ip.is_unspecified()).then(|| ip.to_string())
         }
     }
+}
+
+/// Its scripts would work on the player for ads that a paid account does not have.
+fn is_youtube(address: &str) -> bool {
+    let site = site(address);
+    site.is_some_and(|site| matches!(&*site, "youtube.com" | "youtube-nocookie.com"))
 }
 
 pub struct Ads {
@@ -311,6 +339,32 @@ impl Ads {
             return None;
         }
         Some(self.rules()?.style(address, address != page))
+    }
+
+    /// Runs in the document before its own scripts, to keep it from finding out that ads are blocked.
+    pub fn script(&self, address: &str, page: &str) -> Option<String> {
+        if self.is_on(page) != Some(true) || is_youtube(address) {
+            return None;
+        }
+        let own = self.rules()?.engine.url_cosmetic_resources(address);
+        // The scripts look for settings under this name.
+        (!own.injected_script.is_empty()).then(|| {
+            let script = own.injected_script;
+            format!("(() => {{\nconst scriptletGlobals = {{}};\n{script}\n}})()")
+        })
+    }
+
+    /// What the page's own side hides, as it takes more than CSS.
+    pub fn special(&self, address: &str, page: &str) -> Vec<ProceduralOrActionFilter> {
+        if self.is_on(page) != Some(true) {
+            return Vec::new();
+        }
+        let Some(rules) = self.rules() else {
+            return Vec::new();
+        };
+        let mut special = special(&rules.engine.url_cosmetic_resources(address));
+        special.retain(|one| one.as_css().is_none());
+        special
     }
 }
 
@@ -433,10 +487,68 @@ mod tests {
     }
 
     #[test]
+    fn a_script_is_only_one_that_feresa_ships() {
+        let list = "example.com##+js(set, a.b, true)\nexample.com##+js(trusted-set, c, '{\"value\": 1}')\n\
+                    other.example##+js(set, d, 1)\nyoutube.com##+js(set, e, 1)";
+        let (_folder, ads) = ads(list);
+        let script = ads.script(NEWS, NEWS).unwrap();
+        assert!(script.contains("function setConstant("));
+        assert!(
+            script.contains("setConstant(\"a.b\", \"true\")"),
+            "{script}"
+        );
+        assert!(!script.contains("\"c\"") && !script.contains("\"d\""));
+        let youtube = "https://www.youtube.com/watch";
+        for page in [youtube, "https://none.example/", "http://localhost/"] {
+            assert_eq!(ads.script(page, page), None, "{page}");
+        }
+        assert_eq!(ads.script(youtube, NEWS), None);
+        ads.set(NEWS, false).unwrap();
+        assert_eq!(ads.script(NEWS, NEWS), None);
+    }
+
+    #[test]
+    fn what_css_can_say_is_css_and_the_rest_is_for_the_page() {
+        let list = "example.com##.a:style(margin: 0 !important)\nexample.com##.b:has-text(Sponsored):upward(2)\n\
+                    example.com##.c:remove()";
+        let (_folder, ads) = ads(list);
+        let style = ads.style(NEWS, NEWS).unwrap();
+        assert_eq!(style, ".a{margin: 0 !important}\n");
+        let mut special = serde_json::to_value(ads.special(NEWS, NEWS)).unwrap();
+        let all = special.as_array_mut().unwrap();
+        all.sort_by_key(|one| one.to_string().len());
+        assert_eq!(
+            special,
+            serde_json::json!([
+                { "selector": [{ "type": "css-selector", "arg": ".c" }], "action": { "type": "remove" } },
+                { "selector": [
+                    { "type": "css-selector", "arg": ".b" },
+                    { "type": "has-text", "arg": "Sponsored" },
+                    { "type": "upward", "arg": "2" },
+                ] },
+            ])
+        );
+        assert!(
+            ads.special("http://localhost/", "http://localhost/")
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn the_shipped_lists_find_the_shipped_scripts() {
+        let folder = tempfile::tempdir().unwrap();
+        let ads = Ads::new(folder.path());
+        ads.load();
+        let mail = "https://www.dailymail.com/home/index.html";
+        let script = ads.script(mail, mail).unwrap();
+        assert!(script.contains("HTMLIFrameElement"), "{script}");
+    }
+
+    #[test]
     fn only_the_lines_for_this_browser_count() {
         let text = "a\n!#if env_firefox\nb\n!#if env_chromium\nc\n!#endif\n!#else\nd\n!#endif\n\
                     !#if !env_mobile && env_chromium\ne\n!#endif\n!#if env_safari || ext_ublock\nf\n!#endif\n\
-                    x.example##+js(set, a, 1)\ng";
+                    g";
         assert_eq!(for_feresa(text), "a\nd\ne\nf\ng\n");
     }
 

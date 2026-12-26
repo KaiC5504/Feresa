@@ -1,8 +1,10 @@
 import { net, type OnBeforeRequestListenerDetails, type WebFrameMain, webFrameMain } from "electron";
 import type { Life } from "../life";
 import type { Commands } from "../shell";
+import { hideSpecial } from "./hiding";
 import { type AdBlock, rust } from "./native";
 import type { OpenPage } from "./page";
+import { inPage } from "./watch";
 
 /** Not while Feresa starts. */
 const FIRST_FETCH_AFTER = 2 * 60_000;
@@ -38,6 +40,8 @@ const DRESS = `(style) => {
   document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
 }`;
 
+type Prepared = { script: string; identifier: Promise<string | undefined> };
+
 const isWeb = (address: string) => /^https?:/i.test(address);
 
 /** With its lists, once they are read: this program starts again when the update after it fails. */
@@ -54,6 +58,8 @@ export class Ads {
   private isReady = false;
   private ready: Promise<void> = Promise.resolve();
   private readonly blocked = new Map<WebFrameMain, Set<string>>();
+  /** The scripts that wait in a page for the next document of a host. */
+  private readonly prepared = new Map<OpenPage, Map<string, Prepared>>();
 
   constructor(
     folder: string,
@@ -65,6 +71,10 @@ export class Ads {
 
   start() {
     if (!this.isReady) this.ready = this.reads();
+    // The next program puts in its own.
+    this.life.then(() => {
+      for (const page of this.prepared.keys()) void this.unprepare(page);
+    });
     this.life.after(FIRST_FETCH_AFTER, () => void this.refresh());
     this.life.every(LOOKS_EVERY, () => void this.refresh());
   }
@@ -104,9 +114,17 @@ export class Ads {
   /** Whether a request is to be cancelled. The address the owner opens never is. */
   judge(request: OnBeforeRequestListenerDetails, page: OpenPage | undefined, answer: (cancel: boolean) => void) {
     const { url, resourceType, referrer } = request;
+    if (resourceType === "mainFrame") {
+      if (page === undefined || !this.rules.isOn(url)) return answer(false);
+      const go = () => {
+        this.prepare(page, url);
+        answer(false);
+      };
+      return void (this.isReady ? go() : this.ready.then(go));
+    }
     // What a site's worker asks for in the background belongs to no page.
     const top = page?.shown || referrer;
-    if (resourceType === "mainFrame" || !this.rules.isOn(top)) return answer(false);
+    if (!this.rules.isOn(top)) return answer(false);
     const decide = () => {
       const own = request.frame;
       const frame = resourceType === "subFrame" ? own?.parent : own;
@@ -117,6 +135,48 @@ export class Ads {
     };
     if (this.isReady) decide();
     else void this.ready.then(decide);
+  }
+
+  /**
+   * Has the page run the script of a site before anything of the site's own. Chromium holds this back until the page
+   * is about to change and does it then, so an answer comes too late to wait for.
+   */
+  private prepare(page: OpenPage, url: string) {
+    const { host } = new URL(url);
+    const script = this.rules.script(url, url);
+    const all = this.prepared.get(page) ?? new Map<string, Prepared>();
+    if (script === null || all.get(host)?.script === script) return;
+    const source = `if (window === top && location.host === ${JSON.stringify(host)}) ${script}`;
+    const identifier = page.cdp.send<{ identifier: string }>("Page.addScriptToEvaluateOnNewDocument", { source }).then(
+      (added) => added.identifier,
+      () => undefined,
+    );
+    const before = all.get(host);
+    all.set(host, { script, identifier });
+    this.prepared.set(page, all);
+    if (before !== undefined) void this.takeOut(page, before);
+  }
+
+  private async takeOut({ cdp }: OpenPage, { identifier }: Prepared) {
+    const known = await identifier;
+    if (known !== undefined) await cdp.send("Page.removeScriptToEvaluateOnNewDocument", { identifier: known }).catch(() => {});
+  }
+
+  /** Not while the page is on its way to another document: Chromium would not do it. */
+  private async unprepare(page: OpenPage, but?: string) {
+    const all = [...(this.prepared.get(page) ?? [])].filter(([host]) => host !== but);
+    for (const [host] of all) this.prepared.get(page)?.delete(host);
+    await Promise.all(all.map(([, one]) => this.takeOut(page, one)));
+  }
+
+  /** The page is there now. Without its script, as in a window just opened, that still runs, if late. */
+  private async arrived(page: OpenPage, url: string, frame: WebFrameMain | undefined) {
+    const { host } = new URL(url);
+    void this.unprepare(page, host);
+    const script = this.rules.script(url, url);
+    if (script === null || frame === undefined) return;
+    const one = this.prepared.get(page)?.get(host);
+    if (one === undefined || (await one.identifier) === undefined) runIn(frame, `() => ${script}`, null);
   }
 
   private collapse(frame: WebFrameMain, url: string) {
@@ -131,6 +191,9 @@ export class Ads {
   }
 
   listen(page: OpenPage) {
+    // The scripts for new documents went with the line.
+    page.life.to(page.contents.debugger).on("detach", () => void this.prepared.delete(page));
+    page.life.then(() => this.life.isOver || this.prepared.delete(page));
     page.life.to(page.contents).on("did-frame-navigate", (_event, url, _code, _status, isMainFrame, process, routing) => {
       if (!isWeb(url)) return;
       void this.ready.then(() => {
@@ -138,17 +201,30 @@ export class Ads {
         const { shown, contents } = page;
         // The page may have gone on to another document while the lists were read.
         if (isMainFrame && url !== shown) return;
-        const style = this.rules.style(url, shown);
-        if (!style) return;
-        if (isMainFrame) return void contents.insertCSS(style, { cssOrigin: "user" }).catch(() => {});
         const frame = webFrameMain.fromId(process, routing);
-        if (frame) runIn(frame, DRESS, style);
+        if (isMainFrame) void this.arrived(page, url, frame);
+        else {
+          const script = this.rules.script(url, shown);
+          if (script && frame) runIn(frame, `() => ${script}`, null);
+        }
+        const special = this.rules.special(url, shown);
+        const style = this.rules.style(url, shown);
+        if (isMainFrame) {
+          if (style) void contents.insertCSS(style, { cssOrigin: "user" }).catch(() => {});
+          if (special.length > 0) void inPage(page.cdp, `(${hideSpecial})(${JSON.stringify(special)})`).catch(() => {});
+        } else if (frame) {
+          if (style) runIn(frame, DRESS, style);
+          if (special.length > 0) runIn(frame, String(hideSpecial), special);
+        }
       });
     });
   }
 
   readonly commands: Commands = {
     browser_blocks_ads: ({ site }: { site: string }) => this.rules.isOn(site),
-    browser_set_blocks_ads: ({ site, on }: { site: string; on: boolean }) => this.rules.set(site, on),
+    browser_set_blocks_ads: async ({ site, on }: { site: string; on: boolean }) => {
+      this.rules.set(site, on);
+      if (!on) await Promise.all([...this.prepared.keys()].map((page) => this.unprepare(page)));
+    },
   };
 }
