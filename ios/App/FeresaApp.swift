@@ -166,7 +166,8 @@ struct Root: View {
                 NavigationStack(path: $model.path) {
                     HomePage().navigationDestination(for: Page.self) { page in
                         switch page {
-                        case .chat(let thread): ChatScreen(thread: thread)
+                        // A fork takes its chat's place, and must not take over how that one was scrolled and folded.
+                        case .chat(let thread): ChatScreen(thread: thread).id(thread)
                         case .ask(let thread, let item): AskPage(thread: thread, item: item)
                         case .settings: SettingsPage()
                         case .newSession: NewSessionPage()

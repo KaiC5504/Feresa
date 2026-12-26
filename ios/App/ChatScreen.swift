@@ -81,7 +81,10 @@ struct ChatScreen: View {
         }
         .defaultScrollAnchor(page == nil ? .top : .bottom)
         .scrollPosition($place)
-        .onScrollPhaseChange { _, now in scrolling = now != .idle }
+        .onScrollPhaseChange { _, now in
+            scrolling = now != .idle
+            if scrolling { landing = nil }
+        }
         .onScrollGeometryChange(for: Seen.self) { Seen($0) } action: { was, now in
             if changedAbove, now.height != was.height {
                 changedAbove = false
@@ -94,7 +97,7 @@ struct ChatScreen: View {
                 }
             }
             toEnd = now.height - now.offset
-            if let at = landing, !scrolling {
+            if let at = landing {
                 // The same place again would change nothing for the scroll view.
                 if abs(now.offset - now.top - at) > 1 {
                     let again = place.y == at ? at + 0.5 : at
@@ -208,6 +211,7 @@ struct ChatScreen: View {
         case .rewind: rewinding = RewindFrom(row: row)
         case .fork: fork(row.id, newSession: false)
         case .forkSession:
+            if forking { return }
             forking = true
             Task {
                 let files = await model.forkCheck(thread, row.id)
@@ -548,6 +552,7 @@ private struct YouRow: View {
             if !text.isEmpty { Bubble(text: text) { rewindButton } }
             ForEach(Array(files.enumerated()), id: \.offset) { _, file in
                 Label(String(file.split(whereSeparator: { "/\\".contains($0) }).last ?? ""), systemImage: "doc")
+                    .contextMenu { rewindButton }
             }
             // A PC with an older Feresa tells only how many there are.
             if links.isEmpty, pictures > 0 { Label(pictures == 1 ? "1 picture" : "\(pictures) pictures", systemImage: "photo") }

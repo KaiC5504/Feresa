@@ -20,14 +20,17 @@ extension Model {
         return try await phone.rewindCheck(threadId: thread, itemId: item)
     }
 
-    /// `losing` are the files changed outside the chat that the owner was told of.
-    func rewind(_ thread: String, to row: Row, files: Bool, losing: [String]) async throws {
-        guard let phone, case .you(let text, _, let pictureIds, let attached, _, _) = row.body else { return }
-        var back = Written(text: ([text] + attached.map { "@" + $0 }).filter { !$0.isEmpty }.joined(separator: "\n"))
+    /// `text` is the whole message, and `losing` the files changed outside the chat that the owner was told of.
+    func rewind(_ thread: String, to row: Row, text: String, files: Bool, losing: [String]) async throws {
+        guard let phone, case .you(_, _, let pictureIds, _, _, _) = row.body else { return }
+        var back = Written(text: text)
         for id in pictureIds {
-            // Read before the PC lets go of them.
-            if let data = try? await phone.picture(threadId: thread, pictureId: id),
-               let photo = await Photo.shrink(data).flatMap(Photo.init) { back.photos.append(photo) }
+            // Read before the PC lets go of them, and without one of them nothing goes back.
+            let data = try await phone.picture(threadId: thread, pictureId: id)
+            guard let photo = await Photo.shrink(data).flatMap(Photo.init) else {
+                throw PhoneError.Failed(message: "A picture of this message can't be read here. Rewind on your PC.")
+            }
+            back.photos.append(photo)
         }
         rewinds[thread] = PutBack(item: row.id, written: back)
         do {
@@ -85,7 +88,13 @@ extension Model {
     /// Goes on from a reply in a chat of its own, and opens that.
     func fork(_ thread: String, _ item: String, newSession: Bool) async {
         var made: String?
-        await act(thread) { made = try await $0.fork(threadId: thread, itemId: item, newSession: newSession) }
+        await act(thread) {
+            do {
+                made = try await $0.fork(threadId: thread, itemId: item, newSession: newSession)
+            } catch PhoneError.OutOfReach {
+                throw PhoneError.Failed(message: "The PC did not answer. The fork may be on Home all the same, so look there first.")
+            }
+        }
         guard let made, path.last == .chat(thread: thread) else { return }
         feel()
         path = [.chat(thread: made)]
@@ -206,11 +215,12 @@ struct RewindPage: View {
     }
 
     private func rewind() {
+        guard let text = check?.text else { return }
         going = true
         trouble = nil
         Task {
             do {
-                try await model.rewind(thread, to: row, files: takesFiles, losing: takesFiles ? own : [])
+                try await model.rewind(thread, to: row, text: text, files: takesFiles, losing: takesFiles ? own : [])
                 dismiss()
             } catch PhoneError.OutOfReach {
                 trouble = PhoneError.OutOfReach.localizedDescription

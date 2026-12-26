@@ -6,6 +6,10 @@ use serde::{Deserialize, Serialize};
 pub struct RewindCheck {
     /// The owner's messages that would leave the chat, this one included.
     pub messages: u32,
+    /// The whole message, for the box it goes back to: its row can be cut, and lacks the
+    /// references its files were sent as.
+    #[serde(default)]
+    pub text: String,
     /// Those that can go back too; empty when none changed.
     #[serde(default)]
     pub files: Vec<RewindFile>,

@@ -628,6 +628,7 @@ fn rewind() -> RewindCheck {
     };
     RewindCheck {
         messages: 2,
+        text: "Why is the first start so slow?".into(),
         files: vec![
             file("uploads/queue.rs", false, false),
             file("uploads/store.rs", false, true),

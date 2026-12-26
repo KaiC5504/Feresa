@@ -244,7 +244,9 @@ async fn a_chat_and_its_files_go_back_from_the_phone_and_return() {
     );
     desk.write("a.txt", "two\n");
     let answer = desk.done().await;
-    let second = desk.say("Go on").await;
+    // Longer than a row shows.
+    let long = "Go on. ".repeat(10_000);
+    let second = desk.say(&long).await;
     desk.write("a.txt", "three\n");
     desk.write("new.txt", "new\n");
     let last = desk.done().await;
@@ -260,6 +262,7 @@ async fn a_chat_and_its_files_go_back_from_the_phone_and_return() {
     let check = desk.check(&second).await.unwrap();
     let changed = RewindCheck {
         messages: 1,
+        text: long,
         files: vec![
             file("a.txt", false, false),
             file("mine.txt", true, true),
@@ -362,6 +365,9 @@ async fn a_finished_turn_tells_its_time_and_what_came_while_away_is_new() {
 
     desk.say("Go on").await;
     desk.phone.close_chat(desk.id.clone());
+    // The PC answers in turn, so by then it knows the chat was closed.
+    let next = desk.phone.fork_check(desk.id.clone(), seen.clone());
+    within("the PC's next answer", next).await.unwrap();
     let answer = desk.ends().await;
     let thread = ThreadId(desk.id.clone());
     let ended = |now: &Thread| now.id == thread && now.unread;
