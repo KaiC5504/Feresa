@@ -1,6 +1,8 @@
+use std::collections::HashMap;
 use std::fmt;
 
-use feresa_phone_protocol::{Answer, ChatPage, HomeSession, IssueLink};
+use feresa_phone_protocol::card::Card;
+use feresa_phone_protocol::{Answer, CardToken, ChatPage, HomeSession, IssueLink};
 
 /// What Swift is told. Calls come one at a time, off the main thread, and never while a call
 /// into `Phone` holds anything, so a listener may call back.
@@ -31,6 +33,8 @@ pub struct NewFile {
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct Transfer {
     pub id: String,
+    /// The one they go to or came from.
+    pub device: String,
     pub incoming: bool,
     /// The first of them, as they were called where they came from.
     pub first: String,
@@ -75,6 +79,8 @@ pub struct NewPicture {
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct WaitingMessage {
     pub send_id: String,
+    /// The one it waits for.
+    pub device: String,
     pub thread_id: String,
     /// The chat's, as it was when the message was written.
     pub title: String,
@@ -93,6 +99,8 @@ pub struct WaitingMessage {
 /// What a new session is to run on.
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct SessionPicks {
+    /// The one it is to run on; `None` is the only one there is.
+    pub device: Option<String>,
     pub project_id: String,
     /// Its name, to show while the PC is away.
     pub project: String,
@@ -112,15 +120,50 @@ pub struct TakenBack {
     pub picks: Option<SessionPicks>,
 }
 
+/// One of the owner's devices that this phone reaches by itself.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct PairedDevice {
+    pub id: String,
+    pub name: String,
+    pub laptop: bool,
+    pub link: LinkState,
+    /// It tells of every change, so what is shown of it is how things are now.
+    pub current: bool,
+    /// When it last said how things are there.
+    pub seen_ms: Option<i64>,
+}
+
+/// The Live card of one device.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct DeviceCard {
+    pub device: String,
+    /// `None` when nothing waits or works there.
+    pub card: Option<Card>,
+}
+
+/// The Live card that a device may push changes to.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct DeviceToken {
+    pub device: String,
+    pub card: CardToken,
+}
+
+/// What every device says, as one.
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct HomeView {
     /// By group; in the first the one that has waited longest leads, in the others the newest.
     pub sessions: Vec<HomeSession>,
+    /// The device of each session, by its id, when there are several.
+    pub on: HashMap<String, String>,
+    /// The first is the one whose code was read.
+    pub devices: Vec<PairedDevice>,
+    /// The best way there is to any of them.
     pub link: LinkState,
+    /// The first device's.
     pub pc_name: String,
-    /// When the PC last said that this is how things are; `None` until it first has.
+    /// When a device last said that this is how things are; `None` until one first has.
     pub seen_ms: Option<i64>,
-    /// The PC tells of every change, so this is how things are now.
+    /// A device tells of every change there.
     pub current: bool,
     /// Messages of every chat the PC does not have, oldest first.
     pub waiting: Vec<WaitingMessage>,

@@ -7,7 +7,7 @@ use feresa_phone_protocol::{Ask, CardToken, HomeSession, PushSetup};
 use serde::{Deserialize, Serialize};
 
 use super::home::Known;
-use super::push::{Alert, Push, PushError};
+use super::push::{Alert, Push, PushError, Sender};
 
 /// How long a card started by push has to send its token before a notification takes over.
 pub const TOKEN_WAIT_MS: i64 = 10_000;
@@ -32,6 +32,9 @@ pub struct Plan {
     ended: Option<String>,
     /// When Apple last refused to start one.
     refused_ms: Option<i64>,
+    /// The name of this device, when the phone has several.
+    #[serde(skip)]
+    pub device: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -96,16 +99,16 @@ impl Outgoing {
     }
 
     /// `key` is the phone's own, which scrambles the text.
-    pub fn push(&self, key: &[u8; 32], now_ms: i64) -> Push {
+    pub fn push(&self, from: &Sender, key: &[u8; 32], now_ms: i64) -> Push {
         match &self.message {
             Message::Start {
                 card_id,
                 card,
                 alert,
-            } => Push::start(card_id, card, *alert, key, now_ms),
+            } => Push::start(card_id, card, *alert, from, key, now_ms),
             Message::Update { card, alert } => Push::update(card, *alert, key, now_ms),
             Message::End { .. } => Push::end(key, now_ms),
-            Message::Note { ask, alert } => Push::note(ask, *alert, key),
+            Message::Note { ask, alert } => Push::note(ask, *alert, from, key),
         }
     }
 }
@@ -131,6 +134,10 @@ impl Plan {
         self.meet(phone.card.as_ref(), now_ms, &mut next.send);
         let cards_on = phone.show_card && phone.cards_allowed;
         let content = card::content(home).filter(|_| cards_on);
+        let content = content.map(|mut card| {
+            card.text.device.clone_from(&self.device);
+            card
+        });
         if content.is_none()
             && let Some(card) = self.card.take()
         {
@@ -922,7 +929,11 @@ mod tests {
         phone.show_card = false;
         let note = Plan::default().step(&home, &phone, T0);
         let event = |next: &Next| {
-            let push = next.send.last().unwrap().push(&[7; 32], T0);
+            let push = next
+                .send
+                .last()
+                .unwrap()
+                .push(&Sender::default(), &[7; 32], T0);
             let body: serde_json::Value = serde_json::from_slice(&push.body).unwrap();
             let name = body["aps"]["event"].as_str().or(body["item"].as_str());
             name.unwrap().to_owned()

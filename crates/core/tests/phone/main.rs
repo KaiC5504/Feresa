@@ -4,12 +4,15 @@ mod acts;
 mod chats;
 #[path = "../common/mod.rs"]
 mod common;
+mod everywhere;
 mod files;
 mod kept;
 mod keys;
 mod lab;
 mod library;
 mod logs;
+#[path = "../common/pair.rs"]
+mod pair;
 mod pulls;
 mod pushes;
 mod starts;

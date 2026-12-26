@@ -9,6 +9,7 @@ use tempfile::tempdir;
 
 fn picks() -> SessionPicks {
     SessionPicks {
+        device: None,
         project_id: "project".into(),
         project: "Feresa".into(),
         worktree: true,
@@ -104,7 +105,11 @@ async fn a_start_the_pc_refuses_comes_back_as_it_was() {
     let waiting = phone.waiting_messages(thread_id.clone());
     assert_eq!(waiting[0].refused, Some(PhoneError::UpdatePc.to_string()));
     let back = phone.take_back(waiting[0].send_id.clone()).unwrap();
-    assert_eq!((&*back.text, back.picks), ("go", Some(picks())));
+    let same = SessionPicks {
+        device: Some(pc.endpoint.id().to_string()),
+        ..picks()
+    };
+    assert_eq!((&*back.text, back.picks), ("go", Some(same)));
     assert!(phone.home().waiting.is_empty());
     assert_eq!(starts(&pc), 1);
 }
@@ -130,13 +135,13 @@ async fn a_session_left_while_the_pc_is_away_starts_once_it_is_back() {
 async fn what_a_session_can_start_with_is_kept_until_the_phone_is_unpaired() {
     let (dir, pc, key) = (tempdir().unwrap(), Pc::new().await, new_key());
     let phone = TestPhone::connected(dir.path(), &key, &pc).await;
-    assert_eq!(phone.saved_start_options(), None);
-    assert_eq!(soon(phone.start_options()).await, Ok(start_options()));
-    let found = soon(phone.issues("project".into(), "red".into())).await;
+    assert_eq!(phone.saved_start_options(None), None);
+    assert_eq!(soon(phone.start_options(None)).await, Ok(start_options()));
+    let found = soon(phone.issues(None, "project".into(), "red".into())).await;
     assert_eq!(found.unwrap()[0].title, "red");
     drop(phone);
     let phone = TestPhone::new(dir.path(), &key);
-    assert_eq!(phone.saved_start_options(), Some(start_options()));
+    assert_eq!(phone.saved_start_options(None), Some(start_options()));
     soon(phone.unpair()).await;
-    assert_eq!(phone.saved_start_options(), None);
+    assert_eq!(phone.saved_start_options(None), None);
 }

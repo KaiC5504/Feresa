@@ -5,6 +5,7 @@ mod acts;
 mod answers;
 mod cards;
 mod chat;
+mod everywhere;
 pub(crate) mod files;
 mod home;
 mod link;
@@ -50,6 +51,7 @@ use crate::awake::StayAwake;
 use crate::events::Conn;
 use crate::router::{Ctx, Router, internal, unavailable};
 use crate::store::{now_ms, phones as store};
+pub(crate) use everywhere::Told;
 use home::Home;
 pub(crate) use log::read as read_log;
 use pairing::Code;
@@ -69,6 +71,8 @@ const STOP_GRACE: Duration = Duration::from_secs(1);
 const BIND_RETRY: Duration = Duration::from_secs(30);
 /// Another program, such as a virus scanner, may hold the keys' file for a moment.
 const KEYS_RETRY: Duration = Duration::from_secs(1);
+/// How often a laptop is asked whether it is plugged in.
+const POWER_EVERY: Duration = Duration::from_secs(30);
 /// A phone's old connection can outlive the network it was made on by a little.
 const CONNECTIONS_EACH: usize = 3;
 /// More than any id, token or version is long.
@@ -114,6 +118,7 @@ pub(crate) struct Phones {
     apple: OnceLock<Apple>,
     pulls: pulls::Pulls,
     files: files::Files,
+    everywhere: everywhere::Everywhere,
 }
 
 #[derive(Default)]
@@ -193,13 +198,19 @@ impl Phones {
             apple: OnceLock::new(),
             pulls: pulls::Pulls::default(),
             files: files::Files::default(),
+            everywhere: everywhere::Everywhere::default(),
         }
     }
 
     /// Reads who is paired.
     pub(crate) async fn start(&self, core: &Arc<Core>, router: Arc<Router>) -> anyhow::Result<()> {
         let _ = self.router.set(router);
-        let phones = core.store.call(|db| store::list(db)).await?;
+        let reading = core.clone();
+        let read = core.store.call(move |db| {
+            reading.phones.everywhere.load(db)?;
+            store::list(db)
+        });
+        let phones = read.await?;
         let ids = phones.iter().map(|phone| phone.id.clone());
         files::load(core, ids.collect()).await?;
         let known = |phone| Known {
@@ -256,8 +267,19 @@ impl Phones {
             if late {
                 phones.announce(&opening).await;
             }
+            // Those met before the link was open do not know how phones reach this device.
+            phones.tell_others(&opening, None);
             tell::wake(&opening).await;
         });
+        if self.net != PhoneNet::Off {
+            let watching = core.clone();
+            self.spawn(async move {
+                loop {
+                    tokio::time::sleep(POWER_EVERY).await;
+                    watching.phones.awake.look_again();
+                }
+            });
+        }
         self.telling.start(core);
         self.spawn(log::clear_old(core.clone()));
     }
@@ -376,6 +398,7 @@ impl Phones {
                     tokio::time::sleep(BIND_RETRY).await;
                     core.phones.settle(&core).await;
                     core.phones.announce(&core).await;
+                    core.phones.tell_others(&core, None);
                 });
             }
         }
@@ -437,9 +460,26 @@ impl Phones {
         removed
     }
 
-    /// Cuts the phone off, then lets go of all that is kept of it; `false` when there is no such
+    /// Makes the phone a stranger to every device of the owner's; `false` when there is no such
     /// phone. `own` is the connection it asked for this on, which is left to hear the answer.
     async fn forget(
+        &self,
+        core: &Arc<Core>,
+        id: &str,
+        own: Option<&Connection>,
+    ) -> anyhow::Result<bool> {
+        if !self.lock().phones.iter().any(|known| known.phone.id == id) {
+            return Ok(false);
+        }
+        self.bury(core, id).await;
+        let forgotten = self.let_go_of(core, id, own).await;
+        self.tell_others(core, None);
+        forgotten
+    }
+
+    /// Cuts the phone off, then lets go of all that is kept of it here; `false` when there is no
+    /// such phone.
+    async fn let_go_of(
         &self,
         core: &Arc<Core>,
         id: &str,
@@ -563,7 +603,9 @@ impl Phones {
         self.keep_secret(move |secrets| secrets.set_apple(key))
             .await?;
         self.lock().push_problem = None;
+        self.chose_apple(core).await;
         self.tell_pushes();
+        self.tell_others(core, None);
         Ok(self.announce(core).await)
     }
 
@@ -708,10 +750,6 @@ fn is_short(app: &AppInfo) -> bool {
 
 fn close(conn: &Connection, code: u32, reason: &str) {
     conn.close(VarInt::from_u32(code), reason.as_bytes());
-}
-
-fn pc_name() -> String {
-    std::env::var("COMPUTERNAME").unwrap_or_else(|_| "PC".into())
 }
 
 /// One more client of the core, gone from it when dropped.

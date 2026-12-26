@@ -217,7 +217,7 @@ async fn a_session_starts_from_an_issue_picked_on_the_phone() {
     make_repo(&mut lab, &folder).await;
     gh.reply("query List(", ISSUES);
     let (phone, _dir) = library(&mut lab).await;
-    let options = within("what to start with", phone.start_options()).await;
+    let options = within("what to start with", phone.start_options(None)).await;
     let options = options.unwrap();
     let project = options
         .projects
@@ -226,11 +226,12 @@ async fn a_session_starts_from_an_issue_picked_on_the_phone() {
         .unwrap();
     assert!(project.is_git && project.has_issues, "{project:?}");
 
-    let issues = phone.issues(project.id.clone(), String::new());
+    let issues = phone.issues(None, project.id.clone(), String::new());
     let issue = within("the issues", issues).await.unwrap().remove(0);
     let heading = format!("Work on issue #{}: {}", issue.number, issue.title);
     assert_eq!(issue.message, format!("{heading}\n{}", issue.url));
     let picks = SessionPicks {
+        device: None,
         project_id: project.id.clone(),
         project: project.name.clone(),
         worktree: true,
@@ -255,7 +256,7 @@ async fn a_session_starts_from_an_issue_picked_on_the_phone() {
     assert_eq!(page.rows[0].title.lines().next(), Some(&*heading));
 
     gh.reply("query List(", ISSUES);
-    let again = phone.issues(lab.project.id.0.clone(), String::new());
+    let again = phone.issues(None, lab.project.id.0.clone(), String::new());
     assert!(within("the issues", again).await.unwrap()[0].has_session);
     lab.stop().await;
 }

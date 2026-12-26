@@ -1,0 +1,247 @@
+//! One phone and all of the owner's devices: two cores that are paired, as the PC and the laptop.
+
+use std::path::Path;
+use std::sync::Arc;
+use std::time::{Duration, SystemTime};
+
+use feresa_core::{PhoneNet, Stop};
+use feresa_link::memory::Network;
+use feresa_phone::{Phone as App, Surroundings, new_key};
+use feresa_phone_protocol::{Event, OtherDevice, PairCode, Reply, Request};
+use feresa_protocol::*;
+use feresa_testing::until;
+
+use super::keys;
+use super::lab::{Link, Phone, app, read_code, within};
+use super::library::NoEars;
+use super::pair::{Client, Device, pair};
+
+const NOT_PAIRED: u64 = feresa_phone_protocol::CLOSE_NOT_PAIRED as u64;
+
+async fn two() -> (Device, Device) {
+    let links = Network::new();
+    let start = |name| {
+        let setup = |config: &mut feresa_core::CoreConfig| config.phone_net = PhoneNet::Local;
+        Device::start_with(links.clone(), name, Arc::new(setup))
+    };
+    (start("PC").await, start("Laptop").await)
+}
+
+async fn two_paired() -> (Device, Device) {
+    let (mut pc, mut laptop) = two().await;
+    pair(&mut pc, &mut laptop).await;
+    (pc, laptop)
+}
+
+async fn status(client: &mut Client) -> PhoneStatus {
+    client.call::<PhoneStatusGet>(Empty {}).await.unwrap()
+}
+
+/// How things stand with phones once it is as `wanted`.
+async fn once(client: &mut Client, wanted: impl Fn(&PhoneStatus) -> bool) -> PhoneStatus {
+    let now = status(client).await;
+    if wanted(&now) {
+        return now;
+    }
+    client.until_event::<OnPhoneChanged>(wanted).await
+}
+
+async fn knows(client: &mut Client, phones: usize) -> PhoneStatus {
+    once(client, |status| status.phones.len() == phones).await
+}
+
+async fn code(client: &mut Client) -> PairCode {
+    let status = client.call::<PhonePairStart>(Empty {}).await.unwrap();
+    read_code(&status.code.expect("no code shows"))
+}
+
+async fn paired_with(client: &mut Client) -> Phone {
+    let code = code(client).await;
+    let phone = Phone::new(&code).await;
+    assert!(phone.pair(&code).await.is_some(), "the phone was refused");
+    phone
+}
+
+/// The other devices the phone is told of, once there are that many.
+async fn others(link: &mut Link, count: usize) -> Vec<OtherDevice> {
+    let Reply::Devices { mut devices } = link.ask(Request::WatchDevices {}).await else {
+        panic!("the devices were not told");
+    };
+    while devices.len() != count {
+        if let Event::Devices { devices: now } = link.event().await {
+            devices = now;
+        }
+    }
+    devices
+}
+
+/// The same phone, on its way to that device.
+fn towards(phone: &Phone, device: &OtherDevice) -> Phone {
+    let code = PairCode {
+        pc: device.id.clone(),
+        relay: None,
+        addrs: device.addrs.clone(),
+        secret: String::new(),
+    };
+    let mut there = Phone {
+        endpoint: phone.endpoint.clone(),
+        pc: phone.pc.clone(),
+    };
+    there.moved_to(&code);
+    there
+}
+
+async fn remove(client: &mut Client, phone: &Phone) {
+    let phone_id = phone.id();
+    let params = PhoneRemoveParams { phone_id };
+    client.call::<PhoneRemove>(params).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_phone_paired_with_one_reaches_all_and_removed_by_one_is_gone_from_all() {
+    let (mut pc, mut laptop) = two_paired().await;
+    let phone = paired_with(&mut pc.client).await;
+    let there = knows(&mut laptop.client, 1).await;
+    assert_eq!(there.phones[0].id, phone.id());
+    assert_eq!(there.phones[0].name, "Test phone");
+
+    let mut link = phone.link().await;
+    let told = others(&mut link, 1).await.remove(0);
+    assert_eq!(told.name, "Laptop");
+    let to_laptop = towards(&phone, &told);
+    let mut by_itself = to_laptop.link().await;
+    let back = others(&mut by_itself, 1).await.remove(0);
+    assert_eq!(back.name, "PC");
+    assert_eq!(back.id, phone.pc.id.to_string());
+
+    // The link of a device that takes no phone is closed, so another phone keeps it open.
+    let _other = paired_with(&mut pc.client).await;
+    knows(&mut laptop.client, 2).await;
+    remove(&mut laptop.client, &phone).await;
+    knows(&mut pc.client, 1).await;
+    assert_eq!(phone.turned_away().await, NOT_PAIRED);
+    assert_eq!(to_laptop.turned_away().await, NOT_PAIRED);
+
+    // It may pair again, with either.
+    let again = code(&mut laptop.client).await;
+    let mut phone = phone;
+    phone.moved_to(&again);
+    assert!(phone.pair(&again).await.is_some());
+    knows(&mut pc.client, 2).await;
+    pc.stop(Stop::Quit).await;
+    laptop.stop(Stop::Quit).await;
+}
+
+#[tokio::test]
+async fn a_device_that_was_off_hears_of_what_it_missed() {
+    let (mut pc, mut laptop) = two_paired().await;
+    let phone = paired_with(&mut laptop.client).await;
+    knows(&mut pc.client, 1).await;
+
+    laptop.stop(Stop::Quit).await;
+    pc.client.until_online(false).await;
+    remove(&mut pc.client, &phone).await;
+    let second = paired_with(&mut pc.client).await;
+    laptop.start_again().await;
+    let only_second = |status: &PhoneStatus| {
+        let ids: Vec<&str> = status.phones.iter().map(|it| it.id.as_str()).collect();
+        ids == [second.id()]
+    };
+    once(&mut laptop.client, only_second).await;
+    // From here on the PC has taken in what the laptop said.
+    others(&mut second.link().await, 1).await;
+    // What the laptop still knew has not brought the first back.
+    assert!(only_second(&status(&mut pc.client).await));
+    pc.stop(Stop::Quit).await;
+    laptop.stop(Stop::Quit).await;
+}
+
+#[tokio::test]
+async fn devices_share_a_phone_and_the_push_key_from_when_they_pair_until_they_part() {
+    let (mut pc, mut laptop) = two().await;
+    let phone = paired_with(&mut pc.client).await;
+    let folder = feresa_testing::tempdir().unwrap();
+    set_key(&mut pc.client, folder.path()).await;
+    pair(&mut pc, &mut laptop).await;
+    let has_key = |status: &PhoneStatus| status.push_key.is_some() && status.phones.len() == 1;
+    let there = once(&mut laptop.client, has_key).await;
+    assert_eq!(there.push_key.unwrap().file_name, keys::NAMED);
+    let mut link = phone.link().await;
+    others(&mut link, 1).await;
+
+    let device_id = pc.paired_with().await.id;
+    let params = DeviceUnpairParams { device_id };
+    pc.client.call::<DeviceUnpair>(params).await.unwrap();
+    let has_neither = |status: &PhoneStatus| status.push_key.is_none() && status.phones.is_empty();
+    once(&mut laptop.client, has_neither).await;
+    while !matches!(link.event().await, Event::Devices { devices } if devices.is_empty()) {}
+    assert!(has_key(&status(&mut pc.client).await));
+    pc.stop(Stop::Quit).await;
+    laptop.stop(Stop::Quit).await;
+}
+
+/// Two that know a phone from a third do not keep it for each other once that one is gone.
+#[tokio::test]
+async fn a_phone_is_taken_only_from_the_device_that_read_its_code() {
+    let links = Network::new();
+    let start = |name| {
+        let setup = |config: &mut feresa_core::CoreConfig| config.phone_net = PhoneNet::Local;
+        Device::start_with(links.clone(), name, Arc::new(setup))
+    };
+    let (mut pc, mut laptop) = (start("PC").await, start("Laptop").await);
+    let mut mac = start("Mac").await;
+    pair(&mut pc, &mut laptop).await;
+    let phone = paired_with(&mut pc.client).await;
+    knows(&mut laptop.client, 1).await;
+    pair(&mut laptop, &mut mac).await;
+    // A phone of the laptop's own shows that the Mac has heard of what the laptop takes.
+    let own = paired_with(&mut laptop.client).await;
+    let there = once(&mut mac.client, |status| !status.phones.is_empty()).await;
+    assert_eq!(there.phones.len(), 1);
+    assert_eq!(there.phones[0].id, own.id());
+    assert_ne!(phone.id(), own.id());
+    for mut device in [pc, laptop, mac] {
+        device.stop(Stop::Quit).await;
+    }
+}
+
+async fn set_key(client: &mut Client, folder: &Path) {
+    let file = folder.join(keys::NAMED);
+    std::fs::write(&file, keys::new_key()).unwrap();
+    let params = PhoneSetPushKeyParams {
+        path: file.to_str().unwrap().into(),
+        key_id: None,
+    };
+    client.call::<PhoneSetPushKey>(params).await.unwrap();
+}
+
+#[tokio::test]
+async fn the_app_finds_the_laptop_by_itself_and_unpairs_from_both() {
+    let (mut pc, mut laptop) = two_paired().await;
+    let dir = feresa_testing::tempdir().unwrap();
+    let surroundings = Surroundings {
+        local: true,
+        far: tokio::sync::watch::channel(false).1,
+        goodbye: Duration::from_secs(60),
+        clock: Arc::new(SystemTime::now),
+    };
+    let folder = dir.path().to_str().unwrap().to_owned();
+    let ears = Arc::new(NoEars);
+    let phone = App::within(surroundings, folder, new_key(), new_key(), app(), ears).unwrap();
+    let code = code(&mut pc.client).await.to_text();
+    within("pairing", phone.pair(code, "Test phone".into()))
+        .await
+        .unwrap();
+    phone.connect().await;
+    until("both are connected", || {
+        let devices = phone.devices();
+        let names: Vec<&str> = devices.iter().map(|it| it.name.as_str()).collect();
+        names == ["PC", "Laptop"] && devices.iter().all(|it| it.current)
+    })
+    .await;
+    assert!(within("unpairing", phone.unpair()).await);
+    knows(&mut pc.client, 0).await;
+    knows(&mut laptop.client, 0).await;
+    pc.stop(Stop::Quit).await;
+    laptop.stop(Stop::Quit).await;
+}

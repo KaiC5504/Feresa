@@ -14,12 +14,13 @@ use feresa_phone_protocol::{
 use futures_util::StreamExt;
 use iroh::endpoint::{
     ConnectError, ConnectingError, Connection, ConnectionError, RecvStream, SendStream,
-    TransportErrorCode, VarInt, presets,
+    TransportErrorCode, VarInt,
 };
-use iroh::{Endpoint, EndpointAddr, RelayMode, RelayUrl, SecretKey, TransportAddr};
-use tokio::sync::{Mutex, mpsc, watch};
+use iroh::{Endpoint, EndpointAddr, RelayUrl, TransportAddr};
+use tokio::sync::{mpsc, watch};
 use tokio::time::{sleep, sleep_until, timeout};
 
+use crate::door::Door;
 use crate::link::{Link, What};
 use crate::saved::Pairing;
 use crate::state::{Due, Shared, ms};
@@ -36,18 +37,17 @@ const TRIES: u32 = 3;
 /// A clock that jumped this far between two looks shows that iOS paused the app.
 const PAUSE: Duration = Duration::from_secs(3);
 const LOOK: Duration = Duration::from_millis(500);
-const ADDRS: usize = 8;
+pub const ADDRS: usize = 8;
 
 pub struct Driver {
     pub shared: Arc<Shared>,
-    pub key: SecretKey,
     pub push_key: Vec<u8>,
     pub app: AppInfo,
-    /// Leaves out relays and lookups, for tests.
-    pub local: bool,
     /// Makes a PC next to this phone count as far, for tests.
     pub far: watch::Receiver<bool>,
-    pub endpoint: Mutex<Option<Endpoint>>,
+    pub door: Arc<Door>,
+    /// This device's at the door.
+    pub place: u64,
 }
 
 /// Why a connection or a try for one ended.
@@ -77,10 +77,9 @@ impl Driver {
             let end = self.connection(epoch, &pairing).await;
             match end {
                 End::Unwanted => {}
-                End::Paused(_) => self.let_go().await,
+                End::Paused(_) => {}
                 End::NotPaired => {
                     shared.forget(epoch);
-                    self.let_go().await;
                 }
                 End::Lost { lasted: true } => shared.with(|state| state.failures = 0),
                 End::Failed | End::Lost { lasted: false } => {
@@ -100,7 +99,7 @@ impl Driver {
             });
             // iOS may pause the app before it is next wanted, which its sockets do not survive.
             if !wanted {
-                self.let_go().await;
+                self.door.leave(self.place).await;
             }
         }
     }
@@ -118,8 +117,9 @@ impl Driver {
             state.failures
         });
         if failures.is_multiple_of(TRIES) {
-            self.let_go().await;
+            self.door.suspect().await;
         }
+        let made = self.door.made().await;
         let wait = Duration::from_secs(1 << (failures - 1).min(5)).min(LONGEST_WAIT);
         let asked_for = self
             .shared
@@ -127,23 +127,39 @@ impl Driver {
         tokio::select! {
             () = sleep(wait) => {}
             () = asked_for => {}
-            _ = self.paused() => self.let_go().await,
+            _ = self.paused() => self.door.dead(made).await,
         }
     }
 
     async fn connection(&self, epoch: u64, pairing: &Pairing) -> End {
+        let Some((endpoint, made)) = self.door.open(self.place).await else {
+            self.note(LogLevel::Warn, "could not connect: no endpoint");
+            return End::Failed;
+        };
+        let end = self.connection_over(&endpoint, epoch, pairing).await;
+        self.door.connected(self.place, false).await;
+        if let End::Paused(_) = end {
+            self.door.dead(made).await;
+        }
+        end
+    }
+
+    async fn connection_over(&self, endpoint: &Endpoint, epoch: u64, pairing: &Pairing) -> End {
         // The link goes in the same moment, or the next act could be given one that is closing.
         let unwanted = || {
             self.shared
                 .until(|state| (!state.wants(epoch)).then(|| state.link = None))
         };
         let dialled = tokio::select! {
-            dialled = timeout(DIAL, self.dial(pairing)) => dialled,
+            dialled = timeout(DIAL, self.dial(endpoint, pairing)) => dialled,
             () = unwanted() => return End::Unwanted,
             last = self.paused() => return End::Paused(last),
         };
         let (conn, tx, rx) = match dialled {
-            Ok(Ok(dialled)) => dialled,
+            Ok(Ok(dialled)) => {
+                self.door.connected(self.place, true).await;
+                dialled
+            }
             Ok(Err(Some(reason))) if not_paired(&reason) => return End::NotPaired,
             Ok(Err(reason)) => {
                 let reason = reason.map_or("no way to it".into(), |reason| reason.to_string());
@@ -220,9 +236,9 @@ impl Driver {
 
     async fn dial(
         &self,
+        endpoint: &Endpoint,
         pairing: &Pairing,
     ) -> Result<(Connection, SendStream, RecvStream), Option<ConnectionError>> {
-        let endpoint = self.endpoint().await.ok_or(None)?;
         let addr = self
             .address(&pairing.pc, pairing.relay.as_deref(), &pairing.addrs)
             .ok_or(None)?;
@@ -312,26 +328,6 @@ impl Driver {
         }
     }
 
-    async fn endpoint(&self) -> Option<Endpoint> {
-        let mut held = self.endpoint.lock().await;
-        if held.is_none() {
-            let builder = if self.local {
-                Endpoint::builder(presets::Minimal).relay_mode(RelayMode::Disabled)
-            } else {
-                Endpoint::builder(presets::N0)
-            };
-            *held = builder.secret_key(self.key.clone()).bind().await.ok();
-        }
-        held.clone()
-    }
-
-    /// Closing politely can take seconds, and nothing waits for it.
-    async fn let_go(&self) {
-        if let Some(endpoint) = self.endpoint.lock().await.take() {
-            tokio::spawn(async move { endpoint.close().await });
-        }
-    }
-
     fn address(&self, pc: &str, relay: Option<&str>, addrs: &[String]) -> Option<EndpointAddr> {
         let addrs = addrs
             .iter()
@@ -341,7 +337,7 @@ impl Driver {
             });
         let relay = relay.and_then(|url| url.parse::<RelayUrl>().ok());
         Some(match relay {
-            Some(url) if !self.local => addrs.with_relay_url(url),
+            Some(url) if !self.door.local => addrs.with_relay_url(url),
             _ => addrs,
         })
     }
@@ -368,6 +364,8 @@ impl Driver {
                     relay: code.relay,
                     addrs: code.addrs,
                     name: pc_name.clone(),
+                    laptop: false,
+                    via: None,
                 };
                 self.shared.pair(pairing);
                 Ok(pc_name)
@@ -381,7 +379,7 @@ impl Driver {
         };
         self.note(LogLevel::Info, &format!("pairing: {how}"));
         if !self.shared.with(|state| state.wants(state.epoch)) {
-            self.let_go().await;
+            self.door.leave(self.place).await;
         }
         result
     }
@@ -392,7 +390,8 @@ impl Driver {
         request: &PairRequest,
     ) -> Result<PairReply, PhoneError> {
         let bytes = encode(request).map_err(|err| failed(&err))?;
-        let endpoint = self.endpoint().await.ok_or(PhoneError::OutOfReach)?;
+        let opened = self.door.open(self.place).await;
+        let (endpoint, _) = opened.ok_or(PhoneError::OutOfReach)?;
         let conn = match endpoint.connect(addr, PAIR_ALPN).await {
             Ok(conn) => conn,
             Err(err) => return Err(closed_by(err).map_or(PhoneError::OutOfReach, refused)),

@@ -12,8 +12,9 @@ impl Phone {
         thread_id: String,
         item_id: String,
     ) -> Result<RewindCheck, PhoneError> {
+        let device = self.all.with_page(&thread_id);
         let request = Request::RewindCheck { thread_id, item_id };
-        match self.call(request).await? {
+        match device.call(request).await? {
             Reply::RewindCheck(check) => Ok(check),
             _ => Err(broken()),
         }
@@ -28,23 +29,26 @@ impl Phone {
         files: bool,
         losing: Vec<String>,
     ) -> Result<(), PhoneError> {
+        let device = self.all.with_page(&thread_id);
         let request = Request::Rewind {
             thread_id,
             item_id,
             files,
             losing,
         };
-        self.act(request).await
+        device.act(request).await
     }
 
     pub async fn rewind_undo(&self, thread_id: String) -> Result<(), PhoneError> {
-        self.act(Request::RewindUndo { thread_id }).await
+        let device = self.all.with_page(&thread_id);
+        device.act(Request::RewindUndo { thread_id }).await
     }
 
     /// Whether the files of a session forked from the reply can be as they were then.
     pub async fn fork_check(&self, thread_id: String, item_id: String) -> Result<bool, PhoneError> {
+        let device = self.all.with_page(&thread_id);
         let request = Request::ForkCheck { thread_id, item_id };
-        match self.call(request).await? {
+        match device.call(request).await? {
             Reply::ForkCheck { files } => Ok(files),
             _ => Err(broken()),
         }
@@ -57,19 +61,31 @@ impl Phone {
         item_id: String,
         new_session: bool,
     ) -> Result<String, PhoneError> {
+        let device = self.all.with_page(&thread_id);
         let request = Request::Fork {
             thread_id,
             item_id,
             new_session,
         };
-        match self.call(request).await? {
-            Reply::Forked { thread_id } => Ok(thread_id),
+        match device.call(request).await? {
+            Reply::Forked { thread_id } => {
+                // Home may not list it yet.
+                if let Some(id) = device.id() {
+                    self.all.said(thread_id.clone(), id);
+                }
+                Ok(thread_id)
+            }
             _ => Err(broken()),
         }
     }
 
     /// Whether the owner is at the chat's end, where they see an answer come in.
     pub fn follows(&self, thread_id: String, at_end: bool) {
-        safely(|| self.shared.with(|state| state.follow(&thread_id, at_end)));
+        let device = || self.all.with_page(&thread_id);
+        safely(|| {
+            device()
+                .shared
+                .with(|state| state.follow(&thread_id, at_end))
+        });
     }
 }

@@ -9,12 +9,15 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use feresa_phone_protocol::{
-    Answered, ChatPage, Event, Failure, HomeSession, LogLevel, PushSetup, Reply, Request, VERSION,
+    Answered, ChatPage, Event, Failure, HomeSession, LogLevel, OtherDevice, PushSetup, Reply,
+    Request, VERSION,
 };
 use tokio::sync::{oneshot, watch};
 use tokio::time::Instant;
 
 use crate::chat::{Chat, ITEMS};
+use crate::device::Knows;
+use crate::drive::ADDRS;
 use crate::files::Files;
 use crate::link::{Link, What};
 use crate::log::{Log, Unwritten};
@@ -77,6 +80,10 @@ pub struct News {
     /// Messages the PC would not take, by chat, and why.
     pub unsent: Vec<(String, PhoneError)>,
     pub files: bool,
+    /// Open chats of a pairing that ended.
+    pub left: Vec<String>,
+    /// The PC told which other devices there are.
+    pub others: Option<Vec<OtherDevice>>,
 }
 
 pub struct State {
@@ -117,6 +124,8 @@ pub struct Shared {
     /// The saver waits on this.
     pub unsaved: Condvar,
     changed: watch::Sender<()>,
+    /// As `changed`, for all devices together.
+    stir: watch::Sender<()>,
     /// Held while the files change; taken before `state`.
     pub disk: Mutex<()>,
     pub clock: Clock,
@@ -124,7 +133,7 @@ pub struct Shared {
 }
 
 impl Shared {
-    pub fn new(dir: PathBuf, clock: Clock, version: String) -> Self {
+    pub fn new(dir: PathBuf, clock: Clock, version: String, stir: watch::Sender<()>) -> Self {
         let saved = saved::load(&dir);
         let log = Log::new(&saved.log, version, clock.clone());
         let state = State::new(saved, log, clock.clone(), &dir);
@@ -132,6 +141,7 @@ impl Shared {
             state: Mutex::new(state),
             unsaved: Condvar::new(),
             changed: watch::Sender::new(()),
+            stir,
             disk: Mutex::new(()),
             clock,
             dir,
@@ -147,6 +157,7 @@ impl Shared {
         let result = change(&mut self.lock());
         self.unsaved.notify_one();
         self.changed.send_replace(());
+        self.stir.send_replace(());
         result
     }
 
@@ -348,8 +359,96 @@ impl State {
                 .is_some_and(|(path, _)| path == LinkPath::SameNetwork)
     }
 
+    /// All but whether the chat is on disk.
+    pub fn knows(&self, thread_id: &str) -> Knows {
+        let mut listed = self.home.iter().filter(|one| {
+            one.thread_id == thread_id || one.asks.iter().any(|ask| ask.thread_id == thread_id)
+        });
+        let links_to = |chat: &Chat| {
+            let about = chat.page.as_ref().and_then(|page| page.about.as_ref());
+            about.is_some_and(|about| about.chats.iter().any(|it| it.thread_id == thread_id))
+        };
+        match listed.next() {
+            Some(one) if one.moved_to.is_none() => Knows::Lists,
+            _ if self.is_open(thread_id)
+                || !self.waiting_messages(thread_id).is_empty()
+                || self.chats.values().any(links_to) =>
+            {
+                Knows::Holds
+            }
+            Some(_) => Knows::Moved,
+            None => Knows::Nothing,
+        }
+    }
+
+    /// The key of the device; empty without a pairing.
+    pub fn device_id(&self) -> String {
+        let pairing = self.pairing.as_ref();
+        pairing.map(|it| it.pc.clone()).unwrap_or_default()
+    }
+
+    pub fn is_open(&self, thread_id: &str) -> bool {
+        self.chats.get(thread_id).is_some_and(|chat| chat.open)
+    }
+
+    /// Another device, by its key `from`, told of this one.
+    pub fn hear_of(&mut self, told: &OtherDevice, from: &str) {
+        let is_away = !matches!(self.link_state, LinkState::Connected { .. });
+        let Some(pairing) = &mut self.pairing else {
+            return;
+        };
+        let before = pairing.clone();
+        if let Some(via) = &mut pairing.via
+            && !via.iter().any(|it| it == from)
+        {
+            via.push(from.to_owned());
+        }
+        // One that is connected says these things itself, and its address in use leads.
+        if is_away {
+            pairing.name.clone_from(&told.name);
+            pairing.laptop = told.laptop;
+            pairing.relay = told.relay.clone().or(pairing.relay.take());
+            for addr in told.addrs.iter().rev() {
+                if !pairing.addrs.contains(addr) {
+                    let at = pairing.addrs.len().min(1);
+                    pairing.addrs.insert(at, addr.clone());
+                }
+            }
+            pairing.addrs.truncate(ADDRS);
+        }
+        if *pairing != before {
+            self.unsaved.pairing = true;
+            self.news.home = true;
+        }
+    }
+
+    /// That device no longer tells of this one; `false` once none does.
+    pub fn told_no_more(&mut self, by: &str) -> bool {
+        let Some(via) = self.pairing.as_mut().and_then(|it| it.via.as_mut()) else {
+            return true;
+        };
+        let before = via.len();
+        via.retain(|it| it != by);
+        self.unsaved.pairing |= via.len() != before;
+        !via.is_empty()
+    }
+
+    /// Forgets those that told of this device and are not `paired` any more; `false` when that
+    /// leaves none.
+    pub fn keep_tellers(&mut self, paired: &[String]) -> bool {
+        let Some(via) = self.pairing.as_mut().and_then(|it| it.via.as_mut()) else {
+            return true;
+        };
+        let before = via.len();
+        via.retain(|it| paired.contains(it));
+        self.unsaved.pairing |= via.len() != before;
+        !via.is_empty()
+    }
+
     pub fn home_view(&self, now_ms: i64) -> HomeView {
         HomeView {
+            on: HashMap::new(),
+            devices: Vec::new(),
             sessions: self.home.clone(),
             link: self.link_state,
             pc_name: self
@@ -363,11 +462,11 @@ impl State {
         }
     }
 
-    fn is_current(&self) -> bool {
+    pub fn is_current(&self) -> bool {
         self.home_told && matches!(self.link_state, LinkState::Connected { .. })
     }
 
-    fn seen(&self, now_ms: i64) -> Option<i64> {
+    pub fn seen(&self, now_ms: i64) -> Option<i64> {
         match self.is_current() {
             true => Some(now_ms),
             false => self.seen_ms,
@@ -420,7 +519,10 @@ impl State {
         self.messages.clear();
         self.files.clear();
         self.news.files = true;
-        for (_, chat) in self.chats.drain() {
+        for (thread_id, chat) in self.chats.drain() {
+            if chat.open {
+                self.news.left.push(thread_id);
+            }
             tell(chat.waiters, &Err(PhoneError::NotPaired));
         }
         if let Some(push) = self.push.take() {
@@ -454,6 +556,7 @@ impl State {
         self.send_due();
         self.ask(Request::WatchHome {}, What::Home);
         self.ask(Request::WatchFiles {}, What::Offered);
+        self.ask(Request::WatchDevices {}, What::Devices);
     }
 
     /// `last_ms` is when the PC was surely still there.
@@ -755,6 +858,7 @@ impl State {
                 true
             }),
             Event::Offered { files } => self.take_offer(files),
+            Event::Devices { devices } => self.news.others = Some(devices),
         }
     }
 
@@ -790,16 +894,20 @@ impl State {
             (
                 What::Hello,
                 Reply::Welcome {
-                    version, pc_name, ..
+                    version,
+                    pc_name,
+                    laptop,
+                    ..
                 },
             ) => {
                 if let Some(link) = &self.link {
                     link.set_version(version);
                 }
                 if let Some(pairing) = &mut self.pairing
-                    && pairing.name != pc_name
+                    && (&pairing.name, pairing.laptop) != (&pc_name, laptop)
                 {
                     pairing.name = pc_name;
+                    pairing.laptop = laptop;
                     self.unsaved.pairing = true;
                     self.news.home = true;
                 }
@@ -918,11 +1026,12 @@ impl State {
                 let _ = tell.send(matches!(reply, Reply::Done {}));
             }
             (What::Offered, Reply::Offered { files }) => self.take_offer(files),
+            (What::Devices, Reply::Devices { devices }) => self.news.others = Some(devices),
             (What::File(tell), reply) => {
                 let _ = tell.send(reply);
             }
             (What::Dropped(id), _) => self.dropped(&id),
-            (What::Offered | What::Nothing, _) => {}
+            (What::Offered | What::Devices | What::Nothing, _) => {}
         }
         true
     }
@@ -989,6 +1098,8 @@ impl News {
             || !self.refused.is_empty()
             || !self.unsent.is_empty()
             || self.files
+            || !self.left.is_empty()
+            || self.others.is_some()
     }
 
     pub fn chat(&mut self, thread_id: &str) {

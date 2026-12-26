@@ -13,7 +13,7 @@ use tokio::time::Instant;
 
 use super::cards::{Outgoing, Plan};
 use super::home::Known;
-use super::push::{Push, PushError};
+use super::push::{Push, PushError, Sender};
 use super::secrets::AppleKey;
 use super::{PushPhone, PushTo, lock};
 use crate::Core;
@@ -88,6 +88,7 @@ async fn keep(core: Arc<Core>, mut stop: watch::Receiver<bool>) {
         if let Some(key) = &key {
             let line = Line {
                 core: &core,
+                from: core.phones.sender(&core),
                 key,
                 stop: &stop,
             };
@@ -162,6 +163,7 @@ async fn meet(core: &Arc<Core>, told: &mut HashMap<String, Told>, to: &PushTo) -
 /// The way to Apple, for as long as the core does not stop.
 struct Line<'a> {
     core: &'a Arc<Core>,
+    from: Sender,
     key: &'a AppleKey,
     stop: &'a watch::Receiver<bool>,
 }
@@ -171,7 +173,7 @@ impl Line<'_> {
         if *self.stop.borrow() {
             return Err(PushError::Unreachable("Feresa is stopping.".into()));
         }
-        let push = out.push(&phone.key.0, now_ms);
+        let push = out.push(&self.from, &phone.key.0, now_ms);
         let apple = self.core.phones.apple();
         apple.send(self.key, &phone.app, &out.token, &push).await
     }
@@ -222,6 +224,7 @@ impl Told {
     async fn tell_once(&mut self, line: &Line<'_>, home: &Known) -> bool {
         let phones = &line.core.phones;
         let now = now_ms();
+        self.plan.device.clone_from(&line.from.name);
         let next = self.plan.next(home, &self.phone.setup, now);
         self.wake = next.wake_ms.map(|at| {
             let wait = Duration::from_millis((at - now).max(0) as u64);
@@ -340,7 +343,12 @@ pub(super) async fn files_wait(core: &Arc<Core>, phone: &str, count: u32) {
     else {
         return;
     };
-    let push = Push::files(count, phone.setup.sound, &phone.key.0);
+    let push = Push::files(
+        count,
+        phone.setup.sound,
+        &core.phones.sender(core),
+        &phone.key.0,
+    );
     let sent = core.phones.apple().send(key, &phone.app, token, &push);
     match sent.await {
         Ok(()) => {}
@@ -359,7 +367,7 @@ pub(crate) async fn test(core: &Arc<Core>) -> Result<Empty, RpcError> {
         let Some(token) = &phone.setup.device_token else {
             continue;
         };
-        let push = Push::test(&phone.key.0);
+        let push = Push::test(&core.phones.sender(core), &phone.key.0);
         match core
             .phones
             .apple()

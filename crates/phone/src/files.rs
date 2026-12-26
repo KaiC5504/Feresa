@@ -11,19 +11,18 @@ use std::time::{Duration, UNIX_EPOCH};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use feresa_phone_protocol::{
-    FILE_PART, Failure, FileInfo, LogLevel, MOST_FILES, OfferedFiles, PcFolders, Reply, Request,
+    FILE_PART, Failure, FileInfo, LogLevel, MOST_FILES, OfferedFiles, Reply, Request,
 };
 use serde::{Deserialize, Serialize};
 use tokio::sync::oneshot;
 use tokio::time::sleep;
 use uuid::Uuid;
 
+use crate::device::Device;
 use crate::link::{Link, What};
 use crate::saved;
 use crate::state::{Shared, State};
-use crate::{
-    LinkPath, LinkState, NewFile, Phone, PhoneError, Transfer, TransferState, broken, safely,
-};
+use crate::{LinkPath, LinkState, NewFile, PhoneError, Transfer, TransferState, broken};
 
 /// What is over stays listed until there are more than these.
 const LISTED: usize = 50;
@@ -94,10 +93,11 @@ impl Kept {
         self.infos.iter().map(|info| info.bytes).sum()
     }
 
-    fn view(&self) -> Transfer {
+    fn view(&self, device: &str) -> Transfer {
         let bytes = self.bytes();
         Transfer {
             id: self.id.clone(),
+            device: device.to_owned(),
             incoming: self.incoming,
             first: self
                 .infos
@@ -176,8 +176,9 @@ impl Files {
         }
     }
 
-    pub fn views(&self) -> Vec<Transfer> {
-        self.saved.kept.iter().rev().map(Kept::view).collect()
+    pub fn views(&self, device: &str) -> Vec<Transfer> {
+        let kept = self.saved.kept.iter().rev();
+        kept.map(|kept| kept.view(device)).collect()
     }
 
     /// The pairing is over. Where files go is the phone's own.
@@ -907,24 +908,18 @@ fn take_in(
     Ok(id)
 }
 
-#[uniffi::export]
-impl Phone {
+impl Device {
     /// Newest first.
     pub fn transfers(&self) -> Vec<Transfer> {
-        safely(|| self.shared.lock().files.views()).unwrap_or_default()
+        let state = self.shared.lock();
+        state.files.views(&state.device_id())
     }
 
-    /// Where files from the PC go. None are fetched before this is called.
     pub fn receive_into(&self, folder: String) {
-        safely(|| {
-            self.shared
-                .with(|state| state.files.into = Some(folder.into()));
-        });
+        self.shared
+            .with(|state| state.files.into = Some(folder.into()));
     }
 
-    /// Takes the files in and sends them once those before them are through, into `folder` on the
-    /// PC or its Downloads; answers the transfer's id. It goes on by itself on every connection.
-    /// With an `id`, a UUID, the same files handed over again are sent once.
     pub async fn send_files(
         &self,
         files: Vec<NewFile>,
@@ -937,40 +932,16 @@ impl Phone {
             .unwrap_or_else(|| Err(broken()))
     }
 
-    /// Calls it off if it is not over, and takes it off the list. What has come stays.
-    pub fn drop_transfer(&self, id: String) {
-        safely(|| self.shared.with(|state| state.drop_transfer(&id)));
+    pub fn drop_transfer(&self, id: &str) {
+        self.shared.with(|state| state.drop_transfer(id));
     }
 
-    /// The app has done with what came all it wanted to.
-    pub fn took_in(&self, id: String) {
-        safely(|| {
-            self.shared.with(|state| {
-                if state.change_transfer(&id, |kept| kept.fresh = false) {
-                    state.files_changed();
-                }
-            });
+    pub fn took_in(&self, id: &str) {
+        self.shared.with(|state| {
+            if state.change_transfer(id, |kept| kept.fresh = false) {
+                state.files_changed();
+            }
         });
-    }
-
-    /// While on, files go on moving with the app off the screen.
-    pub fn keep_moving(&self, on: bool) {
-        safely(|| {
-            let need = on.then(|| self.shared.need());
-            let before = {
-                let mut moving = self.moving.lock().unwrap_or_else(PoisonError::into_inner);
-                std::mem::replace(&mut *moving, need)
-            };
-            drop(before);
-        });
-    }
-
-    /// The folders in one of the PC's, or in its Downloads.
-    pub async fn folders(&self, path: Option<String>) -> Result<PcFolders, PhoneError> {
-        match self.call(Request::Folders { path }).await? {
-            Reply::Folders(folders) => Ok(folders),
-            _ => Err(broken()),
-        }
     }
 }
 

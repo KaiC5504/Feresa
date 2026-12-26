@@ -42,6 +42,8 @@ pub enum What {
     Log,
     /// What the PC has for this phone.
     Offered,
+    /// Which other devices take this phone.
+    Devices,
     /// A part of a file, or something about a batch of them, answered with whatever comes.
     File(oneshot::Sender<Reply>),
     /// A batch of files that is called off.
@@ -63,6 +65,7 @@ impl What {
             Self::Call(_) => "call",
             Self::Log => "log",
             Self::Offered => "offered files",
+            Self::Devices => "other devices",
             Self::File(_) => "file",
             Self::Dropped(_) => "dropped files",
             Self::Unpair(_) => "unpair",
