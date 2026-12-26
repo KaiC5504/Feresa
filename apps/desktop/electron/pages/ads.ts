@@ -1,3 +1,4 @@
+import { setTimeout as sleep } from "node:timers/promises";
 import { net, type OnBeforeRequestListenerDetails, type WebFrameMain, webFrameMain } from "electron";
 import type { Life } from "../life";
 import type { Commands } from "../shell";
@@ -12,6 +13,8 @@ const LOOKS_EVERY = 60 * 60_000;
 const FETCHED_WITHIN = 60_000;
 /** What is blocked in a page comes in crowds. */
 const HIDES_AFTER = 100;
+/** A page that waits for its next document gives no script back before that is there. */
+const GIVEN_BACK_WITHIN = 1_000;
 
 /** What the lists call it. */
 const KINDS: Record<string, string> = {
@@ -40,7 +43,8 @@ const DRESS = `(style) => {
   document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
 }`;
 
-type Prepared = { script: string; identifier: Promise<string | undefined> };
+/** What Chromium calls a script it has, or nothing when it did not take it. */
+type Prepared = Promise<string | undefined>;
 
 const isWeb = (address: string) => /^https?:/i.test(address);
 
@@ -108,7 +112,9 @@ export class Ads {
         console.error(`the ad list ${name} was not fetched: ${(error as Error).message}`);
       }
     }
-    if (isNew && !this.life.isOver) await this.rules.load().catch((error: Error) => console.error(`the new ad lists were not read: ${error.message}`));
+    if (!isNew || this.life.isOver) return;
+    await this.rules.load().catch((error: Error) => console.error(`the new ad lists were not read: ${error.message}`));
+    for (const page of this.prepared.keys()) void this.unprepare(page);
   }
 
   /** Whether a request is to be cancelled. The address the owner opens never is. */
@@ -143,40 +149,37 @@ export class Ads {
    */
   private prepare(page: OpenPage, url: string) {
     const { host } = new URL(url);
-    const script = this.rules.script(url, url);
     const all = this.prepared.get(page) ?? new Map<string, Prepared>();
-    if (script === null || all.get(host)?.script === script) return;
+    if (all.has(host)) return;
+    const script = this.rules.script(url, url);
+    if (script === null) return;
     const source = `if (window === top && location.host === ${JSON.stringify(host)}) ${script}`;
-    const identifier = page.cdp.send<{ identifier: string }>("Page.addScriptToEvaluateOnNewDocument", { source }).then(
-      (added) => added.identifier,
+    const added = page.cdp.send<{ identifier: string }>("Page.addScriptToEvaluateOnNewDocument", { source }).then(
+      ({ identifier }) => identifier,
       () => undefined,
     );
-    const before = all.get(host);
-    all.set(host, { script, identifier });
-    this.prepared.set(page, all);
-    if (before !== undefined) void this.takeOut(page, before);
+    this.prepared.set(page, all.set(host, added));
   }
 
-  private async takeOut({ cdp }: OpenPage, { identifier }: Prepared) {
-    const known = await identifier;
-    if (known !== undefined) await cdp.send("Page.removeScriptToEvaluateOnNewDocument", { identifier: known }).catch(() => {});
+  /** Not while the page is on its way to another document: Chromium says then that it has no such script. */
+  private async unprepare(page: OpenPage, isDone: (host: string) => boolean = () => true) {
+    const all = this.prepared.get(page) ?? new Map<string, Prepared>();
+    const done = [...all].filter(([host]) => isDone(host));
+    for (const [host] of done) all.delete(host);
+    const takeOut = async (added: Prepared) => {
+      const identifier = await added;
+      if (identifier !== undefined) await page.cdp.send("Page.removeScriptToEvaluateOnNewDocument", { identifier }).catch(() => {});
+    };
+    await Promise.all(done.map(([, added]) => takeOut(added)));
   }
 
-  /** Not while the page is on its way to another document: Chromium would not do it. */
-  private async unprepare(page: OpenPage, but?: string) {
-    const all = [...(this.prepared.get(page) ?? [])].filter(([host]) => host !== but);
-    for (const [host] of all) this.prepared.get(page)?.delete(host);
-    await Promise.all(all.map(([, one]) => this.takeOut(page, one)));
-  }
-
-  /** The page is there now. Without its script, as in a window just opened, that still runs, if late. */
+  /** The page is there now. In a window that has just opened, its script still has to run, if late. */
   private async arrived(page: OpenPage, url: string, frame: WebFrameMain | undefined) {
     const { host } = new URL(url);
-    void this.unprepare(page, host);
+    void this.unprepare(page, (other) => other !== host);
+    const added = this.prepared.get(page)?.get(host);
     const script = this.rules.script(url, url);
-    if (script === null || frame === undefined) return;
-    const one = this.prepared.get(page)?.get(host);
-    if (one === undefined || (await one.identifier) === undefined) runIn(frame, `() => ${script}`, null);
+    if (script !== null && frame !== undefined && (added === undefined || (await added) === undefined)) runIn(frame, `() => ${script}`, null);
   }
 
   private collapse(frame: WebFrameMain, url: string) {
@@ -194,6 +197,10 @@ export class Ads {
     // The scripts for new documents went with the line.
     page.life.to(page.contents.debugger).on("detach", () => void this.prepared.delete(page));
     page.life.then(() => this.life.isOver || this.prepared.delete(page));
+    // A site with a worker of its own answers without a request that `judge` would see.
+    page.life.to(page.contents).on("did-start-navigation", ({ isMainFrame, isSameDocument, url }) => {
+      if (isMainFrame && !isSameDocument && isWeb(url) && this.isReady) this.prepare(page, url);
+    });
     page.life.to(page.contents).on("did-frame-navigate", (_event, url, _code, _status, isMainFrame, process, routing) => {
       if (!isWeb(url)) return;
       void this.ready.then(() => {
@@ -224,7 +231,10 @@ export class Ads {
     browser_blocks_ads: ({ site }: { site: string }) => this.rules.isOn(site),
     browser_set_blocks_ads: async ({ site, on }: { site: string; on: boolean }) => {
       this.rules.set(site, on);
-      if (!on) await Promise.all([...this.prepared.keys()].map((page) => this.unprepare(page)));
+      if (on) return;
+      const isOff = (host: string) => this.rules.isOn(`https://${host}/`) === false;
+      const all = Promise.all([...this.prepared.keys()].map((page) => this.unprepare(page, isOff)));
+      await Promise.race([all, sleep(GIVEN_BACK_WITHIN)]);
     },
   };
 }

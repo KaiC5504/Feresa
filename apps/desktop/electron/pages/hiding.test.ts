@@ -12,7 +12,6 @@ const isHidden = (id: string) => document.getElementById(id)!.style.getPropertyV
 
 afterEach(() => {
   document.body.innerHTML = "";
-  vi.useRealTimers();
 });
 
 test("the box around a word is hidden and the one beside it stays", () => {
@@ -61,6 +60,19 @@ test("what comes later is hidden, and an element used again for news shows as be
   await vi.waitFor(() => expect(isHidden("one")).toBe(true));
   document.getElementById("one")!.textContent = "News";
   await vi.waitFor(() => expect(document.getElementById("one")!.style.display).toBe("flex"));
+});
+
+test("a step after a space is for what is inside", () => {
+  page(`<main id=m><p id=a>Sponsored</p><p id=b>News</p></main>`, { selector: [css("main "), step("has-text", "Sponsored")] });
+  expect([isHidden("m"), isHidden("a"), isHidden("b")]).toEqual([false, true, false]);
+});
+
+// The rules of the tests before this one still watch the document, so its names are its own.
+test("what is hidden by how it looks stays hidden", async () => {
+  page(`<p id=looks>Ad</p><ul></ul>`, { selector: [css("p"), step("matches-css", "display: block")] }, { selector: [css("li"), step("has-text", "x")] });
+  document.querySelector("ul")!.innerHTML = "<li id=one>x</li>";
+  await vi.waitFor(() => expect(isHidden("one")).toBe(true));
+  expect(isHidden("looks")).toBe(true);
 });
 
 test("a rule that cannot be read leaves the others alone", () => {

@@ -343,7 +343,7 @@ impl Ads {
 
     /// Runs in the document before its own scripts, to keep it from finding out that ads are blocked.
     pub fn script(&self, address: &str, page: &str) -> Option<String> {
-        if self.is_on(page) != Some(true) || is_youtube(address) {
+        if self.is_on(page) != Some(true) || is_youtube(address) || is_youtube(page) {
             return None;
         }
         let own = self.rules()?.engine.url_cosmetic_resources(address);
@@ -356,7 +356,7 @@ impl Ads {
 
     /// What the page's own side hides, as it takes more than CSS.
     pub fn special(&self, address: &str, page: &str) -> Vec<ProceduralOrActionFilter> {
-        if self.is_on(page) != Some(true) {
+        if self.is_on(page) != Some(true) || is_youtube(address) || is_youtube(page) {
             return Vec::new();
         }
         let Some(rules) = self.rules() else {
@@ -503,6 +503,7 @@ mod tests {
             assert_eq!(ads.script(page, page), None, "{page}");
         }
         assert_eq!(ads.script(youtube, NEWS), None);
+        assert_eq!(ads.script(NEWS, youtube), None);
         ads.set(NEWS, false).unwrap();
         assert_eq!(ads.script(NEWS, NEWS), None);
     }
@@ -528,10 +529,23 @@ mod tests {
                 ] },
             ])
         );
-        assert!(
-            ads.special("http://localhost/", "http://localhost/")
-                .is_empty()
-        );
+        let youtube = "https://www.youtube.com/";
+        for page in ["http://localhost/", youtube] {
+            assert!(ads.special(NEWS, page).is_empty(), "{page}");
+        }
+    }
+
+    #[test]
+    fn no_script_for_trusted_lists_is_shipped() {
+        let scripts: Vec<Resource> = serde_json::from_str(&unpacked(SCRIPTS)).unwrap();
+        assert!(scripts.len() > 100);
+        for Resource { name, aliases, .. } in scripts {
+            let is_trusted = |name: &String| name.starts_with("trusted-");
+            assert!(
+                !is_trusted(&name) && !aliases.iter().any(is_trusted),
+                "{name}"
+            );
+        }
     }
 
     #[test]

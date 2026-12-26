@@ -18,7 +18,8 @@ export function hideSpecial(rules: Special[]) {
   const step = (type: string, arg: string): Step => {
     switch (type) {
       case "css-selector": {
-        const selector = arg.trim();
+        // What comes before a step such as `main :has-text(x)` ends in the space, and means anything in there.
+        const selector = (/[\s>+~]$/.test(arg) ? `${arg}*` : arg).trim();
         return (from) =>
           from.flatMap((one) => {
             if (one instanceof Document) return [...one.querySelectorAll(selector)];
@@ -80,7 +81,8 @@ export function hideSpecial(rules: Special[]) {
     try {
       const steps = selector.map(({ type, arg }) => step(type, arg));
       if (!FROM_THE_PAGE.has(selector[0]!.type)) steps.unshift(step("css-selector", "*"));
-      return { steps, action };
+      // Hidden it measures otherwise, and would show again.
+      return { steps, action, stays: selector.some(({ type }) => type.startsWith("matches-css")) };
     } catch {
       return [];
     }
@@ -88,9 +90,10 @@ export function hideSpecial(rules: Special[]) {
 
   /** What was hidden, with the style it had: a page may use an element again for something else. */
   const hidden = new Map<HTMLElement, [value: string, priority: string]>();
+  const stay = new Set<HTMLElement>();
   const look = () => {
     const hide = new Set<HTMLElement>();
-    known = known.filter(({ steps, action }) => {
+    known = known.filter(({ steps, action, stays }) => {
       let found: Node[] = [document];
       try {
         for (const step of steps) found = found.length === 0 ? found : [...new Set(step(found))];
@@ -99,7 +102,7 @@ export function hideSpecial(rules: Special[]) {
       }
       for (const one of found) {
         if (!(one instanceof HTMLElement || one instanceof SVGElement) || one === document.documentElement) continue;
-        if (action === undefined) hide.add(one as HTMLElement);
+        if (action === undefined) (stays ? stay : hide).add(one as HTMLElement);
         else if (action.type === "remove") one.remove();
         else if (action.type === "remove-attr") for (const name of [...one.getAttributeNames()].filter(whole(action.arg ?? ""))) one.removeAttribute(name);
         else if (action.type === "remove-class") for (const name of [...one.classList].filter(whole(action.arg ?? ""))) one.classList.remove(name);
@@ -111,13 +114,13 @@ export function hideSpecial(rules: Special[]) {
       }
       return true;
     });
-    for (const one of hide) {
+    for (const one of [...hide, ...stay]) {
       if (one.style.getPropertyValue("display") === "none" && one.style.getPropertyPriority("display") === "important") continue;
       hidden.set(one, [one.style.getPropertyValue("display"), one.style.getPropertyPriority("display")]);
       one.style.setProperty("display", "none", "important");
     }
     for (const [one, [value, priority]] of hidden) {
-      if (hide.has(one)) continue;
+      if (hide.has(one) || stay.has(one)) continue;
       hidden.delete(one);
       one.style.setProperty("display", value, priority);
     }

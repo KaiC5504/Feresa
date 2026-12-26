@@ -1,7 +1,7 @@
 // Packs uBlock Origin's own small scripts, which its lists only name, from one fixed release: node tools/ad-scripts.mjs
 //
-// Read what changed in `src/js/resources` of uBlock before raising the release. The ones it marks `requiresTrust` stay
-// out: with them a list could bring code of its own into a page.
+// Read what changed in `src/js/resources` of uBlock before raising the release. The ones for trusted
+// lists stay out: with them a list could bring code of its own into a page. uBlock marks them, or only names them so.
 
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -30,16 +30,17 @@ try {
   const { builtinScriptlets } = await import(pathToFileURL(join(folder, "from", "src", "js", "resources", "scriptlets.js")).href);
 
   const byName = new Map(builtinScriptlets.map((one) => [one.name, one]));
+  const isTrusted = ({ name, aliases = [], requiresTrust }) => requiresTrust || [name, ...aliases].some((one) => one.startsWith("trusted-"));
   const wanted = new Set();
   const want = (name) => {
     const one = byName.get(name);
     if (one === undefined) throw new Error(`${name} is not there`);
-    if (one.requiresTrust) throw new Error(`${name} is only for trusted lists`);
+    if (isTrusted(one)) throw new Error(`${name} is only for trusted lists`);
     if (wanted.has(one)) return;
     wanted.add(one);
     for (const other of one.dependencies ?? []) want(other);
   };
-  for (const { name, requiresTrust } of builtinScriptlets) if (name.endsWith(".js") && !requiresTrust) want(name);
+  for (const one of builtinScriptlets) if (one.name.endsWith(".js") && !isTrusted(one)) want(one.name);
 
   // The shape the engine reads.
   const all = [...wanted].map(({ name, aliases = [], dependencies = [], fn }) => ({
