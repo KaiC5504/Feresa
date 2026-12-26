@@ -16,6 +16,20 @@ pub struct ChatPage {
     /// Absent from an older PC, and from a page of earlier rows.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub about: Option<About>,
+    /// What the owner had read before the chat was opened with this page; absent from an older PC.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub read: Option<ReadMark>,
+}
+
+/// How far the owner has read what the agent said.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct ReadMark {
+    /// Everything said up to then is read.
+    pub to_ms: i64,
+    /// Rows read too, though something before them is not.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub after: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -46,12 +60,18 @@ pub enum RowBody {
         /// Not yet taken by the agent.
         #[serde(default)]
         queued: bool,
+        /// Missing until a turn has started on it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        worked: Option<Worked>,
     },
     Reply {
         /// Markdown.
         text: String,
         #[serde(default)]
         streaming: bool,
+        /// The turn it was said in; the last reply of one is an answer.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        turn: Option<String>,
     },
     /// A run of steps, folded to its row's title.
     Steps {
@@ -64,6 +84,11 @@ pub enum RowBody {
         text: String,
         #[serde(default)]
         error: bool,
+        #[serde(default)]
+        kind: NoticeKind,
+        /// What a finished compaction did, when known.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        compacted: Option<Compacted>,
     },
     /// Something Claude put to the owner that is decided on the PC, and only read here.
     Card {
@@ -72,6 +97,52 @@ pub enum RowBody {
     /// Drawn as its row's title.
     #[serde(other)]
     Unknown,
+}
+
+/// How long the agent worked on a message, over all the turns up to the next one.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct Worked {
+    /// In the turns that have ended.
+    pub ms: u64,
+    /// When the turn under way started.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since_ms: Option<i64>,
+    /// How the last turn ended.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outcome: Option<Outcome>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+#[serde(rename_all = "snake_case")]
+pub enum Outcome {
+    Stopped,
+    Failed,
+    #[serde(other)]
+    Completed,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+#[serde(rename_all = "snake_case")]
+pub enum NoticeKind {
+    Compaction,
+    /// Feresa's own word to the owner.
+    Info,
+    #[default]
+    #[serde(other)]
+    Other,
+}
+
+/// Tokens in the context before and after a compaction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct Compacted {
+    pub before: u64,
+    pub after: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ms: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -114,6 +185,9 @@ pub struct Step {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
     pub state: StepState,
+    /// Nothing but a thought.
+    #[serde(default)]
+    pub thought: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -122,6 +196,10 @@ pub struct Step {
 pub enum StepState {
     Running,
     Failed,
+    /// Feresa kept it from running, which is no failure.
+    Held,
+    /// An agent that works on in the background, after the turn too.
+    Background,
     #[serde(other)]
     Done,
 }

@@ -2,6 +2,7 @@
 //! the answers that have not reached it yet. It also builds and tests on Windows.
 
 mod chat;
+mod compacting;
 mod demo;
 mod drive;
 mod files;
@@ -11,6 +12,8 @@ mod log;
 mod messages;
 mod saved;
 mod state;
+mod turn_back;
+mod turns;
 mod view;
 
 use std::future::Future;
@@ -39,7 +42,9 @@ use link::What;
 use messages::{NEW_SESSION, SavedMessage};
 use state::{Clock, Need, Shared};
 
+pub use compacting::*;
 pub use demo::{Demo, demo};
+pub use turns::*;
 pub use view::*;
 
 uniffi::setup_scaffolding!();

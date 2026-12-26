@@ -1,6 +1,8 @@
 //! One chat's page as the phone holds it, and what the PC's events do to it.
 
-use feresa_phone_protocol::{AskState, ChatPage, Row, RowBody};
+use std::collections::HashSet;
+
+use feresa_phone_protocol::{AskState, ChatPage, ReadMark, Row, RowBody, Worked};
 use tokio::sync::oneshot;
 
 use crate::{PhoneError, state::Due};
@@ -22,6 +24,11 @@ pub struct Chat {
     live: bool,
     /// How many items the page was asked for with, earlier ones included.
     items: u32,
+    /// The owner came to the chat since the last page: what they had read is asked of the PC,
+    /// which counts what it sends as read from then on.
+    came: bool,
+    /// The owner is at the chat's end.
+    pub follows: bool,
 }
 
 impl Chat {
@@ -33,7 +40,14 @@ impl Chat {
             waiters: Vec::new(),
             live: false,
             items: ITEMS,
+            came: true,
+            follows: true,
         }
+    }
+
+    /// The owner left the chat, so what they come back to is new by what is read then.
+    pub fn leave(&mut self) {
+        self.came = true;
     }
 
     pub fn close(&mut self) {
@@ -41,7 +55,9 @@ impl Chat {
         self.live = false;
         self.items = ITEMS;
         self.due = Due::Done;
+        self.follows = true;
         self.waiters.clear();
+        self.leave();
     }
 
     /// How many items to ask for, so that rows already read stay on the page.
@@ -56,7 +72,11 @@ impl Chat {
     }
 
     /// The PC's last rows. Earlier ones held here go: the PC would not tell of their changes.
-    pub fn take_page(&mut self, page: ChatPage) {
+    pub fn take_page(&mut self, mut page: ChatPage) {
+        let read = self.page.as_mut().and_then(|page| page.read.take());
+        if !std::mem::take(&mut self.came) && read.is_some() {
+            page.read = read;
+        }
         self.live = self.open;
         self.page = Some(page);
     }
@@ -77,8 +97,9 @@ impl Chat {
     }
 
     /// `false` when the page has no row `after`: it is out of step and must be asked for again.
+    /// With `watched`, the owner sees what comes in.
     #[must_use]
-    pub fn take_rows(&mut self, after: Option<&str>, rows: Vec<Row>) -> bool {
+    pub fn take_rows(&mut self, after: Option<&str>, rows: Vec<Row>, watched: bool) -> bool {
         let Some(page) = &mut self.page else {
             return false;
         };
@@ -89,9 +110,43 @@ impl Chat {
                 None => return false,
             },
         };
+        if let Some(read) = page.read.as_mut().filter(|_| watched) {
+            let had: HashSet<&str> = said(&page.rows[keep..]).collect();
+            let came = said(&rows).filter(|id| !had.contains(id));
+            read.after.extend(came.map(str::to_owned));
+        }
         page.rows.truncate(keep);
         page.rows.extend(rows);
         true
+    }
+
+    /// `false` when the page has no such message.
+    #[must_use]
+    pub fn set_worked(&mut self, row_id: &str, now: Worked) -> bool {
+        let rows = self.page.iter_mut().flat_map(|page| &mut page.rows);
+        match rows.rev().find(|row| row.id == row_id) {
+            Some(Row {
+                body: RowBody::You { worked, .. },
+                ..
+            }) => {
+                *worked = Some(now);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// The owner writes back, so they have read what is here.
+    pub fn read_all(&mut self) {
+        if let Some(page) = &mut self.page
+            && let Some(read) = &mut page.read
+        {
+            let last = page.rows.iter().map(|row| row.at_ms).max();
+            *read = ReadMark {
+                to_ms: read.to_ms.max(last.unwrap_or_default()),
+                after: Vec::new(),
+            };
+        }
     }
 
     /// `false` when the page has no such reply.
@@ -145,8 +200,19 @@ impl Chat {
             mark: page.mark,
             first_item: page.first_item,
             about: page.about.clone(),
+            read: None,
         })
     }
+}
+
+/// The replies that are finished.
+fn said(rows: &[Row]) -> impl Iterator<Item = &str> {
+    rows.iter().filter_map(|row| match row.body {
+        RowBody::Reply {
+            streaming: false, ..
+        } => Some(row.id.as_str()),
+        _ => None,
+    })
 }
 
 #[cfg(test)]
@@ -163,6 +229,7 @@ mod tests {
             body: RowBody::Reply {
                 text: id.into(),
                 streaming: true,
+                turn: None,
             },
         }
     }
@@ -177,6 +244,7 @@ mod tests {
             first_item,
             rows: ids.iter().map(|id| reply(id)).collect(),
             about: None,
+            read: None,
         }
     }
 
@@ -195,14 +263,86 @@ mod tests {
     #[test]
     fn rows_replace_what_follows_their_place_or_everything() {
         let mut chat = opened(0, &["a", "b", "c"]);
-        assert!(chat.take_rows(Some("a"), vec![reply("x"), reply("y")]));
+        assert!(chat.take_rows(Some("a"), vec![reply("x"), reply("y")], true));
         assert_eq!(ids(&chat), ["a", "x", "y"]);
-        assert!(chat.take_rows(Some("y"), vec![reply("z")]));
+        assert!(chat.take_rows(Some("y"), vec![reply("z")], true));
         assert_eq!(ids(&chat), ["a", "x", "y", "z"]);
-        assert!(!chat.take_rows(Some("gone"), vec![reply("n")]));
+        assert!(!chat.take_rows(Some("gone"), vec![reply("n")], true));
         assert_eq!(ids(&chat), ["a", "x", "y", "z"]);
-        assert!(chat.take_rows(None, vec![reply("only")]));
+        assert!(chat.take_rows(None, vec![reply("only")], true));
         assert_eq!(ids(&chat), ["only"]);
+    }
+
+    fn answer(id: &str, at_ms: i64) -> Row {
+        let body = RowBody::Reply {
+            text: id.into(),
+            streaming: false,
+            turn: None,
+        };
+        Row {
+            at_ms,
+            body,
+            ..reply(id)
+        }
+    }
+
+    fn read_to(to_ms: i64, rows: Vec<Row>) -> ChatPage {
+        ChatPage {
+            rows,
+            read: Some(ReadMark {
+                to_ms,
+                after: Vec::new(),
+            }),
+            ..page(0, &[])
+        }
+    }
+
+    fn new(chat: &Chat) -> Vec<&str> {
+        let page = chat.page.as_ref().unwrap();
+        let read = page.read.as_ref().unwrap();
+        let rows = page.rows.iter();
+        rows.filter(|row| row.at_ms > read.to_ms && !read.after.contains(&row.id))
+            .map(|row| row.id.as_str())
+            .collect()
+    }
+
+    #[test]
+    fn what_was_unread_as_the_owner_came_stays_new_until_they_leave_or_write_back() {
+        let mut chat = Chat::new(None);
+        chat.open = true;
+        chat.take_page(read_to(1, vec![answer("a", 1), answer("b", 2)]));
+        assert_eq!(new(&chat), ["b"]);
+
+        // The PC counts it as read by the time the link is back; an answer that came meanwhile is new too.
+        let rows = vec![answer("a", 1), answer("b", 2), answer("c", 3)];
+        chat.take_page(read_to(2, rows.clone()));
+        assert_eq!(new(&chat), ["b", "c"]);
+
+        // Seen as they come in, or not; one sent again with them stays as it was.
+        assert!(chat.take_rows(Some("b"), vec![answer("c", 3), answer("d", 4)], true));
+        assert_eq!(new(&chat), ["b", "c"]);
+        assert!(chat.take_rows(Some("d"), vec![answer("e", 5)], false));
+        assert_eq!(new(&chat), ["b", "c", "e"]);
+
+        chat.read_all();
+        assert_eq!(new(&chat), [""; 0]);
+        assert!(chat.take_rows(Some("e"), vec![answer("f", 6)], false));
+        assert_eq!(new(&chat), ["f"]);
+
+        chat.leave();
+        chat.take_page(read_to(2, rows));
+        assert_eq!(new(&chat), ["c"]);
+    }
+
+    #[test]
+    fn a_page_of_an_older_pc_has_nothing_new() {
+        let mut chat = opened(0, &["a"]);
+        assert!(chat.take_rows(Some("a"), vec![answer("b", 2)], false));
+        chat.read_all();
+        assert_eq!(chat.page.as_ref().unwrap().read, None);
+        // It was updated since.
+        chat.take_page(read_to(1, vec![answer("b", 2)]));
+        assert_eq!(new(&chat), ["b"]);
     }
 
     #[test]

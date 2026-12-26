@@ -333,6 +333,17 @@ async fn an_act_cut_off_is_not_done_again() {
 }
 
 #[tokio::test]
+async fn a_pc_that_cannot_go_back_yet_is_to_be_updated() {
+    let (dir, pc) = (tempdir().unwrap(), Pc::new().await);
+    let phone = TestPhone::connected(dir.path(), &new_key(), &pc).await;
+    let id = || "chat".to_owned();
+    let check = soon(phone.rewind_check(id(), "a".into())).await;
+    assert_eq!(check, Err(PhoneError::UpdatePc));
+    let fork = soon(phone.fork(id(), "a".into(), false)).await;
+    assert_eq!(fork, Err(PhoneError::UpdatePc));
+}
+
+#[tokio::test]
 async fn what_the_sheet_says_follows_the_pc_and_is_kept() {
     let (dir, pc, key) = (tempdir().unwrap(), Pc::new().await, new_key());
     let phone = TestPhone::connected(dir.path(), &key, &pc).await;

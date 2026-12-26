@@ -151,7 +151,7 @@ async fn opening_a_chat_marks_it_read() {
     let mut home = link.watch_home().await;
     let page = link.open(&thread.id).await;
     let said = page.rows.iter().any(
-        |row| matches!(&row.body, RowBody::Reply { text, streaming: false } if text == "All good"),
+        |row| matches!(&row.body, RowBody::Reply { text, streaming: false, .. } if text == "All good"),
     );
     assert!(said, "{:?}", page.rows);
     lab.window.event::<OnThreadChanged>(is_unread(false)).await;
@@ -423,7 +423,9 @@ async fn follow(link: &mut Link, rows: &mut Vec<Row>, until: impl Fn(&[Row]) -> 
 
 fn last_reply(rows: &[Row]) -> Option<(&str, bool)> {
     match &rows.last()?.body {
-        RowBody::Reply { text, streaming } => Some((text, *streaming)),
+        RowBody::Reply {
+            text, streaming, ..
+        } => Some((text, *streaming)),
         _ => None,
     }
 }

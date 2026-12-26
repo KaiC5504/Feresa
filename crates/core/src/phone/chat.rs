@@ -1,6 +1,8 @@
 //! A chat a phone has open: its items as they stand, and the rows the phone was last sent.
 
-use feresa_phone_protocol::{About, ChatPage, Event, MAX_FRAME, Mark, Row, RowBody};
+use feresa_phone_protocol::{
+    About, ChatPage, Event, MAX_FRAME, Mark, ReadMark, Row, RowBody, Worked,
+};
 use feresa_protocol::{
     IssueDraft, Item, Project, ProjectId, Session, Thread, ThreadEvent, ThreadEventData,
     ThreadSnapshot, ThreadState, TodoEntry,
@@ -46,6 +48,7 @@ pub(super) fn place_of(thread: &Thread, session: &Session, project: Option<&Proj
         project: project
             .map(|project| project.name.clone())
             .unwrap_or_default(),
+        is_git: project.is_some_and(|project| project.is_git),
         runs: session.place.clone(),
         drafts: Vec::new(),
         issue_titles: Vec::new(),
@@ -76,6 +79,7 @@ pub(super) fn page(
         first_item,
         rows,
         about: None,
+        read: None,
     };
     (page, items)
 }
@@ -103,6 +107,10 @@ impl Chat {
             ..
         } = snapshot;
         let (mut page, items) = page(&thread, &place, first_index, items);
+        page.read = thread.read.as_ref().map(|read| ReadMark {
+            to_ms: read.to_ms,
+            after: read.after.iter().map(|id| id.0.clone()).collect(),
+        });
         let mut chat = Chat {
             state: ThreadState {
                 seq,
@@ -231,6 +239,15 @@ fn difference(thread_id: &str, above: Option<&str>, sent: &[Row], now: &[Row]) -
     let mut events = Vec::new();
     let mut same = 0;
     for (was, is) in sent.iter().zip(now) {
+        if let Some(worked) = more_time(was, is) {
+            events.push(Event::Worked {
+                thread_id: thread_id.to_owned(),
+                row_id: is.id.clone(),
+                worked,
+            });
+            same += 1;
+            continue;
+        }
         match more_text(was, is) {
             Some("") => {}
             Some(text) => events.push(Event::Append {
@@ -257,6 +274,26 @@ fn difference(thread_id: &str, above: Option<&str>, sent: &[Row], now: &[Row]) -
     events
 }
 
+/// How long a message has been worked on, when that is all that changed: a turn that starts or
+/// ends would otherwise send every row below it again.
+fn more_time(was: &Row, is: &Row) -> Option<Worked> {
+    let RowBody::You {
+        worked: Some(worked),
+        ..
+    } = &is.body
+    else {
+        return None;
+    };
+    let mut same = was.clone();
+    match &mut same.body {
+        RowBody::You { worked: before, .. } if *before != Some(*worked) => {
+            *before = Some(*worked);
+        }
+        _ => return None,
+    }
+    (same == *is).then_some(*worked)
+}
+
 /// The text a reply gained when that is all that changed. Its title is its first line, which
 /// the phone never shows, so a title that grew along with the text counts for nothing.
 fn more_text<'a>(was: &Row, is: &'a Row) -> Option<&'a str> {
@@ -264,13 +301,18 @@ fn more_text<'a>(was: &Row, is: &'a Row) -> Option<&'a str> {
         RowBody::Reply {
             text: before,
             streaming: streamed,
+            turn: said_in,
         },
-        RowBody::Reply { text, streaming },
+        RowBody::Reply {
+            text,
+            streaming,
+            turn,
+        },
     ) = (&was.body, &is.body)
     else {
         return None;
     };
-    if was.id != is.id || was.at_ms != is.at_ms || streamed != streaming {
+    if was.id != is.id || was.at_ms != is.at_ms || streamed != streaming || said_in != turn {
         return None;
     }
     text.strip_prefix(before.as_str())
@@ -288,8 +330,45 @@ mod tests {
             body: RowBody::Reply {
                 text: text.into(),
                 streaming,
+                turn: None,
             },
         }
+    }
+
+    fn message(id: &str, text: &str, worked: Option<Worked>) -> Row {
+        Row {
+            id: id.into(),
+            at_ms: 1,
+            title: text.into(),
+            body: RowBody::You {
+                text: text.into(),
+                pictures: 0,
+                picture_ids: Vec::new(),
+                files: Vec::new(),
+                queued: false,
+                worked,
+            },
+        }
+    }
+
+    #[test]
+    fn the_time_of_a_turn_is_told_without_the_rows_below() {
+        let worked = Worked {
+            ms: 9,
+            ..Worked::default()
+        };
+        let sent = [message("m", "Go", None), reply("a", "Hi", false)];
+        let now = [message("m", "Go", Some(worked)), reply("a", "Hi", false)];
+        let told = Event::Worked {
+            thread_id: "t".into(),
+            row_id: "m".into(),
+            worked,
+        };
+        assert_eq!(difference("t", None, &sent, &now), [told]);
+        assert_eq!(difference("t", None, &now, &now), []);
+        // With anything else changed the row itself is sent.
+        let other = [message("m", "Went", Some(worked)), reply("a", "Hi", false)];
+        assert_eq!(difference("t", None, &sent, &other), [rows(None, &other)]);
     }
 
     fn rows(after: Option<&str>, rows: &[Row]) -> Event {

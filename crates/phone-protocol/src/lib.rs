@@ -11,6 +11,7 @@ mod home;
 mod log;
 mod pair;
 mod push;
+mod rewind;
 mod start;
 
 pub use about::*;
@@ -22,6 +23,7 @@ pub use home::*;
 pub use log::*;
 pub use pair::*;
 pub use push::*;
+pub use rewind::*;
 pub use start::*;
 
 #[cfg(feature = "uniffi")]

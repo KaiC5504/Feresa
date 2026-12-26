@@ -611,6 +611,7 @@ impl State {
         let mut left = Vec::new();
         for (thread_id, chat) in self.chats.iter_mut().filter(|(_, chat)| chat.open) {
             chat.due = Due::Now;
+            chat.leave();
             left.push(thread_id.clone());
         }
         for thread_id in left {
@@ -631,6 +632,18 @@ impl State {
             thread_id: thread_id.to_owned(),
         };
         self.ask(request, What::Nothing);
+    }
+
+    pub fn follow(&mut self, thread_id: &str, at_end: bool) {
+        if let Some(chat) = self.chats.get_mut(thread_id) {
+            chat.follows = at_end;
+        }
+    }
+
+    pub fn wrote_back(&mut self, thread_id: &str) {
+        if let Some(chat) = self.chats.get_mut(thread_id) {
+            chat.read_all();
+        }
     }
 
     /// Asks for earlier rows; `None` when there are none.
@@ -705,7 +718,11 @@ impl State {
                 after,
                 rows,
             } => {
-                self.change_chat(&thread_id, |chat| chat.take_rows(after.as_deref(), rows));
+                let front = self.front;
+                self.change_chat(&thread_id, |chat| {
+                    let watched = front && chat.follows;
+                    chat.take_rows(after.as_deref(), rows, watched)
+                });
                 self.drop_shown_messages(&thread_id);
                 self.drop_settled_answers();
             }
@@ -714,6 +731,11 @@ impl State {
                 row_id,
                 text,
             } => self.change_chat(&thread_id, |chat| chat.append(&row_id, &text)),
+            Event::Worked {
+                thread_id,
+                row_id,
+                worked,
+            } => self.change_chat(&thread_id, |chat| chat.set_worked(&row_id, worked)),
             Event::ChatMark {
                 thread_id,
                 title,

@@ -333,6 +333,7 @@ impl Model {
                     thread_id: thread.id.0.clone(),
                     session_title: session.title.clone(),
                     project: project.clone(),
+                    is_git: false,
                     runs: session.place.clone(),
                     drafts: Vec::new(),
                     issue_titles: Vec::new(),

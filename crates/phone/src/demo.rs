@@ -3,10 +3,12 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use feresa_phone_protocol::{
-    About, Ask, AskKind, AskState, ChangedFile, ChatLink, ChatPage, Choice, ContextUse, Diff,
-    DiffLine, FileChange, Group, HomeSession, Hunk, Limit, LineKind, Mark, ModelChoice, OpenIssue,
-    PcCard, PcCardKind, PcFolders, PcPlace, PlanState, PlanStep, Prompt, PromptOption, PullMark,
-    PullState, Row, RowBody, RunningTask, StartOptions, StartProject, Step, StepState, TaskKind,
+    About, Ask, AskKind, AskState, ChangedFile, ChatLink, ChatPage, Choice, Compacted, Compacting,
+    ContextUse, Diff, DiffLine, FileChange, Group, HomeSession, Hunk, Limit, LineKind, Mark,
+    ModelChoice, NoticeKind, OpenIssue, Outcome, PcCard, PcCardKind, PcFolders, PcPlace, PlanState,
+    PlanStep, Prompt, PromptOption, PullMark, PullState, ReadMark, RewindCheck, RewindFile,
+    Rewound, Row, RowBody, RunningTask, StartOptions, StartProject, Step, StepState, TaskKind,
+    Worked,
     card::{self, Card},
 };
 
@@ -28,24 +30,26 @@ pub struct Demo {
     pub issues: Vec<OpenIssue>,
     pub transfers: Vec<Transfer>,
     pub folders: PcFolders,
+    pub rewind: RewindCheck,
 }
 
-/// `needs_you`, `working`, `quiet`, `away`, `chat`, `question`, `plan`, `unsent` or `cards`; anything else is
-/// as `needs_you`.
+/// `needs_you`, `working`, `quiet`, `away`, `chat`, `question`, `plan`, `unsent`, `cards`, `turns`, `thinking`,
+/// `compacting` or `rewound`; anything else is as `needs_you`.
 #[uniffi::export]
 pub fn demo(scene: String) -> Demo {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |since| since.as_millis() as i64);
     let waiting = match scene.as_str() {
-        "working" | "quiet" | "unsent" | "cards" => None,
+        "working" | "quiet" | "unsent" | "cards" | "turns" | "thinking" | "compacting"
+        | "rewound" => None,
         "question" => Some(question(now)),
         "plan" => Some(plan(now)),
         _ => Some(permission(now)),
     };
     let mut sessions = match scene.as_str() {
-        "quiet" | "cards" => at_rest(now),
-        "working" | "unsent" => [at_work(now), at_rest(now)].concat(),
+        "quiet" | "cards" | "turns" | "rewound" => at_rest(now),
+        "working" | "unsent" | "thinking" | "compacting" => [at_work(now), at_rest(now)].concat(),
         _ => [also_waiting(now), at_work(now), at_rest(now)].concat(),
     };
     if let Some(ask) = &waiting {
@@ -67,6 +71,9 @@ pub fn demo(scene: String) -> Demo {
     let chat = match (&waiting, scene.as_str()) {
         (None, "quiet") => page(Mark::Finished, finished(now)),
         (None, "cards") => page(Mark::Finished, cards(now)),
+        (None, "turns") => page(Mark::Finished, turns(now)),
+        (None, "rewound") => page(Mark::Idle, turns(now)[..5].to_vec()),
+        (None, "thinking" | "compacting") => page(Mark::Running, thinking(now)),
         (None, _) => page(Mark::Running, running(now)),
         (Some(ask), _) => {
             let mut rows = before_the_ask(now);
@@ -88,7 +95,30 @@ pub fn demo(scene: String) -> Demo {
         _ => Vec::new(),
     };
     let mut chat = chat;
-    chat.about = Some(about(now, chat.mark));
+    let mut about = about(now, chat.mark);
+    match scene.as_str() {
+        "compacting" => {
+            about.compacting = Some(Compacting {
+                started_ms: now - 6_000,
+                from_tokens: Some(522_000),
+                last: None,
+            });
+        }
+        "rewound" => {
+            about.rewound = Some(Rewound {
+                messages: 1,
+                files: 3,
+            });
+        }
+        "turns" => {
+            chat.read = Some(ReadMark {
+                to_ms: now - 8 * MINUTE,
+                after: Vec::new(),
+            });
+        }
+        _ => {}
+    }
+    chat.about = Some(about);
     Demo {
         files: files(),
         diff: diff(),
@@ -96,6 +126,7 @@ pub fn demo(scene: String) -> Demo {
         issues: issues(),
         transfers: transfers(now),
         folders: folders(),
+        rewind: rewind(),
         waiting: if scene == "unsent" {
             unsent(now)
         } else {
@@ -489,6 +520,7 @@ fn page(mark: Mark, rows: Vec<Row>) -> ChatPage {
         first_item: 0,
         rows,
         about: None,
+        read: None,
     }
 }
 
@@ -580,6 +612,28 @@ fn about(now: i64, mark: Mark) -> About {
                 mark: Mark::Idle,
             },
         ],
+        can_rewind: !at_work,
+        can_fork: true,
+        can_fork_session: true,
+        rewound: None,
+        compacting: None,
+    }
+}
+
+fn rewind() -> RewindCheck {
+    let file = |path: &str, removed, own| RewindFile {
+        path: path.into(),
+        removed,
+        own,
+    };
+    RewindCheck {
+        messages: 2,
+        files: vec![
+            file("uploads/queue.rs", false, false),
+            file("uploads/store.rs", false, true),
+            file("uploads/tests/retry.rs", true, false),
+        ],
+        stay: None,
     }
 }
 
@@ -731,10 +785,38 @@ fn steps(id: &str, at_ms: i64, steps: &[(&str, Option<&str>, StepState)]) -> Row
                 title: (*title).into(),
                 detail: detail.map(Into::into),
                 state: *state,
+                thought: false,
             })
             .collect(),
     };
-    row(id, at_ms, &format!("{} steps", steps.len()), body)
+    row(id, at_ms, &format!("Ran {} commands", steps.len()), body)
+}
+
+fn you(id: &str, at_ms: i64, text: &str, worked: Worked) -> Row {
+    let body = RowBody::You {
+        text: text.into(),
+        pictures: 0,
+        picture_ids: Vec::new(),
+        files: Vec::new(),
+        queued: false,
+        worked: Some(worked),
+    };
+    row(id, at_ms, text, body)
+}
+
+fn took(ms: u64, outcome: Outcome) -> Worked {
+    Worked {
+        ms,
+        since_ms: None,
+        outcome: Some(outcome),
+    }
+}
+
+fn under_way(since_ms: i64) -> Worked {
+    Worked {
+        since_ms: Some(since_ms),
+        ..Worked::default()
+    }
 }
 
 fn reply(id: &str, at_ms: i64, text: &str, streaming: bool) -> Row {
@@ -742,8 +824,94 @@ fn reply(id: &str, at_ms: i64, text: &str, streaming: bool) -> Row {
     let body = RowBody::Reply {
         text: text.into(),
         streaming,
+        turn: Some(id.into()),
     };
     row(id, at_ms, title, body)
+}
+
+/// A turn that was stopped, one with a second answer that is new, and one with a compaction.
+fn turns(now: i64) -> Vec<Row> {
+    let compacted = Compacted {
+        before: 522_400,
+        after: 35_100,
+        ms: Some(14_200),
+    };
+    vec![
+        you(
+            "stopped",
+            now - 40 * MINUTE,
+            "Try it with a bigger queue",
+            took(41_000, Outcome::Stopped),
+        ),
+        steps(
+            "tried",
+            now - 39 * MINUTE,
+            &[("Ran the tests", Some("cargo test"), StepState::Done)],
+        ),
+        you(
+            "slow",
+            now - 20 * MINUTE,
+            "Why is the first start so slow?",
+            took(224_000, Outcome::Completed),
+        ),
+        steps(
+            "measured",
+            now - 19 * MINUTE,
+            &[
+                ("Read start.rs", Some("src/start.rs"), StepState::Done),
+                ("Build", Some("cargo build --release"), StepState::Held),
+                ("Review the start", None, StepState::Background),
+            ],
+        ),
+        reply(
+            "faster",
+            now - 16 * MINUTE,
+            "The backup ran on every start and took 2.1 s. It now runs once the window is up, so \
+             the app opens in **0.4 s**. Try it:\n\n\
+             ```powershell\ngit switch main\nnpm run build -- --mode release\n```",
+            false,
+        ),
+        row(
+            "compacted",
+            now - 10 * MINUTE,
+            "Compacted",
+            RowBody::Notice {
+                text: "Compacted the conversation".into(),
+                error: false,
+                kind: NoticeKind::Compaction,
+                compacted: Some(compacted),
+            },
+        ),
+        reply(
+            "pushed",
+            now - 7 * MINUTE,
+            "All 212 tests pass, and the change is on GitHub.",
+            false,
+        ),
+    ]
+}
+
+/// Nothing moves on the page while the agent thinks.
+fn thinking(now: i64) -> Vec<Row> {
+    vec![
+        you(
+            "same",
+            now - 12_000,
+            "Now do the same for the laptop.",
+            under_way(now - 12_000),
+        ),
+        reply(
+            "first",
+            now - 9_000,
+            "I'll measure its start first, then move the backup there too.",
+            false,
+        ),
+        steps(
+            "laptop",
+            now - 6_000,
+            &[("Read start.rs", Some("src/start.rs"), StepState::Done)],
+        ),
+    ]
 }
 
 fn before_the_ask(now: i64) -> Vec<Row> {
@@ -759,6 +927,7 @@ fn before_the_ask(now: i64) -> Vec<Row> {
                 picture_ids: vec!["demo-picture".into()],
                 files: vec!["uploads/queue.rs".into()],
                 queued: false,
+                worked: Some(under_way(now - 6 * MINUTE)),
             },
         ),
         reply(
@@ -815,6 +984,9 @@ fn running(now: i64) -> Vec<Row> {
 
 fn finished(now: i64) -> Vec<Row> {
     let mut rows = before_the_ask(now);
+    if let RowBody::You { worked, .. } = &mut rows[0].body {
+        *worked = Some(took(300_000, Outcome::Completed));
+    }
     let mut asked = question(now);
     asked.state = AskState::Allowed;
     if let AskKind::Question { answers, .. } = &mut asked.kind {
@@ -831,6 +1003,8 @@ fn finished(now: i64) -> Vec<Row> {
         RowBody::Notice {
             text: "Switched to a smaller model for this turn".into(),
             error: false,
+            kind: NoticeKind::Info,
+            compacted: None,
         },
     ));
     rows.push(reply(

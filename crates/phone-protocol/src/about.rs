@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::Mark;
+use crate::{Compacted, Mark};
 
 /// What a chat's sheet says of it: everything but its rows and its changed files.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -29,6 +29,37 @@ pub struct About {
     pub limits: Vec<Limit>,
     /// The session's chats, this one included, oldest first.
     pub chats: Vec<ChatLink>,
+    /// The chat can go back to one of the owner's messages now.
+    pub can_rewind: bool,
+    /// Another chat can go on from one of the replies.
+    pub can_fork: bool,
+    /// Such a chat can also have a session with a worktree of its own.
+    pub can_fork_session: bool,
+    /// The chat was taken back, which can be undone until the next message is sent.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rewound: Option<Rewound>,
+    /// Present while the agent compacts the conversation.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub compacting: Option<Compacting>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct Rewound {
+    pub messages: u32,
+    pub files: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct Compacting {
+    pub started_ms: i64,
+    /// Tokens in the context when it started, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_tokens: Option<u64>,
+    /// The last one on that PC, which the estimate is scaled by.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last: Option<Compacted>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

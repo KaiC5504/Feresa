@@ -231,7 +231,7 @@ pub(super) fn act(
     })
 }
 
-fn pass<M: Method<Result = Empty> + 'static>(
+pub(super) fn pass<M: Method<Result = Empty> + 'static>(
     core: &Arc<Core>,
     conn: &Conn,
     params: M::Params,
@@ -240,7 +240,7 @@ fn pass<M: Method<Result = Empty> + 'static>(
     replied(async move { done.await.map(|Empty {}| Reply::Done {}) })
 }
 
-fn replied(
+pub(super) fn replied(
     work: impl Future<Output = Result<Reply, RpcError>> + Send + 'static,
 ) -> BoxFuture<'static, Reply> {
     work.map(|result| result.unwrap_or_else(refused)).boxed()
