@@ -5,6 +5,7 @@ import SwiftUI
 /// `-Screen <name>` opens a debug build on made-up data, for the simulator's pictures.
 enum DemoScreen: String {
     case home, working, quiet, away, chat, question, plan, settings, pair, joined, card, unsent, sheet, diff, cards, chats, new, issues
+    case turns, thinking, compacting, rewound, rewind
     case files, nofiles, filesaway, landed, folders, share, sharecopying, shareunpaired
 
     static var asked: DemoScreen? { UserDefaults.standard.string(forKey: "Screen").flatMap(DemoScreen.init) }
@@ -13,6 +14,8 @@ enum DemoScreen: String {
         let scene = switch self {
         case .filesaway: "away"
         case .working, .quiet, .away, .chat, .question, .plan, .unsent, .cards: rawValue
+        case .turns, .thinking, .compacting, .rewound: rawValue
+        case .rewind: "turns"
         case .sheet, .diff, .new, .issues, .files, .nofiles, .folders, .landed: "working"
         case .home, .settings, .pair, .joined, .card, .chats, .share, .sharecopying, .shareunpaired: "needs_you"
         }
@@ -26,7 +29,8 @@ enum DemoScreen: String {
         model.show(demo, card: self == .card)
         let thread = demo.chat.threadId
         switch self {
-        case .chat, .unsent, .cards, .sheet, .diff: model.path = [.chat(thread: thread)]
+        case .chat, .unsent, .cards, .sheet, .diff, .turns, .thinking, .compacting, .rewound, .rewind:
+            model.path = [.chat(thread: thread)]
         case .question, .plan:
             let item = demo.chat.rows.compactMap { row in
                 if case .ask(let ask) = row.body { ask.itemId } else { nil }

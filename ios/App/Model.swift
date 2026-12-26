@@ -54,6 +54,7 @@ enum Page: Hashable {
     var waiting: [String: [WaitingMessage]] = [:]
     /// Why the last thing asked of a chat did not work.
     var chatTrouble: [String: String] = [:]
+    @ObservationIgnored var rewinds: [String: PutBack] = [:]
     /// The picture that is open large.
     var shownPicture: PictureLink?
     @ObservationIgnored let pictures = NSCache<NSString, UIImage>()
@@ -233,7 +234,7 @@ enum Page: Hashable {
                 let last = now.rows.suffix(1)
                 chats[thread] = ChatPage(
                     threadId: more.threadId, sessionId: more.sessionId, title: more.title, project: more.project,
-                    mark: more.mark, firstItem: more.firstItem, rows: more.rows.dropLast() + last, about: nil)
+                    mark: more.mark, firstItem: more.firstItem, rows: more.rows.dropLast() + last, about: nil, read: nil)
             }
             return
         }
@@ -377,6 +378,7 @@ enum Page: Hashable {
     fileprivate func chatChanged(_ page: ChatPage) {
         guard shows(page.threadId) else { return }
         chats[page.threadId] = page
+        settleRewind(page)
         readWaiting(page.threadId)
     }
 

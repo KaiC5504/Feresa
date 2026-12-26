@@ -1,8 +1,10 @@
 import SwiftUI
 
 /// Claude's formatted text. Foundation reads the Markdown; this lays out its blocks.
-struct MarkdownText: View {
+struct MarkdownText<More: View>: View {
     let text: String
+    /// What a press and hold offers below Copy.
+    @ViewBuilder var more: More
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -13,15 +15,19 @@ struct MarkdownText: View {
         .type(16)
         .frame(maxWidth: .infinity, alignment: .leading)
         .tint(Color.frost)
-        .copies(text)
+        .copies(text) { more }
     }
+}
+
+extension MarkdownText<EmptyView> {
+    init(text: String) { self.init(text: text) { EmptyView() } }
 }
 
 struct MarkdownBlock: Equatable {
     enum Kind: Equatable {
         case paragraph
         case heading(Int)
-        case code
+        case code(language: String?)
         case rule
         case item(marker: String?)
         case table(rows: [[AttributedString]])
@@ -64,7 +70,7 @@ struct MarkdownBlock: Equatable {
             for part in intent.components {
                 switch part.kind {
                 case .header(let level): block.kind = .heading(level)
-                case .codeBlock: block.kind = .code
+                case .codeBlock(let language): block.kind = .code(language: language)
                 case .thematicBreak: block.kind = .rule
                 case .blockQuote: block.quoted = true
                 case .listItem(let ordinal): if item == nil { item = (part.identity, ordinal) }
@@ -136,17 +142,7 @@ private struct BlockView: View {
             Text(styled).type(level == 1 ? 21 : level == 2 ? 19 : 17, .semibold)
                 .padding(.top, 4)
                 .accessibilityAddTraits(.isHeader)
-        case .code:
-            ScrollView(.horizontal) {
-                Text(code)
-                    .type(13.5, .regular, .monospaced)
-                    .foregroundStyle(Color(hex: 0xdddddd))
-                    .padding(12)
-            }
-            .scrollIndicators(.hidden)
-            .background(Color.well, in: .rect(cornerRadius: 12, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Color.hair))
-            .copies(code, as: "Copy code")
+        case .code(let language): CodeBlock(code: code, language: language)
         case .rule: Rectangle().fill(Color.hair2).frame(height: 1).padding(.vertical, 4)
         case .item(let marker):
             HStack(alignment: .firstTextBaseline, spacing: 8) {

@@ -36,8 +36,8 @@ DEVICE = "com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro-Max"
 # Its pictures are worth having all the same.
 CHECK_FAILED = 9
 SCREENS = ["home", "working", "quiet", "away", "chat", "question", "plan", "settings", "pair", "joined",
-           "unsent", "sheet", "diff", "cards", "new", "issues", "files", "nofiles", "filesaway", "folders",
-           "share", "sharecopying", "shareunpaired"]
+           "unsent", "sheet", "diff", "cards", "turns", "thinking", "compacting", "rewound", "rewind", "new",
+           "issues", "files", "nofiles", "filesaway", "folders", "share", "sharecopying", "shareunpaired"]
 
 BUILD = r"""
 set -euo pipefail
