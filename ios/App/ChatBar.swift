@@ -5,8 +5,12 @@ extension View {
     /// The title over a chat, and the way back.
     func chatBar(title: String, project: String, mark: StatusMark.Kind?, open: (() -> Void)? = nil) -> some View {
         safeAreaInset(edge: .top, spacing: 0) { ChatBar(title: title, project: project, mark: mark, open: open) }
-            .background(SwipeBack())
-            .toolbarVisibility(.hidden, for: .navigationBar)
+            .swipesBack()
+    }
+
+    /// The page has no bar of UIKit's, and the swipe from its left edge goes back all the same.
+    func swipesBack() -> some View {
+        background(SwipeBack()).toolbarVisibility(.hidden, for: .navigationBar)
     }
 }
 
@@ -78,16 +82,6 @@ private struct SwipeBack: UIViewControllerRepresentable {
     final class Holder: UIViewController {
         override func viewWillAppear(_ animated: Bool) {
             super.viewWillAppear(animated)
-            allow()
-        }
-
-        override func viewDidAppear(_ animated: Bool) {
-            super.viewDidAppear(animated)
-            // Only by now is a page with an identity of its own among the others.
-            allow()
-        }
-
-        private func allow() {
             guard let pages = navigationController, let swipe = pages.interactivePopGestureRecognizer else { return }
             Rule.shared.pages = pages
             swipe.delegate = Rule.shared

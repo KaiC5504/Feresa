@@ -23,6 +23,13 @@ enum DemoScreen: String {
         if self == .chats {
             model.showLateChats()
             if let thread = UserDefaults.standard.string(forKey: "Chat") { model.path = [.chat(thread: thread)] }
+            // Another chat takes its place, as a fork does.
+            if let next = UserDefaults.standard.string(forKey: "Then") {
+                Task {
+                    try? await Task.sleep(for: .seconds(1))
+                    model.path = [.chat(thread: next)]
+                }
+            }
             return
         }
         let demo = demo(scene: scene)

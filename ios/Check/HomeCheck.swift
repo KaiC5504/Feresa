@@ -70,10 +70,26 @@ final class HomeCheck: XCTestCase {
         app.launch()
         let back = app.buttons["Back"].firstMatch
         XCTAssert(back.waitForExistence(timeout: 20), "the chat did not open")
+        swipeBack(app)
+    }
+
+    @MainActor
+    func testAChatThatTakesAnothersPlaceOpensAndIsLeft() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-Screen", "chats", "-Chat", "late-0", "-Then", "late-150"]
+        app.launch()
+        XCTAssert(app.descendants(matching: .any)["late-150"].firstMatch.waitForExistence(timeout: 20), "it did not come")
+        let last = app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH 'Newest line'"))
+        XCTAssert(last.firstMatch.waitForExistence(timeout: 5), "it did not open")
+        swipeBack(app)
+    }
+
+    @MainActor
+    private func swipeBack(_ app: XCUIApplication) {
         sleep(1)
         app.coordinate(withNormalizedOffset: .init(dx: 0.002, dy: 0.5)).press(
             forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: .init(dx: 0.85, dy: 0.5)))
-        XCTAssert(back.waitForNonExistence(timeout: 5), "the swipe did not go back")
+        XCTAssert(app.buttons["Back"].firstMatch.waitForNonExistence(timeout: 5), "the swipe did not go back")
         XCTAssert(app.staticTexts["Feresa"].firstMatch.isHittable, "Home is not there")
     }
 }
