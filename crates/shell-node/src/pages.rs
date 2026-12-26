@@ -364,6 +364,16 @@ impl AdBlock {
     pub fn style(&self, address: String, page: String) -> Option<String> {
         self.ads.style(&address, &page)
     }
+
+    #[napi]
+    pub fn script(&self, address: String, page: String) -> Option<String> {
+        self.ads.script(&address, &page)
+    }
+
+    #[napi]
+    pub fn special(&self, address: String, page: String) -> Result<Value> {
+        value(self.ads.special(&address, &page))
+    }
 }
 
 type Answers = Arc<Mutex<Vec<Value>>>;
