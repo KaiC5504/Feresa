@@ -28,45 +28,10 @@ struct MessageBox: View {
                 Text(trouble).type(14.5).foregroundStyle(Color.failed).padding(.horizontal, 8)
             }
             VStack(spacing: 0) {
-                if !written.photos.isEmpty || loading > 0 { PhotoStrip(key: thread, loading: loading) }
-                // The same field in both shapes: a new one would lose the keyboard.
-                TextField("Message", text: text, prompt: Text("Message").foregroundStyle(Color.text3), axis: .vertical)
-                    .type(18)
-                    .lineLimit(1...8)
-                    .focused($writing)
-                    .padding(.horizontal, tall ? 20 : Self.side + 4)
-                    .padding(.top, 17)
-                    .padding(.bottom, tall ? Self.side + 8 : 17)
-                    .frame(maxWidth: .infinity, minHeight: Self.side, alignment: .leading)
+                if let rewound = about?.rewound { UndoStrip(thread: thread, rewound: rewound).transition(.opacity) }
+                box
             }
-            .overlay(alignment: .bottom) {
-                HStack(spacing: 0) {
-                    Button { picking = true } label: {
-                        Image(systemName: "plus")
-                            .type(18)
-                            .foregroundStyle(Color.text1)
-                            .frame(width: 36, height: 36)
-                            .background(Color.button, in: .circle)
-                    }
-                    .buttonStyle(RoundPress())
-                    .disabled(!Photo.fit(written, loading: loading))
-                    .accessibilityLabel("Add photos")
-                    if tall, let about { ModelChip(thread: thread, about: about).transition(.opacity) }
-                    Spacer(minLength: 0)
-                    button
-                }
-            }
-            .contentShape(.rect(cornerRadius: Self.side / 2))
-            .onTapGesture { writing = true }
-            .background(Color.surface, in: .rect(cornerRadius: Self.side / 2, style: .continuous))
-            .overlay {
-                RoundedRectangle(cornerRadius: Self.side / 2, style: .continuous).strokeBorder(
-                    LinearGradient(
-                        colors: [.white.opacity(0.26), .white.opacity(0.09), .white.opacity(0.2)],
-                        startPoint: .top, endPoint: .bottom))
-                    .allowsHitTesting(false)
-            }
-            .animation(.glide, value: tall)
+            .animation(.glide, value: about?.rewound)
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 8)
@@ -81,6 +46,49 @@ struct MessageBox: View {
         }
         .takesPhotos(for: thread, picking: $picking, loading: $loading)
         .onChange(of: canStop) { stopping = false }
+    }
+
+    private var box: some View {
+        VStack(spacing: 0) {
+            if !written.photos.isEmpty || loading > 0 { PhotoStrip(key: thread, loading: loading) }
+            // The same field in both shapes: a new one would lose the keyboard.
+            TextField("Message", text: text, prompt: Text("Message").foregroundStyle(Color.text3), axis: .vertical)
+                .type(18)
+                .lineLimit(1...8)
+                .focused($writing)
+                .padding(.horizontal, tall ? 20 : Self.side + 4)
+                .padding(.top, 17)
+                .padding(.bottom, tall ? Self.side + 8 : 17)
+                .frame(maxWidth: .infinity, minHeight: Self.side, alignment: .leading)
+        }
+        .overlay(alignment: .bottom) {
+            HStack(spacing: 0) {
+                Button { picking = true } label: {
+                    Image(systemName: "plus")
+                        .type(18)
+                        .foregroundStyle(Color.text1)
+                        .frame(width: 36, height: 36)
+                        .background(Color.button, in: .circle)
+                }
+                .buttonStyle(RoundPress())
+                .disabled(!Photo.fit(written, loading: loading))
+                .accessibilityLabel("Add photos")
+                if tall, let about { ModelChip(thread: thread, about: about).transition(.opacity) }
+                Spacer(minLength: 0)
+                button
+            }
+        }
+        .contentShape(.rect(cornerRadius: Self.side / 2))
+        .onTapGesture { writing = true }
+        .background(Color.surface, in: .rect(cornerRadius: Self.side / 2, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: Self.side / 2, style: .continuous).strokeBorder(
+                LinearGradient(
+                    colors: [.white.opacity(0.26), .white.opacity(0.09), .white.opacity(0.2)],
+                    startPoint: .top, endPoint: .bottom))
+                .allowsHitTesting(false)
+        }
+        .animation(.glide, value: tall)
     }
 
     private var text: Binding<String> {
@@ -272,8 +280,10 @@ struct LineButton: ButtonStyle {
     }
 }
 
-struct Bubble: View {
+struct Bubble<More: View>: View {
     let text: String
+    /// What a press and hold offers below Copy.
+    @ViewBuilder var more: More
 
     var body: some View {
         Text(text)
@@ -282,6 +292,10 @@ struct Bubble: View {
             .padding(.horizontal, 15)
             .padding(.vertical, 10)
             .background(Color.raised, in: .rect(cornerRadius: 20, style: .continuous))
-            .copies(text, radius: 20)
+            .copies(text, radius: 20) { more }
     }
+}
+
+extension Bubble<EmptyView> {
+    init(text: String) { self.init(text: text) { EmptyView() } }
 }

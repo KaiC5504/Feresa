@@ -164,6 +164,7 @@ impl State {
         let mut message = Outgoing::new(saved, Some(pictures));
         message.waiters.push(tx);
         self.messages.push(message);
+        self.wrote_back(&thread_id);
         self.messages_changed(&thread_id);
         self.send_due();
         rx
@@ -238,6 +239,7 @@ impl State {
             first_item: 0,
             rows: Vec::new(),
             about: None,
+            read: None,
         })
     }
 

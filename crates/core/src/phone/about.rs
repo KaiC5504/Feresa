@@ -3,8 +3,8 @@
 use feresa_phone_protocol as phone;
 use feresa_phone_protocol::About;
 use feresa_protocol::{
-    BackgroundTask, Choice, Item, ItemBody, TaskKind, Thread, ThreadMeta, ThreadStatus, TodoEntry,
-    TodoStatus,
+    AgentKind, BackgroundTask, Choice, Item, ItemBody, TaskKind, Thread, ThreadMeta, ThreadStatus,
+    TodoEntry, TodoStatus,
 };
 
 use super::rows::{self, Place};
@@ -20,8 +20,10 @@ pub(super) fn about(
     chats: &[Thread],
 ) -> About {
     let here = place.runs.is_here();
+    let at_rest = matches!(thread.status, ThreadStatus::Idle | ThreadStatus::Failed);
+    let is_claude = thread.agent == AgentKind::Claude;
     About {
-        can_stop: here && !matches!(thread.status, ThreadStatus::Idle | ThreadStatus::Failed),
+        can_stop: here && !at_rest,
         can_retry: here && thread.status == ThreadStatus::Failed,
         plan: plan.iter().map(step).collect(),
         tasks: meta.background_tasks.iter().filter_map(task).collect(),
@@ -52,6 +54,18 @@ pub(super) fn about(
                 mark: rows::mark(chat, &place.runs),
             })
             .collect(),
+        can_rewind: here && is_claude && at_rest,
+        can_fork: here && is_claude,
+        can_fork_session: here && is_claude && place.is_git,
+        rewound: meta.rewound.map(|rewound| phone::Rewound {
+            messages: rewound.messages,
+            files: rewound.files,
+        }),
+        compacting: meta.compacting.as_ref().map(|now| phone::Compacting {
+            started_ms: now.started_ms,
+            from_tokens: now.from_tokens,
+            last: now.last.map(rows::tokens_of),
+        }),
     }
 }
 

@@ -8,7 +8,8 @@ use serde_json::Value;
 
 use crate::{
     About, Answer, Answered, AppInfo, ChangedFile, ChatPage, Diff, FileInfo, HomeSession, LogLine,
-    Mark, NewSession, OfferedFiles, OpenIssue, PcFolders, PushSetup, Row, StartOptions,
+    Mark, NewSession, OfferedFiles, OpenIssue, PcFolders, PushSetup, RewindCheck, Row,
+    StartOptions, Worked,
 };
 
 /// The most one frame may hold.
@@ -121,6 +122,38 @@ pub enum Request {
         picture_id: String,
         at: u64,
     },
+    /// What taking the chat back to before one of the owner's messages would do; answers
+    /// `RewindCheck`.
+    RewindCheck {
+        thread_id: String,
+        item_id: String,
+    },
+    /// Takes the chat back to before that message; answers `Done`.
+    Rewind {
+        thread_id: String,
+        item_id: String,
+        /// The files go back too.
+        files: bool,
+        /// The `own` files the owner was told of; it fails when there is any other by then.
+        #[serde(default)]
+        losing: Vec<String>,
+    },
+    /// Answers `Done`.
+    RewindUndo {
+        thread_id: String,
+    },
+    /// What a session forked from a reply can start with; answers `ForkCheck`.
+    ForkCheck {
+        thread_id: String,
+        item_id: String,
+    },
+    /// Makes a chat that goes on from a reply; answers `Forked`.
+    Fork {
+        thread_id: String,
+        item_id: String,
+        /// Into a session with a worktree of its own, not beside this chat.
+        new_session: bool,
+    },
     SetPush {
         push: PushSetup,
     },
@@ -218,6 +251,15 @@ pub enum Reply {
         /// Base64.
         data: String,
     },
+    RewindCheck(RewindCheck),
+    ForkCheck {
+        /// The new session's files can be as they were at the reply; otherwise they are as of
+        /// the branch's last commit.
+        files: bool,
+    },
+    Forked {
+        thread_id: String,
+    },
     Folders(PcFolders),
     Held {
         /// The whole path of the folder they go into.
@@ -261,6 +303,7 @@ pub enum Failure {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "event", content = "data", rename_all = "snake_case")]
+#[expect(clippy::large_enum_variant, reason = "one is made, sent and gone")]
 pub enum Event {
     /// Sessions that changed or are new, and the ids of those that left.
     Home {
@@ -280,6 +323,12 @@ pub enum Event {
         thread_id: String,
         row_id: String,
         text: String,
+    },
+    /// How long the agent worked on the message with this row, the only thing of it that changed.
+    Worked {
+        thread_id: String,
+        row_id: String,
+        worked: Worked,
     },
     ChatMark {
         thread_id: String,
@@ -385,7 +434,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::{PairCode, RowBody};
+    use crate::{NoticeKind, PairCode, RowBody, StepState};
 
     #[test]
     fn a_frame_survives_the_wire_and_a_huge_one_is_refused() {
@@ -460,6 +509,41 @@ mod tests {
             (row.title.as_str(), row.body),
             ("Drafted an issue", RowBody::Unknown)
         );
+    }
+
+    #[test]
+    fn rows_and_a_page_of_another_age_are_read() {
+        let row = |body: Value| {
+            let row = json!({ "id": "r", "at_ms": 1, "title": "", "body": body });
+            serde_json::from_value::<Row>(row).unwrap().body
+        };
+        let you = row(json!({ "type": "you", "text": "Go" }));
+        assert!(matches!(you, RowBody::You { worked: None, .. }));
+        let reply = row(json!({ "type": "reply", "text": "Hi" }));
+        assert!(matches!(reply, RowBody::Reply { turn: None, .. }));
+        let notice = json!({ "type": "notice", "text": "", "kind": "later", "error": true });
+        assert!(matches!(
+            row(notice),
+            RowBody::Notice {
+                kind: NoticeKind::Other,
+                error: true,
+                compacted: None,
+                ..
+            }
+        ));
+        let steps = json!({ "type": "steps", "steps": [{ "title": "a", "state": "later" }] });
+        let RowBody::Steps { steps } = row(steps) else {
+            panic!("it is a run of steps");
+        };
+        assert_eq!((steps[0].state, steps[0].thought), (StepState::Done, false));
+        let page = json!({
+            "thread_id": "t", "session_id": "s", "title": "", "project": "", "mark": "idle",
+            "first_item": 0, "rows": [], "about": { "can_stop": true },
+        });
+        let page: ChatPage = serde_json::from_value(page).unwrap();
+        assert_eq!(page.read, None);
+        let about = page.about.unwrap();
+        assert!(about.can_stop && !about.can_rewind && about.rewound.is_none());
     }
 
     #[test]

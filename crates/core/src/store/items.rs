@@ -135,6 +135,19 @@ pub fn has(db: &Connection, thread_id: &ThreadId, item_id: &ItemId) -> anyhow::R
     Ok(statement.exists([&thread_id.0, &item_id.0])?)
 }
 
+pub fn get(
+    db: &Connection,
+    thread_id: &ThreadId,
+    item_id: &ItemId,
+) -> anyhow::Result<Option<Item>> {
+    let json: Option<String> = db
+        .prepare_cached("SELECT json FROM items WHERE thread_id = ?1 AND item_id = ?2")?
+        .query_row([&thread_id.0, &item_id.0], |row| row.get(0))
+        .optional()?;
+    json.map(|json| serde_json::from_str(&json).context("reading a stored item"))
+        .transpose()
+}
+
 /// The chat's last `count` stored items, in order.
 pub fn last(db: &Connection, thread_id: &ThreadId, count: u32) -> anyhow::Result<Vec<Item>> {
     let mut statement = db

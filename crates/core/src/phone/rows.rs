@@ -1,14 +1,16 @@
 //! A chat's items as the phone's rows: the window's own rows, with runs of steps told in the
 //! words of `apps/desktop/src/chat/runs.ts`.
 
+use feresa_phone_protocol as phone;
 use feresa_phone_protocol::card::visible;
 use feresa_phone_protocol::{
     Ask, AskKind, AskState, Mark, PcCard, PcCardKind, Prompt, PromptOption, Row, RowBody, Step,
     StepState,
 };
 use feresa_protocol::{
-    Approval, Decision, DraftState, FileAttachment, GithubLink, IssueDraft, Item, ItemBody,
-    NoticeKind, SessionPlace, StepStatus, Thread, ThreadStatus, ToolKind, ToolResult, ToolStep,
+    Approval, Compacted, Decision, DraftState, FileAttachment, GithubLink, IssueDraft, Item,
+    ItemBody, NoticeKind, SessionPlace, StepStatus, Thread, ThreadStatus, ToolKind, ToolResult,
+    ToolStep, TurnOutcome, Worked,
 };
 
 const TITLE_CHARS: usize = 120;
@@ -23,6 +25,8 @@ pub(super) struct Place {
     pub thread_id: String,
     pub session_title: String,
     pub project: String,
+    /// The project can give a session a worktree of its own.
+    pub is_git: bool,
     /// The device its session runs on.
     pub runs: SessionPlace,
     /// The issue drafts its chat shows, as they stand now.
@@ -62,6 +66,7 @@ fn single(item: &Item, place: &Place) -> Row {
             images,
             attachments,
             queued,
+            worked,
             ..
         } => {
             let text = typed(text, attachments);
@@ -77,6 +82,7 @@ fn single(item: &Item, place: &Place) -> Row {
                 picture_ids: images.iter().map(|image| image.id.clone()).collect(),
                 files: attachments.iter().map(|file| file.path.clone()).collect(),
                 queued: *queued,
+                worked: worked.map(time_of),
             };
             (title, body)
         }
@@ -85,13 +91,24 @@ fn single(item: &Item, place: &Place) -> Row {
             RowBody::Reply {
                 text: cut(text, TEXT_CHARS),
                 streaming: *streaming,
+                turn: item.turn_id.as_ref().map(|turn| turn.0.clone()),
             },
         ),
-        ItemBody::Notice { kind, text, .. } => (
+        ItemBody::Notice {
+            kind,
+            text,
+            compacted,
+        } => (
             line(text).unwrap_or_else(|| "Notice".into()),
             RowBody::Notice {
                 text: cut(text, TEXT_CHARS),
                 error: *kind == NoticeKind::Error,
+                kind: match kind {
+                    NoticeKind::Compaction => phone::NoticeKind::Compaction,
+                    NoticeKind::Info => phone::NoticeKind::Info,
+                    _ => phone::NoticeKind::Other,
+                },
+                compacted: compacted.map(tokens_of),
             },
         ),
         body if let Some(card) = pc_card(body, place) => {
@@ -111,6 +128,26 @@ fn single(item: &Item, place: &Place) -> Row {
         at_ms: item.at_ms,
         title,
         body,
+    }
+}
+
+fn time_of(worked: Worked) -> phone::Worked {
+    phone::Worked {
+        ms: worked.ms,
+        since_ms: worked.since_ms,
+        outcome: worked.outcome.map(|outcome| match outcome {
+            TurnOutcome::Completed => phone::Outcome::Completed,
+            TurnOutcome::Stopped => phone::Outcome::Stopped,
+            TurnOutcome::Failed => phone::Outcome::Failed,
+        }),
+    }
+}
+
+pub(super) fn tokens_of(compacted: Compacted) -> phone::Compacted {
+    phone::Compacted {
+        before: compacted.before,
+        after: compacted.after,
+        ms: compacted.duration_ms,
     }
 }
 
@@ -456,6 +493,7 @@ fn step(body: &ItemBody) -> Option<Step> {
         title: cut(&title, TITLE_CHARS),
         detail: detail.map(|detail| cut(&detail, STEP_CHARS)),
         state,
+        thought: matches!(body, ItemBody::Thinking { .. }),
     })
 }
 
@@ -464,10 +502,17 @@ fn step_state(body: &ItemBody) -> StepState {
         return StepState::Running;
     }
     match body {
+        ItemBody::Subagent {
+            status: StepStatus::Running,
+            ..
+        } => StepState::Background,
         ItemBody::ToolStep(ToolStep { status, .. }) | ItemBody::Subagent { status, .. }
-            if matches!(status, StepStatus::Failed | StepStatus::Denied) && !held(body) =>
+            if matches!(status, StepStatus::Failed | StepStatus::Denied) =>
         {
-            StepState::Failed
+            match held(body) {
+                true => StepState::Held,
+                false => StepState::Failed,
+            }
         }
         _ => StepState::Done,
     }

@@ -31,6 +31,7 @@ use super::log;
 use super::out::{Behind, Out};
 use super::pages::{self, Opened};
 use super::starts::{self, Starting};
+use super::turn_back;
 use super::{CLOSE_TRY_AGAIN, Client, GATHER, Heard, are_short, close, is_short, link, pc_name};
 use crate::Core;
 use crate::events::OUTBOUND_QUEUE;
@@ -133,6 +134,8 @@ enum Done {
         before: u32,
         page: Result<ChatPage, RpcError>,
     },
+    /// The phone was heard from since it was to have read this chat, or is gone.
+    Heard(ThreadId, bool),
     Read(ThreadId),
     Unpaired(u64, Reply),
 }
@@ -411,6 +414,14 @@ impl Talk {
                     None => self.fail(id, Failure::Unsupported, "Update Feresa on your PC.")?,
                 }
             }
+            request @ (Request::RewindCheck { .. }
+            | Request::Rewind { .. }
+            | Request::RewindUndo { .. }
+            | Request::ForkCheck { .. }
+            | Request::Fork { .. }) => {
+                let done = turn_back::ask(&self.core, &self.client.conn, request);
+                self.see_through(id, async move { Done::Reply(id, done.await) });
+            }
             request => match acts::act(&self.core, &self.client.conn, request) {
                 Some(done) => self.work(id, done),
                 None => self.fail(id, Failure::Unsupported, "Update Feresa on your PC.")?,
@@ -512,6 +523,10 @@ impl Talk {
                 }
                 Err(err) => self.reply(id, refused(err)),
             },
+            Done::Heard(thread_id, there) => {
+                self.mark_read(thread_id, there);
+                Ok(())
+            }
             Done::Read(thread_id) => {
                 if let Some(Open::Ready(chat)) = self.chats.get_mut(&thread_id) {
                     chat.reading = false;
@@ -663,26 +678,31 @@ impl Talk {
             chat.read_again = true;
             return;
         }
-        let (core, phone, conn) = (
-            self.core.clone(),
-            self.conn.clone(),
-            self.client.conn.clone(),
-        );
-        let thread_id = thread_id.clone();
+        let (phone, thread_id) = (self.conn.clone(), thread_id.clone());
         self.work.push(Box::pin(async move {
-            if is_there(&phone).await {
-                let params = ThreadMarkReadParams {
-                    thread_id: thread_id.clone(),
-                };
-                let read = core
-                    .phones
-                    .call::<ThreadMarkRead>(&core, &conn, params)
-                    .await;
-                if let Err(err) = read {
-                    tracing::debug!("a chat a phone shows was not marked read: {}", err.message);
-                }
-                core.threads.tell(&thread_id, Command::ReadSoFar);
+            let there = is_there(&phone).await;
+            Done::Heard(thread_id, there)
+        }));
+    }
+
+    fn mark_read(&mut self, thread_id: ThreadId, there: bool) {
+        // What is said once the phone has closed the chat was not seen on it.
+        if !there || !matches!(self.chats.get(&thread_id), Some(Open::Ready(_))) {
+            return;
+        }
+        let (core, conn) = (self.core.clone(), self.client.conn.clone());
+        self.work.push(Box::pin(async move {
+            let params = ThreadMarkReadParams {
+                thread_id: thread_id.clone(),
+            };
+            let read = core
+                .phones
+                .call::<ThreadMarkRead>(&core, &conn, params)
+                .await;
+            if let Err(err) = read {
+                tracing::debug!("a chat a phone shows was not marked read: {}", err.message);
             }
+            core.threads.tell(&thread_id, Command::ReadSoFar);
             Done::Read(thread_id)
         }));
     }
@@ -765,11 +785,20 @@ fn is_brief(request: &Request) -> bool {
         | Request::CloseChat { thread_id }
         | Request::Stop { thread_id }
         | Request::Retry { thread_id }
+        | Request::RewindUndo { thread_id }
         | Request::Changes { thread_id }
         | Request::Send { thread_id, .. }
         | Request::Diff { thread_id, .. } => are_short([thread_id]),
         Request::PicturePart { picture_id, .. } => are_short([picture_id]),
-        Request::SendNow { thread_id, item_id } => are_short([thread_id, item_id]),
+        Request::SendNow { thread_id, item_id }
+        | Request::RewindCheck { thread_id, item_id }
+        | Request::ForkCheck { thread_id, item_id }
+        | Request::Fork {
+            thread_id, item_id, ..
+        } => are_short([thread_id, item_id]),
+        Request::Rewind {
+            thread_id, item_id, ..
+        } => are_short([thread_id, item_id]),
         Request::SetModel {
             thread_id,
             model,

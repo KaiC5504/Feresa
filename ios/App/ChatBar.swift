@@ -5,8 +5,12 @@ extension View {
     /// The title over a chat, and the way back.
     func chatBar(title: String, project: String, mark: StatusMark.Kind?, open: (() -> Void)? = nil) -> some View {
         safeAreaInset(edge: .top, spacing: 0) { ChatBar(title: title, project: project, mark: mark, open: open) }
-            .background(SwipeBack())
-            .toolbarVisibility(.hidden, for: .navigationBar)
+            .swipesBack()
+    }
+
+    /// The page has no bar of UIKit's, and the swipe from its left edge goes back all the same.
+    func swipesBack() -> some View {
+        background(SwipeBack()).toolbarVisibility(.hidden, for: .navigationBar)
     }
 }
 

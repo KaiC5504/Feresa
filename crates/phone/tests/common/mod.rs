@@ -419,6 +419,8 @@ impl Pc {
             | Request::SendNow { .. }
             | Request::SetModel { .. }
             | Request::SetMode { .. }
+            | Request::RewindUndo { .. }
+            | Request::Rewind { .. }
             | Request::CloseChat { .. }
             | Request::SetPush { .. }
             | Request::Unpair {} => Reply::Done {},
@@ -429,7 +431,11 @@ impl Pc {
             | Request::PlaceFiles { .. }
             | Request::DropFiles { .. }
             | Request::FetchPart { .. }
-            | Request::FilesFetched { .. } => failed(Failure::Unsupported),
+            | Request::FilesFetched { .. }
+            // As a PC that is older than these.
+            | Request::RewindCheck { .. }
+            | Request::ForkCheck { .. }
+            | Request::Fork { .. } => failed(Failure::Unsupported),
         })
     }
 }
@@ -459,6 +465,7 @@ pub fn you(send_id: &str, text: &str) -> Row {
             picture_ids: Vec::new(),
             files: Vec::new(),
             queued: false,
+            worked: None,
         },
     }
 }
@@ -473,6 +480,7 @@ fn page(thread_id: &str, rows: &[Row], first: usize) -> ChatPage {
         first_item: first as u32,
         rows: rows[first..].to_vec(),
         about: None,
+        read: None,
     }
 }
 
@@ -500,6 +508,7 @@ pub fn reply(id: &str, text: &str) -> Row {
         body: RowBody::Reply {
             text: text.into(),
             streaming: false,
+            turn: None,
         },
     }
 }

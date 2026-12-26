@@ -51,6 +51,7 @@ fn place() -> Place {
         thread_id: "t".into(),
         session_title: "Fix the queue".into(),
         project: "app".into(),
+        is_git: true,
         runs: SessionPlace::Here,
         drafts: Vec::new(),
         issue_titles: Vec::new(),
@@ -251,6 +252,7 @@ fn a_message_leaves_out_the_references_its_files_were_sent_as() {
             picture_ids: Vec::new(),
             files: vec!["notes.txt".into()],
             queued: true,
+            worked: None,
         }
     );
     assert_eq!(message("@notes.txt").title, "Files");

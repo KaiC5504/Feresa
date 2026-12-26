@@ -166,7 +166,8 @@ struct Root: View {
                 NavigationStack(path: $model.path) {
                     HomePage().navigationDestination(for: Page.self) { page in
                         switch page {
-                        case .chat(let thread): ChatScreen(thread: thread)
+                        // Where one chat takes another's place, as a fork does, SwiftUI would keep the old page.
+                        case .chat(let thread): ChatScreen(thread: thread).id(thread).swipesBack()
                         case .ask(let thread, let item): AskPage(thread: thread, item: item)
                         case .settings: SettingsPage()
                         case .newSession: NewSessionPage()

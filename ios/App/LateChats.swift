@@ -21,6 +21,8 @@ import SwiftUI
         case again
         /// As `late`, and only just too long for the room above the message box.
         case short
+        /// As `saved`, ending in an answer the owner has not read, much taller than the screen.
+        case new
     }
 
     static let total = 500
@@ -61,12 +63,12 @@ import SwiftUI
     }
 
     func saved(_ thread: String) -> ChatPage? {
-        if timed != thread, [.saved, .same, .busy].contains(parts(thread).way) {
+        if timed != thread, [.saved, .same, .busy, .new].contains(parts(thread).way) {
             timed = thread
             time("a saved page")
         }
         return switch parts(thread).way {
-        case .saved, .busy: made(thread, 270..<470)
+        case .saved, .busy, .new: made(thread, 270..<470)
         case .same: made(thread, 300..<Self.total)
         case .late, .stream, .tall, .again, .short: nil
         }
@@ -79,6 +81,12 @@ import SwiftUI
         if way == .short {
             page.rows = [Self.row(Self.total - 1, lines: 21)]
             page.firstItem = 0
+        }
+        if way == .new {
+            page.rows[page.rows.count - 2].body = .you(
+                text: "What is new?", pictures: 0, pictureIds: [], files: [], queued: false,
+                worked: Worked(ms: 5_000, sinceMs: nil, outcome: .completed))
+            page.read = ReadMark(toMs: Int64(Self.total - 2), after: [])
         }
         time("the PC's page")
         stream?.cancel()
@@ -127,28 +135,28 @@ import SwiftUI
     private func made(_ thread: String, _ rows: Range<Int>, lines: Int = 1) -> ChatPage {
         let way = parts(thread).way
         let streams = way == .stream || way == .busy
-        let tall = way == .tall || way == .same
+        let tall = way == .tall || way == .same || way == .new
         return ChatPage(
             threadId: thread, sessionId: thread, title: thread, project: "Lighthouse", mark: streams ? .running : .idle,
             firstItem: UInt32(rows.lowerBound),
             rows: rows.isEmpty ? [Self.row(Self.total - 1, lines: lines, streaming: true)]
                 : rows.map { Self.row($0, lines: tall && $0 == Self.total - 1 ? 70 : lines, streaming: streams && $0 == Self.total - 1) },
-            about: nil)
+            about: nil, read: nil)
     }
 
     private static func row(_ n: Int, lines: Int = 1, streaming: Bool = false) -> Row {
         let body: RowBody
         if n == total - 1 {
             let text = (1...lines).map { "Newest line \($0)" }.joined(separator: "\n\n")
-            body = .reply(text: "The last reply.\n\n" + text, streaming: streaming)
+            body = .reply(text: "The last reply.\n\n" + text, streaming: streaming, turn: nil)
         } else {
             switch n % 6 {
-            case 0: body = .you(text: "Row \(n) asks for one more thing", pictures: UInt32(n % 4 == 0 ? 1 : 0), pictureIds: [], files: [], queued: false)
-            case 1, 4: body = .reply(text: reply(n), streaming: false)
+            case 0: body = .you(text: "Row \(n) asks for one more thing", pictures: UInt32(n % 4 == 0 ? 1 : 0), pictureIds: [], files: [], queued: false, worked: nil)
+            case 1, 4: body = .reply(text: reply(n), streaming: false, turn: nil)
             case 2, 5:
-                let steps = (0..<(n % 9 + 1)).map { Step(title: "Read file \($0).rs", detail: "src/file\($0).rs", state: .done) }
+                let steps = (0..<(n % 9 + 1)).map { Step(title: "Read file \($0).rs", detail: "src/file\($0).rs", state: .done, thought: false) }
                 body = .steps(steps: steps)
-            default: body = .notice(text: "Row \(n) is a notice", error: n % 4 == 0)
+            default: body = .notice(text: "Row \(n) is a notice", error: n % 4 == 0, kind: .other, compacted: nil)
             }
         }
         return Row(id: "row-\(n)", atMs: Int64(n), title: "Row \(n) in short", body: body)

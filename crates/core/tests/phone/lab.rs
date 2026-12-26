@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use feresa_agents::driver::Output;
+use feresa_agents::driver::{HookAsk, HookPoint, Output};
 use feresa_agents::{AgentDriver, Input, Running, ThreadStart};
 use feresa_core::{CoreConfig, PhoneNet, RunningCore, StartError, Stop, base_router, start};
 use feresa_phone_protocol::{
@@ -116,6 +116,24 @@ impl Agent {
         within("the agent was not answered", self.input.recv())
             .await
             .expect("the agent was dropped")
+    }
+
+    /// Asks for an edit in `folder` as Claude Code does before one, which waits until the files
+    /// are copied.
+    pub async fn edits(&mut self, folder: &str) {
+        let id = "edit".to_owned();
+        let ask = HookAsk {
+            id: id.clone(),
+            point: HookPoint::BeforeWork,
+            tool: "Edit".into(),
+            call: Some(id),
+            input: serde_json::json!({ "file_path": "a.txt" }),
+            output: Value::Null,
+            cwd: folder.into(),
+            agent_id: None,
+        };
+        self.output.send(Output::Hook(ask)).await.unwrap();
+        while !matches!(self.answer().await, Input::Hook { .. }) {}
     }
 
     /// Leaves once the core lets it go, which otherwise waits for it.

@@ -19,32 +19,58 @@ struct ChatScreen: View {
     /// How far the reader's place is from the end, which stays right when rows above come or go.
     @State private var toEnd: CGFloat = 0
     @State private var changedAbove = false
+    @State private var folding = Folding()
+    /// Until the chat stands where it opens: at the first answer that is new, or at its end.
+    @State private var opening = true
+    @State private var newAt: Spot?
+    /// Where it was told to open, held for a moment: a page still coming in can take the chat back to its end.
+    @State private var landing: CGFloat?
+    @State private var room: CGFloat = 0
+    /// How tall the chat was when it last stood at its end.
+    @State private var settled: CGFloat = 0
+    @State private var rewinding: RewindFrom?
+    @State private var forking = false
+    /// The reply whose fork would start from other files than those of its time.
+    @State private var forkFrom: String?
     private static let atOnce = 20
 
     var body: some View {
         let page = model.chat(thread)
-        let rows = page?.rows ?? []
-        // A page the PC sent anew can start below the row that was first here.
-        let start = rows.firstIndex { $0.id == top } ?? (atEnd ? max(0, rows.count - Self.atOnce) : 0)
+        let drawing = page.map { folding.draw($0, atEnd: atEnd) }
+        let lines = drawing?.lines ?? []
+        let firstNew = opening ? lines.firstIndex(where: \.isNew) : nil
+        let newID = firstNew.map { lines[$0].id }
+        // A page the PC sent anew can start below the line that was first here.
+        let last = lines.firstIndex { $0.id == top } ?? (atEnd ? max(0, lines.count - Self.atOnce) : 0)
+        let start = min(last, max(0, (firstNew ?? lines.count) - 2))
         ScrollView {
-            if let page {
+            if let page, let drawing {
                 // Not a lazy stack: that one guesses the heights above and can stand where nothing is drawn.
                 VStack(alignment: .leading, spacing: 16) {
                     if start > 0 || page.firstItem > 0 { ProgressView().frame(maxWidth: .infinity).id("older") }
-                    ForEach(rows[start...], id: \.id) { row in
-                        RowView(row: row, thread: thread).equatable().onAppear { drawn.rows += 1 }
+                    ForEach(lines[start...], id: \.id) { line in
+                        LineView(
+                            line: line, thread: thread, can: Can(page.about, away: model.away),
+                            toggle: { toggle(line.id) }, turnBack: turnBack
+                        )
+                        .equatable()
+                        .onAppear { drawn.rows += 1 }
+                        .onGeometryChange(for: Spot?.self) { [isFirst = line.id == newID] in
+                            isFirst ? Spot($0) : nil
+                        } action: { if let spot = $0 { newAt = spot } }
                     }
                     if page.about?.canRetry == true { RetryButton(thread: thread) }
                     ForEach(model.waiting[thread] ?? [], id: \.sendId) { WaitingRow(message: $0) }
-                    if page.mark == .running {
-                        HStack(spacing: 10) {
-                            StatusMark(kind: .running)
-                            Text("Working…").type(15).foregroundStyle(Color.frost)
-                        }
+                    if let compacting = page.about?.compacting {
+                        CompactingCard(compacting: compacting)
+                    } else if let wait = drawing.wait {
+                        WaitLine(wait: wait, atOnce: wait.sentMs != nil || wait.after == folding.firstWait)
+                            .id("wait " + wait.after)
                     }
                 }
                 .padding(.horizontal, 18)
                 .padding(.vertical, 12)
+                .coordinateSpace(.named("lines"))
             } else {
                 Text(trouble ?? (model.away ? "Can't reach your PC, and this chat is not saved on your iPhone." : "Opening…"))
                     .foregroundStyle(Color.text2)
@@ -55,10 +81,14 @@ struct ChatScreen: View {
         }
         .defaultScrollAnchor(page == nil ? .top : .bottom)
         .scrollPosition($place)
-        .onScrollPhaseChange { _, now in scrolling = now != .idle }
+        .onScrollPhaseChange { _, now in
+            scrolling = now != .idle
+            if scrolling { landing = nil }
+        }
         .onScrollGeometryChange(for: Seen.self) { Seen($0) } action: { was, now in
             if changedAbove, now.height != was.height {
                 changedAbove = false
+                landing = nil
                 // Left alone, a page that got shorter would leave the reader past its end, where nothing is drawn.
                 let same = max(now.top, now.height - toEnd)
                 if abs(now.offset - same) > 1 {
@@ -67,6 +97,14 @@ struct ChatScreen: View {
                 }
             }
             toEnd = now.height - now.offset
+            if let at = landing {
+                // The same place again would change nothing for the scroll view.
+                if abs(now.offset - now.top - at) > 1 {
+                    let again = place.y == at ? at + 0.5 : at
+                    place.scrollTo(y: again)
+                }
+                return
+            }
             if scrolledUp != (now.below > 500) { withAnimation(.pop) { scrolledUp.toggle() } }
             let resized = now.height != was.height || now.room != was.room
             if atEnd, resized || !scrolling, now.below > 1 {
@@ -79,19 +117,42 @@ struct ChatScreen: View {
                 atEnd = false
             }
             nearTop = now.offset < 1_000 && !(atEnd && now.below > 40)
+            if opening {
+                room = now.room
+                if now.below <= 1 { settled = now.height }
+                if scrolling { opening = false }
+            }
         }
-        .onChange(of: rows.isEmpty ? nil : rows[start].id, initial: true) { was, first in
+        .onChange(of: Opening(isTold: page?.read != nil, hasNew: newID != nil, at: newAt, settled: settled)) { _, now in
+            // Told to move before it stands at the end of this page, the scroll view goes to the end after all.
+            guard opening, now.isTold, !now.hasNew || now.at.map({ abs($0.y + $0.toEnd - now.settled) < 2 }) == true
+            else { return }
+            opening = false
+            if let at = now.at, at.toEnd > room {
+                atEnd = false
+                let y = max(0, at.y - 70)
+                landing = y
+                place.scrollTo(y: y)
+            }
+        }
+        .task(id: landing) {
+            guard landing != nil else { return }
+            try? await Task.sleep(for: .seconds(1))
+            if !Task.isCancelled { landing = nil }
+        }
+        .onChange(of: lines.isEmpty ? nil : lines[start].id, initial: true) { was, first in
             top = first
             changedAbove = was != nil && was != first && !atEnd
         }
         .task(id: Above(start: top, from: page?.firstItem ?? 0, wanted: nearTop, current: model.home.current)) {
             guard nearTop, let page else { return }
             if start > 0 {
-                top = rows[max(0, start - Self.atOnce)].id
+                top = lines[max(0, start - Self.atOnce)].id
             } else if page.firstItem > 0 {
                 await model.older(thread)
             }
         }
+        .onChange(of: atEnd) { _, now in model.follows(thread, atEnd: now) }
         .onChange(of: model.waiting[thread]?.count ?? 0) { was, now in if now > was { toNewest() } }
         .background(Color.page)
         .fadesUnderTitle()
@@ -111,10 +172,22 @@ struct ChatScreen: View {
         .safeAreaInset(edge: .top, spacing: 0) { if let words = linkWords { LinkLine(words: words) } }
         .chatBar(title: page?.title ?? "", project: page?.project ?? "", mark: page?.mark.kind, open: page?.about == nil ? nil : { sheet = true })
         .sheet(isPresented: $sheet) { ChatSheet(thread: thread) }
-        // It would stand over the cover.
-        .onChange(of: model.lock.covers) { _, covers in if covers { sheet = false } }
+        .sheet(item: $rewinding) { RewindPage(thread: thread, row: $0.row) }
+        .alert("Start from the branch's last commit?", isPresented: asksToFork, presenting: forkFrom) { item in
+            Button("Fork to a new session") { fork(item, newSession: true) }
+            Button("Cancel", role: .cancel) {}
+        } message: { _ in
+            Text("The files as they were at this reply can't be had any more.")
+        }
+        // They would stand over the cover.
+        .onChange(of: model.lock.covers) { _, covers in
+            if covers { (sheet, rewinding, forkFrom) = (false, nil, nil) }
+        }
         #if DEBUG
-        .onAppear { sheet = DemoScreen.asked == .sheet || DemoScreen.asked == .diff }
+        .onAppear {
+            sheet = DemoScreen.asked == .sheet || DemoScreen.asked == .diff
+            if DemoScreen.asked == .rewind { rewinding = page?.rows.last(where: \.isMessage).map(RewindFrom.init) }
+        }
         #endif
         .onScrollGeometryChange(for: ScrollGeometry.self) { $0 } action: { _, now in drawn.place = now }
         .task { trouble = await model.open(thread) }
@@ -126,14 +199,51 @@ struct ChatScreen: View {
         .onDisappear { model.close(thread) }
     }
 
+    /// The line stays under the finger, and what it opens comes below it.
+    private func toggle(_ turn: String) {
+        atEnd = false
+        landing = nil
+        withAnimation(.glide) { folding.toggle(turn) }
+    }
+
+    private func turnBack(_ row: Row, _ way: TurnBack) {
+        switch way {
+        case .rewind: rewinding = RewindFrom(row: row)
+        case .fork: fork(row.id, newSession: false)
+        case .forkSession:
+            if forking { return }
+            forking = true
+            Task {
+                let files = await model.forkCheck(thread, row.id)
+                forking = false
+                if files == true { fork(row.id, newSession: true) } else if files == false { forkFrom = row.id }
+            }
+        }
+    }
+
+    private func fork(_ item: String, newSession: Bool) {
+        if forking { return }
+        forking = true
+        Task {
+            await model.fork(thread, item, newSession: newSession)
+            forking = false
+        }
+    }
+
+    private var asksToFork: Binding<Bool> {
+        Binding { forkFrom != nil } set: { if !$0 { forkFrom = nil } }
+    }
+
     private func toNewest() {
+        opening = false
+        landing = nil
         atEnd = true
         withAnimation(.glide) { place.scrollTo(edge: .bottom) }
     }
 
     private var linkWords: String? {
         switch model.home.link {
-        case .connected, .unpaired: nil
+        case .connected, .unpaired: forking ? "Forking…" : nil
         case .connecting: "Reconnecting…"
         case .away: "Can't reach your PC"
         }
@@ -157,6 +267,26 @@ struct ChatScreen: View {
             room = page.containerSize.height
             below = height - room - (offset - top)
         }
+    }
+
+    /// Where the first new answer begins.
+    private nonisolated struct Spot: Equatable {
+        let y: CGFloat
+        /// How much of the chat comes from there on.
+        let toEnd: CGFloat
+
+        init(_ line: GeometryProxy) {
+            y = line.frame(in: .named("lines")).minY
+            toEnd = line.bounds(of: .named("lines"))?.maxY ?? 0
+        }
+    }
+
+    private struct Opening: Equatable {
+        /// The PC's page is here, which tells what was read.
+        let isTold: Bool
+        let hasNew: Bool
+        let at: Spot?
+        let settled: CGFloat
     }
 
     /// Rows above are drawn or asked for once for each place the page starts at, and again when the PC is back.
@@ -199,24 +329,125 @@ private struct LinkLine: View {
     }
 }
 
-private struct RowView: View, Equatable {
+/// A chat's page as its lines, folded as the reader left it.
+@Observable private final class Folding {
+    private(set) var toggles = 0
+    @ObservationIgnored private var reader = Reader(open: [], held: [], lined: [])
+    @ObservationIgnored private var last: (page: ChatPage, toggles: Int, drawn: DrawnChat)?
+    /// What was already waited for as the chat opened.
+    @ObservationIgnored private(set) var firstWait: String?
+
+    func draw(_ page: ChatPage, atEnd: Bool) -> DrawnChat {
+        if let last, last.toggles == toggles, last.page == page { return last.drawn }
+        // At the end nothing they look at folds away.
+        if atEnd { reader.held = [] }
+        var drawn = drawnChat(page: page, reader: reader)
+        if let live = last?.drawn.live, live != drawn.live, !atEnd, !reader.open.contains(live) {
+            // It would fold under the reader who is still among its steps.
+            reader.open.append(live)
+            drawn = drawnChat(page: page, reader: reader)
+        }
+        if last == nil { firstWait = drawn.wait?.after }
+        for case .row(let row, let mark?, _) in drawn.lines {
+            if !reader.lined.contains(row.id) { reader.lined.append(row.id) }
+            if mark.isNew, !reader.held.contains(row.id) { reader.held.append(row.id) }
+        }
+        last = (page, toggles, drawn)
+        return drawn
+    }
+
+    func toggle(_ turn: String) {
+        if let at = reader.open.firstIndex(of: turn) { reader.open.remove(at: at) } else { reader.open.append(turn) }
+        toggles += 1
+    }
+}
+
+private extension Line {
+    var id: String {
+        switch self {
+        case .turn(let id, _): id
+        case .row(let row, _, _): row.id
+        }
+    }
+
+    var isNew: Bool {
+        if case .row(_, let mark?, _) = self { mark.isNew } else { false }
+    }
+}
+
+private extension Row {
+    var isMessage: Bool { if case .you = body { true } else { false } }
+}
+
+private enum TurnBack { case rewind, fork, forkSession }
+
+/// What a press and hold on a message or a reply can offer now.
+private struct Can: Equatable {
+    var rewind = false, fork = false, forkSession = false
+
+    init(_ about: About?, away: Bool) {
+        guard let about, !away else { return }
+        (rewind, fork, forkSession) = (about.canRewind, about.canFork, about.canForkSession)
+    }
+}
+
+private struct LineView: View, Equatable {
+    let line: Line
+    let thread: String
+    let can: Can
+    let toggle: () -> Void
+    let turnBack: (Row, TurnBack) -> Void
+
+    static func == (one: Self, other: Self) -> Bool {
+        one.line == other.line && one.thread == other.thread && one.can == other.can
+    }
+
+    var body: some View {
+        switch line {
+        case .turn(_, let turn): TurnLine(turn: turn, toggle: toggle)
+        case .row(let row, let mark, let canFork):
+            VStack(alignment: .leading, spacing: 14) {
+                if let mark { AnswerLine(id: row.id, mark: mark) }
+                RowView(row: row, thread: thread, can: can, canFork: canFork, turnBack: { turnBack(row, $0) })
+            }
+        }
+    }
+}
+
+private struct RowView: View {
     let row: Row
     let thread: String
+    let can: Can
+    /// The reply is one another chat can go on from.
+    let canFork: Bool
+    let turnBack: (TurnBack) -> Void
     @Environment(Model.self) private var model
-
-    static func == (one: Self, other: Self) -> Bool { one.row == other.row && one.thread == other.thread }
 
     var body: some View {
         switch row.body {
-        case .you(let text, let pictures, let pictureIds, let files, let queued):
+        case .you(let text, let pictures, let pictureIds, let files, let queued, _):
             YouRow(
                 text: text, pictures: Int(pictures), links: pictureIds.map { PictureLink(thread: thread, id: $0) },
-                files: files, queued: queued, sendNow: { sendNow() })
-        case .reply(let text, _): MarkdownText(text: text)
+                files: files, queued: queued, sendNow: { sendNow() },
+                rewind: can.rewind && !queued ? { turnBack(.rewind) } : nil)
+        case .reply(let text, _, _):
+            MarkdownText(text: text) {
+                if canFork, can.fork {
+                    MenuLine("Fork to a new chat", "Same session, same files", "plus.bubble") { turnBack(.fork) }
+                    if can.forkSession {
+                        MenuLine("Fork to a new session", "A worktree of its own", "arrow.triangle.branch") {
+                            turnBack(.forkSession)
+                        }
+                    }
+                }
+            }
         case .steps(let steps): StepsRow(title: row.title, steps: steps)
         case .ask(let ask):
             if let answers = ask.answerLine { AnsweredRow(ask: ask, answers: answers) } else { AskCard(ask: ask) }
-        case .notice(let text, let error):
+        case .notice(_, _, .compaction, let compacted?):
+            Label(compactedWords(compacted: compacted), systemImage: "arrow.down.right.and.arrow.up.left")
+                .type(15).monospacedDigit().foregroundStyle(Color.text3)
+        case .notice(let text, let error, _, _):
             Text(text).type(15).foregroundStyle(error ? Color.failed : .text3)
         case .card(let card): PcCardView(card: card)
         case .unknown: Text(row.title).type(15).foregroundStyle(Color.text3)
@@ -225,6 +456,25 @@ private struct RowView: View, Equatable {
 
     private func sendNow() {
         Task { await model.act(thread) { try await $0.sendNow(threadId: thread, itemId: row.id) } }
+    }
+}
+
+private struct MenuLine: View {
+    let title: String
+    let detail: String
+    let icon: String
+    let action: () -> Void
+
+    init(_ title: String, _ detail: String, _ icon: String, action: @escaping () -> Void) {
+        (self.title, self.detail, self.icon, self.action) = (title, detail, icon, action)
+    }
+
+    var body: some View {
+        Button(action: action) {
+            Text(title)
+            Text(detail)
+            Image(systemName: icon)
+        }
     }
 }
 
@@ -293,14 +543,16 @@ private struct YouRow: View {
     let files: [String]
     let queued: Bool
     let sendNow: () -> Void
+    let rewind: (() -> Void)?
     @Environment(Model.self) private var model
 
     var body: some View {
         VStack(alignment: .trailing, spacing: 5) {
-            if !links.isEmpty { PictureLines(links: links) }
-            if !text.isEmpty { Bubble(text: text) }
+            if !links.isEmpty { PictureLines(links: links).contextMenu { rewindButton } }
+            if !text.isEmpty { Bubble(text: text) { rewindButton } }
             ForEach(Array(files.enumerated()), id: \.offset) { _, file in
                 Label(String(file.split(whereSeparator: { "/\\".contains($0) }).last ?? ""), systemImage: "doc")
+                    .contextMenu { rewindButton }
             }
             // A PC with an older Feresa tells only how many there are.
             if links.isEmpty, pictures > 0 { Label(pictures == 1 ? "1 picture" : "\(pictures) pictures", systemImage: "photo") }
@@ -313,6 +565,10 @@ private struct YouRow: View {
         .foregroundStyle(Color.text3)
         .frame(maxWidth: .infinity, alignment: .trailing)
         .padding(.leading, 60)
+    }
+
+    @ViewBuilder private var rewindButton: some View {
+        if let rewind { Button("Rewind…", systemImage: "arrow.uturn.backward", action: rewind) }
     }
 }
 
@@ -339,7 +595,11 @@ private struct StepsRow: View {
                 VStack(alignment: .leading, spacing: 9) {
                     ForEach(Array(steps.enumerated()), id: \.offset) { _, step in
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(step.title).foregroundStyle(step.state == .failed ? Color.failed : .text2)
+                            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                                Text(step.title).foregroundStyle(step.state == .failed ? Color.failed : .text2)
+                                if step.state == .held { Text("Held").type(13.5) }
+                                if step.state == .background { Text("Still running").type(13.5) }
+                            }
                             if let detail = step.detail {
                                 Text(detail).type(13, .regular, .monospaced).lineLimit(3)
                             }

@@ -10,6 +10,7 @@ nonisolated extension Color {
     static let page = Color(hex: 0x191919)
     static let surface = Color(hex: 0x1f1f1f)
     static let raised = Color(hex: 0x2a2a2a)
+    static let sheet = Color(hex: 0x212121)
     static let composer = Color(hex: 0x262626)
     static let well = Color(hex: 0x151515)
     static let button = Color(hex: 0x333333)

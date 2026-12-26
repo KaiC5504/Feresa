@@ -2,6 +2,7 @@
 //! the answers that have not reached it yet. It also builds and tests on Windows.
 
 mod chat;
+mod compacting;
 mod demo;
 mod drive;
 mod files;
@@ -11,6 +12,8 @@ mod log;
 mod messages;
 mod saved;
 mod state;
+mod turn_back;
+mod turns;
 mod view;
 
 use std::future::Future;
@@ -39,7 +42,9 @@ use link::What;
 use messages::{NEW_SESSION, SavedMessage};
 use state::{Clock, Need, Shared};
 
+pub use compacting::*;
 pub use demo::{Demo, demo};
+pub use turns::*;
 pub use view::*;
 
 uniffi::setup_scaffolding!();
@@ -51,6 +56,8 @@ const PATIENCE: Duration = Duration::from_secs(10);
 const GOODBYE: Duration = Duration::from_secs(3);
 /// A changed file can take git a while to compare.
 const LONG_PATIENCE: Duration = Duration::from_secs(30);
+/// A session of its own gets a copy of the whole repository.
+const FORK_PATIENCE: Duration = Duration::from_secs(5 * 60);
 /// How long the connection may outlast the app's leaving the front, for the rest of its log.
 const LAST_LOG: Duration = Duration::from_secs(2);
 /// The listener is told at most this often; what changes in between is told as one.
@@ -713,6 +720,10 @@ fn keep_message(
 
 /// Asks the PC once, on the connection there is or the next one.
 async fn call(shared: &Arc<Shared>, request: Request) -> Result<Reply, PhoneError> {
+    let patience = match &request {
+        Request::Fork { .. } => FORK_PATIENCE,
+        _ => LONG_PATIENCE,
+    };
     if shared.lock().pairing.is_none() {
         return Err(PhoneError::NotPaired);
     }
@@ -721,7 +732,7 @@ async fn call(shared: &Arc<Shared>, request: Request) -> Result<Reply, PhoneErro
     let link = link.await.map_err(|_| PhoneError::OutOfReach)?;
     let (tx, rx) = oneshot::channel();
     link.ask(request, What::Call(tx));
-    within(LONG_PATIENCE, rx).await
+    within(patience, rx).await
 }
 
 fn broken() -> PhoneError {

@@ -58,6 +58,7 @@ extension Model {
         guard let phone, let mine = written[thread], !mine.isEmpty else { return }
         written[thread] = nil
         chatTrouble[thread] = nil
+        rewinds[thread] = nil
         Task {
             // iOS would otherwise pause the app halfway through.
             let time = UIApplication.shared.beginBackgroundTask()

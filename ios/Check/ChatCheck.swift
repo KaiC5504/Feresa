@@ -43,6 +43,27 @@ final class ChatCheck: XCTestCase {
         XCTAssertEqual(bad, [], "these did not open at their end")
     }
 
+    /// An answer that is new and taller than the screen is read from its start.
+    @MainActor
+    func testOpensAtWhatIsNew() throws {
+        try launch()
+        var tops: [Int] = []
+        for wait in [0, 150, 600] {
+            row("new-\(wait)").tap()
+            usleep(UInt32(wait + 1_500) * 1000)
+            let start = lines("The last reply.").first
+            tops.append(start.map { Int($0.at.minY) } ?? -1)
+            if start == nil {
+                let picture = XCUIScreen.main.screenshot().pngRepresentation
+                try picture.write(to: shots.appending(path: "chats-new-\(wait).png"))
+            }
+            XCTAssert(app.descendants(matching: .any)["New"].firstMatch.exists, "nothing says it is new")
+            back()
+        }
+        print("CHATS new answers began \(tops) points down")
+        XCTAssert(tops.allSatisfy { (120..<400).contains($0) }, "did not open where the new answer begins: \(tops)")
+    }
+
     /// As a notification opens it: the chat is there from the app's first frame.
     @MainActor
     func testOpensAtItsEndFromANotification() throws {

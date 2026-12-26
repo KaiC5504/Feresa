@@ -425,6 +425,7 @@ mod tests {
             first_item: 0,
             rows: Vec::new(),
             about: None,
+            read: None,
         }
     }
 
