@@ -24,24 +24,30 @@ import UserNotifications
     @ObservationIgnored private var startToken = UserDefaults.standard.string(forKey: "startToken") {
         didSet { UserDefaults.standard.set(startToken, forKey: "startToken") }
     }
-    @ObservationIgnored private var cardToken = Cards.savedCard() {
-        didSet {
-            let card = cardToken.map { ["id": $0.cardId, "token": $0.token, "started": $0.startedMs] as [String: Any] }
-            UserDefaults.standard.set(card, forKey: "card")
-        }
+    /// Of the live cards, by their id.
+    @ObservationIgnored private var cardTokens = Cards.savedCards() {
+        didSet { UserDefaults.standard.set(try? JSONEncoder().encode(cardTokens), forKey: "cards") }
     }
     @ObservationIgnored private var watched = Set<String>()
-    @ObservationIgnored private var shown: Card?
+    /// What the card of each device shows.
+    @ObservationIgnored private var shown: [String: Card] = [:]
+
+    private struct Token: Codable {
+        /// Nil from a device that does not say which one it is.
+        var device: String?
+        var token: String
+        var startedMs: Int64
+    }
 
     private static func read(_ name: String, _ fallback: Bool) -> Bool {
         UserDefaults.standard.object(forKey: name) as? Bool ?? fallback
     }
 
-    private static func savedCard() -> CardToken? {
-        guard let card = UserDefaults.standard.dictionary(forKey: "card"), let id = card["id"] as? String,
-              let token = card["token"] as? String, let started = card["started"] as? Int64,
-              Activity<FeresaCard>.activities.contains(where: { $0.attributes.id == id && $0.isLive }) else { return nil }
-        return CardToken(cardId: id, token: token, startedMs: started)
+    private static func savedCards() -> [String: Token] {
+        let live = Set(Activity<FeresaCard>.activities.filter(\.isLive).map(\.attributes.id))
+        let saved = UserDefaults.standard.data(forKey: "cards")
+        return (saved.flatMap { try? JSONDecoder().decode([String: Token].self, from: $0) } ?? [:])
+            .filter { live.contains($0.key) }
     }
 
     private func save(_ name: String, _ on: Bool) {
@@ -71,11 +77,12 @@ import UserNotifications
         if Model.shared.isUnpaired || !showCard { return end([activity.id]) }
         guard watched.insert(activity.id).inserted else { return }
         let card = activity.attributes.id
+        let device = activity.attributes.device
         logLine("card", "watching \(card), \(activity.activityState)")
-        let started = cardToken?.cardId == card ? cardToken!.startedMs : Int64(Date().timeIntervalSince1970 * 1000)
+        let started = cardTokens[card]?.startedMs ?? Int64(Date().timeIntervalSince1970 * 1000)
         Task {
             for await token in activity.pushTokenUpdates {
-                cardToken = CardToken(cardId: card, token: token.hex, startedMs: started)
+                cardTokens[card] = Token(device: device, token: token.hex, startedMs: started)
                 logLine("card", "iOS gave the token of \(card)")
                 await Model.shared.sendPush()
             }
@@ -83,9 +90,8 @@ import UserNotifications
         Task {
             for await state in activity.activityStateUpdates where state == .ended || state == .dismissed {
                 logLine("card", "\(card) \(state)")
-                guard cardToken?.cardId == card else { return }
-                cardToken = nil
-                shown = nil
+                guard cardTokens.removeValue(forKey: card) != nil else { return }
+                if let on = device ?? Model.shared.home.devices.first?.id { shown[on] = nil }
                 await Model.shared.sendPush()
             }
         }
@@ -101,8 +107,19 @@ import UserNotifications
         notificationsAllowed = settings.authorizationStatus != .denied
         return PushSetup(
             deviceToken: settings.authorizationStatus == .authorized ? deviceToken : nil, startToken: startToken,
-            card: cardToken, cardsAllowed: ActivityAuthorizationInfo().areActivitiesEnabled, notify: notify,
+            card: nil, cardsAllowed: ActivityAuthorizationInfo().areActivitiesEnabled, notify: notify,
             sound: sound, showCard: showCard)
+    }
+
+    /// The newest card of each device. `first` has those that do not say whose they are.
+    func tokens(_ first: String?) -> [DeviceToken] {
+        var newest: [String: DeviceToken] = [:]
+        for (id, card) in cardTokens.sorted(by: { $0.value.startedMs < $1.value.startedMs }) {
+            guard let device = card.device ?? first else { continue }
+            newest[device] = DeviceToken(
+                device: device, card: CardToken(cardId: id, token: card.token, startedMs: card.startedMs))
+        }
+        return Array(newest.values)
     }
 
     func cameToFront() {
@@ -112,22 +129,40 @@ import UserNotifications
 
     // MARK: The card itself
 
-    /// With the app open the card follows Home at once; otherwise the PC's pushes change it.
+    /// With the app open the cards follow Home at once; otherwise the devices' pushes change them.
     func homeChanged() {
-        guard showCard, Model.shared.home.current else { return }
-        let card = Model.shared.card
-        guard card != shown else { return }
-        guard let card else { return endAll() }
-        show(card)
+        let model = Model.shared
+        guard showCard, let cards = model.phone?.cards() else { return }
+        for one in cards where model.device(one.device)?.current == true && one.card != shown[one.device] {
+            if let card = one.card {
+                show(card, of: one.device)
+            } else {
+                shown[one.device] = nil
+                end(Set(live(one.device).map(\.id)))
+            }
+        }
+        // A device that is no longer paired can't end its own.
+        let known = Set(cards.map(\.device))
+        guard !known.isEmpty else { return }
+        let left = Activity<FeresaCard>.activities.filter { $0.attributes.device.map { !known.contains($0) } ?? false }
+        if !left.isEmpty { end(Set(left.map(\.id))) }
     }
 
-    func show(_ card: Card) {
+    private func live(_ device: String) -> [Activity<FeresaCard>] {
+        let first = Model.shared.home.devices.first?.id
+        return Activity<FeresaCard>.activities.filter { $0.isLive && ($0.attributes.device ?? first) == device }
+    }
+
+    func show(_ card: Card, of device: String) {
         guard ActivityAuthorizationInfo().areActivitiesEnabled, var state = card.state else { return }
         state.answer = Model.shared.cardAnswer(card.itemId)
         let content = ActivityContent(state: state, staleDate: nil)
-        if Model.shared.isInFront, isOld { endAll() }
-        let live = !(Model.shared.isInFront && isOld) && Activity<FeresaCard>.activities.contains { $0.isLive }
-        if !live {
+        var there = live(device)
+        if Model.shared.isInFront, there.contains(where: isOld) {
+            end(Set(there.map(\.id)))
+            there = []
+        }
+        if there.isEmpty {
             // iOS lets only an app in front start one.
             guard Model.shared.isInFront else { return }
             #if targetEnvironment(simulator)
@@ -138,26 +173,31 @@ import UserNotifications
             #endif
             do {
                 let id = UUID().uuidString
-                _ = try Activity.request(attributes: FeresaCard(id: id), content: content, pushType: push)
+                _ = try Activity.request(attributes: FeresaCard(id: id, device: device), content: content, pushType: push)
                 logLine("card", "started \(id)")
             } catch {
                 return logLine("card", "iOS would not start one: \((error as NSError).code)", .warn)
             }
         }
         logLine("card", "shows \(state.kind.rawValue), waiting: \(state.waiting), working: \(state.working)")
-        shown = card
-        if !live { cardToken = nil }
-        if live { Task { for activity in Activity<FeresaCard>.activities { await activity.update(content) } } }
+        shown[device] = card
+        let old = Set(there.map(\.id))
+        if old.isEmpty { return }
+        Task {
+            for activity in Activity<FeresaCard>.activities where old.contains(activity.id) {
+                await activity.update(content)
+            }
+        }
     }
 
     /// iOS ends a card after 8 hours, so one near that is replaced while the app can start another.
-    private var isOld: Bool {
-        guard let cardToken else { return false }
-        return Date().timeIntervalSince1970 - Double(cardToken.startedMs) / 1000 > 7.75 * 3600
+    private func isOld(_ activity: Activity<FeresaCard>) -> Bool {
+        guard let started = cardTokens[activity.attributes.id]?.startedMs else { return false }
+        return Date().timeIntervalSince1970 - Double(started) / 1000 > 7.75 * 3600
     }
 
     func endAll() {
-        shown = nil
+        shown = [:]
         end(Set(Activity<FeresaCard>.activities.map(\.id)))
     }
 
@@ -170,10 +210,10 @@ import UserNotifications
         }
     }
 
-    /// The tokens belonged to the PC that is gone. iOS does not repeat the one that starts cards, so it stays.
+    /// The tokens belonged to the devices that are gone. iOS does not repeat the one that starts cards, so it stays.
     func forget() {
         deviceToken = nil
-        cardToken = nil
+        cardTokens = [:]
         endAll()
     }
 
@@ -184,16 +224,16 @@ import UserNotifications
             await activity.update(.init(state: state, staleDate: nil))
         }
         // So that the next change of Home is drawn even if it is the same card.
-        shown = nil
+        shown = [:]
     }
 }
 
 /// What a button on the card does, in the app, which iOS may have started for it.
-func answerFromCard(thread: String, item: String, allow: Bool) async {
+func answerFromCard(thread: String, item: String, device: String?, allow: Bool) async {
     let cards = Model.shared.cards
     logLine("card", "button pressed for \(item)")
     await cards.say(allow ? .allowing : .denying, about: item)
-    let outcome = await Model.shared.answer(thread: thread, item: item, allow ? .allow : .deny)
+    let outcome = await Model.shared.answer(thread: thread, item: item, on: device, allow ? .allow : .deny)
     await cards.say(CardAnswer(outcome), about: item)
 }
 
@@ -221,7 +261,8 @@ private extension Card {
     var state: FeresaCard.ContentState? {
         let words = CardWords(
             title: text.title, detail: text.detail,
-            sessions: text.sessions.map { .init(title: $0.title, line: $0.line) }, more: Int(text.more))
+            sessions: text.sessions.map { .init(title: $0.title, line: $0.line) }, more: Int(text.more),
+            device: text.device)
         guard let sealed = Secrets.seal(words) else { return nil }
         let kind: FeresaCard.Kind = switch self.kind {
         case .permission: .permission

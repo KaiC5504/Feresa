@@ -47,7 +47,7 @@ async fn a_phone_pairs_connects_and_shows_home() {
     assert_eq!(home.pc_name, "Desk");
     let path = LinkPath::SameNetwork;
     assert_eq!(home.link, LinkState::Connected { path });
-    assert_eq!(phone.card().unwrap().item_id, "item");
+    assert_eq!(phone.cards().remove(0).card.unwrap().item_id, "item");
     let said = pc.said();
     assert_eq!(said.pair_requests[0].name, "Pocket");
     assert!(matches!(said.requests[0], (1, Request::Hello { .. })));
@@ -80,7 +80,7 @@ async fn an_answer_is_confirmed_and_home_knows_it_at_once() {
     assert_eq!((answered.state, answered.yours), (AskState::Allowed, true));
     let home = phone.home();
     assert_eq!(home.sessions[0].asks[0].state, AskState::Allowed);
-    let card = phone.card().unwrap();
+    let card = phone.cards().remove(0).card.unwrap();
     assert_eq!((card.waiting, card.working), (0, 1));
     assert!(phone.unsent().is_empty());
 }
@@ -277,7 +277,7 @@ async fn two_calls_share_one_connection() {
             phone.connect(),
             phone.open_chat("chat".into()),
             phone.allow(10_000),
-            phone.set_push(PushSetup::default()),
+            phone.set_push(PushSetup::default(), Vec::new()),
         )
     })
     .await;
@@ -320,7 +320,9 @@ async fn a_chat_is_not_opened_while_nobody_looks() {
     phone.rest();
     until("the connection is let go", || pc.said().open_now == 0).await;
     let closed = |r: &Request| matches!(r, Request::CloseChat { .. });
-    soon(phone.set_push(PushSetup::default())).await.unwrap();
+    soon(phone.set_push(PushSetup::default(), Vec::new()))
+        .await
+        .unwrap();
     phone.allow(10_000).await.unwrap();
     assert_eq!((pc.count(is_open), pc.said().connections > 1), (1, true));
     assert!(pc.count(closed) <= 1);
@@ -613,7 +615,7 @@ async fn the_push_setup_goes_again_until_the_pc_has_it() {
         ..PushSetup::default()
     };
     assert_eq!(
-        soon(phone.set_push(push.clone())).await,
+        soon(phone.set_push(push.clone(), Vec::new())).await,
         Err(PhoneError::NotPaired)
     );
     soon(phone.connect()).await;
@@ -626,7 +628,7 @@ async fn the_push_setup_goes_again_until_the_pc_has_it() {
     until("a new connection is there", || pc.said().connections == 2).await;
     phone.wait_for_home().await;
     assert_eq!(pushes(), 1);
-    soon(phone.set_push(push)).await.unwrap();
+    soon(phone.set_push(push, Vec::new())).await.unwrap();
     assert_eq!(pushes(), 2);
 }
 
@@ -682,7 +684,9 @@ async fn a_chat_given_up_on_is_not_opened_with_the_app_away() {
     assert_eq!(opened.unwrap_err(), PhoneError::OutOfReach);
 
     let pc = pc.again().await;
-    soon(phone.set_push(PushSetup::default())).await.unwrap();
+    soon(phone.set_push(PushSetup::default(), Vec::new()))
+        .await
+        .unwrap();
     phone.allow(10_000).await.unwrap();
     assert_eq!(pc.count(is_open), 0);
 }

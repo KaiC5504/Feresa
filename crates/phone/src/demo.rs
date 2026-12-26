@@ -8,21 +8,27 @@ use feresa_phone_protocol::{
     ModelChoice, NoticeKind, OpenIssue, Outcome, PcCard, PcCardKind, PcFolders, PcPlace, PlanState,
     PlanStep, Prompt, PromptOption, PullMark, PullState, ReadMark, RewindCheck, RewindFile,
     Rewound, Row, RowBody, RunningTask, StartOptions, StartProject, Step, StepState, TaskKind,
-    Worked,
-    card::{self, Card},
+    Worked, card,
 };
 
-use crate::{HomeView, LinkPath, LinkState, Transfer, TransferState, WaitingMessage, home};
+use crate::{
+    DeviceCard, HomeView, LinkPath, LinkState, PairedDevice, Transfer, TransferState,
+    WaitingMessage, home,
+};
 
 const MINUTE: i64 = 60_000;
 const HOUR: i64 = 60 * MINUTE;
+const PC: &str = "demo-pc";
+const LAPTOP: &str = "demo-laptop";
+/// The project whose sessions run on the laptop.
+const ON_THE_LAPTOP: &str = "Harbor";
 
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct Demo {
     pub home: HomeView,
     /// The chat to show, or the one a tap on the first session opens.
     pub chat: ChatPage,
-    pub card: Option<Card>,
+    pub cards: Vec<DeviceCard>,
     pub files: Vec<ChangedFile>,
     pub diff: Diff,
     pub waiting: Vec<WaitingMessage>,
@@ -33,8 +39,8 @@ pub struct Demo {
     pub rewind: RewindCheck,
 }
 
-/// `needs_you`, `working`, `quiet`, `away`, `chat`, `question`, `plan`, `unsent`, `cards`, `turns`, `thinking`,
-/// `compacting` or `rewound`; anything else is as `needs_you`.
+/// `needs_you`, `working`, `quiet`, `away`, `laptop_off`, `chat`, `question`, `plan`, `unsent`,
+/// `cards`, `turns`, `thinking`, `compacting` or `rewound`; anything else is as `needs_you`.
 #[uniffi::export]
 pub fn demo(scene: String) -> Demo {
     let now = SystemTime::now()
@@ -68,6 +74,44 @@ pub fn demo(scene: String) -> Demo {
             now,
         ),
     };
+    let device = |id: &str, name: &str, link, seen_ms| PairedDevice {
+        id: id.into(),
+        name: name.into(),
+        laptop: id == LAPTOP,
+        link,
+        current: matches!(link, LinkState::Connected { .. }),
+        seen_ms: Some(seen_ms),
+    };
+    let (laptop_link, laptop_seen_ms) = match scene.as_str() {
+        "laptop_off" => (LinkState::Away, now - 3 * HOUR),
+        _ => (link, seen_ms),
+    };
+    let devices = vec![
+        device(PC, "Studio", link, seen_ms),
+        device(LAPTOP, "Travel laptop", laptop_link, laptop_seen_ms),
+    ];
+    let place = |session: &HomeSession| match session.project.as_str() {
+        ON_THE_LAPTOP => LAPTOP,
+        _ => PC,
+    };
+    let lock_screen = devices.iter().map(|device: &PairedDevice| {
+        let mut own = sessions.clone();
+        own.retain(|session| place(session) == device.id);
+        let card = card::content(&own).map(|mut card| {
+            card.text.device = Some(device.name.clone());
+            card
+        });
+        DeviceCard {
+            device: device.id.clone(),
+            card,
+        }
+    });
+    let lock_screen = lock_screen.collect();
+    let on = sessions.iter().map(|session| {
+        let device = place(session).to_owned();
+        (session.session_id.clone(), device)
+    });
+    let on = on.collect();
     let chat = match (&waiting, scene.as_str()) {
         (None, "quiet") => page(Mark::Finished, finished(now)),
         (None, "cards") => page(Mark::Finished, cards(now)),
@@ -132,9 +176,11 @@ pub fn demo(scene: String) -> Demo {
         } else {
             Vec::new()
         },
-        card: card::content(&sessions),
+        cards: lock_screen,
         home: HomeView {
             sessions,
+            on,
+            devices,
             link,
             pc_name: "Studio".into(),
             seen_ms: Some(seen_ms),
@@ -149,6 +195,7 @@ fn transfers(now: i64) -> Vec<Transfer> {
     const MB: u64 = 1 << 20;
     let one = |id: &str, incoming, first: &str, count, bytes, at_ms| Transfer {
         id: format!("demo-{id}"),
+        device: PC.into(),
         incoming,
         first: first.into(),
         count,
@@ -173,6 +220,7 @@ fn transfers(now: i64) -> Vec<Transfer> {
             ..one("notes", false, "Notes.pdf", 1, 2 * MB, now)
         },
         Transfer {
+            device: LAPTOP.into(),
             files: vec!["lighthouse.zip".into(), "Mockup (2).png".into()],
             notes: vec!["Mockup.png is there as Mockup (2).png, as the name was taken.".into()],
             ..one("zip", true, "lighthouse.zip", 2, 86 * MB, now - 5 * MINUTE)
@@ -698,6 +746,7 @@ fn diff() -> Diff {
 fn waiting_message(id: &str, text: &str, at_ms: i64) -> WaitingMessage {
     WaitingMessage {
         send_id: id.into(),
+        device: PC.into(),
         thread_id: "demo-queue-chat".into(),
         title: QUEUE.0.into(),
         project: QUEUE.1.into(),
@@ -1028,7 +1077,7 @@ mod tests {
             let first = demo.home.sessions[0].clone();
             assert_eq!(
                 first.title == QUEUE.0,
-                demo.card.is_some_and(|c| c.waiting > 0)
+                demo.cards[0].card.as_ref().is_some_and(|c| c.waiting > 0)
             );
             (first.group, first.asks.first().map(|ask| ask.kind.clone()))
         };
@@ -1046,6 +1095,10 @@ mod tests {
         assert_eq!(kinds("working").0, Group::Working);
         assert_eq!(kinds("quiet").0, Group::Unread);
         assert_eq!(demo("away".into()).home.link, LinkState::Away);
-        assert_eq!(demo("quiet".into()).card, None);
+        let quiet = demo("quiet".into());
+        assert!(quiet.cards.iter().all(|device| device.card.is_none()));
+        let off = demo("laptop_off".into()).home;
+        assert_eq!(off.devices[1].link, LinkState::Away);
+        assert!(off.on.values().any(|device| *device == off.devices[1].id));
     }
 }

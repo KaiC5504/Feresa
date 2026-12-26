@@ -48,6 +48,11 @@ pub struct Pairing {
     #[serde(default)]
     pub addrs: Vec<String>,
     pub name: String,
+    #[serde(default)]
+    pub laptop: bool,
+    /// The devices that told of this one, by their keys; absent when its own code was read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub via: Option<Vec<String>>,
 }
 
 #[derive(Default, Serialize, Deserialize)]

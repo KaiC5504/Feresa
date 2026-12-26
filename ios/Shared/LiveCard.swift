@@ -50,6 +50,8 @@ nonisolated struct FeresaCard: ActivityAttributes {
     }
 
     var id: String
+    /// The device it speaks for, as the link to it names it; nil from one that does not say.
+    var device: String?
 }
 
 nonisolated enum CardAnswer: String, Codable {
@@ -73,6 +75,8 @@ nonisolated struct CardWords: Codable {
     var detail: String
     var sessions: [Line]
     var more: Int
+    /// The device's name, when the phone has several.
+    var device: String?
 
     struct Line: Codable {
         var title: String
@@ -88,15 +92,17 @@ struct AllowIntent: LiveActivityIntent {
 
     @Parameter(title: "Chat") var thread: String
     @Parameter(title: "Item") var item: String
+    @Parameter(title: "Device") var device: String?
 
     init() {}
-    init(thread: String, item: String) {
+    init(thread: String, item: String, device: String?) {
         self.thread = thread
         self.item = item
+        self.device = device
     }
 
     func perform() async throws -> some IntentResult {
-        await answerFromCard(thread: thread, item: item, allow: true)
+        await answerFromCard(thread: thread, item: item, device: device, allow: true)
         return .result()
     }
 }
@@ -108,38 +114,41 @@ struct DenyIntent: LiveActivityIntent {
 
     @Parameter(title: "Chat") var thread: String
     @Parameter(title: "Item") var item: String
+    @Parameter(title: "Device") var device: String?
 
     init() {}
-    init(thread: String, item: String) {
+    init(thread: String, item: String, device: String?) {
         self.thread = thread
         self.item = item
+        self.device = device
     }
 
     func perform() async throws -> some IntentResult {
-        await answerFromCard(thread: thread, item: item, allow: false)
+        await answerFromCard(thread: thread, item: item, device: device, allow: false)
         return .result()
     }
 }
 
 #if EXTENSION
 // iOS runs these intents in the app; the extension only needs them to build its buttons.
-private func answerFromCard(thread: String, item: String, allow: Bool) async {}
+private func answerFromCard(thread: String, item: String, device: String?, allow: Bool) async {}
 #endif
 
 nonisolated enum OpenLink {
-    static func to(thread: String, item: String) -> URL? {
+    static func to(thread: String, item: String, device: String?) -> URL? {
         guard !thread.isEmpty else { return nil }
         var parts = URLComponents()
         parts.scheme = "feresa"
         parts.host = "chat"
         parts.queryItems = [URLQueryItem(name: "thread", value: thread), URLQueryItem(name: "item", value: item)]
+        if let device { parts.queryItems?.append(URLQueryItem(name: "device", value: device)) }
         return parts.url
     }
 
-    static func read(_ url: URL) -> (thread: String, item: String)? {
+    static func read(_ url: URL) -> (thread: String, item: String, device: String?)? {
         guard url.scheme == "feresa", url.host() == "chat",
               let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems,
               let thread = items.first(where: { $0.name == "thread" })?.value else { return nil }
-        return (thread, items.first { $0.name == "item" }?.value ?? "")
+        return (thread, items.first { $0.name == "item" }?.value ?? "", items.first { $0.name == "device" }?.value)
     }
 }

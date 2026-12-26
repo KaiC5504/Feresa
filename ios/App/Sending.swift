@@ -97,7 +97,8 @@ extension Model {
 
     private func noteWaiting(_ thread: String) async {
         await note(
-            "Your message still waits for your PC", "It is kept on your iPhone and goes when your PC is back.",
+            "Your message still waits for \(pc(of: thread))",
+            "It is kept on your iPhone and goes when \(pc(of: thread)) is back.",
             thread: thread, item: thread, final: false)
     }
 

@@ -8,7 +8,7 @@ use serde_json::Value;
 
 use crate::{
     About, Answer, Answered, AppInfo, ChangedFile, ChatPage, Diff, FileInfo, HomeSession, LogLine,
-    Mark, NewSession, OfferedFiles, OpenIssue, PcFolders, PushSetup, RewindCheck, Row,
+    Mark, NewSession, OfferedFiles, OpenIssue, OtherDevice, PcFolders, PushSetup, RewindCheck, Row,
     StartOptions, Worked,
 };
 
@@ -195,6 +195,8 @@ pub enum Request {
     },
     /// Answers `Offered`, then `Event::Offered` follows for as long as the connection lasts.
     WatchFiles {},
+    /// Answers `Devices`, then `Event::Devices` follows for as long as the connection lasts.
+    WatchDevices {},
     /// A part of an offered file, from byte `at` on; answers `FilePart`.
     FetchPart {
         batch_id: String,
@@ -225,6 +227,8 @@ pub enum Reply {
         version: u32,
         pc_name: String,
         core_version: String,
+        #[serde(default)]
+        laptop: bool,
     },
     Home {
         sessions: Vec<HomeSession>,
@@ -280,6 +284,9 @@ pub enum Reply {
     FilePart {
         /// Base64.
         data: String,
+    },
+    Devices {
+        devices: Vec<OtherDevice>,
     },
     Done {},
     Failed {
@@ -347,6 +354,10 @@ pub enum Event {
     Offered {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         files: Option<OfferedFiles>,
+    },
+    /// Every other device that takes this phone now, in place of those told before.
+    Devices {
+        devices: Vec<OtherDevice>,
     },
 }
 

@@ -25,7 +25,7 @@ struct PermissionButtons: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            UnsentLine(item: ask.itemId)
+            UnsentLine(ask: ask)
             if let answer = model.answering[ask.itemId] {
                 AskOutcome(answer == .deny ? "Denying…" : "Allowing…").frame(minHeight: 48)
             } else {
@@ -38,7 +38,7 @@ struct PermissionButtons: View {
                 }
             }
         }
-        .disabled(model.away)
+        .disabled(model.isAway(ask.threadId))
     }
 
     private func send(_ answer: Answer) { Task { await model.answer(ask, answer) } }
@@ -46,7 +46,7 @@ struct PermissionButtons: View {
 
 /// Why an answer is not there; nothing when none is missing.
 struct UnsentLine: View {
-    let item: String
+    let ask: Ask
     @Environment(Model.self) private var model
 
     var body: some View {
@@ -59,8 +59,9 @@ struct UnsentLine: View {
     }
 
     private var words: String? {
-        if model.unsent.contains(item) { return "Your answer has not reached your PC. It goes again by itself." }
-        return model.refusals[item].map { "Your PC did not take your answer. \($0)" }
+        let pc = model.pc(of: ask.threadId)
+        if model.unsent.contains(ask.itemId) { return "Your answer has not reached \(pc). It goes again by itself." }
+        return model.refusals[ask.itemId].map { "\(pc.leading) did not take your answer. \($0)" }
     }
 }
 
@@ -155,7 +156,7 @@ private struct QuestionForm: View {
             }
             if open {
                 VStack(alignment: .leading, spacing: 6) {
-                    UnsentLine(item: ask.itemId)
+                    UnsentLine(ask: ask)
                     HStack(spacing: 10) {
                         if at > 0 { Button("Back") { go(to: at - 1) }.buttonStyle(PillButton()) }
                         if at < prompts.count - 1 {
@@ -167,7 +168,7 @@ private struct QuestionForm: View {
                                 Task { await model.answer(ask, .question(answers: answers)) }
                             }
                             .buttonStyle(PillButton(main: true))
-                            .disabled(model.away || answers.contains(where: \.isEmpty))
+                            .disabled(model.isAway(ask.threadId) || answers.contains(where: \.isEmpty))
                         }
                     }
                 }
@@ -305,7 +306,7 @@ private struct PlanForm: View {
             } else {
                 Field(prompt: "What should change?", text: Binding { feedback } set: { model.drafts[ask.itemId, default: .init()].feedback = $0 })
                 VStack(alignment: .leading, spacing: 6) {
-                    UnsentLine(item: ask.itemId)
+                    UnsentLine(ask: ask)
                     HStack(spacing: 10) {
                         Button("Keep planning") {
                             let words = feedback.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -316,7 +317,7 @@ private struct PlanForm: View {
                             .buttonStyle(PillButton(main: true))
                     }
                 }
-                .disabled(model.away)
+                .disabled(model.isAway(ask.threadId))
             }
         }
     }
@@ -341,7 +342,7 @@ struct AskPage: View {
                 .padding(.horizontal, 16)
                 .padding(.vertical, 10)
             } else {
-                Text(trouble ?? (model.away ? "Can't reach your PC" : "Opening…"))
+                Text(trouble ?? (model.isAway(thread) ? "Can't reach \(model.pc(of: thread))" : "Opening…"))
                     .foregroundStyle(Color.text2)
                     .frame(maxWidth: .infinity)
                     .padding(.top, 180)
@@ -352,7 +353,7 @@ struct AskPage: View {
         .fadesUnderTitle()
         .chatBar(
             title: model.ask(thread: thread, item: item)?.sessionTitle ?? "",
-            project: model.ask(thread: thread, item: item)?.project ?? "", mark: nil)
+            project: model.place(model.ask(thread: thread, item: item)?.project ?? "", of: thread), mark: nil)
         .task { trouble = await model.open(thread) }
         .onDisappear { model.close(thread) }
     }

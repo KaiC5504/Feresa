@@ -48,6 +48,9 @@ pub struct CardText {
     pub sessions: Vec<CardLine>,
     /// Working sessions left out of `sessions`.
     pub more: u32,
+    /// The device it speaks for, when the phone has more than one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -146,6 +149,7 @@ pub fn content(home: &[HomeSession]) -> Option<Card> {
             detail,
             sessions,
             more,
+            device: None,
         },
     })
 }

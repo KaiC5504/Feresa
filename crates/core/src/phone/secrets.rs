@@ -107,6 +107,10 @@ impl Secrets {
         self.change(|kept| kept.apple = Some(key))
     }
 
+    pub fn forget_apple(&self) -> anyhow::Result<()> {
+        self.change(|kept| kept.apple = None)
+    }
+
     /// Written before it counts, so what a caller was told is kept is on the disk.
     fn change(&self, change: impl FnOnce(&mut Kept)) -> anyhow::Result<()> {
         let _writing = self.writing.lock().unwrap_or_else(PoisonError::into_inner);
@@ -129,6 +133,11 @@ impl Key {
         getrandom::fill(&mut bytes)
             .map_err(|err| anyhow::anyhow!("the system gave no random bytes: {err}"))?;
         Ok(Key(bytes))
+    }
+
+    /// What the other end of the link knows the holder of this key by.
+    pub fn public(&self) -> String {
+        iroh::SecretKey::from_bytes(&self.0).public().to_string()
     }
 
     /// Takes either alphabet, padded or not: the phone's side of this is not all Rust.

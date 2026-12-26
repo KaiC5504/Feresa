@@ -189,6 +189,7 @@ impl State {
         let saved = message.saved.clone();
         WaitingMessage {
             send_id: saved.send_id,
+            device: self.device_id(),
             thread_id: saved.thread_id,
             title: saved.title,
             project: saved.project,
@@ -252,8 +253,10 @@ impl State {
         let message = self.messages.remove(at);
         self.messages_changed(&message.saved.thread_id);
         self.send_due();
+        let device = self.device_id();
         let project = message.saved.project;
         let picks = message.saved.start.map(|session| SessionPicks {
+            device: Some(device.clone()),
             project_id: session.project_id,
             project,
             worktree: session.worktree,

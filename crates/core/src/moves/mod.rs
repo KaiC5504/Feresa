@@ -55,7 +55,7 @@ pub(crate) async fn answer(core: Arc<Core>, from: DeviceId, ask: Ask) -> Answer 
         Ask::Cancel { move_id } => undo::cancel(&core, &from, &move_id).await,
         Ask::WhatOf { move_id } => what_of(&core, &from, move_id).await,
         Ask::Epochs(theirs) => recover::compare(&core, &from, theirs).await,
-        Ask::Hello(_) | Ask::Room | Ask::Compare(_) | Ask::Folders { .. } => {
+        Ask::Hello(_) | Ask::Room | Ask::Compare(_) | Ask::Folders { .. } | Ask::Phones(_) => {
             Answer::Refused("The other device cannot answer that.".into())
         }
     }

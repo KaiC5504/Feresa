@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use feresa_phone_protocol::{
     AppInfo, CLOSE_NOT_PAIRED, ChatPage, Event, Failure, MAX_FRAME, MOST_FILES, OfferedFiles,
-    PcFrame, Reply, Request, VERSION, decode_request,
+    OtherDevice, PcFrame, Reply, Request, VERSION, decode_request,
 };
 use feresa_protocol::{
     PhoneLink, RpcError, Thread, ThreadClose, ThreadCloseParams, ThreadEventData, ThreadId,
@@ -32,7 +32,7 @@ use super::out::{Behind, Out};
 use super::pages::{self, Opened};
 use super::starts::{self, Starting};
 use super::turn_back;
-use super::{CLOSE_TRY_AGAIN, Client, GATHER, Heard, are_short, close, is_short, link, pc_name};
+use super::{CLOSE_TRY_AGAIN, Client, GATHER, Heard, are_short, close, is_short, link};
 use crate::Core;
 use crate::events::OUTBOUND_QUEUE;
 use crate::router::internal;
@@ -107,6 +107,9 @@ struct Talk {
     offers_changed: watch::Receiver<()>,
     watches_files: bool,
     offered: Option<OfferedFiles>,
+    others_changed: watch::Receiver<()>,
+    /// The other devices as they were last told, once the phone watches them.
+    others: Option<Vec<OtherDevice>>,
 }
 
 /// A chat the phone asked for: on its way, with the events that came meanwhile, or open.
@@ -174,6 +177,8 @@ impl Talk {
             offers_changed: core.phones.files.changes(),
             watches_files: false,
             offered: None,
+            others_changed: core.phones.everywhere.changes(),
+            others: None,
         };
         let stalled = talk.client.conn.clone();
         let mut paths = conn.path_events();
@@ -215,6 +220,9 @@ impl Talk {
                 }
                 Ok(()) = talk.offers_changed.changed(), if talk.watches_files => {
                     talk.offer()
+                }
+                Ok(()) = talk.others_changed.changed(), if talk.others.is_some() => {
+                    talk.tell_devices()
                 }
                 () = tokio::time::sleep_until(talk.due.unwrap_or_else(Instant::now)), if talk.due.is_some() => {
                     talk.tell()
@@ -276,8 +284,9 @@ impl Talk {
                     id,
                     Reply::Welcome {
                         version: VERSION,
-                        pc_name: pc_name(),
+                        pc_name: self.core.devices.own_name(),
                         core_version: env!("CARGO_PKG_VERSION").into(),
+                        laptop: self.core.devices.is_laptop(),
                     },
                 )?;
                 self.greeted(app);
@@ -401,6 +410,11 @@ impl Talk {
                 let files = self.offered.clone();
                 self.reply(id, Reply::Offered { files })?;
             }
+            Request::WatchDevices {} => {
+                let devices = self.core.phones.everywhere.others(&self.phone);
+                self.others = Some(devices.clone());
+                self.reply(id, Reply::Devices { devices })?;
+            }
             request @ (Request::Folders { .. }
             | Request::BringFiles { .. }
             | Request::FilePart { .. }
@@ -435,6 +449,15 @@ impl Talk {
         if files != self.offered {
             self.offered.clone_from(&files);
             self.out.event(Event::Offered { files })?;
+        }
+        Ok(())
+    }
+
+    fn tell_devices(&mut self) -> Result<(), End> {
+        let devices = self.core.phones.everywhere.others(&self.phone);
+        if self.others.as_ref() != Some(&devices) {
+            self.others = Some(devices.clone());
+            self.out.event(Event::Devices { devices })?;
         }
         Ok(())
     }
@@ -857,6 +880,7 @@ fn is_brief(request: &Request) -> bool {
         | Request::FilesFetched { batch_id, .. } => are_short([batch_id]),
         Request::WatchHome {}
         | Request::WatchFiles {}
+        | Request::WatchDevices {}
         | Request::StartOptions {}
         | Request::Unpair {} => true,
     }

@@ -13,13 +13,19 @@ struct SettingsPage: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
                 group {
-                    row {
-                        HStack(spacing: 12) {
-                            words(model.home.pcName, link)
-                            if case .connected = model.home.link { Circle().fill(.white).frame(width: 7, height: 7) }
+                    ForEach(model.home.devices, id: \.id) { device in
+                        if device.id != model.home.devices.first?.id { line }
+                        row {
+                            HStack(spacing: 14) {
+                                Image(systemName: device.icon).type(17).foregroundStyle(Color.text2).frame(width: 26)
+                                    .accessibilityHidden(true)
+                                words(device.name, device.reached)
+                                if case .connected = device.link { Circle().fill(.white).frame(width: 7, height: 7) }
+                            }
                         }
                     }
                 }
+                caption("Any device you pair with one of these in Feresa comes here by itself.")
                 heading("Notifications")
                 group {
                     if !cards.notificationsAllowed {
@@ -49,10 +55,7 @@ struct SettingsPage: View {
                         }
                     }
                 }
-                Text("Finished and failed work never notifies you.")
-                    .type(14)
-                    .foregroundStyle(Color.text3)
-                    .padding(.init(top: 9, leading: 32, bottom: 0, trailing: 32))
+                caption("Finished and failed work never notifies you.")
                 heading("Privacy")
                 group {
                     row {
@@ -94,25 +97,23 @@ struct SettingsPage: View {
         .confirmationDialog("Unpair this iPhone?", isPresented: $asksToUnpair, titleVisibility: .visible) {
             Button("Unpair", role: .destructive) { Task { await model.unpair() } }
         } message: {
-            Text("To connect again, scan a new code on your PC.")
+            Text(
+                model.hasSeveral
+                    ? "All your devices forget it. To connect again, scan a new code on one of them."
+                    : "To connect again, scan a new code on your PC.")
         }
         .onChange(of: model.lock.covers) { _, covers in if covers { asksToUnpair = false } }
         .task { await model.sendPush() }
     }
 
-    private var link: String {
-        switch model.home.link {
-        case .connected(.sameNetwork): "Connected, same Wi-Fi"
-        case .connected(.internet): "Connected over the internet"
-        case .connected(.relay): "Connected through a relay"
-        case .connecting: "Connecting…"
-        case .away, .unpaired: "Can't reach it"
-        }
-    }
-
     /// Turning it on or off needs the face it is about.
     private func setFaceID(_ on: Bool) async {
         if await Lock.confirm(on ? "Lock Feresa" : "Stop locking Feresa") { faceID = on }
+    }
+
+    private func caption(_ text: String) -> some View {
+        Text(text).type(14).foregroundStyle(Color.text3)
+            .padding(.init(top: 9, leading: 32, bottom: 0, trailing: 32))
     }
 
     private func heading(_ text: String) -> some View {

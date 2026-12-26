@@ -13,7 +13,7 @@ struct FeresaApp: App {
                 .preferredColorScheme(.dark)
                 .environment(Model.shared)
                 .onOpenURL { url in
-                    if let to = OpenLink.read(url) { Model.shared.show(thread: to.thread, item: to.item) }
+                    if let to = OpenLink.read(url) { Model.shared.show(thread: to.thread, item: to.item, on: to.device) }
                 }
         }
         .onChange(of: phase) { _, now in
@@ -88,30 +88,33 @@ final class Delegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterD
         }
         guard let thread = info["thread"] as? String else { return }
         let item = info["item"] as? String ?? ""
+        let device = info["device"] as? String
         logLine("note", "\(response.actionIdentifier) pressed for \(item)")
         switch response.actionIdentifier {
-        case "allow": await answer(thread, item, allow: true)
-        case "deny": await answer(thread, item, allow: false)
-        case UNNotificationDefaultActionIdentifier: Model.shared.show(thread: thread, item: item)
+        case "allow": await answer(thread, item, device, allow: true)
+        case "deny": await answer(thread, item, device, allow: false)
+        case UNNotificationDefaultActionIdentifier: Model.shared.show(thread: thread, item: item, on: device)
         default: break
         }
     }
 
     /// The notification is gone once its button is pressed, so one that failed must say so again.
-    private func answer(_ thread: String, _ item: String, allow: Bool) async {
+    private func answer(_ thread: String, _ item: String, _ device: String?, allow: Bool) async {
         let model = Model.shared
-        switch await model.answer(thread: thread, item: item, allow ? .allow : .deny) {
+        let outcome = await model.answer(thread: thread, item: item, on: device, allow ? .allow : .deny)
+        let pc = model.pc(of: thread)
+        switch outcome {
         case .answered(let answered) where answered.state == .expired:
             await model.note("No longer needed", "Your answer came too late.", thread: thread, item: item)
         case .answered(let answered) where !answered.yours:
-            await model.note("Already answered on your PC", "Your answer changed nothing.", thread: thread, item: item)
+            await model.note("Already answered on \(pc)", "Your answer changed nothing.", thread: thread, item: item)
         case .answered: break
         case .kept:
             await model.note(
-                "Your answer has not reached your PC", "Open Feresa to send it.", thread: thread, item: item,
+                "Your answer has not reached \(pc)", "Open Feresa to send it.", thread: thread, item: item,
                 final: false)
         case .refused(let why):
-            await model.note("Your PC did not take your answer", why, thread: thread, item: item)
+            await model.note("\(pc.leading) did not take your answer", why, thread: thread, item: item)
         }
     }
 
@@ -148,7 +151,7 @@ struct Root: View {
         .alert("Remove this iPhone on your PC too", isPresented: $model.pcNotTold) {
             Button("OK") {}
         } message: {
-            Text("Your PC could not be reached, so it still lists this iPhone. In Feresa on the PC, open Phone and remove it.")
+            Text("Your PC could not be reached, so it still lists this iPhone. In Feresa on the PC, open Phone and remove it. That removes it from every device.")
         }
         #if DEBUG
         .task { DemoScreen.asked?.show(model) }

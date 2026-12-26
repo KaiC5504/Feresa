@@ -388,7 +388,15 @@ impl Devices {
         Some(device_id(link.id()))
     }
 
-    fn is_paired(&self, id: &DeviceId) -> bool {
+    pub(crate) fn own_name(&self) -> String {
+        self.state().name.clone()
+    }
+
+    pub(crate) fn is_laptop(&self) -> bool {
+        self.kind == DeviceKind::Laptop
+    }
+
+    pub(crate) fn is_paired(&self, id: &DeviceId) -> bool {
         self.state().paired.iter().any(|it| it.id == *id)
     }
 
@@ -702,6 +710,7 @@ async fn say_hello(core: Arc<Core>, to: DeviceId) {
         Ok(Answer::Hello(theirs)) => {
             hear(&core, to.clone(), theirs).await;
             moving::meet(&core, &to).await;
+            core.phones.compare(&core, to);
         }
         Ok(_) => tracing::warn!("a device answered a Hello with something else"),
         Err(err) => tracing::warn!("a Hello was not answered: {err}"),
@@ -802,6 +811,7 @@ async fn work_out(core: &Arc<Core>, from: DeviceId, ask: Ask, stream: &mut Strea
         match ask {
             Ask::Compare(asking) => files::answer(&asked, from, asking).await,
             Ask::Folders { path } => files::folders_here(path).await,
+            Ask::Phones(told) => asked.phones.compared(&asked, &from, *told).await,
             ask => moving::answer(asked, from, ask).await,
         }
     };
@@ -892,15 +902,14 @@ pub(crate) async fn forget_runs_left(core: &Arc<Core>, folder: PathBuf) {
 /// Refused while a session is on its way to or from the device.
 pub(crate) async fn unpair(core: &Arc<Core>, id: DeviceId) -> Result<(), RpcError> {
     let screens = core.config.screen.clone();
-    change(core, move |db, state| {
-        let Some(device) = store::get(db, &id)? else {
-            return Ok(Err(not_found("That device is not paired.")));
-        };
-        let under_way = moves::unfinished(db)?;
-        if let Some(row) = under_way.iter().find(|it| it.device_id == id) {
-            let way = if row.outgoing { "to" } else { "here from" };
-            let why = format!("A session is moving {way} {}.", device.name);
-            return Ok(Err(conflict(why)));
+    let asked = id.clone();
+    let may = core.store.call(move |db| may_unpair(db, &asked)).await;
+    may.map_err(internal)??;
+    core.phones.say_goodbye(core, &id).await;
+    let left = id.clone();
+    let unpaired = change(core, move |db, state| {
+        if let Err(why) = may_unpair(db, &id)? {
+            return Ok(Err(why));
         }
         store::remove(db, &id)?;
         versions::forget(db, &id)?;
@@ -910,7 +919,21 @@ pub(crate) async fn unpair(core: &Arc<Core>, id: DeviceId) -> Result<(), RpcErro
         state.versions.unpaired(&id);
         screen::forget(&screens, id);
         Ok(Ok(()))
-    })
-    .await
-    .map_err(internal)?
+    });
+    unpaired.await.map_err(internal)??;
+    core.phones.parted(core, &left).await;
+    Ok(())
+}
+
+fn may_unpair(db: &Connection, id: &DeviceId) -> anyhow::Result<Result<(), RpcError>> {
+    let Some(device) = store::get(db, id)? else {
+        return Ok(Err(not_found("That device is not paired.")));
+    };
+    let under_way = moves::unfinished(db)?;
+    let moving = under_way.iter().find(|it| it.device_id == *id);
+    Ok(moving.map_or(Ok(()), |row| {
+        let way = if row.outgoing { "to" } else { "here from" };
+        let why = format!("A session is moving {way} {}.", device.name);
+        Err(conflict(why))
+    }))
 }

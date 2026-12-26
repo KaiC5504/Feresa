@@ -15,8 +15,8 @@ use feresa_phone::{
 };
 use feresa_phone_protocol::{
     Answer, Answered, AppInfo, AppleService, Ask, AskKind, AskState, CLOSE_NOT_PAIRED, ChatPage,
-    Event, Failure, Group, HomeSession, LogLine, Mark, NewSession, OpenIssue, PAIR_ALPN,
-    PHONE_ALPN, PICTURE_PART, PairCode, PairReply, PairRequest, PcFrame, Reply, Request,
+    Event, Failure, Group, HomeSession, LogLine, Mark, NewSession, OpenIssue, OtherDevice,
+    PAIR_ALPN, PHONE_ALPN, PICTURE_PART, PairCode, PairReply, PairRequest, PcFrame, Reply, Request,
     RequestFrame, Row, RowBody, SentPicture, StartOptions, StartProject, VERSION, body_length,
     decode, encode,
 };
@@ -33,7 +33,21 @@ pub struct Pc {
     said: Arc<Mutex<Said>>,
 }
 
+pub struct Off {
+    key: SecretKey,
+    port: u16,
+    said: Arc<Mutex<Said>>,
+}
+
+impl Off {
+    pub async fn on(self) -> Pc {
+        Pc::start(self.key, self.port, self.said).await
+    }
+}
+
 pub struct Said {
+    pub name: String,
+    pub others: Vec<OtherDevice>,
     /// Each request with the connection it came on, counted from 1.
     pub requests: Vec<(u32, Request)>,
     pub connections: u32,
@@ -86,6 +100,8 @@ pub enum OnAnswer {
 impl Pc {
     pub async fn new() -> Self {
         let said = Said {
+            name: "Desk".into(),
+            others: Vec::new(),
             requests: Vec::new(),
             connections: 0,
             open_now: 0,
@@ -112,6 +128,18 @@ impl Pc {
             out: None,
         };
         Self::start(SecretKey::generate(), 0, Arc::new(Mutex::new(said))).await
+    }
+
+    /// Nobody answers there until it is on again.
+    pub async fn off(self) -> Off {
+        let off = Off {
+            key: self.endpoint.secret_key().clone(),
+            port: self.port(),
+            said: self.said.clone(),
+        };
+        self.said().out = None;
+        self.endpoint.close().await;
+        off
     }
 
     /// The same PC once more, as after its core has started anew in the same place.
@@ -164,6 +192,18 @@ impl Pc {
             secret: SECRET.into(),
         }
         .to_text()
+    }
+
+    /// How another device tells of this one.
+    pub fn as_other(&self) -> OtherDevice {
+        let name = self.said().name.clone();
+        OtherDevice {
+            id: self.endpoint.id().to_string(),
+            laptop: name == "Laptop",
+            name,
+            relay: None,
+            addrs: vec![format!("127.0.0.1:{}", self.port())],
+        }
     }
 
     pub fn tell(&self, event: Event) {
@@ -254,8 +294,9 @@ impl Pc {
         Some(match request {
             Request::Hello { .. } => Reply::Welcome {
                 version: VERSION,
-                pc_name: "Desk".into(),
+                pc_name: said.name.clone(),
                 core_version: "1".into(),
+                laptop: said.name == "Laptop",
             },
             Request::WatchHome {} if !said.tells_home => return None,
             Request::WatchHome {} => Reply::Home {
@@ -425,6 +466,9 @@ impl Pc {
             | Request::SetPush { .. }
             | Request::Unpair {} => Reply::Done {},
             Request::WatchFiles {} => Reply::Offered { files: None },
+            Request::WatchDevices {} => Reply::Devices {
+                devices: said.others.clone(),
+            },
             Request::Folders { .. }
             | Request::BringFiles { .. }
             | Request::FilePart { .. }

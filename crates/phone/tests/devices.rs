@@ -1,0 +1,253 @@
+//! One phone and several devices, each reached by itself.
+
+mod common;
+
+use std::path::Path;
+use std::time::Duration;
+
+use common::{Pc, TestPhone, reply, session, soon, until};
+use feresa_phone::{LinkState, PhoneError, SessionPicks, new_key};
+use feresa_phone_protocol::{Event, Group, HomeSession, Request, RowBody};
+use tempfile::tempdir;
+
+const HERE: &str = "chat";
+const THERE: &str = "laptop-chat";
+
+/// A laptop with one session, whose chat is `THERE`, that knows no phone yet.
+async fn laptop() -> Pc {
+    let laptop = Pc::new().await;
+    {
+        let mut said = laptop.said();
+        said.name = "Laptop".into();
+        said.home = vec![on_the_laptop(5)];
+        said.chats = [(THERE.into(), vec![reply("r", "from the laptop")])].into();
+    }
+    laptop
+}
+
+fn on_the_laptop(at_ms: i64) -> HomeSession {
+    HomeSession {
+        thread_id: THERE.into(),
+        at_ms,
+        ..session("two", Group::Working, Vec::new())
+    }
+}
+
+/// A phone that read the PC's code and knows the laptop from there.
+async fn with_both(dir: &Path, key: &[u8]) -> (TestPhone, Pc, Pc) {
+    let (pc, laptop) = (Pc::new().await, laptop().await);
+    pc.said().others = vec![laptop.as_other()];
+    let phone = TestPhone::paired(dir, key, &pc).await;
+    let id = pc.said().paired[0];
+    laptop.said().paired.push(id);
+    soon(phone.connect()).await;
+    all_there(&phone).await;
+    (phone, pc, laptop)
+}
+
+async fn all_there(phone: &TestPhone) {
+    until("both devices told their Home", || {
+        let devices = phone.devices();
+        devices.len() == 2 && devices.iter().all(|device| device.current)
+    })
+    .await;
+}
+
+fn names(phone: &TestPhone) -> Vec<String> {
+    let devices = phone.devices().into_iter();
+    devices.map(|device| device.name).collect()
+}
+
+fn sessions(phone: &TestPhone) -> Vec<String> {
+    let sessions = phone.home().sessions.into_iter();
+    sessions.map(|session| session.session_id).collect()
+}
+
+fn sent_to(pc: &Pc) -> Vec<String> {
+    let said = pc.said();
+    said.messages
+        .iter()
+        .map(|(_, text, _)| text.clone())
+        .collect()
+}
+
+#[tokio::test]
+async fn every_device_is_reached_by_itself_and_home_is_one_list() {
+    let dir = tempdir().unwrap();
+    let (phone, pc, laptop) = with_both(dir.path(), &new_key()).await;
+    let home = phone.home();
+    assert_eq!(names(&phone), ["Desk", "Laptop"]);
+    assert_eq!(
+        home.devices.iter().map(|it| it.laptop).collect::<Vec<_>>(),
+        [false, true]
+    );
+    assert_eq!(sessions(&phone), ["one", "two"]);
+    assert_eq!(home.on["one"], pc.endpoint.id().to_string());
+    assert_eq!(home.on["two"], laptop.endpoint.id().to_string());
+    let cards = phone.cards();
+    let named = |at: usize| cards[at].card.as_ref().unwrap().text.device.clone();
+    assert_eq!([named(0).unwrap(), named(1).unwrap()], ["Desk", "Laptop"]);
+
+    soon(phone.open_chat(THERE.into())).await.unwrap();
+    assert_eq!(phone.row_texts(THERE), ["from the laptop"]);
+    assert_eq!(phone.device_of(THERE.into()).unwrap().name, "Laptop");
+    soon(phone.send(THERE.into(), "there".into(), Vec::new(), 10_000))
+        .await
+        .unwrap();
+    soon(phone.send(HERE.into(), "here".into(), Vec::new(), 10_000))
+        .await
+        .unwrap();
+    assert_eq!(
+        (sent_to(&pc), sent_to(&laptop)),
+        (vec!["here".to_owned()], vec!["there".to_owned()])
+    );
+    let picks = SessionPicks {
+        device: Some(laptop.endpoint.id().to_string()),
+        project_id: "project".into(),
+        project: "Feresa".into(),
+        worktree: false,
+        issue: None,
+        model: None,
+        effort: None,
+        mode: None,
+    };
+    soon(phone.start(picks, "begin".into(), Vec::new()))
+        .await
+        .unwrap();
+    until("the laptop starts it", || laptop.said().starts.len() == 1).await;
+    assert!(pc.said().starts.is_empty());
+}
+
+#[tokio::test]
+async fn a_message_for_a_device_that_is_off_waits_for_that_one() {
+    let (dir, key) = (tempdir().unwrap(), new_key());
+    let (phone, pc, laptop) = with_both(dir.path(), &key).await;
+    drop(phone);
+    let laptop_id = laptop.endpoint.id();
+    let off = laptop.off().await;
+
+    let phone = TestPhone::new(dir.path(), &key);
+    assert_eq!(sessions(&phone), ["one", "two"], "both are kept");
+    soon(phone.connect()).await;
+    until("the laptop is away and the PC is not", || {
+        let devices = phone.devices();
+        devices[0].current && devices[1].link == LinkState::Away
+    })
+    .await;
+    let sent = phone.send(THERE.into(), "later".into(), Vec::new(), 100);
+    assert_eq!(soon(sent).await, Err(PhoneError::OutOfReach));
+    let waiting = phone.home().waiting;
+    assert_eq!(waiting[0].device, laptop_id.to_string());
+    assert!(matches!(phone.home().link, LinkState::Connected { .. }));
+
+    let laptop = off.on().await;
+    soon(phone.connect()).await;
+    until("the laptop has it", || sent_to(&laptop) == ["later"]).await;
+    assert!(sent_to(&pc).is_empty());
+}
+
+#[tokio::test]
+async fn a_device_nobody_tells_of_any_more_goes_with_its_chats() {
+    let dir = tempdir().unwrap();
+    let (phone, pc, laptop) = with_both(dir.path(), &new_key()).await;
+    soon(phone.open_chat(THERE.into())).await.unwrap();
+    let kept = || {
+        std::fs::read_dir(dir.path().join("devices"))
+            .unwrap()
+            .count()
+    };
+    assert_eq!(kept(), 1);
+    pc.tell(Event::Devices {
+        devices: Vec::new(),
+    });
+    until("the laptop is gone", || names(&phone) == ["Desk"]).await;
+    until("its chat is closed", || {
+        *phone.ears.gone.lock().unwrap() == [THERE]
+    })
+    .await;
+    until("the listener knows", || {
+        let homes = phone.ears.homes.lock().unwrap();
+        homes.last().is_some_and(|home| home.devices.len() == 1)
+    })
+    .await;
+    assert_eq!((sessions(&phone), kept()), (vec!["one".to_owned()], 0));
+    until("its connection is over", || laptop.said().open_now == 0).await;
+    assert_eq!(laptop.count(|r| *r == Request::Unpair {}), 0);
+
+    pc.tell(Event::Devices {
+        devices: vec![laptop.as_other()],
+    });
+    all_there(&phone).await;
+}
+
+#[tokio::test]
+async fn a_device_that_does_not_know_the_phone_goes_alone() {
+    let dir = tempdir().unwrap();
+    let (phone, pc, laptop) = with_both(dir.path(), &new_key()).await;
+    laptop.said().paired.clear();
+    phone.sleep_for(Duration::from_secs(60));
+    until("the laptop is gone", || names(&phone) == ["Desk"]).await;
+    until("the PC is back", || phone.devices()[0].current).await;
+    assert!(pc.said().connections >= 2);
+}
+
+#[tokio::test]
+async fn removed_where_its_code_was_read_the_phone_is_paired_with_none() {
+    let dir = tempdir().unwrap();
+    let (phone, pc, laptop) = with_both(dir.path(), &new_key()).await;
+    let _off = laptop.off().await;
+    pc.said().paired.clear();
+    phone.sleep_for(Duration::from_secs(60));
+    until("both are gone", || !phone.is_paired()).await;
+    until("the app offers to pair anew", || {
+        let homes = phone.ears.homes.lock().unwrap();
+        homes.last().unwrap().link == LinkState::Unpaired
+    })
+    .await;
+    assert!(phone.devices().is_empty() && phone.home().sessions.is_empty());
+}
+
+#[tokio::test]
+async fn after_a_pause_every_device_is_connected_anew_once() {
+    let dir = tempdir().unwrap();
+    let (phone, pc, laptop) = with_both(dir.path(), &new_key()).await;
+    phone.sleep_for(Duration::from_secs(60));
+    until("both have a new connection", || {
+        pc.said().connections == 2 && laptop.said().connections == 2
+    })
+    .await;
+    all_there(&phone).await;
+    feresa_testing::pause(
+        Duration::from_secs(1),
+        "a second new connection would only come later",
+    )
+    .await;
+    assert_eq!((pc.said().connections, laptop.said().connections), (2, 2));
+}
+
+#[tokio::test]
+async fn unpairing_tells_every_device_and_leaves_nothing() {
+    let (dir, key) = (tempdir().unwrap(), new_key());
+    let (phone, pc, laptop) = with_both(dir.path(), &key).await;
+    assert!(soon(phone.unpair()).await);
+    for one in [&pc, &laptop] {
+        assert_eq!(one.count(|r| *r == Request::Unpair {}), 1);
+    }
+    assert!(!phone.is_paired() && phone.home().sessions.is_empty());
+    drop(phone);
+    let again = TestPhone::new(dir.path(), &key);
+    assert!(!again.is_paired() && again.devices().is_empty());
+}
+
+#[tokio::test]
+async fn a_notification_says_which_device_a_new_chat_is_on() {
+    let dir = tempdir().unwrap();
+    let (phone, _pc, laptop) = with_both(dir.path(), &new_key()).await;
+    let new = "new-chat";
+    let row = reply("n", "just begun");
+    laptop.said().chats.insert(new.into(), vec![row]);
+    let id = laptop.endpoint.id().to_string();
+    phone.is_on(new.into(), id);
+    let page = soon(phone.open_chat(new.into())).await.unwrap();
+    assert!(matches!(&page.rows[0].body, RowBody::Reply { text, .. } if text == "just begun"));
+}

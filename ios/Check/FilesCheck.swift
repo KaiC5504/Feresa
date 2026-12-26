@@ -46,7 +46,7 @@ final class FilesCheck: XCTestCase {
         let add = app.buttons.matching(NSPredicate(format: "label IN {'Add', 'Done'}")).firstMatch
         try need(add, "the picker's button", in: app)
         add.tap()
-        let sent = app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'In Downloads on your PC'"))
+        let sent = app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'In Downloads on '"))
         try need(sent.firstMatch, "what was picked", in: app)
         XCTAssert(sent.firstMatch.label.contains("Lighthouse.png"), "it lost its name: \(sent.firstMatch.label)")
         try picture("picked")
@@ -76,7 +76,7 @@ final class FilesCheck: XCTestCase {
 
         app.launchArguments = ["-Screen", "nofiles"]
         app.launch()
-        let taken = app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'In Downloads on your PC'"))
+        let taken = app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'In Downloads on '"))
         try need(taken.firstMatch, "what was shared", in: app)
         print("FILES shared: \(taken.firstMatch.label)")
         try picture("taken")

@@ -53,6 +53,21 @@ struct Signed {
     token: String,
 }
 
+/// The device a push comes from, for a phone that has several.
+#[derive(Clone, Default)]
+pub struct Sender {
+    /// As the phone knows it on the link.
+    pub id: String,
+    /// Shown to the owner; `None` for the only device.
+    pub name: Option<String>,
+}
+
+impl Sender {
+    fn called(&self) -> &str {
+        self.name.as_deref().unwrap_or("your PC")
+    }
+}
+
 /// Ready for Apple: its headers, and a body in which all chat text is scrambled.
 pub struct Push {
     kind: Kind,
@@ -351,10 +366,17 @@ fn refused_key(reason: &str, named: &str, apple: AppleService) -> String {
 
 impl Push {
     /// `card_id` comes back from the phone beside the card's token.
-    pub fn start(card_id: &str, card: &Card, alert: Alert, key: &[u8; 32], now_ms: i64) -> Push {
+    pub fn start(
+        card_id: &str,
+        card: &Card,
+        alert: Alert,
+        from: &Sender,
+        key: &[u8; 32],
+        now_ms: i64,
+    ) -> Push {
         let mut aps = card_body("start", card, key, now_ms);
         aps["attributes-type"] = ATTRIBUTES.into();
-        aps["attributes"] = json!({ "id": card_id });
+        aps["attributes"] = json!({ "id": card_id, "device": from.id });
         aps["input-push-token"] = 1.into();
         aps["alert"] = card_alert(alert);
         Push {
@@ -386,6 +408,7 @@ impl Push {
                 detail: String::new(),
                 sessions: Vec::new(),
                 more: 0,
+                device: None,
             },
         };
         let mut aps = card_body("end", &nothing, key, now_ms);
@@ -394,7 +417,7 @@ impl Push {
     }
 
     /// An ordinary notification. A repeat takes the place of the one before it.
-    pub fn note(ask: &Ask, alert: Alert, key: &[u8; 32]) -> Push {
+    pub fn note(ask: &Ask, alert: Alert, from: &Sender, key: &[u8; 32]) -> Push {
         let (kind, asked) = card::asked(ask);
         let whole = !card::shown(&asked).1;
         let category = match kind {
@@ -405,6 +428,7 @@ impl Push {
         let note = Note {
             title: visible(&format!("{title} needs you")),
             body: visible(&card::cut(&asked, NOTE_CHARS, NOTE_LINES).0),
+            device: from.name.clone(),
         };
         let mut aps = json!({
             "alert": { "title": "Feresa needs you", "body": "Open Feresa to read it" },
@@ -419,16 +443,18 @@ impl Push {
             "thread": ask.thread_id,
             "session": ask.session_id,
             "item": ask.item_id,
+            "device": from.id,
             "sealed": seal_json(key, &note),
         });
         Push::for_banner(collapse_id(&ask.item_id), &body)
     }
 
     /// Shows the owner that notifications arrive; opening it leads nowhere in particular.
-    pub fn test(key: &[u8; 32]) -> Push {
+    pub fn test(from: &Sender, key: &[u8; 32]) -> Push {
         let note = Note {
             title: "Feresa".to_owned(),
-            body: "Notifications from your PC arrive here.".to_owned(),
+            body: format!("Notifications from {} arrive here.", from.called()),
+            device: None,
         };
         let body = json!({
             "aps": {
@@ -443,14 +469,15 @@ impl Push {
     }
 
     /// Files wait on this PC until the app is opened, which it then does on their page.
-    pub fn files(count: u32, sound: bool, key: &[u8; 32]) -> Push {
+    pub fn files(count: u32, sound: bool, from: &Sender, key: &[u8; 32]) -> Push {
         let (what, them) = match count {
             1 => ("A file waits".to_owned(), "it"),
             _ => (format!("{count} files wait"), "them"),
         };
         let note = Note {
-            title: format!("{what} on your PC"),
+            title: format!("{what} on {}", from.called()),
             body: format!("Open Feresa to get {them}."),
+            device: None,
         };
         let mut aps = json!({
             "alert": { "title": "Files wait on your PC", "body": "Open Feresa to get them" },
@@ -460,8 +487,14 @@ impl Push {
         if sound {
             aps["sound"] = "default".into();
         }
-        let body = json!({ "aps": aps, "files": true, "sealed": seal_json(key, &note) });
-        Push::for_banner("files".to_owned(), &body)
+        let body = json!({
+            "aps": aps,
+            "files": true,
+            "device": from.id,
+            "sealed": seal_json(key, &note),
+        });
+        // Those of another device must not take the place of these.
+        Push::for_banner(collapse_id(&format!("files-{}", from.id)), &body)
     }
 
     /// Lets the app send what the owner left on the phone while this PC was away.
@@ -512,6 +545,7 @@ fn card_body(event: &str, card: &Card, key: &[u8; 32], now_ms: i64) -> Value {
             })
             .collect(),
         more: card.text.more,
+        device: card.text.device.clone(),
     };
     json!({
         "event": event,
@@ -700,6 +734,14 @@ mod tests {
         Some(String::from_utf8(text.to_vec()).unwrap())
     }
 
+    /// As long as the real ones get.
+    fn sender() -> Sender {
+        Sender {
+            id: "d".repeat(64),
+            name: Some("\u{1}".repeat(60)),
+        }
+    }
+
     fn body(push: &Push) -> Value {
         serde_json::from_slice(&push.body).unwrap()
     }
@@ -711,17 +753,29 @@ mod tests {
     fn all(ask: &Ask) -> Vec<Push> {
         let card = card_for(ask.clone());
         vec![
-            Push::start("card-1", &card, Alert::BannerAndSound, &KEY, NOW_MS),
+            Push::start(
+                "card-1",
+                &card,
+                Alert::BannerAndSound,
+                &sender(),
+                &KEY,
+                NOW_MS,
+            ),
             Push::update(&card, Some(Alert::BannerAndSound), &KEY, NOW_MS),
             Push::update(&card, None, &KEY, NOW_MS),
             Push::end(&KEY, NOW_MS),
-            Push::note(ask, Alert::BannerAndSound, &KEY),
+            Push::note(ask, Alert::BannerAndSound, &sender(), &KEY),
         ]
     }
 
     async fn one_push(answers: &[(u16, &str)]) -> (Result<(), PushError>, Vec<Seen>) {
         let fake = Fake::start(answers).await;
-        let push = Push::note(&permission("item-1", 1, "cargo test"), Alert::Banner, &KEY);
+        let push = Push::note(
+            &permission("item-1", 1, "cargo test"),
+            Alert::Banner,
+            &sender(),
+            &KEY,
+        );
         let sent = fake.apple().send(&apple_key(), &app(), "ab12", &push).await;
         (sent, fake.take())
     }
@@ -739,7 +793,7 @@ mod tests {
         let fake = Fake::start(&[]).await;
         let key = apple_key();
         let card = card_for(permission("item-1", 1, "cargo test"));
-        let push = Push::start("card-1", &card, Alert::Banner, &KEY, NOW_MS);
+        let push = Push::start("card-1", &card, Alert::Banner, &sender(), &KEY, NOW_MS);
         fake.apple()
             .send(&key, &app(), "ab12", &push)
             .await
@@ -786,12 +840,22 @@ mod tests {
     #[test]
     fn a_card_starts_changes_and_ends_as_ios_reads_it() {
         let card = card_for(permission("item-1", 1, "cargo test"));
-        let start = body(&Push::start("card-1", &card, Alert::Banner, &KEY, NOW_MS));
+        let start = body(&Push::start(
+            "card-1",
+            &card,
+            Alert::Banner,
+            &sender(),
+            &KEY,
+            NOW_MS,
+        ));
         let aps = &start["aps"];
         assert_eq!(aps["event"], "start");
         assert_eq!(aps["timestamp"], NOW_MS / 1000);
         assert_eq!(aps["attributes-type"], card::ATTRIBUTES);
-        assert_eq!(aps["attributes"], json!({ "id": "card-1" }));
+        assert_eq!(
+            aps["attributes"],
+            json!({ "id": "card-1", "device": sender().id })
+        );
         assert_eq!(aps["input-push-token"], 1);
         assert_eq!(aps["alert"]["title"], "Feresa needs you");
         let state: CardState = serde_json::from_value(aps["content-state"].clone()).unwrap();
@@ -834,7 +898,7 @@ mod tests {
     #[test]
     fn only_a_command_in_full_view_can_be_allowed() {
         let category = |ask: &Ask| {
-            body(&Push::note(ask, Alert::Banner, &KEY))["aps"]["category"]
+            body(&Push::note(ask, Alert::Banner, &sender(), &KEY))["aps"]["category"]
                 .as_str()
                 .unwrap()
                 .to_owned()
@@ -861,9 +925,9 @@ mod tests {
         let card = card_for(ask.clone());
         for (alert, sound) in [(Alert::Banner, false), (Alert::BannerAndSound, true)] {
             for push in [
-                Push::start("card-1", &card, alert, &KEY, NOW_MS),
+                Push::start("card-1", &card, alert, &sender(), &KEY, NOW_MS),
                 Push::update(&card, Some(alert), &KEY, NOW_MS),
-                Push::note(&ask, alert, &KEY),
+                Push::note(&ask, alert, &sender(), &KEY),
             ] {
                 assert_eq!(body(&push).to_string().contains("sound"), sound);
             }
@@ -873,7 +937,7 @@ mod tests {
     #[test]
     fn a_long_item_id_still_names_its_notification() {
         let name = |item: &str| {
-            Push::note(&permission(item, 1, "ls"), Alert::Banner, &KEY)
+            Push::note(&permission(item, 1, "ls"), Alert::Banner, &sender(), &KEY)
                 .collapse_id
                 .unwrap()
         };
@@ -912,9 +976,9 @@ mod tests {
             let card = card::content(&home).unwrap();
             let alert = Alert::BannerAndSound;
             for push in [
-                Push::start("card-1800000000000", &card, alert, &KEY, NOW_MS),
+                Push::start("card-1800000000000", &card, alert, &sender(), &KEY, NOW_MS),
                 Push::update(&card, Some(alert), &KEY, NOW_MS),
-                Push::note(&ask, alert, &KEY),
+                Push::note(&ask, alert, &sender(), &KEY),
             ] {
                 assert!(
                     push.body.len() <= MAX_BODY,

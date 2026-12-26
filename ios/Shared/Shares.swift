@@ -11,14 +11,26 @@ nonisolated enum Shares {
     }
 
     struct Share: Codable {
-        /// On the PC; `nil` is its Downloads.
+        /// Nil is the only one there is.
+        var device: String?
+        /// On the device; `nil` is its Downloads.
         var folder: String?
         var items: [Item]
     }
 
     /// What the extension has to know from the app. Only there while the phone is paired.
     struct Setup: Codable, Equatable {
-        var folder: String?
+        struct Device: Codable, Equatable, Identifiable {
+            var id: String
+            var name: String
+            var laptop: Bool
+            /// Where on it files go; `nil` is its Downloads.
+            var folder: String?
+        }
+
+        var devices: [Device]
+        /// The device something was last shared to.
+        var last: String?
     }
 
     /// iOS offers Feresa for up to 100 each of pictures, videos and other files.

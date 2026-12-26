@@ -39,7 +39,7 @@ private struct Thumbnail: View {
         .disabled(image == nil)
         .accessibilityLabel("Picture")
         // Again once the PC is back.
-        .task(id: model.home.current) {
+        .task(id: model.isCurrent(link.thread)) {
             guard image == nil else { return }
             image = await model.picture(link)
             failed = image == nil

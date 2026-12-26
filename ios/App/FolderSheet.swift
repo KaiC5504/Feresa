@@ -1,8 +1,9 @@
 import FeresaLink
 import SwiftUI
 
-/// The PC's folders, to pick where files go.
+/// A device's folders, to pick where files to it go.
 struct FolderSheet: View {
+    let device: PairedDevice
     @Environment(Model.self) private var model
     @Environment(\.dismiss) private var dismiss
     /// The folder that is asked for; `nil` is Downloads.
@@ -12,7 +13,10 @@ struct FolderSheet: View {
     @State private var tries = 0
     @State private var opening = false
 
-    init() { _path = State(initialValue: Model.shared.files.folder) }
+    init(device: PairedDevice) {
+        self.device = device
+        _path = State(initialValue: Model.shared.files.folder(on: device.id))
+    }
 
     private struct Asked: Equatable {
         let path: String?
@@ -22,7 +26,8 @@ struct FolderSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text("Where files go").type(20, .semibold).tracking(-0.3)
+            Text(model.hasSeveral ? "Where files go on \(device.name)" : "Where files go").type(20, .semibold).tracking(-0.3)
+                .lineLimit(2)
                 .accessibilityAddTraits(.isHeader)
                 .padding(.init(top: 26, leading: 20, bottom: 10, trailing: 20))
             if let here {
@@ -51,7 +56,7 @@ struct FolderSheet: View {
             Button("Use this folder") {
                 guard let here else { return }
                 let downloads = here.places.first { $0.name == "Downloads" }?.path
-                model.files.folder = here.path == downloads ? nil : here.path
+                model.files.use(here.path == downloads ? nil : here.path, on: device.id)
                 dismiss()
             }
             .buttonStyle(PillButton(main: true))
@@ -62,9 +67,9 @@ struct FolderSheet: View {
         .presentationDetents([.large])
         .presentationDragIndicator(.visible)
         .presentationBackground(Color.surface)
-        .task(id: Asked(path: path, tries: tries, current: model.home.current)) {
+        .task(id: Asked(path: path, tries: tries, current: model.device(device.id)?.current == true)) {
             do {
-                let found = try await model.files.folders(path)
+                let found = try await model.files.folders(path, on: device.id)
                 if Task.isCancelled { return }
                 withAnimation(.glide) { (here, trouble, opening) = (found, nil, false) }
             } catch {

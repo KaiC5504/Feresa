@@ -6,13 +6,14 @@ import SwiftUI
 enum DemoScreen: String {
     case home, working, quiet, away, chat, question, plan, settings, pair, joined, card, unsent, sheet, diff, cards, chats, new, issues
     case turns, thinking, compacting, rewound, rewind
-    case files, nofiles, filesaway, landed, folders, share, sharecopying, shareunpaired
+    case laptopoff, files, nofiles, filesaway, filesoff, landed, folders, share, sharecopying, shareunpaired
 
     static var asked: DemoScreen? { UserDefaults.standard.string(forKey: "Screen").flatMap(DemoScreen.init) }
 
     func show(_ model: Model) {
         let scene = switch self {
         case .filesaway: "away"
+        case .laptopoff, .filesoff: "laptop_off"
         case .working, .quiet, .away, .chat, .question, .plan, .unsent, .cards: rawValue
         case .turns, .thinking, .compacting, .rewound: rawValue
         case .rewind: "turns"
@@ -33,7 +34,7 @@ enum DemoScreen: String {
             return
         }
         let demo = demo(scene: scene)
-        model.show(demo, card: self == .card)
+        model.show(demo, cards: self == .card)
         let thread = demo.chat.threadId
         switch self {
         case .chat, .unsent, .cards, .sheet, .diff, .turns, .thinking, .compacting, .rewound, .rewind:
@@ -45,8 +46,9 @@ enum DemoScreen: String {
             model.path = [.ask(thread: thread, item: item ?? "")]
         case .settings: model.path = [.settings]
         case .new, .issues: model.path = [.newSession]
-        case .files, .filesaway, .folders:
+        case .files, .filesaway, .filesoff, .folders:
             model.path = [.files]
+            if self == .filesoff { model.files.unfolded = demo.home.devices.last?.id }
         case .landed:
             model.path = [.files]
             model.files.showLanded()
@@ -60,7 +62,9 @@ enum DemoScreen: String {
 
     /// The share button's sheet, which the simulator has no other way to picture.
     var sharing: Sharing? {
-        let made = Sharing(total: 4, photos: true, folder: nil)
+        let made = Sharing(total: 4, photos: true, setup: .init(devices: [
+            .init(id: "pc", name: "Studio", laptop: false), .init(id: "laptop", name: "Travel laptop", laptop: true),
+        ]))
         switch self {
         case .share: (made.state, made.copied, made.unread) = (.ready, 4, 1)
         case .sharecopying: made.copied = 2

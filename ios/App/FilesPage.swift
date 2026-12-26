@@ -3,12 +3,14 @@ import PhotosUI
 import QuickLook
 import SwiftUI
 
-/// Sends photos and files to the PC, and shows all that went and came.
+/// Sends photos and files to any device, and shows all that went and came.
 struct FilesPage: View {
     @Environment(Model.self) private var model
     @State private var pickingPhotos = false
     @State private var pickingFiles = false
-    @State private var pickingFolder = false
+    @State private var pickingFolder: PairedDevice?
+    /// Whose Photos or Files button was pressed.
+    @State private var to = ""
     @State private var picked: [PhotosPickerItem] = []
     @State private var shown: URL?
     /// Everything of the transfer that is open, to swipe through.
@@ -18,17 +20,13 @@ struct FilesPage: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
-                if model.away {
-                    AwayCard(then: "What you send now goes when it is back.")
-                        .padding(.bottom, 10)
-                        .transition(.scale(scale: 0.86).combined(with: .opacity))
+                ForEach(model.home.devices, id: \.id) { device in
+                    DeviceRow(
+                        device: device, open: device.id == unfolded,
+                        toggle: { withAnimation(.glide) { files.unfolded = device.id == unfolded ? "" : device.id } },
+                        photos: { (to, pickingPhotos) = (device.id, true) },
+                        files: { (to, pickingFiles) = (device.id, true) }, folder: { pickingFolder = device })
                 }
-                HStack(spacing: 10) {
-                    tile("Send photos", "photo.on.rectangle") { pickingPhotos = true }
-                    tile("Send files", "doc") { pickingFiles = true }
-                }
-                .padding(.horizontal, 16)
-                goesTo
                 if !files.notices.isEmpty { notices.transition(.scale(scale: 0.9).combined(with: .opacity)) }
                 if files.transfers.isEmpty, files.gathering.isEmpty {
                     nothing
@@ -46,7 +44,6 @@ struct FilesPage: View {
             }
             .padding(.top, 6)
             .padding(.bottom, 40)
-            .animation(.glide, value: model.away)
         }
         .scrollIndicators(.hidden)
         .background(Color.page)
@@ -64,17 +61,17 @@ struct FilesPage: View {
         .onChange(of: picked) { _, items in
             guard !items.isEmpty else { return }
             picked = []
-            files.send(items)
+            files.send(items, to: to)
         }
         .fileImporter(isPresented: $pickingFiles, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
-            if case .success(let urls) = result { files.send(urls) }
+            if case .success(let urls) = result { files.send(urls, to: to) }
         }
-        .sheet(isPresented: $pickingFolder) { FolderSheet() }
+        .sheet(item: $pickingFolder) { FolderSheet(device: $0) }
         .quickLookPreview($shown, in: beside)
         .onChange(of: model.lock.covers) { _, covers in
             if covers {
                 // They would stand over the cover.
-                (pickingPhotos, pickingFiles, pickingFolder, shown) = (false, false, false, nil)
+                (pickingPhotos, pickingFiles, pickingFolder, shown) = (false, false, nil, nil)
             } else {
                 files.looked()
             }
@@ -82,7 +79,7 @@ struct FilesPage: View {
         .onAppear {
             files.looked()
             #if DEBUG
-            if DemoScreen.asked == .folders { pickingFolder = true }
+            if DemoScreen.asked == .folders { pickingFolder = model.home.devices.first }
             #endif
         }
     }
@@ -93,37 +90,10 @@ struct FilesPage: View {
         if beside.isEmpty { files.gone() }
     }
 
-    private func tile(_ title: String, _ icon: String, _ action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            VStack(alignment: .leading, spacing: 18) {
-                Image(systemName: icon).type(21).frame(minHeight: 26)
-                Text(title).type(17, .semibold)
-            }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 15)
-            .frame(maxWidth: .infinity, minHeight: 104, alignment: .leading)
-            .surface()
-        }
-        .buttonStyle(SurfaceButton())
-    }
-
-    private var goesTo: some View {
-        Button { pickingFolder = true } label: {
-            HStack(spacing: 12) {
-                Image(systemName: "folder").type(17).foregroundStyle(Color.text2)
-                Text("Goes to").type(16.5).fixedSize()
-                Spacer(minLength: 8)
-                Text(PcPath.name(files.folder)).type(15.5).foregroundStyle(Color.text3).lineLimit(1)
-                    .truncationMode(.middle)
-                Image(systemName: "chevron.right").type(14, .medium).foregroundStyle(Color.text3)
-            }
-            .padding(.horizontal, 16)
-            .frame(minHeight: 56)
-            .surface()
-        }
-        .buttonStyle(SurfaceButton())
-        .accessibilityHint("Picks another folder on your PC")
-        .padding(.init(top: 10, leading: 16, bottom: 0, trailing: 16))
+    /// Empty once the owner closed them all.
+    private var unfolded: String? {
+        if files.unfolded == "" { return nil }
+        return (model.device(files.unfolded) ?? model.home.devices.first)?.id
     }
 
     private var notices: some View {
@@ -144,11 +114,77 @@ struct FilesPage: View {
         VStack(spacing: 14) {
             StatusMark(kind: .finished, size: 56).accessibilityHidden(true)
             Text("Nothing sent yet").type(20, .semibold)
-            Text("What you send to your PC shows here, and so does what it sends you.").foregroundStyle(Color.text2)
+            Text("What you send shows here, and so does what comes to your iPhone.").foregroundStyle(Color.text2)
         }
         .multilineTextAlignment(.center)
         .frame(maxWidth: .infinity)
         .padding(.init(top: 90, leading: 40, bottom: 0, trailing: 40))
+    }
+}
+
+/// A device, which unfolds to what can be sent to it and where that goes.
+private struct DeviceRow: View {
+    let device: PairedDevice
+    let open: Bool
+    let toggle: () -> Void
+    let photos: () -> Void
+    let files: () -> Void
+    let folder: () -> Void
+    @Environment(Model.self) private var model
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Button(action: toggle) {
+                HStack(spacing: 14) {
+                    Image(systemName: device.icon).type(19).foregroundStyle(Color.text2).frame(width: 28)
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(device.name).type(17, .semibold).lineLimit(1)
+                        Text(device.stands).type(14).foregroundStyle(Color.text3)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    Image(systemName: "chevron.right").type(14, .medium).foregroundStyle(Color.text3)
+                        .rotationEffect(.degrees(open ? 90 : 0))
+                        .accessibilityHidden(true)
+                }
+                .padding(.horizontal, 16)
+                .frame(minHeight: 66)
+            }
+            .buttonStyle(SurfaceButton())
+            .accessibilityValue(open ? "Open" : "Closed")
+            if open {
+                VStack(spacing: 6) {
+                    HStack(spacing: 10) {
+                        Button("Photos", action: photos).accessibilityLabel("Send photos")
+                        Button("Files", action: files).accessibilityLabel("Send files")
+                    }
+                    .buttonStyle(PillButton())
+                    goesTo
+                }
+                .padding(.init(top: 2, leading: 16, bottom: 6, trailing: 16))
+                .transition(.opacity)
+            }
+        }
+        .surface()
+        .clipShape(.rect(cornerRadius: 20, style: .continuous))
+        .padding(.init(top: 4, leading: 16, bottom: 6, trailing: 16))
+    }
+
+    private var goesTo: some View {
+        Button(action: folder) {
+            HStack(spacing: 12) {
+                Image(systemName: "folder").type(16).foregroundStyle(Color.text2)
+                Text("Goes to").type(16).fixedSize()
+                Spacer(minLength: 8)
+                Text(PcPath.name(model.files.folder(on: device.id))).type(15.5).foregroundStyle(Color.text3).lineLimit(1)
+                    .truncationMode(.middle)
+                Image(systemName: "chevron.right").type(14, .medium).foregroundStyle(Color.text3)
+            }
+            .padding(.horizontal, 4)
+            .frame(minHeight: 48)
+        }
+        .buttonStyle(SurfaceButton())
+        .accessibilityHint("Picks another folder there")
     }
 }
 
@@ -250,13 +286,15 @@ private struct TransferCard: View {
     private var hasFailed: Bool { if case .failed = transfer.state { true } else { false } }
 
     private func line(_ now: Date) -> String {
-        let place = transfer.incoming ? "From your PC" : "To \(PcPath.name(transfer.folder))"
+        let device = model.device(transfer.device)
+        let pc = model.name(device)
+        let place = transfer.incoming ? "From \(pc)" : model.hasSeveral ? "To \(pc)" : "To \(PcPath.name(transfer.folder))"
         return switch transfer.state {
-        case .waiting where !model.home.current: transfer.incoming ? "\(place), waiting for it" : "Waiting for your PC"
+        case .waiting where device?.current != true: transfer.incoming ? "\(place), waiting for it" : "Waiting for \(pc)"
         case .waiting: "\(place), waiting its turn"
         case .moving: "\(place), \(FileSize.part(transfer.moved, of: transfer.bytes))"
         case .done where transfer.incoming: "\(place), \(Ago.phrase(since: transfer.atMs, now: now))"
-        case .done: "In \(PcPath.name(transfer.folder)) on your PC"
+        case .done: "In \(PcPath.name(transfer.folder)) on \(pc)"
         case .failed(let why): why
         }
     }

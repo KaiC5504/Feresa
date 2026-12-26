@@ -27,6 +27,7 @@ use tokio::time::{Instant, MissedTickBehavior, interval, timeout};
 use super::carried::Hashes;
 use super::work::Work;
 use crate::devices::files::{Batch, Compare, Placed};
+use crate::phone::Told;
 use crate::runs::Run;
 use crate::store::moves::MoveState;
 use crate::updates::wire::Offer;
@@ -72,6 +73,8 @@ pub enum Ask {
     Folders {
         path: Option<String>,
     },
+    /// How things stand with the owner's phones.
+    Phones(Box<Told>),
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -99,6 +102,7 @@ pub enum Answer {
     /// Of the files asked about, those that are there.
     Compared(Hashes),
     Folders(DeviceFolders),
+    Phones(Box<Told>),
     /// The bytes of the announced files may follow.
     SendThem,
     Placed(Placed),

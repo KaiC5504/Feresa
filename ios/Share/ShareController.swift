@@ -18,7 +18,7 @@ final class ShareController: UIViewController {
         let sharing = Sharing(
             total: shared.count,
             photos: shared.allSatisfy { $0.hasItemConformingToTypeIdentifier(UTType.image.identifier) },
-            folder: setup?.folder)
+            setup: setup)
         sharing.cancel = { [weak self] in self?.cancel() }
         sharing.done = { [weak self] in self?.finish() }
         if setup == nil { sharing.state = .unpaired }
@@ -87,7 +87,11 @@ final class ShareController: UIViewController {
     private func finish() {
         guard let folder, let sharing else { return }
         do {
-            try Shares.finish(.init(folder: sharing.folder, items: items), in: folder)
+            try Shares.finish(.init(device: sharing.device?.id, folder: sharing.device?.folder, items: items), in: folder)
+            if var setup = Shares.setup {
+                setup.last = sharing.device?.id
+                Shares.setup = setup
+            }
             extensionContext?.completeRequest(returningItems: nil)
         } catch {
             Common.note(.share, "the list could not be written: \((error as NSError).code)", bad: true)

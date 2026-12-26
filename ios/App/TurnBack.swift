@@ -143,7 +143,7 @@ struct RewindPage: View {
         .safeAreaInset(edge: .bottom, spacing: 0) {
             Button(going ? "Rewinding…" : takesFiles ? "Rewind chat and files" : "Rewind chat", action: rewind)
                 .buttonStyle(PillButton(main: true))
-                .disabled(going || check == nil || model.away)
+                .disabled(going || check == nil || model.isAway(thread))
                 .padding(.init(top: 8, leading: 20, bottom: 12, trailing: 20))
                 .background(Color.sheet)
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { foot = $0 }
@@ -283,7 +283,7 @@ struct UndoStrip: View {
                 }
             }
             .buttonStyle(LineButton())
-            .disabled(going || model.away)
+            .disabled(going || model.isAway(thread))
         }
         .padding(.horizontal, 16)
         .frame(minHeight: 44)

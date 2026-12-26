@@ -15,8 +15,7 @@ use tokio::time::Instant;
 use super::link::read_frame;
 use super::secrets::Key;
 use super::{
-    CLOSE_TRY_AGAIN, KEYS_UNREAD, Known, PhoneNet, Phones, Standing, close, is_short, pc_name,
-    store,
+    CLOSE_TRY_AGAIN, KEYS_UNREAD, Known, PhoneNet, Phones, Standing, close, is_short, store,
 };
 use crate::Core;
 use crate::events::Conn;
@@ -66,17 +65,10 @@ impl Phones {
         if self.net == PhoneNet::Off {
             return Err(unavailable("This Feresa does not take phones."));
         }
-        let Some(secrets) = self.secrets() else {
+        if self.secrets().is_none() {
             return Err(unavailable(KEYS_UNREAD));
-        };
-        if secrets.link().is_none() {
-            self.keep_secret(|secrets| match secrets.link() {
-                Some(_) => Ok(()),
-                None => secrets.set_link(Key::random()?),
-            })
-            .await
-            .map_err(internal)?;
         }
+        self.make_link_key().await.map_err(internal)?;
         let secret = new_secret().map_err(internal)?;
         let until = Instant::now() + self.code_life;
         self.lock().code = Some(Code {
@@ -99,10 +91,14 @@ impl Phones {
                 "Feresa could not open its link for iPhones. Try again in a moment.",
             ));
         };
-        if self.net == PhoneNet::Internet {
-            let _ = tokio::time::timeout(RELAY_WAIT, endpoint.online()).await;
-        }
-        let text = self.code_for(&endpoint, &secret).to_text();
+        let (relay, addrs) = self.reached_at(&endpoint).await;
+        let code = PairCode {
+            pc: endpoint.id().to_string(),
+            relay,
+            addrs,
+            secret: secret.clone(),
+        };
+        let text = code.to_text();
         let picture = QrCode::encode_text(&text, QrCodeEcc::Low)
             .map_err(|err| internal(anyhow::anyhow!("drawing the pairing code: {err:?}")))?;
         if let Some(code) = self
@@ -134,7 +130,23 @@ impl Phones {
         }
     }
 
-    fn code_for(&self, endpoint: &Endpoint, secret: &str) -> PairCode {
+    /// The key phones know this device by, made the first time.
+    pub(super) async fn make_link_key(&self) -> anyhow::Result<()> {
+        if self.secrets().is_some_and(|it| it.link().is_some()) {
+            return Ok(());
+        }
+        self.keep_secret(|secrets| match secrets.link() {
+            Some(_) => Ok(()),
+            None => secrets.set_link(Key::random()?),
+        })
+        .await
+    }
+
+    /// The relay and the addresses a phone finds this device at.
+    pub(super) async fn reached_at(&self, endpoint: &Endpoint) -> (Option<String>, Vec<String>) {
+        if self.net == PhoneNet::Internet {
+            let _ = tokio::time::timeout(RELAY_WAIT, endpoint.online()).await;
+        }
         let addr = endpoint.addr();
         let mut addrs = match self.net {
             // What the endpoint tells others leaves out this PC's own loopback.
@@ -148,12 +160,8 @@ impl Phones {
             std::net::IpAddr::V6(_) => 2,
         });
         addrs.truncate(ADDRS);
-        PairCode {
-            pc: endpoint.id().to_string(),
-            relay: addr.relay_urls().next().map(ToString::to_string),
-            addrs: addrs.iter().map(ToString::to_string).collect(),
-            secret: secret.to_owned(),
-        }
+        let relay = addr.relay_urls().next().map(ToString::to_string);
+        (relay, addrs.iter().map(ToString::to_string).collect())
     }
 
     /// Keeps the phone that sent the code's secret; `None` refuses it.
@@ -177,7 +185,7 @@ impl Phones {
             name: name_of(&request.name),
             app: request.app,
             push: PushSetup::default(),
-            paired_ms: now_ms(),
+            paired_ms: self.everywhere.paired_at(id),
             last_seen_ms: Some(now_ms()),
         };
         let kept = self.keep_phone(core, phone, key).await;
@@ -186,14 +194,15 @@ impl Phones {
             tracing::error!("keeping a new phone failed: {err:#}");
             return None;
         }
+        self.paired_here(core, id).await;
         tracing::info!("a phone was paired");
         Some(PairReply::Paired {
             version: VERSION.min(request.version),
-            pc_name: pc_name(),
+            pc_name: core.devices.own_name(),
         })
     }
 
-    async fn keep_phone(
+    pub(super) async fn keep_phone(
         &self,
         core: &Arc<Core>,
         phone: store::Phone,
@@ -244,6 +253,7 @@ pub(super) async fn serve(core: &Arc<Core>, conn: Connection) {
     if reply.is_some() {
         core.phones.settle(core).await;
         core.phones.announce(core).await;
+        core.phones.tell_others(core, None);
     }
     send(tx, reply.as_ref().unwrap_or(&PairReply::Refused)).await;
     let _ = tokio::time::timeout(REPLY_WAIT, conn.closed()).await;
@@ -266,7 +276,7 @@ fn new_secret() -> anyhow::Result<String> {
     Ok(BASE64.encode(&Key::random()?.0[..16]))
 }
 
-fn name_of(given: &str) -> String {
+pub(super) fn name_of(given: &str) -> String {
     let words: Vec<&str> = given.split_whitespace().collect();
     let name: String = words.join(" ").chars().take(NAME_CHARS).collect();
     if name.is_empty() {

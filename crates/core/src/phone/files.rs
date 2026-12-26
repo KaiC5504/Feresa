@@ -25,7 +25,7 @@ use tokio::time::Instant;
 
 use super::answers::refused;
 use super::once::once;
-use super::{lock, pc_name, tell};
+use super::{lock, tell};
 use crate::Core;
 use crate::devices::files::{self as batches, Batch, Coming, Goal, Landing, Staging};
 use crate::meanwhile::{Moment, reached};
@@ -512,7 +512,7 @@ async fn bring(
         return refused(bad_request("Pick a folder for them."));
     };
     let batch = Batch {
-        called: pc_name(),
+        called: core.devices.own_name(),
         to: Goal::Folder(folder),
         files: coming,
     };

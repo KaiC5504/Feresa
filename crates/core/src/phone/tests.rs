@@ -125,7 +125,7 @@ async fn only_a_paired_phone_keeps_the_pc_awake() {
             ..phone()
         }];
         phones.settle(&running.core).await;
-        assert_eq!(phones.awake.is_on(), awake);
+        assert_eq!(phones.awake.is_wanted(), awake);
     }
     running.stop(Stop::Quit).await;
 }

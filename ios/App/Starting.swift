@@ -12,6 +12,8 @@ struct StartDraft: Codable, Equatable {
         var message = ""
     }
 
+    /// The first one while it is nil or gone.
+    var device: String?
     var project: String?
     var worktree = false
     var issue: Issue?
@@ -46,6 +48,7 @@ extension Written {
 
 /// The picks of the page as they stand: the draft's own, else the PC's.
 struct StartPicks {
+    let device: String?
     let options: StartOptions
     let draft: StartDraft
 
@@ -65,7 +68,7 @@ struct StartPicks {
     var session: SessionPicks? {
         project.map {
             SessionPicks(
-                projectId: $0.id, project: $0.name, worktree: worktree,
+                device: device, projectId: $0.id, project: $0.name, worktree: worktree,
                 issue: issue.map { IssueLink(number: $0.number, title: $0.title, url: $0.url) }, model: model,
                 effort: effort, mode: mode)
         }
@@ -76,21 +79,28 @@ extension Model {
     /// Where the text of a new session is kept among what is written in chats.
     static let newSession = "new session"
 
-    var startPicks: StartPicks? { startOptions.map { StartPicks(options: $0, draft: startDraft) } }
+    /// The device the next session is to run on.
+    var startDevice: PairedDevice? { device(startDraft.device) ?? home.devices.first }
+
+    var startPicks: StartPicks? {
+        guard let device = startDevice, let options = startOptions[device.id] else { return nil }
+        return StartPicks(device: device.id, options: options, draft: startDraft)
+    }
 
     func readStartOptions() async {
+        guard let device = startDevice?.id else { return }
         #if DEBUG
-        if let demo { return startOptions = demo.start }
+        if let demo { return startOptions[device] = demo.start }
         #endif
         guard let phone else { return }
-        if startOptions == nil { startOptions = phone.savedStartOptions() }
+        if startOptions[device] == nil { startOptions[device] = phone.savedStartOptions(device: device) }
         do {
-            startOptions = try await phone.startOptions()
+            startOptions[device] = try await phone.startOptions(device: device)
         } catch PhoneError.OutOfReach {
             // The last ones do, and the page says when there are none.
-        } catch {
+        } catch where startDevice?.id == device {
             chatTrouble[Self.newSession] = error.localizedDescription
-        }
+        } catch {}
     }
 
     func issues(of project: String, matching query: String) async throws -> [OpenIssue] {
@@ -98,7 +108,7 @@ extension Model {
         if let demo { return demo.issues.filter { query.isEmpty || $0.title.localizedStandardContains(query) } }
         #endif
         guard let phone else { throw PhoneError.NotPaired }
-        return try await phone.issues(projectId: project, query: query)
+        return try await phone.issues(device: startDevice?.id, projectId: project, query: query)
     }
 
     /// Its message goes in front of the text, in place of that of the issue before.
@@ -117,6 +127,14 @@ extension Model {
         if issue != nil { startDraft.project = startPicks?.project?.id }
     }
 
+    /// Its projects, models and modes are its own.
+    func pick(_ device: PairedDevice) {
+        guard device.id != startDevice?.id else { return }
+        pick(OpenIssue?.none)
+        startDraft = StartDraft(device: device.id, worktree: startDraft.worktree)
+        chatTrouble[Self.newSession] = nil
+    }
+
     func pick(_ project: StartProject) {
         if project.id != startPicks?.project?.id { pick(OpenIssue?.none) }
         startDraft.project = project.id
@@ -129,7 +147,7 @@ extension Model {
         do {
             let thread = try await phone.start(picks: picks, text: mine.text, pictures: mine.photos.map(\.picture))
             written[Self.newSession] = nil
-            startDraft = StartDraft(project: picks.projectId, worktree: startDraft.worktree)
+            startDraft = StartDraft(device: picks.device, project: picks.projectId, worktree: startDraft.worktree)
             path = [.chat(thread: thread)]
             Task {
                 if await deliver(), waiting[thread]?.contains(where: { $0.refused != nil }) != true { feel() }
@@ -142,7 +160,7 @@ extension Model {
     /// Back on the page as it was, with why, when the PC could not make the session.
     func returnToStart(_ picks: SessionPicks, why: String?) {
         startDraft = StartDraft(
-            project: picks.projectId, worktree: picks.issue == nil ? picks.worktree : startDraft.worktree,
+            device: picks.device, project: picks.projectId, worktree: picks.issue == nil ? picks.worktree : startDraft.worktree,
             issue: picks.issue.map { StartDraft.Issue(number: $0.number, title: $0.title, url: $0.url) },
             model: picks.model, effort: picks.effort, mode: picks.mode)
         chatTrouble[Self.newSession] = why

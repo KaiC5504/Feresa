@@ -14,6 +14,7 @@ final class NotificationService: UNNotificationServiceExtension {
         }
         Common.note(.notify, "notification for \(content.userInfo["item"] as? String ?? "nothing")")
         content.title = note.title
+        if let device = note.device { content.subtitle = device }
         content.body = note.body
         deliver(content)
     }
@@ -21,5 +22,7 @@ final class NotificationService: UNNotificationServiceExtension {
     private struct Note: Decodable {
         let title: String
         let body: String
+        /// Its name, when the phone has several.
+        let device: String?
     }
 }

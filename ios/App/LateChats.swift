@@ -43,7 +43,7 @@ import SwiftUI
                 branch: nil, issues: [], pull: nil, movedTo: nil)
         }
         return HomeView(
-            sessions: sessions, link: .connected(path: .sameNetwork), pcName: "Studio", seenMs: now, current: true,
+            sessions: sessions, on: [:], devices: [], link: .connected(path: .sameNetwork), pcName: "Studio", seenMs: now, current: true,
             waiting: [])
     }
 
