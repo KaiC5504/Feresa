@@ -166,7 +166,7 @@ struct Root: View {
                 NavigationStack(path: $model.path) {
                     HomePage().navigationDestination(for: Page.self) { page in
                         switch page {
-                        // A fork takes its chat's place, and must not take over how that one was scrolled and folded.
+                        // Where one chat takes another's place, as a fork does, SwiftUI would keep the old page.
                         case .chat(let thread): ChatScreen(thread: thread).id(thread)
                         case .ask(let thread, let item): AskPage(thread: thread, item: item)
                         case .settings: SettingsPage()

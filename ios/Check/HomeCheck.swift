@@ -12,7 +12,7 @@ final class HomeCheck: XCTestCase {
         XCTAssert(title.waitForExistence(timeout: 20), "Home did not show")
         let more = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Show '")).firstMatch
         let place = title.frame
-        let row = app.buttons.element(boundBy: 2)
+        let row = app.buttons["Deny"].firstMatch
         let rowAt = row.frame
         var seen = [section.label]
 

@@ -78,6 +78,16 @@ private struct SwipeBack: UIViewControllerRepresentable {
     final class Holder: UIViewController {
         override func viewWillAppear(_ animated: Bool) {
             super.viewWillAppear(animated)
+            allow()
+        }
+
+        override func viewDidAppear(_ animated: Bool) {
+            super.viewDidAppear(animated)
+            // Only by now is a page with an identity of its own among the others.
+            allow()
+        }
+
+        private func allow() {
             guard let pages = navigationController, let swipe = pages.interactivePopGestureRecognizer else { return }
             Rule.shared.pages = pages
             swipe.delegate = Rule.shared
