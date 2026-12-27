@@ -63,6 +63,36 @@ struct PillButton: ButtonStyle {
     }
 }
 
+struct Chip<Words: View>: View {
+    var on = false
+    @ViewBuilder let words: Words
+
+    var body: some View {
+        words
+            .type(15, .medium)
+            .foregroundStyle(on ? Color.well : .text2)
+            .lineLimit(1)
+            .padding(.horizontal, 14)
+            .frame(height: 36)
+            .background(on ? Color.text1 : .raised, in: .capsule)
+            .overlay(Capsule().strokeBorder(Color.hair))
+            // Small to look at, as large to touch as any other button.
+            .padding(.vertical, 4)
+            .contentShape(.rect)
+    }
+}
+
+struct ChipButton: ButtonStyle {
+    var on = false
+    @Environment(\.isEnabled) private var enabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        Chip(on: on) { configuration.label }
+            .opacity(enabled ? 1 : 0.4)
+            .modifier(Squash(pressed: configuration.isPressed))
+    }
+}
+
 /// A line of text that is a button, with nothing around it.
 struct QuietButton: ButtonStyle {
     var color = Color.text2

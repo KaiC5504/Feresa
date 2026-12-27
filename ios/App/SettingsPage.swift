@@ -5,6 +5,7 @@ struct SettingsPage: View {
     @Environment(Model.self) private var model
     @Environment(\.openURL) private var openURL
     @AppStorage(Lock.setting) private var faceID = false
+    @AppStorage(Greeting.name) private var name = ""
     @State private var asksToUnpair = false
 
     var body: some View {
@@ -26,6 +27,24 @@ struct SettingsPage: View {
                     }
                 }
                 caption("Any device you pair with one of these in Feresa comes here by itself.")
+                heading("You")
+                group {
+                    row {
+                        HStack(spacing: 14) {
+                            Text("Your name").type(16.5).fixedSize()
+                            TextField("Your name", text: $name, prompt: Text("Not set").foregroundStyle(Color.text3))
+                                .type(16.5)
+                                .foregroundStyle(Color.text2)
+                                .multilineTextAlignment(.trailing)
+                                .textContentType(.givenName)
+                                .autocorrectionDisabled()
+                                .submitLabel(.done)
+                                .frame(minHeight: 44)
+                        }
+                    }
+                }
+                .keepsKeyboard()
+                caption("New session greets you with it. It stays on this iPhone.")
                 heading("Notifications")
                 group {
                     if !cards.notificationsAllowed {
@@ -85,6 +104,7 @@ struct SettingsPage: View {
             .toggleStyle(Switch())
             .padding(.vertical, 10)
         }
+        .scrollDismissesKeyboard(.interactively)
         .background(Color.page)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {

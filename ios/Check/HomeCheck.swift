@@ -64,6 +64,97 @@ final class HomeCheck: XCTestCase {
     }
 
     @MainActor
+    func testANewSessionIsWrittenAndATapOutsideClosesTheKeyboard() throws {
+        let shots = URL(filePath: try XCTUnwrap(ProcessInfo.processInfo.environment["SHOTS"], "no folder was passed"))
+        let app = XCUIApplication()
+        app.launchArguments = ["-Screen", "new", "-name", "Robin"]
+        app.launch()
+        let greeting = app.staticTexts.matching(NSPredicate(format: "label ENDSWITH ', Robin'")).firstMatch
+        XCTAssert(greeting.waitForExistence(timeout: 20), "no greeting")
+        XCTAssertFalse(app.keyboards.firstMatch.exists, "the keyboard opened by itself")
+
+        @MainActor func picture(_ name: String) throws {
+            sleep(1)
+            try XCUIScreen.main.screenshot().pngRepresentation.write(to: shots.appending(path: "new-\(name).png"))
+        }
+        try picture("empty")
+        let field = app.descendants(matching: .any)["Message"].firstMatch
+        field.tap()
+        XCTAssert(app.keyboards.firstMatch.waitForExistence(timeout: 5), "no keyboard")
+        try picture("open")
+        XCTAssertLessThan(field.frame.maxY, app.keyboards.firstMatch.frame.minY, "the keyboard covers the box")
+        XCTAssertGreaterThan(app.keyboards.firstMatch.frame.height, 200, "the simulator does not show its keyboard")
+        app.typeText("Keep the order when two uploads fail")
+        app.buttons["Worktree"].firstMatch.tap()
+        XCTAssert(app.keyboards.firstMatch.exists, "a choice beside the box closed the keyboard")
+        app.typeText(", and show it in the list.\n\n" + String(repeating: "Then check it with a long list of files. ", count: 18))
+        try picture("long")
+        XCTAssert(app.buttons["Send"].firstMatch.isHittable, "a long message covers Send")
+        XCTAssert(app.buttons["Project"].firstMatch.isHittable, "a long message covers the project")
+        app.coordinate(withNormalizedOffset: .init(dx: 0.6, dy: 0.1)).tap()
+        XCTAssert(app.keyboards.firstMatch.waitForNonExistence(timeout: 5), "a tap outside left the keyboard")
+        XCTAssert((field.value as? String)?.hasPrefix("Keep the order") == true, "the text is gone")
+        try picture("closed")
+    }
+
+    @MainActor
+    func testATapOutsideTheBoxClosesTheKeyboardInAChat() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-Screen", "chat"]
+        app.launch()
+        let field = app.descendants(matching: .any)["Message"].firstMatch
+        XCTAssert(field.waitForExistence(timeout: 20), "the chat did not open")
+        for (place, y) in [("the chat", 0.3), ("the top", 0.085)] {
+            field.tap()
+            XCTAssert(app.keyboards.firstMatch.waitForExistence(timeout: 5), "no keyboard")
+            // Beside the words, so that nothing opens.
+            app.coordinate(withNormalizedOffset: .init(dx: 0.98, dy: y)).tap()
+            XCTAssert(app.keyboards.firstMatch.waitForNonExistence(timeout: 5), "a tap on \(place) left the keyboard")
+        }
+    }
+
+    @MainActor
+    func testATapOnAnotherFieldKeepsTheKeyboard() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-Screen", "question"]
+        app.launch()
+        let toChat = app.buttons["Open the chat"].firstMatch
+        XCTAssert(toChat.waitForExistence(timeout: 20), "the question did not open")
+        toChat.tap()
+        let box = app.descendants(matching: .any)["message box"].firstMatch
+        XCTAssert(box.waitForExistence(timeout: 5), "the chat did not open")
+        box.descendants(matching: .any)["Message"].firstMatch.tap()
+        XCTAssert(app.keyboards.firstMatch.waitForExistence(timeout: 5), "no keyboard")
+        let own = app.descendants(matching: .any)["Type your answer"].firstMatch
+        let shots = URL(filePath: try XCTUnwrap(ProcessInfo.processInfo.environment["SHOTS"], "no folder was passed"))
+        sleep(1)
+        try XCUIScreen.main.screenshot().pngRepresentation.write(to: shots.appending(path: "box-question.png"))
+        XCTAssert(own.waitForExistence(timeout: 5) && own.isHittable, "the question's field is not in view")
+        own.tap()
+        sleep(1)
+        XCTAssert(app.keyboards.firstMatch.exists, "the keyboard went")
+        app.typeText("Blue")
+        XCTAssertEqual(own.value as? String, "Blue")
+        box.descendants(matching: .any)["Message"].firstMatch.tap()
+        box.descendants(matching: .any)["Model and effort"].firstMatch.tap()
+        sleep(1)
+        XCTAssert(app.keyboards.firstMatch.exists, "a button in the box closed the keyboard")
+    }
+
+    @MainActor
+    func testATapOutsideTheSearchClosesTheKeyboardInASheet() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-Screen", "issues"]
+        app.launch()
+        let title = app.staticTexts["Start from an issue"].firstMatch
+        XCTAssert(title.waitForExistence(timeout: 20), "the sheet did not open")
+        app.textFields["Search Lighthouse"].firstMatch.tap()
+        XCTAssert(app.keyboards.firstMatch.waitForExistence(timeout: 5), "no keyboard")
+        title.tap()
+        XCTAssert(app.keyboards.firstMatch.waitForNonExistence(timeout: 5), "a tap on the title left the keyboard")
+    }
+
+    @MainActor
     func testASwipeFromTheEdgeLeavesAChat() throws {
         let app = XCUIApplication()
         app.launchArguments = ["-Screen", "chat"]
