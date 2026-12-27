@@ -115,6 +115,10 @@ function createElectronBrowser(bridge: Bridge): BrowserShell {
 
   bridge.listen<OpenedPage>("feresa://browser/opened", ({ id, native }) => void made(id, native));
   bridge.listen<string>("feresa://browser/closed", (id) => remove(id));
+  // The captures may not have heard of their end yet. Whoever set the volumes sets them again after this.
+  bridge.listen<null>("feresa://browser/sound-lost", () => {
+    for (const { box } of pages.values()) endCopy(box);
+  });
   bridge.listen<{ page: string; box: PageBox | null }>("feresa://browser/box", ({ page, box }) => {
     const kept = pages.get(page);
     if (kept === undefined) return;
