@@ -10,6 +10,7 @@ export type FakeBrowser = BrowserShell & {
     state(state: PageState): void;
     opened(page: OpenedPage): void;
     closed(id: string): void;
+    soundLost(): void;
     key(key: PageKey): void;
     pressed(): void;
     ask(ask: PageAsk): void;
@@ -56,6 +57,7 @@ export function createFakeBrowser(files: Record<string, string> = {}): FakeBrows
   const state = channel<PageState>();
   const opened = channel<OpenedPage>();
   const closed = channel<string>();
+  const soundLost = channel<void>();
   const key = channel<PageKey>();
   const pressed = channel<void>();
   const ask = channel<PageAsk>();
@@ -90,6 +92,7 @@ export function createFakeBrowser(files: Record<string, string> = {}): FakeBrows
         opened.emit(page);
       },
       closed: closed.emit,
+      soundLost: soundLost.emit,
       key: key.emit,
       pressed: pressed.emit,
       ask: ask.emit,
@@ -215,6 +218,7 @@ export function createFakeBrowser(files: Record<string, string> = {}): FakeBrows
     onState: state.on,
     onOpened: opened.on,
     onClosed: closed.on,
+    onSoundLost: (handler) => soundLost.on(() => handler()),
     onKey: key.on,
     onPressed: (handler) => pressed.on(() => handler()),
     onAsk: ask.on,

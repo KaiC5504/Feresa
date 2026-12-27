@@ -85,15 +85,42 @@ const PROMPT = `(() => {
   Object.defineProperty(globalThis, "prompt", { ...as, value: prompt });
 })()`;
 
+/**
+ * A video or a sound breaks when Chromium's sound process ends, and only one loaded again can be played. What streams
+ * into a `blob:` is the site's own to load. One that breaks again soon after is left, as nothing here can play sound.
+ */
+const MENDS = `(() => {
+  if (globalThis.feresaMends) return;
+  const mended = globalThis.feresaMends = new WeakMap();
+  addEventListener("error", ({ target: one }) => {
+    const isBroken = () => /AUDIO_RENDERER_ERROR/.test(one.error?.message);
+    if (!(one instanceof HTMLMediaElement) || !isBroken() || performance.now() - mended.get(one) < 10_000) return;
+    // Chromium pauses one that was playing, right after this.
+    let played = false;
+    one.addEventListener("pause", () => (played = true), { once: true });
+    setTimeout(() => {
+      if (!isBroken() || !/^(https?|file|data):/.test(one.currentSrc)) return;
+      mended.set(one, performance.now());
+      const { currentTime, playbackRate } = one;
+      const goesOn = played || !one.paused;
+      one.load();
+      Object.assign(one, { currentTime, playbackRate });
+      if (goesOn) one.play().catch(() => {});
+      // Loaded again, an autoplaying one would start.
+      else one.pause();
+    }, 1_000);
+  }, true);
+})()`;
+
 /** Listens in every document from its start, of the page or of one frame by its session. */
 export function listen(cdp: Cdp, session?: string) {
   const look = rust.watchScript();
   cdp.tell("Page.enable", {}, session);
   cdp.tell("Page.addScriptToEvaluateOnNewDocument", { source: look, worldName: WORLD }, session);
-  cdp.tell("Page.addScriptToEvaluateOnNewDocument", { source: `${SIDE_BUTTONS};${PRINTING};${ANSWERS}`, worldName: WORLD }, session);
+  cdp.tell("Page.addScriptToEvaluateOnNewDocument", { source: `${SIDE_BUTTONS};${PRINTING};${ANSWERS};${MENDS}`, worldName: WORLD }, session);
   cdp.tell("Page.addScriptToEvaluateOnNewDocument", { source: `${UNDECIDED};${PROMPT}` }, session);
   // The document that is there already may have started before this.
-  void inFrames(cdp, session, `${SIDE_BUTTONS};${PRINTING};${ANSWERS};${look}`).catch(() => {});
+  void inFrames(cdp, session, `${SIDE_BUTTONS};${PRINTING};${ANSWERS};${MENDS};${look}`).catch(() => {});
 }
 
 /** Whether a question is Feresa's own word that the page begins to print, or has printed. */
@@ -112,17 +139,27 @@ export async function look(cdp: Cdp): Promise<Watched | undefined> {
 
 type Branch = { frame: { id: string }; childFrames?: Branch[] };
 
-/** The value in every frame of one process, the top one's first. */
-export async function inFrames(cdp: Cdp, session: string | undefined, script: string): Promise<(Watched | undefined)[]> {
+/** The frames of one process, the top one first. */
+export async function framesOf(cdp: Cdp, session: string | undefined): Promise<string[]> {
   const { frameTree } = await cdp.send<{ frameTree: Branch }>("Page.getFrameTree", {}, session);
   const ids = (branch: Branch): string[] => [branch.frame.id, ...(branch.childFrames ?? []).flatMap(ids)];
-  return Promise.all(ids(frameTree).map((frame) => runIn<Watched>(cdp, session, frame, script).catch(() => undefined)));
+  return ids(frameTree);
+}
+
+/** The value in every frame of one process, the top one's first. */
+export async function inFrames(cdp: Cdp, session: string | undefined, script: string): Promise<(Watched | undefined)[]> {
+  return Promise.all((await framesOf(cdp, session)).map((frame) => runIn<Watched>(cdp, session, frame, script).catch(() => undefined)));
+}
+
+/** Answers with the same world each time. */
+export async function ourWorld(cdp: Cdp, session: string | undefined, frameId: string): Promise<number> {
+  const { executionContextId } = await cdp.send<{ executionContextId: number }>("Page.createIsolatedWorld", { frameId, worldName: WORLD }, session);
+  return executionContextId;
 }
 
 async function runIn<T>(cdp: Cdp, session: string | undefined, frameId: string, expression: string): Promise<T | undefined> {
-  // Answers with the same world each time.
-  const { executionContextId } = await cdp.send<{ executionContextId: number }>("Page.createIsolatedWorld", { frameId, worldName: WORLD }, session);
-  const { result } = await cdp.send<{ result?: { value?: T } }>("Runtime.evaluate", { expression, contextId: executionContextId, returnByValue: true, awaitPromise: true }, session);
+  const contextId = await ourWorld(cdp, session, frameId);
+  const { result } = await cdp.send<{ result?: { value?: T } }>("Runtime.evaluate", { expression, contextId, returnByValue: true, awaitPromise: true }, session);
   return result?.value;
 }
 

@@ -12,6 +12,7 @@ import { Ads } from "./pages/ads";
 import { Asking } from "./pages/asking";
 import { Boxes } from "./pages/boxes";
 import { Carried, type Kept } from "./pages/carried";
+import { resumeContexts } from "./pages/media";
 import { contextMenu, savePage } from "./pages/menu";
 import { isFeresas, rust, type SiteZooms } from "./pages/native";
 import { type Hears, OpenPage } from "./pages/page";
@@ -33,6 +34,9 @@ const SETTLES_WITHIN = 1_500;
 /** Of words that found no field, as much as a notice can show. */
 const MAX_LOST = 1_000;
 const FINDS_WITHIN = 1_500;
+const SOUND_PROCESS = "audio.mojom.AudioService";
+/** A site may start its own sound again by then. */
+const SITES_WITHIN = 1_000;
 /** The page has had the key by then. */
 const KEY_WITHIN = 100;
 
@@ -163,6 +167,14 @@ export class Pages {
     };
     life.to(app).on("before-quit", () => {
       this.isEnding = true;
+    });
+    life.to(app).on("child-process-gone", (_event, { serviceName }) => {
+      if (serviceName !== SOUND_PROCESS) return;
+      const at = Date.now();
+      shell.emit("feresa://browser/sound-lost", null);
+      life.after(SITES_WITHIN, () => {
+        for (const page of this.pages.values()) if (page.alive && !page.gone) void resumeContexts(page.cdp, at);
+      });
     });
     shell.beforeExit(() => Promise.all([this.stores.save(), this.zooms.save(), this.downloads.rest()]));
     // Without an update after all, only the tabs not shown yet still wait for theirs.

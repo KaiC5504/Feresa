@@ -55,6 +55,9 @@ function showUnseen({ classList }: HTMLElement) {
   setTimeout(() => classList.remove("is-waking"), WAKES_WITHIN);
 }
 
+/** A capture ends for good with Chromium's sound process. */
+const isLive = ({ srcObject }: HTMLAudioElement) => (srcObject as MediaStream).getTracks().every(({ readyState }) => readyState === "live");
+
 /** A capture goes on without its element, and keeps the page from being heard. */
 function endCopy(box: HTMLElement) {
   const copy = box.querySelector("audio");
@@ -112,6 +115,10 @@ function createElectronBrowser(bridge: Bridge): BrowserShell {
 
   bridge.listen<OpenedPage>("feresa://browser/opened", ({ id, native }) => void made(id, native));
   bridge.listen<string>("feresa://browser/closed", (id) => remove(id));
+  // The captures may not have heard of their end yet. Whoever set the volumes sets them again after this.
+  bridge.listen<null>("feresa://browser/sound-lost", () => {
+    for (const { box } of pages.values()) endCopy(box);
+  });
   bridge.listen<{ page: string; box: PageBox | null }>("feresa://browser/box", ({ page, box }) => {
     const kept = pages.get(page);
     if (kept === undefined) return;
@@ -154,10 +161,11 @@ function createElectronBrowser(bridge: Bridge): BrowserShell {
       await tell({ muted: silent, silent });
       return;
     }
-    if (playing !== null) {
+    if (playing !== null && isLive(playing)) {
       playing.volume = wanted.volume / 100;
       return;
     }
+    endCopy(box);
     const before = await tell({ muted: true, silent });
     try {
       const copy = await copyOf(await bridge.invoke<string>("browser_sound_source", { id }));

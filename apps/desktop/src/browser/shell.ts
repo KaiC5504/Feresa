@@ -172,6 +172,8 @@ export interface BrowserShell {
   onOpened(handler: (page: OpenedPage) => void): () => void;
   /** Only for a page that closes itself, not after `close`. */
   onClosed(handler: (id: string) => void): () => void;
+  /** Chromium's sound process ended by itself, and with it whatever a page below full volume is heard through. */
+  onSoundLost(handler: () => void): () => void;
   onKey(handler: (key: PageKey) => void): () => void;
   /** A click in a page. */
   onPressed(handler: () => void): () => void;
