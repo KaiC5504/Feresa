@@ -1267,7 +1267,7 @@ mod tests {
 
     #[test]
     fn a_shell_starts_without_the_prefix_where_that_is_the_same_folder() {
-        let too_long = format!(r"\\?\UNC\nas\{}", "long".repeat(70));
+        let too_long = format!(r"\\?\UNC\nas\work\{}", "long".repeat(70));
         for (from, to) in [
             (r"\\?\UNC\nas\work\it", r"\\nas\work\it"),
             (r"\\?\UNC\nas\work\it.", r"\\?\UNC\nas\work\it."),
