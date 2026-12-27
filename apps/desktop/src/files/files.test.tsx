@@ -18,7 +18,7 @@ const FILTER = "ui/issues/filter.ts";
 
 beforeAll(async () => {
   // Loaded with the first file otherwise, which a busy machine takes longer over than a test waits.
-  await import("./TextEditor");
+  await Promise.all([import("./TextEditor"), import("./FilePreview")]);
   stubLayout();
   // CodeMirror measures text, which jsdom has no boxes for.
   Range.prototype.getClientRects = () => [] as unknown as DOMRectList;
@@ -528,6 +528,36 @@ describe("a Markdown file", () => {
     await waitFor(() => expect(app.front()).toBe("filter.ts"));
   });
 
+  it("leads_to_a_heading_or_a_line_of_another_file", async () => {
+    const scrolled = vi.fn();
+    Element.prototype.scrollIntoView = function () {
+      if (/^H\d$/.test(this.tagName)) scrolled(this.textContent);
+    };
+    const app = await show((seed) => {
+      seed.files!.push("docs/setup.md");
+      seed.fileTexts!["docs/setup.md"] = "# Start\n\n## Über uns\n\n[back](guide.md#more) [here](setup.md#start)\n";
+      seed.files!.push("docs/guide.md");
+      seed.fileTexts!["docs/guide.md"] = "# Guide\n\n[about](setup.md?plain=1#%C3%BCber-uns) [third](setup.md:3) [none](setup.md#)\n\n## More\n";
+    });
+    await app.open("docs/guide.md");
+    const follow = async (name: string) => fireEvent.click(await within(await drawn(app)).findByRole("link", { name }));
+    expect((await within(await drawn(app)).findByRole("link", { name: "none" })).getAttribute("href")).toBe(fileAddress({ path: "docs/setup.md" }));
+    await follow("about");
+    await waitFor(() => expect(scrolled.mock.calls).toEqual([["Über uns"]]));
+    expect(app.front()).toBe("setup.md");
+    await follow("here");
+    await waitFor(() => expect(scrolled.mock.calls.at(-1)).toEqual(["Start"]));
+    await follow("back");
+    await waitFor(() => expect(scrolled.mock.calls.at(-1)).toEqual(["More"]));
+    expect(app.front()).toBe("guide.md");
+    await follow("third");
+    await waitFor(() => expect(app.front()).toBe("setup.md"));
+    await waitFor(() => expect(app.getByRole("button", { name: "Preview" })).toBeTruthy());
+    const { EditorView } = await import("@codemirror/view");
+    const editor = EditorView.findFromDOM(app.container.querySelector<HTMLElement>(".cm-editor")!)!;
+    await waitFor(() => expect(editor.state.doc.lineAt(editor.state.selection.main.head).number).toBe(3));
+  });
+
   it("cannot_pass_for_a_part_of_the_app", async () => {
     const html = '<div class="viewer code-block" role="dialog" data-drag-region data-copy tabindex="0" popover style="position:fixed">x</div><dialog open>y</dialog>';
     const app = await show((seed) => (seed.fileTexts!["README.md"] = `${html}\n\n---\n\n**end**\n`));
@@ -644,6 +674,10 @@ describe("files a chat names", () => {
       ["npm run dev", undefined],
       ["list.map()", undefined],
       ["localhost:3000", undefined],
+      ["docs/a.md#set-up", { path: "docs/a.md", heading: "set-up" }],
+      ["a.md#L7", { path: "a.md", line: 7 }],
+      ["a.md#l7", { path: "a.md", heading: "l7" }],
+      ["https://example.com/a.md#set-up", undefined],
     ];
     for (const [text, file] of rows) expect(namedFile(text), text).toEqual(file);
   });
@@ -651,6 +685,8 @@ describe("files a chat names", () => {
   it("have_an_address_only_the_app_follows", () => {
     const file = { path: "a b/#1.ts", line: 4 };
     expect(fileAt(fileAddress(file))).toEqual(file);
+    const place = { path: "a#b.md", heading: "4 #ü:" };
+    expect(fileAt(fileAddress(place))).toEqual(place);
     expect(fileAt("https://example.com")).toBeUndefined();
   });
 });

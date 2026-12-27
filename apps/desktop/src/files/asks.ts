@@ -31,7 +31,7 @@ export function createFileAsks(
   onCleanup(
     conn.on("files.asked", ({ session_id, thread_id, path, line, message }) => {
       const behind = session_id !== state.selectedSession()?.id || taken() || typing();
-      if (line !== undefined) files.of(session_id, path).goTo(line);
+      if (line !== undefined) files.of(session_id, path).goTo({ line });
       state.openFile(session_id, path, {
         note: { thread: thread_id, message, ...(line === undefined ? {} : { line }) },
         behind,
