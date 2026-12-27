@@ -12,6 +12,7 @@ import { BookmarkList, DownloadList, HistoryList } from "./Lists";
 import { NewPage } from "./NewPage";
 import { Item, PageMenu } from "./PageMenu";
 import type { Pages } from "./pages";
+import { createPassPages } from "./passPages";
 import { Popup } from "./Popup";
 import type { Area, PageAction, PageSound, Rect } from "./shell";
 import type { Device } from "./tools";
@@ -21,6 +22,7 @@ import "./PageTab.css";
 /** Room around a phone's page. */
 const AROUND = 18;
 const SCREEN_RADIUS = 14;
+const LEAVE_FULL_MS = 3_000;
 const DEVICES: { device?: Device; icon: IconName; label: string; note?: string }[] = [
   { icon: "desktop", label: "Fit" },
   { device: "phone", icon: "phone", label: "Phone", note: "390 × 844" },
@@ -29,6 +31,7 @@ const DEVICES: { device?: Device; icon: IconName; label: string; note?: string }
 
 /** Puts the keyboard in the address of the page in front, with what stands there selected. */
 export function editAddress(pages: Pages) {
+  pages.leaveFull();
   pages.takeKeyboard();
   const box = document.querySelector<HTMLInputElement>(".page-address");
   box?.focus();
@@ -227,6 +230,7 @@ export function PageTab(props: {
         >
           <Icon name="code" />
         </button>
+        <RowButton icon="fit" label="Full screen" keys="F11" disabled={!props.pages.canFill()} onClick={() => props.pages.toggleFull()} />
         <div class="page-menu-anchor" ref={menuAnchor}>
           <button
             type="button"
@@ -265,6 +269,9 @@ export function PageTab(props: {
             />
           )}
         </Show>
+        <Show when={props.pages.isFull()}>
+          <LeaveFull pages={props.pages} />
+        </Show>
         <Cards page={props.id} browsing={props.browsing} claude={props.claude} homecoming={props.homecoming} attempt={props.attempt} />
         <Switch>
           <Match when={props.pages.problem(props.id)}>
@@ -289,6 +296,45 @@ export function PageTab(props: {
       </Show>
       </div>
     </section>
+  );
+}
+
+/** The way out of full screen for the pointer: it shows for a moment, and again at the window's top edge. */
+function LeaveFull(props: { pages: Pages }) {
+  const [isShown, setShown] = createSignal(true);
+  const passPages = createPassPages();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const hideIn = (ms: number) => {
+    clearTimeout(timer);
+    // Over a page in a window of its own the edge would not feel the pointer, so there it stays.
+    timer = setTimeout(() => setShown(!props.pages.isInDocument()), ms);
+  };
+  hideIn(LEAVE_FULL_MS);
+  onCleanup(() => clearTimeout(timer));
+  return (
+    <div
+      class="page-full"
+      onPointerEnter={() => {
+        clearTimeout(timer);
+        passPages(true);
+        setShown(true);
+      }}
+      onPointerLeave={() => {
+        passPages(false);
+        hideIn(300);
+      }}
+    >
+      <button
+        type="button"
+        class="popover"
+        classList={{ "is-shown": isShown() }}
+        tabindex="-1"
+        aria-keyshortcuts="F11"
+        onClick={() => props.pages.toggleFull()}
+      >
+        Exit full screen <kbd aria-hidden="true">F11</kbd>
+      </button>
+    </div>
   );
 }
 

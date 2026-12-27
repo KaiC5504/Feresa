@@ -625,6 +625,64 @@ describe("page tabs", () => {
     expect(app.lastCall("place")).toEqual(["place", "a", AREA]);
   });
 
+  const WHOLE = { x: 0, y: 0, width: 1440, height: 900, radius: 0 };
+
+  it("f11_and_the_button_have_any_page_fill_the_window_and_go_back", async () => {
+    remember("page:a", remembered("a"));
+    const app = await show();
+    app.pressInPage("a", "F11", { ctrl: false });
+    expect(app.lastCall("place")).toEqual(["place", "a", WHOLE]);
+    app.pressInPage("a", "F11", { ctrl: false });
+    expect(app.lastCall("place")).toEqual(["place", "a", AREA]);
+    expect(app.queryByRole("button", { name: "Exit full screen" })).toBeNull();
+
+    fireEvent.click(app.getByRole("button", { name: "Full screen" }));
+    expect(app.lastCall("place")).toEqual(["place", "a", WHOLE]);
+    expect(app.lastCall("focus")).toEqual(["focus", "a"]);
+    fireEvent.click(app.getByRole("button", { name: "Exit full screen" }));
+    expect(app.lastCall("place")).toEqual(["place", "a", AREA]);
+  });
+
+  it("what_lies_behind_a_page_that_fills_the_window_ends_that", async () => {
+    remember("page:a", remembered("a"), remembered("b", "page:a"));
+    const app = await show();
+    const fill = () => {
+      app.pressInPage("a", "F11", { ctrl: false });
+      expect(app.lastCall("place")).toEqual(["place", "a", WHOLE]);
+    };
+    fill();
+    app.pressInPage("a", "KeyL");
+    expect(app.lastCall("place")).toEqual(["place", "a", AREA]);
+    expect(document.activeElement).toBe(app.address());
+
+    fill();
+    app.pressInPage("a", "F12", { ctrl: false });
+    expect(app.lastCall("place")).toEqual(["place", "a", expect.objectContaining({ width: AREA.width })]);
+    expect(app.getByRole("region", { name: "Developer tools" })).toBeTruthy();
+    // Open already, they only come into view.
+    fill();
+    app.pressInPage("a", "F12", { ctrl: false });
+    expect(app.getByRole("region", { name: "Developer tools" })).toBeTruthy();
+
+    fill();
+    app.pressInPage("a", "KeyB");
+    expect(app.queryByRole("button", { name: "Exit full screen" })).toBeNull();
+
+    fill();
+    app.pressInPage("a", "Tab");
+    app.press("Tab", { shift: true });
+    expect(app.lastCall("place")).toEqual(["place", "a", expect.objectContaining({ width: AREA.width })]);
+  });
+
+  it("a_site_in_a_full_screen_of_its_own_keeps_it_on_f11", async () => {
+    remember("page:a", remembered("a"));
+    const app = await show();
+    app.browser.emit.state(pageState("a", { full_screen: true }));
+    app.pressInPage("a", "F11", { ctrl: false });
+    app.browser.emit.state(pageState("a"));
+    expect(app.lastCall("place")).toEqual(["place", "a", AREA]);
+  });
+
   it("the_page_follows_the_sidebar_on_every_frame_while_it_moves", async () => {
     remember("page:a", remembered("a"));
     const app = await show();
