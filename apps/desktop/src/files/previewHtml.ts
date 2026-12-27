@@ -2,6 +2,7 @@ import createDOMPurify from "dompurify";
 import { Marked, Renderer, type Tokens } from "marked";
 import { isElsewhere, linkedFile, namedPage } from "../chat/links";
 import { markLink, renderCode } from "../chat/Markdown";
+import { isMarkdown } from "./names";
 
 const renderer = new Renderer();
 renderer.code = renderCode;
@@ -54,12 +55,12 @@ export function previewHtml(text: string): string {
 }
 
 /**
- * The path, from the session's folder, that `link` in the file at `file` stands for, with its line;
+ * The path, from the session's folder, that `link` in the file at `file` stands for, with its line or heading;
  * undefined for a site and for what is outside the folder. A leading `/` is the folder itself, as on GitHub.
  */
 export function pathFrom(file: string, link: string): string | undefined {
   if (isElsewhere(link)) return undefined;
-  const [, written, place = ""] = /^\s*([^?#]*)(?:\?[^#]*)?(#.*?)?\s*$/.exec(link) ?? [];
+  const [, written, place = ""] = /^\s*([^?#]*)(?:\?[^#]*)?(#.+?)?#?\s*$/.exec(link) ?? [];
   if (!written) return undefined;
   const path = linkedFile(written);
   const parts = /^[\\/]/.test(path) ? [] : file.split("/").slice(0, -1);
@@ -70,6 +71,7 @@ export function pathFrom(file: string, link: string): string | undefined {
   }
   if (parts.length === 0) return undefined;
   const found = parts.join("/");
+  if (isMarkdown(found)) return found + linkedFile(place);
   return /^#L\d/.test(place) || namedPage(found) !== undefined ? found + place : found;
 }
 

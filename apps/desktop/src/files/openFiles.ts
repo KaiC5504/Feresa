@@ -22,6 +22,8 @@ export type Theirs = { text?: string; version?: string };
 /** Puts each text in the editor in turn, each a step to undo when `undoable`. */
 type Replace = (texts: string[], undoable: boolean) => void;
 
+type Wanted = { line: number } | { heading: string };
+
 export interface OpenFile {
   readonly sessionId: string;
   readonly path: string;
@@ -31,8 +33,8 @@ export interface OpenFile {
   theirs: Accessor<Theirs | undefined>;
   /** Why the last save did not go. */
   problem: Accessor<string | undefined>;
-  /** The line to bring into view, new with each time it is asked for. */
-  wanted: Accessor<{ line: number } | undefined>;
+  /** The line of its text or the heading of its preview to bring into view, new with each time it is asked for. */
+  wanted: Accessor<Wanted | undefined>;
   text(): string;
   /** Whether it shows as it reads, not as text to edit; undefined until its tab first shows. */
   preview: Accessor<boolean | undefined>;
@@ -50,8 +52,9 @@ export interface OpenFile {
   keepMine(): void;
   /** For a file that is gone, or text no more, this only drops the edits. */
   takeTheirs(): void;
-  goTo(line: number): void;
-  /** The line asked for is in view. */
+  /** Turns to the text for a line, and to the preview for a heading. */
+  goTo(place: Wanted): void;
+  /** What was asked for is in view. */
   went(): void;
   /** What the editor keeps while its tab is behind: its undo steps, cursor and place. */
   kept?: unknown;
@@ -88,7 +91,7 @@ export function createOpenFiles(conn: Connection, state: Pick<AppState, "lists" 
     const [base, setBase] = createSignal<Base>({ text: "" });
     const [theirs, setTheirs] = createSignal<Theirs>();
     const [problem, setProblem] = createSignal<string>();
-    const [wanted, setWanted] = createSignal<{ line: number }>();
+    const [wanted, setWanted] = createSignal<Wanted>();
     const [preview, showPreview] = createSignal<boolean>();
     const dirty = () => dirtyKeys().has(key);
     let current = () => "";
@@ -267,10 +270,10 @@ export function createOpenFiles(conn: Connection, state: Pick<AppState, "lists" 
         });
         if (text === undefined) void file.check();
       },
-      goTo(line: number) {
+      goTo(place: Wanted) {
         batch(() => {
-          showPreview(false);
-          setWanted({ line });
+          showPreview("heading" in place);
+          setWanted({ ...place });
         });
       },
       went: () => setWanted(),

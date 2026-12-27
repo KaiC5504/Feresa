@@ -8,6 +8,8 @@ const PAGE = /\.html?(#.*)?$/i;
 const ON_A_SERVER = /^\s*[\\/]{2}/;
 /** One letter before the colon is a drive. */
 const SCHEME = /^\s*[a-z][a-z\d+.-]+:/i;
+/** A bare file name with a line, as in `a.md:12`, which starts like a scheme. */
+const NAME_WITH_LINE = /^\s*[^\s:\\/?#]+\.[\w-]+:\d+(?:[:-]\d+)*\s*$/;
 const FILE = /^file:/i;
 
 function decoded(text: string) {
@@ -27,7 +29,7 @@ function pathOf(address: string): string | undefined {
 }
 
 /** Whether `text` is an address or a folder on a server, not a path on one of this computer's drives. */
-export const isElsewhere = (text: string) => ON_A_SERVER.test(text) || SCHEME.test(text);
+export const isElsewhere = (text: string) => ON_A_SERVER.test(text) || (SCHEME.test(text) && !NAME_WITH_LINE.test(text));
 
 /** A `file:` address as the path it stands for, if it stands for one here; other text as it is. */
 export const asPath = (text: string) => (FILE.test(text) ? pathOf(text) : text);

@@ -30,7 +30,7 @@ export function TextEditor(props: {
     createEffect(on(() => props.finding, () => props.behind || editor.find(), { defer: true }));
     createEffect(() => {
       const wanted = file.wanted();
-      if (wanted === undefined) return;
+      if (wanted === undefined || !("line" in wanted)) return;
       editor.goTo(wanted.line);
       file.went();
     });

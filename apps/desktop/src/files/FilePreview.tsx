@@ -117,6 +117,17 @@ export function FilePreview(props: {
     if (file.focusNext) box.focus({ preventScroll: true });
     file.focusNext = false;
   });
+  const goTo = (name: string) => {
+    if (name === "" || name === "top") box.scrollTop = 0;
+    else placeNamed(root, name)?.scrollIntoView({ block: "start" });
+  };
+  // After the place it was left at, which a link's heading goes before.
+  createEffect(() => {
+    const wanted = file.wanted();
+    if (wanted === undefined || !("heading" in wanted)) return;
+    goTo(wanted.heading);
+    file.went();
+  });
   // The block, not the distance: pictures come later, and the browser keeps what is on top in place as they do.
   onCleanup(() => {
     const top = topOf(box);
@@ -129,9 +140,7 @@ export function FilePreview(props: {
     if (!href?.startsWith("#")) return followClick(event, openUrl);
     event.preventDefault();
     if (event.type !== "click") return;
-    const name = linkedFile(href.slice(1));
-    if (name === "" || name === "top") box.scrollTop = 0;
-    else placeNamed(root, name)?.scrollIntoView({ block: "start" });
+    goTo(linkedFile(href.slice(1)));
   };
 
   return (
