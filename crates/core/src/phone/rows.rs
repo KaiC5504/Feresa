@@ -2,7 +2,7 @@
 //! words of `apps/desktop/src/chat/runs.ts`.
 
 use feresa_phone_protocol as phone;
-use feresa_phone_protocol::card::visible;
+use feresa_phone_protocol::card::{called, visible};
 use feresa_phone_protocol::{
     Ask, AskKind, AskState, Mark, PcCard, PcCardKind, Prompt, PromptOption, Row, RowBody, Step,
     StepState,
@@ -33,6 +33,8 @@ pub(super) struct Place {
     pub drafts: Vec<IssueDraft>,
     /// What the project's open issues are called, as far as this PC knows.
     pub issue_titles: Vec<(u32, String)>,
+    /// This device's name, when the phone has several.
+    pub device: Option<String>,
 }
 
 /// The rows of `items`, oldest first. Steps a sub-agent took are its own business, but what it
@@ -154,6 +156,7 @@ pub(super) fn tokens_of(compacted: Compacted) -> phone::Compacted {
 /// What Claude put to the owner that only the PC decides; `None` for any other item.
 fn pc_card(body: &ItemBody, place: &Place) -> Option<PcCard> {
     let is_open = |status: &StepStatus| matches!(status, StepStatus::Pending | StepStatus::Running);
+    let pc = called(place.device.as_deref());
     let numbered = |link: &GithubLink| format!("Posted as #{}", link.number);
     let (kind, label, title, text, lines, note) = match body {
         ItemBody::IssueDraft {
@@ -165,7 +168,7 @@ fn pc_card(body: &ItemBody, place: &Place) -> Option<PcCard> {
             let draft = place.drafts.iter().find(same);
             let note = match draft {
                 Some(draft) => match (draft.state, &draft.posted) {
-                    (DraftState::Draft, _) => "Edit and post it on your PC".into(),
+                    (DraftState::Draft, _) => format!("Edit and post it on {pc}"),
                     (DraftState::Posted, Some(link)) => numbered(link),
                     (DraftState::Posted, None) => "Posted".into(),
                     (DraftState::Discarded, _) => "Discarded".into(),
@@ -187,7 +190,7 @@ fn pc_card(body: &ItemBody, place: &Place) -> Option<PcCard> {
         }
         ItemBody::IssueBatch { issues, reason, .. } => {
             let numbers: Vec<String> = issues.iter().map(|n| format!("#{n}")).collect();
-            let note = "Start it on your PC".into();
+            let note = format!("Start it on {pc}");
             let title = numbers.join(", ");
             let called = |n: &u64| {
                 place
@@ -221,14 +224,14 @@ fn pc_card(body: &ItemBody, place: &Place) -> Option<PcCard> {
                 StepStatus::Done => (
                     PcCardKind::SafeToRemove,
                     "Safe to remove",
-                    "Delete the session on your PC",
+                    format!("Delete the session on {pc}"),
                 ),
                 status if is_open(status) => (
                     PcCardKind::Other,
                     "Checking whether this session can go",
-                    "",
+                    String::new(),
                 ),
-                _ => (PcCardKind::NotSafe, "Not safe to remove yet", ""),
+                _ => (PcCardKind::NotSafe, "Not safe to remove yet", String::new()),
             };
             let still = still_here
                 .iter()
@@ -242,14 +245,7 @@ fn pc_card(body: &ItemBody, place: &Place) -> Option<PcCard> {
             let test = how_to_test.iter().map(|step| format!("To test: {step}"));
             let facts = facts.iter().cloned();
             let lines = done.chain(test).chain(facts).chain(still).collect();
-            (
-                kind,
-                label,
-                String::new(),
-                summary.clone(),
-                lines,
-                note.into(),
-            )
+            (kind, label, String::new(), summary.clone(), lines, note)
         }
         ItemBody::DeleteAsk { folders, status } => {
             let label = match (status, folders.len()) {
@@ -259,8 +255,8 @@ fn pc_card(body: &ItemBody, place: &Place) -> Option<PcCard> {
                 _ => "No folder to delete was shown",
             };
             let note = match folders.is_empty() {
-                true => "",
-                false => "Only your PC deletes them",
+                true => String::new(),
+                false => format!("Only {pc} deletes them"),
             };
             let folders = folders.clone();
             (
@@ -269,11 +265,11 @@ fn pc_card(body: &ItemBody, place: &Place) -> Option<PcCard> {
                 String::new(),
                 String::new(),
                 folders,
-                note.into(),
+                note,
             )
         }
         ItemBody::SkillCard { name, .. } => {
-            let note = "Read its review and decide on your PC".into();
+            let note = format!("Read its review and decide on {pc}");
             (
                 PcCardKind::Skill,
                 "Skill",

@@ -63,8 +63,8 @@ pub struct Sender {
 }
 
 impl Sender {
-    fn called(&self) -> &str {
-        self.name.as_deref().unwrap_or("your PC")
+    pub(super) fn called(&self) -> &str {
+        card::called(self.name.as_deref())
     }
 }
 
@@ -418,7 +418,7 @@ impl Push {
 
     /// An ordinary notification. A repeat takes the place of the one before it.
     pub fn note(ask: &Ask, alert: Alert, from: &Sender, key: &[u8; 32]) -> Push {
-        let (kind, asked) = card::asked(ask);
+        let (kind, asked) = card::asked(ask, from.name.as_deref());
         let whole = !card::shown(&asked).1;
         let category = match kind {
             CardKind::Permission if whole => NOTE_ASK,
@@ -480,7 +480,7 @@ impl Push {
             device: None,
         };
         let mut aps = json!({
-            "alert": { "title": "Files wait on your PC", "body": "Open Feresa to get them" },
+            "alert": { "title": "Files wait for you", "body": "Open Feresa to get them" },
             "category": NOTE_OPEN,
             "mutable-content": 1,
         });
@@ -747,7 +747,7 @@ mod tests {
     }
 
     fn card_for(ask: Ask) -> Card {
-        card::content(&[session(Group::NeedsYou, vec![ask])]).unwrap()
+        card::content(&[session(Group::NeedsYou, vec![ask])], None).unwrap()
     }
 
     fn all(ask: &Ask) -> Vec<Push> {
@@ -920,6 +920,25 @@ mod tests {
     }
 
     #[test]
+    fn waiting_files_name_the_device_only_where_apple_cannot_read_it() {
+        for (name, title) in [
+            (Some("Laptop"), "2 files wait on Laptop"),
+            (None, "2 files wait on your PC"),
+        ] {
+            let from = Sender {
+                name: name.map(str::to_owned),
+                ..sender()
+            };
+            let push = body(&Push::files(2, false, &from, &KEY));
+            assert_eq!(push["aps"]["alert"]["title"], "Files wait for you");
+            assert!(!push.to_string().contains("Laptop"));
+            let text = opened(KEY, push["sealed"].as_str().unwrap()).unwrap();
+            let note: Note = serde_json::from_str(&text).unwrap();
+            assert_eq!(note.title, title);
+        }
+    }
+
+    #[test]
     fn only_a_wanted_sound_is_sent() {
         let ask = permission("item-1", 1, "cargo test");
         let card = card_for(ask.clone());
@@ -973,7 +992,7 @@ mod tests {
                 working.line = Some(filler.repeat(200));
                 home.push(working);
             }
-            let card = card::content(&home).unwrap();
+            let card = card::content(&home, None).unwrap();
             let alert = Alert::BannerAndSound;
             for push in [
                 Push::start("card-1800000000000", &card, alert, &sender(), &KEY, NOW_MS),

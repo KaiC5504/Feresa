@@ -89,6 +89,15 @@ struct Other {
     takes: BTreeSet<String>,
 }
 
+impl Kept {
+    /// Whether anything here came from that device.
+    fn has_from(&self, device: &DeviceId) -> bool {
+        self.others.contains_key(&device.0)
+            || self.apple_from.as_ref() == Some(&device.0)
+            || self.via.values().any(|via| *via == device.0)
+    }
+}
+
 impl Everywhere {
     pub fn load(&self, db: &Connection) -> anyhow::Result<()> {
         *lock(&self.kept) = prefs::get(db, KEPT)?.unwrap_or_default();
@@ -148,11 +157,16 @@ impl Phones {
     /// Who a push from here comes from.
     pub(super) fn sender(&self, core: &Core) -> Sender {
         let id = self.secrets().and_then(|secrets| secrets.link());
-        let one_of_many = !lock(&self.everywhere.kept).others.is_empty();
         Sender {
             id: id.map(|key| key.public()).unwrap_or_default(),
-            name: one_of_many.then(|| core.devices.own_name()),
+            name: self.own_name(core),
         }
+    }
+
+    /// This device's name, when a phone has several.
+    pub(super) fn own_name(&self, core: &Core) -> Option<String> {
+        let one_of_many = !lock(&self.everywhere.kept).others.is_empty();
+        one_of_many.then(|| core.devices.own_name())
     }
 
     /// A phone read the code here, so it stays when the devices are unpaired.
@@ -449,6 +463,23 @@ impl Phones {
         let _taking = self.everywhere.taking.lock().await;
         self.drop_from(core, from).await;
         // Another one may take a phone that was only known from there.
+        self.tell_others(core, None);
+    }
+
+    /// A device that is still paired here has unpaired this one, which was out of reach then and
+    /// got no goodbye.
+    pub(crate) async fn refused(&self, core: &Arc<Core>, by: &DeviceId) {
+        if self.net == PhoneNet::Off || self.secrets().is_none() {
+            return;
+        }
+        let _taking = self.everywhere.taking.lock().await;
+        // The owner may have paired the two again since.
+        let is_on = core.devices.paired(by).is_ok_and(|device| device.online);
+        if is_on || !lock(&self.everywhere.kept).has_from(by) {
+            return;
+        }
+        tracing::info!("a device that unpaired this one takes its phones with it");
+        self.drop_from(core, by).await;
         self.tell_others(core, None);
     }
 

@@ -34,6 +34,8 @@ pub(super) struct Opened {
     pub plan: Vec<TodoEntry>,
     pub drafts: Vec<IssueDraft>,
     pub issue_titles: Vec<(u32, String)>,
+    /// This device's name, when the phone has several.
+    pub device: Option<String>,
 }
 
 /// Opens a chat for `conn`, which hears of its events from then on. Asked for when this returns.
@@ -86,6 +88,7 @@ pub(super) fn open(
             plan,
             drafts,
             issue_titles: github::known_titles(&core, &project_id).await,
+            device: core.phones.own_name(&core),
         })
     }
 }
@@ -124,6 +127,7 @@ pub(super) fn older(
         let drafts = core.store.call(move |db| read_drafts(db, &ids));
         place.drafts = drafts.await.map_err(internal)?;
         place.issue_titles = github::known_titles(&core, &session.project_id).await;
+        place.device = core.phones.own_name(&core);
         Ok(chat::page(&thread, &place, start, items).0)
     }
 }

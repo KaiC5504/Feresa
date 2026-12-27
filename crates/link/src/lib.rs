@@ -96,6 +96,9 @@ pub enum LinkEvent {
     Online(PeerId),
     /// It went away, or either side unpaired the other.
     Offline(PeerId),
+    /// A paired device that is not online turned this one away: it does not have it paired. Told
+    /// again each time.
+    Refused(PeerId),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

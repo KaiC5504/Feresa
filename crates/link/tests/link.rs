@@ -172,6 +172,36 @@ async fn a_cut_network_fails_reads_within_a_second() {
 }
 
 #[tokio::test]
+async fn a_device_that_was_unpaired_while_it_was_away_hears_so_once_it_is_back() {
+    let network = Network::new();
+    let [(pc, mut pc_events), (laptop, _)] = paired(&*network).await;
+    laptop.close().await;
+    assert_offline(&mut pc_events, laptop.id()).await;
+    pc.set_paired(Vec::new());
+
+    let (laptop, mut laptop_events) = device(&*network, 2, "Laptop").await;
+    laptop.set_paired(vec![(pc.id(), pc.addresses())]);
+    let event = next(&mut laptop_events).await;
+    assert!(
+        matches!(event, LinkEvent::Refused(id) if id == pc.id()),
+        "{event:?}"
+    );
+    assert_quiet(&mut pc_events);
+}
+
+#[tokio::test]
+async fn a_device_that_does_not_know_yet_whom_it_has_paired_refuses_nobody() {
+    let network = Network::new();
+    let (pc, mut pc_events) = device(&*network, 1, "PC").await;
+    let (laptop, mut laptop_events) = device(&*network, 2, "Laptop").await;
+    laptop.set_paired(vec![(pc.id(), pc.addresses())]);
+    assert!(laptop.open(pc.id()).await.is_err());
+    pc.set_paired(vec![(laptop.id(), laptop.addresses())]);
+    assert_online(&mut laptop_events, pc.id()).await;
+    assert_online(&mut pc_events, laptop.id()).await;
+}
+
+#[tokio::test]
 async fn a_closed_link_goes_offline_and_comes_back_with_the_same_id() {
     let network = Network::new();
     let [(pc, mut pc_events), (laptop, mut laptop_events)] = paired(&*network).await;

@@ -2,6 +2,7 @@
 
 use std::future::Future;
 use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::Duration;
@@ -55,6 +56,8 @@ pub struct Own {
     pub runtime: Handle,
     /// Told of every change to any device.
     pub stir: watch::Sender<()>,
+    /// The phone is paired with more than one device.
+    pub several: Arc<AtomicBool>,
 }
 
 pub struct Device {
@@ -92,6 +95,7 @@ impl Device {
             own.clock.clone(),
             own.app.version.clone(),
             own.stir.clone(),
+            own.several.clone(),
         ));
         let saving = shared.clone();
         let saver = std::thread::Builder::new()
@@ -237,9 +241,9 @@ impl Device {
         self.shared.lock().home_view(self.shared.now_ms())
     }
 
-    /// What the Live card shows for the Home held now.
-    pub fn card(&self) -> Option<Card> {
-        card::content(self.shared.lock().home())
+    /// What the Live card shows for the Home held now; `name` is the device's, when there are several.
+    pub fn card(&self, name: Option<&str>) -> Option<Card> {
+        card::content(self.shared.lock().home(), name)
     }
 
     /// Pairs with the PC whose code was read; answers its name.
@@ -315,7 +319,7 @@ impl Device {
             let _need = shared.need();
             let saved = shared.saved_chat(&thread_id);
             let page = shared.with(|state| state.open_chat(&thread_id, saved));
-            within(PATIENCE, page).await?;
+            within(&shared, PATIENCE, page).await?;
             let page = shared.lock().open_page(&thread_id);
             page.ok_or(PhoneError::NotFound)
         })
@@ -328,7 +332,7 @@ impl Device {
         let shared = self.shared.clone();
         self.run(async move {
             if let Some(rows) = shared.with(|state| state.older(&thread_id))? {
-                within(PATIENCE, rows).await?;
+                within(&shared, PATIENCE, rows).await?;
             }
             let page = shared.lock().open_page(&thread_id);
             page.ok_or(PhoneError::NotFound)
@@ -360,7 +364,7 @@ impl Device {
                 }
                 Ok(state.keep_answer(thread_id, item_id, answer, now_ms))
             })?;
-            within(Duration::from_millis(within_ms), answered).await
+            within(&shared, Duration::from_millis(within_ms), answered).await
         })
         .await
         .unwrap_or_else(|| Err(broken()))
@@ -385,7 +389,7 @@ impl Device {
             fits(&text, &pictures)?;
             let _need = shared.need();
             let sent = keep_message(&shared, To::Chat(thread_id), text, pictures)?;
-            within(Duration::from_millis(within_ms), sent).await
+            within(&shared, Duration::from_millis(within_ms), sent).await
         })
         .await
         .unwrap_or_else(|| Err(broken()))
@@ -513,7 +517,7 @@ impl Device {
                 let done = state.set_push(push);
                 state.pairing.is_some().then_some(done)
             });
-            within(PATIENCE, done.ok_or(PhoneError::NotPaired)?).await
+            within(&shared, PATIENCE, done.ok_or(PhoneError::NotPaired)?).await
         })
         .await
         .unwrap_or_else(|| Err(broken()))
@@ -672,10 +676,10 @@ async fn call(shared: &Arc<Shared>, request: Request) -> Result<Reply, PhoneErro
     }
     let _need = shared.need();
     let link = timeout(PATIENCE, shared.until(|state| state.link.clone()));
-    let link = link.await.map_err(|_| PhoneError::OutOfReach)?;
+    let link = link.await.map_err(|_| shared.lock().out_of_reach())?;
     let (tx, rx) = oneshot::channel();
     link.ask(request, What::Call(tx));
-    within(patience, rx).await
+    within(shared, patience, rx).await
 }
 
 async fn log_gone(shared: &Shared) {
@@ -684,12 +688,13 @@ async fn log_gone(shared: &Shared) {
 }
 
 async fn within<T>(
+    shared: &Shared,
     limit: Duration,
     answer: oneshot::Receiver<Result<T, PhoneError>>,
 ) -> Result<T, PhoneError> {
     match timeout(limit, answer).await {
         Ok(Ok(result)) => result,
-        Ok(Err(_)) | Err(_) => Err(PhoneError::OutOfReach),
+        Ok(Err(_)) | Err(_) => Err(shared.lock().out_of_reach()),
     }
 }
 
@@ -713,6 +718,7 @@ mod tests {
             door: door.clone(),
             runtime: Handle::current(),
             stir: watch::Sender::new(()),
+            several: Arc::default(),
         };
         let device = Device::new(dir.path().into(), &own).unwrap();
         let place = device.driver.place;

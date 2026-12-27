@@ -31,6 +31,8 @@ struct State {
     stalled: BTreeSet<Pair>,
     online: BTreeSet<Pair>,
     found: BTreeSet<Pair>,
+    /// The first has the second paired, which does not have the first.
+    refused: BTreeSet<(PeerId, PeerId)>,
     connections: Vec<Connection>,
     replies_to_drop: HashMap<PeerId, Losses>,
     /// How many more streams a device opens before it is cut from the one it opens then.
@@ -46,6 +48,8 @@ struct Device {
     name: String,
     address: SocketAddr,
     paired: Vec<PeerId>,
+    /// `paired` has been set.
+    knows_peers: bool,
     pairing: bool,
     events: mpsc::Sender<LinkEvent>,
 }
@@ -276,6 +280,7 @@ impl Links for Network {
                     name,
                     address,
                     paired: Vec::new(),
+                    knows_peers: false,
                     pairing: false,
                     events,
                 },
@@ -324,6 +329,7 @@ impl State {
     fn settle(&mut self) {
         let mut online = BTreeSet::new();
         let mut found = BTreeSet::new();
+        let mut refused = BTreeSet::new();
         for (a, device_a) in &self.devices {
             for (b, device_b) in self.devices.range(a..).skip(1) {
                 let pair = Pair(*a, *b);
@@ -342,6 +348,16 @@ impl State {
                 {
                     found.insert(pair);
                 }
+                for (one, id, other, other_id) in
+                    [(device_a, *a, device_b, *b), (device_b, *b, device_a, *a)]
+                {
+                    let turned_away = one.paired.contains(&other_id)
+                        && other.knows_peers
+                        && !other.paired.contains(&id);
+                    if turned_away && (!stalled || self.refused.contains(&(id, other_id))) {
+                        refused.insert((id, other_id));
+                    }
+                }
             }
         }
 
@@ -350,6 +366,9 @@ impl State {
         }
         for pair in self.found.difference(&found) {
             self.tell_both(pair, LinkEvent::Lost);
+        }
+        for (turned_away, by) in refused.difference(&self.refused) {
+            self.devices[turned_away].tell(LinkEvent::Refused(*by));
         }
         for pair in online.difference(&self.online) {
             self.tell_both(pair, LinkEvent::Online);
@@ -378,6 +397,7 @@ impl State {
         });
         self.online = online;
         self.found = found;
+        self.refused = refused;
         self.settled.send_replace(());
     }
 }
@@ -433,7 +453,10 @@ impl Link for MemoryLink {
     }
 
     fn set_paired(&self, peers: Vec<(PeerId, Vec<SocketAddr>)>) {
-        self.change(|device| device.paired = peers.into_iter().map(|(id, _)| id).collect());
+        self.change(|device| {
+            device.paired = peers.into_iter().map(|(id, _)| id).collect();
+            device.knows_peers = true;
+        });
     }
 
     fn set_pairing(&self, open: bool) {

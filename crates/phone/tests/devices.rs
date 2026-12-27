@@ -5,7 +5,7 @@ mod common;
 use std::path::Path;
 use std::time::Duration;
 
-use common::{Pc, TestPhone, reply, session, soon, until};
+use common::{OnAnswer, Pc, TestPhone, reply, session, soon, until};
 use feresa_phone::{LinkState, PhoneError, SessionPicks, new_key};
 use feresa_phone_protocol::{Event, Group, HomeSession, Request, RowBody};
 use tempfile::tempdir;
@@ -71,6 +71,19 @@ fn sent_to(pc: &Pc) -> Vec<String> {
         .collect()
 }
 
+fn on_that(device: &Pc) -> SessionPicks {
+    SessionPicks {
+        device: Some(device.endpoint.id().to_string()),
+        project_id: "project".into(),
+        project: "Feresa".into(),
+        worktree: false,
+        issue: None,
+        model: None,
+        effort: None,
+        mode: None,
+    }
+}
+
 #[tokio::test]
 async fn every_device_is_reached_by_itself_and_home_is_one_list() {
     let dir = tempdir().unwrap();
@@ -101,21 +114,25 @@ async fn every_device_is_reached_by_itself_and_home_is_one_list() {
         (sent_to(&pc), sent_to(&laptop)),
         (vec!["here".to_owned()], vec!["there".to_owned()])
     );
-    let picks = SessionPicks {
-        device: Some(laptop.endpoint.id().to_string()),
-        project_id: "project".into(),
-        project: "Feresa".into(),
-        worktree: false,
-        issue: None,
-        model: None,
-        effort: None,
-        mode: None,
-    };
-    soon(phone.start(picks, "begin".into(), Vec::new()))
+    soon(phone.start(on_that(&laptop), "begin".into(), Vec::new()))
         .await
         .unwrap();
     until("the laptop starts it", || laptop.said().starts.len() == 1).await;
     assert!(pc.said().starts.is_empty());
+}
+
+#[tokio::test]
+async fn why_a_session_did_not_start_names_its_device() {
+    let dir = tempdir().unwrap();
+    let (phone, _pc, laptop) = with_both(dir.path(), &new_key()).await;
+    laptop.said().on_send = OnAnswer::Refuse;
+    let picks = on_that(&laptop);
+    let thread_id = soon(phone.start(picks, "begin".into(), Vec::new()))
+        .await
+        .unwrap();
+    let refused = || phone.waiting_messages(thread_id.clone())[0].refused.clone();
+    until("the laptop refuses it", || refused().is_some()).await;
+    assert_eq!(refused().unwrap(), "Update Feresa on Laptop to do this.");
 }
 
 #[tokio::test]
@@ -135,7 +152,10 @@ async fn a_message_for_a_device_that_is_off_waits_for_that_one() {
     })
     .await;
     let sent = phone.send(THERE.into(), "later".into(), Vec::new(), 100);
-    assert_eq!(soon(sent).await, Err(PhoneError::OutOfReach));
+    let error = soon(sent).await.unwrap_err();
+    let device = Some("Laptop".to_owned());
+    assert_eq!(error, PhoneError::OutOfReach { device });
+    assert_eq!(error.to_string(), "Laptop can't be reached right now.");
     let waiting = phone.home().waiting;
     assert_eq!(waiting[0].device, laptop_id.to_string());
     assert!(matches!(phone.home().link, LinkState::Connected { .. }));

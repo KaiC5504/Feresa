@@ -27,7 +27,7 @@ use std::time::{Duration, SystemTime};
 
 use feresa_phone_protocol::{
     Answer, Answered, AppInfo, ChangedFile, ChatPage, Diff, LogLevel, OpenIssue, PcFolders,
-    PushSetup, Reply, Request, StartOptions, card::Card,
+    PushSetup, Reply, Request, StartOptions,
 };
 use futures_util::FutureExt;
 use futures_util::future::join_all;
@@ -138,10 +138,7 @@ impl Phone {
             let several = paired.len() > 1;
             let one = |device: &Arc<Device>| {
                 let PairedDevice { id, name, .. } = device.view()?;
-                let card = device.card().map(|mut card: Card| {
-                    card.text.device = several.then_some(name);
-                    card
-                });
+                let card = device.card(several.then_some(name.as_str()));
                 Some(DeviceCard { device: id, card })
             };
             paired.iter().filter_map(one).collect()
@@ -508,6 +505,7 @@ impl Phone {
             door: Arc::new(door),
             runtime: runtime.handle().clone(),
             stir: watch::Sender::new(()),
+            several: Arc::default(),
         };
         let stirred = own.stir.subscribe();
         let all = All::new(PathBuf::from(dir), own).map_err(|err| failed(err.to_string()))?;

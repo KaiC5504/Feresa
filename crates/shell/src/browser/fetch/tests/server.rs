@@ -81,6 +81,8 @@ pub struct Site {
     pub taking_turns: AtomicUsize,
     /// Every so many requests for a part get the whole file; none when 0.
     pub whole_every: AtomicUsize,
+    /// Answers get their head, and their bytes only once this is false again.
+    pub holds_back: AtomicBool,
     parts_asked: AtomicUsize,
     connections: AtomicUsize,
     pub sent: AtomicU64,
@@ -109,6 +111,7 @@ impl Server {
             retry_after: Mutex::new("1".to_string()),
             taking_turns: AtomicUsize::new(0),
             whole_every: AtomicUsize::new(0),
+            holds_back: AtomicBool::new(false),
             parts_asked: AtomicUsize::new(0),
             connections: AtomicUsize::new(0),
             sent: AtomicU64::new(0),
@@ -246,6 +249,9 @@ impl Site {
     }
 
     fn send(&self, stream: &mut TcpStream, bytes: &[u8]) -> Option<()> {
+        while self.holds_back.load(SeqCst) && !self.closed.load(SeqCst) {
+            feresa_testing::look_again_blocking();
+        }
         let started = Instant::now();
         let mut sent = 0;
         let chunk = self
