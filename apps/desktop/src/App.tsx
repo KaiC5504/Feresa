@@ -379,12 +379,13 @@ export function App(props: {
     return paths.map((path, i) => pagesFound?.[named.indexOf(path)] ?? files?.[i] ?? null);
   };
   /** Opens a file of the session in view, for the owner, who may type in it at once. */
-  function openFile(path: string, line?: number) {
+  function openFile(path: string, line?: number, heading?: string) {
     const session = state.selectedSession();
     if (session === undefined || tabsCovered() || state.standIn(session.id)) return;
     const file = openFiles.of(session.id, path);
     file.focusNext = file !== shownFile();
-    if (line !== undefined) file.goTo(line);
+    if (line !== undefined) file.goTo({ line });
+    else if (heading !== undefined) file.goTo({ heading });
     state.openFile(session.id, path);
   }
   createFileAsks(
@@ -430,7 +431,7 @@ export function App(props: {
     if (href === null) return;
     if (localPages.has(href)) return void openLinkedPage(href);
     const file = fileAt(href);
-    if (file !== undefined) return openFile(file.path, file.line);
+    if (file !== undefined) return openFile(file.path, file.line, file.heading);
     if (how?.outside) return openLink(href);
     const item = githubItemOf(href);
     const projectId = state.github()?.projectId ?? state.selectedSession()?.project_id;
