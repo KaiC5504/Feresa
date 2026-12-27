@@ -2,7 +2,8 @@
 //! each build has its own beside the data, so an update swaps this one program and the window that
 //! runs keeps the files it was started from. Chrome starts it too, to bring its cookies over.
 
-#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+// In debug builds too: started by a window, which has no console, it would open one on the screen.
+#![windows_subsystem = "windows"]
 
 mod curtain;
 
@@ -34,8 +35,6 @@ const WINDOW: &str = match option_env!("FERESA_WINDOW") {
 const GOES_WITHIN: Duration = Duration::from_secs(60);
 /// The window shows by itself within a few seconds, even when its page fails to paint.
 const SHOWS_WITHIN: Duration = Duration::from_secs(30);
-/// The old window gives up on this program soon after.
-const SHOWS_BESIDE_WITHIN: Duration = Duration::from_secs(27);
 
 fn main() {
     if let Some(extension) = hand_over::asked_by(env::args()) {
@@ -93,12 +92,12 @@ fn stand_beside(install: &Path, old: Predecessor) -> Result<(), String> {
     let child = open(install, env::args().skip(1))?;
     // SAFETY: a plain call with a pid.
     unsafe { AllowSetForegroundWindow(child.id()) };
-    match takeover::wait_for(&ready, &child, SHOWS_BESIDE_WITHIN) {
+    match takeover::wait_for(&ready, &child, takeover::SHOWS_BESIDE_WITHIN) {
         Outcome::Ready => Ok(()),
         Outcome::Exited => process::exit(1),
         Outcome::TimedOut => {
             child.end();
-            process::exit(1)
+            process::exit(takeover::TOO_LATE as i32)
         }
     }
 }

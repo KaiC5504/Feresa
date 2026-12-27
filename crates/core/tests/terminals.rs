@@ -479,6 +479,75 @@ async fn a_file_runs_once_from_its_own_folder() {
 }
 
 #[tokio::test]
+async fn a_file_on_a_server_runs_from_its_own_folder() {
+    let core = TestCore::start().await;
+    let folders = feresa_testing::tempdir().unwrap();
+    let folder = make_dir(folders.path(), "it's (1) & work");
+    std::fs::write(folder.join("beside.txt"), "read-from-beside").unwrap();
+    std::fs::write(folder.join("a & b.cmd"), "@type beside.txt\r\n@exit").unwrap();
+    std::fs::write(folder.join("it.ps1"), "Get-Content beside.txt").unwrap();
+    let local = folder.display().to_string();
+    // Windows shares every drive with this PC's own administrators.
+    let shared = PathBuf::from(format!(r"\\localhost\{}${}", &local[..1], &local[2..]));
+    let mut client = core.client().await;
+    let session = client.session(&shared).await;
+
+    let cmd = client.run(&session, "a & b.cmd").await.unwrap();
+    client.attach(&cmd.id).await;
+    client.wait_for_text(&cmd.id, "read-from-beside").await;
+    client
+        .type_line(&cmd.id, "'cwd=' + (Get-Location).ProviderPath + ';'")
+        .await;
+    client
+        .wait_for_text(&cmd.id, &format!("cwd={};", shared.display()))
+        .await;
+
+    // Windows PowerShell may refuse scripts altogether, which it says itself.
+    if cmd.shell.to_lowercase().ends_with("pwsh.exe") {
+        let ps1 = client.run(&session, "it.ps1").await.unwrap();
+        client.attach(&ps1.id).await;
+        client.wait_for_text(&ps1.id, "read-from-beside").await;
+    }
+    core.stop().await;
+}
+
+#[tokio::test]
+async fn a_script_runs_from_a_folder_too_long_for_a_program() {
+    let core = TestCore::start().await;
+    let folders = feresa_testing::tempdir().unwrap();
+    let folder = make_dir(folders.path(), "work");
+    let part = "long".repeat(20);
+    let long = format!("{part}/{part}/{part}/{part}");
+    let own = make_dir(&folder, &long);
+    std::fs::write(own.join("beside.txt"), "read-from-beside").unwrap();
+    std::fs::write(own.join("it.ps1"), "Get-Content beside.txt").unwrap();
+    std::fs::write(own.join("it.cmd"), "@type beside.txt").unwrap();
+    let mut client = core.client().await;
+    let session = client.session(&folder).await;
+
+    let refused = client
+        .run(&session, &format!("{long}/it.cmd"))
+        .await
+        .unwrap_err();
+    assert!(
+        refused.message.contains("nothing over 259"),
+        "{}",
+        refused.message
+    );
+
+    let ps1 = client
+        .run(&session, &format!("{long}/it.ps1"))
+        .await
+        .unwrap();
+    client.attach(&ps1.id).await;
+    // Windows PowerShell may refuse scripts altogether, which it says itself.
+    if ps1.shell.to_lowercase().ends_with("pwsh.exe") {
+        client.wait_for_text(&ps1.id, "read-from-beside").await;
+    }
+    core.stop().await;
+}
+
+#[tokio::test]
 async fn what_cannot_be_run_is_refused_without_a_terminal() {
     let core = TestCore::start().await;
     let folders = feresa_testing::tempdir().unwrap();

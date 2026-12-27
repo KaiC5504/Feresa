@@ -3,13 +3,17 @@ import { app, BrowserWindow, type BrowserWindowConstructorOptions, screen } from
 import { editMenu } from "./editMenu";
 import { native } from "./native";
 import { guard, PARTITION } from "./pages";
-import type { Commands, Shell } from "./shell";
+import { type Commands, ORIGIN, type Shell } from "./shell";
+import { STOPPED } from "./stopped";
 
 const [WIDTH, HEIGHT] = [1440, 900];
 /** A page that never paints must not leave the app running unseen. */
 const SHOW_ANYWAY_AFTER = 3_000;
 /** The window being replaced stays on screen meanwhile, so one taking over can wait longer. */
 const TAKE_OVER_ANYWAY_AFTER = 8_000;
+/** An interface that ends again sooner would only go on doing so. */
+const ENDS_AGAIN_WITHIN = 60_000;
+const STOPPED_AGAIN_AFTER = 3_000;
 /** All the interface may do beyond an ordinary page: the terminal pastes with it. */
 const PERMISSIONS = new Set(["clipboard-read", "clipboard-sanitized-write"]);
 
@@ -34,6 +38,10 @@ const ALWAYS_AWAKE = { backgroundThrottling: false };
 export class Window {
   /** In place of hiding, when the owner closes it. */
   onClose: (() => void) | undefined;
+  /** The process that draws the interface has ended by itself. */
+  onInterfaceGone: (() => void) | undefined;
+  private goneAt = Number.NEGATIVE_INFINITY;
+  private hasStopped = false;
   private hasAppeared = false;
   private isEnding = false;
 
@@ -111,13 +119,42 @@ export class Window {
     const page = shell.life.to(webContents);
     // Links go out through `open_external` only: one from model output can be followed without the chat's click handler.
     webContents.setWindowOpenHandler(() => ({ action: "deny" }));
-    page.on("will-navigate", (event) => event.preventDefault());
+    page.on("will-navigate", (event) => {
+      if (this.hasStopped && event.url === `${ORIGIN}/`) this.hasStopped = false;
+      else event.preventDefault();
+    });
+    // The interface from before an update may have asked for quiet, and can end before it takes that back.
+    page.on("did-navigate", () => shell.release());
+    page.on("render-process-gone", (_event, { reason }) => {
+      if (this.isEnding) return;
+      console.error(`the interface's process ended: ${reason}`);
+      if (this.hasStopped) shell.life.after(STOPPED_AGAIN_AFTER, () => this.load(STOPPED));
+      else this.onInterfaceGone?.();
+    });
     page.on("will-attach-webview", (event, preferences, params) => {
       if (params.partition !== PARTITION || !/^about:blank(#empty)?$/.test(params.src ?? "")) event.preventDefault();
       // Chromium takes a history only for a page that has loaded nothing at all yet.
       if (params.src !== "about:blank") params.src = "";
       guard(preferences);
     });
+  }
+
+  /** After the interface's process has ended. `isAnother`: the one that comes now is not the one that ended. */
+  comeBack(isAnother: boolean) {
+    const { window } = this.shell;
+    if (this.isEnding || window === undefined || window.isDestroyed()) return;
+    const isAgain = !isAnother && Date.now() - this.goneAt < ENDS_AGAIN_WITHIN;
+    this.goneAt = Date.now();
+    // The older window is still there, and goes on when this one gives up.
+    if (isAgain && this.takeOver !== undefined && !this.hasAppeared) return app.exit(1);
+    this.hasStopped = isAgain;
+    this.load(isAgain ? STOPPED : "/");
+  }
+
+  private load(path: string) {
+    const { window } = this.shell;
+    if (window === undefined || window.isDestroyed()) return;
+    window.webContents.loadURL(`${ORIGIN}${path}`).catch((error: Error) => console.error(`the window did not load ${path}: ${error.message}`));
   }
 
   /** Only the first call counts, so a window closed to the tray meanwhile is not shown again. */

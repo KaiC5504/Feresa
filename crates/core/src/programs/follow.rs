@@ -81,6 +81,8 @@ pub(crate) struct Follower {
     /// What all of it is called, when none of it is for the process itself.
     all: Option<Arc<Label>>,
     on_end: Option<OnEnd>,
+    /// Where it works.
+    folder: String,
 }
 
 #[derive(Default)]
@@ -373,29 +375,34 @@ impl State {
 
 impl Follower {
     /// `None` when the process has ended.
-    pub fn of(id: u32, earlier: &[Earlier], on_end: Option<OnEnd>) -> Option<Arc<Follower>> {
-        Follower::new(id, None, earlier, on_end)
+    pub fn of(
+        id: u32,
+        folder: &str,
+        earlier: &[Earlier],
+        on_end: Option<OnEnd>,
+    ) -> Option<Arc<Follower>> {
+        Follower::new(id, folder, None, earlier, on_end)
     }
 
     /// For a shell that runs one command and nothing else.
-    pub fn of_all(id: u32, command: &str) -> Option<Arc<Follower>> {
+    pub fn of_all(id: u32, folder: &str, command: &str) -> Option<Arc<Follower>> {
         let label = Label {
             name: words::one_line(command),
             command: None,
             item: None,
             asked: None,
         };
-        Follower::new(id, Some(Arc::new(label)), &[], None)
+        Follower::new(id, folder, Some(Arc::new(label)), &[], None)
     }
 
     fn new(
         id: u32,
+        folder: &str,
         all: Option<Arc<Label>>,
         earlier: &[Earlier],
         on_end: Option<OnEnd>,
     ) -> Option<Arc<Follower>> {
         let family = Arc::new(Family::of(id)?);
-        behind::keep(&family);
         family.process().run_at_full_speed();
         let follower = Arc::new_cyclic(|follower| {
             let heard = match family.job() {
@@ -408,6 +415,7 @@ impl Follower {
                     .is_ok(),
                 all,
                 on_end,
+                folder: folder.to_owned(),
                 family,
                 state: Mutex::new(State {
                     early: Some(Vec::new()),
@@ -421,7 +429,21 @@ impl Follower {
             follower.add(&mut state, process);
         }
         drop(state);
+        behind::keep(&follower);
         Some(follower)
+    }
+
+    pub fn folder(&self) -> &str {
+        &self.folder
+    }
+
+    /// The command that a program of its comes from; `None` for what Claude Code runs for itself.
+    pub fn command_of(&self, id: u32) -> Option<String> {
+        // Windows' word on it may not have come yet.
+        self.look();
+        let state = self.state();
+        let label = state.by_id(id)?.of.as_ref()?;
+        Some(label.command.as_ref().unwrap_or(&label.name).clone())
     }
 
     /// The connections to the Mac that commands have open: the process of each, and what the command
@@ -889,7 +911,7 @@ mod tests {
     /// too, as Windows' word on it may come only after it is gone.
     fn followed(script: &str) -> (Agent, Arc<Follower>) {
         let agent = Agent::run(&format!("set /p x= & {script}"));
-        let follower = Follower::of(agent.id(), &[], None).unwrap();
+        let follower = Follower::of(agent.id(), "", &[], None).unwrap();
         (agent, follower)
     }
 
@@ -993,7 +1015,7 @@ mod tests {
                 })
             };
             wait_until("the command runs", || ping().is_some());
-            let _follower = Follower::of(agent.id(), &[], None).unwrap();
+            let _follower = Follower::of(agent.id(), "", &[], None).unwrap();
             assert_eq!(ping().unwrap().priority(), BELOW_NORMAL_PRIORITY_CLASS);
             drop(before);
         }
@@ -1051,7 +1073,7 @@ mod tests {
             command: NESTED.into(),
             description: Some("Run the game".into()),
         };
-        let next = Follower::of(agent.id(), &[earlier], None).unwrap();
+        let next = Follower::of(agent.id(), "", &[earlier], None).unwrap();
         assert!(is_told(&next));
         assert_eq!(next.apps(), follower.apps());
         changes.mark_unchanged();
@@ -1074,7 +1096,7 @@ mod tests {
             let on_end: OnEnd = Box::new(move |ran| {
                 let _ = tell.send(ran);
             });
-            let follower = Follower::of(agent.id(), &[], Some(on_end)).unwrap();
+            let follower = Follower::of(agent.id(), "", &[], Some(on_end)).unwrap();
             follower.asked("call", work, Some("Work"), true);
             agent.step();
             let mut command = None;
@@ -1155,7 +1177,7 @@ mod tests {
         assert_eq!(program.title.as_deref(), Some("Start it"));
         drop(follower);
 
-        let next = Follower::of(agent.id(), &[], None).unwrap();
+        let next = Follower::of(agent.id(), "", &[], None).unwrap();
         let still = background(&next).unwrap();
         assert_eq!((still.pid, &still.name), (program.pid, &program.name));
         assert_eq!((still.from, still.title), (None, None));
@@ -1225,7 +1247,7 @@ mod tests {
             command: command.into(),
             description: Some("Run it".into()),
         };
-        let next = Follower::of(agent.id(), &[earlier], None).unwrap();
+        let next = Follower::of(agent.id(), "", &[earlier], None).unwrap();
         let whole = find(&next, "Run it").unwrap();
         assert_eq!(whole.kind, ProgramKind::Command);
         assert_eq!(whole.item_id, Some(ItemId("call".into())));

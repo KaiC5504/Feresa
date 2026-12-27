@@ -77,7 +77,9 @@ impl Shell {
         let mut child =
             spawn_alone(&mut shell).with_context(|| format!("starting {}", bash.display()))?;
         // Before its first instruction, so that it knows all it starts.
-        let follower = child.id().and_then(|id| Follower::of_all(id, command));
+        let follower = child
+            .id()
+            .and_then(|id| Follower::of_all(id, &folder.to_string_lossy(), command));
         job.adopt_suspended(&child)?;
         let (tell, output) = mpsc::channel(16);
         if let Some(out) = child.stdout.take() {

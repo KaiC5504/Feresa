@@ -210,6 +210,29 @@ describe("running a file", () => {
     expect(runs(app)).toEqual([]);
   });
 
+  it("says_that_a_file_with_unsaved_text_was_deleted", async () => {
+    const app = await show(withScript);
+    await app.open("tools/build.cmd");
+    await app.type("echo zero\n");
+    app.conn.changeFile("tools/build.cmd", undefined);
+    fireEvent.click(app.getByRole("button", { name: "Run" }));
+    await app.findByText("Could not run build.cmd. Your edits in it are not saved. It was deleted meanwhile.");
+    expect(runs(app)).toEqual([]);
+  });
+
+  it("starts_a_script_that_does_not_open_as_text_from_its_tab", async () => {
+    const app = await show((seed) => {
+      withScript(seed);
+      seed.fileTexts!["tools/build.cmd"] = "echo one\0";
+    });
+    const tree = await app.openTree();
+    fireEvent.click(await tree.findByRole("treeitem", { name: "tools" }));
+    fireEvent.click(await tree.findByRole("treeitem", { name: "build.cmd" }));
+    await app.findByText("This file is not text.");
+    fireEvent.click(app.getByRole("button", { name: "Run" }));
+    await waitFor(() => expect(runs(app)).toEqual([{ session_id: SESSION, run: "tools/build.cmd" }]));
+  });
+
   it("starts_a_program_once_for_a_double_click", async () => {
     const app = await show();
     const tree = await app.openTree();

@@ -33,6 +33,8 @@ use crate::router::{bad_request, blocking, internal, not_found, unavailable};
 use crate::store::{sessions, terminals as store};
 
 const TITLE: &str = "Terminal";
+/// Windows refuses to start a program in a folder with a longer path.
+const LONGEST_START: usize = 258;
 /// At most one `terminal.output` per terminal this often, so a 144-240 Hz screen gets fresh
 /// output every frame...
 const COALESCE: Duration = Duration::from_millis(4);
@@ -378,24 +380,47 @@ pub(crate) fn shell_program() -> String {
         .unwrap_or_else(|| "powershell.exe".to_owned())
 }
 
-/// The folder is said again because the owner's profile, which runs before this, may leave it.
+/// The folder is said again because the owner's profile, which runs before this, may leave it, and
+/// the shell may have started above it.
 fn run_line(file: &Path, folder: &Path) -> String {
-    let quoted = |path: &Path| {
-        let mut text = String::from("'");
-        for c in path.to_string_lossy().chars() {
+    let quoted = |text: &str| {
+        let mut out = String::from("'");
+        for c in text.chars() {
             // PowerShell takes the curly ones for a plain quote.
             if matches!(c, '\'' | '\u{2018}'..='\u{201b}') {
-                text.push(c);
+                out.push(c);
             }
-            text.push(c);
+            out.push(c);
         }
-        text + "'"
+        out + "'"
     };
+    let to_folder = format!(
+        "Set-Location -LiteralPath {}",
+        quoted(&folder.to_string_lossy())
+    );
+    let batch = file
+        .extension()
+        .is_some_and(|kind| kind.eq_ignore_ascii_case("cmd") || kind.eq_ignore_ascii_case("bat"));
+    if !batch || !folder.to_string_lossy().starts_with(r"\\") {
+        return format!("{to_folder}; & {}", quoted(&file.to_string_lossy()));
+    }
+    // `cmd` works in no folder on a server, but in the one of Windows instead. `pushd` gives the
+    // folder a drive letter; the second `cmd` lets a script that ends its own still get to `popd`.
+    let name = file.file_name().unwrap_or_default().to_string_lossy();
+    let line = format!(
+        r#"pushd "{}" && (cmd /c ^"".\{name}"^" & popd)"#,
+        folder.display()
+    );
     format!(
-        "Set-Location -LiteralPath {}; & {}",
-        quoted(folder),
-        quoted(file)
+        "Set-Location -LiteralPath $env:SystemRoot; try {{ & cmd.exe /c {} }} finally {{ {to_folder} }}",
+        quoted(&line)
     )
+}
+
+/// The folder, or the nearest one above it that Windows lets a program start in.
+fn start_folder(folder: &Path) -> &Path {
+    let fits = |path: &&Path| path.to_string_lossy().encode_utf16().count() <= LONGEST_START;
+    folder.ancestors().find(fits).unwrap_or(folder)
 }
 
 fn on_path(name: &str) -> Option<PathBuf> {
@@ -771,7 +796,10 @@ impl Term {
             mode: Mode::Console { cols, rows },
             exe,
             args,
-            cwd: workdir,
+            cwd: match file {
+                Some(_) => start_folder(&workdir).to_owned(),
+                None => workdir,
+            },
             // The shell gets exactly what the core has.
             env: env::vars_os().collect(),
             initial_input: answer.into_bytes(),

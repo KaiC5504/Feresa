@@ -72,6 +72,10 @@ impl Tree {
             .collect()
     }
 
+    pub fn ids(&self) -> impl Iterator<Item = u32> {
+        self.children.values().flatten().copied()
+    }
+
     /// Everything `root` started, and what that started in turn.
     pub fn under(&self, root: Key) -> Vec<Process> {
         let mut found = self.children(root);

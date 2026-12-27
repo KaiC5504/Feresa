@@ -65,6 +65,12 @@ pub fn predecessor(args: impl IntoIterator<Item = String>) -> Option<Predecessor
     None
 }
 
+/// How long a window that comes beside the older one may take. That one can be used all the while.
+pub const SHOWS_BESIDE_WITHIN: Duration = Duration::from_secs(90);
+
+/// What `feresa.exe` ends with when the window it started did not show in that time.
+pub const TOO_LATE: u32 = 2;
+
 fn ready_event(pid: u32) -> Vec<u16> {
     format!("Local\\feresa-window-ready-{pid}")
         .encode_utf16()
@@ -154,7 +160,10 @@ impl Handoff {
 
     /// Waits for the new window to say it is on screen, or to exit first.
     pub fn wait(&self, at_most: Duration) -> Outcome {
-        wait_for(&self.ready, &self.child, at_most)
+        match wait_for(&self.ready, &self.child, at_most) {
+            Outcome::Exited if self.child.exit_code() == TOO_LATE => Outcome::TimedOut,
+            other => other,
+        }
     }
 
     /// Stops a new window that never got ready, so it cannot show up after its update was undone.
@@ -427,6 +436,21 @@ mod tests {
         assert!(matches!(
             gone.wait(Duration::from_secs(10)),
             Outcome::Exited
+        ));
+
+        // It ends with 2 when it is asked nothing it knows.
+        let late = quiet::start(
+            Path::new(r"C:\Windows\System32\where.exe"),
+            &["/nothing".into()],
+            0,
+        );
+        let late = Handoff {
+            ready: ReadyEvent::mine().unwrap(),
+            child: late.unwrap(),
+        };
+        assert!(matches!(
+            late.wait(Duration::from_secs(10)),
+            Outcome::TimedOut
         ));
     }
 }

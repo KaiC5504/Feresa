@@ -96,12 +96,13 @@ export function FileTab(props: {
     </div>
   );
   const atLine = () => props.note?.line !== undefined && !previewing() && ["loading", "text"].includes(file.shown().state);
-  const program = () => /\.exe$/i.test(file.path) && ["other", "too_big"].includes(file.shown().state);
+  /** Text has its Run in the head, beside what is typed. */
+  const runs = () => isProgram(file.path) && ["other", "too_big"].includes(file.shown().state);
   const plain = () => {
     const shown = file.shown();
     if (shown.state === "failed") return shown.message;
     if (shown.state === "gone") return "This file is no longer there.";
-    if (program()) return "This file is a program.";
+    if (runs() && /\.exe$/i.test(file.path)) return "This file is a program.";
     if (shown.state === "other") return "This file is not text.";
     if (shown.state === "too_big") return `This file is too big to open here (${shownSize(shown.bytes)}).`;
     return undefined;
@@ -207,7 +208,7 @@ export function FileTab(props: {
           {(text) => (
             <div class="file-tab-plain">
               <p>{text()}</p>
-              <Show when={program()}>
+              <Show when={runs()}>
                 <Button kind="primary" onClick={() => props.onRun()}>
                   <Icon name="play" />
                   Run
