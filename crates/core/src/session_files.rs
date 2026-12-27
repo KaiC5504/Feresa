@@ -20,6 +20,9 @@ const MAX_ENTRIES: usize = 5_000;
 /// The most a file may hold to be opened as text, or as a picture.
 const MAX_BYTES: u64 = 10 * 1024 * 1024;
 
+/// What Run is offered for, as in the window's `files/names.ts`.
+const RUNS: [&str; 4] = ["cmd", "bat", "ps1", "exe"];
+
 const OUTSIDE: &str = "That file is not in this session's folder.";
 const GONE: &str = "That file is no longer there.";
 
@@ -122,6 +125,23 @@ pub(crate) fn named(root: &Path, path: &str) -> Result<String, RpcError> {
         return Err(not_found("There is no such file in this session's folder."));
     }
     Ok(name)
+}
+
+/// Where a file is that can be run.
+pub(crate) fn program(root: &Path, path: &str) -> Result<PathBuf, RpcError> {
+    let (_, full) = place(root, path)?;
+    if !full.is_file() {
+        return Err(not_found(GONE));
+    }
+    let runs = full
+        .extension()
+        .is_some_and(|kind| RUNS.iter().any(|one| kind.eq_ignore_ascii_case(one)));
+    if !runs {
+        return Err(bad_request(
+            "Only .cmd, .bat, .ps1 and .exe files can be run.",
+        ));
+    }
+    Ok(full)
 }
 
 fn version_of(bytes: &[u8]) -> String {

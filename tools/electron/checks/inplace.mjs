@@ -98,10 +98,11 @@ export default async function check(says) {
       const first = await shows("swap", async () => {
         stage(withInterface("one", `globalThis.interfaceIs = "one";`));
         await swapsTo("one");
+        // It goes after a few seconds, which comparing the pictures can take.
+        await page.getByRole("status").getByText("Updated, nothing was stopped", { exact: true }).waitFor({ timeout: 10_000 });
       });
       await isSame();
       if (first.worst > STRANGE) fail(`${first.worst * 100} % of a picture was neither the old interface nor the new one`);
-      await page.getByRole("status").getByText("Updated, nothing was stopped", { exact: true }).waitFor({ timeout: 10_000 });
       says(`an interface goes into the window as it is: a page in front keeps its text, video and place, and none of ${first.frames} pictures shows anything else`);
       // The check of pictures is worth something only if it sees an interface that is gone for a moment.
       const gone = await shows("gone", async () => {

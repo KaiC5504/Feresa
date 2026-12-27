@@ -5,18 +5,19 @@
 use std::future::{Future, ready};
 
 use feresa_protocol::{
-    ApprovalAnswerParams, ContextReport, Decision, Empty, Item, ItemId, PlanAnswerParams,
+    ApprovalAnswerParams, ContextReport, Decision, Empty, Item, ItemBody, ItemId, PlanAnswerParams,
     QuestionAnswerParams, QueueEditParams, QueueHoldParams, QueueMoveParams, QueueRemoveParams,
-    RewindCheck, RewindParams, RewindUndoParams, RpcError, ThreadCloseParams, ThreadContextParams,
-    ThreadId, ThreadItemsParams, ThreadOpenParams, ThreadPointParams, ThreadPrewarmParams,
-    ThreadRemoteControlParams, ThreadRetryParams, ThreadSendNowParams, ThreadSendParams,
-    ThreadSendResult, ThreadSetModeParams, ThreadSetModelParams, ThreadSnapshot, ThreadStopParams,
-    ThreadStopTaskParams,
+    RewindCheck, RewindParams, RewindUndoParams, RpcError, ThreadCardsParams, ThreadCloseParams,
+    ThreadContextParams, ThreadId, ThreadItemsParams, ThreadOpenParams, ThreadPointParams,
+    ThreadPrewarmParams, ThreadRemoteControlParams, ThreadRetryParams, ThreadSendNowParams,
+    ThreadSendParams, ThreadSendResult, ThreadSetModeParams, ThreadSetModelParams, ThreadSnapshot,
+    ThreadStopParams, ThreadStopTaskParams,
 };
 use futures_util::future::Either;
 
 use crate::router::{Ctx, bad_request};
 use crate::threads::{Answer, Change, Command};
+use crate::{drafts, skills};
 
 pub(super) fn open(
     ctx: Ctx,
@@ -62,6 +63,40 @@ pub(super) fn items(
             limit,
             reply,
         })
+}
+
+pub(super) fn cards(
+    ctx: Ctx,
+    params: ThreadCardsParams,
+) -> impl Future<Output = Result<Vec<Item>, RpcError>> + Send {
+    let asked = ctx
+        .core
+        .threads
+        .ask(&ctx.core, &params.thread_id, |reply| Command::Cards {
+            reply,
+        });
+    async move {
+        let cards = asked.await?;
+        let mut undecided = Vec::new();
+        for card in cards {
+            let waits = match &card.body {
+                ItemBody::IssueDraft {
+                    draft_id: Some(id), ..
+                } => drafts::is_open(&ctx.core, id.clone()).await?,
+                ItemBody::SkillCard {
+                    skill_id: Some(id), ..
+                } => skills::is_open(&ctx.core, id).await.unwrap_or_else(|err| {
+                    tracing::warn!(skill = id, "cannot read a card's skill: {}", err.message);
+                    false
+                }),
+                _ => false,
+            };
+            if waits {
+                undecided.push(card);
+            }
+        }
+        Ok(undecided)
+    }
 }
 
 pub(super) fn send(

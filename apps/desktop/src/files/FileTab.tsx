@@ -4,7 +4,7 @@ import { shownSize } from "../picker/listing";
 import type { FileNote } from "../state/tabs";
 import { Button } from "../ui/Button";
 import { Icon } from "../ui/Icon";
-import { isMarkdown } from "./names";
+import { isMarkdown, isProgram } from "./names";
 import type { OpenFile } from "./openFiles";
 import "./FileTab.css";
 
@@ -24,6 +24,7 @@ export function FileTab(props: {
   note: FileNote | undefined;
   /** Saves, then tells the chat that asked. */
   onDone(): Promise<void>;
+  onRun(): void;
 }) {
   const file = props.file;
   const [comparing, setComparing] = createSignal(false);
@@ -95,10 +96,12 @@ export function FileTab(props: {
     </div>
   );
   const atLine = () => props.note?.line !== undefined && !previewing() && ["loading", "text"].includes(file.shown().state);
+  const program = () => /\.exe$/i.test(file.path) && ["other", "too_big"].includes(file.shown().state);
   const plain = () => {
     const shown = file.shown();
     if (shown.state === "failed") return shown.message;
     if (shown.state === "gone") return "This file is no longer there.";
+    if (program()) return "This file is a program.";
     if (shown.state === "other") return "This file is not text.";
     if (shown.state === "too_big") return `This file is too big to open here (${shownSize(shown.bytes)}).`;
     return undefined;
@@ -127,6 +130,17 @@ export function FileTab(props: {
         <Show when={isMarkdown(file.path) && file.shown().state === "text"}>
           <button type="button" class="file-tab-view" aria-label={turnTo()} title={turnTo()} onClick={turn}>
             <Icon name={previewing() ? "pencil" : "eye"} />
+          </button>
+        </Show>
+        <Show when={isProgram(file.path) && file.shown().state === "text"}>
+          <button
+            type="button"
+            class="file-tab-view"
+            aria-label="Run"
+            title="Run"
+            onClick={(event) => event.detail < 2 && props.onRun()}
+          >
+            <Icon name="play" />
           </button>
         </Show>
       </header>
@@ -189,7 +203,19 @@ export function FileTab(props: {
             </div>
           )}
         </Match>
-        <Match when={plain()}>{(text) => <p class="file-tab-plain">{text()}</p>}</Match>
+        <Match when={plain()}>
+          {(text) => (
+            <div class="file-tab-plain">
+              <p>{text()}</p>
+              <Show when={program()}>
+                <Button kind="primary" onClick={() => props.onRun()}>
+                  <Icon name="play" />
+                  Run
+                </Button>
+              </Show>
+            </div>
+          )}
+        </Match>
       </Switch>
     </section>
   );

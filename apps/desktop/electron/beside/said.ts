@@ -13,7 +13,7 @@ export type Given = { stored: Stored; carried: string; typed: string };
 /** The page in front, if one is to be seen, and what lies over it, in the interface's pixels. */
 export type Shows = { id: string | null; area?: Area; holes: Hole[] };
 
-/** `isLast`: the new one goes on with what it has. */
+/** `isLast`: the new one starts again once more at most, and the older one holds the keys from here on. */
 export type Switch = { window: number; pid: number; shows: Shows; isLast: boolean };
 /**
  * Without `again` the new window is the one of Feresa now, and `takesFocus` when the owner was in the older interface.

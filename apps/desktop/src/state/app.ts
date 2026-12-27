@@ -181,6 +181,8 @@ export interface AppState {
   selectProject(projectId: string): void;
   /** On an SSH host when one is named, which has a tab from the start. */
   openTerminal(sessionId: string, host?: string): Promise<void>;
+  /** Runs a file of the session's folder in a terminal of its own. */
+  runFile(sessionId: string, path: string): Promise<void>;
   /** The host of a tab that is still on the way to it. */
   hostOnTheWay(id: string): string | undefined;
   openDiff(sessionId: string, path: string): void;
@@ -1496,6 +1498,13 @@ export function createAppState(
       if (standInSessions.has(sessionId)) return;
       if (host !== undefined) return openOnHost(sessionId, host);
       const terminal = await conn.request("terminal.create", { session_id: sessionId });
+      upsertTerminal(terminal);
+      tabMemory.show(sessionId, { kind: "terminal", id: terminal.id });
+    },
+
+    async runFile(sessionId, path) {
+      if (standInSessions.has(sessionId)) return;
+      const terminal = await conn.request("terminal.create", { session_id: sessionId, run: path });
       upsertTerminal(terminal);
       tabMemory.show(sessionId, { kind: "terminal", id: terminal.id });
     },

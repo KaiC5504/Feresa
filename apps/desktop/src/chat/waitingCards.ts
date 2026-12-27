@@ -1,0 +1,64 @@
+import { type Accessor, createEffect, createMemo, createSignal, onCleanup } from "solid-js";
+import type { Connection } from "../client/connection";
+import { draftsOf } from "../drafts/draftsStore";
+import type { Item } from "../protocol/Item";
+import { skillsOf } from "../skills/skillsStore";
+import type { ThreadStore } from "./threadStore";
+
+/** A card in the chat the owner has not decided on. `itemId` is its place in the chat. */
+export type WaitingCard = { itemId: string; kind: "draft" | "skill"; id: string; title: string };
+
+/**
+ * The drafts not posted and the skills not decided on in the whole chat, oldest first. The core names
+ * those before the first message loaded; the rest are read from the chat itself.
+ */
+export function createWaitingCards(
+  store: ThreadStore,
+  conn: Connection,
+  /** Whether the chat went to another device, and what it drafted with it. */
+  isAway: (threadId: string) => boolean,
+): Accessor<WaitingCard[]> {
+  const drafts = draftsOf(conn);
+  const skills = skillsOf(conn);
+
+  const [older, setOlder] = createSignal<Item[]>([]);
+  const first = createMemo(() => store.ids()[0]);
+  createEffect(() => {
+    first();
+    if (store.phase() !== "ready" || conn.state() !== "open") return;
+    if (!store.hasOlder()) return setOlder([]);
+    let left = false;
+    onCleanup(() => (left = true));
+    conn.request("thread.cards", { thread_id: store.thread()!.id }).then(
+      (cards) => {
+        if (!left) setOlder(cards.filter((card) => !store.cards().includes(card.id)));
+      },
+      // A core of an older version on another device: the cards loaded here still show.
+      () => {},
+    );
+  });
+
+  const cardOf = ({ id: itemId, body }: Item): WaitingCard[] => {
+    if (body.type === "issue_draft" && body.draft_id !== undefined) {
+      const entry = drafts.entry(body.draft_id);
+      // A forked chat has the cards of the first one, whose drafts they stay.
+      if (entry.state === "ready" && entry.draft.state === "draft" && !isAway(entry.draft.thread_id ?? ""))
+        return [{ itemId, kind: "draft", id: body.draft_id, title: entry.draft.title }];
+    }
+    if (body.type === "skill_card" && body.skill_id !== undefined) {
+      const entry = skills.entry(body.skill_id);
+      if (entry.state === "ready" && entry.skill.state === "open")
+        return [{ itemId, kind: "skill", id: body.skill_id, title: entry.skill.name }];
+    }
+    return [];
+  };
+
+  return createMemo(() => {
+    if (store.phase() !== "ready") return [];
+    const here = store.cards();
+    const before = older().filter((card) => !here.includes(card.id));
+    const all = [...before, ...here.map((id) => store.item(id)())].flatMap(cardOf);
+    // The same skill proposed again has a second card for the one proposal; the newer one stands for both.
+    return all.filter((card, i) => !all.slice(i + 1).some((later) => later.kind === card.kind && later.id === card.id));
+  });
+}

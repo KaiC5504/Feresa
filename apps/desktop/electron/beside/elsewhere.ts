@@ -130,8 +130,11 @@ export class Elsewhere {
       stayBeside(shell.program.data);
       this.follow();
       if (this.shows !== shows) await this.show(this.shows);
-      if (switched.cursor !== null)
-        await shell.window?.webContents.executeJavaScript(`feresaInterface.putCursor(${JSON.stringify(switched.cursor)})`).catch(() => {});
+      // Chromium crashes on text for a page that never had the focus. This gives it without bringing the window to the front.
+      const { cursor } = switched;
+      await shell.window?.webContents
+        .executeJavaScript(`window.focus(); ${cursor === null ? "" : `feresaInterface.putCursor(${JSON.stringify(cursor)});`}`)
+        .catch(() => {});
       if (switched.takesFocus && !shell.noFocus) shell.window?.focus();
       return this.isSwitched();
     }

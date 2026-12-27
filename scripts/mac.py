@@ -5,7 +5,7 @@
     mac.py sim --pair CODE    the debug app against a PC by the text of its code: pairs, allows the first command that
                               waits and opens its chat
     mac.py sim --chats [N]    opens long chats that arrive late N times each, and checks that they stand at their end
-    mac.py sim --home         scrolls Home, checks that its title stays and films it (home.mp4)
+    mac.py sim --home [TEST]  scrolls Home, writes in a chat and a new session, and films it (home.mp4)
     mac.py sim --files        a picture from the PC goes into Photos, is opened, picked again and shared from Photos
     mac.py sim --pc-files CODE FOLDER
                               the debug app against a PC: a picture comes from it and goes back into its folder
@@ -127,6 +127,8 @@ if [ -z "$udid" ]; then
 fi
 xcrun simctl bootstatus "$udid" -b > /dev/null
 xcrun simctl ui "$udid" content_size __TEXT_SIZE__
+# It would stay hidden, as the Mac's own keyboard counts as one that is connected.
+xcrun simctl spawn "$udid" defaults write com.apple.keyboard.preferences AutomaticMinimizationEnabled -bool false
 xcrun simctl status_bar "$udid" override --time 9:41 --batteryLevel 100 --batteryState charged \
   --cellularBars 4 --wifiBars 3 > /dev/null 2>&1 || true
 xbuild Debug "id=$udid" CODE_SIGNING_ALLOWED=NO
@@ -173,7 +175,7 @@ HOME_PAGE = CHECK + r"""
 xcrun simctl io "$udid" recordVideo --codec h264 --force "$HERE/shots/home.mp4" > /dev/null 2>&1 &
 film=$!
 trap 'kill -INT $film 2>/dev/null; wait $film || true' EXIT
-check HomeCheck "the title stood still and the section's name followed"
+check HomeCheck__TEST__ "Home, the chat and the new session held"
 """
 
 FILES = CHECK + r"""
@@ -229,7 +231,7 @@ def main() -> None:
     sim.add_argument("--text-size", default="large", help="a simctl content size, such as accessibility-large")
     sim.add_argument("--pair", metavar="CODE")
     sim.add_argument("--chats", metavar="N", type=int, nargs="?", const=5)
-    sim.add_argument("--home", action="store_true")
+    sim.add_argument("--home", metavar="TEST", nargs="?", const="", help="only this one of HomeCheck's tests")
     sim.add_argument("--files", action="store_true")
     sim.add_argument("--pc-files", metavar=("CODE", "FOLDER"), nargs=2)
     commands.add_parser("phone")
@@ -255,8 +257,8 @@ def main() -> None:
         steps = PAIR.replace("__CODE__", shlex.quote(args.pair))
     elif args.chats:
         steps = CHATS.replace("__ROUNDS__", str(args.chats))
-    elif args.home:
-        steps = HOME_PAGE
+    elif args.home is not None:
+        steps = HOME_PAGE.replace("__TEST__", f"/{args.home}" if args.home else "")
     elif args.pc_files:
         code, folder = map(shlex.quote, args.pc_files)
         steps = PC_FILES.replace("__CODE__", code).replace("__FOLDER__", folder)

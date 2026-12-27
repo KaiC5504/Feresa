@@ -528,6 +528,11 @@ pub struct ThreadItemsParams {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct ThreadCardsParams {
+    pub thread_id: ThreadId,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 pub struct ThreadSendParams {
     pub thread_id: ThreadId,
     pub text: String,
@@ -772,6 +777,11 @@ pub struct TerminalCreateParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub host: Option<String>,
+    /// Runs this file of the session's folder, from the file's own folder. The shell stays open
+    /// after it, and one started later in this terminal does not run it again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub run: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -931,6 +941,9 @@ methods! {
     ThreadClose = "thread.close": ThreadCloseParams => Empty;
     /// At most 1000 items, however large `limit` is.
     ThreadItems = "thread.items": ThreadItemsParams => Vec<Item>;
+    /// The chat's cards the owner has not decided on, oldest first: drafts neither posted nor
+    /// discarded, and skills neither approved nor rejected.
+    ThreadCards = "thread.cards": ThreadCardsParams => Vec<Item>;
     ThreadSend = "thread.send": ThreadSendParams => ThreadSendResult;
     /// Ends the running turn and the tool call it is in; background tasks carry on.
     ThreadStop = "thread.stop": ThreadStopParams => Empty;

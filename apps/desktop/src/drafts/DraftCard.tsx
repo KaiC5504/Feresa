@@ -1,4 +1,4 @@
-import { type Accessor, createComputed, createSignal, For, type JSX, Match, type Setter, Show, Switch } from "solid-js";
+import { type Accessor, createComputed, createEffect, createSignal, For, type JSX, Match, onCleanup, type Setter, Show, Switch } from "solid-js";
 import { useConnection } from "../client/connection";
 import { ChatIcon } from "../chat/icons";
 import { openLink } from "../chat/links";
@@ -118,7 +118,14 @@ function Ready(props: { draft: IssueDraft; open?: Open; onOpenIssue(link: Github
   const repo = () => env.repoOf(props.draft.project_id);
   const posted = () => (state() === "posted" ? props.draft.posted : undefined);
   // Posting sends the core's copy, so it waits for an edit to be saved and the save to land.
-  const postHeld = () => busy() !== undefined || editing() || saving() !== undefined;
+  const unsaved = () => editing() || saving() !== undefined;
+  const postHeld = () => busy() !== undefined || unsaved();
+  createEffect(() => {
+    if (!unsaved()) return;
+    const { id } = props.draft;
+    drafts.setEditing(id, true);
+    onCleanup(() => drafts.setEditing(id, false));
+  });
 
   function act(kind: "post" | "discard") {
     setBusy(kind);

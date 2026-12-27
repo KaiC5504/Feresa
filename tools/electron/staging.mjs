@@ -23,18 +23,15 @@ function copyOf(name, change) {
 export const withInterface = (name, line, newStyles = false) =>
   copyOf(name, (app) => {
     const page = join(app, "page");
-    const [, script] = readFileSync(join(page, "index.html"), "utf8").match(/<script type="module"[^>]* src="\/assets\/([^"]+)"/);
-    if (newStyles) {
-      const html = readFileSync(join(page, "index.html"), "utf8");
-      const [, sheet] = html.match(/<link rel="stylesheet"[^>]* href="\/assets\/([^"]+)"/);
-      renameSync(join(page, "assets", sheet), join(page, "assets", `styles-${name}.css`));
-      writeFileSync(join(page, "index.html"), html.replaceAll(sheet, `styles-${name}.css`));
-    }
+    const html = readFileSync(join(page, "index.html"), "utf8");
+    const [, script] = html.match(/<script type="module"[^>]* src="\/assets\/([^"]+)"/);
     // As in a real build, whatever uses the changed script has a new name too: a module is loaded once for each address.
-    const parts = readdirSync(join(page, "assets"));
-    const own = new Map(parts.filter((file) => file.endsWith(".js")).map((file) => [file, file.replace(/\.js$/, `-${name}.js`)]));
-    for (const file of [join(page, "index.html"), ...[...own.keys()].map((one) => join(page, "assets", one))])
-      writeFileSync(file, readFileSync(file, "utf8").replace(/[\w.-]+\.js\b/g, (found) => own.get(found) ?? found));
+    const scripts = readdirSync(join(page, "assets")).filter((file) => file.endsWith(".js"));
+    const own = new Map(scripts.map((file) => [file, file.replace(/\.js$/, `-${name}.js`)]));
+    // Scripts name the stylesheet as well, and load it when it is not in the page under that name.
+    if (newStyles) own.set(html.match(/<link rel="stylesheet"[^>]* href="\/assets\/([^"]+)"/)[1], `styles-${name}.css`);
+    for (const file of [join(page, "index.html"), ...scripts.map((one) => join(page, "assets", one))])
+      writeFileSync(file, readFileSync(file, "utf8").replace(/[\w.-]+\.(?:js|css)\b/g, (found) => own.get(found) ?? found));
     for (const [from, to] of own) renameSync(join(page, "assets", from), join(page, "assets", to));
     const main = join(page, "assets", own.get(script));
     writeFileSync(main, `${line}\n${readFileSync(main, "utf8")}`);

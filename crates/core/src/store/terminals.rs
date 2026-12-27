@@ -3,15 +3,15 @@ use rusqlite::{Connection, OptionalExtension, Row, params};
 
 use super::{new_id, now_ms};
 
-const TITLE: &str = "Terminal";
-
-/// A new terminal row, titled after the first free name in its session; `None` when there is
+/// A new terminal row, titled `name` or, where the session has that already, the
+/// next free number after it; `None` when there is
 /// no such session. It reads as running, since a shell is started for it straight away.
 pub fn create(
     db: &mut Connection,
     session_id: &SessionId,
     shell: &str,
     host: Option<&str>,
+    name: &str,
 ) -> anyhow::Result<Option<Terminal>> {
     let tx = db.transaction()?;
     let exists = tx
@@ -32,7 +32,7 @@ pub fn create(
     let terminal = Terminal {
         id: TerminalId(new_id()),
         session_id: session_id.clone(),
-        title: free_title(host.unwrap_or(TITLE), &taken),
+        title: free_title(name, &taken),
         shell: shell.to_owned(),
         host: host.map(str::to_owned),
         status: TerminalStatus::Running,

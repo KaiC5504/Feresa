@@ -189,6 +189,7 @@ import type { TerminalRemoved } from "./TerminalRemoved";
 import type { TerminalResizeParams } from "./TerminalResizeParams";
 import type { Thread } from "./Thread";
 import type { ThreadAlert } from "./ThreadAlert";
+import type { ThreadCardsParams } from "./ThreadCardsParams";
 import type { ThreadCloseParams } from "./ThreadCloseParams";
 import type { ThreadContextParams } from "./ThreadContextParams";
 import type { ThreadCreateParams } from "./ThreadCreateParams";
@@ -260,6 +261,7 @@ export interface Methods {
   "thread.open": { params: ThreadOpenParams; result: ThreadSnapshot };
   "thread.close": { params: ThreadCloseParams; result: Empty };
   "thread.items": { params: ThreadItemsParams; result: Array<Item> };
+  "thread.cards": { params: ThreadCardsParams; result: Array<Item> };
   "thread.send": { params: ThreadSendParams; result: ThreadSendResult };
   "thread.stop": { params: ThreadStopParams; result: Empty };
   "thread.send_now": { params: ThreadSendNowParams; result: Empty };

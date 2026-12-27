@@ -279,10 +279,12 @@ struct Field: View {
     var body: some View {
         TextField(prompt, text: $text, prompt: Text(prompt).foregroundStyle(Color.text3), axis: .vertical)
             .lineLimit(1...8)
+            .accessibilityLabel(prompt)
             .padding(.horizontal, 14)
             .padding(.vertical, 12)
             .background(Color.composer, in: .rect(cornerRadius: 14, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Color.hair2))
+            .keepsKeyboard()
     }
 }
 
