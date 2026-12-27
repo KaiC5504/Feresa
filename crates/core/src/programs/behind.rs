@@ -46,6 +46,8 @@ const LOOK_EVERY: Duration = Duration::from_millis(250);
 /// They do so mostly while they start.
 const STARTS_FOR: Duration = Duration::from_secs(3);
 const STARTING_LOOK: Duration = Duration::from_millis(10);
+/// Windows switches to another window a moment after it is asked to.
+const SWITCHES_WITHIN: Duration = Duration::from_millis(20);
 const TIDY_EVERY: Duration = Duration::from_secs(30);
 /// How long Terminal's new window may take to be tied to the program in it.
 const UNCLEAR_FOR: Duration = Duration::from_secs(3);
@@ -329,7 +331,8 @@ impl Guard {
         // One can come up again by itself while it starts.
         for (window, it) in &mut self.windows {
             // SAFETY: any number may be asked about.
-            if it.kept() && it.is_console && unsafe { IsIconic(*window) } == 0 {
+            let is_up = unsafe { IsWindowVisible(*window) != 0 && IsIconic(*window) == 0 };
+            if it.kept() && it.is_console && is_up {
                 it.put_away(*window);
             }
         }
@@ -651,11 +654,16 @@ fn home_or_desktop(home: HWND) -> HWND {
 
 fn bring_to_front(window: HWND) -> bool {
     // SAFETY: the window may be gone, which changes nothing.
-    let is_front = unsafe {
-        SwitchToThisWindow(window, 1);
-        GetForegroundWindow() == window
-    };
-    is_front || force_to_front(window)
+    unsafe { SwitchToThisWindow(window, 1) };
+    let asked = Instant::now();
+    // SAFETY: takes nothing.
+    while unsafe { GetForegroundWindow() } != window {
+        if asked.elapsed() >= SWITCHES_WITHIN {
+            return force_to_front(window);
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    true
 }
 
 /// Windows lets only the program in front give the front away, so this thread joins that one's

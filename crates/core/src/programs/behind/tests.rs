@@ -310,10 +310,6 @@ fn a_chats_command_windows_go_to_the_taskbar_with_either_terminal() {
     };
     // SAFETY: any number may be asked about.
     let is_down = |window: &HWND| unsafe { IsIconic(*window) } != 0;
-    let mut free = Shell::start();
-    let frees = Family::of(free.child.id()).unwrap();
-    let mut shell = Shell::start();
-    let chat = Follower::of(shell.child.id(), "", &[], None).unwrap();
     let end = |family: &Family| {
         // Terminal keeps the window of a program that failed, as an ended one has.
         for window in opened() {
@@ -327,11 +323,16 @@ fn a_chats_command_windows_go_to_the_taskbar_with_either_terminal() {
         }
         until_blocking("the command windows to close", || opened().next().is_none());
     };
-    until_blocking("Windows to tell of windows", || shared().hears);
 
     for (terminal, class) in [(WITH_TERMINAL, TERMINAL), (WITH_CLASSIC, CLASSIC_CONSOLE)] {
         open_command_windows(terminal);
+        // New ones each time, as `end` takes the hidden console of these too.
+        let mut shell = Shell::start();
+        let chat = Follower::of(shell.child.id(), "", &[], None).unwrap();
+        until_blocking("Windows to tell of windows", || shared().hears);
         loop {
+            let mut free = Shell::start();
+            let frees = Family::of(free.child.id()).unwrap();
             free.run("start \"\" ping -n 600 127.0.0.1");
             let in_front = || opened().any(|it| is_front(it) && class_of(it) == class);
             until_blocking("a command window that is no chat's", || {
