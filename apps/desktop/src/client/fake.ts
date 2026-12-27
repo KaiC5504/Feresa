@@ -64,6 +64,7 @@ import type { WorkThrough } from "../protocol/WorkThrough";
 import type { WorktreeCheck } from "../protocol/WorktreeCheck";
 import { firstPosition, groupOf, reorder } from "../state/order";
 import { type Connection, RpcFailure } from "./connection";
+import { createFakeLocalIssues } from "./fakeLocalIssues";
 
 export type FakeConnection = Connection & {
   /** Delivers on a microtask, as a frame from the socket would; `thread.event` only for opened threads. */
@@ -193,7 +194,10 @@ export function createFakeConnection(seed: {
   localFiles?: Record<string, LocalFiles>;
   /** The moves the core already knows of. */
   moves?: Move[];
+  /** GitHub as every project with a remote there sees it; one without has only `localIssues`. */
   github?: FakeGithub;
+  /** The issues Feresa keeps itself, per project. */
+  localIssues?: Record<string, GithubIssue[]>;
   drafts?: IssueDraft[];
   skills?: SkillProposal[];
   /** What `skill.file` answers per path. */
@@ -348,6 +352,18 @@ export function createFakeConnection(seed: {
     return changed("thread.changed", renamed);
   };
 
+  /** Whether github.* answers with the project's own issues, as the core does without a remote. */
+  const keptHere = (projectId: string) => projects.some((p) => p.id === projectId && p.github === undefined);
+  const own = createFakeLocalIssues(
+    seed.localIssues ?? {},
+    (project_id, number) => changed("local_issues.changed", { project_id, number }),
+    () => `fake-comment-${nextId++}`,
+  );
+  const ownCounts = (projectId: string): GithubCounts => ({
+    issues: own.summaries(projectId).filter((s) => s.state === "open").length,
+    pulls: 0,
+  });
+
   const viewer = () => github.meta?.viewer ?? github.status?.login ?? "octocat";
   const keptOr = <T,>(kept: T | undefined): T => {
     if (kept === undefined) throw new RpcFailure("not_found", "Feresa has kept no copy of this yet.");
@@ -371,6 +387,36 @@ export function createFakeConnection(seed: {
     pages[summary.kind] = pages[summary.kind].map((s) => (s.number === summary.number ? summary : s));
     const item = summary.kind === "issue" ? github.issues?.[summary.number] : github.pulls?.[summary.number];
     if (item !== undefined) item.summary = summary;
+  };
+
+  /** One page of what a list asks for, of `items`. */
+  const pageOf = (items: GithubSummary[], { closed, query, cursor, priority_first }: Omit<Methods["github.list"]["params"], "project_id" | "kind" | "cached">) => {
+    const labels = [...query.matchAll(/label:(?:"([^"]*)"|(\S+))/g)].map((m) => m[1] ?? m[2]);
+    const words = query
+      .replaceAll(/\w+:"[^"]*"/g, "")
+      .toLowerCase()
+      .split(/\s+/)
+      .filter((w) => w !== "" && !w.includes(":"));
+    const since = Date.parse(/updated:>=(\S+)/.exec(query)?.[1] ?? "");
+    const matching = items.filter(
+      (s) =>
+        (s.state === "open") !== closed &&
+        !(s.updated_ms < since) &&
+        words.every((w) => s.title.toLowerCase().includes(w)) &&
+        labels.every((name) => s.labels.some((label) => label.name === name)),
+    );
+    const rank = (s: GithubSummary) => {
+      const at = ["priority: high", "priority: medium", "priority: low"].findIndex((p) => s.labels.some((l) => l.name === p));
+      return at === -1 ? 3 : at;
+    };
+    if (priority_first) matching.sort((a, b) => rank(a) - rank(b));
+    const from = cursor === undefined ? 0 : Number(cursor);
+    const next = from + PAGE;
+    return {
+      items: matching.slice(from, next),
+      total: matching.length,
+      ...(next < matching.length ? { cursor: String(next) } : {}),
+    };
   };
 
   const asHtml = (text: string) => (text === "" ? "" : `<p>${text.replaceAll("&", "&amp;").replaceAll("<", "&lt;")}</p>`);
@@ -1058,42 +1104,21 @@ export function createFakeConnection(seed: {
     "ssh.transfers": () => [],
     "ssh.transfer_stop": () => ({}),
     "github.status": () => github.status ?? { state: "ready", login: viewer() },
-    "github.counts": () =>
-      github.counts ?? {
-        issues: pages.issue.filter((s) => s.state === "open").length,
-        pulls: pages.pull.filter((s) => s.state === "open").length,
-      },
-    "github.meta": () => github.meta ?? { labels: [], assignees: [], default_branch: "main", viewer: viewer() },
-    "github.list": ({ kind, closed, query, cursor, cached, priority_first }) => {
-      if (cached) return keptOr(cursor === undefined && query === "" && !closed && !priority_first ? github.kept?.pages?.[kind] : undefined);
-      const labels = [...query.matchAll(/label:(?:"([^"]*)"|(\S+))/g)].map((m) => m[1] ?? m[2]);
-      const words = query
-        .replaceAll(/\w+:"[^"]*"/g, "")
-        .toLowerCase()
-        .split(/\s+/)
-        .filter((w) => w !== "" && !w.includes(":"));
-      const since = Date.parse(/updated:>=(\S+)/.exec(query)?.[1] ?? "");
-      const matching = pages[kind].filter(
-        (s) =>
-          (s.state === "open") !== closed &&
-          !(s.updated_ms < since) &&
-          words.every((w) => s.title.toLowerCase().includes(w)) &&
-          labels.every((name) => s.labels.some((label) => label.name === name)),
-      );
-      const rank = (s: GithubSummary) => {
-        const at = ["priority: high", "priority: medium", "priority: low"].findIndex((p) => s.labels.some((l) => l.name === p));
-        return at === -1 ? 3 : at;
-      };
-      if (priority_first) matching.sort((a, b) => rank(a) - rank(b));
-      const from = cursor === undefined ? 0 : Number(cursor);
-      const next = from + PAGE;
-      return {
-        items: matching.slice(from, next),
-        total: matching.length,
-        ...(next < matching.length ? { cursor: String(next) } : {}),
-      };
+    "github.counts": ({ project_id }) =>
+      keptHere(project_id)
+        ? ownCounts(project_id)
+        : (github.counts ?? {
+            issues: pages.issue.filter((s) => s.state === "open").length,
+            pulls: pages.pull.filter((s) => s.state === "open").length,
+          }),
+    "github.meta": ({ project_id }) =>
+      keptHere(project_id) ? own.meta() : (github.meta ?? { labels: [], assignees: [], default_branch: "main", viewer: viewer() }),
+    "github.list": ({ project_id, kind, closed, query, cursor, cached, priority_first }) => {
+      if (cached && !keptHere(project_id)) return keptOr(cursor === undefined && query === "" && !closed && !priority_first ? github.kept?.pages?.[kind] : undefined);
+      return pageOf(keptHere(project_id) ? (kind === "issue" ? own.summaries(project_id) : []) : pages[kind], { closed, query, cursor, priority_first });
     },
-    "github.issue": ({ number, cached }) => {
+    "github.issue": ({ project_id, number, cached }) => {
+      if (keptHere(project_id)) return own.issue(project_id, number);
       if (cached) return keptOr(github.kept?.issues?.[number]);
       const issue = github.issues?.[number];
       if (issue === undefined) throw new RpcFailure("not_found", `Issue #${number} is not on GitHub.`);
@@ -1112,9 +1137,10 @@ export function createFakeConnection(seed: {
       return { checks: pull.checks, ...(checks === undefined ? {} : { summary: checks }) };
     },
     "github.pull_files": ({ number, cached }) => (cached ? keptOr(github.kept?.files?.[number]) : (github.files?.[number] ?? [])),
-    "github.summary": ({ kind, number }) => summaryOf(kind, number),
+    "github.summary": ({ project_id, kind, number }) =>
+      keptHere(project_id) ? own.issue(project_id, number).summary : summaryOf(kind, number),
     "github.create_issue": ({ project_id, title, body, labels, assignees }) =>
-      open(project_id, "issue", title, labels, { body, assignees }),
+      keptHere(project_id) ? own.create(project_id, title, body, labels) : open(project_id, "issue", title, labels, { body, assignees }),
     // Claude's run as the fake claude answers it, labels checked against the project's as the core does.
     "github.write_issue": ({ text, files }) => {
       if (text.trim() === "" && files.length === 0) throw new RpcFailure("bad_request", "Describe the problem first.");
@@ -1126,7 +1152,8 @@ export function createFakeConnection(seed: {
       };
     },
     "github.write_issue_stop": () => ({}),
-    "github.comment": ({ number, body }) => {
+    "github.comment": ({ project_id, number, body }) => {
+      if (keptHere(project_id)) return own.comment(project_id, number, body);
       const comment = {
         id: `fake-comment-${nextId++}`,
         author: viewer(),
@@ -1137,13 +1164,28 @@ export function createFakeConnection(seed: {
       item?.timeline.push({ type: "comment", ...comment });
       return comment;
     },
-    "github.set_state": ({ kind, number, open: reopen }) => {
+    "github.set_state": ({ project_id, kind, number, open: reopen }) => {
+      if (keptHere(project_id)) return own.setOpen(project_id, number, reopen);
       const summary: GithubSummary = {
         ...summaryOf(kind, number),
         state: reopen ? "open" : kind === "issue" ? "completed" : "closed",
       };
       replaceSummary(summary);
       return summary;
+    },
+    "local_issues.counts": ({ project_id }) => ownCounts(project_id),
+    "local_issues.meta": () => own.meta(),
+    "local_issues.list": ({ project_id, closed, query, cursor, priority_first }) =>
+      pageOf(own.summaries(project_id), { closed, query, cursor, priority_first }),
+    "local_issues.issue": ({ project_id, number }) => own.issue(project_id, number),
+    "local_issues.summary": ({ project_id, number }) => own.issue(project_id, number).summary,
+    "local_issues.comment": ({ project_id, number, body }) => own.comment(project_id, number, body),
+    "local_issues.set_state": ({ project_id, number, open: reopen }) => own.setOpen(project_id, number, reopen),
+    "local_issues.post": ({ project_id, number }) => {
+      const { summary, markdown } = own.issue(project_id, number);
+      const link = open(project_id, "issue", summary.title, summary.labels.map((label) => label.name), { body: markdown });
+      own.remove(project_id, number);
+      return link;
     },
     "github.pr_preview": ({ session_id }) => {
       const session = sessionNamed(session_id);
@@ -1213,7 +1255,9 @@ export function createFakeConnection(seed: {
       saveDraft({ ...openDraft(draft_id), state: "discarded", updated_ms: Date.now() }),
     "draft.post": ({ draft_id }) => {
       const draft = openDraft(draft_id);
-      const posted = open(draft.project_id, "issue", draft.title, draft.labels, { body: draft.body, assignees: draft.assignees });
+      const posted = keptHere(draft.project_id)
+        ? own.create(draft.project_id, draft.title, draft.body, draft.labels)
+        : open(draft.project_id, "issue", draft.title, draft.labels, { body: draft.body, assignees: draft.assignees });
       return saveDraft({ ...draft, state: "posted", posted, updated_ms: Date.now() });
     },
     "work_through.issues": () => pages.issue.filter((s) => s.state === "open"),

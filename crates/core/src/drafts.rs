@@ -12,12 +12,13 @@ use feresa_protocol::{
 use rusqlite::Connection;
 
 use crate::Core;
+use crate::local_issues;
 use crate::router::{conflict, internal, not_found};
 use crate::session_work::not_here;
 use crate::store::drafts::{self as store, Refused};
 use crate::store::{projects, sessions, threads};
 
-/// Drafts whose issue GitHub is making now. Nothing else may change them meanwhile, so what is
+/// Drafts whose issue is being made now. Nothing else may change them meanwhile, so what is
 /// posted is what the card shows, and a second Post cannot make a second issue.
 static POSTING: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
 
@@ -62,6 +63,18 @@ pub(crate) async fn is_open(core: &Core, draft_id: String) -> Result<bool, RpcEr
 }
 
 pub async fn create(core: &Core, params: DraftCreateParams) -> Result<IssueDraft, RpcError> {
+    let chat = params.thread_id.clone();
+    let project = core.store.call(move |db| {
+        let Some(thread) = threads::get(db, &chat)? else {
+            return Ok(None);
+        };
+        let session = sessions::get(db, &thread.session_id)?;
+        Ok(session.map(|session| session.project_id))
+    });
+    // Before the card shows, as it says where the issue would go.
+    if let Some(project) = project.await.map_err(internal)? {
+        local_issues::look_for_remote(core, &project).await?;
+    }
     core.commit(move |db, out| {
         if let Err(refused) = session_of(db, Some(&params.thread_id))? {
             return Ok(Err(refused));
@@ -107,7 +120,7 @@ pub async fn discard(core: &Core, draft_id: String) -> Result<IssueDraft, RpcErr
 }
 
 /// Posts the draft as it is stored now, edits included, through `create_issue`, which the
-/// handler gives as `github::create_issue`. A post that fails leaves the draft as it was.
+/// handler gives. A post that fails leaves the draft as it was.
 pub async fn post<F, Fut>(
     core: &Core,
     draft_id: String,

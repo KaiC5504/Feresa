@@ -12,6 +12,7 @@ use feresa_protocol::{
 use futures_util::future::join_all;
 
 use super::{each_once, images, title};
+use crate::local_issues::is_local;
 use crate::router::{
     Ctx, bad_request, conflict, github_unavailable, internal, not_found, unavailable,
 };
@@ -103,7 +104,9 @@ pub(crate) async fn make_as(
         .await
         .map_err(internal)?
         .ok_or_else(|| not_found("That project is not in Feresa."))?;
-    let place = if let Some(from) = &params.from {
+    let in_folder = !project.is_git && params.from.as_ref().is_some_and(is_local);
+    let from = params.from.as_ref().filter(|_| !in_folder);
+    let place = if let Some(from) = from {
         if !project.is_git {
             return Err(bad_request("This project folder is not a git repository."));
         }
@@ -134,7 +137,7 @@ pub(crate) async fn make_as(
             None => internal(err),
         })?;
         with_its_files(core, &project, made).await?
-    } else if params.worktree {
+    } else if params.worktree && !in_folder {
         if !project.is_git {
             return Err(bad_request("This project folder is not a git repository."));
         }

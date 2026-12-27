@@ -8,8 +8,8 @@ use std::io;
 use feresa_protocol::{
     APP_LOOK_TOOL, ASK_DELETE_TOOL, BATCH_TOOL, DRAFT_TOOL, FINISH_TOOL, GUIDE_TOOL, MCP_SERVER,
     OPEN_FILE_TOOL, PAGE_LOG_TOOL, PAGE_LOOK_TOOL, PAGE_OPEN_TOOL, PAGE_READ_TOOL, PHONE_LOG_TOOL,
-    PROGRAMS_TOOL, PROGRESS_TOOL, SCREEN_LOOK_TOOL, SIMULATOR_LOOK_TOOL, SIMULATOR_OPEN_TOOL,
-    SKILL_TOOL, STOP_PROGRAM_TOOL, UPDATE_TOOL,
+    PROGRAMS_TOOL, PROGRESS_TOOL, READ_LOCAL_ISSUES_TOOL, SCREEN_LOOK_TOOL, SIMULATOR_LOOK_TOOL,
+    SIMULATOR_OPEN_TOOL, SKILL_TOOL, STOP_PROGRAM_TOOL, UPDATE_LOCAL_ISSUE_TOOL, UPDATE_TOOL,
 };
 use serde_json::json;
 
@@ -66,7 +66,7 @@ pub fn args(spec: &ThreadStart) -> io::Result<Vec<OsString>> {
     if let Some(mcp) = &spec.mcp {
         args.push("--mcp-config".into());
         args.push(mcp_config(mcp).into());
-        // A draft or a proposed batch reaches nobody, finishing takes no paths and removes only
+        // A draft, a proposed batch or a change to an issue Feresa keeps itself reaches nobody, finishing takes no paths and removes only
         // what the session made, asking to delete or proposing a skill only shows the owner a card, opening
         // a file only shows it,
         // a program is stopped only when this session started it, and setting the steps, reading a
@@ -79,6 +79,8 @@ pub fn args(spec: &ThreadStart) -> io::Result<Vec<OsString>> {
         args.push(DRAFT_TOOL.into());
         args.push(UPDATE_TOOL.into());
         args.push(BATCH_TOOL.into());
+        args.push(READ_LOCAL_ISSUES_TOOL.into());
+        args.push(UPDATE_LOCAL_ISSUE_TOOL.into());
         args.push(FINISH_TOOL.into());
         args.push(ASK_DELETE_TOOL.into());
         args.push(SKILL_TOOL.into());
@@ -204,6 +206,8 @@ mod tests {
                 "mcp__feresa__draft_issue",
                 "mcp__feresa__update_draft_issue",
                 "mcp__feresa__propose_issue_batch",
+                "mcp__feresa__read_local_issues",
+                "mcp__feresa__update_local_issue",
                 "mcp__feresa__finish_session",
                 "mcp__feresa__ask_to_delete",
                 "mcp__feresa__propose_skill",
@@ -227,7 +231,7 @@ mod tests {
 
         let plain = strings(&ThreadStart::default());
         assert_eq!(args[..plain.len()], plain[..]);
-        assert_eq!(args.len(), plain.len() + 23);
+        assert_eq!(args.len(), plain.len() + 25);
     }
 
     #[test]

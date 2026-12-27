@@ -118,7 +118,7 @@ describe.each([1, 1.5])("the update pill at display scale %s", (scale) => {
 
   it("floats over the GitHub page", async () => {
     await page.getByRole("button", { name: "GitHub" }).first().click();
-    await page.getByText("No project on GitHub").waitFor();
+    await page.getByRole("button", { name: "New issue" }).waitFor();
     const before = await boxOf(page, ".app-float + *");
     await stage(page, true);
     await page.locator(".app-update").waitFor();

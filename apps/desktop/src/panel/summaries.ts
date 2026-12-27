@@ -1,4 +1,5 @@
 import type { Connection } from "../client/connection";
+import { isLocal } from "../github/links";
 import type { GithubKind } from "../protocol/GithubKind";
 import type { GithubSummary } from "../protocol/GithubSummary";
 
@@ -10,11 +11,13 @@ export const STALE_MS = 10 * 60_000;
 export type Kept = { summary: GithubSummary; at: number };
 
 export type Summaries = {
-  get(projectId: string, kind: GithubKind, number: number): Kept | undefined;
+  /** `local` for an issue kept on this PC, which is another one than GitHub's of its number. */
+  get(projectId: string, kind: GithubKind, number: number, local?: boolean): Kept | undefined;
   put(projectId: string, summary: GithubSummary): void;
 };
 
-const keyOf = (projectId: string, kind: GithubKind, number: number) => `${projectId}/${kind}/${number}`;
+const keyOf = (projectId: string, kind: GithubKind, number: number, local: boolean) =>
+  `${projectId}/${local ? "local-" : ""}${kind}/${number}`;
 
 function stored(): [string, Kept][] {
   try {
@@ -36,9 +39,9 @@ export function summariesFor(conn: Connection): Summaries {
   if (known !== undefined) return known;
   const kept = new Map(stored());
   const summaries: Summaries = {
-    get: (projectId, kind, number) => kept.get(keyOf(projectId, kind, number)),
+    get: (projectId, kind, number, local = false) => kept.get(keyOf(projectId, kind, number, local)),
     put(projectId, summary) {
-      const key = keyOf(projectId, summary.kind, summary.number);
+      const key = keyOf(projectId, summary.kind, summary.number, isLocal(summary));
       kept.delete(key);
       kept.set(key, { summary, at: Date.now() });
       for (const oldest of kept.keys()) {

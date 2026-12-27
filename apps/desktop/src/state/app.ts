@@ -6,7 +6,7 @@ import { latestMeta, rememberPick } from "../chat/metaCache";
 import { createStandInStore, firstTitle } from "../chat/standIn";
 import { seedFirstMessage, type ThreadStore } from "../chat/threadStore";
 import { type Connection, NotConnected, RpcFailure } from "../client/connection";
-import { issuesOf, startTextFor, withSkill } from "../github/links";
+import { isLocal, issuesOf, sameItem, startTextFor, withSkill } from "../github/links";
 import type { StartOn } from "../devices/startOn";
 import type { AppKind } from "../protocol/AppKind";
 import type { AgentKind } from "../protocol/AgentKind";
@@ -53,7 +53,8 @@ export type { Loading } from "./threads";
 export type GithubView = {
   projectId: string;
   kind: GithubKind;
-  open?: { kind: GithubKind; number: number };
+  /** `local` for an issue kept on this PC. */
+  open?: { kind: GithubKind; number: number; local?: boolean };
   form?: "new_issue" | "new_pull" | { newPull: string };
 };
 
@@ -413,17 +414,17 @@ export function createAppState(
   const [startFrom, setStartFrom] = createSignal<GithubLink>();
   let lastGithub = rememberedGithub();
 
-  // A project asked for by name is kept while it exists, even without a GitHub remote, so the page
-  // can say so; otherwise the last one shown, else the first project on GitHub.
+  // A project asked for by name is kept while it exists; otherwise the last one shown, else the first
+  // on GitHub, else the first whose issues are kept here.
   const github = createMemo((): GithubView | undefined => {
     const want = githubWanted();
     if (want === undefined) return undefined;
     const all = projects.list();
-    const onGithub = all.filter((p) => p.github !== undefined);
     const projectId =
       (all.some((p) => p.id === want.projectId) ? want.projectId : undefined) ??
-      onGithub.find((p) => p.id === lastGithub.projectId)?.id ??
-      onGithub[0]?.id ??
+      all.find((p) => p.id === lastGithub.projectId)?.id ??
+      all.find((p) => p.github !== undefined)?.id ??
+      all[0]?.id ??
       "";
     const view: GithubView = { projectId, kind: want.kind ?? kindOf(want) ?? lastGithub.kind ?? "issue" };
     if (want.open !== undefined) view.open = want.open;
@@ -863,7 +864,7 @@ export function createAppState(
   }
 
   const linkKey = (links: (GithubLink | undefined)[]) =>
-    links.flatMap((link) => (link === undefined ? [] : [`${link.kind}-${link.number}`])).join(" ");
+    links.flatMap((link) => (link === undefined ? [] : [`${isLocal(link) ? "local-" : ""}${link.kind}-${link.number}`])).join(" ");
 
   const setLeftover = (sessionId: string, on: boolean) =>
     setUnstarted((now) => {
@@ -896,8 +897,7 @@ export function createAppState(
           (s.worktree !== undefined) === worktree,
       );
       if (left !== undefined) setLeftover(left.id, false);
-      const numbers = new Set(links.flatMap((link) => (link.kind === "issue" ? [link.number] : [])));
-      for (const stale of leftovers.filter((s) => s !== left && issuesOf(s).some((i) => numbers.has(i.number)))) {
+      for (const stale of leftovers.filter((s) => s !== left && issuesOf(s).some((i) => links.some((link) => sameItem(link, i))))) {
         await conn.request("session.delete", { session_id: stale.id, delete_branch: true }).catch((error: unknown) => {
           if (left !== undefined) setLeftover(left.id, true);
           throw new Error(`${stale.worktree?.branch ?? stale.title} could not be removed: ${messageOf(error)}`);

@@ -36,7 +36,7 @@ describe.each([
     const context = await browser.newContext({ viewport, reducedMotion: "reduce" });
     page = await context.newPage();
     await page.goto(url);
-    // The app's own fake core has no GitHub project, so the page is given one and its answers.
+    // The app's own fake core has no pull requests, so the page is given one and its answers.
     // The files show from the kept copy until `sendFresh` answers with the long file changed.
     await page.evaluate(
       ({ github, pull, files, lists }) => {

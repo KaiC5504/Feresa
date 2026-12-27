@@ -45,10 +45,29 @@
   font-weight: 650;
 }
 
-.gh-title .gh-mark {
+.gh-title .gh-mark,
+.gh-title .icon {
   width: 16px;
   height: 16px;
   color: var(--text-2);
+}
+
+.gh-here {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 24px;
+  padding: 0 10px;
+  border: 1px solid var(--line-2);
+  border-radius: var(--r-pill);
+  color: var(--text-2);
+  font-size: 12.5px;
+  white-space: nowrap;
+}
+
+.gh-here .icon {
+  width: 14px;
+  height: 14px;
 }
 
 .gh-space {
@@ -349,6 +368,64 @@
 .gh-row > .icon {
   margin-top: 2px;
   transition: opacity 150ms;
+}
+
+/* The issues kept only on this PC, above the ones on GitHub. */
+.gh-local {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  max-height: 50%;
+  margin: 0 20px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-card);
+  background: var(--surface);
+}
+
+.gh-local-line {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 8px 7px 15px;
+}
+
+.gh-local-line > .icon {
+  flex: none;
+  margin-right: 3px;
+}
+
+.gh-local-line > b {
+  flex: 1;
+  font-weight: 600;
+}
+
+.gh-local-problem {
+  padding: 10px 15px;
+  border-top: 1px solid var(--line);
+  color: var(--del);
+  overflow-wrap: anywhere;
+}
+
+.gh-local > .gh-rows {
+  min-height: 0;
+  padding: 6px;
+  overflow: auto;
+  border-top: 1px solid var(--line);
+}
+
+.gh-local .gh-rows > li {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  padding-right: 4px;
+}
+
+.gh-local .gh-row {
+  flex: 1;
+  min-width: 0;
 }
 
 /* Ticking: the state mark gives way to a box on hover, and on every row once one is ticked. */
@@ -833,6 +910,7 @@
 }
 
 .gh-card > .gh-md,
+.gh-card > .gh-written,
 .gh-card > .gh-empty-body {
   padding: 12px 16px 14px;
 }

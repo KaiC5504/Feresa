@@ -4,6 +4,7 @@ import { ChatIcon } from "../chat/icons";
 import { openLink } from "../chat/links";
 import { Markdown } from "../chat/Markdown";
 import { useMoves } from "../devices/context";
+import { isLocal } from "../github/links";
 import type { GithubLink } from "../protocol/GithubLink";
 import type { IssueDraft } from "../protocol/IssueDraft";
 import type { StepStatus } from "../protocol/StepStatus";
@@ -116,6 +117,14 @@ function Ready(props: { draft: IssueDraft; open?: Open; onOpenIssue(link: Github
   /** Open to the owner here: the core takes nothing for a draft whose session is on another device or on its way. */
   const live = () => state() === "draft" && moves.placeOf(props.draft.thread_id ?? "") === undefined;
   const repo = () => env.repoOf(props.draft.project_id);
+  const goesTo = () => {
+    if (env.keepsIssues?.(props.draft.project_id)) return "Draft · stays on this PC";
+    return repo() === undefined ? "Draft" : `Draft · goes to ${repo()}`;
+  };
+  const wentTo = (link: GithubLink) => {
+    if (isLocal(link)) return `Saved on this PC as #${link.number}`;
+    return repo() === undefined ? `Posted as #${link.number}` : `Posted to ${repo()} as #${link.number}`;
+  };
   const posted = () => (state() === "posted" ? props.draft.posted : undefined);
   // Posting sends the core's copy, so it waits for an edit to be saved and the save to land.
   const unsaved = () => editing() || saving() !== undefined;
@@ -206,7 +215,7 @@ function Ready(props: { draft: IssueDraft; open?: Open; onOpenIssue(link: Github
               {(link) => (
                 <>
                   <span class="draft-number">{`#${link().number}`}</span>
-                  <span>Posted</span>
+                  <span>{isLocal(link()) ? "On this PC" : "Posted"}</span>
                 </>
               )}
             </Show>
@@ -237,7 +246,7 @@ function Ready(props: { draft: IssueDraft; open?: Open; onOpenIssue(link: Github
                       when={posted()}
                       fallback={
                         <Show when={live()} fallback={<span class="draft-hint">Not posted</span>}>
-                          <span class="draft-hint">{repo() === undefined ? "Draft" : `Draft · goes to ${repo()}`}</span>
+                          <span class="draft-hint">{goesTo()}</span>
                           <Button kind="ghost" size="sm" disabled={busy() !== undefined} onClick={() => act("discard")}>
                             Discard
                           </Button>
@@ -253,13 +262,13 @@ function Ready(props: { draft: IssueDraft; open?: Open; onOpenIssue(link: Github
                     >
                       {(link) => (
                         <>
-                          <span class="draft-hint">
-                            {repo() === undefined ? `Posted as #${link().number}` : `Posted to ${repo()} as #${link().number}`}
-                          </span>
-                          <Button kind="ghost" size="sm" onClick={() => openLink(link().url)}>
-                            <ExternalMark />
-                            GitHub
-                          </Button>
+                          <span class="draft-hint">{wentTo(link())}</span>
+                          <Show when={!isLocal(link())}>
+                            <Button kind="ghost" size="sm" onClick={() => openLink(link().url)}>
+                              <ExternalMark />
+                              GitHub
+                            </Button>
+                          </Show>
                           <Button size="sm" onClick={() => props.onOpenIssue(link())}>
                             Open
                           </Button>

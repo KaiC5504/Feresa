@@ -16,6 +16,7 @@ use super::once::once;
 use super::{about, store};
 use crate::events::Conn;
 use crate::handlers::{sessions as make_session, threads as make_chat};
+use crate::local_issues::HOW_TO_READ;
 use crate::router::{bad_request, internal};
 use crate::store::{is_id, items, now_ms, projects, sessions, threads};
 use crate::threads::Command;
@@ -37,7 +38,7 @@ pub(super) async fn options(core: &Arc<Core>) -> Result<Reply, RpcError> {
         id: project.id.0,
         name: project.name,
         is_git: project.is_git,
-        has_issues: project.is_git && project.github.is_some(),
+        has_issues: project.is_git,
     };
     Ok(Reply::StartOptions(StartOptions {
         projects: projects.into_iter().map(project).collect(),
@@ -69,10 +70,12 @@ pub(super) async fn issues(
         .store
         .call(move |db| {
             let issue = |issue: GithubSummary| {
-                let text = format!(
-                    "Work on issue #{}: {}\n{}",
-                    issue.number, issue.title, issue.url
-                );
+                let place = if issue.url.is_empty() {
+                    HOW_TO_READ
+                } else {
+                    &issue.url
+                };
+                let text = format!("Work on issue #{}: {}\n{place}", issue.number, issue.title);
                 Ok(OpenIssue {
                     message: start_settings::with_skill(db, &project_id, &text)?,
                     number: issue.number,

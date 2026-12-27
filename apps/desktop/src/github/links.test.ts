@@ -78,6 +78,13 @@ describe("a session's issues", () => {
     expect(numbersWords([2, 3])).toBe("#2 and #3");
   });
 
+  it("start_text_for_issues_on_this_pc_says_how_to_read_them_once", () => {
+    const here = (number: number) => ({ ...link("issue", number), url: "" });
+    const how = "It is kept only in Feresa: read it with read_local_issues.";
+    expect(startText(here(3))).toBe(startText(link("issue", 3)).replace(link("issue", 3).url, how));
+    expect(startTextFor([here(4), here(3)])).toBe(["Work on issues #3 and #4:", "#3: Item 3", "#4: Item 4", how].join("\n"));
+  });
+
   it("github_item_of_reads_issue_and_pull_request_links", () => {
     expect(githubItemOf("https://github.com/KaiC5504/Feresa/pull/7")).toEqual({
       repo: "kaic5504/feresa",

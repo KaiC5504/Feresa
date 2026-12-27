@@ -32,6 +32,8 @@ const project: Project = {
   collapsed: false,
 };
 
+const notes: Project = { ...project, id: "notes", name: "Notes", github: undefined };
+
 const draft = (id: string, extra: Partial<IssueDraft> = {}): IssueDraft => ({
   id,
   project_id: "feresa",
@@ -63,7 +65,7 @@ const issue60: GithubSummary = {
 
 function show(ui: () => JSX.Element, drafts: IssueDraft[] = [draft("d1")], before?: (conn: FakeConnection) => void) {
   const conn = createFakeConnection({
-    projects: [project],
+    projects: [project, notes],
     sessions: [],
     threads: [],
     snapshots: {},
@@ -76,6 +78,7 @@ function show(ui: () => JSX.Element, drafts: IssueDraft[] = [draft("d1")], befor
       <DraftsContext.Provider
         value={{
           repoOf: (id) => (id === "feresa" ? "KaiC5504/Feresa" : undefined),
+          keepsIssues: (id) => id === "notes",
           openIssue: () => {},
           sessions: () => [],
           leftover: () => false,
@@ -190,6 +193,17 @@ describe("draft issue cards", () => {
         url: "https://github.com/KaiC5504/Feresa/issues/61",
       },
     ]);
+  });
+
+  it("a_draft_of_a_project_without_github_stays_on_this_pc", async () => {
+    const { view } = show(card(), [draft("d1", { project_id: "notes" })]);
+    await settle();
+    fireEvent.click(view.getByRole("button", { name: "Show draft" }));
+    view.getByText("Draft · stays on this PC");
+    fireEvent.click(view.getAllByRole("button", { name: "Post" })[0]!);
+    await settle();
+    view.getByText("Saved on this PC as #1");
+    expect(view.queryByRole("button", { name: "GitHub" })).toBeNull();
   });
 
   it("edit_saves_title_and_body", async () => {

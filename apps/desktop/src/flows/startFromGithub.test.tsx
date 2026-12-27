@@ -15,7 +15,7 @@ afterEach(() => {
 
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 
-const project: Project = {
+const feresa: Project = {
   id: "feresa",
   name: "Feresa",
   path: "D:\\Repos\\Apps\\Feresa",
@@ -68,7 +68,7 @@ const pull = (head: string, head_owner?: string): GithubPull => ({
   checks: [],
 });
 
-function show(from: GithubLink, pulls: Record<number, GithubPull> = {}, skills: string[] = []) {
+function show(from: GithubLink, pulls: Record<number, GithubPull> = {}, skills: string[] = [], project = feresa) {
   const commands = { feresa: skills.map((name) => ({ name, description: "" })) };
   const conn = createFakeConnection({ projects: [project], sessions: [], threads: [], snapshots: {}, github: { pulls }, commands });
   const started: Start[] = [];
@@ -109,6 +109,17 @@ describe("the start page from GitHub", () => {
     expect(localStorage.getItem("feresa.newSession.draft.feresa")).toBeNull();
   });
 
+  it("an_issue_of_a_folder_without_git_starts_in_the_folder_itself", async () => {
+    const folder = { ...feresa, is_git: false, github: undefined };
+    const { view, started, box } = show({ ...issue, url: "" }, {}, [], folder);
+    expect(box().value).toContain("It is kept only in Feresa: read it with read_local_issues.");
+    expect(view.queryByRole("button", { name: /^Worktree/ })).toBeNull();
+    fireEvent.keyDown(box(), { key: "Enter" });
+    await settle();
+    expect(started).toHaveLength(1);
+    expect(started[0]!.worktree).toBe(false);
+  });
+
   it("start_page_from_issue_opens_with_the_efficient_skill_where_there_is_one", async () => {
     const plain = "Work on issue #58: Terminal loses its scrollback after a core update\nhttps://github.com/KaiC5504/Feresa/issues/58";
     const { started, box } = show(issue, {}, ["efficient"]);
@@ -130,7 +141,7 @@ describe("the start page from GitHub", () => {
     const [saved, setSaved] = createSignal(0);
     const next = render(() => (
       <ConnectionContext.Provider value={conn}>
-        <StartPage project={project} from={issue} settingsSaved={saved()} onStart={() => {}} onLeave={() => {}} />
+        <StartPage project={feresa} from={issue} settingsSaved={saved()} onStart={() => {}} onLeave={() => {}} />
       </ConnectionContext.Provider>
     ));
     const message = () => (next.getByRole("textbox", { name: "Message" }) as HTMLTextAreaElement).value;

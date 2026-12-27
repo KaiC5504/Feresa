@@ -15,7 +15,8 @@ use std::time::Duration;
 use feresa_protocol::{
     FileDiff, GhState, GithubCounts, GithubIssue, GithubItemParams, GithubKind, GithubLink,
     GithubListParams, GithubMeta, GithubPage, GithubPull, GithubPullChecks, GithubRepo,
-    GithubStatus, GithubSummary, PRIORITIES, Project, ProjectId, RpcError, Session,
+    GithubStatus, GithubSummary, GithubSummaryParams, PRIORITIES, Project, ProjectId, RpcError,
+    Session,
 };
 use serde_json::{Value, json};
 
@@ -29,13 +30,14 @@ use self::remembered::Key;
 pub(crate) use self::writes::{CREATE_PR_MAX, pull_head};
 pub use self::writes::{comment, create_issue, create_pr, pr_preview, set_state};
 use crate::Core;
+use crate::local_issues::{self, is_local};
 use crate::router::{conflict, github_unavailable, internal, not_found, unavailable};
 use crate::store::{projects, sessions};
 
 const GH_LIMIT: Duration = Duration::from_secs(30);
 const MISSING: &str = "gh is not installed. Install it with winget install GitHub.cli.";
 const SIGNED_OUT: &str = "gh is signed out. Run gh auth login.";
-const NO_REMOTE: &str = "This project has no GitHub remote.";
+pub(crate) const NO_REMOTE: &str = "This project has no GitHub remote.";
 const NOTHING_KEPT: &str = "Feresa has kept no copy of this yet.";
 /// What `gh` exits with when it needs a login.
 const AUTH_NEEDED: i32 = 4;
@@ -110,18 +112,25 @@ fn unreadable(err: anyhow::Error) -> RpcError {
     internal(err.context("reading GitHub's answer"))
 }
 
+pub(crate) async fn project_of(core: &Core, id: &ProjectId) -> Result<Project, RpcError> {
+    let id = id.clone();
+    let project = core.store.call(move |db| projects::get(db, &id)).await;
+    project
+        .map_err(internal)?
+        .ok_or_else(|| not_found("That project is not in Feresa."))
+}
+
+/// Whether Feresa keeps the project's issues itself, as it is not on GitHub.
+async fn keeps_own(core: &Core, id: &ProjectId) -> Result<bool, RpcError> {
+    Ok(project_of(core, id).await?.github.is_none())
+}
+
 /// The project and the GitHub repository its `origin` points at.
 pub(crate) async fn repo_of(
     core: &Core,
     project_id: &ProjectId,
 ) -> Result<(Project, GithubRepo), RpcError> {
-    let id = project_id.clone();
-    let project = core
-        .store
-        .call(move |db| projects::get(db, &id))
-        .await
-        .map_err(internal)?
-        .ok_or_else(|| not_found("That project is not in Feresa."))?;
+    let project = project_of(core, project_id).await?;
     let repo = project
         .github
         .clone()
@@ -219,12 +228,19 @@ pub async fn status(core: &Core) -> Result<GithubStatus, RpcError> {
 }
 
 pub async fn counts(core: &Core, project_id: &ProjectId) -> Result<GithubCounts, RpcError> {
+    local_issues::look_for_remote(core, project_id).await?;
+    if keeps_own(core, project_id).await? {
+        return local_issues::counts(core, project_id).await;
+    }
     let (_, repo) = repo_of(core, project_id).await?;
     let data = gql(core, queries::COUNTS, repo_vars(&repo)).await?;
     parse::counts(data).map_err(unreadable)
 }
 
 pub async fn meta(core: &Core, project_id: &ProjectId) -> Result<GithubMeta, RpcError> {
+    if keeps_own(core, project_id).await? {
+        return local_issues::meta(core, project_id).await;
+    }
     let (_, repo) = repo_of(core, project_id).await?;
     let data = gql(core, queries::META, repo_vars(&repo)).await?;
     parse::meta(data).map_err(unreadable)
@@ -269,6 +285,9 @@ async fn kept<T: serde::de::DeserializeOwned + Send + 'static>(
 }
 
 pub async fn list(core: &Core, params: &GithubListParams) -> Result<GithubPage, RpcError> {
+    if keeps_own(core, &params.project_id).await? {
+        return local_issues::list(core, params).await;
+    }
     let (project, repo) = repo_of(core, &params.project_id).await?;
     let by_priority = params.priority_first == Some(true);
     let first_page = params.cursor.is_none() && params.query.trim().is_empty() && !by_priority;
@@ -329,12 +348,19 @@ pub(crate) async fn candidates(
 }
 
 fn rank(issue: &GithubSummary) -> (usize, bool) {
-    let has = |name: &str| {
-        let mut labels = issue.labels.iter();
-        labels.any(|label| label.name.eq_ignore_ascii_case(name))
-    };
-    let priority = PRIORITIES.iter().position(|priority| has(priority));
-    (priority.unwrap_or(PRIORITIES.len()), !has("bug"))
+    (priority(issue), !has_label(issue, "bug"))
+}
+
+/// Its place by priority, the soonest first and those without one last.
+pub(crate) fn priority(issue: &GithubSummary) -> usize {
+    let mut order = PRIORITIES.iter();
+    let place = order.position(|priority| has_label(issue, priority));
+    place.unwrap_or(PRIORITIES.len())
+}
+
+fn has_label(issue: &GithubSummary, name: &str) -> bool {
+    let mut labels = issue.labels.iter();
+    labels.any(|label| label.name.eq_ignore_ascii_case(name))
 }
 
 /// The titles of the project's newest open issues, as last read, without asking GitHub.
@@ -351,6 +377,9 @@ pub(crate) async fn known_titles(core: &Core, project_id: &ProjectId) -> Vec<(u3
 
 pub async fn issue(core: &Core, params: &GithubItemParams) -> Result<GithubIssue, RpcError> {
     let (project_id, number) = (&params.project_id, params.number);
+    if keeps_own(core, project_id).await? {
+        return local_issues::issue(core, params).await;
+    }
     let (_, repo) = repo_of(core, project_id).await?;
     let key = || Key::Item {
         project: project_id,
@@ -510,6 +539,14 @@ pub async fn summary(
     kind: GithubKind,
     number: u32,
 ) -> Result<GithubSummary, RpcError> {
+    if kind == GithubKind::Issue && keeps_own(core, project_id).await? {
+        let params = GithubSummaryParams {
+            project_id: project_id.clone(),
+            kind,
+            number,
+        };
+        return local_issues::summary(core, &params).await;
+    }
     let (_, repo) = repo_of(core, project_id).await?;
     let data = gql(core, queries::SUMMARY, item_vars(&repo, number)).await?;
     let mut summary = parse::summary(data)
@@ -522,7 +559,7 @@ pub async fn summary(
 }
 
 /// Marks each item with the project's most recently updated session linked to it.
-async fn mark_sessions(
+pub(crate) async fn mark_sessions(
     core: &Core,
     project_id: &ProjectId,
     items: &mut [GithubSummary],
@@ -536,15 +573,19 @@ async fn mark_sessions(
     for item in items {
         item.session_id = sessions
             .iter()
-            .find(|session| linked(session, item.kind, item.number))
+            .find(|session| linked(session, item))
             .map(|session| session.id.clone());
     }
     Ok(())
 }
 
-fn linked(session: &Session, kind: GithubKind, number: u32) -> bool {
-    let is_it = |link: &GithubLink| link.kind == kind && link.number == number;
-    match kind {
+fn linked(session: &Session, item: &GithubSummary) -> bool {
+    let is_it = |link: &GithubLink| {
+        let same = link.kind == item.kind && link.number == item.number;
+        let kept_here = item.kind == GithubKind::Issue && item.url.is_empty();
+        same && is_local(link) == kept_here && (!kept_here || link.title == item.title)
+    };
+    match item.kind {
         GithubKind::Issue => session.issue.iter().chain(&session.more_issues).any(is_it),
         GithubKind::Pull => session.pull.iter().any(is_it),
     }

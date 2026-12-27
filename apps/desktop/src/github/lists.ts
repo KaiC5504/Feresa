@@ -395,6 +395,11 @@ export function createLists(conn: Connection, fetchAhead: (projectId: string, ki
       moved.set(itemKey(projectId, summary.kind, summary.number), Date.now());
       merge(projectId, summary.kind, [summary]);
     },
+    /** Forgets an item that is gone from the project. */
+    remove: (projectId: string, kind: GithubKind, number: number) => merge(projectId, kind, [], (s) => s.number === number),
+    /** Every open item known, whatever the filter shows, newest first. */
+    everyOpen: (projectId: string, kind: GithubKind) => [...known(projectId, kind).values()].filter((s) => !isClosed(s)).sort(newestFirst),
+    readOpen: (projectId: string, kind: GithubKind) => void read(projectId, kind, false),
     /** Changes an item in its project's lists; another project's #12 is another item. */
     change(projectId: string, kind: GithubKind, number: number, change: (summary: GithubSummary) => GithubSummary) {
       const old = known(projectId, kind).get(number);

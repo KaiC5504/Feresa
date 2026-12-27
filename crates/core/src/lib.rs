@@ -23,6 +23,7 @@ pub mod issue_writer;
 mod leftovers;
 pub mod live;
 pub mod load;
+mod local_issues;
 pub mod made;
 pub mod mcp;
 #[doc(hidden)]

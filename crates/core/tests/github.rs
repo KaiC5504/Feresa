@@ -1983,7 +1983,7 @@ async fn a_slow_gh_times_out() {
 }
 
 #[tokio::test]
-async fn project_without_remote_is_unavailable() {
+async fn project_without_remote_has_no_pull_requests() {
     let mut core = TestCore::start(FakeGh::new()).await;
     let folder = core.folder("local");
     git(&folder, &["-c", "init.defaultBranch=main", "init", "-q"]).await;
@@ -1991,21 +1991,13 @@ async fn project_without_remote_is_unavailable() {
     assert_eq!(project.github, None);
 
     let err = assert_code(
-        core.list(&project, GithubKind::Issue, false, "").await,
+        core.list(&project, GithubKind::Pull, false, "").await,
         ErrorCode::GithubUnavailable,
     );
     assert_eq!(err.message, "This project has no GitHub remote.");
     assert_code(
         core.client
-            .call::<GithubCountsGet>(GithubProjectParams {
-                project_id: project.id.clone(),
-            })
-            .await,
-        ErrorCode::GithubUnavailable,
-    );
-    assert_code(
-        core.client
-            .call::<GithubIssueGet>(GithubItemParams {
+            .call::<GithubPullGet>(GithubItemParams {
                 project_id: project.id.clone(),
                 number: 1,
                 cached: None,

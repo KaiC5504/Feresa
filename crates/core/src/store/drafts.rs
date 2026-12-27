@@ -202,6 +202,38 @@ pub fn mark_posted(
     })
 }
 
+/// The project's posted drafts.
+pub(crate) fn posted_in(
+    db: &Connection,
+    project_id: &ProjectId,
+) -> anyhow::Result<Vec<IssueDraft>> {
+    let mut statement = db.prepare_cached(
+        "SELECT json FROM drafts
+         WHERE project_id = ?1 AND json_extract(json, '$.state') = 'posted'",
+    )?;
+    let rows = statement
+        .query_map([&project_id.0], |row| row.get::<_, String>(0))?
+        .collect::<Result<Vec<_>, _>>()?;
+    rows.iter()
+        .map(|json| Ok(serde_json::from_str(json)?))
+        .collect()
+}
+
+/// Leads a posted draft to where its issue is now.
+pub(crate) fn posted_as(
+    db: &Connection,
+    mut draft: IssueDraft,
+    issue: GithubLink,
+) -> anyhow::Result<IssueDraft> {
+    draft.posted = Some(issue);
+    draft.updated_ms = now_ms();
+    db.execute(
+        "UPDATE drafts SET json = ?2, updated_ms = ?3 WHERE id = ?1",
+        params![draft.id, serde_json::to_string(&draft)?, draft.updated_ms],
+    )?;
+    Ok(draft)
+}
+
 fn change(
     db: &Connection,
     id: &str,

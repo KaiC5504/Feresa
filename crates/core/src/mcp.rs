@@ -1,13 +1,13 @@
 //! Feresa's MCP server, which each Claude chat starts as `feresa-core mcp --data-dir <dir>
 //! --thread <id>`: MCP's stdio transport (one JSON-RPC 2.0 message per line) spoken by hand, with
-//! three tools for draft issues, one that proposes issues to work on together, one that proposes a
-//! skill on a PC with a skill lock, one that reads a paired iPhone's log, one that finishes the
-//! session, one that sets the steps of its work, one that opens a file
-//! for the owner, two for the programs the session started, one that
-//! moves it to another device, six for the window's web pages, three for its iOS simulator, three for another
-//! device's screen, three for the Windows apps in its tabs and one that reads a longer guide.
-//! It runs as long as the agent does, across updates of the core (`calls`). Stdout carries nothing
-//! but JSON-RPC.
+//! three tools for draft issues, two for the issues Feresa keeps itself, one that proposes issues
+//! to work on together, one that proposes a skill on a PC with a skill lock, one that reads a
+//! paired iPhone's log, one that finishes the session, one that sets the steps of its work, one
+//! that opens a file for the owner, two for the programs the session started, one that moves it to
+//! another device, six for the window's web pages, three for its iOS simulator, three for another
+//! device's screen, three for the Windows apps in its tabs and one that reads a longer guide. It
+//! runs as long as the agent does, across updates of the core (`calls`). Stdout carries nothing but
+//! JSON-RPC.
 
 pub(crate) mod calls;
 mod phone_log;
@@ -23,12 +23,12 @@ use feresa_protocol::{
     AgentCall, AppUse, AppUseParams, BrowserUse, BrowserUseParams, Device, DeviceList, DraftCreate,
     DraftCreateParams, DraftGet, DraftIdParams, DraftPost, DraftState, DraftUpdate,
     DraftUpdateParams, Empty, FileAsk, FileAskParams, FolderAsk, FoldersParams, IssueDraft,
-    MAYBE_DONE, MCP_SERVER, MoveCheck, MoveRunning, PageAnswer, PhoneLogRead, PhoneStatusGet,
-    ProgramId, ProgramStop, ProgramStopParams, ProgramsList, ProgramsListParams, RunningKind,
-    RunningThing, ScreenUse, ScreenUseParams, SessionFinish, SessionFinishParams, SessionMove,
-    SessionMoveCheck, SessionMoveCheckParams, SessionMoveParams, SimulatorUse, SimulatorUseParams,
-    SkillPropose, SkillProposeParams, ThreadGet, ThreadGetParams, ThreadId, draft_result_text,
-    skill_result_text,
+    LocalIssueUpdate, LocalIssueUpdateParams, LocalIssuesRead, LocalIssuesReadParams, MAYBE_DONE,
+    MCP_SERVER, MoveCheck, MoveRunning, PageAnswer, PhoneLogRead, PhoneStatusGet, ProgramId,
+    ProgramStop, ProgramStopParams, ProgramsList, ProgramsListParams, RunningKind, RunningThing,
+    ScreenUse, ScreenUseParams, SessionFinish, SessionFinishParams, SessionMove, SessionMoveCheck,
+    SessionMoveCheckParams, SessionMoveParams, SimulatorUse, SimulatorUseParams, SkillPropose,
+    SkillProposeParams, ThreadGet, ThreadGetParams, ThreadId, draft_result_text, skill_result_text,
 };
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -171,6 +171,8 @@ impl Server {
             "draft_issue" => self.draft(arguments),
             "update_draft_issue" => self.update(arguments),
             "post_issue" => self.post(arguments),
+            "read_local_issues" => self.read_issues(arguments),
+            "update_local_issue" => self.update_issue(arguments),
             "propose_issue_batch" => propose_batch(arguments),
             "propose_skill" => self.propose_skill(arguments),
             "finish_session" => self.finish(arguments),
@@ -280,9 +282,34 @@ impl Server {
             draft_id: args.draft,
         })?;
         Ok(match &draft.posted {
+            Some(issue) if issue.url.is_empty() => format!(
+                "Posted {} as #{}. It is kept only in Feresa on this PC, not on GitHub.",
+                draft.id, issue.number
+            ),
             Some(issue) => format!("Posted {} as #{}: {}", draft.id, issue.number, issue.url),
             None => format!("Posted {}.", draft.id),
         })
+    }
+
+    fn read_issues(&self, arguments: Value) -> Result<String, String> {
+        let args: ReadIssuesArgs = parse("read_local_issues", arguments)?;
+        let read = self.call::<LocalIssuesRead>(LocalIssuesReadParams {
+            thread_id: self.thread_id.clone(),
+            issue: args.issue,
+            closed: args.closed,
+        })?;
+        Ok(read.text)
+    }
+
+    fn update_issue(&self, arguments: Value) -> Result<String, String> {
+        let args: UpdateIssueArgs = parse("update_local_issue", arguments)?;
+        let done = self.call::<LocalIssueUpdate>(LocalIssueUpdateParams {
+            thread_id: self.thread_id.clone(),
+            issue: args.issue,
+            comment: args.comment,
+            open: args.state.map(|state| matches!(state, IssueState::Open)),
+        })?;
+        Ok(done.text)
     }
 
     /// The words go to the card from the call itself, so the core is not sent them.
@@ -530,6 +557,27 @@ struct PostArgs {
 }
 
 #[derive(Deserialize)]
+struct ReadIssuesArgs {
+    issue: Option<u32>,
+    #[serde(default)]
+    closed: bool,
+}
+
+#[derive(Deserialize)]
+struct UpdateIssueArgs {
+    issue: u32,
+    comment: Option<String>,
+    state: Option<IssueState>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum IssueState {
+    Open,
+    Closed,
+}
+
+#[derive(Deserialize)]
 struct BatchArgs {
     issues: Vec<u64>,
     reason: String,
@@ -746,7 +794,7 @@ fn initialized(params: &Value, has_phone: bool) -> Value {
 fn tools(has_phone: bool) -> Value {
     let strings = |description: &str| json!({"type": "array", "items": {"type": "string"}, "description": description});
     let labels = strings(
-        "Always the issue's type (bug, enhancement, documentation or question) and one priority: \"priority: high\" (before other work), \"priority: medium\" (soon) or \"priority: low\" (can wait). Any others must exist in the repository.",
+        "Always the issue's type (bug, enhancement, documentation or question) and one priority: \"priority: high\" (before other work), \"priority: medium\" (soon) or \"priority: low\" (can wait). On GitHub any others must exist in the repository.",
     );
     let assignees = strings("GitHub logins.");
     let draft = json!({
@@ -769,7 +817,7 @@ fn tools(has_phone: bool) -> Value {
     let mut tools = json!([
         {
             "name": "draft_issue",
-            "description": "Draft a GitHub issue for this chat's project, instead of creating it with gh. It shows in the chat as a card the owner can edit, post or discard. Nothing reaches GitHub.",
+            "description": "Draft an issue for this chat's project, instead of creating it with gh. It shows in the chat as a card the owner can edit, post or discard. Nothing reaches GitHub.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -800,11 +848,37 @@ fn tools(has_phone: bool) -> Value {
         },
         {
             "name": "post_issue",
-            "description": "Post a draft to GitHub as an issue, as it is now, with the owner's edits. Only when the owner asks.",
+            "description": "Post a draft as an issue, as it is now, with the owner's edits: to GitHub, or into Feresa itself for a project without a GitHub remote. Only when the owner asks.",
             "inputSchema": {
                 "type": "object",
                 "properties": {"draft": draft},
                 "required": ["draft"],
+                "additionalProperties": false,
+            },
+        },
+        {
+            "name": "read_local_issues",
+            "description": "Read the issues Feresa keeps itself, for a project without a GitHub remote: the list, or one in full with its comments. Issues on GitHub are read with gh.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "issue": {"type": "integer", "minimum": 1, "description": "The number of one to read in full."},
+                    "closed": {"type": "boolean", "description": "List the closed ones instead of the open ones."},
+                },
+                "additionalProperties": false,
+            },
+        },
+        {
+            "name": "update_local_issue",
+            "description": "Comment on an issue Feresa keeps itself, close it or open it again. Close the one you worked on once its work is finished and merged into the main branch.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "issue": {"type": "integer", "minimum": 1},
+                    "comment": {"type": "string", "description": "Markdown."},
+                    "state": {"type": "string", "enum": ["open", "closed"]},
+                },
+                "required": ["issue"],
                 "additionalProperties": false,
             },
         },
@@ -844,7 +918,7 @@ fn tools(has_phone: bool) -> Value {
                             "required": ["done"],
                         },
                         "minItems": 1,
-                        "description": "What the owner reads on the card: one entry for each GitHub issue finished, and one without issue for other work.",
+                        "description": "What the owner reads on the card: one entry for each issue finished, and one without issue for other work.",
                     },
                     "how_to_test": {"type": "array", "items": {"type": "string"}, "minItems": 1, "description": "The steps for the owner to try it, and what they should see. When nothing changed that they could try, one line saying so."},
                     "scratch_repositories": {"type": "string", "description": "Only when Feresa's answer asks for it, once you have checked that the repositories it tells of are leftovers of your own commands: the code it gave. It deletes them."},

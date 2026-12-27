@@ -18,11 +18,12 @@ use feresa_protocol::{
     ItemId, LineKind, MOVE_TOOL, McpServer, ModelEfforts, NoticeKind, OPEN_FILE_TOOL,
     PAGE_ACT_TOOL, PAGE_LOG_TOOL, PAGE_LOOK_TOOL, PAGE_OPEN_TOOL, PAGE_READ_TOOL, PAGE_RUN_TOOL,
     PHONE_LOG_TOOL, POST_TOOL, PROGRAMS_TOOL, PROGRESS_TOOL, Question, QuestionOption,
-    QuestionPrompt, RateLimit, RemoteControl, SCREEN_ACT_TOOL, SCREEN_LOOK_TOOL, SCREEN_OPEN_TOOL,
-    SIMULATOR_ACT_TOOL, SIMULATOR_LOOK_TOOL, SIMULATOR_OPEN_TOOL, SKILL_TOOL, STOP_PROGRAM_TOOL,
-    SlashCommand, StepStatus, TaskKind, ThreadEvent, ThreadMeta, ThreadStatus, TodoEntry,
-    TodoStatus, ToolKind, ToolResult, ToolStep, TurnId, TurnOutcome, UPDATE_TOOL, Usage,
-    asked_folders_in, draft_id_in, finish_facts_in, finish_still_here_in, skill_id_in,
+    QuestionPrompt, READ_LOCAL_ISSUES_TOOL, RateLimit, RemoteControl, SCREEN_ACT_TOOL,
+    SCREEN_LOOK_TOOL, SCREEN_OPEN_TOOL, SIMULATOR_ACT_TOOL, SIMULATOR_LOOK_TOOL,
+    SIMULATOR_OPEN_TOOL, SKILL_TOOL, STOP_PROGRAM_TOOL, SlashCommand, StepStatus, TaskKind,
+    ThreadEvent, ThreadMeta, ThreadStatus, TodoEntry, TodoStatus, ToolKind, ToolResult, ToolStep,
+    TurnId, TurnOutcome, UPDATE_LOCAL_ISSUE_TOOL, UPDATE_TOOL, Usage, asked_folders_in,
+    draft_id_in, finish_facts_in, finish_still_here_in, skill_id_in,
 };
 use serde_json::{Map, Value};
 
@@ -2357,6 +2358,16 @@ fn describe(name: &str, input: &Value) -> (ToolKind, String, Option<String>) {
         "ToolSearch" => (ToolKind::Other, "Load tools".into(), field("query")),
         UPDATE_TOOL => (ToolKind::Mcp, "Changed a draft".into(), None),
         POST_TOOL => (ToolKind::Mcp, "Posted issue".into(), None),
+        READ_LOCAL_ISSUES_TOOL | UPDATE_LOCAL_ISSUE_TOOL => {
+            let step = if name == READ_LOCAL_ISSUES_TOOL {
+                "Read the issues"
+            } else {
+                "Updated an issue"
+            };
+            let issue = input.get("issue").and_then(Value::as_u64);
+            let issue = issue.map(|number| format!("#{number}"));
+            (ToolKind::Mcp, step.into(), issue)
+        }
         MOVE_TOOL => (ToolKind::Mcp, "Move this session".into(), field("device")),
         GUIDE_TOOL => (ToolKind::Mcp, "Read Feresa's guide".into(), field("topic")),
         OPEN_FILE_TOOL => (ToolKind::Mcp, "Opened a file for you".into(), field("path")),

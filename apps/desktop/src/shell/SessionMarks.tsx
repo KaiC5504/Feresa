@@ -3,7 +3,7 @@ import { Counts } from "../chat/DiffView";
 import { type Connection, useConnection } from "../client/connection";
 import { checkWords, IssueMark, PullMark, stateWord } from "../drafts/icons";
 import type { MenuEntry, Point } from "../flows/Menu";
-import { issuesOf } from "../github/links";
+import { isLocal, issuesOf } from "../github/links";
 import { createChangesStore } from "../panel/changesStore";
 import { STALE_MS, summariesFor } from "../panel/summaries";
 import type { GithubLink } from "../protocol/GithubLink";
@@ -33,15 +33,16 @@ export function SessionMarks(props: {
   onMenu(at: Point, entries: MenuEntry[]): void;
 }) {
   const turns = createTurns(props.session.id, () => props.session);
-  // Keyed on the numbers, as every session update brings fresh link objects.
-  const numbers = createMemo(
-    () => issuesOf(props.session).map((link) => link.number),
+  // Keyed on what each names, as every session update brings fresh link objects.
+  const nameOf = (link: GithubLink) => `${isLocal(link) ? "local-" : ""}${link.number}`;
+  const names = createMemo(
+    () => issuesOf(props.session).map(nameOf),
     [],
     { equals: (a, b) => a.length === b.length && a.every((n, i) => n === b[i]) },
   );
   const issues = createMemo(
-    mapArray(numbers, (number) =>
-      createLinkSummary(() => issuesOf(props.session).find((link) => link.number === number), props.session.project_id, turns),
+    mapArray(names, (name) =>
+      createLinkSummary(() => issuesOf(props.session).find((link) => nameOf(link) === name), props.session.project_id, turns),
     ),
   );
   return (
@@ -209,7 +210,7 @@ function createLinkSummary(current: () => GithubLink | undefined, projectId: str
   const link = createMemo<GithubLink>((last) => current() ?? last, current()!);
   const conn = useConnection();
   const summaries = summariesFor(conn);
-  const kept = summaries.get(projectId, link().kind, link().number);
+  const kept = summaries.get(projectId, link().kind, link().number, isLocal(link()));
   const [summary, setSummary] = createSignal<GithubSummary | undefined>(kept?.summary);
   const [problem, setProblem] = createSignal<string>();
   let asked = 0;
@@ -222,7 +223,8 @@ function createLinkSummary(current: () => GithubLink | undefined, projectId: str
   onCleanup(() => (live = false));
   const ask = () => {
     const mine = ++asked;
-    conn.request("github.summary", { project_id: projectId, kind: link().kind, number: link().number }).then(
+    const method = isLocal(link()) ? "local_issues.summary" : "github.summary";
+    conn.request(method, { project_id: projectId, kind: link().kind, number: link().number }).then(
       (found) => {
         if (mine !== asked) return;
         summaries.put(projectId, found);

@@ -128,6 +128,16 @@ describe("the session's marks in the tab row", () => {
     expect(onOpen).toHaveBeenCalledWith(issueLink);
   });
 
+  it("an_issue_on_this_pc_is_not_the_one_on_github_with_its_number", async () => {
+    keep(0, summary(issueLink));
+    const conn = connect();
+    const view = show(conn, () => session({ issue: { ...issueLink, title: "Kept here", url: "" } }));
+    view.getByRole("button", { name: "Issue #58: Kept here" });
+    await settle();
+    expect(called(conn, "local_issues.summary").map((c) => c.params)).toEqual([{ project_id: "feresa", kind: "issue", number: 58 }]);
+    expect(called(conn, "github.summary")).toEqual([]);
+  });
+
   it("several_issues_are_one_mark_with_a_list", async () => {
     const more = (number: number): GithubLink => ({
       kind: "issue",
