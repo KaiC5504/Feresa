@@ -13,6 +13,7 @@ use ignore::WalkBuilder;
 use sha2::{Digest, Sha256};
 
 use self::text::Decoded;
+use crate::paths::{loses_an_end, plain};
 use crate::router::{bad_request, conflict, internal, not_found, unavailable};
 
 /// The most rows of one folder; a folder this full is nobody's to read through.
@@ -50,11 +51,7 @@ fn place(root: &Path, path: &str) -> Result<(String, PathBuf), RpcError> {
     if on_server || !plain {
         return Err(outside());
     }
-    let full = if absolute {
-        given.to_owned()
-    } else {
-        dunce::simplified(&root).join(given)
-    };
+    let full = to_the_letter(&root, given);
     let (mut there, mut missing) = (full.as_path(), Vec::new());
     let there = loop {
         match fs::canonicalize(there) {
@@ -81,6 +78,32 @@ fn place(root: &Path, path: &str) -> Result<(String, PathBuf), RpcError> {
     Ok((name, dunce::simplified(&full).to_owned()))
 }
 
+/// `given` from `root`, which starts with `\\?\`, as every path here then does: without it Windows
+/// drops a dot or a space at the end of a name, and `it./a.txt` is the file of `it`.
+#[cfg(windows)]
+fn to_the_letter(root: &Path, given: &Path) -> PathBuf {
+    let mut full = root.to_owned();
+    for part in given.components() {
+        match part {
+            Component::Prefix(drive) => {
+                full = PathBuf::from(format!(r"\\?\{}", drive.as_os_str().display()));
+            }
+            // Windows looks for a `..` itself in such a path.
+            Component::ParentDir => {
+                full.pop();
+            }
+            Component::CurDir => {}
+            Component::RootDir | Component::Normal(_) => full.push(part),
+        }
+    }
+    full
+}
+
+#[cfg(not(windows))]
+fn to_the_letter(root: &Path, given: &Path) -> PathBuf {
+    root.join(given)
+}
+
 fn unreadable(err: io::Error) -> RpcError {
     match err.kind() {
         io::ErrorKind::NotFound => not_found(GONE),
@@ -93,6 +116,8 @@ fn unreadable(err: io::Error) -> RpcError {
 
 pub(crate) fn folder(root: &Path, folder: &str) -> Result<FolderListing, RpcError> {
     let (_, dir) = place(root, folder)?;
+    // What is listed has its path from this one, and is looked up by it.
+    let dir = fs::canonicalize(dir).map_err(unreadable)?;
     let kept: Vec<_> = WalkBuilder::new(&dir)
         .max_depth(Some(1))
         .hidden(false)
@@ -121,40 +146,40 @@ pub(crate) fn folder(root: &Path, folder: &str) -> Result<FolderListing, RpcErro
     })
 }
 
+/// Whether a link to `path` leads to something in `root`.
+pub(crate) fn exists(root: &Path, path: &str) -> bool {
+    let inside = Path::new(path)
+        .components()
+        .all(|part| matches!(part, Component::Normal(_) | Component::CurDir));
+    let Ok(root) = fs::canonicalize(root) else {
+        return false;
+    };
+    inside
+        && as_linked(path)
+            .iter()
+            .any(|path| to_the_letter(&root, Path::new(path)).exists())
+}
+
+/// `path` itself, then without the dot of its sentence, which a link in a chat can have at the end.
+fn as_linked(path: &str) -> [&str; 2] {
+    [path, path.trim_end_matches(['.', ' '])]
+}
+
 /// The path of a file that is there, from the session's folder.
 pub(crate) fn named(root: &Path, path: &str) -> Result<String, RpcError> {
-    let (name, full) = place(root, path)?;
-    if !full.is_file() {
-        return Err(not_found("There is no such file in this session's folder."));
+    for path in as_linked(path) {
+        let (name, full) = place(root, path)?;
+        if full.is_file() {
+            return Ok(name);
+        }
     }
-    Ok(name)
-}
-
-/// Without the `\\?\` that a long path or one on a server still has: PowerShell finds nothing
-/// beside a script it runs from such a path, and `cmd` not even the script.
-fn plain(path: PathBuf) -> PathBuf {
-    let Some(rest) = path.to_str().and_then(|text| text.strip_prefix(r"\\?\")) else {
-        return path;
-    };
-    match rest.strip_prefix(r"UNC\") {
-        Some(on_server) => format!(r"\\{on_server}").into(),
-        None => rest.into(),
-    }
-}
-
-/// Whether Windows takes `path` for another one: it drops these ends unless the path starts with
-/// `\\?\`.
-fn loses_an_end(path: &Path) -> bool {
-    path.components().any(|part| match part {
-        Component::Normal(name) => name.to_string_lossy().ends_with(['.', ' ']),
-        _ => false,
-    })
+    Err(not_found("There is no such file in this session's folder."))
 }
 
 /// Where a file is that can be run.
 pub(crate) fn program(root: &Path, path: &str) -> Result<PathBuf, RpcError> {
     let (_, full) = place(root, path)?;
-    if loses_an_end(Path::new(path)) || loses_an_end(&full) {
+    if loses_an_end(&full) {
         return Err(bad_request(
             "Windows starts nothing from a folder whose name ends in a dot or a space.",
         ));
@@ -272,17 +297,6 @@ fn unwritable(err: io::Error) -> RpcError {
 mod tests {
     use super::*;
 
-    #[test]
-    fn a_path_to_run_has_no_prefix() {
-        for (from, to) in [
-            (r"\\?\UNC\nas\work\it.cmd", r"\\nas\work\it.cmd"),
-            (r"\\?\C:\work\it.cmd", r"C:\work\it.cmd"),
-            (r"C:\work\it.cmd", r"C:\work\it.cmd"),
-        ] {
-            assert_eq!(plain(from.into()), Path::new(to));
-        }
-    }
-
     #[cfg(windows)]
     #[test]
     fn a_folder_with_a_dot_at_its_end_runs_nothing_of_the_one_without() {
@@ -299,5 +313,74 @@ mod tests {
         assert!(program(&root.join("it."), "it.cmd").is_err());
         // Not every program deletes such a folder by its short name.
         fs::remove_dir_all(root.join("it.")).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_file_in_a_folder_with_a_dot_at_its_end_is_the_one_opened() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(dir.path()).unwrap();
+        for name in ["it", "it."] {
+            fs::create_dir(root.join(name)).unwrap();
+            fs::write(root.join(name).join("a.txt"), name).unwrap();
+        }
+        fs::write(root.join("it").join("other.txt"), "").unwrap();
+        let shown = dunce::simplified(&root);
+        let text = |path: &str| match read(shown, path, None).unwrap().content {
+            FileContent::Text { text } => text,
+            _ => panic!("{path} is not text"),
+        };
+        let absolute = format!(r"{}\x\..\it.\a.txt", shown.display());
+        for path in ["it./a.txt", r"it.\a.txt", "./it./a.txt", &absolute] {
+            assert_eq!(text(path), "it.", "{path}");
+            assert_eq!(named(shown, path).unwrap(), "it./a.txt", "{path}");
+        }
+        assert_eq!(text("it/a.txt"), "it");
+        assert_eq!(folder(shown, "it.").unwrap().entries.len(), 1);
+        assert!(read(shown, "it./other.txt", None).is_err());
+
+        let known = read(shown, "it./a.txt", None).unwrap().version;
+        write(shown, "it./a.txt", "new", Some(&known)).unwrap();
+        write(shown, "it./made.txt", "made", None).unwrap();
+        assert_eq!(text("it./a.txt"), "new");
+        assert_eq!(text("it/a.txt"), "it");
+        assert!(!root.join("it").join("made.txt").exists());
+        // Not every program deletes such a folder by its short name.
+        fs::remove_dir_all(root.join("it.")).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_name_with_a_dot_at_its_end_is_not_taken_for_the_one_without() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(dir.path()).unwrap();
+        let shown = dunce::simplified(&root);
+        fs::create_dir(root.join("alone.")).unwrap();
+        fs::write(root.join("alone.").join("a.txt"), "").unwrap();
+        fs::create_dir(root.join("both")).unwrap();
+        fs::write(root.join("both."), "").unwrap();
+        let listed: Vec<_> = folder(shown, "")
+            .unwrap()
+            .entries
+            .into_iter()
+            .map(|entry| (entry.name, entry.folder))
+            .collect();
+        let there = [("alone.", true), ("both", true), ("both.", false)];
+        assert_eq!(listed, there.map(|(name, folder)| (name.into(), folder)));
+        assert!(exists(shown, "alone./a.txt"));
+        // Not every program deletes these by their short names.
+        fs::remove_dir_all(root.join("alone.")).unwrap();
+        fs::remove_file(root.join("both.")).unwrap();
+    }
+
+    #[test]
+    fn a_link_with_the_dot_of_its_sentence_finds_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("a.ts"), "").unwrap();
+        assert_eq!(named(dir.path(), "a.ts.").unwrap(), "a.ts");
+        assert!(named(dir.path(), "b.ts.").is_err());
+        assert!(exists(dir.path(), "a.ts."));
+        assert!(!exists(dir.path(), "b.ts."));
+        assert!(!exists(dir.path(), "../a.ts"));
     }
 }
