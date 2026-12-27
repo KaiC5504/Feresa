@@ -5,7 +5,8 @@ use std::process::{Child, ChildStdin, Command, Stdio};
 use feresa_testing::{pause_blocking, until_blocking};
 use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, GW_HWNDNEXT, GetWindow, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
+    CreateWindowExW, GW_HWNDNEXT, GetWindow, PostMessageW, WM_CLOSE, WS_OVERLAPPEDWINDOW,
+    WS_VISIBLE,
 };
 
 use super::*;
@@ -313,6 +314,11 @@ fn a_chats_command_windows_go_to_the_taskbar_with_either_terminal() {
     let mut shell = Shell::start();
     let chat = Follower::of(shell.child.id(), "", &[], None).unwrap();
     let end = |family: &Family| {
+        // Terminal keeps the window of a program that failed, as an ended one has.
+        for window in opened() {
+            // SAFETY: the window may be gone, which is an error that changes nothing.
+            unsafe { PostMessageW(window, WM_CLOSE, 0, 0) };
+        }
         for it in family.ids().unwrap().into_iter().filter_map(Process::open) {
             if it.key() != family.agent() {
                 let _ = it.terminate();
