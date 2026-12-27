@@ -383,21 +383,37 @@ pub(crate) fn shell_program() -> String {
 /// The folder is said again because the owner's profile, which runs before this, may leave it, and
 /// the shell may have started above it.
 fn run_line(file: &Path, folder: &Path) -> String {
-    let quoted = |path: &Path| {
-        let mut text = String::from("'");
-        for c in path.to_string_lossy().chars() {
+    let quoted = |text: &str| {
+        let mut out = String::from("'");
+        for c in text.chars() {
             // PowerShell takes the curly ones for a plain quote.
             if matches!(c, '\'' | '\u{2018}'..='\u{201b}') {
-                text.push(c);
+                out.push(c);
             }
-            text.push(c);
+            out.push(c);
         }
-        text + "'"
+        out + "'"
     };
+    let to_folder = format!(
+        "Set-Location -LiteralPath {}",
+        quoted(&folder.to_string_lossy())
+    );
+    let batch = file
+        .extension()
+        .is_some_and(|kind| kind.eq_ignore_ascii_case("cmd") || kind.eq_ignore_ascii_case("bat"));
+    if !batch || !folder.to_string_lossy().starts_with(r"\\") {
+        return format!("{to_folder}; & {}", quoted(&file.to_string_lossy()));
+    }
+    // `cmd` works in no folder on a server, but in the one of Windows instead. `pushd` gives the
+    // folder a drive letter; the second `cmd` lets a script that ends its own still get to `popd`.
+    let name = file.file_name().unwrap_or_default().to_string_lossy();
+    let line = format!(
+        r#"pushd "{}" && (cmd /c ^"".\{name}"^" & popd)"#,
+        folder.display()
+    );
     format!(
-        "Set-Location -LiteralPath {}; & {}",
-        quoted(folder),
-        quoted(file)
+        "Set-Location -LiteralPath $env:SystemRoot; try {{ & cmd.exe /c {} }} finally {{ {to_folder} }}",
+        quoted(&line)
     )
 }
 

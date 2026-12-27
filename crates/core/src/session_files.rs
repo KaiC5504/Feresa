@@ -142,9 +142,23 @@ fn plain(path: PathBuf) -> PathBuf {
     }
 }
 
+/// Whether Windows takes `path` for another one: it drops these ends unless the path starts with
+/// `\\?\`.
+fn loses_an_end(path: &Path) -> bool {
+    path.components().any(|part| match part {
+        Component::Normal(name) => name.to_string_lossy().ends_with(['.', ' ']),
+        _ => false,
+    })
+}
+
 /// Where a file is that can be run.
 pub(crate) fn program(root: &Path, path: &str) -> Result<PathBuf, RpcError> {
     let (_, full) = place(root, path)?;
+    if loses_an_end(Path::new(path)) || loses_an_end(&full) {
+        return Err(bad_request(
+            "Windows starts nothing from a folder whose name ends in a dot or a space.",
+        ));
+    }
     if !full.is_file() {
         return Err(not_found(GONE));
     }
@@ -267,5 +281,23 @@ mod tests {
         ] {
             assert_eq!(plain(from.into()), Path::new(to));
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_folder_with_a_dot_at_its_end_runs_nothing_of_the_one_without() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(dir.path()).unwrap();
+        for name in ["it", "it."] {
+            fs::create_dir(root.join(name)).unwrap();
+            fs::write(root.join(name).join("it.cmd"), "").unwrap();
+        }
+        let shown = dunce::simplified(&root);
+        assert!(program(shown, "it/it.cmd").is_ok());
+        let refused = program(shown, "it./it.cmd").unwrap_err();
+        assert!(refused.message.contains("a dot"), "{}", refused.message);
+        assert!(program(&root.join("it."), "it.cmd").is_err());
+        // Not every program deletes such a folder by its short name.
+        fs::remove_dir_all(root.join("it.")).unwrap();
     }
 }
