@@ -696,6 +696,12 @@ async fn listen(core: Arc<Core>, mut events: mpsc::Receiver<LinkEvent>) {
                 })
                 .await;
             }
+            LinkEvent::Refused(id) => {
+                let refused = core.clone();
+                core.devices.state().serve(async move {
+                    refused.phones.refused(&refused, &device_id(id)).await;
+                });
+            }
         }
     }
 }

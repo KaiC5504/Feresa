@@ -29,6 +29,8 @@ use crate::{LinkPath, LinkState, PhoneError};
 /// How long one try may take, up to the PC's `Welcome`.
 const DIAL: Duration = Duration::from_secs(12);
 const PAIR: Duration = Duration::from_secs(20);
+/// A code does not say what its device is called.
+const UNREACHED: PhoneError = PhoneError::OutOfReach { device: None };
 const LONGEST_WAIT: Duration = Duration::from_secs(30);
 /// A connection that did not last this long counts as a failed try.
 const LASTED: Duration = Duration::from_secs(5);
@@ -356,7 +358,7 @@ impl Driver {
         };
         let reply = timeout(PAIR, self.ask_to_pair(addr, &request))
             .await
-            .unwrap_or(Err(PhoneError::OutOfReach));
+            .unwrap_or(Err(UNREACHED));
         let result = match reply {
             Ok(PairReply::Paired { pc_name, .. }) => {
                 let pairing = Pairing {
@@ -391,10 +393,10 @@ impl Driver {
     ) -> Result<PairReply, PhoneError> {
         let bytes = encode(request).map_err(|err| failed(&err))?;
         let opened = self.door.open(self.place).await;
-        let (endpoint, _) = opened.ok_or(PhoneError::OutOfReach)?;
+        let (endpoint, _) = opened.ok_or(UNREACHED)?;
         let conn = match endpoint.connect(addr, PAIR_ALPN).await {
             Ok(conn) => conn,
-            Err(err) => return Err(closed_by(err).map_or(PhoneError::OutOfReach, refused)),
+            Err(err) => return Err(closed_by(err).map_or(UNREACHED, refused)),
         };
         let exchange = async {
             let (mut tx, mut rx) = conn.open_bi().await.ok()?;
@@ -404,7 +406,7 @@ impl Driver {
         };
         let reply = match exchange.await {
             Some(body) => decode(&body).map_err(|err| failed(&err)),
-            None => Err(conn.close_reason().map_or(PhoneError::OutOfReach, refused)),
+            None => Err(conn.close_reason().map_or(UNREACHED, refused)),
         };
         conn.close(VarInt::from_u32(0), b"");
         reply
@@ -455,7 +457,7 @@ fn refused(reason: ConnectionError) -> PhoneError {
         {
             PhoneError::CodeRefused
         }
-        _ => PhoneError::OutOfReach,
+        _ => UNREACHED,
     }
 }
 

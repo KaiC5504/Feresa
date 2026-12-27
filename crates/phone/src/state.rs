@@ -5,6 +5,7 @@ mod answers;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -117,6 +118,8 @@ pub struct State {
     pub log: Log,
     pub files: Files,
     clock: Clock,
+    /// The phone is paired with other devices too.
+    several: Arc<AtomicBool>,
 }
 
 pub struct Shared {
@@ -133,10 +136,16 @@ pub struct Shared {
 }
 
 impl Shared {
-    pub fn new(dir: PathBuf, clock: Clock, version: String, stir: watch::Sender<()>) -> Self {
+    pub fn new(
+        dir: PathBuf,
+        clock: Clock,
+        version: String,
+        stir: watch::Sender<()>,
+        several: Arc<AtomicBool>,
+    ) -> Self {
         let saved = saved::load(&dir);
         let log = Log::new(&saved.log, version, clock.clone());
-        let state = State::new(saved, log, clock.clone(), &dir);
+        let state = State::new(saved, log, clock.clone(), &dir, several);
         Self {
             state: Mutex::new(state),
             unsaved: Condvar::new(),
@@ -255,7 +264,7 @@ pub fn ms(at: SystemTime) -> i64 {
 }
 
 impl State {
-    fn new(saved: Saved, log: Log, clock: Clock, dir: &Path) -> Self {
+    fn new(saved: Saved, log: Log, clock: Clock, dir: &Path, several: Arc<AtomicBool>) -> Self {
         let now_ms = ms(clock());
         let paired = saved.pairing.is_some();
         let mut state = Self {
@@ -290,6 +299,7 @@ impl State {
             log,
             files: Files::default(),
             clock,
+            several,
         };
         // Without its PC, what a pairing left behind belongs to nobody.
         if paired {
@@ -756,9 +766,9 @@ impl State {
     ) -> Result<Option<oneshot::Receiver<Result<(), PhoneError>>>, PhoneError> {
         let chat = self.chats.get(thread_id).filter(|chat| chat.open);
         let chat = chat.ok_or(PhoneError::NotFound)?;
-        let link = self.link.as_ref().ok_or(PhoneError::OutOfReach)?;
+        let link = self.link.as_ref().ok_or_else(|| self.out_of_reach())?;
         let before = match chat.first_item() {
-            None => return Err(PhoneError::OutOfReach),
+            None => return Err(self.out_of_reach()),
             Some(0) => return Ok(None),
             Some(before) => before,
         };
@@ -887,9 +897,6 @@ impl State {
             self.note(LogLevel::Warn, "link", &text);
         }
         let failed = failed.map(|(_, error)| error);
-        let other = || PhoneError::Failed {
-            message: "The PC answered something else than was asked.".into(),
-        };
         match (what, reply) {
             (
                 What::Hello,
@@ -950,7 +957,7 @@ impl State {
                 }
             }
             (What::Chat(thread_id), _) => {
-                let error = failed.unwrap_or_else(other);
+                let error = failed.unwrap_or_else(|| self.odd());
                 if error == PhoneError::NotFound {
                     self.chat_gone(&thread_id);
                 } else if let Some(chat) = self.chats.get_mut(&thread_id).filter(|chat| chat.open) {
@@ -976,7 +983,7 @@ impl State {
                         });
                         Ok(())
                     }
-                    _ => Err(failed.unwrap_or_else(other)),
+                    _ => Err(failed.unwrap_or_else(|| self.odd())),
                 };
                 let _ = tell.send(result);
             }
@@ -990,7 +997,7 @@ impl State {
                         kept.due = due;
                     }
                 }
-                None => self.settle(&answer_id, Err(failed.unwrap_or_else(other))),
+                None => self.settle(&answer_id, Err(failed.unwrap_or_else(|| self.odd()))),
             },
             (What::Message(send_id), reply) => {
                 self.message_replied(&send_id, &reply, soon, failed);
@@ -999,6 +1006,7 @@ impl State {
                 let _ = tell.send(failed.map_or(Ok(reply), Err));
             }
             (What::Push(version), reply) => {
+                let error = failed.unwrap_or_else(|| self.odd());
                 let same = |push: &&mut Push| push.version == version;
                 if let Some(push) = self.push.as_mut().filter(same) {
                     match (reply, soon) {
@@ -1009,10 +1017,7 @@ impl State {
                             self.unsaved.push = true;
                             tell(std::mem::take(&mut push.waiters), &Ok(()));
                         }
-                        _ => {
-                            let error = failed.unwrap_or_else(other);
-                            tell(std::mem::take(&mut push.waiters), &Err(error));
-                        }
+                        _ => tell(std::mem::take(&mut push.waiters), &Err(error)),
                     }
                 }
             }
@@ -1036,6 +1041,32 @@ impl State {
         true
     }
 
+    /// What the owner calls the device, once there are several to tell apart.
+    pub fn called(&self) -> Option<String> {
+        let pairing = self.pairing.as_ref()?;
+        let several = self.several.load(Ordering::Relaxed);
+        several.then(|| pairing.name.clone())
+    }
+
+    pub fn out_of_reach(&self) -> PhoneError {
+        let device = self.called();
+        PhoneError::OutOfReach { device }
+    }
+
+    pub fn too_old(&self) -> PhoneError {
+        let device = self.called();
+        PhoneError::UpdatePc { device }
+    }
+
+    /// A reply that does not fit what was asked.
+    pub fn odd(&self) -> PhoneError {
+        let device = self.called();
+        let device = device.as_deref().unwrap_or("Your PC");
+        PhoneError::Failed {
+            message: format!("{device} answered something else than was asked."),
+        }
+    }
+
     fn failure(&self, code: Failure, message: &str) -> PhoneError {
         match code {
             Failure::NotFound => PhoneError::NotFound,
@@ -1046,7 +1077,7 @@ impl State {
                     .is_some_and(|link| link.version() > VERSION)
                 {
                     true => PhoneError::UpdatePhone,
-                    false => PhoneError::UpdatePc,
+                    false => self.too_old(),
                 }
             }
             Failure::Unavailable | Failure::Other => PhoneError::Failed {

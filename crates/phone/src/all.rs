@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use feresa_phone_protocol::{HomeSession, OtherDevice, PushSetup};
@@ -61,7 +62,7 @@ impl All {
                 let _ = fs::remove_dir_all(other);
             }
         }
-        Ok(Self {
+        let all = Self {
             dir,
             own,
             held: Mutex::new(Held {
@@ -75,7 +76,9 @@ impl All {
                 left: Vec::new(),
                 unpairing: false,
             }),
-        })
+        };
+        all.count();
+        Ok(all)
     }
 
     fn held(&self) -> MutexGuard<'_, Held> {
@@ -95,6 +98,12 @@ impl All {
         let mut devices = self.every();
         devices.retain(|device| device.id().is_some());
         devices
+    }
+
+    /// What is said of a device names it from the second one on.
+    fn count(&self) {
+        let several = self.paired().len() > 1;
+        self.own.several.store(several, Ordering::Relaxed);
     }
 
     /// Those that are paired, or the first when none is.
@@ -312,6 +321,8 @@ impl All {
         }
         held.devices.push(device);
         held.changed = true;
+        drop(held);
+        self.count();
     }
 
     /// The phone's own, without the card, which is one device's.
@@ -359,6 +370,7 @@ impl All {
         if !unpairing {
             self.forget_untold();
         }
+        self.count();
         let ended: Vec<Arc<Device>> = {
             let mut held = self.held();
             let mut at = 0;

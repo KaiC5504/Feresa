@@ -180,6 +180,31 @@ async fn devices_share_a_phone_and_the_push_key_from_when_they_pair_until_they_p
     laptop.stop(Stop::Quit).await;
 }
 
+#[tokio::test]
+async fn a_device_that_was_off_when_it_was_unpaired_lets_go_once_it_is_back() {
+    let (mut pc, mut laptop) = two_paired().await;
+    let folder = feresa_testing::tempdir().unwrap();
+    set_key(&mut pc.client, folder.path()).await;
+    let _from_the_pc = paired_with(&mut pc.client).await;
+    let own = paired_with(&mut laptop.client).await;
+    let has_all = |status: &PhoneStatus| status.push_key.is_some() && status.phones.len() == 2;
+    once(&mut laptop.client, has_all).await;
+
+    laptop.stop(Stop::Quit).await;
+    pc.client.until_online(false).await;
+    let device_id = pc.paired_with().await.id;
+    let params = DeviceUnpairParams { device_id };
+    pc.client.call::<DeviceUnpair>(params).await.unwrap();
+    laptop.start_again().await;
+    let only_its_own = |status: &PhoneStatus| {
+        let ids: Vec<&str> = status.phones.iter().map(|it| it.id.as_str()).collect();
+        status.push_key.is_none() && ids == [own.id()]
+    };
+    once(&mut laptop.client, only_its_own).await;
+    pc.stop(Stop::Quit).await;
+    laptop.stop(Stop::Quit).await;
+}
+
 /// Two that know a phone from a third do not keep it for each other once that one is gone.
 #[tokio::test]
 async fn a_phone_is_taken_only_from_the_device_that_read_its_code() {
