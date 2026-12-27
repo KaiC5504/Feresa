@@ -228,9 +228,9 @@ async function fails(web, says) {
   });
 }
 
-/** The owner types on in the chat while the new window comes. */
-async function typesOn(web, says) {
-  await withInstalled("beside-types", async (installed) => {
+/** The owner types on in the chat while the new window comes, which waits for one of the `pauses` or does without. */
+const types = (name, pauses) => async (web, says) => {
+  await withInstalled(name, async (installed) => {
     const { layout, stage } = installed;
     const { page, isSame } = await withPassword(installed, web);
     await page.getByRole("tab").first().click();
@@ -251,7 +251,7 @@ async function typesOn(web, says) {
       sent += text[i % text.length];
       if (taken > 0 || (await isTaken())) taken++;
       else before++;
-      await sleep(i % 25 === 24 ? 600 : 40);
+      await sleep(pauses && i % 25 === 24 ? 600 : 40);
     }
     layout.started.add(processOf(layout, "after"));
     const next = await electronPage(layout, staged);
@@ -261,9 +261,9 @@ async function typesOn(web, says) {
     await until("all that was typed to be in the new window", 10_000, async () => (has = await now.inputValue()) === sent).catch(() => fail(`typed ${JSON.stringify(sent)}, and the new window has ${JSON.stringify(has)}`));
     await isSame("after an update during typing");
     await next.browser.close().catch(() => {});
-    says(`all ${sent.length} letters typed in the chat while the new window came are in it, in their order, ${before} of them from before it took over`);
+    says(`all ${sent.length} letters typed ${pauses ? "" : "without a pause "}in the chat while the new window came are in it, in their order, ${before} of them from before it took over`);
   });
-}
+};
 
 /** The new window dies when nothing but the pages is left in the older one. */
 async function dies(web, says) {
@@ -303,4 +303,4 @@ const withSite = (check) => async (says) => {
   }
 };
 
-export const parts = { lives: withSite(lives), fails: withSite(fails), typesOn: withSite(typesOn), dies: withSite(dies) };
+export const parts = { lives: withSite(lives), fails: withSite(fails), typesOn: withSite(types("beside-types", true)), typesFast: withSite(types("beside-fast", false)), dies: withSite(dies) };

@@ -182,13 +182,16 @@ export class PagesHost {
   }
 
   private async switch(to: Switch): Promise<Switched> {
-    for (const until = Date.now() + PAUSES_WITHIN; Date.now() - this.typedAt < PAUSE && Date.now() < until; ) await sleep(20);
-    this.held = [];
+    const wereHeld = this.held !== undefined;
+    for (const until = Date.now() + PAUSES_WITHIN; !wereHeld && Date.now() - this.typedAt < PAUSE && Date.now() < until; ) await sleep(20);
+    this.held ??= [];
     try {
       const { given } = this;
-      const again = await this.give();
-      if (to.isLast || (given?.typed === again.typed && isSame(given.stored, again.stored))) return await this.leave(to);
-      this.giveBack();
+      const again = wereHeld ? undefined : await this.give();
+      if (again === undefined || (given?.typed === again.typed && isSame(given.stored, again.stored))) return await this.leave(to);
+      // Without a pause nothing would ever be the same. What is typed while the new window starts for the last time
+      // stays held, and goes there after the rest.
+      if (!to.isLast) this.giveBack();
       return { again };
     } catch (error) {
       if (this.owner === undefined) this.giveBack();
