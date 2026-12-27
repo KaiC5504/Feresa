@@ -5,6 +5,9 @@ import { native } from "./native";
 
 const env = (name: string) => process.env[name] || undefined;
 
+/** Where the interface is served from. */
+export const ORIGIN = "feresa://app";
+
 /** The interface calls these by name. What one throws reaches it as plain text. */
 export type Commands = Record<string, (args: never) => unknown>;
 

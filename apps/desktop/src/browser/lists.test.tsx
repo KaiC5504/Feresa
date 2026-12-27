@@ -447,8 +447,46 @@ describe("the menu and its lists", () => {
     fireEvent.pointerLeave(card()!);
     await new Promise((resolve) => setTimeout(resolve, 350));
     expect(card()).not.toBeNull();
-    fireEvent.pointerUp(document.body);
+    fireEvent.pointerUp(document.body, { clientX: 500, clientY: 500 });
     await waitFor(() => expect(card()).toBeNull());
+  });
+
+  it("the_volume_on_a_tab_stays_while_it_is_dragged_on_a_page_that_is_quiet", async () => {
+    const app = await show({ sound: { muted: true, volume: 50 } });
+    fireEvent.pointerEnter(app.getByRole("button", { name: /^Unmute / }));
+    await waitFor(() => expect(document.querySelector(".volume-card")).not.toBeNull());
+    const slider = within(document.querySelector<HTMLElement>(".volume-card")!).getByRole("slider");
+    fireEvent.input(slider, { target: { value: "55" } });
+    fireEvent.input(slider, { target: { value: "60" } });
+    await settle();
+    expect(slider.isConnected).toBe(true);
+    expect(app.lastCall("sound")![2]).toEqual({ muted: false, volume: 60 });
+    const escape = vi.fn();
+    window.addEventListener("keydown", escape);
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    window.removeEventListener("keydown", escape);
+    expect(document.querySelector(".volume-card")).toBeNull();
+    expect(escape).not.toHaveBeenCalled();
+  });
+
+  it("a_sound_that_could_not_be_set_is_not_shown_as_set", async () => {
+    const browser = createFakeBrowser();
+    const app = await show({ browser });
+    app.browser.emit.state(pageState({ audible: true }));
+    browser.sound = () => Promise.reject(new Error("no sound"));
+    app.click("Mute Page a");
+    await settle();
+    expect(app.getByRole("button", { name: "Mute Page a" })).toBeTruthy();
+    expect(app.getByText(/The sound of the page did not change/)).toBeTruthy();
+  });
+
+  it("a_page_that_cannot_be_made_quieter_opens_muted", async () => {
+    const browser = createFakeBrowser();
+    browser.sound = (_id, { muted }) => (muted ? Promise.resolve() : Promise.reject(new Error("no sound")));
+    const app = await show({ browser, sound: { muted: false, volume: 30 } });
+    await settle();
+    expect(app.lastCall("open")![1]).toBe("a");
+    expect(app.getByRole("button", { name: /^Unmute / })).toBeTruthy();
   });
 
   it("zoom_is_changed_in_the_menu_which_stays_open", async () => {

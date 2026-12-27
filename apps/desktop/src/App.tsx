@@ -732,10 +732,6 @@ export function App(props: {
     const onHost = tab.kind === "host" || (tab.kind === "terminal" && state.terminal(tab.id)?.host !== undefined);
     return onHost ? "server" : undefined;
   };
-  const soundShown = (page: string) => {
-    const sound = pages.soundOf(page);
-    return pages.of(page)?.audible || isSilent(sound) ? sound : undefined;
-  };
   // Only chat tabs carry a status and an unread mark, and a file's one that a chat waits on.
   const tabItems = () => {
     const place = state.selectedSession()?.place;
@@ -751,7 +747,7 @@ export function App(props: {
         unread: thread !== undefined && state.unreadChat(thread.id),
         claude: thread?.agent === "claude" || (tab.kind === "page" && claudePages?.workIn(tab.id)?.over === false) || (tab.kind === "simulator" && claudeSimulators?.atWork(tab.id)?.work.over === false) || (tab.kind === "screen" && claudeScreens?.atWork(tab.id)?.work.over === false),
         ...(thread === undefined ? {} : { device }),
-        page: tab.kind === "page" ? { icon: pages.of(tab.id)?.icon, sound: soundShown(tab.id) } : undefined,
+        page: tab.kind === "page" ? { icon: pages.of(tab.id)?.icon, sound: pages.soundOf(tab.id), heard: pages.of(tab.id)?.audible === true || isSilent(pages.soundOf(tab.id)) } : undefined,
         icon: tabIcon(tab),
         cut: tab.kind === "agent",
         ...(tab.kind === "file" ? { title: tab.path, unsaved: openFiles.dirty(sessionId, tab.path) } : {}),

@@ -25,6 +25,8 @@ export async function askForPages() {
   if (given.carried !== undefined) takeCarried(given.carried);
 }
 
+const WAKES_WITHIN = 1_000;
+
 type Kept = { box: HTMLElement; /** None for a page in a view of its own. */ view?: WebviewTag; ready: Promise<void> };
 
 /** An element that has loaded nothing hears that it is attached a moment before it knows to what. */
@@ -45,6 +47,12 @@ async function copyOf(source: string): Promise<HTMLAudioElement> {
   const copy = new Audio();
   copy.srcObject = await navigator.mediaDevices.getUserMedia({ audio, video: false });
   return copy;
+}
+
+/** Chromium plays nothing more in a page that slept until it has been in view. */
+function showUnseen({ classList }: HTMLElement) {
+  classList.add("is-waking");
+  setTimeout(() => classList.remove("is-waking"), WAKES_WITHIN);
 }
 
 /** A capture goes on without its element, and keeps the page from being heard. */
@@ -128,26 +136,48 @@ function createElectronBrowser(bridge: Bridge): BrowserShell {
    * plays from its box instead, where an update of the interface leaves it alone.
    */
   async function setSound(id: string) {
+    // Its tab may be closed by the time its turn comes.
+    if (!sounds.has(id)) return;
     await made(id);
     const box = pages.get(id)?.box;
     const wanted = sounds.get(id)?.wanted;
     if (box === undefined || wanted === undefined) return;
     const silent = wanted.muted || wanted.volume === 0;
-    let copy = box.querySelector("audio");
+    const tell = async ({ muted, silent }: { muted: boolean; silent: boolean }) => {
+      const { slept, ...before } = await bridge.invoke<{ muted: boolean; silent: boolean; slept: boolean }>("browser_sound", { id, muted, silent });
+      if (slept) showUnseen(box);
+      return before;
+    };
+    const playing = box.querySelector("audio");
     if (silent || wanted.volume === 100) {
       endCopy(box);
-      return bridge.invoke<void>("browser_sound", { id, muted: silent, silent });
-    }
-    if (copy !== null) {
-      copy.volume = wanted.volume / 100;
+      await tell({ muted: silent, silent });
       return;
     }
-    copy = await copyOf(await bridge.invoke<string>("browser_sound_source", { id }));
-    copy.volume = wanted.volume / 100;
-    box.append(copy);
-    if (!box.isConnected) return endCopy(box);
-    await copy.play();
-    await bridge.invoke("browser_sound", { id, muted: true, silent });
+    if (playing !== null) {
+      playing.volume = wanted.volume / 100;
+      return;
+    }
+    const before = await tell({ muted: true, silent });
+    try {
+      const copy = await copyOf(await bridge.invoke<string>("browser_sound_source", { id }));
+      copy.volume = wanted.volume / 100;
+      box.append(copy);
+      if (box.isConnected) await copy.play();
+      else endCopy(box);
+    } catch (error) {
+      endCopy(box);
+      if (!box.isConnected) return;
+      await tell(before);
+      throw error;
+    }
+  }
+
+  function sound(id: string, wanted: PageSound): Promise<void> {
+    const before = sounds.get(id)?.turn ?? Promise.resolve();
+    const turn = before.catch(() => {}).then(() => setSound(id));
+    sounds.set(id, { wanted, turn });
+    return turn;
   }
 
   function made(id: string, native?: true): Promise<void> {
@@ -226,12 +256,7 @@ function createElectronBrowser(bridge: Bridge): BrowserShell {
         await bridge.invoke("browser_area", { id, area: { x, y, width, height } });
       } else if (onScreens.size > 0) await bridge.invoke("browser_area", { id: null });
     },
-    sound(id, wanted) {
-      const before = sounds.get(id)?.turn ?? Promise.resolve();
-      const turn = before.catch(() => {}).then(() => setSound(id));
-      sounds.set(id, { wanted, turn });
-      return turn;
-    },
+    sound,
     async focus(id) {
       await bridge.invoke("browser_focus", { id: isNative(id ?? undefined) ? id : null });
       if (id !== null) pages.get(id)?.view?.focus();

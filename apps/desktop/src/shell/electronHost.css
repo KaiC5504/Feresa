@@ -14,7 +14,7 @@
 }
 
 /* Claude works in it: it has to go on drawing, though nobody sees it, and Chromium stops drawing what is fully clear. */
-.web-page.is-live {
+.web-page:is(.is-live, .is-waking) {
   z-index: -1;
   visibility: visible;
   opacity: 0.001;
@@ -25,6 +25,10 @@
   visibility: visible;
   opacity: 1;
   pointer-events: auto;
+}
+
+.passes-pages .web-page.is-front {
+  pointer-events: none;
 }
 
 /* Over its page only: the rest of Feresa goes on. */

@@ -1,4 +1,5 @@
 import { Icon } from "../ui/Icon";
+import { createPassPages } from "./passPages";
 import type { PageSound } from "./shell";
 import "./Volume.css";
 
@@ -11,6 +12,7 @@ export const toggled = (sound: PageSound): PageSound =>
 
 /** A speaker that mutes, and how loud the page is beside it. */
 export function Volume(props: { sound: PageSound; inMenu?: boolean; disabled?: boolean; onChange(sound: PageSound): void }) {
+  const passPages = createPassPages();
   const set = (volume: number) => props.onChange({ muted: false, volume: Math.max(0, Math.min(100, volume)) });
   const onKeyDown = (event: KeyboardEvent) => {
     const by = event.key === "ArrowRight" ? STEP : event.key === "ArrowLeft" ? -STEP : undefined;
@@ -42,6 +44,11 @@ export function Volume(props: { sound: PageSound; inMenu?: boolean; disabled?: b
         value={props.sound.volume}
         style={{ "--at": `${props.sound.volume}%` }}
         disabled={props.disabled}
+        onPointerDown={(event) => {
+          event.currentTarget.setPointerCapture(event.pointerId);
+          passPages(true);
+        }}
+        onLostPointerCapture={() => passPages(false)}
         onInput={(event) => set(event.currentTarget.valueAsNumber)}
       />
       <span class="volume-at">{props.sound.muted ? "Muted" : `${props.sound.volume} %`}</span>

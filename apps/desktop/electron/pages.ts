@@ -604,14 +604,17 @@ export class Pages {
       const page = this.find(id);
       if (page !== undefined) this.act(page, action);
     },
-    /** `muted` is also one whose sound the interface plays, which `silent` is not. */
+    /** `muted` is also one whose sound the interface plays, which `silent` is not. Answers how it was before. */
     browser_sound: ({ id, muted, silent }: { id: string; muted: boolean; silent: boolean }) => {
       const page = this.get(id);
+      const before = { muted: page.contents.isAudioMuted(), silent: page.silent, slept: page.asleep };
       page.contents.setAudioMuted(muted);
-      if (page.silent === silent) return;
-      page.silent = silent;
-      page.wake();
-      page.tell();
+      if (page.silent !== silent) {
+        page.silent = silent;
+        page.wake();
+        page.tell();
+      }
+      return before;
     },
     /** For the interface alone, and only for a moment. */
     browser_sound_source: ({ id }: { id: string }) => this.get(id).contents.getMediaSourceId(this.shell.window!.webContents),

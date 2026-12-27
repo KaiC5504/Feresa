@@ -7,6 +7,7 @@ import type { KeptPage, PagePlain } from "../kept";
 import type { Life } from "../life";
 import type { Page } from "../pages";
 import { type Field, fieldsOf, fillFields, fillSession, type Kept } from "./carried";
+import { goOnPlaying, stopPlaying } from "./media";
 import { type PageFiles, type PageTrips, rust } from "./native";
 import { look, listen, scrollTo, type Watched } from "./watch";
 
@@ -427,7 +428,10 @@ export class OpenPage implements Page, PagePlain {
     if (this.inFront || this.asleep || this.claude || this.gone || this.downloading || this.plays) return;
     if (Date.now() - this.hiddenSince < SLEEPS_AFTER) return;
     this.asleep = true;
-    this.cdp.tell("Page.setWebLifecycleState", { state: "frozen" });
+    // Only a silent one can be playing.
+    void (this.silent ? stopPlaying(this.cdp) : Promise.resolve()).then(() => {
+      if (this.asleep) this.cdp.tell("Page.setWebLifecycleState", { state: "frozen" });
+    });
   }
 
   wake() {
@@ -435,6 +439,7 @@ export class OpenPage implements Page, PagePlain {
     if (!this.asleep) return;
     this.asleep = false;
     this.cdp.tell("Page.setWebLifecycleState", { state: "active" });
+    void goOnPlaying(this.cdp);
   }
 
   /** What another window could not go on from. A dead one has lost it; one that hangs may yet come back. */

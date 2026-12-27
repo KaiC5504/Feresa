@@ -4,7 +4,7 @@ import { createServer } from "node:http";
 import { freePort, ps, sleep, until } from "../../e2e-lib.mjs";
 import { fail, tree, withApp } from "../app.mjs";
 import { inPage, reachMain } from "../main-process.mjs";
-import { forget, installFor, withInterface } from "../staging.mjs";
+import { forget, installFor, withInterface, withProgram } from "../staging.mjs";
 
 /** At -60 dB nobody hears it, and Windows still measures it. */
 const LOUD = 0.001;
@@ -26,21 +26,30 @@ public static class Meter { public static float Of(int[] pids) {
 /** The loudest of what this window sends to the speakers, over half a second. */
 function loudness(app) {
   const pids = tree(app.window.pid).map(({ pid }) => pid).join(",");
-  const told = ps(`Add-Type -TypeDefinition @'\n${COM}\n'@\n$most = 0; 1..12 | ForEach-Object { $most = [Math]::Max($most, [Meter]::Of(@(${pids}))); Start-Sleep -Milliseconds 40 }; $most.ToString([Globalization.CultureInfo]::InvariantCulture)`);
+  const told = ps(`Add-Type -TypeDefinition @'\n${COM}\n'@\n$most = 0.0; 1..12 | ForEach-Object { $most = [Math]::Max($most, [Meter]::Of(@(${pids}))); Start-Sleep -Milliseconds 40 }; $most.ToString([Globalization.CultureInfo]::InvariantCulture)`);
   if (Number(told) < 0) fail("this computer has nothing to play sound on");
   return Number(told);
 }
 
-/** The sound comes from a frame of another site, by Web Audio, which no volume of the page itself would reach. */
+/** The first page plays a file and the others Web Audio, each in a frame of another site, which no volume of the page itself would reach. */
 async function site() {
   const port = await freePort();
   const tone = `<!doctype html><script>const c = new AudioContext(), o = c.createOscillator(), g = c.createGain(); g.gain.value = ${LOUD}; o.connect(g).connect(c.destination); o.start()</script>`;
+  const length = 8000 * 10;
+  const file = Buffer.alloc(44 + length * 2);
+  file.write("RIFF"), file.writeUInt32LE(36 + length * 2, 4), file.write("WAVEfmt ", 8), file.writeUInt32LE(16, 16), file.writeUInt16LE(1, 20), file.writeUInt16LE(1, 22);
+  file.writeUInt32LE(8000, 24), file.writeUInt32LE(16000, 28), file.writeUInt16LE(2, 32), file.writeUInt16LE(16, 34), file.write("data", 36), file.writeUInt32LE(length * 2, 40);
+  for (let i = 0; i < length; i++) file.writeInt16LE(Math.round(LOUD * 32767 * Math.sin(i / 3)), 44 + i * 2);
+  let ticks = 0;
   const server = createServer(({ url }, answer) => {
     const name = url.slice(1);
-    answer.writeHead(200, { "content-type": "text/html" }).end(name === "tone" ? tone : `<!doctype html><title>${name}</title>${name === "Quiet" ? "" : `<iframe allow=autoplay src="http://localhost:${port}/tone"></iframe>`}`);
+    if (name === "file.wav") return answer.writeHead(200, { "content-type": "audio/wav", "content-length": file.length }).end(file);
+    if (name === "tick") return ticks++, answer.end();
+    if (name === "file") return answer.writeHead(200, { "content-type": "text/html" }).end(`<!doctype html><audio autoplay loop src="/file.wav"></audio><script>setInterval(() => fetch("/tick"), 200)</script>`);
+    answer.writeHead(200, { "content-type": "text/html" }).end(name === "tone" ? tone : `<!doctype html><title>${name}</title><iframe allow=autoplay src="http://localhost:${port}/${name === "First" ? "file" : "tone"}"></iframe>`);
   });
   await new Promise((done) => server.listen(port, "127.0.0.1", done));
-  return { port, close: () => (server.closeAllConnections(), server.close()) };
+  return { port, ticks: () => ticks, close: () => (server.closeAllConnections(), server.close()) };
 }
 
 export default async function check(says) {
@@ -48,7 +57,7 @@ export default async function check(says) {
   try {
     await withApp(async (app) => {
       const { stage } = installFor(app);
-      const main = await reachMain(app);
+      let main = await reachMain(app);
       app.isMute = false;
       await app.start();
       const { page } = app;
@@ -99,14 +108,14 @@ export default async function check(says) {
       await speaker("Third").hover();
       await card().waitFor();
       const over = await card().boundingBox();
-      const web1 = await page.locator(".web-page.is-front").boundingBox();
+      const below = await page.locator(".web-page.is-front").boundingBox();
       await page.mouse.move(over.x + over.width / 2, over.y + over.height / 2, { steps: 6 });
       await sleep(600);
       if (!(await card().isVisible())) fail("the volume went away under the pointer");
       const slider = await card().getByRole("slider").boundingBox();
       await page.mouse.move(slider.x + slider.width / 2, slider.y + slider.height / 2);
       await page.mouse.down();
-      await page.mouse.move(slider.x + slider.width / 4, web1.y + 200, { steps: 6 });
+      await page.mouse.move(slider.x + slider.width / 4, below.y + 200, { steps: 6 });
       await sleep(600);
       if (!(await card().isVisible())) fail("the volume went away while it was dragged");
       await page.mouse.up();
@@ -114,7 +123,9 @@ export default async function check(says) {
       await plays("the slider dragged to a quarter", 0.25);
       await speaker("Third").hover();
       await card().waitFor();
-      await page.mouse.move(web1.x + web1.width / 2, web1.y + web1.height / 2, { steps: 6 });
+      // Straight onto the page, over nothing of Feresa's own, and there it moves on.
+      await page.mouse.move(below.x + below.width / 2, below.y + below.height / 2);
+      await page.mouse.move(below.x + below.width / 2 + 20, below.y + below.height / 2);
       await card().waitFor({ state: "hidden", timeout: 3_000 });
       says("resting on the speaker shows the volume, which goes once the pointer is over the page");
 
@@ -124,40 +135,65 @@ export default async function check(says) {
       await plays("the page after an update around it", 0.25);
       await volume(75);
       await plays("the volume set by the new interface", 0.75);
-      says("an update of the interface leaves the sound alone, and the new one can change it");
+      stage(withProgram("two"));
+      await until("the program two", 40_000, () => main(() => globalThis.programIs === "two").catch(() => false), 100);
+      await until("the program's update to end", 20_000, () => page.evaluate(() => globalThis.feresaInterface.swaps === undefined), 50);
+      await plays("the page after an update of the window's program", 0.75);
+      says("updates of the interface and of the window's program leave the sound alone, and it can still be changed");
 
-      await page.locator(".tab", { hasText: "First" }).getByRole("tab").click();
-      await main(() => {
-        const now = Date.now;
-        Date.now = () => now() + 11 * 60_000;
-      });
-      await sleep(5_000);
-      await plays("a quieter page out of view, which stays awake", 0.75);
-      await page.getByRole("tab", { name: /Third/ }).click();
-      await main(() => {
-        const now = Date.now;
-        Date.now = () => now() + 11 * 60_000;
-      });
-      await until("the sleep of the muted page", 8_000, () => main(() => new Promise((done) => (setTimeout(() => done(true), 700), pageAt("/First").executeJavaScript("new Promise((done) => setTimeout(done, 50))").then(() => done(false))))));
-      await speaker("First").click();
+      const restart = async () => {
+        await main((electron) => electron.session.defaultSession.flushStorageData());
+        await sleep(1_000);
+        await app.closeWindow();
+        // It reaches one run of the program only.
+        delete app.spawn;
+        main = await reachMain(app);
+        await app.start();
+        await app.page.getByRole("tab", { name: /Third/, selected: true }).waitFor();
+      };
       await speaker("Third").click();
-      await plays("a page that slept, unmuted from its tab", 1);
-      says("a muted page sleeps out of view, a quieter one does not, and unmuting wakes it");
-
-      await main((electron) => electron.session.defaultSession.flushStorageData());
-      await sleep(1_000);
-      await app.closeWindow();
-      await app.start();
-      await app.page.getByRole("tab", { name: /Third/, selected: true }).waitFor();
+      await plays("the tab muted", 0);
+      await restart();
       await speaker("Third").waitFor();
       await sleep(2_000);
       await plays("the muted tab after a restart", 0);
       await speaker("Third").click();
       await plays("its volume, unmuted", 0.75);
+      await restart();
+      await plays("the quieter tab after a restart", 0.75);
       says("a restart keeps the mute and the volume");
+
+      await app.page.locator(".tab", { hasText: "First" }).getByRole("tab").click();
+      await until("the muted page", 10_000, async () => web.ticks() > 0);
+      // Chromium takes every page Playwright holds for one in view, and lets none of those sleep.
+      await app.browser.close();
+      const inFace = (script) => main((electron, script) => electron.BrowserWindow.getAllWindows()[0].webContents.executeJavaScript(`void (${script})`), script);
+      const pick = (name, what) => inFace(`[...document.querySelectorAll(".tab")].find((one) => one.textContent.includes("${name}")).querySelector("${what}").click()`);
+      const later = () =>
+        main(() => {
+          const now = Date.now;
+          Date.now = () => now() + 11 * 60_000;
+        });
+      const ticksIn = async (ms) => {
+        const before = web.ticks();
+        await sleep(ms);
+        return web.ticks() - before;
+      };
+      await later();
+      await sleep(6_000);
+      await plays("a quieter page out of view, which stays awake", 0.75);
+      await pick("Third", ".tab-label");
+      await sleep(3_000);
+      if ((await ticksIn(1_000)) === 0) fail("the muted page did nothing before it slept, so this proves nothing");
+      await later();
+      await until("the sleep of the muted page", 15_000, async () => (await ticksIn(1_000)) === 0);
+      await pick("First", ".tab-speaker");
+      await pick("Third", ".tab-speaker");
+      await plays("a page that slept, unmuted from its tab", 1);
+      says("a muted page sleeps out of view and a quieter one does not, and unmuting wakes it where it was");
     });
   } finally {
-    forget(["one"]);
+    forget(["one", "two"]);
     web.close();
   }
 }

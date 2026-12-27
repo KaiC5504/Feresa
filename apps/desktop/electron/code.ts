@@ -11,14 +11,13 @@ import { Life } from "./life";
 import { moveIn } from "./moved";
 import { native } from "./native";
 import { pictures } from "./pictures";
-import { type Commands, Shell } from "./shell";
+import { type Commands, ORIGIN, Shell } from "./shell";
 import { Simulators } from "./simulator/simulators";
 import { toasts } from "./toasts";
 import { FeresaTray } from "./tray";
 import { coreExe, pagesStayAt, Updates } from "./updates";
 import { Window } from "./window";
 
-const ORIGIN = "feresa://app";
 const EMPTY = "/empty";
 /** What is still to be saved gets this long when the program ends. */
 const ENDS_WITHIN = 5_000;
