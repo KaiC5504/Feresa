@@ -45,14 +45,16 @@ const issue = (number: number, title: string, state: GithubSummary["state"] = "o
   url: `https://github.com/KaiC5504/Feresa/issues/${number}`,
 });
 
+const linkTo = (number: number) => ({ kind: "issue", number, title: "", url: `https://github.com/KaiC5504/Feresa/issues/${number}` });
+
 const session = (id: string, issues: number[]): Session =>
   ({
     id,
     project_id: "feresa",
     title: id,
     archived: false,
-    issue: { kind: "issue", number: issues[0]!, title: "", url: "" },
-    more_issues: issues.slice(1).map((number) => ({ kind: "issue", number, title: "", url: "" })),
+    issue: linkTo(issues[0]!),
+    more_issues: issues.slice(1).map(linkTo),
   }) as unknown as Session;
 
 function show(options: {

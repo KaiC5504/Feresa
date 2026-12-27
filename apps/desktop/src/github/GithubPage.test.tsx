@@ -12,18 +12,19 @@ const rowOf = (container: HTMLElement, number: number) =>
   rows(container).find((li) => li.querySelector(".gh-mono")?.textContent === `#${number}`)!;
 
 describe("GitHub page", () => {
-  it("project_menu_lists_github_projects_and_remembers_the_pick", async () => {
+  it("project_menu_lists_every_project_and_remembers_the_pick", async () => {
     const first = renderPage();
     fireEvent.click(await first.findByRole("button", { name: "Feresa" }));
 
-    const menu = within(first.getByRole("menu", { name: "Projects on GitHub" }));
+    const menu = within(first.getByRole("menu", { name: "Projects" }));
     const items = menu.getAllByRole("menuitemradio");
     expect(items.map((i) => [i.textContent, i.getAttribute("aria-checked")])).toEqual([
       ["FeresaKaiC5504/Feresa", "true"],
       ["KazumiKaiC5504/Kazumi", "false"],
+      ["NotesOnly on this PC", "false"],
     ]);
     // The tick has a box of its own in every row, so the names line up whether ticked or not.
-    expect(items.map((i) => i.querySelector(".menu-check") !== null)).toEqual([true, true]);
+    expect(items.map((i) => i.querySelector(".menu-check") !== null)).toEqual([true, true, true]);
     expect(items[0]!.querySelector(".menu-check svg")).not.toBeNull();
     expect(items[1]!.querySelector(".menu-check svg")).toBeNull();
 
@@ -398,10 +399,9 @@ describe("GitHub page", () => {
     page.getByText("gh auth login");
   });
 
-  it("no_github_project_shows_the_empty_state", async () => {
-    const projects = githubFixtures.projects.map(({ github: _, ...project }) => project);
-    const page = renderPage({ seed: { ...githubFixtures, projects } });
-    await page.findByText("No project on GitHub");
+  it("no_project_shows_the_empty_state", async () => {
+    const page = renderPage({ seed: { ...githubFixtures, projects: [], sessions: [], threads: [] } });
+    await page.findByText("No project yet");
     expect(page.queryByRole("button", { name: /Issues/ })).toBeNull();
     page.getByRole("heading", { name: "GitHub" });
   });

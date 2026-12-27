@@ -12,6 +12,9 @@ import { kindWords } from "./format";
 import { GithubList } from "./GithubList";
 import { GhIcon, GithubMark } from "./icons";
 import { IssuePage } from "./IssuePage";
+import { isLocal } from "./links";
+import { createLocalIssues, isKeptHere, type LocalIssues } from "./localIssues";
+import { LocalStrip } from "./LocalStrip";
 import { NewIssue } from "./NewIssue";
 import { NewPull, PickSession } from "./NewPull";
 import { PullPage } from "./PullPage";
@@ -24,8 +27,9 @@ const INSTALL = "winget install GitHub.cli";
 const SIGN_IN = "gh auth login";
 
 /**
- * One project's issues or pull requests, and the item or form opened in place of the list. The view
- * is the app's; the page changes it only through `onView`.
+ * One project's issues or pull requests, and the item or form opened in place of the list. A project
+ * without a GitHub remote has the issues Feresa keeps itself. The view is the app's; the page changes
+ * it only through `onView`.
  */
 export function GithubPage(props: {
   projects: Project[];
@@ -41,34 +45,66 @@ export function GithubPage(props: {
   /** The project's draft issues, shown above its open issues. */
   drafts?: (projectId: string) => JSX.Element;
   /** The window's store, so what the page read shows at once when it opens again; else one of its own. */
+  /** The other device a project is only on. */
+  onlyOn?(projectId: string): { name: string } | undefined;
   store?: GithubStore;
+  local?: LocalIssues;
 }) {
-  const store = props.store ?? createGithubStore(useConnection());
-  store.loadStatus();
-  const onGithub = () => props.projects.filter((p) => p.github !== undefined);
+  const conn = useConnection();
+  const github = props.store ?? createGithubStore(conn);
+  const local = props.local ?? createLocalIssues(conn, github);
   const project = () => props.projects.find((p) => p.id === props.view.projectId);
-  const ready = () => store.status()?.value?.state === "ready";
+  const deviceOf = (projectId: string) => props.onlyOn?.(projectId)?.name ?? "this PC";
+  const keptHere = createMemo(() => isKeptHere(project()));
+  const onGithub = createMemo(() => project()?.github !== undefined);
+  const store = () => (keptHere() ? local.store : github);
+  const kind = (): GithubKind => (keptHere() ? "issue" : props.view.kind);
+  const openIssue = () => (props.view.open?.kind === "issue" ? props.view.open : undefined);
+  const openPull = () => (props.view.open?.kind === "pull" && !keptHere() ? props.view.open : undefined);
+  const ready = () => keptHere() || github.status()?.value?.state === "ready";
   const [menuAt, setMenuAt] = createSignal<Point>();
-  createEffect(() => store.keepTicksFor(props.view.projectId));
+  createEffect(() => {
+    github.keepTicksFor(props.view.projectId);
+    local.store.keepTicksFor(props.view.projectId);
+  });
+  createEffect(on(onGithub, (there) => there && github.loadStatus()));
 
   // Lists and counts are asked beside `gh auth status`, not after it: it takes about half a second
   // and is nearly always ready. Only a status known not to be ready holds them back.
   const mayAsk = createMemo(() => {
-    const status = store.status();
+    if (keptHere()) return true;
+    const status = github.status();
     return status?.value === undefined ? status?.state !== "failed" : status.value.state === "ready";
   });
   createEffect(
-    on([() => (project()?.github === undefined ? undefined : project()!.id), mayAsk], ([id, ok]) => {
-      if (id !== undefined && ok) store.loadCounts(id);
+    on([() => project()?.id, mayAsk, store], ([id, ok, from]) => {
+      if (id !== undefined && ok) from.loadCounts(id);
     }),
   );
 
   const show = (view: Partial<GithubView>) => props.onView({ projectId: props.view.projectId, ...view });
   const listOf = (kind: GithubKind) => show({ kind });
+  /** Opens an issue Feresa keeps, which stays that one when the project gets its GitHub remote meanwhile. */
+  const openLocal = (number: number) => show({ kind: props.view.kind, open: { kind: "issue", number, local: true } });
+  async function postOpen(number: number) {
+    const { projectId } = props.view;
+    const link = await local.post(projectId, [number]);
+    const now = props.view;
+    if (link !== undefined && now.projectId === projectId && now.open?.local === true && now.open.number === number)
+      show({ kind: "issue", open: { kind: "issue", number: link.number } });
+  }
+
+  const Strip = () => (
+    <Show when={onGithub() && kind() === "issue" && props.view.projectId} keyed>
+      {(projectId) => (
+        <LocalStrip local={local} projectId={projectId} on={deviceOf(projectId)} sessions={props.sessions} onOpen={(summary) => openLocal(summary.number)} />
+      )}
+    </Show>
+  );
 
   function Head() {
     const count = (kind: GithubKind) => {
-      const counts = project() === undefined ? undefined : store.counts(project()!.id);
+      const counts = project() === undefined ? undefined : github.counts(project()!.id);
       return counts === undefined ? undefined : kind === "issue" ? counts.issues : counts.pulls;
     };
     const kindButton = (kind: GithubKind) => (
@@ -80,10 +116,20 @@ export function GithubPage(props: {
     return (
       <header class="gh-head">
         <h1 class="gh-title">
-          <GithubMark />
-          GitHub
+          <Show
+            when={keptHere()}
+            fallback={
+              <>
+                <GithubMark />
+                GitHub
+              </>
+            }
+          >
+            <GhIcon name="issue" />
+            Issues
+          </Show>
         </h1>
-        <Show when={onGithub().length > 0}>
+        <Show when={props.projects.length > 0}>
           <button
             type="button"
             class="gh-pill"
@@ -97,20 +143,30 @@ export function GithubPage(props: {
             <Icon name="folder" />
             {project()?.name ?? "Pick a project"}
           </button>
-          <Show when={project()?.github}>
-            <div class="gh-kinds" role="group" aria-label="Kind">
-              {kindButton("issue")}
-              {kindButton("pull")}
-            </div>
+          <Show when={project()}>
+            <Show
+              when={keptHere()}
+              fallback={
+                <div class="gh-kinds" role="group" aria-label="Kind">
+                  {kindButton("issue")}
+                  {kindButton("pull")}
+                </div>
+              }
+            >
+              <span class="gh-here">
+                <Icon name="desktop" />
+                Only on {deviceOf(props.view.projectId)}
+              </span>
+            </Show>
             <span class="gh-space" />
             <Show when={ready()}>
               <button
                 type="button"
                 class="gh-pill gh-primary"
-                onClick={() => show(props.view.kind === "issue" ? { form: "new_issue" } : { form: "new_pull" })}
+                onClick={() => show(kind() === "issue" ? { form: "new_issue" } : { form: "new_pull" })}
               >
                 <Icon name="plus" />
-                New {kindWords[props.view.kind].one}
+                New {kindWords[kind()].one}
               </button>
             </Show>
           </Show>
@@ -119,10 +175,10 @@ export function GithubPage(props: {
           {(at) => (
             <Menu
               at={at()}
-              label="Projects on GitHub"
-              entries={onGithub().map((p) => ({
+              label="Projects"
+              entries={props.projects.map((p) => ({
                 label: p.name,
-                detail: `${p.github!.owner}/${p.github!.repo}`,
+                detail: p.github === undefined ? `Only on ${deviceOf(p.id)}` : `${p.github.owner}/${p.github.repo}`,
                 checked: p.id === props.view.projectId,
                 onSelect: () => props.onView({ projectId: p.id, kind: props.view.kind }),
               }))}
@@ -134,37 +190,32 @@ export function GithubPage(props: {
     );
   }
 
-  /** What stops the page before any list: no project on GitHub, or `gh` known not to be ready. */
+  /** What stops the page before any list: no project, or `gh` known not to be ready for one on GitHub. */
   const blocked = () => {
-    if (onGithub().length === 0) return "none";
-    if (project()?.github === undefined) return "not_on_github";
-    const status = store.status();
+    if (project() === undefined) return "none";
+    if (keptHere() || props.view.open?.local === true) return undefined;
+    const status = github.status();
     if (status?.value === undefined) return status?.state === "failed" ? "failed" : undefined;
     if (status.value.state !== "ready") return status.value.state;
     return undefined;
   };
 
   return (
-    <section class="gh-page" aria-label="GitHub">
+    <section class="gh-page" aria-label={keptHere() ? "Issues" : "GitHub"}>
       <Switch>
         <Match when={blocked()}>
           {(why) => (
             <>
               <Head />
+              <Strip />
               <Switch>
                 <Match when={why() === "none"}>
-                  <EmptyState
-                    title="No project on GitHub"
-                    text="Projects whose git remote is on GitHub show their issues and pull requests here."
-                  />
-                </Match>
-                <Match when={why() === "not_on_github"}>
-                  <EmptyState title={`${project()?.name ?? "This project"} is not on GitHub`} text="Its git remote is not on GitHub." />
+                  <EmptyState title="No project yet" text="The issues of your projects show here, on GitHub or kept by Feresa." />
                 </Match>
                 <Match when={why() === "missing"}>
                   <EmptyState title="GitHub CLI is not installed" text="Feresa reads GitHub through gh. Install it from a terminal:">
                     <code class="gh-command">{INSTALL}</code>
-                    <button type="button" class="gh-pill" onClick={store.loadStatus}>
+                    <button type="button" class="gh-pill" onClick={github.loadStatus}>
                       Try again
                     </button>
                   </EmptyState>
@@ -172,22 +223,22 @@ export function GithubPage(props: {
                 <Match when={why() === "signed_out"}>
                   <EmptyState title="Sign in to GitHub" text="Feresa reads GitHub through gh, which is signed out. Sign in from a terminal:">
                     <code class="gh-command">{SIGN_IN}</code>
-                    <button type="button" class="gh-pill" onClick={store.loadStatus}>
+                    <button type="button" class="gh-pill" onClick={github.loadStatus}>
                       Try again
                     </button>
                   </EmptyState>
                 </Match>
                 <Match when={why() === "failed"}>
-                  <Problem message={store.status()?.message ?? "Could not reach GitHub."} onRetry={store.loadStatus} />
+                  <Problem message={github.status()?.message ?? "Could not reach GitHub."} onRetry={github.loadStatus} />
                 </Match>
               </Switch>
             </>
           )}
         </Match>
-        <Match when={props.view.open?.kind === "issue" && props.view.open} keyed>
+        <Match when={openIssue()} keyed>
           {(open) => (
             <IssuePage
-              store={store}
+              store={open.local === true ? local.store : store()}
               project={project()!}
               number={open.number}
               sessions={props.sessions}
@@ -195,13 +246,22 @@ export function GithubPage(props: {
               onStart={(from) => props.onStart(props.view.projectId, from)}
               onGoToSession={props.onGoToSession}
               onOpenItem={(kind, number) => show({ open: { kind, number } })}
+              post={
+                open.local === true && onGithub()
+                  ? {
+                      run: () => void postOpen(open.number),
+                      posting: local.posting(props.view.projectId) !== undefined,
+                      problem: local.problem(props.view.projectId),
+                    }
+                  : undefined
+              }
             />
           )}
         </Match>
-        <Match when={props.view.open?.kind === "pull" && props.view.open} keyed>
+        <Match when={openPull()} keyed>
           {(open) => (
             <PullPage
-              store={store}
+              store={github}
               project={project()!}
               number={open.number}
               sessions={props.sessions}
@@ -211,27 +271,29 @@ export function GithubPage(props: {
             />
           )}
         </Match>
-        <Match when={props.view.form === "new_issue"}>
-          <NewIssue
-            store={store}
-            project={project()!}
-            onBack={() => listOf("issue")}
-            onCreated={(link) => show({ kind: "issue", open: { kind: "issue", number: link.number } })}
-          />
+        <Match when={props.view.form === "new_issue" && store()} keyed>
+          {(from) => (
+            <NewIssue
+              store={from}
+              project={project()!}
+              onBack={() => listOf(props.view.kind)}
+              onCreated={(link) => (isLocal(link) ? openLocal(link.number) : show({ kind: "issue", open: { kind: "issue", number: link.number } }))}
+            />
+          )}
         </Match>
-        <Match when={props.view.form === "new_pull"}>
+        <Match when={!keptHere() && props.view.form === "new_pull"}>
           <PickSession
-            store={store}
+            store={github}
             project={project()!}
             sessions={props.sessions}
             onBack={() => listOf("pull")}
             onPick={(sessionId) => show({ kind: "pull", form: { newPull: sessionId } })}
           />
         </Match>
-        <Match when={typeof props.view.form === "object" && props.view.form} keyed>
+        <Match when={!keptHere() && typeof props.view.form === "object" && props.view.form} keyed>
           {(form) => (
             <NewPull
-              store={store}
+              store={github}
               project={project()!}
               sessionId={form.newPull}
               session={props.sessions.find((s) => s.id === form.newPull)}
@@ -242,7 +304,8 @@ export function GithubPage(props: {
         </Match>
         <Match when={true}>
           <Head />
-          <Show when={props.view.kind === "issue" && props.view.projectId} keyed>
+          <Strip />
+          <Show when={onGithub() && kind() === "issue" && props.view.projectId} keyed>
             {(projectId) => (
               <WorkStrip
                 projectId={projectId}
@@ -252,24 +315,26 @@ export function GithubPage(props: {
               />
             )}
           </Show>
-          <Show when={`${props.view.projectId}\n${props.view.kind}`} keyed>
+          <Show when={`${props.view.projectId}\n${kind()}\n${keptHere()}`} keyed>
             <GithubList
-              store={store}
+              store={store()}
               projectId={props.view.projectId}
-              kind={props.view.kind}
+              kind={kind()}
               sessions={props.sessions}
               above={props.drafts?.(props.view.projectId)}
-              onOpen={(summary) => show({ kind: props.view.kind, open: { kind: summary.kind, number: summary.number } })}
+              onOpen={(summary) =>
+                isLocal(summary) ? openLocal(summary.number) : show({ kind: props.view.kind, open: { kind: summary.kind, number: summary.number } })
+              }
               onStartIssues={
-                props.view.kind === "issue" && props.onStartIssues !== undefined
+                kind() === "issue" && props.onStartIssues !== undefined
                   ? (issues, together) => props.onStartIssues!(props.view.projectId, issues, together)
                   : undefined
               }
               leftover={props.leftover}
-              onRefresh={() => store.loadCounts(props.view.projectId)}
+              onRefresh={() => store().loadCounts(props.view.projectId)}
               openCount={(() => {
-                const counts = store.counts(props.view.projectId);
-                return counts === undefined ? undefined : props.view.kind === "issue" ? counts.issues : counts.pulls;
+                const counts = store().counts(props.view.projectId);
+                return counts === undefined ? undefined : kind() === "issue" ? counts.issues : counts.pulls;
               })()}
             />
           </Show>

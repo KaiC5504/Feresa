@@ -51,7 +51,8 @@ import { agentNames, createNewChat, createNewTerminal, newTabMenu } from "./flow
 import { newSessionProject } from "./flows/NewSession";
 import { createNotice, Notice } from "./flows/Notice";
 import { GithubPage } from "./github/GithubPage";
-import { githubItemOf } from "./github/links";
+import { githubItemOf, isLocal } from "./github/links";
+import { createLocalIssues, isKeptHere } from "./github/localIssues";
 import { createGithubStore } from "./github/store";
 import { createPillPlace } from "./flows/pillPlace";
 import { createRestoredNotice } from "./flows/restored";
@@ -207,6 +208,9 @@ export function App(props: {
   const openFiles = createOpenFiles(conn, state);
   // What the GitHub page read stays for the window, so it shows at once each time the page opens again.
   const githubStore = createGithubStore(conn);
+  const localIssues = createLocalIssues(conn, githubStore);
+  /** The store of a project's issues, which also sees to one start of them at a time. */
+  const issueStoreOf = (projectId: string) => (keepsIssues(projectId) ? localIssues.store : githubStore);
   const phoneStore = createPhoneStore(conn, activity.here);
   // Only the WebSocket connection keeps its last failure, the core's hello and its endpoint's word; the fake one has none.
   const { lastError, hello, rolledBack } = local as Partial<Pick<WsConnection, "lastError" | "hello" | "rolledBack">>;
@@ -338,9 +342,10 @@ export function App(props: {
     undefined,
     {
       equals: (a, b) =>
-        a?.project.id === b?.project.id && a?.from?.kind === b?.from?.kind && a?.from?.number === b?.from?.number,
+        a?.project.id === b?.project.id && a?.from?.kind === b?.from?.kind && a?.from?.number === b?.from?.number && a?.from?.url === b?.from?.url,
     },
   );
+  const keepsIssues = (projectId: string) => isKeptHere(state.projects().find((p) => p.id === projectId));
   const repoOf = (projectId: string) => {
     const github = state.projects().find((p) => p.id === projectId)?.github;
     return github === undefined ? undefined : `${github.owner}/${github.repo}`;
@@ -354,12 +359,12 @@ export function App(props: {
         .find((p) => p.github !== undefined && link.url.toLowerCase().includes(`github.com/${repoOf(p.id)?.toLowerCase()}/`))
         ?.id;
     if (owner === undefined) {
-      openLink(link.url);
+      if (!isLocal(link)) openLink(link.url);
       return;
     }
     batch(() => {
       leavePage();
-      state.showGithub({ projectId: owner, kind: link.kind, open: { kind: link.kind, number: link.number } });
+      state.showGithub({ projectId: owner, kind: link.kind, open: { kind: link.kind, number: link.number, ...(isLocal(link) ? { local: true } : {}) } });
     });
   };
   const sessionNamed = (id: string) => state.sessions().find((s) => s.id === id);
@@ -370,6 +375,11 @@ export function App(props: {
     if (hub.deviceOf(session.id) === undefined) return { path: session.workdir, of: "session" };
     const project = state.projects().find((p) => p.id === session.project_id);
     return project && hub.onlyOn(project.id) === undefined ? { path: project.path, of: "project" } : undefined;
+  };
+  /** The other device with the session's own issues, when the project's page here shows this device's. */
+  const issuesKeptOn = (session: Session) => {
+    const device = hub.deviceOf(session.id);
+    return device?.id === hub.onlyOn(session.project_id)?.id ? undefined : device?.name;
   };
   const afarInView = () => hub.deviceOf(state.selectedSession()?.id ?? "");
   /** The addresses the shell gave for the local pages chats name; no other file opens from a link. */
@@ -484,12 +494,14 @@ export function App(props: {
     });
   const draftsEnv: DraftsEnv = {
     repoOf,
+    keepsIssues,
+    onlyOn: hub.onlyOn,
     openIssue: (link, projectId) => openGithubLink(link, projectId),
     sessions: () => state.sessions(),
     leftover: (sessionId) => state.leftover(sessionId),
     startIssues: (projectId, issues, together) =>
-      githubStore.startPicked(projectId, issues, together, (picked, both) => startIssues(projectId, picked, both)),
-    startingIn: (projectId) => githubStore.starting(projectId),
+      issueStoreOf(projectId).startPicked(projectId, issues, together, (picked, both) => startIssues(projectId, picked, both)),
+    startingIn: (projectId) => issueStoreOf(projectId).starting(projectId),
     showSession,
     askDelete,
   };
@@ -1218,6 +1230,7 @@ export function App(props: {
                       <SessionMarks
                         session={session()}
                         making={state.standIn(sessionId)}
+                        keptOn={issuesKeptOn(session())}
                         onOpen={(link) => openGithubLink(link, session().project_id)}
                         onReview={() => state.openDiff(sessionId, "*")}
                         onMenu={(at, entries) => setMenu({ at, label: "Issues", entries })}
@@ -1341,6 +1354,8 @@ export function App(props: {
                       view={view()}
                       onView={state.showGithub}
                       store={githubStore}
+                      local={localIssues}
+                      onlyOn={hub.onlyOn}
                       onStart={startFromGithub}
                       onStartIssues={startIssues}
                       leftover={state.leftover}

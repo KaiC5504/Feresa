@@ -10,6 +10,7 @@ import type { Project } from "../protocol/Project";
 import { messageOf } from "../state/app";
 import { GhIcon } from "./icons";
 import { PRIORITIES } from "./lists";
+import { isKeptHere } from "./localIssues";
 import { MarkdownField } from "./MarkdownField";
 import { Crumb, labelColor } from "./parts";
 import type { GithubStore } from "./store";
@@ -305,13 +306,15 @@ export function NewIssue(props: { store: GithubStore; project: Project; onBack()
               picked={form().labels}
               onChange={(labels) => change({ labels })}
             />
-            <Picker
-              name="Assignees"
-              one="assignee"
-              all={(meta()?.assignees ?? []).map((name) => ({ name }))}
-              picked={form().assignees}
-              onChange={(assignees) => change({ assignees })}
-            />
+            <Show when={!isKeptHere(props.project)}>
+              <Picker
+                name="Assignees"
+                one="assignee"
+                all={(meta()?.assignees ?? []).map((name) => ({ name }))}
+                picked={form().assignees}
+                onChange={(assignees) => change({ assignees })}
+              />
+            </Show>
           </div>
           <div class="gh-foot">
             <Show when={page().problem}>

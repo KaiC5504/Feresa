@@ -8,7 +8,7 @@ import { useNow } from "../state/clock";
 import { ago, checksWords, kindWords, stateMark } from "./format";
 import { GhIcon } from "./icons";
 import { LabelFilter } from "./LabelFilter";
-import { issuesOf } from "./links";
+import { issuesOf, sameItem } from "./links";
 import { PRIORITIES } from "./lists";
 import { Labels, Problem, SkeletonRows } from "./parts";
 import type { GithubStore } from "./store";
@@ -23,18 +23,20 @@ export function linkedSession(summary: GithubSummary, sessions: Session[], proje
   // The core's word is as old as the row, and its session may have been removed since.
   if (sessions.some((s) => s.id === summary.session_id)) return summary.session_id;
   const linked = (s: Session) =>
-    summary.kind === "issue" ? issuesOf(s).some((issue) => issue.number === summary.number) : s.pull?.number === summary.number;
+    summary.kind === "issue" ? issuesOf(s).some((issue) => sameItem(issue, summary)) : s.pull?.number === summary.number;
   const holding = sessions.filter((s) => s.project_id === projectId && linked(s));
   return (holding.find((s) => !s.archived) ?? holding[0])?.id;
 }
 
-function Row(props: {
+export function Row(props: {
   summary: GithubSummary;
   inSession: boolean;
   onOpen(): void;
   onRest(): void;
   /** Given while the list can tick its issues. */
   tick?: { on: boolean; locked: boolean; toggle(): void };
+  /** What follows the row, such as a button. */
+  end?: JSX.Element;
 }) {
   const now = useNow();
   const mark = () => stateMark(props.summary);
@@ -100,6 +102,7 @@ function Row(props: {
           </button>
         )}
       </Show>
+      {props.end}
     </li>
   );
 }

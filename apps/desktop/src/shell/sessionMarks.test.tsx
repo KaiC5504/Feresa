@@ -73,10 +73,11 @@ const changes: Changes = {
 };
 
 /** The marks as the app has them at the end of the tab row, with whatever each one does left out unless given. */
-function Marks(props: { session: Session; onOpen?(link: GithubLink): void; onReview?(): void; onMenu?(at: Point, entries: MenuEntry[]): void }) {
+function Marks(props: { session: Session; keptOn?: string; onOpen?(link: GithubLink): void; onReview?(): void; onMenu?(at: Point, entries: MenuEntry[]): void }) {
   return (
     <SessionMarks
       session={props.session}
+      keptOn={props.keptOn}
       onOpen={(link) => props.onOpen?.(link)}
       onReview={() => props.onReview?.()}
       onMenu={(at, entries) => props.onMenu?.(at, entries)}
@@ -100,7 +101,7 @@ const keep = (minutes: number, ...seen: GithubSummary[]) =>
     JSON.stringify(seen.map((s) => [`feresa/${s.kind}/${s.number}`, { summary: s, at: Date.now() - minutes * 60_000 }])),
   );
 
-function connect(issues: GithubSummary[] = [summary(issueLink)], pulls: GithubSummary[] = []) {
+function connect(issues: GithubSummary[] = [summary(issueLink)], pulls: GithubSummary[] = [], kept: GithubSummary[] = []) {
   return createFakeConnection({
     projects: [],
     sessions: [],
@@ -108,6 +109,9 @@ function connect(issues: GithubSummary[] = [summary(issueLink)], pulls: GithubSu
     snapshots: {},
     changes: { s1: changes },
     github: { pages: { issue: issues, pull: pulls } },
+    localIssues: {
+      feresa: kept.map((s) => ({ summary: s, body_html: "", markdown: "", assignees: [], timeline: [], more_on_github: false, linked: [] })),
+    },
   });
 }
 
@@ -126,6 +130,45 @@ describe("the session's marks in the tab row", () => {
     expect(called(conn, "github.summary").map((c) => c.params)).toEqual([{ project_id: "feresa", kind: "issue", number: 58 }]);
     fireEvent.click(mark);
     expect(onOpen).toHaveBeenCalledWith(issueLink);
+  });
+
+  it("an_issue_on_this_pc_is_not_the_one_on_github_with_its_number", async () => {
+    keep(0, summary(issueLink));
+    const conn = connect();
+    const view = show(conn, () => session({ issue: { ...issueLink, title: "Kept here", url: "" } }));
+    view.getByRole("button", { name: "Issue #58: Kept here" });
+    await settle();
+    expect(called(conn, "local_issues.summary").map((c) => c.params)).toEqual([{ project_id: "feresa", kind: "issue", number: 58 }]);
+    expect(called(conn, "github.summary")).toEqual([]);
+  });
+
+  const here: GithubLink = { ...issueLink, title: "Kept here", url: "" };
+
+  it("an_issue_feresa_keeps_shows_its_state_and_opens", async () => {
+    const onOpen = vi.fn();
+    const view = show(connect([], [], [summary(here)]), () => session({ issue: here }), { onOpen });
+    await settle();
+    fireEvent.click(view.getByRole("button", { name: "Issue #58: Kept here, Open" }));
+    expect(onOpen).toHaveBeenCalledWith(here);
+  });
+
+  it("an_issue_left_on_another_device_is_not_this_pcs_with_its_number", async () => {
+    const onOpen = vi.fn();
+    const conn = connect([], [], [summary(here, { title: "This PC's own", state: "completed" })]);
+    const view = show(conn, () => session({ issue: here }), { onOpen });
+    await settle();
+    const mark = view.getByRole("button", { name: "Issue #58: Kept here, Kept on another device" });
+    expect(mark.title).toBe("Kept here · Kept on another device");
+    fireEvent.click(mark);
+    expect(onOpen).not.toHaveBeenCalled();
+  });
+
+  it("an_issue_of_a_session_on_another_device_names_the_device_and_stays_shut", async () => {
+    const onOpen = vi.fn();
+    const view = show(connect([], [], [summary(here)]), () => session({ issue: here }), { onOpen, keptOn: "Laptop" });
+    await settle();
+    fireEvent.click(view.getByRole("button", { name: "Issue #58: Kept here, Open, Kept on Laptop" }));
+    expect(onOpen).not.toHaveBeenCalled();
   });
 
   it("several_issues_are_one_mark_with_a_list", async () => {

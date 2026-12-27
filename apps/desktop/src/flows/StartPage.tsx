@@ -8,7 +8,7 @@ import type { Afar } from "../devices/hub";
 import { type Look, type Source, sourcesFor, type StartOn } from "../devices/startOn";
 import { megabytes } from "../devices/words";
 import { IssueMark, PullMark } from "../drafts/icons";
-import { startText, withSkill } from "../github/links";
+import { isLocal, startText, withSkill } from "../github/links";
 import type { AgentKind } from "../protocol/AgentKind";
 import type { DeviceKind } from "../protocol/DeviceKind";
 import type { FileAttachment } from "../protocol/FileAttachment";
@@ -65,7 +65,7 @@ const READY: Record<string, AgentKind> = { claude: "claude" };
 
 /** Where the start page keeps what is typed, per project and per issue or pull request it starts from. */
 export const startDraftKey = (projectId: string, from?: GithubLink) =>
-  from === undefined ? `feresa.newSession.draft.${projectId}` : `feresa.newSession.draft.${projectId}.${from.kind}-${from.number}`;
+  from === undefined ? `feresa.newSession.draft.${projectId}` : `feresa.newSession.draft.${projectId}.${isLocal(from) ? "local-" : ""}${from.kind}-${from.number}`;
 
 function remembered(key: string) {
   try {
@@ -186,7 +186,7 @@ export function StartPage(props: {
       );
     }),
   );
-  const inWorktree = () => from !== undefined || (props.project.is_git && worktree());
+  const inWorktree = () => props.project.is_git && (from !== undefined || worktree());
   const sources = createMemo(() => {
     const [found, there] = [look(), device()];
     if (found === undefined || there === undefined) return [];
@@ -197,6 +197,7 @@ export function StartPage(props: {
   const refused = () => {
     const there = device();
     if (there === undefined) return undefined;
+    if (props.devices?.only === undefined && from !== undefined && isLocal(from)) return "This issue is kept only on this PC.";
     const why = there.away ?? unanswered() ?? look()?.problem;
     return why?.replace(/\.?$/, ".");
   };
@@ -356,10 +357,12 @@ export function StartPage(props: {
           <Show
             when={from === undefined}
             fallback={
-              <button type="button" class="composer-quiet start-worktree" aria-pressed="true" aria-disabled="true">
-                <ChatIcon name="branch" />
-                <span>{branch() === undefined ? "Worktree" : `Worktree · ${branch()}`}</span>
-              </button>
+              <Show when={props.project.is_git}>
+                <button type="button" class="composer-quiet start-worktree" aria-pressed="true" aria-disabled="true">
+                  <ChatIcon name="branch" />
+                  <span>{branch() === undefined ? "Worktree" : `Worktree · ${branch()}`}</span>
+                </button>
+              </Show>
             }
           >
             <Show when={props.project.is_git}>

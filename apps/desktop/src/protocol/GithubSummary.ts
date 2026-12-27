@@ -17,7 +17,11 @@ draft: boolean, author: string,
 /**
  * The author's picture, 64 px, on GitHub's avatar host.
  */
-avatar_url?: string, created_ms: number, updated_ms: number, comments: number, labels: Array<GithubLabel>, url: string, checks?: ChecksSummary, review?: ReviewDecision, 
+avatar_url?: string, created_ms: number, updated_ms: number, comments: number, labels: Array<GithubLabel>, 
+/**
+ * Empty for an issue Feresa keeps itself (`local_issues`).
+ */
+url: string, checks?: ChecksSummary, review?: ReviewDecision, 
 /**
  * The Feresa session started from it or holding it, if any.
  */

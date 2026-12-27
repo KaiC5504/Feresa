@@ -68,6 +68,24 @@ pub fn insert(db: &Connection, new: NewProject) -> anyhow::Result<Option<Project
     Ok((inserted == 1).then_some(project))
 }
 
+/// Keeps the GitHub repository a project got after it was added. `None` when it has one already, or
+/// there is no such project.
+pub fn set_github(
+    db: &Connection,
+    id: &ProjectId,
+    repo: &GithubRepo,
+) -> anyhow::Result<Option<Project>> {
+    let changed = db.execute(
+        "UPDATE projects SET is_git = 1, github_owner = ?2, github_repo = ?3
+         WHERE id = ?1 AND github_owner IS NULL",
+        params![id.0, repo.owner, repo.repo],
+    )?;
+    if changed == 0 {
+        return Ok(None);
+    }
+    get(db, id)
+}
+
 /// `None` when there is no such project.
 pub fn set_collapsed(
     db: &Connection,

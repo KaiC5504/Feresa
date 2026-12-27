@@ -67,8 +67,11 @@ type Params = Record<string, unknown>;
 
 /** Told only by the device that has the session. */
 const OF_SESSIONS = ["thread.changed", "thread.alert", "terminal.changed"] as const;
-/** Passed on whichever device tells it: each names something only one device has. */
-const AS_TOLD = ["terminal.removed", "github.issue_so_far"] as const;
+/**
+ * Passed on whichever device tells it: each names something only one device has, but for a kept issue,
+ * where a project on both only has this device's issue of that number read again.
+ */
+const AS_TOLD = ["terminal.removed", "github.issue_so_far", "local_issues.changed"] as const;
 const MERGED: ReadonlySet<keyof Events> = new Set<keyof Events>([
   ...OF_SESSIONS,
   ...AS_TOLD,

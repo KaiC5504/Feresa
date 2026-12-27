@@ -12,12 +12,13 @@ use feresa_protocol::{
 use rusqlite::Connection;
 
 use crate::Core;
+use crate::local_issues::{self, NewIssue};
 use crate::router::{conflict, internal, not_found};
 use crate::session_work::not_here;
 use crate::store::drafts::{self as store, Refused};
 use crate::store::{projects, sessions, threads};
 
-/// Drafts whose issue GitHub is making now. Nothing else may change them meanwhile, so what is
+/// Drafts whose issue is being made now. Nothing else may change them meanwhile, so what is
 /// posted is what the card shows, and a second Post cannot make a second issue.
 static POSTING: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
 
@@ -62,6 +63,18 @@ pub(crate) async fn is_open(core: &Core, draft_id: String) -> Result<bool, RpcEr
 }
 
 pub async fn create(core: &Core, params: DraftCreateParams) -> Result<IssueDraft, RpcError> {
+    let chat = params.thread_id.clone();
+    let project = core.store.call(move |db| {
+        let Some(thread) = threads::get(db, &chat)? else {
+            return Ok(None);
+        };
+        let session = sessions::get(db, &thread.session_id)?;
+        Ok(session.map(|session| session.project_id))
+    });
+    // Before the card shows, as it says where the issue would go.
+    if let Some(project) = project.await.map_err(internal)? {
+        local_issues::look_for_remote(core, &project).await?;
+    }
     core.commit(move |db, out| {
         if let Err(refused) = session_of(db, Some(&params.thread_id))? {
             return Ok(Err(refused));
@@ -107,7 +120,7 @@ pub async fn discard(core: &Core, draft_id: String) -> Result<IssueDraft, RpcErr
 }
 
 /// Posts the draft as it is stored now, edits included, through `create_issue`, which the
-/// handler gives as `github::create_issue`. A post that fails leaves the draft as it was.
+/// handler gives. A post that fails leaves the draft as it was.
 pub async fn post<F, Fut>(
     core: &Core,
     draft_id: String,
@@ -143,6 +156,43 @@ where
     core.commit(move |db, out| {
         let changed = store::mark_posted(db, &draft_id, issue)?;
         Ok(announce(changed, out))
+    })
+    .await
+    .map_err(internal)?
+}
+
+/// Posts the draft of a project without a GitHub remote into Feresa, in one step, so that no core
+/// that ends can leave the issue made and the draft open. `None` when the project is on GitHub.
+pub(crate) async fn post_here(
+    core: &Core,
+    draft_id: String,
+) -> Result<Option<IssueDraft>, RpcError> {
+    core.commit(move |db, out| {
+        let draft = match open(db, &draft_id)? {
+            Ok((draft, _)) => draft,
+            Err(refused) => return Ok(Err(refused)),
+        };
+        let Some(project) = projects::get(db, &draft.project_id)? else {
+            return Ok(Err(gone()));
+        };
+        if project.github.is_some() {
+            return Ok(Ok(None));
+        }
+        if posting().contains(&draft_id) {
+            return Ok(Err(conflict(BEING_POSTED)));
+        }
+        let new = NewIssue {
+            title: draft.title,
+            body: draft.body,
+            labels: draft.labels,
+            assignees: draft.assignees,
+            author: local_issues::CLAUDE,
+        };
+        let Some(link) = local_issues::make(db, out, &project.id, new)? else {
+            return Ok(Err(gone()));
+        };
+        let changed = store::mark_posted(db, &draft_id, link)?;
+        Ok(announce(changed, out).map(Some))
     })
     .await
     .map_err(internal)?

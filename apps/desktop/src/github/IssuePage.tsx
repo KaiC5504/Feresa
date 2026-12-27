@@ -1,4 +1,4 @@
-import { For, onMount, Show } from "solid-js";
+import { createSignal, For, onMount, Show } from "solid-js";
 import { openLink } from "../chat/links";
 import type { GithubKind } from "../protocol/GithubKind";
 import type { GithubLink } from "../protocol/GithubLink";
@@ -9,7 +9,7 @@ import { useNow } from "../state/clock";
 import { ago, commentsWord } from "./format";
 import { linkedSession } from "./GithubList";
 import { GhIcon } from "./icons";
-import { linkOf } from "./links";
+import { isLocal, linkOf } from "./links";
 import { CommentBox, Crumb, ItemHead, Labels, Problem, SkeletonRows } from "./parts";
 import type { GithubStore } from "./store";
 import { Timeline } from "./Timeline";
@@ -41,10 +41,12 @@ export function ItemActions(props: {
               </button>
             )}
           </Show>
-          <button type="button" class="gh-pill gh-ghost" onClick={() => openLink(summary().url)}>
-            <GhIcon name="ext" />
-            GitHub
-          </button>
+          <Show when={!isLocal(summary())}>
+            <button type="button" class="gh-pill gh-ghost" onClick={() => openLink(summary().url)}>
+              <GhIcon name="ext" />
+              GitHub
+            </button>
+          </Show>
         </>
       )}
     </Show>
@@ -60,8 +62,12 @@ export function IssuePage(props: {
   onStart(from: GithubLink): void;
   onGoToSession(sessionId: string): void;
   onOpenItem(kind: GithubKind, number: number): void;
+  /** Given for an issue on this PC whose project is on GitHub by now. */
+  post?: { run(): void; posting: boolean; problem?: string };
 }) {
   const now = useNow();
+  // Posting ends on the issue on GitHub, without what was typed here.
+  const [unsent, setUnsent] = createSignal(false);
   const projectId = () => props.project.id;
   const load = () => props.store.issue(projectId(), props.number);
   const issue = () => load()?.value;
@@ -93,9 +99,31 @@ export function IssuePage(props: {
             </Show>
           }
           actions={
-            <ItemActions summary={summary()} sessionId={sessionId()} onStart={props.onStart} onGoToSession={props.onGoToSession} />
+            <>
+              <ItemActions summary={summary()} sessionId={sessionId()} onStart={props.onStart} onGoToSession={props.onGoToSession} />
+              <Show when={summary()?.state === "open" && props.post}>
+                {(post) => (
+                  <button
+                    type="button"
+                    class="gh-pill"
+                    disabled={post().posting || unsent()}
+                    title={unsent() ? "Send or clear your comment first" : undefined}
+                    onClick={() => post().run()}
+                  >
+                    {post().posting ? "Posting…" : "Post to GitHub"}
+                  </button>
+                )}
+              </Show>
+            </>
           }
         />
+        <Show when={props.post?.problem}>
+          {(problem) => (
+            <p class="gh-error" role="alert">
+              {problem()}
+            </p>
+          )}
+        </Show>
         <Show when={issue()}>
           {(it) => (
             <div class="gh-facts">
@@ -135,14 +163,17 @@ export function IssuePage(props: {
               authorAvatar={it().summary.avatar_url}
               createdMs={it().summary.created_ms}
               bodyHtml={it().body_html}
+              markdown={it().markdown}
               entries={it().timeline}
               moreUrl={it().more_on_github ? it().summary.url : undefined}
             >
               <CommentBox
                 kind="issue"
                 state={it().summary.state}
-                viewer={props.store.status()?.value?.login ?? ""}
+                viewer={(isLocal(it().summary) ? props.store.meta(projectId())?.value?.viewer : props.store.status()?.value?.login) ?? ""}
                 viewerAvatar={props.store.meta(projectId())?.value?.viewer_avatar_url}
+                locked={props.post?.posting}
+                onUnsent={setUnsent}
                 onComment={(body) => props.store.comment(projectId(), "issue", props.number, body)}
                 onSetOpen={(open) => props.store.setOpen(projectId(), "issue", props.number, open)}
               />

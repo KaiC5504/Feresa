@@ -440,6 +440,20 @@ pub fn set_safe_to_remove(
     get(db, id)
 }
 
+/// Puts these, the first one first, in the place of the issues it was started from.
+pub fn set_issues(
+    db: &Connection,
+    id: &SessionId,
+    issues: &[GithubLink],
+) -> anyhow::Result<Option<Session>> {
+    let first = issues.first().map(serde_json::to_string).transpose()?;
+    db.execute(
+        "UPDATE sessions SET issue_json = ?2 WHERE id = ?1",
+        params![id.0, first],
+    )?;
+    set_more_issues(db, id, issues.get(1..).unwrap_or_default())
+}
+
 /// Sets the issues the session works on after `issue`, in their order. `None` when there is no
 /// such session.
 pub fn set_more_issues(

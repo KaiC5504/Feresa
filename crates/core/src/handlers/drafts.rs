@@ -39,6 +39,9 @@ pub(super) async fn discard(ctx: Ctx, params: DraftIdParams) -> Result<IssueDraf
 }
 
 pub(super) async fn post(ctx: Ctx, params: DraftIdParams) -> Result<IssueDraft, RpcError> {
+    if let Some(posted) = drafts::post_here(&ctx.core, params.draft_id.clone()).await? {
+        return Ok(posted);
+    }
     let core = ctx.core.clone();
     drafts::post(&ctx.core, params.draft_id, |project, draft| async move {
         github::create_issue(

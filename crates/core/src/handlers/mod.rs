@@ -10,6 +10,7 @@ mod github;
 mod hello;
 pub(crate) mod images;
 mod load;
+mod local_issues;
 mod moves;
 mod phone;
 mod programs;
@@ -35,7 +36,9 @@ use feresa_protocol::{
     GithubCommentAdd, GithubCountsGet, GithubCreateIssue, GithubCreatePr, GithubImage,
     GithubIssueGet, GithubList, GithubMetaGet, GithubPrPreview, GithubPullChecksGet,
     GithubPullFiles, GithubPullGet, GithubSetState, GithubStatusGet, GithubSummaryGet,
-    GithubWriteIssue, GithubWriteIssueStop, Hello, ImageGet, LoadWatch, MacClosedTell, MoveList,
+    GithubWriteIssue, GithubWriteIssueStop, Hello, ImageGet, LoadWatch, LocalIssueComment,
+    LocalIssueGet, LocalIssuePost, LocalIssueSetState, LocalIssueSummary, LocalIssueUpdate,
+    LocalIssuesCounts, LocalIssuesList, LocalIssuesMeta, LocalIssuesRead, MacClosedTell, MoveList,
     PhoneLogRead, PhonePairStart, PhonePairStop, PhoneRemove, PhoneSendFiles, PhoneSetPushKey,
     PhoneStatusGet, PhoneStopFiles, PhoneTestPush, PlanAnswer, ProgramStop, ProgramsList,
     ProgramsWatch, ProjectAdd, ProjectCommands, ProjectList, ProjectOwnWork, ProjectRemove,
@@ -170,6 +173,16 @@ pub(crate) fn register(router: &mut Router) {
     router.on::<FolderChecksGet, _, _>(folders::check);
     router.on::<FolderSizes, _, _>(folders::sizes);
     router.on::<FolderDelete, _, _>(folders::delete);
+    router.on::<LocalIssuesCounts, _, _>(local_issues::counts);
+    router.on::<LocalIssuesMeta, _, _>(local_issues::meta);
+    router.on::<LocalIssuesList, _, _>(local_issues::list);
+    router.on::<LocalIssueGet, _, _>(local_issues::issue);
+    router.on::<LocalIssueSummary, _, _>(local_issues::summary);
+    router.on::<LocalIssueComment, _, _>(local_issues::comment);
+    router.on::<LocalIssueSetState, _, _>(local_issues::set_state);
+    router.on::<LocalIssuePost, _, _>(local_issues::post);
+    router.on::<LocalIssuesRead, _, _>(local_issues::read);
+    router.on::<LocalIssueUpdate, _, _>(local_issues::update);
     router.on::<DraftList, _, _>(drafts::list);
     router.on::<DraftGet, _, _>(drafts::get);
     router.on::<DraftCreate, _, _>(drafts::create);

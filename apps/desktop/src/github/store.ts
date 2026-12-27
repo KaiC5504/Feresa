@@ -221,6 +221,26 @@ export function createGithubStore(conn: Connection) {
     pumpAhead();
   }
 
+  function made(projectId: string, link: GithubLink, labels: string[]) {
+    const known = meta.get(projectId)?.value;
+    lists.add(projectId, {
+      kind: "issue",
+      number: link.number,
+      title: link.title,
+      state: "open",
+      draft: false,
+      author: known?.viewer ?? "",
+      ...(known?.viewer_avatar_url === undefined ? {} : { avatar_url: known.viewer_avatar_url }),
+      created_ms: Date.now(),
+      // Older than any answer of GitHub's, so the first one takes its place whatever this PC's clock says.
+      updated_ms: 0,
+      comments: 0,
+      labels: labels.map((name) => known?.labels.find((label) => label.name === name) ?? { name, color: NEW_LABEL }),
+      url: link.url,
+    });
+    void counts.load(projectId, () => conn.request("github.counts", { project_id: projectId }));
+  }
+
   return {
     status: () => status.get(""),
     loadStatus: () => void status.load("", () => conn.request("github.status", {})),
@@ -328,6 +348,24 @@ export function createGithubStore(conn: Connection) {
       return item === undefined ? lists.find(projectId, kind, number) : item.summary;
     },
 
+    everyOpen: lists.everyOpen,
+    readOpen: lists.readOpen,
+    /** Takes in an issue made here, which GitHub's search may not show yet. */
+    made,
+    /** Takes in an item changed by somebody else, and reads again what the page has of it. */
+    changedElsewhere(projectId: string, summary: GithubSummary) {
+      const { kind, number } = summary;
+      if (lists.find(projectId, kind, number) === undefined) lists.add(projectId, summary);
+      else replaceSummary(projectId, summary);
+      if (itemCache(kind).get(itemKey(projectId, number)) !== undefined) void loadItem(kind, projectId, number);
+      if (counts.get(projectId) !== undefined) void counts.load(projectId, () => conn.request("github.counts", { project_id: projectId }));
+    },
+    /** An item that is gone from the project. */
+    forget(projectId: string, kind: GithubKind, number: number) {
+      lists.remove(projectId, kind, number);
+      if (counts.get(projectId) !== undefined) void counts.load(projectId, () => conn.request("github.counts", { project_id: projectId }));
+    },
+
     fetchAhead,
 
     issue: (projectId: string, number: number) => issues.get(itemKey(projectId, number)),
@@ -385,6 +423,8 @@ export function createGithubStore(conn: Connection) {
       const comment = viewerAvatar === undefined ? posted : { ...posted, avatar_url: viewerAvatar };
       let summary: GithubSummary | undefined;
       const add = <T extends GithubIssue | GithubPull>(item: T): T => {
+        // A read that was told of the comment can be back first.
+        if (item.timeline.some((entry) => entry.type === "comment" && entry.id === comment.id)) return item;
         summary = { ...item.summary, comments: item.summary.comments + 1 };
         return { ...item, summary, timeline: [...item.timeline, { type: "comment" as const, ...comment }] };
       };
@@ -403,23 +443,7 @@ export function createGithubStore(conn: Connection) {
 
     async createIssue(params: GithubCreateIssueParams): Promise<GithubLink> {
       const link = await conn.request("github.create_issue", params);
-      const known = meta.get(params.project_id)?.value;
-      lists.add(params.project_id, {
-        kind: "issue",
-        number: link.number,
-        title: link.title,
-        state: "open",
-        draft: false,
-        author: known?.viewer ?? "",
-        ...(known?.viewer_avatar_url === undefined ? {} : { avatar_url: known.viewer_avatar_url }),
-        created_ms: Date.now(),
-        // Older than any answer of GitHub's, so the first one takes its place whatever this PC's clock says.
-        updated_ms: 0,
-        comments: 0,
-        labels: params.labels.map((name) => known?.labels.find((label) => label.name === name) ?? { name, color: NEW_LABEL }),
-        url: link.url,
-      });
-      void counts.load(params.project_id, () => conn.request("github.counts", { project_id: params.project_id }));
+      made(params.project_id, link, params.labels);
       return link;
     },
 

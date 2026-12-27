@@ -12,8 +12,10 @@ use feresa_protocol::{
 use serde_json::json;
 
 use super::{
-    GH_LIMIT, NO_REMOTE, gql, item_vars, missing_item, parse, queries, repo_of, rest, unreadable,
+    GH_LIMIT, NO_REMOTE, gql, item_vars, keeps_own, missing_item, parse, queries, repo_of, rest,
+    unreadable,
 };
+use crate::local_issues::{self, is_local};
 use crate::router::{bad_request, conflict, github_unavailable, internal, unavailable};
 use crate::store::sessions;
 use crate::worktrees::PullHead;
@@ -64,6 +66,9 @@ pub async fn comment(core: &Core, params: &GithubCommentParams) -> Result<Github
     if params.body.trim().is_empty() {
         return Err(bad_request("A comment cannot be empty."));
     }
+    if keeps_own(core, &params.project_id).await? {
+        return local_issues::comment(core, params.clone()).await;
+    }
     let (_, repo) = repo_of(core, &params.project_id).await?;
     let created = rest(
         core,
@@ -83,6 +88,9 @@ pub async fn set_state(
     core: &Core,
     params: &GithubSetStateParams,
 ) -> Result<GithubSummary, RpcError> {
+    if params.kind == GithubKind::Issue && keeps_own(core, &params.project_id).await? {
+        return local_issues::set_state(core, params).await;
+    }
     let (_, repo) = repo_of(core, &params.project_id).await?;
     let collection = match params.kind {
         GithubKind::Issue => "issues",
@@ -181,7 +189,7 @@ async fn ahead(folder: &Path, base: &str) -> Result<Option<u32>, RpcError> {
     Ok(None)
 }
 
-async fn uncommitted(folder: &Path) -> Result<u32, RpcError> {
+pub(crate) async fn uncommitted(folder: &Path) -> Result<u32, RpcError> {
     let args = ["status", "--porcelain", "-z", "--no-renames"];
     let status = git::run(folder, &[&args[..], &["--untracked-files=all"]].concat())
         .await
@@ -207,21 +215,24 @@ pub async fn pr_preview(core: &Core, session_id: &SessionId) -> Result<PrPreview
         Some(ahead) => ahead,
         None => u32::try_from(to_push.len()).unwrap_or(u32::MAX),
     };
-    let (title, body) = match &session.issue {
-        Some(issue) if session.more_issues.is_empty() => (
+    // For one of Feresa's own, GitHub would close whatever has that number there.
+    let held = session.issue.iter().chain(&session.more_issues);
+    let there: Vec<&GithubLink> = held.filter(|issue| !is_local(issue)).collect();
+    let (title, body) = match there[..] {
+        [issue] => (
             format!("Fix #{}: {}", issue.number, issue.title),
             format!("Fixes #{}.", issue.number),
         ),
         // GitHub closes only the issue right after a keyword, so each one gets its own.
-        Some(issue) => (
+        [_, ..] => (
             session.title.clone(),
-            std::iter::once(issue)
-                .chain(&session.more_issues)
+            there
+                .iter()
                 .map(|issue| format!("Fixes #{}.", issue.number))
                 .collect::<Vec<_>>()
                 .join("\n"),
         ),
-        None => (session.title.clone(), String::new()),
+        [] => (session.title.clone(), String::new()),
     };
     Ok(PrPreview {
         branch,

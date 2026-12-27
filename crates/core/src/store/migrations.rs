@@ -279,6 +279,15 @@ pub const MIGRATIONS: &[&str] = &[
         answer TEXT
     );
     ",
+    // 21: issues of projects without a GitHub remote, by the project's folder
+    "
+    CREATE TABLE local_issues (
+        path_key TEXT NOT NULL,
+        number INTEGER NOT NULL,
+        json TEXT NOT NULL,
+        PRIMARY KEY (path_key, number)
+    );
+    ",
 ];
 
 /// The steps after this many only add, so a core that knows at least these can go on with the
@@ -363,7 +372,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_older_database_moves_up_with_every_session_here() {
-        for schema in [9, 11, 12, 13, 16, 18] {
+        for schema in [9, 11, 12, 13, 16, 18, 20] {
             moves_up_from(schema).await;
         }
     }
@@ -393,7 +402,7 @@ mod tests {
         }
         let store = Store::open(&path, None).unwrap();
         store
-            .call(|db| {
+            .call(move |db| {
                 let schema: i64 = db.query_row("PRAGMA user_version", [], |row| row.get(0))?;
                 assert_eq!(schema, MIGRATIONS.len() as i64);
                 let sessions = sessions::list(db, None)?;
@@ -412,7 +421,9 @@ mod tests {
                 assert!(!sessions::runs_here(db, &SessionId("gone".into()))?);
                 assert_eq!(threads::under_way(db)?, [ThreadId("t".into())]);
                 let read = threads::get(db, &ThreadId("t".into()))?.and_then(|t| t.read);
-                assert!(read.is_some_and(|read| read.to_ms > 1_700_000_000_000));
+                // Step 19 marks the chats that were there as read.
+                let marked = read.is_some_and(|read| read.to_ms > 1_700_000_000_000);
+                assert_eq!(marked, older < 19);
                 assert_eq!(drafts::list(db, &sessions[0].project_id)?.len(), 1);
                 Ok(())
             })

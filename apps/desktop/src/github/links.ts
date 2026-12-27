@@ -3,6 +3,18 @@ import type { GithubSummary } from "../protocol/GithubSummary";
 import type { Session } from "../protocol/Session";
 import type { StartSettings } from "../protocol/StartSettings";
 
+/** Whether Feresa keeps the issue itself, on this PC: it has no address on GitHub. */
+export const isLocal = (item: { url: string }) => item.url === "";
+
+type Named = Pick<GithubLink, "kind" | "number" | "title" | "url">;
+
+/**
+ * Whether both are the same item of one project, which can have a #3 on GitHub and another #3 on each
+ * device. Nothing in a link names the device, so the title tells those apart.
+ */
+export const sameItem = (a: Named, b: Named) =>
+  a.kind === b.kind && a.number === b.number && isLocal(a) === isLocal(b) && (!isLocal(a) || a.title === b.title);
+
 /** A pull request's link carries its state, so a session started from it shows its mark at once. */
 export const linkOf = (summary: GithubSummary): GithubLink => ({
   kind: summary.kind,
@@ -52,16 +64,19 @@ export function numbersWords(numbers: number[]): string {
   return named.length < 2 ? (named[0] ?? "") : `${named.slice(0, -1).join(", ")} and ${named.at(-1)}`;
 }
 
-/** The first message of a session started from GitHub: what to work on, and its link. */
-export const startText = (from: GithubLink) =>
-  `Work on ${from.kind === "issue" ? "issue" : "pull request"} #${from.number}: ${from.title}\n${from.url}`;
+const KEPT_IN_FERESA = "It is kept only in Feresa: read it with read_local_issues.";
 
-/** The first message of a session started from one issue or several, which it lists by number with their links. */
+/** The first message of a session started from an issue or pull request: what to work on, and where it is. */
+export const startText = (from: GithubLink) =>
+  `Work on ${from.kind === "issue" ? "issue" : "pull request"} #${from.number}: ${from.title}\n${isLocal(from) ? KEPT_IN_FERESA : from.url}`;
+
+/** The first message of a session started from one issue or several, which it lists by number and where they are. */
 export function startTextFor(issues: GithubLink[]): string {
   if (issues.length === 1) return startText(issues[0]!);
   const sorted = [...issues].sort((a, b) => a.number - b.number);
   const heading = `Work on issues ${numbersWords(sorted.map((issue) => issue.number))}:`;
-  return [heading, ...sorted.flatMap((issue) => [`#${issue.number}: ${issue.title}`, issue.url])].join("\n");
+  const lines = sorted.flatMap((issue) => [`#${issue.number}: ${issue.title}`, ...(isLocal(issue) ? [] : [issue.url])]);
+  return [heading, ...lines, ...(sorted.some(isLocal) ? [KEPT_IN_FERESA] : [])].join("\n");
 }
 
 /** The text run through the project's skill. One the project does not have would make Claude Code refuse the whole message. */

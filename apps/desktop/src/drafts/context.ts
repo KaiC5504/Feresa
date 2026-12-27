@@ -7,6 +7,10 @@ import type { StartFailure } from "../state/app";
 export type DraftsEnv = {
   /** The project's repository as `owner/repo`, when it has a GitHub remote. */
   repoOf(projectId: string): string | undefined;
+  /** Whether the project is known to have no GitHub remote, so Feresa keeps its issues itself. */
+  keepsIssues?(projectId: string): boolean;
+  /** The other device the project is only on. */
+  onlyOn?(projectId: string): { id: string; name: string } | undefined;
   /** Shows an issue or pull request; the app opens it on its project's GitHub page, found by its URL when not given. */
   openIssue(link: GithubLink, projectId?: string): void;
   /** Every session, for which issues are already in one. */

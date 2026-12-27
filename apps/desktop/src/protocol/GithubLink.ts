@@ -5,7 +5,11 @@ import type { GithubState } from "./GithubState";
 /**
  * An issue or pull request a session started from or opened.
  */
-export type GithubLink = { kind: GithubKind, number: number, title: string, url: string, 
+export type GithubLink = { kind: GithubKind, number: number, title: string, 
+/**
+ * Empty for an issue Feresa keeps itself (`local_issues`).
+ */
+url: string, 
 /**
  * As GitHub last answered; absent when the core has not asked.
  */

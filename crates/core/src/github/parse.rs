@@ -653,6 +653,7 @@ impl Entry {
                     association: node.author_association,
                     created_ms: time_ms(&node.created_at),
                     body_html: node.body_html,
+                    markdown: None,
                 })
             }
             Entry::LabeledEvent(node) => label_event(Kind::Labeled, node),
@@ -797,6 +798,7 @@ pub(super) fn issue(data: Value) -> anyhow::Result<Option<GithubIssue>> {
     Ok(Some(GithubIssue {
         summary: node.row.summary(),
         body_html: node.body_html,
+        markdown: None,
         assignees: node.assignees.all().map(|user| user.login).collect(),
         timeline,
         more_on_github: node.timeline_items.page_info.has_next_page,
@@ -1460,6 +1462,7 @@ pub(super) fn rest_comment(value: Value) -> anyhow::Result<GithubComment> {
         association: comment.author_association,
         created_ms: time_ms(&comment.created_at),
         body_html: comment.body_html,
+        markdown: None,
     })
 }
 

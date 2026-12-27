@@ -7,6 +7,7 @@ use feresa_protocol::{
     RpcError, WebImageParams, WrittenIssue,
 };
 
+use crate::local_issues::{self, NewIssue};
 use crate::router::Ctx;
 use crate::{github, issue_writer};
 
@@ -62,7 +63,17 @@ pub(super) async fn create_issue(
     ctx: Ctx,
     params: GithubCreateIssueParams,
 ) -> Result<GithubLink, RpcError> {
-    let (project, _) = github::repo_of(&ctx.core, &params.project_id).await?;
+    let project = github::project_of(&ctx.core, &params.project_id).await?;
+    if project.github.is_none() {
+        let new = NewIssue {
+            title: params.title,
+            body: params.body,
+            labels: params.labels,
+            assignees: params.assignees,
+            author: local_issues::OWNER,
+        };
+        return local_issues::create(&ctx.core, &project.id, new).await;
+    }
     github::create_issue(
         &ctx.core,
         &project,

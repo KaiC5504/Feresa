@@ -12,4 +12,8 @@ association?: string, created_ms: number,
 /**
  * GitHub's own rendering; the window sanitises it.
  */
-body_html: string, };
+body_html: string, 
+/**
+ * The Markdown of a comment Feresa keeps itself, whose `body_html` is empty.
+ */
+markdown?: string, };

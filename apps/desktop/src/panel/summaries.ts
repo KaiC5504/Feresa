@@ -1,20 +1,23 @@
 import type { Connection } from "../client/connection";
+import { isLocal } from "../github/links";
 import type { GithubKind } from "../protocol/GithubKind";
 import type { GithubSummary } from "../protocol/GithubSummary";
 
 const STORED = "feresa.github.summaries";
 const MAX_KEPT = 200;
-/** Older than this, a kept summary still shows at once but GitHub is asked again beside it. */
+/** Older than this, a kept summary still shows at once but is asked for again beside it. */
 export const STALE_MS = 10 * 60_000;
 
 export type Kept = { summary: GithubSummary; at: number };
 
 export type Summaries = {
-  get(projectId: string, kind: GithubKind, number: number): Kept | undefined;
+  /** `local` for an issue kept on this PC, which is another one than GitHub's of its number. */
+  get(projectId: string, kind: GithubKind, number: number, local?: boolean): Kept | undefined;
   put(projectId: string, summary: GithubSummary): void;
 };
 
-const keyOf = (projectId: string, kind: GithubKind, number: number) => `${projectId}/${kind}/${number}`;
+const keyOf = (projectId: string, kind: GithubKind, number: number, local: boolean) =>
+  `${projectId}/${local ? "local-" : ""}${kind}/${number}`;
 
 function stored(): [string, Kept][] {
   try {
@@ -29,16 +32,16 @@ const byConnection = new WeakMap<Connection, Summaries>();
 
 /**
  * The last summary seen of each issue and pull request, kept across sessions, tabs and window
- * restarts, so their marks show their state at once instead of grey until GitHub answers.
+ * restarts, so their marks show their state at once instead of grey until the answer comes.
  */
 export function summariesFor(conn: Connection): Summaries {
   const known = byConnection.get(conn);
   if (known !== undefined) return known;
   const kept = new Map(stored());
   const summaries: Summaries = {
-    get: (projectId, kind, number) => kept.get(keyOf(projectId, kind, number)),
+    get: (projectId, kind, number, local = false) => kept.get(keyOf(projectId, kind, number, local)),
     put(projectId, summary) {
-      const key = keyOf(projectId, summary.kind, summary.number);
+      const key = keyOf(projectId, summary.kind, summary.number, isLocal(summary));
       kept.delete(key);
       kept.set(key, { summary, at: Date.now() });
       for (const oldest of kept.keys()) {

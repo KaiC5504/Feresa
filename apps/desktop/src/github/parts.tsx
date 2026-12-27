@@ -1,4 +1,4 @@
-import { createSignal, For, type JSX, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, type JSX, Show } from "solid-js";
 import type { GithubKind } from "../protocol/GithubKind";
 import type { GithubLabel } from "../protocol/GithubLabel";
 import type { GithubSummary } from "../protocol/GithubSummary";
@@ -110,12 +110,18 @@ export function CommentBox(props: {
   /** The signed-in account, whose comment it will be. */
   viewer: string;
   viewerAvatar?: string;
+  /** Nothing can be written or changed now. */
+  locked?: boolean;
+  /** Hears whether a comment is written but not sent. */
+  onUnsent?(unsent: boolean): void;
   onComment(body: string): Promise<unknown>;
   onSetOpen(open: boolean): Promise<unknown>;
 }) {
   const [text, setText] = createSignal("");
   const [busy, setBusy] = createSignal<"comment" | "state">();
   const [problem, setProblem] = createSignal<string>();
+  const isEmpty = createMemo(() => text().trim() === "");
+  createEffect(() => props.onUnsent?.(!isEmpty()));
 
   async function run(what: "comment" | "state", work: () => Promise<unknown>) {
     setBusy(what);
@@ -138,6 +144,7 @@ export function CommentBox(props: {
         label="Comment"
         placeholder="Add a comment. Markdown works."
         value={text()}
+        readOnly={props.locked}
         onInput={setText}
         bar={
           <>
@@ -146,7 +153,7 @@ export function CommentBox(props: {
               <button
                 type="button"
                 class="gh-pill gh-ghost"
-                disabled={busy() !== undefined}
+                disabled={busy() !== undefined || props.locked}
                 onClick={() => void run("state", () => props.onSetOpen(props.state !== "open"))}
               >
                 {busy() === "state"
@@ -159,7 +166,7 @@ export function CommentBox(props: {
             <button
               type="button"
               class="gh-pill"
-              disabled={text().trim() === "" || busy() !== undefined}
+              disabled={isEmpty() || busy() !== undefined || props.locked}
               onClick={() => void run("comment", () => props.onComment(text()))}
             >
               {busy() === "comment" ? "Commenting…" : "Comment"}

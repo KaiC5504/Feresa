@@ -3,7 +3,11 @@ import type { GithubLink } from "./GithubLink";
 import type { GithubSummary } from "./GithubSummary";
 import type { TimelineEntry } from "./TimelineEntry";
 
-export type GithubIssue = { summary: GithubSummary, body_html: string, assignees: Array<string>, timeline: Array<TimelineEntry>, 
+export type GithubIssue = { summary: GithubSummary, body_html: string, 
+/**
+ * The Markdown of an issue Feresa keeps itself, whose `body_html` is empty.
+ */
+markdown?: string, assignees: Array<string>, timeline: Array<TimelineEntry>, 
 /**
  * The timeline was cut short; the rest is on github.com.
  */

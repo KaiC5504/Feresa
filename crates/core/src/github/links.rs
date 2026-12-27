@@ -16,7 +16,7 @@ use serde_json::json;
 use tokio::sync::Notify;
 
 use super::parse::BranchPulls;
-use super::{gql, linked, parse, queries, unreadable};
+use super::{gql, parse, queries, unreadable};
 use crate::Core;
 use crate::git::{self, Head};
 use crate::router::internal;
@@ -484,7 +484,7 @@ pub(super) async fn refresh_pull_links(
             let Some(stored) = session
                 .pull
                 .as_ref()
-                .filter(|_| linked(&session, GithubKind::Pull, fresh.number))
+                .filter(|pull| pull.number == fresh.number)
             else {
                 continue;
             };

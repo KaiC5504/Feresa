@@ -344,7 +344,7 @@ pub(crate) async fn write(
     }
     // Begun before any await, so a stop that comes while the project is looked up finds it.
     let (_run, mut stopped) = core.issue_runs.begin(&params.project_id, &params.run);
-    let (project, _) = github::repo_of(core, &params.project_id).await?;
+    let project = github::project_of(core, &params.project_id).await?;
     let labels: Vec<String> = match github::meta(core, &project.id).await {
         Ok(meta) => meta.labels.into_iter().map(|label| label.name).collect(),
         Err(err) => {

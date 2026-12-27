@@ -1,6 +1,7 @@
 import { For, type JSX, Match, Show, Switch } from "solid-js";
 import "../chat/DiffView.css";
 import { openLink } from "../chat/links";
+import { Markdown } from "../chat/Markdown";
 import type { GithubComment } from "../protocol/GithubComment";
 import type { GithubEvent } from "../protocol/GithubEvent";
 import type { GithubReview } from "../protocol/GithubReview";
@@ -21,6 +22,8 @@ export function CommentCard(props: {
   verb: string;
   at: number;
   html: string;
+  /** The text as written, for what GitHub has not rendered; it shows instead of `html`. */
+  markdown?: string;
   projectId: string;
   tag?: string;
 }) {
@@ -33,8 +36,14 @@ export function CommentCard(props: {
           <b>{props.author}</b> {props.verb} {ago(props.at, now())}
           <Show when={props.tag}>{(tag) => <span class="gh-tag">{tag()}</span>}</Show>
         </div>
-        <Show when={props.html.trim() !== ""} fallback={<p class="gh-empty-body">No description.</p>}>
-          <GithubHtml html={props.html} projectId={props.projectId} />
+        <Show when={(props.markdown ?? props.html).trim() !== ""} fallback={<p class="gh-empty-body">No description.</p>}>
+          <Show when={props.markdown} fallback={<GithubHtml html={props.html} projectId={props.projectId} />}>
+            {(text) => (
+              <div class="gh-written">
+                <Markdown text={text()} done />
+              </div>
+            )}
+          </Show>
         </Show>
       </div>
     </article>
@@ -192,6 +201,7 @@ function Comment(props: { comment: GithubComment; projectId: string }) {
       verb="commented"
       at={props.comment.created_ms}
       html={props.comment.body_html}
+      markdown={props.comment.markdown}
       projectId={props.projectId}
       tag={associationWord(props.comment.association)}
     />
@@ -208,6 +218,7 @@ export function Timeline(props: {
   authorAvatar?: string;
   createdMs: number;
   bodyHtml: string;
+  markdown?: string;
   entries: TimelineEntry[];
   /** Where the rest is, when GitHub sent only the first part. */
   moreUrl?: string;
@@ -222,6 +233,7 @@ export function Timeline(props: {
         verb="opened this"
         at={props.createdMs}
         html={props.bodyHtml}
+        markdown={props.markdown}
         projectId={props.projectId}
       />
       {props.afterBody}

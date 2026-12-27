@@ -1,6 +1,6 @@
 import { type Accessor, createMemo, createSignal, For, onCleanup, type Setter, Show, untrack } from "solid-js";
 import { RpcFailure, useConnection } from "../client/connection";
-import { issuesOf, linkOf } from "../github/links";
+import { issuesOf, linkOf, sameItem } from "../github/links";
 import { summariesFor } from "../panel/summaries";
 import type { GithubSummary } from "../protocol/GithubSummary";
 import type { StepStatus } from "../protocol/StepStatus";
@@ -61,7 +61,7 @@ function Ready(props: {
   problem: Kept<string | undefined>;
 }) {
   const env = useDraftsEnv();
-  const summaries = useSummaries(props.projectId, props.issues);
+  const summaries = useSummaries(props.projectId, props.issues, env.keepsIssues?.(props.projectId) === true);
   const [unticked, setUnticked] = props.unticked;
   const [problem, setProblem] = props.problem;
   // Only the card that was pressed says so; any other start in the project just holds it.
@@ -70,13 +70,19 @@ function Ready(props: {
 
   const holder = (number: number) => {
     // A kept summary can name a session deleted since.
-    const marked = summaries.of(number)?.session_id;
+    const summary = summaries.of(number);
+    const marked = summary?.session_id;
     if (marked !== undefined && env.sessions().some((s) => s.id === marked)) return marked;
     return env
       .sessions()
-      .find((s) => s.project_id === props.projectId && !s.archived && issuesOf(s).some((issue) => issue.number === number))?.id;
+      .find(
+        (s) =>
+          s.project_id === props.projectId &&
+          !s.archived &&
+          issuesOf(s).some((issue) => (summary === undefined ? issue.number === number : sameItem(issue, summary))),
+      )?.id;
   };
-  // Only an issue GitHub answered is open, so a wrong number or a pull request's never starts.
+  // Only an issue whose summary came can start, so a wrong number or a pull request's never starts.
   const free = (number: number) => {
     const summary = summaries.of(number);
     if (summary?.kind !== "issue" || summary.state !== "open") return false;
@@ -219,10 +225,10 @@ function Ready(props: {
 type Problem = { message: string; missing: boolean };
 
 /**
- * Each issue's summary: the one last seen at once, and GitHub's answer each time the card shows,
+ * Each issue's summary: the one last seen at once, and a fresh one each time the card shows,
  * as a kept copy can be minutes old and the card decides what can start.
  */
-function useSummaries(projectId: string, numbers: number[]) {
+function useSummaries(projectId: string, numbers: number[], local: boolean) {
   const conn = useConnection();
   const kept = summariesFor(conn);
   const [seen, setSeen] = createSignal<ReadonlyMap<number, GithubSummary>>(new Map());
@@ -251,7 +257,7 @@ function useSummaries(projectId: string, numbers: number[]) {
     );
   };
   for (const number of numbers) {
-    const known = kept.get(projectId, "issue", number);
+    const known = kept.get(projectId, "issue", number, local);
     if (known !== undefined) put(setSeen, number, known.summary);
     ask(number);
   }

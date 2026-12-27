@@ -1,3 +1,4 @@
+import { localIssues, onGithub } from "./issueFixtures";
 import type { Item } from "../protocol/Item";
 import type { ItemBody } from "../protocol/ItemBody";
 import type { Load } from "../protocol/Load";
@@ -30,6 +31,7 @@ const canvasalert: Project = {
   name: "CanvasAlert",
   path: "D:\\Repos\\Apps\\CanvasAlert",
   is_git: true,
+  github: { owner: "you", repo: "canvasalert" },
   position: 1,
   collapsed: false,
   created_ms: now - 90 * DAY,
@@ -367,4 +369,4 @@ export const sessionFiles = {
   } as Record<string, string>,
 };
 
-export const fixtures = { projects: [feresa, canvasalert, lockbox], sessions, threads, snapshots, browser, load, programs, programsLeft, ssh, ...sessionFiles };
+export const fixtures = { projects: [feresa, canvasalert, lockbox], github: onGithub, localIssues, sessions, threads, snapshots, browser, load, programs, programsLeft, ssh, ...sessionFiles };

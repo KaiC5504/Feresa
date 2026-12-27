@@ -3,7 +3,7 @@ import { Counts } from "../chat/DiffView";
 import { type Connection, useConnection } from "../client/connection";
 import { checkWords, IssueMark, PullMark, stateWord } from "../drafts/icons";
 import type { MenuEntry, Point } from "../flows/Menu";
-import { issuesOf } from "../github/links";
+import { isLocal, issuesOf, sameItem } from "../github/links";
 import { createChangesStore } from "../panel/changesStore";
 import { STALE_MS, summariesFor } from "../panel/summaries";
 import type { GithubLink } from "../protocol/GithubLink";
@@ -27,28 +27,38 @@ export function SessionMarks(props: {
   session: Session;
   /** The core is still making the session, so there is nothing to ask about yet. */
   making?: boolean;
+  /** The other device that keeps the session's issues, when its project here has issues of its own. */
+  keptOn?: string;
   onOpen(link: GithubLink): void;
   onReview(): void;
   /** Lists the issues, when there are several. */
   onMenu(at: Point, entries: MenuEntry[]): void;
 }) {
   const turns = createTurns(props.session.id, () => props.session);
-  // Keyed on the numbers, as every session update brings fresh link objects.
-  const numbers = createMemo(
-    () => issuesOf(props.session).map((link) => link.number),
+  // Keyed on what each names, as every session update brings fresh link objects.
+  const nameOf = (link: GithubLink) => `${isLocal(link) ? "local-" : ""}${link.number}`;
+  const names = createMemo(
+    () => issuesOf(props.session).map(nameOf),
     [],
     { equals: (a, b) => a.length === b.length && a.every((n, i) => n === b[i]) },
   );
   const issues = createMemo(
-    mapArray(numbers, (number) =>
-      createLinkSummary(() => issuesOf(props.session).find((link) => link.number === number), props.session.project_id, turns),
+    mapArray(names, (name) =>
+      createLinkSummary(() => issuesOf(props.session).find((link) => nameOf(link) === name), props.session.project_id, turns, () => props.keptOn),
     ),
   );
   return (
     <div class="session-marks">
       <Show when={issues().length === 1 && issues()[0]} keyed>
         {(issue) => (
-          <button type="button" class="session-mark" title={issue.hint()} aria-label={issue.name()} onClick={() => props.onOpen(issue.link())}>
+          <button
+            type="button"
+            class="session-mark"
+            title={issue.hint()}
+            aria-label={issue.name()}
+            aria-disabled={issue.elsewhere() !== undefined || undefined}
+            onClick={() => issue.elsewhere() === undefined && props.onOpen(issue.link())}
+          >
             <IssueMark state={issue.state() ?? "open"} muted={issue.state() === undefined} />
             {`#${issue.link().number}`}
           </button>
@@ -94,7 +104,7 @@ function IssuesMark(props: {
           { x: box.left, y: box.bottom + 4 },
           props.issues.map((issue) => ({
             label: issue.title(),
-            detail: `#${issue.link().number}`,
+            detail: [`#${issue.link().number}`, issue.elsewhere()].filter((word) => word !== undefined).join(" · "),
             icon: () => (
               <IssueMark
                 state={issue.state() ?? "open"}
@@ -102,7 +112,9 @@ function IssuesMark(props: {
                 label={issue.state() && stateWord(issue.state()!)}
               />
             ),
-            onSelect: () => props.onOpen(issue.link()),
+            onSelect: () => {
+              if (issue.elsewhere() === undefined) props.onOpen(issue.link());
+            },
           })),
         );
       }}
@@ -200,17 +212,30 @@ function createTurnEnds(sessionId: string): Accessor<number> {
 type LinkSummary = ReturnType<typeof createLinkSummary>;
 
 /**
- * An issue or pull request as GitHub has it now. It gives the summary last seen at once, and asks
- * GitHub again only when it has none, when one of the session's turns ends, when the core's stored
+ * An issue or pull request as it is now, on GitHub or kept by Feresa. It gives the summary last seen
+ * at once, and asks again only when it has none, when one of the session's turns ends, when the core's stored
  * state or title disagrees, when its copy is stale, or every minute while checks run or may be coming.
  */
-function createLinkSummary(current: () => GithubLink | undefined, projectId: string, turns: Accessor<number>) {
+function createLinkSummary(
+  current: () => GithubLink | undefined,
+  projectId: string,
+  turns: Accessor<number>,
+  keptOn: Accessor<string | undefined> = () => undefined,
+) {
   // The link can go a moment before what shows it does.
   const link = createMemo<GithubLink>((last) => current() ?? last, current()!);
   const conn = useConnection();
   const summaries = summariesFor(conn);
-  const kept = summaries.get(projectId, link().kind, link().number);
-  const [summary, setSummary] = createSignal<GithubSummary | undefined>(kept?.summary);
+  const kept = summaries.get(projectId, link().kind, link().number, isLocal(link()));
+  const [found, setFound] = createSignal<GithubSummary | undefined>(kept?.summary);
+  // A session that came from another device can name an issue left there, whose number is another's here.
+  const isAnother = () => found() !== undefined && isLocal(link()) && !sameItem(link(), found()!);
+  const summary = () => (isAnother() ? undefined : found());
+  const elsewhere = () => {
+    if (!isLocal(link())) return undefined;
+    if (keptOn() !== undefined) return `Kept on ${keptOn()}`;
+    return isAnother() ? "Kept on another device" : undefined;
+  };
   const [problem, setProblem] = createSignal<string>();
   let asked = 0;
   let answered = 0;
@@ -222,13 +247,14 @@ function createLinkSummary(current: () => GithubLink | undefined, projectId: str
   onCleanup(() => (live = false));
   const ask = () => {
     const mine = ++asked;
-    conn.request("github.summary", { project_id: projectId, kind: link().kind, number: link().number }).then(
-      (found) => {
+    const method = isLocal(link()) ? "local_issues.summary" : "github.summary";
+    conn.request(method, { project_id: projectId, kind: link().kind, number: link().number }).then(
+      (fresh) => {
         if (mine !== asked) return;
-        summaries.put(projectId, found);
+        summaries.put(projectId, fresh);
         if (!live) return;
         answered = mine;
-        setSummary(found);
+        setFound(fresh);
         setProblem();
         if (movedMeanwhile) {
           movedMeanwhile = false;
@@ -288,14 +314,16 @@ function createLinkSummary(current: () => GithubLink | undefined, projectId: str
     onCleanup(() => clearInterval(timer));
   });
   const words = () =>
-    [state() && stateWord(state()!), checks() && checkWords[checks()!]].filter((word) => word !== undefined);
+    [state() && stateWord(state()!), checks() && checkWords[checks()!], elsewhere()].filter((word) => word !== undefined);
   return {
     link,
+    /** Where the issue is instead, when this device's page would show another one. */
+    elsewhere,
     title,
     state,
     checks,
     draft: () => summary()?.draft,
-    hint: () => problem() ?? [title(), ...words()].join(" · "),
+    hint: () => (problem() === undefined ? [title(), ...words()] : [problem(), elsewhere()]).filter((word) => word !== undefined).join(" · "),
     name: () => [`${link().kind === "issue" ? "Issue" : "Pull request"} #${link().number}: ${title()}`, ...words()].join(", "),
   };
 }
