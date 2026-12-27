@@ -2,8 +2,7 @@ import FeresaLink
 import PhotosUI
 import SwiftUI
 
-/// Where the owner writes, at the end of the chat: one row until it is written in, then the text has the whole
-/// width. Its big button stops the agent while there is nothing to send.
+/// Where the owner writes, at the end of the chat. Its big button stops the agent while there is nothing to send.
 struct MessageBox: View {
     let thread: String
     let about: About?
@@ -11,16 +10,12 @@ struct MessageBox: View {
     @State private var picking = false
     @State private var loading = 0
     @State private var stopping = false
-    @FocusState private var writing: Bool
 
-    /// The room a round button takes, with the space around it.
-    private static let side: CGFloat = 56
     private var written: Written { model.written[thread] ?? Written() }
     /// The PC does not have this chat before the message that starts it.
     private var starting: Bool { model.waiting[thread]?.contains(where: \.starts) ?? false }
 
     private var canStop: Bool { about?.canStop ?? false }
-    private var tall: Bool { writing || !written.isEmpty || loading > 0 }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -29,8 +24,13 @@ struct MessageBox: View {
             }
             VStack(spacing: 0) {
                 if let rewound = about?.rewound { UndoStrip(thread: thread, rewound: rewound).transition(.opacity) }
-                box
+                WriteBox(key: thread, prompt: "Message", picking: $picking, loading: loading) {
+                    if let about { ModelChip(thread: thread, about: about) }
+                } button: {
+                    button
+                }
             }
+            .keepsKeyboard()
             .animation(.glide, value: about?.rewound)
         }
         .padding(.horizontal, 16)
@@ -48,18 +48,54 @@ struct MessageBox: View {
         .onChange(of: canStop) { stopping = false }
     }
 
-    private var box: some View {
+    private var stops: Bool { canStop && written.isEmpty && loading == 0 }
+
+    private var button: some View {
+        BoxButton(stops: stops) { if stops { stop() } else { model.send(thread) } }
+            .disabled(loading > 0 || (stops ? stopping || model.isAway(thread) : written.isEmpty || starting))
+    }
+
+    private func stop() {
+        stopping = true
+        Task {
+            await model.stop(thread)
+            stopping = false
+        }
+    }
+}
+
+/// One row until it is written in, then the text has the whole width, with `chips` under it.
+struct WriteBox<Chips: View, Main: View>: View {
+    /// Where what is written is kept.
+    let key: String
+    let prompt: String
+    @Binding var picking: Bool
+    /// Photos still being read.
+    let loading: Int
+    var lines = 8
+    @ViewBuilder let chips: Chips
+    @ViewBuilder let button: Main
+    @Environment(Model.self) private var model
+    @FocusState private var writing: Bool
+
+    /// The room a round button takes, with the space around it.
+    private let side: CGFloat = 56
+    private var written: Written { model.written[key] ?? Written() }
+    private var tall: Bool { writing || !written.isEmpty || loading > 0 }
+
+    var body: some View {
         VStack(spacing: 0) {
-            if !written.photos.isEmpty || loading > 0 { PhotoStrip(key: thread, loading: loading) }
+            if !written.photos.isEmpty || loading > 0 { PhotoStrip(key: key, loading: loading) }
             // The same field in both shapes: a new one would lose the keyboard.
-            TextField("Message", text: text, prompt: Text("Message").foregroundStyle(Color.text3), axis: .vertical)
+            TextField("Message", text: text, prompt: Text(prompt).foregroundStyle(Color.text3), axis: .vertical)
                 .type(18)
-                .lineLimit(1...8)
+                .lineLimit(1...lines)
                 .focused($writing)
-                .padding(.horizontal, tall ? 20 : Self.side + 4)
+                .accessibilityLabel("Message")
+                .padding(.horizontal, tall ? 20 : side + 4)
                 .padding(.top, 17)
-                .padding(.bottom, tall ? Self.side + 8 : 17)
-                .frame(maxWidth: .infinity, minHeight: Self.side, alignment: .leading)
+                .padding(.bottom, tall ? side + 8 : 17)
+                .frame(maxWidth: .infinity, minHeight: side, alignment: .leading)
         }
         .overlay(alignment: .bottom) {
             HStack(spacing: 0) {
@@ -73,16 +109,22 @@ struct MessageBox: View {
                 .buttonStyle(RoundPress())
                 .disabled(!Photo.fit(written, loading: loading))
                 .accessibilityLabel("Add photos")
-                if tall, let about { ModelChip(thread: thread, about: about).transition(.opacity) }
+                if tall {
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 0) { chips }.fixedSize()
+                        ScrollView(.horizontal) { HStack(spacing: 0) { chips } }.scrollIndicators(.hidden)
+                    }
+                    .transition(.opacity)
+                }
                 Spacer(minLength: 0)
                 button
             }
         }
-        .contentShape(.rect(cornerRadius: Self.side / 2))
+        .contentShape(.rect(cornerRadius: side / 2))
         .onTapGesture { writing = true }
-        .background(Color.surface, in: .rect(cornerRadius: Self.side / 2, style: .continuous))
+        .background(Color.surface, in: .rect(cornerRadius: side / 2, style: .continuous))
         .overlay {
-            RoundedRectangle(cornerRadius: Self.side / 2, style: .continuous).strokeBorder(
+            RoundedRectangle(cornerRadius: side / 2, style: .continuous).strokeBorder(
                 LinearGradient(
                     colors: [.white.opacity(0.26), .white.opacity(0.09), .white.opacity(0.2)],
                     startPoint: .top, endPoint: .bottom))
@@ -92,33 +134,7 @@ struct MessageBox: View {
     }
 
     private var text: Binding<String> {
-        Binding { written.text } set: { model.written[thread, default: .init()].text = $0 }
-    }
-
-    private var stops: Bool { canStop && written.isEmpty && loading == 0 }
-
-    private var button: some View {
-        Button {
-            if stops { stop() } else { model.send(thread) }
-        } label: {
-            Image(systemName: stops ? "stop.fill" : "arrow.up")
-                .type(stops ? 13 : 17, .bold)
-                .foregroundStyle(Color.page)
-                .frame(width: 36, height: 36)
-                .background(Color.text1, in: .circle)
-                .contentTransition(.symbolEffect(.replace))
-        }
-        .buttonStyle(RoundPress())
-        .disabled(loading > 0 || (stops ? stopping || model.isAway(thread) : written.isEmpty || starting))
-        .accessibilityLabel(stops ? "Stop" : "Send")
-    }
-
-    private func stop() {
-        stopping = true
-        Task {
-            await model.stop(thread)
-            stopping = false
-        }
+        Binding { written.text } set: { model.written[key, default: .init()].text = $0 }
     }
 }
 
@@ -200,6 +216,25 @@ extension View {
     /// Photos the owner picks join what is written under `key`.
     func takesPhotos(for key: String, picking: Binding<Bool>, loading: Binding<Int>) -> some View {
         modifier(TakesPhotos(key: key, picking: picking, loading: loading))
+    }
+}
+
+/// The white button at the end of a box.
+struct BoxButton: View {
+    var stops = false
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: stops ? "stop.fill" : "arrow.up")
+                .type(stops ? 13 : 17, .bold)
+                .foregroundStyle(Color.page)
+                .frame(width: 36, height: 36)
+                .background(Color.text1, in: .circle)
+                .contentTransition(.symbolEffect(.replace))
+        }
+        .buttonStyle(RoundPress())
+        .accessibilityLabel(stops ? "Stop" : "Send")
     }
 }
 

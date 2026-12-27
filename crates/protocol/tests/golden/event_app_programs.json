@@ -1,0 +1,15 @@
+{
+  "event": "app.programs",
+  "data": {
+    "programs": [
+      {
+        "thread_id": "t1",
+        "session_id": "s1",
+        "app": "godot",
+        "pid": 4242,
+        "program": "D:\\Godot\\Godot_v4.7.1-stable_win64.exe",
+        "what": "Run the game"
+      }
+    ]
+  }
+}

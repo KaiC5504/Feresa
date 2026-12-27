@@ -16,6 +16,15 @@ pub(super) struct Instead {
     pub repo: Option<String>,
 }
 
+/// What an opener is given.
+pub(super) enum Opened {
+    /// The word with this index.
+    Word(usize),
+    /// Something it only shows, or hands to an app it names.
+    Elsewhere,
+    Nothing,
+}
+
 /// Programs that hand a page to the default browser.
 pub(super) const OPENERS: [&str; 9] = [
     "start",
@@ -42,38 +51,47 @@ impl Reader<'_> {
         if !self.protected.instead.browser {
             return None;
         }
-        let powershell = matches!(program, "start-process" | "saps")
-            || (program == "start" && self.shell == Shell::PowerShell);
-        let mut words = words.iter();
-        let mut opened = None;
-        while let Some(word) = words.next() {
+        let word = match self.opened(program, words) {
+            Opened::Word(at) => &words[at],
+            Opened::Elsewhere => return None,
+            Opened::Nothing => return fed.iter().any(|it| is_page(it)).then(|| PAGE.into()),
+        };
+        // As in `$(cygpath -w a.html)`, whose output the text does not tell.
+        let made = word.open && is_page(word.text.trim_end_matches([')', '"', '\'', ' ']));
+        let values = self.values(std::slice::from_ref(word), fed);
+        (made || values.iter().any(|it| is_page(it))).then(|| PAGE.into())
+    }
+
+    /// The word an opener is given to open.
+    pub(super) fn opened(&self, program: &str, words: &[Word]) -> Opened {
+        let powershell = self.is_start_process(program);
+        let mut words = words.iter().enumerate();
+        while let Some((at, word)) = words.next() {
             let text = word.text.to_lowercase();
             if text.starts_with('-') {
                 let valued = VALUED.iter().any(|option| text.starts_with(option));
                 if powershell && valued && !text.starts_with("-wai") {
                     words.next();
                 } else if program == "open" && matches!(&*text, "-a" | "-b") {
-                    return None;
+                    return Opened::Elsewhere;
                 }
             } else if text.starts_with("/select") {
-                return None;
+                return Opened::Elsewhere;
             } else if !text.is_empty() && !is_switch(&text) {
                 // The first quoted word of cmd's `start` is the window's title.
                 let title = program == "start" && !powershell && word.quoted && !is_page(&text);
                 if title && words.len() > 0 {
                     continue;
                 }
-                opened = Some(word);
-                break;
+                return Opened::Word(at);
             }
         }
-        let Some(word) = opened else {
-            return fed.iter().any(|it| is_page(it)).then(|| PAGE.into());
-        };
-        // As in `$(cygpath -w a.html)`, whose output the text does not tell.
-        let made = word.open && is_page(word.text.trim_end_matches([')', '"', '\'', ' ']));
-        let values = self.values(std::slice::from_ref(word), fed);
-        (made || values.iter().any(|it| is_page(it))).then(|| PAGE.into())
+        Opened::Nothing
+    }
+
+    pub(super) fn is_start_process(&self, program: &str) -> bool {
+        matches!(program, "start-process" | "saps")
+            || (program == "start" && self.shell == Shell::PowerShell)
     }
 
     pub(super) fn gh(&self, words: &[Word]) -> Option<String> {

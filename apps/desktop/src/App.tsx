@@ -2,7 +2,7 @@ import { batch, createEffect, createMemo, createSignal, lazy, Match, on, onClean
 import "./App.css";
 import { createBrowsing } from "./browser/browsing";
 import { createClaudePages } from "./browser/claude";
-import { ClaudePreview, ScreenPreview, SimulatorPreview } from "./browser/ClaudePreview";
+import { AppPreview, ClaudePreview, ScreenPreview, SimulatorPreview } from "./browser/ClaudePreview";
 import { editAddress, PagePicture, PageTab } from "./browser/PageTab";
 import { createHomecoming } from "./browser/home";
 import { createPages, pageKey } from "./browser/pages";
@@ -45,8 +45,9 @@ import { AddProject } from "./flows/AddProject";
 import { ConnectionBanner } from "./flows/ConnectionBanner";
 import { ConfirmDialog, DeleteSessionDialog, RemoveProjectDialog, RenameDialog } from "./flows/Dialog";
 import { EmptyState, LoadingState } from "./flows/EmptyState";
+import { GroupMenu, type MenuGroup } from "./flows/GroupMenu";
 import { Menu, type MenuEntry, type Point } from "./flows/Menu";
-import { agentNames, createNewChat, createNewTerminal, newTabEntries } from "./flows/NewChat";
+import { agentNames, createNewChat, createNewTerminal, newTabMenu } from "./flows/NewChat";
 import { newSessionProject } from "./flows/NewSession";
 import { createNotice, Notice } from "./flows/Notice";
 import { GithubPage } from "./github/GithubPage";
@@ -62,7 +63,7 @@ import { PanelCards } from "./panel/PanelCards";
 import { PhonePage } from "./phone/PhonePage";
 import { createPhoneStore } from "./phone/store";
 import { FilePicker } from "./picker/FilePicker";
-import { pickRequest } from "./picker/request";
+import { pick, pickRequest } from "./picker/request";
 import { pickUntracked } from "./picker/untracked";
 import type { Device } from "./protocol/Device";
 import type { GithubLink } from "./protocol/GithubLink";
@@ -90,6 +91,11 @@ import { createClaudeScreens } from "./screen/claude";
 import { createScreens } from "./screen/screens";
 import { ScreenTab } from "./screen/ScreenTab";
 import type { ScreenShell } from "./screen/shell";
+import { createApps } from "./apps/apps";
+import { AppTab, sendAppPicture } from "./apps/AppTab";
+import { createClaudeApps } from "./apps/claude";
+import { APPS } from "./apps/kinds";
+import type { AppsShell } from "./apps/shell";
 import type { SimulatorShell } from "./simulator/shell";
 import { createClaudeSimulators } from "./simulator/claude";
 import { createSimulators } from "./simulator/simulators";
@@ -170,6 +176,7 @@ export function App(props: {
   browser?: BrowserShell;
   simulators?: SimulatorShell;
   screens?: ScreenShell;
+  apps?: AppsShell;
 }) {
   const local = useConnection();
   const hub = createHub(local, props.dial);
@@ -214,6 +221,8 @@ export function App(props: {
   const claudeSimulators = simulators && createClaudeSimulators(conn, state, simulators, notice.attempt);
   const screens = props.screens && createScreens(props.screens, state, devices);
   const claudeScreens = screens && createClaudeScreens(conn, state, screens, notice.attempt);
+  const apps = props.apps && createApps(props.apps, state);
+  const claudeApps = apps && createClaudeApps(conn, state, apps, notice.attempt);
   const restored = createRestoredNotice(() => hello?.());
   const newChat = createNewChat(state, notice.attempt);
   const newTerminal = createNewTerminal(state, notice.attempt);
@@ -251,7 +260,7 @@ export function App(props: {
   /** Whether something else has the tabs' place. */
   const tabsCovered = () => state.covered() || isArriving(state.selectedSession());
   // The panel shows for any tab of a session once its tabs are up, with the chat's cards while a chat is in front.
-  // A session still arriving has no tabs yet, and a web page, the simulator or a screen has the island to itself.
+  // A session still arriving has no tabs yet, and a web page, the simulator, a screen or another app has the island to itself.
   const panelSession = () =>
     shownKey() === undefined || tabsCovered() || pages.front() !== undefined || otherShown()
       ? undefined
@@ -299,7 +308,7 @@ export function App(props: {
     }
     if (panelHidden()) togglePanel();
   }
-  const [menu, setMenu] = createSignal<{ at: Point; label: string; entries: MenuEntry[] }>();
+  const [menu, setMenu] = createSignal<{ at: Point; label: string } & ({ entries: MenuEntry[] } | { groups: MenuGroup[] })>();
   const [asking, setAsking] = createSignal<Asking>();
   // The device a start that failed was to run on, so its page opens as it was.
   const [startOn, setStartOn] = createSignal<string>();
@@ -621,6 +630,7 @@ export function App(props: {
   const mine = (move: Move) => move.arriving !== undefined || hub.deviceOf(move.session_id) === undefined;
   const going = createMemo(() => movesUnderWay(devices.underWay().filter(mine), sessionsHere()));
   const simulatorsStop = () => (updater?.staysInWindow() ? [] : (simulators?.holding() ?? [])).filter(({ udid }) => !claudeSimulators?.isUsedByCommand(udid)).map(({ title }) => `The simulator “${title}” shuts down.`);
+  const appsStop = () => (updater?.staysInWindow() ? [] : (apps?.holding() ?? [])).map(({ title, why }) => (why === "unsaved" ? `The ${title} editor closes, and what is not saved in it is lost.` : `${title} closes.`));
   const unkept = () => openFiles.unkept().map((path) => ({ title: path, why: "unsaved" as const }));
   const updater: Updater | undefined =
     props.updates === undefined
@@ -633,14 +643,14 @@ export function App(props: {
           moving: () => going(),
           pages: {
             front: () => pages.front() !== undefined,
-            holding: () => [...unkept(), ...pages.holding(), ...(simulators?.holding() ?? [])],
-            busy: () => claudePages?.busy() === true || claudeSimulators?.busy() === true || claudeScreens?.busy() === true,
+            holding: () => [...unkept(), ...pages.holding(), ...(simulators?.holding() ?? []), ...(apps?.holding() ?? [])],
+            busy: () => claudePages?.busy() === true || claudeSimulators?.busy() === true || claudeScreens?.busy() === true || claudeApps?.busy() === true,
             async settle(stays) {
               await openFiles.flush();
               return stays ? [] : pages.settle();
             },
-            // A simulator would end with the interface that shows it.
-            mayStay: () => pages.mayStay() && (simulators?.holding() ?? []).length === 0,
+            // A simulator or an app would end with the interface that shows it.
+            mayStay: () => pages.mayStay() && (simulators?.holding() ?? []).length === 0 && (apps?.windows() ?? []).length === 0,
             comeHome: (may) => pages.comeHome(false, may),
           },
           unread: () => notice.message() !== undefined,
@@ -654,7 +664,7 @@ export function App(props: {
     if (updater === undefined || ready === undefined) return;
     await openFiles.flush();
     const asks = updater.interrupts() || (ready.with_core && filesStop().length > 0);
-    if (!asks && simulatorsStop().length > 0) return void setAsking({ kind: "updateSimulators", offered: ready });
+    if (!asks && simulatorsStop().length + appsStop().length > 0) return void setAsking({ kind: "updateSimulators", offered: ready });
     if (!asks) return void notice.attempt("Feresa could not update.", () => update(ready));
     const running = ready.seamless ? "" : await updater.running();
     setAsking({ kind: "update", offered: ready, running });
@@ -704,11 +714,17 @@ export function App(props: {
   /** What Quit would stop, a sentence each. */
   const filesStop = () =>
     (devices.devices()?.devices ?? []).filter((it) => onTheWay(it.files)).map((it) => filesWhenStopped(it.name));
+  /** The app whose editor is open in one of the sessions. */
+  const editorOpenIn = (sessions: string[]) => {
+    const one = sessions.flatMap((session) => apps?.editorsIn(session) ?? [])[0];
+    return one && APPS[one.app].name;
+  };
+  const appsUnsaved = () => (apps?.holding() ?? []).filter(({ why }) => why === "unsaved").map(({ title }) => `The ${title} editor is open. Quit closes it, and what is not saved in it is lost.`);
   const quitStops = () => {
-    if (conn.state() !== "open") return [];
+    if (conn.state() !== "open") return appsUnsaved();
     const working = countWorking(sessionsHere());
     const agents = `${working === 1 ? "1 agent is" : `${working} agents are`} still working. Quit stops them; they carry on next time Feresa starts.`;
-    return [...(working === 0 ? [] : [agents]), ...going().map(whenStopped), ...filesStop()];
+    return [...(working === 0 ? [] : [agents]), ...going().map(whenStopped), ...filesStop(), ...appsUnsaved()];
   };
 
   async function askToQuit(shell: AppShell) {
@@ -734,6 +750,11 @@ export function App(props: {
     if (tab.kind === "page") return pages.nameOf(tab.id);
     if (tab.kind === "simulator") return simulators?.of(tab.id)?.name ?? "Simulator";
     if (tab.kind === "screen") return devices.device(state.screenOf(tab.id) ?? "")?.name ?? "Screen";
+    if (tab.kind === "app") {
+      const one = apps?.inFront(tab.id);
+      const app = state.appOf(tab.id);
+      return one !== undefined ? APPS[one.app].label(one.title) : app === undefined ? "App" : APPS[app].name;
+    }
     if (tab.kind === "host") return state.hostOnTheWay(tab.id) ?? "";
     if (tab.kind === "agent") return state.agentName(tab);
     if (tab.path === "*") return "All changes";
@@ -746,6 +767,7 @@ export function App(props: {
   const tabIcon = (tab: TabRef): IconName | undefined => {
     if (tab.kind === "simulator") return "phone";
     if (tab.kind === "screen") return "laptop";
+    if (tab.kind === "app") return "gamepad";
     if (tab.kind === "file") return "file";
     if (tab.kind === "agent") return "agents";
     const onHost = tab.kind === "host" || (tab.kind === "terminal" && state.terminal(tab.id)?.host !== undefined);
@@ -764,7 +786,7 @@ export function App(props: {
         label: tabLabel(tab),
         status: thread === undefined ? (waits ? ("needs_you" as const) : undefined) : threadTabStatus(thread),
         unread: thread !== undefined && state.unreadChat(thread.id),
-        claude: thread?.agent === "claude" || (tab.kind === "page" && claudePages?.workIn(tab.id)?.over === false) || (tab.kind === "simulator" && claudeSimulators?.atWork(tab.id)?.work.over === false) || (tab.kind === "screen" && claudeScreens?.atWork(tab.id)?.work.over === false),
+        claude: thread?.agent === "claude" || (tab.kind === "page" && claudePages?.workIn(tab.id)?.over === false) || (tab.kind === "simulator" && claudeSimulators?.atWork(tab.id)?.work.over === false) || (tab.kind === "screen" && claudeScreens?.atWork(tab.id)?.work.over === false) || (tab.kind === "app" && claudeApps?.atWork(tab.id)?.work.over === false),
         ...(thread === undefined ? {} : { device }),
         page: tab.kind === "page" ? { icon: pages.of(tab.id)?.icon, sound: pages.soundOf(tab.id), heard: pages.of(tab.id)?.audible === true || isSilent(pages.soundOf(tab.id)) } : undefined,
         icon: tabIcon(tab),
@@ -779,7 +801,7 @@ export function App(props: {
   const keyOf = (tab: TabRef | undefined) => (tab === undefined ? undefined : tabKey(tab));
   const shownKey = createMemo(() => keyOf(state.shownTab()));
   /** Whether the tab in view shows something that is not in this window. */
-  const otherShown = () => /^(simulator|screen):/.test(shownKey() ?? "");
+  const otherShown = () => /^(simulator|screen|app):/.test(shownKey() ?? "");
   // As the tab in view, it stays while the next session's tabs load.
   const shownFile = createMemo<OpenFile | undefined>((before) => {
     const key = shownKey();
@@ -818,6 +840,11 @@ export function App(props: {
   /** Closes a tab, first asking about text in it that is not saved. */
   function closeTab(tab: TabRef) {
     const session = state.selectedSession();
+    if (tab.kind === "app" && apps !== undefined) {
+      // What it asks about unsaved work is to be seen.
+      if (apps.editorsIn(tab.id).length > 0) state.selectTab(tab);
+      return apps.closeTab(tab.id);
+    }
     if (tab.kind !== "file" || session === undefined) return state.closeTab(tab);
     if (openFiles.dirty(session.id, tab.path)) {
       setAsking({ kind: "unsaved", file: openFiles.of(session.id, tab.path) });
@@ -846,7 +873,7 @@ export function App(props: {
     const tab = parseTabKey(key);
     const thread = chatOfKey(key);
     if (tab !== undefined && thread === undefined) {
-      setMenu({ at, label: tabLabel(tab), entries: [{ label: "Close", onSelect: () => closeTab(tab) }] });
+      setMenu({ at, label: tabLabel(tab), entries: [...(tab.kind === "app" ? appEntries(tab.id) : []), { label: "Close", onSelect: () => closeTab(tab) }] });
       return;
     }
     if (thread === undefined || state.standIn(thread.id)) return;
@@ -858,6 +885,33 @@ export function App(props: {
         { label: "Close", onSelect: () => state.closeTab({ kind: "chat", id: thread.id }) },
       ],
     });
+  }
+
+  /** What an App tab's window has no buttons for, as nothing of Feresa's is around it. */
+  function appEntries(session: string): MenuEntry[] {
+    const one = apps?.inFront(session);
+    if (apps === undefined || one === undefined) return [];
+    const all = apps.ofSession(session);
+    const show = (id: string) => {
+      apps.choose(session, id);
+      selectTab({ kind: "app", id: session });
+    };
+    return [
+      ...(all.length < 2 ? [] : all.map(({ id, app, title }): MenuEntry => ({ label: APPS[app].label(title), checked: id === one.id, onSelect: () => show(id) }))),
+      ...(browsing === undefined
+        ? []
+        : [
+            {
+              label: "Send picture to chat",
+              onSelect: () => {
+                show(one.id);
+                void notice.attempt("There is no picture of it.", () => sendAppPicture(apps, browsing, one));
+              },
+            },
+          ]),
+      { label: `Quit ${APPS[one.app].name}`, onSelect: () => void notice.attempt("It did not close.", () => apps.shell.close(one.id)) },
+      { line: true },
+    ];
   }
 
   /** Puts a tab the owner picked in front, a page with the keyboard. */
@@ -885,10 +939,11 @@ export function App(props: {
     setMenu({
       at: { x: box.left, y: box.bottom + 4 },
       label: "New tab",
-      entries: newTabEntries(state, {
+      ...newTabMenu(state, {
         newChat: () => void newChat(),
         newTerminal: () => void newTerminal(),
         newPage: props.browser && !afarInView() ? () => newPage() : undefined,
+        openGodot: apps && !afarInView() ? () => state.openApp(state.selectedSession()!.id, "godot") : undefined,
         openSimulator: simulators && !afarInView() ? () => state.openSimulator(state.selectedSession()!.id) : undefined,
         screens: screens && !afarInView() ? screens.offered() : [],
         openScreen: (device) => state.openScreen(state.selectedSession()!.id, device),
@@ -1036,7 +1091,16 @@ export function App(props: {
     if (page !== undefined && asked !== undefined) {
       if (asked === "address") editAddress(pages);
       else if (asked === "find") browsing?.find.open();
-      else if (asked === "tools") browsing?.tools.toggle(page);
+      else if (asked === "full") {
+        browsing?.dismiss();
+        pages.toggleFull();
+      }
+      else if (asked === "tools") {
+        // Tools that were open lie under the page.
+        const areCovered = pages.isFull() && browsing?.tools.of(page).open();
+        pages.leaveFull();
+        if (!areCovered) browsing?.tools.toggle(page);
+      }
       else void notice.attempt("That did not reach the page.", () => pages.act(page, asked));
       return true;
     }
@@ -1044,6 +1108,7 @@ export function App(props: {
     // The tabs are behind a page, so what acts on them waits until it closes.
     if (tabsCovered() && ["Tab", "KeyT", "KeyW", "Backquote"].includes(key.code)) return false;
     const front = state.frontTab();
+    if (key.code === "KeyB") pages.leaveFull();
     if (key.code === "Tab") cycleTab(key.shift ? -1 : 1);
     else if (key.shift && key.code === "KeyB") togglePanel();
     else if (key.shift) return false;
@@ -1389,6 +1454,24 @@ export function App(props: {
                               )}
                             </Show>
                           ) : undefined;
+                        if (tab.kind === "app")
+                          return apps && browsing ? (
+                            <Show when={state.appOf(tab.id)} keyed>
+                              {(app) => (
+                                <AppTab
+                                  sessionId={tab.id}
+                                  app={app}
+                                  folder={session?.works_in ?? session?.workdir}
+                                  apps={apps}
+                                  browsing={browsing}
+                                  claude={claudeApps}
+                                  moving={sidebarMotion.moving() || panelMotion.moving()}
+                                  pickFile={async () => (await pick("files", { title: `Where is ${APPS[app].name}?`, action: "Use this" }))[0]}
+                                  attempt={notice.attempt}
+                                />
+                              )}
+                            </Show>
+                          ) : undefined;
                         return session === undefined || tab.kind !== "diff" ? undefined : (
                           <OnDevice hub={hub} sessionId={session.id}>
                             <DiffTab
@@ -1486,6 +1569,9 @@ export function App(props: {
                     <Show when={claudeScreens}>
                       {(claude) => <ScreenPreview claude={claude()} onOpen={(id) => state.selectTab({ kind: "screen", id })} />}
                     </Show>
+                    <Show when={claudeApps}>
+                      {(claude) => <AppPreview claude={claude()} onOpen={(id) => state.selectTab({ kind: "app", id })} />}
+                    </Show>
                     <Show when={chatStore()} keyed>
                       {(store) => (
                         <OnDevice hub={hub} sessionId={panelShown()}>
@@ -1516,7 +1602,13 @@ export function App(props: {
       </Frame>
       <PagePicture pages={pages} />
       <Show when={menu()} keyed>
-        {(open) => <Menu at={open.at} label={open.label} entries={open.entries} onClose={() => setMenu()} />}
+        {(open) =>
+          "groups" in open ? (
+            <GroupMenu at={open.at} label={open.label} groups={open.groups} onClose={() => setMenu()} />
+          ) : (
+            <Menu at={open.at} label={open.label} entries={open.entries} onClose={() => setMenu()} />
+          )
+        }
       </Show>
       <Show when={(pickRequest()?.within?.disk ?? props.disk) !== undefined && pickRequest()} keyed>
         {(asked) => <FilePicker disk={asked.within?.disk ?? props.disk!} request={asked} projects={state.projects()} />}
@@ -1543,6 +1635,7 @@ export function App(props: {
                 check={() => state.deleteCheck(ask.session.id)}
                 sizes={() => state.madeSizes(ask.session.id)}
                 unsaved={openFiles.unsaved(ask.session.id)}
+                editor={editorOpenIn([ask.session.id])}
                 onDelete={(options) => deleteSession(ask.session, options)}
                 onClose={close}
               />
@@ -1597,12 +1690,13 @@ export function App(props: {
                 title="Update and restart Feresa?"
                 body={
                   ask.offered.seamless
-                    ? [HANDS_OVER, ...going().filter((move) => !move.handing).map(whenStopped), ...filesStop(), ...simulatorsStop()]
+                    ? [HANDS_OVER, ...going().filter((move) => !move.handing).map(whenStopped), ...filesStop(), ...simulatorsStop(), ...appsStop()]
                     : [
                         `${ask.running === "" ? "Nothing is running now." : `Running now: ${ask.running}.`} ${RESTART_STOPS}`,
                         // One being handed over from here carries on by itself after the restart.
                         ...going().filter((move) => move.arriving || !move.handing).map(whenStopped),
                         ...simulatorsStop(),
+                        ...appsStop(),
                       ]
                 }
                 action="Update and restart"
@@ -1663,7 +1757,7 @@ export function App(props: {
             return (
               <ConfirmDialog
                 title="Update Feresa?"
-                body={simulatorsStop().length > 0 ? simulatorsStop() : "No simulator runs any more."}
+                body={simulatorsStop().length + appsStop().length > 0 ? [...simulatorsStop(), ...appsStop()] : "Nothing would close any more."}
                 action="Update"
                 cancel="Not now"
                 onConfirm={() => update(ask.offered)}
@@ -1698,6 +1792,7 @@ export function App(props: {
                 .sessions()
                 .filter((session) => session.project_id === ask.project.id)
                 .flatMap((session) => openFiles.unsaved(session.id))}
+              editor={editorOpenIn(state.sessions().flatMap((session) => (session.project_id === ask.project.id ? [session.id] : [])))}
               onRemove={(agreed) => state.removeProject(ask.project.id, agreed)}
               onClose={close}
             />

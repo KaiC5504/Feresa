@@ -89,6 +89,7 @@ async function show(ends: (() => void)[]) {
         browser={browser}
         simulators={host?.simulators}
         screens={screens}
+        apps={host?.apps}
       />
     </ConnectionContext.Provider>
   );

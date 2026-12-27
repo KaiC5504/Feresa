@@ -27,6 +27,8 @@ pub struct Word {
     pub open: bool,
     /// Starts with a quote, which makes it a text and no command to PowerShell.
     pub quoted: bool,
+    /// Has PowerShell's `&` before it, which runs it all the same.
+    pub called: bool,
 }
 
 /// One program and its arguments, without quotes. Redirections are left out.
@@ -54,6 +56,8 @@ struct Splitter<'a> {
     commands: Vec<Command>,
     words: Vec<Word>,
     word: Option<Word>,
+    /// The next command has a `&` before it.
+    called: bool,
     /// The next word is where output goes or input comes from.
     redirected: bool,
     /// That word is itself what the command reads.
@@ -94,6 +98,7 @@ impl<'a> Splitter<'a> {
             commands: Vec::new(),
             words: Vec::new(),
             word: None,
+            called: false,
             redirected: false,
             here_word: false,
             input: String::new(),
@@ -146,6 +151,7 @@ impl<'a> Splitter<'a> {
                         self.chars.next_if_eq(&'&');
                     } else {
                         self.next_pipeline();
+                        self.called = powershell && c == '&' && !twice;
                     }
                 }
                 '(' if powershell && self.at_argument() => self.bracketed(),
@@ -415,7 +421,8 @@ impl<'a> Splitter<'a> {
         self.end_word();
         self.redirected = false;
         let input = std::mem::take(&mut self.input);
-        if !self.words.is_empty() {
+        if let Some(first) = self.words.first_mut() {
+            first.called = std::mem::take(&mut self.called);
             self.commands.push(Command {
                 words: std::mem::take(&mut self.words),
                 input,
@@ -430,6 +437,7 @@ impl<'a> Splitter<'a> {
     }
 
     fn next_pipeline(&mut self) {
+        self.called = false;
         if self.blocks == 0 {
             let last = self.commands.iter().map(|command| command.pipeline).max();
             self.pipeline = last.map_or(0, |last| last + 1);
@@ -493,6 +501,20 @@ mod tests {
         );
         assert!(split("rm \"$W\"", Shell::Bash)[0].words[1].open);
         assert!(!split("rm '$W'", Shell::Bash)[0].words[1].open);
+    }
+
+    #[test]
+    fn a_text_that_powershell_runs_is_told_from_one_it_prints() {
+        let called = |line| {
+            let commands = split(line, Shell::PowerShell);
+            let firsts = commands.iter().map(|it| it.words[0].called);
+            firsts.collect::<Vec<_>>()
+        };
+        assert_eq!(called("'a.exe'; & 'a.exe' x; $a"), [false, true, false]);
+        assert_eq!(
+            called("npm start &\n'a' && $b | & $c"),
+            [false, false, false, true]
+        );
     }
 
     #[test]

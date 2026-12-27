@@ -171,17 +171,18 @@ afterEach(() => {
 });
 
 describe("the Screen tab", () => {
-  it("one_paired_computer_opens_at_once_and_several_are_a_list", async () => {
+  it("every_paired_computer_is_in_the_plus_menu", async () => {
     const one = await show({ only: true });
     fireEvent.click(one.getByRole("button", { name: "New tab" }));
-    fireEvent.click(one.getByRole("menuitem", { name: "Screen" }));
+    fireEvent.click(one.getByRole("menuitem", { name: "Devices" }));
+    fireEvent.click(one.getByRole("menuitem", { name: "Laptop" }));
     expect(one.front()).toBe("Laptop");
     await one.stage();
     cleanup();
     localStorage.clear();
     const two = await show();
     fireEvent.click(two.getByRole("button", { name: "New tab" }));
-    fireEvent.click(two.getByRole("menuitem", { name: "Screen" }));
+    fireEvent.click(two.getByRole("menuitem", { name: "Devices" }));
     fireEvent.click(await two.findByRole("menuitem", { name: "Mini" }));
     expect(two.front()).toBe("Mini");
   });

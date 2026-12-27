@@ -4,6 +4,7 @@
 //! A program that leaves its chat's job, such as a service or an app Windows opens for it, is not
 //! seen, and whoever shows the list says so.
 
+mod apps;
 mod behind;
 mod follow;
 mod mac;
@@ -16,8 +17,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use feresa_agents::driver::HookAsk;
 use feresa_protocol::{
-    ChatPrograms, OnPrograms, ProgramId, ProgramStopped, Programs as Listed, RpcError, SessionId,
-    Thread, ThreadId,
+    AppProgram, ChatPrograms, OnPrograms, ProgramId, ProgramStopped, Programs as Listed, RpcError,
+    SessionId, Thread, ThreadId,
 };
 use serde_json::Value;
 
@@ -29,10 +30,18 @@ use crate::load::{Family, Lent};
 use crate::router::{conflict, internal, not_found, unavailable};
 use crate::runs::By;
 use crate::store::threads;
+pub(crate) use apps::app_of;
 pub(crate) use follow::{Earlier, Follower, MAC, OnEnd, Ran};
-pub(crate) use mac::keep_telling;
 pub(crate) use quick::Quick;
 pub(crate) use words::past_ssh_to;
+
+/// Tells the window what of the chats' commands it has a part in.
+pub(crate) async fn keep_telling(core: Arc<Core>) {
+    tokio::join!(
+        mac::keep_telling(core.clone()),
+        apps::keep_telling(core.clone())
+    );
+}
 
 #[derive(Default)]
 pub(crate) struct Programs {
@@ -78,7 +87,7 @@ impl Programs {
         let session = session.clone();
         chats.insert(chat.clone(), Chat { session, follower });
         // What was running already was found before the chat was here.
-        follow::mac_changed();
+        follow::changed();
     }
 
     pub fn family(&self, chat: &ThreadId) -> Option<Arc<Family>> {
@@ -167,6 +176,29 @@ impl Programs {
                 to_mac.map(|(pid, what)| (pid, id.clone(), session.clone(), what))
             })
             .collect()
+    }
+
+    /// The apps with a tab that the commands run.
+    fn apps(&self) -> Vec<AppProgram> {
+        let chats = self.chats();
+        let followed = chats
+            .iter()
+            .filter_map(|(id, chat)| Some((id, &chat.session, chat.follower.as_ref()?)));
+        let apps = followed.flat_map(|(thread_id, session_id, follower)| {
+            let apps = follower.apps().into_iter();
+            apps.map(|(pid, app, program, what)| AppProgram {
+                thread_id: thread_id.clone(),
+                session_id: session_id.clone(),
+                app,
+                pid,
+                program,
+                what,
+            })
+        });
+        let mut apps: Vec<AppProgram> = apps.collect();
+        // The window is only told again when they are others.
+        apps.sort_by_key(|it| it.pid);
+        apps
     }
 
     /// Those of the session's chats, and whether one of them cannot be followed.

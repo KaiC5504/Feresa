@@ -286,6 +286,27 @@ export default async function check(says) {
       is("the window's size", await main((electron) => electron.BrowserWindow.getAllWindows()[0].isFullScreen()), false);
       await key(main, home, "Escape");
       await when("the end of full screen", async () => !(await state(home)).full_screen);
+      const front = async () => (await page.locator(".web-page.is-front").boundingBox()).y;
+      const exit = page.getByRole("button", { name: "Exit full screen" });
+      const leave = async () => {
+        await page.mouse.move(400, 400);
+        for (const comesBack of [true, false]) {
+          await when("the way out to go", async () => (await exit.boundingBox()).y < -20);
+          await page.mouse.move(await page.evaluate(() => innerWidth / 2), 1);
+          await when("the way out at the top edge", async () => (await exit.boundingBox()).y === 12);
+          if (comesBack) await page.mouse.move(400, 400);
+        }
+        await exit.click();
+      };
+      await key(main, home, "F11");
+      await when("a page over all of the window by F11", async () => (await front()) === 0);
+      is("a site's own full screen", (await state(home)).full_screen, false);
+      await leave();
+      await when("the page back in its tab", async () => (await front()) > 0);
+      await page.getByRole("button", { name: "Full screen", exact: true }).click();
+      await when("a page over all of the window by the button", async () => (await front()) === 0);
+      await key(main, home, "F11");
+      await when("the page back in its tab by F11", async () => (await front()) > 0);
       await press(main, home, "#name", { button: "right" });
       await when("the field's menu", () => main(() => seen.menus.length === 1));
       await sleep(300);

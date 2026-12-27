@@ -151,6 +151,9 @@ async fn initialize_lists_the_tools_with_instructions() {
             "screen_open",
             "screen_look",
             "screen_act",
+            "app_open",
+            "app_look",
+            "app_act",
             "guide"
         ]
     );
@@ -211,7 +214,7 @@ async fn initialize_lists_the_tools_with_instructions() {
     assert_eq!(garbled["id"], Value::Null);
     // Still answering after the bad line.
     let again = server.request("tools/list", json!({})).await;
-    assert_eq!(again["result"]["tools"].as_array().unwrap().len(), 24);
+    assert_eq!(again["result"]["tools"].as_array().unwrap().len(), 27);
 }
 
 #[tokio::test]
@@ -963,7 +966,9 @@ async fn window(running: &RunningCore, frames: &[Value]) -> Window {
     for frame in [&hello].into_iter().chain(frames) {
         ws.send(Message::text(frame.to_string())).await.unwrap();
         let mut reply = next(&mut ws).await;
-        while reply["event"] == OnMacCommands::NAME {
+        while [OnMacCommands::NAME, OnAppPrograms::NAME]
+            .contains(&reply["event"].as_str().unwrap_or_default())
+        {
             reply = next(&mut ws).await;
         }
         assert!(reply["result"].is_object(), "{reply}");
@@ -978,6 +983,59 @@ async fn next(ws: &mut Window) -> Value {
         .unwrap()
         .unwrap();
     serde_json::from_str(message.to_text().unwrap()).unwrap()
+}
+
+#[tokio::test]
+async fn an_app_tool_is_answered_by_the_window_with_the_tab() {
+    let dir = feresa_testing::tempdir().unwrap();
+    let folder = feresa_testing::tempdir().unwrap();
+    let running = start_in(dir.path(), |_| {}).await;
+    let (_, thread) = seed(&running.core, folder.path()).await;
+    let mut server = Server::start(dir.path(), &thread);
+    server.initialize().await;
+    let serve = json!({"id": 2, "method": BrowserServe::NAME, "params": {}});
+    let mut ws = window(&running, &[serve]).await;
+    let calls = [
+        (
+            "app_open",
+            json!({"app": "godot", "folder": "game", "args": ["res://town.tscn"]}),
+            json!({"tool": "open", "app": "godot", "folder": "game", "editor": false, "args": ["res://town.tscn"]}),
+        ),
+        (
+            "app_look",
+            json!({"window": 2}),
+            json!({"tool": "look", "window": 2}),
+        ),
+        (
+            "app_act",
+            json!({"action": "press", "text": "W", "ms": 500}),
+            json!({"tool": "act", "action": "press", "text": "W", "ms": 500}),
+        ),
+    ];
+    let asks = calls.clone();
+    let asking = tokio::spawn(async move {
+        let mut said = Vec::new();
+        for (name, arguments, _) in asks {
+            said.push(server.call_tool(name, arguments).await);
+        }
+        said
+    });
+    for (name, _, task) in &calls {
+        let asked = next(&mut ws).await;
+        assert_eq!(asked["event"], OnAppAsked::NAME);
+        assert_eq!(asked["data"]["thread_id"], thread.0);
+        assert_eq!(asked["data"]["task"], *task);
+        let answer = json!({"id": 3, "method": BrowserAnswer::NAME, "params": {
+            "id": asked["data"]["id"],
+            "answer": {"text": name},
+        }});
+        ws.send(Message::text(answer.to_string())).await.unwrap();
+        assert_eq!(next(&mut ws).await["id"], 3);
+    }
+    let said = asking.await.unwrap();
+    let wanted = calls.map(|(name, ..)| (name.to_owned(), false));
+    assert_eq!(said, wanted);
+    running.stop(Stop::Quit).await;
 }
 
 #[tokio::test]
@@ -999,6 +1057,13 @@ async fn a_browser_tool_is_answered_by_the_window_with_the_browser() {
     let scroll = json!({"action": "scroll", "at": "5,5", "text": "down 3"});
     let (text, is_error) = server.call_tool("screen_act", scroll).await;
     assert!(is_error && text.contains("its screen tab"), "{text}");
+
+    let (text, is_error) = server.call_tool("app_open", json!({"app": "godot"})).await;
+    assert!(is_error && text.contains("its app tab"), "{text}");
+    let (text, is_error) = server
+        .call_tool("app_open", json!({"app": "blender"}))
+        .await;
+    assert!(is_error && text.contains("Wrong arguments"), "{text}");
 
     let serve = json!({"id": 2, "method": BrowserServe::NAME, "params": {}});
     let call = json!({"name": "browser_act", "arguments": click});

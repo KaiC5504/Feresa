@@ -1,14 +1,15 @@
-//! Claude's use of the window's web pages, of its iOS simulator and of another device's screen: each task goes to the window that
-//! has them, and its answer back to the chat's MCP server that waits for it.
+//! Claude's use of the window's web pages, of its iOS simulator, of another device's screen and of
+//! the apps in its tabs: each task goes to the window that has them, and its answer back to the chat's MCP server that waits for it.
 
 use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use feresa_protocol::{
-    BrowserAsked, BrowserUseParams, FileAsked, MacClosed, MacCommands, MacProgram, OnBrowserAsked,
-    OnFileAsked, OnMacCommands, OnScreenAsked, OnSimulatorAsked, PageAnswer, RpcError, ScreenAsked,
-    ScreenUseParams, SessionId, SimulatorAsked, SimulatorUseParams, ThreadId,
+    AppAsked, AppPrograms, AppUseParams, BrowserAsked, BrowserUseParams, FileAsked, MacClosed,
+    MacCommands, MacProgram, OnAppAsked, OnAppPrograms, OnBrowserAsked, OnFileAsked, OnMacCommands,
+    OnScreenAsked, OnSimulatorAsked, PageAnswer, RpcError, ScreenAsked, ScreenUseParams, SessionId,
+    SimulatorAsked, SimulatorUseParams, ThreadId,
 };
 use tokio::sync::{Notify, oneshot};
 
@@ -26,6 +27,9 @@ const WINDOW_LEFT_SIMULATOR: &str =
 const NO_WINDOW_SCREEN: &str = "Feresa's window is closed, and its screen tab with it.";
 const WINDOW_LEFT_SCREEN: &str =
     "Feresa's window closed before it answered. Look at the screen before going on.";
+const NO_WINDOW_APP: &str = "Feresa's window is closed, and its app tab with it.";
+const WINDOW_LEFT_APP: &str =
+    "Feresa's window closed before it answered. Look at the app before going on.";
 const CLOSED_SIMULATOR: &str = "Feresa closed Simulator.app on the Mac, where nothing may show on the screen. A command of this chat may have opened it: if one did, take that step out of its script. The simulator runs without it: use simulator_open, then simulator_look and simulator_act.";
 const CLOSED_EMULATOR: &str = "Feresa closed an Android emulator on the Mac, where they never run. A command of this chat may have started it: if one did, take that step out of its script, and use an emulator on this PC.";
 /// An update puts the next interface or window in place within this time.
@@ -45,6 +49,7 @@ struct State {
     next_id: u64,
     waiting: HashMap<u64, (ConnId, oneshot::Sender<PageAnswer>)>,
     mac: MacCommands,
+    apps: AppPrograms,
     /// What was closed on the Mac under a chat's command, until its Claude is told.
     closed: HashMap<ThreadId, Vec<MacProgram>>,
 }
@@ -63,6 +68,7 @@ impl BrowserUse {
         state.windows.retain(|known| known.id() != window.id());
         // Also when there are none: it may know of some that ended while it was away.
         window.send::<OnMacCommands>(&state.mac);
+        window.send::<OnAppPrograms>(&state.apps);
         state.windows.push(window);
         drop(state);
         self.served.notify_waiters();
@@ -92,6 +98,17 @@ impl BrowserUse {
             window.send::<OnMacCommands>(&now);
         }
         state.mac = now;
+    }
+
+    pub(crate) fn tell_apps(&self, now: AppPrograms) {
+        let mut state = self.state();
+        if state.apps == now {
+            return;
+        }
+        if let Some(window) = state.windows.last() {
+            window.send::<OnAppPrograms>(&now);
+        }
+        state.apps = now;
     }
 
     /// Whether there is a window to open it.
@@ -194,6 +211,26 @@ pub(crate) async fn run_screen(
         words,
         |window, id, thread_id, session_id| {
             window.send::<OnScreenAsked>(&ScreenAsked {
+                id,
+                thread_id,
+                session_id,
+                task,
+            });
+        },
+    )
+    .await
+}
+
+pub(crate) async fn run_app(core: &Core, params: AppUseParams) -> Result<PageAnswer, RpcError> {
+    let AppUseParams { thread_id, task } = params;
+    let late = "The app did not answer in time.";
+    let words = [NO_WINDOW_APP, WINDOW_LEFT_APP, late];
+    ask(
+        core,
+        thread_id,
+        words,
+        |window, id, thread_id, session_id| {
+            window.send::<OnAppAsked>(&AppAsked {
                 id,
                 thread_id,
                 session_id,

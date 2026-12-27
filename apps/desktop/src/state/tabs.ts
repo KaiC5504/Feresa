@@ -1,5 +1,6 @@
 import { createSignal } from "solid-js";
 import type { PageSound } from "../browser/shell";
+import type { AppKind } from "../protocol/AppKind";
 import type { Terminal } from "../protocol/Terminal";
 import type { Thread } from "../protocol/Thread";
 
@@ -11,6 +12,8 @@ export type TabRef =
   | { kind: "simulator"; id: string }
   /** The session's own, whichever device's screen is in it. */
   | { kind: "screen"; id: string }
+  /** The session's own, whichever other app's window is in it. */
+  | { kind: "app"; id: string }
   /** An SSH host on the way; its terminal takes the place. */
   | { kind: "host"; id: string }
   /** One agent's work, by the item it has in the chat that started it. */
@@ -29,7 +32,7 @@ export function parseTabKey(key: string): TabRef | undefined {
   const kind = key.slice(0, colon);
   const rest = key.slice(colon + 1);
   if (colon < 0 || rest === "") return undefined;
-  if (kind === "chat" || kind === "terminal" || kind === "page" || kind === "simulator" || kind === "screen" || kind === "host") return { kind, id: rest };
+  if (kind === "chat" || kind === "terminal" || kind === "page" || kind === "simulator" || kind === "screen" || kind === "app" || kind === "host") return { kind, id: rest };
   if (kind === "diff" || kind === "file") return { kind, path: rest };
   const between = rest.indexOf(":");
   if (kind === "agent" && between > 0 && between < rest.length - 1)
@@ -55,7 +58,7 @@ export type FileEntry = { path: string; note?: FileNote };
 
 /**
  * One session's tabs as remembered: the front tab's key, the closed chats' keys, the open diffs' paths, the open files,
- * the pages, the open agents, whether it has a Simulator tab, and the device whose screen its Screen tab shows.
+ * the pages, the open agents, whether it has a Simulator tab, the device whose screen its Screen tab shows, and the app its App tab is for.
  */
 export type TabEntry = {
   front?: string;
@@ -66,6 +69,7 @@ export type TabEntry = {
   agents?: AgentEntry[];
   simulator?: boolean;
   screen?: string;
+  app?: AppKind;
 };
 type TabMemory = Record<string, TabEntry>;
 
@@ -132,7 +136,7 @@ export function readTabMemory(): TabMemory {
   const memory: TabMemory = {};
   for (const [sessionId, entry] of Object.entries(saved)) {
     if (entry === null || typeof entry !== "object") continue;
-    const { front, closed, diffs, files, pages, agents, simulator, screen } = entry as Record<string, unknown>;
+    const { front, closed, diffs, files, pages, agents, simulator, screen, app } = entry as Record<string, unknown>;
     if (!Array.isArray(closed) || !closed.every(isText)) continue;
     const paths = Array.isArray(diffs) ? diffs.filter(isText) : [];
     const kept = Array.isArray(pages) ? pages.map(asPage).filter((page) => page !== undefined) : [];
@@ -141,6 +145,7 @@ export function readTabMemory(): TabMemory {
     if (isText(front)) memory[sessionId].front = asKey(front);
     if (simulator === true) memory[sessionId].simulator = true;
     if (isText(screen) && screen !== "") memory[sessionId].screen = screen;
+    if (app === "godot") memory[sessionId].app = app;
     const opened = Array.isArray(agents) ? agents.map(asAgent).filter((agent) => agent !== undefined) : [];
     if (opened.length > 0) memory[sessionId].agents = opened;
   }
@@ -149,7 +154,7 @@ export function readTabMemory(): TabMemory {
 
 /**
  * Chats and terminals by when they were made, each chat with its open agents after it, then diffs and then files in
- * the order they were opened, then the simulator and the screen, each with the pages behind it.
+ * the order they were opened, then the simulator, the screen and the app, each with the pages behind it.
  */
 export function orderTabs(sessionId: string, chats: Thread[], terminals: Terminal[], entry: TabEntry | undefined): TabRef[] {
   const closed = new Set(entry?.closed ?? []);
@@ -176,7 +181,8 @@ export function orderTabs(sessionId: string, chats: Thread[], terminals: Termina
   const files = (entry?.files ?? []).map(({ path }): TabRef => ({ kind: "file", path }));
   const simulator: TabRef[] = entry?.simulator ? [{ kind: "simulator", id: sessionId }] : [];
   const screen: TabRef[] = entry?.screen === undefined ? [] : [{ kind: "screen", id: sessionId }];
-  for (const ref of [...made.map((m) => m.ref), ...diffs, ...files, ...simulator, ...screen]) {
+  const app: TabRef[] = entry?.app === undefined ? [] : [{ kind: "app", id: sessionId }];
+  for (const ref of [...made.map((m) => m.ref), ...diffs, ...files, ...simulator, ...screen, ...app]) {
     // A closed chat still holds the place of the pages behind it.
     if (!closed.has(tabKey(ref))) order.push(ref);
     const agents = ref.kind === "chat" ? (entry?.agents ?? []).filter((agent) => agent.thread === ref.id) : [];
@@ -285,6 +291,9 @@ export function createTabMemory() {
     addScreen(sessionId: string, deviceId: string) {
       remember(sessionId, (entry) => ({ ...entry, screen: deviceId }));
     },
+    addApp(sessionId: string, app: AppKind) {
+      remember(sessionId, (entry) => ({ ...entry, app }));
+    },
     /** The devices whose screens these sessions show. */
     screens: (sessionIds: string[]) => [...new Set(sessionIds.flatMap((id) => memory()[id]?.screen ?? []))],
     /** `front` takes the front; `before` is the tab just before `tab` in the strip. */
@@ -299,6 +308,7 @@ export function createTabMemory() {
         agents: entry.agents?.filter((agent) => tabKey(agentRef(agent)) !== key),
         simulator: (entry.simulator && tab.kind !== "simulator") || undefined,
         screen: tab.kind === "screen" ? undefined : entry.screen,
+        app: tab.kind === "app" ? undefined : entry.app,
       }));
     },
     page(id: string): (PageEntry & { sessionId: string }) | undefined {
