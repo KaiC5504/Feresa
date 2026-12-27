@@ -90,7 +90,7 @@ SwiftUI in `ios/` (an XcodeGen project), over a Rust library, `crates/phone`, th
 
 - `python scripts/mac.py sim [screen ...]` builds it on the Mac and leaves pictures of its screens, with made-up content, in `ios/build/`. `phone` installs the development app on the iPhone, `build` does the same without installing, `stop` shuts the simulator down.
 - `mac.py sim --chats [N]` opens long made-up chats N times each (saved, late, streaming, from a notification) and fails when one does not stand at its end (or at the start of a long answer that is new), or moves while older rows load.
-- `mac.py sim --home` scrolls Home to its end and back, checks that its title stays and that the section's name follows, and films it (`ios/build/home.mp4`).
+- `mac.py sim --home` scrolls Home to its end and back, checks that its title stays and that the section's name follows, writes in a chat and a new session, closes the keyboard with a tap outside, and films it (`ios/build/home.mp4`).
 - `mac.py sim --files` has a made-up picture go into Photos, opens it, and sends it back by the picker and by the share button of Photos.
 - `mac.py sim --pc-files CODE FOLDER` does it with a real core: `cargo test -p feresa-core --test phone files::a_picture_goes_to_the_app -- --ignored --nocapture` prints the code and the folder, sends a picture and waits for it to come back the same.
 - The development app is `com.kaichuan.feresa.dev`, beside the daily one, with a pairing of its own. Its four profiles are on the Mac; no key, team or device id is in the repo.

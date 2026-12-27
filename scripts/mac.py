@@ -5,7 +5,7 @@
     mac.py sim --pair CODE    the debug app against a PC by the text of its code: pairs, allows the first command that
                               waits and opens its chat
     mac.py sim --chats [N]    opens long chats that arrive late N times each, and checks that they stand at their end
-    mac.py sim --home         scrolls Home, checks that its title stays and films it (home.mp4)
+    mac.py sim --home         scrolls Home, writes in a chat and a new session, and films it (home.mp4)
     mac.py sim --files        a picture from the PC goes into Photos, is opened, picked again and shared from Photos
     mac.py sim --pc-files CODE FOLDER
                               the debug app against a PC: a picture comes from it and goes back into its folder
@@ -173,7 +173,7 @@ HOME_PAGE = CHECK + r"""
 xcrun simctl io "$udid" recordVideo --codec h264 --force "$HERE/shots/home.mp4" > /dev/null 2>&1 &
 film=$!
 trap 'kill -INT $film 2>/dev/null; wait $film || true' EXIT
-check HomeCheck "the title stood still and the section's name followed"
+check HomeCheck "Home, the chat and the new session held"
 """
 
 FILES = CHECK + r"""

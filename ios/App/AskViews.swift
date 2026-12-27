@@ -283,6 +283,7 @@ struct Field: View {
             .padding(.vertical, 12)
             .background(Color.composer, in: .rect(cornerRadius: 14, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Color.hair2))
+            .closesKeyboardOutside()
     }
 }
 

@@ -75,30 +75,3 @@ struct DeviceLabel: View {
         }
     }
 }
-
-/// The devices side by side, to pick one of.
-struct DeviceChips: View {
-    let picked: String?
-    let pick: (PairedDevice) -> Void
-    @Environment(Model.self) private var model
-
-    var body: some View {
-        ScrollView(.horizontal) {
-            HStack(spacing: 8) {
-                ForEach(model.home.devices) { device in
-                    let on = device.id == picked
-                    Button { withAnimation(.glide) { pick(device) } } label: {
-                        HStack(spacing: 7) {
-                            Image(systemName: device.icon).type(13.5, .medium)
-                            Text(device.name)
-                        }
-                    }
-                    .buttonStyle(ChipButton(on: on))
-                    .accessibilityAddTraits(on ? .isSelected : [])
-                }
-            }
-            .padding(.horizontal, 20)
-        }
-        .scrollIndicators(.hidden)
-    }
-}
