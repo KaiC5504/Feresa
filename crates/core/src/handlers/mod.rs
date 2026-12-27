@@ -46,11 +46,11 @@ use feresa_protocol::{
     SessionMoveCheck, SessionReorder, SessionTake, SessionUpdate, SimulatorUse, SkillApprove,
     SkillFileGet, SkillGet, SkillPropose, SkillReject, SkillReviewAgain, SshFileGet, SshFolderGet,
     SshHosts, SshSave, SshSend, SshTransferStop, SshTransfers, TerminalClose, TerminalCreate,
-    TerminalDetach, TerminalInput, TerminalList, TerminalResize, ThreadClose, ThreadContext,
-    ThreadCreate, ThreadFork, ThreadGet, ThreadItems, ThreadList, ThreadMarkRead, ThreadOpen,
-    ThreadPrewarm, ThreadRead, ThreadRemoteControl, ThreadRename, ThreadRetry, ThreadRewind,
-    ThreadRewindUndo, ThreadSend, ThreadSendNow, ThreadSetMode, ThreadSetModel, ThreadStop,
-    ThreadStopTask, WebImage, WorkThroughClear, WorkThroughIssues, WorkThroughList,
+    TerminalDetach, TerminalInput, TerminalList, TerminalResize, ThreadCards, ThreadClose,
+    ThreadContext, ThreadCreate, ThreadFork, ThreadGet, ThreadItems, ThreadList, ThreadMarkRead,
+    ThreadOpen, ThreadPrewarm, ThreadRead, ThreadRemoteControl, ThreadRename, ThreadRetry,
+    ThreadRewind, ThreadRewindUndo, ThreadSend, ThreadSendNow, ThreadSetMode, ThreadSetModel,
+    ThreadStop, ThreadStopTask, WebImage, WorkThroughClear, WorkThroughIssues, WorkThroughList,
     WorkThroughStart, WorkThroughStop,
 };
 
@@ -94,6 +94,7 @@ pub(crate) fn register(router: &mut Router) {
     router.on::<ThreadOpen, _, _>(thread_live::open);
     router.on::<ThreadClose, _, _>(thread_live::close);
     router.on::<ThreadItems, _, _>(thread_live::items);
+    router.on::<ThreadCards, _, _>(thread_live::cards);
     router.on::<ThreadSend, _, _>(thread_live::send);
     router.on::<ThreadStop, _, _>(thread_live::stop);
     router.on::<ThreadSendNow, _, _>(thread_live::send_now);

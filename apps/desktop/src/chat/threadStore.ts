@@ -44,6 +44,8 @@ export type ThreadStore = {
   queued: Accessor<string[]>;
   /** The questions waiting for an answer, a subagent's too, oldest first. */
   questions: Accessor<string[]>;
+  /** The drafted issues and proposed skills loaded so far, an agent's too, oldest first. */
+  cards: Accessor<string[]>;
   /** The item's own signal: it fires for that item's updates and no other's. */
   item(id: string): Accessor<Item>;
   /** Item kind, read without subscribing to the item's updates. */
@@ -138,6 +140,7 @@ export function createThreadStore(
     const [ids, setIds] = createSignal<string[]>([], { equals: sameIds });
     const [queued, setQueued] = createSignal<string[]>([], { equals: sameIds });
     const [questions, setQuestions] = createSignal<string[]>([], { equals: sameIds });
+    const [cards, setCards] = createSignal<string[]>([], { equals: sameIds });
     const [firstIndex, setFirstIndex] = createSignal(0);
     const [stepsBefore, setStepsBefore] = createSignal<string>();
 
@@ -186,6 +189,11 @@ export function createThreadStore(
       setQuestions(open.map((item) => item.id));
     }
 
+    const isCard = (item: Item) => item.body.type === "issue_draft" || item.body.type === "skill_card";
+    function listCards() {
+      setCards(state.items.filter(isCard).map((item) => item.id));
+    }
+
     function adopt(snapshot: ThreadSnapshot) {
       const seeded = firstMessages.get(threadId);
       firstMessages.delete(threadId);
@@ -209,6 +217,7 @@ export function createThreadStore(
         for (const [parent, list] of byParent) childrenSignal(parent)[1](list);
         listTop();
         listQuestions();
+        listCards();
         setThread(snapshot.thread);
         setRead(snapshot.thread.read);
         setStatus(snapshot.thread.status);
@@ -290,6 +299,7 @@ export function createThreadStore(
         if (reordered || [...touched.values()].some((i) => i.body.type === "user_message")) listTop();
         else if (top.length > 0) setIds((list) => [...list, ...top]);
         if ([...touched.values()].some((i) => i.body.type === "question")) listQuestions();
+        if (reordered || [...touched.values()].some(isCard)) listCards();
         for (const child of shown) {
           if (child.parent_id === undefined) continue;
           const [, set] = childrenSignal(child.parent_id);
@@ -351,6 +361,7 @@ export function createThreadStore(
             if (older.some((item) => item.id === stepsBefore())) setStepsBefore(undefined);
             for (const [parent, list] of byParent) childrenSignal(parent)[1]((now) => [...list, ...now]);
             listTop();
+            listCards();
             setFirstIndex(first - older.length);
           });
           return top.length;
@@ -412,6 +423,7 @@ export function createThreadStore(
       stepsBefore,
       queued,
       questions,
+      cards,
       item: (id) => signals.get(id)?.[0] ?? missing,
       kindOf: (id) => kinds.get(id),
       children: (id) => childrenSignal(id)[0],

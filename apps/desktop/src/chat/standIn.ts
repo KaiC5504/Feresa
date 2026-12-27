@@ -94,6 +94,7 @@ export function createStandInStore(
     stepsBefore: () => undefined,
     queued: () => [],
     questions: () => [],
+    cards: () => [],
     item: (id) => {
       if (id !== first.id) throw new Error("no such item");
       return () => first;

@@ -162,6 +162,7 @@ async fn a_typed_key_shows_at_once_while_a_chat_fills_the_cpu() {
         .call::<TerminalCreate>(TerminalCreateParams {
             session_id,
             host: None,
+            run: None,
         })
         .await
         .id;

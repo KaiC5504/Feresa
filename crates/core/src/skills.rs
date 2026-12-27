@@ -15,8 +15,9 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use anyhow::Context;
 use feresa_protocol::{
-    FileChange, OnSkillChanged, RpcError, Session, SkillApproveParams, SkillFile, SkillFileShown,
-    SkillFinding, SkillPlace, SkillProposal, SkillProposeParams, SkillReview, SkillState, ThreadId,
+    ErrorCode, FileChange, OnSkillChanged, RpcError, Session, SkillApproveParams, SkillFile,
+    SkillFileShown, SkillFinding, SkillPlace, SkillProposal, SkillProposeParams, SkillReview,
+    SkillState, ThreadId,
 };
 use tokio::sync::oneshot::{Receiver, Sender, channel};
 
@@ -218,6 +219,15 @@ pub(crate) async fn get(core: &Core, id: &str) -> Result<SkillProposal, RpcError
         Ok(proposal) => Ok(proposal),
         Err(err) if is_missing(&err) => Err(gone()),
         Err(err) => Err(internal(err)),
+    }
+}
+
+/// Whether the owner has not decided on it yet; one that is no longer kept cannot be decided on.
+pub(crate) async fn is_open(core: &Core, id: &str) -> Result<bool, RpcError> {
+    match get(core, id).await {
+        Ok(proposal) => Ok(proposal.state == SkillState::Open),
+        Err(err) if err.code == ErrorCode::NotFound => Ok(false),
+        Err(err) => Err(err),
     }
 }
 

@@ -841,6 +841,11 @@ export function createFakeConnection(seed: {
       const from = start - snapshot.first_index;
       return snapshot.items.slice(Math.max(0, from), Math.max(0, from + limit));
     },
+    "thread.cards": ({ thread_id }) =>
+      (snapshots[thread_id]?.items ?? []).filter(({ body }) => {
+        if (body.type === "issue_draft") return drafts.some((d) => d.id === body.draft_id && d.state === "draft" && !elsewhere(d));
+        return body.type === "skill_card" && skills.some((s) => s.id === body.skill_id && s.state === "open");
+      }),
     "thread.send": ({ thread_id }) => {
       const sessionId = threads.find((t) => t.id === thread_id)?.session_id;
       const waiting = moves.find((m) => m.session_id === sessionId && m.phase.type === "waiting");
@@ -970,9 +975,9 @@ export function createFakeConnection(seed: {
       return image;
     },
     "terminal.list": ({ session_id }) => terminals.filter((t) => t.session_id === session_id),
-    "terminal.create": ({ session_id, host }) => {
+    "terminal.create": ({ session_id, host, run }) => {
       sessionNamed(session_id);
-      const name = host ?? "Terminal";
+      const name = host ?? run?.split("/").pop() ?? "Terminal";
       const taken = new Set(terminals.filter((t) => t.session_id === session_id).map((t) => t.title));
       let n = 1;
       while (taken.has(n === 1 ? name : `${name} ${n}`)) n++;
@@ -987,6 +992,7 @@ export function createFakeConnection(seed: {
       };
       terminals.push(created);
       if (host !== undefined) emit("terminal.output", { terminal_id: created.id, data: hostPrompt("/home/me", host) });
+      if (run !== undefined) emit("terminal.output", { terminal_id: created.id, data: `${run} ran.\r\n` });
       return changed("terminal.changed", created);
     },
     "terminal.attach": ({ terminal_id }) => ({

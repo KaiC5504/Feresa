@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, on, onCleanup, onMount, Show } from "solid-js";
 import type { Item } from "../protocol/Item";
 import { messageOf } from "../state/app";
 import { Button } from "../ui/Button";
@@ -7,15 +7,18 @@ import { Skeleton } from "../ui/Skeleton";
 import "./AgentView.css";
 import { ItemView } from "./items/ItemView";
 import { shownStatus, stepStatusText } from "./items/shared";
+import { type GoTo, LIT_MS } from "./MessageList";
 import { heldReason } from "./runs";
 import type { ThreadStore } from "./threadStore";
 
 const END_SLACK = 2;
+/** What stays in sight above a card gone to. */
+const ABOVE = 56;
 
 type Found = { state: "looking" | "here" | "gone" } | { state: "failed"; message: string };
 
 /** One agent's work, live while it runs: its task, thoughts, texts and steps, and its result. `id` is its item. */
-export function AgentView(props: { store: ThreadStore; id: string }) {
+export function AgentView(props: { store: ThreadStore; id: string; goTo?: GoTo }) {
   const store = props.store;
   const [found, setFound] = createSignal<Found>({ state: "looking" });
   let left = false;
@@ -60,6 +63,22 @@ export function AgentView(props: { store: ThreadStore; id: string }) {
     if (!own) pinned = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight <= END_SLACK;
   };
 
+  const [lit, setLit] = createSignal<string>();
+  createEffect(
+    on(
+      () => (found().state === "here" ? props.goTo : undefined),
+      (to) => {
+        const part = to && [...scroller.querySelectorAll<HTMLElement>(".agent-part")].find((el) => el.dataset.itemId === to.itemId);
+        if (!to || !part) return;
+        pinned = false;
+        scroller.scrollTop += part.getBoundingClientRect().top - scroller.getBoundingClientRect().top - ABOVE;
+        setLit(to.itemId);
+        const timer = setTimeout(() => setLit(undefined), LIT_MS);
+        onCleanup(() => clearTimeout(timer));
+      },
+    ),
+  );
+
   function Work(work: { item: Item }) {
     const agent = createMemo(() => (work.item.body.type === "subagent" ? work.item.body : undefined));
     const children = store.children(props.id);
@@ -83,7 +102,7 @@ export function AgentView(props: { store: ThreadStore; id: string }) {
             </Show>
           )}
         </Show>
-        <For each={steps()}>{(id) => <Part id={id} store={store} />}</For>
+        <For each={steps()}>{(id) => <Part id={id} store={store} lit={lit() === id} />}</For>
         <Show when={agent()}>
           {(it) => (
             <Show
@@ -139,14 +158,14 @@ export function AgentView(props: { store: ThreadStore; id: string }) {
   );
 }
 
-function Part(props: { id: string; store: ThreadStore }) {
+function Part(props: { id: string; store: ThreadStore; lit: boolean }) {
   const body = () => props.store.item(props.id)().body;
   const thought = () => {
     const now = body();
     return now.type === "thinking" ? now.text : undefined;
   };
   return (
-    <div class="agent-part" data-item-id={props.id} data-kind={body().type}>
+    <div class="agent-part" classList={{ "chat-lit": props.lit }} data-item-id={props.id} data-kind={body().type}>
       <Show when={thought()} fallback={<ItemView id={props.id} store={props.store} />}>
         {(text) => <p class="agent-thought">{text()}</p>}
       </Show>

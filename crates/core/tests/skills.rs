@@ -13,6 +13,7 @@ use std::time::Duration;
 use common::fake_claude;
 use feresa_agents::find_claude;
 use feresa_core::skills::{ClaudeSkillReviewer, Pin, SkillAsk, SkillLock, SkillReviewer};
+use feresa_core::store::items::{self, Row};
 use feresa_core::store::projects::{self, NewProject};
 use feresa_core::store::sessions::{self, Place};
 use feresa_core::store::threads;
@@ -764,4 +765,47 @@ async fn a_review_cut_off_by_a_restart_gave_no_verdict() {
         "Feresa stopped before the reviewer had finished."
     );
     core.stop(Stop::Quit).await;
+}
+
+#[tokio::test]
+async fn a_chats_cards_have_a_skill_until_it_is_decided_on() {
+    let mut lab = Lab::new().await;
+    let id = lab.reviewed(&[("SKILL.md", SKILL)]).await.id;
+    let card = |item: &str, skill_id: &str| Item {
+        id: ItemId(item.into()),
+        turn_id: None,
+        parent_id: None,
+        at_ms: 1,
+        body: ItemBody::SkillCard {
+            skill_id: Some(skill_id.into()),
+            name: "pdf-tables".into(),
+            status: StepStatus::Done,
+        },
+    };
+    let cards = [card("card", &id), card("not-kept", "s-aaaaaa")];
+    let thread = lab.thread.clone();
+    let saved = lab.core.core.store.call(move |db| {
+        let rows: Vec<Row> = (0..)
+            .zip(&cards)
+            .map(|(pos, item)| Row {
+                item_id: item.id.0.clone(),
+                pos,
+                json: serde_json::to_string(item).unwrap(),
+            })
+            .collect();
+        let meta = serde_json::to_string(&ThreadMeta::default())?;
+        items::save(db, &thread, 1, &meta, &rows, &[], None)
+    });
+    saved.await.unwrap();
+    let asked = ThreadCardsParams {
+        thread_id: lab.thread.clone(),
+    };
+    let waits = lab.client.call::<ThreadCards>(asked.clone()).await.unwrap();
+    assert_eq!(waits.len(), 1);
+    assert_eq!(waits[0].id.0, "card");
+
+    lab.client.call::<SkillReject>(named(&id)).await.unwrap();
+    let left = lab.client.call::<ThreadCards>(asked).await.unwrap();
+    assert_eq!(left, []);
+    lab.core.stop(Stop::Quit).await;
 }
