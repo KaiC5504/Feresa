@@ -4,6 +4,7 @@ import { pathToFileURL } from "node:url";
 import { type Browser, chromium, type Page } from "playwright-core";
 import { preview, type PreviewServer } from "vite";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import type { FakeConnection } from "../../src/client/fake";
 
 const SCALES = [1, 1.25, 1.5, 1.75];
 const WIDTH = 1440;
@@ -663,34 +664,45 @@ describe.each(SCALES)("at display scale %s", (scale) => {
       };
     }, label);
 
+  /** Once the panel `edge` is all open or gone, its contents too: they slide in after its width has landed. */
+  const rested = (edge: string, slot: string, shown: boolean) =>
+    page.waitForFunction(
+      ([edge, slot, shown]) => {
+        const panel = document.querySelector(edge);
+        if (shown ? panel?.getAttribute("data-motion") !== "open" : panel !== null) return false;
+        // Only transitions: the stars of a working session never stop.
+        return [panel, document.querySelector(slot)].every(
+          (el) => el?.getAnimations({ subtree: true }).every((a) => !(a instanceof CSSTransition)) ?? true,
+        );
+      },
+      [edge, slot, shown] as const,
+    );
+
+  /** Exact but for the rounding of a float: 34.000015 is no fault, 34.01 is. */
+  const expectSize = (box: { width: number; height: number }, width: number, height: number, name?: string) => {
+    expect(box.width, name).toBeCloseTo(width, 2);
+    expect(box.height, name).toBeCloseTo(height, 2);
+  };
+
   it("puts the sidebar's button in its brand row, level with the tabs, and in the tab row while it is hidden", async () => {
     const press = () =>
       page.evaluate(() => window.dispatchEvent(new KeyboardEvent("keydown", { key: "b", code: "KeyB", ctrlKey: true })));
     const sidebarRight = () =>
       page.evaluate(() => document.querySelector('nav[aria-label="Sessions"]')?.getBoundingClientRect().right ?? 0);
-    // The sidebar eases open and shut; each state is read once it and its button have come to rest.
-    const rested = (shown: boolean) =>
-      page.waitForFunction(
-        (shown) =>
-          (shown
-            ? document.querySelector(".frame-sidebar")?.getAttribute("data-motion") === "open"
-            : document.querySelector(".frame-sidebar") === null) &&
-          document.querySelector(".toggle-slot-start")!.getAnimations().length === 0,
-        shown,
-      );
+    const sidebarRested = (shown: boolean) => rested(".frame-sidebar", ".toggle-slot-start", shown);
     const shownAtStart = { ...(await placeOf("Sidebar")), sidebarRight: await sidebarRight() };
     await press();
-    await rested(false);
+    await sidebarRested(false);
     const hidden = await placeOf("Sidebar");
     await press();
-    await rested(true);
+    await sidebarRested(true);
     const shown = { ...(await placeOf("Sidebar")), sidebarRight: await sidebarRight() };
     // The headless page's own pointer; the system mouse is never involved.
     await page.click('button[aria-label="Sidebar"]:not([inert] *)');
-    await rested(false);
+    await sidebarRested(false);
     const clickedHidden = await placeOf("Sidebar");
     await page.click('button[aria-label="Sidebar"]:not([inert] *)');
-    await rested(true);
+    await sidebarRested(true);
     const clickedShown = { ...(await placeOf("Sidebar")), sidebarRight: await sidebarRight() };
     await page.mouse.move(WIDTH / 2, HEIGHT / 2);
 
@@ -700,7 +712,7 @@ describe.each(SCALES)("at display scale %s", (scale) => {
       expect(at.island.left, name).toBeCloseTo(8, 2);
       expect(at.island.rightInset, name).toBeCloseTo(8, 2);
       expect([at.where, at.count, at.hit, at.shortcut], name).toEqual(["row", 1, true, "Control+B"]);
-      expect([at.box.width, at.box.height], name).toEqual([34, 34]);
+      expectSize(at.box, 34, 34, name);
       // First in the island's top row, the tabs after it at the row's gap.
       expect(at.box.left, name).toBeCloseTo(at.island.left + 1 + 8, 1);
       expect(at.tabs[0]! - at.box.right, name).toBeCloseTo(8, 1);
@@ -709,7 +721,7 @@ describe.each(SCALES)("at display scale %s", (scale) => {
     for (const [name, at] of Object.entries({ shownAtStart, shown, clickedShown })) {
       expect(at.island.left, name).toBeCloseTo(280, 2);
       expect([at.where, at.count, at.hit, at.shortcut], name).toEqual(["sidebar", 1, true, "Control+B"]);
-      expect([at.box.width, at.box.height], name).toEqual([34, 34]);
+      expectSize(at.box, 34, 34, name);
       // At the brand row's right end, centred on the island's top row like the tabs.
       expect(at.sidebarRight - at.box.right, name).toBeCloseTo(10, 1);
       expect(at.middleOffRow, name).toBeLessThanOrEqual(0.5);
@@ -724,15 +736,16 @@ describe.each(SCALES)("at display scale %s", (scale) => {
   });
 
   it("puts the right panel's button over its cards, and by the window buttons while it is hidden, with the tabs held still", async () => {
-    const rested = (shown: boolean) =>
-      page.waitForFunction(
-        (shown) =>
-          (shown
-            ? document.querySelector(".right-panel-edge")?.getAttribute("data-motion") === "open"
-            : document.querySelector(".right-panel-edge") === null) &&
-          document.querySelector(".toggle-slot-end")!.getAnimations().length === 0,
-        shown,
-      );
+    const panelRested = (shown: boolean) => rested(".right-panel-edge", ".toggle-slot-end", shown);
+    // The sample chat has nothing to show in the panel, and forgets a card given to it as the panel closes.
+    const giveCard = async () => {
+      await page.evaluate(() => {
+        const fake = (window as unknown as { feresaFake: FakeConnection }).feresaFake;
+        const program = { id: "measured", kind: "background" as const, name: "npm run dev", started_ms: Date.now(), ram: 1_048_576, inside: [] };
+        for (const thread_id of fake.subscribed) fake.emit("programs.changed", { thread_id, programs: [program], unsure: [] });
+      });
+      await page.locator(".right-panel > .panel-card").waitFor();
+    };
     const panelPlace = () =>
       page.evaluate(() => {
         const rect = (el: Element) => el.getBoundingClientRect();
@@ -741,9 +754,10 @@ describe.each(SCALES)("at display scale %s", (scale) => {
         const minimise = rect(document.querySelector('.titlebar-button[aria-label="Minimise"]')!);
         return { bodyTop: body.top, card: { top: card.top, right: card.right }, minimiseLeft: minimise.left };
       });
+    await giveCard();
     const shown = { ...(await placeOf("Hide right panel")), ...(await panelPlace()) };
     await page.click('button[aria-label="Hide right panel"]:not([inert] *)');
-    await rested(false);
+    await panelRested(false);
     const hidden = await placeOf("Show right panel");
     const hiddenBar = await page.evaluate(() => ({
       minimiseLeft: document.querySelector('.titlebar-button[aria-label="Minimise"]')!.getBoundingClientRect().left,
@@ -753,13 +767,14 @@ describe.each(SCALES)("at display scale %s", (scale) => {
       })(),
     }));
     await page.keyboard.press("Control+Shift+B");
-    await rested(true);
+    await panelRested(true);
+    await giveCard();
     const back = { ...(await placeOf("Hide right panel")), ...(await panelPlace()) };
     await page.mouse.move(WIDTH / 2, HEIGHT / 2);
 
     for (const [name, at] of Object.entries({ shown, back })) {
       expect([at.where, at.count, at.hit, at.shortcut], name).toEqual(["panel", 1, true, "Control+Shift+B"]);
-      expect([at.box.width, at.box.height], name).toEqual([34, 34]);
+      expectSize(at.box, 34, 34, name);
       // At the top of the panel, its right edge on the cards', and the first card 42 px below its top.
       expect(at.box.top, name).toBeCloseTo(at.bodyTop, 1);
       expect(at.box.right, name).toBeCloseTo(at.card.right, 1);
@@ -767,11 +782,11 @@ describe.each(SCALES)("at display scale %s", (scale) => {
     }
     expect([hidden.where, hidden.count, hidden.hit, hidden.shortcut]).toEqual(["row", 1, true, "Control+Shift+B"]);
     expect([hidden.focused, back.focused], "the keyboard moves with the button").toEqual([true, true]);
-    expect([hidden.box.width, hidden.box.height]).toEqual([34, 34]);
+    expectSize(hidden.box, 34, 34);
     expect(hidden.middleOffRow).toBeLessThanOrEqual(0.5);
     // Just before the window buttons, a 1 px line between them.
     expect(hiddenBar.line.left - hidden.box.right).toBeCloseTo(7, 1);
-    expect([hiddenBar.line.width, hiddenBar.line.height]).toEqual([1, 18]);
+    expectSize(hiddenBar.line, 1, 18);
     expect(hiddenBar.minimiseLeft - (hiddenBar.line.left + 1)).toBeCloseTo(7 + 2, 1);
     expect(hiddenBar.minimiseLeft, "the window buttons hold still").toBeCloseTo(shown.minimiseLeft, 2);
     for (const at of [hidden, back]) {
@@ -787,16 +802,15 @@ describe.each(SCALES)("at display scale %s", (scale) => {
       const box = button.getBoundingClientRect();
       return {
         names: [button.getAttribute("aria-label"), button.title, button.textContent],
-        size: [box.width, box.height],
-        left: box.left,
+        box: { left: box.left, width: box.width, height: box.height },
         githubLeft: rect('.sidebar-strip button[aria-label="GitHub"]').left,
         belowList: box.top - rect(".sidebar-list").bottom,
         aboveEnd: rect(".sidebar").bottom - box.bottom,
       };
     });
     expect(at.names).toEqual(["Devices", "Devices", ""]);
-    expect(at.size).toEqual([32, 32]);
-    expect(at.left).toBeCloseTo(at.githubLeft, 1);
+    expectSize(at.box, 32, 32);
+    expect(at.box.left).toBeCloseTo(at.githubLeft, 1);
     expect(at.belowList).toBeCloseTo(6 + 2, 1);
     expect(at.aboveEnd).toBeGreaterThanOrEqual(0);
   });
@@ -827,7 +841,7 @@ describe.each(SCALES)("at display scale %s", (scale) => {
     expect(strip.gone, "no GitHub row or full-width button").toEqual([0, 0, 0]);
     type Box = (typeof strip.boxes)[number];
     const [github, add] = strip.boxes as [Box, Box];
-    for (const box of [github, add]) expect([box.width, box.height]).toEqual([32, 32]);
+    for (const box of [github, add]) expectSize(box, 32, 32);
     expect(github.left + 16).toBeCloseTo(strip.logoMiddle, 1);
     expect(add.left - (github.left + 32)).toBeCloseTo(4, 1);
     expect(add.top).toBeCloseTo(github.top, 2);

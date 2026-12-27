@@ -2,7 +2,8 @@
 //! each build has its own beside the data, so an update swaps this one program and the window that
 //! runs keeps the files it was started from. Chrome starts it too, to bring its cookies over.
 
-#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+// In debug builds too: started by a window, which has no console, it would open one on the screen.
+#![windows_subsystem = "windows"]
 
 mod curtain;
 

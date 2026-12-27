@@ -457,9 +457,14 @@ impl ThreadTask {
                     runtime.spawn(runs::learn(core, project.clone(), ran));
                 }
             });
-            self.core
-                .programs
-                .follow(&self.id, &self.session_id, agent, &earlier, on_end);
+            self.core.programs.follow(
+                &self.id,
+                &self.session_id,
+                agent,
+                &self.workdir,
+                &earlier,
+                on_end,
+            );
         }
         let now = works.then_some(pid);
         if now == self.at_work {

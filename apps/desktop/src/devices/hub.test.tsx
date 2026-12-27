@@ -145,6 +145,32 @@ describe("the sessions of another device", () => {
     expect(localStorage.getItem(KEPT)).toBeNull();
   });
 
+  it("say when Feresa there is too old to run a file", async () => {
+    vi.stubGlobal("innerWidth", 1440);
+    const laptop = createFakeAfar({ files: ["build.cmd"] });
+    const { request } = laptop;
+    let knowsRun = false;
+    laptop.request = ((method: string, params: { run?: string }) => {
+      const { run, ...known } = params;
+      return request(method as never, (knowsRun || run === undefined ? params : known) as never);
+    }) as typeof request;
+    const { conn, view } = await withLaptop(laptop);
+    fireEvent.click(row(TITLE)!);
+    await settle();
+    const tabs = () => screen.getAllByRole("tab").map((tab) => tab.textContent);
+    const before = tabs();
+    if (view.queryByRole("tree") === null) fireEvent.click(screen.getAllByRole("button", { name: "Files" }).at(-1)!);
+    fireEvent.click(await screen.findByRole("button", { name: "Run build.cmd" }));
+    await screen.findByText("Could not run build.cmd. Update Feresa on Laptop first.");
+    expect(called(laptop, "terminal.close")).toHaveLength(1);
+    expect(tabs()).toEqual(before);
+
+    knowsRun = true;
+    fireEvent.click(screen.getByRole("button", { name: "Run build.cmd" }));
+    await vi.waitFor(() => expect(tabs()).toEqual([...before, "build.cmd"]));
+    expect(called(conn, "terminal.create")).toEqual([]);
+  });
+
   it("say when Feresa there has to be updated", async () => {
     const laptop = createFakeAfar();
     laptop.setState("closed");
