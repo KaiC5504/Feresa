@@ -28,6 +28,7 @@ use tokio::time::Instant;
 use crate::Core;
 use crate::events::{Conn, ConnId, event_frame};
 use crate::live::{Owner, terminal_tag};
+use crate::paths::{loses_an_end, plain};
 use crate::programs::Quick;
 use crate::router::{bad_request, blocking, internal, not_found, unavailable};
 use crate::store::{sessions, terminals as store};
@@ -423,6 +424,21 @@ fn start_folder(folder: &Path) -> &Path {
     folder.ancestors().find(fits).unwrap_or(folder)
 }
 
+/// A folder on a server without the `\\?\UNC` its project is kept with, unless it is another one
+/// without it or Windows starts nothing there.
+fn as_people_write_it(folder: PathBuf) -> PathBuf {
+    let on_server = folder.to_string_lossy().starts_with(r"\\?\UNC\");
+    if !on_server || loses_an_end(&folder) {
+        return folder;
+    }
+    let short = plain(folder.clone());
+    if start_folder(&short) == short {
+        short
+    } else {
+        folder
+    }
+}
+
 fn on_path(name: &str) -> Option<PathBuf> {
     env::split_paths(&env::var_os("PATH")?)
         .map(|dir| dir.join(name))
@@ -798,7 +814,7 @@ impl Term {
             args,
             cwd: match file {
                 Some(_) => start_folder(&workdir).to_owned(),
-                None => workdir,
+                None => as_people_write_it(workdir),
             },
             // The shell gets exactly what the core has.
             env: env::vars_os().collect(),
@@ -1248,6 +1264,20 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_shell_starts_without_the_prefix_where_that_is_the_same_folder() {
+        let too_long = format!(r"\\?\UNC\nas\{}", "long".repeat(70));
+        for (from, to) in [
+            (r"\\?\UNC\nas\work\it", r"\\nas\work\it"),
+            (r"\\?\UNC\nas\work\it.", r"\\?\UNC\nas\work\it."),
+            (r"\\?\C:\work\aux", r"\\?\C:\work\aux"),
+            (r"C:\work", r"C:\work"),
+            (&too_long, &too_long),
+        ] {
+            assert_eq!(as_people_write_it(from.into()), Path::new(to));
+        }
+    }
 
     #[test]
     fn a_split_utf8_character_arrives_whole() {

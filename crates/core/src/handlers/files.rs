@@ -213,6 +213,8 @@ impl FilesListed {
 }
 
 fn walk(root: &Path, with_ignored: bool, most: usize) -> Vec<String> {
+    // Windows lists `it` for a folder named `it.` unless its path starts with `\\?\`.
+    let root = &std::fs::canonicalize(root).unwrap_or_else(|_| root.to_owned());
     let mut walker = WalkBuilder::new(root);
     walker
         .hidden(false)
@@ -371,5 +373,26 @@ mod tests {
         listed_at(Instant::now() - LISTED_FOR);
         assert_eq!(listed.paths(one.path(), false).len(), 2);
         assert_eq!(listed.folders.lock().unwrap().len(), 1);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_folder_with_a_dot_at_its_end_lists_its_own_files() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(".gitignore"), "secret.txt").unwrap();
+        let root = std::fs::canonicalize(dir.path()).unwrap().join("work");
+        for (folder, file) in [("it", "a.txt"), ("it.", "b.txt"), ("it.", "secret.txt")] {
+            std::fs::create_dir_all(root.join(folder)).unwrap();
+            std::fs::write(root.join(folder).join(file), "").unwrap();
+        }
+        let listed = |with_ignored| {
+            let mut paths = walk(&dir.path().join("work"), with_ignored, 100);
+            paths.sort();
+            paths
+        };
+        assert_eq!(listed(false), ["it./b.txt", "it/a.txt"]);
+        assert_eq!(listed(true), ["it./b.txt", "it./secret.txt", "it/a.txt"]);
+        // Not every program deletes such a folder by its short name.
+        std::fs::remove_dir_all(root.join("it.")).unwrap();
     }
 }
