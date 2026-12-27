@@ -62,10 +62,10 @@ pub async fn app_windows(pids: Vec<u32>, owner: i64) -> Result<Value> {
     value(aside(look).await?)
 }
 
-/// Hides each window that these programs open, whenever it is not laid.
+/// Hides each window that these programs open, until it is laid. `tabs`: those taken in before.
 #[napi]
-pub fn app_hide_new(pids: Vec<u32>, classes: Vec<String>) {
-    app_window::hide_new(&pids, &classes);
+pub fn app_hide_new(pids: Vec<u32>, classes: Vec<String>, tabs: Vec<i64>) {
+    app_window::hide_new(&pids, &classes, &all(tabs));
 }
 
 #[napi]
@@ -106,6 +106,7 @@ pub fn app_front(window: i64) {
 pub fn app_lay(window: i64, owner: i64, area: Value, holes: Value) -> Result<()> {
     let (area, holes) = (read::<Hole>(area)?, read::<Vec<Hole>>(holes)?);
     app_window::stand_by(owner as isize);
+    app_window::want(window as isize, true);
     let laid = turns_of(window).laid;
     let turn = laid.fetch_add(1, Ordering::Relaxed) + 1;
     in_turn(window, move |window| {
@@ -118,6 +119,7 @@ pub fn app_lay(window: i64, owner: i64, area: Value, holes: Value) -> Result<()>
 
 #[napi]
 pub fn app_park(window: i64) {
+    app_window::want(window as isize, false);
     let laid = turns_of(window).laid;
     let turn = laid.fetch_add(1, Ordering::Relaxed) + 1;
     let (done, parked) = channel();

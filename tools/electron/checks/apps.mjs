@@ -359,6 +359,12 @@ async function lives(app, { stage, main, program, mine, isParked, tab }, says) {
     await tab.click();
     await until("the game to be drawn in its tab", 10_000, () => mine().some(({ pid, drawn, at }) => pid === first.pid && drawn && at[0] !== PARKED));
     says("a game nobody looked at stays unseen through an update inside the window, and is there once its tab is in front");
+    // An open card holds an update back.
+    await app.page.getByRole("button", { name: "Shorten" }).click();
+    await update("inFront");
+    const isLaid = () => mine().some(({ pid, drawn, at }) => pid === first.pid && drawn && at[0] !== PARKED);
+    if (!isLaid()) fail("the update took the game out of its tab");
+    says("a game in front in its tab is still there after an update");
     await app.page.getByRole("tab").first().click();
     await update("later");
     await fills(app, isParked, says, " after an update");
@@ -373,7 +379,7 @@ async function lives(app, { stage, main, program, mine, isParked, tab }, says) {
     if (!left.drawn || !running(second.pid)) fail("what a script runs did not outlive Feresa");
     says("one that a script runs goes on after Feresa's end, and Windows draws it again");
   } finally {
-    forget(["after", "later"]);
+    forget(["after", "inFront", "later"]);
   }
 }
 

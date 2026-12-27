@@ -248,6 +248,8 @@ pub fn windows_of(pids: &[u32], owner: isize) -> Vec<Found> {
 struct Watch {
     pids: Vec<u32>,
     classes: Vec<String>,
+    /// Those that are tabs already, also when a module from before this one made them so.
+    tabs: Vec<isize>,
     /// 0 while there is none.
     thread: u32,
 }
@@ -255,6 +257,7 @@ struct Watch {
 static WATCH: Mutex<Watch> = Mutex::new(Watch {
     pids: Vec::new(),
     classes: Vec::new(),
+    tabs: Vec::new(),
     thread: 0,
 });
 /// A window with its keeper: one of Feresa's that owns it, in a thread that does nothing else. While Windows draws the
@@ -278,14 +281,27 @@ struct Laid {
     over: isize,
 }
 
-/// Feresa's own thread reads it, so it is never held for longer than that takes.
-static LAID: Mutex<Option<Laid>> = Mutex::new(None);
+/// What the tab in front shows. Feresa's own thread reads it, so it is never held for longer than that takes.
+struct Tab {
+    /// The window that was asked for last, which can be another by the time its app has answered.
+    wanted: Option<isize>,
+    laid: Option<Laid>,
+}
+
+static TAB: Mutex<Tab> = Mutex::new(Tab {
+    wanted: None,
+    laid: None,
+});
+/// The windows that wait to be put above Feresa's.
+static SWAPS: Mutex<Vec<isize>> = Mutex::new(Vec::new());
 /// Asks the thread to look for windows that were there before it was told of their programs.
 const LOOK: u32 = WM_APP;
 /// Asks the thread to keep those of `ASKED`: a keeper needs a thread that takes its messages.
 const KEEP: u32 = WM_APP + 1;
 /// The windows to keep, whether to hide them, and who waits for it.
 static ASKED: Mutex<Vec<(isize, bool, Sender<()>)>> = Mutex::new(Vec::new());
+/// More than a desktop has.
+const MOST_WINDOWS: usize = 10_000;
 const RESTS_WITHIN: Duration = Duration::from_millis(200);
 
 thread_local! {
@@ -297,12 +313,14 @@ fn held<T>(of: &'static Mutex<T>) -> MutexGuard<'static, T> {
     of.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Hides each window of these classes that these programs, or what they start, have or open, whenever it is not laid.
+/// Hides each window of these classes that these programs, or what they start, have or open, until it is laid. Those of
+/// `tabs` are laid or parked by themselves.
 /// One of a program that is no longer among them is let go of, unless it is taken in.
-pub fn hide_new(pids: &[u32], classes: &[String]) {
+pub fn hide_new(pids: &[u32], classes: &[String], tabs: &[isize]) {
     let mut watch = held(&WATCH);
     watch.pids = pids.to_vec();
     watch.classes = classes.to_vec();
+    watch.tabs = tabs.to_vec();
     if watch.thread == 0 && !pids.is_empty() {
         let (begins, begun) = channel();
         std::thread::spawn(move || {
@@ -362,14 +380,17 @@ pub fn rest() {
         // SAFETY: a plain call from the thread that `stand_by` was called in.
         unsafe { RemoveWindowSubclass(hwnd(over), Some(stands_by), 0) };
     }
-    *held(&LAID) = None;
-    {
-        let mut watch = held(&WATCH);
-        watch.pids.clear();
-        watch.classes.clear();
-    }
+    *held(&TAB) = Tab {
+        wanted: None,
+        laid: None,
+    };
+    // Nothing is kept from here on, as a keeper would end with its thread and take its window along.
+    let thread = std::mem::take(&mut held(&WATCH).thread);
     held(&KEPT).drain(..).for_each(|it| show_again(&it));
-    stop_hiding();
+    if thread != 0 {
+        // SAFETY: a plain call.
+        unsafe { PostThreadMessageW(thread, WM_QUIT, 0, 0) };
+    }
 }
 
 fn keep_hiding(begun: impl FnOnce(u32)) {
@@ -442,7 +463,8 @@ fn hide_if_new(window: HWND) {
     }
     let pids = {
         let watch = held(&WATCH);
-        if !watch.classes.contains(&class_of(window)) {
+        let is_tab = watch.tabs.contains(&(window as isize));
+        if is_tab || !is_mine(&watch) || !watch.classes.contains(&class_of(window)) {
             return;
         }
         watch.pids.clone()
@@ -473,9 +495,18 @@ fn hide_if_new(window: HWND) {
     leave_front(window);
 }
 
+/// Whether this thread is still the one that hides windows.
+fn is_mine(watch: &Watch) -> bool {
+    // SAFETY: a plain call.
+    watch.thread == unsafe { GetCurrentThreadId() }
+}
+
 /// Keeps a tab's window, whoever had it, and hides it if asked to.
 fn keep_taken(window: isize, hides: bool) {
     let mut all = held(&KEPT);
+    if !is_mine(&held(&WATCH)) {
+        return;
+    }
     let at = all.iter().position(|it| it.window == window);
     let at = match at {
         Some(at) => at,
@@ -495,6 +526,9 @@ fn keep_taken(window: isize, hides: bool) {
     };
     let its = &mut all[at];
     its.is_taken = true;
+    if !is_its(its) {
+        belong(window, its.keeper);
+    }
     if !hides {
         return;
     }
@@ -578,6 +612,12 @@ fn show_again(it: &Kept) {
     }
 }
 
+/// Whether the keeper still has it: a module from before this one can have made it Feresa's own meanwhile.
+fn is_its(it: &Kept) -> bool {
+    // SAFETY: a plain call.
+    unsafe { GetWindow(hwnd(it.window), GW_OWNER) as isize == it.keeper }
+}
+
 fn kept(window: isize) -> Option<Kept> {
     let all = held(&KEPT);
     all.iter().find(|it| it.window == window).copied()
@@ -585,7 +625,7 @@ fn kept(window: isize) -> Option<Kept> {
 
 /// Has a tab's window kept, and drawn nowhere if `hides`, also once it places itself. Not waited for: its app.
 fn keep(window: isize, hides: bool) -> Option<Kept> {
-    let is_so = |it: &Kept| it.is_taken && (it.is_hidden || !hides);
+    let is_so = |it: &Kept| it.is_taken && (it.is_hidden || !hides) && is_its(it);
     if let Some(it) = kept(window).filter(is_so) {
         return Some(it);
     }
@@ -606,20 +646,38 @@ fn keep(window: isize, hides: bool) -> Option<Kept> {
     kept(window)
 }
 
-/// Ends the hiding of a tab's window, out of the owner's sight.
+/// Says whether a window is the one to be laid, for `lay` and `park`, which come to it only once its app has answered.
+pub fn want(window: isize, is_wanted: bool) {
+    let mut tab = held(&TAB);
+    if is_wanted {
+        tab.wanted = Some(window);
+        return;
+    }
+    tab.wanted.take_if(|it| *it == window);
+    tab.laid.take_if(|it| it.window == window);
+}
+
+fn is_wanted(window: isize) -> bool {
+    held(&TAB).wanted == Some(window)
+}
+
+/// Ends the hiding of the wanted window, out of the owner's sight.
 fn uncover(window: isize) -> Option<Kept> {
-    let its = keep(window, false)?;
-    if its.is_hidden {
+    if keep(window, false)?.is_hidden {
         hide(window);
+    }
+    let mut all = held(&KEPT);
+    let its = all.iter_mut().find(|it| it.window == window)?;
+    if !is_wanted(window) {
+        return None;
+    }
+    if its.is_hidden {
         // SAFETY: a plain call.
         unsafe { cloak(hwnd(its.keeper), false) };
         belong(window, its.keeper);
-        let mut all = held(&KEPT);
-        if let Some(it) = all.iter_mut().find(|it| it.window == window) {
-            it.is_hidden = false;
-        }
+        its.is_hidden = false;
     }
-    Some(its)
+    Some(*its)
 }
 
 fn is_always_on_top(window: HWND) -> bool {
@@ -630,9 +688,10 @@ fn is_always_on_top(window: HWND) -> bool {
 /// The nearest window above this one that is drawn, if any that is not always on top.
 fn above(window: HWND) -> Option<HWND> {
     let mut at = window;
-    // SAFETY: plain calls; the value is as long as it says.
-    unsafe {
-        loop {
+    // Windows can change places meanwhile, and the walk then go round.
+    for _ in 0..MOST_WINDOWS {
+        // SAFETY: plain calls; the value is as long as it says.
+        unsafe {
             at = GetWindow(at, GW_HWNDPREV);
             if at.is_null() || is_always_on_top(at) {
                 return None;
@@ -645,6 +704,7 @@ fn above(window: HWND) -> Option<HWND> {
             }
         }
     }
+    None
 }
 
 /// Whether it is the laid window, or one that its app opened over it.
@@ -682,20 +742,32 @@ fn raise(laid: &Laid) {
 /// The same without naming any other window: Windows places none beside that of a program run as administrator, and one
 /// can move or close before the app comes to it. Waits for the app, so it has a thread of its own.
 fn swap(laid: Laid) {
-    std::thread::spawn(move || {
-        let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
-        let (app, over) = (hwnd(laid.window), hwnd(laid.over));
-        // SAFETY: Windows checks the handles.
-        let is_under = unsafe { SetWindowPos(app, over, 0, 0, 0, 0, flags) != 0 };
-        if is_under && held(&LAID).is_some_and(|it| it.window == laid.window) {
-            stack(laid.over, app);
+    {
+        let mut waiting = held(&SWAPS);
+        if waiting.contains(&laid.window) {
+            return;
         }
+        waiting.push(laid.window);
+    }
+    std::thread::spawn(move || {
+        let (app, over) = (hwnd(laid.window), hwnd(laid.over));
+        answers(laid.window);
+        let is_laid = || held(&TAB).laid.is_some_and(|it| it.window == laid.window);
+        if is_laid() && !is_over(&laid, above(over)) {
+            let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+            // SAFETY: Windows checks the handles.
+            let is_under = unsafe { SetWindowPos(app, over, 0, 0, 0, 0, flags) != 0 };
+            if is_under && is_laid() {
+                stack(laid.over, app);
+            }
+        }
+        held(&SWAPS).retain(|it| *it != laid.window);
     });
 }
 
 /// Puts what is laid above Feresa's window again, should it not be.
 pub fn mend() {
-    let laid = *held(&LAID);
+    let laid = held(&TAB).laid;
     if let Some(laid) = laid.filter(|it| !is_over(it, above(hwnd(it.over)))) {
         swap(laid);
     }
@@ -703,7 +775,7 @@ pub fn mend() {
 
 /// Takes Feresa's window along when the owner goes to the app laid over it.
 fn follow(front: HWND) {
-    let laid = *held(&LAID);
+    let laid = held(&TAB).laid;
     let Some(laid) = laid.filter(|it| is_of(it, front)) else {
         return;
     };
@@ -737,7 +809,7 @@ unsafe extern "system" fn stands_by(
     _: usize,
 ) -> LRESULT {
     let laid = match what {
-        WM_WINDOWPOSCHANGING | WM_WINDOWPOSCHANGED => *held(&LAID),
+        WM_WINDOWPOSCHANGING | WM_WINDOWPOSCHANGED => held(&TAB).laid,
         _ => None,
     };
     let laid = laid.filter(|it| hwnd(it.over) == over);
@@ -811,22 +883,19 @@ pub fn take(window: isize) -> io::Result<()> {
 
 /// Lets go of a window that lives on without Feresa, whose end would take it along. Does not wait for its app.
 pub fn release(window: isize) {
-    held(&LAID).take_if(|it| it.window == window);
+    want(window, false);
     let mut all = held(&KEPT);
-    match all.iter().position(|it| it.window == window) {
-        Some(at) => show_again(&all.swap_remove(at)),
-        // SAFETY: a plain call.
-        None => unsafe {
-            SetWindowLongPtrW(hwnd(window), GWLP_HWNDPARENT, 0);
-        },
+    if let Some(at) = all.iter().position(|it| it.window == window) {
+        show_again(&all.swap_remove(at));
     }
 }
 
 /// Hands it the keyboard, which only the program in front can do.
 pub fn front(window: isize) {
-    uncover(window);
-    // SAFETY: a plain call.
-    unsafe { SetForegroundWindow(hwnd(window)) };
+    if uncover(window).is_some() {
+        // SAFETY: a plain call.
+        unsafe { SetForegroundWindow(hwnd(window)) };
+    }
 }
 
 unsafe fn place(window: HWND, at: Hole) {
@@ -847,14 +916,17 @@ unsafe fn place(window: HWND, at: Hole) {
     };
 }
 
-/// Lays it over `area` of what `owner` draws, open at the `holes`, which are counted from the same corner.
+/// Lays it over `area` of what `owner` draws, open at the `holes`, which are counted from the same corner. Nothing
+/// is done with one that is no longer wanted.
 pub fn lay(window: isize, owner: isize, area: Hole, holes: &[Hole]) {
-    let laid = uncover(window).map(|its| Laid {
+    let Some(its) = uncover(window) else {
+        return;
+    };
+    let laid = Laid {
         window,
         keeper: its.keeper,
         over: owner,
-    });
-    *held(&LAID) = laid;
+    };
     let window = hwnd(window);
     // SAFETY: the regions are made here; Windows owns the one it takes, and the others are deleted.
     unsafe {
@@ -885,16 +957,19 @@ pub fn lay(window: isize, owner: isize, area: Hole, holes: &[Hole]) {
             y: corner.y + area.y,
             ..area
         };
+        // The region was waited for.
+        let mut tab = held(&TAB);
+        if tab.wanted != Some(laid.window) {
+            return;
+        }
+        tab.laid = Some(laid);
         place(window, at);
     }
-    if let Some(laid) = laid {
-        raise(&laid);
-    }
+    raise(&laid);
 }
 
 /// Out of the owner's sight, where it goes on as before.
 pub fn park(window: isize) {
-    held(&LAID).take_if(|it| it.window == window);
     keep(window, true);
     let window = hwnd(window);
     // SAFETY: plain calls.
@@ -1421,7 +1496,7 @@ mod tests {
         ];
         let me = std::process::id();
         let (feresa, app) = (in_a_thread(doer), in_a_thread(doer));
-        hide_new(&[me], &[]);
+        hide_new(&[me], &[], &[]);
         take(app).unwrap();
         let area = Hole {
             x: 0,
@@ -1437,6 +1512,7 @@ mod tests {
             let next = above(hwnd(feresa));
             next.is_some_and(|next| next == hwnd(app))
         };
+        want(app, true);
         for is_laid in [true, false] {
             match is_laid {
                 true => lay(app, feresa, area, &[]),
@@ -1480,9 +1556,54 @@ mod tests {
             above(hwnd(feresa)) == Some(hwnd(app))
         });
 
+        // Another tab is asked for and left again before its app answers.
+        let slow = in_a_thread(doer);
+        take(slow).unwrap();
+        park(slow);
+        let (goes_on, waits) = channel::<()>();
+        let (hangs, is_hanging) = channel();
+        ask(slow, move |_| {
+            hangs.send(()).unwrap();
+            let _ = waits.recv();
+        });
+        is_hanging.recv().unwrap();
+        want(slow, true);
+        let late = std::thread::spawn(move || lay(slow, feresa, area, &[]));
+        want(slow, false);
+        want(app, true);
+        lay(app, feresa, area, &[]);
+        drop(goes_on);
+        late.join().unwrap();
+        let laid = held(&TAB).laid.map(|it| it.window);
+        assert_eq!(laid, Some(app), "one that was left is not laid");
+        assert!(kept(slow).unwrap().is_hidden);
+        until_blocking("the app to be over Feresa still", is_over);
+
+        // An older module leaves its windows to Feresa's own, and the next one keeps them again.
+        let owner_of = |window| unsafe { GetWindow(hwnd(window), GW_OWNER) } as isize;
+        rest();
+        assert_eq!(owner_of(app), 0);
+        // SAFETY: a plain call.
+        unsafe { SetWindowLongPtrW(hwnd(app), GWLP_HWNDPARENT, feresa) };
+        hide_new(&[me], &["FeresaDoer".into()], &[app, slow]);
+        want(app, true);
+        lay(app, feresa, area, &[]);
+        let keeper = kept(app).unwrap().keeper;
+        assert_eq!(owner_of(app), keeper);
+        assert!(!kept(app).unwrap().is_hidden);
+        // SAFETY: a plain call.
+        unsafe { SetWindowLongPtrW(hwnd(app), GWLP_HWNDPARENT, feresa) };
+        lay(app, feresa, area, &[]);
+        assert_eq!(
+            owner_of(app),
+            keeper,
+            "one that was taken back is kept again"
+        );
+
         close(app);
-        until_blocking("the app to be gone", || !exists(app));
-        hide_new(&[], &[]);
+        close(slow);
+        until_blocking("the apps to be gone", || !exists(app) && !exists(slow));
+        hide_new(&[], &[], &[]);
         close(feresa);
         close(other);
     }
@@ -1503,7 +1624,7 @@ mod tests {
         assert!(found().unwrap().is_framed);
         assert!(windows_of(&[], owner).is_empty());
 
-        hide_new(&[me], &[]);
+        hide_new(&[me], &[], &[]);
         take(app).unwrap();
         // SAFETY: a plain call.
         let style = unsafe { GetWindowLongPtrW(hwnd(app), GWL_STYLE) } as u32;
@@ -1517,6 +1638,7 @@ mod tests {
             height: 300,
             radius: 0,
         };
+        want(app, true);
         lay(app, owner, area, &[]);
         let laid = (left + 40, top + 30, 500, 300);
         until_blocking("it to be laid", || place_of(app) == laid);
@@ -1553,7 +1675,7 @@ mod tests {
         close(app);
         assert_eq!(heard.recv().unwrap().0, WM_DESTROY);
         until_blocking("it to be gone", || !exists(app));
-        hide_new(&[], &[]);
+        hide_new(&[], &[], &[]);
     }
 
     #[test]
@@ -1602,7 +1724,7 @@ mod tests {
         let early = hangs(early_waits);
         assert!(!is_cloaked(early));
 
-        hide_new(&[me], &[NEW.into()]);
+        hide_new(&[me], &[NEW.into()], &[]);
         until_blocking("one that was there to be hidden", || is_cloaked(early));
         // Windows asks a window of this very program for its title.
         drop(goes_on);
@@ -1629,6 +1751,7 @@ mod tests {
             height: 200,
             radius: 0,
         };
+        want(early, true);
         lay(early, owner, area, &[]);
         assert!(!is_cloaked(early));
         assert_eq!(owned_by(early), keeper);
@@ -1650,7 +1773,7 @@ mod tests {
         }
 
         park(early);
-        hide_new(&[], &[]);
+        hide_new(&[], &[], &[]);
         assert!(!is_cloaked(late));
         assert_eq!(owned_by(late), 0);
         assert!(
@@ -1660,7 +1783,7 @@ mod tests {
         release(early);
         assert!(!is_cloaked(early));
         assert_eq!(owned_by(early), 0);
-        hide_new(&[], &[]);
+        hide_new(&[], &[], &[]);
         drop(late_goes_on);
         moves.join().unwrap();
     }

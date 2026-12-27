@@ -17,7 +17,7 @@ type Found = { window: number; pid: number; from: number; title: string; class: 
 
 interface Native {
   appWindows(pids: number[], owner: number): Promise<Found[]>;
-  appHideNew(pids: number[], classes: string[]): void;
+  appHideNew(pids: number[], classes: string[], tabs: number[]): void;
   appKeepFront(isKept: boolean): void;
   appTake(window: number): Promise<void>;
   appRelease(windows: number[]): void;
@@ -185,7 +185,7 @@ export class Apps {
 
   /** An app shows its window long before it answers and can be taken in. */
   private hideNew() {
-    native.appHideNew(this.started, CLASSES);
+    native.appHideNew(this.started, CLASSES, [...this.taken]);
   }
 
   private get started(): number[] {
@@ -228,9 +228,10 @@ export class Apps {
   /** What a command runs outlives this window; a kept one would go with it. */
   private end() {
     native.appKeepFront(false);
-    native.appHideNew([], []);
-    const others = this.windows.filter(({ run }) => run === undefined);
-    if (others.length > 0) native.appRelease(others.map(({ window }) => window));
+    native.appHideNew([], [], []);
+    // One that was only just taken in is not among the windows yet.
+    const others = [...this.taken].filter((window) => !this.windows.some((one) => one.window === window && one.run !== undefined));
+    if (others.length > 0) native.appRelease(others);
     const own = this.runs.map((run) => this.of(run));
     if (own.length > 0) native.appEndNow(own.flatMap(({ windows }) => windows), own.flatMap(({ pids }) => pids));
   }
