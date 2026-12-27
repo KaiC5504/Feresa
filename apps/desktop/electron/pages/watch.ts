@@ -85,31 +85,6 @@ const PROMPT = `(() => {
   Object.defineProperty(globalThis, "prompt", { ...as, value: prompt });
 })()`;
 
-/** Listens in every document from its start, of the page or of one frame by its session. */
-export function listen(cdp: Cdp, session?: string) {
-  const look = rust.watchScript();
-  cdp.tell("Page.enable", {}, session);
-  cdp.tell("Page.addScriptToEvaluateOnNewDocument", { source: look, worldName: WORLD }, session);
-  cdp.tell("Page.addScriptToEvaluateOnNewDocument", { source: `${SIDE_BUTTONS};${PRINTING};${ANSWERS};${MENDS}`, worldName: WORLD }, session);
-  cdp.tell("Page.addScriptToEvaluateOnNewDocument", { source: `${UNDECIDED};${PROMPT}` }, session);
-  // The document that is there already may have started before this.
-  void inFrames(cdp, session, `${SIDE_BUTTONS};${PRINTING};${ANSWERS};${MENDS};${look}`).catch(() => {});
-}
-
-/** Whether a question is Feresa's own word that the page begins to print, or has printed. */
-export const isOfPrinting = (question: string) => question === PRINTS;
-
-/** Nothing when the page itself did not answer. */
-export async function look(cdp: Cdp): Promise<Watched | undefined> {
-  const script = rust.watchScript();
-  const [page, ...others] = await Promise.all([undefined, ...cdp.frames].map((session) => inFrames(cdp, session, script).catch(() => [])));
-  const own = page?.[0];
-  if (own === undefined) return undefined;
-  const all = [...page!, ...others.flat()].filter((one) => one !== undefined);
-  const any = (of: "typed" | "stuck" | "playing" | "took") => all.some((one) => one[of]);
-  return { typed: any("typed"), stuck: any("stuck"), playing: any("playing"), took: any("took"), scroll: own.scroll };
-}
-
 /**
  * A video or a sound breaks when Chromium's sound process ends, and only one loaded again can be played. What streams
  * into a `blob:` is the site's own to load. One that breaks again soon after is left, as nothing here can play sound.
@@ -136,6 +111,31 @@ const MENDS = `(() => {
     }, 1_000);
   }, true);
 })()`;
+
+/** Listens in every document from its start, of the page or of one frame by its session. */
+export function listen(cdp: Cdp, session?: string) {
+  const look = rust.watchScript();
+  cdp.tell("Page.enable", {}, session);
+  cdp.tell("Page.addScriptToEvaluateOnNewDocument", { source: look, worldName: WORLD }, session);
+  cdp.tell("Page.addScriptToEvaluateOnNewDocument", { source: `${SIDE_BUTTONS};${PRINTING};${ANSWERS};${MENDS}`, worldName: WORLD }, session);
+  cdp.tell("Page.addScriptToEvaluateOnNewDocument", { source: `${UNDECIDED};${PROMPT}` }, session);
+  // The document that is there already may have started before this.
+  void inFrames(cdp, session, `${SIDE_BUTTONS};${PRINTING};${ANSWERS};${MENDS};${look}`).catch(() => {});
+}
+
+/** Whether a question is Feresa's own word that the page begins to print, or has printed. */
+export const isOfPrinting = (question: string) => question === PRINTS;
+
+/** Nothing when the page itself did not answer. */
+export async function look(cdp: Cdp): Promise<Watched | undefined> {
+  const script = rust.watchScript();
+  const [page, ...others] = await Promise.all([undefined, ...cdp.frames].map((session) => inFrames(cdp, session, script).catch(() => [])));
+  const own = page?.[0];
+  if (own === undefined) return undefined;
+  const all = [...page!, ...others.flat()].filter((one) => one !== undefined);
+  const any = (of: "typed" | "stuck" | "playing" | "took") => all.some((one) => one[of]);
+  return { typed: any("typed"), stuck: any("stuck"), playing: any("playing"), took: any("took"), scroll: own.scroll };
+}
 
 type Branch = { frame: { id: string }; childFrames?: Branch[] };
 
