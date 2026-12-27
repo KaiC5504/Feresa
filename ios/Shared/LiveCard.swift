@@ -57,13 +57,14 @@ nonisolated struct FeresaCard: ActivityAttributes {
 nonisolated enum CardAnswer: String, Codable {
     case allowing, denying, allowed, denied, elsewhere, gone, unsent
 
-    var words: String {
+    /// `device` is its name, when the phone has several.
+    func words(on device: String?) -> String {
         switch self {
         case .allowing: "Allowing…"
         case .denying: "Denying…"
         case .allowed: "Allowed"
         case .denied: "Denied"
-        case .elsewhere: "Already answered on your PC"
+        case .elsewhere: "Already answered on \(device ?? "your PC")"
         case .gone: "No longer needed"
         case .unsent: "Not sent. Open Feresa"
         }

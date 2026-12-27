@@ -171,7 +171,7 @@ private struct Actions: View {
 
     var body: some View {
         if let answer = shown.state.answer {
-            Text(answer.words)
+            Text(answer.words(on: shown.words?.device))
                 .font(.system(size: 15, weight: .medium))
                 .foregroundStyle(answer == .unsent ? Color.failed : .text2)
                 .frame(maxWidth: .infinity, minHeight: 36, alignment: .leading)

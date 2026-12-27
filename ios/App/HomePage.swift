@@ -528,7 +528,7 @@ private struct HomeAsk: View {
         case .permission(let title, _, _, _): title
         case .question(let prompts, _): prompts.first?.question ?? "Has a question"
         case .plan: "Has a plan for you to review"
-        case .unknown: "Needs an answer on your PC"
+        case .unknown: "Needs an answer on \(model.pc(of: ask.threadId))"
         }
     }
 }

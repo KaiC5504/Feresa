@@ -45,7 +45,7 @@ pub async fn within<T>(what: &str, work: impl Future<Output = T>) -> T {
     }
 }
 
-struct ScriptedDriver(mpsc::UnboundedSender<Agent>);
+pub struct ScriptedDriver(pub mpsc::UnboundedSender<Agent>);
 
 /// The other ends of an agent the core started.
 pub struct Agent {

@@ -55,6 +55,7 @@ fn place() -> Place {
         runs: SessionPlace::Here,
         drafts: Vec::new(),
         issue_titles: Vec::new(),
+        device: None,
     }
 }
 
@@ -444,4 +445,93 @@ fn a_draft_issue_is_shown_as_it_stands_now() {
     };
     assert_eq!(shown(known(), vec![posted]).1.note, "Posted as #131");
     assert_eq!(shown(known(), Vec::new()).1.note, "This draft is gone");
+}
+
+#[test]
+fn what_only_a_device_decides_names_it_when_the_phone_has_several() {
+    let draft = IssueDraft {
+        id: "d".into(),
+        project_id: ProjectId("p".into()),
+        thread_id: None,
+        title: "Uploads vanish".into(),
+        body: String::new(),
+        labels: Vec::new(),
+        assignees: Vec::new(),
+        state: DraftState::Draft,
+        posted: None,
+        created_ms: 0,
+        updated_ms: 0,
+    };
+    let status = StepStatus::Done;
+    let items = [
+        item(
+            "draft",
+            ItemBody::IssueDraft {
+                draft_id: Some("d".into()),
+                title: String::new(),
+                status,
+            },
+        ),
+        item(
+            "batch",
+            ItemBody::IssueBatch {
+                issues: vec![7],
+                reason: String::new(),
+                status,
+            },
+        ),
+        item(
+            "safe",
+            ItemBody::SafeToRemove {
+                summary: String::new(),
+                facts: Vec::new(),
+                still_here: Vec::new(),
+                completed: Vec::new(),
+                how_to_test: Vec::new(),
+                status,
+            },
+        ),
+        item(
+            "folders",
+            ItemBody::DeleteAsk {
+                folders: vec!["C:\\old".into()],
+                status,
+            },
+        ),
+        item(
+            "skill",
+            ItemBody::SkillCard {
+                skill_id: None,
+                name: "tidy".into(),
+                status,
+            },
+        ),
+    ];
+    let notes = |device: Option<&str>| {
+        let place = Place {
+            drafts: vec![draft.clone()],
+            device: device.map(Into::into),
+            ..place()
+        };
+        let note = |row: Row| match row.body {
+            RowBody::Card { card } => card.note,
+            _ => panic!("it is a card"),
+        };
+        rows(&items, &place)
+            .into_iter()
+            .map(note)
+            .collect::<Vec<_>>()
+    };
+    for (device, pc) in [(None, "your PC"), (Some("Laptop"), "Laptop")] {
+        assert_eq!(
+            notes(device),
+            [
+                format!("Edit and post it on {pc}"),
+                format!("Start it on {pc}"),
+                format!("Delete the session on {pc}"),
+                format!("Only {pc} deletes them"),
+                format!("Read its review and decide on {pc}"),
+            ]
+        );
+    }
 }
