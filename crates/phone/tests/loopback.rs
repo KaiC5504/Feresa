@@ -118,7 +118,10 @@ async fn an_answer_kept_when_the_app_ends_goes_again_with_its_id() {
     let (dir, pc, key) = (tempdir().unwrap(), Pc::new().await, new_key());
     let phone = TestPhone::connected(dir.path(), &key, &pc).await;
     pc.said().on_answer = OnAnswer::Nothing;
-    assert_eq!(phone.allow(300).await, Err(PhoneError::OutOfReach));
+    assert_eq!(
+        phone.allow(300).await,
+        Err(PhoneError::OutOfReach { device: None })
+    );
     drop(phone);
 
     pc.said().on_answer = OnAnswer::Confirm;
@@ -149,7 +152,10 @@ async fn an_answer_gives_up_in_time_and_stays() {
     assert_eq!(phone.unsent()[0].answer, Answer::Deny);
     let waiting = phone.home().sessions[0].asks[0].state;
     assert_eq!(waiting, AskState::Pending);
-    assert_eq!(soon(answer).await.unwrap(), Err(PhoneError::OutOfReach));
+    assert_eq!(
+        soon(answer).await.unwrap(),
+        Err(PhoneError::OutOfReach { device: None })
+    );
     // Room for a busy machine, and still far from never giving up.
     assert!(start.elapsed() < Duration::from_secs(8));
     assert_eq!(phone.unsent().len(), 1);
@@ -162,7 +168,10 @@ async fn an_answer_gives_up_in_time_with_the_pc_gone() {
     soon(pc.endpoint.close()).await;
     let phone = TestPhone::new(dir.path(), &key);
     let start = Instant::now();
-    assert_eq!(phone.allow(1_000).await, Err(PhoneError::OutOfReach));
+    assert_eq!(
+        phone.allow(1_000).await,
+        Err(PhoneError::OutOfReach { device: None })
+    );
     assert!(start.elapsed() < Duration::from_secs(8));
     assert_eq!(phone.unsent().len(), 1);
 }
@@ -208,7 +217,10 @@ async fn an_answer_a_day_old_is_not_sent_any_more() {
     drop(TestPhone::paired(dir.path(), &key, &pc).await);
     soon(pc.endpoint.close()).await;
     let phone = TestPhone::new(dir.path(), &key);
-    assert_eq!(phone.allow(200).await, Err(PhoneError::OutOfReach));
+    assert_eq!(
+        phone.allow(200).await,
+        Err(PhoneError::OutOfReach { device: None })
+    );
     drop(phone);
 
     let outbox = dir.path().join("outbox.json");
@@ -346,7 +358,10 @@ async fn a_kept_answer_the_pc_refuses_is_told() {
     assert!(phone.ears.refused.lock().unwrap().is_empty());
 
     pc.said().on_answer = OnAnswer::Nothing;
-    assert_eq!(phone.allow(300).await, Err(PhoneError::OutOfReach));
+    assert_eq!(
+        phone.allow(300).await,
+        Err(PhoneError::OutOfReach { device: None })
+    );
     pc.said().on_answer = OnAnswer::Refuse;
     phone.sleep_for(Duration::from_secs(60));
     until("the listener knows", || {
@@ -681,7 +696,7 @@ async fn a_chat_given_up_on_is_not_opened_with_the_app_away() {
     let phone = TestPhone::paired(dir.path(), &key, &pc).await;
     soon(pc.endpoint.close()).await;
     let opened = soon(phone.open_chat("chat".into())).await;
-    assert_eq!(opened.unwrap_err(), PhoneError::OutOfReach);
+    assert_eq!(opened.unwrap_err(), PhoneError::OutOfReach { device: None });
 
     let pc = pc.again().await;
     soon(phone.set_push(PushSetup::default(), Vec::new()))

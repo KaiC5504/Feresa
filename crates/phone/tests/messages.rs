@@ -69,7 +69,10 @@ async fn the_next_message_goes_once_the_page_shows_the_first() {
     soon(phone.open_chat("chat".into())).await.unwrap();
     pc.said().on_send = OnAnswer::Nothing;
     for text in ["first", "second"] {
-        assert_eq!(send(&phone, text, 1).await, Err(PhoneError::OutOfReach));
+        assert_eq!(
+            send(&phone, text, 1).await,
+            Err(PhoneError::OutOfReach { device: None })
+        );
     }
     until("the first is on its way", || sends(&pc) == 1).await;
     let send_id = phone.waiting_messages("chat".into())[0].send_id.clone();
@@ -106,11 +109,14 @@ async fn messages_kept_when_the_app_ends_go_later_in_their_order() {
     let phone = TestPhone::connected(dir.path(), &key, &pc).await;
     pc.said().on_send = OnAnswer::Nothing;
     let first = phone.send("chat".into(), "first".into(), vec![picture(9)], 300);
-    assert_eq!(soon(first).await, Err(PhoneError::OutOfReach));
+    assert_eq!(
+        soon(first).await,
+        Err(PhoneError::OutOfReach { device: None })
+    );
     until("the first is on its way", || sends(&pc) == 1).await;
     assert_eq!(
         send(&phone, "second", 300).await,
-        Err(PhoneError::OutOfReach)
+        Err(PhoneError::OutOfReach { device: None })
     );
     assert_eq!(sends(&pc), 1, "the second waits for the first");
     drop(phone);
@@ -181,7 +187,10 @@ async fn a_message_a_day_old_is_not_sent_any_more() {
     let (dir, pc, key) = (tempdir().unwrap(), Pc::new().await, new_key());
     let phone = TestPhone::connected(dir.path(), &key, &pc).await;
     pc.said().on_send = OnAnswer::Nothing;
-    assert_eq!(send(&phone, "old", 300).await, Err(PhoneError::OutOfReach));
+    assert_eq!(
+        send(&phone, "old", 300).await,
+        Err(PhoneError::OutOfReach { device: None })
+    );
     drop(phone);
     pc.said().on_send = OnAnswer::Confirm;
     let phone = TestPhone::new(dir.path(), &key);
@@ -210,7 +219,10 @@ async fn messages_left_while_the_pc_is_away_can_be_changed_and_go_once_it_is_bac
     let (dir, key) = (tempdir().unwrap(), new_key());
     let (phone, pc) = left_alone(dir.path(), &key).await;
     for text in ["one", "two", "three"] {
-        assert_eq!(send(&phone, text, 1).await, Err(PhoneError::OutOfReach));
+        assert_eq!(
+            send(&phone, text, 1).await,
+            Err(PhoneError::OutOfReach { device: None })
+        );
     }
     let left = phone.home().waiting;
     let told: Vec<_> = left
@@ -248,7 +260,10 @@ async fn a_message_the_pc_may_have_cannot_be_taken_back() {
     let (dir, pc, key) = (tempdir().unwrap(), Pc::new().await, new_key());
     let phone = TestPhone::connected(dir.path(), &key, &pc).await;
     pc.said().on_send = OnAnswer::Nothing;
-    assert_eq!(send(&phone, "one", 300).await, Err(PhoneError::OutOfReach));
+    assert_eq!(
+        send(&phone, "one", 300).await,
+        Err(PhoneError::OutOfReach { device: None })
+    );
     until("it is on its way", || sends(&pc) == 1).await;
     soon(pc.endpoint.close()).await;
     until("the PC is gone", || !phone.is_connected()).await;
@@ -301,7 +316,7 @@ async fn an_act_connects_by_itself_and_says_when_the_pc_is_gone() {
     until("the connection is let go", || pc.said().open_now == 0).await;
     soon(pc.endpoint.close()).await;
     let stopped = soon(phone.stop("chat".into())).await;
-    assert_eq!(stopped, Err(PhoneError::OutOfReach));
+    assert_eq!(stopped, Err(PhoneError::OutOfReach { device: None }));
 }
 
 #[tokio::test]
@@ -324,7 +339,7 @@ async fn an_act_cut_off_is_not_done_again() {
     pc.said().breaks_on_stop = true;
     assert_eq!(
         soon(library.stop("chat".into())).await,
-        Err(PhoneError::OutOfReach)
+        Err(PhoneError::OutOfReach { device: None })
     );
     until("it is connected again", || pc.said().connections == 2).await;
     phone.wait_for_home().await;
@@ -338,9 +353,9 @@ async fn a_pc_that_cannot_go_back_yet_is_to_be_updated() {
     let phone = TestPhone::connected(dir.path(), &new_key(), &pc).await;
     let id = || "chat".to_owned();
     let check = soon(phone.rewind_check(id(), "a".into())).await;
-    assert_eq!(check, Err(PhoneError::UpdatePc));
+    assert_eq!(check, Err(PhoneError::UpdatePc { device: None }));
     let fork = soon(phone.fork(id(), "a".into(), false)).await;
-    assert_eq!(fork, Err(PhoneError::UpdatePc));
+    assert_eq!(fork, Err(PhoneError::UpdatePc { device: None }));
 }
 
 #[tokio::test]

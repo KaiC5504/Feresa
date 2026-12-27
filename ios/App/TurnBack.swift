@@ -28,7 +28,7 @@ extension Model {
             // Read before the PC lets go of them, and without one of them nothing goes back.
             let data = try await phone.picture(threadId: thread, pictureId: id)
             guard let photo = await Photo.shrink(data).flatMap(Photo.init) else {
-                throw PhoneError.Failed(message: "A picture of this message can't be read here. Rewind on your PC.")
+                throw PhoneError.Failed(message: "A picture of this message can't be read here. Rewind on \(pc(of: thread)).")
             }
             back.photos.append(photo)
         }
@@ -37,9 +37,9 @@ extension Model {
             try await phone.rewind(threadId: thread, itemId: row.id, files: files, losing: losing)
             putBack(thread)
             feel()
-        } catch PhoneError.OutOfReach {
+        } catch PhoneError.OutOfReach(let device) {
             // It may have happened all the same, which the page says once the PC is back.
-            throw PhoneError.OutOfReach
+            throw PhoneError.OutOfReach(device: device)
         } catch {
             rewinds[thread] = nil
             throw error
@@ -92,7 +92,7 @@ extension Model {
             do {
                 made = try await $0.fork(threadId: thread, itemId: item, newSession: newSession)
             } catch PhoneError.OutOfReach {
-                throw PhoneError.Failed(message: "The PC did not answer. The fork may be on Home all the same, so look there first.")
+                throw PhoneError.Failed(message: "\(pc(of: thread).leading) did not answer. The fork may be on Home all the same, so look there first.")
             }
         }
         guard let made, path.last == .chat(thread: thread) else { return }
@@ -222,8 +222,8 @@ struct RewindPage: View {
             do {
                 try await model.rewind(thread, to: row, text: text, files: takesFiles, losing: takesFiles ? own : [])
                 dismiss()
-            } catch PhoneError.OutOfReach {
-                trouble = PhoneError.OutOfReach.localizedDescription
+            } catch PhoneError.OutOfReach(let device) {
+                trouble = PhoneError.OutOfReach(device: device).localizedDescription
             } catch {
                 trouble = error.localizedDescription
                 looks += 1

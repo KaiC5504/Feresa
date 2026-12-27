@@ -195,16 +195,17 @@ pub struct UnsentAnswer {
     pub answer: Answer,
 }
 
-/// Its text is for the owner, and is Swift's `description`.
+/// Its text is for the owner, and is Swift's `description`. `device` is the name of the one it is
+/// about, when there are several.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Error)]
 #[uniffi::export(Display)]
 pub enum PhoneError {
     NotPaired,
     NotACode,
     CodeRefused,
-    OutOfReach,
+    OutOfReach { device: Option<String> },
     NotFound,
-    UpdatePc,
+    UpdatePc { device: Option<String> },
     UpdatePhone,
     Failed { message: String },
 }
@@ -216,9 +217,9 @@ impl PhoneError {
             Self::NotPaired => "not paired",
             Self::NotACode => "not a code",
             Self::CodeRefused => "code refused",
-            Self::OutOfReach => "out of reach",
+            Self::OutOfReach { .. } => "out of reach",
             Self::NotFound => "not found",
-            Self::UpdatePc => "the PC is too old",
+            Self::UpdatePc { .. } => "the PC is too old",
             Self::UpdatePhone => "the phone is too old",
             Self::Failed { .. } => "failed",
         }
@@ -231,9 +232,15 @@ impl fmt::Display for PhoneError {
             Self::NotPaired => "This iPhone is not paired with a PC.",
             Self::NotACode => "That is not a Feresa code.",
             Self::CodeRefused => "That code no longer works. Show a new one on your PC.",
-            Self::OutOfReach => "Your PC can't be reached right now.",
+            Self::OutOfReach { device } => {
+                let device = device.as_deref().unwrap_or("Your PC");
+                return write!(f, "{device} can't be reached right now.");
+            }
             Self::NotFound => "That is no longer there.",
-            Self::UpdatePc => "Update Feresa on your PC to do this.",
+            Self::UpdatePc { device } => {
+                let device = device.as_deref().unwrap_or("your PC");
+                return write!(f, "Update Feresa on {device} to do this.");
+            }
             Self::UpdatePhone => "Update Feresa on your iPhone to do this.",
             Self::Failed { message } => message,
         })
