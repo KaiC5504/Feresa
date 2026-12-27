@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use feresa_shell::app_window::{self, Deed};
 use feresa_shell::page_window::Hole;
@@ -29,7 +29,7 @@ struct Turns {
 }
 
 static TURNS: LazyLock<Mutex<HashMap<i64, Turns>>> = LazyLock::new(Mutex::default);
-/// How long Feresa's end waits, once for the windows it lets go of and once for the apps it closes.
+/// How long Feresa's end waits for the apps it closes.
 const ENDS_WITHIN: Duration = Duration::from_secs(1);
 const PARKS_WITHIN: Duration = Duration::from_millis(50);
 
@@ -58,7 +58,7 @@ pub async fn app_windows(pids: Vec<u32>, owner: i64) -> Result<Value> {
     value(aside(move || app_window::windows_of(&pids, owner as isize)).await?)
 }
 
-/// Hides each window that these programs open, until it is taken.
+/// Hides each window that these programs open, until it is laid.
 #[napi]
 pub fn app_hide_new(pids: Vec<u32>, classes: Vec<String>) {
     app_window::hide_new(&pids, &classes);
@@ -83,22 +83,13 @@ pub async fn app_take(window: i64, owner: i64) -> Result<()> {
     took.map_err(|err| refused(format!("The app's window did not join Feresa's: {err}")))
 }
 
-/// Lets go of them before it returns, unless their apps do not answer.
 #[napi]
 pub fn app_release(windows: Vec<i64>) {
-    let (done, released) = channel();
-    let many = windows.len();
-    for window in windows {
-        let done = done.clone();
-        in_turn(window, move |window| {
-            app_window::release(window);
-            let _ = done.send(());
-        });
-    }
-    let until = Instant::now() + ENDS_WITHIN;
-    for _ in 0..many {
-        let _ = released.recv_timeout(until.saturating_duration_since(Instant::now()));
-    }
+    all(windows).into_iter().for_each(app_window::release);
+}
+
+pub(crate) fn rest() {
+    app_window::rest();
 }
 
 #[napi]

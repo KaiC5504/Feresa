@@ -34,11 +34,11 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     VK_LSHIFT, VK_MENU, VK_SHIFT,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CHILDID_SELF, CreateWindowExW, DispatchMessageW, EVENT_OBJECT_CREATE, EVENT_SYSTEM_FOREGROUND,
-    EnumWindows, GW_OWNER, GWL_STYLE, GWLP_HWNDPARENT, GetClassNameW, GetClientRect,
-    GetForegroundWindow, GetMessageW, GetWindow, GetWindowLongPtrW, GetWindowRect, GetWindowTextW,
-    GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, IsZoomed, LSFW_LOCK,
-    LSFW_UNLOCK, LockSetForegroundWindow, MSG, OBJID_WINDOW, PM_NOREMOVE, PeekMessageW,
+    CHILDID_SELF, CreateWindowExW, DestroyWindow, DispatchMessageW, EVENT_OBJECT_CREATE,
+    EVENT_SYSTEM_FOREGROUND, EnumWindows, GW_OWNER, GWL_STYLE, GWLP_HWNDPARENT, GetClassNameW,
+    GetClientRect, GetForegroundWindow, GetMessageW, GetWindow, GetWindowLongPtrW, GetWindowRect,
+    GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, IsZoomed,
+    LSFW_LOCK, LSFW_UNLOCK, LockSetForegroundWindow, MSG, OBJID_WINDOW, PM_NOREMOVE, PeekMessageW,
     PostMessageW, PostThreadMessageW, SMTO_ABORTIFHUNG, SW_SHOWNOACTIVATE, SWP_FRAMECHANGED,
     SWP_NOACTIVATE, SWP_NOOWNERZORDER, SWP_NOSENDCHANGING, SWP_NOSIZE, SWP_NOZORDER,
     SendMessageTimeoutW, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow,
@@ -248,6 +248,7 @@ static WATCH: Mutex<Watch> = Mutex::new(Watch {
 static KEPT: Mutex<Vec<(isize, isize)>> = Mutex::new(Vec::new());
 /// Asks the thread to look for windows that were there before it was told of their programs.
 const LOOK: u32 = WM_APP;
+const RESTS_WITHIN: Duration = Duration::from_millis(200);
 
 thread_local! {
     /// What the owner was in last, for the thread that hides new windows.
@@ -294,19 +295,35 @@ pub fn hide_new(pids: &[u32], classes: &[String]) {
     }
 }
 
+/// Leaves the hidden windows to the next copy of this module, which hides them again. Until then they are far away.
+pub fn rest() {
+    let kept: Vec<isize> = held(&KEPT).iter().map(|(window, _)| *window).collect();
+    for window in kept.iter().copied() {
+        std::thread::spawn(move || hide(window));
+    }
+    let until = Instant::now() + RESTS_WITHIN;
+    // SAFETY: a plain call.
+    let is_there = |window: &isize| unsafe { rect_of(hwnd(*window)) }.left != OUT_OF_SIGHT;
+    while kept.iter().any(|it| exists(*it) && is_there(it)) && Instant::now() < until {
+        sleep(Duration::from_millis(1));
+    }
+    hide_new(&[], &[]);
+}
+
 fn keep_hiding(begun: impl FnOnce(u32)) {
     // SAFETY: `heard` lives as long as the program and is called by the messages of this thread, which takes the hooks
     // off once WM_QUIT ends the loop.
     unsafe {
+        let mut message: MSG = std::mem::zeroed();
+        // Makes the queue that this thread is written to.
+        PeekMessageW(&mut message, std::ptr::null_mut(), 0, 0, PM_NOREMOVE);
+        // Whoever waits for this holds what `heard` needs, and a hook can call it from the next message on.
+        begun(GetCurrentThreadId());
         FRONT.set(GetForegroundWindow());
         let hooks = [EVENT_OBJECT_CREATE, EVENT_SYSTEM_FOREGROUND].map(|event| {
             let (none, how) = (std::ptr::null_mut(), WINEVENT_OUTOFCONTEXT);
             SetWinEventHook(event, event, none, Some(heard), 0, 0, how)
         });
-        let mut message: MSG = std::mem::zeroed();
-        // Makes the queue that this thread is written to.
-        PeekMessageW(&mut message, std::ptr::null_mut(), 0, 0, PM_NOREMOVE);
-        begun(GetCurrentThreadId());
         while GetMessageW(&mut message, std::ptr::null_mut(), 0, 0) > 0 {
             if message.hwnd.is_null() && message.message == LOOK {
                 all_windows().into_iter().for_each(hide_if_new);
@@ -386,9 +403,18 @@ fn hide_if_new(window: HWND) {
             return;
         }
         cloak(keeper, true);
+        // It can have been taken meanwhile.
+        if !GetWindow(window, GW_OWNER).is_null() {
+            DestroyWindow(keeper);
+            return;
+        }
         SetWindowLongPtrW(window, GWLP_HWNDPARENT, keeper as isize);
         part_input(keeper, window);
         kept.push((window as isize, keeper as isize));
+        let front = FRONT.get();
+        if GetForegroundWindow() == window && front != window {
+            SetForegroundWindow(front);
+        }
     }
 }
 
@@ -472,7 +498,7 @@ pub fn take(window: isize, owner: isize) -> io::Result<()> {
     Ok(())
 }
 
-/// Lets go of a window that lives on without Feresa's, which would take it along as it closes.
+/// Lets go of a window that lives on without Feresa's, which would take it along as it closes. Does not wait for its app.
 pub fn release(window: isize) {
     // SAFETY: a plain call.
     unsafe { SetWindowLongPtrW(hwnd(window), GWLP_HWNDPARENT, 0) };

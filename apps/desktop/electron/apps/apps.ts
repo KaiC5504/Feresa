@@ -80,6 +80,7 @@ export class Apps {
     this.lastRun = kept?.lastRun ?? 0;
     for (const run of this.runs) this.hear(run);
     shell.beforeExit(() => this.end());
+    this.hideNew();
     this.lookAgain();
   }
 
