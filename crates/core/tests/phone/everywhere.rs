@@ -201,6 +201,10 @@ async fn a_device_that_was_off_when_it_was_unpaired_lets_go_once_it_is_back() {
         status.push_key.is_none() && ids == [own.id()]
     };
     once(&mut laptop.client, only_its_own).await;
+
+    pair(&mut pc, &mut laptop).await;
+    once(&mut laptop.client, has_all).await;
+    knows(&mut pc.client, 2).await;
     pc.stop(Stop::Quit).await;
     laptop.stop(Stop::Quit).await;
 }

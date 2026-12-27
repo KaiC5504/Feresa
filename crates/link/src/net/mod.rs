@@ -67,6 +67,9 @@ const CLOSED: VarInt = VarInt::from_u32(0);
 const REFUSED: VarInt = VarInt::from_u32(1);
 /// A later start of the same device is connected.
 const REPLACED: VarInt = VarInt::from_u32(2);
+/// This side has surely not paired the other. An older Feresa says `REFUSED` for it, and also while
+/// it starts or closes, when the two may be paired all the same.
+const UNPAIRED: VarInt = VarInt::from_u32(3);
 
 const EVENTS: usize = 256;
 
@@ -227,7 +230,7 @@ struct State {
     /// `None` once the link is closed.
     events: Option<mpsc::UnboundedSender<LinkEvent>>,
     peers: HashMap<PeerId, Peer>,
-    /// `peers` has been set. Before that a paired device looks like a stranger.
+    /// `peers` has been set.
     knows_peers: bool,
     pairing: bool,
     nearby: HashMap<PeerId, Nearby>,
@@ -404,7 +407,7 @@ impl Inner {
         let greeted = async {
             let connection = self.connect(to, addresses, LINK).await?;
             let greeting = self.greet(&connection).await;
-            if greeting.is_err() && close_code(&connection) == Some(REFUSED) {
+            if greeting.is_err() && close_code(&connection) == Some(UNPAIRED) {
                 self.state().turned_away_by(to);
             }
             let (_, _, run) = greeting?;
@@ -440,7 +443,7 @@ impl Inner {
             io::Result::Ok((send, recv, run))
         };
         greeting.await.map_err(|err| match close_code(to) {
-            Some(REFUSED | REPLACED) => refused(),
+            Some(REFUSED | REPLACED | UNPAIRED) => refused(),
             _ => err,
         })
     }
@@ -536,16 +539,18 @@ impl Inner {
         let connection = incoming.await.map_err(io::Error::other)?;
         let from = PeerId(*connection.remote_id().as_bytes());
         if connection.alpn() != PAIR {
-            let (is_paired, knows_peers) = {
+            let (is_paired, is_sure) = {
                 let state = self.state();
-                (state.peers.contains_key(&from), state.knows_peers)
+                let is_open = state.events.is_some();
+                (
+                    state.peers.contains_key(&from),
+                    state.knows_peers && is_open,
+                )
             };
             if is_paired {
                 self.spawn(timeout(GREETING, self.clone().welcome(from, connection)));
-            } else if knows_peers {
-                connection.close(REFUSED, b"");
             } else {
-                connection.close(CLOSED, b"");
+                connection.close(if is_sure { UNPAIRED } else { REFUSED }, b"");
             }
             return Ok(());
         }

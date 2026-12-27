@@ -20,8 +20,6 @@ use crate::store::items;
 
 /// More of them say nothing to the owner, and would not fit one frame.
 const MOST_FILES: usize = 5_000;
-const TOO_MANY: &str =
-    "Too many files changed to show them here. Rewind on your PC to take them back too.";
 
 /// As much as a phone can send again.
 const MOST_TEXT: usize = 1 << 20;
@@ -44,15 +42,21 @@ pub(super) fn ask(core: &Arc<Core>, conn: &Conn, request: Request) -> BoxFuture<
                 else {
                     return Err(not_found("That message is not in the chat any more."));
                 };
+                let here = core.phones.sender(&core);
                 if text.len() > MOST_TEXT {
-                    return Err(bad_request(
-                        "The message is too long to go back into the box here. Rewind on your PC.",
-                    ));
+                    return Err(bad_request(format!(
+                        "The message is too long to go back into the box here. Rewind on {}.",
+                        here.called()
+                    )));
                 }
                 let (files, stay) = match check.files {
                     RewindFiles::Stay { reason } => (Vec::new(), Some(reason)),
                     RewindFiles::Ready { changes } if changes.len() > MOST_FILES => {
-                        (Vec::new(), Some(TOO_MANY.into()))
+                        let why = format!(
+                            "Too many files changed to show them here. Rewind on {} to take them back too.",
+                            here.called()
+                        );
+                        (Vec::new(), Some(why))
                     }
                     RewindFiles::Ready { changes } => (changes, None),
                 };
