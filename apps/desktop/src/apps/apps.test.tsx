@@ -241,6 +241,21 @@ it("a_game_claude_runs_again_closes_the_one_before", async () => {
   expect(app.shell.close).toHaveBeenCalledWith("11");
 });
 
+it("a_game_whose_window_came_after_app_open_gave_up_is_closed_by_the_next_too", async () => {
+  const app = await show({ app: "godot", front: `app:${SESSION}` }, { opens: [] });
+  const late = app.ask(open);
+  await waitFor(() => expect(app.shell.start).toHaveBeenCalled());
+  await app.ends();
+  expect((await late).failed).toBe(true);
+  app.tell(GAME);
+  app.shell.start.mockImplementation(async () => {
+    setTimeout(() => app.tell({ ...GAME, id: "13" }), 0);
+    return 8;
+  });
+  await app.ask(open);
+  expect(app.shell.close).toHaveBeenCalledWith("11");
+});
+
 it("a_program_that_is_gone_is_asked_for_again_and_a_commands_copy_does_not_take_its_place", async () => {
   const app = await show();
   const saved = () => JSON.parse(localStorage.getItem("feresa.apps")!) as object;

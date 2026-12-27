@@ -74,6 +74,17 @@ export function createClaudeApps(conn: Connection, state: AppState, apps: Apps, 
   const closed = new Set<string>(carry("apps closed", (): string[] => [...closed]) ?? []);
   /** The game each session's Claude opened last. */
   const games = new Map<string, string>();
+  /** The games it has started whose window is still to come, which can be after `app_open` gave up. */
+  const comes = new Map<string, Starting>();
+  function noteGames() {
+    for (const [session, starting] of comes) {
+      const one = apps.startedBy(session, starting);
+      if (one === undefined) continue;
+      games.set(session, one.id);
+      comes.delete(session);
+    }
+  }
+  createEffect(on(apps.windows, noteGames));
 
   function put(session: string, thread: string, app: AppKind): boolean {
     if (state.appOf(session) !== undefined) return true;
@@ -176,8 +187,11 @@ export function createClaudeApps(conn: Connection, state: AppState, apps: Apps, 
         // What that one printed is not of this one.
         await shell.said(session);
         const starting = await apps.start(session, task.app, folder, { editor: task.editor, args: task.args, program });
+        if (!task.editor) {
+          comes.set(session, starting);
+          noteGames();
+        }
         one = await opened(session, starting, ask);
-        if (!task.editor) games.set(session, one.id);
         await later(DRAWN_AFTER_MS);
         text = `${APPS[task.app].label(one.title)} is open.`;
       } else {

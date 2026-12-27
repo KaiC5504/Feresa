@@ -82,7 +82,7 @@ export class Apps {
     shell.beforeExit(() => this.end());
     this.hideNew();
     // The program before this one let Windows draw them again as it ended.
-    for (const { window } of this.windows) if (!this.isInPlace(window)) native.appPark(window);
+    this.parkOthers();
     this.lookAgain();
   }
 
@@ -95,8 +95,11 @@ export class Apps {
       const isNew = programs.some(({ pid }) => !this.programs.some((one) => one.pid === pid));
       this.programs = programs;
       this.hideNew();
-      if (isNew) this.lookSoon();
-      else this.lookAgain();
+      if (isNew) {
+        // A core that has just begun can first tell of none, and Windows then draws them again.
+        this.parkOthers();
+        this.lookSoon();
+      } else this.lookAgain();
       // An interface that has just begun knows of none.
       this.told = "";
       this.tell();
@@ -357,6 +360,10 @@ export class Apps {
   private get isLaid(): boolean {
     const window = this.shell.window;
     return this.shown !== undefined && !this.hanging.has(Number(this.shown.id)) && window !== undefined && !window.isDestroyed() && window.isVisible() && !window.isMinimized();
+  }
+
+  private parkOthers() {
+    for (const { window } of this.windows) if (!this.isInPlace(window)) native.appPark(window);
   }
 
   private isInPlace(window: number): boolean {

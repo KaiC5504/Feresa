@@ -58,7 +58,7 @@ pub async fn app_windows(pids: Vec<u32>, owner: i64) -> Result<Value> {
     value(aside(move || app_window::windows_of(&pids, owner as isize)).await?)
 }
 
-/// Hides each window that these programs open, until it is laid.
+/// Hides each window that these programs open, whenever it is not laid.
 #[napi]
 pub fn app_hide_new(pids: Vec<u32>, classes: Vec<String>) {
     app_window::hide_new(&pids, &classes);

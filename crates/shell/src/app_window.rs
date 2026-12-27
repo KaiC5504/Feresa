@@ -195,16 +195,20 @@ fn all_windows() -> Vec<HWND> {
 /// `hide_new`, and those of `owner`.
 pub fn windows_of(pids: &[u32], owner: isize) -> Vec<Found> {
     let parents = parents();
-    let kept = held(&KEPT).clone();
     all_windows()
         .into_iter()
         .filter_map(|window| {
             // SAFETY: plain calls; Windows checks the handle, whose window may be gone by now.
             unsafe {
-                let above = GetWindow(window, GW_OWNER);
+                let (above, is_new) = {
+                    // One that is being hidden has its keeper for an owner before that is listed.
+                    let kept = held(&KEPT);
+                    let above = GetWindow(window, GW_OWNER);
+                    let is_kept = kept.contains(&(window as isize, above as isize));
+                    (above, above.is_null() || is_kept)
+                };
                 let is_visible = IsWindowVisible(window) != 0;
                 let is_owned = !above.is_null() && above == hwnd(owner);
-                let is_new = above.is_null() || kept.contains(&(window as isize, above as isize));
                 if !(is_owned || is_new && is_visible) {
                     return None;
                 }
@@ -430,9 +434,6 @@ fn keep(window: HWND, owner: HWND) {
         if !owner.is_null() {
             SetWindowLongPtrW(window, GWLP_HWNDPARENT, owner as isize);
             part_input(owner, window);
-            if FRONT.get() == window {
-                FRONT.set(owner);
-            }
         }
         kept.push((window as isize, keeper as isize));
         let front = FRONT.get();
@@ -489,7 +490,9 @@ fn cover(window: isize) {
         }
         held(&COVERS).push((window, done));
         // SAFETY: a plain call.
-        unsafe { PostThreadMessageW(watch.thread, COVER, 0, 0) };
+        if unsafe { PostThreadMessageW(watch.thread, COVER, 0, 0) } == 0 {
+            held(&COVERS).retain(|(it, _)| *it != window);
+        }
     }
     let _ = covered.recv();
 }

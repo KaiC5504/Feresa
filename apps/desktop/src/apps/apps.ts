@@ -41,6 +41,9 @@ export function createApps(shell: AppsShell, state: AppState) {
     return all.find(({ id }) => id === chosen()[session]) ?? all.at(-1);
   };
 
+  const giveUpOn = (session: string, run: number) => void setTimeout(() => starting()[session]?.run === run && setIn(setStarting, session, undefined), OPENS_WITHIN);
+  for (const [session, one] of Object.entries(starting())) if (one !== undefined) giveUpOn(session, one.run);
+
   /** The window of what was started, once it can be used. */
   const startedBy = (session: string, { editor, before }: Starting) =>
     ofSession(session).findLast(({ id, app, title, command }) => command === undefined && !before.includes(id) && !APPS[app].isLoading(title, editor));
@@ -141,7 +144,7 @@ export function createApps(shell: AppsShell, state: AppState) {
       remember(app, program);
       const one: Starting = { run, editor, before };
       if (startedBy(session, one) === undefined) setIn(setStarting, session, one);
-      setTimeout(() => starting()[session]?.run === run && setIn(setStarting, session, undefined), OPENS_WITHIN);
+      giveUpOn(session, run);
       return one;
     },
     /** Those an update that replaces the window would close, which are those Feresa started. */

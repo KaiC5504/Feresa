@@ -356,7 +356,6 @@ async function lives(app, { stage, main, program, mine, isParked, tab }, says) {
 
     const second = await start("second.cmd");
     await main((electron) => electron.app.quit()).catch(() => {});
-    // A Feresa in whose chat this check runs takes it in next.
     const left = await until("Feresa to let go of it", 15_000, () => mine().find(({ pid, owner }) => pid === second.pid && owner !== second.owner));
     await sleep(1_500);
     if (!left.drawn || !running(second.pid)) fail("what a script runs did not outlive Feresa");
