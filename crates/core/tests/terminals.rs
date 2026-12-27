@@ -479,6 +479,42 @@ async fn a_file_runs_once_from_its_own_folder() {
 }
 
 #[tokio::test]
+async fn a_script_runs_from_a_folder_too_long_for_a_program() {
+    let core = TestCore::start().await;
+    let folders = feresa_testing::tempdir().unwrap();
+    let folder = make_dir(folders.path(), "work");
+    let part = "long".repeat(20);
+    let long = format!("{part}/{part}/{part}/{part}");
+    let own = make_dir(&folder, &long);
+    std::fs::write(own.join("beside.txt"), "read-from-beside").unwrap();
+    std::fs::write(own.join("it.ps1"), "Get-Content beside.txt").unwrap();
+    std::fs::write(own.join("it.cmd"), "@type beside.txt").unwrap();
+    let mut client = core.client().await;
+    let session = client.session(&folder).await;
+
+    let refused = client
+        .run(&session, &format!("{long}/it.cmd"))
+        .await
+        .unwrap_err();
+    assert!(
+        refused.message.contains("nothing over 259"),
+        "{}",
+        refused.message
+    );
+
+    let ps1 = client
+        .run(&session, &format!("{long}/it.ps1"))
+        .await
+        .unwrap();
+    client.attach(&ps1.id).await;
+    // Windows PowerShell may refuse scripts altogether, which it says itself.
+    if ps1.shell.to_lowercase().ends_with("pwsh.exe") {
+        client.wait_for_text(&ps1.id, "read-from-beside").await;
+    }
+    core.stop().await;
+}
+
+#[tokio::test]
 async fn what_cannot_be_run_is_refused_without_a_terminal() {
     let core = TestCore::start().await;
     let folders = feresa_testing::tempdir().unwrap();

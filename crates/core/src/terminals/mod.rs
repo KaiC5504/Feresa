@@ -33,6 +33,8 @@ use crate::router::{bad_request, blocking, internal, not_found, unavailable};
 use crate::store::{sessions, terminals as store};
 
 const TITLE: &str = "Terminal";
+/// Windows refuses to start a program in a folder with a longer path.
+const LONGEST_START: usize = 258;
 /// At most one `terminal.output` per terminal this often, so a 144-240 Hz screen gets fresh
 /// output every frame...
 const COALESCE: Duration = Duration::from_millis(4);
@@ -378,7 +380,8 @@ pub(crate) fn shell_program() -> String {
         .unwrap_or_else(|| "powershell.exe".to_owned())
 }
 
-/// The folder is said again because the owner's profile, which runs before this, may leave it.
+/// The folder is said again because the owner's profile, which runs before this, may leave it, and
+/// the shell may have started above it.
 fn run_line(file: &Path, folder: &Path) -> String {
     let quoted = |path: &Path| {
         let mut text = String::from("'");
@@ -396,6 +399,12 @@ fn run_line(file: &Path, folder: &Path) -> String {
         quoted(folder),
         quoted(file)
     )
+}
+
+/// The folder, or the nearest one above it that Windows lets a program start in.
+fn start_folder(folder: &Path) -> &Path {
+    let fits = |path: &&Path| path.to_string_lossy().encode_utf16().count() <= LONGEST_START;
+    folder.ancestors().find(fits).unwrap_or(folder)
 }
 
 fn on_path(name: &str) -> Option<PathBuf> {
@@ -771,7 +780,10 @@ impl Term {
             mode: Mode::Console { cols, rows },
             exe,
             args,
-            cwd: workdir,
+            cwd: match file {
+                Some(_) => start_folder(&workdir).to_owned(),
+                None => workdir,
+            },
             // The shell gets exactly what the core has.
             env: env::vars_os().collect(),
             initial_input: answer.into_bytes(),

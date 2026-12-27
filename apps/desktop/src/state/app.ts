@@ -181,8 +181,8 @@ export interface AppState {
   selectProject(projectId: string): void;
   /** On an SSH host when one is named, which has a tab from the start. */
   openTerminal(sessionId: string, host?: string): Promise<void>;
-  /** Runs a file of the session's folder in a terminal of its own. */
-  runFile(sessionId: string, path: string): Promise<void>;
+  /** Runs a file of the session's folder in a terminal of its own; false where the core is too old to. */
+  runFile(sessionId: string, path: string): Promise<boolean>;
   /** The host of a tab that is still on the way to it. */
   hostOnTheWay(id: string): string | undefined;
   openDiff(sessionId: string, path: string): void;
@@ -1503,10 +1503,18 @@ export function createAppState(
     },
 
     async runFile(sessionId, path) {
-      if (standInSessions.has(sessionId)) return;
+      if (standInSessions.has(sessionId)) return true;
       const terminal = await conn.request("terminal.create", { session_id: sessionId, run: path });
+      // A core that does not know `run` opens a plain terminal. One that does names it after the
+      // file, which is another name than in `path` where that is a link.
+      if (/^Terminal( \d+)?$/.test(terminal.title)) {
+        // Left open it is only one tab too many.
+        await conn.request("terminal.close", { terminal_id: terminal.id }).catch(() => {});
+        return false;
+      }
       upsertTerminal(terminal);
       tabMemory.show(sessionId, { kind: "terminal", id: terminal.id });
+      return true;
     },
 
     hostOnTheWay: (id) => onTheWay().find((one) => one.id === id)?.host,

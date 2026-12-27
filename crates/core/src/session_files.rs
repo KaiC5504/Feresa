@@ -23,6 +23,9 @@ const MAX_BYTES: u64 = 10 * 1024 * 1024;
 /// What Run is offered for, as in the window's `files/names.ts`.
 const RUNS: [&str; 4] = ["cmd", "bat", "ps1", "exe"];
 
+/// Windows starts no program with a longer path, whatever the PC allows for files.
+const LONGEST_RUN: usize = 259;
+
 const OUTSIDE: &str = "That file is not in this session's folder.";
 const GONE: &str = "That file is no longer there.";
 
@@ -127,6 +130,18 @@ pub(crate) fn named(root: &Path, path: &str) -> Result<String, RpcError> {
     Ok(name)
 }
 
+/// Without the `\\?\` that a long path or one on a server still has: PowerShell finds nothing
+/// beside a script it runs from such a path, and `cmd` not even the script.
+fn plain(path: PathBuf) -> PathBuf {
+    let Some(rest) = path.to_str().and_then(|text| text.strip_prefix(r"\\?\")) else {
+        return path;
+    };
+    match rest.strip_prefix(r"UNC\") {
+        Some(on_server) => format!(r"\\{on_server}").into(),
+        None => rest.into(),
+    }
+}
+
 /// Where a file is that can be run.
 pub(crate) fn program(root: &Path, path: &str) -> Result<PathBuf, RpcError> {
     let (_, full) = place(root, path)?;
@@ -140,6 +155,16 @@ pub(crate) fn program(root: &Path, path: &str) -> Result<PathBuf, RpcError> {
         return Err(bad_request(
             "Only .cmd, .bat, .ps1 and .exe files can be run.",
         ));
+    }
+    let full = plain(full);
+    let script = full
+        .extension()
+        .is_some_and(|kind| kind.eq_ignore_ascii_case("ps1"));
+    let length = full.to_string_lossy().encode_utf16().count();
+    if !script && length > LONGEST_RUN {
+        return Err(bad_request(format!(
+            "Its path has {length} characters, and Windows starts nothing over {LONGEST_RUN}."
+        )));
     }
     Ok(full)
 }
@@ -226,5 +251,21 @@ fn unwritable(err: io::Error) -> RpcError {
         }
         io::ErrorKind::StorageFull => bad_request("The drive is full."),
         _ => internal(err.into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_path_to_run_has_no_prefix() {
+        for (from, to) in [
+            (r"\\?\UNC\nas\work\it.cmd", r"\\nas\work\it.cmd"),
+            (r"\\?\C:\work\it.cmd", r"C:\work\it.cmd"),
+            (r"C:\work\it.cmd", r"C:\work\it.cmd"),
+        ] {
+            assert_eq!(plain(from.into()), Path::new(to));
+        }
     }
 }
