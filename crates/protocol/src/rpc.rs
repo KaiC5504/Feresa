@@ -17,9 +17,10 @@ use crate::{
     GithubItemParams, GithubLink, GithubListParams, GithubMeta, GithubPage, GithubPrPreviewParams,
     GithubProjectParams, GithubPull, GithubPullChecks, GithubSetStateParams, GithubStatus,
     GithubSummary, GithubSummaryParams, GithubWriteIssueParams, GithubWriteIssueStopParams,
-    IssueDraft, IssueSoFar, Item, ItemId, Load, LocalFiles, MacClosed, MacCommands, MadeSize, Move,
-    MoveCheck, PageAnswer, PageSuggestion, PageVisit, PhoneLogPage, PhoneLogParams,
-    PhoneRemoveParams, PhoneSendFilesParams, PhoneSetPushKeyParams, PhoneStatus,
+    IssueDraft, IssueSoFar, Item, ItemId, Load, LocalFiles, LocalIssueChanged,
+    LocalIssuePostParams, LocalIssueText, LocalIssueUpdateParams, LocalIssuesReadParams, MacClosed,
+    MacCommands, MadeSize, Move, MoveCheck, PageAnswer, PageSuggestion, PageVisit, PhoneLogPage,
+    PhoneLogParams, PhoneRemoveParams, PhoneSendFilesParams, PhoneSetPushKeyParams, PhoneStatus,
     PhoneStopFilesParams, PrPreview, ProgramStopParams, ProgramStopped, Programs,
     ProgramsListParams, ProgramsWatchParams, Project, ProjectCheck, ProjectId, ReadMark,
     ScreenAsked, ScreenUseParams, Session, SessionId, SessionMoveCancelParams,
@@ -1077,6 +1078,20 @@ methods! {
     /// Only from GitHub's own hosts, at most 10 MB, so the window loads nothing from the web.
     GithubImage = "github.image": GithubImageParams => ImageInput;
     WebImage = "web.image": WebImageParams => ImageInput;
+    /// The issues Feresa keeps itself, also those a project had before it got a GitHub remote.
+    /// `github.*` answers with them too, for a project that has none.
+    LocalIssuesCounts = "local_issues.counts": GithubProjectParams => GithubCounts;
+    LocalIssuesMeta = "local_issues.meta": GithubProjectParams => GithubMeta;
+    /// All at once, so there is never a `cursor`.
+    LocalIssuesList = "local_issues.list": GithubListParams => GithubPage;
+    LocalIssueGet = "local_issues.issue": GithubItemParams => GithubIssue;
+    LocalIssueSummary = "local_issues.summary": GithubSummaryParams => GithubSummary;
+    LocalIssueComment = "local_issues.comment": GithubCommentParams => GithubComment;
+    LocalIssueSetState = "local_issues.set_state": GithubSetStateParams => GithubSummary;
+    /// Posts it to the project's GitHub repository, with its comments; Feresa's own is then gone.
+    LocalIssuePost = "local_issues.post": LocalIssuePostParams => GithubLink;
+    LocalIssuesRead = "local_issues.read": LocalIssuesReadParams => LocalIssueText;
+    LocalIssueUpdate = "local_issues.update": LocalIssueUpdateParams => LocalIssueText;
     /// The project's drafts not yet posted or discarded, oldest first.
     DraftList = "draft.list": GithubProjectParams => Vec<IssueDraft>;
     DraftGet = "draft.get": DraftIdParams => IssueDraft;
@@ -1236,6 +1251,7 @@ events! {
     OnSshTransfer = "ssh.transfer": SshTransfer;
     OnThreadAlert = "thread.alert": ThreadAlert;
     OnDraftChanged = "draft.changed": IssueDraft;
+    OnLocalIssueChanged = "local_issues.changed": LocalIssueChanged;
     /// Only to the connection whose `github.write_issue` it belongs to.
     OnIssueSoFar = "github.issue_so_far": IssueSoFar;
     /// To the last connection that sent `browser.serve`.

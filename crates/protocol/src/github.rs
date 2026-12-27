@@ -18,6 +18,7 @@ pub struct GithubLink {
     pub kind: GithubKind,
     pub number: u32,
     pub title: String,
+    /// Empty for an issue Feresa keeps itself (`local_issues`).
     pub url: String,
     /// As GitHub last answered; absent when the core has not asked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -93,6 +94,7 @@ pub struct GithubSummary {
     pub updated_ms: i64,
     pub comments: u32,
     pub labels: Vec<GithubLabel>,
+    /// Empty for an issue Feresa keeps itself (`local_issues`).
     pub url: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -159,6 +161,10 @@ pub struct GithubComment {
     pub created_ms: i64,
     /// GitHub's own rendering; the window sanitises it.
     pub body_html: String,
+    /// The Markdown of a comment Feresa keeps itself, whose `body_html` is empty.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub markdown: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -247,6 +253,10 @@ pub enum TimelineEntry {
 pub struct GithubIssue {
     pub summary: GithubSummary,
     pub body_html: String,
+    /// The Markdown of an issue Feresa keeps itself, whose `body_html` is empty.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub markdown: Option<String>,
     pub assignees: Vec<String>,
     pub timeline: Vec<TimelineEntry>,
     /// The timeline was cut short; the rest is on github.com.
