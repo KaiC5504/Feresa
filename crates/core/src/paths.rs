@@ -2,7 +2,7 @@ use std::env;
 use std::ffi::OsStr;
 use std::fs;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use feresa_protocol::DevicePlaceKind;
 
@@ -104,6 +104,27 @@ pub fn free_space(_: &Path) -> io::Result<u64> {
     Ok(u64::MAX)
 }
 
+/// Without the `\\?\` that a long path or one on a server still has: PowerShell finds nothing
+/// beside a script it runs from such a path, and `cmd` not even the script.
+pub(crate) fn plain(path: PathBuf) -> PathBuf {
+    let Some(rest) = path.to_str().and_then(|text| text.strip_prefix(r"\\?\")) else {
+        return path;
+    };
+    match rest.strip_prefix(r"UNC\") {
+        Some(on_server) => format!(r"\\{on_server}").into(),
+        None => rest.into(),
+    }
+}
+
+/// Whether Windows takes `path` for another one: it drops these ends unless the path starts with
+/// `\\?\`.
+pub(crate) fn loses_an_end(path: &Path) -> bool {
+    path.components().any(|part| match part {
+        Component::Normal(name) => name.to_string_lossy().ends_with(['.', ' ']),
+        _ => false,
+    })
+}
+
 /// A folder as a project stores it.
 pub(crate) struct ProjectFolder {
     /// Canonical, without the `\\?\` prefix unless the path needs it (over 260 characters).
@@ -158,6 +179,17 @@ mod tests {
     fn a_drive_says_what_is_free() {
         assert!(free_space(&env::temp_dir()).unwrap() > 0);
         assert!(free_space(Path::new(r"C:\no such folder")).is_err());
+    }
+
+    #[test]
+    fn a_plain_path_has_no_prefix() {
+        for (from, to) in [
+            (r"\\?\UNC\nas\work\it.cmd", r"\\nas\work\it.cmd"),
+            (r"\\?\C:\work\it.cmd", r"C:\work\it.cmd"),
+            (r"C:\work\it.cmd", r"C:\work\it.cmd"),
+        ] {
+            assert_eq!(plain(from.into()), Path::new(to));
+        }
     }
 
     #[test]

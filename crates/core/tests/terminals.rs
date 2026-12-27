@@ -479,7 +479,7 @@ async fn a_file_runs_once_from_its_own_folder() {
 }
 
 #[tokio::test]
-async fn a_file_on_a_server_runs_from_its_own_folder() {
+async fn a_folder_on_a_server_is_where_a_shell_and_a_file_start() {
     let core = TestCore::start().await;
     let folders = feresa_testing::tempdir().unwrap();
     let folder = make_dir(folders.path(), "it's (1) & work");
@@ -491,6 +491,19 @@ async fn a_file_on_a_server_runs_from_its_own_folder() {
     let shared = PathBuf::from(format!(r"\\localhost\{}${}", &local[..1], &local[2..]));
     let mut client = core.client().await;
     let session = client.session(&shared).await;
+
+    let ordinary = client.create(&session).await;
+    client.attach(&ordinary.id).await;
+    client
+        .type_line(
+            &ordinary.id,
+            "Get-Content beside.txt; 'cwd=' + (Get-Location).ProviderPath + ';'",
+        )
+        .await;
+    client
+        .wait_for_text(&ordinary.id, &format!("cwd={};", shared.display()))
+        .await;
+    assert!(client.screen(&ordinary.id).contains("read-from-beside"));
 
     let cmd = client.run(&session, "a & b.cmd").await.unwrap();
     client.attach(&cmd.id).await;
