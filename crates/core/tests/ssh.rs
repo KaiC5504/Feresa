@@ -376,6 +376,7 @@ async fn a_host_that_does_not_answer_says_so_in_both_places() {
         .call::<TerminalCreate>(TerminalCreateParams {
             session_id: session.id.clone(),
             host: Some(HOST.into()),
+            run: None,
         })
         .await
         .unwrap();
@@ -400,6 +401,7 @@ async fn a_host_that_does_not_answer_says_so_in_both_places() {
         .call::<TerminalCreate>(TerminalCreateParams {
             session_id: session.id.clone(),
             host: Some("-oProxyCommand=calc".into()),
+            run: None,
         })
         .await;
     assert_eq!(option.unwrap_err().code, ErrorCode::BadRequest);

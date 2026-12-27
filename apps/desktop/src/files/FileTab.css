@@ -63,6 +63,9 @@
 }
 
 .file-tab-plain {
+  display: grid;
+  justify-items: center;
+  gap: 14px;
   margin: auto;
   padding: 0 28px 48px;
   color: var(--text-2);

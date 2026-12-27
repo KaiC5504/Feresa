@@ -2607,6 +2607,7 @@ async fn a_core_that_cannot_start_the_helper_runs_children_itself() {
         .call::<TerminalCreate>(TerminalCreateParams {
             session_id: session.id,
             host: None,
+            run: None,
         })
         .await
         .unwrap();

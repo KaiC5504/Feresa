@@ -10,6 +10,9 @@ const LONGEST = 400;
 
 export const isMarkdown = (path: string) => /\.(md|markdown)$/i.test(path);
 
+/** What Run is offered for, as in the core's `session_files.rs`. */
+export const isProgram = (path: string) => /\.(cmd|bat|ps1|exe)$/i.test(path);
+
 /** `heading` is a heading's or an anchor's name, as after the `#` of a link. */
 export type NamedFile = { path: string; line?: number; heading?: string };
 

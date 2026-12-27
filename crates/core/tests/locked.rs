@@ -739,6 +739,7 @@ impl Client {
         self.call::<TerminalCreate>(TerminalCreateParams {
             session_id: session.clone(),
             host: None,
+            run: None,
         })
         .await
         .unwrap()

@@ -164,6 +164,68 @@ describe("the tree without a connection", () => {
   });
 });
 
+describe("running a file", () => {
+  const withScript = (seed: Seed) => {
+    seed.fileTexts = { ...seed.fileTexts, "tools/build.cmd": "echo one\n" };
+    seed.files = [...(seed.files ?? []), "tools/build.cmd"];
+  };
+  const runs = (app: Awaited<ReturnType<typeof show>>) =>
+    app.conn.calls.filter(({ method }) => method === "terminal.create").map(({ params }) => params);
+  const tabsNamed = (app: Awaited<ReturnType<typeof show>>, name: string) =>
+    app.getAllByRole("tab").filter((one) => one.textContent === name);
+
+  it("is_its_own_press_and_shows_the_files_terminal", async () => {
+    const app = await show(withScript);
+    const tree = await app.open("tools/build.cmd");
+    const [file] = tabsNamed(app, "build.cmd");
+    expect(runs(app)).toEqual([]);
+    expect(tree.queryByRole("button", { name: "Run tools" })).toBeNull();
+
+    fireEvent.click(tree.getByRole("button", { name: "Run build.cmd" }), { detail: 1 });
+    fireEvent.click(tree.getByRole("button", { name: "Run build.cmd" }), { detail: 2 });
+    await waitFor(() => expect(tabsNamed(app, "build.cmd")).toHaveLength(2));
+    expect(app.front()).toBe("build.cmd");
+    expect(file!.getAttribute("aria-selected")).toBe("false");
+    expect(runs(app)).toEqual([{ session_id: SESSION, run: "tools/build.cmd" }]);
+  });
+
+  it("saves_what_is_typed_first", async () => {
+    const app = await show(withScript);
+    await app.open("tools/build.cmd");
+    await app.type("echo zero\n");
+    fireEvent.click(app.getByRole("button", { name: "Run" }));
+    await waitFor(() => expect(runs(app)).toHaveLength(1));
+    const order = app.conn.calls.map(({ method }) => method).filter((m) => m === "files.write" || m === "terminal.create");
+    expect(order).toEqual(["files.write", "terminal.create"]);
+    expect(app.saved()).toMatchObject([{ path: "tools/build.cmd", text: "echo zero\necho one\n" }]);
+  });
+
+  it("does_not_run_what_could_not_be_saved", async () => {
+    const app = await show(withScript);
+    await app.open("tools/build.cmd");
+    await app.type("echo zero\n");
+    app.conn.changeFile("tools/build.cmd", "echo other\n");
+    fireEvent.click(app.getByRole("button", { name: "Run" }));
+    await app.findByText(/Could not run build\.cmd\. .*changed meanwhile/);
+    expect(runs(app)).toEqual([]);
+  });
+
+  it("says_why_a_file_did_not_start", async () => {
+    const app = await show();
+    const { request } = app.conn;
+    app.conn.request = ((method: string, params: never) =>
+      method === "terminal.create"
+        ? Promise.reject(new Error("That file is no longer there."))
+        : request(method as never, params)) as typeof request;
+    const tree = await app.openTree();
+    fireEvent.click(await tree.findByRole("treeitem", { name: "target" }));
+    fireEvent.click(await tree.findByRole("treeitem", { name: "debug" }));
+    fireEvent.click(await tree.findByRole("treeitem", { name: "feresa.exe" }));
+    fireEvent.click(await app.findByRole("button", { name: "Run" }));
+    await app.findByText("Could not run feresa.exe. That file is no longer there.");
+  });
+});
+
 describe("a file in a tab", () => {
   it("is_edited_and_saved", async () => {
     const app = await show();
@@ -200,7 +262,7 @@ describe("a file in a tab", () => {
     fireEvent.click(await tree.findByRole("treeitem", { name: "target" }));
     fireEvent.click(await tree.findByRole("treeitem", { name: "debug" }));
     fireEvent.click(await tree.findByRole("treeitem", { name: "feresa.exe" }));
-    await app.findByText("This file is not text.");
+    await app.findByText("This file is a program.");
     fireEvent.click(tree.getByRole("treeitem", { name: "docs" }));
     fireEvent.click(await tree.findByRole("treeitem", { name: "window.png" }));
     await app.findByRole("img", { name: "window.png" });

@@ -253,9 +253,19 @@ impl Client {
         self.call::<TerminalCreate>(TerminalCreateParams {
             session_id: session.id.clone(),
             host: None,
+            run: None,
         })
         .await
         .unwrap()
+    }
+
+    async fn run(&mut self, session: &Session, file: &str) -> Result<Terminal, RpcError> {
+        self.call::<TerminalCreate>(TerminalCreateParams {
+            session_id: session.id.clone(),
+            host: None,
+            run: Some(file.into()),
+        })
+        .await
     }
 
     /// Attaches and makes the terminal wide, so long lines are not wrapped.
@@ -399,6 +409,102 @@ async fn a_terminal_runs_a_command_in_the_session_folder() {
         .unwrap();
     let titles: Vec<_> = listed.iter().map(|t| t.title.as_str()).collect();
     assert_eq!(titles, ["Terminal", "Terminal 2"]);
+    core.stop().await;
+}
+
+#[tokio::test]
+async fn a_file_runs_once_from_its_own_folder() {
+    let core = TestCore::start().await;
+    let folders = feresa_testing::tempdir().unwrap();
+    let folder = make_dir(folders.path(), "work");
+    let own = make_dir(&folder, "a (1) & b's [id]");
+    std::fs::write(own.join("beside.txt"), "read-from-beside").unwrap();
+    std::fs::write(own.join("it\u{2019}s it.cmd"), "@type beside.txt\r\n").unwrap();
+    std::fs::write(own.join("it.ps1"), "Get-Content beside.txt").unwrap();
+    std::fs::copy(r"C:\Windows\System32\whoami.exe", own.join("who.exe")).unwrap();
+    let mut client = core.client().await;
+    let session = client.session(&folder).await;
+
+    let cmd = client
+        .run(&session, "a (1) & b's [id]/it\u{2019}s it.cmd")
+        .await
+        .unwrap();
+    assert_eq!(cmd.title, "it\u{2019}s it.cmd");
+    client.attach(&cmd.id).await;
+    client.wait_for_text(&cmd.id, "read-from-beside").await;
+    client
+        .type_line(&cmd.id, "'cwd=' + (Get-Location).Path")
+        .await;
+    client
+        .wait_for_text(&cmd.id, &format!("cwd={}", own.display()))
+        .await;
+
+    // The shell after it is an ordinary one of this session.
+    client.type_line(&cmd.id, "exit").await;
+    client
+        .wait_for_status(&cmd.id, TerminalStatus::Exited)
+        .await;
+    client.output.clear();
+    client
+        .type_line(&cmd.id, "'again=' + (Get-Location).Path + ';'")
+        .await;
+    client
+        .wait_for_text(&cmd.id, &format!("again={};", folder.display()))
+        .await;
+    assert!(!client.screen(&cmd.id).contains("read-from-beside"));
+
+    let exe = client
+        .run(&session, "a (1) & b's [id]/who.exe")
+        .await
+        .unwrap();
+    client.attach(&exe.id).await;
+    let me = std::env::var("USERNAME").unwrap().to_lowercase();
+    client.wait_for_text(&exe.id, &format!("\\{me}")).await;
+    let twice = client
+        .run(&session, "a (1) & b's [id]/who.exe")
+        .await
+        .unwrap();
+    assert_eq!(twice.title, "who.exe 2");
+
+    // Windows PowerShell may refuse scripts altogether, which it says itself.
+    if cmd.shell.to_lowercase().ends_with("pwsh.exe") {
+        let ps1 = client
+            .run(&session, "a (1) & b's [id]/it.ps1")
+            .await
+            .unwrap();
+        client.attach(&ps1.id).await;
+        client.wait_for_text(&ps1.id, "read-from-beside").await;
+    }
+    core.stop().await;
+}
+
+#[tokio::test]
+async fn what_cannot_be_run_is_refused_without_a_terminal() {
+    let core = TestCore::start().await;
+    let folders = feresa_testing::tempdir().unwrap();
+    let folder = make_dir(folders.path(), "work");
+    std::fs::write(folder.join("notes.txt"), "text").unwrap();
+    std::fs::write(folders.path().join("outside.cmd"), "@echo out").unwrap();
+    make_dir(&folder, "folder.exe");
+    let mut client = core.client().await;
+    let session = client.session(&folder).await;
+
+    for (path, why) in [
+        ("gone.cmd", "no longer there"),
+        ("folder.exe", "no longer there"),
+        ("notes.txt", "Only .cmd"),
+        ("../outside.cmd", "not in this session's folder"),
+    ] {
+        let refused = client.run(&session, path).await.unwrap_err();
+        assert!(refused.message.contains(why), "{path}: {}", refused.message);
+    }
+    let listed = client
+        .call::<TerminalList>(TerminalListParams {
+            session_id: session.id.clone(),
+        })
+        .await
+        .unwrap();
+    assert!(listed.is_empty());
     core.stop().await;
 }
 

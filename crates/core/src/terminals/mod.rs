@@ -32,6 +32,7 @@ use crate::programs::Quick;
 use crate::router::{bad_request, blocking, internal, not_found, unavailable};
 use crate::store::{sessions, terminals as store};
 
+const TITLE: &str = "Terminal";
 /// At most one `terminal.output` per terminal this often, so a 144-240 Hz screen gets fresh
 /// output every frame...
 const COALESCE: Duration = Duration::from_millis(4);
@@ -115,27 +116,33 @@ impl Terminals {
         terminals
     }
 
-    /// On `host` when there is one, else a shell here.
+    /// On `host` when there is one, else a shell here, which runs the file `run` first.
     pub async fn create(
         &self,
         core: &Arc<Core>,
         session: &Session,
         host: Option<String>,
+        run: Option<PathBuf>,
     ) -> Result<Terminal, RpcError> {
         let program = match &host {
             Some(_) => core.config.ssh.exe.to_string_lossy().into_owned(),
             None => blocking(shell_program).await?,
         };
+        let name = match (&host, run.as_deref().and_then(Path::file_name)) {
+            (Some(host), _) => host.clone(),
+            (None, Some(file)) => file.to_string_lossy().into_owned(),
+            (None, None) => TITLE.to_owned(),
+        };
         let session_id = session.id.clone();
         let terminal = core
             .store
-            .call(move |db| store::create(db, &session_id, &program, host.as_deref()))
+            .call(move |db| store::create(db, &session_id, &program, host.as_deref(), &name))
             .await
             .map_err(internal)?
             .ok_or_else(|| not_found("That session does not exist."))?;
         let term = Term::new(terminal, &self.dir, false);
         lock(&self.registry).insert(term.id.clone(), term.clone());
-        if let Err(err) = term.start(core).await {
+        if let Err(err) = term.start(core, run.as_deref()).await {
             // Whatever goes wrong in here is logged where it happens.
             let _ = self.close(core, &term.id).await;
             return Err(err);
@@ -155,7 +162,7 @@ impl Terminals {
         core.session_here(&term.session_id).await?;
         term.load_scrollback().await?;
         if term.restored() {
-            term.start(core).await?;
+            term.start(core, None).await?;
         }
         let scrollback = term.subscribe(conn);
         Ok(TerminalAttach {
@@ -186,7 +193,7 @@ impl Terminals {
         async move {
             let term = term?;
             if term.exited() {
-                term.start(&core).await?;
+                term.start(&core, None).await?;
             }
             Ok(())
         }
@@ -369,6 +376,26 @@ pub(crate) fn shell_program() -> String {
         .find_map(on_path)
         .and_then(|path| path.into_os_string().into_string().ok())
         .unwrap_or_else(|| "powershell.exe".to_owned())
+}
+
+/// The folder is said again because the owner's profile, which runs before this, may leave it.
+fn run_line(file: &Path, folder: &Path) -> String {
+    let quoted = |path: &Path| {
+        let mut text = String::from("'");
+        for c in path.to_string_lossy().chars() {
+            // PowerShell takes the curly ones for a plain quote.
+            if matches!(c, '\'' | '\u{2018}'..='\u{201b}') {
+                text.push(c);
+            }
+            text.push(c);
+        }
+        text + "'"
+    };
+    format!(
+        "Set-Location -LiteralPath {}; & {}",
+        quoted(folder),
+        quoted(file)
+    )
 }
 
 fn on_path(name: &str) -> Option<PathBuf> {
@@ -677,8 +704,12 @@ impl Term {
         child.control.resize(size.0, size.1);
     }
 
-    /// Starts a shell unless one is running.
-    async fn start(self: &Arc<Self>, core: &Arc<Core>) -> Result<(), RpcError> {
+    /// Starts a shell unless one is running. With `file` it runs that first, from its folder.
+    async fn start(
+        self: &Arc<Self>,
+        core: &Arc<Core>,
+        file: Option<&Path>,
+    ) -> Result<(), RpcError> {
         let _starting = self.starting.lock().await;
         let (cols, rows) = {
             let run = lock(&self.run);
@@ -692,7 +723,10 @@ impl Term {
         };
         // Asked while `starting` is held, which ending the session's shells takes next.
         let workdir = match core.session_here(&self.session_id).await {
-            Ok(session) => PathBuf::from(session.workdir),
+            Ok(session) => match file.and_then(Path::parent) {
+                Some(own) => own.to_owned(),
+                None => PathBuf::from(session.workdir),
+            },
             Err(err) => {
                 // What was typed is refused with it, not kept for a later shell.
                 lock(&self.run).waiting.clear();
@@ -713,7 +747,14 @@ impl Term {
 
         let (exe, args) = match &self.host {
             Some(host) => core.ssh.sign_in(host).await?,
-            None => (PathBuf::from(&self.shell), vec![OsString::from("-NoLogo")]),
+            None => {
+                let mut args = vec![OsString::from("-NoLogo")];
+                if let Some(file) = file {
+                    args.extend(["-NoExit", "-Command"].map(OsString::from));
+                    args.push(run_line(file, &workdir).into());
+                }
+                (PathBuf::from(&self.shell), args)
+            }
         };
 
         let key = ChildKey(uuid::Uuid::now_v7().to_string());

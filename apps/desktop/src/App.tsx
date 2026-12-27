@@ -388,6 +388,18 @@ export function App(props: {
     else if (heading !== undefined) file.goTo({ heading });
     state.openFile(session.id, path);
   }
+  /** Runs a file of the session in view as its tab shows it, so what is typed there is saved first. */
+  const runFile = (path: string) =>
+    notice.attempt(`Could not run ${path.split("/").pop()}.`, async () => {
+      const session = state.selectedSession();
+      if (session === undefined) return;
+      if (openFiles.dirty(session.id, path)) {
+        const file = openFiles.of(session.id, path);
+        if (!(await file.save()))
+          throw new Error(`Your edits in it are not saved. ${file.theirs() ? "It was changed meanwhile." : (file.problem() ?? "")}`.trim());
+      }
+      await state.runFile(session.id, path);
+    });
   createFileAsks(
     conn,
     state,
@@ -1324,7 +1336,7 @@ export function App(props: {
                     <Match when={shownFile()} keyed>
                       {(file) => (
                         <ChatFolderContext.Provider value={() => sessionNamed(file.sessionId)?.workdir}>
-                          <FileTab file={file} note={state.fileNote(file.sessionId, file.path)} onDone={() => fileDone(file)} />
+                          <FileTab file={file} note={state.fileNote(file.sessionId, file.path)} onDone={() => fileDone(file)} onRun={() => void runFile(file.path)} />
                         </ChatFolderContext.Provider>
                       )}
                     </Match>
@@ -1450,6 +1462,7 @@ export function App(props: {
                         saves={openFiles.saves()}
                         shown={shownFile()?.path}
                         onOpen={openFile}
+                        onRun={(path) => void runFile(path)}
                       />
                     }
                   >

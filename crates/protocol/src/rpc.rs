@@ -772,6 +772,11 @@ pub struct TerminalCreateParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub host: Option<String>,
+    /// Runs this file of the session's folder, from the file's own folder. The shell stays open
+    /// after it, and one started later in this terminal does not run it again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub run: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
