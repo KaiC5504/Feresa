@@ -479,6 +479,23 @@ describe("a Markdown file", () => {
     expect(app.saved()).toEqual([]);
   });
 
+  it("opens_as_text_when_it_is_very_large_and_reads_at_the_button", async () => {
+    const long = (length: number) => "# Long\n\n".padEnd(length, "word ");
+    const app = await show((seed) => {
+      seed.files!.push("most.md", "more.md");
+      Object.assign(seed.fileTexts!, { "most.md": long(300_000), "more.md": long(300_001) });
+    });
+    await app.open("most.md");
+    expect((await drawn(app)).querySelector("h1")?.textContent).toBe("Long");
+    await app.open("more.md");
+    await waitFor(() => expect(app.front()).toBe("more.md"));
+    fireEvent.click(await app.findByRole("button", { name: "Preview" }));
+    expect((await drawn(app)).querySelector("h1")?.textContent).toBe("Long");
+    fireEvent.click(app.tab("most.md")!);
+    fireEvent.click(app.tab("more.md")!);
+    await app.findByRole("button", { name: "Edit the text" });
+  });
+
   it("is_the_only_kind_with_a_preview", async () => {
     const app = await show();
     await app.open(FILTER);

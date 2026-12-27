@@ -152,6 +152,16 @@ Measured numbers from the last runs, at 100 to 175 % display scale:
 
 The files run one at a time, and a second `npm run measure` on the PC waits for the first to end (`tests/measure/lock.ts`; decisions §5). The last full run, at 32 % CPU on average, missed only the 2,000-item chat, at every scale (medians 64 to 65 ms), and so did the build before it: that is the PC's load. A run on a quiet PC is still to be done. On 2026-12-25, with the PC at some 10 % CPU and the run started from a chat in Feresa, the 2,000-item chat took 96 to 139 ms and 10 to 15 of the layout checks missed by a fraction of a pixel, with the drawing code of the build before just the same.
 
+A Markdown file from the click to its preview, in the real window (`target\trial`, 155 Hz), which stands still for all of it; as text the same files take 15 to 200 ms. Files over 300,000 characters open as text (`docs/decisions.md` §25):
+
+| Size | Documentation | Prose | Code | A table | A list |
+|---|---|---|---|---|---|
+| 300 KB | 333 ms | 224 ms | 100 to 489 ms | 565 ms | 355 ms |
+| 500 KB | 574 ms | 281 ms | 959 ms | 944 ms | 548 ms |
+| 1 MB | 1.2 s | | | | |
+| 2 MB | 2.6 s | | | | |
+| 5 MB | 7.9 s | | | | |
+
 The core with 60 sessions, a 393 MB database and a folder of 20,000 files (`crates/core/tests/speed.rs`, by hand, no limits):
 
 | Measure | Median |

@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createSignal, For, lazy, Match, on, onCleanup, onMount, Show, Suspense, Switch } from "solid-js";
+import { createComputed, createEffect, createMemo, createSignal, For, lazy, Match, on, onCleanup, onMount, Show, Suspense, Switch } from "solid-js";
 import { ClaudeMark } from "../chat/ClaudeMark";
 import { shownSize } from "../picker/listing";
 import type { FileNote } from "../state/tabs";
@@ -15,6 +15,9 @@ const FilePreview = lazy(() => import("./FilePreview").then((m) => ({ default: m
 /** How often the file on screen is read again, so what changes it shows here. */
 const LOOK_MS = 1_000;
 
+/** The window stands still while a preview is made, for about half a second at this many characters. */
+const MOST_READ = 300_000;
+
 /** One of the session's files: text to edit, or a picture. */
 export function FileTab(props: {
   file: OpenFile;
@@ -27,8 +30,11 @@ export function FileTab(props: {
   const [finding, setFinding] = createSignal(0);
   const [sending, setSending] = createSignal(false);
 
-  // At a line there is something to do in the text.
-  if (file.preview() === undefined) file.showPreview(isMarkdown(file.path) && props.note?.line === undefined);
+  createComputed(() => {
+    if (file.shown().state !== "text" || file.preview() !== undefined) return;
+    // At a line there is something to do in the text.
+    file.showPreview(isMarkdown(file.path) && props.note?.line === undefined && file.base().text.length <= MOST_READ);
+  });
   const previewing = () => file.preview() === true;
   const read = createMemo(() => {
     file.base();
