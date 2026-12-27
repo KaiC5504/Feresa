@@ -117,6 +117,7 @@ function createShellApps(bridge: Bridge): AppsShell {
     act: (id, act) => command("app_act", { id, act }),
     said: (session) => command("app_said", { session }),
     close: (id) => command("app_close", { id }),
+    stop: (id) => command("app_stop", { id }),
     leave: (session) => command("app_leave", { session }),
     onWindows: (handler) => bridge.listen("feresa://app/windows", handler),
     onEnded: (handler) => bridge.listen("feresa://app/ended", handler),

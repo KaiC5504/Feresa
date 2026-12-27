@@ -34,9 +34,6 @@ export const APPS: Record<AppKind, App> = {
       folder,
       // What the editor opens in windows of its own would be neither in the tab nor in Claude's pictures.
       ...(editor ? ["--editor", "--single-window"] : ["--windowed", "--resolution", `${width}x${height}`]),
-      // Out of sight until it is in the tab.
-      "--position",
-      "-20000,-20000",
     ],
     isEditor: (title) => EDITOR.test(title),
     isLoading: (title, editor) => editor && !EDITOR.test(title),

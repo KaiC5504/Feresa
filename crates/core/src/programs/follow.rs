@@ -13,7 +13,7 @@ use feresa_protocol::{
 use tokio::sync::watch;
 use windows_sys::Win32::System::Threading::{BELOW_NORMAL_PRIORITY_CLASS, NORMAL_PRIORITY_CLASS};
 
-use super::apps::app_of;
+use super::apps::app_at;
 use super::port::{self, Hears};
 use super::{behind, words};
 use crate::commands::Shell;
@@ -541,7 +541,7 @@ impl Follower {
             }
         };
         let file = process.file();
-        let app = file.and_then(|file| Some((app_of(&file)?, file)));
+        let app = file.and_then(|file| Some((app_at(&file)?, file)));
         let seen = Seen {
             process,
             above,

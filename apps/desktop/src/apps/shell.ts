@@ -10,6 +10,8 @@ export type AppWindow = {
   program: string;
   /** The chat's command that runs it, when Feresa did not start it. */
   command?: { thread: string; what: string };
+  /** It does not answer, and is kept out of the tab meanwhile. */
+  hangs?: boolean;
 };
 
 export type AppProject = { folder: string; name: string };
@@ -57,6 +59,8 @@ export interface AppsShell {
   said(session: string): Promise<string>;
   /** Asks it to close, which it may answer with a question of its own. */
   close(id: string): Promise<void>;
+  /** Ends its program at once. */
+  stop(id: string): Promise<void>;
   /** Closes what Feresa started for the session, without waiting for an answer; what a command runs goes on out of sight. */
   leave(session: string): Promise<void>;
   onWindows(handler: (windows: AppWindow[]) => void): () => void;

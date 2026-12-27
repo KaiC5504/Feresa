@@ -66,7 +66,11 @@ export function AppTab(props: Props) {
     <div class="app-tab">
       <div ref={room} class="app-room">
         <Show when={id()} keyed fallback={<Start {...props} />}>
-          {(id) => <Laid {...props} id={id} area={area()} ratio={ratio()} />}
+          {(id) => (
+            <Show when={one()?.hangs} fallback={<Laid {...props} id={id} area={area()} ratio={ratio()} />}>
+              <Hangs {...props} one={one()!} />
+            </Show>
+          )}
         </Show>
       </div>
       <div class="page-notes" ref={notes}>
@@ -113,6 +117,29 @@ function Laid(props: Props & { id: string; area?: Rect & { radius: number }; rat
     <Show when={cover.still()}>
       {(src) => <img class="app-still" src={src()} alt="" decoding="sync" elementtiming="page-still" />}
     </Show>
+  );
+}
+
+/** Stands in for a window that does not answer, which comes back by itself once it does. */
+function Hangs(props: Props & { one: AppWindow }) {
+  const kind = () => APPS[props.one.app];
+  const [isStopping, setStopping] = createSignal(false);
+  const stop = async () => {
+    setStopping(true);
+    await props.attempt(`${kind().name} was not stopped.`, () => props.apps.shell.stop(props.one.id));
+    setStopping(false);
+  };
+  return (
+    <div class="app-start">
+      <EmptyState
+        title={`${kind().label(props.one.title)} does not answer`}
+        text={`It may only be busy, and comes back by itself.${kind().isEditor(props.one.title) ? " Stopping it loses what is not saved." : ""}`}
+      >
+        <Button disabled={isStopping()} onClick={() => void stop()}>
+          Stop it
+        </Button>
+      </EmptyState>
+    </div>
   );
 }
 

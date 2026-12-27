@@ -5,7 +5,7 @@
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{Sender, channel};
+use std::sync::mpsc::{RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -24,13 +24,14 @@ type Job = Box<dyn FnOnce() + Send>;
 struct Turns {
     /// Its thread takes them for as long as the window is listed.
     jobs: Sender<Job>,
-    /// Counts what was asked to be laid: only the last place matters.
+    /// Counts the places asked for, in the tab or out of sight: only the last one matters.
     laid: Arc<AtomicU64>,
 }
 
 static TURNS: LazyLock<Mutex<HashMap<i64, Turns>>> = LazyLock::new(Mutex::default);
 /// How long Feresa's end waits, once for the windows it lets go of and once for the apps it closes.
 const ENDS_WITHIN: Duration = Duration::from_secs(1);
+const PARKS_WITHIN: Duration = Duration::from_millis(50);
 
 fn turns() -> MutexGuard<'static, HashMap<i64, Turns>> {
     TURNS.lock().unwrap_or_else(PoisonError::into_inner)
@@ -55,6 +56,12 @@ fn in_turn(window: i64, job: impl FnOnce(isize) + Send + 'static) {
 pub async fn app_windows(pids: Vec<u32>, owner: i64) -> Result<Value> {
     turns().retain(|window, _| app_window::exists(*window as isize));
     value(aside(move || app_window::windows_of(&pids, owner as isize)).await?)
+}
+
+/// Hides each window that these programs open, until it is taken.
+#[napi]
+pub fn app_hide_new(pids: Vec<u32>, classes: Vec<String>) {
+    app_window::hide_new(&pids, &classes);
 }
 
 #[napi]
@@ -114,7 +121,20 @@ pub fn app_lay(window: i64, owner: i64, area: Value, holes: Value) -> Result<()>
 
 #[napi]
 pub fn app_park(window: i64) {
-    in_turn(window, app_window::park);
+    let laid = turns_of(window).laid;
+    let turn = laid.fetch_add(1, Ordering::Relaxed) + 1;
+    let (done, parked) = channel();
+    in_turn(window, move |window| {
+        app_window::park(window);
+        let _ = done.send(());
+    });
+    // Its turn never comes while the app hangs.
+    std::thread::spawn(move || {
+        let is_late = parked.recv_timeout(PARKS_WITHIN) == Err(RecvTimeoutError::Timeout);
+        if is_late && laid.load(Ordering::Relaxed) == turn {
+            app_window::hide(window as isize);
+        }
+    });
 }
 
 #[napi]
@@ -125,6 +145,13 @@ pub fn app_close(window: i64) {
 #[napi]
 pub async fn app_answers(window: i64) -> Result<bool> {
     aside(move || app_window::answers(window as isize)).await
+}
+
+/// Whether it is there and does not answer.
+#[napi]
+pub async fn app_hangs(window: i64) -> Result<bool> {
+    let window = window as isize;
+    aside(move || !app_window::answers(window) && app_window::exists(window)).await
 }
 
 /// Asks the windows to close, and ends those of the programs that still run after `ms`.

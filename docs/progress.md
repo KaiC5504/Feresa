@@ -113,10 +113,10 @@ By hand, in a dev app: + menu, "Simulator", pick one, and wait until its home sc
 Godot as a tab (`docs/decisions.md` §15). Where things are:
 
 - **The kinds of app**: `apps/desktop/src/apps/kinds.ts` has what Feresa knows of each (its window class, its project file, its arguments), and `crates/protocol/src/app.rs` its name.
-- **The window**: `crates/shell/src/app_window.rs` finds, docks, pictures and works an app's window; `apps/desktop/electron/apps` follows the programs and starts Feresa's own; `apps/desktop/src/apps/AppTab.tsx` is the tab.
+- **The window**: `crates/shell/src/app_window.rs` hides, finds, docks, pictures and works an app's window; `apps/desktop/electron/apps` follows the programs and starts Feresa's own; `apps/desktop/src/apps/AppTab.tsx` is the tab.
 - **Claude**: `crates/core/src/programs/apps.rs` tells the window which apps the chats' commands run, `crates/core/src/guard/app.rs` refuses one started by hand, and the tools go the way of the simulator's (`app.use`, `app.asked`, `apps/claude.ts`).
 
-`node tools/electron.mjs check apps` tries it on a real Godot, off every screen. It takes the one in `D:\Apps\Dev\Godot` or the program `FERESA_GODOT` names, copied into its own scratch folder so that it leaves the owner's Godot settings alone. Without one, the check fails and says so.
+`node tools/electron.mjs check apps` tries it on a real Godot, off every screen. It takes the one in `D:\Apps\Dev\Godot` or the program `FERESA_GODOT` names, copied into its own scratch folder so that it leaves the owner's Godot settings alone. Without one, the check fails and says so. Its parts run side by side, or alone as `apps.claude`, `apps.scripts` (what scripts start, watched every millisecond or two for a glimpse on a screen) and `apps.hangs`. The last two export a game with Godot's `windows_release_x86_64.exe` from its export templates, or the one `FERESA_GODOT_TEMPLATE` names.
 
 ## SSH host tabs
 

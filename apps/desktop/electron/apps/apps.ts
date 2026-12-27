@@ -17,6 +17,7 @@ type Found = { window: number; pid: number; from: number; title: string; class: 
 
 interface Native {
   appWindows(pids: number[], owner: number): Promise<Found[]>;
+  appHideNew(pids: number[], classes: string[]): void;
   appKeepFront(isKept: boolean): void;
   appTake(window: number, owner: number): Promise<void>;
   appRelease(windows: number[]): void;
@@ -25,6 +26,7 @@ interface Native {
   appFront(window: number): void;
   appClose(window: number): void;
   appAnswers(window: number): Promise<boolean>;
+  appHangs(window: number): Promise<boolean>;
   appEnd(windows: number[], pids: number[], ms: number): Promise<void>;
   appEndNow(windows: number[], pids: number[]): void;
   appPicture(window: number): Promise<{ width: number; height: number; pixels: Buffer }>;
@@ -32,7 +34,7 @@ interface Native {
 }
 
 const native = nativeAs<Native>();
-/** While an app that has just started has no window yet, which would show on the owner's screen until it is found. */
+/** While an app that has just started has no window in its tab yet. */
 const LOOKS_SOON = 40;
 const SOON_FOR = 20_000;
 const LOOKS_EVERY = 400;
@@ -42,6 +44,7 @@ const KEEPS_SAID = 20_000;
 const DEEPEST = 3;
 const SKIPPED = new Set(["node_modules", "target", "build", "dist", "addons"]);
 const JPEG_QUALITY = 85;
+const CLASSES = Object.values(APPS).map(({ windowClass }) => windowClass);
 
 type AppRun = KeptApps["runs"][number];
 
@@ -59,6 +62,9 @@ export class Apps {
   private told = "";
   private readonly taken = new Set<number>();
   private readonly taking = new Set<number>();
+  private readonly asked = new Set<number>();
+  /** Those that do not answer, which leave the tab: they would neither move nor change with it. */
+  private readonly hanging = new Set<number>();
   /** Where a window was that did not stay in its place after it was put back. */
   private readonly settled = new Map<number, string>();
 
@@ -85,6 +91,7 @@ export class Apps {
     app_follow: ({ programs }: { programs: AppProgram[] }) => {
       const isNew = programs.some(({ pid }) => !this.programs.some((one) => one.pid === pid));
       this.programs = programs;
+      this.hideNew();
       if (isNew) this.lookSoon();
       else this.lookAgain();
       // An interface that has just begun knows of none.
@@ -114,6 +121,7 @@ export class Apps {
         if (this.windows.some((one) => one.window === window) && !(await native.appAnswers(window))) await native.appEnd([], [pid], 0);
       });
     },
+    app_stop: ({ id }: { id: string }) => native.appEnd([], [this.named(id).pid], 0),
     app_leave: ({ session }: { session: string }) => {
       for (const run of this.runs) {
         if (run.session !== session) continue;
@@ -165,8 +173,18 @@ export class Apps {
     const run: AppRun = { number: ++this.lastRun, session, app, child, said: "", tail: "" };
     this.runs.push(run);
     this.hear(run);
+    this.hideNew();
     this.lookSoon();
     return run.number;
+  }
+
+  /** An app shows its window long before it answers and can be taken in. */
+  private hideNew() {
+    native.appHideNew(this.started, CLASSES);
+  }
+
+  private get started(): number[] {
+    return [...this.runs.flatMap(({ child }) => child.pid ?? []), ...this.programs.map(({ pid }) => pid)];
   }
 
   private hear(run: AppRun) {
@@ -182,6 +200,7 @@ export class Apps {
       const at = this.runs.indexOf(run);
       if (at < 0) return;
       this.runs.splice(at, 1);
+      this.hideNew();
       life.end();
       const end: AppEnd = { session: run.session, run: run.number, code, said: run.tail };
       this.shell.emit("feresa://app/ended", end);
@@ -204,6 +223,7 @@ export class Apps {
   /** What a command runs outlives this window; an owned one would go with it. */
   private end() {
     native.appKeepFront(false);
+    native.appHideNew([], []);
     const others = this.windows.filter(({ run }) => run === undefined);
     if (others.length > 0) native.appRelease(others.map(({ window }) => window));
     const own = this.runs.map((run) => this.of(run));
@@ -229,14 +249,12 @@ export class Apps {
     try {
       const { owner } = this;
       if (owner === 0) return;
-      const started = this.runs.flatMap((run) => (run.child.pid === undefined ? [] : [{ pid: run.child.pid, run }]));
-      const pids = [...started.map(({ pid }) => pid), ...this.programs.map(({ pid }) => pid)];
-      const found = await native.appWindows(pids, owner);
+      const found = await native.appWindows(this.started, owner);
       if (this.shell.life.isOver) return;
       const next: KeptAppWindow[] = [];
       for (const one of found) {
         const { window, pid, from, title, class: kind, program } = one;
-        const run = started.find(({ pid }) => pid === from)?.run;
+        const run = this.runs.find(({ child }) => child.pid === from);
         const by = this.programs.find(({ pid }) => pid === from);
         const app = run?.app ?? by?.app;
         const session = run?.session ?? by?.session_id;
@@ -245,6 +263,7 @@ export class Apps {
           void this.take(window, owner, run === undefined);
           continue;
         }
+        void this.ask(window);
         this.putBack(one);
         const command = run === undefined && by !== undefined ? { thread: by.thread_id, what: by.what } : undefined;
         next.push({ window, pid, app, session, title, program, run: run?.number, command });
@@ -259,6 +278,7 @@ export class Apps {
         if (found.some((one) => one.window === window)) continue;
         this.taken.delete(window);
         this.settled.delete(window);
+        this.hanging.delete(window);
       }
       this.tell();
     } catch (error) {
@@ -287,6 +307,19 @@ export class Apps {
     }
   }
 
+  private async ask(window: number) {
+    if (this.asked.has(window)) return;
+    this.asked.add(window);
+    const hangs = await native.appHangs(window).catch(() => false);
+    this.asked.delete(window);
+    if (this.shell.life.isOver || !this.taken.has(window) || hangs === this.hanging.has(window)) return;
+    if (hangs) {
+      this.hanging.add(window);
+      native.appPark(window);
+    } else this.hanging.delete(window);
+    this.tell();
+  }
+
   /** A game can move, size or frame its window by itself, which would then stand somewhere on the owner's screen. */
   private putBack({ window, x, y, width, height, isParked, isFramed }: Found) {
     const area = this.isLaid && this.shown?.id === String(window) ? this.shown.area : undefined;
@@ -302,7 +335,7 @@ export class Apps {
   }
 
   private tell() {
-    const all = this.windows.map(({ window, app, session, title, program, command }): AppWindow => ({ id: String(window), app, session, title, program, command }));
+    const all = this.windows.map(({ window, app, session, title, program, command }): AppWindow => ({ id: String(window), app, session, title, program, command, hangs: this.hanging.has(window) }));
     const said = JSON.stringify(all);
     if (said === this.told) return;
     this.told = said;
@@ -320,7 +353,7 @@ export class Apps {
 
   private get isLaid(): boolean {
     const window = this.shell.window;
-    return this.shown !== undefined && window !== undefined && !window.isDestroyed() && window.isVisible() && !window.isMinimized();
+    return this.shown !== undefined && !this.hanging.has(Number(this.shown.id)) && window !== undefined && !window.isDestroyed() && window.isVisible() && !window.isMinimized();
   }
 
   private lay() {
