@@ -1,7 +1,7 @@
 // An update that replaces the window while a web page holds what cannot be handed over leaves the pages in the window from
 // before, which lies over the new one and shows nothing but the page. They come over once they hold nothing.
 
-import { appendFileSync, existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { join } from "node:path";
 import { coreFile, DESKTOP, freePort, processes, running, sleep, stamp, start, until } from "../../e2e-lib.mjs";
@@ -238,13 +238,11 @@ async function typesOn(web, says) {
     await box.fill("Before. ");
     await sleep(1_000);
     const staged = Date.now();
-    // Typing holds back the update, so it begins only once the older window waits for the new one.
-    const lines = () => readdirSync("\\\\.\\pipe\\").filter((name) => name.startsWith("feresa-pages-"));
-    const others = new Set(lines());
     stage("after", anotherProgram);
-    await until("the update to go in by itself", 90_000, async () => lines().some((name) => !others.has(name)), 20);
-    await box.focus({ timeout: 1_000 });
-    let [sent, taken] = ["Before. ", 0];
+    // Typing holds back the update, so it begins only once the new window has started, which makes this folder.
+    await until("the update to go in by itself", 90_000, async () => existsSync(join(layout.dataDir, "electron-2")), 20);
+    // The box has the keyboard since it was filled. On a busy PC it can be gone by now, and the keys then go to the new window.
+    let [sent, taken, before] = ["Before. ", 0, 0];
     const isTaken = () => page.evaluate(() => feresaInterface.pages !== undefined);
     const text = "every letter of this has to arrive, in its order; ";
     for (let i = 0; taken < 30; i++) {
@@ -252,6 +250,7 @@ async function typesOn(web, says) {
       await page.evaluate((key) => feresaShell.invoke("dev_press", { key }), text[i % text.length]);
       sent += text[i % text.length];
       if (taken > 0 || (await isTaken())) taken++;
+      else before++;
       await sleep(i % 25 === 24 ? 600 : 40);
     }
     layout.started.add(processOf(layout, "after"));
@@ -262,7 +261,7 @@ async function typesOn(web, says) {
     await until("all that was typed to be in the new window", 10_000, async () => (has = await now.inputValue()) === sent).catch(() => fail(`typed ${JSON.stringify(sent)}, and the new window has ${JSON.stringify(has)}`));
     await isSame("after an update during typing");
     await next.browser.close().catch(() => {});
-    says(`all ${sent.length} letters typed in the chat while the new window came are in it, in their order`);
+    says(`all ${sent.length} letters typed in the chat while the new window came are in it, in their order, ${before} of them from before it took over`);
   });
 }
 
@@ -295,13 +294,13 @@ async function dies(web, says) {
   });
 }
 
-export default async function beside(says) {
+const withSite = (check) => async (says) => {
   const web = await site();
   try {
-    const ended = await Promise.allSettled([lives, fails, typesOn, dies].map((check) => check(web, says)));
-    const failed = ended.flatMap(({ reason }) => (reason === undefined ? [] : [reason.stack]));
-    if (failed.length > 0) fail(failed.join("\n\n"));
+    await check(web, says);
   } finally {
     web.close();
   }
-}
+};
+
+export const parts = { lives: withSite(lives), fails: withSite(fails), typesOn: withSite(typesOn), dies: withSite(dies) };

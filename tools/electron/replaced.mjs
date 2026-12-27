@@ -76,6 +76,7 @@ export function pagesAt(port) {
   };
   const run = async (part, expression) => (await send(part, "Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true })).result.value;
   const click = async (part, field) => {
+    await until(`${field} in ${part}`, 15_000, () => run(part, `document.querySelector(${JSON.stringify(field)}) !== null`), 100);
     const { x, y } = await run(part, `(() => { const { x, y, width, height } = document.querySelector(${JSON.stringify(field)}).getBoundingClientRect(); return { x: x + width / 2, y: y + height / 2 }; })()`);
     for (const kind of ["mousePressed", "mouseReleased"]) await send(part, "Input.dispatchMouseEvent", { type: kind, x, y, button: "left", clickCount: 1 });
   };

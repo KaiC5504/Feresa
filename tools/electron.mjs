@@ -19,11 +19,14 @@ const round = (n) => Math.round(n * 10) / 10;
 
 async function check(names) {
   const all = readdirSync(join(repo, "tools", "electron", "checks")).map((file) => file.replace(".mjs", ""));
-  const wanted = names.length > 0 ? names : all;
+  let wanted = names.length > 0 ? names : all;
   if (wanted.length === 1) {
     const [name] = wanted;
-    const { default: run } = await import(`./electron/checks/${name}.mjs`);
-    return run((text) => console.log(`ok  ${name}: ${text}`)).catch((error) => fail(`${name}: ${error.stack}`));
+    const [file, part] = name.split(".");
+    const { default: whole, parts } = await import(`./electron/checks/${file}.mjs`);
+    const run = part === undefined ? whole : parts[part];
+    if (run) return run((text) => console.log(`ok  ${name}: ${text}`)).catch((error) => fail(`${name}: ${error.stack}`));
+    wanted = Object.keys(parts).map((one) => `${file}.${one}`);
   }
   // Side by side, each in a program of its own: one that waits for a command would hold up the others.
   const failed = [];
