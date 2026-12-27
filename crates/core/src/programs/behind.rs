@@ -48,7 +48,7 @@ const LOOK_EVERY: Duration = Duration::from_millis(250);
 const STARTS_FOR: Duration = Duration::from_secs(3);
 const STARTING_LOOK: Duration = Duration::from_millis(10);
 /// Windows switches to another window a moment after it is asked to.
-const SWITCHES_WITHIN: Duration = Duration::from_millis(20);
+const SWITCHES_WITHIN: Duration = Duration::from_millis(4);
 const ANSWERS_WITHIN: Duration = Duration::from_millis(50);
 const TIDY_EVERY: Duration = Duration::from_secs(30);
 /// How long Terminal's new window may take to be tied to the program in it.
