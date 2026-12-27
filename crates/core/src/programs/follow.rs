@@ -436,7 +436,7 @@ impl Follower {
     /// The command that a program of its comes from; `None` for what Claude Code runs for itself.
     pub fn command_of(&self, id: u32) -> Option<String> {
         // Windows' word on it may not have come yet.
-        self.started(id);
+        self.look();
         let state = self.state();
         let label = state.by_id(id)?.of.as_ref()?;
         Some(label.command.as_ref().unwrap_or(&label.name).clone())

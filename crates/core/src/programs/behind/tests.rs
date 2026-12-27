@@ -9,6 +9,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 use super::*;
+use crate::load::Family;
 
 const NOBODY: Look = Look {
     age: Duration::from_secs(2),
@@ -299,38 +300,55 @@ fn a_chats_command_windows_go_to_the_taskbar_with_either_terminal() {
     };
     let mut owners = Program::start();
     let owners_window = owners.take_front();
-    let mut shell = Shell::start();
-    let mut free = Shell::start();
-    let chat = Follower::of(shell.child.id(), "", &[], None).unwrap();
-    until_blocking("Windows to tell of windows", || shared().hears);
     // CI's own can be among them.
     let before = all_shown();
     let opened = || {
         let new = all_shown().into_iter().filter(|it| !before.contains(it));
         new.filter(|it| is_command_window(*it))
     };
+    // SAFETY: any number may be asked about.
+    let is_down = |window: &HWND| unsafe { IsIconic(*window) } != 0;
+    let mut free = Shell::start();
+    let frees = Family::of(free.child.id()).unwrap();
+    let mut shell = Shell::start();
+    let chat = Follower::of(shell.child.id(), "", &[], None).unwrap();
+    let end = |family: &Family| {
+        for it in family.ids().unwrap().into_iter().filter_map(Process::open) {
+            if it.key() != family.agent() {
+                let _ = it.terminate();
+            }
+        }
+        until_blocking("the command windows to close", || opened().next().is_none());
+    };
+    until_blocking("Windows to tell of windows", || shared().hears);
 
     for (terminal, class) in [(WITH_TERMINAL, TERMINAL), (WITH_CLASSIC, CLASSIC_CONSOLE)] {
         open_command_windows(terminal);
-        free.run("start \"\" ping -n 3 127.0.0.1");
-        until_blocking("a command window of nobody's chat in front", || {
-            opened().any(|it| is_front(it) && class_of(it) == class)
-        });
-        until_blocking("that window to close", || opened().next().is_none());
+        loop {
+            free.run("start \"\" ping -n 600 127.0.0.1");
+            let in_front = || opened().any(|it| is_front(it) && class_of(it) == class);
+            until_blocking("a command window that is no chat's", || {
+                in_front() || opened().any(|it| is_down(&it))
+            });
+            let done = in_front();
+            end(&frees);
+            // Otherwise it was taken for one of the chat that a test beside this one has.
+            if done {
+                break;
+            }
+        }
         owners.take_front();
         until_blocking("the owner's window in front", || is_front(owners_window));
 
         let starts = [
-            "start \"\" ping -n 60 127.0.0.1",
-            "start \"\" cmd /c ping -n 60 127.0.0.1",
-            "powershell -NoProfile -Command Start-Process ping -ArgumentList '-n 60 127.0.0.1'",
+            "start \"\" ping -n 600 127.0.0.1",
+            "start \"\" cmd /c ping -n 600 127.0.0.1",
+            "powershell -NoProfile -Command Start-Process ping -ArgumentList '-n 600 127.0.0.1'",
         ];
         for (count, line) in starts.iter().enumerate() {
             shell.run(line);
             until_blocking("one more command window in the taskbar", || {
-                // SAFETY: any number may be asked about.
-                let down = opened().filter(|it| unsafe { IsIconic(*it) } != 0);
-                down.count() == count + 1 && is_front(owners_window)
+                opened().filter(is_down).count() == count + 1 && is_front(owners_window)
             });
         }
         pause_blocking(
@@ -338,14 +356,35 @@ fn a_chats_command_windows_go_to_the_taskbar_with_either_terminal() {
             "without the guard the windows stay up, however long it takes",
         );
         assert!(is_front(owners_window));
-
-        let agent = shell.child.id();
-        for id in chat.family().ids().unwrap() {
-            if let Some(it) = Process::open(id).filter(|it| it.id != agent) {
-                let _ = it.terminate();
-            }
-        }
-        until_blocking("the chat's windows to close", || opened().next().is_none());
+        end(chat.family());
         owners.take_front();
+    }
+}
+
+#[test]
+fn the_front_goes_back_to_a_command_window_of_the_owners() {
+    let Some(_screen) = screen("the_front_goes_back_to_a_command_window_of_the_owners") else {
+        return;
+    };
+    open_command_windows(WITH_CLASSIC);
+    let mut chats = Program::start();
+    let _chat = Follower::of(chats.child.id(), "", &[], None).unwrap();
+    until_blocking("Windows to tell of windows", || shared().hears);
+    let mut owners = Shell::start();
+    let family = Family::of(owners.child.id()).unwrap();
+    let before = all_shown();
+    owners.run("start \"\" ping -n 600 127.0.0.1");
+    let mut own = ptr::null_mut();
+    until_blocking("the owner's command window in front", || {
+        let new = all_shown().into_iter().filter(|it| !before.contains(it));
+        own = { new }.find(|it| is_command_window(*it)).unwrap_or(own);
+        !own.is_null() && is_front(own)
+    });
+    let window = chats.take_front();
+    until_blocking("it to be in front again", || {
+        is_front(own) && is_above(own, window)
+    });
+    for it in family.ids().unwrap().into_iter().filter_map(Process::open) {
+        let _ = it.terminate();
     }
 }

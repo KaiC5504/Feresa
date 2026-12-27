@@ -9,6 +9,7 @@
 //! tied to Terminal's window only a moment after that one took the front.
 
 use std::cell::RefCell;
+use std::cmp::Reverse;
 use std::collections::HashMap;
 use std::ptr;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
@@ -32,8 +33,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 use super::follow::{CONSOLE, Follower};
 use super::words;
-use crate::load::Process;
-use crate::load::clock;
+use crate::load::{Process, Tree, clock};
 
 /// How long a new window is kept behind. After that a program may bring its window up, as one that
 /// the owner allowed to does.
@@ -48,13 +48,16 @@ const TIDY_EVERY: Duration = Duration::from_secs(30);
 const UNCLEAR_LOOK: Duration = Duration::from_millis(5);
 const UNCLEAR_FOR: Duration = Duration::from_secs(3);
 /// How long before Terminal's window the console in it can have started.
-const CONSOLE_BEFORE: Duration = Duration::from_secs(3);
+const CONSOLE_BEFORE: Duration = Duration::from_secs(5);
 const TERMINAL: &str = "CASCADIA_HOSTING_WINDOW_CLASS";
 const CLASSIC_CONSOLE: &str = "ConsoleWindowClass";
 /// Terminal's own console program, which the hidden window names when it was quicker than the
 /// program inside.
 const TERMINALS_CONSOLE: &str = "openconsole";
 const TERMINALS_OWN: &str = "windowsterminal";
+const HIDDEN: &str = "PseudoConsoleWindow";
+/// What starts the programs the owner opens.
+const DESKTOP: &str = "explorer";
 /// The taskbar, its previews and what Alt+Tab shows, of Windows 10 and 11.
 const SWITCHERS: [&str; 9] = [
     "Shell_TrayWnd",
@@ -163,8 +166,6 @@ impl Window {
 /// A new window of Terminal's that is not tied to a program yet.
 struct Unclear {
     since: Instant,
-    /// The owner pressed the mouse just before, which can be what opened it.
-    pressed: bool,
     /// The front was taken from it.
     sent_back: bool,
 }
@@ -217,6 +218,7 @@ impl Guard {
             let class = class_of(window);
             let inside = match class == TERMINAL {
                 true => inside_of(window),
+                false if class == HIDDEN => Inside::Others,
                 false if is_of_a_chat(process) => Inside::Chats(process),
                 false => Inside::Others,
             };
@@ -231,7 +233,6 @@ impl Guard {
                 Inside::Unclear => {
                     self.unclear.entry(window).or_insert_with(|| Unclear {
                         since: Instant::now(),
-                        pressed: was_pressed(),
                         sent_back: false,
                     });
                     return None;
@@ -288,8 +289,7 @@ impl Guard {
         }
         if let Some(it) = self.unclear.get_mut(&window) {
             // A chat's more likely than not. The owner gets it back should it be theirs.
-            if it.sent_back || !it.pressed && before == home && console_of_a_chat(clock()).is_some()
-            {
+            if it.sent_back || before == home && has_new_console() {
                 it.sent_back = true;
                 bring_to_front(home_or_desktop(home));
                 put_behind(window);
@@ -311,6 +311,8 @@ impl Guard {
         let front = unsafe { GetForegroundWindow() };
         if self.windows.get(&front).is_some_and(Window::kept)
             || self.unclear.get(&front).is_some_and(|it| it.sent_back)
+            // One that took the front before it showed.
+            || front != self.before && is_whole_and_shown(front)
         {
             self.came_to_front(front);
         }
@@ -330,11 +332,19 @@ impl Guard {
             if matches!(inside, Inside::Unclear) && !late {
                 continue;
             }
-            let was = self.unclear.remove(&window);
-            if !matches!(inside, Inside::Chats(_)) {
-                self.set_free(window);
-                if was.is_some_and(|it| it.sent_back) {
-                    bring_to_front(window);
+            let sent_back = self.unclear.remove(&window).is_some_and(|it| it.sent_back);
+            // SAFETY: takes nothing.
+            let front = unsafe { GetForegroundWindow() };
+            match inside {
+                Inside::Chats(_) => {}
+                Inside::Unclear if sent_back => continue,
+                Inside::Unclear => self.set_free(window),
+                Inside::Others => {
+                    self.set_free(window);
+                    // Unless the owner went elsewhere meanwhile.
+                    if sent_back && front == home_or_desktop(self.home) {
+                        bring_to_front(window);
+                    }
                 }
             }
             // SAFETY: takes nothing.
@@ -466,17 +476,15 @@ fn tell_whose(program: u32) {
 fn inside_of(window: HWND) -> Inside {
     let mut chats = None;
     for hidden in consoles_in(window) {
-        let program = process_of(hidden);
-        if is_of_a_chat(program) {
-            chats = Some(program);
+        // One that has just ended is not somebody else's for that.
+        let Some(process) = Process::open(process_of(hidden)) else {
             continue;
-        }
-        let console = Process::open(program).filter(|it| {
-            let from = it.parent().and_then(Process::open);
-            // One that Terminal started itself is for a tab the owner opened.
-            is_named(it, TERMINALS_CONSOLE) && !from.is_some_and(|it| is_named(&it, TERMINALS_OWN))
-        });
-        match console.and_then(|it| console_of_a_chat(it.started)) {
+        };
+        let program = match is_of_a_chat(process.id) {
+            true => Some(process.id),
+            false => handed_over_to(&process),
+        };
+        match program {
             Some(program) => chats = Some(program),
             None => return Inside::Others,
         }
@@ -484,9 +492,29 @@ fn inside_of(window: HWND) -> Inside {
     chats.map_or(Inside::Unclear, Inside::Chats)
 }
 
+/// The chats' program whose console went to this one of Terminal's. Nothing in Windows names it, so
+/// it is the last that got a console before this one started, unless the owner opened one since.
+fn handed_over_to(terminals: &Process) -> Option<u32> {
+    let from = terminals.parent().and_then(Process::open);
+    // One that Terminal started itself is for a tab the owner opened.
+    if !is_named(terminals, TERMINALS_CONSOLE)
+        || from.is_some_and(|it| is_named(&it, TERMINALS_OWN))
+    {
+        return None;
+    }
+    let by_owner = |program: u32| {
+        let from = Process::open(program).and_then(|it| Process::open(it.parent()?));
+        from.is_some_and(|it| is_named(&it, DESKTOP))
+    };
+    let all = Tree::read().ok()?;
+    let mut programs = consoles_before(terminals.started, all.ids());
+    let program = programs.find(|it| is_of_a_chat(*it) || by_owner(*it))?;
+    is_of_a_chat(program).then_some(program)
+}
+
 /// The hidden windows of the consoles in a window of Terminal's.
 fn consoles_in(window: HWND) -> Vec<HWND> {
-    let class: Vec<u16> = "PseudoConsoleWindow\0".encode_utf16().collect();
+    let class: Vec<u16> = HIDDEN.encode_utf16().chain([0]).collect();
     // SAFETY: the class ends with a null; one that is gone meanwhile ends the walk.
     let next = |after| unsafe {
         let found = FindWindowExW(ptr::null_mut(), after, class.as_ptr(), ptr::null());
@@ -498,16 +526,23 @@ fn consoles_in(window: HWND) -> Vec<HWND> {
         .collect()
 }
 
-/// The chats' program that got a console of its own last, if that was shortly before `at`.
-fn console_of_a_chat(at: u64) -> Option<u32> {
+/// Whether one of the chats' programs has just got a console.
+fn has_new_console() -> bool {
+    let chats = chats().into_iter();
+    let ids = chats.flat_map(|it| it.family().ids().unwrap_or_default());
+    consoles_before(clock(), ids).next().is_some()
+}
+
+/// The programs that got a console of their own shortly before `at`, the last one first. `among` are
+/// the processes to look through.
+fn consoles_before(at: u64, among: impl Iterator<Item = u32>) -> impl Iterator<Item = u32> {
     let from = at.saturating_sub(CONSOLE_BEFORE.as_nanos() as u64 / 100);
-    let ids = chats()
-        .into_iter()
-        .flat_map(|it| it.family().ids().unwrap_or_default());
-    ids.filter_map(Process::open)
+    let mut consoles: Vec<Process> = among
+        .filter_map(Process::open)
         .filter(|it| (from..=at).contains(&it.started) && is_named(it, CONSOLE))
-        .max_by_key(|it| it.started)?
-        .parent()
+        .collect();
+    consoles.sort_unstable_by_key(|it| Reverse(it.started));
+    consoles.into_iter().filter_map(|it| it.parent())
 }
 
 fn is_named(process: &Process, name: &str) -> bool {
