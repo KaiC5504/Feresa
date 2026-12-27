@@ -1,56 +1,10 @@
 // A page muted or made quieter from its tab, measured where Windows plays it, and what it is remembered through.
 
-import { createServer } from "node:http";
-import { freePort, ps, sleep, until } from "../../e2e-lib.mjs";
-import { fail, tree, withApp } from "../app.mjs";
-import { inPage, reachMain } from "../main-process.mjs";
+import { sleep, until } from "../../e2e-lib.mjs";
+import { fail, withApp } from "../app.mjs";
+import { reachMain } from "../main-process.mjs";
+import { LOUD, loudness, site } from "../sound.mjs";
 import { forget, installFor, withInterface, withProgram } from "../staging.mjs";
-
-/** At -60 dB nobody hears it, and Windows still measures it. */
-const LOUD = 0.001;
-const COM = `using System; using System.Collections.Generic; using System.Runtime.InteropServices;
-[ComImport, Guid("BCDE0395-E52F-467C-8E3D-C4579291692E")] class Devices {}
-[ComImport, InterfaceType(1), Guid("A95664D2-9614-4F35-A746-DE8DB63617E6")] interface IDevices { int a(); [PreserveSig] int Default(int flow, int role, out IDevice device); }
-[ComImport, InterfaceType(1), Guid("D666063F-1587-4E43-81F1-B948E807363F")] interface IDevice { [PreserveSig] int Activate(ref Guid of, int context, IntPtr with, [MarshalAs(UnmanagedType.IUnknown)] out object made); }
-[ComImport, InterfaceType(1), Guid("77AA99A0-1BD6-484F-8BC7-2C654C9A9B6F")] interface IManager { int a(); int b(); [PreserveSig] int All(out ISessions all); }
-[ComImport, InterfaceType(1), Guid("E2F5BB11-0570-40CA-ACDD-3AA01277DEE8")] interface ISessions { [PreserveSig] int Count(out int count); [PreserveSig] int At(int i, out ISession one); }
-[ComImport, InterfaceType(1), Guid("BFB7FF88-7239-4FC9-8FA2-07C950BE9C6D")] interface ISession { int a(); int b(); int c(); int d(); int e(); int f(); int g(); int h(); int i(); int j(); int k(); [PreserveSig] int Process(out int pid); }
-[ComImport, InterfaceType(1), Guid("C02216F6-8C67-4B5B-9D00-D008E73E0064")] interface IMeter { [PreserveSig] int Peak(out float peak); }
-public static class Meter { public static float Of(int[] pids) {
-  IDevice device; ((IDevices)(object)new Devices()).Default(0, 1, out device); if (device == null) return -1;
-  var id = new Guid("77AA99A0-1BD6-484F-8BC7-2C654C9A9B6F"); object manager; device.Activate(ref id, 23, IntPtr.Zero, out manager);
-  ISessions all; ((IManager)manager).All(out all); int count; all.Count(out count); float loudest = 0;
-  for (int i = 0; i < count; i++) { ISession one; all.At(i, out one); int pid; one.Process(out pid); if (Array.IndexOf(pids, pid) < 0) continue; float peak; ((IMeter)one).Peak(out peak); loudest = Math.Max(loudest, peak); }
-  return loudest; } }`;
-
-/** The loudest of what this window sends to the speakers, over half a second. */
-function loudness(app) {
-  const pids = tree(app.window.pid).map(({ pid }) => pid).join(",");
-  const told = ps(`Add-Type -TypeDefinition @'\n${COM}\n'@\n$most = 0.0; 1..12 | ForEach-Object { $most = [Math]::Max($most, [Meter]::Of(@(${pids}))); Start-Sleep -Milliseconds 40 }; $most.ToString([Globalization.CultureInfo]::InvariantCulture)`);
-  if (Number(told) < 0) fail("this computer has nothing to play sound on");
-  return Number(told);
-}
-
-/** The first page plays a file and the others Web Audio, each in a frame of another site, which no volume of the page itself would reach. */
-async function site() {
-  const port = await freePort();
-  const tone = `<!doctype html><script>const c = new AudioContext(), o = c.createOscillator(), g = c.createGain(); g.gain.value = ${LOUD}; o.connect(g).connect(c.destination); o.start()</script>`;
-  const length = 8000 * 10;
-  const file = Buffer.alloc(44 + length * 2);
-  file.write("RIFF"), file.writeUInt32LE(36 + length * 2, 4), file.write("WAVEfmt ", 8), file.writeUInt32LE(16, 16), file.writeUInt16LE(1, 20), file.writeUInt16LE(1, 22);
-  file.writeUInt32LE(8000, 24), file.writeUInt32LE(16000, 28), file.writeUInt16LE(2, 32), file.writeUInt16LE(16, 34), file.write("data", 36), file.writeUInt32LE(length * 2, 40);
-  for (let i = 0; i < length; i++) file.writeInt16LE(Math.round(LOUD * 32767 * Math.sin(i / 3)), 44 + i * 2);
-  let ticks = 0;
-  const server = createServer(({ url }, answer) => {
-    const name = url.slice(1);
-    if (name === "file.wav") return answer.writeHead(200, { "content-type": "audio/wav", "content-length": file.length }).end(file);
-    if (name === "tick") return ticks++, answer.end();
-    if (name === "file") return answer.writeHead(200, { "content-type": "text/html" }).end(`<!doctype html><audio autoplay loop src="/file.wav"></audio><script>setInterval(() => fetch("/tick"), 200)</script>`);
-    answer.writeHead(200, { "content-type": "text/html" }).end(name === "tone" ? tone : `<!doctype html><title>${name}</title><iframe allow=autoplay src="http://localhost:${port}/${name === "First" ? "file" : "tone"}"></iframe>`);
-  });
-  await new Promise((done) => server.listen(port, "127.0.0.1", done));
-  return { port, ticks: () => ticks, close: () => (server.closeAllConnections(), server.close()) };
-}
 
 export default async function check(says) {
   const web = await site();

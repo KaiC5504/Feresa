@@ -72,6 +72,7 @@ export function createShellBrowser(bridge: Bridge): BrowserShell {
     onState: (handler) => bridge.listen("feresa://browser/state", handler),
     onOpened: (handler) => bridge.listen("feresa://browser/opened", handler),
     onClosed: (handler) => bridge.listen("feresa://browser/closed", handler),
+    onSoundLost: (handler) => bridge.listen<null>("feresa://browser/sound-lost", () => handler()),
     onKey: (handler) => bridge.listen("feresa://browser/key", handler),
     onPressed: (handler) => bridge.listen<null>("feresa://browser/pressed", () => handler()),
     onAsk: (handler) => bridge.listen("feresa://browser/ask", handler),

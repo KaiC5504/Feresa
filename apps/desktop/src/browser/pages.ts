@@ -447,6 +447,14 @@ export function createPages(
         if (wasInFront) passKeyboard();
       }),
     );
+    onCleanup(
+      shell.onSoundLost(() => {
+        for (const id of made().keys()) {
+          const sound = soundOf(id);
+          if (!sound.muted && sound.volume < 100) void startSound(shell, id, sound);
+        }
+      }),
+    );
   }
 
   return {

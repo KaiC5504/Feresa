@@ -489,6 +489,32 @@ describe("the menu and its lists", () => {
     expect(app.getByRole("button", { name: /^Unmute / })).toBeTruthy();
   });
 
+  it("a_quieter_page_is_heard_again_when_the_sound_process_ended", async () => {
+    const browser = createFakeBrowser();
+    const app = await show({ browser, sound: { muted: false, volume: 30 } });
+    await settle();
+    const before = app.calls("sound").length;
+    browser.emit.soundLost();
+    await settle();
+    expect(app.calls("sound").slice(before)).toEqual([["sound", "a", { muted: false, volume: 30 }]]);
+    browser.sound = (_id, { muted }) => (muted ? Promise.resolve() : Promise.reject(new Error("no sound")));
+    browser.emit.soundLost();
+    await settle();
+    expect(app.getByRole("button", { name: /^Unmute / })).toBeTruthy();
+  });
+
+  it("a_page_with_its_own_or_no_sound_is_left_alone_when_the_sound_process_ended", async () => {
+    for (const sound of [undefined, { muted: true, volume: 30 }]) {
+      const app = await show({ sound });
+      await settle();
+      const before = app.calls("sound").length;
+      app.browser.emit.soundLost();
+      await settle();
+      expect(app.calls("sound").length).toBe(before);
+      cleanup();
+    }
+  });
+
   it("zoom_is_changed_in_the_menu_which_stays_open", async () => {
     const app = await show();
     app.click("Browser menu");

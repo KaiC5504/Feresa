@@ -75,6 +75,7 @@ describe("fake browser", () => {
       [browser.onState, () => emit.state(page), [page]],
       [browser.onOpened, () => emit.opened(opened), [opened]],
       [browser.onClosed, () => emit.closed("p1"), ["p1"]],
+      [browser.onSoundLost, () => emit.soundLost(), []],
       [browser.onKey, () => emit.key(key), [key]],
       [browser.onPressed, () => emit.pressed(), []],
       [browser.onAsk, () => emit.ask(ask), [ask]],
