@@ -64,6 +64,7 @@ fn a_window_is_let_go_of_after_a_while_or_once_the_owner_has_it() {
         is_console: false,
         since,
         free,
+        minimised: None,
     };
     let now = Instant::now();
     assert!(window(now, false).kept());

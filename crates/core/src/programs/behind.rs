@@ -27,8 +27,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     GetForegroundWindow, GetShellWindow, GetWindowThreadProcessId, HWND_BOTTOM, IsHungAppWindow,
     IsIconic, IsWindow, IsWindowVisible, MSG, MsgWaitForMultipleObjects, OBJID_WINDOW, PM_REMOVE,
     PeekMessageW, QS_ALLINPUT, SW_SHOWMINNOACTIVE, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE,
-    SWP_NOSIZE, SetForegroundWindow, SetWindowPos, ShowWindowAsync, WINEVENT_OUTOFCONTEXT,
-    WINEVENT_SKIPOWNPROCESS, WindowFromPoint,
+    SWP_NOSIZE, SetForegroundWindow, SetWindowPos, ShowWindowAsync, SwitchToThisWindow,
+    WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WindowFromPoint,
 };
 
 use super::follow::{CONSOLE, Follower};
@@ -43,9 +43,11 @@ const KEPT_FOR: Duration = Duration::from_secs(if cfg!(test) { 60 } else { 10 })
 const PICKED_AFTER: Duration = Duration::from_millis(300);
 /// Some programs take the front again without Windows telling of it.
 const LOOK_EVERY: Duration = Duration::from_millis(250);
+/// They do so mostly while they start.
+const STARTS_FOR: Duration = Duration::from_secs(3);
+const STARTING_LOOK: Duration = Duration::from_millis(10);
 const TIDY_EVERY: Duration = Duration::from_secs(30);
-/// Until Terminal's new window is tied to the program in it, how often to look and for how long.
-const UNCLEAR_LOOK: Duration = Duration::from_millis(5);
+/// How long Terminal's new window may take to be tied to the program in it.
 const UNCLEAR_FOR: Duration = Duration::from_secs(3);
 /// How long before Terminal's window the console in it can have started.
 const CONSOLE_BEFORE: Duration = Duration::from_secs(5);
@@ -146,6 +148,8 @@ struct Window {
     since: Instant,
     /// The owner has it, or it was there before.
     free: bool,
+    /// When it was last sent down to the taskbar.
+    minimised: Option<Instant>,
 }
 
 impl Window {
@@ -153,12 +157,16 @@ impl Window {
         !self.free && self.since.elapsed() < KEPT_FOR
     }
 
-    fn put_away(&self, window: HWND) {
+    fn put_away(&mut self, window: HWND) {
         // SAFETY: any number may be asked about.
-        if self.is_console && unsafe { IsWindowVisible(window) } != 0 {
-            minimise(window);
-        } else {
+        if !self.is_console || unsafe { IsWindowVisible(window) } == 0 {
             put_behind(window);
+            return;
+        }
+        // Its program may be too busy to have done so yet.
+        if self.minimised.is_none_or(|it| it.elapsed() >= LOOK_EVERY) {
+            self.minimised = Some(Instant::now());
+            minimise(window);
         }
     }
 }
@@ -196,6 +204,7 @@ impl Guard {
             is_console: false,
             since: Instant::now(),
             free: true,
+            minimised: None,
         };
         Guard {
             windows: all_shown()
@@ -249,6 +258,7 @@ impl Guard {
                     since: Instant::now(),
                     // All of Terminal's windows are of one process, the owner's too.
                     free: class != TERMINAL && process == process_of(self.home),
+                    minimised: None,
                 },
             );
         }
@@ -279,7 +289,7 @@ impl Guard {
                 let process = it.process;
                 self.before = home;
                 let given = bring_to_front(home_or_desktop(home));
-                if let Some(it) = self.windows.get(&window) {
+                if let Some(it) = self.windows.get_mut(&window) {
                     it.put_away(window);
                 }
                 tracing::info!(process, given, "a chat's program took the front");
@@ -315,6 +325,13 @@ impl Guard {
             || front != self.before && is_whole_and_shown(front)
         {
             self.came_to_front(front);
+        }
+        // One can come up again by itself while it starts.
+        for (window, it) in &mut self.windows {
+            // SAFETY: any number may be asked about.
+            if it.kept() && it.is_console && unsafe { IsIconic(*window) } == 0 {
+                it.put_away(*window);
+            }
         }
     }
 
@@ -364,6 +381,7 @@ impl Guard {
                 is_console: true,
                 since: Instant::now(),
                 free: true,
+                minimised: None,
             },
         );
     }
@@ -410,8 +428,9 @@ fn hear() {
     }
     let mut tidied = Instant::now();
     loop {
-        let wait = if !guard.unclear.is_empty() {
-            UNCLEAR_LOOK
+        let starts = |it: &Window| it.kept() && it.since.elapsed() < STARTS_FOR;
+        let wait = if !guard.unclear.is_empty() || guard.windows.values().any(starts) {
+            STARTING_LOOK
         } else if guard.windows.values().any(Window::kept) {
             LOOK_EVERY
         } else {
@@ -630,9 +649,18 @@ fn home_or_desktop(home: HWND) -> HWND {
     }
 }
 
-/// Windows lets only the program in front give the front away, so this thread joins that one's
-/// input for the moment.
 fn bring_to_front(window: HWND) -> bool {
+    // SAFETY: the window may be gone, which changes nothing.
+    let is_front = unsafe {
+        SwitchToThisWindow(window, 1);
+        GetForegroundWindow() == window
+    };
+    is_front || force_to_front(window)
+}
+
+/// Windows lets only the program in front give the front away, so this thread joins that one's
+/// input for the moment. That waits for the program, which a starting one makes long.
+fn force_to_front(window: HWND) -> bool {
     // SAFETY: the windows may be gone, which these answer with 0; what is joined is taken apart.
     unsafe {
         let own = GetCurrentThreadId();
