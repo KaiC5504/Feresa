@@ -388,9 +388,13 @@ export function App(props: {
     else if (heading !== undefined) file.goTo({ heading });
     state.openFile(session.id, path);
   }
+  let starting = false;
   /** Runs a file of the session in view as its tab shows it, so what is typed there is saved first. */
-  const runFile = (path: string) =>
-    notice.attempt(`Could not run ${path.split("/").pop()}.`, async () => {
+  async function runFile(path: string) {
+    // The button stays until the terminal is there, and a double click would run the file twice.
+    if (starting) return;
+    starting = true;
+    await notice.attempt(`Could not run ${path.split("/").pop()}.`, async () => {
       const session = state.selectedSession();
       if (session === undefined) return;
       if (openFiles.dirty(session.id, path)) {
@@ -400,6 +404,8 @@ export function App(props: {
       }
       await state.runFile(session.id, path);
     });
+    starting = false;
+  }
   createFileAsks(
     conn,
     state,

@@ -210,6 +210,19 @@ describe("running a file", () => {
     expect(runs(app)).toEqual([]);
   });
 
+  it("starts_a_program_once_for_a_double_click", async () => {
+    const app = await show();
+    const tree = await app.openTree();
+    fireEvent.click(await tree.findByRole("treeitem", { name: "target" }));
+    fireEvent.click(await tree.findByRole("treeitem", { name: "debug" }));
+    fireEvent.click(await tree.findByRole("treeitem", { name: "feresa.exe" }));
+    const run = await app.findByRole("button", { name: "Run" });
+    fireEvent.click(run, { detail: 1 });
+    fireEvent.click(run, { detail: 2 });
+    await waitFor(() => expect(tabsNamed(app, "feresa.exe")).toHaveLength(2));
+    expect(runs(app)).toEqual([{ session_id: SESSION, run: "target/debug/feresa.exe" }]);
+  });
+
   it("says_why_a_file_did_not_start", async () => {
     const app = await show();
     const { request } = app.conn;
