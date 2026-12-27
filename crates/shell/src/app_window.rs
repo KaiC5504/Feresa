@@ -1409,7 +1409,8 @@ mod tests {
             // SAFETY: a plain call; another program stays in front.
             unsafe { SetActiveWindow(window) };
         }
-        let deeds: [(&str, fn(HWND)); 7] = [
+        type Deed = (&'static str, fn(HWND));
+        let deeds: [Deed; 7] = [
             ("lowered", |it| to(it, HWND_BOTTOM)),
             ("raised", |it| to(it, HWND_TOP)),
             ("activated", activate),
