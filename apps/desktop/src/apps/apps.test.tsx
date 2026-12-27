@@ -44,6 +44,7 @@ async function show(tabs: object = {}, { knows = true, projects = [{ folder: "C:
     act: vi.fn(async (_: string, act: AppAct) => void acts.push(act)),
     said: vi.fn(async () => "score 3\n"),
     close: vi.fn(async () => {}),
+    stop: vi.fn(async () => {}),
     leave: vi.fn(async () => {}),
     onWindows: (handler: typeof tell) => ((tell = handler), () => {}),
     onEnded: (handler: typeof end) => ((end = handler), () => {}),
@@ -262,4 +263,32 @@ it("keys_are_named_as_people_write_them", () => {
   expect(keyOf("ctrl++")).toEqual({ key: 0xbb, ctrl: true });
   expect(() => keyOf("ctrl+wobble")).toThrow("Nothing was done");
   expect(() => keyOf("a+b")).toThrow("Nothing was done");
+});
+
+it("a_game_that_does_not_answer_leaves_the_tab_and_can_be_stopped_there", async () => {
+  const app = await show();
+  app.tell({ ...GAME, command });
+  await waitFor(() => expect(app.tab()).toBeDefined());
+  fireEvent.click(app.tab()!);
+  await waitFor(() => expect(app.shell.show).toHaveBeenLastCalledWith("11", expect.anything(), expect.anything()));
+  expect(app.queryByText("Rain does not answer")).toBeNull();
+
+  app.tell({ ...GAME, command, hangs: true });
+  await app.findByText("Rain does not answer");
+  expect(app.shell.show).toHaveBeenLastCalledWith(null);
+  fireEvent.click(app.getByRole("button", { name: "Stop it" }));
+  expect(app.shell.stop).toHaveBeenCalledWith("11");
+
+  app.tell({ ...GAME, command });
+  await waitFor(() => expect(app.shell.show).toHaveBeenLastCalledWith("11", expect.anything(), expect.anything()));
+  expect(app.queryByText("Rain does not answer")).toBeNull();
+});
+
+it("a_game_under_a_name_of_its_own_is_not_taken_for_godots_program", async () => {
+  const app = await show({}, { knows: false });
+  app.tell({ ...GAME, program: String.raw`C:\rain\Rain.exe`, command });
+  await waitFor(() => expect(app.tab()).toBeDefined());
+  expect(localStorage.getItem("feresa.apps")).toBeNull();
+  app.tell({ ...GAME, id: "13", command });
+  await waitFor(() => expect(localStorage.getItem("feresa.apps")).toContain("Godot_v4.7.exe"));
 });

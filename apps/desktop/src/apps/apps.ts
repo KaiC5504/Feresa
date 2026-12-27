@@ -67,8 +67,8 @@ export function createApps(shell: AppsShell, state: AppState) {
       setWindows(now);
       for (const { id, app, session, program, command } of now) {
         if (before.has(id)) continue;
-        // A command's can be a copy that is soon gone.
-        if (command === undefined || programs()[app] === undefined) remember(app, program);
+        // A command's can be a copy that is soon gone, or a game under a name of its own.
+        if (command === undefined || (programs()[app] === undefined && APPS[app].isProgram(program))) remember(app, program);
         setIn(setChosen, session, id);
         setIn(setStarting, session, undefined);
         setIn(setEnds, session, undefined);

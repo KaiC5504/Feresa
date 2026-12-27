@@ -1,16 +1,23 @@
 // A real Godot in a session's tab, off the screen: Claude opens it, clicks and types in it, the owner looks at it, one
 // started by hand is refused and a script's is taken in. Godot is `FERESA_GODOT`, or the one in the owner's tools.
 
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { ps, running, sleep, until } from "../../e2e-lib.mjs";
 import { fail, target, withApp } from "../app.mjs";
 import { reachMain } from "../main-process.mjs";
+import { forget, installFor, withProgram } from "../staging.mjs";
 
 const TOOLS = "D:/Apps/Dev/Godot";
 const inTools = existsSync(TOOLS) ? readdirSync(TOOLS).find((name) => /^godot.*win64\.exe$/i.test(name)) : undefined;
 const godot = process.env.FERESA_GODOT ?? (inTools && join(TOOLS, inTools));
+
+/** What Godot's exporter makes a game of. */
+const TEMPLATES = join(process.env.APPDATA ?? "", "Godot", "export_templates");
+const inTemplates = existsSync(TEMPLATES) ? readdirSync(TEMPLATES).map((version) => join(TEMPLATES, version, "windows_release_x86_64.exe")).find(existsSync) : undefined;
+const template = process.env.FERESA_GODOT_TEMPLATE ?? inTemplates;
 
 const PROJECT = `config_version=5
 [application]
@@ -34,11 +41,21 @@ color = Color(0.04, 0.78, 0.12, 1)
 const SCRIPT = `extends Control
 var said := FileAccess.open("res://said.txt", FileAccess.WRITE)
 func note(what: String) -> void:
+	print(what)
+	# An exported game cannot write there.
+	if said == null:
+		return
 	said.store_line(what)
 	said.flush()
-	print(what)
 func _ready() -> void:
 	note("ready")
+	if OS.get_cmdline_user_args().has("fills"):
+		DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_FULLSCREEN)
+		note("fullscreen")
+func _process(_delta: float) -> void:
+	var hang := OS.get_environment("KITES_HANG")
+	while hang != "" and FileAccess.file_exists(hang):
+		OS.delay_msec(50)
 func _input(event: InputEvent) -> void:
 	if event is InputEventMouseButton and event.pressed:
 		note("click %d,%d" % [event.position.x, event.position.y])
@@ -49,11 +66,16 @@ func _input(event: InputEvent) -> void:
 			note("fullscreen")
 `;
 
-/** Every window of Godot's class with its program's id, place, owner, the corner of what that draws, and whether it is in view. */
-export const windows = () =>
-  JSON.parse(
-    ps(`Add-Type -TypeDefinition @'
-using System; using System.Collections.Generic; using System.Runtime.InteropServices; using System.Text;
+const PRESET = `[preset.0]
+name="Windows"
+platform="Windows Desktop"
+runnable=true
+export_filter="all_resources"
+[preset.0.options]
+`;
+
+const SEEN = `Add-Type -TypeDefinition @'
+using System; using System.Collections.Generic; using System.Diagnostics; using System.Runtime.InteropServices; using System.Text; using System.Threading;
 public static class Seen {
   delegate bool Each(IntPtr h, IntPtr l);
   struct Box { public int L, T, R, B; }
@@ -65,42 +87,100 @@ public static class Seen {
   [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out Box b);
   [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
   [DllImport("user32.dll")] static extern int GetClassNameW(IntPtr h, [MarshalAs(UnmanagedType.LPWStr)] StringBuilder s, int most);
+  [DllImport("user32.dll")] static extern IntPtr GhostWindowFromHungWindow(IntPtr h);
+  [DllImport("user32.dll")] static extern bool IsHungAppWindow(IntPtr h);
   [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
   [DllImport("user32.dll")] static extern bool SetProcessDpiAwarenessContext(IntPtr c);
-  public static string Look() {
+  [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr h, int a, out int v, int size);
+  // Windows draws nothing of a cloaked one.
+  static bool IsDrawn(IntPtr h) { int cloaked; DwmGetWindowAttribute(h, 14, out cloaked, 4); return IsWindowVisible(h) && cloaked == 0; }
+  [DllImport("winmm.dll")] static extern uint timeBeginPeriod(uint ms);
+  static string Class(IntPtr h) { var name = new StringBuilder(64); GetClassNameW(h, name, 64); return name.ToString(); }
+  static Dictionary<uint, bool> known = new Dictionary<uint, bool>();
+  static bool IsOurs(uint pid, string root) {
+    bool ours; if (known.TryGetValue(pid, out ours)) return ours;
+    try { ours = Process.GetProcessById((int)pid).MainModule.FileName.StartsWith(root, StringComparison.OrdinalIgnoreCase); } catch { return false; }
+    return known[pid] = ours;
+  }
+  public static string Look(string root) {
     SetProcessDpiAwarenessContext(new IntPtr(-4)); var all = new List<string>();
     EnumWindows((h, l) => {
-      var name = new StringBuilder(64); GetClassNameW(h, name, 64); if (name.ToString() != "Engine") return true;
-      uint pid; GetWindowThreadProcessId(h, out pid); Box b; GetWindowRect(h, out b);
+      if (Class(h) != "Engine") return true;
+      uint pid; GetWindowThreadProcessId(h, out pid); if (!IsOurs(pid, root)) return true; Box b; GetWindowRect(h, out b);
       Spot s = new Spot(); IntPtr owner = GetWindow(h, 4); ClientToScreen(owner, ref s);
-      all.Add("{\\"pid\\":" + pid + ",\\"owner\\":" + owner + ",\\"corner\\":[" + s.X + "," + s.Y + "]" + ",\\"visible\\":" + (IsWindowVisible(h) ? "true" : "false") + ",\\"front\\":" + (GetForegroundWindow() == h ? "true" : "false") + ",\\"at\\":[" + b.L + "," + b.T + "," + (b.R - b.L) + "," + (b.B - b.T) + "]}");
+      all.Add("{\\"pid\\":" + pid + ",\\"owner\\":" + owner + ",\\"corner\\":[" + s.X + "," + s.Y + "]" + ",\\"visible\\":" + (IsWindowVisible(h) ? "true" : "false") + ",\\"drawn\\":" + (IsDrawn(h) ? "true" : "false") + ",\\"front\\":" + (GetForegroundWindow() == h ? "true" : "false") + ",\\"at\\":[" + b.L + "," + b.T + "," + (b.R - b.L) + "," + (b.B - b.T) + "]}");
       return true; }, IntPtr.Zero);
     return "[" + String.Join(",", all) + "]";
   }
-}
-'@
-[Seen]::Look()`),
-  );
-
-const PARKED = -20_000;
-
-export default async function check(says) {
-  if (godot === undefined) fail("there is no Godot to try: give its exe as FERESA_GODOT");
-  const before = new Set(windows().map(({ pid }) => pid));
-  try {
-    await withApp((app) => all(app, before, says));
-  } finally {
-    // A check that failed half-way leaves its own behind.
-    for (const { pid } of windows()) if (!before.has(pid)) spawnSync("taskkill", ["/PID", String(pid), "/F"]);
+  public static string Ghosts(string root) {
+    SetProcessDpiAwarenessContext(new IntPtr(-4)); var all = new List<string>();
+    EnumWindows((h, l) => {
+      uint pid; GetWindowThreadProcessId(h, out pid); if (Class(h) != "Engine" || !IsOurs(pid, root)) return true;
+      IntPtr ghost = GhostWindowFromHungWindow(h); Box b = new Box();
+      if (ghost != IntPtr.Zero) GetWindowRect(ghost, out b);
+      all.Add("{\\"hung\\":" + (IsHungAppWindow(h) ? "true" : "false") + ",\\"ghost\\":" + (ghost != IntPtr.Zero ? b.L.ToString() : "null") + "}");
+      return true; }, IntPtr.Zero);
+    return "[" + String.Join(",", all) + "]";
+  }
+  public static string Watch(string root) {
+    SetProcessDpiAwarenessContext(new IntPtr(-4)); timeBeginPeriod(1);
+    var stop = new Thread(() => Console.In.ReadLine()); stop.Start(); Console.WriteLine("watching");
+    var clock = Stopwatch.StartNew(); double last = 0, longest = 0, shown = 0, held = 0, front = 0; int looks = 0; bool any = false; var at = new StringBuilder();
+    while (stop.IsAlive) {
+      bool seen = false, inFront = false; double now = clock.Elapsed.TotalMilliseconds;
+      EnumWindows((h, l) => {
+        if (Class(h) != "Engine") return true;
+        uint pid; GetWindowThreadProcessId(h, out pid); if (!IsOurs(pid, root)) return true;
+        any = true; inFront |= GetForegroundWindow() == h; Box b; GetWindowRect(h, out b);
+        if (IsDrawn(h) && b.L != -20000) { seen = true; if (at.Length < 400) at.Append(Math.Round(now) + " ms " + b.L + "," + b.T + "; "); }
+        return true; }, IntPtr.Zero);
+      shown = seen ? shown + now - last : 0; longest = Math.Max(longest, shown); held = inFront ? held + now - last : 0; front = Math.Max(front, held); last = now; looks++;
+      Thread.Sleep(1);
+    }
+    return "{\\"any\\":" + (any ? "true" : "false") + ",\\"front\\":" + Math.Ceiling(front) + ",\\"shown\\":" + Math.Ceiling(longest) + ",\\"looks\\":" + looks + ",\\"at\\":\\"" + at + "\\"}";
   }
 }
+'@
+`;
 
-async function all(app, before, says) {
-  const mine = () => windows().filter(({ pid, visible }) => visible && !before.has(pid));
-  const isParked = () => {
-    const all = mine();
-    return all.length > 0 && all.every(({ at }) => at[0] === PARKED);
+/** Every window of Godot's class from a program under `root`, with its place, its owner, the corner of what that draws, and whether it is in view. */
+const windows = (root) => JSON.parse(ps(`${SEEN}[Seen]::Look('${root}\\')`));
+
+/** Whether Windows counts each window as hanging, and where the picture stands that it may show in its place. */
+export const ghosts = (root) => JSON.parse(ps(`${SEEN}[Seen]::Ghosts('${root}\\')`));
+
+/** Looks every millisecond or two until its answer is asked for: for how long at most one of these windows was on a screen, and how long in front. */
+async function watch(root) {
+  const watching = spawn("pwsh", ["-NoProfile", "-Command", `${SEEN}[Seen]::Watch('${root}\\')`], { stdio: ["pipe", "pipe", "inherit"], windowsHide: true });
+  let said = "";
+  watching.stdout.on("data", (chunk) => (said += chunk));
+  await until("the watch to begin", 20_000, () => said.includes("watching"), 50);
+  return async () => {
+    watching.stdin.end("\n");
+    await once(watching, "close");
+    return JSON.parse(said.slice(said.indexOf("{")));
   };
+}
+
+const PARKED = -20_000;
+/** Windows lets a program take the front once nobody has touched the PC for a while, and Feresa gives it back. In milliseconds. */
+const GIVEN_BACK = 100;
+
+const inApp = (work, install) => async (says) => {
+  if (godot === undefined) fail("there is no Godot to try: give its exe as FERESA_GODOT");
+  await withApp(async (app) => {
+    try {
+      await work(app, { stage: install?.(app).stage, ...(await prepare(app)) }, says);
+    } finally {
+      // A check that failed half-way leaves its own behind.
+      for (const { pid } of windows(app.root)) spawnSync("taskkill", ["/PID", String(pid), "/F"]);
+    }
+  });
+};
+
+export const parts = { claude: inApp(claudes), scripts: inApp(scripts), hangs: inApp(hangs), lives: inApp(lives, installFor) };
+
+async function prepare(app) {
   // Beside a file of this name Godot keeps its settings there, and not with the owner's.
   const tools = join(app.root, "godot");
   mkdirSync(tools);
@@ -108,23 +188,175 @@ async function all(app, before, says) {
   copyFileSync(godot, program);
   writeFileSync(join(tools, "._sc_"), "");
   for (const [name, text] of [["project.godot", PROJECT], ["main.tscn", SCENE], ["main.gd", SCRIPT]]) writeFileSync(join(app.project, name), text);
-  const said = () => (existsSync(join(app.project, "said.txt")) ? readFileSync(join(app.project, "said.txt"), "utf8") : "");
-
   const main = await reachMain(app, 45_000);
-  const inWindow = (work) => main(`(electron) => { const window = electron.BrowserWindow.getAllWindows()[0]; ${work}; }`);
   await app.start();
   await app.addProject();
   await app.newSession();
-  const tab = app.page.getByRole("tab", { name: /Kites|Godot/ });
+  const mine = () => windows(app.root).filter(({ visible }) => visible);
+  const isParked = () => {
+    const all = mine();
+    return all.length > 0 && all.every(({ at }) => at[0] === PARKED);
+  };
+  return { main, program, mine, isParked, tab: app.page.getByRole("tab", { name: /Kites|Godot/ }) };
+}
+
+/** A script that starts what `line` says, with the game's own files kept out of the owner's. */
+function script(app, name, line) {
+  writeFileSync(join(app.project, name), `@set APPDATA=${app.root}\r\n@set KITES_HANG=${join(app.root, "hang")}\r\n@${line}\r\n`);
+  return `start .\\${name}`;
+}
+
+/** The game as Godot's exporter leaves it: its own exe with the project in a file beside it. */
+function exported(app, program) {
+  if (template === undefined) fail("there is no export template to try: give Godot's windows_release_x86_64.exe as FERESA_GODOT_TEMPLATE");
+  writeFileSync(join(app.project, "export_presets.cfg"), PRESET);
+  const folder = join(app.root, "game");
+  mkdirSync(folder);
+  const pack = join(folder, "Kites.pck");
+  const { stdout, stderr } = spawnSync(program, ["--headless", "--path", app.project, "--export-pack", "Windows", pack], { encoding: "utf8", windowsHide: true });
+  if (!existsSync(pack)) fail(`Godot did not export the game:\n${stdout}${stderr}`);
+  copyFileSync(template, join(folder, "Kites.exe"));
+  return join(folder, "Kites.exe");
+}
+
+async function scripts(app, { program, mine, tab }, says) {
+  const game = exported(app, program);
+  const starts = [
+    ["a windowed game", `"${program}" --path "%~dp0." --windowed`],
+    ["a fullscreen game", `"${program}" --path "%~dp0." --fullscreen`],
+    ["a maximised game", `"${program}" --path "%~dp0." --maximized`],
+    ["an exported game", `"${game}" --windowed`],
+  ];
+  for (const [at, [what, line]] of starts.entries()) {
+    const seen = await watch(app.root);
+    await app.say(script(app, `play${at}.cmd`, line));
+    await tab.waitFor({ timeout: 40_000 });
+    const taken = await until("the script's window to be taken in", 20_000, () => mine().find(({ owner, at }) => owner !== 0 && at[0] === PARKED));
+    if ((await tab.getAttribute("aria-selected")) === "true") fail("its tab came before the chat");
+    // Some games change their window once more after that.
+    await sleep(1_500);
+    const { any, front, shown, looks, at: place } = await seen();
+    if (!any || looks < 200) fail(`${what} was not watched: ${looks} looks`);
+    if (shown > 0) fail(`${what} was on the screen at ${place} for ${shown} ms`);
+    if (front > GIVEN_BACK) fail(`${what} had the front for ${front} ms`);
+    says(`${what} that a script starts goes into a tab behind the chat, on the screen for ${shown} ms and in front for ${front} in ${looks} looks`);
+
+    if (at === 0) {
+      const sees = await watch(app.root);
+      await tab.click();
+      await until("it to be in the tab", 10_000, () => mine().some(({ at }) => at[0] !== PARKED));
+      if ((await sees()).shown === 0) fail("the watch does not see a window that is in its tab");
+      says("the same watch sees it once it is in front in its tab");
+      await app.page.getByRole("tab").first().click();
+    }
+    spawnSync("taskkill", ["/PID", String(taken.pid), "/F"]);
+    // One the owner looked at stays, and is closed by hand.
+    if (at === 0) await tab.locator("..").getByRole("button", { name: /close/i }).click();
+    await tab.waitFor({ state: "detached", timeout: 40_000 });
+  }
+  says("its tab, never looked at, goes when it has ended");
+}
+
+async function hangs(app, { program, mine, isParked, tab }, says) {
+  const hang = join(app.root, "hang");
+  const notice = app.page.getByText("Kites does not answer");
+  const chat = app.page.getByRole("tab").first();
+  const isLaid = () => mine().some(({ at }) => at[0] !== PARKED);
+  await app.say(script(app, "play.cmd", `"${exported(app, program)}" --windowed`));
+  await tab.waitFor({ timeout: 40_000 });
+  await tab.click();
+  await until("it to be in the tab", 20_000, isLaid);
+
+  writeFileSync(hang, "");
+  await sleep(500);
+  await chat.click();
+  await until("a hanging game to leave with its tab", 2_000, isParked, 100);
+  if (await notice.isVisible()) fail("it was given up at once");
+  says("a game that hangs goes out of sight with its tab");
+  rmSync(hang);
+  await tab.click();
+  await until("it to be back", 10_000, isLaid);
+
+  writeFileSync(hang, "");
+  await notice.waitFor({ timeout: 10_000 });
+  await until("it to leave the tab", 2_000, isParked, 100);
+  await app.page.screenshot({ path: join(target, "apps-hangs.png") });
+  await until("Windows to count it as hanging", 15_000, () => ghosts(app.root)[0]?.hung);
+  await sleep(1_500);
+  const [{ ghost }] = ghosts(app.root);
+  if (ghost !== null && ghost !== PARKED) fail(`Windows shows a picture of it at ${ghost}`);
+  says("it leaves the tab, which says so, and Windows shows no picture in its place");
+  rmSync(hang);
+  await notice.waitFor({ state: "detached", timeout: 10_000 });
+  await until("it to be back by itself", 10_000, isLaid);
+  says("it comes back by itself once it answers");
+
+  writeFileSync(hang, "");
+  await notice.waitFor({ timeout: 10_000 });
+  const [{ pid }] = mine();
+  if (!running(pid)) fail("there is no game to stop");
+  await app.page.getByRole("button", { name: "Stop it" }).click();
+  await until("it to be stopped", 10_000, () => !running(pid));
+  await notice.waitFor({ state: "detached", timeout: 10_000 });
+  says("Stop it ends its program");
+}
+
+/** A game that was never looked at, through an update inside the window and after Feresa's end. */
+async function lives(app, { stage, main, program, mine, tab }, says) {
+  const start = async (name) => {
+    await app.say(script(app, name, `"${program}" --path "%~dp0." --windowed`));
+    await tab.waitFor({ timeout: 40_000 });
+    const [one] = await until("the script's window to be taken in", 20_000, () => (mine().some(({ owner, at }) => owner !== 0 && at[0] === PARKED) ? mine() : undefined));
+    if (one.drawn) fail("a game that nobody looked at is drawn");
+    return one;
+  };
+  const first = await start("first.cmd");
+  const seen = await watch(app.root);
+  stage(withProgram("after"));
+  try {
+    await until("the update", 60_000, () => main(() => globalThis.programIs === "after"), 50);
+    await until("the update's end", 20_000, () => app.page.evaluate(() => globalThis.feresaInterface.swaps === undefined), 50);
+    await sleep(1_500);
+    const { shown, at } = await seen();
+    if (shown > 0) fail(`the update showed the game at ${at} for ${shown} ms`);
+    await tab.click();
+    await until("the game to be drawn in its tab", 10_000, () => mine().some(({ pid, drawn, at }) => pid === first.pid && drawn && at[0] !== PARKED));
+    says("a game nobody looked at stays unseen through an update inside the window, and is there once its tab is in front");
+    spawnSync("taskkill", ["/PID", String(first.pid), "/F"]);
+    await tab.locator("..").getByRole("button", { name: /close/i }).click();
+    await tab.waitFor({ state: "detached", timeout: 20_000 });
+
+    const second = await start("second.cmd");
+    await main((electron) => electron.app.quit()).catch(() => {});
+    // A Feresa in whose chat this check runs takes it in next.
+    const left = await until("Feresa to let go of it", 15_000, () => mine().find(({ pid, owner }) => pid === second.pid && owner !== second.owner));
+    await sleep(1_500);
+    if (!left.drawn || !running(second.pid)) fail("what a script runs did not outlive Feresa");
+    says("one that a script runs goes on after Feresa's end, and Windows draws it again");
+  } finally {
+    forget(["after"]);
+  }
+}
+
+async function claudes(app, { main, program, mine, isParked, tab }, says) {
+  const said = () => (existsSync(join(app.project, "said.txt")) ? readFileSync(join(app.project, "said.txt"), "utf8") : "");
+
+  const inWindow = (work) => main(`(electron) => { const window = electron.BrowserWindow.getAllWindows()[0]; ${work}; }`);
 
   const open = `use app_open ${JSON.stringify({ app: "godot", program })}`;
 
-  await app.say(open);
+  const seen = await watch(app.root);
+  await app.say(`use app_open ${JSON.stringify({ app: "godot", program, args: ["--", "fills"] })}`);
   await tab.waitFor({ timeout: 40_000 });
   await until("the game", 40_000, () => said().includes("ready"));
   await tab.waitFor({ state: "detached", timeout: 20_000 });
   await until("the game to end", 15_000, () => mine().length === 0);
   says("what Claude opens closes with its turn when the owner did not look at it");
+  const { front, shown, looks, at: place } = await seen();
+  if (!said().includes("fullscreen") || looks < 200) fail(`the game that goes fullscreen as it starts was not watched: ${looks} looks, and it said ${said()}`);
+  if (shown > 0) fail(`a game that goes fullscreen as it starts was on the screen at ${place} for ${shown} ms`);
+  if (front > GIVEN_BACK) fail(`a game that goes fullscreen as it starts had the front for ${front} ms`);
+  says(`one that goes fullscreen as it starts was on the screen for ${shown} ms and in front for ${front} in ${looks} looks`);
 
   rmSync(join(app.project, "said.txt"));
   const acts = [{ action: "click", at: "100,50" }, { action: "press", text: "Ctrl+S" }, { action: "type", text: "h米" }, { action: "press", text: "F9" }];
@@ -138,6 +370,19 @@ async function all(app, before, says) {
   await until("what Claude did in it", 40_000, () => /click \d+,\d+/.test(said()) && said().includes("key Ctrl+S") && / h\n/.test(said()) && said().includes("米")).catch((error) => fail(`${error.message}; the game heard:\n${said()}`));
   says("it clicks, presses Ctrl+S and types there, also what is on no keyboard");
 
+  const middle = await until("the game's picture beside the chat", 10_000, () =>
+    app.page.locator(".claude-preview-shot img").evaluate(async (img) => {
+      await img.decode();
+      const canvas = document.createElement("canvas");
+      [canvas.width, canvas.height] = [img.naturalWidth, img.naturalHeight];
+      const drawn = canvas.getContext("2d");
+      drawn.drawImage(img, 0, 0);
+      return [...drawn.getImageData(canvas.width / 2, canvas.height / 2, 1, 1).data];
+    }),
+  );
+  if (Math.abs(middle[0] - 10) > 12 || Math.abs(middle[1] - 199) > 12 || Math.abs(middle[2] - 31) > 12) fail(`its picture is ${middle} in the middle and not green`);
+  says("its picture shows the game while no screen does");
+
   await until("the game to go fullscreen", 20_000, () => said().includes("fullscreen"));
   // It did so at once, and is not to be seen for longer than a look takes.
   await sleep(1_500);
@@ -146,7 +391,7 @@ async function all(app, before, says) {
 
   await inWindow("window.minimize()");
   await sleep(1_500);
-  if (!isParked()) fail(`while Feresa is minimised it is ${JSON.stringify(windows().filter(({ pid }) => !before.has(pid)))}`);
+  if (!isParked()) fail(`while Feresa is minimised it is ${JSON.stringify(windows(app.root))}`);
   await inWindow("window.restore(); window.showInactive()");
   if (!(await tab.isVisible())) fail("its tab went while Feresa was minimised");
   says("it goes on while Feresa is minimised");
@@ -199,18 +444,6 @@ async function all(app, before, says) {
   says("an editor with work that is not saved stays until its question is answered");
   spawnSync("taskkill", ["/PID", String(mine()[0].pid), "/F"]);
   await editor.waitFor({ state: "detached", timeout: 10_000 });
-
-  writeFileSync(join(app.project, "play.cmd"), `@"${program}" --path "%~dp0." --windowed --position -20000,-20000\r\n`);
-  await app.say("start .\\play.cmd");
-  await tab.waitFor({ timeout: 40_000 });
-  const taken = await until("the script's window to be taken in", 20_000, () => mine().find(({ owner, at }) => owner !== 0 && at[0] === PARKED));
-  if (taken.front) fail("the script's window took the front");
-  if ((await tab.getAttribute("aria-selected")) === "true") fail("its tab came before the chat");
-  says("one that a script starts goes into a tab behind the chat");
-
-  spawnSync("taskkill", ["/PID", String(taken.pid), "/F"]);
-  await tab.waitFor({ state: "detached", timeout: 40_000 });
-  says("its tab, never looked at, goes when it has ended");
 
   await app.newTab("Apps");
   await app.page.getByRole("menuitem", { name: "Godot", exact: true }).click();

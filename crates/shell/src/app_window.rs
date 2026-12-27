@@ -1,8 +1,11 @@
 //! Another app's own window, laid over a tab of Feresa's window. It stays the app's: Feresa only owns it, places it and
 //! cuts it, and passes on what a chat's Claude does in it.
 
+use std::cell::Cell;
 use std::collections::HashSet;
 use std::io;
+use std::sync::mpsc::channel;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
@@ -10,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use windows_sys::Win32::Foundation::{
     CloseHandle, HWND, INVALID_HANDLE_VALUE, LPARAM, POINT, RECT, WAIT_OBJECT_0, WPARAM,
 };
+use windows_sys::Win32::Graphics::Dwm::{DWMWA_CLOAK, DwmSetWindowAttribute};
 use windows_sys::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, ClientToScreen, CombineRgn, CreateCompatibleBitmap,
     CreateCompatibleDC, CreateRoundRectRgn, DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC,
@@ -24,19 +28,24 @@ use windows_sys::Win32::System::Threading::{
     PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
     QueryFullProcessImageNameW, TerminateProcess, WaitForSingleObject,
 };
+use windows_sys::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     MAPVK_VK_TO_VSC, MapVirtualKeyW, SetKeyboardState, VK_CONTROL, VK_LCONTROL, VK_LMENU,
     VK_LSHIFT, VK_MENU, VK_SHIFT,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GW_OWNER, GWL_STYLE, GWLP_HWNDPARENT, GetClassNameW, GetClientRect, GetWindow,
-    GetWindowLongPtrW, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow,
-    IsWindowVisible, IsZoomed, LSFW_LOCK, LSFW_UNLOCK, LockSetForegroundWindow, PostMessageW,
-    SMTO_ABORTIFHUNG, SW_SHOWNOACTIVATE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOOWNERZORDER,
-    SWP_NOZORDER, SendMessageTimeoutW, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos,
-    ShowWindowAsync, WM_CHAR, WM_CLOSE, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NULL, WM_RBUTTONDOWN, WM_RBUTTONUP, WS_BORDER,
-    WS_CAPTION, WS_MAXIMIZE, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
+    CHILDID_SELF, CreateWindowExW, DestroyWindow, DispatchMessageW, EVENT_OBJECT_CREATE,
+    EVENT_SYSTEM_FOREGROUND, EnumWindows, GW_OWNER, GWL_STYLE, GWLP_HWNDPARENT, GetClassNameW,
+    GetClientRect, GetForegroundWindow, GetMessageW, GetWindow, GetWindowLongPtrW, GetWindowRect,
+    GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, IsZoomed,
+    LSFW_LOCK, LSFW_UNLOCK, LockSetForegroundWindow, MSG, OBJID_WINDOW, PM_NOREMOVE, PeekMessageW,
+    PostMessageW, PostThreadMessageW, SMTO_ABORTIFHUNG, SW_SHOWNOACTIVATE, SWP_FRAMECHANGED,
+    SWP_NOACTIVATE, SWP_NOOWNERZORDER, SWP_NOSENDCHANGING, SWP_NOSIZE, SWP_NOZORDER,
+    SendMessageTimeoutW, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow,
+    ShowWindowAsync, WINEVENT_OUTOFCONTEXT, WM_APP, WM_CHAR, WM_CLOSE, WM_KEYDOWN, WM_KEYUP,
+    WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NULL, WM_QUIT,
+    WM_RBUTTONDOWN, WM_RBUTTONUP, WS_BORDER, WS_CAPTION, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    WS_MAXIMIZE, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
 };
 
 use crate::page_window::Hole;
@@ -145,21 +154,32 @@ fn program_of(pid: u32) -> String {
     }
 }
 
-/// The main windows of these programs and of all they started: those in view that belong to no window, and those of
-/// `owner`.
-pub fn windows_of(pids: &[u32], owner: isize) -> Vec<Found> {
-    let parents = parents();
-    let from = |pid: u32| {
-        let mut seen = HashSet::new();
-        let mut at = pid;
-        while seen.insert(at) {
-            if pids.contains(&at) {
-                return Some(at);
-            }
-            at = parents.iter().find(|(it, _)| *it == at)?.1;
+/// The one of `pids` that `pid` is or comes from.
+fn from(pid: u32, pids: &[u32], parents: &[(u32, u32)]) -> Option<u32> {
+    let mut seen = HashSet::new();
+    let mut at = pid;
+    while seen.insert(at) {
+        if pids.contains(&at) {
+            return Some(at);
         }
-        None
-    };
+        at = parents.iter().find(|(it, _)| *it == at)?.1;
+    }
+    None
+}
+
+fn class_of(window: HWND) -> String {
+    // SAFETY: the length is that of the buffer.
+    text(|into, long| unsafe { GetClassNameW(window, into, long) })
+}
+
+fn pid_of(window: HWND) -> u32 {
+    let mut pid = 0;
+    // SAFETY: a plain call.
+    unsafe { GetWindowThreadProcessId(window, &mut pid) };
+    pid
+}
+
+fn all_windows() -> Vec<HWND> {
     unsafe extern "system" fn each(window: HWND, all: LPARAM) -> i32 {
         // SAFETY: `all` is the list below, which outlives the call.
         unsafe { (*(all as *mut Vec<HWND>)).push(window) };
@@ -168,26 +188,35 @@ pub fn windows_of(pids: &[u32], owner: isize) -> Vec<Found> {
     let mut all: Vec<HWND> = Vec::new();
     // SAFETY: `each` is only called until this returns.
     unsafe { EnumWindows(Some(each), &raw mut all as LPARAM) };
-    all.into_iter()
+    all
+}
+
+/// The main windows of these programs and of all they started: those they show that belong to no window or are hidden by
+/// `hide_new`, and those of `owner`.
+pub fn windows_of(pids: &[u32], owner: isize) -> Vec<Found> {
+    let parents = parents();
+    let kept = held(&KEPT).clone();
+    all_windows()
+        .into_iter()
         .filter_map(|window| {
             // SAFETY: plain calls; Windows checks the handle, whose window may be gone by now.
             unsafe {
                 let above = GetWindow(window, GW_OWNER);
                 let is_visible = IsWindowVisible(window) != 0;
                 let is_owned = !above.is_null() && above == hwnd(owner);
-                if !(is_owned || above.is_null() && is_visible) {
+                let is_new = above.is_null() || kept.contains(&(window as isize, above as isize));
+                if !(is_owned || is_new && is_visible) {
                     return None;
                 }
                 let (at, corner) = (rect_of(window), corner_of(hwnd(owner)));
                 let is_away = (at.left, at.top) == (OUT_OF_SIGHT, OUT_OF_SIGHT);
-                let mut pid = 0;
-                GetWindowThreadProcessId(window, &mut pid);
+                let pid = pid_of(window);
                 Some(Found {
                     window: window as i64,
                     pid,
-                    from: from(pid)?,
+                    from: from(pid, pids, &parents)?,
                     title: text(|into, long| GetWindowTextW(window, into, long)),
-                    class: text(|into, long| GetClassNameW(window, into, long)),
+                    class: class_of(window),
                     program: program_of(pid),
                     x: at.left - corner.x,
                     y: at.top - corner.y,
@@ -199,6 +228,245 @@ pub fn windows_of(pids: &[u32], owner: isize) -> Vec<Found> {
             }
         })
         .collect()
+}
+
+/// What the thread that hides new windows looks for.
+struct Watch {
+    pids: Vec<u32>,
+    classes: Vec<String>,
+    /// 0 while there is none.
+    thread: u32,
+}
+
+static WATCH: Mutex<Watch> = Mutex::new(Watch {
+    pids: Vec::new(),
+    classes: Vec::new(),
+    thread: 0,
+});
+/// Each hidden window with its keeper: a window of Feresa's that Windows draws nowhere, and with it none it comes to own,
+/// also once that belongs to another. An app can do as it likes with its window meanwhile, and needs not answer.
+static KEPT: Mutex<Vec<(isize, isize)>> = Mutex::new(Vec::new());
+/// Asks the thread to look for windows that were there before it was told of their programs.
+const LOOK: u32 = WM_APP;
+const RESTS_WITHIN: Duration = Duration::from_millis(200);
+
+thread_local! {
+    /// What the owner was in last, for the thread that hides new windows.
+    static FRONT: Cell<HWND> = const { Cell::new(std::ptr::null_mut()) };
+}
+
+fn held<T>(of: &'static Mutex<T>) -> MutexGuard<'static, T> {
+    of.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Hides each window of these classes that these programs, or what they start, have or open, until it is laid. One of a
+/// program that is no longer among them is let go of.
+pub fn hide_new(pids: &[u32], classes: &[String]) {
+    let mut watch = held(&WATCH);
+    watch.pids = pids.to_vec();
+    watch.classes = classes.to_vec();
+    if watch.thread == 0 && !pids.is_empty() {
+        let (begins, begun) = channel();
+        std::thread::spawn(move || {
+            keep_hiding(|me| {
+                let _ = begins.send(me);
+            });
+        });
+        watch.thread = begun.recv().unwrap_or(0);
+    }
+    let thread = watch.thread;
+    if pids.is_empty() {
+        watch.thread = 0;
+    }
+    // The thread asks for it while it holds the others.
+    drop(watch);
+    let parents = parents();
+    held(&KEPT).retain(|(window, keeper)| {
+        let is_its = from(pid_of(hwnd(*window)), pids, &parents).is_some();
+        if !is_its {
+            show_again(*window, *keeper);
+        }
+        is_its
+    });
+    if thread != 0 {
+        let what = if pids.is_empty() { WM_QUIT } else { LOOK };
+        // SAFETY: a plain call; the thread has its queue before its number is known.
+        unsafe { PostThreadMessageW(thread, what, 0, 0) };
+    }
+}
+
+/// Leaves the hidden windows to the next copy of this module, which hides them again. Until then they are far away.
+pub fn rest() {
+    let kept: Vec<isize> = held(&KEPT).iter().map(|(window, _)| *window).collect();
+    for window in kept.iter().copied() {
+        std::thread::spawn(move || hide(window));
+    }
+    let until = Instant::now() + RESTS_WITHIN;
+    // SAFETY: a plain call.
+    let is_there = |window: &isize| unsafe { rect_of(hwnd(*window)) }.left != OUT_OF_SIGHT;
+    while kept.iter().any(|it| exists(*it) && is_there(it)) && Instant::now() < until {
+        sleep(Duration::from_millis(1));
+    }
+    hide_new(&[], &[]);
+}
+
+fn keep_hiding(begun: impl FnOnce(u32)) {
+    // SAFETY: `heard` lives as long as the program and is called by the messages of this thread, which takes the hooks
+    // off once WM_QUIT ends the loop.
+    unsafe {
+        let mut message: MSG = std::mem::zeroed();
+        // Makes the queue that this thread is written to.
+        PeekMessageW(&mut message, std::ptr::null_mut(), 0, 0, PM_NOREMOVE);
+        // Whoever waits for this holds what `heard` needs, and a hook can call it from the next message on.
+        begun(GetCurrentThreadId());
+        FRONT.set(GetForegroundWindow());
+        let hooks = [EVENT_OBJECT_CREATE, EVENT_SYSTEM_FOREGROUND].map(|event| {
+            let (none, how) = (std::ptr::null_mut(), WINEVENT_OUTOFCONTEXT);
+            SetWinEventHook(event, event, none, Some(heard), 0, 0, how)
+        });
+        while GetMessageW(&mut message, std::ptr::null_mut(), 0, 0) > 0 {
+            if message.hwnd.is_null() && message.message == LOOK {
+                all_windows().into_iter().for_each(hide_if_new);
+            } else {
+                DispatchMessageW(&message);
+            }
+        }
+        for hook in hooks {
+            UnhookWinEvent(hook);
+        }
+    }
+}
+
+unsafe extern "system" fn heard(
+    _: HWINEVENTHOOK,
+    event: u32,
+    window: HWND,
+    object: i32,
+    child: i32,
+    _: u32,
+    _: u32,
+) {
+    if object != OBJID_WINDOW || child != CHILDID_SELF as i32 {
+        return;
+    }
+    if event == EVENT_OBJECT_CREATE {
+        hide_if_new(window);
+    } else if keeper_of(window as isize).is_none() {
+        FRONT.set(window);
+    // SAFETY: a plain call.
+    } else if unsafe { GetForegroundWindow() } == window {
+        // What the owner types would go where they see nothing.
+        // SAFETY: a plain call; Windows checks the handle.
+        unsafe { SetForegroundWindow(FRONT.get()) };
+    }
+}
+
+fn hide_if_new(window: HWND) {
+    // SAFETY: a plain call.
+    if !unsafe { GetWindow(window, GW_OWNER) }.is_null() {
+        return;
+    }
+    let mut kept = held(&KEPT);
+    let pids = {
+        let watch = held(&WATCH);
+        if !watch.classes.contains(&class_of(window)) {
+            return;
+        }
+        watch.pids.clone()
+    };
+    let pid = pid_of(window);
+    // Reading all processes takes longer than a window needs to be seen.
+    if !pids.contains(&pid) && from(pid, &pids, &parents()).is_none() {
+        return;
+    }
+    let class: Vec<u16> = "Static\0".encode_utf16().collect();
+    let (quiet, none) = (WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, std::ptr::null_mut());
+    // SAFETY: the class name outlives the call, and the attribute is as long as it says.
+    unsafe {
+        let name = class.as_ptr();
+        let empty = std::ptr::null();
+        let keeper = CreateWindowExW(
+            quiet,
+            name,
+            empty,
+            WS_POPUP,
+            0,
+            0,
+            0,
+            0,
+            none,
+            none,
+            none,
+            empty.cast(),
+        );
+        if keeper.is_null() {
+            return;
+        }
+        cloak(keeper, true);
+        // It can have been taken meanwhile.
+        if !GetWindow(window, GW_OWNER).is_null() {
+            DestroyWindow(keeper);
+            return;
+        }
+        SetWindowLongPtrW(window, GWLP_HWNDPARENT, keeper as isize);
+        part_input(keeper, window);
+        kept.push((window as isize, keeper as isize));
+        let front = FRONT.get();
+        if GetForegroundWindow() == window && front != window {
+            SetForegroundWindow(front);
+        }
+    }
+}
+
+/// Whether Windows draws it, and what it owns.
+unsafe fn cloak(window: HWND, is_on: bool) {
+    let is_on = i32::from(is_on);
+    let long = size_of::<i32>() as u32;
+    // SAFETY: the value is as long as it says.
+    unsafe { DwmSetWindowAttribute(window, DWMWA_CLOAK as u32, (&raw const is_on).cast(), long) };
+}
+
+/// Ends the hiding of a window. Whose it became meanwhile it stays.
+fn show_again(window: isize, keeper: isize) {
+    let (at, its) = (hwnd(window), hwnd(keeper));
+    // SAFETY: plain calls. What a window owns goes along when it closes, so it closes last.
+    unsafe {
+        let owner = GetWindow(at, GW_OWNER);
+        // It is only drawn again with the window that owns it.
+        SetWindowLongPtrW(at, GWLP_HWNDPARENT, keeper);
+        cloak(its, false);
+        let is_taken = owner != its;
+        let after = if is_taken { owner as isize } else { 0 };
+        SetWindowLongPtrW(at, GWLP_HWNDPARENT, after);
+        if is_taken && !owner.is_null() {
+            part_input(owner, at);
+        }
+        PostMessageW(its, WM_CLOSE, 0, 0);
+    }
+}
+
+fn keeper_of(window: isize) -> Option<isize> {
+    let kept = held(&KEPT);
+    let its = kept.iter().find(|(it, _)| *it == window);
+    its.map(|(_, keeper)| *keeper)
+}
+
+/// Ends the hiding of a window that is taken, out of the owner's sight.
+fn uncover(window: isize) {
+    if let Some(keeper) = keeper_of(window) {
+        hide(window);
+        show_again(window, keeper);
+        held(&KEPT).retain(|(it, _)| *it != window);
+    }
+}
+
+/// Windows joins the input of two threads whose windows own one another, and one that hangs would hold up both.
+unsafe fn part_input(owner: HWND, window: HWND) {
+    // SAFETY: plain calls.
+    unsafe {
+        let thread = |of: HWND| GetWindowThreadProcessId(of, std::ptr::null_mut());
+        AttachThreadInput(thread(owner), thread(window), 0);
+    }
 }
 
 /// While `is_kept`, no other program can bring its window to the front by itself. Only for the program in front.
@@ -215,7 +483,7 @@ pub fn take(window: isize, owner: isize) -> io::Result<()> {
     unsafe {
         // One that fills the screen would go back to that size when it is shown again.
         if IsZoomed(at) != 0 || IsIconic(at) != 0 {
-            ShowWindowAsync(at, SW_SHOWNOACTIVATE);
+            ShowWindow(at, SW_SHOWNOACTIVATE);
         }
         let framed = FRAME | WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX;
         let style = GetWindowLongPtrW(at, GWL_STYLE) as u32;
@@ -225,14 +493,12 @@ pub fn take(window: isize, owner: isize) -> io::Result<()> {
         if GetWindow(at, GW_OWNER) != to {
             return Err(io::Error::last_os_error());
         }
-        // Windows joins the input of two threads whose windows own one another, and one that hangs would hold up both.
-        let thread = |of: HWND| GetWindowThreadProcessId(of, std::ptr::null_mut());
-        AttachThreadInput(thread(to), thread(at), 0);
+        part_input(to, at);
     }
     Ok(())
 }
 
-/// Lets go of a window that lives on without Feresa's, which would take it along as it closes.
+/// Lets go of a window that lives on without Feresa's, which would take it along as it closes. Does not wait for its app.
 pub fn release(window: isize) {
     // SAFETY: a plain call.
     unsafe { SetWindowLongPtrW(hwnd(window), GWLP_HWNDPARENT, 0) };
@@ -240,6 +506,7 @@ pub fn release(window: isize) {
 
 /// Hands it the keyboard, which only the program in front can do.
 pub fn front(window: isize) {
+    uncover(window);
     // SAFETY: a plain call.
     unsafe { SetForegroundWindow(hwnd(window)) };
 }
@@ -264,6 +531,7 @@ unsafe fn place(window: HWND, at: Hole) {
 
 /// Lays it over `area` of what `owner` draws, open at the `holes`, which are counted from the same corner.
 pub fn lay(window: isize, owner: isize, area: Hole, holes: &[Hole]) {
+    uncover(window);
     let window = hwnd(window);
     // SAFETY: the regions are made here; Windows owns the one it takes, and the others are deleted.
     unsafe {
@@ -318,6 +586,16 @@ pub fn park(window: isize) {
             ShowWindowAsync(window, SW_SHOWNOACTIVATE);
         }
     }
+}
+
+/// Moves it out of the owner's sight at once, also while its app hangs. Returns once the app has heard of it.
+pub fn hide(window: isize) {
+    // Windows moves it before it tells the app, as long as it need not ask it first.
+    let unasked = SWP_NOSENDCHANGING | SWP_NOSIZE;
+    let flags = unasked | SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOOWNERZORDER;
+    let (x, y) = (OUT_OF_SIGHT, OUT_OF_SIGHT);
+    // SAFETY: a plain call.
+    unsafe { SetWindowPos(hwnd(window), std::ptr::null_mut(), x, y, 0, 0, flags) };
 }
 
 /// Asks it to close, as its cross does. It may ask something first.
@@ -647,11 +925,11 @@ mod tests {
 
     use feresa_testing::until_blocking;
     use windows_sys::Win32::Foundation::LRESULT;
+    use windows_sys::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, MSG, PostQuitMessage,
-        RegisterClassW, SW_HIDE, ShowWindow, TranslateMessage, WM_DESTROY, WNDCLASSW,
-        WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
+        DefWindowProcW, PostQuitMessage, RegisterClassW, SW_HIDE, TranslateMessage, WM_DESTROY,
+        WNDCLASSW, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
     };
 
     use super::*;
@@ -809,6 +1087,87 @@ mod tests {
 
         close(app);
         assert_eq!(heard.recv().unwrap().0, WM_DESTROY);
+    }
+
+    #[test]
+    fn a_window_that_is_new_or_hangs_is_hidden_before_its_app_answers() {
+        const NEW: &str = "FeresaNewApp";
+        fn make() -> isize {
+            let name = wide(NEW);
+            // SAFETY: the name outlives the registration.
+            unsafe {
+                let mut kind: WNDCLASSW = std::mem::zeroed();
+                kind.lpfnWndProc = Some(DefWindowProcW);
+                kind.hInstance = GetModuleHandleW(std::ptr::null());
+                kind.lpszClassName = name.as_ptr();
+                RegisterClassW(&kind);
+            }
+            window(NEW, WS_POPUP | WS_VISIBLE)
+        }
+        let is_cloaked = |window| {
+            let mut how = 0u32;
+            let (at, long) = ((&raw mut how).cast(), size_of::<u32>() as u32);
+            // SAFETY: the value is as long as it says.
+            unsafe { DwmGetWindowAttribute(hwnd(window), DWMWA_CLOAKED as u32, at, long) };
+            how != 0
+        };
+        // Neither takes a message before it is let go, as an app that starts or hangs.
+        let hangs = |goes_on: std::sync::mpsc::Receiver<()>| {
+            let (made, is_made) = channel();
+            std::thread::spawn(move || {
+                made.send(make()).unwrap();
+                let _ = goes_on.recv();
+                // SAFETY: the loop ends with the test.
+                unsafe {
+                    let mut message: MSG = std::mem::zeroed();
+                    while GetMessageW(&mut message, std::ptr::null_mut(), 0, 0) > 0 {
+                        DispatchMessageW(&message);
+                    }
+                }
+            });
+            is_made.recv().unwrap()
+        };
+        let owned_by = |window| unsafe { GetWindow(hwnd(window), GW_OWNER) } as isize;
+        let me = std::process::id();
+        let owner = in_a_thread(|| window("Static", WS_POPUP));
+        let ((goes_on, early_waits), (late_goes_on, late_waits)) = (channel(), channel());
+        let early = hangs(early_waits);
+        assert!(!is_cloaked(early));
+
+        hide_new(&[me], &[NEW.into()]);
+        until_blocking("one that was there to be hidden", || is_cloaked(early));
+        // Windows asks a window of this very program for its title.
+        drop(goes_on);
+        let found = windows_of(&[me], owner);
+        assert!(found.iter().any(|it| it.window == early as i64));
+        let late = hangs(late_waits);
+        until_blocking("a new one to be hidden", || is_cloaked(late));
+        assert!(!is_cloaked(owner), "one of another class is let be");
+
+        let moves = std::thread::spawn(move || hide(late));
+        let away = (OUT_OF_SIGHT, OUT_OF_SIGHT);
+        let is_away = |window| (place_of(window).0, place_of(window).1) == away;
+        until_blocking("one that hangs to be moved", || is_away(late));
+        assert!(!moves.is_finished(), "it has not answered");
+
+        take(early, owner).unwrap();
+        assert!(is_cloaked(early), "a taken one may still place itself");
+        let area = Hole {
+            x: 0,
+            y: 0,
+            width: 300,
+            height: 200,
+            radius: 0,
+        };
+        lay(early, owner, area, &[]);
+        assert!(!is_cloaked(early));
+        assert_eq!(owned_by(early), owner);
+
+        hide_new(&[], &[]);
+        assert!(!is_cloaked(late));
+        assert_eq!(owned_by(late), 0);
+        drop(late_goes_on);
+        moves.join().unwrap();
     }
 
     #[test]

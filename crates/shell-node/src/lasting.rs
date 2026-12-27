@@ -4,7 +4,7 @@
 use napi::bindgen_prelude::shutdown_async_runtime;
 use napi_derive::napi;
 
-use crate::{downloads, from_chrome, unheard, updates, window};
+use crate::{app_window, downloads, from_chrome, unheard, updates, window};
 
 /// Ends what goes on by itself, which the next copy begins again. So does this one when it is asked
 /// to: the next may fail.
@@ -13,6 +13,7 @@ pub fn rest() {
     updates::rest();
     window::rest();
     from_chrome::rest();
+    app_window::rest();
 }
 
 /// For good, after `rest`, and only with no promise of this copy open.
