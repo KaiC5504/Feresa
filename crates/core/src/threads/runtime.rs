@@ -730,7 +730,10 @@ impl ThreadTask {
         let works = command.works();
         let reads = matches!(
             command,
-            Command::Open { .. } | Command::Watch { .. } | Command::Items { .. }
+            Command::Open { .. }
+                | Command::Watch { .. }
+                | Command::Items { .. }
+                | Command::Cards { .. }
         );
         loop {
             if works || (self.asleep && reads) {
@@ -795,6 +798,9 @@ impl ThreadTask {
                 reply,
             } => {
                 let _ = reply.send(Ok(self.items(start, limit)));
+            }
+            Command::Cards { reply } => {
+                let _ = reply.send(Ok(self.cards()));
             }
             Command::Send {
                 id,
@@ -1872,6 +1878,16 @@ impl ThreadTask {
             .saturating_add(limit.min(MAX_PAGE) as usize)
             .min(total);
         self.state.items[start..end].to_vec()
+    }
+
+    fn cards(&self) -> Vec<Item> {
+        let is_card = |it: &&Item| {
+            matches!(
+                it.body,
+                ItemBody::IssueDraft { .. } | ItemBody::SkillCard { .. }
+            )
+        };
+        self.state.items.iter().filter(is_card).cloned().collect()
     }
 
     async fn send(

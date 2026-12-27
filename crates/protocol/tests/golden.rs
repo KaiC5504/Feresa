@@ -682,6 +682,7 @@ fn method_names_are_unique_and_match_the_table() {
         "thread.open",
         "thread.close",
         "thread.items",
+        "thread.cards",
         "thread.send",
         "thread.stop",
         "thread.send_now",

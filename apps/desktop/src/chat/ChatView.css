@@ -32,11 +32,20 @@
   /* The quiet line under the composer, and the account warning under that when there is one. */
   --meta-h: 32px;
   position: relative;
+  display: flex;
   flex: 1;
+  flex-direction: column;
   min-width: 0;
   min-height: 0;
   height: 100%;
   container-type: size;
+}
+
+/* The list's own place, under what waits on top of the chat. */
+.chat-list {
+  position: relative;
+  flex: 1;
+  min-height: 0;
 }
 
 /* Without the account warning, no height is kept for it. */

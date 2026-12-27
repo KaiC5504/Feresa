@@ -528,6 +528,11 @@ pub struct ThreadItemsParams {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct ThreadCardsParams {
+    pub thread_id: ThreadId,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 pub struct ThreadSendParams {
     pub thread_id: ThreadId,
     pub text: String,
@@ -936,6 +941,9 @@ methods! {
     ThreadClose = "thread.close": ThreadCloseParams => Empty;
     /// At most 1000 items, however large `limit` is.
     ThreadItems = "thread.items": ThreadItemsParams => Vec<Item>;
+    /// The chat's cards the owner has not decided on, oldest first: drafts neither posted nor
+    /// discarded, and skills neither approved nor rejected.
+    ThreadCards = "thread.cards": ThreadCardsParams => Vec<Item>;
     ThreadSend = "thread.send": ThreadSendParams => ThreadSendResult;
     /// Ends the running turn and the tool call it is in; background tasks carry on.
     ThreadStop = "thread.stop": ThreadStopParams => Empty;

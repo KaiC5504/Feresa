@@ -128,6 +128,10 @@ pub(crate) enum Command {
         limit: u32,
         reply: Reply<Vec<Item>>,
     },
+    /// Its drafted issues and proposed skills, those decided on too.
+    Cards {
+        reply: Reply<Vec<Item>>,
+    },
     Send {
         /// Made by a phone, which may send the same message again; the chat takes it once.
         id: Option<ItemId>,
@@ -256,6 +260,7 @@ impl Command {
             | Command::Unsubscribe { .. }
             | Command::Disconnected { .. }
             | Command::Items { .. }
+            | Command::Cards { .. }
             | Command::ReadSoFar
             | Command::Context { .. }
             | Command::DropAgent { .. }
@@ -274,7 +279,7 @@ impl Command {
         match self {
             Command::Open { reply, .. } => drop(reply.send(Err(err))),
             Command::Watch { reply, .. } => drop(reply.send(Err(err))),
-            Command::Items { reply, .. } => drop(reply.send(Err(err))),
+            Command::Items { reply, .. } | Command::Cards { reply } => drop(reply.send(Err(err))),
             Command::Send { reply, .. } => drop(reply.send(Err(err))),
             Command::Context { reply } => drop(reply.send(Err(err))),
             Command::RewindCheck { reply, .. } => drop(reply.send(Err(err))),

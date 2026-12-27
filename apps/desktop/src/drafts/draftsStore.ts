@@ -27,6 +27,9 @@ export type DraftsStore = {
   post(id: string): Promise<IssueDraft>;
   update(params: DraftUpdateParams): Promise<IssueDraft>;
   discard(id: string): Promise<IssueDraft>;
+  /** Whether a card has changes to it that the core does not have yet, which posting it would leave out. */
+  editing(id: string): boolean;
+  setEditing(id: string, on: boolean): void;
 };
 
 const stores = new WeakMap<Connection, DraftsStore>();
@@ -50,6 +53,7 @@ function createDraftsStore(conn: Connection): DraftsStore {
   const asked = new Set<string>();
   const listed = new Set<string>();
   const journal = createJournal();
+  const [edited, setEdited] = createSignal<readonly string[]>([]);
   const [away, setAway] = createSignal<ReadonlySet<string>>(new Set());
   const setAwayFor = (ids: string[], on: boolean) =>
     setAway((now) => {
@@ -197,5 +201,7 @@ function createDraftsStore(conn: Connection): DraftsStore {
     post: (id) => act(id, conn.request("draft.post", { draft_id: id })),
     update: (params) => act(params.draft_id, conn.request("draft.update", params)),
     discard: (id) => act(id, conn.request("draft.discard", { draft_id: id })),
+    editing: (id) => edited().includes(id),
+    setEditing: (id, on) => setEdited((now) => [...now.filter((other) => other !== id), ...(on ? [id] : [])]),
   };
 }
