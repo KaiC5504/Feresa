@@ -116,6 +116,8 @@ fn unreadable(err: io::Error) -> RpcError {
 
 pub(crate) fn folder(root: &Path, folder: &str) -> Result<FolderListing, RpcError> {
     let (_, dir) = place(root, folder)?;
+    // What is listed has its path from this one, and is looked up by it.
+    let dir = fs::canonicalize(dir).map_err(unreadable)?;
     let kept: Vec<_> = WalkBuilder::new(&dir)
         .max_depth(Some(1))
         .hidden(false)
@@ -144,10 +146,28 @@ pub(crate) fn folder(root: &Path, folder: &str) -> Result<FolderListing, RpcErro
     })
 }
 
+/// Whether a link to `path` leads to something in `root`.
+pub(crate) fn exists(root: &Path, path: &str) -> bool {
+    let inside = Path::new(path)
+        .components()
+        .all(|part| matches!(part, Component::Normal(_) | Component::CurDir));
+    let Ok(root) = fs::canonicalize(root) else {
+        return false;
+    };
+    inside
+        && as_linked(path)
+            .iter()
+            .any(|path| to_the_letter(&root, Path::new(path)).exists())
+}
+
+/// `path` itself, then without the dot of its sentence, which a link in a chat can have at the end.
+fn as_linked(path: &str) -> [&str; 2] {
+    [path, path.trim_end_matches(['.', ' '])]
+}
+
 /// The path of a file that is there, from the session's folder.
 pub(crate) fn named(root: &Path, path: &str) -> Result<String, RpcError> {
-    // A link in a chat can have the dot of its sentence at the end.
-    for path in [path, path.trim_end_matches(['.', ' '])] {
+    for path in as_linked(path) {
         let (name, full) = place(root, path)?;
         if full.is_file() {
             return Ok(name);
@@ -329,11 +349,38 @@ mod tests {
         fs::remove_dir_all(root.join("it.")).unwrap();
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn a_name_with_a_dot_at_its_end_is_not_taken_for_the_one_without() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(dir.path()).unwrap();
+        let shown = dunce::simplified(&root);
+        fs::create_dir(root.join("alone.")).unwrap();
+        fs::write(root.join("alone.").join("a.txt"), "").unwrap();
+        fs::create_dir(root.join("both")).unwrap();
+        fs::write(root.join("both."), "").unwrap();
+        let listed: Vec<_> = folder(shown, "")
+            .unwrap()
+            .entries
+            .into_iter()
+            .map(|entry| (entry.name, entry.folder))
+            .collect();
+        let there = [("alone.", true), ("both", true), ("both.", false)];
+        assert_eq!(listed, there.map(|(name, folder)| (name.into(), folder)));
+        assert!(exists(shown, "alone./a.txt"));
+        // Not every program deletes these by their short names.
+        fs::remove_dir_all(root.join("alone.")).unwrap();
+        fs::remove_file(root.join("both.")).unwrap();
+    }
+
     #[test]
     fn a_link_with_the_dot_of_its_sentence_finds_the_file() {
         let dir = tempfile::tempdir().unwrap();
         fs::write(dir.path().join("a.ts"), "").unwrap();
         assert_eq!(named(dir.path(), "a.ts.").unwrap(), "a.ts");
         assert!(named(dir.path(), "b.ts.").is_err());
+        assert!(exists(dir.path(), "a.ts."));
+        assert!(!exists(dir.path(), "b.ts."));
+        assert!(!exists(dir.path(), "../a.ts"));
     }
 }

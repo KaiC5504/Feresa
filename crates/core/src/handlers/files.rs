@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::iter;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::time::{Duration, Instant};
@@ -51,13 +51,7 @@ pub(super) async fn exist(ctx: Ctx, params: FilesExistParams) -> Result<Vec<bool
         params
             .paths
             .iter()
-            .map(|path| {
-                let path = Path::new(path);
-                let inside = path
-                    .components()
-                    .all(|part| matches!(part, Component::Normal(_) | Component::CurDir));
-                inside && root.join(path).exists()
-            })
+            .map(|path| session_files::exists(root, path))
             .collect()
     })
     .await
