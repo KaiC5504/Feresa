@@ -88,6 +88,19 @@ fn begun(server: &Server, folder: &TempDir, pace: Pace) -> Watched {
     watched(new_job(ready, folder), Arc::new(NoCookies), pace)
 }
 
+/// Nothing is received before every connection is open: one that opens late would find its part
+/// already taken by another.
+#[track_caller]
+fn begun_together(server: &Server, folder: &TempDir, pace: Pace) -> Watched {
+    let ready = probe(&request(server), &NoCookies).expect("the server sends parts");
+    server.site.holds_back.store(true, SeqCst);
+    let (peak, connections) = (pace.peak.clone(), pace.start);
+    let download = watched(new_job(ready, folder), Arc::new(NoCookies), pace);
+    feresa_testing::until_blocking("every connection open", || peak.load(SeqCst) >= connections);
+    server.site.holds_back.store(false, SeqCst);
+    download
+}
+
 fn new_job(ready: Ready, folder: &TempDir) -> Job {
     Job::new(ready, folder.path().join("setup.zip"))
 }
@@ -180,7 +193,7 @@ fn parts_make_the_same_file() {
         );
         let folder = TempDir::new().unwrap();
         let pace = pace(connections);
-        let download = begun(&server, &folder, pace.clone());
+        let download = begun_together(&server, &folder, pace.clone());
         assert_same(&download.done(), &bytes);
         assert_eq!(names(&folder), ["setup.zip"]);
         assert_eq!(pace.peak.load(SeqCst), connections);
@@ -521,7 +534,8 @@ fn a_server_that_sends_the_whole_file_from_its_start_still_finishes() {
     );
     let folder = TempDir::new().unwrap();
     let pace = pace(4);
-    assert_same(&begun(&server, &folder, pace.clone()).done(), &bytes);
+    let download = begun_together(&server, &folder, pace.clone());
+    assert_same(&download.done(), &bytes);
     assert_eq!(pace.peak.load(SeqCst), 4);
 }
 
