@@ -1,13 +1,16 @@
-import { createEffect, createSignal, For, lazy, Match, on, onCleanup, onMount, Show, Suspense, Switch } from "solid-js";
+import { createEffect, createMemo, createSignal, For, lazy, Match, on, onCleanup, onMount, Show, Suspense, Switch } from "solid-js";
 import { ClaudeMark } from "../chat/ClaudeMark";
 import { shownSize } from "../picker/listing";
 import type { FileNote } from "../state/tabs";
 import { Button } from "../ui/Button";
+import { Icon } from "../ui/Icon";
+import { isMarkdown } from "./names";
 import type { OpenFile } from "./openFiles";
 import "./FileTab.css";
 
 // The editor and its languages load with the first file, not with the window.
 const TextEditor = lazy(() => import("./TextEditor").then((m) => ({ default: m.TextEditor })));
+const FilePreview = lazy(() => import("./FilePreview").then((m) => ({ default: m.FilePreview })));
 
 /** How often the file on screen is read again, so what changes it shows here. */
 const LOOK_MS = 1_000;
@@ -23,6 +26,24 @@ export function FileTab(props: {
   const [comparing, setComparing] = createSignal(false);
   const [finding, setFinding] = createSignal(0);
   const [sending, setSending] = createSignal(false);
+
+  // At a line there is something to do in the text.
+  if (file.preview() === undefined) file.showPreview(isMarkdown(file.path) && props.note?.line === undefined);
+  const previewing = () => file.preview() === true;
+  const read = createMemo(() => {
+    file.base();
+    return previewing() ? file.text() : "";
+  });
+  const turnTo = () => (previewing() ? "Edit the text" : "Preview");
+  const turn = () => {
+    setComparing(false);
+    file.focusNext = true;
+    file.showPreview(!previewing());
+  };
+  const compare = () => {
+    file.showPreview(false);
+    setComparing((now) => !now);
+  };
 
   onMount(() => {
     void file.check();
@@ -67,7 +88,7 @@ export function FileTab(props: {
       </Button>
     </div>
   );
-  const atLine = () => props.note?.line !== undefined && ["loading", "text"].includes(file.shown().state);
+  const atLine = () => props.note?.line !== undefined && !previewing() && ["loading", "text"].includes(file.shown().state);
   const plain = () => {
     const shown = file.shown();
     if (shown.state === "failed") return shown.message;
@@ -97,6 +118,11 @@ export function FileTab(props: {
             {(problem) => <span class="file-tab-problem">Not saved. {problem()}</span>}
           </Show>
         </span>
+        <Show when={isMarkdown(file.path) && file.shown().state === "text"}>
+          <button type="button" class="file-tab-view" aria-label={turnTo()} title={turnTo()} onClick={turn}>
+            <Icon name={previewing() ? "pencil" : "eye"} />
+          </button>
+        </Show>
       </header>
       <Show when={file.theirs()}>
         {(theirs) => (
@@ -118,7 +144,7 @@ export function FileTab(props: {
                   ? "Red is in the file now, green is yours."
                   : "This file was changed meanwhile, and your edits are not saved."}
               </p>
-              <Button onClick={() => setComparing((now) => !now)}>{comparing() ? "Stop comparing" : "Compare"}</Button>
+              <Button onClick={compare}>{comparing() ? "Stop comparing" : "Compare"}</Button>
               <Button onClick={file.takeTheirs}>Take the new version</Button>
             </Show>
             <Button kind="primary" onClick={file.keepMine}>
@@ -132,15 +158,23 @@ export function FileTab(props: {
       </Show>
       <Switch>
         <Match when={file.shown().state === "text"}>
-          <Suspense>
-            <TextEditor
-              file={file}
-              line={props.note?.line}
-              note={<Note class="file-note-line" />}
-              compare={comparing() ? file.theirs()?.text : undefined}
-              finding={finding()}
-            />
-          </Suspense>
+          <div class="file-tab-body">
+            <Suspense>
+              <TextEditor
+                file={file}
+                line={props.note?.line}
+                note={<Note class="file-note-line" />}
+                compare={comparing() ? file.theirs()?.text : undefined}
+                finding={finding()}
+                behind={previewing()}
+              />
+            </Suspense>
+            <Show when={previewing()}>
+              <Suspense>
+                <FilePreview file={file} text={read()} finding={finding()} />
+              </Suspense>
+            </Show>
+          </div>
         </Match>
         <Match when={file.shown().state === "image" && (file.shown() as { src: string })}>
           {(image) => (

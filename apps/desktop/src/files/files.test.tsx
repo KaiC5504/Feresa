@@ -8,6 +8,7 @@ import { createFakeConnection } from "../client/fake";
 import { createFakeUpdates } from "../dev/fakeUpdates";
 import { fixtures } from "../dev/fixtures";
 import type { ItemBody } from "../protocol/ItemBody";
+import { somethingOpen } from "../state/idle";
 import { dropDraft, keptDrafts } from "./drafts";
 import { fileAddress, fileAt, namedFile } from "./names";
 
@@ -408,6 +409,192 @@ describe("a file Claude opens", () => {
     expect(document.activeElement).toBe(box);
     const tab = app.getAllByRole("tab").find((one) => one.textContent?.includes(".env"))!;
     expect(tab.querySelector(".status-mark-needs_you")).not.toBeNull();
+  });
+});
+
+describe("a Markdown file", () => {
+  const GUIDE = [
+    "---",
+    "title: Guide",
+    "---",
+    "# The guide",
+    "",
+    "One  ",
+    "two. Wrapped by",
+    "hand, see [the keys](keys.md#L2), [the list](../ui/issues/filter.ts), [out](../../x.md) and [steps](#the-steps-1).",
+    "",
+    "![A window](window.png) ![Badge](http://example.com/badge) ![Lost](https://example.com/lost.png)",
+    "",
+    "## The steps",
+    "",
+    "- [x] one",
+    "- [ ] two",
+    "",
+    "<details>",
+    "<summary>More</summary>",
+    "",
+    "## The steps",
+    "",
+    '<img src="x" onerror="window.bad = 1"><script>window.bad = 1</script>',
+    "",
+    "</details>",
+    "",
+  ].join("\n");
+  const withGuide = (seed: Seed) => {
+    seed.files!.push("docs/guide.md");
+    seed.fileTexts!["docs/guide.md"] = GUIDE;
+    seed.images = { ...seed.images, "https://example.com/badge": { media_type: "image/png", data_base64: "QkFER0U=" } };
+  };
+  const preview = (app: { container: HTMLElement }) => app.container.querySelector<HTMLElement>(".file-preview-text");
+  const drawn = async (app: { container: HTMLElement }) => {
+    await waitFor(() => expect(preview(app)?.textContent).not.toBe(""));
+    await waitFor(() => expect(preview(app)).not.toBeNull());
+    return preview(app)!;
+  };
+  const highlights = new Map<string, Set<Range>>();
+  beforeEach(() => {
+    vi.stubGlobal("CSS", { ...globalThis.CSS, highlights });
+    vi.stubGlobal("Highlight", class extends Set<Range> {
+      priority = 0;
+      constructor(...ranges: Range[]) {
+        super(ranges);
+      }
+    });
+  });
+
+  it("opens_as_it_reads_and_turns_to_its_text_and_back_with_its_edits", async () => {
+    const app = await show();
+    await app.open("README.md");
+    expect((await drawn(app)).querySelector("h1")?.textContent).toBe("Issues");
+    fireEvent.click(app.getByRole("button", { name: "Edit the text" }));
+    expect(preview(app)).toBeNull();
+    await app.type("# Mine\n\n");
+    fireEvent.click(app.getByRole("button", { name: "Preview" }));
+    expect((await drawn(app)).querySelector("h1")?.textContent).toBe("Mine");
+    app.getByText("Not saved · Ctrl+S");
+    fireEvent.click(app.getByRole("button", { name: "Edit the text" }));
+    expect(app.text()).toContain("# Mine");
+    await app.undo();
+    expect(app.text().startsWith("# Issues")).toBe(true);
+    expect(app.saved()).toEqual([]);
+  });
+
+  it("is_the_only_kind_with_a_preview", async () => {
+    const app = await show();
+    await app.open(FILTER);
+    expect(app.queryByRole("button", { name: "Preview" })).toBeNull();
+    expect(app.queryByRole("button", { name: "Edit the text" })).toBeNull();
+    expect(preview(app)).toBeNull();
+  });
+
+  it("shows_its_links_and_pictures_from_its_own_folder", async () => {
+    const app = await show(withGuide);
+    await app.open("docs/guide.md");
+    const page = await drawn(app);
+    await waitFor(() => expect(within(page).getByRole("link", { name: "the keys" }).getAttribute("href")).toBe(fileAddress({ path: "docs/keys.md", line: 2 })));
+    expect(within(page).getByRole("link", { name: "the list" }).getAttribute("href")).toBe(fileAddress({ path: FILTER }));
+    expect(within(page).queryByRole("link", { name: "out" })).toBeNull();
+    await waitFor(() => expect(page.querySelector<HTMLImageElement>('img[alt="A window"]')?.src).toMatch(/^data:image\/png;base64,iVBOR/));
+    await waitFor(() => expect(page.querySelector<HTMLImageElement>('img[alt="Badge"]')?.src).toBe("data:image/png;base64,QkFER0U="));
+    await waitFor(() => expect(within(page).getByRole("link", { name: "Lost" }).getAttribute("href")).toBe("https://example.com/lost.png"));
+    expect(page.querySelectorAll("br")).toHaveLength(1);
+    expect(page.querySelector("pre")?.textContent).toBe("title: Guide");
+    expect(within(page).getAllByRole("img", { name: /one|Done/ }).map((box) => box.getAttribute("aria-label"))).toEqual(["Done", "Not done"]);
+    // What stands between the tags of the file's own stays inside them.
+    expect(page.querySelector("details h2")?.textContent).toBe("The steps");
+    expect((window as { bad?: number }).bad).toBeUndefined();
+    const scrolled = vi.fn();
+    page.querySelector("details h2")!.scrollIntoView = scrolled;
+    fireEvent.click(within(page).getByRole("link", { name: "steps" }));
+    expect(scrolled).toHaveBeenCalledOnce();
+    fireEvent.click(within(page).getByRole("link", { name: "the list" }));
+    await waitFor(() => expect(app.front()).toBe("filter.ts"));
+  });
+
+  it("cannot_pass_for_a_part_of_the_app", async () => {
+    const html = '<div class="viewer code-block" role="dialog" data-drag-region data-copy tabindex="0" popover style="position:fixed">x</div><dialog open>y</dialog>';
+    const app = await show((seed) => (seed.fileTexts!["README.md"] = `${html}\n\n---\n\n**end**\n`));
+    await app.open("README.md");
+    const box = (await drawn(app)).querySelector("div")!;
+    expect(box.getAttributeNames()).toEqual(["class"]);
+    expect(box.className).toBe("code-block");
+    expect(app.queryByRole("dialog")).toBeNull();
+  });
+
+  it("starts_with_a_line_across_or_with_settings", async () => {
+    const { previewHtml } = await import("./previewHtml");
+    expect(previewHtml("---\n\n# Title\n\n---\n")).toMatch(/^<hr>\s*<h1>Title<\/h1>/);
+    expect(previewHtml("---\nname: a\n---\n# Title\n")).toContain("name: a</code>");
+  });
+
+  it("leads_to_an_anchor_written_by_hand", async () => {
+    const { placeNamed, previewHtml } = await import("./previewHtml");
+    const root = document.createElement("div");
+    root.innerHTML = previewHtml('<a id="far"></a>\n\n# Near\n');
+    expect(placeNamed(root, "far")?.tagName).toBe("A");
+    expect(placeNamed(root, "near")?.tagName).toBe("H1");
+    expect(placeNamed(root, "none")).toBeUndefined();
+  });
+
+  it("turns_to_its_text_for_a_note_that_comes_while_it_is_read", async () => {
+    const app = await show();
+    await app.open("README.md");
+    await drawn(app);
+    app.conn.emit("files.asked", ask({ path: "README.md" }));
+    await waitFor(() => expect(app.container.querySelector(".ed-asked")).not.toBeNull());
+    await waitFor(() => expect(preview(app)).toBeNull());
+  });
+
+  it("is_searched_as_it_reads", async () => {
+    const app = await show(withGuide);
+    await app.open("docs/guide.md");
+    const page = await drawn(app);
+    fireEvent.keyDown(window, { code: "KeyF", key: "f", ctrlKey: true });
+    const box = await app.findByRole("textbox", { name: "Find in file" });
+    expect(document.activeElement).toBe(box);
+    const found = () => [...(highlights.get("file-found") ?? [])].map(String);
+    fireEvent.input(box, { target: { value: "BY hand" } });
+    expect(found()).toEqual(["by\nhand"]);
+    fireEvent.input(box, { target: { value: "one two" } });
+    expect(found()).toEqual(["Onetwo"]);
+    fireEvent.input(box, { target: { value: "steps" } });
+    expect(found()).toHaveLength(3);
+    app.getByText("1 of 3");
+    fireEvent.keyDown(box, { key: "Enter", shiftKey: true });
+    app.getByText("3 of 3");
+    expect(page.querySelector("details")!.open).toBe(true);
+    // An update of the window need not wait for it.
+    expect(somethingOpen()).toBe(false);
+    fireEvent.input(box, { target: { value: "nowhere" } });
+    app.getByText("No match");
+    fireEvent.keyDown(box, { key: "Escape" });
+    expect(app.queryByRole("search")).toBeNull();
+    expect(highlights.size).toBe(0);
+  });
+
+  it("opens_as_text_where_there_is_something_to_do_at_a_line", async () => {
+    const app = await show();
+    app.conn.emit("files.asked", ask({ path: "README.md" }));
+    await waitFor(() => expect(app.container.querySelector(".ed-asked")).not.toBeNull());
+    expect(preview(app)).toBeNull();
+    fireEvent.click(app.getByRole("button", { name: "Preview" }));
+    await drawn(app);
+    expect(app.container.querySelector(".file-note-top")?.textContent).toContain("Paste your key here.");
+  });
+
+  it("follows_a_change_from_outside_and_compares_in_the_text", async () => {
+    const app = await show();
+    await app.open("README.md");
+    await drawn(app);
+    await app.conn.request("files.write", { session_id: SESSION, path: "README.md", text: "# Theirs\n", version: (await app.conn.request("files.read", { session_id: SESSION, path: "README.md" })).version });
+    fireEvent.focus(window);
+    await waitFor(() => expect(preview(app)!.querySelector("h1")?.textContent).toBe("Theirs"));
+    await app.type("Mine\n\n");
+    await app.conn.request("files.write", { session_id: SESSION, path: "README.md", text: "# Again\n", version: (await app.conn.request("files.read", { session_id: SESSION, path: "README.md" })).version });
+    fireEvent.focus(window);
+    fireEvent.click(await app.findByRole("button", { name: "Compare" }));
+    expect(preview(app)).toBeNull();
+    app.getByText("Red is in the file now, green is yours.");
   });
 });
 

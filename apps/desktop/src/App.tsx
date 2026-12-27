@@ -14,7 +14,7 @@ import { ChatView } from "./chat/ChatView";
 import { chatDraftKey, joinDrafts, returnDraft } from "./chat/drafts";
 import { giveBackUnsent, keepUnsent } from "./chat/unsent";
 import { isSite, namedPage, openLink } from "./chat/links";
-import { LinksContext, LocalPagesContext, type OpenUrl } from "./chat/linksContext";
+import { ChatFolderContext, LinksContext, LocalPagesContext, type OpenUrl } from "./chat/linksContext";
 import { keepLimits } from "./chat/Meters";
 import { latestMeta } from "./chat/metaCache";
 import { PresenceContext } from "./chat/news";
@@ -1322,7 +1322,9 @@ export function App(props: {
                     </Match>
                     <Match when={shownFile()} keyed>
                       {(file) => (
-                        <FileTab file={file} note={state.fileNote(file.sessionId, file.path)} onDone={() => fileDone(file)} />
+                        <ChatFolderContext.Provider value={() => sessionNamed(file.sessionId)?.workdir}>
+                          <FileTab file={file} note={state.fileNote(file.sessionId, file.path)} onDone={() => fileDone(file)} />
+                        </ChatFolderContext.Provider>
                       )}
                     </Match>
                     <Match when={shownKey()} keyed>

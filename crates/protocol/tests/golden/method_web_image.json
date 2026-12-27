@@ -1,0 +1,10 @@
+{
+  "method": "web.image",
+  "params": {
+    "url": "https://img.shields.io/badge/build-passing-green"
+  },
+  "result": {
+    "media_type": "image/svg+xml",
+    "data_base64": "PHN2Zy8+"
+  }
+}

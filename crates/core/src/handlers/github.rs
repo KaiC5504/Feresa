@@ -4,7 +4,7 @@ use feresa_protocol::{
     GithubListParams, GithubMeta, GithubPage, GithubPrPreviewParams, GithubProjectParams,
     GithubPull, GithubPullChecks, GithubSetStateParams, GithubStatus, GithubSummary,
     GithubSummaryParams, GithubWriteIssueParams, GithubWriteIssueStopParams, ImageInput, PrPreview,
-    RpcError, WrittenIssue,
+    RpcError, WebImageParams, WrittenIssue,
 };
 
 use crate::router::Ctx;
@@ -119,4 +119,8 @@ pub(super) async fn create_pr(
 
 pub(super) async fn image(ctx: Ctx, params: GithubImageParams) -> Result<ImageInput, RpcError> {
     ctx.core.github_images.get(&params.url, params.full).await
+}
+
+pub(super) async fn web_image(ctx: Ctx, params: WebImageParams) -> Result<ImageInput, RpcError> {
+    ctx.core.github_images.from_web(&params.url).await
 }

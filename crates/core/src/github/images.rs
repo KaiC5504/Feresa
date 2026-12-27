@@ -1,4 +1,5 @@
-//! Images in GitHub's HTML, fetched by the core because the window loads nothing from the web.
+//! Images in GitHub's HTML and in Markdown files, fetched by the core because the window loads nothing
+//! from the web.
 
 use std::fs;
 use std::io::{Cursor, Read};
@@ -23,6 +24,7 @@ const MAX_BYTES: u64 = 10 * 1024 * 1024;
 const MAX_REDIRECTS: usize = 5;
 const TIMEOUT: Duration = Duration::from_secs(30);
 const NOT_GITHUB: &str = "Feresa loads images only from GitHub.";
+const NOT_HTTPS: &str = "Feresa loads images only from https addresses.";
 
 const CACHE_CAP: u64 = 200 * 1024 * 1024;
 /// GitHub signs these URLs with a `jwt` that changes on every API fetch and lasts five minutes.
@@ -57,25 +59,49 @@ impl Images {
         let images = self.clone();
         blocking(move || {
             let key = cache_key(&uri);
-            let bytes = images.cache.get(&key, full, || fetch(&images.agent, uri))?;
+            let bytes = images
+                .cache
+                .get(&key, full, || fetch(&images.agent, uri, on_github))?;
             Ok(encode(bytes))
+        })
+        .await?
+    }
+
+    /// A copy sized for the page, from any site. It is not kept: a badge changes at the same address.
+    pub async fn from_web(&self, url: &str) -> Result<ImageInput, RpcError> {
+        let uri = on_https(url)?;
+        let agent = self.agent.clone();
+        blocking(move || {
+            let bytes = fetch(&agent, uri, on_https)?;
+            Ok(encode(page_copy(&bytes).unwrap_or(bytes)))
         })
         .await?
     }
 }
 
 fn on_github(url: &str) -> Result<Uri, RpcError> {
-    let uri: Uri = url.parse().map_err(|_| bad_request(NOT_GITHUB))?;
+    let uri = on_https(url).map_err(|_| bad_request(NOT_GITHUB))?;
     let host = uri.host().map(str::to_ascii_lowercase).unwrap_or_default();
-    let allowed = uri.scheme_str() == Some("https")
-        && uri.port_u16().is_none_or(|port| port == 443)
-        && (host == "github.com" || host.ends_with(".githubusercontent.com"))
-        // `user@` in front of the host is not something GitHub's own links carry.
-        && !uri.authority().is_some_and(|authority| authority.as_str().contains('@'));
-    if allowed {
+    if host == "github.com" || host.ends_with(".githubusercontent.com") {
         Ok(uri)
     } else {
         Err(bad_request(NOT_GITHUB))
+    }
+}
+
+/// A file may come from anybody, and its addresses should not reach what runs on this computer or its
+/// network: that seldom has a certificate the public trusts, and without one no request is sent.
+fn on_https(url: &str) -> Result<Uri, RpcError> {
+    let uri: Uri = url.parse().map_err(|_| bad_request(NOT_HTTPS))?;
+    let allowed = uri.scheme_str() == Some("https")
+        && uri.port_u16().is_none_or(|port| port == 443)
+        && !uri
+            .authority()
+            .is_some_and(|authority| authority.as_str().contains('@'));
+    if allowed {
+        Ok(uri)
+    } else {
+        Err(bad_request(NOT_HTTPS))
     }
 }
 
@@ -112,7 +138,12 @@ fn agent() -> Agent {
         .new_agent()
 }
 
-fn fetch(agent: &Agent, mut uri: Uri) -> Result<Vec<u8>, RpcError> {
+/// `allowed` is asked about each address the image moved to.
+fn fetch(
+    agent: &Agent,
+    mut uri: Uri,
+    allowed: fn(&str) -> Result<Uri, RpcError>,
+) -> Result<Vec<u8>, RpcError> {
     let failed = |err: ureq::Error| unavailable(format!("The image could not be fetched: {err}"));
     for _ in 0..=MAX_REDIRECTS {
         let mut response = agent.get(&uri).call().map_err(failed)?;
@@ -122,19 +153,19 @@ fn fetch(agent: &Agent, mut uri: Uri) -> Result<Vec<u8>, RpcError> {
                 .headers()
                 .get(LOCATION)
                 .and_then(|location| location.to_str().ok())
-                .ok_or_else(|| unavailable("GitHub moved the image without saying where."))?;
-            uri = on_github(&resolve(&uri, location))?;
+                .ok_or_else(|| unavailable("The image moved without saying where."))?;
+            uri = allowed(&resolve(&uri, location))?;
             continue;
         }
         if !status.is_success() {
             return Err(unavailable(format!(
-                "GitHub answered {status} for the image."
+                "The site answered {status} for the image."
             )));
         }
         let declared = response.body().content_length();
         return read_image(declared, response.body_mut().as_reader());
     }
-    Err(unavailable("GitHub moved the image too many times."))
+    Err(unavailable("The image moved too many times."))
 }
 
 /// A `Location` may leave out the scheme and host.
@@ -463,6 +494,26 @@ mod tests {
     }
 
     #[test]
+    fn other_sites_are_fetched_only_over_https() {
+        for url in [
+            "https://img.shields.io/badge/a-b",
+            "https://example.com:443/a.png",
+        ] {
+            assert!(on_https(url).is_ok(), "{url}");
+        }
+        for url in [
+            "http://example.com/a.png",
+            "https://example.com:8443/a.png",
+            "https://user@example.com/a.png",
+            "file:///C:/a.png",
+            "/a.png",
+            "//example.com/a.png",
+        ] {
+            assert!(on_https(url).is_err(), "{url}");
+        }
+    }
+
+    #[test]
     fn a_signed_attachment_keeps_its_key_whatever_its_jwt() {
         let key = |url: &str| cache_key(&on_github(url).unwrap());
         let signed = "https://private-user-images.githubusercontent.com/1/2-a.png";
@@ -627,7 +678,7 @@ mod tests {
         let mut sent = 0;
         for uri in &urls {
             // As before: a new agent for each image, and the whole file to the window.
-            sent += encode(fetch(&agent(), uri.clone()).unwrap())
+            sent += encode(fetch(&agent(), uri.clone(), on_github).unwrap())
                 .data_base64
                 .len();
         }
@@ -649,7 +700,9 @@ mod tests {
                             let started = Instant::now();
                             let bytes = images
                                 .cache
-                                .get(&cache_key(uri), full, || fetch(&images.agent, uri.clone()))
+                                .get(&cache_key(uri), full, || {
+                                    fetch(&images.agent, uri.clone(), on_github)
+                                })
                                 .unwrap();
                             let size = encode(bytes).data_base64.len();
                             (started.elapsed(), size)

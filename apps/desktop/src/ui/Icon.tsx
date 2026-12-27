@@ -63,7 +63,9 @@ export type IconName =
   | "go"
   | "upload"
   | "sound"
-  | "muted";
+  | "muted"
+  | "eye"
+  | "pencil";
 
 const paths: Record<IconName, string> = {
   agents: "M9 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7zM3 20c0-3.3 2.7-6 6-6s6 2.7 6 6M16 4.5a3.5 3.5 0 0 1 0 6.5M18 14.3c1.8.9 3 2.9 3 5.7",
@@ -127,6 +129,8 @@ const paths: Record<IconName, string> = {
   upload: "M12 16V5M7 9l5-5 5 5M5 20h14",
   sound: "M4 9.5h3.5L12 6v12l-4.5-3.5H4zM15.5 9.5a3.5 3.5 0 0 1 0 5M18 7a7 7 0 0 1 0 10",
   muted: "M4 9.5h3.5L12 6v12l-4.5-3.5H4zM16 9.8l4.4 4.4M20.4 9.8 16 14.2",
+  eye: "M3 12c2-4 5.2-6 9-6s7 2 9 6c-2 4-5.2 6-9 6s-7-2-9-6zM12 9.5a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5z",
+  pencil: "M4 20l1-4.5L16 4.5l3.5 3.5L8.5 19zM13.5 7l3.5 3.5",
   power: "M12 4v8M7.5 6.8a7 7 0 1 0 9 0",
   key: "M13 8.5a4.5 4.5 0 1 0-9 0 4.5 4.5 0 0 0 9 0zM11.7 11.7 20 20M16.5 16.5 14 19",
 };

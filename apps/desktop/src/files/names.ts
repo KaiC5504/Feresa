@@ -7,6 +7,8 @@ const PLACE = /^(.+?)(?::(\d+)(?:[:-]\d+)*|#L(\d+)(?:C\d+)?(?:-L?\d+(?:C\d+)?)?)
 const NO_PATH = /[\0-\x1f<>|*?"`{};=]|\(\)|\s{2}|^-/;
 const LONGEST = 400;
 
+export const isMarkdown = (path: string) => /\.(md|markdown)$/i.test(path);
+
 export type NamedFile = { path: string; line?: number };
 
 /** The file `text` may name, and the line in it; only the core knows whether it is there. */

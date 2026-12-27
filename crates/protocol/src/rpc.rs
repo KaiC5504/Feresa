@@ -28,7 +28,7 @@ use crate::{
     SkillProposal, SkillProposeParams, SlashCommand, SshFile, SshFolder, SshFolderParams,
     SshPathParams, SshSendParams, SshSent, SshTransfer, SshTransferParams, Terminal,
     TerminalAttach, TerminalId, TerminalOutput, TerminalRemoved, Thread, ThreadAlert, ThreadEvent,
-    ThreadId, ThreadMeta, WorkThrough, WorkThroughChanged, WorkThroughParams,
+    ThreadId, ThreadMeta, WebImageParams, WorkThrough, WorkThroughChanged, WorkThroughParams,
     WorkThroughStartParams, WrittenIssue,
 };
 
@@ -1063,6 +1063,7 @@ methods! {
     GithubCreatePr = "github.create_pr": GithubCreatePrParams => GithubLink;
     /// Only from GitHub's own hosts, at most 10 MB, so the window loads nothing from the web.
     GithubImage = "github.image": GithubImageParams => ImageInput;
+    WebImage = "web.image": WebImageParams => ImageInput;
     /// The project's drafts not yet posted or discarded, oldest first.
     DraftList = "draft.list": GithubProjectParams => Vec<IssueDraft>;
     DraftGet = "draft.get": DraftIdParams => IssueDraft;
