@@ -55,7 +55,11 @@ fn in_turn(window: i64, job: impl FnOnce(isize) + Send + 'static) {
 #[napi]
 pub async fn app_windows(pids: Vec<u32>, owner: i64) -> Result<Value> {
     turns().retain(|window, _| app_window::exists(*window as isize));
-    value(aside(move || app_window::windows_of(&pids, owner as isize)).await?)
+    let look = move || {
+        app_window::mend();
+        app_window::windows_of(&pids, owner as isize)
+    };
+    value(aside(look).await?)
 }
 
 /// Hides each window that these programs open, whenever it is not laid.
@@ -69,18 +73,18 @@ pub fn app_keep_front(is_kept: bool) {
     app_window::keep_front(is_kept);
 }
 
-/// Makes it Feresa's, out of sight.
+/// Takes it in, out of sight.
 #[napi]
-pub async fn app_take(window: i64, owner: i64) -> Result<()> {
+pub async fn app_take(window: i64) -> Result<()> {
     let (done, taken) = channel();
     in_turn(window, move |window| {
-        let took = app_window::take(window, owner as isize);
+        let took = app_window::take(window);
         app_window::park(window);
         let _ = done.send(took);
     });
     let took = aside(move || taken.recv()).await?;
     let took = took.map_err(|err| refused(err.to_string()))?;
-    took.map_err(|err| refused(format!("The app's window did not join Feresa's: {err}")))
+    took.map_err(|err| refused(format!("The app's window was not taken in: {err}")))
 }
 
 #[napi]
@@ -97,9 +101,11 @@ pub fn app_front(window: i64) {
     in_turn(window, app_window::front);
 }
 
+/// For the thread of Feresa's window.
 #[napi]
 pub fn app_lay(window: i64, owner: i64, area: Value, holes: Value) -> Result<()> {
     let (area, holes) = (read::<Hole>(area)?, read::<Vec<Hole>>(holes)?);
+    app_window::stand_by(owner as isize);
     let laid = turns_of(window).laid;
     let turn = laid.fetch_add(1, Ordering::Relaxed) + 1;
     in_turn(window, move |window| {

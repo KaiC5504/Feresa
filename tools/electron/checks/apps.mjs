@@ -84,8 +84,6 @@ using System; using System.Collections.Generic; using System.Diagnostics; using 
 public static class Seen {
   delegate bool Each(IntPtr h, IntPtr l);
   struct Box { public int L, T, R, B; }
-  struct Spot { public int X, Y; }
-  [DllImport("user32.dll")] static extern bool ClientToScreen(IntPtr h, ref Spot s);
   [DllImport("user32.dll")] static extern bool EnumWindows(Each each, IntPtr l);
   [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
   [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr h, uint which);
@@ -112,8 +110,7 @@ public static class Seen {
     EnumWindows((h, l) => {
       if (Class(h) != "Engine") return true;
       uint pid; GetWindowThreadProcessId(h, out pid); if (!IsOurs(pid, root)) return true; Box b; GetWindowRect(h, out b);
-      Spot s = new Spot(); IntPtr owner = GetWindow(h, 4); ClientToScreen(owner, ref s);
-      all.Add("{\\"pid\\":" + pid + ",\\"owner\\":" + owner + ",\\"corner\\":[" + s.X + "," + s.Y + "]" + ",\\"visible\\":" + (IsWindowVisible(h) ? "true" : "false") + ",\\"drawn\\":" + (IsDrawn(h) ? "true" : "false") + ",\\"front\\":" + (GetForegroundWindow() == h ? "true" : "false") + ",\\"at\\":[" + b.L + "," + b.T + "," + (b.R - b.L) + "," + (b.B - b.T) + "]}");
+      all.Add("{\\"pid\\":" + pid + ",\\"owner\\":" + GetWindow(h, 4) + ",\\"visible\\":" + (IsWindowVisible(h) ? "true" : "false") + ",\\"drawn\\":" + (IsDrawn(h) ? "true" : "false") + ",\\"front\\":" + (GetForegroundWindow() == h ? "true" : "false") + ",\\"at\\":[" + b.L + "," + b.T + "," + (b.R - b.L) + "," + (b.B - b.T) + "]}");
       return true; }, IntPtr.Zero);
     return "[" + String.Join(",", all) + "]";
   }
@@ -148,7 +145,7 @@ public static class Seen {
 '@
 `;
 
-/** Every window of Godot's class from a program under `root`, with its place, its owner, the corner of what that draws, and whether it is in view. */
+/** Every window of Godot's class from a program under `root`, with its place, its owner, and whether it is in view. */
 const windows = (root) => JSON.parse(ps(`${SEEN}[Seen]::Look('${root}\\')`));
 
 /** Whether Windows counts each window as hanging, and where the picture stands that it may show in its place. */
@@ -279,7 +276,19 @@ async function scripts(app, { program, mine, tab }, says) {
   says("its tab, never looked at, goes when it has ended");
 }
 
-async function hangs(app, { program, mine, isParked, tab }, says) {
+/** How long Feresa's own thread takes for what Windows tells the windows around it of, while the game hangs. */
+const HELD_UP = 1_000;
+
+async function hangs(app, { main, program, mine, isParked, tab }, says) {
+  const turns = async (where) => {
+    const all = ["moveTop", "minimize", "restore", "hide", "showInactive"];
+    const work = `(electron) => { const window = electron.BrowserWindow.getAllWindows()[0]; return ${JSON.stringify(all)}.map((what) => { const began = Date.now(); window[what](); return Date.now() - began; }); }`;
+    const late = sleep(10_000).then(() => fail(`Feresa's window waits for a hanging game ${where}`));
+    late.catch(() => {});
+    const took = await Promise.race([main(work), late]);
+    if (Math.max(...took) > HELD_UP) fail(`Feresa's window was held up ${where}: ${all.map((what, at) => `${what} ${took[at]} ms`).join(", ")}`);
+    says(`Feresa's window comes to the front, is minimised and hidden without waiting for a hanging game ${where}`);
+  };
   const hang = join(app.root, "hang");
   const notice = app.page.getByText("Kites does not answer");
   const chat = app.page.getByRole("tab").first();
@@ -295,11 +304,14 @@ async function hangs(app, { program, mine, isParked, tab }, says) {
   await until("a hanging game to leave with its tab", 2_000, isParked, 100);
   if (await notice.isVisible()) fail("it was given up at once");
   says("a game that hangs goes out of sight with its tab");
+  await turns("behind another tab");
   rmSync(hang);
   await tab.click();
   await until("it to be back", 10_000, isLaid);
 
   writeFileSync(hang, "");
+  await sleep(500);
+  await turns("in its tab");
   await notice.waitFor({ timeout: 10_000 });
   await until("it to leave the tab", 2_000, isParked, 100);
   await app.page.screenshot({ path: join(target, "apps-hangs.png") });
@@ -392,7 +404,7 @@ async function claudes(app, { main, program, mine, isParked, tab }, says) {
   const [first] = await until("Godot's window", 40_000, () => (mine().length > 0 ? mine() : undefined));
   await until("it to be out of sight", 20_000, isParked);
   if (mine().some(({ front }) => front)) fail("it took the front");
-  if (mine()[0].owner === 0) fail("Feresa does not own the window");
+  if (mine()[0].owner === 0) fail("Feresa does not keep the window");
   says("Claude opens the project, out of the owner's sight and without the front");
   await until("what Claude did in it", 40_000, () => /click \d+,\d+/.test(said()) && said().includes("key Ctrl+S") && / h\n/.test(said()) && said().includes("米")).catch((error) => fail(`${error.message}; the game heard:\n${said()}`));
   says("it clicks, presses Ctrl+S and types there, also what is on no keyboard");
@@ -427,8 +439,9 @@ async function claudes(app, { main, program, mine, isParked, tab }, says) {
   const room = await app.page.locator(".app-room").boundingBox();
   const scale = await app.page.evaluate(() => devicePixelRatio);
   const laid = await until("it to be in the tab", 10_000, () => mine().find(({ at }) => at[0] !== PARKED && Math.abs(at[2] - room.width * scale) <= 2 && Math.abs(at[3] - room.height * scale) <= 2));
-  const off = [room.x, room.y].map((css, side) => Math.abs(laid.at[side] - laid.corner[side] - css * scale));
-  if (Math.max(...off) > 2) fail(`it lies at ${laid.at} over ${laid.corner}, and the tab at ${[room.x, room.y, scale]}`);
+  const corner = await inWindow("const { x, y } = electron.screen.dipToScreenRect(window, window.getContentBounds()); return [x, y]");
+  const off = [room.x, room.y].map((css, side) => Math.abs(laid.at[side] - corner[side] - css * scale));
+  if (Math.max(...off) > 2) fail(`it lies at ${laid.at} over ${corner}, and the tab at ${[room.x, room.y, scale]}`);
   says(`in front it fills the tab: ${laid.at[2]} by ${laid.at[3]}`);
 
   await app.page.getByRole("tab").first().click();

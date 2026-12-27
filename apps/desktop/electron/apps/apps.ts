@@ -19,7 +19,7 @@ interface Native {
   appWindows(pids: number[], owner: number): Promise<Found[]>;
   appHideNew(pids: number[], classes: string[]): void;
   appKeepFront(isKept: boolean): void;
-  appTake(window: number, owner: number): Promise<void>;
+  appTake(window: number): Promise<void>;
   appRelease(windows: number[]): void;
   appLay(window: number, owner: number, area: Area, holes: Hole[]): void;
   appPark(window: number): void;
@@ -48,7 +48,7 @@ const CLASSES = Object.values(APPS).map(({ windowClass }) => windowClass);
 
 type AppRun = KeptApps["runs"][number];
 
-/** The windows of other apps that are tabs. Each stays its app's own; Feresa owns and places it. */
+/** The windows of other apps that are tabs. Each stays its app's own; Feresa keeps and places it. */
 export class Apps {
   private programs: AppProgram[];
   private readonly runs: AppRun[];
@@ -83,6 +83,7 @@ export class Apps {
     this.hideNew();
     // The program before this one let Windows draw them again as it ended.
     this.parkOthers();
+    this.lay();
     this.lookAgain();
   }
 
@@ -144,7 +145,7 @@ export class Apps {
     return Number(window.getNativeWindowHandle().readBigInt64LE());
   }
 
-  /** The windows of other programs do not go along with the one that owns them. */
+  /** The windows of other programs do not go along with Feresa's. */
   private follow(window: BrowserWindow) {
     if (this.followed === window) return;
     this.followed = window;
@@ -153,11 +154,9 @@ export class Apps {
     heard.on("move", lay);
     heard.on("resize", lay);
     heard.on("restore", lay);
-    // Windows hides those of a minimised window, and Claude may be at work in one.
-    heard.on("minimize", () => this.windows.forEach(({ window }) => native.appPark(window)));
+    heard.on("minimize", () => this.parkShown());
     heard.on("show", lay);
-    // Only a window that is minimised takes those along.
-    heard.on("hide", () => this.shown !== undefined && native.appPark(Number(this.shown.id)));
+    heard.on("hide", () => this.parkShown());
   }
 
   private named(id: string): KeptAppWindow {
@@ -226,7 +225,7 @@ export class Apps {
     return { windows: its.map(({ window }) => window), pids: [...new Set([...(pid === undefined ? [] : [pid]), ...its.map((one) => one.pid)])] };
   }
 
-  /** What a command runs outlives this window; an owned one would go with it. */
+  /** What a command runs outlives this window; a kept one would go with it. */
   private end() {
     native.appKeepFront(false);
     native.appHideNew([], []);
@@ -266,7 +265,7 @@ export class Apps {
         const session = run?.session ?? by?.session_id;
         if (app === undefined || session === undefined || kind !== APPS[app].windowClass) continue;
         if (!this.taken.has(window)) {
-          void this.take(window, owner, run === undefined);
+          void this.take(window, run === undefined);
           continue;
         }
         void this.ask(window);
@@ -296,11 +295,11 @@ export class Apps {
   }
 
   /** Not waited for: an app that is starting answers late, and others go on meanwhile. */
-  private async take(window: number, owner: number, isOthers: boolean) {
+  private async take(window: number, isOthers: boolean) {
     if (this.taking.has(window)) return;
     this.taking.add(window);
     try {
-      await native.appTake(window, owner);
+      await native.appTake(window);
       native.appKeepFront(false);
       if (!this.shell.life.isOver) {
         this.taken.add(window);
@@ -335,7 +334,7 @@ export class Apps {
     const now = JSON.stringify([area, x, y, width, height, isParked, isFramed]);
     if (this.settled.get(window) === now) return;
     this.settled.set(window, now);
-    if (isFramed) void native.appTake(window, this.owner).then(() => this.lay(), () => {});
+    if (isFramed) void native.appTake(window).then(() => this.lay(), () => {});
     else if (area === undefined) native.appPark(window);
     else this.lay();
   }
@@ -360,6 +359,10 @@ export class Apps {
   private get isLaid(): boolean {
     const window = this.shell.window;
     return this.shown !== undefined && !this.hanging.has(Number(this.shown.id)) && window !== undefined && !window.isDestroyed() && window.isVisible() && !window.isMinimized();
+  }
+
+  private parkShown() {
+    if (this.shown !== undefined) native.appPark(Number(this.shown.id));
   }
 
   private parkOthers() {
