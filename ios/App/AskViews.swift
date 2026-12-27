@@ -77,6 +77,7 @@ struct AskOutcome: View {
 /// What waits, or waited, as a card in the chat and on its own page.
 struct AskCard: View {
     let ask: Ask
+    @Environment(Model.self) private var model
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -93,7 +94,7 @@ struct AskCard: View {
             case .plan(let markdown): PlanForm(ask: ask, markdown: markdown)
             case .unknown:
                 heading("Needs an answer")
-                Text("Your PC runs a newer Feresa. Answer this one there, or update the app.")
+                Text("\(model.pc(of: ask.threadId).leading) runs a newer Feresa. Answer this one there, or update the app.")
                     .foregroundStyle(Color.text2)
                     .padding(.top, 8)
             }

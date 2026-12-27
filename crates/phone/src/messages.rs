@@ -294,8 +294,10 @@ impl State {
             }
         }
         for send_id in old {
+            let device = self.called();
+            let device = device.as_deref().unwrap_or("your PC");
             let why =
-                "It was sent more than a day ago, and your PC never said that it has it.".into();
+                format!("It was sent more than a day ago, and {device} never said that it has it.");
             self.refuse_message(&send_id, PhoneError::Failed { message: why });
         }
     }
@@ -365,9 +367,7 @@ impl State {
                 message.start_over(due);
             }
             _ => {
-                let error = failed.unwrap_or(PhoneError::Failed {
-                    message: "The PC answered something else than was asked.".into(),
-                });
+                let error = failed.unwrap_or_else(|| self.odd());
                 self.refuse_message(send_id, error);
             }
         }

@@ -508,6 +508,7 @@ impl Phone {
             door: Arc::new(door),
             runtime: runtime.handle().clone(),
             stir: watch::Sender::new(()),
+            several: Arc::default(),
         };
         let stirred = own.stir.subscribe();
         let all = All::new(PathBuf::from(dir), own).map_err(|err| failed(err.to_string()))?;

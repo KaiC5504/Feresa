@@ -478,7 +478,7 @@ impl Moving<'_> {
             Ok(Reply::Failed { code, message }) => Err(match code {
                 Failure::NotFound if self.incoming => Stop::CalledOff,
                 Failure::Unavailable | Failure::NotFound => Stop::Soon,
-                Failure::Unsupported => Stop::Failed(PhoneError::UpdatePc.to_string()),
+                Failure::Unsupported => Stop::Failed(self.shared.lock().too_old().to_string()),
                 Failure::Other => Stop::Failed(message),
             }),
             Ok(reply) => Ok(reply),
@@ -490,6 +490,10 @@ impl Moving<'_> {
             Some((LinkPath::SameNetwork, _)) => NEAR_AT_ONCE,
             _ => FAR_AT_ONCE,
         }
+    }
+
+    fn odd(&self) -> Stop {
+        Stop::Failed(self.shared.lock().odd().to_string())
     }
 
     /// The transfer as it is now.
@@ -517,10 +521,10 @@ impl Moving<'_> {
             bytes: held,
         } = self.reply(self.ask(bring, 0)).await?
         else {
-            return Err(odd());
+            return Err(self.odd());
         };
         if held.len() != kept.infos.len() {
-            return Err(odd());
+            return Err(self.odd());
         }
         self.shared.with(|state| {
             state.change_transfer(self.id, |kept| kept.folder = Some(folder));
@@ -557,7 +561,7 @@ impl Moving<'_> {
         let batch_id = self.id.to_owned();
         let placing = self.ask(Request::PlaceFiles { batch_id }, 0);
         let Reply::Placed { placed, notes } = self.reply(placing).await? else {
-            return Err(odd());
+            return Err(self.odd());
         };
         if placed == 0 {
             return Err(Stop::Failed(notes.join(" ")));
@@ -641,11 +645,11 @@ impl Moving<'_> {
             };
             let bytes = first.bytes;
             let Reply::FilePart { data } = self.reply(first).await? else {
-                return Err(odd());
+                return Err(self.odd());
             };
-            let part = BASE64.decode(data).map_err(|_| odd())?;
+            let part = BASE64.decode(data).map_err(|_| self.odd())?;
             if part.len() as u64 != bytes {
-                return Err(odd());
+                return Err(self.odd());
             }
             file.write_all(&part).map_err(unwritten)?;
             has += bytes;
@@ -731,10 +735,6 @@ fn claim(path: &Path, again: bool) -> io::Result<bool> {
         }
         Err(err) => Err(err),
     }
-}
-
-fn odd() -> Stop {
-    Stop::Failed("The PC answered something else than was asked.".into())
 }
 
 fn unwritten(err: io::Error) -> Stop {

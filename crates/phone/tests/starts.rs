@@ -97,13 +97,16 @@ async fn a_start_the_pc_refuses_comes_back_as_it_was() {
     let phone = TestPhone::connected(dir.path(), &new_key(), &pc).await;
     pc.said().on_send = OnAnswer::Refuse;
     let thread_id = start(&phone, "go", Vec::new()).await;
-    let told = (thread_id.clone(), PhoneError::UpdatePc);
+    let told = (thread_id.clone(), PhoneError::UpdatePc { device: None });
     until("the owner is told", || {
         phone.ears.unsent.lock().unwrap().contains(&told)
     })
     .await;
     let waiting = phone.waiting_messages(thread_id.clone());
-    assert_eq!(waiting[0].refused, Some(PhoneError::UpdatePc.to_string()));
+    assert_eq!(
+        waiting[0].refused,
+        Some(PhoneError::UpdatePc { device: None }.to_string())
+    );
     let back = phone.take_back(waiting[0].send_id.clone()).unwrap();
     let same = SessionPicks {
         device: Some(pc.endpoint.id().to_string()),

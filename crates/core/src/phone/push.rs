@@ -63,7 +63,7 @@ pub struct Sender {
 }
 
 impl Sender {
-    fn called(&self) -> &str {
+    pub(super) fn called(&self) -> &str {
         self.name.as_deref().unwrap_or("your PC")
     }
 }

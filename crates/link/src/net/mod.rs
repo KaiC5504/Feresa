@@ -67,6 +67,9 @@ const CLOSED: VarInt = VarInt::from_u32(0);
 const REFUSED: VarInt = VarInt::from_u32(1);
 /// A later start of the same device is connected.
 const REPLACED: VarInt = VarInt::from_u32(2);
+/// This side has surely not paired the other. An older Feresa says `REFUSED` for it, and also while
+/// it starts or closes, when the two may be paired all the same.
+const UNPAIRED: VarInt = VarInt::from_u32(3);
 
 const EVENTS: usize = 256;
 
@@ -227,6 +230,8 @@ struct State {
     /// `None` once the link is closed.
     events: Option<mpsc::UnboundedSender<LinkEvent>>,
     peers: HashMap<PeerId, Peer>,
+    /// `peers` has been set.
+    knows_peers: bool,
     pairing: bool,
     nearby: HashMap<PeerId, Nearby>,
     /// Counts the times discovery started.
@@ -267,6 +272,14 @@ impl State {
         if let Some(events) = &self.events {
             // Fails only when nobody listens any more.
             let _ = events.send(event);
+        }
+    }
+
+    fn turned_away_by(&self, id: PeerId) {
+        // One that is connected has paired this device since.
+        let is_away = |peer: &Peer| peer.connections.is_empty();
+        if self.peers.get(&id).is_some_and(is_away) {
+            self.tell(LinkEvent::Refused(id));
         }
     }
 
@@ -316,6 +329,7 @@ impl Inner {
         if state.events.is_none() {
             return;
         }
+        state.knows_peers = true;
         let mut before = std::mem::take(&mut state.peers);
         for (id, mut addresses) in peers {
             addresses.retain(|it| self.bind.reaches(it));
@@ -392,7 +406,11 @@ impl Inner {
         let addresses = self.state().addresses(to);
         let greeted = async {
             let connection = self.connect(to, addresses, LINK).await?;
-            let (_, _, run) = self.greet(&connection).await?;
+            let greeting = self.greet(&connection).await;
+            if greeting.is_err() && close_code(&connection) == Some(UNPAIRED) {
+                self.state().turned_away_by(to);
+            }
+            let (_, _, run) = greeting?;
             io::Result::Ok((connection, run))
         };
         // Silence alone would not end it: whoever answers can keep it busy.
@@ -424,11 +442,8 @@ impl Inner {
             AsyncReadExt::read_exact(&mut recv, &mut run).await?;
             io::Result::Ok((send, recv, run))
         };
-        greeting.await.map_err(|err| match to.close_reason() {
-            Some(ConnectionError::ApplicationClosed(ApplicationClose {
-                error_code: REFUSED | REPLACED,
-                ..
-            })) => refused(),
+        greeting.await.map_err(|err| match close_code(to) {
+            Some(REFUSED | REPLACED | UNPAIRED) => refused(),
             _ => err,
         })
     }
@@ -524,10 +539,18 @@ impl Inner {
         let connection = incoming.await.map_err(io::Error::other)?;
         let from = PeerId(*connection.remote_id().as_bytes());
         if connection.alpn() != PAIR {
-            if self.state().peers.contains_key(&from) {
+            let (is_paired, is_sure) = {
+                let state = self.state();
+                let is_open = state.events.is_some();
+                (
+                    state.peers.contains_key(&from),
+                    state.knows_peers && is_open,
+                )
+            };
+            if is_paired {
                 self.spawn(timeout(GREETING, self.clone().welcome(from, connection)));
             } else {
-                connection.close(REFUSED, b"");
+                connection.close(if is_sure { UNPAIRED } else { REFUSED }, b"");
             }
             return Ok(());
         }
@@ -586,6 +609,14 @@ impl Inner {
         let connection = self.connect(to, addresses, PAIR).await?;
         let (send, recv, _) = self.greet(&connection).await?;
         Ok((to, self.pairing_stream(send, recv, None)))
+    }
+}
+
+/// Why the other side closed the connection, once it has.
+fn close_code(connection: &Connection) -> Option<VarInt> {
+    match connection.close_reason()? {
+        ConnectionError::ApplicationClosed(ApplicationClose { error_code, .. }) => Some(error_code),
+        _ => None,
     }
 }
 

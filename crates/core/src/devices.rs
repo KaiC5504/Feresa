@@ -89,6 +89,8 @@ struct State {
     minding: JoinSet<()>,
     /// As the database has them.
     paired: Vec<PairedDevice>,
+    /// They could be read. Until then none may be told that it is not paired.
+    is_read: bool,
     online: HashSet<DeviceId>,
     found: Vec<FoundDevice>,
     pairing: Option<Pairing>,
@@ -149,7 +151,7 @@ impl State {
             let id = peer(&device.id).ok()?;
             Some((id, device.addresses.clone()))
         });
-        if let Some(link) = &self.link {
+        if let Some(link) = self.link.as_ref().filter(|_| self.is_read) {
             link.set_paired(peers.collect());
         }
     }
@@ -162,7 +164,8 @@ impl State {
         };
         let moved = reached(&paired) != reached(&self.paired);
         self.paired = paired;
-        if moved {
+        let was_read = std::mem::replace(&mut self.is_read, true);
+        if moved || !was_read {
             self.set_paired();
         }
         Ok(())
@@ -184,7 +187,9 @@ impl Devices {
             let picked = (prefs::get(db, RUNS_FOLDER)?, prefs::get(db, RUNS_LEFT)?);
             anyhow::Ok((prefs::get(db, NAME)?, paired, versions, picked))
         };
-        let (name, paired, mut versions, picked) = known().unwrap_or_else(|err| {
+        let known = known();
+        let is_read = known.is_ok();
+        let (name, paired, mut versions, picked) = known.unwrap_or_else(|err| {
             tracing::error!("cannot read the paired devices: {err:#}");
             (None, Vec::new(), Versions::default(), (None, None))
         });
@@ -194,6 +199,7 @@ impl Devices {
             state: Mutex::new(State {
                 name: name.unwrap_or_else(name_of_this_computer),
                 paired,
+                is_read,
                 versions,
                 runs_folder: picked.0.unwrap_or(runs_folder),
                 runs_left: picked.1.unwrap_or_default(),
@@ -695,6 +701,12 @@ async fn listen(core: Arc<Core>, mut events: mpsc::Receiver<LinkEvent>) {
                     Ok(())
                 })
                 .await;
+            }
+            LinkEvent::Refused(id) => {
+                let refused = core.clone();
+                core.devices.state().serve(async move {
+                    refused.phones.refused(&refused, &device_id(id)).await;
+                });
             }
         }
     }
