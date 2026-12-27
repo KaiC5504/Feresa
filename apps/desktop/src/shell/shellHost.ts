@@ -45,6 +45,7 @@ export function createShellBrowser(bridge: Bridge): BrowserShell {
     still: async (id) => (await command<string | null>("browser_still", { id })) ?? undefined,
     go: (id, typed) => command("browser_go", { id, typed }),
     act: (id, action) => command("browser_act", { id, action }),
+    sound: (id, { muted, volume }) => command("browser_sound", { id, muted: muted || volume === 0, silent: muted || volume === 0 }),
     find: (id, text, back) => command("browser_find", { id, text, back }),
     endFind: (id) => command("browser_end_find", { id }),
     close: (id) => command("browser_close", { id }),

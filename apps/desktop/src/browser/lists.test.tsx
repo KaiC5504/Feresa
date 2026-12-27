@@ -6,7 +6,7 @@ import { createFakeConnection } from "../client/fake";
 import { fixtures } from "../dev/fixtures";
 import { pickRequest } from "../picker/request";
 import { createFakeBrowser, type FakeBrowser } from "./fake";
-import type { Download, PageAsk, PageState } from "./shell";
+import type { Download, PageAsk, PageSound, PageState } from "./shell";
 
 vi.mock("../chat/ChatView", () => ({
   ChatView: () => document.createElement("section"),
@@ -89,8 +89,8 @@ const stacked = () => {
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 /** The app with a page at example.com in front, or with a new page. */
-async function show(opts: { fresh?: boolean; browser?: FakeBrowser; wrap?(conn: Connection): Connection } = {}) {
-  const page = { id: "a", url: opts.fresh ? "" : "https://example.com/a", title: "Page a", after: "chat:issue-view-claude" };
+async function show(opts: { fresh?: boolean; browser?: FakeBrowser; sound?: PageSound; wrap?(conn: Connection): Connection } = {}) {
+  const page = { id: "a", url: opts.fresh ? "" : "https://example.com/a", title: "Page a", after: "chat:issue-view-claude", sound: opts.sound };
   localStorage.setItem("feresa.session", SESSION);
   localStorage.setItem("feresa.tabs", JSON.stringify({ [SESSION]: { front: "page:a", closed: [], diffs: [], pages: [page] } }));
   const browser = opts.browser ?? createFakeBrowser();
@@ -389,6 +389,104 @@ describe("the menu and its lists", () => {
     fireEvent.pointerDown(app.getByRole("button", { name: "Reload" }));
     expect(app.queryByRole("region", { name: "History" })).toBeNull();
     expect(app.lastCall("focus")).toEqual(["focus", null]);
+  });
+
+  it("the_volume_is_changed_in_the_menu_and_kept_for_the_tab", async () => {
+    const app = await show();
+    app.click("Browser menu");
+    const slider = app.getByRole("slider", { name: "Volume" });
+    fireEvent.input(slider, { target: { value: "40" } });
+    await settle();
+    expect(app.lastCall("sound")).toEqual(["sound", "a", { muted: false, volume: 40 }]);
+    fireEvent.keyDown(app.getByRole("menuitem", { name: "Mute" }), { key: "ArrowRight" });
+    await settle();
+    expect(app.lastCall("sound")![2]).toEqual({ muted: false, volume: 45 });
+    app.click("Mute", "menuitem");
+    await settle();
+    expect(app.lastCall("sound")![2]).toEqual({ muted: true, volume: 45 });
+
+    app.browser.emit.state(pageState({ url: "https://other.test/", title: "Other" }));
+    expect(JSON.parse(localStorage.getItem("feresa.tabs")!)[SESSION].pages[0]).toMatchObject({ url: "https://other.test/", sound: { muted: true, volume: 45 } });
+  });
+
+  it("a_tab_opens_with_its_sound_before_its_page", async () => {
+    const app = await show({ sound: { muted: true, volume: 30 } });
+    await settle();
+    expect(app.browser.calls.filter(([name]) => name === "sound" || name === "open").map(([name]) => name)).toEqual(["sound", "open"]);
+    expect(app.lastCall("sound")![2]).toEqual({ muted: true, volume: 30 });
+  });
+
+  it("the_tab_has_a_speaker_only_while_its_page_plays_or_is_muted", async () => {
+    const app = await show();
+    const speaker = () => app.queryByRole("button", { name: /^(Mute|Unmute) Page a$/ });
+    expect(speaker()).toBeNull();
+    app.browser.emit.state(pageState({ audible: true }));
+    expect(speaker()!.getAttribute("aria-label")).toBe("Mute Page a");
+    fireEvent.click(speaker()!);
+    await settle();
+    expect(app.lastCall("sound")![2]).toEqual({ muted: true, volume: 100 });
+    app.browser.emit.state(pageState());
+    expect(speaker()!.getAttribute("aria-label")).toBe("Unmute Page a");
+    fireEvent.click(speaker()!);
+    await settle();
+    expect(speaker()).toBeNull();
+  });
+
+  it("the_volume_on_a_tab_shows_under_the_pointer_and_goes_with_it", async () => {
+    const app = await show();
+    app.browser.emit.state(pageState({ audible: true }));
+    const speaker = app.getByRole("button", { name: "Mute Page a" });
+    const card = () => document.querySelector<HTMLElement>(".volume-card");
+    fireEvent.pointerEnter(speaker);
+    await waitFor(() => expect(card()).not.toBeNull());
+    fireEvent.pointerLeave(speaker);
+    fireEvent.pointerEnter(card()!);
+    await new Promise((resolve) => setTimeout(resolve, 350));
+    expect(card()).not.toBeNull();
+    fireEvent.pointerDown(card()!);
+    fireEvent.pointerLeave(card()!);
+    await new Promise((resolve) => setTimeout(resolve, 350));
+    expect(card()).not.toBeNull();
+    fireEvent.pointerUp(document.body, { clientX: 500, clientY: 500 });
+    await waitFor(() => expect(card()).toBeNull());
+  });
+
+  it("the_volume_on_a_tab_stays_while_it_is_dragged_on_a_page_that_is_quiet", async () => {
+    const app = await show({ sound: { muted: true, volume: 50 } });
+    fireEvent.pointerEnter(app.getByRole("button", { name: /^Unmute / }));
+    await waitFor(() => expect(document.querySelector(".volume-card")).not.toBeNull());
+    const slider = within(document.querySelector<HTMLElement>(".volume-card")!).getByRole("slider");
+    fireEvent.input(slider, { target: { value: "55" } });
+    fireEvent.input(slider, { target: { value: "60" } });
+    await settle();
+    expect(slider.isConnected).toBe(true);
+    expect(app.lastCall("sound")![2]).toEqual({ muted: false, volume: 60 });
+    const escape = vi.fn();
+    window.addEventListener("keydown", escape);
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    window.removeEventListener("keydown", escape);
+    expect(document.querySelector(".volume-card")).toBeNull();
+    expect(escape).not.toHaveBeenCalled();
+  });
+
+  it("a_sound_that_could_not_be_set_is_not_shown_as_set", async () => {
+    const browser = createFakeBrowser();
+    const app = await show({ browser });
+    app.browser.emit.state(pageState({ audible: true }));
+    browser.sound = () => Promise.reject(new Error("no sound"));
+    app.click("Mute Page a");
+    await settle();
+    expect(app.getByRole("button", { name: "Mute Page a" })).toBeTruthy();
+    expect(app.getByText(/The sound of the page did not change/)).toBeTruthy();
+  });
+
+  it("a_page_that_cannot_be_made_quieter_opens_muted", async () => {
+    const browser = createFakeBrowser();
+    browser.sound = (_id, { muted }) => (muted ? Promise.resolve() : Promise.reject(new Error("no sound")));
+    const app = await show({ browser, sound: { muted: false, volume: 30 } });
+    await settle();
+    expect(app.lastCall("open")![1]).toBe("a");
+    expect(app.getByRole("button", { name: /^Unmute / })).toBeTruthy();
   });
 
   it("zoom_is_changed_in_the_menu_which_stays_open", async () => {

@@ -2,7 +2,7 @@ import type { Session, WebContents } from "electron";
 import { shell as system } from "electron";
 import type { SitePermission } from "../../src/browser/shell";
 import type { KeptPages, Ticket } from "../kept";
-import type { Commands, Shell } from "../shell";
+import { type Commands, ORIGIN, type Shell } from "../shell";
 import type { OpenPage } from "./page";
 import { type PageAsks, rust, type SitePermissions, type Wanted } from "./native";
 
@@ -59,6 +59,8 @@ export class Asking {
       }
       const { mediaTypes = [], securityOrigin } = details as { mediaTypes?: string[]; securityOrigin?: string };
       const kinds = permission === "media" ? mediaTypes.map((type): SitePermission => (type === "video" ? "camera" : "microphone")) : [KINDS[permission]];
+      // Chromium asks for the page that is heard. Only Feresa may hear one, to play it quieter.
+      if (permission === "display-capture") return answer(`${securityOrigin}/`.startsWith(`${ORIGIN}/`) && mediaTypes.every((type) => type === "audio"));
       const site = rust.siteOf(securityOrigin || details.requestingUrl);
       if (site === null || kinds.length === 0) return answer(false);
       void Promise.all(kinds.map((kind) => kind !== undefined && this.permission(page, site, kind))).then((all) => answer(all.every(Boolean)));

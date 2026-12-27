@@ -1,4 +1,6 @@
 import { createMemo, For, Show } from "solid-js";
+import type { PageSound } from "../browser/shell";
+import { TabSpeaker } from "../browser/TabSpeaker";
 import { ClaudeMark } from "../chat/ClaudeMark";
 import type { DeviceKind } from "../protocol/DeviceKind";
 import { Icon, type IconName } from "../ui/Icon";
@@ -19,7 +21,7 @@ export function TabStrip(props: {
     /** The device its session has moved to, in place of the status. */
     device?: DeviceKind;
     /** A web page, with its site's icon once that is known. */
-    page?: { icon?: string };
+    page?: { icon?: string; sound?: PageSound; /** Its speaker shows. */ heard?: boolean };
     icon?: IconName;
     /** A name of any length, cut off as a page's title is. */
     cut?: boolean;
@@ -30,6 +32,7 @@ export function TabStrip(props: {
   selected?: string;
   onSelect(id: string): void;
   onClose(id: string): void;
+  onSound?(id: string, sound: PageSound): void;
   onRename?(id: string): void;
   onMenu?(id: string, at: { x: number; y: number }): void;
   /** Given the add button, for anything that opens beside it; without it there is no button. */
@@ -111,6 +114,9 @@ export function TabStrip(props: {
                     <span class="tab-badge">{badge()}</span>
                   </Show>
                 </button>
+                <Show when={page()?.sound}>
+                  {(sound) => <TabSpeaker name={label()} sound={sound()} shown={page()?.heard === true} onChange={(next) => props.onSound?.(id, next)} />}
+                </Show>
                 <button
                   type="button"
                   class="tab-close"

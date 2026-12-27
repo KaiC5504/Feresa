@@ -5,7 +5,7 @@ import { tabKey } from "../state/tabs";
 import type { Handover, Holding } from "../state/update";
 import { within } from "../state/within";
 import { borrowsKeyboard, createCover } from "./cover";
-import type { Area, BrowserShell, Download, PageAction, PageKey, PageState } from "./shell";
+import type { Area, BrowserShell, Download, PageAction, PageKey, PageSound, PageState } from "./shell";
 import { fileName } from "./site";
 
 /** What a key asks of the page in front; the rest are Feresa's own shortcuts. */
@@ -24,6 +24,8 @@ export function pageKey({ code, ctrl, shift, alt }: Omit<PageKey, "page">): Page
   if (code === "F12" && !ctrl && !shift) return "tools";
   return undefined;
 }
+
+const OWN_SOUND: PageSound = { muted: false, volume: 100 };
 
 const sameArea = (a: Area | undefined, b: Area | undefined) =>
   a === b ||
@@ -66,6 +68,8 @@ const opened = (id: string, url: string): PageState => ({
   gone: false,
 });
 
+/** How long a page waits to be made quieter; it is muted until then. */
+const SOUND_MS = 2_000;
 /** How long Quit waits to hear which downloads run. */
 const DOWNLOADS_MS = 1_000;
 /** What a restart ends: a paused one may stay as it is, to go on after it. */
@@ -102,6 +106,8 @@ export function createPages(
   /** What each page was first asked for, to ask again when that failed. */
   const asked = new Map(kept?.asked);
   /** How far down each page was when last asked, while it stays at that address. */
+  /** What each page last sounded like for sure, once the owner changes it. */
+  const sounds = new Map<string, PageSound>();
   const scrolls = new Map([...(kept?.scrolls ?? []), ...Object.entries(scroll)]);
   let placed: { id: string; at: Area } | undefined;
   /** The page that takes the keyboard once it shows, and what had the focus when it was picked. */
@@ -123,6 +129,7 @@ export function createPages(
   }
   function forget(id: string) {
     asked.delete(id);
+    sounds.delete(id);
     batch(() => {
       setMade((all) => without(all, id));
       setDraft(id);
@@ -156,7 +163,10 @@ export function createPages(
       setLife(id, "opening");
       setState(opened(id, address));
     });
-    const asking = typed ? shell.go(id, address) : at === undefined ? shell.open(id, address) : shell.open(id, address, at);
+    const load = () => (typed ? shell.go(id, address) : at === undefined ? shell.open(id, address) : shell.open(id, address, at));
+    const sound = state.page(id)?.sound;
+    // Before the page can make any.
+    const asking = sound === undefined ? load() : within(startSound(shell, id, sound), SOUND_MS).then(load);
     const done = asking.then(
       () => {
         if (made().has(id)) setLife(id, "open");
@@ -294,6 +304,33 @@ export function createPages(
       return;
     }
     if (await ready(id)) await shell.act(id, action);
+  }
+
+  const soundOf = (id: string) => state.page(id)?.sound ?? OWN_SOUND;
+
+  /** A page that cannot be made quieter opens muted, as its tab then says: full sound would come unasked. */
+  async function startSound(shell: BrowserShell, id: string, sound: PageSound) {
+    try {
+      await shell.sound(id, sound);
+    } catch {
+      const muted = { ...sound, muted: true };
+      state.setPageSound(id, muted);
+      quietly(shell.sound(id, muted));
+    }
+  }
+
+  async function setSound(id: string, sound: PageSound) {
+    if (!sounds.has(id)) sounds.set(id, soundOf(id));
+    state.setPageSound(id, sound);
+    // One that is not open yet takes it along when it opens.
+    if (shell === undefined || !made().has(id) || !(await ready(id))) return;
+    try {
+      await shell.sound(id, soundOf(id));
+      sounds.set(id, sound);
+    } catch (error) {
+      if (soundOf(id) === sound) state.setPageSound(id, sounds.get(id) ?? OWN_SOUND);
+      throw error;
+    }
   }
 
   if (shell !== undefined && cover !== undefined) {
@@ -471,6 +508,9 @@ export function createPages(
     /** Loads what was typed, an address or words to search for, and hands the page the keyboard. */
     go,
     act,
+    soundOf,
+    /** Remembered for the tab, whatever page it shows. */
+    setSound,
     /** Loads an address for Claude, in front or not, and leaves the keyboard where it is. */
     async load(id: string, address: string) {
       if (shell === undefined) return;

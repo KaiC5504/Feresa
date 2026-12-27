@@ -1,4 +1,5 @@
 import { createSignal } from "solid-js";
+import type { PageSound } from "../browser/shell";
 import type { Terminal } from "../protocol/Terminal";
 import type { Thread } from "../protocol/Thread";
 
@@ -41,9 +42,9 @@ export const sameTab = (a: TabRef | undefined, b: TabRef | undefined) =>
 
 /**
  * A web page as remembered; a new page has no address. `after` is the key of the tab it stands
- * behind: without one it stands first, and behind a tab that is gone, last.
+ * behind: without one it stands first, and behind a tab that is gone, last. Without `sound` it is as loud as its page.
  */
-export type PageEntry = { id: string; url: string; title: string; after?: string };
+export type PageEntry = { id: string; url: string; title: string; after?: string; sound?: PageSound };
 
 /** An agent's tab as remembered; its chat may not be loaded when the strip needs the name. */
 export type AgentEntry = { thread: string; id: string; name: string };
@@ -80,10 +81,18 @@ const asKey = (value: string) => (parseTabKey(value) === undefined ? `chat:${val
 
 function asPage(value: unknown): PageEntry | undefined {
   if (value === null || typeof value !== "object") return undefined;
-  const { id, url, title, after } = value as Record<string, unknown>;
+  const { id, url, title, after, sound } = value as Record<string, unknown>;
   if (!isText(id) || id === "" || !isText(url) || !isText(title)) return undefined;
   if (after !== undefined && !isText(after)) return undefined;
-  return { id, url, title, ...(after === undefined ? {} : { after }) };
+  const kept = asSound(sound);
+  return { id, url, title, ...(after === undefined ? {} : { after }), ...(kept === undefined ? {} : { sound: kept }) };
+}
+
+function asSound(value: unknown): PageSound | undefined {
+  if (value === null || typeof value !== "object") return undefined;
+  const { muted, volume } = value as Record<string, unknown>;
+  if (typeof muted !== "boolean" || typeof volume !== "number" || !(volume >= 0 && volume <= 100)) return undefined;
+  return { muted, volume };
 }
 
 function asAgent(value: unknown): AgentEntry | undefined {
@@ -317,7 +326,7 @@ export function createTabMemory() {
         };
       });
     },
-    setPage(sessionId: string, id: string, change: { url?: string; title?: string }) {
+    setPage(sessionId: string, id: string, change: Partial<Pick<PageEntry, "url" | "title" | "sound">>) {
       remember(sessionId, (entry) => ({
         ...entry,
         pages: entry.pages.map((page) => (page.id === id ? { ...page, ...change } : page)),

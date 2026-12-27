@@ -25,9 +25,14 @@ export type PageState = {
   gone: boolean;
   /** An error page shows instead of its address. */
   failed?: true;
+  /** It makes a sound, also one that is muted. */
+  audible?: true;
   /** Why an update must wait for it: not sent once its process has died, but kept while it only hangs. */
   holds?: "claude" | "typed" | "playing" | "downloading" | "popup";
 };
+
+/** Of one tab, whatever page it shows. At a `volume` of 100 it is as loud as the page itself. */
+export type PageSound = { muted: boolean; volume: number };
 
 /** How far down each page is, by its id, and those that have not handed over what they hold. */
 export type Settled = { scroll: Record<string, number>; owing: string[] };
@@ -117,6 +122,8 @@ export interface BrowserShell {
   /** For what the owner typed or picked; makes the page if it is not open yet. */
   go(id: string, typed: string): Promise<void>;
   act(id: string, action: PageAction): Promise<void>;
+  /** Makes the page if it is not open yet, and lasts until it is changed or the page closes. */
+  sound(id: string, sound: PageSound): Promise<void>;
   /** `at` counts from 1, and is 0 when nothing matches. */
   find(id: string, text: string, back: boolean): Promise<{ at: number; of: number }>;
   endFind(id: string): Promise<void>;

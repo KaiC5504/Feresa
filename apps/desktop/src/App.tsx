@@ -8,6 +8,7 @@ import { createHomecoming } from "./browser/home";
 import { createPages, pageKey } from "./browser/pages";
 import { BrowserQuestions } from "./browser/Questions";
 import type { BrowserShell, PageKey } from "./browser/shell";
+import { isSilent } from "./browser/Volume";
 import { movedPath, typedText } from "./chat/attachments";
 import { ChatView } from "./chat/ChatView";
 import { chatDraftKey, joinDrafts, returnDraft } from "./chat/drafts";
@@ -746,7 +747,7 @@ export function App(props: {
         unread: thread !== undefined && state.unreadChat(thread.id),
         claude: thread?.agent === "claude" || (tab.kind === "page" && claudePages?.workIn(tab.id)?.over === false) || (tab.kind === "simulator" && claudeSimulators?.atWork(tab.id)?.work.over === false) || (tab.kind === "screen" && claudeScreens?.atWork(tab.id)?.work.over === false),
         ...(thread === undefined ? {} : { device }),
-        page: tab.kind === "page" ? { icon: pages.of(tab.id)?.icon } : undefined,
+        page: tab.kind === "page" ? { icon: pages.of(tab.id)?.icon, sound: pages.soundOf(tab.id), heard: pages.of(tab.id)?.audible === true || isSilent(pages.soundOf(tab.id)) } : undefined,
         icon: tabIcon(tab),
         cut: tab.kind === "agent",
         ...(tab.kind === "file" ? { title: tab.path, unsaved: openFiles.dirty(sessionId, tab.path) } : {}),
@@ -1109,6 +1110,12 @@ export function App(props: {
                 selected={shownKey()}
                 onSelect={byKey(selectTab)}
                 onClose={byKey(closeTab)}
+                onSound={(key, sound) =>
+                  byKey((tab) => {
+                    if (tab.kind !== "page") return;
+                    void notice.attempt("The sound of the page did not change.", () => pages.setSound(tab.id, sound));
+                  })(key)
+                }
                 onRename={renameChat}
                 onMenu={tabMenu}
                 onAdd={canAdd() ? addTab : undefined}
