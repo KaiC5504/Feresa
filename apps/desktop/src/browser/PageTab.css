@@ -89,6 +89,65 @@
   border-radius: 0 0 calc(var(--r-island) - 1px) calc(var(--r-island) - 1px);
 }
 
+/* The way out of full screen for the pointer: it shows for a moment, and again at the window's top edge. */
+.page-full {
+  position: fixed;
+  top: 0;
+  left: 50%;
+  z-index: 5;
+  width: 260px;
+  height: 4px;
+  translate: -50%;
+}
+
+.page-full:is(:hover, :focus-within) {
+  height: 64px;
+}
+
+.page-full > .popover {
+  position: absolute;
+  inset: 12px auto auto 50%;
+  flex-direction: row;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  height: 36px;
+  padding: 0 16px;
+  border-radius: var(--r-pill);
+  background: var(--pop);
+  color: var(--text);
+  font-size: 13px;
+  white-space: nowrap;
+  translate: -50% -60px;
+  transition: translate 240ms cubic-bezier(0.22, 1, 0.36, 1);
+  animation: page-full-told 3.5s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.page-full:is(:hover, :focus-within) > .popover {
+  translate: -50% 0;
+  animation: none;
+}
+
+.page-full kbd {
+  color: var(--text-3);
+  font: inherit;
+  font-size: 12px;
+}
+
+@keyframes page-full-told {
+  8%,
+  92% {
+    translate: -50% 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .page-full > .popover {
+    transition: none;
+    animation-timing-function: step-start;
+  }
+}
+
 /* Under the menus and dialogs, and over the rest, as the page it stands in for is. */
 .page-still {
   position: fixed;

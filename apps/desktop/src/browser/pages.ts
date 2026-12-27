@@ -9,7 +9,7 @@ import type { Area, BrowserShell, Download, PageAction, PageKey, PageSound, Page
 import { fileName } from "./site";
 
 /** What a key asks of the page in front; the rest are Feresa's own shortcuts. */
-export function pageKey({ code, ctrl, shift, alt }: Omit<PageKey, "page">): PageAction | "address" | "find" | "tools" | undefined {
+export function pageKey({ code, ctrl, shift, alt }: Omit<PageKey, "page">): PageAction | "address" | "find" | "tools" | "full" | undefined {
   if (alt) {
     if (ctrl || shift) return undefined;
     return code === "ArrowLeft" ? "back" : code === "ArrowRight" ? "forward" : undefined;
@@ -22,6 +22,7 @@ export function pageKey({ code, ctrl, shift, alt }: Omit<PageKey, "page">): Page
   if (ctrl && (code === "Minus" || code === "NumpadSubtract")) return "zoom_out";
   if (ctrl && !shift && (code === "Digit0" || code === "Numpad0")) return "zoom_reset";
   if (code === "F12" && !ctrl && !shift) return "tools";
+  if (code === "F11" && !ctrl && !shift) return "full";
   return undefined;
 }
 
@@ -142,13 +143,24 @@ export function createPages(
     return tab?.kind === "page" ? tab.id : undefined;
   });
 
+  /** The page the owner has fill the window, until another tab is in front. */
+  const [filling, setFilling] = createSignal<string>();
+  /** A phone's or tablet's page keeps its size, and one in a full screen of its own fills the window already. */
+  const canFill = () => {
+    const id = front();
+    const page = id === undefined ? undefined : states()[id];
+    return page !== undefined && !page.gone && !page.full_screen && made().get(page.id) === "open" && area()?.screen !== true;
+  };
+  const isFull = createMemo(() => filling() !== undefined && filling() === front() && canFill());
+  createEffect(on(front, () => setFilling(undefined), { defer: true }));
+
   /** The page in front that can be shown, and where it goes: its tab's area, or in full screen all of the window. */
   const target = createMemo(
     () => {
       const id = front();
       const page = id === undefined ? undefined : states()[id];
       if (page === undefined || page.gone || made().get(page.id) !== "open") return undefined;
-      return { id: page.id, at: page.full_screen ? screen() : area() };
+      return { id: page.id, at: page.full_screen || isFull() ? screen() : area() };
     },
     undefined,
     { equals: (a, b) => a?.id === b?.id && sameArea(a?.at, b?.at) },
@@ -531,6 +543,15 @@ export function createPages(
       if (shell !== undefined && address && !made().has(id)) await open(shell, id, address, false);
       else await ready(id);
     },
+    canFill,
+    isFull,
+    /** Has the page in front fill the window, or go back to its tab. */
+    toggleFull() {
+      if (!canFill()) return;
+      setFilling(isFull() ? undefined : front());
+      focusFront();
+    },
+    leaveFull: () => setFilling(undefined),
     focusFront,
     takeKeyboard,
     focused,

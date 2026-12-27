@@ -29,6 +29,7 @@ const DEVICES: { device?: Device; icon: IconName; label: string; note?: string }
 
 /** Puts the keyboard in the address of the page in front, with what stands there selected. */
 export function editAddress(pages: Pages) {
+  pages.leaveFull();
   pages.takeKeyboard();
   const box = document.querySelector<HTMLInputElement>(".page-address");
   box?.focus();
@@ -227,6 +228,7 @@ export function PageTab(props: {
         >
           <Icon name="code" />
         </button>
+        <RowButton icon="fit" label="Full screen" keys="F11" disabled={!props.pages.canFill()} onClick={() => props.pages.toggleFull()} />
         <div class="page-menu-anchor" ref={menuAnchor}>
           <button
             type="button"
@@ -264,6 +266,13 @@ export function PageTab(props: {
               style={{ left: `${at().x}px`, top: `${at().y}px`, width: `${at().width}px`, height: `${at().height}px` }}
             />
           )}
+        </Show>
+        <Show when={props.pages.isFull()}>
+          <div class="page-full">
+            <button type="button" class="popover" aria-keyshortcuts="F11" onClick={() => props.pages.toggleFull()}>
+              Exit full screen <kbd aria-hidden="true">F11</kbd>
+            </button>
+          </div>
         </Show>
         <Cards page={props.id} browsing={props.browsing} claude={props.claude} homecoming={props.homecoming} attempt={props.attempt} />
         <Switch>
