@@ -9,6 +9,7 @@ import type { AppProgram } from "../protocol/AppProgram";
 import type { AppTask } from "../protocol/AppTask";
 import type { PageAnswer } from "../protocol/PageAnswer";
 import { later } from "../simulator/buttons";
+import { carry } from "../shell/carry";
 import type { AppState } from "../state/app";
 import type { Apps } from "./apps";
 import { keyOf } from "./keys";
@@ -70,7 +71,9 @@ export function createClaudeApps(conn: Connection, state: AppState, apps: Apps, 
   const works = createWorks("apps", conn, attempt, WORDS, () => {});
   const [programs, setPrograms] = createSignal<AppProgram[]>([]);
   /** Windows of commands whose tab the owner closed. */
-  const closed = new Set<string>();
+  const closed = new Set<string>(carry("apps closed", (): string[] => [...closed]) ?? []);
+  /** The game each session's Claude opened last. */
+  const games = new Map<string, string>();
 
   function put(session: string, thread: string, app: AppKind): boolean {
     if (state.appOf(session) !== undefined) return true;
@@ -162,15 +165,20 @@ export function createClaudeApps(conn: Connection, state: AppState, apps: Apps, 
       let one: AppWindow | undefined;
       if (task.tool === "open") {
         const folder = await folderOf(session, task.app, task.folder);
-        const program = task.program ?? apps.programOf(task.app);
+        const program = task.program ?? (await apps.findProgram(task.app));
         if (program === undefined) throw new Error(`Feresa does not know yet where ${APPS[task.app].name} is. Give its exe as program; it is remembered.`);
         works.goOn(ask);
         if (!put(session, thread, task.app)) throw new Error("This session can take no app now.");
         works.use(session, thread, session, doing(task));
         const before = new Set(apps.windows().map(({ id }) => id));
         ask.begun = true;
+        const last = task.editor ? undefined : games.get(session);
+        if (last !== undefined && before.has(last)) await shell.close(last).catch(() => {});
+        // What that one printed is not of this one.
+        await shell.said(session);
         const number = await apps.start(session, task.app, folder, { editor: task.editor, args: task.args, program });
         one = await opened(session, number, task.editor, before, ask);
+        if (!task.editor) games.set(session, one.id);
         await later(DRAWN_AFTER_MS);
         text = `${APPS[task.app].label(one.title)} is open.`;
       } else {
@@ -236,7 +244,7 @@ export function createClaudeApps(conn: Connection, state: AppState, apps: Apps, 
     return command && { command: true, work: { place: session, thread: command.thread, session, what: command.what, taken: false, over: false } };
   }
   const isUsed = (session: string) => atWork(session) !== undefined || programs().some((one) => one.session_id === session && commandIn(session) !== undefined);
-  const unseen = createUnseen("app", conn, state, (session) => state.appOf(session) !== undefined, (session) => isUsed(session) || apps.unsaved(session));
+  const unseen = createUnseen("app", conn, state, (session) => state.appOf(session) !== undefined, isUsed, apps.closeTab);
 
   createEffect(() => {
     if (state.lists().state === "ready") works.drop((work) => state.appOf(work.session) === undefined);

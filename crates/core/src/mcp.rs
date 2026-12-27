@@ -1069,7 +1069,7 @@ fn tools(has_phone: bool) -> Value {
         },
         {
             "name": "app_open",
-            "description": "Run a Godot project, or open its editor, in this session's app tab, where the owner sees it; nothing opens on the owner's screen. Answers with a picture and what it printed.",
+            "description": "Run a Godot project, or open its editor, in this session's app tab, where the owner sees it; nothing opens on the owner's screen. A game you run again closes the one you ran before. Answers with a picture and what it printed.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

@@ -1,12 +1,13 @@
 //! Another app's window in a tab.
 //!
-//! Windows makes whoever moves another program's window wait until that program answers. So this goes on in a thread of
-//! its own, in the order asked for, and an app that is busy or hangs does not hold up Feresa.
+//! Windows makes whoever moves another program's window wait until that program answers. So each window has a thread
+//! that does this in the order asked for, and an app that is busy or hangs holds up neither Feresa nor another app.
 
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Sender, channel};
-use std::sync::{LazyLock, Mutex, PoisonError};
-use std::time::Duration;
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
 
 use feresa_shell::app_window::{self, Deed};
 use feresa_shell::page_window::Hole;
@@ -19,24 +20,40 @@ use crate::{aside, read, refused, value};
 
 type Job = Box<dyn FnOnce() + Send>;
 
-static JOBS: LazyLock<Mutex<Sender<Job>>> = LazyLock::new(|| {
-    let (jobs, asked) = channel::<Job>();
-    std::thread::spawn(move || asked.into_iter().for_each(|job| job()));
-    Mutex::new(jobs)
-});
-/// Counts what was asked to be laid: only the last place matters.
-static LAID: AtomicU64 = AtomicU64::new(0);
-/// How long Feresa's end waits for the windows it lets go of.
-const LETS_GO_WITHIN: Duration = Duration::from_secs(1);
+#[derive(Clone)]
+struct Turns {
+    /// Its thread takes them for as long as the window is listed.
+    jobs: Sender<Job>,
+    /// Counts what was asked to be laid: only the last place matters.
+    laid: Arc<AtomicU64>,
+}
 
-fn in_turn(job: impl FnOnce() + Send + 'static) {
-    let jobs = JOBS.lock().unwrap_or_else(PoisonError::into_inner);
-    // The thread takes jobs for as long as the program runs.
-    let _ = jobs.send(Box::new(job));
+static TURNS: LazyLock<Mutex<HashMap<i64, Turns>>> = LazyLock::new(Mutex::default);
+/// How long Feresa's end waits, once for the windows it lets go of and once for the apps it closes.
+const ENDS_WITHIN: Duration = Duration::from_secs(1);
+
+fn turns() -> MutexGuard<'static, HashMap<i64, Turns>> {
+    TURNS.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn turns_of(window: i64) -> Turns {
+    let start = || {
+        let (jobs, asked) = channel::<Job>();
+        std::thread::spawn(move || asked.into_iter().for_each(|job| job()));
+        let laid = Arc::default();
+        Turns { jobs, laid }
+    };
+    turns().entry(window).or_insert_with(start).clone()
+}
+
+fn in_turn(window: i64, job: impl FnOnce(isize) + Send + 'static) {
+    let job = move || job(window as isize);
+    let _ = turns_of(window).jobs.send(Box::new(job));
 }
 
 #[napi]
 pub async fn app_windows(pids: Vec<u32>, owner: i64) -> Result<Value> {
+    turns().retain(|window, _| app_window::exists(*window as isize));
     value(aside(move || app_window::windows_of(&pids, owner as isize)).await?)
 }
 
@@ -49,9 +66,9 @@ pub fn app_keep_front(is_kept: bool) {
 #[napi]
 pub async fn app_take(window: i64, owner: i64) -> Result<()> {
     let (done, taken) = channel();
-    in_turn(move || {
-        let took = app_window::take(window as isize, owner as isize);
-        app_window::park(window as isize);
+    in_turn(window, move |window| {
+        let took = app_window::take(window, owner as isize);
+        app_window::park(window);
         let _ = done.send(took);
     });
     let took = aside(move || taken.recv()).await?;
@@ -63,27 +80,33 @@ pub async fn app_take(window: i64, owner: i64) -> Result<()> {
 #[napi]
 pub fn app_release(windows: Vec<i64>) {
     let (done, released) = channel();
-    in_turn(move || {
-        for window in windows {
-            app_window::release(window as isize);
-        }
-        let _ = done.send(());
-    });
-    let _ = released.recv_timeout(LETS_GO_WITHIN);
+    let many = windows.len();
+    for window in windows {
+        let done = done.clone();
+        in_turn(window, move |window| {
+            app_window::release(window);
+            let _ = done.send(());
+        });
+    }
+    let until = Instant::now() + ENDS_WITHIN;
+    for _ in 0..many {
+        let _ = released.recv_timeout(until.saturating_duration_since(Instant::now()));
+    }
 }
 
 #[napi]
 pub fn app_front(window: i64) {
-    in_turn(move || app_window::front(window as isize));
+    in_turn(window, app_window::front);
 }
 
 #[napi]
 pub fn app_lay(window: i64, owner: i64, area: Value, holes: Value) -> Result<()> {
     let (area, holes) = (read::<Hole>(area)?, read::<Vec<Hole>>(holes)?);
-    let turn = LAID.fetch_add(1, Ordering::Relaxed) + 1;
-    in_turn(move || {
-        if LAID.load(Ordering::Relaxed) == turn {
-            app_window::lay(window as isize, owner as isize, area, &holes);
+    let laid = turns_of(window).laid;
+    let turn = laid.fetch_add(1, Ordering::Relaxed) + 1;
+    in_turn(window, move |window| {
+        if laid.load(Ordering::Relaxed) == turn {
+            app_window::lay(window, owner as isize, area, &holes);
         }
     });
     Ok(())
@@ -91,12 +114,34 @@ pub fn app_lay(window: i64, owner: i64, area: Value, holes: Value) -> Result<()>
 
 #[napi]
 pub fn app_park(window: i64) {
-    in_turn(move || app_window::park(window as isize));
+    in_turn(window, app_window::park);
 }
 
 #[napi]
 pub fn app_close(window: i64) {
     app_window::close(window as isize);
+}
+
+#[napi]
+pub async fn app_answers(window: i64) -> Result<bool> {
+    aside(move || app_window::answers(window as isize)).await
+}
+
+/// Asks the windows to close, and ends those of the programs that still run after `ms`.
+#[napi]
+pub async fn app_end(windows: Vec<i64>, pids: Vec<u32>, ms: u32) -> Result<()> {
+    let within = Duration::from_millis(ms.into());
+    aside(move || app_window::end(&all(windows), &pids, within)).await
+}
+
+/// The same before it returns, as Feresa ends.
+#[napi]
+pub fn app_end_now(windows: Vec<i64>, pids: Vec<u32>) {
+    app_window::end(&all(windows), &pids, ENDS_WITHIN);
+}
+
+fn all(windows: Vec<i64>) -> Vec<isize> {
+    windows.into_iter().map(|window| window as isize).collect()
 }
 
 #[napi(object)]

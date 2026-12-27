@@ -33,6 +33,7 @@ async function show(tabs: object = {}, { knows = true, projects = [{ folder: "C:
   const shell = {
     follow: vi.fn(async () => {}),
     projects: vi.fn(async () => projects),
+    exists: vi.fn(async () => true),
     start: vi.fn(async (_: AppStart) => {
       setTimeout(() => tell(opens), 0);
       return 7;
@@ -199,18 +200,41 @@ it("the_owner_runs_the_game_or_the_editor_and_picks_between_their_windows", asyn
   await waitFor(() => expect(app.shell.show).toHaveBeenLastCalledWith("12", expect.anything(), expect.anything()));
 });
 
-it("an_editor_with_unsaved_work_stays_after_the_turn_and_asks_before_its_tab_closes", async () => {
-  const unsaved = { ...EDITOR, title: `(*) ${EDITOR.title}` };
-  const app = await show({}, { opens: [unsaved] });
+it("an_editor_is_asked_to_close_and_its_tab_waits_for_what_it_answers", async () => {
+  const app = await show({}, { opens: [EDITOR] });
   await app.ask({ tool: "open", app: "godot", editor: true, args: [] });
   await app.ends();
-  await new Promise((done) => setTimeout(done, 50));
-  fireEvent.click(await app.findByRole("tab", { name: "Godot editor" }));
-  fireEvent.click(within(app.getByRole("tab", { name: "Godot editor" }).parentElement!).getByRole("button", { name: /close/i }));
-  const asks = await app.findByRole("dialog");
+  await waitFor(() => expect(app.shell.close).toHaveBeenCalledWith("12"));
   expect(app.shell.leave).not.toHaveBeenCalled();
-  fireEvent.click(within(asks).getByRole("button", { name: "Close it" }));
-  await waitFor(() => expect(app.shell.leave).toHaveBeenCalledWith(SESSION));
+  const tab = app.tab()!;
+  fireEvent.click(within(tab.parentElement!).getByRole("button", { name: /close/i }));
+  await waitFor(() => expect(app.front()).toBe("Godot editor"));
+  expect(app.shell.leave).not.toHaveBeenCalled();
+  app.tell();
+  await waitFor(() => expect(app.tab()).toBeUndefined());
+});
+
+it("a_game_claude_runs_again_closes_the_one_before", async () => {
+  const app = await show();
+  await app.ask(open);
+  expect(app.shell.close).not.toHaveBeenCalled();
+  app.shell.start.mockImplementation(async () => {
+    setTimeout(() => app.tell({ ...GAME, id: "13" }), 0);
+    return 8;
+  });
+  await app.ask(open);
+  expect(app.shell.close).toHaveBeenCalledWith("11");
+});
+
+it("a_program_that_is_gone_is_asked_for_again_and_a_commands_copy_does_not_take_its_place", async () => {
+  const app = await show();
+  const saved = () => JSON.parse(localStorage.getItem("feresa.apps")!) as object;
+  app.tell({ ...GAME, program: String.raw`C:\Temp\godot.exe`, command });
+  await waitFor(() => expect(app.tab()).toBeDefined());
+  expect(saved()).toEqual({ godot: GODOT });
+  app.shell.exists.mockResolvedValue(false);
+  expect((await app.ask(open)).text).toContain("does not know yet where Godot is");
+  expect(saved()).toEqual({});
 });
 
 it("a_run_that_failed_shows_its_last_words_where_it_is_started", async () => {

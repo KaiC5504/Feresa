@@ -4,11 +4,11 @@
 use std::collections::HashSet;
 use std::io;
 use std::thread::sleep;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use windows_sys::Win32::Foundation::{
-    CloseHandle, HWND, INVALID_HANDLE_VALUE, LPARAM, POINT, RECT, WPARAM,
+    CloseHandle, HWND, INVALID_HANDLE_VALUE, LPARAM, POINT, RECT, WAIT_OBJECT_0, WPARAM,
 };
 use windows_sys::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, ClientToScreen, CombineRgn, CreateCompatibleBitmap,
@@ -21,7 +21,8 @@ use windows_sys::Win32::System::Diagnostics::ToolHelp::{
 };
 use windows_sys::Win32::System::Threading::{
     AttachThreadInput, GetCurrentThreadId, OpenProcess, PROCESS_NAME_WIN32,
-    PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
+    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
+    QueryFullProcessImageNameW, TerminateProcess, WaitForSingleObject,
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     MAPVK_VK_TO_VSC, MapVirtualKeyW, SetKeyboardState, VK_CONTROL, VK_LCONTROL, VK_LMENU,
@@ -29,7 +30,7 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GW_OWNER, GWL_STYLE, GWLP_HWNDPARENT, GetClassNameW, GetClientRect, GetWindow,
-    GetWindowLongPtrW, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsIconic,
+    GetWindowLongPtrW, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow,
     IsWindowVisible, IsZoomed, LSFW_LOCK, LSFW_UNLOCK, LockSetForegroundWindow, PostMessageW,
     SMTO_ABORTIFHUNG, SW_SHOWNOACTIVATE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOOWNERZORDER,
     SWP_NOZORDER, SendMessageTimeoutW, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos,
@@ -64,6 +65,38 @@ pub struct Found {
     pub title: String,
     pub class: String,
     pub program: String,
+    /// Where it is, counted from the corner of what the owner draws.
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
+    /// Whether it is as `park` leaves it. Windows hides those of a minimised window, and hidden ones give no picture.
+    pub is_parked: bool,
+    /// Whether it has got a frame again.
+    pub is_framed: bool,
+}
+
+const FRAME: u32 = WS_CAPTION | WS_THICKFRAME;
+
+unsafe fn corner_of(window: HWND) -> POINT {
+    let mut corner = POINT { x: 0, y: 0 };
+    // SAFETY: Windows checks the handle.
+    unsafe { ClientToScreen(window, &mut corner) };
+    corner
+}
+
+unsafe fn rect_of(window: HWND) -> RECT {
+    // SAFETY: a struct of plain data that Windows fills in.
+    unsafe {
+        let mut at: RECT = std::mem::zeroed();
+        GetWindowRect(window, &mut at);
+        at
+    }
+}
+
+pub fn exists(window: isize) -> bool {
+    // SAFETY: a plain call.
+    unsafe { IsWindow(hwnd(window)) != 0 }
 }
 
 fn text(read: impl FnOnce(*mut u16, i32) -> i32) -> String {
@@ -112,7 +145,8 @@ fn program_of(pid: u32) -> String {
     }
 }
 
-/// The main windows of these programs and of all they started: those in view that belong to no window, or to `owner`.
+/// The main windows of these programs and of all they started: those in view that belong to no window, and those of
+/// `owner`.
 pub fn windows_of(pids: &[u32], owner: isize) -> Vec<Found> {
     let parents = parents();
     let from = |pid: u32| {
@@ -139,9 +173,13 @@ pub fn windows_of(pids: &[u32], owner: isize) -> Vec<Found> {
             // SAFETY: plain calls; Windows checks the handle, whose window may be gone by now.
             unsafe {
                 let above = GetWindow(window, GW_OWNER);
-                if IsWindowVisible(window) == 0 || !(above.is_null() || above == hwnd(owner)) {
+                let is_visible = IsWindowVisible(window) != 0;
+                let is_owned = !above.is_null() && above == hwnd(owner);
+                if !(is_owned || above.is_null() && is_visible) {
                     return None;
                 }
+                let (at, corner) = (rect_of(window), corner_of(hwnd(owner)));
+                let is_away = (at.left, at.top) == (OUT_OF_SIGHT, OUT_OF_SIGHT);
                 let mut pid = 0;
                 GetWindowThreadProcessId(window, &mut pid);
                 Some(Found {
@@ -151,6 +189,12 @@ pub fn windows_of(pids: &[u32], owner: isize) -> Vec<Found> {
                     title: text(|into, long| GetWindowTextW(window, into, long)),
                     class: text(|into, long| GetClassNameW(window, into, long)),
                     program: program_of(pid),
+                    x: at.left - corner.x,
+                    y: at.top - corner.y,
+                    width: at.right - at.left,
+                    height: at.bottom - at.top,
+                    is_parked: is_away && is_visible,
+                    is_framed: GetWindowLongPtrW(window, GWL_STYLE) as u32 & FRAME != 0,
                 })
             }
         })
@@ -173,7 +217,7 @@ pub fn take(window: isize, owner: isize) -> io::Result<()> {
         if IsZoomed(at) != 0 || IsIconic(at) != 0 {
             ShowWindowAsync(at, SW_SHOWNOACTIVATE);
         }
-        let framed = WS_CAPTION | WS_THICKFRAME | WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX;
+        let framed = FRAME | WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX;
         let style = GetWindowLongPtrW(at, GWL_STYLE) as u32;
         let bare = (style & !(framed | WS_BORDER | WS_MAXIMIZE)) | WS_POPUP;
         SetWindowLongPtrW(at, GWL_STYLE, bare as isize);
@@ -223,8 +267,7 @@ pub fn lay(window: isize, owner: isize, area: Hole, holes: &[Hole]) {
     let window = hwnd(window);
     // SAFETY: the regions are made here; Windows owns the one it takes, and the others are deleted.
     unsafe {
-        let mut corner = POINT { x: 0, y: 0 };
-        ClientToScreen(hwnd(owner), &mut corner);
+        let corner = corner_of(hwnd(owner));
         let round = |hole: &Hole| {
             let (x, y, across) = (hole.x - area.x, hole.y - area.y, 2 * hole.radius);
             // Its right and bottom edges are left out of a round one.
@@ -258,12 +301,10 @@ pub fn lay(window: isize, owner: isize, area: Hole, holes: &[Hole]) {
 /// Out of the owner's sight, where it goes on as before.
 pub fn park(window: isize) {
     let window = hwnd(window);
-    // SAFETY: plain calls with a struct of plain data.
+    // SAFETY: plain calls.
     unsafe {
-        let mut at: RECT = std::mem::zeroed();
-        GetWindowRect(window, &mut at);
+        let at = rect_of(window);
         let (width, height) = (at.right - at.left, at.bottom - at.top);
-        SetWindowRgn(window, std::ptr::null_mut(), 1);
         let away = Hole {
             x: OUT_OF_SIGHT,
             y: OUT_OF_SIGHT,
@@ -272,6 +313,10 @@ pub fn park(window: isize) {
             radius: 0,
         };
         place(window, away);
+        SetWindowRgn(window, std::ptr::null_mut(), 1);
+        if IsWindowVisible(window) == 0 {
+            ShowWindowAsync(window, SW_SHOWNOACTIVATE);
+        }
     }
 }
 
@@ -279,6 +324,27 @@ pub fn park(window: isize) {
 pub fn close(window: isize) {
     // SAFETY: a plain call.
     unsafe { PostMessageW(hwnd(window), WM_CLOSE, 0, 0) };
+}
+
+/// Asks the windows to close, and ends those of the programs that still run after `within`.
+pub fn end(windows: &[isize], pids: &[u32], within: Duration) {
+    let may = PROCESS_SYNCHRONIZE | PROCESS_TERMINATE;
+    // Opened first, as a number can become another program's once this one has ended.
+    // SAFETY: a plain call; each handle is closed below.
+    let programs = pids.iter().map(|pid| unsafe { OpenProcess(may, 0, *pid) });
+    let programs: Vec<_> = programs.filter(|it| !it.is_null()).collect();
+    windows.iter().for_each(|window| close(*window));
+    let until = Instant::now() + within;
+    for program in programs {
+        let left = until.saturating_duration_since(Instant::now());
+        // SAFETY: the handle is open and closed once.
+        unsafe {
+            if WaitForSingleObject(program, left.as_millis() as u32) != WAIT_OBJECT_0 {
+                TerminateProcess(program, 1);
+            }
+            CloseHandle(program);
+        }
+    }
 }
 
 pub struct Picture {
@@ -343,8 +409,8 @@ pub fn picture(window: isize) -> io::Result<Picture> {
     }
 }
 
-/// Waits until it has taken all that was sent before.
-fn answers(window: isize) -> bool {
+/// Whether it answers, once it has taken all that was sent before.
+pub fn answers(window: isize) -> bool {
     // SAFETY: a plain call that gives up on a window that hangs.
     unsafe {
         SendMessageTimeoutW(
@@ -477,17 +543,12 @@ pub fn act(window: isize, deed: &Deed) -> io::Result<()> {
         Deed::Hover { x, y } => post(window, WM_MOUSEMOVE, 0, spot(x, y))?,
         Deed::Scroll { x, y, notches } => {
             post(window, WM_MOUSEMOVE, 0, spot(x, y))?;
-            let mut at = POINT { x, y };
             // SAFETY: a plain call. The wheel's place is counted from the screen's corner.
-            unsafe { ClientToScreen(hwnd(window), &mut at) };
+            let corner = unsafe { corner_of(hwnd(window)) };
+            let at = spot(corner.x + x, corner.y + y);
             for _ in 0..notches.unsigned_abs() {
                 let turned = (NOTCH * notches.signum()) as i16 as u16;
-                post(
-                    window,
-                    WM_MOUSEWHEEL,
-                    (turned as WPARAM) << 16,
-                    spot(at.x, at.y),
-                )?;
+                post(window, WM_MOUSEWHEEL, (turned as WPARAM) << 16, at)?;
                 sleep(STEP);
             }
         }
@@ -581,7 +642,7 @@ impl Drop for Held {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::mpsc::{Receiver, Sender, channel};
+    use std::sync::mpsc::{Sender, channel};
     use std::sync::{Mutex, OnceLock};
 
     use feresa_testing::until_blocking;
@@ -589,12 +650,13 @@ mod tests {
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, MSG, PostQuitMessage,
-        RegisterClassW, TranslateMessage, WM_DESTROY, WNDCLASSW, WS_EX_NOACTIVATE,
-        WS_EX_TOOLWINDOW, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
+        RegisterClassW, SW_HIDE, ShowWindow, TranslateMessage, WM_DESTROY, WNDCLASSW,
+        WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
     };
 
     use super::*;
 
+    const APP: &str = "FeresaTestApp";
     static HEARD: OnceLock<Mutex<Sender<(u32, WPARAM, LPARAM)>>> = OnceLock::new();
 
     unsafe extern "system" fn hears(at: HWND, what: u32, with: WPARAM, more: LPARAM) -> LRESULT {
@@ -642,22 +704,13 @@ mod tests {
         made as isize
     }
 
-    /// An app with one window, in a thread of its own as another program's is.
-    fn app(class: &'static str) -> (isize, Receiver<(u32, WPARAM, LPARAM)>) {
-        let (heard, hear) = channel();
-        assert!(HEARD.set(Mutex::new(heard)).is_ok());
+    /// A window in a thread of its own that takes its messages, as another program's is.
+    fn in_a_thread(make: fn() -> isize) -> isize {
         let (made, is_made) = channel();
         std::thread::spawn(move || {
-            let name = wide(class);
-            // SAFETY: the name outlives the registration, and the loop ends with the window.
+            made.send(make()).unwrap();
+            // SAFETY: the loop ends with the window.
             unsafe {
-                let mut kind: WNDCLASSW = std::mem::zeroed();
-                kind.lpfnWndProc = Some(hears);
-                kind.hInstance = GetModuleHandleW(std::ptr::null());
-                kind.lpszClassName = name.as_ptr();
-                assert_ne!(RegisterClassW(&kind), 0);
-                made.send(window(class, WS_OVERLAPPEDWINDOW | WS_VISIBLE))
-                    .unwrap();
                 let mut message: MSG = std::mem::zeroed();
                 while GetMessageW(&mut message, std::ptr::null_mut(), 0, 0) > 0 {
                     TranslateMessage(&message);
@@ -665,35 +718,48 @@ mod tests {
                 }
             }
         });
-        (is_made.recv().unwrap(), hear)
+        is_made.recv().unwrap()
+    }
+
+    fn app() -> isize {
+        let name = wide(APP);
+        // SAFETY: the name outlives the registration.
+        unsafe {
+            let mut kind: WNDCLASSW = std::mem::zeroed();
+            kind.lpfnWndProc = Some(hears);
+            kind.hInstance = GetModuleHandleW(std::ptr::null());
+            kind.lpszClassName = name.as_ptr();
+            assert_ne!(RegisterClassW(&kind), 0);
+        }
+        window(APP, WS_OVERLAPPEDWINDOW | WS_VISIBLE)
     }
 
     fn place_of(window: isize) -> (i32, i32, i32, i32) {
-        // SAFETY: a struct of plain data that Windows fills in.
-        unsafe {
-            let mut at: RECT = std::mem::zeroed();
-            GetWindowRect(hwnd(window), &mut at);
-            (at.left, at.top, at.right - at.left, at.bottom - at.top)
-        }
+        // SAFETY: a plain call.
+        let at = unsafe { rect_of(hwnd(window)) };
+        (at.left, at.top, at.right - at.left, at.bottom - at.top)
     }
 
     #[test]
     fn an_apps_window_is_taken_laid_worked_in_and_closed() {
-        let (app, heard) = app("FeresaTestApp");
-        let owner = window("Static", WS_POPUP);
+        let (hear, heard) = channel();
+        assert!(HEARD.set(Mutex::new(hear)).is_ok());
+        let app = in_a_thread(app);
+        let owner = in_a_thread(|| window("Static", WS_POPUP));
         let me = std::process::id();
         let found = || {
             let found = windows_of(&[me], owner);
             found.into_iter().find(|it| it.window == app as i64)
         };
-        assert_eq!(found().unwrap().class, "FeresaTestApp");
+        assert_eq!(found().unwrap().class, APP);
+        assert!(found().unwrap().is_framed);
         assert!(windows_of(&[], owner).is_empty());
 
         take(app, owner).unwrap();
         // SAFETY: a plain call.
         let style = unsafe { GetWindowLongPtrW(hwnd(app), GWL_STYLE) } as u32;
         assert_eq!(style & (WS_CAPTION | WS_THICKFRAME), 0);
-        assert!(found().is_some(), "it is still found as one of Feresa's");
+        assert!(!found().unwrap().is_framed);
         assert!(
             windows_of(&[me], 0)
                 .iter()
@@ -711,6 +777,8 @@ mod tests {
         lay(app, owner, area, &[]);
         let laid = (left + 40, top + 30, 500, 300);
         until_blocking("it to be laid", || place_of(app) == laid);
+        let at = found().unwrap();
+        assert_eq!((at.x, at.y, at.is_parked), (40, 30, false));
 
         let press = Deed::Press {
             x: 12,
@@ -730,8 +798,35 @@ mod tests {
         park(app);
         let parked = (OUT_OF_SIGHT, OUT_OF_SIGHT, 500, 300);
         until_blocking("it to be parked", || place_of(app) == parked);
+        assert!(found().unwrap().is_parked);
+
+        // As Windows does to what belongs to a window that is minimised.
+        // SAFETY: a plain call.
+        unsafe { ShowWindow(hwnd(app), SW_HIDE) };
+        assert!(!found().unwrap().is_parked);
+        park(app);
+        until_blocking("it to be drawn again", || found().unwrap().is_parked);
 
         close(app);
         assert_eq!(heard.recv().unwrap().0, WM_DESTROY);
+    }
+
+    #[test]
+    fn a_program_that_does_not_close_is_ended_and_one_that_ended_is_let_be() {
+        let start = || {
+            let mut waits = std::process::Command::new("findstr");
+            let waits = waits.arg("x").stdin(std::process::Stdio::piped());
+            waits.stdout(std::process::Stdio::null()).spawn().unwrap()
+        };
+        let mut stays = start();
+        end(&[], &[stays.id()], Duration::ZERO);
+        assert_eq!(stays.wait().unwrap().code(), Some(1));
+
+        let mut ends = start();
+        // Without input it finds nothing, which it says with 1; ended from outside it could not say so in time.
+        drop(ends.stdin.take());
+        let code = ends.wait().unwrap().code();
+        end(&[], &[ends.id()], Duration::ZERO);
+        assert_eq!(ends.wait().unwrap().code(), code);
     }
 }

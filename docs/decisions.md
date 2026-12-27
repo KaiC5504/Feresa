@@ -348,8 +348,9 @@ The owner: no alt-tabbing between a game and the agents, and "Not only games": a
   - Starting Godot with a window by hand is refused by Feresa, which names those tools. Runs without a window (`--headless`, exports, imports) go on as before, and what a script starts is not refused but laid in the tab. The refusal holds only while Feresa's window is open to show the tab.
 - **"Yes, Windows first"**: only the part that moves windows is Windows' own; the Mac gets its own later.
 - **How it is docked**: Godot keeps its own real window. Feresa takes its frame off, makes it belong to Feresa's window and lays it exactly over the tab, with holes where Feresa's own menus and cards stand over it. Out of sight it lies beyond every screen and goes on drawing, since a hidden window gives Claude no picture.
-- **Who ends it**: closing the tab closes a Godot that Feresa started. One that a command runs goes on out of sight, and Feresa gives its window back when it quits.
-- **Unsaved work in the editor** keeps its tab open after Claude's turn. Closing the tab, updating and Quit ask first, and "Quit Godot" in the tab's menu leaves the question to Godot.
+- **It stays in the tab**: a game that goes fullscreen, moves or sizes itself is put back within half a second.
+- **Who ends it**: closing the tab closes a Godot that Feresa started, and a game Claude runs again closes the one it ran before. One that a command runs goes on out of sight, and Feresa gives its window back when it quits.
+- **Unsaved work in the editor**: only the editor knows of all of it, so closing its tab asks the editor to close, and the tab stays until its own question is answered. The same goes for one Claude opened, after its turn. Quit, an update, and deleting the session or project say first that an editor is open.
 
 **Still planned (#7): games and any other open window**
 

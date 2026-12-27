@@ -123,9 +123,7 @@ type Asking =
   | { kind: "update"; offered: UpdateReady; running: string }
   | { kind: "updateSimulators"; offered: UpdateReady }
   /** Closing the tab of a file with text that is not saved. */
-  | { kind: "unsaved"; file: OpenFile }
-  /** Closing the tab of an app with work that is not saved. */
-  | { kind: "unsavedApp"; session: string; name: string };
+  | { kind: "unsaved"; file: OpenFile };
 
 const tabStatus: Record<ThreadStatus, TabStatus | undefined> = {
   idle: undefined,
@@ -632,7 +630,7 @@ export function App(props: {
   const mine = (move: Move) => move.arriving !== undefined || hub.deviceOf(move.session_id) === undefined;
   const going = createMemo(() => movesUnderWay(devices.underWay().filter(mine), sessionsHere()));
   const simulatorsStop = () => (updater?.staysInWindow() ? [] : (simulators?.holding() ?? [])).filter(({ udid }) => !claudeSimulators?.isUsedByCommand(udid)).map(({ title }) => `The simulator “${title}” shuts down.`);
-  const appsStop = () => (updater?.staysInWindow() ? [] : (apps?.holding() ?? [])).map(({ title }) => `${title} closes.`);
+  const appsStop = () => (updater?.staysInWindow() ? [] : (apps?.holding() ?? [])).map(({ title, why }) => (why === "unsaved" ? `The ${title} editor closes, and what is not saved in it is lost.` : `${title} closes.`));
   const unkept = () => openFiles.unkept().map((path) => ({ title: path, why: "unsaved" as const }));
   const updater: Updater | undefined =
     props.updates === undefined
@@ -716,7 +714,12 @@ export function App(props: {
   /** What Quit would stop, a sentence each. */
   const filesStop = () =>
     (devices.devices()?.devices ?? []).filter((it) => onTheWay(it.files)).map((it) => filesWhenStopped(it.name));
-  const appsUnsaved = () => (apps?.holding() ?? []).filter(({ why }) => why === "unsaved").map(({ title }) => `${title} has work that is not saved. Quit closes it.`);
+  /** The app whose editor is open in one of the sessions. */
+  const editorOpenIn = (sessions: string[]) => {
+    const one = sessions.flatMap((session) => apps?.editorsIn(session) ?? [])[0];
+    return one && APPS[one.app].name;
+  };
+  const appsUnsaved = () => (apps?.holding() ?? []).filter(({ why }) => why === "unsaved").map(({ title }) => `The ${title} editor is open. Quit closes it, and what is not saved in it is lost.`);
   const quitStops = () => {
     if (conn.state() !== "open") return appsUnsaved();
     const working = countWorking(sessionsHere());
@@ -837,7 +840,11 @@ export function App(props: {
   /** Closes a tab, first asking about text in it that is not saved. */
   function closeTab(tab: TabRef) {
     const session = state.selectedSession();
-    if (tab.kind === "app" && apps?.unsaved(tab.id)) return void setAsking({ kind: "unsavedApp", session: tab.id, name: tabLabel(tab) });
+    if (tab.kind === "app" && apps !== undefined) {
+      // What it asks about unsaved work is to be seen.
+      if (apps.editorsIn(tab.id).length > 0) state.selectTab(tab);
+      return apps.closeTab(tab.id);
+    }
     if (tab.kind !== "file" || session === undefined) return state.closeTab(tab);
     if (openFiles.dirty(session.id, tab.path)) {
       setAsking({ kind: "unsaved", file: openFiles.of(session.id, tab.path) });
@@ -1618,6 +1625,7 @@ export function App(props: {
                 check={() => state.deleteCheck(ask.session.id)}
                 sizes={() => state.madeSizes(ask.session.id)}
                 unsaved={openFiles.unsaved(ask.session.id)}
+                editor={editorOpenIn([ask.session.id])}
                 onDelete={(options) => deleteSession(ask.session, options)}
                 onClose={close}
               />
@@ -1643,16 +1651,6 @@ export function App(props: {
               />
             );
           }
-          if (ask.kind === "unsavedApp")
-            return (
-              <ConfirmDialog
-                title={`Close the ${ask.name}?`}
-                body="It has work that is not saved, which closing the tab loses."
-                action="Close it"
-                onConfirm={async () => state.closeTab({ kind: "app", id: ask.session }, ask.session)}
-                onClose={close}
-              />
-            );
           if (ask.kind === "startSettings")
             return (
               <StartSettingsDialog
@@ -1784,6 +1782,7 @@ export function App(props: {
                 .sessions()
                 .filter((session) => session.project_id === ask.project.id)
                 .flatMap((session) => openFiles.unsaved(session.id))}
+              editor={editorOpenIn(state.sessions().flatMap((session) => (session.project_id === ask.project.id ? [session.id] : [])))}
               onRemove={(agreed) => state.removeProject(ask.project.id, agreed)}
               onClose={close}
             />

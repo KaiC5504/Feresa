@@ -13,7 +13,7 @@ import { nativeAs } from "../native";
 import type { Commands, Shell } from "../shell";
 
 type Area = Rect & { radius: number };
-type Found = { window: number; pid: number; from: number; title: string; class: string; program: string };
+type Found = { window: number; pid: number; from: number; title: string; class: string; program: string; x: number; y: number; width: number; height: number; isParked: boolean; isFramed: boolean };
 
 interface Native {
   appWindows(pids: number[], owner: number): Promise<Found[]>;
@@ -24,6 +24,9 @@ interface Native {
   appPark(window: number): void;
   appFront(window: number): void;
   appClose(window: number): void;
+  appAnswers(window: number): Promise<boolean>;
+  appEnd(windows: number[], pids: number[], ms: number): Promise<void>;
+  appEndNow(windows: number[], pids: number[]): void;
   appPicture(window: number): Promise<{ width: number; height: number; pixels: Buffer }>;
   appAct(window: number, act: AppAct): Promise<void>;
 }
@@ -33,7 +36,7 @@ const native = nativeAs<Native>();
 const LOOKS_SOON = 40;
 const SOON_FOR = 20_000;
 const LOOKS_EVERY = 400;
-/** One that hangs is ended this long after its tab closed. */
+/** What still runs this long after its tab closed is ended, and what does not answer after it was asked to close. */
 const CLOSES_WITHIN = 3_000;
 const KEEPS_SAID = 20_000;
 const DEEPEST = 3;
@@ -54,6 +57,10 @@ export class Apps {
   private looksAgain: (() => void) | undefined;
   private followed: BrowserWindow | undefined;
   private told = "";
+  private readonly taken = new Set<number>();
+  private readonly taking = new Set<number>();
+  /** Where a window was that did not stay in its place after it was put back. */
+  private readonly settled = new Map<number, string>();
 
   constructor(
     private readonly shell: Shell,
@@ -62,6 +69,7 @@ export class Apps {
     this.programs = kept?.programs ?? [];
     this.runs = kept?.runs ?? [];
     this.windows = kept?.windows ?? [];
+    for (const { window } of this.windows) this.taken.add(window);
     this.shown = kept?.shown;
     this.lastRun = kept?.lastRun ?? 0;
     for (const run of this.runs) this.hear(run);
@@ -83,6 +91,7 @@ export class Apps {
       this.told = "";
       this.tell();
     },
+    app_exists: ({ program }: { program: string }) => existsSync(program),
     app_projects: ({ app, folder }: { app: AppKind; folder: string }) => projectsIn(app, String(folder), DEEPEST),
     app_start: (start: AppStart) => this.start(start),
     app_show: ({ id, area, holes }: { id: string | null; area?: Area; holes?: Hole[] }) => this.show(id, area, holes ?? []),
@@ -98,13 +107,18 @@ export class Apps {
       return said;
     },
     app_close: ({ id }: { id: string }) => {
-      native.appClose(this.named(id).window);
+      const { window, pid, run } = this.named(id);
+      native.appClose(window);
+      if (run === undefined) return;
+      this.shell.life.after(CLOSES_WITHIN, async () => {
+        if (this.windows.some((one) => one.window === window) && !(await native.appAnswers(window))) await native.appEnd([], [pid], 0);
+      });
     },
     app_leave: ({ session }: { session: string }) => {
       for (const run of this.runs) {
         if (run.session !== session) continue;
-        for (const one of this.windows) if (one.run === run.number) native.appClose(one.window);
-        this.endSoon(run);
+        const { windows, pids } = this.of(run);
+        void native.appEnd(windows, pids, CLOSES_WITHIN);
       }
     },
   };
@@ -125,6 +139,8 @@ export class Apps {
     heard.on("move", lay);
     heard.on("resize", lay);
     heard.on("restore", lay);
+    // Windows hides those of a minimised window, and Claude may be at work in one.
+    heard.on("minimize", () => this.windows.forEach(({ window }) => native.appPark(window)));
     heard.on("show", lay);
     // Only a window that is minimised takes those along.
     heard.on("hide", () => this.shown !== undefined && native.appPark(Number(this.shown.id)));
@@ -178,8 +194,11 @@ export class Apps {
     heard.on("close", ended);
   }
 
-  private endSoon(run: AppRun) {
-    this.shell.life.after(CLOSES_WITHIN, () => run.child.kill());
+  /** All of a run, with the game that its editor plays in a program of its own. */
+  private of(run: AppRun) {
+    const its = this.windows.filter((one) => one.run === run.number);
+    const { pid } = run.child;
+    return { windows: its.map(({ window }) => window), pids: [...new Set([...(pid === undefined ? [] : [pid]), ...its.map((one) => one.pid)])] };
   }
 
   /** What a command runs outlives this window; an owned one would go with it. */
@@ -187,7 +206,8 @@ export class Apps {
     native.appKeepFront(false);
     const others = this.windows.filter(({ run }) => run === undefined);
     if (others.length > 0) native.appRelease(others.map(({ window }) => window));
-    for (const { child } of this.runs) child.kill();
+    const own = this.runs.map((run) => this.of(run));
+    if (own.length > 0) native.appEndNow(own.flatMap(({ windows }) => windows), own.flatMap(({ pids }) => pids));
   }
 
   private lookSoon() {
@@ -214,23 +234,20 @@ export class Apps {
       const found = await native.appWindows(pids, owner);
       if (this.shell.life.isOver) return;
       const next: KeptAppWindow[] = [];
-      for (const { window, from, title, class: kind, program } of found) {
+      for (const one of found) {
+        const { window, pid, from, title, class: kind, program } = one;
         const run = started.find(({ pid }) => pid === from)?.run;
         const by = this.programs.find(({ pid }) => pid === from);
         const app = run?.app ?? by?.app;
         const session = run?.session ?? by?.session_id;
         if (app === undefined || session === undefined || kind !== APPS[app].windowClass) continue;
-        const known = this.windows.find((one) => one.window === window);
-        if (known === undefined) {
-          await native.appTake(window, owner);
-          native.appKeepFront(false);
-          if (this.shell.life.isOver) {
-            if (run === undefined) native.appRelease([window]);
-            return;
-          }
+        if (!this.taken.has(window)) {
+          void this.take(window, owner, run === undefined);
+          continue;
         }
+        this.putBack(one);
         const command = run === undefined && by !== undefined ? { thread: by.thread_id, what: by.what } : undefined;
-        next.push({ window, app, session, title, program, run: run?.number, command });
+        next.push({ window, pid, app, session, title, program, run: run?.number, command });
       }
       // In the order they came.
       const order = (one: KeptAppWindow) => {
@@ -238,6 +255,11 @@ export class Apps {
         return at < 0 ? this.windows.length : at;
       };
       this.windows = next.sort((a, b) => order(a) - order(b));
+      for (const window of [...this.taken]) {
+        if (found.some((one) => one.window === window)) continue;
+        this.taken.delete(window);
+        this.settled.delete(window);
+      }
       this.tell();
     } catch (error) {
       console.error("the apps' windows were not found", error);
@@ -245,6 +267,38 @@ export class Apps {
       this.isLooking = false;
       this.lookAgain();
     }
+  }
+
+  /** Not waited for: an app that is starting answers late, and others go on meanwhile. */
+  private async take(window: number, owner: number, isOthers: boolean) {
+    if (this.taking.has(window)) return;
+    this.taking.add(window);
+    try {
+      await native.appTake(window, owner);
+      native.appKeepFront(false);
+      if (!this.shell.life.isOver) {
+        this.taken.add(window);
+        this.lookSoon();
+      } else if (isOthers) native.appRelease([window]);
+    } catch (error) {
+      console.error("an app's window was not taken in", error);
+    } finally {
+      this.taking.delete(window);
+    }
+  }
+
+  /** A game can move, size or frame its window by itself, which would then stand somewhere on the owner's screen. */
+  private putBack({ window, x, y, width, height, isParked, isFramed }: Found) {
+    const area = this.isLaid && this.shown?.id === String(window) ? this.shown.area : undefined;
+    const isThere = area === undefined ? isParked : x === area.x && y === area.y && width === area.width && height === area.height;
+    if (isThere && !isFramed) return void this.settled.delete(window);
+    // One that will not have it, such as a game with a smallest size, is not pulled about for ever.
+    const now = JSON.stringify([area, x, y, width, height, isParked, isFramed]);
+    if (this.settled.get(window) === now) return;
+    this.settled.set(window, now);
+    if (isFramed) void native.appTake(window, this.owner).then(() => this.lay(), () => {});
+    else if (area === undefined) native.appPark(window);
+    else this.lay();
   }
 
   private tell() {
@@ -264,9 +318,13 @@ export class Apps {
     this.lay();
   }
 
-  private lay() {
+  private get isLaid(): boolean {
     const window = this.shell.window;
-    if (this.shown === undefined || window === undefined || window.isDestroyed() || !window.isVisible() || window.isMinimized()) return;
+    return this.shown !== undefined && window !== undefined && !window.isDestroyed() && window.isVisible() && !window.isMinimized();
+  }
+
+  private lay() {
+    if (this.shown === undefined || !this.isLaid) return;
     native.appLay(Number(this.shown.id), this.owner, this.shown.area, this.shown.holes);
   }
 

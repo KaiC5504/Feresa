@@ -109,6 +109,7 @@ function createShellApps(bridge: Bridge): AppsShell {
   return {
     follow: (programs) => command("app_follow", { programs }),
     projects: (app, folder) => command("app_projects", { app, folder }),
+    exists: (program) => command("app_exists", { program }),
     start: (start) => command("app_start", start),
     show: (id, area, holes) => command("app_show", { id, area, holes }),
     focus: (id) => command("app_focus", { id }),

@@ -14,6 +14,7 @@ export function createUnseen(
   state: AppState,
   has: (session: string) => boolean,
   atWork: (session: string) => boolean,
+  close = (session: string) => state.closeTab({ kind, id: session }),
 ) {
   /** The chat each opened for, by session. */
   const [unseen, setUnseen] = createSignal<Record<string, string>>(carry(`${kind}s unseen`, (): Record<string, string> => unseen()) ?? {});
@@ -47,7 +48,7 @@ export function createUnseen(
     for (const [session, thread] of Object.entries(unseen())) {
       if (has(session)) {
         if (!idle().has(thread) || atWork(session)) continue;
-        state.closeTab({ kind, id: session });
+        close(session);
       }
       keep(session);
     }

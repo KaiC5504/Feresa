@@ -42,6 +42,8 @@ export interface AppsShell {
   /** The apps that the chats' commands run now. */
   follow(programs: AppProgram[]): Promise<void>;
   projects(app: AppKind, folder: string): Promise<AppProject[]>;
+  /** Whether the program is still where it was. */
+  exists(program: string): Promise<boolean>;
   /** Answers with a number that its end is told by. */
   start(start: AppStart): Promise<number>;
   /** Lays the window there, or takes the one in view out of it. In the screen's pixels, from the corner of Feresa's window. */
@@ -53,8 +55,9 @@ export interface AppsShell {
   act(id: string, act: AppAct): Promise<void>;
   /** What the session's own runs have printed since this was last asked. */
   said(session: string): Promise<string>;
+  /** Asks it to close, which it may answer with a question of its own. */
   close(id: string): Promise<void>;
-  /** Closes what Feresa started for the session; what a command runs goes on out of sight. */
+  /** Closes what Feresa started for the session, without waiting for an answer; what a command runs goes on out of sight. */
   leave(session: string): Promise<void>;
   onWindows(handler: (windows: AppWindow[]) => void): () => void;
   onEnded(handler: (end: AppEnd) => void): () => void;

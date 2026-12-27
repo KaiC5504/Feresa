@@ -1,6 +1,6 @@
 //! Follows a command line through its folders, variables and pipelines to what it would delete or open.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use super::instead::OPENERS;
 use super::{Folder, Protected, Whose, parts, refusal};
@@ -59,9 +59,21 @@ pub(super) struct Reader<'a> {
     /// Where `cd -` goes.
     before: String,
     vars: HashMap<String, Vec<String>>,
+    /// The names of the functions it defines, whose own commands are read where they stand.
+    pub(super) functions: HashSet<String>,
     nested: usize,
     /// What the command gets to read.
     input: String,
+}
+
+/// The function that `name() { …` or `function name { …` begins. The first reads as a lone word.
+fn defined(command: &Command) -> Option<String> {
+    let name = match &command.words[..] {
+        [name] if !name.text.contains(['/', '\\', '.']) => name,
+        [function, name, ..] if function.text == "function" => name,
+        _ => return None,
+    };
+    Some(name.text.trim_end_matches("()").to_owned())
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -140,6 +152,7 @@ impl<'a> Reader<'a> {
             unfed: Vec::new(),
             before: slashes(cwd),
             vars: HashMap::new(),
+            functions: HashSet::new(),
             nested: 0,
             input: String::new(),
         }
@@ -148,6 +161,7 @@ impl<'a> Reader<'a> {
     pub fn read(&mut self, commands: &[Command]) -> Option<String> {
         let lists = commands.iter().filter(|c| lists_worktrees(&c.words));
         self.unfed = lists.flat_map(|c| self.listed(&c.words)).collect();
+        self.functions.extend(commands.iter().filter_map(defined));
         // All are read, for every folder they would delete.
         let refusals: Vec<_> = (0..commands.len())
             .filter_map(|at| self.step(commands, at))

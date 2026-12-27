@@ -272,6 +272,7 @@ export type Simulating = {
 };
 export type KeptAppWindow = {
   window: number;
+  pid: number;
   app: "godot";
   session: string;
   title: string;

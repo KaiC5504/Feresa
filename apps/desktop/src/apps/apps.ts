@@ -24,8 +24,10 @@ type Starting = { run: number; editor: boolean };
 export function createApps(shell: AppsShell, state: AppState) {
   const [windows, setWindows] = createSignal<AppWindow[]>(carry("app windows", (): AppWindow[] => windows()) ?? []);
   const [programs, setPrograms] = createSignal(readPrograms());
-  const [chosen, setChosen] = createSignal<Record<string, string | undefined>>({});
-  const [starting, setStarting] = createSignal<Record<string, Starting | undefined>>({});
+  const [chosen, setChosen] = createSignal<Record<string, string | undefined>>(carry("apps chosen", (): Record<string, string | undefined> => chosen()) ?? {});
+  const [starting, setStarting] = createSignal<Record<string, Starting | undefined>>(carry("apps starting", (): Record<string, Starting | undefined> => starting()) ?? {});
+  /** The sessions whose tab goes once their editor has closed. */
+  const [closing, setClosing] = createSignal<readonly string[]>([]);
   const [ends, setEnds] = createSignal<Record<string, AppEnd | undefined>>({});
   /** The size of the tab's room, in the screen's pixels. */
   let room = { width: 1280, height: 720 };
@@ -38,11 +40,11 @@ export function createApps(shell: AppsShell, state: AppState) {
     return all.find(({ id }) => id === chosen()[session]) ?? all.at(-1);
   };
 
-  /** Whether what Feresa started there has work that would go with its tab. */
-  const unsaved = (session: string) => ofSession(session).some(({ app, title, command }) => command === undefined && APPS[app].isUnsaved(title));
+  /** The editors there that Feresa started. Any can hold work that is not saved, which only the editor itself knows. */
+  const editorsIn = (session: string) => ofSession(session).filter(({ app, title, command }) => command === undefined && APPS[app].isEditor(title));
 
-  function remember(app: AppKind, program: string) {
-    const quiet = APPS[app].quiet(program);
+  function remember(app: AppKind, program: string | undefined) {
+    const quiet = program && APPS[app].quiet(program);
     if (programs()[app] === quiet) return;
     const next = setPrograms((all) => ({ ...all, [app]: quiet }));
     try {
@@ -52,13 +54,21 @@ export function createApps(shell: AppsShell, state: AppState) {
     }
   }
 
+  /** Where its program is, as long as it is still there: a new version often has a new name. */
+  async function findProgram(app: AppKind) {
+    const program = programs()[app];
+    if (program !== undefined && !(await shell.exists(program))) remember(app, undefined);
+    return programs()[app];
+  }
+
   onCleanup(
     shell.onWindows((now) => {
       const before = new Set(windows().map(({ id }) => id));
       setWindows(now);
-      for (const { id, app, session, program } of now) {
+      for (const { id, app, session, program, command } of now) {
         if (before.has(id)) continue;
-        remember(app, program);
+        // A command's can be a copy that is soon gone.
+        if (command === undefined || programs()[app] === undefined) remember(app, program);
         setIn(setChosen, session, id);
         setIn(setStarting, session, undefined);
         setIn(setEnds, session, undefined);
@@ -86,20 +96,38 @@ export function createApps(shell: AppsShell, state: AppState) {
     return now;
   }, []);
 
+  createEffect(() => {
+    for (const session of closing()) {
+      if (editorsIn(session).length > 0) continue;
+      setClosing((all) => all.filter((one) => one !== session));
+      state.closeTab({ kind: "app", id: session }, session);
+    }
+  });
+
   return {
     shell,
     windows,
     ofSession,
     inFront,
-    unsaved,
+    editorsIn,
+    /** An editor is asked first: its own question about unsaved work stands in the tab until it is answered. */
+    closeTab(session: string) {
+      const editors = editorsIn(session);
+      if (editors.length === 0) return state.closeTab({ kind: "app", id: session }, session);
+      setClosing((all) => [...new Set([...all, session])]);
+      setIn(setChosen, session, editors[0]!.id);
+      for (const { id } of editors) void shell.close(id).catch(() => {});
+    },
     choose: (session: string, id: string) => setIn(setChosen, session, id),
     programOf: (app: AppKind) => programs()[app],
+    findProgram,
     remember,
     startingIn: (session: string) => starting()[session],
     /** How the last one ended that Feresa started there. */
     endOf: (session: string) => ends()[session],
     setRoom: (size: { width: number; height: number }) => (room = size),
-    async start(session: string, app: AppKind, folder: string, { editor = false, args = [] as string[], program = programs()[app] } = {}) {
+    async start(session: string, app: AppKind, folder: string, { editor = false, args = [] as string[], program = undefined as string | undefined } = {}) {
+      program ??= await findProgram(app);
       if (program === undefined) throw new Error(`Feresa does not know yet where ${APPS[app].name} is.`);
       setIn(setEnds, session, undefined);
       const run = await shell.start({ session, app, program, folder, editor, args, size: room });
@@ -112,7 +140,7 @@ export function createApps(shell: AppsShell, state: AppState) {
     holding: () =>
       [...new Set(windows().filter((one) => one.command === undefined).map((one) => one.session))].map((session) => ({
         title: APPS[inFront(session)!.app].name,
-        why: unsaved(session) ? ("unsaved" as const) : ("running" as const),
+        why: editorsIn(session).length > 0 ? ("unsaved" as const) : ("running" as const),
       })),
   };
 }

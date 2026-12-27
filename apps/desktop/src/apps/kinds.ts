@@ -14,8 +14,6 @@ type App = {
   /** `size` is the tab's, for a start that is right from the first picture. */
   run(folder: string, editor: boolean, size: { width: number; height: number }): string[];
   isEditor(title: string): boolean;
-  /** Whether closing it would lose work. */
-  isUnsaved(title: string): boolean;
   /** Whether it has more to load before it can be used. */
   isLoading(title: string, editor: boolean): boolean;
   label(title: string): string;
@@ -41,7 +39,6 @@ export const APPS: Record<AppKind, App> = {
       "-20000,-20000",
     ],
     isEditor: (title) => EDITOR.test(title),
-    isUnsaved: (title) => title.startsWith("(*)") && EDITOR.test(title),
     isLoading: (title, editor) => editor && !EDITOR.test(title),
     label: (title) => (EDITOR.test(title) ? "Godot editor" : title.replace(/ \(DEBUG\)$/, "") || "Godot"),
   },

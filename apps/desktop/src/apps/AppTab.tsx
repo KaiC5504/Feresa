@@ -7,6 +7,7 @@ import { EmptyState } from "../flows/EmptyState";
 import type { Attempt } from "../flows/Notice";
 import type { AppKind } from "../protocol/AppKind";
 import { Button } from "../ui/Button";
+import { createPixelRatio } from "../ui/pixelRatio";
 import { StatusMark } from "../ui/StatusMark";
 import type { Apps } from "./apps";
 import type { ClaudeApps } from "./claude";
@@ -35,12 +36,13 @@ type Props = {
 export function AppTab(props: Props) {
   let room!: HTMLDivElement;
   let notes!: HTMLDivElement;
+  const ratio = createPixelRatio();
   const [area, setArea] = createSignal<Rect & { radius: number }>();
   const measure = () => {
     const { x, y, width, height } = room.getBoundingClientRect();
     const radius = Number.parseFloat(getComputedStyle(room).borderBottomLeftRadius) || 0;
     setArea({ x, y, width, height, radius });
-    props.apps.setRoom({ width: Math.round(width * devicePixelRatio), height: Math.round(height * devicePixelRatio) });
+    props.apps.setRoom({ width: Math.round(width * ratio()), height: Math.round(height * ratio()) });
   };
   onMount(() => {
     measure();
@@ -48,6 +50,7 @@ export function AppTab(props: Props) {
     observer.observe(room);
     onCleanup(() => observer.disconnect());
   });
+  createEffect(on(ratio, measure, { defer: true }));
   createEffect(() => {
     if (!props.moving) return;
     let frame = requestAnimationFrame(function follow() {
@@ -63,7 +66,7 @@ export function AppTab(props: Props) {
     <div class="app-tab">
       <div ref={room} class="app-room">
         <Show when={id()} keyed fallback={<Start {...props} />}>
-          {(id) => <Laid {...props} id={id} area={area()} />}
+          {(id) => <Laid {...props} id={id} area={area()} ratio={ratio()} />}
         </Show>
       </div>
       <div class="page-notes" ref={notes}>
@@ -74,7 +77,7 @@ export function AppTab(props: Props) {
 }
 
 /** Lays the window over the room for as long as this is there. */
-function Laid(props: Props & { id: string; area?: Rect & { radius: number } }) {
+function Laid(props: Props & { id: string; area?: Rect & { radius: number }; ratio: number }) {
   const { shell } = props.apps;
   const [holes, setHoles] = createSignal<Hole[]>([]);
   const cover = createCover(
@@ -92,10 +95,9 @@ function Laid(props: Props & { id: string; area?: Rect & { radius: number } }) {
   );
   cover.turnTo(props.id);
   createEffect(() => {
-    const { area } = props;
+    const { area, ratio: scale } = props;
     if (area === undefined) return;
     if (cover.hides()) return void shell.show(null).catch(() => {});
-    const scale = devicePixelRatio;
     const real = <T extends Hole>(box: T) => ({
       x: Math.round(box.x * scale),
       y: Math.round(box.y * scale),
@@ -127,7 +129,7 @@ function Start(props: Props) {
   let isOwners = false;
   const start = (folder: string, editor: boolean) =>
     props.attempt(`${kind().name} did not start.`, async () => {
-      if (apps.programOf(props.app) === undefined) {
+      if ((await apps.findProgram(props.app)) === undefined) {
         const picked = await props.pickFile?.();
         if (picked === undefined) return;
         if (!kind().isProgram(picked)) throw new Error(`That is not ${kind().name}’s program.`);

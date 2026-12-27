@@ -53,7 +53,7 @@ impl Reader<'_> {
         // As in `@{ godot = 1 }` and `godot() { … }`, whose parts read like commands.
         let part = rest.first().is_some_and(|it| it.text == "=")
             || rest.is_empty() && !first.open && !first.text.to_lowercase().ends_with(".exe");
-        if text || part {
+        if text || part || self.functions.contains(&first.text) {
             return None;
         }
         let splits = !powershell && first.open && !first.quoted;
@@ -150,10 +150,22 @@ impl Reader<'_> {
 }
 
 fn app_named(program: &str) -> Option<AppKind> {
-    let script = SCRIPTS
-        .iter()
-        .any(|ending| program.to_lowercase().ends_with(ending));
-    app_of(program).filter(|_| !script)
+    let program = program.to_lowercase();
+    let script = SCRIPTS.iter().any(|ending| program.ends_with(ending));
+    app_of(&program)
+        .filter(|app| !script && (program.ends_with(".exe") || is_plain(*app, &program)))
+}
+
+/// Whether it is the app's own name, with a version at most: `godot_tests` is somebody's helper.
+fn is_plain(app: AppKind, program: &str) -> bool {
+    let name = program.rsplit(['/', '\\']).next().unwrap_or(program);
+    match app {
+        AppKind::Godot => {
+            let rest = name.trim_start_matches("godot");
+            let rest = rest.trim_start_matches(|c: char| c.is_ascii_digit() || ".-".contains(c));
+            matches!(rest, "" | "mono") || rest.starts_with("_v")
+        }
+    }
 }
 
 /// The app a variable is named after when its value is not told, as in `$GODOT`, or the one that
@@ -260,7 +272,10 @@ mod tests {
             "A='--headless --path .'; godot $A",
             "G='godot --headless'; $G --path .",
             "godot --path . \"$@\"",
-            "godot() { /d/Godot/godot.exe --headless \"$@\"; }",
+            "godot() { /d/Godot/godot.exe --headless \"$@\"; }; godot --path . -s tests/run.gd",
+            "function godot { /d/Godot/godot.exe --headless \"$@\"; }; godot --path .",
+            "godot_headless --path .",
+            "godot-tests unit",
             "ls -la /d/Apps/Godot_v4.7.1-stable_win64.exe",
             "cp /d/Apps/godot.exe /d/b/godot.exe && file /d/b/godot.exe",
             "which godot; command -v godot4",
@@ -286,6 +301,7 @@ mod tests {
             r"Start-Process godot -ArgumentList '--headless --path .' -Wait",
             r"$a = '--path . --headless'; Start-Process godot $a",
             r"Start-Process godot -ArgumentList $W_UNSET",
+            r"function godot { & 'D:\Godot\godot.exe' --headless @args }; godot --path .",
             r"Get-Item D:\Godot\godot.exe | Select-Object VersionInfo",
             r"Test-Path 'D:\Godot\godot.exe'",
             r"'D:\Godot\godot.exe', 'D:\b.exe' | ForEach-Object { Test-Path $_ }",
