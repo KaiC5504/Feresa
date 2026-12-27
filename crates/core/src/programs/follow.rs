@@ -115,6 +115,8 @@ struct Seen {
     /// What it comes from had ended before Feresa saw it.
     lost: bool,
     line: String,
+    /// Another Feresa started it, as in a test of Feresa, and has its window in a tab of its own.
+    is_anothers: bool,
     /// The one it is, with its exe, when it has a tab.
     app: Option<(AppKind, String)>,
     /// The tool's command it is or comes from; `None` for what Claude Code runs for itself.
@@ -185,6 +187,10 @@ impl Seen {
 
     fn is_to_mac(&self) -> bool {
         words::is_ssh_to(&self.line, MAC)
+    }
+
+    fn is_feresa(&self) -> bool {
+        matches!(&*self.name(), "feresa" | "feresa-core" | "feresa-helper")
     }
 
     fn is_console(&self) -> bool {
@@ -562,13 +568,16 @@ impl Follower {
                 (Vec::new(), Some(Arc::new(label)), true)
             }
         };
-        let file = process.file();
+        let is_anothers = above.first().and_then(|parent| state.seen.get(parent));
+        let is_anothers = is_anothers.is_some_and(|it| it.is_anothers || it.is_feresa());
+        let file = process.file().filter(|_| !is_anothers);
         let app = file.and_then(|file| Some((app_at(&file)?, file)));
         let seen = Seen {
             process,
             above,
             lost,
             line,
+            is_anothers,
             app,
             of,
         };
@@ -1082,6 +1091,29 @@ mod tests {
         wait_until("its end is told of", || {
             changes.has_changed().unwrap() && follower.apps().is_empty()
         });
+    }
+
+    #[test]
+    fn a_godot_that_another_feresa_starts_is_left_to_that_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let system = Path::new(&std::env::var("SystemRoot").unwrap()).join("System32");
+        let godot = dir.path().join("godot.exe");
+        std::fs::copy(system.join("findstr.exe"), &godot).unwrap();
+        let run = godot.display();
+        for (starter, is_told) in [("other.exe", true), ("feresa.exe", false)] {
+            let starter = dir.path().join(starter);
+            std::fs::copy(system.join("cmd.exe"), &starter).unwrap();
+            let starter = starter.display();
+            let line = format!("{starter} /d /c \"{run} mac & rem {NESTED}\"");
+            let (mut agent, follower) = followed(&line);
+            follower.asked("call", NESTED, Some("Run the check"), true);
+            agent.step();
+            wait_until("the game runs", || {
+                let state = follower.state();
+                state.running().any(|it| it.name() == "godot")
+            });
+            assert_eq!(!follower.apps().is_empty(), is_told, "{starter}");
+        }
     }
 
     #[test]

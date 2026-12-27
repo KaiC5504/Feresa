@@ -6,8 +6,8 @@ import { APPS } from "./kinds";
 import type { AppEnd, AppsShell, AppWindow } from "./shell";
 
 const PROGRAMS_KEY = "feresa.apps";
-/** An app that has no window by then says why itself, or never opens one. */
-const OPENS_WITHIN = 40_000;
+/** An editor on a full PC takes far longer than usual. An app that has no window by then never opens one. */
+const OPENS_WITHIN = 240_000;
 
 function readPrograms(): Partial<Record<AppKind, string>> {
   try {
@@ -18,14 +18,15 @@ function readPrograms(): Partial<Record<AppKind, string>> {
   }
 }
 
-type Starting = { run: number; editor: boolean };
+/** `before` are the windows that were there already. */
+export type Starting = { run: number; editor: boolean; before: readonly string[] };
 
 /** Other apps' windows in the sessions' tabs. Call inside a reactive root. */
 export function createApps(shell: AppsShell, state: AppState) {
   const [windows, setWindows] = createSignal<AppWindow[]>(carry("app windows", (): AppWindow[] => windows()) ?? []);
   const [programs, setPrograms] = createSignal(readPrograms());
   const [chosen, setChosen] = createSignal<Record<string, string | undefined>>(carry("apps chosen", (): Record<string, string | undefined> => chosen()) ?? {});
-  const [starting, setStarting] = createSignal<Record<string, Starting | undefined>>(carry("apps starting", (): Record<string, Starting | undefined> => starting()) ?? {});
+  const [starting, setStarting] = createSignal<Record<string, Starting | undefined>>(carry("apps being started", (): Record<string, Starting | undefined> => starting()) ?? {});
   /** The sessions whose tab goes once their editor has closed. */
   const [closing, setClosing] = createSignal<readonly string[]>([]);
   const [ends, setEnds] = createSignal<Record<string, AppEnd | undefined>>({});
@@ -39,6 +40,10 @@ export function createApps(shell: AppsShell, state: AppState) {
     const all = ofSession(session);
     return all.find(({ id }) => id === chosen()[session]) ?? all.at(-1);
   };
+
+  /** The window of what was started, once it can be used. */
+  const startedBy = (session: string, { editor, before }: Starting) =>
+    ofSession(session).findLast(({ id, app, title, command }) => command === undefined && !before.includes(id) && !APPS[app].isLoading(title, editor));
 
   /** The editors there that Feresa started. Any can hold work that is not saved, which only the editor itself knows. */
   const editorsIn = (session: string) => ofSession(session).filter(({ app, title, command }) => command === undefined && APPS[app].isEditor(title));
@@ -70,9 +75,9 @@ export function createApps(shell: AppsShell, state: AppState) {
         // A command's can be a copy that is soon gone, or a game under a name of its own.
         if (command === undefined || (programs()[app] === undefined && APPS[app].isProgram(program))) remember(app, program);
         setIn(setChosen, session, id);
-        setIn(setStarting, session, undefined);
         setIn(setEnds, session, undefined);
       }
+      for (const [session, one] of Object.entries(starting())) if (one !== undefined && startedBy(session, one) !== undefined) setIn(setStarting, session, undefined);
     }),
   );
   onCleanup(
@@ -123,6 +128,7 @@ export function createApps(shell: AppsShell, state: AppState) {
     findProgram,
     remember,
     startingIn: (session: string) => starting()[session],
+    startedBy,
     /** How the last one ended that Feresa started there. */
     endOf: (session: string) => ends()[session],
     setRoom: (size: { width: number; height: number }) => (room = size),
@@ -130,11 +136,13 @@ export function createApps(shell: AppsShell, state: AppState) {
       program ??= await findProgram(app);
       if (program === undefined) throw new Error(`Feresa does not know yet where ${APPS[app].name} is.`);
       setIn(setEnds, session, undefined);
+      const before = windows().map(({ id }) => id);
       const run = await shell.start({ session, app, program, folder, editor, args, size: room });
       remember(app, program);
-      setIn(setStarting, session, { run, editor });
+      const one: Starting = { run, editor, before };
+      if (startedBy(session, one) === undefined) setIn(setStarting, session, one);
       setTimeout(() => starting()[session]?.run === run && setIn(setStarting, session, undefined), OPENS_WITHIN);
-      return run;
+      return one;
     },
     /** Those an update that replaces the window would close, which are those Feresa started. */
     holding: () =>

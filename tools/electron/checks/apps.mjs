@@ -56,6 +56,11 @@ func _process(_delta: float) -> void:
 	var hang := OS.get_environment("KITES_HANG")
 	while hang != "" and FileAccess.file_exists(hang):
 		OS.delay_msec(50)
+	if FileAccess.file_exists("res://fills"):
+		DirAccess.remove_absolute("res://fills")
+		DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_WINDOWED)
+		DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_FULLSCREEN)
+		note("fills")
 func _input(event: InputEvent) -> void:
 	if event is InputEventMouseButton and event.pressed:
 		note("click %d,%d" % [event.position.x, event.position.y])
@@ -200,6 +205,23 @@ async function prepare(app) {
   return { main, program, mine, isParked, tab: app.page.getByRole("tab", { name: /Kites|Godot/ }) };
 }
 
+/** Has the game, whose tab is not in front, go to a window of its own and then fullscreen, while its windows are watched. */
+async function fills(app, isParked, says, when) {
+  const said = () => readFileSync(join(app.project, "said.txt"), "utf8").split("fills").length;
+  const before = said();
+  await until("it to leave the tab", 10_000, isParked);
+  const seen = await watch(app.root);
+  writeFileSync(join(app.project, "fills"), "");
+  await until("the game to go fullscreen", 20_000, () => said() > before);
+  await sleep(1_500);
+  const { front, shown, looks, at } = await seen();
+  if (looks < 200) fail(`the game was not watched: ${looks} looks`);
+  if (shown > 0) fail(`a game that was looked at was on the screen at ${at} for ${shown} ms as it went fullscreen behind another tab${when}`);
+  if (front > GIVEN_BACK) fail(`it had the front for ${front} ms`);
+  if (!isParked()) fail("it was not put back");
+  says(`one that was looked at goes fullscreen behind another tab${when}, on the screen for ${shown} ms and in front for ${front} in ${looks} looks`);
+}
+
 /** A script that starts what `line` says, with the game's own files kept out of the owner's. */
 function script(app, name, line) {
   writeFileSync(join(app.project, name), `@set APPDATA=${app.root}\r\n@set KITES_HANG=${join(app.root, "hang")}\r\n@${line}\r\n`);
@@ -302,7 +324,7 @@ async function hangs(app, { program, mine, isParked, tab }, says) {
 }
 
 /** A game that was never looked at, through an update inside the window and after Feresa's end. */
-async function lives(app, { stage, main, program, mine, tab }, says) {
+async function lives(app, { stage, main, program, mine, isParked, tab }, says) {
   const start = async (name) => {
     await app.say(script(app, name, `"${program}" --path "%~dp0." --windowed`));
     await tab.waitFor({ timeout: 40_000 });
@@ -310,18 +332,24 @@ async function lives(app, { stage, main, program, mine, tab }, says) {
     if (one.drawn) fail("a game that nobody looked at is drawn");
     return one;
   };
-  const first = await start("first.cmd");
-  const seen = await watch(app.root);
-  stage(withProgram("after"));
-  try {
-    await until("the update", 60_000, () => main(() => globalThis.programIs === "after"), 50);
+  const update = async (name) => {
+    stage(withProgram(name));
+    await until("the update", 60_000, () => main(`() => globalThis.programIs === ${JSON.stringify(name)}`), 50);
     await until("the update's end", 20_000, () => app.page.evaluate(() => globalThis.feresaInterface.swaps === undefined), 50);
     await sleep(1_500);
+  };
+  const first = await start("first.cmd");
+  const seen = await watch(app.root);
+  try {
+    await update("after");
     const { shown, at } = await seen();
     if (shown > 0) fail(`the update showed the game at ${at} for ${shown} ms`);
     await tab.click();
     await until("the game to be drawn in its tab", 10_000, () => mine().some(({ pid, drawn, at }) => pid === first.pid && drawn && at[0] !== PARKED));
     says("a game nobody looked at stays unseen through an update inside the window, and is there once its tab is in front");
+    await app.page.getByRole("tab").first().click();
+    await update("later");
+    await fills(app, isParked, says, " after an update");
     spawnSync("taskkill", ["/PID", String(first.pid), "/F"]);
     await tab.locator("..").getByRole("button", { name: /close/i }).click();
     await tab.waitFor({ state: "detached", timeout: 20_000 });
@@ -334,7 +362,7 @@ async function lives(app, { stage, main, program, mine, tab }, says) {
     if (!left.drawn || !running(second.pid)) fail("what a script runs did not outlive Feresa");
     says("one that a script runs goes on after Feresa's end, and Windows draws it again");
   } finally {
-    forget(["after"]);
+    forget(["after", "later"]);
   }
 }
 
@@ -409,6 +437,10 @@ async function claudes(app, { main, program, mine, isParked, tab }, says) {
   await tab.click();
   await until("it to be back", 10_000, () => mine().some(({ at }) => at[0] !== PARKED));
   says("it goes out of sight with its tab and comes back");
+  await app.page.getByRole("tab").first().click();
+  await fills(app, isParked, says, "");
+  await tab.click();
+  await until("it to be drawn in the tab again", 10_000, () => mine().some(({ drawn, at }) => drawn && at[0] !== PARKED));
 
   await tab.locator("..").getByRole("button", { name: /close/i }).click();
   await until("it to close with its tab", 15_000, () => mine().length === 0 && !running(first.pid));
@@ -431,9 +463,11 @@ async function claudes(app, { main, program, mine, isParked, tab }, says) {
 
   // The node "Back" in the list of the scene, which is copied and so changes the scene.
   const change = [{ action: "click", at: "62,131" }, { action: "press", text: "Ctrl+D" }].map((act) => `use app_act ${JSON.stringify(act)}`);
-  await app.say([`use app_open ${JSON.stringify({ app: "godot", program, editor: true, args: ["res://main.tscn"] })}`, ...change].join("\n"));
+  // On a full PC opening gives up before the editor is there, which a look goes on waiting for.
+  const waits = Array(4).fill("use app_look {}");
+  await app.say([`use app_open ${JSON.stringify({ app: "godot", program, editor: true, args: ["res://main.tscn"] })}`, ...waits, ...change].join("\n"));
   const editor = app.page.getByRole("tab", { name: "Godot editor" });
-  await editor.waitFor({ timeout: 60_000 });
+  await editor.waitFor({ timeout: 180_000 });
   await app.page.getByRole("button", { name: "Send" }).waitFor({ timeout: 60_000 });
   await sleep(6_000);
   if (!(await editor.isVisible()) || mine().length === 0) fail("the editor closed with work that was not saved");

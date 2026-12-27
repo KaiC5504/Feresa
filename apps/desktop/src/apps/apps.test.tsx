@@ -152,6 +152,20 @@ it("claude_hears_why_the_app_never_opened", async () => {
   expect(await answer).toEqual({ text: expect.stringMatching(/ended with code 1 before it had a window.\nIt broke\./), failed: true });
 });
 
+it("a_look_waits_for_an_editor_that_is_still_loading", async () => {
+  const app = await show({ app: "godot", front: `app:${SESSION}` }, { opens: [] });
+  fireEvent.click(await app.findByRole("button", { name: "Open the editor" }));
+  await app.findByText("Starting Godot");
+  let isAnswered = false;
+  const answer = app.ask({ tool: "look" }).finally(() => (isAnswered = true));
+  await new Promise((done) => setTimeout(done, 250));
+  app.tell({ ...EDITOR, title: "Rain" });
+  await new Promise((done) => setTimeout(done, 250));
+  expect(isAnswered).toBe(false);
+  app.tell(EDITOR);
+  expect((await answer).image).toBeDefined();
+});
+
 it("claude_is_told_what_to_give_when_the_project_or_the_program_is_not_known", async () => {
   const none = await show({}, { projects: [] });
   expect((await none.ask(open)).text).toContain("no project.godot");

@@ -11,7 +11,7 @@ import type { PageAnswer } from "../protocol/PageAnswer";
 import { later } from "../simulator/buttons";
 import { carry } from "../shell/carry";
 import type { AppState } from "../state/app";
-import type { Apps } from "./apps";
+import type { Apps, Starting } from "./apps";
 import { keyOf } from "./keys";
 import { APPS } from "./kinds";
 import type { AppAct, AppPicture, AppWindow } from "./shell";
@@ -100,19 +100,19 @@ export function createClaudeApps(conn: Connection, state: AppState, apps: Apps, 
     throw new Error(`Say which project, with folder:\n${all.map((one) => one.folder).join("\n")}`);
   }
 
-  /** Waits for the window of what was just started. */
-  async function opened(session: string, run: number, editor: boolean, before: Set<string>, ask: Ask): Promise<AppWindow> {
+  /** Waits for the window of what was started. */
+  async function opened(session: string, starting: Starting, ask: Ask): Promise<AppWindow> {
     const until = performance.now() + STARTS_WITHIN;
     for (;;) {
       works.goOn(ask);
-      const one = apps.ofSession(session).findLast(({ id, command }) => !before.has(id) && command === undefined);
-      if (one !== undefined && !APPS[one.app].isLoading(one.title, editor)) return one;
+      const one = apps.startedBy(session, starting);
+      if (one !== undefined) return one;
       const end = apps.endOf(session);
-      if (end?.run === run) {
+      if (end?.run === starting.run) {
         throw new Error(`It ended${end.code === null ? "" : ` with code ${end.code}`} before it had a window.\n${end.said.trim() || "It printed nothing."}`);
       }
       if (state.appOf(session) === undefined) throw new Error(`The tab was closed. ${NONE_OPEN}`);
-      if (performance.now() > until) throw new Error("It is still starting. Call app_look to see it once it is there.");
+      if (performance.now() > until) throw new Error("It is still starting. Call app_look, which waits for it.");
       await later(LOOK_EVERY_MS);
     }
   }
@@ -170,18 +170,26 @@ export function createClaudeApps(conn: Connection, state: AppState, apps: Apps, 
         works.goOn(ask);
         if (!put(session, thread, task.app)) throw new Error("This session can take no app now.");
         works.use(session, thread, session, doing(task));
-        const before = new Set(apps.windows().map(({ id }) => id));
         ask.begun = true;
         const last = task.editor ? undefined : games.get(session);
-        if (last !== undefined && before.has(last)) await shell.close(last).catch(() => {});
+        if (last !== undefined && apps.windows().some(({ id }) => id === last)) await shell.close(last).catch(() => {});
         // What that one printed is not of this one.
         await shell.said(session);
-        const number = await apps.start(session, task.app, folder, { editor: task.editor, args: task.args, program });
-        one = await opened(session, number, task.editor, before, ask);
+        const starting = await apps.start(session, task.app, folder, { editor: task.editor, args: task.args, program });
+        one = await opened(session, starting, ask);
         if (!task.editor) games.set(session, one.id);
         await later(DRAWN_AFTER_MS);
         text = `${APPS[task.app].label(one.title)} is open.`;
       } else {
+        const starting = apps.startingIn(session);
+        if (task.tool === "look" && task.window === undefined && starting !== undefined) {
+          works.use(session, thread, session, doing(task));
+          await opened(session, starting, ask).catch((error: Error) => {
+            // It can be one that asks something before it goes on, which is to be seen.
+            if (apps.ofSession(session).length === 0) throw error;
+            text = error.message;
+          });
+        }
         const all = apps.ofSession(session);
         one = task.tool === "look" && task.window !== undefined ? all[task.window - 1] : apps.inFront(session);
         if (one === undefined) {

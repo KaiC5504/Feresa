@@ -81,6 +81,8 @@ export class Apps {
     for (const run of this.runs) this.hear(run);
     shell.beforeExit(() => this.end());
     this.hideNew();
+    // The program before this one let Windows draw them again as it ended.
+    for (const { window } of this.windows) if (!this.isInPlace(window)) native.appPark(window);
     this.lookAgain();
   }
 
@@ -323,7 +325,7 @@ export class Apps {
 
   /** A game can move, size or frame its window by itself, which would then stand somewhere on the owner's screen. */
   private putBack({ window, x, y, width, height, isParked, isFramed }: Found) {
-    const area = this.isLaid && this.shown?.id === String(window) ? this.shown.area : undefined;
+    const area = this.isInPlace(window) ? this.shown?.area : undefined;
     const isThere = area === undefined ? isParked : x === area.x && y === area.y && width === area.width && height === area.height;
     if (isThere && !isFramed) return void this.settled.delete(window);
     // One that will not have it, such as a game with a smallest size, is not pulled about for ever.
@@ -355,6 +357,10 @@ export class Apps {
   private get isLaid(): boolean {
     const window = this.shell.window;
     return this.shown !== undefined && !this.hanging.has(Number(this.shown.id)) && window !== undefined && !window.isDestroyed() && window.isVisible() && !window.isMinimized();
+  }
+
+  private isInPlace(window: number): boolean {
+    return this.isLaid && this.shown?.id === String(window);
   }
 
   private lay() {
