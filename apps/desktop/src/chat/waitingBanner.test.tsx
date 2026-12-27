@@ -1,9 +1,11 @@
 import { cleanup, fireEvent, within } from "@solidjs/testing-library";
+import { createSignal } from "solid-js";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { RpcFailure } from "../client/connection";
 import { CHAT_THREAD_ID } from "../dev/chatFixtures";
 import type { IssueDraft } from "../protocol/IssueDraft";
 import type { Item } from "../protocol/Item";
+import type { SessionPlace } from "../protocol/SessionPlace";
 import type { SkillProposal } from "../protocol/SkillProposal";
 import { makeItem, renderChat, settle, stubLayout } from "./testing";
 
@@ -42,8 +44,8 @@ const draftItem = (id: string, extra: Partial<Item> = {}) =>
 const skillItem = makeItem("card-s-1", { type: "skill_card", skill_id: "s-1", name: "pdf-tables", status: "done" });
 const say = (id: string) => makeItem(id, { type: "assistant_text", text: `Said ${id}`, streaming: false });
 
-async function show(items: Item[], drafts: IssueDraft[], skills: SkillProposal[] = []) {
-  const view = renderChat({ items, issueDrafts: drafts, skills });
+async function show(items: Item[], drafts: IssueDraft[], skills: SkillProposal[] = [], more: Parameters<typeof renderChat>[0] = {}) {
+  const view = renderChat({ items, issueDrafts: drafts, skills, ...more });
   await settle();
   await settle();
   const banner = () => view.container.querySelector<HTMLElement>(".waits-fold:not(.waits-gone) .waits");
@@ -99,10 +101,60 @@ describe("the banner of what waits in a chat", () => {
     expect(conn.calls.some((call) => call.method === "thread.cards")).toBe(true);
   });
 
-  it("counts a draft made by an agent of the chat", async () => {
+  it("counts a draft made by an agent of the chat, and goes to it in the agent's tab", async () => {
+    const [shown, setShown] = createSignal<string>();
+    const opened: string[][] = [];
     const agent = makeItem("agent", { type: "subagent", label: "Explore", prompt: "Look", status: "done" });
-    const { line } = await show([agent, draftItem("d1", { parent_id: "agent" })], [draft("d1")]);
-    expect(line()).toBe("1 drafted issue not posted");
+    const steps = Array.from({ length: 400 }, (_, i) => ({ ...say(`t${i}`), parent_id: "agent" }));
+    const view = await show([agent, ...steps, draftItem("d1", { parent_id: "agent" })], [draft("d1")], [], {
+      agent: shown,
+      onOpenAgent: (...what) => {
+        opened.push(what);
+        setShown(what[1]);
+      },
+    });
+    expect(view.line()).toBe("1 drafted issue not posted");
+    fireEvent.click(within(view.banner()!).getByText("Title of d1"));
+    const card = () => view.container.querySelector('.agent-view [data-item-id="card-d1"]');
+    await expect.poll(() => card()?.className).toContain("chat-lit");
+    expect(opened).toEqual([[CHAT_THREAD_ID, "agent", "Explore"]]);
+  });
+
+  it("counts a skill proposed twice once, at its newer card", async () => {
+    const again = { ...skillItem, id: "card-again" };
+    const { container, banner, line } = await show([skillItem, say("a"), again], [], [skill]);
+    expect(line()).toBe("1 skill to approve");
+    fireEvent.click(within(banner()!).getByText("Review"));
+    await settle();
+    expect([...container.querySelectorAll<HTMLElement>(".chat-lit")].map((el) => el.dataset.itemId)).toEqual(["card-again"]);
+  });
+
+  it("leaves out a card that is rewound away", async () => {
+    const { emit, banner } = await show([say("a"), draftItem("d1")], [draft("d1")]);
+    expect(banner()).not.toBeNull();
+    emit({ type: "removed", item_id: "card-d1" });
+    await settle();
+    expect(banner()).toBeNull();
+  });
+
+  it("is right again after the connection was lost", async () => {
+    const { conn, line, banner } = await show([draftItem("d1"), draftItem("d2")], [draft("d1"), draft("d2")]);
+    conn.setState("closed");
+    conn.setState("open");
+    await settle();
+    await settle();
+    expect(line()).toBe("2 drafted issues not posted");
+    await conn.request("draft.discard", { draft_id: "d1" });
+    await conn.request("draft.discard", { draft_id: "d2" });
+    await settle();
+    expect(banner()).toBeNull();
+  });
+
+  it("is not there while the session is on another device", async () => {
+    const placeOf = (): SessionPlace => ({ type: "moved", device_id: "l", device: "Laptop" });
+    const { banner, container } = await show([draftItem("d1")], [draft("d1")], [], { moves: { placeOf } });
+    expect(container.querySelector('[data-item-id="card-d1"]')).not.toBeNull();
+    expect(banner()).toBeNull();
   });
 
   it("keeps a draft whose post failed, and says why", async () => {

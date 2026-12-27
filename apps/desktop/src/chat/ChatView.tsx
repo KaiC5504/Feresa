@@ -55,6 +55,8 @@ export function ChatView(props: {
   storeOf?(threadId: string): ThreadStore | undefined;
   /** Forks the chat from one of its replies; without it no reply offers that. */
   onFork?(threadId: string, itemId: string, newSession: boolean): Promise<void>;
+  /** Shows an agent of the chat in a tab of its own. */
+  onOpenAgent?(threadId: string, itemId: string, name: string): void;
 }): JSX.Element {
   let root!: HTMLDivElement;
   const [shown, setShown] = createSignal(untrack(() => props.threadId));
@@ -105,6 +107,7 @@ export function ChatView(props: {
             onStore={props.onStore}
             storeOf={props.storeOf}
             onLeftTyping={() => (typing = true)}
+            onOpenAgent={(itemId, name) => props.onOpenAgent?.(threadId, itemId, name)}
             onFork={props.onFork && ((itemId, newSession) => props.onFork!(threadId, itemId, newSession))}
           />
           </Reached>
@@ -144,6 +147,7 @@ function OneChat(props: {
   /** Called when this chat starts going while its message box has focus. */
   onLeftTyping(): void;
   onFork?: Fork;
+  onOpenAgent?(itemId: string, name: string): void;
 }): JSX.Element {
   const conn = useConnection();
   const moves = useMoves();
@@ -193,8 +197,24 @@ function OneChat(props: {
   });
   const [sends, setSends] = createSignal(0);
   const here = useIsHere(store);
-  const waitingCards = createWaitingCards(store, conn);
+  const waitingCards = createWaitingCards(store, conn, (threadId) => moves.placeOf(threadId) !== undefined);
   const [goTo, setGoTo] = createSignal<GoTo>();
+  async function goToCard(itemId: string) {
+    try {
+      if (!(await store.reach(itemId))) return;
+      const parent = store.item(itemId)().parent_id;
+      // What an agent of the chat made shows in the agent's own tab.
+      if (parent !== undefined) {
+        if (!(await store.reach(parent))) return;
+        const by = store.item(parent)().body;
+        props.onOpenAgent?.(parent, by.type === "subagent" ? by.label : "");
+      }
+      setGoTo({ itemId });
+    } catch {
+      // The connection went while older messages loaded, which its own banner says.
+    }
+  }
+  createEffect(on(agent, (id) => id === undefined && setGoTo(undefined), { defer: true }));
   const ready = () => store.phase() === "ready";
   const asked = createMemo(() =>
     ready() && here() ? store.questions().find((id) => !questionState(store, id).sent[0]()) : undefined,
@@ -303,7 +323,7 @@ function OneChat(props: {
         }
       >
         <ChatFolderContext.Provider value={workdir}>
-          <WaitingBanner cards={here() ? waitingCards() : []} onGoTo={(itemId) => setGoTo({ itemId })} />
+          <WaitingBanner cards={here() ? waitingCards() : []} onGoTo={(itemId) => void goToCard(itemId)} />
           <div class="chat-list">
             <MessageList
               store={store}
@@ -318,7 +338,7 @@ function OneChat(props: {
             />
           </div>
           <Show when={agent()} keyed>
-            {(id) => <AgentView store={store} id={id} />}
+            {(id) => <AgentView store={store} id={id} goTo={goTo()} />}
           </Show>
         </ChatFolderContext.Provider>
       </Show>

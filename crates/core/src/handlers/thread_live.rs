@@ -85,7 +85,10 @@ pub(super) fn cards(
                 } => drafts::is_open(&ctx.core, id.clone()).await?,
                 ItemBody::SkillCard {
                     skill_id: Some(id), ..
-                } => skills::is_open(&ctx.core, id).await?,
+                } => skills::is_open(&ctx.core, id).await.unwrap_or_else(|err| {
+                    tracing::warn!(skill = id, "cannot read a card's skill: {}", err.message);
+                    false
+                }),
                 _ => false,
             };
             if waits {

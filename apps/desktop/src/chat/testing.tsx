@@ -16,6 +16,7 @@ import type { SkillProposal } from "../protocol/SkillProposal";
 import type { ThreadEvent } from "../protocol/ThreadEvent";
 import type { ThreadMeta } from "../protocol/ThreadMeta";
 import type { ThreadStatus } from "../protocol/ThreadStatus";
+import { MovesContext, type MovesEnv, useMoves } from "../devices/context";
 import { ChatView } from "./ChatView";
 import { PresenceContext } from "./news";
 import type { ThreadStore } from "./threadStore";
@@ -78,11 +79,13 @@ export function renderChat(
     rewinds?: Record<string, RewindFiles>;
     fork?: ForkCheck;
     onFork?(threadId: string, itemId: string, newSession: boolean): Promise<void>;
+    onOpenAgent?(threadId: string, itemId: string, name: string): void;
     /** How far the owner has read the chat. */
     read?: ReadMark;
     status?: ThreadStatus;
     /** Whether the owner has the chat in front of them. */
     present?: () => boolean;
+    moves?: Partial<MovesEnv>;
     /** The agent whose tab is in front. */
     agent?: () => string | undefined;
   } = {},
@@ -116,11 +119,13 @@ export function renderChat(
   };
   const view = render(() => (
     <ConnectionContext.Provider value={conn}>
-      <DraftsContext.Provider value={options.drafts ?? useDraftsEnv()}>
-        <PresenceContext.Provider value={options.present ?? (() => true)}>
-          <ChatView threadId={CHAT_THREAD_ID} agent={options.agent?.()} workdir={options.workdir} onStore={hold} onFork={options.onFork} />
-        </PresenceContext.Provider>
-      </DraftsContext.Provider>
+      <MovesContext.Provider value={{ ...useMoves(), ...options.moves }}>
+        <DraftsContext.Provider value={options.drafts ?? useDraftsEnv()}>
+          <PresenceContext.Provider value={options.present ?? (() => true)}>
+            <ChatView threadId={CHAT_THREAD_ID} agent={options.agent?.()} workdir={options.workdir} onStore={hold} onFork={options.onFork} onOpenAgent={options.onOpenAgent} />
+          </PresenceContext.Provider>
+        </DraftsContext.Provider>
+      </MovesContext.Provider>
     </ConnectionContext.Provider>
   ));
   const emit = (event: ThreadEvent, at = ++seq) => {

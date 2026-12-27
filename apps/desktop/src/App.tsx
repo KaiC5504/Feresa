@@ -1301,6 +1301,7 @@ export function App(props: {
                           limits={limits()}
                           onStore={holdStore}
                           onFork={state.forkChat}
+                          onOpenAgent={state.openAgent}
                           storeOf={state.standInStore}
                           workdir={sessionOfThread(threadId())?.workdir}
                           branch={sessionOfThread(threadId())?.branch}
