@@ -10,7 +10,7 @@ use serde::Deserialize;
 
 use crate::next_core::{NextCore, Waiting};
 use crate::places::DEV;
-use crate::takeover::{Handoff, Outcome};
+use crate::takeover::{Handoff, Outcome, SHOWS_BESIDE_WITHIN};
 use crate::update::{self, Installed, Ready, Swap, Verdict};
 use crate::window_files;
 
@@ -25,6 +25,8 @@ const BACK_UP_AGAIN: Duration = Duration::from_secs(60 * 60);
 const CORE_STOP_WAIT: Duration = Duration::from_secs(10);
 /// A new window shows within a few seconds even when its page fails to paint.
 const TAKE_OVER_WAIT: Duration = Duration::from_secs(30);
+/// `feresa.exe` ends a window that is too late by itself, and says so.
+const BESIDE_WAIT: Duration = SHOWS_BESIDE_WITHIN.saturating_add(Duration::from_secs(5));
 
 pub struct Updates {
     data_dir: PathBuf,
@@ -373,17 +375,19 @@ impl Updates {
                         return Err(undo(swap, format!("The new Feresa did not start: {err}")));
                     }
                 };
-                match handoff.wait(TAKE_OVER_WAIT) {
+                let at_most = if pages.is_some() {
+                    BESIDE_WAIT
+                } else {
+                    TAKE_OVER_WAIT
+                };
+                match handoff.wait(at_most) {
                     Outcome::Ready => {}
                     Outcome::Exited => {
                         return Err(undo(swap, "The new Feresa closed before it showed".into()));
                     }
                     Outcome::TimedOut => {
                         handoff.abandon();
-                        return Err(undo(
-                            swap,
-                            "The new Feresa did not show within 30 seconds".into(),
-                        ));
+                        return Err(undo(swap, "The new Feresa took too long to show".into()));
                     }
                 }
                 hide();

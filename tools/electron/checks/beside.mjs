@@ -228,6 +228,64 @@ async function fails(web, says) {
   });
 }
 
+/** Its page has loaded, and it then needs `ms` more to take over. */
+const slowBy = (ms) => (folder) => {
+  anotherProgram(folder);
+  const code = join(folder, "code", "code.cjs");
+  const all = readFileSync(code, "utf8");
+  const slow = all.replaceAll(/[\w$.]+\.showInPlace\(/g, (found) => `await new Promise((done) => setTimeout(done, ${ms})),${found}`);
+  if (slow === all) fail("the new window would not be slow, so this proves nothing");
+  writeFileSync(code, slow);
+};
+
+/** The older window has given up on a new one that still starts, and `feresa.exe` is gone. */
+async function late(web, says) {
+  await withInstalled("beside-late", async (installed) => {
+    const { layout } = installed;
+    const { page, isSame, browser } = await withPassword(installed, web);
+    const staged = Date.now();
+    installed.stage("after", slowBy(60_000));
+    await until("the new window's program", 90_000, async () => processOf(layout, "after") !== undefined, 200);
+    const next = await electronPage(layout, staged);
+    await next.page.locator(".sidebar-top").waitFor({ timeout: 30_000 });
+    const pid = processOf(layout, "after");
+    layout.started.add(pid);
+    await next.browser.close().catch(() => {});
+    const own = join(layout.install, DESKTOP).toLowerCase();
+    const starters = processes(DESKTOP).filter(({ path }) => path.toLowerCase() === own);
+    if (starters.length !== 1) fail(`${starters.length} programs start the new window`);
+    process.kill(starters[0].pid);
+    await until("the new window to end", 10_000, async () => !running(pid), 200);
+    await until("Feresa to say that it failed", 30_000, async () => (await page.getByText(/closed before it showed/i).count()) > 0);
+    await isSame("after an update that was given up");
+    await browser.close().catch(() => {});
+    says("a new window that is still starting ends by itself once the older one has given up on it");
+  });
+}
+
+/** Longer than the half minute that a window without pages gets. */
+async function slow(web, says) {
+  await withInstalled("beside-slow", async (installed) => {
+    const { layout } = installed;
+    const { page, isSame, old, browser } = await withPassword(installed, web);
+    const staged = Date.now();
+    installed.stage("after", slowBy(40_000));
+    await until("the new window's program", 90_000, async () => processOf(layout, "after") !== undefined, 200);
+    const began = Date.now();
+    const pid = processOf(layout, "after");
+    layout.started.add(pid);
+    await until("the new window to take over", 90_000, async () => windowsOf(old)[0].owner !== 0, 500).catch(async (error) => fail(`${error.message}: ${await page.locator(".app-notices").innerText().catch(() => "")}`));
+    const took = Date.now() - began;
+    if (took < 35_000) fail(`it took over after ${took} ms, so this proves nothing`);
+    const next = await electronPage(layout, staged);
+    installed.app.page = next.page;
+    await next.page.getByRole("tab", { name: "Form", selected: true }).waitFor({ timeout: 10_000 });
+    await isSame("after a slow update");
+    await Promise.all([browser, next.browser].map((one) => one.close().catch(() => {})));
+    says(`a new window that needs ${Math.round(took / 1000)} seconds still takes over`);
+  });
+}
+
 /** The owner types on in the chat while the new window comes, which waits for one of the `pauses` or does without. */
 const types = (name, pauses) => async (web, says) => {
   await withInstalled(name, async (installed) => {
@@ -303,4 +361,4 @@ const withSite = (check) => async (says) => {
   }
 };
 
-export const parts = { lives: withSite(lives), fails: withSite(fails), typesOn: withSite(types("beside-types", true)), typesFast: withSite(types("beside-fast", false)), dies: withSite(dies) };
+export const parts = { lives: withSite(lives), fails: withSite(fails), typesOn: withSite(types("beside-types", true)), typesFast: withSite(types("beside-fast", false)), late: withSite(late), slow: withSite(slow), dies: withSite(dies) };

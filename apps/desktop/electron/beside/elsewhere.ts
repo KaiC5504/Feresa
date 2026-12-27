@@ -74,8 +74,10 @@ export class Elsewhere {
     const line = new Line(socket, this.shell.life, (name, args) => this.hears(name, args));
     this.line = line;
     void line.closed.then(() => {
+      if (this.isEnding || this.shell.life.isOver) return;
       // Its pages went with it, and open here anew.
-      if (this.pid !== undefined && !this.isEnding && !this.shell.life.isOver) void this.come();
+      if (this.pid !== undefined) void this.come();
+      else this.fail(new Error("it did not wait any longer"));
     });
   }
 
@@ -165,6 +167,11 @@ export class Elsewhere {
   private async show(shows: Shows) {
     this.shows = shows;
     if (this.pid !== undefined) await this.line!.ask("shows", shows);
+  }
+
+  /** No page lies over the window until the interface is back and says where. */
+  interfaceGone() {
+    this.show({ id: null, holes: [] }).catch(() => {});
   }
 
   private async focus(id: string | null) {

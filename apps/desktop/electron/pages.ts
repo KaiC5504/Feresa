@@ -585,6 +585,14 @@ export class Pages {
     this.shell.emit("feresa://browser/closed", page.id);
   }
 
+  /** The pages in its document ended with it. A pop-up has a view of its own, which nothing would place or close any more. */
+  interfaceGone() {
+    for (const page of [...this.pages.values()]) {
+      this.forget(page);
+      if (page.alive) page.contents.close();
+    }
+  }
+
   /** Keeps what the pages hold for the window an update starts, and gives how far down each is and which did not answer. */
   private async settle(tabs: string[]): Promise<Settled> {
     this.saveZooms();
