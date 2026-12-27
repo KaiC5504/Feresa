@@ -2,6 +2,7 @@ import { readFile } from "node:fs/promises";
 import { basename, extname, join, normalize, sep } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { app, type IpcMainInvokeEvent, session } from "electron";
+import { Apps } from "./apps/apps";
 import { Elsewhere } from "./beside/elsewhere";
 import { PagesHost } from "./beside/host";
 import { Browser } from "./browser";
@@ -74,6 +75,7 @@ function run(life: Life, starter: Starter, kept: Kept | undefined): Running {
   let browser = drivesPages ? new Browser(shell, kept?.browser) : undefined;
   let elsewhere = drivesPages ? undefined : new Elsewhere(shell, `${ORIGIN}${EMPTY}`, pagesCome, kept?.elsewhere);
   const simulators = new Simulators(shell, kept?.simulators);
+  const apps = new Apps(shell, kept?.apps);
   const core = () => native.coreEndpoint(coreExe, updates.isAfterUpdate);
   // One that came back is itself among them.
   const olds = new Set((kept?.olds ?? []).filter((old) => old.native !== native));
@@ -95,6 +97,7 @@ function run(life: Life, starter: Starter, kept: Kept | undefined): Running {
     pages_given: () => ({ mayStay: process.platform === "win32" }),
     ...(browser ?? elsewhere)!.commands,
     ...simulators.commands,
+    ...apps.commands,
     ...pictures,
     ...updates.commands,
     // Before anything is swapped or covered by a picture: an update that has begun does not wait as long.
@@ -262,6 +265,7 @@ function run(life: Life, starter: Starter, kept: Kept | undefined): Running {
       browser: browser?.keep(),
       elsewhere: elsewhere?.keep(),
       simulators: simulators.keep(),
+      apps: apps.keep(),
       olds: [...olds, own],
     }),
     end: () => {

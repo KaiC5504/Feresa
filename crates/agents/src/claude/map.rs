@@ -12,17 +12,17 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::sync::Mutex;
 
 use feresa_protocol::{
-    ASK_DELETE_TOOL, AccountKind, Approval, BATCH_TOOL, Choice, Compacted, Compacting, Completed,
-    ContextReport, ContextUse, DRAFT_TOOL, Decision, DeltaField, DiffLine, FINISH_TOOL, FileChange,
-    FileDiff, GUIDE_TOOL, Hunk, Item, ItemBody, ItemId, LineKind, MOVE_TOOL, McpServer,
-    ModelEfforts, NoticeKind, OPEN_FILE_TOOL, PAGE_ACT_TOOL, PAGE_LOG_TOOL, PAGE_LOOK_TOOL,
-    PAGE_OPEN_TOOL, PAGE_READ_TOOL, PAGE_RUN_TOOL, PHONE_LOG_TOOL, POST_TOOL, PROGRAMS_TOOL,
-    PROGRESS_TOOL, Question, QuestionOption, QuestionPrompt, RateLimit, RemoteControl,
-    SCREEN_ACT_TOOL, SCREEN_LOOK_TOOL, SCREEN_OPEN_TOOL, SIMULATOR_ACT_TOOL, SIMULATOR_LOOK_TOOL,
-    SIMULATOR_OPEN_TOOL, SKILL_TOOL, STOP_PROGRAM_TOOL, SlashCommand, StepStatus, TaskKind,
-    ThreadEvent, ThreadMeta, ThreadStatus, TodoEntry, TodoStatus, ToolKind, ToolResult, ToolStep,
-    TurnId, TurnOutcome, UPDATE_TOOL, Usage, asked_folders_in, draft_id_in, finish_facts_in,
-    finish_still_here_in, skill_id_in,
+    APP_ACT_TOOL, APP_LOOK_TOOL, APP_OPEN_TOOL, ASK_DELETE_TOOL, AccountKind, Approval, BATCH_TOOL,
+    Choice, Compacted, Compacting, Completed, ContextReport, ContextUse, DRAFT_TOOL, Decision,
+    DeltaField, DiffLine, FINISH_TOOL, FileChange, FileDiff, GUIDE_TOOL, Hunk, Item, ItemBody,
+    ItemId, LineKind, MOVE_TOOL, McpServer, ModelEfforts, NoticeKind, OPEN_FILE_TOOL,
+    PAGE_ACT_TOOL, PAGE_LOG_TOOL, PAGE_LOOK_TOOL, PAGE_OPEN_TOOL, PAGE_READ_TOOL, PAGE_RUN_TOOL,
+    PHONE_LOG_TOOL, POST_TOOL, PROGRAMS_TOOL, PROGRESS_TOOL, Question, QuestionOption,
+    QuestionPrompt, RateLimit, RemoteControl, SCREEN_ACT_TOOL, SCREEN_LOOK_TOOL, SCREEN_OPEN_TOOL,
+    SIMULATOR_ACT_TOOL, SIMULATOR_LOOK_TOOL, SIMULATOR_OPEN_TOOL, SKILL_TOOL, STOP_PROGRAM_TOOL,
+    SlashCommand, StepStatus, TaskKind, ThreadEvent, ThreadMeta, ThreadStatus, TodoEntry,
+    TodoStatus, ToolKind, ToolResult, ToolStep, TurnId, TurnOutcome, UPDATE_TOOL, Usage,
+    asked_folders_in, draft_id_in, finish_facts_in, finish_still_here_in, skill_id_in,
 };
 use serde_json::{Map, Value};
 
@@ -2311,6 +2311,7 @@ fn capitalised(word: &str) -> String {
 const PAGE_STEP: &str = "Browser";
 const SIMULATOR_STEP: &str = "iOS simulator";
 const SCREEN_STEP: &str = "Screen";
+const APP_STEP: &str = "App tab";
 
 /// The kind of a tool call, the title it is shown with and the detail under it.
 fn describe(name: &str, input: &Value) -> (ToolKind, String, Option<String>) {
@@ -2388,13 +2389,31 @@ fn describe(name: &str, input: &Value) -> (ToolKind, String, Option<String>) {
             Some(field("device").map_or("Open".into(), |name| format!("Open {name}"))),
         ),
         SCREEN_LOOK_TOOL => (ToolKind::Mcp, SCREEN_STEP.into(), Some("Look at it".into())),
-        PAGE_ACT_TOOL | SIMULATOR_ACT_TOOL | SCREEN_ACT_TOOL => {
+        APP_OPEN_TOOL => {
+            let app = capitalised(&field("app").unwrap_or_default());
+            let editor = input["editor"].as_bool().unwrap_or_default();
+            let args = input["args"].as_array().into_iter().flatten();
+            let said = [Some(app), editor.then(|| "editor".into()), field("folder")]
+                .into_iter()
+                .flatten()
+                .chain(args.filter_map(|arg| arg.as_str().map(str::to_owned)))
+                .chain(field("program").map(|program| format!("with {program}")));
+            let said: Vec<String> = said.collect();
+            (
+                ToolKind::Mcp,
+                APP_STEP.into(),
+                Some(format!("Open {}", said.join(" "))),
+            )
+        }
+        APP_LOOK_TOOL => (ToolKind::Mcp, APP_STEP.into(), Some("Look at it".into())),
+        PAGE_ACT_TOOL | SIMULATOR_ACT_TOOL | SCREEN_ACT_TOOL | APP_ACT_TOOL => {
             let said = [field("action"), field("at"), field("to"), field("text")];
             let said: Vec<_> = said.into_iter().flatten().collect();
             let said = capitalised(&said.join(" ").replacen("_click", " click", 1));
             let step = match name {
                 PAGE_ACT_TOOL => PAGE_STEP,
                 SCREEN_ACT_TOOL => SCREEN_STEP,
+                APP_ACT_TOOL => APP_STEP,
                 _ => SIMULATOR_STEP,
             };
             (ToolKind::Mcp, step.into(), Some(said))
@@ -3619,6 +3638,39 @@ mod tests {
             panic!("not a step");
         };
         assert_eq!(step.title, "Changed a draft");
+    }
+
+    #[test]
+    fn an_app_that_is_opened_is_shown_with_all_it_runs() {
+        use serde_json::json;
+        let shown = |name: &str, input: Value| {
+            let mut mapper = Mapper::new(&ThreadStart::default(), "t");
+            let effects = mapper.line(&tool_use_line("toolu_1", name, input), 1);
+            let ItemBody::ToolStep(step) = last_body(&effects, "toolu_1") else {
+                panic!("not a step");
+            };
+            (step.title, step.detail.unwrap_or_default())
+        };
+        let step = |detail: &str| ("App tab".to_owned(), detail.to_owned());
+        assert_eq!(
+            shown(APP_OPEN_TOOL, json!({"app": "godot"})),
+            step("Open Godot")
+        );
+        let all = json!({
+            "app": "godot",
+            "folder": "D:\\game",
+            "editor": true,
+            "args": ["--verbose", "a.tscn"],
+            "program": "D:\\godot.exe",
+        });
+        assert_eq!(
+            shown(APP_OPEN_TOOL, all),
+            step(r"Open Godot editor D:\game --verbose a.tscn with D:\godot.exe")
+        );
+        assert_eq!(
+            shown(APP_ACT_TOOL, json!({"action": "right_click", "at": "1,2"})),
+            step("Right click 1,2")
+        );
     }
 
     #[test]

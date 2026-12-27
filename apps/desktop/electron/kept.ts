@@ -93,6 +93,7 @@ export type Kept = {
   browser: KeptBrowser | undefined;
   elsewhere: KeptElsewhere | undefined;
   simulators: KeptSimulators;
+  apps: KeptApps;
   olds: Old[];
 };
 
@@ -268,6 +269,24 @@ export type Simulating = {
   /** What came and is not read yet. */
   rest: Buffer;
   words: string;
+};
+export type KeptAppWindow = {
+  window: number;
+  pid: number;
+  app: "godot";
+  session: string;
+  title: string;
+  program: string;
+  /** The run of Feresa's that it comes from. */
+  run: number | undefined;
+  command: { thread: string; what: string } | undefined;
+};
+export type KeptApps = {
+  programs: { thread_id: string; session_id: string; app: "godot"; pid: number; program: string; what: string }[];
+  runs: { number: number; session: string; app: "godot"; child: ChildProcessByStdio<null, Readable, Readable>; said: string; tail: string }[];
+  windows: KeptAppWindow[];
+  shown: { id: string; area: Rect & { radius: number }; holes: Hole[] } | undefined;
+  lastRun: number;
 };
 export type KeptSimulators = {
   running: Map<string, Simulating>;

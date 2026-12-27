@@ -62,7 +62,7 @@ function pressOutside() {
  * gets a hole in it, and a dialog swaps it for its picture. `area` is where that page is. Call
  * inside a reactive root.
  */
-export function createCover(shell: BrowserShell, area: () => Rect | undefined) {
+export function createCover(shell: Pick<BrowserShell, "inDocument" | "holes" | "still" | "onPressed">, area: () => Rect | undefined) {
   const [still, setStill] = createSignal<string>();
   const [hides, setHides] = createSignal(false);
   const [keyboard, setKeyboard] = createSignal(false);

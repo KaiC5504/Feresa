@@ -1,5 +1,6 @@
 //! What the program around the interface does that needs no window library, so any window can use it.
 
+pub mod app_window;
 pub mod browser;
 pub mod core_link;
 pub mod dropped;

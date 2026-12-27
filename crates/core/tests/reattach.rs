@@ -6,7 +6,7 @@ mod common;
 
 use std::collections::VecDeque;
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -1268,5 +1268,63 @@ async fn a_chats_programs_are_listed_and_stopped_also_after_an_update() {
     assert_eq!((stopped.ended, stopped.left), (1, vec![]));
     let now = b.programs(&lab.thread, |_| true).await;
     assert!(now.programs.iter().all(|it| it.ended.is_some()), "{now:?}");
+    lab.finish(second).await;
+}
+
+impl Client {
+    /// The Godots the window was told of last, once they are as many.
+    async fn godots(&mut self, count: usize) -> Vec<AppProgram> {
+        loop {
+            let is_it = |(name, _): &(String, Value)| name == OnAppPrograms::NAME;
+            while let Some(at) = self.events.iter().position(is_it) {
+                let (_, data) = self.events.remove(at).unwrap();
+                let told: AppPrograms = serde_json::from_value(data).unwrap();
+                if told.programs.len() == count {
+                    return told.programs;
+                }
+            }
+            match self.read_frame().await {
+                ServerFrame::Event { event, data } => self.events.push_back((event, data)),
+                other => panic!("unexpected frame {other:?}"),
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn the_window_is_told_which_godot_a_chats_command_runs_also_after_an_update() {
+    let (lab, first, mut a) = Lab::new().await;
+    let mut chat = a.open(&lab.thread).await;
+    a.call::<BrowserServe>(Empty {}).await.unwrap();
+    assert_eq!(a.godots(0).await, []);
+    let folder = feresa_testing::tempdir().unwrap();
+    let godot = folder.path().join("Godot_v4.7.1-stable_win64.exe");
+    let windows = std::env::var("SystemRoot").unwrap();
+    std::fs::copy(Path::new(&windows).join("System32/ping.exe"), &godot).unwrap();
+    let script = folder.path().join("play.cmd");
+    let line = format!("@\"{}\" -n 600 127.0.0.1\r\n", godot.display());
+    std::fs::write(&script, line).unwrap();
+    let command = format!("start {}", script.display());
+    a.send(&lab.thread, &command).await;
+    let told = a.godots(1).await;
+    let [it] = &told[..] else { unreachable!() };
+    assert_eq!((&it.thread_id, it.app), (&lab.thread, AppKind::Godot));
+    assert_eq!(it.session_id, lab.session);
+    assert_eq!(Path::new(&it.program).file_name(), godot.file_name());
+    assert_eq!(it.what, "Start it");
+    a.until(&mut chat, |s| {
+        idle(s) && !s.meta.background_tasks.is_empty()
+    })
+    .await;
+    lab.hand_over(first).await;
+
+    let second = lab.start().await;
+    let mut b = Client::connect(&second).await;
+    b.call::<BrowserServe>(Empty {}).await.unwrap();
+    assert_eq!(b.godots(1).await, told);
+    let id = ProgramId(it.pid.to_string());
+    let stopped = b.stop_program(&lab.thread, &id).await.unwrap();
+    assert_eq!(stopped.left, []);
+    assert_eq!(b.godots(0).await, []);
     lab.finish(second).await;
 }

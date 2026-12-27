@@ -119,7 +119,7 @@ export function createSending(
   /** Where it goes: the open chat the owner was in last, or the session's first. */
   function chatOf(page: string) {
     const tab = parseTabKey(page);
-    const session = tab?.kind === "simulator" || tab?.kind === "screen" ? tab.id : state.page(page)?.sessionId;
+    const session = tab?.kind === "simulator" || tab?.kind === "screen" || tab?.kind === "app" ? tab.id : state.page(page)?.sessionId;
     if (session === undefined) return undefined;
     const chats = state.tabs().flatMap((tab) => (tab.kind === "chat" ? [tab.id] : []));
     const id = chats.find((chat) => chat === lastChats.get(session)) ?? chats[0];

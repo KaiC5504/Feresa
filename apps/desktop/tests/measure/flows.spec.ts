@@ -193,12 +193,18 @@ describe.each(SCALES)("flows at display scale %s", (scale) => {
     await click('[aria-label="New tab"]');
     await page.locator(".menu").waitFor();
     const menu = expectReadable(await page.evaluate(audit, ".menu"), "new tab menu");
-    expect(menu.texts).toEqual(["Chat", "Terminal", "Browser", "Screen", "SSH hosts", "Closed chats", "Codex"]);
-    await page.getByRole("menuitem", { name: "SSH hosts" }).hover();
-    const hosts = expectReadable(await page.evaluate(audit, '.menu[aria-label="SSH hosts"]'), "hosts menu");
-    expect(hosts.texts).toEqual(["vps", "backup-box", "media-box"]);
-    expect(hosts.box.left).toBeGreaterThan(menu.box.left);
+    const groups = ["New", "Devices", "Closed"];
+    expect(menu.texts).toEqual([...groups, "Chat", "Terminal", "Browser"]);
     await shot("menu-new-tab");
+    const inGroup = async (name: string) => {
+      await page.getByRole("menuitem", { name, exact: true }).hover();
+      const { box, texts } = expectReadable(await page.evaluate(audit, ".menu"), `new tab menu, ${name}`);
+      expect(box, "always the same size").toEqual(menu.box);
+      return texts.slice(groups.length);
+    };
+    expect(await inGroup("Devices")).toEqual(["Screen", "Laptop", "Mac mini", "SSH", "vps", "backup-box", "media-box"]);
+    await shot("menu-new-tab-devices");
+    expect(await inGroup("Closed")).toEqual(["Codex"]);
     await click(".menu-item", "Codex");
     expect(await page.locator('[role="tab"]').count()).toBe(2);
   });

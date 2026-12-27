@@ -1,6 +1,7 @@
 import { createEffect, createSignal, Show } from "solid-js";
 import { ClaudeMark } from "../chat/ClaudeMark";
 import { ChatIcon } from "../chat/icons";
+import type { ClaudeApps } from "../apps/claude";
 import type { ClaudeScreens } from "../screen/claude";
 import type { ClaudeSimulators } from "../simulator/claude";
 import type { ClaudePages } from "./claude";
@@ -59,6 +60,24 @@ export function ScreenPreview(props: { claude: ClaudeScreens; onOpen(session: st
           claude={props.claude}
           work={work()}
           where={props.claude.nameOf(work().place)}
+          onOpen={() => props.onOpen(work().session)}
+        />
+      )}
+    </Show>
+  );
+}
+
+/** Another app's window that Claude or one of its commands uses, the same way. */
+export function AppPreview(props: { claude: ClaudeApps; onOpen(session: string): void }) {
+  return (
+    <Show when={props.claude.previewed()}>
+      {(work) => (
+        <Preview
+          label="Claude's app"
+          opens="Open the app"
+          claude={props.claude}
+          work={work()}
+          where={props.claude.nameOf(work().session)}
           onOpen={() => props.onOpen(work().session)}
         />
       )}

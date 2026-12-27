@@ -72,4 +72,8 @@ agent_calls! {
         ScreenTask::Open { .. } | ScreenTask::Act { .. } => true,
         ScreenTask::Look {} => false,
     };
+    AppUse: |asked| match asked.task {
+        AppTask::Open { .. } | AppTask::Act { .. } => true,
+        AppTask::Look { .. } => false,
+    };
 }

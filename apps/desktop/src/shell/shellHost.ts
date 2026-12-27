@@ -1,6 +1,7 @@
 import type { BrowserShell } from "../browser/shell";
 import { openSocket } from "../client/ws";
 import type { ScreenShell } from "../screen/shell";
+import type { AppsShell } from "../apps/shell";
 import type { SimulatorShell } from "../simulator/shell";
 import type {
   CoreEndpoint,
@@ -103,6 +104,25 @@ function createShellSimulators(bridge: Bridge): SimulatorShell {
   };
 }
 
+function createShellApps(bridge: Bridge): AppsShell {
+  const command = commandsOf(bridge);
+  return {
+    follow: (programs) => command("app_follow", { programs }),
+    projects: (app, folder) => command("app_projects", { app, folder }),
+    exists: (program) => command("app_exists", { program }),
+    start: (start) => command("app_start", start),
+    show: (id, area, holes) => command("app_show", { id, area, holes }),
+    focus: (id) => command("app_focus", { id }),
+    look: (id, longest) => command("app_look", { id, longest }),
+    act: (id, act) => command("app_act", { id, act }),
+    said: (session) => command("app_said", { session }),
+    close: (id) => command("app_close", { id }),
+    leave: (session) => command("app_leave", { session }),
+    onWindows: (handler) => bridge.listen("feresa://app/windows", handler),
+    onEnded: (handler) => bridge.listen("feresa://app/ended", handler),
+  };
+}
+
 function createShellScreens(bridge: Bridge): ScreenShell {
   const command = commandsOf(bridge);
   return {
@@ -122,6 +142,7 @@ export function createShellHost(bridge: Bridge): Omit<Host, "close"> {
     window: bridge.window,
     browser: createShellBrowser(bridge),
     simulators: createShellSimulators(bridge),
+    apps: createShellApps(bridge),
     screens: createShellScreens(bridge),
     coreEndpoint: () => bridge.invoke<CoreEndpoint>("core_endpoint"),
     openExternal: (url) => bridge.invoke<void>("open_external", { url }),

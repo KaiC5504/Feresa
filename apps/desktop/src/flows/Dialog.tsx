@@ -173,15 +173,18 @@ export function RenameDialog(props: {
   );
 }
 
-/** Text typed in open files that goes with what is removed. */
-function UnsavedFiles(props: { paths: string[] }) {
+/** What is open and goes with what is removed: text typed in files, and an app's editor. */
+function UnsavedFiles(props: { paths: string[]; editor?: string }) {
   return (
-    <Show when={props.paths.length > 0}>
-      <p class="dialog-lead">What you typed in these files is not saved:</p>
-      <ul class="dialog-losses dialog-names">
-        <For each={props.paths}>{(path) => <li>{path}</li>}</For>
-      </ul>
-    </Show>
+    <>
+      <Show when={props.paths.length > 0}>
+        <p class="dialog-lead">What you typed in these files is not saved:</p>
+        <ul class="dialog-losses dialog-names">
+          <For each={props.paths}>{(path) => <li>{path}</li>}</For>
+        </ul>
+      </Show>
+      <Show when={props.editor}>{(name) => <p class="dialog-lead">The {name()} editor is open there. What is not saved in it is lost.</p>}</Show>
+    </>
   );
 }
 
@@ -217,6 +220,8 @@ export function RemoveProjectDialog(props: {
   check(): Promise<DeleteCheck>;
   /** The files open in its sessions with text that is not saved. */
   unsaved: string[];
+  /** The app whose editor is open there and closes with it. */
+  editor?: string;
   onRemove(agreed?: string): Promise<void>;
   onClose(): void;
 }) {
@@ -226,7 +231,7 @@ export function RemoveProjectDialog(props: {
   const made = () => (check.state === "ready" ? (check().made ?? []) : []);
   const lost = () => made().filter((one) => one.stays === undefined);
   const staying = () => made().filter((one) => one.stays !== undefined);
-  const wouldLose = () => lost().length > 0 || props.unsaved.length > 0;
+  const wouldLose = () => lost().length > 0 || props.unsaved.length > 0 || props.editor !== undefined;
   const reread = createReread(wouldLose);
 
   async function confirm() {
@@ -262,7 +267,7 @@ export function RemoveProjectDialog(props: {
       }
     >
       <p>Its sessions, their chats and their temp files are removed from Feresa. {KEPT}</p>
-      <UnsavedFiles paths={props.unsaved} />
+      <UnsavedFiles paths={props.unsaved} editor={props.editor} />
       <Show when={lost().length > 0}>
         <p class="dialog-made-label">In those temp files, saved nowhere else:</p>
         <ul class="dialog-made">
@@ -310,6 +315,8 @@ export function DeleteSessionDialog(props: {
   sizes(): Promise<MadeSize[]>;
   /** The files open in it with text that is not saved. */
   unsaved: string[];
+  /** The app whose editor is open there and closes with it. */
+  editor?: string;
   onDelete(options: DeleteOptions): void;
   onClose(): void;
 }) {
@@ -342,7 +349,7 @@ export function DeleteSessionDialog(props: {
   // The tick stays set when the branch turns out to be the owner's.
   const deletesBranch = () => deleteBranch() && !unknown() && !worktree()?.branch_kept && branch() !== "";
   const wouldLose = () => {
-    if (props.unsaved.length > 0) return true;
+    if (props.unsaved.length > 0 || props.editor !== undefined) return true;
     if (unreadable() !== undefined || made().some((one) => lostIn(one) !== "")) return true;
     const w = worktree();
     if (w === undefined) return false;
@@ -430,7 +437,7 @@ export function DeleteSessionDialog(props: {
           </ul>
         )}
       </Show>
-      <UnsavedFiles paths={props.unsaved} />
+      <UnsavedFiles paths={props.unsaved} editor={props.editor} />
       <p class="dialog-made-label">Also removed, as the session made them:</p>
       <ul class="dialog-made">
         <MadeRow name="Temp files" size={tempSize()} made={temp()} />
