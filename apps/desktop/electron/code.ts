@@ -132,7 +132,8 @@ function run(life: Life, starter: Starter, kept: Kept | undefined): Running {
   window.onInterfaceGone = async () => {
     // First, as a program that goes back takes over what there is of these.
     apps.commands.app_show!({ id: null } as never);
-    (browser?.pages ?? elsewhere)!.interfaceGone();
+    browser?.pages.interfaceGone();
+    await elsewhere?.interfaceGone();
     window.comeBack(await updates.interfaceGone());
   };
 

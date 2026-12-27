@@ -24,6 +24,7 @@ const LOADS_WITHIN = 8_000;
 /** It saves its sign-ins and the pages' storage first. */
 const ENDS_WITHIN = 8_000;
 const GONE_WITHIN = 5_000;
+const SETTLES_WITHIN = 3_000;
 
 /** The web pages while they are still in the window from before the update, which lies over this one. */
 export class Elsewhere {
@@ -33,6 +34,8 @@ export class Elsewhere {
   private line: Line | undefined;
   private shows: Shows = { id: null, holes: [] };
   private pid: number | undefined;
+  /** The pages it has told of. */
+  private readonly known = new Set<string>();
   private loaded: (() => void) | undefined;
   private coming: Promise<void> | undefined;
   private isEnding = false;
@@ -56,6 +59,7 @@ export class Elsewhere {
     shell.beforeExit(() => this.end(false));
     if (kept === undefined) return;
     this.shows = kept.shows;
+    if (kept.shows.id !== null) this.known.add(kept.shows.id);
     this.pid = kept.pid;
     this.listen(kept.socket as Socket);
     this.follow();
@@ -85,6 +89,7 @@ export class Elsewhere {
     switch (name) {
       case "event": {
         const { event, payload } = args as { event: string; payload: unknown };
+        if (event === "feresa://browser/state") this.known.add((payload as { id: string }).id);
         return this.shell.emit(event, payload);
       }
       case "focused":
@@ -169,9 +174,13 @@ export class Elsewhere {
     if (this.pid !== undefined) await this.line!.ask("shows", shows);
   }
 
-  /** No page lies over the window until the interface is back and says where. */
-  interfaceGone() {
-    this.show({ id: null, holes: [] }).catch(() => {});
+  /** The next interface knows nothing of the pages there, so they come over first, with what they can hand over. */
+  async interfaceGone() {
+    if (this.pid === undefined) return;
+    await this.show({ id: null, holes: [] }).catch(() => {});
+    const settled = this.line!.ask("call", { method: "settle", args: [[...this.known]] }).catch(() => {});
+    await Promise.race([settled, sleep(SETTLES_WITHIN)]);
+    await this.come().catch((error: Error) => console.error(`the pages did not come over: ${error.message}`));
   }
 
   private async focus(id: string | null) {

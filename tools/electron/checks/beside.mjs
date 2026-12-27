@@ -286,6 +286,36 @@ async function slow(web, says) {
   });
 }
 
+/** The process of one of the two interfaces ends: the page's tab stays, and its page opens in the new window. */
+const crashes = (name, isOlder) => async (web, says) => {
+  await withInstalled(name, async (installed) => {
+    const { layout, app } = installed;
+    const { page: first, browser, old } = await withPassword(installed, web);
+    const staged = Date.now();
+    installed.stage("after", anotherProgram);
+    await until("the update to go in by itself", 90_000, async () => processOf(layout, "after") !== undefined, 1_000);
+    const next = await electronPage(layout, staged);
+    app.page = next.page;
+    await next.page.getByRole("tab", { name: "Form", selected: true }).waitFor({ timeout: 30_000 });
+    layout.started.add(processOf(layout, "after"));
+    await until("the older window to belong to the new one", 20_000, async () => windowsOf(old)[0].owner !== 0);
+    await sleep(2_000);
+    const ending = isOlder ? first : next.page;
+    void (await ending.context().newCDPSession(ending)).send("Page.crash").catch(() => {});
+    await until("the older window to end", 30_000, async () => !running(old));
+    await Promise.all([browser, next.browser].map((one) => one.close().catch(() => {})));
+    const { browser: again, page } = await electronPage(layout, staged);
+    app.page = page;
+    await page.getByRole("tab", { name: "Form" }).click({ timeout: 20_000 });
+    const pages = pagesAt(next.port);
+    await until("the page in the new window", 20_000, async () => (await pages.addresses()).some((url) => url.endsWith("/form")));
+    // Its process ends with the older interface's, before it can be asked for anything.
+    if (!isOlder) await until("what was typed in it", 20_000, async () => (await pages.run("/form", "document.querySelector('#name').value")) === "half a name");
+    await again.close().catch(() => {});
+    says(`when the ${isOlder ? "older" : "new"} window's interface ends, the page opens in the new window${isOlder ? "" : " with its words"}`);
+  });
+};
+
 /** The owner types on in the chat while the new window comes, which waits for one of the `pauses` or does without. */
 const types = (name, pauses) => async (web, says) => {
   await withInstalled(name, async (installed) => {
@@ -361,4 +391,4 @@ const withSite = (check) => async (says) => {
   }
 };
 
-export const parts = { lives: withSite(lives), fails: withSite(fails), typesOn: withSite(types("beside-types", true)), typesFast: withSite(types("beside-fast", false)), late: withSite(late), slow: withSite(slow), dies: withSite(dies) };
+export const parts = { lives: withSite(lives), fails: withSite(fails), typesOn: withSite(types("beside-types", true)), typesFast: withSite(types("beside-fast", false)), late: withSite(late), slow: withSite(slow), crashesOlder: withSite(crashes("beside-crash-older", true)), crashesNew: withSite(crashes("beside-crash-new", false)), dies: withSite(dies) };

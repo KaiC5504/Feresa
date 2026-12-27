@@ -39,6 +39,7 @@ const SOUND_PROCESS = "audio.mojom.AudioService";
 const SITES_WITHIN = 1_000;
 /** The page has had the key by then. */
 const KEY_WITHIN = 100;
+const INTERFACE_GONE_WITHIN = 1_000;
 
 export type Page = {
   id: string;
@@ -329,6 +330,7 @@ export class Pages {
     const { shell } = this;
     const { contents, id, life } = page;
     const number = contents.id;
+    const isInDocument = contents.getType() === "webview";
     const heard = life.to(contents);
     if (kept?.search !== undefined) this.searches.set(page, { ...kept.search, turn: Promise.resolve() });
     this.popups.listen(page);
@@ -389,7 +391,7 @@ export class Pages {
       page.pressed(button ?? "left", modifiers.includes("control"), modifiers.includes("shift"));
       shell.emit("feresa://browser/pressed", null);
     });
-    if (this.popups.has(page) || contents.getType() !== "webview")
+    if (this.popups.has(page) || !isInDocument)
       heard.on("focus", () => {
         // A page that opens takes the keyboard for itself; it gets it by a click, or when the interface gives it.
         if (!page.inFront && shell.window?.isDestroyed() === false) shell.window.webContents.focus();
@@ -397,7 +399,10 @@ export class Pages {
     heard.once("destroyed", () => {
       this.byNumber.delete(number);
       // The pages end with the window too, and their tabs are to be there next time.
-      if (this.pages.get(id) === page && !this.isEnding) this.closedItself(page);
+      const closed = () => this.pages.get(id) === page && !this.isEnding && this.closedItself(page);
+      // Those in the interface's document end a moment before the word that its process has, and their tabs are to stay.
+      if (isInDocument) shell.life.after(INTERFACE_GONE_WITHIN, closed);
+      else closed();
       life.end();
     });
   }
@@ -589,6 +594,7 @@ export class Pages {
   interfaceGone() {
     for (const page of [...this.pages.values()]) {
       this.forget(page);
+      this.popups.takeAway(page);
       if (page.alive) page.contents.close();
     }
   }

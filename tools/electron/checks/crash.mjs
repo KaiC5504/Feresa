@@ -1,11 +1,13 @@
 // The interface's own process ends by itself: the interface comes back in the same window, with its tabs and what was
 // typed. One that ends again right away stays away and says so.
 
+import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
-import { chromium, freePort, running, sleep, until } from "../../e2e-lib.mjs";
+import { join } from "node:path";
+import { chromium, DESKTOP, freePort, running, sleep, until } from "../../e2e-lib.mjs";
 import { fail, withApp } from "../app.mjs";
 import { inPage, press, reachMain } from "../main-process.mjs";
-import { forget, installFor, withInterface } from "../staging.mjs";
+import { forget, installFor, withInterface, writeProgram } from "../staging.mjs";
 
 const HOME = `<!doctype html><title>Home</title><body>
 <button id=open style="position:fixed;bottom:0;left:0" onclick="popup = window.open('/sign-in','sign','width=400,height=300')">Open</button>`;
@@ -92,27 +94,44 @@ async function comesBack(says) {
   }
 }
 
-/** An update inside the window whose interface ends before it shows. */
-async function goesBack(says) {
+/** An update inside the window whose interface ends before it shows, with another program or without. */
+const goesBack = (name, hasProgram) => async (says) => {
+  const web = await site();
   try {
     await withApp(async (app) => {
-      const { stage } = installFor(app);
+      const { install, stage } = installFor(app);
       const main = await reachMain(app);
       await app.start();
       await app.addProject();
       await app.newSession();
+      await app.say("say hello");
+      await app.page.getByRole("button", { name: "Stop", exact: true }).waitFor({ state: "hidden" });
+      await app.visit(web.address, "Home");
+      const views = () => main((electron) => electron.BrowserWindow.getAllWindows()[0].contentView.children.length);
+      const before = await views();
+      await press(main, web.address, "#open");
+      await app.page.getByRole("tab", { name: "Sign in", selected: true }).waitFor();
+      if ((await views()) !== before + 1) fail("the pop-up has no view of its own, so this proves nothing");
       // Its own process ends while the update still waits for it to show.
-      stage(withInterface("ends", `globalThis.interfaceIs = "ends"; globalThis.feresaCarried = new Proxy({}, { get: () => { for (;;); } });`));
+      const build = withInterface(name, `globalThis.interfaceIs = "ends"; globalThis.feresaCarried = new Proxy({}, { get: () => { for (;;); } });`);
+      if (hasProgram) writeProgram(join(build.folder, "resources", "app", "code"), name);
+      stage(build);
       await until("the update to begin", 40_000, () => main((electron) => electron.BrowserWindow.getAllWindows()[0].webContents.executeJavaScript("feresaInterface.swaps === true")), 20).catch(() => {});
       await sleep(1_500);
       const page = await (await crash(app, main))(".sidebar-top");
       await page.getByText("Feresa went back to the version before", { exact: false }).waitFor({ timeout: 40_000 });
       if ((await page.evaluate(() => globalThis.interfaceIs)) !== undefined) fail("the interface that failed is there again");
-      says("an update whose interface ends as it starts gives its place back to the one before");
+      if (hasProgram && (await main(() => globalThis.programIs)) !== name) fail("the update's program never ran, so this proves nothing");
+      if (readFileSync(join(install, DESKTOP), "utf8") !== "before") fail("the program from before is not back in place");
+      if ((await views()) !== before) fail("the pop-up's view was left in the window");
+      await page.getByRole("tab", { name: "Home" }).click();
+      await until("the page", 20_000, async () => (await inPage(main, web.address, "document.title")) === "Home");
+      says("an update whose interface ends as it starts gives its place back to the one before, and leaves no pop-up in the window");
     });
   } finally {
-    forget(["ends"]);
+    web.close();
+    forget([name]);
   }
-}
+};
 
-export const parts = { comesBack, goesBack };
+export const parts = { comesBack, goesBack: goesBack("ends", false), goesBackWithProgram: goesBack("ends-too", true) };

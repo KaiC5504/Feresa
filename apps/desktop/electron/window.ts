@@ -13,6 +13,7 @@ const SHOW_ANYWAY_AFTER = 3_000;
 const TAKE_OVER_ANYWAY_AFTER = 8_000;
 /** An interface that ends again sooner would only go on doing so. */
 const ENDS_AGAIN_WITHIN = 60_000;
+const STOPPED_AGAIN_AFTER = 3_000;
 /** All the interface may do beyond an ordinary page: the terminal pastes with it. */
 const PERMISSIONS = new Set(["clipboard-read", "clipboard-sanitized-write"]);
 
@@ -125,9 +126,10 @@ export class Window {
     // The interface from before an update may have asked for quiet, and can end before it takes that back.
     page.on("did-navigate", () => shell.release());
     page.on("render-process-gone", (_event, { reason }) => {
-      if (this.isEnding || this.hasStopped) return;
+      if (this.isEnding) return;
       console.error(`the interface's process ended: ${reason}`);
-      this.onInterfaceGone?.();
+      if (this.hasStopped) shell.life.after(STOPPED_AGAIN_AFTER, () => this.load(STOPPED));
+      else this.onInterfaceGone?.();
     });
     page.on("will-attach-webview", (event, preferences, params) => {
       if (params.partition !== PARTITION || !/^about:blank(#empty)?$/.test(params.src ?? "")) event.preventDefault();
@@ -146,7 +148,13 @@ export class Window {
     // The older window is still there, and goes on when this one gives up.
     if (isAgain && this.takeOver !== undefined && !this.hasAppeared) return app.exit(1);
     this.hasStopped = isAgain;
-    window.webContents.loadURL(`${ORIGIN}${isAgain ? STOPPED : "/"}`).catch((error: Error) => console.error(`the interface did not load again: ${error.message}`));
+    this.load(isAgain ? STOPPED : "/");
+  }
+
+  private load(path: string) {
+    const { window } = this.shell;
+    if (window === undefined || window.isDestroyed()) return;
+    window.webContents.loadURL(`${ORIGIN}${path}`).catch((error: Error) => console.error(`the window did not load ${path}: ${error.message}`));
   }
 
   /** Only the first call counts, so a window closed to the tray meanwhile is not shown again. */
