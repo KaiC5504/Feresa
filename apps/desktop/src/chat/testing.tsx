@@ -5,6 +5,7 @@ import { CHAT_THREAD_ID, chatFixtures, chatSnapshot } from "../dev/chatFixtures"
 import type { AccountKind } from "../protocol/AccountKind";
 import type { FolderCheck } from "../protocol/FolderCheck";
 import type { ForkCheck } from "../protocol/ForkCheck";
+import type { IssueDraft } from "../protocol/IssueDraft";
 import type { Item } from "../protocol/Item";
 import type { ItemBody } from "../protocol/ItemBody";
 import type { MadeSize } from "../protocol/MadeSize";
@@ -70,6 +71,8 @@ export function renderChat(
     drafts?: DraftsEnv;
     folders?: FolderCheck[];
     folderSizes?: MadeSize[];
+    /** What Claude drafted, by the core. */
+    issueDrafts?: IssueDraft[];
     skills?: SkillProposal[];
     skillFiles?: Record<string, SkillFileShown>;
     rewinds?: Record<string, RewindFiles>;
@@ -99,6 +102,7 @@ export function renderChat(
     ...seed,
     folders: options.folders,
     folderSizes: options.folderSizes,
+    drafts: options.issueDrafts,
     skills: options.skills,
     skillFiles: options.skillFiles,
     rewinds: options.rewinds,

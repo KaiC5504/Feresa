@@ -6,6 +6,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use feresa_core::store::items::{self, Row};
 use feresa_core::store::projects::{self, NewProject};
 use feresa_core::store::sessions::{self, Place};
 use feresa_core::store::threads;
@@ -584,5 +585,96 @@ async fn draft_belongs_to_the_threads_project() {
         .await
         .unwrap_err();
     assert_eq!(untitled.code, ErrorCode::BadRequest);
+    running.stop(Stop::Quit).await;
+}
+
+/// Saves these as the whole of a chat that is not open.
+async fn save_items(core: &Core, thread: &ThreadId, items: Vec<Item>) {
+    let thread = thread.clone();
+    core.store
+        .call(move |db| {
+            let rows: Vec<Row> = (0..)
+                .zip(&items)
+                .map(|(pos, item)| Row {
+                    item_id: item.id.0.clone(),
+                    pos,
+                    json: serde_json::to_string(item).unwrap(),
+                })
+                .collect();
+            let meta = serde_json::to_string(&ThreadMeta::default())?;
+            items::save(db, &thread, 1, &meta, &rows, &[], None)
+        })
+        .await
+        .unwrap();
+}
+
+fn item(id: &str, body: ItemBody) -> Item {
+    Item {
+        id: ItemId(id.into()),
+        turn_id: None,
+        parent_id: None,
+        at_ms: 1,
+        body,
+    }
+}
+
+fn card(id: &str, draft_id: Option<&str>) -> Item {
+    item(
+        id,
+        ItemBody::IssueDraft {
+            draft_id: draft_id.map(Into::into),
+            title: id.into(),
+            status: StepStatus::Done,
+        },
+    )
+}
+
+#[tokio::test]
+async fn a_chats_cards_are_those_not_decided_on() {
+    let dir = feresa_testing::tempdir().unwrap();
+    let running = start_in(dir.path()).await;
+    let core = &running.core;
+    let (_, thread) = seed(core, "app").await;
+    let mut made = Vec::new();
+    for title in ["Open", "Discarded", "Posted", "Open too", "Rewound"] {
+        made.push(
+            drafts::create(core, new_draft(&thread, title))
+                .await
+                .unwrap()
+                .id,
+        );
+    }
+    let said = ItemBody::AssistantText {
+        text: "Drafted them.".into(),
+        streaming: false,
+    };
+    // The last draft's card is not in the chat any more.
+    let items = vec![
+        card("open", Some(&made[0])),
+        card("discarded", Some(&made[1])),
+        card("posted", Some(&made[2])),
+        item("said", said),
+        card("open-too", Some(&made[3])),
+        card("failed", None),
+        card("unknown", Some("d-aaaaaa")),
+    ];
+    save_items(core, &thread, items).await;
+
+    let mut client = Client::connect(&running).await;
+    let asked = || ThreadCardsParams {
+        thread_id: thread.clone(),
+    };
+    let ids = |cards: Vec<Item>| -> Vec<String> { cards.into_iter().map(|it| it.id.0).collect() };
+    let before = client.call::<ThreadCards>(asked()).await.unwrap();
+    assert_eq!(ids(before), ["open", "discarded", "posted", "open-too"]);
+
+    drafts::discard(core, made[1].clone()).await.unwrap();
+    drafts::post(core, made[2].clone(), |_, draft| async move {
+        Ok(link(3, &draft.title))
+    })
+    .await
+    .unwrap();
+    let after = client.call::<ThreadCards>(asked()).await.unwrap();
+    assert_eq!(ids(after), ["open", "open-too"]);
     running.stop(Stop::Quit).await;
 }

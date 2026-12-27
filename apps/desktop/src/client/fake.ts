@@ -841,6 +841,11 @@ export function createFakeConnection(seed: {
       const from = start - snapshot.first_index;
       return snapshot.items.slice(Math.max(0, from), Math.max(0, from + limit));
     },
+    "thread.cards": ({ thread_id }) =>
+      (snapshots[thread_id]?.items ?? []).filter(({ body }) => {
+        if (body.type === "issue_draft") return drafts.some((d) => d.id === body.draft_id && d.state === "draft" && !elsewhere(d));
+        return body.type === "skill_card" && skills.some((s) => s.id === body.skill_id && s.state === "open");
+      }),
     "thread.send": ({ thread_id }) => {
       const sessionId = threads.find((t) => t.id === thread_id)?.session_id;
       const waiting = moves.find((m) => m.session_id === sessionId && m.phase.type === "waiting");

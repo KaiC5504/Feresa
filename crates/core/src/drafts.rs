@@ -55,6 +55,12 @@ pub async fn get(core: &Core, draft_id: String) -> Result<IssueDraft, RpcError> 
         .ok_or_else(gone)
 }
 
+/// Whether the owner can still post or discard it here.
+pub(crate) async fn is_open(core: &Core, draft_id: String) -> Result<bool, RpcError> {
+    let draft = core.store.call(move |db| store::open(db, &draft_id)).await;
+    Ok(draft.map_err(internal)?.is_ok())
+}
+
 pub async fn create(core: &Core, params: DraftCreateParams) -> Result<IssueDraft, RpcError> {
     core.commit(move |db, out| {
         if let Err(refused) = session_of(db, Some(&params.thread_id))? {

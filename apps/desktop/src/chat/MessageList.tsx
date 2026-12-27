@@ -39,6 +39,8 @@ const PIN_SLACK = 2;
 const DOCK_GAP = 24;
 /** What stays in sight above the first new message when the chat opens at it. */
 const ABOVE_NEW = 56;
+/** How long a card gone to stays lit, as `chat-lit` in MessageList.css has it. */
+const LIT_MS = 1600;
 /** Older pages loaded at most to find where the new messages begin. */
 const PAGES_TO_NEW = 5;
 /** The row of a compaction under way, last in the list, where its finished notice will land. */
@@ -53,6 +55,9 @@ const MOVE_ROW = "live:move";
 function sameIds(a: string[], b: string[]) {
   return a.length === b.length && a.every((id, i) => id === b[i]);
 }
+
+/** An item to bring into sight; each one made is gone to once. */
+export type GoTo = { itemId: string };
 
 /**
  * The thread's rows, windowed: only those within about one screen of the viewport are in the document.
@@ -71,6 +76,7 @@ export function MessageList(props: {
   onFork?: Fork;
   /** Goes up as the owner sends a message, which takes the list to its end. */
   sends?: number;
+  goTo?: GoTo;
 }) {
   const store = props.store;
   const moves = useMoves();
@@ -408,6 +414,27 @@ export function MessageList(props: {
   };
   createEffect(on(() => props.sends, jump, { defer: true }));
 
+  /** The row just gone to, lit for a moment. */
+  const [lit, setLit] = createSignal<string>();
+  async function show({ itemId }: GoTo) {
+    if (!(await store.reach(itemId)) || props.goTo?.itemId !== itemId) return;
+    let top = itemId;
+    // What an agent of the chat made has no row but the agent's own.
+    for (let up = store.item(top)().parent_id; up !== undefined; up = store.item(top)().parent_id) top = up;
+    anchor = rows().rowOf.get(top);
+    if (anchor === undefined) return;
+    stick();
+    settle();
+    setLit(anchor);
+    anchor = undefined;
+  }
+  createEffect(on(() => props.goTo, (to) => to && void show(to), { defer: true }));
+  createEffect(() => {
+    if (lit() === undefined) return;
+    const timer = setTimeout(() => setLit(undefined), LIT_MS);
+    onCleanup(() => clearTimeout(timer));
+  });
+
   function toggleTurn(key: string) {
     anchor = undefined;
     // The list following its end would carry the line away from the reader.
@@ -499,7 +526,14 @@ export function MessageList(props: {
                   <Show
                     when={run()}
                     fallback={
-                      <div class="chat-row" ref={row} data-row-id={id} data-item-id={id} data-answer={rows().marks.get(id)?.place}>
+                      <div
+                        class="chat-row"
+                        classList={{ "chat-lit": lit() === id }}
+                        ref={row}
+                        data-row-id={id}
+                        data-item-id={id}
+                        data-answer={rows().marks.get(id)?.place}
+                      >
                         <Show when={rows().marks.get(id)}>
                           {(mark) => <AnswerLine id={id} at={mark().at} state={mark().state} present={present} />}
                         </Show>

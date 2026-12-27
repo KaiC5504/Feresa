@@ -12,7 +12,7 @@ import { Composer, chatDraftKey } from "./Composer";
 import type { Fork } from "./Fork";
 import { ChatIcon } from "./icons";
 import { ChatFolderContext } from "./linksContext";
-import { MessageList } from "./MessageList";
+import { type GoTo, MessageList } from "./MessageList";
 import { Meters } from "./Meters";
 import { firstToSend, sendQueuedNow } from "./Queue";
 import { cancelEdit, editDraftKey, editIn, holdEdit, overtaken, saveEdit } from "./queueEdit";
@@ -22,6 +22,8 @@ import { RewoundStrip } from "./Rewind";
 import type { RateLimit } from "../protocol/RateLimit";
 import type { ThreadStatus } from "../protocol/ThreadStatus";
 import { createThreadStore, type ThreadStore } from "./threadStore";
+import { WaitingBanner } from "./WaitingBanner";
+import { createWaitingCards } from "./waitingCards";
 
 /** Longest the chat in view is kept while the next one opens; a slower open shows its loading state. */
 const HOLD_MS = 250;
@@ -191,6 +193,8 @@ function OneChat(props: {
   });
   const [sends, setSends] = createSignal(0);
   const here = useIsHere(store);
+  const waitingCards = createWaitingCards(store, conn);
+  const [goTo, setGoTo] = createSignal<GoTo>();
   const ready = () => store.phase() === "ready";
   const asked = createMemo(() =>
     ready() && here() ? store.questions().find((id) => !questionState(store, id).sent[0]()) : undefined,
@@ -299,16 +303,20 @@ function OneChat(props: {
         }
       >
         <ChatFolderContext.Provider value={workdir}>
-          <MessageList
-            store={store}
-            threadId={props.threadId}
-            asked={asked()}
-            move={moves.moveIn(props.threadId)}
-            onTryMoveAgain={() => moves.tryAgain(props.threadId)}
-            onUseHere={() => moves.useHere(props.threadId)}
-            onFork={props.onFork}
-            sends={sends()}
-          />
+          <WaitingBanner cards={here() ? waitingCards() : []} onGoTo={(itemId) => setGoTo({ itemId })} />
+          <div class="chat-list">
+            <MessageList
+              store={store}
+              threadId={props.threadId}
+              asked={asked()}
+              move={moves.moveIn(props.threadId)}
+              onTryMoveAgain={() => moves.tryAgain(props.threadId)}
+              onUseHere={() => moves.useHere(props.threadId)}
+              onFork={props.onFork}
+              sends={sends()}
+              goTo={goTo()}
+            />
+          </div>
           <Show when={agent()} keyed>
             {(id) => <AgentView store={store} id={id} />}
           </Show>

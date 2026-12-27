@@ -35,6 +35,18 @@
   padding-top: 16px;
 }
 
+/* The card just gone to from the banner. */
+.chat-lit > .draft-card {
+  animation: chat-lit 1600ms ease-out;
+}
+
+@keyframes chat-lit {
+  0%,
+  55% {
+    border-color: rgb(255 255 255 / 0.5);
+  }
+}
+
 .chat-loading,
 .chat-empty {
   position: absolute;
