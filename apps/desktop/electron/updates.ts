@@ -61,6 +61,8 @@ export class Updates {
   /** An update started this program, and may have swapped the core as well. */
   readonly isAfterUpdate: boolean;
   private withCore = false;
+  /** Until the interface has said how the update inside this window ended. */
+  private takingIn: Promise<void> | undefined;
   /** Tells the program from before how its update ended, until it has. */
   private stayed: KeptUpdates["stayed"] | undefined;
   /** The core was reached before this program looked for updates. */
@@ -174,7 +176,19 @@ export class Updates {
     return image.isEmpty() ? null : image.toDataURL();
   }
 
-  private async takeIn(withCore: boolean) {
+  /** Takes back an update inside this window whose interface ended before it could say how that went. False without one. */
+  async interfaceGone(): Promise<boolean> {
+    if (this.takingIn === undefined && !this.isProving) return false;
+    await this.takingIn?.catch(() => {});
+    await this.takenIn(false).catch((error: Error) => console.error(`the update was not taken back: ${error.message}`));
+    return true;
+  }
+
+  private takeIn(withCore: boolean) {
+    return (this.takingIn = this.bringIn(withCore));
+  }
+
+  private async bringIn(withCore: boolean) {
     const app = join(await native.updatesStay(), "resources", "app");
     this.wentBack = false;
     this.isBack = false;
@@ -187,11 +201,14 @@ export class Updates {
   private async takenIn(shows: boolean) {
     const { starter } = this.shell;
     const { stayed } = this;
+    this.takingIn = undefined;
     if (stayed === undefined) {
       if (shows && this.isBack) throw new Error("The new Feresa did not stay up.");
       if (!shows && !this.isBack) {
         this.wentBack = true;
         if (this.interfaces.length > 1) this.interfaces.shift();
+        // The next program is there already when the interface ended while that one came.
+        if (this.shell.life.isOver) starter.goBack();
       }
       return native.updatesStayed(shows);
     }

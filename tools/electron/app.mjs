@@ -116,6 +116,7 @@ export class App {
 
   async start(more = []) {
     const port = await freePort();
+    this.port = port;
     const flags = [...this.flags, ...more, `--remote-debugging-port=${port}`, ...(this.isMute ? ["--mute-audio"] : []), ...(this.isCovered ? [] : ["--disable-features=CalculateNativeWinOcclusion"])];
     this.spawn({ FERESA_NO_FOCUS: "1", FERESA_OFF_SCREEN: "1", ...(this.isCovered ? { FERESA_COVERED: "1" } : {}) }, flags);
     this.browser = await until("the debugging port", 30_000, () => chromium.connectOverCDP(`http://127.0.0.1:${port}`), 50);

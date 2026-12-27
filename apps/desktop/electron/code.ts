@@ -14,6 +14,7 @@ import { native } from "./native";
 import { pictures } from "./pictures";
 import { type Commands, ORIGIN, Shell } from "./shell";
 import { Simulators } from "./simulator/simulators";
+import { STOPPED, stoppedPage } from "./stopped";
 import { toasts } from "./toasts";
 import { FeresaTray } from "./tray";
 import { coreExe, pagesStayAt, Updates } from "./updates";
@@ -128,6 +129,14 @@ function run(life: Life, starter: Starter, kept: Kept | undefined): Running {
     followPages();
   }
 
+  window.onInterfaceGone = async () => {
+    // First, as a program that goes back takes over what there is of these.
+    apps.commands.app_show!({ id: null } as never);
+    browser?.pages.interfaceGone();
+    await elsewhere?.interfaceGone();
+    window.comeBack(await updates.interfaceGone());
+  };
+
   function followPages() {
     updates.elsewhere = elsewhere;
     updates.hostPages =
@@ -136,6 +145,7 @@ function run(life: Life, starter: Starter, kept: Kept | undefined): Running {
         const host = new PagesHost(shell, browser!.pages, () => {
           tray.end();
           window.onClose = () => host.closes();
+          window.onInterfaceGone = () => host.interfaceGone();
           // What came before the interface listened again is for the new window's.
           shell.release();
         });
@@ -165,6 +175,8 @@ function run(life: Life, starter: Starter, kept: Kept | undefined): Running {
   async function serve(request: Request): Promise<Response> {
     const { host, pathname } = new URL(request.url);
     if (host === "app" && pathname === EMPTY) return new Response("<!doctype html>", { headers: { "content-type": TYPES[".html"]! } });
+    if (host === "app" && pathname === STOPPED)
+      return new Response(stoppedPage, { headers: { "content-type": TYPES[".html"]!, "content-security-policy": POLICY } });
     const name = pathname === "/" ? "index.html" : decodeURIComponent(pathname);
     for (const folder of updates.interfaces) {
       const path = normalize(join(folder, name));

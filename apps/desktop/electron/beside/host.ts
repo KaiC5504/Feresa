@@ -110,6 +110,13 @@ export class PagesHost {
     if (this.isGone) this.end(false);
   }
 
+  /** The pages went with it, and open anew in the new window. */
+  interfaceGone() {
+    this.pages.interfaceGone();
+    // The new one may still wait for an answer from here.
+    this.line?.socket.destroy();
+  }
+
   async listen(): Promise<string> {
     await new Promise<void>((resolve, reject) => {
       this.server.once("error", reject);

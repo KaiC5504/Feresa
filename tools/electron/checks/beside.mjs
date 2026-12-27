@@ -228,6 +228,94 @@ async function fails(web, says) {
   });
 }
 
+/** Its page has loaded, and it then needs `ms` more to take over. */
+const slowBy = (ms) => (folder) => {
+  anotherProgram(folder);
+  const code = join(folder, "code", "code.cjs");
+  const all = readFileSync(code, "utf8");
+  const slow = all.replaceAll(/[\w$.]+\.showInPlace\(/g, (found) => `await new Promise((done) => setTimeout(done, ${ms})),${found}`);
+  if (slow === all) fail("the new window would not be slow, so this proves nothing");
+  writeFileSync(code, slow);
+};
+
+/** The older window has given up on a new one that still starts, and `feresa.exe` is gone. */
+async function late(web, says) {
+  await withInstalled("beside-late", async (installed) => {
+    const { layout } = installed;
+    const { page, isSame, browser } = await withPassword(installed, web);
+    const staged = Date.now();
+    installed.stage("after", slowBy(60_000));
+    await until("the new window's program", 90_000, async () => processOf(layout, "after") !== undefined, 200);
+    const next = await electronPage(layout, staged);
+    await next.page.locator(".sidebar-top").waitFor({ timeout: 30_000 });
+    const pid = processOf(layout, "after");
+    layout.started.add(pid);
+    await next.browser.close().catch(() => {});
+    const own = join(layout.install, DESKTOP).toLowerCase();
+    const starters = processes(DESKTOP).filter(({ path }) => path.toLowerCase() === own);
+    if (starters.length !== 1) fail(`${starters.length} programs start the new window`);
+    process.kill(starters[0].pid);
+    await until("the new window to end", 10_000, async () => !running(pid), 200);
+    await until("Feresa to say that it failed", 30_000, async () => (await page.getByText(/closed before it showed/i).count()) > 0);
+    await isSame("after an update that was given up");
+    await browser.close().catch(() => {});
+    says("a new window that is still starting ends by itself once the older one has given up on it");
+  });
+}
+
+/** Longer than the half minute that a window without pages gets. */
+async function slow(web, says) {
+  await withInstalled("beside-slow", async (installed) => {
+    const { layout } = installed;
+    const { page, isSame, old, browser } = await withPassword(installed, web);
+    const staged = Date.now();
+    installed.stage("after", slowBy(40_000));
+    await until("the new window's program", 90_000, async () => processOf(layout, "after") !== undefined, 200);
+    const began = Date.now();
+    const pid = processOf(layout, "after");
+    layout.started.add(pid);
+    await until("the new window to take over", 90_000, async () => windowsOf(old)[0].owner !== 0, 500).catch(async (error) => fail(`${error.message}: ${await page.locator(".app-notices").innerText().catch(() => "")}`));
+    const took = Date.now() - began;
+    if (took < 35_000) fail(`it took over after ${took} ms, so this proves nothing`);
+    const next = await electronPage(layout, staged);
+    installed.app.page = next.page;
+    await next.page.getByRole("tab", { name: "Form", selected: true }).waitFor({ timeout: 10_000 });
+    await isSame("after a slow update");
+    await Promise.all([browser, next.browser].map((one) => one.close().catch(() => {})));
+    says(`a new window that needs ${Math.round(took / 1000)} seconds still takes over`);
+  });
+}
+
+/** The process of one of the two interfaces ends: the page's tab stays, and its page opens in the new window. */
+const crashes = (name, isOlder) => async (web, says) => {
+  await withInstalled(name, async (installed) => {
+    const { layout, app } = installed;
+    const { page: first, browser, old } = await withPassword(installed, web);
+    const staged = Date.now();
+    installed.stage("after", anotherProgram);
+    await until("the update to go in by itself", 90_000, async () => processOf(layout, "after") !== undefined, 1_000);
+    const next = await electronPage(layout, staged);
+    app.page = next.page;
+    await next.page.getByRole("tab", { name: "Form", selected: true }).waitFor({ timeout: 30_000 });
+    layout.started.add(processOf(layout, "after"));
+    await until("the older window to belong to the new one", 20_000, async () => windowsOf(old)[0].owner !== 0);
+    await sleep(2_000);
+    const ending = isOlder ? first : next.page;
+    void (await ending.context().newCDPSession(ending)).send("Page.crash").catch(() => {});
+    await until("the older window to end", 30_000, async () => !running(old));
+    await Promise.all([browser, next.browser].map((one) => one.close().catch(() => {})));
+    const { browser: again, page } = await electronPage(layout, staged);
+    app.page = page;
+    await page.getByRole("tab", { name: "Form" }).click({ timeout: 20_000 });
+    const pages = pagesAt(next.port);
+    await until("the page in the new window", 20_000, async () => (await pages.addresses()).some((url) => url.endsWith("/form")));
+    // Its process ends with the older interface's, before it can be asked for anything.
+    if (!isOlder) await until("what was typed in it", 20_000, async () => (await pages.run("/form", "document.querySelector('#name').value")) === "half a name");
+    await again.close().catch(() => {});
+    says(`when the ${isOlder ? "older" : "new"} window's interface ends, the page opens in the new window${isOlder ? "" : " with its words"}`);
+  });
+};
+
 /** The owner types on in the chat while the new window comes, which waits for one of the `pauses` or does without. */
 const types = (name, pauses) => async (web, says) => {
   await withInstalled(name, async (installed) => {
@@ -303,4 +391,4 @@ const withSite = (check) => async (says) => {
   }
 };
 
-export const parts = { lives: withSite(lives), fails: withSite(fails), typesOn: withSite(types("beside-types", true)), typesFast: withSite(types("beside-fast", false)), dies: withSite(dies) };
+export const parts = { lives: withSite(lives), fails: withSite(fails), typesOn: withSite(types("beside-types", true)), typesFast: withSite(types("beside-fast", false)), late: withSite(late), slow: withSite(slow), crashesOlder: withSite(crashes("beside-crash-older", true)), crashesNew: withSite(crashes("beside-crash-new", false)), dies: withSite(dies) };

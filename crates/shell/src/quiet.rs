@@ -11,8 +11,8 @@ use std::{io, mem, ptr};
 
 use windows_sys::Win32::Foundation::{HANDLE_FLAG_INHERIT, SetHandleInformation};
 use windows_sys::Win32::System::Threading::{
-    CreateProcessW, INFINITE, PROCESS_INFORMATION, STARTF_FORCEOFFFEEDBACK, STARTF_USESTDHANDLES,
-    STARTUPINFOW, TerminateProcess, WaitForSingleObject,
+    CreateProcessW, GetExitCodeProcess, INFINITE, PROCESS_INFORMATION, STARTF_FORCEOFFFEEDBACK,
+    STARTF_USESTDHANDLES, STARTUPINFOW, TerminateProcess, WaitForSingleObject,
 };
 
 /// A program that goes on when this is dropped.
@@ -24,6 +24,14 @@ pub struct Started {
 impl Started {
     pub fn id(&self) -> u32 {
         self.pid
+    }
+
+    /// What it ended with; without an end yet, Windows' own number for that.
+    pub fn exit_code(&self) -> u32 {
+        let mut code = 0;
+        // SAFETY: the handle is open, and the number outlives the call.
+        unsafe { GetExitCodeProcess(self.process.as_raw_handle(), &mut code) };
+        code
     }
 
     /// Ends it, and returns once it is gone.

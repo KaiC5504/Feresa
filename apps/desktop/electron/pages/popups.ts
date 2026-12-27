@@ -136,10 +136,14 @@ export class Popups {
     const heard = page.life.to(view.webContents);
     // A page could make its own area move Feresa's window.
     heard.on("did-navigate", () => void view.webContents.insertCSS("* { -webkit-app-region: no-drag !important }", { cssOrigin: "user" }).catch(() => {}));
-    heard.once("destroyed", () => {
-      this.views.delete(page);
-      if (this.shell.window?.isDestroyed() === false) this.shell.window.contentView.removeChildView(clip);
-    });
+    heard.once("destroyed", () => this.takeAway(page));
+  }
+
+  takeAway(page: OpenPage) {
+    const view = this.views.get(page);
+    if (view === undefined) return;
+    this.views.delete(page);
+    if (this.shell.window?.isDestroyed() === false) this.shell.window.contentView.removeChildView(view.clip);
   }
 
   has(page: OpenPage) {
