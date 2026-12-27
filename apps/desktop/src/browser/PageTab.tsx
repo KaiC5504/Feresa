@@ -12,6 +12,7 @@ import { BookmarkList, DownloadList, HistoryList } from "./Lists";
 import { NewPage } from "./NewPage";
 import { Item, PageMenu } from "./PageMenu";
 import type { Pages } from "./pages";
+import { createPassPages } from "./passPages";
 import { Popup } from "./Popup";
 import type { Area, PageAction, PageSound, Rect } from "./shell";
 import type { Device } from "./tools";
@@ -301,6 +302,7 @@ export function PageTab(props: {
 /** The way out of full screen for the pointer: it shows for a moment, and again at the window's top edge. */
 function LeaveFull(props: { pages: Pages }) {
   const [isShown, setShown] = createSignal(true);
+  const passPages = createPassPages();
   let timer: ReturnType<typeof setTimeout> | undefined;
   const hideIn = (ms: number) => {
     clearTimeout(timer);
@@ -314,9 +316,13 @@ function LeaveFull(props: { pages: Pages }) {
       class="page-full"
       onPointerEnter={() => {
         clearTimeout(timer);
+        passPages(true);
         setShown(true);
       }}
-      onPointerLeave={() => hideIn(300)}
+      onPointerLeave={() => {
+        passPages(false);
+        hideIn(300);
+      }}
     >
       <button
         type="button"
