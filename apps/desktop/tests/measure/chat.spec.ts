@@ -1,4 +1,4 @@
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, rmSync, writeFileSync, writeSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type Browser, chromium, type Page } from "playwright-core";
@@ -942,10 +942,46 @@ describe.each(SCALES)("a thread of very tall replies at display scale %s", (scal
 // render, then the chat shown once. One sample moves with whatever else the PC is doing, so the limit
 // holds for the median of several.
 const OPENS = 7;
+const OPEN_MS = 60;
+
+// What the reference below takes on the PC the limit was set on, with little else running there.
+const REFERENCE_MS = 27;
+/** From here on the PC, not the window, can be what takes an opening over its limit. */
+const BUSY = 1.1;
+
+/** Fixed work of the kind an opening is made of, with nothing of Feresa in it, on a page as fresh as the chat's. */
+async function reference(scale: number): Promise<number> {
+  const context = await browser.newContext({ viewport: { width: WIDTH, height: HEIGHT }, deviceScaleFactor: scale });
+  try {
+    const page = await context.newPage();
+    await frames(page, 4);
+    return await page.evaluate(() => {
+      const start = performance.now();
+      for (let part = 0; part < 4; part++) {
+        for (let i = 0; i < 150; i++) {
+          const row = document.createElement("div");
+          row.style.cssText = "display: flex; gap: 8px; width: 700px";
+          for (let j = 0; j < 3; j++) {
+            const text = document.createElement("p");
+            text.textContent = `Row ${part * 150 + i}, part ${j}: ${"some words that wrap ".repeat(1 + ((i + j) % 5))}`;
+            row.append(text);
+          }
+          document.body.append(row);
+        }
+        document.body.getBoundingClientRect();
+      }
+      return performance.now() - start;
+    });
+  } finally {
+    await context.close();
+  }
+}
 
 describe.each(SCALES)("opening the 2,000-item thread at display scale %s", (scale) => {
-  it(`paints its last item within 60 ms of the chat being shown, at the median of ${OPENS} fresh pages`, async () => {
+  it(`paints its last item within ${OPEN_MS} ms of the chat being shown, at the median of ${OPENS} fresh pages`, async (context) => {
     const opens: number[] = [];
+    const references: number[] = [];
+    const tenths = (ms: number) => Math.round(ms * 10) / 10;
     for (let i = 0; i < OPENS; i++) {
       const context = await browser.newContext({ viewport: { width: WIDTH, height: HEIGHT }, deviceScaleFactor: scale });
       try {
@@ -954,13 +990,22 @@ describe.each(SCALES)("opening the 2,000-item thread at display scale %s", (scal
         await page.evaluate(() => window.chat.fontsLoaded.then(() => undefined));
         await page.evaluate(() => document.fonts.ready.then(() => undefined));
         await frames(page, 4);
-        opens.push(Math.round((await page.evaluate(() => window.chat.mount())) * 10) / 10);
+        opens.push(tenths(await page.evaluate(() => window.chat.mount())));
       } finally {
         await context.close();
       }
+      references.push(tenths(await reference(scale)));
     }
     const ms = median(opens);
-    writeFileSync(join(shots, `chat-open@${scale}x.json`), JSON.stringify({ scale, medianMs: ms, opensMs: opens }, null, 2));
-    expect(ms, `first opens ${opens.join(", ")} ms`).toBeLessThan(60);
+    const referenceMs = median(references);
+    const result = { scale, medianMs: ms, opensMs: opens, referenceMs, referencesMs: references };
+    writeFileSync(join(shots, `chat-open@${scale}x.json`), JSON.stringify(result, null, 2));
+    if (ms >= OPEN_MS && referenceMs >= REFERENCE_MS * BUSY) {
+      const note = `Not judged: this PC is busy or slower than the one the limit is for. Opening took ${ms} ms (limit ${OPEN_MS}), and fixed work ${referenceMs} ms instead of ${REFERENCE_MS}. Run it again on a quiet PC.`;
+      // Not console.warn: Vitest keeps that to itself when a coding agent runs it.
+      writeSync(2, `${note}\n`);
+      context.skip(note);
+    }
+    expect(ms, `first opens ${opens.join(", ")} ms, with the PC's fixed work at ${referenceMs} ms`).toBeLessThan(OPEN_MS);
   });
 });

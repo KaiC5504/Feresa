@@ -35,6 +35,8 @@ import { WaitingRow } from "./WaitingRow";
 /** Height assumed for an item until it has been measured. */
 const ESTIMATE = 96;
 const PIN_SLACK = 2;
+/** The scroll position of a list with no rows yet: they come in at its end, not at its top. */
+const AT_END = Number.POSITIVE_INFINITY;
 /** The room between the last row and the message box over the list. */
 const DOCK_GAP = 24;
 /** What stays in sight above the first new message when the chat opens at it. */
@@ -91,7 +93,7 @@ export function MessageList(props: {
   let scrollerTop = 0;
   const heights = new Map<string, number>();
   const [measured, setMeasured] = createSignal(0);
-  const [scrollTop, setScrollTop] = createSignal(0);
+  const [scrollTop, setScrollTop] = createSignal(AT_END);
   const [viewport, setViewport] = createSignal(0);
   const [pinned, setPinned] = createSignal(true);
   const [loadingOlder, setLoadingOlder] = createSignal(false);
@@ -193,7 +195,7 @@ export function MessageList(props: {
       const off = offsets();
       const count = off.length - 1;
       const view = viewport();
-      const top = scrollTop() - spaceTop;
+      const top = scrollTop() === AT_END ? off[count]! - view : scrollTop() - spaceTop;
       const from = top - view;
       const to = top + 2 * view;
       let low = 0;
@@ -232,7 +234,7 @@ export function MessageList(props: {
     scroller.scrollTop = at === undefined ? end : Math.min(end, spaceTop + offsets()[at]! - ABOVE_NEW);
     placed = scroller.scrollTop;
     batch(() => {
-      setScrollTop(placed);
+      setScrollTop(keys().length === 0 ? AT_END : placed);
       if (at !== undefined) setPinned(atEnd());
     });
   }
@@ -396,7 +398,7 @@ export function MessageList(props: {
   createEffect(() => {
     if (store.phase() !== "ready" || loadingOlder()) return;
     if (newBefore() && pages < PAGES_TO_NEW) pages++;
-    else if (scrollTop() - spaceTop >= viewport()) return;
+    else if (scrollTop() !== AT_END && scrollTop() - spaceTop >= viewport()) return;
     loadOlder();
   });
 

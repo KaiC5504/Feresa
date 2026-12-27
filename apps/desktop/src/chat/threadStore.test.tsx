@@ -206,6 +206,23 @@ describe("list", () => {
     dispose();
   });
 
+  it("a_chat_opens_at_its_end_without_drawing_its_first_rows", async () => {
+    const drawn = new Set<string>();
+    const observer = new MutationObserver((records) => {
+      for (const { addedNodes } of records)
+        for (const node of addedNodes)
+          if (node instanceof Element)
+            for (const row of [node, ...node.querySelectorAll("[data-item-id]")])
+              if (row instanceof HTMLElement && row.dataset.itemId) drawn.add(row.dataset.itemId);
+    });
+    observer.observe(document.body, { subtree: true, childList: true });
+    renderChat({ items: Array.from({ length: 200 }, (_, i) => text(`m${i}`, `Message ${i}`)) });
+    await settle();
+    observer.disconnect();
+    expect(drawn).toContain("m199");
+    expect(drawn).not.toContain("m0");
+  });
+
   it("the_list_stays_pinned_only_when_at_the_bottom", async () => {
     const items = Array.from({ length: 30 }, (_, i) => text(`m${i}`, `Message ${i}`, i === 29));
     const view = renderChat({ items });
