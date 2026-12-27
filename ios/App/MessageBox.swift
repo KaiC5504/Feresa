@@ -30,11 +30,11 @@ struct MessageBox: View {
                     button
                 }
             }
+            .keepsKeyboard()
             .animation(.glide, value: about?.rewound)
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 8)
-        .closesKeyboardOutside()
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("message box")
         .background {
@@ -91,6 +91,7 @@ struct WriteBox<Chips: View, Main: View>: View {
                 .type(18)
                 .lineLimit(1...lines)
                 .focused($writing)
+                .accessibilityLabel("Message")
                 .padding(.horizontal, tall ? 20 : side + 4)
                 .padding(.top, 17)
                 .padding(.bottom, tall ? side + 8 : 17)
@@ -108,7 +109,13 @@ struct WriteBox<Chips: View, Main: View>: View {
                 .buttonStyle(RoundPress())
                 .disabled(!Photo.fit(written, loading: loading))
                 .accessibilityLabel("Add photos")
-                if tall { chips.transition(.opacity) }
+                if tall {
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 0) { chips }.fixedSize()
+                        ScrollView(.horizontal) { HStack(spacing: 0) { chips } }.scrollIndicators(.hidden)
+                    }
+                    .transition(.opacity)
+                }
                 Spacer(minLength: 0)
                 button
             }

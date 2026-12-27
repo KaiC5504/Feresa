@@ -8,8 +8,8 @@ struct NewSessionPage: View {
     @State private var loading = 0
     @State private var pickingIssue = false
     @State private var sending = false
-    /// How tall the page is above the keyboard.
-    @State private var room: CGFloat = 0
+    /// How tall what stands over the box is.
+    @State private var above: CGFloat = 0
     @ScaledMetric(relativeTo: .body) private var line: CGFloat = 22
 
     private static let key = Model.newSession
@@ -17,30 +17,34 @@ struct NewSessionPage: View {
 
     var body: some View {
         let picks = model.startPicks.flatMap { $0.options.projects.isEmpty ? nil : $0 }
-        VStack(spacing: 0) {
-            // A long message takes the greeting's place.
-            ViewThatFits(in: .vertical) {
-                if picks == nil {
-                    Text(nothing).foregroundStyle(Color.text2).multilineTextAlignment(.center).padding(.horizontal, 40)
-                } else {
-                    Greeting().padding(.vertical, 12)
+        GeometryReader { page in
+            VStack(spacing: 0) {
+                // A long message takes the greeting's place.
+                ViewThatFits(in: .vertical) {
+                    if picks == nil {
+                        Text(nothing).foregroundStyle(Color.text2).multilineTextAlignment(.center).padding(.horizontal, 40)
+                    } else {
+                        Greeting().padding(.vertical, 12)
+                    }
+                    Color.clear
                 }
-                Color.clear
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                VStack(alignment: .leading, spacing: 0) {
+                    VStack(alignment: .leading, spacing: 0) {
+                        if picks != nil { trouble }
+                        words(picks)
+                    }
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { above = $0 }
+                    if let picks { box(picks, lines: lines(in: page.size.height)).keepsKeyboard() }
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 8)
+                .layoutPriority(1)
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            VStack(alignment: .leading, spacing: 0) {
-                if picks != nil { trouble }
-                words(picks)
-                if let picks { box(picks) }
-            }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 8)
-            .closesKeyboardOutside()
-            .layoutPriority(1)
         }
-        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { room = $0 }
         .background(alignment: .top) { Sky().padding(.top, -(62 + ChatBar.height)) }
-        .background(Color.page)
+        // The keyboard's round corners show what is behind it.
+        .background { Color.page.ignoresSafeArea() }
         .chatBar(title: "", project: "", mark: nil)
         .takesPhotos(for: Self.key, picking: $addingPhotos, loading: $loading)
         .sheet(isPresented: $pickingIssue) {
@@ -115,6 +119,7 @@ struct NewSessionPage: View {
             }
             .menuOrder(.fixed)
             .accessibilityLabel("Project")
+            .keepsKeyboard()
             .accessibilityValue(project.name)
         }
         if model.hasSeveral, let device = model.startDevice {
@@ -129,6 +134,7 @@ struct NewSessionPage: View {
             }
             .menuOrder(.fixed)
             .accessibilityLabel("Device")
+            .keepsKeyboard()
             .accessibilityValue(device.name)
         }
         if let issue = picks?.issue {
@@ -136,10 +142,12 @@ struct NewSessionPage: View {
                 Word(icon: "xmark", text: "#\(String(issue.number))", on: true)
             }
             .buttonStyle(WordButton())
+            .keepsKeyboard()
             .accessibilityLabel("Issue \(issue.number), remove")
         } else if picks?.project?.hasIssues == true {
             Button { pickingIssue = true } label: { Word(icon: "plus", text: "Issue", dim: true) }
                 .buttonStyle(WordButton())
+                .keepsKeyboard()
                 .accessibilityLabel("Start from an issue")
         }
     }
@@ -152,11 +160,12 @@ struct NewSessionPage: View {
             .buttonStyle(WordButton())
             // A session from an issue always has one.
             .allowsHitTesting(picks.issue == nil)
+            .keepsKeyboard()
             .accessibilityAddTraits(picks.worktree ? .isSelected : [])
         }
     }
 
-    private func box(_ picks: StartPicks) -> some View {
+    private func box(_ picks: StartPicks, lines: Int) -> some View {
         WriteBox(
             key: Self.key, prompt: "What should Claude do?", picking: $addingPhotos, loading: loading, lines: lines
         ) {
@@ -173,7 +182,6 @@ struct NewSessionPage: View {
                     ModelWords(model: now, effort: picks.effort).modifier(InBox())
                 }
                 .menuOrder(.fixed)
-                .layoutPriority(1)
                 .accessibilityLabel("Model and effort")
             }
             if let now = picks.options.modes.first(where: { $0.id == picks.mode }) {
@@ -201,9 +209,9 @@ struct NewSessionPage: View {
     }
 
     /// As many as the page has room for, so that the words and the buttons stay in view.
-    private var lines: Int {
+    private func lines(in room: CGFloat) -> Int {
         let photos: CGFloat = written.photos.isEmpty && loading == 0 ? 0 : 86
-        return max(3, Int((room - 190 - photos) / line))
+        return max(3, Int((room - above - photos - 110) / line))
     }
 }
 
@@ -297,7 +305,7 @@ private struct IssueSheet: View {
             .frame(minHeight: 46)
             .background(Color.composer, in: .capsule)
             .overlay(Capsule().strokeBorder(Color.hair2))
-            .closesKeyboardOutside()
+            .keepsKeyboard()
             .padding(.horizontal, 16)
             ScrollView {
                 if let trouble {

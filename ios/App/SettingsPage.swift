@@ -43,7 +43,7 @@ struct SettingsPage: View {
                         }
                     }
                 }
-                .closesKeyboardOutside()
+                .keepsKeyboard()
                 caption("New session greets you with it. It stays on this iPhone.")
                 heading("Notifications")
                 group {

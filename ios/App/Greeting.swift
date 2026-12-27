@@ -13,7 +13,6 @@ struct Greeting: View {
             TimelineView(.everyMinute) { now in
                 Text(Self.words(at: now.date, to: name))
                     .font(.title(size))
-                    .tracking(-0.8)
                     .foregroundStyle(Color(hex: 0xc9c8c5))
                     .multilineTextAlignment(.center)
                     .lineLimit(2)
@@ -24,14 +23,18 @@ struct Greeting: View {
         .padding(.horizontal, 24)
     }
 
-    private static func words(at date: Date, to name: String) -> String {
+    private static func words(at date: Date, to name: String) -> AttributedString {
         let time = switch Calendar.current.component(.hour, from: date) {
         case 5..<12: "morning"
         case 12..<18: "afternoon"
         default: "evening"
         }
         let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        return name.isEmpty ? "Good \(time)" : "\(time.leading), \(name)"
+        var words = AttributedString(name.isEmpty ? "Good \(time)" : "\(time.leading), \(name)")
+        words.tracking = -0.8
+        // Drawn tight, the last letter would be cut off at its right.
+        words[words.index(beforeCharacter: words.endIndex)...].tracking = 2
+        return words
     }
 }
 
