@@ -1,5 +1,6 @@
 import type { BrowserShell } from "../browser/shell";
 import type { ScreenShell } from "../screen/shell";
+import type { AppsShell } from "../apps/shell";
 import type { SimulatorShell } from "../simulator/shell";
 import type { WindowControls } from "./window";
 import { createElectronHost, electronShell } from "./electronHost";
@@ -166,6 +167,7 @@ export interface Host extends AppShell, UpdateShell, FileDrops, PickerShell {
   window: WindowControls;
   browser: BrowserShell;
   simulators: SimulatorShell;
+  apps: AppsShell;
   screens: ScreenShell;
   coreEndpoint(): Promise<CoreEndpoint>;
   openExternal(url: string): Promise<void>;

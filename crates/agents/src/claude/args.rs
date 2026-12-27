@@ -6,10 +6,10 @@ use std::ffi::OsString;
 use std::io;
 
 use feresa_protocol::{
-    ASK_DELETE_TOOL, BATCH_TOOL, DRAFT_TOOL, FINISH_TOOL, GUIDE_TOOL, MCP_SERVER, OPEN_FILE_TOOL,
-    PAGE_LOG_TOOL, PAGE_LOOK_TOOL, PAGE_OPEN_TOOL, PAGE_READ_TOOL, PHONE_LOG_TOOL, PROGRAMS_TOOL,
-    PROGRESS_TOOL, SCREEN_LOOK_TOOL, SIMULATOR_LOOK_TOOL, SIMULATOR_OPEN_TOOL, SKILL_TOOL,
-    STOP_PROGRAM_TOOL, UPDATE_TOOL,
+    APP_LOOK_TOOL, ASK_DELETE_TOOL, BATCH_TOOL, DRAFT_TOOL, FINISH_TOOL, GUIDE_TOOL, MCP_SERVER,
+    OPEN_FILE_TOOL, PAGE_LOG_TOOL, PAGE_LOOK_TOOL, PAGE_OPEN_TOOL, PAGE_READ_TOOL, PHONE_LOG_TOOL,
+    PROGRAMS_TOOL, PROGRESS_TOOL, SCREEN_LOOK_TOOL, SIMULATOR_LOOK_TOOL, SIMULATOR_OPEN_TOOL,
+    SKILL_TOOL, STOP_PROGRAM_TOOL, UPDATE_TOOL,
 };
 use serde_json::json;
 
@@ -70,9 +70,9 @@ pub fn args(spec: &ThreadStart) -> io::Result<Vec<OsString>> {
         // what the session made, asking to delete or proposing a skill only shows the owner a card, opening
         // a file only shows it,
         // a program is stopped only when this session started it, and setting the steps, reading a
-        // guide or a phone's log or looking at a web page, a simulator or another device's screen
+        // guide or a phone's log or looking at a web page, a simulator, an app or another device's screen
         // changes nothing, so these never wait for a permission; posting, moving, opening another
-        // device's screen, which turns its own off, and clicking, typing or running a script in one go
+        // device's screen, which turns its own off, opening an app, which runs a program, and clicking, typing or running a script in one go
         // through the chat's permission mode like any other tool. Last, because the flag takes
         // every value up to the next flag.
         args.push("--allowedTools".into());
@@ -96,6 +96,7 @@ pub fn args(spec: &ThreadStart) -> io::Result<Vec<OsString>> {
             SIMULATOR_OPEN_TOOL,
             SIMULATOR_LOOK_TOOL,
             SCREEN_LOOK_TOOL,
+            APP_LOOK_TOOL,
         ] {
             args.push(tool.into());
         }
@@ -218,14 +219,15 @@ mod tests {
                 "mcp__feresa__browser_log",
                 "mcp__feresa__simulator_open",
                 "mcp__feresa__simulator_look",
-                "mcp__feresa__screen_look"
+                "mcp__feresa__screen_look",
+                "mcp__feresa__app_look"
             ]
         );
         assert!(!args.iter().any(|a| a.contains("post_issue")));
 
         let plain = strings(&ThreadStart::default());
         assert_eq!(args[..plain.len()], plain[..]);
-        assert_eq!(args.len(), plain.len() + 22);
+        assert_eq!(args.len(), plain.len() + 23);
     }
 
     #[test]

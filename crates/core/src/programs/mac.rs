@@ -22,7 +22,7 @@ const CONNECTS: Duration = Duration::from_millis(250);
 const LOOKS_AGAIN: Duration = Duration::from_secs(2);
 
 pub(crate) async fn keep_telling(core: Arc<Core>) {
-    let mut changes = follow::mac_changes();
+    let mut changes = follow::changes();
     let mut ports: HashMap<u32, u16> = HashMap::new();
     loop {
         changes.mark_unchanged();

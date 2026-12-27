@@ -5,7 +5,7 @@
 //! session, one that sets the steps of its work, one that opens a file
 //! for the owner, two for the programs the session started, one that
 //! moves it to another device, six for the window's web pages, three for its iOS simulator, three for another
-//! device's screen and one that reads a longer guide.
+//! device's screen, three for the Windows apps in its tabs and one that reads a longer guide.
 //! It runs as long as the agent does, across updates of the core (`calls`). Stdout carries nothing
 //! but JSON-RPC.
 
@@ -20,14 +20,15 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use feresa_protocol::{
-    AgentCall, BrowserUse, BrowserUseParams, Device, DeviceList, DraftCreate, DraftCreateParams,
-    DraftGet, DraftIdParams, DraftPost, DraftState, DraftUpdate, DraftUpdateParams, Empty, FileAsk,
-    FileAskParams, FolderAsk, FoldersParams, IssueDraft, MAYBE_DONE, MCP_SERVER, MoveCheck,
-    MoveRunning, PageAnswer, PhoneLogRead, PhoneStatusGet, ProgramId, ProgramStop,
-    ProgramStopParams, ProgramsList, ProgramsListParams, RunningKind, RunningThing, ScreenUse,
-    ScreenUseParams, SessionFinish, SessionFinishParams, SessionMove, SessionMoveCheck,
-    SessionMoveCheckParams, SessionMoveParams, SimulatorUse, SimulatorUseParams, SkillPropose,
-    SkillProposeParams, ThreadGet, ThreadGetParams, ThreadId, draft_result_text, skill_result_text,
+    AgentCall, AppUse, AppUseParams, BrowserUse, BrowserUseParams, Device, DeviceList, DraftCreate,
+    DraftCreateParams, DraftGet, DraftIdParams, DraftPost, DraftState, DraftUpdate,
+    DraftUpdateParams, Empty, FileAsk, FileAskParams, FolderAsk, FoldersParams, IssueDraft,
+    MAYBE_DONE, MCP_SERVER, MoveCheck, MoveRunning, PageAnswer, PhoneLogRead, PhoneStatusGet,
+    ProgramId, ProgramStop, ProgramStopParams, ProgramsList, ProgramsListParams, RunningKind,
+    RunningThing, ScreenUse, ScreenUseParams, SessionFinish, SessionFinishParams, SessionMove,
+    SessionMoveCheck, SessionMoveCheckParams, SessionMoveParams, SimulatorUse, SimulatorUseParams,
+    SkillPropose, SkillProposeParams, ThreadGet, ThreadGetParams, ThreadId, draft_result_text,
+    skill_result_text,
 };
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -189,12 +190,12 @@ impl Server {
         })
     }
 
-    /// `None` for a tool that is not one of the browser's, the simulator's or the screen's.
+    /// `None` for a tool that is not one of the browser's, the simulator's, the screen's or the apps'.
     fn browse(&self, name: &str, arguments: &Value) -> Option<Result<PageAnswer, String>> {
         let task = match name {
-            "simulator_open" | "screen_open" => "open",
-            "simulator_look" | "screen_look" => "look",
-            "simulator_act" | "screen_act" => "act",
+            "simulator_open" | "screen_open" | "app_open" => "open",
+            "simulator_look" | "screen_look" | "app_look" => "look",
+            "simulator_act" | "screen_act" | "app_act" => "act",
             "browser_open" => "open",
             "browser_read" => "read",
             "browser_act" => "act",
@@ -217,6 +218,12 @@ impl Server {
             return Some(parse(name, arguments).and_then(|task| {
                 self.call_window::<ScreenUse>(ScreenUseParams { thread_id, task })
             }));
+        }
+        if name.starts_with("app_") {
+            return Some(
+                parse(name, arguments)
+                    .and_then(|task| self.call_window::<AppUse>(AppUseParams { thread_id, task })),
+            );
         }
         Some(
             parse(name, arguments).and_then(|task| {
@@ -1055,6 +1062,52 @@ fn tools(has_phone: bool) -> Value {
                         "type": "string",
                         "description": "type: goes where the keyboard's focus is. press: a key or several held together, such as enter, ctrl+c, alt+f4 or win+r. scroll: up, down, left or right, with how many notches after it, such as down 5.",
                     },
+                },
+                "required": ["action"],
+                "additionalProperties": false,
+            },
+        },
+        {
+            "name": "app_open",
+            "description": "Run a Godot project, or open its editor, in this session's app tab, where the owner sees it; nothing opens on the owner's screen. Answers with a picture and what it printed.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "app": {"type": "string", "enum": ["godot"]},
+                    "folder": {"type": "string", "description": "The one with project.godot; default this session's."},
+                    "editor": {"type": "boolean", "description": "Open the project in the editor instead of running it."},
+                    "args": strings("Further arguments for Godot, such as a scene, or -- and what the project itself reads."),
+                    "program": {"type": "string", "description": "The full path of Godot's exe. Only needed when Feresa answers that it does not know it."},
+                },
+                "required": ["app"],
+                "additionalProperties": false,
+            },
+        },
+        {
+            "name": "app_look",
+            "description": "See the app in the tab as a picture, with what it printed since the last answer.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "window": {"type": "integer", "minimum": 1, "description": "With several windows, its number in the last answer's list."},
+                },
+                "additionalProperties": false,
+            },
+        },
+        {
+            "name": "app_act",
+            "description": "Do one thing in the app's window that the last picture shows. Answers with a new picture and what was printed since.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": {"type": "string", "enum": ["click", "double_click", "right_click", "drag", "hover", "scroll", "type", "press", "close"]},
+                    "at": {"type": "string", "description": "click, double_click, right_click, drag, hover, scroll: x,y in the last picture."},
+                    "to": {"type": "string", "description": "drag: where it ends, x,y."},
+                    "text": {
+                        "type": "string",
+                        "description": "type: the text. press: a key or several held together, such as Enter, W or Ctrl+S. scroll: up or down.",
+                    },
+                    "ms": {"type": "integer", "minimum": 0, "description": "How long the key or the mouse button is held, in milliseconds."},
                 },
                 "required": ["action"],
                 "additionalProperties": false,

@@ -1,6 +1,7 @@
 //! Every type the core and the desktop interface share, and their TypeScript bindings.
 
 mod agent_calls;
+mod app;
 mod browser;
 mod changes;
 mod device;
@@ -24,6 +25,7 @@ mod terminal;
 mod work_through;
 
 pub use agent_calls::*;
+pub use app::*;
 pub use browser::*;
 pub use changes::*;
 pub use device::*;

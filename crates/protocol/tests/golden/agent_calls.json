@@ -131,6 +131,21 @@
     {"method": "screen.use", "params": {"thread_id": "0197f0aa-1111-7000-8000-000000000001", "task": {"tool": "act", "action": "type"}}, "result": {"text": "Done.", "image": {"media_type": "image/jpeg", "data_base64": "/9j/"}}},
     {"method": "screen.use", "params": {"thread_id": "0197f0aa-1111-7000-8000-000000000001", "task": {"tool": "act", "action": "press"}}, "result": {"text": "Done.", "image": {"media_type": "image/jpeg", "data_base64": "/9j/"}}},
     {"method": "screen.use", "params": {"thread_id": "0197f0aa-1111-7000-8000-000000000001", "task": {"tool": "look"}}, "result": {"text": ""}},
-    {"method": "screen.use", "params": {"thread_id": "0197f0aa-1111-7000-8000-000000000001", "task": {"tool": "look"}}, "result": {"text": "No such device.", "failed": true}}
+    {"method": "screen.use", "params": {"thread_id": "0197f0aa-1111-7000-8000-000000000001", "task": {"tool": "look"}}, "result": {"text": "No such device.", "failed": true}},
+    {"method": "app.use", "params": {"thread_id": "0197f0aa-1111-7000-8000-000000000001", "task": {"tool": "open", "app": "godot", "editor": false, "args": []}}, "result": {"text": "Done.", "image": {"media_type": "image/jpeg", "data_base64": "/9j/"}}},
+    {"method": "app.use", "params": {"thread_id": "0197f0aa-1111-7000-8000-000000000001", "task": {"tool": "open", "app": "godot", "folder": "D:\\game", "editor": true, "args": ["res://town.tscn"], "program": "D:\\Godot\\godot.exe"}}, "result": {"text": "Done.", "image": {"media_type": "image/jpeg", "data_base64": "/9j/"}}},
+    {"method": "app.use", "params": {"thread_id": "0197f0aa-1111-7000-8000-000000000001", "task": {"tool": "look"}}, "result": {"text": "Done.", "image": {"media_type": "image/jpeg", "data_base64": "/9j/"}}},
+    {"method": "app.use", "params": {"thread_id": "0197f0aa-1111-7000-8000-000000000001", "task": {"tool": "look", "window": 2}}, "result": {"text": "Done.", "image": {"media_type": "image/jpeg", "data_base64": "/9j/"}}},
+    {"method": "app.use", "params": {"thread_id": "0197f0aa-1111-7000-8000-000000000001", "task": {"tool": "act", "action": "drag", "at": "1,2", "to": "3,4", "text": "hi", "ms": 500}}, "result": {"text": "Done.", "image": {"media_type": "image/jpeg", "data_base64": "/9j/"}}},
+    {"method": "app.use", "params": {"thread_id": "0197f0aa-1111-7000-8000-000000000001", "task": {"tool": "act", "action": "click"}}, "result": {"text": "Done.", "image": {"media_type": "image/jpeg", "data_base64": "/9j/"}}},
+    {"method": "app.use", "params": {"thread_id": "0197f0aa-1111-7000-8000-000000000001", "task": {"tool": "act", "action": "double_click"}}, "result": {"text": "Done.", "image": {"media_type": "image/jpeg", "data_base64": "/9j/"}}},
+    {"method": "app.use", "params": {"thread_id": "0197f0aa-1111-7000-8000-000000000001", "task": {"tool": "act", "action": "right_click"}}, "result": {"text": "Done.", "image": {"media_type": "image/jpeg", "data_base64": "/9j/"}}},
+    {"method": "app.use", "params": {"thread_id": "0197f0aa-1111-7000-8000-000000000001", "task": {"tool": "act", "action": "hover"}}, "result": {"text": "Done.", "image": {"media_type": "image/jpeg", "data_base64": "/9j/"}}},
+    {"method": "app.use", "params": {"thread_id": "0197f0aa-1111-7000-8000-000000000001", "task": {"tool": "act", "action": "scroll"}}, "result": {"text": "Done.", "image": {"media_type": "image/jpeg", "data_base64": "/9j/"}}},
+    {"method": "app.use", "params": {"thread_id": "0197f0aa-1111-7000-8000-000000000001", "task": {"tool": "act", "action": "type"}}, "result": {"text": "Done.", "image": {"media_type": "image/jpeg", "data_base64": "/9j/"}}},
+    {"method": "app.use", "params": {"thread_id": "0197f0aa-1111-7000-8000-000000000001", "task": {"tool": "act", "action": "press"}}, "result": {"text": "Done.", "image": {"media_type": "image/jpeg", "data_base64": "/9j/"}}},
+    {"method": "app.use", "params": {"thread_id": "0197f0aa-1111-7000-8000-000000000001", "task": {"tool": "act", "action": "close"}}, "result": {"text": "Done.", "image": {"media_type": "image/jpeg", "data_base64": "/9j/"}}},
+    {"method": "app.use", "params": {"thread_id": "0197f0aa-1111-7000-8000-000000000001", "task": {"tool": "look"}}, "result": {"text": ""}},
+    {"method": "app.use", "params": {"thread_id": "0197f0aa-1111-7000-8000-000000000001", "task": {"tool": "look"}}, "result": {"text": "No Godot runs here.", "failed": true}}
   ]
 }

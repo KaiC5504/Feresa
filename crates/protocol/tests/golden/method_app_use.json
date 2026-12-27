@@ -1,0 +1,23 @@
+{
+  "method": "app.use",
+  "params": {
+    "thread_id": "t1",
+    "task": {
+      "tool": "open",
+      "app": "godot",
+      "folder": "D:\\game",
+      "editor": false,
+      "args": [
+        "res://town.tscn"
+      ],
+      "program": "D:\\Godot\\Godot_v4.7.1-stable_win64.exe"
+    }
+  },
+  "result": {
+    "text": "Running.",
+    "image": {
+      "media_type": "image/jpeg",
+      "data_base64": "/9j/"
+    }
+  }
+}

@@ -1,0 +1,14 @@
+{
+  "event": "app.asked",
+  "data": {
+    "id": 5,
+    "thread_id": "t1",
+    "session_id": "s1",
+    "task": {
+      "tool": "act",
+      "action": "press",
+      "text": "Ctrl+S",
+      "ms": 500
+    }
+  }
+}

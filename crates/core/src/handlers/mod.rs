@@ -23,7 +23,7 @@ pub(crate) mod threads;
 mod work_through;
 
 use feresa_protocol::{
-    ApprovalAnswer, AttachTerminal, BrowserAddDownload, BrowserAnswer, BrowserBookmarks,
+    AppUse, ApprovalAnswer, AttachTerminal, BrowserAddDownload, BrowserAnswer, BrowserBookmarks,
     BrowserDownloads, BrowserForget, BrowserHistory, BrowserServe, BrowserSetBookmark,
     BrowserSuggest, BrowserUse, BrowserVisit, ChangesDiff, ChangesDiscard, ChangesList, CoreAtWork,
     CoreHandover, CoreShutdown, CoreTakenBack, DeviceCheckProject, DeviceFoldersGet, DeviceList,
@@ -216,6 +216,7 @@ pub(crate) fn register(router: &mut Router) {
     router.on::<BrowserAnswer, _, _>(browser::answer);
     router.on::<SimulatorUse, _, _>(browser::run_simulator);
     router.on::<ScreenUse, _, _>(browser::run_screen);
+    router.on::<AppUse, _, _>(browser::run_app);
     router.on::<MacClosedTell, _, _>(browser::mac_closed);
     router.on::<PhoneStatusGet, _, _>(phone::status);
     router.on::<PhonePairStart, _, _>(phone::pair_start);

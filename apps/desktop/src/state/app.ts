@@ -8,6 +8,7 @@ import { seedFirstMessage, type ThreadStore } from "../chat/threadStore";
 import { type Connection, NotConnected, RpcFailure } from "../client/connection";
 import { issuesOf, startTextFor, withSkill } from "../github/links";
 import type { StartOn } from "../devices/startOn";
+import type { AppKind } from "../protocol/AppKind";
 import type { AgentKind } from "../protocol/AgentKind";
 import type { DeleteCheck } from "../protocol/DeleteCheck";
 import type { FileAttachment } from "../protocol/FileAttachment";
@@ -200,6 +201,12 @@ export interface AppState {
   openScreen(sessionId: string, deviceId: string, opts?: { behind?: boolean }): void;
   /** The device whose screen the Screen tab of a session that is not archived shows. */
   screenOf(sessionId: string): string | undefined;
+  /** Opens the session's App tab; `behind` leaves the front as it is. */
+  openApp(sessionId: string, app: AppKind, opts?: { behind?: boolean }): void;
+  /** What the App tab of a session that is not archived is for. */
+  appOf(sessionId: string): AppKind | undefined;
+  /** The sessions with an App tab. */
+  appsShown(): string[];
   /** The devices whose screens the sessions show. */
   screensShown(): string[];
   selectTab(tab: TabRef): void;
@@ -679,8 +686,8 @@ export function createAppState(
     const wanted = tabMemory.entry(sessionId)?.front;
     const front = tabs.find((t) => wanted !== undefined && sameTab(t, parseKey(wanted)));
     if (front !== undefined) return front;
-    // Pages, the simulator and the screen are known before the chats are: until those are in, one would load in place of the chat in front.
-    return threads.status(sessionId)?.state === "ready" ? tabs[0] : tabs.find((t) => t.kind !== "page" && t.kind !== "simulator" && t.kind !== "screen");
+    // Pages, the simulator, the screen and the app are known before the chats are: until those are in, one would load in place of the chat in front.
+    return threads.status(sessionId)?.state === "ready" ? tabs[0] : tabs.find((t) => t.kind !== "page" && t.kind !== "simulator" && t.kind !== "screen" && t.kind !== "app");
   };
   const closedOf = (sessionId: string) => {
     const closed = new Set(tabMemory.entry(sessionId)?.closed ?? []);
@@ -695,7 +702,7 @@ export function createAppState(
     if (tab.kind === "chat") return threads.find(tab.id)?.session_id;
     if (tab.kind === "terminal") return findTerminal(tab.id)?.session_id;
     if (tab.kind === "page") return tabMemory.page(tab.id)?.sessionId;
-    if (tab.kind === "simulator" || tab.kind === "screen") return tab.id;
+    if (tab.kind === "simulator" || tab.kind === "screen" || tab.kind === "app") return tab.id;
     if (tab.kind === "host") return onTheWay().find((one) => one.id === tab.id)?.sessionId;
     if (tab.kind === "agent") return threads.find(tab.thread)?.session_id;
     return selectedSessionId();
@@ -1535,6 +1542,17 @@ export function createAppState(
       shownSessions().some((s) => s.id === sessionId && !s.archived) ? tabMemory.entry(sessionId)?.screen : undefined,
 
     screensShown: () => tabMemory.screens(shownSessions().filter((s) => !s.archived).map((s) => s.id)),
+
+    openApp(sessionId, app, { behind = false } = {}) {
+      if (standInSessions.has(sessionId)) return;
+      tabMemory.addApp(sessionId, app);
+      if (!behind) tabMemory.show(sessionId, { kind: "app", id: sessionId });
+    },
+
+    appOf: (sessionId) =>
+      shownSessions().some((s) => s.id === sessionId && !s.archived) ? tabMemory.entry(sessionId)?.app : undefined,
+
+    appsShown: () => shownSessions().filter((s) => !s.archived && tabMemory.entry(s.id)?.app !== undefined).map((s) => s.id),
 
     openPage(sessionId, address = "", { id = crypto.randomUUID(), behind = false, after } = {}) {
       if (standInSessions.has(sessionId) || isArriving(shownSessions().find((s) => s.id === sessionId))) return id;

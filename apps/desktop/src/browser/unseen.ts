@@ -9,7 +9,7 @@ import { isWorking } from "./works";
  * the chat is done and nothing is `atWork` in it. Call inside a reactive root.
  */
 export function createUnseen(
-  kind: "simulator" | "screen",
+  kind: "simulator" | "screen" | "app",
   conn: Connection,
   state: AppState,
   has: (session: string) => boolean,

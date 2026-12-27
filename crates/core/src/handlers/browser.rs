@@ -1,5 +1,5 @@
 use feresa_protocol::{
-    Bookmark, BrowserAnswerParams, BrowserForgetParams, BrowserHistoryParams,
+    AppUseParams, Bookmark, BrowserAnswerParams, BrowserForgetParams, BrowserHistoryParams,
     BrowserSetBookmarkParams, BrowserSuggestParams, BrowserUseParams, BrowserVisitParams,
     DownloadRecord, Empty, MacClosed, PageAnswer, PageSuggestion, PageVisit, RpcError,
     ScreenUseParams, SimulatorUseParams,
@@ -119,6 +119,10 @@ pub(super) async fn run_simulator(
 
 pub(super) async fn run_screen(ctx: Ctx, params: ScreenUseParams) -> Result<PageAnswer, RpcError> {
     browser_use::run_screen(&ctx.core, params).await
+}
+
+pub(super) async fn run_app(ctx: Ctx, params: AppUseParams) -> Result<PageAnswer, RpcError> {
+    browser_use::run_app(&ctx.core, params).await
 }
 
 pub(super) async fn mac_closed(ctx: Ctx, closed: MacClosed) -> Result<Empty, RpcError> {

@@ -2,18 +2,18 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use ts_rs::TS;
 
 use crate::{
-    AgentKind, AtWork, Bookmark, BrowserAnswerParams, BrowserAsked, BrowserForgetParams,
-    BrowserHistoryParams, BrowserSetBookmarkParams, BrowserSuggestParams, BrowserUseParams,
-    BrowserVisitParams, Changes, ChatPrograms, ContextReport, Decision, DeleteCheck,
-    DeviceCheckProjectParams, DeviceFolders, DeviceFoldersParams, DeviceLocalFilesParams,
-    DevicePairAddressParams, DevicePairConfirmParams, DevicePairPickParams, DeviceRenameParams,
-    DeviceRunEnded, DeviceRunOutput, DeviceRunParams, DeviceSendFilesParams,
-    DeviceSetRunsFolderParams, DeviceStopFilesParams, DeviceTaskStopParams, DeviceTasks,
-    DeviceTasksWatchParams, DeviceUnpairParams, Devices, DownloadRecord, DraftCreateParams,
-    DraftIdParams, DraftUpdateParams, FileAskParams, FileAsked, FileAttachment, FileDiff, FileRead,
-    FileReadParams, FileWriteParams, FileWritten, FilesFolderParams, FilesNamedParams,
-    FolderChecks, FolderListing, GithubComment, GithubCommentParams, GithubCounts,
-    GithubCreateIssueParams, GithubCreatePrParams, GithubImageParams, GithubIssue,
+    AgentKind, AppAsked, AppPrograms, AppUseParams, AtWork, Bookmark, BrowserAnswerParams,
+    BrowserAsked, BrowserForgetParams, BrowserHistoryParams, BrowserSetBookmarkParams,
+    BrowserSuggestParams, BrowserUseParams, BrowserVisitParams, Changes, ChatPrograms,
+    ContextReport, Decision, DeleteCheck, DeviceCheckProjectParams, DeviceFolders,
+    DeviceFoldersParams, DeviceLocalFilesParams, DevicePairAddressParams, DevicePairConfirmParams,
+    DevicePairPickParams, DeviceRenameParams, DeviceRunEnded, DeviceRunOutput, DeviceRunParams,
+    DeviceSendFilesParams, DeviceSetRunsFolderParams, DeviceStopFilesParams, DeviceTaskStopParams,
+    DeviceTasks, DeviceTasksWatchParams, DeviceUnpairParams, Devices, DownloadRecord,
+    DraftCreateParams, DraftIdParams, DraftUpdateParams, FileAskParams, FileAsked, FileAttachment,
+    FileDiff, FileRead, FileReadParams, FileWriteParams, FileWritten, FilesFolderParams,
+    FilesNamedParams, FolderChecks, FolderListing, GithubComment, GithubCommentParams,
+    GithubCounts, GithubCreateIssueParams, GithubCreatePrParams, GithubImageParams, GithubIssue,
     GithubItemParams, GithubLink, GithubListParams, GithubMeta, GithubPage, GithubPrPreviewParams,
     GithubProjectParams, GithubPull, GithubPullChecks, GithubSetStateParams, GithubStatus,
     GithubSummary, GithubSummaryParams, GithubWriteIssueParams, GithubWriteIssueStopParams,
@@ -1154,6 +1154,9 @@ methods! {
     SimulatorUse = "simulator.use": SimulatorUseParams => PageAnswer;
     /// As `browser.use`, for the screen of another device; the window answers with `browser.answer` too.
     ScreenUse = "screen.use": ScreenUseParams => PageAnswer;
+    /// As `browser.use`, for a Windows app in the session's tab; the window answers with
+    /// `browser.answer` too.
+    AppUse = "app.use": AppUseParams => PageAnswer;
     /// The window closed a program on the Mac that the chat's command had started, which its Claude
     /// is told.
     MacClosedTell = "mac.closed": MacClosed => Empty;
@@ -1245,4 +1248,8 @@ events! {
     OnScreenAsked = "screen.asked": ScreenAsked;
     /// All there are now, to the last connection that sent `browser.serve`.
     OnMacCommands = "mac.commands": MacCommands;
+    /// As `browser.asked`.
+    OnAppAsked = "app.asked": AppAsked;
+    /// As `mac.commands`.
+    OnAppPrograms = "app.programs": AppPrograms;
 }

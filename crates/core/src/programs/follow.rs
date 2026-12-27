@@ -7,12 +7,13 @@ use std::thread::sleep;
 use std::time::{Duration, Instant};
 
 use feresa_protocol::{
-    ItemId, Program, ProgramEnd, ProgramId, ProgramInside, ProgramKind, ProgramLeft,
+    AppKind, ItemId, Program, ProgramEnd, ProgramId, ProgramInside, ProgramKind, ProgramLeft,
     ProgramStopped, Programs,
 };
 use tokio::sync::watch;
 use windows_sys::Win32::System::Threading::{BELOW_NORMAL_PRIORITY_CLASS, NORMAL_PRIORITY_CLASS};
 
+use super::apps::app_of;
 use super::port::{self, Hears};
 use super::{behind, words};
 use crate::commands::Shell;
@@ -33,19 +34,20 @@ const REFUSED: Duration = Duration::from_secs(1);
 const LOOK_EVERY: Duration = Duration::from_millis(20);
 /// The Mac's name to this PC's ssh.
 pub(crate) const MAC: &str = "mac";
-/// Changes when a connection to the Mac starts or ends, in any chat.
-static MAC_CHANGED: LazyLock<watch::Sender<()>> = LazyLock::new(|| watch::Sender::new(()));
+/// Changes when something the window is told of starts or ends, in any chat: a connection to the
+/// Mac, or an app that has a tab.
+static CHANGED: LazyLock<watch::Sender<()>> = LazyLock::new(|| watch::Sender::new(()));
 
 /// Windows' own helper for a program without a window.
 pub(super) const CONSOLE: &str = "conhost";
 
-/// Hears when the connections to the Mac may have changed.
-pub(crate) fn mac_changes() -> watch::Receiver<()> {
-    MAC_CHANGED.subscribe()
+/// Hears when what the window is told of may have changed.
+pub(crate) fn changes() -> watch::Receiver<()> {
+    CHANGED.subscribe()
 }
 
-pub(super) fn mac_changed() {
-    MAC_CHANGED.send_replace(());
+pub(super) fn changed() {
+    CHANGED.send_replace(());
 }
 
 /// A build fills every thread, and at the same priority what the owner types in a terminal waits
@@ -111,6 +113,8 @@ struct Seen {
     /// What it comes from had ended before Feresa saw it.
     lost: bool,
     line: String,
+    /// The one it is, with its exe, when it has a tab.
+    app: Option<(AppKind, String)>,
     /// The tool's command it is or comes from; `None` for what Claude Code runs for itself.
     of: Option<Arc<Label>>,
 }
@@ -429,6 +433,17 @@ impl Follower {
         named.collect()
     }
 
+    /// The apps with a tab that commands run: the process of each, its exe, and what the command is
+    /// for.
+    pub fn apps(&self) -> Vec<(u32, AppKind, String, String)> {
+        let state = self.state();
+        let apps = state.running().filter_map(|it| {
+            let (app, file) = it.app.clone()?;
+            Some((it.process.id, app, file, it.of.as_ref()?.name.clone()))
+        });
+        apps.collect()
+    }
+
     pub fn family(&self) -> &Arc<Family> {
         &self.family
     }
@@ -525,15 +540,18 @@ impl Follower {
                 (Vec::new(), Some(Arc::new(label)), true)
             }
         };
+        let file = process.file();
+        let app = file.and_then(|file| Some((app_of(&file)?, file)));
         let seen = Seen {
             process,
             above,
             lost,
             line,
+            app,
             of,
         };
-        if seen.is_to_mac() {
-            mac_changed();
+        if seen.is_to_mac() || seen.app.is_some() {
+            changed();
         }
         state.seen.insert(key, seen);
     }
@@ -824,8 +842,8 @@ impl Hears for Follower {
         let mut state = self.state();
         let Some(it) = state.by_id(id) else { return };
         let key = it.process.key();
-        if it.is_to_mac() {
-            mac_changed();
+        if it.is_to_mac() || it.app.is_some() {
+            changed();
         }
         let ran = state.count_ended(key);
         state.ending.push(key);
@@ -990,7 +1008,7 @@ mod tests {
         std::fs::copy(waits, &ssh).unwrap();
         let ssh = ssh.display();
         let (mut agent, follower) = followed(&format!("cmd /d /c \"{ssh} mac & rem {NESTED}\""));
-        let mut changes = mac_changes();
+        let mut changes = changes();
         follower.asked("call", NESTED, Some("Take pictures"), true);
         assert_eq!(follower.to_mac(), []);
         agent.step();
@@ -1004,6 +1022,43 @@ mod tests {
         follower.stop(&command.id.0).unwrap();
         wait_until("its end is told of", || {
             changes.has_changed().unwrap() && follower.to_mac().is_empty()
+        });
+    }
+
+    #[test]
+    fn a_godot_a_command_starts_is_told_of_also_to_the_next_core() {
+        let dir = tempfile::tempdir().unwrap();
+        let godot = dir.path().join("Godot_v4.7.1-stable_win64_console.exe");
+        // It waits for input, as a game goes on until it is closed.
+        let waits = Path::new(&std::env::var("SystemRoot").unwrap()).join("System32/findstr.exe");
+        std::fs::copy(waits, &godot).unwrap();
+        let run = godot.display();
+        let (mut agent, follower) = followed(&format!("cmd /d /c \"{run} mac & rem {NESTED}\""));
+        let mut changes = changes();
+        follower.asked("call", NESTED, Some("Run the game"), true);
+        assert_eq!(follower.apps(), []);
+        agent.step();
+        let is_told = |follower: &Follower| match &follower.apps()[..] {
+            [(_, AppKind::Godot, file, _)] => Path::new(file).file_name() == godot.file_name(),
+            _ => false,
+        };
+        wait_until("it is told of", || is_told(&follower));
+        assert_eq!(follower.apps()[0].3, "Run the game");
+        assert!(changes.has_changed().unwrap());
+
+        let earlier = Earlier {
+            call: ItemId("call".into()),
+            command: NESTED.into(),
+            description: Some("Run the game".into()),
+        };
+        let next = Follower::of(agent.id(), &[earlier], None).unwrap();
+        assert!(is_told(&next));
+        assert_eq!(next.apps(), follower.apps());
+        changes.mark_unchanged();
+        let command = find(&follower, "Run the game").unwrap();
+        follower.stop(&command.id.0).unwrap();
+        wait_until("its end is told of", || {
+            changes.has_changed().unwrap() && follower.apps().is_empty()
         });
     }
 

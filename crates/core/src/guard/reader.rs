@@ -343,18 +343,30 @@ impl<'a> Reader<'a> {
             "git" => self.git(rest, fed),
             "ssh" => self.on_mac(rest, &self.input),
             "gh" => self.gh(rest).or_else(|| self.merges(rest)),
-            _ if OPENERS.contains(&program) => self.opens_page(program, rest, fed),
+            _ if OPENERS.contains(&program) => self
+                .opens_page(program, rest, fed)
+                .or_else(|| self.opens_app(program, rest)),
             "cmd" => {
                 let at = rest
                     .iter()
                     .position(|w| matches!(&*w.text.to_lowercase(), "/c" | "/k" | "//c" | "//k"))?;
                 match &rest[at + 1..] {
-                    [line] => self.nested(&line.text, Shell::PowerShell),
-                    words => Reader {
-                        shell: Shell::PowerShell,
-                        ..self.clone()
+                    [line] => {
+                        let mut commands = split(&line.text, Shell::PowerShell);
+                        // To cmd a quoted program is no text.
+                        let firsts = commands.iter_mut().filter_map(|it| it.words.first_mut());
+                        firsts.for_each(|first| first.called = true);
+                        self.inner(&commands, Shell::PowerShell)
                     }
-                    .command(words, fed),
+                    words => {
+                        let mut words = words.to_vec();
+                        words.iter_mut().take(1).for_each(|it| it.called = true);
+                        Reader {
+                            shell: Shell::PowerShell,
+                            ..self.clone()
+                        }
+                        .command(&words, fed)
+                    }
                 }
             }
             "pwsh" | "powershell" => {
@@ -370,11 +382,15 @@ impl<'a> Reader<'a> {
                 self.nested(&rest.get(at + 1)?.text, Shell::Bash)
             }
             "eval" | "iex" | "invoke-expression" => self.nested(&joined(rest), self.shell),
-            _ => None,
+            _ => self.runs_app(first, rest),
         }
     }
 
     fn nested(&self, line: &str, shell: Shell) -> Option<String> {
+        self.inner(&split(line, shell), shell)
+    }
+
+    fn inner(&self, commands: &[Command], shell: Shell) -> Option<String> {
         if self.nested == NESTED {
             return None;
         }
@@ -387,7 +403,7 @@ impl<'a> Reader<'a> {
             nested: self.nested + 1,
             ..self.clone()
         };
-        inner.read(&split(line, shell))
+        inner.read(commands)
     }
 
     fn go(&mut self, to: &str) {
@@ -413,6 +429,7 @@ impl<'a> Reader<'a> {
                     // Whether it began with a quote is not known; a text has no words after it.
                     quoted: rest.is_empty() || value.ends_with(','),
                     open: first.open,
+                    called: false,
                 };
                 let value = (!value.text.is_empty()).then_some(value);
                 (
@@ -595,7 +612,7 @@ impl<'a> Reader<'a> {
             .unwrap_or_default()
     }
 
-    fn filled(&self, word: &Word, fed: &[String]) -> Vec<String> {
+    pub(super) fn filled(&self, word: &Word, fed: &[String]) -> Vec<String> {
         let mut filled = vec![String::new()];
         let mut left = word.text.as_str();
         while let Some(c) = left.chars().next() {
@@ -1182,7 +1199,7 @@ fn is_name(name: &str) -> bool {
 }
 
 /// Whether PowerShell takes a command that starts with the word as a text and not as a program.
-fn is_text(first: &Word) -> bool {
+pub(super) fn is_text(first: &Word) -> bool {
     first.quoted || first.text.starts_with(['$', ','])
 }
 

@@ -8,7 +8,7 @@ import type { Thread } from "../protocol/Thread";
 import { NotConnected, RpcFailure } from "../client/connection";
 import { type AppState, createAppState, holdSends, StartFailed, type TabRef } from "./app";
 import type { MenuEntry } from "../flows/Menu";
-import { newTabEntries } from "../flows/NewChat";
+import { newTabMenu } from "../flows/NewChat";
 import { chatDraftKey, returnedTo } from "../chat/drafts";
 import { tabKey } from "./tabs";
 
@@ -34,6 +34,21 @@ const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 const chat = (id: string): TabRef => ({ kind: "chat", id });
 /** Each open tab as its chat's id, or its key for any other tab. */
 const ids = (state: AppState) => state.tabs().map((t) => (t.kind === "chat" ? t.id : tabKey(t)));
+
+type NewTabMenu = ReturnType<typeof newTabMenu>;
+
+/** The + menu in words: by group, or as one list where there are no groups. */
+function said(menu: NewTabMenu) {
+  const words = (entries: MenuEntry[]) => entries.map((e) => ("label" in e ? e.label : "heading" in e ? `# ${e.heading}` : "-"));
+  return "groups" in menu ? Object.fromEntries(menu.groups.map((g) => [g.label, words(g.entries)])) : words(menu.entries);
+}
+
+function pick(menu: NewTabMenu, label: string) {
+  const entries = "groups" in menu ? menu.groups.flatMap((g) => g.entries) : menu.entries;
+  const found = entries.find((e) => "label" in e && e.label === label);
+  if (found === undefined || !("onSelect" in found)) throw new Error(`no ${label} in the + menu`);
+  found.onSelect();
+}
 
 const called = (conn: FakeConnection, method: string) => conn.calls.filter((c) => c.method === method);
 
@@ -1262,10 +1277,9 @@ describe("app state", () => {
   it("the_plus_menu_opens_a_terminal_tab", async () => {
     const { conn, state } = start();
     await settle();
-    const entries = newTabEntries(state, { newChat() {}, newTerminal: () => void state.openTerminal("issue-view") });
-    expect(entries.map((e) => ("label" in e ? e.label : e))).toEqual(["Chat", "Terminal"]);
-    const item = entries[1]!;
-    if ("onSelect" in item) item.onSelect();
+    const menu = newTabMenu(state, { newChat() {}, newTerminal: () => void state.openTerminal("issue-view") });
+    expect(said(menu)).toEqual({ New: ["Chat", "Terminal"] });
+    pick(menu, "Terminal");
     await settle();
 
     const [created] = called(conn, "terminal.create");
@@ -1276,24 +1290,32 @@ describe("app state", () => {
     expect(front?.kind === "terminal" && state.terminal(front.id)?.title).toBe("Terminal");
   });
 
-  it("the_plus_menu_lists_the_hosts_and_then_the_closed_chats", async () => {
+  it("the_plus_menu_groups_what_is_there_and_offers_only_closed_chats_when_away", async () => {
     const { state } = start();
     await settle();
-    const openHost = vi.fn();
-    const shown = (reached: boolean) =>
-      newTabEntries(state, { newChat() {}, newTerminal() {}, hosts: ["vps", "backup-box"], openHost, reached });
-    const said = (entries: MenuEntry[]) => entries.map((e) => ("label" in e ? e.label : "heading" in e ? `# ${e.heading}` : "-"));
-    const hosts = ["Chat", "Terminal", "-", "SSH hosts"];
-    expect(said(shown(true))).toEqual(hosts);
+    const [openGodot, openSimulator, openScreen, openHost] = [vi.fn(), vi.fn(), vi.fn(), vi.fn()];
+    const bare = { newChat() {}, newTerminal() {}, newPage() {} };
+    const all = { ...bare, openGodot, openSimulator, screens: [{ id: "d1", name: "Laptop" }], openScreen, hosts: ["vps", "backup-box"], openHost };
+    const New = ["Chat", "Terminal", "Browser"];
+    const Devices = ["# Screen", "Laptop", "# SSH", "vps", "backup-box"];
+    expect(said(newTabMenu(state, { ...bare, screens: [], hosts: [] }))).toEqual({ New });
+    expect(said(newTabMenu(state, { ...bare, openSimulator, hosts: ["vps"] }))).toEqual({ New, Apps: ["Simulator"], Devices: ["# SSH", "vps"] });
+    expect(said(newTabMenu(state, all))).toEqual({ New, Apps: ["Godot", "Simulator"], Devices });
+
     const codex = state.thread("issue-view-codex")!.title;
     state.closeTab(chat("issue-view-codex"));
-    expect(said(shown(true))).toEqual([...hosts, "-", "# Closed chats", codex]);
-    expect(said(shown(false))).toEqual(["# Closed chats", codex]);
-    const row = shown(true)[3]!;
-    const names = "entries" in row ? row.entries : [];
-    expect(said(names)).toEqual(["vps", "backup-box"]);
-    if ("onSelect" in names[0]!) names[0].onSelect();
+    const menu = newTabMenu(state, all);
+    expect(said(menu)).toEqual({ New, Apps: ["Godot", "Simulator"], Devices, Closed: [codex] });
+    const away = newTabMenu(state, { ...all, reached: false });
+    expect(said(away)).toEqual(["# Closed chats", codex]);
+
+    for (const name of ["Godot", "Simulator", "Laptop", "vps"]) pick(menu, name);
+    expect(openGodot).toHaveBeenCalledOnce();
+    expect(openSimulator).toHaveBeenCalledOnce();
+    expect(openScreen).toHaveBeenCalledExactlyOnceWith("d1");
     expect(openHost).toHaveBeenCalledExactlyOnceWith("vps");
+    pick(away, codex);
+    expect(state.frontTab()).toEqual(chat("issue-view-codex"));
   });
 
   it("a_host_has_a_tab_while_it_is_reached_and_its_terminal_takes_the_place", async () => {

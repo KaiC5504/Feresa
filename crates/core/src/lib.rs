@@ -402,7 +402,7 @@ pub struct RunningCore {
     build_files: JoinHandle<()>,
     run_files: JoinHandle<()>,
     run_tasks: JoinHandle<()>,
-    mac_commands: JoinHandle<()>,
+    told_programs: JoinHandle<()>,
     versions: JoinHandle<()>,
     work_throughs: JoinHandle<()>,
     load: JoinHandle<()>,
@@ -436,7 +436,7 @@ impl RunningCore {
             build_files,
             run_files,
             run_tasks,
-            mac_commands,
+            told_programs,
             versions,
             work_throughs,
             load,
@@ -516,8 +516,8 @@ impl RunningCore {
         let _ = run_files.await;
         run_tasks.abort();
         let _ = run_tasks.await;
-        mac_commands.abort();
-        let _ = mac_commands.await;
+        told_programs.abort();
+        let _ = told_programs.await;
         versions.abort();
         let _ = versions.await;
         if let Some(backups) = backups {
@@ -781,7 +781,7 @@ pub async fn start(mut config: CoreConfig, router: Router) -> Result<RunningCore
     let build_files = tokio::spawn(build_files::keep_small(core.clone()));
     let run_files = tokio::spawn(runs::keep_small(core.clone()));
     let run_tasks = tokio::spawn(runs::show_tasks(core.clone()));
-    let mac_commands = tokio::spawn(programs::keep_telling(core.clone()));
+    let told_programs = tokio::spawn(programs::keep_telling(core.clone()));
     let versions = tokio::spawn(updates::keep_sending(core.clone()));
     let work_throughs = tokio::spawn(work_through::keep_going(core.clone()));
     let load = core.load.start(&core);
@@ -808,7 +808,7 @@ pub async fn start(mut config: CoreConfig, router: Router) -> Result<RunningCore
         build_files,
         run_files,
         run_tasks,
-        mac_commands,
+        told_programs,
         versions,
         work_throughs,
         load,

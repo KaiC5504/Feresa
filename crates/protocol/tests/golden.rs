@@ -801,6 +801,7 @@ fn method_names_are_unique_and_match_the_table() {
         "browser.answer",
         "simulator.use",
         "screen.use",
+        "app.use",
         "mac.closed",
         "phone.log",
         "phone.status",
@@ -855,6 +856,8 @@ fn event_names_are_unique_and_match_the_table() {
         "simulator.asked",
         "screen.asked",
         "mac.commands",
+        "app.asked",
+        "app.programs",
         "work_through.changed",
     ]);
     assert_eq!(unique, table);
@@ -1233,6 +1236,31 @@ fn claudes_use_of_another_devices_screen() {
     assert!(answer.image.is_some());
     let asked = event::<OnScreenAsked>("event_screen_asked.json");
     assert!(matches!(asked.task, ScreenTask::Open { device: Some(_) }));
+}
+
+#[test]
+fn claudes_use_of_a_windows_app() {
+    let (asked, answer) = method::<AppUse>("method_app_use.json");
+    assert!(matches!(
+        asked.task,
+        AppTask::Open {
+            app: AppKind::Godot,
+            editor: false,
+            ..
+        }
+    ));
+    assert!(answer.image.is_some());
+    let asked = event::<OnAppAsked>("event_app_asked.json");
+    assert!(matches!(
+        asked.task,
+        AppTask::Act {
+            action: AppDeed::Press,
+            ms: Some(500),
+            ..
+        }
+    ));
+    let running = event::<OnAppPrograms>("event_app_programs.json");
+    assert_eq!(running.programs[0].pid, 4242);
 }
 
 #[test]

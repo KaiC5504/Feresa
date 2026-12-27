@@ -41,7 +41,7 @@ const way = (to: FakeScreens["way"]) => page.evaluate((to) => void ((window as u
 const shot = (name: string) => page.screenshot({ path: join(shots, `screen-${name}.png`) });
 const tap = async (name: string) => {
   await page.getByRole("button", { name: "New tab" }).click();
-  await page.getByRole("menuitem", { name: "Screen" }).hover();
+  await page.getByRole("menuitem", { name: "Devices" }).hover();
   await page.getByRole("menuitem", { name }).click();
 };
 

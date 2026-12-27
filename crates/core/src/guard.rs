@@ -2,6 +2,7 @@
 //! tool for, or do on the Mac what the owner never allows. It reads the command's text, so one inside a script goes unseen; what Feresa itself
 //! removes is checked in `made::remove`.
 
+mod app;
 mod by_name;
 mod instead;
 mod merge;

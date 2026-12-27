@@ -20,6 +20,31 @@
   max-height: min(400px, calc(100vh - 16px));
 }
 
+.menu-groups {
+  display: grid;
+  grid-template-columns: 128px minmax(0, 1fr);
+  column-gap: 6px;
+  width: 380px;
+  max-width: calc(100vw - 16px);
+}
+
+.menu-column,
+.menu-pane {
+  display: flex;
+  flex-direction: column;
+}
+
+.menu-column {
+  padding-right: 6px;
+  border-right: 1px solid var(--line);
+}
+
+.menu-pane {
+  height: min(218px, calc(100vh - 30px));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
 .menu-item {
   display: flex;
   align-items: center;
@@ -61,14 +86,6 @@
   color: var(--text-3);
   font-size: 12px;
   font-weight: 400;
-}
-
-.menu-more {
-  display: grid;
-  flex: none;
-  margin-left: auto;
-  padding-left: 16px;
-  color: var(--text-3);
 }
 
 .menu-item:hover,
