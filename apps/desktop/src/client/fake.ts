@@ -970,9 +970,9 @@ export function createFakeConnection(seed: {
       return image;
     },
     "terminal.list": ({ session_id }) => terminals.filter((t) => t.session_id === session_id),
-    "terminal.create": ({ session_id, host }) => {
+    "terminal.create": ({ session_id, host, run }) => {
       sessionNamed(session_id);
-      const name = host ?? "Terminal";
+      const name = host ?? run?.split("/").pop() ?? "Terminal";
       const taken = new Set(terminals.filter((t) => t.session_id === session_id).map((t) => t.title));
       let n = 1;
       while (taken.has(n === 1 ? name : `${name} ${n}`)) n++;
@@ -987,6 +987,7 @@ export function createFakeConnection(seed: {
       };
       terminals.push(created);
       if (host !== undefined) emit("terminal.output", { terminal_id: created.id, data: hostPrompt("/home/me", host) });
+      if (run !== undefined) emit("terminal.output", { terminal_id: created.id, data: `${run} ran.\r\n` });
       return changed("terminal.changed", created);
     },
     "terminal.attach": ({ terminal_id }) => ({

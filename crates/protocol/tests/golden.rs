@@ -528,6 +528,13 @@ fn terminal_create_on_a_host() {
 }
 
 #[test]
+fn terminal_create_to_run_a_file() {
+    let (params, terminal) = method::<TerminalCreate>("method_terminal_create_to_run.json");
+    assert_eq!(params.run.as_deref(), Some("tools/build.cmd"));
+    assert_eq!(terminal.title, "build.cmd");
+}
+
+#[test]
 fn ssh() {
     let (_, hosts) = method::<SshHosts>("method_ssh_hosts.json");
     assert_eq!(hosts, ["vps", "backup-box"]);

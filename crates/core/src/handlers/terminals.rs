@@ -2,6 +2,7 @@
 //! dispatched in arrival order, so keys reach the shell in the order they were typed.
 
 use std::future::{Future, ready};
+use std::path::PathBuf;
 
 use feresa_protocol::{
     Empty, RpcError, Terminal, TerminalAttach, TerminalAttachParams, TerminalCloseParams,
@@ -9,7 +10,8 @@ use feresa_protocol::{
     TerminalResizeParams,
 };
 
-use crate::router::Ctx;
+use crate::router::{Ctx, blocking};
+use crate::session_files;
 
 pub(super) async fn list(ctx: Ctx, params: TerminalListParams) -> Result<Vec<Terminal>, RpcError> {
     Ok(ctx.core.terminals.list(&params.session_id))
@@ -17,9 +19,16 @@ pub(super) async fn list(ctx: Ctx, params: TerminalListParams) -> Result<Vec<Ter
 
 pub(super) async fn create(ctx: Ctx, params: TerminalCreateParams) -> Result<Terminal, RpcError> {
     let (session, _working) = ctx.core.work_in(&params.session_id).await?;
+    let run = match params.run {
+        Some(path) => {
+            let root = PathBuf::from(session.folder());
+            Some(blocking(move || session_files::program(&root, &path)).await??)
+        }
+        None => None,
+    };
     ctx.core
         .terminals
-        .create(&ctx.core, &session, params.host)
+        .create(&ctx.core, &session, params.host, run)
         .await
 }
 

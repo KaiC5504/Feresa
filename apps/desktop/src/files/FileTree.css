@@ -42,7 +42,11 @@
   text-align: left;
 }
 
-.tree-row:hover {
+.tree-line {
+  position: relative;
+}
+
+.tree-line:hover > .tree-row {
   background: var(--tone);
 }
 
@@ -120,6 +124,47 @@
   margin-left: auto;
   border-radius: var(--r-pill);
   background: var(--warn);
+}
+
+.tree-run {
+  position: absolute;
+  top: 2px;
+  right: 4px;
+  display: grid;
+  place-items: center;
+  width: 23px;
+  height: 23px;
+  border-radius: 7px;
+  color: var(--text-2);
+  opacity: 0;
+}
+
+.tree-line:hover > .tree-run,
+.tree-run:focus-visible {
+  opacity: 1;
+}
+
+.tree-run:focus-visible {
+  outline-offset: -2px;
+}
+
+.tree-run:hover {
+  background: rgb(255 255 255 / 0.12);
+  color: var(--text);
+}
+
+.tree-run > .icon {
+  width: 15px;
+  height: 15px;
+}
+
+/* Run takes the place of the mark, and a long name ends before it. */
+.tree-line-runs:is(:hover, :has(> .tree-run:focus-visible)) > .tree-row {
+  padding-right: 32px;
+}
+
+.tree-line-runs:is(:hover, :has(> .tree-run:focus-visible)) .tree-mark {
+  display: none;
 }
 
 .tree-more,

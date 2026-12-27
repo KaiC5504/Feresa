@@ -1,0 +1,15 @@
+{
+  "method": "terminal.create",
+  "params": {
+    "session_id": "s1",
+    "run": "tools/build.cmd"
+  },
+  "result": {
+    "id": "m3",
+    "session_id": "s1",
+    "title": "build.cmd",
+    "shell": "pwsh.exe",
+    "status": "running",
+    "created_ms": 1766200000000
+  }
+}

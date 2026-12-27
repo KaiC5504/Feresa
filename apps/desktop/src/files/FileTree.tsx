@@ -5,6 +5,7 @@ import type { FileChange } from "../protocol/FileChange";
 import type { FolderListing } from "../protocol/FolderListing";
 import { messageOf } from "../state/app";
 import { Icon } from "../ui/Icon";
+import { isProgram } from "./names";
 import "./FileTree.css";
 
 const OPEN_KEY = "feresa.tree";
@@ -59,6 +60,7 @@ export function FileTree(props: {
   /** The file in the tab in front. */
   shown: string | undefined;
   onOpen(path: string): void;
+  onRun(path: string): void;
 }) {
   const conn = useConnection();
   const changes = createChangesStore(conn, props.sessionId, () => props.folder);
@@ -245,6 +247,7 @@ export function FileTree(props: {
               return one.kind === "folder" ? one : undefined;
             };
             const mark = () => (row().kind === "file" ? marks().files.get(path) : undefined);
+            const runs = () => row().kind === "file" && isProgram(path);
             const holds = () => folder()?.open === false && marks().folders.has(path);
             return (
               <Show
@@ -255,47 +258,61 @@ export function FileTree(props: {
                   </p>
                 }
               >
-                <button
-                  type="button"
-                  role="treeitem"
-                  class="tree-row"
-                  classList={{
-                    "tree-row-on": row().kind === "file" && path === props.shown,
-                    "tree-row-ignored": (row() as { ignored?: boolean }).ignored,
-                  }}
-                  style={{ "--depth": row().depth }}
-                  data-path={path}
-                  tabindex={path === entry() ? 0 : -1}
-                  aria-level={row().depth + 1}
-                  aria-expanded={folder()?.open}
-                  aria-selected={path === props.shown}
-                  title={mark() === undefined ? path : `${path} (${mark()!.word})`}
-                  onFocus={() => setAt(path)}
-                  onClick={() => act(row())}
-                >
-                  <Show when={found() === undefined}>
-                    <span class="tree-fold">
-                      <Show when={folder()}>
-                        <Icon name="forward" />
-                      </Show>
-                    </span>
-                  </Show>
-                  <Icon name={folder() ? (folder()!.open ? "folder-open" : "folder") : PICTURE.test(path) ? "picture" : "file"} />
-                  <span class="tree-name" data-truncate>
-                    {row().name}
-                    <Show when={(row() as { where?: string }).where}>{(where) => <small>{where()}</small>}</Show>
-                  </span>
-                  <Show when={mark()}>
-                    {(mark) => (
-                      <span class={`tree-mark tree-mark-${mark().letter}`} aria-label={mark().word}>
-                        {mark().letter}
+                <div class="tree-line" role="none" classList={{ "tree-line-runs": runs() }}>
+                  <button
+                    type="button"
+                    role="treeitem"
+                    class="tree-row"
+                    classList={{
+                      "tree-row-on": row().kind === "file" && path === props.shown,
+                      "tree-row-ignored": (row() as { ignored?: boolean }).ignored,
+                    }}
+                    style={{ "--depth": row().depth }}
+                    data-path={path}
+                    tabindex={path === entry() ? 0 : -1}
+                    aria-level={row().depth + 1}
+                    aria-expanded={folder()?.open}
+                    aria-selected={path === props.shown}
+                    title={mark() === undefined ? path : `${path} (${mark()!.word})`}
+                    onFocus={() => setAt(path)}
+                    onClick={() => act(row())}
+                  >
+                    <Show when={found() === undefined}>
+                      <span class="tree-fold">
+                        <Show when={folder()}>
+                          <Icon name="forward" />
+                        </Show>
                       </span>
-                    )}
+                    </Show>
+                    <Icon name={folder() ? (folder()!.open ? "folder-open" : "folder") : PICTURE.test(path) ? "picture" : "file"} />
+                    <span class="tree-name" data-truncate>
+                      {row().name}
+                      <Show when={(row() as { where?: string }).where}>{(where) => <small>{where()}</small>}</Show>
+                    </span>
+                    <Show when={mark()}>
+                      {(mark) => (
+                        <span class={`tree-mark tree-mark-${mark().letter}`} aria-label={mark().word}>
+                          {mark().letter}
+                        </span>
+                      )}
+                    </Show>
+                    <Show when={holds()}>
+                      <span class="tree-dot" role="img" aria-label="has changes" />
+                    </Show>
+                  </button>
+                  <Show when={runs()}>
+                    <button
+                      type="button"
+                      class="tree-run"
+                      tabindex={path === entry() ? 0 : -1}
+                      aria-label={`Run ${row().name}`}
+                      title="Run"
+                      onClick={(event) => event.detail < 2 && props.onRun(path)}
+                    >
+                      <Icon name="play" />
+                    </button>
                   </Show>
-                  <Show when={holds()}>
-                    <span class="tree-dot" role="img" aria-label="has changes" />
-                  </Show>
-                </button>
+                </div>
               </Show>
             );
           }}
