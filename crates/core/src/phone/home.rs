@@ -337,6 +337,7 @@ impl Model {
                     runs: session.place.clone(),
                     drafts: Vec::new(),
                     issue_titles: Vec::new(),
+                    device: None,
                 };
                 let asks = watched.waiting.iter();
                 asks.filter_map(move |item| rows::ask(item, &place))

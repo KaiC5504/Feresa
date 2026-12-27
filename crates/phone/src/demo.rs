@@ -97,13 +97,9 @@ pub fn demo(scene: String) -> Demo {
     let lock_screen = devices.iter().map(|device: &PairedDevice| {
         let mut own = sessions.clone();
         own.retain(|session| place(session) == device.id);
-        let card = card::content(&own).map(|mut card| {
-            card.text.device = Some(device.name.clone());
-            card
-        });
         DeviceCard {
             device: device.id.clone(),
-            card,
+            card: card::content(&own, Some(&device.name)),
         }
     });
     let lock_screen = lock_screen.collect();
@@ -124,7 +120,7 @@ pub fn demo(scene: String) -> Demo {
             rows.push(row(
                 "ask",
                 ask.at_ms,
-                &card::asked(ask).1,
+                &card::asked(ask, None).1,
                 RowBody::Ask { ask: ask.clone() },
             ));
             page(Mark::NeedsYou, rows)
@@ -519,7 +515,7 @@ fn cards(now: i64) -> Vec<Row> {
              ## Steps\n\n1. Start two uploads\n2. Press and hold the second one\n\n\
              The first one finishes, and the held row moves up.",
             &["bug"],
-            "Edit and post it on your PC",
+            "Edit and post it on Studio",
         ),
         card(
             "batch",
@@ -532,7 +528,7 @@ fn cards(now: i64) -> Vec<Row> {
                 "#97 Folded folders show one mark",
                 "#99 Rows slide to their place",
             ],
-            "Start it on your PC",
+            "Start it on Studio",
         ),
         card(
             "safe",
@@ -544,7 +540,7 @@ fn cards(now: i64) -> Vec<Row> {
                 "All work is committed and merged into main",
                 "2 extra worktrees removed, 9.1 GB freed",
             ],
-            "Delete the session on your PC",
+            "Delete the session on Studio",
         ),
         card(
             "folders",
@@ -553,7 +549,7 @@ fn cards(now: i64) -> Vec<Row> {
             "",
             "",
             &["D:\\Builds\\old-target", "D:\\Builds\\tmp-116"],
-            "Only your PC deletes them",
+            "Only Studio deletes them",
         ),
     ]
 }

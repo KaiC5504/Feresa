@@ -148,11 +148,16 @@ impl Phones {
     /// Who a push from here comes from.
     pub(super) fn sender(&self, core: &Core) -> Sender {
         let id = self.secrets().and_then(|secrets| secrets.link());
-        let one_of_many = !lock(&self.everywhere.kept).others.is_empty();
         Sender {
             id: id.map(|key| key.public()).unwrap_or_default(),
-            name: one_of_many.then(|| core.devices.own_name()),
+            name: self.own_name(core),
         }
+    }
+
+    /// This device's name, when a phone has several.
+    pub(super) fn own_name(&self, core: &Core) -> Option<String> {
+        let one_of_many = !lock(&self.everywhere.kept).others.is_empty();
+        one_of_many.then(|| core.devices.own_name())
     }
 
     /// A phone read the code here, so it stays when the devices are unpaired.

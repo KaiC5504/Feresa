@@ -89,8 +89,14 @@ impl Card {
     }
 }
 
-/// What the card shows for this Home; `None` when nothing waits or works.
-pub fn content(home: &[HomeSession]) -> Option<Card> {
+/// How a text names the device it is about: by its name only when the phone has several.
+pub fn called(device: Option<&str>) -> &str {
+    device.unwrap_or("your PC")
+}
+
+/// What the card shows for this Home; `None` when nothing waits or works. `device` is the name of
+/// the one it speaks for, when the phone has several.
+pub fn content(home: &[HomeSession], device: Option<&str>) -> Option<Card> {
     let mut asks: Vec<&Ask> = home.iter().flat_map(HomeSession::waiting).collect();
     asks.sort_by_key(|ask| ask.at_ms);
     let working: Vec<&HomeSession> = home
@@ -109,7 +115,7 @@ pub fn content(home: &[HomeSession]) -> Option<Card> {
     let more = counts.1 - sessions.len() as u32;
     let (kind, thread_id, item_id, title, detail) = match (asks.first(), working.first()) {
         (Some(ask), _) => {
-            let (kind, detail) = asked(ask);
+            let (kind, detail) = asked(ask, device);
             let title = format!("{} needs you", cut(&ask.session_title, TITLE_CHARS, 1).0);
             (kind, &ask.thread_id, ask.item_id.clone(), title, detail)
         }
@@ -149,13 +155,13 @@ pub fn content(home: &[HomeSession]) -> Option<Card> {
             detail,
             sessions,
             more,
-            device: None,
+            device: device.map(str::to_owned),
         },
     })
 }
 
 /// How the card treats an ask, and what it says in full.
-pub fn asked(ask: &Ask) -> (CardKind, String) {
+pub fn asked(ask: &Ask, device: Option<&str>) -> (CardKind, String) {
     match &ask.kind {
         AskKind::Permission {
             title,
@@ -180,7 +186,7 @@ pub fn asked(ask: &Ask) -> (CardKind, String) {
         AskKind::Plan { .. } => (CardKind::Open, "Plan ready for review".to_owned()),
         AskKind::Unknown => (
             CardKind::Open,
-            "Open Feresa on your PC to answer".to_owned(),
+            format!("Open Feresa on {} to answer", called(device)),
         ),
     }
 }
@@ -344,12 +350,14 @@ mod tests {
             words(4),
             format!("{}\nrm -rf /", "x".repeat(room - DETAIL_COLUMNS + 1)),
         ] {
-            let card = content(&[session(Group::NeedsYou, vec![ask("i", 1, &long)])]).unwrap();
+            let card =
+                content(&[session(Group::NeedsYou, vec![ask("i", 1, &long)])], None).unwrap();
             assert!(card.cut, "{long}");
             assert!(card.text.detail.ends_with('…'));
         }
         for fits in ["x".repeat(room), "字".repeat(room / 2), words(3)] {
-            let card = content(&[session(Group::NeedsYou, vec![ask("i", 1, &fits)])]).unwrap();
+            let card =
+                content(&[session(Group::NeedsYou, vec![ask("i", 1, &fits)])], None).unwrap();
             assert!(!card.cut, "{fits}");
             let lines: Vec<&str> = card.text.detail.lines().collect();
             assert_eq!(lines.len(), DETAIL_LINES);
@@ -369,11 +377,11 @@ mod tests {
                 command,
                 can_allow_for_session: false,
             };
-            asked(&Ask {
+            let ask = Ask {
                 kind,
                 ..ask("i", 1, "")
-            })
-            .1
+            };
+            asked(&ask, None).1
         };
         assert_eq!(
             text("Run the tests", Some("cargo test"), true),
@@ -420,7 +428,7 @@ mod tests {
             session(Group::Working, vec![]),
             session(Group::Working, vec![]),
         ];
-        let card = content(&home).unwrap();
+        let card = content(&home, None).unwrap();
         assert_eq!(
             (card.item_id.as_str(), card.kind),
             ("older", CardKind::Permission)
@@ -430,8 +438,23 @@ mod tests {
     }
 
     #[test]
+    fn what_only_the_device_can_answer_names_it_when_there_are_several() {
+        let unknown = Ask {
+            kind: AskKind::Unknown,
+            ..ask("i", 1, "")
+        };
+        let home = [session(Group::NeedsYou, vec![unknown])];
+        let text = |device| content(&home, device).unwrap().text;
+        assert_eq!(text(None).detail, "Open Feresa on your PC to answer");
+        assert_eq!(text(None).device, None);
+        let named = text(Some("Laptop"));
+        assert_eq!(named.detail, "Open Feresa on Laptop to answer");
+        assert_eq!(named.device.as_deref(), Some("Laptop"));
+    }
+
+    #[test]
     fn an_idle_home_has_no_card() {
-        assert_eq!(content(&[session(Group::Quiet, vec![])]), None);
-        assert_eq!(content(&[session(Group::Unread, vec![])]), None);
+        assert_eq!(content(&[session(Group::Quiet, vec![])], None), None);
+        assert_eq!(content(&[session(Group::Unread, vec![])], None), None);
     }
 }

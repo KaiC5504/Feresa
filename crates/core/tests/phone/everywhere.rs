@@ -7,12 +7,12 @@ use std::time::{Duration, SystemTime};
 use feresa_core::{PhoneNet, Stop};
 use feresa_link::memory::Network;
 use feresa_phone::{Phone as App, Surroundings, new_key};
-use feresa_phone_protocol::{Event, OtherDevice, PairCode, Reply, Request};
+use feresa_phone_protocol::{Event, OtherDevice, PairCode, Reply, Request, RowBody};
 use feresa_protocol::*;
 use feresa_testing::until;
 
 use super::keys;
-use super::lab::{Link, Phone, app, read_code, within};
+use super::lab::{Link, Phone, ScriptedDriver, app, item, read_code, within};
 use super::library::NoEars;
 use super::pair::{Client, Device, pair};
 
@@ -203,6 +203,86 @@ async fn a_phone_is_taken_only_from_the_device_that_read_its_code() {
     for mut device in [pc, laptop, mac] {
         device.stop(Stop::Quit).await;
     }
+}
+
+/// The note on a card of a chat there, as the phone is sent it with the chat and with older rows.
+async fn notes(link: &mut Link, thread: &ThreadId) -> [String; 2] {
+    let page = link.open(thread).await;
+    let request = Request::OlderRows {
+        thread_id: thread.0.clone(),
+        before: page.first_item + page.rows.len() as u32,
+        items: 50,
+    };
+    let Reply::Chat { page: older } = link.ask(request).await else {
+        panic!("the older rows did not come");
+    };
+    [page, older].map(|page| {
+        let note = page.rows.into_iter().find_map(|row| match row.body {
+            RowBody::Card { card } => Some(card.note),
+            _ => None,
+        });
+        note.expect("no card shows")
+    })
+}
+
+#[tokio::test]
+async fn a_card_names_its_device_once_the_phone_has_several() {
+    let links = Network::new();
+    let (starts, mut agents) = tokio::sync::mpsc::unbounded_channel();
+    let setup = move |config: &mut feresa_core::CoreConfig| {
+        config.phone_net = PhoneNet::Local;
+        let driver = ScriptedDriver(starts.clone());
+        config.drivers.register(Arc::new(driver));
+    };
+    let mut laptop = Device::start_with(links.clone(), "Laptop", Arc::new(setup)).await;
+    let folder = feresa_testing::tempdir().unwrap();
+    let path = folder.path().to_str().unwrap().into();
+    let client = &mut laptop.client;
+    let project = client.call::<ProjectAdd>(ProjectAddParams { path }).await;
+    let session = SessionCreateParams {
+        project_id: project.unwrap().id,
+        title: Some("Clean up".into()),
+        worktree: false,
+        from: None,
+        more_issues: Vec::new(),
+    };
+    let session_id = client.call::<SessionCreate>(session).await.unwrap().id;
+    let thread = ThreadCreateParams {
+        session_id,
+        agent: AgentKind::Claude,
+    };
+    let thread = client.call::<ThreadCreate>(thread).await.unwrap().id;
+    let message = ThreadSendParams {
+        thread_id: thread.clone(),
+        text: "go".into(),
+        images: vec![],
+        mentions: vec![],
+        attachments: vec![],
+    };
+    client.call::<ThreadSend>(message).await.unwrap();
+    let agent = within("no agent was started", agents.recv()).await.unwrap();
+    let card = ItemBody::DeleteAsk {
+        folders: vec!["old".into()],
+        status: StepStatus::Done,
+    };
+    agent.put(item("folders", card)).await;
+
+    let phone = paired_with(&mut laptop.client).await;
+    let mut link = phone.link().await;
+    while link.open(&thread).await.rows.len() < 2 {
+        link.event().await;
+    }
+    let only = "Only your PC deletes them";
+    assert_eq!(notes(&mut link, &thread).await, [only, only]);
+
+    let setup = |config: &mut feresa_core::CoreConfig| config.phone_net = PhoneNet::Local;
+    let mut pc = Device::start_with(links, "PC", Arc::new(setup)).await;
+    pair(&mut pc, &mut laptop).await;
+    others(&mut link, 1).await;
+    let named = "Only Laptop deletes them";
+    assert_eq!(notes(&mut link, &thread).await, [named, named]);
+    pc.stop(Stop::Quit).await;
+    laptop.stop(Stop::Quit).await;
 }
 
 async fn set_key(client: &mut Client, folder: &Path) {

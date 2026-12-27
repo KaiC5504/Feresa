@@ -133,11 +133,7 @@ impl Plan {
 
         self.meet(phone.card.as_ref(), now_ms, &mut next.send);
         let cards_on = phone.show_card && phone.cards_allowed;
-        let content = card::content(home).filter(|_| cards_on);
-        let content = content.map(|mut card| {
-            card.text.device.clone_from(&self.device);
-            card
-        });
+        let content = card::content(home, self.device.as_deref()).filter(|_| cards_on);
         if content.is_none()
             && let Some(card) = self.card.take()
         {

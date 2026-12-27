@@ -237,9 +237,9 @@ impl Device {
         self.shared.lock().home_view(self.shared.now_ms())
     }
 
-    /// What the Live card shows for the Home held now.
-    pub fn card(&self) -> Option<Card> {
-        card::content(self.shared.lock().home())
+    /// What the Live card shows for the Home held now; `name` is the device's, when there are several.
+    pub fn card(&self, name: Option<&str>) -> Option<Card> {
+        card::content(self.shared.lock().home(), name)
     }
 
     /// Pairs with the PC whose code was read; answers its name.
