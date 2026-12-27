@@ -4,7 +4,7 @@
 use std::cell::Cell;
 use std::collections::HashSet;
 use std::io;
-use std::sync::mpsc::channel;
+use std::sync::mpsc::{Sender, channel};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
@@ -195,16 +195,20 @@ fn all_windows() -> Vec<HWND> {
 /// `hide_new`, and those of `owner`.
 pub fn windows_of(pids: &[u32], owner: isize) -> Vec<Found> {
     let parents = parents();
-    let kept = held(&KEPT).clone();
     all_windows()
         .into_iter()
         .filter_map(|window| {
             // SAFETY: plain calls; Windows checks the handle, whose window may be gone by now.
             unsafe {
-                let above = GetWindow(window, GW_OWNER);
+                let (above, is_new) = {
+                    // One that is being hidden has its keeper for an owner before that is listed.
+                    let kept = held(&KEPT);
+                    let above = GetWindow(window, GW_OWNER);
+                    let is_kept = kept.contains(&(window as isize, above as isize));
+                    (above, above.is_null() || is_kept)
+                };
                 let is_visible = IsWindowVisible(window) != 0;
                 let is_owned = !above.is_null() && above == hwnd(owner);
-                let is_new = above.is_null() || kept.contains(&(window as isize, above as isize));
                 if !(is_owned || is_new && is_visible) {
                     return None;
                 }
@@ -248,6 +252,10 @@ static WATCH: Mutex<Watch> = Mutex::new(Watch {
 static KEPT: Mutex<Vec<(isize, isize)>> = Mutex::new(Vec::new());
 /// Asks the thread to look for windows that were there before it was told of their programs.
 const LOOK: u32 = WM_APP;
+/// Asks the thread to hide those of `COVERS`: a keeper needs a thread that takes its messages.
+const COVER: u32 = WM_APP + 1;
+/// The windows to hide, and who waits for it.
+static COVERS: Mutex<Vec<(isize, Sender<()>)>> = Mutex::new(Vec::new());
 const RESTS_WITHIN: Duration = Duration::from_millis(200);
 
 thread_local! {
@@ -259,8 +267,8 @@ fn held<T>(of: &'static Mutex<T>) -> MutexGuard<'static, T> {
     of.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Hides each window of these classes that these programs, or what they start, have or open, until it is laid. One of a
-/// program that is no longer among them is let go of.
+/// Hides each window of these classes that these programs, or what they start, have or open, whenever it is not laid.
+/// One of a program that is no longer among them is let go of.
 pub fn hide_new(pids: &[u32], classes: &[String]) {
     let mut watch = held(&WATCH);
     watch.pids = pids.to_vec();
@@ -327,6 +335,12 @@ fn keep_hiding(begun: impl FnOnce(u32)) {
         while GetMessageW(&mut message, std::ptr::null_mut(), 0, 0) > 0 {
             if message.hwnd.is_null() && message.message == LOOK {
                 all_windows().into_iter().for_each(hide_if_new);
+            } else if message.hwnd.is_null() && message.message == COVER {
+                let asked = std::mem::take(&mut *held(&COVERS));
+                for (window, done) in asked {
+                    keep(hwnd(window), GetWindow(hwnd(window), GW_OWNER));
+                    let _ = done.send(());
+                }
             } else {
                 DispatchMessageW(&message);
             }
@@ -363,10 +377,17 @@ unsafe extern "system" fn heard(
 
 fn hide_if_new(window: HWND) {
     // SAFETY: a plain call.
-    if !unsafe { GetWindow(window, GW_OWNER) }.is_null() {
+    if unsafe { GetWindow(window, GW_OWNER) }.is_null() {
+        keep(window, std::ptr::null_mut());
+    }
+}
+
+/// Hides a window, which stays with its `owner` if it has one.
+fn keep(window: HWND, owner: HWND) {
+    let mut kept = held(&KEPT);
+    if kept.iter().any(|(it, _)| *it == window as isize) {
         return;
     }
-    let mut kept = held(&KEPT);
     let pids = {
         let watch = held(&WATCH);
         if !watch.classes.contains(&class_of(window)) {
@@ -404,12 +425,16 @@ fn hide_if_new(window: HWND) {
         }
         cloak(keeper, true);
         // It can have been taken meanwhile.
-        if !GetWindow(window, GW_OWNER).is_null() {
+        if GetWindow(window, GW_OWNER) != owner {
             DestroyWindow(keeper);
             return;
         }
         SetWindowLongPtrW(window, GWLP_HWNDPARENT, keeper as isize);
         part_input(keeper, window);
+        if !owner.is_null() {
+            SetWindowLongPtrW(window, GWLP_HWNDPARENT, owner as isize);
+            part_input(owner, window);
+        }
         kept.push((window as isize, keeper as isize));
         let front = FRONT.get();
         if GetForegroundWindow() == window && front != window {
@@ -449,6 +474,27 @@ fn keeper_of(window: isize) -> Option<isize> {
     let kept = held(&KEPT);
     let its = kept.iter().find(|(it, _)| *it == window);
     its.map(|(_, keeper)| *keeper)
+}
+
+/// Has Windows draw it nowhere, also once it places itself. Not waited for: its app.
+fn cover(window: isize) {
+    if keeper_of(window).is_some() {
+        return;
+    }
+    let (done, covered) = channel();
+    {
+        // The thread is asked to end only after this is let go of, and so gets to it.
+        let watch = held(&WATCH);
+        if watch.thread == 0 {
+            return;
+        }
+        held(&COVERS).push((window, done));
+        // SAFETY: a plain call.
+        if unsafe { PostThreadMessageW(watch.thread, COVER, 0, 0) } == 0 {
+            held(&COVERS).retain(|(it, _)| *it != window);
+        }
+    }
+    let _ = covered.recv();
 }
 
 /// Ends the hiding of a window that is taken, out of the owner's sight.
@@ -568,6 +614,7 @@ pub fn lay(window: isize, owner: isize, area: Hole, holes: &[Hole]) {
 
 /// Out of the owner's sight, where it goes on as before.
 pub fn park(window: isize) {
+    cover(window);
     let window = hwnd(window);
     // SAFETY: plain calls.
     unsafe {
@@ -1162,6 +1209,22 @@ mod tests {
         lay(early, owner, area, &[]);
         assert!(!is_cloaked(early));
         assert_eq!(owned_by(early), owner);
+
+        // What an app opens over its window goes out of sight and comes back with it.
+        let popup = in_a_thread(|| window("Static", WS_POPUP | WS_VISIBLE));
+        // SAFETY: a plain call.
+        unsafe { SetWindowLongPtrW(hwnd(popup), GWLP_HWNDPARENT, early) };
+        assert!(!is_cloaked(popup));
+        for _ in 0..2 {
+            park(early);
+            assert!(is_cloaked(early), "it may place itself behind another tab");
+            assert!(is_cloaked(popup));
+            assert_eq!(owned_by(early), owner);
+            lay(early, owner, area, &[]);
+            assert!(!is_cloaked(early));
+            assert!(!is_cloaked(popup));
+            assert_eq!(owned_by(early), owner);
+        }
 
         hide_new(&[], &[]);
         assert!(!is_cloaked(late));
