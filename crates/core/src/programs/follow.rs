@@ -1073,7 +1073,7 @@ mod tests {
             command: NESTED.into(),
             description: Some("Run the game".into()),
         };
-        let next = Follower::of(agent.id(), &[earlier], None).unwrap();
+        let next = Follower::of(agent.id(), "", &[earlier], None).unwrap();
         assert!(is_told(&next));
         assert_eq!(next.apps(), follower.apps());
         changes.mark_unchanged();
