@@ -71,10 +71,11 @@ impl Programs {
         chat: &ThreadId,
         session: &SessionId,
         agent: u32,
+        folder: &str,
         earlier: &[Earlier],
         on_end: OnEnd,
     ) {
-        let follower = Follower::of(agent, earlier, Some(on_end));
+        let follower = Follower::of(agent, folder, earlier, Some(on_end));
         if follower.is_none() {
             tracing::warn!(thread = %chat.0, "the programs of a chat cannot be followed");
         }

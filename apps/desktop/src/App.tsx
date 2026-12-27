@@ -408,10 +408,14 @@ export function App(props: {
       if (session === undefined) return;
       if (openFiles.dirty(session.id, path)) {
         const file = openFiles.of(session.id, path);
-        if (!(await file.save()))
-          throw new Error(`Your edits in it are not saved. ${file.theirs() ? "It was changed meanwhile." : (file.problem() ?? "")}`.trim());
+        if (!(await file.save())) {
+          const theirs = file.theirs();
+          const meanwhile = theirs && `It was ${theirs.version === undefined ? "deleted" : "changed"} meanwhile.`;
+          throw new Error(`Your edits in it are not saved. ${meanwhile ?? file.problem() ?? ""}`.trim());
+        }
       }
-      await state.runFile(session.id, path);
+      if (!(await state.runFile(session.id, path)))
+        throw new Error(`Update Feresa on ${hub.deviceOf(session.id)?.name ?? "this PC"} first.`);
     });
     starting = false;
   }
