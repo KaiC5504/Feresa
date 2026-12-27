@@ -116,7 +116,7 @@ impl Agent {
         .await;
     }
 
-    async fn until_input(&mut self, wanted: impl Fn(&Input) -> bool) {
+    async fn until_input(&mut self, mut wanted: impl FnMut(&Input) -> bool) {
         tokio::time::timeout(TIMEOUT, async {
             loop {
                 let input = self.input.recv().await.expect("the agent was let go");
@@ -142,10 +142,23 @@ impl Agent {
         messages
     }
 
+    async fn is_given_only(&mut self, wanted: &ItemId) {
+        let mut given = None;
+        self.until_input(|input| {
+            if let Input::Send { item_id, .. } = input {
+                given = Some(item_id.clone());
+            }
+            given.is_some()
+        })
+        .await;
+        assert_eq!(given.as_ref(), Some(wanted));
+        assert_eq!(self.messages().await, [], "behind it");
+    }
+
     /// These messages alone, each once the turn of the one before it is over.
     async fn is_given_in_turn(&mut self, wanted: &[ItemId]) {
         for id in wanted {
-            assert_eq!(self.messages().await, std::slice::from_ref(id));
+            self.is_given_only(id).await;
             self.say(Output::Taken(id.clone())).await;
             self.turn_ends().await;
         }
@@ -1444,7 +1457,7 @@ async fn queued_messages_stay_queued_through_a_freeze() {
     assert!(agent.spec.continue_interrupted);
     agent.turn_starts().await;
     agent.turn_ends().await;
-    assert_eq!(agent.messages().await, std::slice::from_ref(&waiting));
+    agent.is_given_only(&waiting).await;
     agent.say(Output::Taken(waiting.clone())).await;
     agent.turn_ends().await;
     let chat = client
@@ -2317,7 +2330,7 @@ async fn a_message_sent_as_the_agent_dies_is_sent_once_to_the_next() {
         .await;
     drop(output);
     let mut next = script.agent().await;
-    assert_eq!(next.messages().await, [sent]);
+    next.is_given_only(&sent).await;
     let chat = client.open(&lab.thread).await;
     assert!(none_queued(&chat.items), "{:#?}", chat.items);
     next.obey();
