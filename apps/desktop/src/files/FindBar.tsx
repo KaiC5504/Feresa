@@ -12,7 +12,7 @@ import { render } from "solid-js/web";
 import { Icon, type IconName } from "../ui/Icon";
 
 /** Counting goes no further than this in a file full of matches. */
-const MOST = 1000;
+export const MOST_MATCHES = 1000;
 
 function count(view: EditorView): string {
   const query = getSearchQuery(view.state);
@@ -21,16 +21,72 @@ function count(view: EditorView): string {
   let at = 0;
   let of = 0;
   const cursor = query.getCursor(view.state);
-  for (let next = cursor.next(); !next.done && of < MOST; next = cursor.next()) {
+  for (let next = cursor.next(); !next.done && of < MOST_MATCHES; next = cursor.next()) {
     of++;
     if (next.value.from === from && next.value.to === to) at = of;
   }
   if (of === 0) return "No match";
-  const all = of === MOST ? `${MOST}+` : `${of}`;
+  const all = of === MOST_MATCHES ? `${of}+` : `${of}`;
   return at === 0 ? all : `${at} of ${all}`;
 }
 
-/** The editor's find, drawn as the browser's. */
+/** Find in a file, drawn as the browser's. */
+export function FindBar(props: {
+  ref(box: HTMLInputElement): void;
+  value: string;
+  count: string;
+  onInput(): void;
+  onNext(): void;
+  onPrevious(): void;
+  onClose(): void;
+}) {
+  let box!: HTMLInputElement;
+  const button = (icon: IconName, label: string, onClick: () => void) => (
+    <button type="button" class="page-note-button" aria-label={label} title={label} onClick={onClick}>
+      <Icon name={icon} />
+    </button>
+  );
+  return (
+    <div
+      class="popover page-note"
+      role="search"
+      onKeyDown={(event) => {
+        if (event.isComposing) return;
+        if (event.key === "Escape") props.onClose();
+        else if (event.key === "Enter" && event.target === box) event.shiftKey ? props.onPrevious() : props.onNext();
+        else return;
+        event.preventDefault();
+        event.stopPropagation();
+      }}
+    >
+      <label class="page-search">
+        <Icon name="find" />
+        <input
+          ref={(made) => {
+            box = made;
+            props.ref(made);
+          }}
+          class="page-find-box"
+          main-field="true"
+          type="text"
+          aria-label="Find in file"
+          autocomplete="off"
+          spellcheck={false}
+          value={props.value}
+          onInput={() => props.onInput()}
+        />
+      </label>
+      <span class="page-find-count" role="status">
+        {props.count}
+      </span>
+      {button("up", "Previous", () => props.onPrevious())}
+      {button("down", "Next", () => props.onNext())}
+      {button("close", "Close Find", () => props.onClose())}
+    </div>
+  );
+}
+
+/** The editor's own find in that bar. */
 export function findPanel(view: EditorView): Panel {
   const dom = document.createElement("div");
   dom.className = "file-find";
@@ -47,46 +103,17 @@ export function findPanel(view: EditorView): Panel {
     findNext(view);
     box.setSelectionRange(selectionStart, selectionEnd);
   };
-  const button = (icon: IconName, label: string, onClick: () => void) => (
-    <button type="button" class="page-note-button" aria-label={label} title={label} onClick={onClick}>
-      <Icon name={icon} />
-    </button>
-  );
   const dispose = render(
     () => (
-      <div
-        class="popover page-note"
-        role="search"
-        onKeyDown={(event) => {
-          if (event.isComposing) return;
-          if (event.key === "Escape") closeSearchPanel(view);
-          else if (event.key === "Enter" && event.target === box) (event.shiftKey ? findPrevious : findNext)(view);
-          else return;
-          event.preventDefault();
-          event.stopPropagation();
-        }}
-      >
-        <label class="page-search">
-          <Icon name="find" />
-          <input
-            ref={box}
-            class="page-find-box"
-            main-field="true"
-            type="text"
-            aria-label="Find in file"
-            autocomplete="off"
-            spellcheck={false}
-            value={getSearchQuery(view.state).search}
-            onInput={look}
-          />
-        </label>
-        <span class="page-find-count" role="status">
-          {counted()}
-        </span>
-        {button("up", "Previous", () => findPrevious(view))}
-        {button("down", "Next", () => findNext(view))}
-        {button("close", "Close Find", () => closeSearchPanel(view))}
-      </div>
+      <FindBar
+        ref={(made) => (box = made)}
+        value={getSearchQuery(view.state).search}
+        count={counted()}
+        onInput={look}
+        onNext={() => findNext(view)}
+        onPrevious={() => findPrevious(view)}
+        onClose={() => closeSearchPanel(view)}
+      />
     ),
     dom,
   );

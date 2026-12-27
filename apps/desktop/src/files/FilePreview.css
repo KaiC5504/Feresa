@@ -1,0 +1,95 @@
+.file-preview {
+  position: relative;
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+
+.file-preview-page {
+  flex: 1;
+  min-width: 0;
+  overflow: auto;
+  outline: none;
+}
+
+.file-preview-text {
+  max-width: var(--column-w);
+  margin: 0 auto;
+  padding: 10px 28px 48px;
+}
+
+.file-preview-text:empty {
+  display: none;
+}
+
+.file-preview-text :is(h1, h2, h3, h4, h5, h6) {
+  margin-top: 24px;
+  scroll-margin-top: 10px;
+}
+
+.file-preview-text > :first-child {
+  margin-top: 0;
+}
+
+.file-preview-text img {
+  max-width: 100%;
+  height: auto;
+  border-radius: 6px;
+}
+
+.file-preview-text img:not([src]) {
+  color: var(--text-3);
+}
+
+.file-preview-text summary {
+  cursor: pointer;
+}
+
+.file-preview-text li:has(> .md-check, > p > .md-check) {
+  list-style: none;
+}
+
+.md-check {
+  position: relative;
+  display: inline-block;
+  width: 15px;
+  height: 15px;
+  margin: 0 8px 0 -21px;
+  border: 1.5px solid var(--text-3);
+  border-radius: 4px;
+  vertical-align: -2px;
+}
+
+.md-checked {
+  border-color: var(--text-2);
+  background: var(--text-2);
+}
+
+.md-checked::after {
+  position: absolute;
+  top: 0;
+  left: 3.5px;
+  width: 5px;
+  height: 9px;
+  border: solid var(--page);
+  border-width: 0 2px 2px 0;
+  rotate: 45deg;
+  content: "";
+}
+
+.file-preview-find {
+  position: absolute;
+  top: 4px;
+  right: 24px;
+  z-index: 4;
+  width: min(400px, calc(100% - 48px));
+}
+
+::highlight(file-found) {
+  background-color: rgb(255 202 22 / 0.2);
+}
+
+::highlight(file-found-now) {
+  background-color: rgb(255 202 22 / 0.42);
+}

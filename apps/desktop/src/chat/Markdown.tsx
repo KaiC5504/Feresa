@@ -5,12 +5,11 @@ import { CodeBlock, codeBlockHtml, copyText, finishCodeBlocks } from "./CodeBloc
 import { namedFile } from "../files/names";
 import { createGrowingLexer } from "./growing";
 import { leadsToFile, linkedFile, linkedPage, namedPage } from "./links";
-import { useLocalPages, useOpenUrl } from "./linksContext";
+import { type OpenUrl, useLocalPages, useOpenUrl } from "./linksContext";
 import "./Markdown.css";
 
 const renderer = new Renderer();
-renderer.code = ({ text, lang, raw, codeBlockStyle }: Tokens.Code) =>
-  codeBlockHtml(text, lang || undefined, isClosed(raw, codeBlockStyle));
+renderer.code = renderCode;
 // Images in model output would load from anywhere; they show as links instead.
 renderer.image = ({ href, text }: Tokens.Image) => `<a href="${escapeAttr(href)}">${escapeText(text || href)}</a>`;
 
@@ -29,7 +28,12 @@ purify.addHook("afterSanitizeAttributes", (node) => {
   if (node.tagName === "A" && node.hasAttribute("href")) markLink(node);
 });
 
-function markLink(link: Element) {
+/** A code block as HTML for the sanitiser; `finishCodeBlocks` does the rest once it is in the page. */
+export function renderCode({ text, lang, raw, codeBlockStyle }: Tokens.Code) {
+  return codeBlockHtml(text, lang || undefined, isClosed(raw, codeBlockStyle));
+}
+
+export function markLink(link: Element) {
   link.setAttribute("target", "_blank");
   link.setAttribute("rel", "noreferrer");
 }
@@ -137,7 +141,7 @@ function pageNames(root: HTMLElement): { element: HTMLElement; path: string }[] 
   });
 }
 
-function linkTo(address: string, element: HTMLElement) {
+export function linkTo(address: string, element: HTMLElement) {
   let link = element;
   if (element.tagName !== "A") {
     link = document.createElement("a");
@@ -146,6 +150,20 @@ function linkTo(address: string, element: HTMLElement) {
   }
   link.setAttribute("href", address);
   markLink(link);
+}
+
+/** A click in rendered Markdown, on a link or on a code block's Copy. */
+export function followClick(event: MouseEvent, openUrl: OpenUrl) {
+  const target = event.target as Element;
+  const link = target.closest("a");
+  if (link !== null) {
+    event.preventDefault();
+    if (event.type === "click") openUrl(link.getAttribute("href"), { outside: event.ctrlKey });
+    return;
+  }
+  const button = target.closest<HTMLButtonElement>("button[data-copy]");
+  const code = button?.closest(".code-block")?.querySelector("pre");
+  if (button && code) void copyText(code.textContent ?? "", button);
 }
 
 /**
@@ -212,18 +230,7 @@ export function Markdown(props: { text: string; done?: boolean }) {
   );
 
   const openUrl = useOpenUrl();
-  const onClick = (event: MouseEvent) => {
-    const target = event.target as Element;
-    const link = target.closest("a");
-    if (link !== null) {
-      event.preventDefault();
-      if (event.type === "click") openUrl(link.getAttribute("href"), { outside: event.ctrlKey });
-      return;
-    }
-    const button = target.closest<HTMLButtonElement>("button[data-copy]");
-    const code = button?.closest(".code-block")?.querySelector("pre");
-    if (button && code) void copyText(code.textContent ?? "", button);
-  };
+  const onClick = (event: MouseEvent) => followClick(event, openUrl);
 
   return (
     <div class="md" ref={root} onClick={onClick} onAuxClick={onClick}>

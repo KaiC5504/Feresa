@@ -211,6 +211,7 @@ import type { ThreadStopParams } from "./ThreadStopParams";
 import type { ThreadStopTaskParams } from "./ThreadStopTaskParams";
 import type { UntrackedEntry } from "./UntrackedEntry";
 import type { UntrackedParams } from "./UntrackedParams";
+import type { WebImageParams } from "./WebImageParams";
 import type { WorkThrough } from "./WorkThrough";
 import type { WorkThroughChanged } from "./WorkThroughChanged";
 import type { WorkThroughParams } from "./WorkThroughParams";
@@ -331,6 +332,7 @@ export interface Methods {
   "github.pr_preview": { params: GithubPrPreviewParams; result: PrPreview };
   "github.create_pr": { params: GithubCreatePrParams; result: GithubLink };
   "github.image": { params: GithubImageParams; result: ImageInput };
+  "web.image": { params: WebImageParams; result: ImageInput };
   "draft.list": { params: GithubProjectParams; result: Array<IssueDraft> };
   "draft.get": { params: DraftIdParams; result: IssueDraft };
   "draft.create": { params: DraftCreateParams; result: IssueDraft };

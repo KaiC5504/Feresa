@@ -50,8 +50,8 @@ use feresa_protocol::{
     ThreadCreate, ThreadFork, ThreadGet, ThreadItems, ThreadList, ThreadMarkRead, ThreadOpen,
     ThreadPrewarm, ThreadRead, ThreadRemoteControl, ThreadRename, ThreadRetry, ThreadRewind,
     ThreadRewindUndo, ThreadSend, ThreadSendNow, ThreadSetMode, ThreadSetModel, ThreadStop,
-    ThreadStopTask, WorkThroughClear, WorkThroughIssues, WorkThroughList, WorkThroughStart,
-    WorkThroughStop,
+    ThreadStopTask, WebImage, WorkThroughClear, WorkThroughIssues, WorkThroughList,
+    WorkThroughStart, WorkThroughStop,
 };
 
 use crate::router::{Router, bad_request};
@@ -158,6 +158,7 @@ pub(crate) fn register(router: &mut Router) {
     router.on::<GithubPrPreview, _, _>(github::pr_preview);
     router.on::<GithubCreatePr, _, _>(github::create_pr);
     router.on::<GithubImage, _, _>(github::image);
+    router.on::<WebImage, _, _>(github::web_image);
     router.on::<SessionFinish, _, _>(sessions::finish);
     router.on::<WorkThroughIssues, _, _>(work_through::issues);
     router.on::<WorkThroughList, _, _>(work_through::list);

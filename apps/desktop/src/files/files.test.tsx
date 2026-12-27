@@ -411,6 +411,153 @@ describe("a file Claude opens", () => {
   });
 });
 
+describe("a Markdown file", () => {
+  const GUIDE = [
+    "---",
+    "title: Guide",
+    "---",
+    "# The guide",
+    "",
+    "Wrapped by",
+    "hand, see [the keys](keys.md#L2), [the list](../ui/issues/filter.ts), [out](../../x.md) and [steps](#the-steps-1).",
+    "",
+    "![A window](window.png) ![Badge](http://example.com/badge) ![Lost](https://example.com/lost.png)",
+    "",
+    "## The steps",
+    "",
+    "- [x] one",
+    "- [ ] two",
+    "",
+    "<details>",
+    "<summary>More</summary>",
+    "",
+    "## The steps",
+    "",
+    '<img src="x" onerror="window.bad = 1"><script>window.bad = 1</script>',
+    "",
+    "</details>",
+    "",
+  ].join("\n");
+  const withGuide = (seed: Seed) => {
+    seed.files!.push("docs/guide.md");
+    seed.fileTexts!["docs/guide.md"] = GUIDE;
+    seed.images = { ...seed.images, "https://example.com/badge": { media_type: "image/png", data_base64: "QkFER0U=" } };
+  };
+  const preview = (app: { container: HTMLElement }) => app.container.querySelector<HTMLElement>(".file-preview-text");
+  const drawn = async (app: { container: HTMLElement }) => {
+    await waitFor(() => expect(preview(app)?.textContent).not.toBe(""));
+    await waitFor(() => expect(preview(app)).not.toBeNull());
+    return preview(app)!;
+  };
+  const highlights = new Map<string, Set<Range>>();
+  beforeEach(() => {
+    vi.stubGlobal("CSS", { ...globalThis.CSS, highlights });
+    vi.stubGlobal("Highlight", class extends Set<Range> {
+      priority = 0;
+      constructor(...ranges: Range[]) {
+        super(ranges);
+      }
+    });
+  });
+
+  it("opens_as_it_reads_and_turns_to_its_text_and_back_with_its_edits", async () => {
+    const app = await show();
+    await app.open("README.md");
+    expect((await drawn(app)).querySelector("h1")?.textContent).toBe("Issues");
+    fireEvent.click(app.getByRole("button", { name: "Edit the text" }));
+    expect(preview(app)).toBeNull();
+    await app.type("# Mine\n\n");
+    fireEvent.click(app.getByRole("button", { name: "Preview" }));
+    expect((await drawn(app)).querySelector("h1")?.textContent).toBe("Mine");
+    app.getByText("Not saved · Ctrl+S");
+    fireEvent.click(app.getByRole("button", { name: "Edit the text" }));
+    expect(app.text()).toContain("# Mine");
+    await app.undo();
+    expect(app.text().startsWith("# Issues")).toBe(true);
+    expect(app.saved()).toEqual([]);
+  });
+
+  it("is_the_only_kind_with_a_preview", async () => {
+    const app = await show();
+    await app.open(FILTER);
+    expect(app.queryByRole("button", { name: "Preview" })).toBeNull();
+    expect(app.queryByRole("button", { name: "Edit the text" })).toBeNull();
+    expect(preview(app)).toBeNull();
+  });
+
+  it("shows_its_links_and_pictures_from_its_own_folder", async () => {
+    const app = await show(withGuide);
+    await app.open("docs/guide.md");
+    const page = await drawn(app);
+    await waitFor(() => expect(within(page).getByRole("link", { name: "the keys" }).getAttribute("href")).toBe(fileAddress({ path: "docs/keys.md", line: 2 })));
+    expect(within(page).getByRole("link", { name: "the list" }).getAttribute("href")).toBe(fileAddress({ path: FILTER }));
+    expect(within(page).queryByRole("link", { name: "out" })).toBeNull();
+    await waitFor(() => expect(page.querySelector<HTMLImageElement>('img[alt="A window"]')?.src).toMatch(/^data:image\/png;base64,iVBOR/));
+    await waitFor(() => expect(page.querySelector<HTMLImageElement>('img[alt="Badge"]')?.src).toBe("data:image/png;base64,QkFER0U="));
+    await waitFor(() => expect(within(page).getByRole("link", { name: "Lost" }).getAttribute("href")).toBe("https://example.com/lost.png"));
+    expect(page.querySelector("br")).toBeNull();
+    expect(page.querySelector("pre")?.textContent).toBe("title: Guide");
+    expect(within(page).getAllByRole("img", { name: /one|Done/ }).map((box) => box.getAttribute("aria-label"))).toEqual(["Done", "Not done"]);
+    // What stands between the tags of the file's own stays inside them.
+    expect(page.querySelector("details h2")?.textContent).toBe("The steps");
+    expect((window as { bad?: number }).bad).toBeUndefined();
+    const scrolled = vi.fn();
+    page.querySelector("details h2")!.scrollIntoView = scrolled;
+    fireEvent.click(within(page).getByRole("link", { name: "steps" }));
+    expect(scrolled).toHaveBeenCalledOnce();
+    fireEvent.click(within(page).getByRole("link", { name: "the list" }));
+    await waitFor(() => expect(app.front()).toBe("filter.ts"));
+  });
+
+  it("is_searched_as_it_reads", async () => {
+    const app = await show(withGuide);
+    await app.open("docs/guide.md");
+    const page = await drawn(app);
+    fireEvent.keyDown(window, { code: "KeyF", key: "f", ctrlKey: true });
+    const box = await app.findByRole("textbox", { name: "Find in file" });
+    expect(document.activeElement).toBe(box);
+    const found = () => [...(highlights.get("file-found") ?? [])].map(String);
+    fireEvent.input(box, { target: { value: "BY hand" } });
+    expect(found()).toEqual(["by\nhand"]);
+    fireEvent.input(box, { target: { value: "steps" } });
+    expect(found()).toHaveLength(3);
+    app.getByText("1 of 3");
+    fireEvent.keyDown(box, { key: "Enter", shiftKey: true });
+    app.getByText("3 of 3");
+    expect(page.querySelector("details")!.open).toBe(true);
+    fireEvent.input(box, { target: { value: "nowhere" } });
+    app.getByText("No match");
+    fireEvent.keyDown(box, { key: "Escape" });
+    expect(app.queryByRole("search")).toBeNull();
+    expect(highlights.size).toBe(0);
+  });
+
+  it("opens_as_text_where_there_is_something_to_do_at_a_line", async () => {
+    const app = await show();
+    app.conn.emit("files.asked", ask({ path: "README.md" }));
+    await waitFor(() => expect(app.container.querySelector(".ed-asked")).not.toBeNull());
+    expect(preview(app)).toBeNull();
+    fireEvent.click(app.getByRole("button", { name: "Preview" }));
+    await drawn(app);
+    expect(app.container.querySelector(".file-note-top")?.textContent).toContain("Paste your key here.");
+  });
+
+  it("follows_a_change_from_outside_and_compares_in_the_text", async () => {
+    const app = await show();
+    await app.open("README.md");
+    await drawn(app);
+    await app.conn.request("files.write", { session_id: SESSION, path: "README.md", text: "# Theirs\n", version: (await app.conn.request("files.read", { session_id: SESSION, path: "README.md" })).version });
+    fireEvent.focus(window);
+    await waitFor(() => expect(preview(app)!.querySelector("h1")?.textContent).toBe("Theirs"));
+    await app.type("Mine\n\n");
+    await app.conn.request("files.write", { session_id: SESSION, path: "README.md", text: "# Again\n", version: (await app.conn.request("files.read", { session_id: SESSION, path: "README.md" })).version });
+    fireEvent.focus(window);
+    fireEvent.click(await app.findByRole("button", { name: "Compare" }));
+    expect(preview(app)).toBeNull();
+    app.getByText("Red is in the file now, green is yours.");
+  });
+});
+
 describe("files a chat names", () => {
   it("open_at_their_line", async () => {
     const said: ItemBody = { type: "assistant_text", text: "See `src/github/issues.rs:12`, `npm.cmd` and [the filter](ui/issues/filter.ts).", streaming: false };

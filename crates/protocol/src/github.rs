@@ -489,3 +489,9 @@ pub struct GithubImageParams {
     #[serde(default, skip_serializing_if = "crate::rpc::is_false")]
     pub full: bool,
 }
+
+/// An image a Markdown file shows, from any site.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct WebImageParams {
+    pub url: String,
+}

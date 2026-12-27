@@ -34,6 +34,11 @@ export interface OpenFile {
   /** The line to bring into view, new with each time it is asked for. */
   wanted: Accessor<{ line: number } | undefined>;
   text(): string;
+  /** Whether it shows as it reads, not as text to edit; undefined until its tab first shows. */
+  preview: Accessor<boolean | undefined>;
+  showPreview(on: boolean): void;
+  /** How far down the preview was scrolled. */
+  readTo: number;
   /** From the editor, at each change; `text` is only read when it is needed. */
   edited(text: () => string, dirty: boolean): void;
   /** The editor in view, which outside changes go through; answers how to let go of it. */
@@ -84,6 +89,7 @@ export function createOpenFiles(conn: Connection, state: Pick<AppState, "lists" 
     const [theirs, setTheirs] = createSignal<Theirs>();
     const [problem, setProblem] = createSignal<string>();
     const [wanted, setWanted] = createSignal<{ line: number }>();
+    const [preview, showPreview] = createSignal<boolean>();
     const dirty = () => dirtyKeys().has(key);
     let current = () => "";
     let replace: Replace | undefined;
@@ -211,6 +217,9 @@ export function createOpenFiles(conn: Connection, state: Pick<AppState, "lists" 
       theirs,
       problem,
       wanted,
+      preview,
+      showPreview: (on: boolean) => void showPreview(on),
+      readTo: 0,
       focusNext: false,
       kept: undefined as unknown,
       text: () => current(),
@@ -258,7 +267,12 @@ export function createOpenFiles(conn: Connection, state: Pick<AppState, "lists" 
         });
         if (text === undefined) void file.check();
       },
-      goTo: (line: number) => setWanted({ line }),
+      goTo(line: number) {
+        batch(() => {
+          showPreview(false);
+          setWanted({ line });
+        });
+      },
       went: () => setWanted(),
       async flush() {
         if (keeping !== undefined || unkeptKeys().has(key)) store();
@@ -271,6 +285,7 @@ export function createOpenFiles(conn: Connection, state: Pick<AppState, "lists" 
           current = () => text;
           setBase(from);
           mark(key, true);
+          showPreview(false);
           setShown({ state: "text" });
         });
       },

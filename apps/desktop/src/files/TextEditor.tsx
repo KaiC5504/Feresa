@@ -12,6 +12,8 @@ export function TextEditor(props: {
   compare: string | undefined;
   /** Opens find each time it goes up. */
   finding: number;
+  /** It is under the preview, where it keeps its undo steps and follows the file. */
+  behind: boolean;
 }) {
   const file = props.file;
   let parent!: HTMLDivElement;
@@ -25,16 +27,19 @@ export function TextEditor(props: {
     onCleanup(() => editor.destroy());
     createEffect(() => editor.note(props.line, box));
     createEffect(() => editor.compare(props.compare));
-    createEffect(on(() => props.finding, () => editor.find(), { defer: true }));
+    createEffect(on(() => props.finding, () => props.behind || editor.find(), { defer: true }));
     createEffect(() => {
       const wanted = file.wanted();
       if (wanted === undefined) return;
       editor.goTo(wanted.line);
       file.went();
     });
-    if (file.focusNext) editor.focus();
-    file.focusNext = false;
+    createEffect(() => {
+      if (props.behind) return;
+      if (file.focusNext) editor.focus();
+      file.focusNext = false;
+    });
   });
 
-  return <div class="file-editor" ref={parent} />;
+  return <div class="file-editor" classList={{ "file-editor-behind": props.behind }} ref={parent} />;
 }

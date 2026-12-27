@@ -753,6 +753,7 @@ fn method_names_are_unique_and_match_the_table() {
         "github.pr_preview",
         "github.create_pr",
         "github.image",
+        "web.image",
         "draft.list",
         "draft.get",
         "draft.create",
@@ -994,6 +995,12 @@ fn github_image_full_size() {
     // Protocol 3 windows ask without it, for the copy sized for the page.
     let page: GithubImageParams = round_trip(&json!({ "url": params.url }));
     assert!(!page.full);
+}
+
+#[test]
+fn web_image() {
+    let (_, image) = method::<WebImage>("method_web_image.json");
+    assert_eq!(image.media_type, "image/svg+xml");
 }
 
 #[test]

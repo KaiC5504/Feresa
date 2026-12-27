@@ -1166,6 +1166,11 @@ export function createFakeConnection(seed: {
       if (image === undefined) throw new RpcFailure("not_found", `no image at ${url}`);
       return image;
     },
+    "web.image": ({ url }) => {
+      const image = seed.images?.[url];
+      if (image === undefined) throw new RpcFailure("not_found", `no image at ${url}`);
+      return image;
+    },
     "draft.list": ({ project_id }) =>
       drafts
         .filter((d) => d.project_id === project_id && d.state === "draft" && !elsewhere(d))
