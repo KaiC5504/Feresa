@@ -5,7 +5,7 @@ import type { GithubSummary } from "../protocol/GithubSummary";
 
 const STORED = "feresa.github.summaries";
 const MAX_KEPT = 200;
-/** Older than this, a kept summary still shows at once but GitHub is asked again beside it. */
+/** Older than this, a kept summary still shows at once but is asked for again beside it. */
 export const STALE_MS = 10 * 60_000;
 
 export type Kept = { summary: GithubSummary; at: number };
@@ -32,7 +32,7 @@ const byConnection = new WeakMap<Connection, Summaries>();
 
 /**
  * The last summary seen of each issue and pull request, kept across sessions, tabs and window
- * restarts, so their marks show their state at once instead of grey until GitHub answers.
+ * restarts, so their marks show their state at once instead of grey until the answer comes.
  */
 export function summariesFor(conn: Connection): Summaries {
   const known = byConnection.get(conn);

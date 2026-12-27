@@ -10,7 +10,7 @@ export function IssueDraft(props: ItemProps) {
       draftId={body().draft_id}
       title={body().title}
       status={body().status}
-      onOpenIssue={(link) => env.openIssue(link)}
+      onOpenIssue={env.openIssue}
       open={foldState(props)}
     />
   );

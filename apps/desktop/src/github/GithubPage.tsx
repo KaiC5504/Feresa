@@ -45,6 +45,8 @@ export function GithubPage(props: {
   /** The project's draft issues, shown above its open issues. */
   drafts?: (projectId: string) => JSX.Element;
   /** The window's store, so what the page read shows at once when it opens again; else one of its own. */
+  /** The other device a project is only on. */
+  onlyOn?(projectId: string): { name: string } | undefined;
   store?: GithubStore;
   local?: LocalIssues;
 }) {
@@ -52,6 +54,7 @@ export function GithubPage(props: {
   const github = props.store ?? createGithubStore(conn);
   const local = props.local ?? createLocalIssues(conn, github);
   const project = () => props.projects.find((p) => p.id === props.view.projectId);
+  const deviceOf = (projectId: string) => props.onlyOn?.(projectId)?.name ?? "this PC";
   const keptHere = createMemo(() => isKeptHere(project()));
   const onGithub = createMemo(() => project()?.github !== undefined);
   const store = () => (keptHere() ? local.store : github);
@@ -81,7 +84,7 @@ export function GithubPage(props: {
 
   const show = (view: Partial<GithubView>) => props.onView({ projectId: props.view.projectId, ...view });
   const listOf = (kind: GithubKind) => show({ kind });
-  /** Opens an issue of this PC's, which stays that one when the project gets its GitHub remote meanwhile. */
+  /** Opens an issue Feresa keeps, which stays that one when the project gets its GitHub remote meanwhile. */
   const openLocal = (number: number) => show({ kind: props.view.kind, open: { kind: "issue", number, local: true } });
   async function postOpen(number: number) {
     const { projectId } = props.view;
@@ -94,7 +97,7 @@ export function GithubPage(props: {
   const Strip = () => (
     <Show when={onGithub() && kind() === "issue" && props.view.projectId} keyed>
       {(projectId) => (
-        <LocalStrip local={local} projectId={projectId} sessions={props.sessions} onOpen={(summary) => openLocal(summary.number)} />
+        <LocalStrip local={local} projectId={projectId} on={deviceOf(projectId)} sessions={props.sessions} onOpen={(summary) => openLocal(summary.number)} />
       )}
     </Show>
   );
@@ -152,7 +155,7 @@ export function GithubPage(props: {
             >
               <span class="gh-here">
                 <Icon name="desktop" />
-                Only on this PC
+                Only on {deviceOf(props.view.projectId)}
               </span>
             </Show>
             <span class="gh-space" />
@@ -175,7 +178,7 @@ export function GithubPage(props: {
               label="Projects"
               entries={props.projects.map((p) => ({
                 label: p.name,
-                detail: p.github === undefined ? "Only on this PC" : `${p.github.owner}/${p.github.repo}`,
+                detail: p.github === undefined ? `Only on ${deviceOf(p.id)}` : `${p.github.owner}/${p.github.repo}`,
                 checked: p.id === props.view.projectId,
                 onSelect: () => props.onView({ projectId: p.id, kind: props.view.kind }),
               }))}
@@ -207,7 +210,7 @@ export function GithubPage(props: {
               <Strip />
               <Switch>
                 <Match when={why() === "none"}>
-                  <EmptyState title="No project yet" text="The issues of your projects show here, on GitHub or only on this PC." />
+                  <EmptyState title="No project yet" text="The issues of your projects show here, on GitHub or kept by Feresa." />
                 </Match>
                 <Match when={why() === "missing"}>
                   <EmptyState title="GitHub CLI is not installed" text="Feresa reads GitHub through gh. Install it from a terminal:">

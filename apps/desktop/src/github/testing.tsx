@@ -11,7 +11,7 @@ import { GithubPage } from "./GithubPage";
 export type Seed = Parameters<typeof createFakeConnection>[0];
 
 /** The GitHub page over the real app state and a fake core, as App shows it. */
-export function renderPage(options: { seed?: Seed; view?: Partial<GithubView>; startIssues?: boolean } = {}) {
+export function renderPage(options: { seed?: Seed; view?: Partial<GithubView>; startIssues?: boolean; onlyOn?: (projectId: string) => { name: string } | undefined } = {}) {
   const conn: FakeConnection = createFakeConnection(structuredClone(options.seed ?? githubFixtures));
   const onStart = vi.fn();
   const onGoToSession = vi.fn();
@@ -28,6 +28,7 @@ export function renderPage(options: { seed?: Seed; view?: Partial<GithubView>; s
               sessions={state.sessions()}
               view={shown()}
               onView={state.showGithub}
+              onlyOn={options.onlyOn}
               onStart={onStart}
               {...(options.startIssues === true
                 ? {

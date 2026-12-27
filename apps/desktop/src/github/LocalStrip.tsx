@@ -5,10 +5,12 @@ import { Icon } from "../ui/Icon";
 import { linkedSession, Row } from "./GithubList";
 import type { LocalIssues } from "./localIssues";
 
-/** Above the list of a project that got its GitHub remote later: its open issues that are still only on this PC. */
+/** Above the list of a project that got its GitHub remote later: its open issues that Feresa still keeps itself. */
 export function LocalStrip(props: {
   local: LocalIssues;
   projectId: string;
+  /** The device that keeps them, as "this PC". */
+  on: string;
   sessions: Session[];
   onOpen(summary: GithubSummary): void;
 }) {
@@ -19,10 +21,10 @@ export function LocalStrip(props: {
   const post = (numbers: number[]) => void props.local.post(props.projectId, numbers);
   return (
     <Show when={issues().length > 0}>
-      <section class="gh-local" aria-label="Issues only on this PC">
+      <section class="gh-local" aria-label={`Issues only on ${props.on}`}>
         <div class="gh-local-line">
           <Icon name="desktop" />
-          <b>{issues().length === 1 ? "1 issue is only on this PC" : `${issues().length} issues are only on this PC`}</b>
+          <b>{issues().length === 1 ? `1 issue is only on ${props.on}` : `${issues().length} issues are only on ${props.on}`}</b>
           <button type="button" class="gh-pill gh-ghost" aria-expanded={shown()} onClick={() => setShown((on) => !on)}>
             {shown() ? "Hide" : "Show"}
           </button>
@@ -43,7 +45,7 @@ export function LocalStrip(props: {
           )}
         </Show>
         <Show when={shown()}>
-          <ul class="gh-rows" aria-label="Issues only on this PC">
+          <ul class="gh-rows" aria-label={`Issues only on ${props.on}`}>
             <For each={issues()}>
               {(summary) => (
                 <Row

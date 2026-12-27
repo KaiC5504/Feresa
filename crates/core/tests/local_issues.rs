@@ -408,6 +408,17 @@ async fn posting_one_to_github_takes_its_comments_and_leads_its_session_there() 
     let again = client.call::<LocalIssuePost>(post(&project, number)).await;
     assert_eq!(again.unwrap_err().code, ErrorCode::NotFound);
     assert_eq!(session(&mut client, &held.id).await.issue, Some(there));
+    let thread = chat(&mut client, &held).await;
+    let mut claude = Server::start(lab.dir.path(), &thread);
+    claude.initialize().await;
+    let (text, is_error) = claude
+        .call_tool("read_local_issues", json!({"issue": number}))
+        .await;
+    assert!(is_error, "{text}");
+    assert_eq!(
+        text,
+        "#1 is on GitHub now, as #41: https://github.com/cli/cli/issues/41"
+    );
     lab.stop().await;
 }
 
@@ -472,10 +483,14 @@ async fn claude_reads_comments_and_closes_only_what_is_merged() {
 
     let close = json!({"issue": 1, "comment": "Saved in parts now.", "state": "closed"});
     std::fs::write(folder.join("save.rs"), "one").unwrap();
-    git(&folder, &["add", "save.rs"]);
     let (text, is_error) = claude.call_tool("update_local_issue", close.clone()).await;
     assert!(is_error && text.contains("not all committed"), "{text}");
+    git(&folder, &["add", "save.rs"]);
     git(&folder, &["commit", "-q", "-m", "Save in parts"]);
+    let (text, is_error) = claude.call_tool("update_local_issue", close.clone()).await;
+    assert!(is_error && text.contains("not merged into main"), "{text}");
+    let branch = session_branch(&folder);
+    git(&folder, &["checkout", "-q", "--detach"]);
     let (text, is_error) = claude.call_tool("update_local_issue", close.clone()).await;
     assert!(is_error && text.contains("not merged into main"), "{text}");
     let issue = client.call::<LocalIssueGet>(item(&project, 1)).await;
@@ -484,7 +499,12 @@ async fn claude_reads_comments_and_closes_only_what_is_merged() {
         "a refusal changes nothing"
     );
 
-    lab.git(&["merge", "-q", "--no-edit", &session_branch(&folder)]);
+    // A squash leaves the branch's own commit out of main.
+    lab.git(&["merge", "-q", "--squash", &branch]);
+    lab.git(&["commit", "-q", "-m", "Save in parts, squashed"]);
+    std::fs::write(lab.repo().join("later.rs"), "two").unwrap();
+    lab.git(&["add", "later.rs"]);
+    lab.git(&["commit", "-q", "-m", "Later"]);
     let (text, is_error) = claude.call_tool("update_local_issue", close).await;
     assert!(!is_error, "{text}");
     assert_eq!(text, "Commented on #1. #1 is closed.");
@@ -524,6 +544,37 @@ async fn another_devices_issue_of_the_same_number_is_left_alone() {
         .await
         .unwrap();
     assert_eq!(page.items[0].session_id, None);
+
+    add_remote(&lab);
+    open_issues(&mut client, &project).await;
+    gh().reply("repos/cli/cli/issues", on_github(41, "Crash on save"));
+    client
+        .call::<LocalIssuePost>(post(&project, 1))
+        .await
+        .unwrap();
+    let after = self::session(&mut client, &session.id).await;
+    assert_eq!(after.issue, Some(link(1, "Dark theme")));
+    lab.stop().await;
+}
+
+#[tokio::test]
+async fn work_merged_on_a_remote_counts_once_it_is_fetched() {
+    let (lab, mut client, project) = start().await;
+    create(&mut client, &project, "Crash on save", &[]).await;
+    let session = session_from(&mut client, &project, link(1, "Crash on save")).await;
+    let folder = Path::new(&session.workdir).to_owned();
+    let thread = chat(&mut client, &session).await;
+    let mut claude = Server::start(lab.dir.path(), &thread);
+    claude.initialize().await;
+    std::fs::write(folder.join("save.rs"), "one").unwrap();
+    git(&folder, &["add", "save.rs"]);
+    git(&folder, &["commit", "-q", "-m", "Save in parts"]);
+    let close = json!({"issue": 1, "state": "closed"});
+    let (text, is_error) = claude.call_tool("update_local_issue", close.clone()).await;
+    assert!(is_error && text.contains("git fetch"), "{text}");
+    git(&folder, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    let (text, is_error) = claude.call_tool("update_local_issue", close).await;
+    assert!(!is_error, "{text}");
     lab.stop().await;
 }
 

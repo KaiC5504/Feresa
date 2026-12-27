@@ -1032,6 +1032,35 @@ async fn branch_state(repo: &Path, worktree: &Worktree) -> anyhow::Result<(HashS
     Ok((unpushed, false))
 }
 
+/// Whether all that HEAD brings is in `base` here or on `origin`, also by a squash or a rebase.
+pub(crate) async fn holds_head(folder: &Path, base: &str) -> anyhow::Result<bool> {
+    let mut found = false;
+    for base in [
+        format!("refs/heads/{base}"),
+        format!("refs/remotes/{base}"),
+        format!("refs/remotes/origin/{base}"),
+    ] {
+        if !commit_exists(folder, &base).await? {
+            continue;
+        }
+        found = true;
+        let args = ["merge-tree", "--write-tree", "--no-messages", &base, "HEAD"];
+        let merged = git::output(folder, &args).await?;
+        match merged.status.code() {
+            Some(0) => {}
+            // The two are in conflict.
+            Some(1) => continue,
+            _ => anyhow::bail!("git merge-tree failed: {}", last_line(&merged.stderr)),
+        }
+        let tree = git::run(folder, &["rev-parse", &format!("{base}^{{tree}}")]).await?;
+        if merged.stdout.trim_ascii() == tree.trim_ascii() {
+            return Ok(true);
+        }
+    }
+    anyhow::ensure!(found, "there is no branch {base}");
+    Ok(false)
+}
+
 pub(crate) async fn is_merged(folder: &Path, branch: &str, base: &str) -> anyhow::Result<bool> {
     let worktree = Worktree {
         branch: branch.to_owned(),

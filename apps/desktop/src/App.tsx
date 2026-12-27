@@ -376,6 +376,11 @@ export function App(props: {
     const project = state.projects().find((p) => p.id === session.project_id);
     return project && hub.onlyOn(project.id) === undefined ? { path: project.path, of: "project" } : undefined;
   };
+  /** The other device with the session's own issues, when the project's page here shows this device's. */
+  const issuesKeptOn = (session: Session) => {
+    const device = hub.deviceOf(session.id);
+    return device?.id === hub.onlyOn(session.project_id)?.id ? undefined : device?.name;
+  };
   const afarInView = () => hub.deviceOf(state.selectedSession()?.id ?? "");
   /** The addresses the shell gave for the local pages chats name; no other file opens from a link. */
   const localPages = new Set<string>();
@@ -490,6 +495,7 @@ export function App(props: {
   const draftsEnv: DraftsEnv = {
     repoOf,
     keepsIssues,
+    onlyOn: hub.onlyOn,
     openIssue: (link, projectId) => openGithubLink(link, projectId),
     sessions: () => state.sessions(),
     leftover: (sessionId) => state.leftover(sessionId),
@@ -1224,6 +1230,7 @@ export function App(props: {
                       <SessionMarks
                         session={session()}
                         making={state.standIn(sessionId)}
+                        keptOn={issuesKeptOn(session())}
                         onOpen={(link) => openGithubLink(link, session().project_id)}
                         onReview={() => state.openDiff(sessionId, "*")}
                         onMenu={(at, entries) => setMenu({ at, label: "Issues", entries })}
@@ -1348,6 +1355,7 @@ export function App(props: {
                       onView={state.showGithub}
                       store={githubStore}
                       local={localIssues}
+                      onlyOn={hub.onlyOn}
                       onStart={startFromGithub}
                       onStartIssues={startIssues}
                       leftover={state.leftover}

@@ -12,7 +12,7 @@ use feresa_protocol::{
 use rusqlite::Connection;
 
 use crate::Core;
-use crate::local_issues;
+use crate::local_issues::{self, NewIssue};
 use crate::router::{conflict, internal, not_found};
 use crate::session_work::not_here;
 use crate::store::drafts::{self as store, Refused};
@@ -156,6 +156,43 @@ where
     core.commit(move |db, out| {
         let changed = store::mark_posted(db, &draft_id, issue)?;
         Ok(announce(changed, out))
+    })
+    .await
+    .map_err(internal)?
+}
+
+/// Posts the draft of a project without a GitHub remote into Feresa, in one step, so that no core
+/// that ends can leave the issue made and the draft open. `None` when the project is on GitHub.
+pub(crate) async fn post_here(
+    core: &Core,
+    draft_id: String,
+) -> Result<Option<IssueDraft>, RpcError> {
+    core.commit(move |db, out| {
+        let draft = match open(db, &draft_id)? {
+            Ok((draft, _)) => draft,
+            Err(refused) => return Ok(Err(refused)),
+        };
+        let Some(project) = projects::get(db, &draft.project_id)? else {
+            return Ok(Err(gone()));
+        };
+        if project.github.is_some() {
+            return Ok(Ok(None));
+        }
+        if posting().contains(&draft_id) {
+            return Ok(Err(conflict(BEING_POSTED)));
+        }
+        let new = NewIssue {
+            title: draft.title,
+            body: draft.body,
+            labels: draft.labels,
+            assignees: draft.assignees,
+            author: local_issues::CLAUDE,
+        };
+        let Some(link) = local_issues::make(db, out, &project.id, new)? else {
+            return Ok(Err(gone()));
+        };
+        let changed = store::mark_posted(db, &draft_id, link)?;
+        Ok(announce(changed, out).map(Some))
     })
     .await
     .map_err(internal)?

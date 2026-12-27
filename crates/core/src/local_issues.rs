@@ -15,6 +15,7 @@ use feresa_protocol::{
 };
 use rusqlite::Connection;
 
+use crate::events::Outbox;
 use crate::router::{bad_request, conflict, github_unavailable, internal, not_found};
 use crate::store::local_issues::{self as store, LocalIssue};
 use crate::store::{drafts, new_id, now_ms, projects, sessions, threads};
@@ -129,8 +130,25 @@ pub(crate) async fn all(core: &Core, id: &ProjectId) -> Result<Vec<LocalIssue>, 
 
 async fn one(core: &Core, id: &ProjectId, number: u32) -> Result<LocalIssue, RpcError> {
     let id = id.clone();
-    let issue = core.store.call(move |db| store::get(db, &id, number)).await;
-    issue.map_err(internal)?.ok_or_else(|| missing(number))
+    let issue = core.store.call(move |db| kept(db, &id, number)).await;
+    issue.map_err(internal)?
+}
+
+fn kept(
+    db: &Connection,
+    id: &ProjectId,
+    number: u32,
+) -> anyhow::Result<Result<LocalIssue, RpcError>> {
+    let Some(issue) = store::get(db, id, number)? else {
+        return Ok(Err(missing(number)));
+    };
+    Ok(match &issue.posted {
+        Some(there) => Err(not_found(format!(
+            "#{number} is on GitHub now, as #{}: {}",
+            there.number, there.url
+        ))),
+        None => Ok(issue),
+    })
 }
 
 pub(crate) async fn counts(core: &Core, id: &ProjectId) -> Result<GithubCounts, RpcError> {
@@ -268,30 +286,43 @@ pub(crate) async fn summary(
     Ok(summary)
 }
 
-pub(crate) struct NewIssue<'a> {
-    pub title: &'a str,
-    pub body: &'a str,
-    pub labels: &'a [String],
-    pub assignees: &'a [String],
-    pub author: &'a str,
+pub(crate) struct NewIssue {
+    pub title: String,
+    pub body: String,
+    pub labels: Vec<String>,
+    pub assignees: Vec<String>,
+    pub author: &'static str,
 }
 
 pub(crate) async fn create(
     core: &Core,
     project: &ProjectId,
-    new: NewIssue<'_>,
+    new: NewIssue,
 ) -> Result<GithubLink, RpcError> {
-    let title = new.title.trim();
-    if title.is_empty() {
+    if new.title.trim().is_empty() {
         return Err(bad_request("A title cannot be empty."));
     }
+    let id = project.clone();
+    core.commit(move |db, out| make(db, out, &id, new))
+        .await
+        .map_err(internal)?
+        .ok_or_else(|| not_found("That project is not in Feresa."))
+}
+
+/// `None` when there is no such project.
+pub(crate) fn make(
+    db: &Connection,
+    out: &mut Outbox,
+    project: &ProjectId,
+    new: NewIssue,
+) -> anyhow::Result<Option<GithubLink>> {
     let now = now_ms();
     let issue = LocalIssue {
         number: 0,
-        title: title.to_owned(),
-        body: new.body.to_owned(),
-        labels: new.labels.to_vec(),
-        assignees: new.assignees.to_vec(),
+        title: new.title.trim().to_owned(),
+        body: new.body,
+        labels: new.labels,
+        assignees: new.assignees,
         author: new.author.to_owned(),
         open: true,
         created_ms: now,
@@ -299,18 +330,11 @@ pub(crate) async fn create(
         timeline: Vec::new(),
         posted: None,
     };
-    let id = project.clone();
-    core.commit(move |db, out| {
-        let made = store::insert(db, &id, issue)?;
-        if let Some(made) = &made {
-            out.broadcast::<OnLocalIssueChanged>(&changed(&id, made.number));
-        }
-        Ok(made)
-    })
-    .await
-    .map_err(internal)?
-    .map(|made| link_of(&made))
-    .ok_or_else(|| not_found("That project is not in Feresa."))
+    let made = store::insert(db, project, issue)?;
+    if let Some(made) = &made {
+        out.broadcast::<OnLocalIssueChanged>(&changed(project, made.number));
+    }
+    Ok(made.as_ref().map(link_of))
 }
 
 fn changed(project: &ProjectId, number: u32) -> LocalIssueChanged {
@@ -332,12 +356,16 @@ async fn change<T: Send + 'static>(
         if posting().contains(&(id.0.clone(), number)) {
             return Ok(Err(being_posted()));
         }
-        let Some(mut issue) = store::get(db, &id, number)? else {
+        let Some(folder) = store::folder(db, &id)? else {
             return Ok(Err(missing(number)));
+        };
+        let mut issue = match kept(db, &id, number)? {
+            Ok(issue) => issue,
+            Err(refused) => return Ok(Err(refused)),
         };
         let answer = f(&mut issue);
         issue.updated_ms = now_ms();
-        store::save(db, &id, &issue)?;
+        store::save(db, &folder, &issue)?;
         out.broadcast::<OnLocalIssueChanged>(&changed(&id, number));
         Ok(Ok(answer))
     })
@@ -439,7 +467,7 @@ pub(crate) async fn post(
     let id = params.project_id.clone();
     let claim = (id.0.clone(), number);
     let mine = claim.clone();
-    let (project, issue) = core
+    let (project, folder, issue) = core
         .store
         .call(move |db| {
             let Some(project) = projects::get(db, &id)? else {
@@ -448,8 +476,12 @@ pub(crate) async fn post(
             if project.github.is_none() {
                 return Ok(Err(github_unavailable(github::NO_REMOTE)));
             }
-            let Some(issue) = store::get(db, &id, number)? else {
+            let Some(folder) = store::folder(db, &id)? else {
                 return Ok(Err(missing(number)));
+            };
+            let issue = match kept(db, &id, number)? {
+                Ok(issue) => issue,
+                Err(refused) => return Ok(Err(refused)),
             };
             if !issue.open {
                 return Ok(Err(conflict(format!(
@@ -459,7 +491,7 @@ pub(crate) async fn post(
             if !posting().insert(mine) {
                 return Ok(Err(being_posted()));
             }
-            Ok(Ok((project, issue)))
+            Ok(Ok((project, folder, issue)))
         })
         .await
         .map_err(internal)??;
@@ -479,8 +511,9 @@ pub(crate) async fn post(
             posted: Some(there.clone()),
             ..issue
         };
-        store::save(db, &project.id, &posted)?;
-        lead_to_github(db, out, &project, number, &there)?;
+        // By the folder, as the project may have been removed while GitHub answered.
+        store::save(db, &folder, &posted)?;
+        lead_to_github(db, out, &project, &posted, &there)?;
         out.broadcast::<OnLocalIssueChanged>(&changed(&project.id, number));
         Ok(())
     })
@@ -491,12 +524,15 @@ pub(crate) async fn post(
 
 fn lead_to_github(
     db: &Connection,
-    out: &mut crate::events::Outbox,
+    out: &mut Outbox,
     project: &Project,
-    number: u32,
+    posted: &LocalIssue,
     there: &GithubLink,
 ) -> anyhow::Result<()> {
-    let is_it = |link: &GithubLink| is_local(link) && link.number == number;
+    // The title too, as a session moved here can hold another device's issue of that number.
+    let is_it = |link: &GithubLink| {
+        is_local(link) && link.number == posted.number && link.title == posted.title
+    };
     for session in sessions::list(db, Some(&project.id))? {
         let held = session.issue.iter().chain(&session.more_issues);
         if !held.clone().any(is_it) {
@@ -682,30 +718,41 @@ pub(crate) async fn update(
     Ok(LocalIssueText { text: did })
 }
 
-/// What of the session's work is not in the branch it began from, which its issue waits for.
+/// What of the session's work is not in the branch it began from, which its issue waits for. Work
+/// in the project's own folder is on the owner's branch, beside changes that may be the owner's.
 async fn unfinished(session: &Session) -> Option<String> {
     let folder = Path::new(session.folder());
+    let own_folder = Path::new(&session.workdir);
     let base = match (&session.works_in, &session.worktree) {
-        (None, Some(worktree)) => Some(worktree.base.clone()),
-        _ => git::branch(Path::new(&session.workdir)).await,
-    }?;
-    let on = git::branch(folder).await?;
-    if on == base {
-        return None;
-    }
-    let status = git::run(folder, &["status", "--porcelain", "--untracked-files=no"]).await;
-    if status.is_ok_and(|changed| !changed.is_empty()) {
+        (None, Some(worktree)) => worktree.base.clone(),
+        (None, None) => return None,
+        (Some(_), _) => match git::branch(own_folder).await {
+            Some(branch) => branch,
+            None => return Some(format!("{UNSURE} which branch the work goes into.")),
+        },
+    };
+    if git::head(folder).await == git::Head::Unknown {
         return Some(format!(
-            "The work on {on} is not all committed. Close the issue once it is merged into {base}."
+            "{UNSURE} where the work stands. End a rebase first."
         ));
     }
-    match worktrees::is_merged(folder, &on, &base).await {
+    match github::uncommitted(folder).await {
+        Ok(0) => {}
+        Ok(_) => {
+            return Some(format!(
+                "The work in {} is not all committed. Close the issue once it is merged into {base}.",
+                folder.display()
+            ));
+        }
+        Err(err) => return Some(format!("{UNSURE} what is committed: {}", err.message)),
+    }
+    match worktrees::holds_head(folder, &base).await {
         Ok(true) => None,
         Ok(false) => Some(format!(
-            "{on} is not merged into {base} yet. Close the issue once it is."
+            "The work is not merged into {base} yet. Close the issue once it is. If it was merged on a remote, run git fetch first. If it was merged some other way, ask the owner to close it."
         )),
-        Err(err) => Some(format!(
-            "Feresa cannot tell whether {on} is merged into {base}: {err:#}"
-        )),
+        Err(err) => Some(format!("{UNSURE} what is merged: {err:#}")),
     }
 }
+
+const UNSURE: &str = "Feresa cannot tell";

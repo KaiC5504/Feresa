@@ -30,7 +30,8 @@ impl LocalIssue {
     }
 }
 
-fn folder(db: &Connection, project: &ProjectId) -> anyhow::Result<Option<String>> {
+/// What a project's issues are kept by.
+pub fn folder(db: &Connection, project: &ProjectId) -> anyhow::Result<Option<String>> {
     let sql = "SELECT path_key FROM projects WHERE id = ?1";
     Ok(db
         .query_row(sql, [&project.0], |row| row.get(0))
@@ -56,6 +57,7 @@ pub fn list(db: &Connection, project: &ProjectId) -> anyhow::Result<Vec<LocalIss
     Ok(issues)
 }
 
+/// Also one posted to GitHub.
 pub fn get(
     db: &Connection,
     project: &ProjectId,
@@ -69,8 +71,7 @@ pub fn get(
             |row| row.get(0),
         )
         .optional()?;
-    let issue: Option<LocalIssue> = json.as_deref().map(serde_json::from_str).transpose()?;
-    Ok(issue.filter(|issue| issue.posted.is_none()))
+    Ok(json.as_deref().map(serde_json::from_str).transpose()?)
 }
 
 /// Keeps it under the folder's next number. `None` when there is no such project.
@@ -95,11 +96,10 @@ pub fn insert(
 }
 
 /// Puts a changed issue in the place of the one with its number.
-pub fn save(db: &Connection, project: &ProjectId, issue: &LocalIssue) -> anyhow::Result<()> {
+pub fn save(db: &Connection, folder: &str, issue: &LocalIssue) -> anyhow::Result<()> {
     db.execute(
-        "UPDATE local_issues SET json = ?3
-         WHERE number = ?2 AND path_key = (SELECT path_key FROM projects WHERE id = ?1)",
-        params![project.0, issue.number, serde_json::to_string(issue)?],
+        "UPDATE local_issues SET json = ?3 WHERE path_key = ?1 AND number = ?2",
+        params![folder, issue.number, serde_json::to_string(issue)?],
     )?;
     Ok(())
 }
@@ -159,7 +159,7 @@ mod tests {
     }
 
     #[test]
-    fn a_posted_issue_is_gone_and_leaves_its_number() {
+    fn a_posted_issue_leaves_the_list_and_keeps_its_number() {
         let db = testing::db();
         let project = project(&db, "app");
         let mut first = insert(&db, &project, issue("One")).unwrap().unwrap();
@@ -171,8 +171,9 @@ mod tests {
             state: None,
             head: None,
         });
-        save(&db, &project, &first).unwrap();
-        assert_eq!(get(&db, &project, 1).unwrap(), None);
+        let folder = folder(&db, &project).unwrap().unwrap();
+        save(&db, &folder, &first).unwrap();
+        assert_eq!(get(&db, &project, 1).unwrap(), Some(first));
         assert!(list(&db, &project).unwrap().is_empty());
         let next = insert(&db, &project, issue("Two")).unwrap().unwrap();
         assert_eq!(next.number, 2);

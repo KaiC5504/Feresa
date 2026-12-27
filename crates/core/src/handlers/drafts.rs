@@ -3,7 +3,6 @@ use feresa_protocol::{
 };
 
 use super::title;
-use crate::local_issues::{self, NewIssue};
 use crate::router::{Ctx, bad_request};
 use crate::{drafts, github};
 
@@ -40,18 +39,11 @@ pub(super) async fn discard(ctx: Ctx, params: DraftIdParams) -> Result<IssueDraf
 }
 
 pub(super) async fn post(ctx: Ctx, params: DraftIdParams) -> Result<IssueDraft, RpcError> {
+    if let Some(posted) = drafts::post_here(&ctx.core, params.draft_id.clone()).await? {
+        return Ok(posted);
+    }
     let core = ctx.core.clone();
     drafts::post(&ctx.core, params.draft_id, |project, draft| async move {
-        if project.github.is_none() {
-            let new = NewIssue {
-                title: &draft.title,
-                body: &draft.body,
-                labels: &draft.labels,
-                assignees: &draft.assignees,
-                author: local_issues::CLAUDE,
-            };
-            return local_issues::create(&core, &project.id, new).await;
-        }
         github::create_issue(
             &core,
             &project,

@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, within } from "@solidjs/testing-library";
 import type { JSX } from "solid-js";
-import { afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { ConnectionContext } from "../client/connection";
 import { createFakeConnection, type FakeConnection } from "../client/fake";
 import { makeItem, renderChat, settle, stubLayout } from "../chat/testing";
@@ -11,7 +11,7 @@ import type { GithubLink } from "../protocol/GithubLink";
 import type { GithubSummary } from "../protocol/GithubSummary";
 import type { IssueDraft } from "../protocol/IssueDraft";
 import type { Project } from "../protocol/Project";
-import { DraftsContext } from "./context";
+import { DraftsContext, type DraftsEnv } from "./context";
 import { DraftCard } from "./DraftCard";
 import { DraftList } from "./DraftList";
 
@@ -204,6 +204,54 @@ describe("draft issue cards", () => {
     await settle();
     view.getByText("Saved on this PC as #1");
     expect(view.queryByRole("button", { name: "GitHub" })).toBeNull();
+  });
+
+  describe("a posted draft Feresa keeps", () => {
+    const link: GithubLink = { kind: "issue", number: 3, title: "Kept here", url: "" };
+    const kept = draft("d1", { project_id: "notes", thread_id: CHAT_THREAD_ID, state: "posted", posted: link });
+    const laptop = { id: "5f0c", name: "Laptop", kind: "laptop" as const };
+
+    async function showInChat(there: { onlyOn?: DraftsEnv["onlyOn"]; afar?: boolean } = {}) {
+      const openIssue = vi.fn();
+      const view = renderChat({
+        items: [makeItem("x", { type: "issue_draft", draft_id: "d1", title: "Kept here", status: "done" })],
+        issueDrafts: [kept],
+        drafts: {
+          repoOf: () => undefined,
+          keepsIssues: () => true,
+          onlyOn: there.onlyOn,
+          openIssue,
+          sessions: () => [],
+          leftover: () => false,
+          startingIn: () => false,
+          showSession: () => {},
+        },
+        ...(there.afar === true ? { moves: { afar: () => laptop } } : {}),
+      });
+      await settle();
+      const row = within(view.container.querySelector<HTMLElement>('[data-item-id="x"]')!);
+      fireEvent.click(row.getByRole("button", { name: "Show draft" }));
+      return { row, openIssue };
+    }
+
+    it("opens_in_its_own_project", async () => {
+      const { row, openIssue } = await showInChat();
+      row.getByText("Saved on this PC as #3");
+      fireEvent.click(row.getByRole("button", { name: "Open" }));
+      expect(openIssue).toHaveBeenCalledWith(link, "notes");
+    });
+
+    it("names_the_device_its_project_is_only_on", async () => {
+      const { row } = await showInChat({ onlyOn: () => laptop, afar: true });
+      row.getByText("Saved on Laptop as #3");
+      row.getByRole("button", { name: "Open" });
+    });
+
+    it("does_not_open_this_pcs_issue_for_one_on_another_device", async () => {
+      const { row } = await showInChat({ afar: true });
+      row.getByText("Saved on Laptop as #3");
+      expect(row.queryByRole("button", { name: "Open" })).toBeNull();
+    });
   });
 
   it("edit_saves_title_and_body", async () => {

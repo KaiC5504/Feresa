@@ -75,6 +75,13 @@ describe("a project without a GitHub remote", () => {
     await waitFor(() => expect(shownNumbers(list)).toEqual(["#5", "#3"]));
   });
 
+  it("names_the_other_device_when_the_project_is_only_there", async () => {
+    const page = renderPage({ seed, view: { projectId: "notes" }, onlyOn: (id) => (id === "notes" ? { name: "Laptop" } : undefined) });
+    await page.findByText("Only on Laptop");
+    fireEvent.click(page.getByRole("button", { name: "Notes" }));
+    page.getByRole("menuitemradio", { name: /^Notes ?Only on Laptop$/ });
+  });
+
   it("turns_into_the_github_page_when_it_gets_a_remote", async () => {
     const page = renderPage({ seed, view: { projectId: "notes" } });
     await page.findByText("Only on this PC");
@@ -145,6 +152,22 @@ describe("issues left on this PC by a project now on GitHub", () => {
     expect(left.getByRole("button", { name: "Post all" })).toHaveProperty("disabled", false);
   });
 
+  it("an_unsent_comment_holds_the_post_until_it_is_sent_or_cleared", async () => {
+    const page = renderPage({ seed, view: { projectId: "feresa", open: { kind: "issue", number: 1, local: true } } });
+    const box = await page.findByRole("textbox", { name: "Comment" });
+    const post = page.getByRole("button", { name: "Post to GitHub" }) as HTMLButtonElement;
+    expect(post.disabled).toBe(false);
+    fireEvent.input(box, { target: { value: "Not sent yet" } });
+    expect(post.disabled).toBe(true);
+    expect(post.title).toBe("Send or clear your comment first");
+    fireEvent.input(box, { target: { value: "" } });
+    expect(post.disabled).toBe(false);
+    expect(post.title).toBe("");
+    fireEvent.click(post);
+    expect((page.getByRole("textbox", { name: "Comment" }) as HTMLTextAreaElement).readOnly).toBe(true);
+    await page.findByRole("button", { name: "GitHub" });
+  });
+
   it("an_open_one_that_is_posted_gives_way_to_the_one_on_github", async () => {
     const page = renderPage({ seed, view: { projectId: "feresa", open: { kind: "issue", number: 1, local: true } } });
     fireEvent.click(await page.findByRole("button", { name: "Post to GitHub" }));
@@ -163,4 +186,6 @@ it("a_number_on_this_pc_and_the_same_on_github_are_two_issues", () => {
   };
   expect(linkedSession(here, [session], session.project_id)).toBe(session.id);
   expect(linkedSession(there, [session], session.project_id)).toBeUndefined();
+  // Another device numbers its own, so a session that came from there can name another #3.
+  expect(linkedSession({ ...here, title: "This PC's own" }, [session], session.project_id)).toBeUndefined();
 });

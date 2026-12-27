@@ -38,7 +38,7 @@ pub(super) async fn options(core: &Arc<Core>) -> Result<Reply, RpcError> {
         id: project.id.0,
         name: project.name,
         is_git: project.is_git,
-        has_issues: project.is_git,
+        has_issues: true,
     };
     Ok(Reply::StartOptions(StartOptions {
         projects: projects.into_iter().map(project).collect(),

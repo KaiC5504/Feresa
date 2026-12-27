@@ -66,10 +66,10 @@ pub(super) async fn create_issue(
     let project = github::project_of(&ctx.core, &params.project_id).await?;
     if project.github.is_none() {
         let new = NewIssue {
-            title: &params.title,
-            body: &params.body,
-            labels: &params.labels,
-            assignees: &params.assignees,
+            title: params.title,
+            body: params.body,
+            labels: params.labels,
+            assignees: params.assignees,
             author: local_issues::OWNER,
         };
         return local_issues::create(&ctx.core, &project.id, new).await;

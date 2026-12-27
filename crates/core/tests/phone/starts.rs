@@ -262,6 +262,61 @@ async fn a_session_starts_from_an_issue_picked_on_the_phone() {
 }
 
 #[tokio::test]
+async fn a_session_starts_from_an_issue_kept_on_the_pc() {
+    let gh = FakeGh::new();
+    let faked: Arc<FakeGh> = gh.clone();
+    let mut lab = Lab::with(move |config| config.gh = faked).await;
+    let folder = lab.folders.path().join("notes");
+    std::fs::create_dir(&folder).unwrap();
+    let path = folder.to_str().unwrap().into();
+    let added = lab.window.call::<ProjectAdd>(ProjectAddParams { path });
+    lab.project = added.await.unwrap();
+    let new = GithubCreateIssueParams {
+        project_id: lab.project.id.clone(),
+        title: "Crash on save".into(),
+        body: String::new(),
+        labels: Vec::new(),
+        assignees: Vec::new(),
+    };
+    lab.window.call::<GithubCreateIssue>(new).await.unwrap();
+    let (phone, _dir) = library(&mut lab).await;
+    let options = within("what to start with", phone.start_options(None)).await;
+    let mut projects = options.unwrap().projects.into_iter();
+    let project = projects.find(|it| it.id == lab.project.id.0).unwrap();
+    assert!(!project.is_git && project.has_issues, "{project:?}");
+
+    let issues = phone.issues(None, project.id.clone(), String::new());
+    let issue = within("the issues", issues).await.unwrap().remove(0);
+    assert_eq!(
+        issue.message,
+        "Work on issue #1: Crash on save\nIt is kept only in Feresa: read it with read_local_issues."
+    );
+    let picks = SessionPicks {
+        device: None,
+        project_id: project.id,
+        project: project.name,
+        worktree: false,
+        issue: Some(IssueLink {
+            number: issue.number,
+            title: issue.title,
+            url: issue.url,
+        }),
+        model: None,
+        effort: None,
+        mode: None,
+    };
+    let started = phone.start(picks, issue.message, Vec::new());
+    within("starting", started).await.unwrap();
+    until("the session is made", || phone.home().waiting.is_empty()).await;
+    let made = sessions(&mut lab).await;
+    assert_eq!(made.len(), 1);
+    assert_eq!(made[0].issue.as_ref().unwrap().number, 1);
+    assert_eq!(made[0].worktree, None);
+    assert!(gh.calls().is_empty(), "{:?}", gh.calls());
+    lab.stop().await;
+}
+
+#[tokio::test]
 async fn a_phone_is_woken_when_its_pc_starts() {
     let mut apple = FakeApple::start().await;
     let base = apple.base.clone();

@@ -1,6 +1,6 @@
 import { type Accessor, createMemo, createSignal, For, onCleanup, type Setter, Show, untrack } from "solid-js";
 import { RpcFailure, useConnection } from "../client/connection";
-import { isLocal, issuesOf, linkOf } from "../github/links";
+import { issuesOf, linkOf, sameItem } from "../github/links";
 import { summariesFor } from "../panel/summaries";
 import type { GithubSummary } from "../protocol/GithubSummary";
 import type { StepStatus } from "../protocol/StepStatus";
@@ -75,9 +75,14 @@ function Ready(props: {
     if (marked !== undefined && env.sessions().some((s) => s.id === marked)) return marked;
     return env
       .sessions()
-      .find((s) => s.project_id === props.projectId && !s.archived && issuesOf(s).some((issue) => issue.number === number && (summary === undefined || isLocal(issue) === isLocal(summary))))?.id;
+      .find(
+        (s) =>
+          s.project_id === props.projectId &&
+          !s.archived &&
+          issuesOf(s).some((issue) => (summary === undefined ? issue.number === number : sameItem(issue, summary))),
+      )?.id;
   };
-  // Only an issue GitHub answered is open, so a wrong number or a pull request's never starts.
+  // Only an issue whose summary came can start, so a wrong number or a pull request's never starts.
   const free = (number: number) => {
     const summary = summaries.of(number);
     if (summary?.kind !== "issue" || summary.state !== "open") return false;
@@ -220,7 +225,7 @@ function Ready(props: {
 type Problem = { message: string; missing: boolean };
 
 /**
- * Each issue's summary: the one last seen at once, and GitHub's answer each time the card shows,
+ * Each issue's summary: the one last seen at once, and a fresh one each time the card shows,
  * as a kept copy can be minutes old and the card decides what can start.
  */
 function useSummaries(projectId: string, numbers: number[], local: boolean) {

@@ -6,9 +6,14 @@ import type { StartSettings } from "../protocol/StartSettings";
 /** Whether Feresa keeps the issue itself, on this PC: it has no address on GitHub. */
 export const isLocal = (item: { url: string }) => item.url === "";
 
-/** Whether both are the same item of one project, which can have a #3 on GitHub and another #3 on this PC. */
-export const sameItem = (a: Pick<GithubLink, "kind" | "number" | "url">, b: Pick<GithubLink, "kind" | "number" | "url">) =>
-  a.kind === b.kind && a.number === b.number && isLocal(a) === isLocal(b);
+type Named = Pick<GithubLink, "kind" | "number" | "title" | "url">;
+
+/**
+ * Whether both are the same item of one project, which can have a #3 on GitHub and another #3 on each
+ * device. Nothing in a link names the device, so the title tells those apart.
+ */
+export const sameItem = (a: Named, b: Named) =>
+  a.kind === b.kind && a.number === b.number && isLocal(a) === isLocal(b) && (!isLocal(a) || a.title === b.title);
 
 /** A pull request's link carries its state, so a session started from it shows its mark at once. */
 export const linkOf = (summary: GithubSummary): GithubLink => ({

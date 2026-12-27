@@ -189,7 +189,7 @@ async fn ahead(folder: &Path, base: &str) -> Result<Option<u32>, RpcError> {
     Ok(None)
 }
 
-async fn uncommitted(folder: &Path) -> Result<u32, RpcError> {
+pub(crate) async fn uncommitted(folder: &Path) -> Result<u32, RpcError> {
     let args = ["status", "--porcelain", "-z", "--no-renames"];
     let status = git::run(folder, &[&args[..], &["--untracked-files=all"]].concat())
         .await

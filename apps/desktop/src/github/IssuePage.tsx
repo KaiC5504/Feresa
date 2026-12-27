@@ -1,4 +1,4 @@
-import { For, onMount, Show } from "solid-js";
+import { createSignal, For, onMount, Show } from "solid-js";
 import { openLink } from "../chat/links";
 import type { GithubKind } from "../protocol/GithubKind";
 import type { GithubLink } from "../protocol/GithubLink";
@@ -66,6 +66,8 @@ export function IssuePage(props: {
   post?: { run(): void; posting: boolean; problem?: string };
 }) {
   const now = useNow();
+  // Posting ends on the issue on GitHub, without what was typed here.
+  const [unsent, setUnsent] = createSignal(false);
   const projectId = () => props.project.id;
   const load = () => props.store.issue(projectId(), props.number);
   const issue = () => load()?.value;
@@ -101,7 +103,13 @@ export function IssuePage(props: {
               <ItemActions summary={summary()} sessionId={sessionId()} onStart={props.onStart} onGoToSession={props.onGoToSession} />
               <Show when={summary()?.state === "open" && props.post}>
                 {(post) => (
-                  <button type="button" class="gh-pill" disabled={post().posting} onClick={() => post().run()}>
+                  <button
+                    type="button"
+                    class="gh-pill"
+                    disabled={post().posting || unsent()}
+                    title={unsent() ? "Send or clear your comment first" : undefined}
+                    onClick={() => post().run()}
+                  >
                     {post().posting ? "Posting…" : "Post to GitHub"}
                   </button>
                 )}
@@ -164,6 +172,8 @@ export function IssuePage(props: {
                 state={it().summary.state}
                 viewer={(isLocal(it().summary) ? props.store.meta(projectId())?.value?.viewer : props.store.status()?.value?.login) ?? ""}
                 viewerAvatar={props.store.meta(projectId())?.value?.viewer_avatar_url}
+                locked={props.post?.posting}
+                onUnsent={setUnsent}
                 onComment={(body) => props.store.comment(projectId(), "issue", props.number, body)}
                 onSetOpen={(open) => props.store.setOpen(projectId(), "issue", props.number, open)}
               />
