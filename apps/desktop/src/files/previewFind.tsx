@@ -11,9 +11,11 @@ function placesOf(root: HTMLElement, word: string): Range[] {
   const nodes: { node: Text; from: number }[] = [];
   let text = "";
   let block: Element | null = null;
-  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT);
   while (walker.nextNode()) {
-    const node = walker.currentNode as Text;
+    const node = walker.currentNode;
+    if (node.nodeName === "BR") text += "\n";
+    if (!(node instanceof Text)) continue;
     if (node.parentElement?.closest(".code-head")) continue;
     const own = node.parentElement!.closest(BLOCK);
     if (own !== block) text += BETWEEN;
@@ -30,9 +32,9 @@ function placesOf(root: HTMLElement, word: string): Range[] {
     const holds = (place: number) => place <= nodes[at]!.from + nodes[at]!.node.length;
     while (!holds(match.index + 1)) at++;
     const range = document.createRange();
-    range.setStart(nodes[at]!.node, match.index - nodes[at]!.from);
+    range.setStart(nodes[at]!.node, Math.max(0, match.index - nodes[at]!.from));
     while (!holds(end)) at++;
-    range.setEnd(nodes[at]!.node, end - nodes[at]!.from);
+    range.setEnd(nodes[at]!.node, Math.max(0, end - nodes[at]!.from));
     found.push(range);
   }
   return found;
@@ -104,7 +106,7 @@ export function PreviewFind(props: { box: HTMLElement; root: HTMLElement; onRead
     return length === 0 ? "No match" : `${at() + 1} of ${length === MOST_MATCHES ? `${length}+` : length}`;
   });
   return (
-    <div class="file-preview-find">
+    <div class="file-find file-preview-find">
       <FindBar
         ref={(made) => (input = made)}
         value=""

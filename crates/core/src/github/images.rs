@@ -89,8 +89,8 @@ fn on_github(url: &str) -> Result<Uri, RpcError> {
     }
 }
 
-/// A file may come from anybody, and its addresses must not reach what runs on this computer or its
-/// network: nothing there answers with a public certificate, so no request gets as far as being sent.
+/// A file may come from anybody, and its addresses should not reach what runs on this computer or its
+/// network: that seldom has a certificate the public trusts, and without one no request is sent.
 fn on_https(url: &str) -> Result<Uri, RpcError> {
     let uri: Uri = url.parse().map_err(|_| bad_request(NOT_HTTPS))?;
     let allowed = uri.scheme_str() == Some("https")

@@ -15,6 +15,7 @@ const OUTSIDE = /^\s*(#|https?:|mailto:)/i;
 
 const purify = createDOMPurify(window);
 purify.addHook("beforeSanitizeAttributes", (node) => {
+  if (node.tagName === "A" && node.id !== "" && !node.hasAttribute("name")) node.setAttribute("name", node.id);
   const name = { A: "href", IMG: "src" }[node.tagName];
   const address = name && node.getAttribute(name);
   if (!name || !address || (name === "href" && OUTSIDE.test(address))) return;
@@ -24,13 +25,22 @@ purify.addHook("beforeSanitizeAttributes", (node) => {
 purify.addHook("afterSanitizeAttributes", (node) => {
   if (node.tagName === "A" && node.hasAttribute("href") && !node.getAttribute("href")!.startsWith("#")) markLink(node);
 });
+// The app's own classes, roles and marks would let a file draw over it, or make it think a dialog is open.
+const CLASSES = /^(code-(block|head|lang|pre)|md-check(ed)?)$/;
+const MARKS = new Set(["data-lang", "data-shell", "data-page", "data-picture"]);
+purify.addHook("uponSanitizeAttribute", (_, attribute) => {
+  const { attrName, attrValue } = attribute;
+  if (attrName === "class") attribute.attrValue = attrValue.split(/\s+/).filter((name) => CLASSES.test(name)).join(" ");
+  else if (attrName === "role") attribute.keepAttr = attrValue === "img";
+  else if (attrName.startsWith("data-")) attribute.keepAttr = MARKS.has(attrName);
+});
 const options = {
-  FORBID_TAGS: ["style", "form", "input", "button", "textarea", "select", "video", "audio", "picture", "source", "svg", "math"],
-  FORBID_ATTR: ["style", "id", "srcset", "background"],
+  FORBID_TAGS: ["dialog", "map", "area", "style", "form", "input", "button", "textarea", "select", "video", "audio", "picture", "source", "svg", "math"],
+  FORBID_ATTR: ["style", "id", "srcset", "background", "popover", "popovertarget", "tabindex"],
 };
 
-/** Settings between two `---` lines that open a file, as documentation tools and skills have them. */
-const FRONT_MATTER = /^\uFEFF?---[ \t]*\n([^]*?\n)?---[ \t]*(?:\n|$)/;
+/** Settings between two `---` lines that open a file, as documentation tools and skills have them; not a mere line across. */
+const FRONT_MATTER = /^\uFEFF?---[ \t]*\n(?=["'\w][^\n]*:)([^]*?\n)---[ \t]*(?:\n|$)/;
 
 /**
  * A Markdown file as HTML that is safe to show. What it links to and shows from its own folder, and
@@ -63,8 +73,8 @@ export function pathFrom(file: string, link: string): string | undefined {
   return /^#L\d/.test(place) || namedPage(found) !== undefined ? found + place : found;
 }
 
-/** The headings under `root` by the names GitHub gives them for links such as `#getting-started`. */
-export function headingNamed(root: HTMLElement, name: string): Element | undefined {
+/** Where a link such as `#getting-started` leads under `root`: a heading by GitHub's name for it, or an anchor. */
+export function placeNamed(root: HTMLElement, name: string): Element | undefined {
   const times = new Map<string, number>();
   for (const heading of root.querySelectorAll("h1, h2, h3, h4, h5, h6")) {
     const plain = (heading.textContent ?? "").trim().toLowerCase();
@@ -73,5 +83,5 @@ export function headingNamed(root: HTMLElement, name: string): Element | undefin
     times.set(own, before + 1);
     if ((before === 0 ? own : `${own}-${before}`) === name.toLowerCase()) return heading;
   }
-  return undefined;
+  return [...root.querySelectorAll("a[name]")].find((anchor) => anchor.getAttribute("name") === name);
 }

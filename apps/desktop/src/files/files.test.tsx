@@ -8,6 +8,7 @@ import { createFakeConnection } from "../client/fake";
 import { createFakeUpdates } from "../dev/fakeUpdates";
 import { fixtures } from "../dev/fixtures";
 import type { ItemBody } from "../protocol/ItemBody";
+import { somethingOpen } from "../state/idle";
 import { dropDraft, keptDrafts } from "./drafts";
 import { fileAddress, fileAt, namedFile } from "./names";
 
@@ -418,7 +419,8 @@ describe("a Markdown file", () => {
     "---",
     "# The guide",
     "",
-    "Wrapped by",
+    "One  ",
+    "two. Wrapped by",
     "hand, see [the keys](keys.md#L2), [the list](../ui/issues/filter.ts), [out](../../x.md) and [steps](#the-steps-1).",
     "",
     "![A window](window.png) ![Badge](http://example.com/badge) ![Lost](https://example.com/lost.png)",
@@ -495,7 +497,7 @@ describe("a Markdown file", () => {
     await waitFor(() => expect(page.querySelector<HTMLImageElement>('img[alt="A window"]')?.src).toMatch(/^data:image\/png;base64,iVBOR/));
     await waitFor(() => expect(page.querySelector<HTMLImageElement>('img[alt="Badge"]')?.src).toBe("data:image/png;base64,QkFER0U="));
     await waitFor(() => expect(within(page).getByRole("link", { name: "Lost" }).getAttribute("href")).toBe("https://example.com/lost.png"));
-    expect(page.querySelector("br")).toBeNull();
+    expect(page.querySelectorAll("br")).toHaveLength(1);
     expect(page.querySelector("pre")?.textContent).toBe("title: Guide");
     expect(within(page).getAllByRole("img", { name: /one|Done/ }).map((box) => box.getAttribute("aria-label"))).toEqual(["Done", "Not done"]);
     // What stands between the tags of the file's own stays inside them.
@@ -509,6 +511,40 @@ describe("a Markdown file", () => {
     await waitFor(() => expect(app.front()).toBe("filter.ts"));
   });
 
+  it("cannot_pass_for_a_part_of_the_app", async () => {
+    const html = '<div class="viewer code-block" role="dialog" data-drag-region data-copy tabindex="0" popover style="position:fixed">x</div><dialog open>y</dialog>';
+    const app = await show((seed) => (seed.fileTexts!["README.md"] = `${html}\n\n---\n\n**end**\n`));
+    await app.open("README.md");
+    const box = (await drawn(app)).querySelector("div")!;
+    expect(box.getAttributeNames()).toEqual(["class"]);
+    expect(box.className).toBe("code-block");
+    expect(app.queryByRole("dialog")).toBeNull();
+  });
+
+  it("starts_with_a_line_across_or_with_settings", async () => {
+    const { previewHtml } = await import("./previewHtml");
+    expect(previewHtml("---\n\n# Title\n\n---\n")).toMatch(/^<hr>\s*<h1>Title<\/h1>/);
+    expect(previewHtml("---\nname: a\n---\n# Title\n")).toContain("name: a</code>");
+  });
+
+  it("leads_to_an_anchor_written_by_hand", async () => {
+    const { placeNamed, previewHtml } = await import("./previewHtml");
+    const root = document.createElement("div");
+    root.innerHTML = previewHtml('<a id="far"></a>\n\n# Near\n');
+    expect(placeNamed(root, "far")?.tagName).toBe("A");
+    expect(placeNamed(root, "near")?.tagName).toBe("H1");
+    expect(placeNamed(root, "none")).toBeUndefined();
+  });
+
+  it("turns_to_its_text_for_a_note_that_comes_while_it_is_read", async () => {
+    const app = await show();
+    await app.open("README.md");
+    await drawn(app);
+    app.conn.emit("files.asked", ask({ path: "README.md" }));
+    await waitFor(() => expect(app.container.querySelector(".ed-asked")).not.toBeNull());
+    await waitFor(() => expect(preview(app)).toBeNull());
+  });
+
   it("is_searched_as_it_reads", async () => {
     const app = await show(withGuide);
     await app.open("docs/guide.md");
@@ -519,12 +555,16 @@ describe("a Markdown file", () => {
     const found = () => [...(highlights.get("file-found") ?? [])].map(String);
     fireEvent.input(box, { target: { value: "BY hand" } });
     expect(found()).toEqual(["by\nhand"]);
+    fireEvent.input(box, { target: { value: "one two" } });
+    expect(found()).toEqual(["Onetwo"]);
     fireEvent.input(box, { target: { value: "steps" } });
     expect(found()).toHaveLength(3);
     app.getByText("1 of 3");
     fireEvent.keyDown(box, { key: "Enter", shiftKey: true });
     app.getByText("3 of 3");
     expect(page.querySelector("details")!.open).toBe(true);
+    // An update of the window need not wait for it.
+    expect(somethingOpen()).toBe(false);
     fireEvent.input(box, { target: { value: "nowhere" } });
     app.getByText("No match");
     fireEvent.keyDown(box, { key: "Escape" });

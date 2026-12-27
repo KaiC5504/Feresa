@@ -7,7 +7,7 @@ import { type Connection, useConnection } from "../client/connection";
 import { namedFile } from "./names";
 import type { OpenFile } from "./openFiles";
 import { PreviewFind } from "./previewFind";
-import { headingNamed, pathFrom, previewHtml } from "./previewHtml";
+import { pathFrom, placeNamed, previewHtml } from "./previewHtml";
 import "./FilePreview.css";
 
 /** Pictures from the web, asked for once while their file is open. */
@@ -58,6 +58,8 @@ function wordsFor(img: HTMLImageElement): Node {
   link.append(words);
   return link;
 }
+
+const topOf = (element: Element | undefined) => element?.getBoundingClientRect().top ?? 0;
 
 /** A Markdown file as it reads, from the text in its editor. */
 export function FilePreview(props: {
@@ -110,9 +112,16 @@ export function FilePreview(props: {
     ),
   );
   onMount(() => {
-    box.scrollTop = file.readTo;
+    const was = file.readTo;
+    if (was !== undefined) box.scrollTop += topOf(root.children[was.block]) - topOf(box) + was.above;
     if (file.focusNext) box.focus({ preventScroll: true });
     file.focusNext = false;
+  });
+  // The block, not the distance: pictures come later, and the browser keeps what is on top in place as they do.
+  onCleanup(() => {
+    const top = topOf(box);
+    const block = [...root.children].findIndex((one) => one.getBoundingClientRect().bottom > top);
+    file.readTo = block === -1 ? undefined : { block, above: top - topOf(root.children[block]) };
   });
 
   const onClick = (event: MouseEvent) => {
@@ -122,12 +131,12 @@ export function FilePreview(props: {
     if (event.type !== "click") return;
     const name = linkedFile(href.slice(1));
     if (name === "" || name === "top") box.scrollTop = 0;
-    else headingNamed(root, name)?.scrollIntoView({ block: "start" });
+    else placeNamed(root, name)?.scrollIntoView({ block: "start" });
   };
 
   return (
     <div class="file-preview">
-      <div class="file-preview-page" tabindex="-1" ref={box} onScroll={() => (file.readTo = box.scrollTop)}>
+      <div class="file-preview-page" tabindex="-1" ref={box}>
         <div class="md file-preview-text" ref={root} onClick={onClick} onAuxClick={onClick} />
         <Show when={props.text.trim() === ""}>
           <p class="file-tab-plain">This file is empty.</p>
