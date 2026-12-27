@@ -26,9 +26,10 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     FindWindowExW, GA_ROOT, GA_ROOTOWNER, GetAncestor, GetClassNameW, GetCursorPos,
     GetForegroundWindow, GetShellWindow, GetWindowThreadProcessId, HWND_BOTTOM, IsHungAppWindow,
     IsIconic, IsWindow, IsWindowVisible, MSG, MsgWaitForMultipleObjects, OBJID_WINDOW, PM_REMOVE,
-    PeekMessageW, QS_ALLINPUT, SW_SHOWMINNOACTIVE, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE,
-    SWP_NOSIZE, SetForegroundWindow, SetWindowPos, ShowWindowAsync, SwitchToThisWindow,
-    WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WindowFromPoint,
+    PeekMessageW, QS_ALLINPUT, SMTO_ABORTIFHUNG, SMTO_BLOCK, SW_SHOWMINNOACTIVE,
+    SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SendMessageTimeoutW,
+    SetForegroundWindow, SetWindowPos, ShowWindowAsync, SwitchToThisWindow, WINEVENT_OUTOFCONTEXT,
+    WINEVENT_SKIPOWNPROCESS, WM_NULL, WindowFromPoint,
 };
 
 use super::follow::{CONSOLE, Follower};
@@ -48,6 +49,7 @@ const STARTS_FOR: Duration = Duration::from_secs(3);
 const STARTING_LOOK: Duration = Duration::from_millis(10);
 /// Windows switches to another window a moment after it is asked to.
 const SWITCHES_WITHIN: Duration = Duration::from_millis(20);
+const ANSWERS_WITHIN: Duration = Duration::from_millis(50);
 const TIDY_EVERY: Duration = Duration::from_secs(30);
 /// How long Terminal's new window may take to be tied to the program in it.
 const UNCLEAR_FOR: Duration = Duration::from_secs(3);
@@ -667,8 +669,11 @@ fn bring_to_front(window: HWND) -> bool {
 }
 
 /// Windows lets only the program in front give the front away, so this thread joins that one's
-/// input for the moment. That waits for the program, which a starting one makes long.
+/// input for the moment. That waits for both programs, which a starting one makes long.
 fn force_to_front(window: HWND) -> bool {
+    if !answers(window) {
+        return false;
+    }
     // SAFETY: the windows may be gone, which these answer with 0; what is joined is taken apart.
     unsafe {
         let own = GetCurrentThreadId();
@@ -685,6 +690,14 @@ fn force_to_front(window: HWND) -> bool {
         }
         done
     }
+}
+
+/// Whether its program takes messages; to wait for one that does not could take for ever.
+fn answers(window: HWND) -> bool {
+    let how = SMTO_ABORTIFHUNG | SMTO_BLOCK;
+    let within = ANSWERS_WITHIN.as_millis() as u32;
+    // SAFETY: the message has no content, and nobody asks for the answer.
+    unsafe { SendMessageTimeoutW(window, WM_NULL, 0, 0, how, within, ptr::null_mut()) != 0 }
 }
 
 /// Without waiting for its program, which may be busy starting.

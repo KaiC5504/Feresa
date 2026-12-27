@@ -5,8 +5,7 @@ use std::process::{Child, ChildStdin, Command, Stdio};
 use feresa_testing::{pause_blocking, until_blocking};
 use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, GW_HWNDNEXT, GetWindow, PostMessageW, WM_CLOSE, WS_OVERLAPPEDWINDOW,
-    WS_VISIBLE,
+    CreateWindowExW, GW_HWNDNEXT, GetWindow, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
 };
 
 use super::*;
@@ -140,19 +139,26 @@ fn the_program_with_a_window() {
                 if window.is_null() {
                     window = open_window();
                 }
-                until_blocking("the window to take the front", || bring_to_front(window));
+                until_blocking("the window to take the front", || {
+                    take_messages();
+                    bring_to_front(window)
+                });
                 // Past the capture of the test's output, whose own words may stand before it.
                 writeln!(io::stdout(), "\nin front: {}", window.expose_provenance()).unwrap();
             }
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
             Err(_) => return,
         }
-        let mut message = MSG::default();
-        // SAFETY: `message` is live, and the window is this thread's.
-        while unsafe { PeekMessageW(&mut message, ptr::null_mut(), 0, 0, PM_REMOVE) } != 0 {
-            // SAFETY: as above.
-            unsafe { DispatchMessageW(&message) };
-        }
+        take_messages();
+    }
+}
+
+fn take_messages() {
+    let mut message = MSG::default();
+    // SAFETY: `message` is live, and the window is this thread's.
+    while unsafe { PeekMessageW(&mut message, ptr::null_mut(), 0, 0, PM_REMOVE) } != 0 {
+        // SAFETY: as above.
+        unsafe { DispatchMessageW(&message) };
     }
 }
 
@@ -303,25 +309,23 @@ fn a_chats_command_windows_go_to_the_taskbar_with_either_terminal() {
     let mut owners = Program::start();
     let owners_window = owners.take_front();
     // CI's own can be among them.
-    let before = all_shown();
+    let before = RefCell::new(all_shown());
     let opened = || {
-        let new = all_shown().into_iter().filter(|it| !before.contains(it));
-        new.filter(|it| is_command_window(*it))
+        let mut new = all_shown();
+        new.retain(|it| is_command_window(*it) && !before.borrow().contains(it));
+        new.into_iter()
     };
     // SAFETY: any number may be asked about.
     let is_down = |window: &HWND| unsafe { IsIconic(*window) } != 0;
     let end = |family: &Family| {
-        // Terminal keeps the window of a program that failed, as an ended one has.
-        for window in opened() {
-            // SAFETY: the window may be gone, which is an error that changes nothing.
-            unsafe { PostMessageW(window, WM_CLOSE, 0, 0) };
-        }
         for it in family.ids().unwrap().into_iter().filter_map(Process::open) {
             if it.key() != family.agent() {
                 let _ = it.terminate();
             }
         }
-        until_blocking("the command windows to close", || opened().next().is_none());
+        // Terminal keeps the window of an ended program, and it has to: now and then all of Terminal
+        // quits when its windows close quickly, and CI itself runs in one.
+        before.replace(all_shown());
     };
 
     for (terminal, class) in [(WITH_TERMINAL, TERMINAL), (WITH_CLASSIC, CLASSIC_CONSOLE)] {
