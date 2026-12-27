@@ -21,6 +21,7 @@ import "./PageTab.css";
 /** Room around a phone's page. */
 const AROUND = 18;
 const SCREEN_RADIUS = 14;
+const LEAVE_FULL_MS = 3_000;
 const DEVICES: { device?: Device; icon: IconName; label: string; note?: string }[] = [
   { icon: "desktop", label: "Fit" },
   { device: "phone", icon: "phone", label: "Phone", note: "390 × 844" },
@@ -268,11 +269,7 @@ export function PageTab(props: {
           )}
         </Show>
         <Show when={props.pages.isFull()}>
-          <div class="page-full">
-            <button type="button" class="popover" aria-keyshortcuts="F11" onClick={() => props.pages.toggleFull()}>
-              Exit full screen <kbd aria-hidden="true">F11</kbd>
-            </button>
-          </div>
+          <LeaveFull pages={props.pages} />
         </Show>
         <Cards page={props.id} browsing={props.browsing} claude={props.claude} homecoming={props.homecoming} attempt={props.attempt} />
         <Switch>
@@ -298,6 +295,40 @@ export function PageTab(props: {
       </Show>
       </div>
     </section>
+  );
+}
+
+/** The way out of full screen for the pointer: it shows for a moment, and again at the window's top edge. */
+function LeaveFull(props: { pages: Pages }) {
+  const [isShown, setShown] = createSignal(true);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const hideIn = (ms: number) => {
+    clearTimeout(timer);
+    // Over a page in a window of its own the edge would not feel the pointer, so there it stays.
+    timer = setTimeout(() => setShown(!props.pages.isInDocument()), ms);
+  };
+  hideIn(LEAVE_FULL_MS);
+  onCleanup(() => clearTimeout(timer));
+  return (
+    <div
+      class="page-full"
+      onPointerEnter={() => {
+        clearTimeout(timer);
+        setShown(true);
+      }}
+      onPointerLeave={() => hideIn(300)}
+    >
+      <button
+        type="button"
+        class="popover"
+        classList={{ "is-shown": isShown() }}
+        tabindex="-1"
+        aria-keyshortcuts="F11"
+        onClick={() => props.pages.toggleFull()}
+      >
+        Exit full screen <kbd aria-hidden="true">F11</kbd>
+      </button>
+    </div>
   );
 }
 

@@ -665,6 +665,10 @@ describe("page tabs", () => {
     expect(app.getByRole("region", { name: "Developer tools" })).toBeTruthy();
 
     fill();
+    app.pressInPage("a", "KeyB");
+    expect(app.queryByRole("button", { name: "Exit full screen" })).toBeNull();
+
+    fill();
     app.pressInPage("a", "Tab");
     app.press("Tab", { shift: true });
     expect(app.lastCall("place")).toEqual(["place", "a", expect.objectContaining({ width: AREA.width })]);

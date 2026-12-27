@@ -1036,7 +1036,10 @@ export function App(props: {
     if (page !== undefined && asked !== undefined) {
       if (asked === "address") editAddress(pages);
       else if (asked === "find") browsing?.find.open();
-      else if (asked === "full") pages.toggleFull();
+      else if (asked === "full") {
+        browsing?.dismiss();
+        pages.toggleFull();
+      }
       else if (asked === "tools") {
         // Tools that were open lie under the page.
         const areCovered = pages.isFull() && browsing?.tools.of(page).open();
@@ -1050,6 +1053,7 @@ export function App(props: {
     // The tabs are behind a page, so what acts on them waits until it closes.
     if (tabsCovered() && ["Tab", "KeyT", "KeyW", "Backquote"].includes(key.code)) return false;
     const front = state.frontTab();
+    if (key.code === "KeyB") pages.leaveFull();
     if (key.code === "Tab") cycleTab(key.shift ? -1 : 1);
     else if (key.shift && key.code === "KeyB") togglePanel();
     else if (key.shift) return false;

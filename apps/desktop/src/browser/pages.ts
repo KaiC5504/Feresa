@@ -543,6 +543,8 @@ export function createPages(
       if (shell !== undefined && address && !made().has(id)) await open(shell, id, address, false);
       else await ready(id);
     },
+    /** The page in front is drawn in the interface's own document, under what lies over it. */
+    isInDocument: () => shell?.inDocument === true,
     canFill,
     isFull,
     /** Has the page in front fill the window, or go back to its tab. */

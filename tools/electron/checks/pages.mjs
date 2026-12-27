@@ -290,9 +290,12 @@ export default async function check(says) {
       const exit = page.getByRole("button", { name: "Exit full screen" });
       const leave = async () => {
         await page.mouse.move(400, 400);
-        await when("the way out to go by itself", async () => (await exit.boundingBox()).y < -20);
-        await page.mouse.move(await page.evaluate(() => innerWidth / 2), 1);
-        await when("the way out at the top edge", async () => (await exit.boundingBox()).y === 12);
+        for (const comesBack of [true, false]) {
+          await when("the way out to go", async () => (await exit.boundingBox()).y < -20);
+          await page.mouse.move(await page.evaluate(() => innerWidth / 2), 1);
+          await when("the way out at the top edge", async () => (await exit.boundingBox()).y === 12);
+          if (comesBack) await page.mouse.move(400, 400);
+        }
         await exit.click();
       };
       await key(main, home, "F11");
