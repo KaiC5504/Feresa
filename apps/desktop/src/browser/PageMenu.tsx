@@ -3,8 +3,9 @@ import { Icon, type IconName } from "../ui/Icon";
 import type { Browsing } from "./browsing";
 import type { Pages } from "./pages";
 import { Popup } from "./Popup";
-import type { PageAction } from "./shell";
+import type { PageAction, PageSound } from "./shell";
 import { siteOf } from "./site";
+import { Volume } from "./Volume";
 import "./PageMenu.css";
 
 /** The menu at the end of the address row. */
@@ -14,6 +15,7 @@ export function PageMenu(props: {
   browsing: Browsing;
   anchor(): HTMLElement;
   act(action: PageAction): void;
+  onSound(sound: PageSound): void;
 }) {
   const page = () => props.pages.of(props.id);
   const none = () => page() === undefined;
@@ -35,6 +37,7 @@ export function PageMenu(props: {
           <Icon name="plus" />
         </ZoomButton>
       </div>
+      <Volume sound={props.pages.soundOf(props.id)} inMenu disabled={none()} onChange={props.onSound} />
       <hr />
       <Item icon="history" label="History" onClick={() => props.browsing.open("history")} />
       <Item icon="star" label="Bookmarks" onClick={() => props.browsing.open("bookmarks")} />

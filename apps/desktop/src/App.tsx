@@ -8,6 +8,7 @@ import { createHomecoming } from "./browser/home";
 import { createPages, pageKey } from "./browser/pages";
 import { BrowserQuestions } from "./browser/Questions";
 import type { BrowserShell, PageKey } from "./browser/shell";
+import { isSilent } from "./browser/Volume";
 import { movedPath, typedText } from "./chat/attachments";
 import { ChatView } from "./chat/ChatView";
 import { chatDraftKey, joinDrafts, returnDraft } from "./chat/drafts";
@@ -731,6 +732,10 @@ export function App(props: {
     const onHost = tab.kind === "host" || (tab.kind === "terminal" && state.terminal(tab.id)?.host !== undefined);
     return onHost ? "server" : undefined;
   };
+  const soundShown = (page: string) => {
+    const sound = pages.soundOf(page);
+    return pages.of(page)?.audible || isSilent(sound) ? sound : undefined;
+  };
   // Only chat tabs carry a status and an unread mark, and a file's one that a chat waits on.
   const tabItems = () => {
     const place = state.selectedSession()?.place;
@@ -746,7 +751,7 @@ export function App(props: {
         unread: thread !== undefined && state.unreadChat(thread.id),
         claude: thread?.agent === "claude" || (tab.kind === "page" && claudePages?.workIn(tab.id)?.over === false) || (tab.kind === "simulator" && claudeSimulators?.atWork(tab.id)?.work.over === false) || (tab.kind === "screen" && claudeScreens?.atWork(tab.id)?.work.over === false),
         ...(thread === undefined ? {} : { device }),
-        page: tab.kind === "page" ? { icon: pages.of(tab.id)?.icon } : undefined,
+        page: tab.kind === "page" ? { icon: pages.of(tab.id)?.icon, sound: soundShown(tab.id) } : undefined,
         icon: tabIcon(tab),
         cut: tab.kind === "agent",
         ...(tab.kind === "file" ? { title: tab.path, unsaved: openFiles.dirty(sessionId, tab.path) } : {}),
@@ -1109,6 +1114,12 @@ export function App(props: {
                 selected={shownKey()}
                 onSelect={byKey(selectTab)}
                 onClose={byKey(closeTab)}
+                onSound={(key, sound) =>
+                  byKey((tab) => {
+                    if (tab.kind !== "page") return;
+                    void notice.attempt("The sound of the page did not change.", () => pages.setSound(tab.id, sound));
+                  })(key)
+                }
                 onRename={renameChat}
                 onMenu={tabMenu}
                 onAdd={canAdd() ? addTab : undefined}

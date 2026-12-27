@@ -1,0 +1,99 @@
+.volume {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 10px 0 4px;
+}
+
+.volume-speaker {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: var(--r-pill);
+  color: var(--text-2);
+}
+
+.volume-speaker:is(:hover, :focus-visible):enabled {
+  outline: none;
+  background: var(--tone);
+  color: var(--text);
+}
+
+.volume > input {
+  flex: 1;
+  min-width: 0;
+  height: 20px;
+  margin: 0;
+  appearance: none;
+  background: none;
+}
+
+.volume > input::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: var(--r-pill);
+  background: linear-gradient(90deg, var(--text) var(--at), rgb(255 255 255 / 0.16) var(--at));
+}
+
+.volume > input::-webkit-slider-thumb {
+  width: 14px;
+  height: 14px;
+  margin-top: -5px;
+  appearance: none;
+  border-radius: var(--r-pill);
+  background: var(--text);
+}
+
+.volume-silent > input,
+.volume > :disabled {
+  opacity: 0.4;
+}
+
+.volume-at {
+  flex: none;
+  width: 38px;
+  color: var(--text-2);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+/* From a tab, over the row under it. Its place is set by the tab. */
+.volume-card.popover {
+  position: fixed;
+  inset: auto;
+  z-index: 12;
+  width: 236px;
+  min-width: 0;
+  padding: 4px;
+  overflow: visible;
+  border-radius: 14px;
+  background: var(--pop);
+  -webkit-app-region: no-drag;
+}
+
+.tab-speaker {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  margin: 0 7px 0 -10px;
+  border-radius: var(--r-pill);
+}
+
+.tab:not(.tab-selected) .tab-speaker:is(:hover, [aria-expanded="true"]) {
+  background: var(--tone);
+  color: var(--text);
+}
+
+.tab-selected .tab-speaker:is(:hover, [aria-expanded="true"]) {
+  background: rgb(0 0 0 / 0.1);
+}
+
+.tab-selected .tab-speaker:focus-visible {
+  outline-color: var(--tab-on-text);
+}

@@ -13,7 +13,7 @@ import { NewPage } from "./NewPage";
 import { Item, PageMenu } from "./PageMenu";
 import type { Pages } from "./pages";
 import { Popup } from "./Popup";
-import type { Area, PageAction, Rect } from "./shell";
+import type { Area, PageAction, PageSound, Rect } from "./shell";
 import type { Device } from "./tools";
 import { ToolsPanel } from "./tools/ToolsPanel";
 import "./PageTab.css";
@@ -57,6 +57,7 @@ export function PageTab(props: {
   const starred = () => props.browsing.records.bookmarks().some((bookmark) => bookmark.url === url());
 
   const act = (action: PageAction) => props.attempt("That did not reach the page.", () => props.pages.act(props.id, action));
+  const setSound = (sound: PageSound) => void props.attempt("The sound of the page did not change.", () => props.pages.setSound(props.id, sound));
   const star = () =>
     props.attempt(starred() ? "The bookmark is still there." : "The page was not bookmarked.", () =>
       props.browsing.records.setBookmark(url(), page()?.title ?? "", !starred()),
@@ -240,7 +241,7 @@ export function PageTab(props: {
           </button>
           <Switch>
             <Match when={popup() === "menu"}>
-              <PageMenu id={props.id} pages={props.pages} browsing={props.browsing} anchor={() => menuAnchor} act={act} />
+              <PageMenu id={props.id} pages={props.pages} browsing={props.browsing} anchor={() => menuAnchor} act={act} onSound={setSound} />
             </Match>
             <Match when={popup() === "history"}>
               <HistoryList browsing={props.browsing} anchor={() => menuAnchor} />

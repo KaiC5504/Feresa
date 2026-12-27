@@ -604,6 +604,17 @@ export class Pages {
       const page = this.find(id);
       if (page !== undefined) this.act(page, action);
     },
+    /** `muted` is also one whose sound the interface plays, which `silent` is not. */
+    browser_sound: ({ id, muted, silent }: { id: string; muted: boolean; silent: boolean }) => {
+      const page = this.get(id);
+      page.contents.setAudioMuted(muted);
+      if (page.silent === silent) return;
+      page.silent = silent;
+      page.wake();
+      page.tell();
+    },
+    /** For the interface alone, and only for a moment. */
+    browser_sound_source: ({ id }: { id: string }) => this.get(id).contents.getMediaSourceId(this.shell.window!.webContents),
     browser_place: ({ id, area, free }: { id: string | null; area?: Area; free?: Rect }) => this.place(id, area, free),
     browser_live: ({ id, live }: { id: string; live: boolean }) => this.popups.isLive(id, live),
     browser_focus: ({ id }: { id: string | null }) => this.focus(id),

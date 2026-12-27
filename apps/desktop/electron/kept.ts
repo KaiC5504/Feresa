@@ -139,6 +139,7 @@ export interface PagePlain {
   hung: boolean;
   inFront: boolean;
   asleep: boolean;
+  silent: boolean;
   hiddenSince: number;
   leaves: boolean;
   asksToLeave: boolean;

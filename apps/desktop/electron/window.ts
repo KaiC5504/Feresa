@@ -10,8 +10,8 @@ const [WIDTH, HEIGHT] = [1440, 900];
 const SHOW_ANYWAY_AFTER = 3_000;
 /** The window being replaced stays on screen meanwhile, so one taking over can wait longer. */
 const TAKE_OVER_ANYWAY_AFTER = 8_000;
-/** All the interface may do beyond an ordinary page: the terminal pastes with it. */
-const PERMISSIONS = new Set(["clipboard-read", "clipboard-sanitized-write"]);
+/** All the interface may do beyond an ordinary page: the terminal pastes, and a page made quieter plays through it. */
+const PERMISSIONS = new Set(["clipboard-read", "clipboard-sanitized-write", "display-capture"]);
 
 /** Shows a window in place of the older one it replaces. */
 export type TakeOver = (window: BrowserWindow) => Promise<void>;

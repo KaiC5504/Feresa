@@ -30,7 +30,7 @@ const whole = (url: string) => url.split("#")[0];
 /** All of `PagePlain`, by the compiler's word. */
 const PLAIN = Object.keys({
   claude: 0, work: 0, servers: 0, isPopup: 0, asked: 0, leftBlank: 0, scrollDown: 0, fields: 0, fieldsOf: 0, owesSince: 0, filled: 0, comesBack: 0,
-  downloading: 0, gone: 0, hung: 0, inFront: 0, asleep: 0, hiddenSince: 0, leaves: 0, asksToLeave: 0, wentLast: 0, untrusted: 0, press: 0, keyAt: 0,
+  downloading: 0, gone: 0, hung: 0, inFront: 0, asleep: 0, silent: 0, hiddenSince: 0, leaves: 0, asksToLeave: 0, wentLast: 0, untrusted: 0, press: 0, keyAt: 0,
   claudeAt: 0, failed: 0, prints: 0, fullScreen: 0, hasShown: 0, icon: 0, iconOnWay: 0, watched: 0, told: 0, toldAt: 0,
 } satisfies Record<keyof PagePlain, 0>) as (keyof PagePlain)[];
 
@@ -75,6 +75,8 @@ export class OpenPage implements Page, PagePlain {
   hung = false;
   inFront = false;
   asleep = false;
+  /** The owner hears nothing of it, whatever it plays. */
+  silent = false;
   hiddenSince = Date.now();
   /** The owner said yes to leaving it, which holds for the next way out. */
   leaves = false;
@@ -416,9 +418,13 @@ export class OpenPage implements Page, PagePlain {
     if (this.files.takeChanges()) this.contents.reload();
   }
 
+  /** Something the owner would miss. */
+  private get plays() {
+    return !this.silent && (this.watched.playing || this.contents.isCurrentlyAudible());
+  }
+
   sleepIfForgotten() {
-    const { playing } = this.watched;
-    if (this.inFront || this.asleep || this.claude || this.gone || this.downloading || playing || this.contents.isCurrentlyAudible()) return;
+    if (this.inFront || this.asleep || this.claude || this.gone || this.downloading || this.plays) return;
     if (Date.now() - this.hiddenSince < SLEEPS_AFTER) return;
     this.asleep = true;
     this.cdp.tell("Page.setWebLifecycleState", { state: "frozen" });
@@ -436,7 +442,7 @@ export class OpenPage implements Page, PagePlain {
     if (this.gone && !this.hung) return undefined;
     if (this.claude) return "claude";
     if (this.downloading) return "downloading";
-    if (this.watched.playing || this.contents.isCurrentlyAudible()) return "playing";
+    if (this.plays) return "playing";
     if (this.watched.stuck) return "typed";
     return this.isPopup && this.opener?.alive ? "popup" : undefined;
   }
@@ -457,6 +463,7 @@ export class OpenPage implements Page, PagePlain {
       full_screen: this.fullScreen,
       gone: this.gone,
       ...(this.failed ? { failed: true as const } : {}),
+      ...(!this.gone && contents.isCurrentlyAudible() ? { audible: true as const } : {}),
       ...(holds === undefined ? {} : { holds }),
     };
   }

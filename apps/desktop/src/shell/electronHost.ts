@@ -1,6 +1,6 @@
 import type { WebviewTag } from "electron";
 import { createSignal } from "solid-js";
-import type { Area, BrowserShell, Hole, OpenedPage, PagesElsewhere } from "../browser/shell";
+import type { Area, BrowserShell, Hole, OpenedPage, PageSound, PagesElsewhere } from "../browser/shell";
 import { setPagesFocused } from "./focus";
 import { freeOf } from "./freeOf";
 import { carry, takeCarried } from "./carry";
@@ -37,6 +37,22 @@ async function numberOf(view: WebviewTag): Promise<number> {
       await new Promise((resolve) => setTimeout(resolve, 5));
     }
   }
+}
+
+async function copyOf(source: string): Promise<HTMLAudioElement> {
+  // Chromium's own way to name what is captured, which the types do not know.
+  const audio = { mandatory: { chromeMediaSource: "tab", chromeMediaSourceId: source } } as MediaTrackConstraints;
+  const copy = new Audio();
+  copy.srcObject = await navigator.mediaDevices.getUserMedia({ audio, video: false });
+  return copy;
+}
+
+/** A capture goes on without its element, and keeps the page from being heard. */
+function endCopy(box: HTMLElement) {
+  const copy = box.querySelector("audio");
+  if (copy === null) return;
+  for (const track of (copy.srcObject as MediaStream).getTracks()) track.stop();
+  copy.remove();
 }
 
 /**
@@ -96,9 +112,42 @@ function createElectronBrowser(bridge: Bridge): BrowserShell {
   });
 
   function remove(id: string) {
-    pages.get(id)?.box.remove();
+    const box = pages.get(id)?.box;
+    if (box !== undefined) endCopy(box);
+    box?.remove();
     pages.delete(id);
     onScreens.delete(id);
+    sounds.delete(id);
+  }
+
+  /** The sound asked for last, and the work that gets there, one step at a time. */
+  const sounds = new Map<string, { wanted: PageSound; turn: Promise<void> }>();
+
+  /**
+   * Chromium can mute a page but not make it quieter. One that is to be quieter is muted, and a copy of its whole sound
+   * plays from its box instead, where an update of the interface leaves it alone.
+   */
+  async function setSound(id: string) {
+    await made(id);
+    const box = pages.get(id)?.box;
+    const wanted = sounds.get(id)?.wanted;
+    if (box === undefined || wanted === undefined) return;
+    const silent = wanted.muted || wanted.volume === 0;
+    let copy = box.querySelector("audio");
+    if (silent || wanted.volume === 100) {
+      endCopy(box);
+      return bridge.invoke<void>("browser_sound", { id, muted: silent, silent });
+    }
+    if (copy !== null) {
+      copy.volume = wanted.volume / 100;
+      return;
+    }
+    copy = await copyOf(await bridge.invoke<string>("browser_sound_source", { id }));
+    copy.volume = wanted.volume / 100;
+    box.append(copy);
+    if (!box.isConnected) return endCopy(box);
+    await copy.play();
+    await bridge.invoke("browser_sound", { id, muted: true, silent });
   }
 
   function made(id: string, native?: true): Promise<void> {
@@ -176,6 +225,12 @@ function createElectronBrowser(bridge: Bridge): BrowserShell {
         const { x, y, width, height } = area;
         await bridge.invoke("browser_area", { id, area: { x, y, width, height } });
       } else if (onScreens.size > 0) await bridge.invoke("browser_area", { id: null });
+    },
+    sound(id, wanted) {
+      const before = sounds.get(id)?.turn ?? Promise.resolve();
+      const turn = before.catch(() => {}).then(() => setSound(id));
+      sounds.set(id, { wanted, turn });
+      return turn;
     },
     async focus(id) {
       await bridge.invoke("browser_focus", { id: isNative(id ?? undefined) ? id : null });

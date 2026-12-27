@@ -128,6 +128,9 @@ export function createFakeBrowser(files: Record<string, string> = {}): FakeBrows
     async act(...args) {
       calls.push(["act", ...args]);
     },
+    async sound(...args) {
+      calls.push(["sound", ...args]);
+    },
     async find(...args) {
       calls.push(["find", ...args]);
       return { at: 0, of: 0 };
