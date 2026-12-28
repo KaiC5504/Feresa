@@ -63,8 +63,8 @@ async fn source(core: &Core, id: &ThreadId) -> Result<Source, RpcError> {
 
 async fn point(ctx: &Ctx, chat: &ThreadId, item_id: ItemId) -> Result<ForkPoint, RpcError> {
     let threads = &ctx.core.threads;
-    let asked = threads.ask(&ctx.core, chat, move |reply| Command::ForkPoint {
-        item_id: item_id.clone(),
+    let asked = threads.ask(&ctx.core, chat, |reply| Command::ForkPoint {
+        item_id,
         reply,
     });
     asked.await

@@ -19,7 +19,7 @@ use crate::handlers::{sessions as make_session, threads as make_chat};
 use crate::local_issues::HOW_TO_READ;
 use crate::router::{bad_request, internal};
 use crate::store::{is_id, items, now_ms, projects, sessions, threads};
-use crate::threads::Command;
+use crate::threads::{Act, Command};
 use crate::{Core, github, prefs, start_settings};
 
 pub(super) async fn options(core: &Arc<Core>) -> Result<Reply, RpcError> {
@@ -223,18 +223,17 @@ async fn fill(
     }
     if let Some(model) = session.model {
         let effort = session.effort;
-        let set = core.threads.ask(core, &id, move |reply| Command::SetModel {
-            model: model.clone(),
-            effort: effort.clone(),
-            reply,
-        });
+        let act = Act::SetModel { model, effort };
+        let set = core
+            .threads
+            .ask(core, &id, |reply| Command::Act { act, reply });
         let Empty {} = set.await?;
     }
     if let Some(mode) = session.mode {
-        let set = core.threads.ask(core, &id, move |reply| Command::SetMode {
-            mode: mode.clone(),
-            reply,
-        });
+        let act = Act::SetMode(mode);
+        let set = core
+            .threads
+            .ask(core, &id, |reply| Command::Act { act, reply });
         let Empty {} = set.await?;
     }
     put_message(core, id, send_id, text, images).await

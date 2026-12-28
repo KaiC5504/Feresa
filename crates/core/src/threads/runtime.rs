@@ -16,7 +16,7 @@ use feresa_agents::driver::{Output, reattach};
 use feresa_agents::host::{ChildInfo, ChildKey, tape_path};
 use feresa_agents::{
     AgentDriver, ChildLink, Exit, HookAnswer, HookAsk, HookPoint, Input, McpLaunch, Reattach,
-    Reattached, ThreadStart,
+    Reattached, Running, ThreadStart,
 };
 use feresa_helper_protocol::read_tape;
 use feresa_protocol::{
@@ -38,7 +38,7 @@ use super::notices;
 use super::policy::{DEFAULT_TAIL, Idle, MAX_PAGE, MAX_RESUMES};
 use super::steps::Steps;
 use super::store::{self as thread_store, AgentPoint, Loaded, Storage};
-use super::{Answer, Command, Lifted, Reply, Scope, Watched, lock};
+use super::{Act, Answer, Command, Lifted, Reply, Scope, Watched, lock};
 use crate::claude_update::{HOLD_MAX, Hold, newer};
 use crate::events::{Conn, ConnId, event_frame};
 use crate::handlers::{images, sessions as session_handlers};
@@ -48,8 +48,11 @@ use crate::local_issues;
 use crate::made::ENTER_WORKTREE;
 use crate::prefs::{self, Catalog};
 use crate::programs::{Earlier, OnEnd};
-use crate::router::{agent_busy, agent_missing, conflict, internal, not_found, unavailable};
-use crate::store::{new_id, now_ms, sessions, threads};
+use crate::router::{
+    agent_busy, agent_missing, conflict, internal, no_such_chat, not_found, unavailable,
+};
+use crate::store::threads::{self, ThreadChange};
+use crate::store::{new_id, now_ms, sessions};
 use crate::titles;
 use crate::works_in::{self, Step};
 use crate::{Core, guard, made, moves, runs};
@@ -202,9 +205,8 @@ struct ThreadTask {
     /// The session did not run on this device when last looked: no agent runs, and a turn stored
     /// as under way is left to whichever device runs it next.
     asleep: bool,
-    forgotten: bool,
-    shut_down: bool,
-    handed_over: bool,
+    /// Set once the task is to end: what it answers whatever is still queued.
+    over: Option<RpcError>,
     /// The child of the agent this chat ran last, kept after the agent goes so the save that
     /// covers its exit lets the host forget it.
     link: Option<ChildLink>,
@@ -242,28 +244,19 @@ pub(super) async fn run(
     generation: u64,
     mut commands: mpsc::UnboundedReceiver<Command>,
 ) {
-    let loaded = match thread_store::load(&core, &id).await {
-        Ok(Some(loaded)) => loaded,
-        Ok(None) => {
-            let err = not_found("That chat does not exist.");
-            return refuse(&core, &id, generation, commands, err);
-        }
-        Err(err) => {
-            let err = internal(err.context("loading a chat"));
-            return refuse(&core, &id, generation, commands, err);
-        }
+    let loaded = thread_store::load(&core, &id).await;
+    let loaded = loaded.map_err(|err| internal(err.context("loading a chat")));
+    let loaded = match loaded.and_then(|loaded| loaded.ok_or_else(no_such_chat)) {
+        Ok(loaded) => loaded,
+        Err(err) => return refuse(&core, &id, generation, commands, err),
     };
     let stored_agent = loaded.stored.agent.clone();
     let here = loaded.session.place.is_here();
     let mut task = ThreadTask::new(core.clone(), loaded);
     let chat = id.clone();
-    task.told = match core.store.call(move |db| prefs::told(db, &chat)).await {
-        Ok(told) => told,
-        Err(err) => {
-            tracing::error!(thread = %id.0, "reading when the chat was warned failed: {err:#}");
-            Told::default()
-        }
-    };
+    let told = core.store.call(move |db| prefs::told(db, &chat)).await;
+    let told = task.logged("reading when the chat was warned", told);
+    task.told = told.unwrap_or_default();
     if here {
         task.recover(stored_agent).await;
     } else {
@@ -295,21 +288,7 @@ pub(super) async fn run(
         task.tell_monitor();
         // Whatever is still queued is answered, so a caller never has to guess whether its
         // command ran.
-        if task.shut_down {
-            return refuse(
-                &core,
-                &id,
-                generation,
-                commands,
-                unavailable("Feresa is stopping."),
-            );
-        }
-        if task.forgotten {
-            let err = not_found("That chat does not exist.");
-            return refuse(&core, &id, generation, commands, err);
-        }
-        if task.handed_over {
-            let err = unavailable(UPDATING);
+        if let Some(err) = task.over.take() {
             return refuse(&core, &id, generation, commands, err);
         }
         if task.on_old_program() {
@@ -396,9 +375,7 @@ impl ThreadTask {
             context: None,
             context_waiting: Vec::new(),
             asleep: false,
-            forgotten: false,
-            shut_down: false,
-            handed_over: false,
+            over: None,
             link: None,
             position: Position::default(),
             unmarked: false,
@@ -626,17 +603,11 @@ impl ThreadTask {
             self.work = Work::None;
         }
         self.taken_over(given).await;
-        self.link = running.link.clone();
+        let agent = self.listed(running, version);
+        self.link = agent.link.clone();
         self.position = saved;
-        let listed = self.core.threads.started(&self.id, running.link.as_ref());
         self.core.no_longer_left(&info.key);
-        self.agent = Some(Agent {
-            input: running.input,
-            output: running.output,
-            link: running.link,
-            listed,
-            version,
-        });
+        self.agent = Some(agent);
         self.restore_background().await;
         if listed_commands && self.carrying_on() {
             self.nothing_to_carry_on().await;
@@ -709,6 +680,10 @@ impl ThreadTask {
         }
     }
 
+    fn item(&self, id: &ItemId) -> Option<&Item> {
+        self.state.items.iter().rfind(|item| item.id == *id)
+    }
+
     fn unloadable(&self) -> bool {
         self.subscribers.is_empty()
             && self.watchers.is_empty()
@@ -762,7 +737,7 @@ impl ThreadTask {
             }
             // Not as the chat loads: the command it loads for may be the stop.
             if (works || reads) && !self.asleep && self.agent.is_none() {
-                if matches!(command, Command::Stop { .. }) {
+                if matches!(command, Command::Act { act: Act::Stop, .. }) {
                     self.take_back_held().await;
                 } else {
                     self.send_held_back().await;
@@ -816,8 +791,7 @@ impl ThreadTask {
                 attachments,
                 reply,
             } => {
-                let known = |id: &ItemId| self.state.items.iter().any(|item| item.id == *id);
-                if let Some(item_id) = id.clone().filter(known) {
+                if let Some(item_id) = id.clone().filter(|id| self.item(id).is_some()) {
                     let _ = reply.send(Ok(ThreadSendResult { item_id }));
                     return;
                 }
@@ -832,98 +806,14 @@ impl ThreadTask {
                 let _ = reply.send(sent);
             }
             Command::ReadSoFar => self.read_so_far().await,
-            Command::Prewarm { reply } => {
-                let _ = reply.send(self.prewarm().await);
-            }
-            Command::Retry { reply } => {
-                let _ = reply.send(self.retry().await);
+            Command::Act { act, reply } => {
+                let _ = reply.send(self.act(act).await);
             }
             Command::RewindCheck { item_id, reply } => {
                 let _ = reply.send(self.rewind_check(&item_id).await);
             }
-            Command::Rewind {
-                item_id,
-                files,
-                losing,
-                reply,
-            } => {
-                let _ = reply.send(self.rewind(&item_id, files, &losing).await);
-            }
-            Command::RewindUndo { reply } => {
-                let _ = reply.send(self.rewind_undo().await);
-            }
             Command::ForkPoint { item_id, reply } => {
                 let _ = reply.send(self.fork_point(&item_id).await);
-            }
-            Command::Stop { reply } => {
-                self.core.work_throughs.owner_stopped(&self.id);
-                let result = match &self.agent {
-                    Some(agent) => {
-                        let ended = agent.input.is_closed();
-                        let passed = self.pass(Input::Stop);
-                        if passed.is_ok() || ended {
-                            self.stop_work().await;
-                            Ok(Empty {})
-                        } else {
-                            passed
-                        }
-                    }
-                    None => Ok(Empty {}),
-                };
-                let _ = reply.send(result);
-            }
-            Command::Queue {
-                item_id,
-                change,
-                reply,
-            } => {
-                let _ = reply.send(self.change_queue(item_id, change).await);
-            }
-            Command::StopTask { task_id, reply } => {
-                let _ = reply.send(self.stop_task(task_id));
-            }
-            Command::SetModel {
-                model,
-                effort,
-                reply,
-            } => {
-                let (picked, picked_effort) = (model.clone(), effort.clone());
-                let result = if self.agent.is_some() {
-                    self.pass(Input::SetModel { model, effort })
-                } else {
-                    // Kept for the next start.
-                    let mut meta = self.state.meta.clone();
-                    meta.model = Some(model);
-                    if effort.is_some() {
-                        meta.effort = effort;
-                    }
-                    self.emit(ThreadEvent::Meta { meta }).await;
-                    Ok(Empty {})
-                };
-                if result.is_ok() {
-                    self.remember_pick(move |db| prefs::pick_model(db, picked, picked_effort))
-                        .await;
-                }
-                let _ = reply.send(result);
-            }
-            Command::SetMode { mode, reply } => {
-                let picked = mode.clone();
-                let result = if self.agent.is_some() {
-                    self.pass(Input::SetMode { mode })
-                } else {
-                    let mut meta = self.state.meta.clone();
-                    meta.mode = Some(mode);
-                    self.emit(ThreadEvent::Meta { meta }).await;
-                    Ok(Empty {})
-                };
-                if result.is_ok() {
-                    self.remember_pick(move |db| prefs::pick_mode(db, picked))
-                        .await;
-                }
-                let _ = reply.send(result);
-            }
-            Command::RemoteControl { enabled, reply } => {
-                let _ = reply.send(self.remote_control(enabled).await);
             }
             Command::Context { reply } => {
                 if self.agent.is_none() || self.pass(Input::ContextUsage).is_err() {
@@ -932,13 +822,6 @@ impl ThreadTask {
                     let due = Instant::now() + self.core.config.policy.context_timeout;
                     self.context_waiting.push((due, reply));
                 }
-            }
-            Command::Answer {
-                item_id,
-                answer,
-                reply,
-            } => {
-                let _ = reply.send(self.answer(item_id, answer));
             }
             Command::DropAgent { since } => {
                 self.settle().await;
@@ -954,7 +837,7 @@ impl ThreadTask {
                     Scope::Project(id) => id == self.project_id,
                 };
                 if mine {
-                    self.forgotten = true;
+                    self.over = Some(no_such_chat());
                     self.taking.shutdown().await;
                     self.kill_agent().await;
                 }
@@ -962,12 +845,12 @@ impl ThreadTask {
             }
             Command::Shutdown { done } => {
                 self.close_down().await;
-                self.shut_down = true;
+                self.over = Some(unavailable("Feresa is stopping."));
                 let _ = done.send(());
             }
             Command::Handover { done } => {
                 self.hand_over().await;
-                self.handed_over = true;
+                self.over = Some(unavailable(UPDATING));
                 let _ = done.send(());
             }
             Command::Doing { reply } => {
@@ -991,12 +874,67 @@ impl ThreadTask {
         }
     }
 
+    async fn act(&mut self, act: Act) -> Result<Empty, RpcError> {
+        match act {
+            Act::Prewarm => self.prewarm().await,
+            Act::Retry => self.retry().await,
+            Act::Rewind {
+                item_id,
+                files,
+                losing,
+            } => self.rewind(&item_id, files, &losing).await,
+            Act::RewindUndo => self.rewind_undo().await,
+            Act::Stop => {
+                self.core.work_throughs.owner_stopped(&self.id);
+                if let Some(agent) = &self.agent {
+                    let ended = agent.input.is_closed();
+                    let passed = self.pass(Input::Stop);
+                    if passed.is_err() && !ended {
+                        return passed;
+                    }
+                    self.stop_work().await;
+                }
+                Ok(Empty {})
+            }
+            Act::Queue(item_id, change) => self.change_queue(item_id, change).await,
+            Act::StopTask(task_id) => self.stop_task(task_id),
+            Act::SetModel { model, effort } => {
+                let (picked, picked_effort) = (model.clone(), effort.clone());
+                if self.agent.is_some() {
+                    self.pass(Input::SetModel { model, effort })?;
+                } else {
+                    // Kept for the next start.
+                    self.set_meta(|meta| {
+                        meta.model = Some(model);
+                        if effort.is_some() {
+                            meta.effort = effort;
+                        }
+                    })
+                    .await;
+                }
+                self.remember_pick(move |db| prefs::pick_model(db, picked, picked_effort))
+                    .await;
+                Ok(Empty {})
+            }
+            Act::SetMode(mode) => {
+                let picked = mode.clone();
+                if self.agent.is_some() {
+                    self.pass(Input::SetMode { mode })?;
+                } else {
+                    self.set_meta(|meta| meta.mode = Some(mode)).await;
+                }
+                self.remember_pick(move |db| prefs::pick_mode(db, picked))
+                    .await;
+                Ok(Empty {})
+            }
+            Act::RemoteControl(enabled) => self.remote_control(enabled).await,
+            Act::Answer(item_id, answer) => self.answer(item_id, answer),
+        }
+    }
+
     async fn output(&mut self, output: Option<Output>) {
-        let marked = self
-            .agent
-            .as_ref()
-            .is_some_and(|agent| agent.link.is_some());
-        if marked && !matches!(output, None | Some(Output::Mark(_) | Output::Exited(_))) {
+        if self.has_records() && !matches!(output, None | Some(Output::Mark(_) | Output::Exited(_)))
+        {
             self.unmarked = true;
         }
         match output {
@@ -1122,13 +1060,35 @@ impl ThreadTask {
             "told that the PC is overloaded"
         );
         let (chat, told) = (self.id.clone(), self.told.clone());
-        let saved = self
-            .core
-            .store
-            .call(move |db| prefs::remember_told(db, &chat, &told));
-        if let Err(err) = saved.await {
-            tracing::error!(thread = %self.id.0, "saving when the chat was warned failed: {err:#}");
+        let store = &self.core.store;
+        let saved = store.call(move |db| prefs::remember_told(db, &chat, &told));
+        self.logged("saving when the chat was warned", saved.await);
+    }
+
+    /// What came of a write, or `None` once it is logged that it failed.
+    fn logged<T>(&self, what: &str, done: anyhow::Result<T>) -> Option<T> {
+        if let Err(err) = &done {
+            tracing::error!(thread = %self.id.0, "{what} failed: {err:#}");
         }
+        done.ok()
+    }
+
+    /// Changes the chat as it is stored, and tells every window.
+    async fn change(
+        &self,
+        what: &str,
+        write: impl FnOnce(&mut Connection, &ThreadId) -> anyhow::Result<Option<ThreadChange>>
+        + Send
+        + 'static,
+    ) {
+        let id = self.id.clone();
+        let changed = self.core.commit(move |db, out| {
+            if let Some(change) = write(db, &id)? {
+                change.announce(out);
+            }
+            Ok(())
+        });
+        self.logged(what, changed.await);
     }
 
     /// The session works again, so what was found before may not be so any more.
@@ -1140,9 +1100,10 @@ impl ThreadTask {
             }
             Ok(())
         });
-        if let Err(err) = changed.await {
-            tracing::error!(thread = %self.id.0, "taking back that the session is safe to remove failed: {err:#}");
-        }
+        self.logged(
+            "taking back that the session is safe to remove",
+            changed.await,
+        );
     }
 
     /// Only for a turn that runs in a session that runs here, so that a warning never makes a
@@ -1185,7 +1146,7 @@ impl ThreadTask {
         let mut ended = None;
         let started = matches!(event, ThreadEvent::TurnStarted { .. });
         let prompt = match &event {
-            ThreadEvent::Upsert { item } if !self.state.items.iter().any(|i| i.id == item.id) => {
+            ThreadEvent::Upsert { item } if self.item(&item.id).is_none() => {
                 prompt_alert(&item.body).map(|(kind, text)| (kind, item.id.clone(), text))
             }
             _ => None,
@@ -1281,15 +1242,23 @@ impl ThreadTask {
     }
 
     fn tape_full(&self) -> bool {
-        self.agent
-            .as_ref()
-            .is_some_and(|agent| agent.link.is_some())
-            && self.position.out_bytes > self.core.config.policy.max_tape_bytes
+        self.has_records() && self.position.out_bytes > self.core.config.policy.max_tape_bytes
+    }
+
+    /// Whether the host keeps what the agent says, which then marks its outputs.
+    fn has_records(&self) -> bool {
+        let agent = self.agent.as_ref();
+        agent.is_some_and(|agent| agent.link.is_some())
     }
 
     /// The agent has nothing left to do, and ending it loses nothing.
     fn quiet(&self) -> bool {
-        self.unread.is_empty() && self.clogged.is_none() && !self.waits_for_edit() && self.resting()
+        !self.holds_messages() && self.resting()
+    }
+
+    /// A message is on its way to the agent, or waits for more than the end of its turn.
+    fn holds_messages(&self) -> bool {
+        !self.unread.is_empty() || self.clogged.is_some() || self.waits_for_edit()
     }
 
     /// The turn has ended, nothing waits for the owner and nothing runs in the background.
@@ -1473,7 +1442,7 @@ impl ThreadTask {
         if !turn && waiting.is_empty() {
             return self.set_status(ThreadStatus::Idle).await;
         }
-        let kind = self.kind;
+        let name = self.name();
         let exit = match cut {
             Cut::Died(exit) => exit,
             _ => None,
@@ -1481,40 +1450,40 @@ impl ThreadTask {
         let has_session = self.agent_session_id.is_some();
         let resumable = turn && has_session;
         if notices::is_signed_out(exit) {
-            return self.fail(notices::signed_out(kind), resumable).await;
+            return self.fail(notices::signed_out(name), resumable).await;
         }
         if !has_session {
             let message = match cut {
-                Cut::Died(exit) => notices::died_before_session(kind, exit),
-                Cut::PassedOver => notices::not_taken(kind),
+                Cut::Died(exit) => notices::died_before_session(name, exit),
+                Cut::PassedOver => notices::not_taken(name),
                 Cut::CoreClosed | Cut::Updated | Cut::Locked | Cut::Arrived => {
-                    notices::closed_before_session(kind)
+                    notices::closed_before_session(name)
                 }
             };
             return self.fail(message, false).await;
         }
         if self.resumes >= MAX_RESUMES {
             let message = if turn {
-                notices::gave_up(kind, self.resumes + 1, exit)
+                notices::gave_up(name, self.resumes + 1, exit)
             } else {
-                notices::gave_up_unstarted(kind, self.resumes + 1, exit)
+                notices::gave_up_unstarted(name, self.resumes + 1, exit)
             };
             return self.fail(message, resumable).await;
         }
         let Ok(driver) = self.driver().await else {
-            return self.fail(notices::missing(kind), resumable).await;
+            return self.fail(notices::missing(self.kind), resumable).await;
         };
         self.turn_closed().await;
         let message = match cut {
-            Cut::Died(exit) if turn => notices::resuming(kind, exit),
-            Cut::Died(exit) => notices::died_unstarted(kind, exit),
-            Cut::PassedOver if turn => notices::resuming(kind, None),
-            Cut::PassedOver => notices::passed_over(kind),
-            _ if !turn => notices::closed_unstarted(kind),
-            Cut::CoreClosed => notices::resuming_after_restart(kind),
+            Cut::Died(exit) if turn => notices::resuming(name, exit),
+            Cut::Died(exit) => notices::died_unstarted(name, exit),
+            Cut::PassedOver if turn => notices::resuming(name, None),
+            Cut::PassedOver => notices::passed_over(name),
+            _ if !turn => notices::closed_unstarted(name),
+            Cut::CoreClosed => notices::resuming_after_restart(name),
             Cut::Updated => notices::updated_mid_answer(),
-            Cut::Locked => notices::resuming_after_lock(kind),
-            Cut::Arrived => notices::resuming_after_move(kind),
+            Cut::Locked => notices::resuming_after_lock(name),
+            Cut::Arrived => notices::resuming_after_move(name),
         };
         self.notice(NoticeKind::Resumed, message).await;
         self.resumes += 1;
@@ -1524,6 +1493,11 @@ impl ThreadTask {
         } else {
             self.send_again(&driver, waiting).await;
         }
+    }
+
+    /// The agent's, for the owner to read.
+    fn name(&self) -> &'static str {
+        notices::agent_name(self.kind)
     }
 
     /// Ends a turn its agent left open: clients never see one start before the last has ended.
@@ -1548,7 +1522,7 @@ impl ThreadTask {
         self.turn_closed().await;
         self.unqueue(None).await;
         self.resumes = 0;
-        self.notice(NoticeKind::Info, notices::conversation_gone(self.kind))
+        self.notice(NoticeKind::Info, notices::conversation_gone(self.name()))
             .await;
         self.set_status(ThreadStatus::Idle).await;
         if was_busy {
@@ -1559,10 +1533,7 @@ impl ThreadTask {
     /// Gives up on the turn: the thread says why and what to do, and the next send starts over.
     /// A `resumable` turn was cut off where Retry can carry it on.
     async fn fail(&mut self, message: String, resumable: bool) {
-        self.let_go();
-        self.answer_context_waiting();
-        self.set_idle(false);
-        self.remote_control_ended().await;
+        self.drop_agent().await;
         self.background_ended().await;
         self.turn_closed().await;
         self.take_back().await;
@@ -1575,14 +1546,9 @@ impl ThreadTask {
         // Stored before the status, so a thread stored as failed always has its own answer.
         self.resumable = resumable;
         let id = self.id.clone();
-        let saved = self
-            .core
-            .store
-            .call(move |db| threads::set_resumable(db, &id, resumable))
-            .await;
-        if let Err(err) = saved {
-            tracing::error!(thread = %self.id.0, "saving whether the chat can carry on failed: {err:#}");
-        }
+        let store = &self.core.store;
+        let saved = store.call(move |db| threads::set_resumable(db, &id, resumable));
+        self.logged("saving whether the chat can carry on", saved.await);
         self.set_status(ThreadStatus::Failed).await;
         self.alert(AlertKind::Failed, None, message).await;
     }
@@ -1682,14 +1648,17 @@ impl ThreadTask {
             NotStarted::Failed(unavailable(notices::cannot_start(self.kind, &cwd, &err)))
         })?;
         self.steps = steps;
-        let listed = self.core.threads.started(&self.id, running.link.as_ref());
-        Ok(Agent {
+        Ok(self.listed(running, None))
+    }
+
+    fn listed(&self, running: Running, version: Option<String>) -> Agent {
+        Agent {
+            listed: self.core.threads.started(&self.id, running.link.as_ref()),
             input: running.input,
             output: running.output,
             link: running.link,
-            listed,
-            version: None,
-        })
+            version,
+        }
     }
 
     /// Ends any agent this chat had before and has not seen exit, so two never work in it at
@@ -1799,9 +1768,7 @@ impl ThreadTask {
         let Some(to) = newest_of_family(&from, &self.state.meta.models) else {
             return;
         };
-        let mut meta = self.state.meta.clone();
-        meta.model = Some(to.into());
-        self.emit(ThreadEvent::Meta { meta }).await;
+        self.set_meta(|meta| meta.model = Some(to.into())).await;
         self.remember_pick(move |db| prefs::follow_model(db, &from, to.into()))
             .await;
     }
@@ -1844,18 +1811,14 @@ impl ThreadTask {
         let conn_id = conn.id();
         self.subscribers.insert(conn_id, conn);
         let id = self.id.clone();
-        let thread = self
-            .core
-            .commit(move |db, out| {
-                if let Some(change) = threads::set_unread(db, &id, false)? {
-                    return Ok(Some(change.announce(out)));
-                }
-                threads::get(db, &id)
-            })
-            .await
-            .map_err(internal)
-            .and_then(|thread| thread.ok_or_else(|| not_found("That chat does not exist.")));
-        let thread = match thread {
+        let thread = self.core.change(move |db, out| {
+            if let Some(change) = threads::set_unread(db, &id, false)? {
+                return Ok(Some(change.announce(out)));
+            }
+            threads::get(db, &id)
+        });
+        let thread = thread.await;
+        let thread = match thread.and_then(|thread| thread.ok_or_else(no_such_chat)) {
             Ok(thread) => thread,
             Err(err) => {
                 self.subscribers.remove(&conn_id);
@@ -1910,10 +1873,7 @@ impl ThreadTask {
         let driver = self.driver().await?;
         self.keep_rewound().await;
         let refs = images::store(&self.core.config.data_dir, &self.id, &images).await?;
-        let behind = self.busy()
-            || self.clogged.is_some()
-            || !self.unread.is_empty()
-            || self.waits_for_edit();
+        let behind = self.busy() || self.holds_messages();
         if !behind && self.state.status == ThreadStatus::Idle {
             self.leave_out().await;
         }
@@ -1943,11 +1903,7 @@ impl ThreadTask {
         if !behind {
             // It went in ahead of the messages it leaves behind, which were written before it.
             for left in self.ungiven() {
-                self.emit(ThreadEvent::Moved {
-                    item_id: left,
-                    before: Some(item_id.clone()),
-                })
-                .await;
+                self.put_before(&left, Some(item_id.clone())).await;
             }
         }
         self.name_after(typed).await;
@@ -2046,9 +2002,7 @@ impl ThreadTask {
     /// Remote Control lives in the agent's process, so it ends with it.
     async fn remote_control_ended(&mut self) {
         if self.remote_control_on() {
-            let mut meta = self.state.meta.clone();
-            meta.remote_control = None;
-            self.emit(ThreadEvent::Meta { meta }).await;
+            self.set_meta(|meta| meta.remote_control = None).await;
         }
     }
 
@@ -2081,7 +2035,7 @@ impl ThreadTask {
         let driver = self.driver().await?;
         self.resumes = 0;
         if std::mem::take(&mut self.resumable) && self.agent_session_id.is_some() {
-            self.notice(NoticeKind::Resumed, notices::retrying(self.kind))
+            self.notice(NoticeKind::Resumed, notices::retrying(self.name()))
                 .await;
             self.work = Work::CarryOn(self.unanswered());
             self.launch(&driver, true).await;
@@ -2111,25 +2065,15 @@ impl ThreadTask {
 
     fn answer(&self, item_id: ItemId, answer: Answer) -> Result<Empty, RpcError> {
         let item = self
-            .state
-            .items
-            .iter()
-            .rev()
-            .find(|item| item.id == item_id)
+            .item(&item_id)
             .ok_or_else(|| not_found("There is no such item in this chat."))?;
-        let waiting = match (&item.body, &answer) {
-            (ItemBody::Approval(approval), Answer::Approval(_)) => {
-                approval.state == Decision::Pending
-            }
-            (ItemBody::Question(question), Answer::Question(_)) => {
-                question.state == Decision::Pending
-            }
-            (ItemBody::PlanProposal { state, .. }, Answer::Plan { .. }) => {
-                *state == Decision::Pending
-            }
-            _ => false,
-        };
-        if !waiting || self.agent.is_none() {
+        let fits = matches!(
+            (&item.body, &answer),
+            (ItemBody::Approval(_), Answer::Approval(_))
+                | (ItemBody::Question(_), Answer::Question(_))
+                | (ItemBody::PlanProposal { .. }, Answer::Plan { .. })
+        );
+        if !fits || !is_waiting(&item.body) || self.agent.is_none() {
             return Err(conflict("That is not waiting for an answer any more."));
         }
         let input = match answer {
@@ -2173,12 +2117,11 @@ impl ThreadTask {
         else {
             return;
         };
-        let before = self.state.items.iter().rfind(|it| it.id == item.id);
         if let Some(ItemBody::IssueBatch {
             kept: named,
             status: StepStatus::Done,
             ..
-        }) = before.map(|it| &it.body)
+        }) = self.item(&item.id).map(|it| &it.body)
         {
             kept.clone_from(named);
             return;
@@ -2221,20 +2164,11 @@ impl ThreadTask {
     /// While agents it started in the background work, the chat counts as working, and its
     /// agent is not idle: letting it go would end them. The idle clock starts when the last ends.
     async fn background_changed(&mut self) {
-        let id = self.id.clone();
         let agents = self.state.meta.background_agents;
-        let saved = self
-            .core
-            .commit(move |db, out| {
-                if let Some(change) = threads::set_background(db, &id, agents)? {
-                    change.announce(out);
-                }
-                Ok(())
-            })
-            .await;
-        if let Err(err) = saved {
-            tracing::error!(thread = %self.id.0, "saving the chat's background agents failed: {err:#}");
-        }
+        self.change("saving the chat's background agents", move |db, id| {
+            threads::set_background(db, id, agents)
+        })
+        .await;
         self.set_idle(agents == 0);
         moves::turn_ended(&self.core, &self.session_id);
     }
@@ -2245,19 +2179,10 @@ impl ThreadTask {
         if agents == 0 {
             return;
         }
-        let id = self.id.clone();
-        let saved = self
-            .core
-            .commit(move |db, out| {
-                if let Some(change) = threads::restore_background(db, &id, agents)? {
-                    change.announce(out);
-                }
-                Ok(())
-            })
-            .await;
-        if let Err(err) = saved {
-            tracing::error!(thread = %self.id.0, "restoring the chat's background agents failed: {err:#}");
-        }
+        self.change("restoring the chat's background agents", move |db, id| {
+            threads::restore_background(db, id, agents)
+        })
+        .await;
     }
 
     /// Background agents and commands live in the agent's process, so they end with it.
@@ -2281,6 +2206,12 @@ impl ThreadTask {
         }
     }
 
+    async fn set_meta(&mut self, set: impl FnOnce(&mut ThreadMeta)) {
+        let mut meta = self.state.meta.clone();
+        set(&mut meta);
+        self.emit(ThreadEvent::Meta { meta }).await;
+    }
+
     async fn set_status(&mut self, status: ThreadStatus) {
         if self.state.status != status {
             self.emit(ThreadEvent::Status { status }).await;
@@ -2288,20 +2219,11 @@ impl ThreadTask {
     }
 
     async fn status_changed(&mut self) {
-        let id = self.id.clone();
         let status = self.state.status;
-        let saved = self
-            .core
-            .commit(move |db, out| {
-                if let Some(change) = threads::set_status(db, &id, status)? {
-                    change.announce(out);
-                }
-                Ok(())
-            })
-            .await;
-        if let Err(err) = saved {
-            tracing::error!(thread = %self.id.0, "saving the chat's status failed: {err:#}");
-        }
+        self.change("saving the chat's status", move |db, id| {
+            threads::set_status(db, id, status)
+        })
+        .await;
     }
 
     /// Tells every client about something the owner may want to hear about, and marks the chat
@@ -2315,19 +2237,14 @@ impl ThreadTask {
             item_id,
             text,
         };
-        let saved = self
-            .core
-            .commit(move |db, out| {
-                if let Some(change) = threads::set_unread(db, &id, true)? {
-                    change.announce(out);
-                }
-                out.broadcast::<OnThreadAlert>(&alert);
-                Ok(())
-            })
-            .await;
-        if let Err(err) = saved {
-            tracing::error!(thread = %self.id.0, "alerting about the chat failed: {err:#}");
-        }
+        let saved = self.core.commit(move |db, out| {
+            if let Some(change) = threads::set_unread(db, &id, true)? {
+                change.announce(out);
+            }
+            out.broadcast::<OnThreadAlert>(&alert);
+            Ok(())
+        });
+        self.logged("alerting about the chat", saved.await);
     }
 
     fn last_answer_line(&self) -> String {
@@ -2362,37 +2279,18 @@ impl ThreadTask {
             to_ms: unfinished.map_or_else(now_ms, |item| item.at_ms - 1),
             after: Vec::new(),
         };
-        let id = self.id.clone();
-        let saved = self
-            .core
-            .commit(move |db, out| {
-                if let Some(change) = threads::add_read(db, &id, read)? {
-                    change.announce(out);
-                }
-                Ok(())
-            })
-            .await;
-        if let Err(err) = saved {
-            tracing::error!(thread = %self.id.0, "keeping what was read of the chat failed: {err:#}");
-        }
+        self.change("keeping what was read of the chat", move |db, id| {
+            threads::add_read(db, id, read)
+        })
+        .await;
     }
 
     async fn mark_unread_if_unwatched(&mut self) {
-        if !self.subscribers.is_empty() {
-            return;
-        }
-        let id = self.id.clone();
-        let saved = self
-            .core
-            .commit(move |db, out| {
-                if let Some(change) = threads::set_unread(db, &id, true)? {
-                    change.announce(out);
-                }
-                Ok(())
+        if self.subscribers.is_empty() {
+            self.change("marking the chat unread", |db, id| {
+                threads::set_unread(db, id, true)
             })
             .await;
-        if let Err(err) = saved {
-            tracing::error!(thread = %self.id.0, "marking the chat unread failed: {err:#}");
         }
     }
 
@@ -2417,24 +2315,19 @@ impl ThreadTask {
         let id = self.id.clone();
         let session_id = self.session_id.clone();
         let cut = title.clone();
-        let saved = self
-            .core
-            .commit(move |db, out| {
-                let Some(thread) = threads::name_if_default(db, &id, &title)? else {
-                    return Ok(None);
-                };
-                out.broadcast::<OnThreadChanged>(&thread);
-                let session = sessions::name_if_default(db, &session_id, &title)?;
-                if let Some(session) = &session {
-                    out.broadcast::<OnSessionChanged>(session);
-                }
-                Ok(Some(session.map(|session| session.id)))
-            })
-            .await;
-        match saved {
-            Ok(Some(session)) => titles::start(&self.core, self.id.clone(), session, cut, text),
-            Ok(None) => {}
-            Err(err) => tracing::error!(thread = %self.id.0, "naming the chat failed: {err:#}"),
+        let saved = self.core.commit(move |db, out| {
+            let Some(thread) = threads::name_if_default(db, &id, &title)? else {
+                return Ok(None);
+            };
+            out.broadcast::<OnThreadChanged>(&thread);
+            let session = sessions::name_if_default(db, &session_id, &title)?;
+            if let Some(session) = &session {
+                out.broadcast::<OnSessionChanged>(session);
+            }
+            Ok(Some(session.map(|session| session.id)))
+        });
+        if let Some(Some(session)) = self.logged("naming the chat", saved.await) {
+            titles::start(&self.core, self.id.clone(), session, cut, text);
         }
     }
 
@@ -2444,14 +2337,9 @@ impl ThreadTask {
         }
         let id = self.id.clone();
         let stored = agent_session_id.clone();
-        let saved = self
-            .core
-            .store
-            .call(move |db| threads::set_agent_session(db, &id, stored.as_deref()))
-            .await;
-        if let Err(err) = saved {
-            tracing::error!(thread = %self.id.0, "saving the agent's session failed: {err:#}");
-        }
+        let store = &self.core.store;
+        let saved = store.call(move |db| threads::set_agent_session(db, &id, stored.as_deref()));
+        self.logged("saving the agent's session", saved.await);
         self.agent_session_id = agent_session_id;
     }
 
@@ -2472,13 +2360,7 @@ impl ThreadTask {
             .filter(|item| is_waiting(&item.body))
             .cloned()
             .collect();
-        for mut item in waiting {
-            match &mut item.body {
-                ItemBody::Approval(approval) => approval.state = Decision::Expired,
-                ItemBody::Question(question) => question.state = Decision::Expired,
-                ItemBody::PlanProposal { state, .. } => *state = Decision::Expired,
-                _ => {}
-            }
+        for item in waiting.into_iter().map(rewind::over) {
             self.emit(ThreadEvent::Upsert { item }).await;
         }
     }
@@ -2506,9 +2388,8 @@ impl ThreadTask {
         if self.kind != AgentKind::Claude {
             return;
         }
-        if let Err(err) = self.core.store.call(move |db| pick(db)).await {
-            tracing::error!(thread = %self.id.0, "saving the owner's pick failed: {err:#}");
-        }
+        let saved = self.core.store.call(move |db| pick(db)).await;
+        self.logged("saving the owner's pick", saved);
     }
 
     /// An agent that has not listed its models yet keeps the list the chat already shows; a
@@ -2593,9 +2474,7 @@ impl ThreadTask {
     /// No word to end a compaction comes from an agent that is gone.
     async fn compacting_ended(&mut self) {
         if self.state.meta.compacting.is_some() {
-            let mut meta = self.state.meta.clone();
-            meta.compacting = None;
-            self.emit(ThreadEvent::Meta { meta }).await;
+            self.set_meta(|meta| meta.compacting = None).await;
         }
     }
 
@@ -2604,9 +2483,7 @@ impl ThreadTask {
         let idle = idle
             && self.agent.is_some()
             && !self.busy()
-            && self.unread.is_empty()
-            && self.clogged.is_none()
-            && !self.waits_for_edit()
+            && !self.holds_messages()
             && self.state.meta.background_agents == 0;
         let since = idle.then(Instant::now);
         if since.is_none() && self.idle_since.is_none() {
@@ -2639,7 +2516,7 @@ impl ThreadTask {
 
     async fn close_down(&mut self) {
         self.settle().await;
-        let waits = !self.unread.is_empty() || self.clogged.is_some() || self.waits_for_edit();
+        let waits = self.holds_messages();
         if waits {
             // What it started on in its last moments must not go to the next agent too.
             self.end_agent(QUIT_WAIT).await;
@@ -2731,10 +2608,5 @@ fn lower_first(text: &str) -> String {
 }
 
 fn is_waiting(body: &ItemBody) -> bool {
-    match body {
-        ItemBody::Approval(approval) => approval.state == Decision::Pending,
-        ItemBody::Question(question) => question.state == Decision::Pending,
-        ItemBody::PlanProposal { state, .. } => *state == Decision::Pending,
-        _ => false,
-    }
+    prompt_alert(body).is_some()
 }
