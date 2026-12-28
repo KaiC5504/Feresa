@@ -29,6 +29,7 @@ use windows_sys::Win32::Storage::Xps::{PW_CLIENTONLY, PrintWindow};
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
 };
+use windows_sys::Win32::System::SystemInformation::GetTickCount;
 use windows_sys::Win32::System::Threading::{
     AttachThreadInput, GetCurrentThreadId, OpenProcess, PROCESS_NAME_WIN32,
     PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
@@ -36,8 +37,8 @@ use windows_sys::Win32::System::Threading::{
 };
 use windows_sys::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    MAPVK_VK_TO_VSC, MapVirtualKeyW, SetKeyboardState, VK_CONTROL, VK_LCONTROL, VK_LMENU,
-    VK_LSHIFT, VK_MENU, VK_SHIFT,
+    GetLastInputInfo, INPUT, INPUT_MOUSE, LASTINPUTINFO, MAPVK_VK_TO_VSC, MapVirtualKeyW,
+    SendInput, SetKeyboardState, VK_CONTROL, VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_MENU, VK_SHIFT,
 };
 use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -273,6 +274,8 @@ struct Kept {
     is_hidden: bool,
     /// Whether it is a tab's, which stays one also while its program is not among those looked for.
     is_taken: bool,
+    /// Feresa's window, from when it is laid over that until it is hidden.
+    over: Option<isize>,
 }
 
 static KEPT: Mutex<Vec<Kept>> = Mutex::new(Vec::new());
@@ -307,6 +310,8 @@ static ASKED: Mutex<Vec<(isize, bool, Sender<()>)>> = Mutex::new(Vec::new());
 const MOST_WINDOWS: usize = 10_000;
 /// Windows does not tell of every program that takes the front again. In milliseconds, shorter than between two keys.
 const LOOKS_EVERY: u32 = 15;
+/// The key or button that asks for something is let go of only after that.
+const LETS_GO_WITHIN: Duration = Duration::from_millis(200);
 const RESTS_WITHIN: Duration = Duration::from_millis(200);
 
 thread_local! {
@@ -515,7 +520,9 @@ fn hide_if_new(window: HWND) {
         keeper,
         is_hidden: true,
         is_taken: false,
+        over: None,
     });
+    drop(kept);
     taskbar::ask(window as isize, false);
     leave_front(window);
 }
@@ -545,6 +552,7 @@ fn keep_taken(window: isize, hides: bool) {
                 keeper,
                 is_hidden: hides,
                 is_taken: true,
+                over: None,
             });
             all.len() - 1
         }
@@ -564,7 +572,18 @@ fn keep_taken(window: isize, hides: bool) {
         its.is_hidden = true;
     }
     taskbar::ask(window, false);
-    leave_front(hwnd(window));
+    // SAFETY: a plain call.
+    let front = unsafe { GetForegroundWindow() };
+    let has = |it: HWND| is_from(it, its.keeper);
+    if let Some(over) = its.over.take().filter(|_| has(front) || has(FRONT.get())) {
+        FRONT.set(hwnd(over));
+    }
+    let is_in_front = has(front);
+    // Feresa's own thread can wait for these while the front goes to its window.
+    drop(all);
+    if is_in_front {
+        leave_front(front);
+    }
 }
 
 /// For the thread that hides windows, which takes its messages.
@@ -615,8 +634,17 @@ fn leave_front(window: HWND) {
             return;
         }
         let is_there = IsWindowVisible(front) != 0 && IsIconic(front) == 0;
+        let to = if is_there { front } else { GetShellWindow() };
         // `SetForegroundWindow` is refused to a program that is not in front itself.
-        SwitchToThisWindow(if is_there { front } else { GetShellWindow() }, 1);
+        SwitchToThisWindow(to, 1);
+        if GetForegroundWindow() == window {
+            // So is this while the last input was the window's. An empty one of Feresa's own, which neither moves the
+            // mouse nor clicks, makes that the last.
+            let mut nothing: INPUT = std::mem::zeroed();
+            nothing.r#type = INPUT_MOUSE;
+            SendInput(1, &nothing, size_of::<INPUT>() as i32);
+            SwitchToThisWindow(to, 1);
+        }
     }
 }
 
@@ -704,8 +732,8 @@ fn is_wanted(window: isize) -> bool {
     held(&TAB).wanted == Some(window)
 }
 
-/// Ends the hiding of the wanted window, out of the owner's sight.
-fn uncover(window: isize) -> Option<Kept> {
+/// Ends the hiding of the wanted window, out of the owner's sight, to be laid `over` Feresa's if that is given.
+fn uncover(window: isize, over: Option<isize>) -> Option<Kept> {
     if keep(window, false)?.is_hidden {
         hide(window);
     }
@@ -721,6 +749,7 @@ fn uncover(window: isize) -> Option<Kept> {
         its.is_hidden = false;
         taskbar::ask(window, true);
     }
+    its.over = over.or(its.over);
     Some(*its)
 }
 
@@ -753,9 +782,14 @@ fn above(window: HWND) -> Option<HWND> {
 
 /// Whether it is the laid window, or one that its app opened over it.
 fn is_of(laid: &Laid, window: HWND) -> bool {
+    is_from(window, laid.keeper)
+}
+
+/// Whether it is the window of this keeper, or one that its app opened over it.
+fn is_from(window: HWND, keeper: isize) -> bool {
     let mut at = window;
     while !at.is_null() {
-        if at == hwnd(laid.keeper) {
+        if at == hwnd(keeper) {
             return true;
         }
         // SAFETY: a plain call.
@@ -935,9 +969,32 @@ pub fn release(window: isize) {
     }
 }
 
-/// Hands it the keyboard, which only the program in front can do.
-pub fn front(window: isize) {
-    if uncover(window).is_some() {
+/// Whether the owner is in it, or in one that its app opened over it.
+pub fn has_front(window: isize) -> bool {
+    // SAFETY: a plain call.
+    let front = unsafe { GetForegroundWindow() };
+    kept(window).is_some_and(|it| is_from(front, it.keeper))
+}
+
+/// Whether the owner has typed, clicked or moved the mouse well after something was asked for `waited` ago.
+fn went_on(waited: Duration, since_input: Duration) -> bool {
+    waited.saturating_sub(LETS_GO_WITHIN) > since_input
+}
+
+fn since_input() -> Duration {
+    // SAFETY: plain calls; the value says how long it is.
+    unsafe {
+        let mut last: LASTINPUTINFO = std::mem::zeroed();
+        last.cbSize = size_of::<LASTINPUTINFO>() as u32;
+        GetLastInputInfo(&mut last);
+        Duration::from_millis(GetTickCount().wrapping_sub(last.dwTime).into())
+    }
+}
+
+/// Hands it the keyboard, which only the program in front can do. An app that was busy since this was `asked` for does
+/// not get it once the owner has gone on: they may be typing.
+pub fn front(window: isize, asked: Instant) {
+    if uncover(window, None).is_some() && !went_on(asked.elapsed(), since_input()) {
         // SAFETY: a plain call.
         unsafe { SetForegroundWindow(hwnd(window)) };
     }
@@ -964,7 +1021,7 @@ unsafe fn place(window: HWND, at: Hole) {
 /// Lays it over `area` of what `owner` draws, open at the `holes`, which are counted from the same corner. Nothing
 /// is done with one that is no longer wanted.
 pub fn lay(window: isize, owner: isize, area: Hole, holes: &[Hole]) {
-    let Some(its) = uncover(window) else {
+    let Some(its) = uncover(window, Some(owner)) else {
         return;
     };
     let laid = Laid {
@@ -1036,8 +1093,14 @@ pub fn park(window: isize) {
     }
 }
 
+/// What `park` does that needs no answer from the app. Returns once the app has heard of it.
+pub fn park_hanging(window: isize) {
+    keep(window, true);
+    hide(window);
+}
+
 /// Moves it out of the owner's sight at once, also while its app hangs. Returns once the app has heard of it.
-pub fn hide(window: isize) {
+fn hide(window: isize) {
     // Windows moves it before it tells the app, as long as it need not ask it first.
     let unasked = SWP_NOSENDCHANGING | SWP_NOSIZE;
     let flags = unasked | SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOOWNERZORDER;
@@ -1377,7 +1440,7 @@ mod tests {
     use feresa_testing::{pause_blocking, until_blocking};
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-        INPUT, INPUT_KEYBOARD, KEYEVENTF_KEYUP, SendInput, SetActiveWindow,
+        INPUT_KEYBOARD, KEYEVENTF_KEYUP, SetActiveWindow,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         DefWindowProcW, HWND_BOTTOM, HWND_TOP, PM_REMOVE, PostQuitMessage, RegisterClassW, SW_HIDE,
@@ -1410,14 +1473,17 @@ mod tests {
 
     /// Beyond every screen, and never in front.
     fn window(class: &str, style: u32) -> isize {
+        window_of(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, class, style)
+    }
+
+    fn window_of(more: u32, class: &str, style: u32) -> isize {
         let class = wide(class);
-        let quiet = WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW;
         let none = std::ptr::null_mut();
         let at = OUT_OF_SIGHT - 5_000;
         // SAFETY: the class name outlives the call.
         let made = unsafe {
             CreateWindowExW(
-                quiet,
+                more,
                 class.as_ptr(),
                 class.as_ptr(),
                 style,
@@ -1975,7 +2041,15 @@ mod tests {
         loop {
             match asked.recv_timeout(Duration::from_millis(5)) {
                 Ok(line) => {
-                    let types = line.unwrap() == "type";
+                    let line = line.unwrap();
+                    if line == "hang" {
+                        writeln!(io::stdout(), "\ndone: {}", window as isize).unwrap();
+                        // Until it is asked for anything else.
+                        let _ = asked.recv();
+                        writeln!(io::stdout(), "\ndone: {}", window as isize).unwrap();
+                        continue;
+                    }
+                    let types = line == "type";
                     until_blocking("the window to have the keyboard", || {
                         if types {
                             press(NO_KEY);
@@ -2010,13 +2084,20 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_hidden_window_never_keeps_the_keyboard() {
-        if std::env::var_os(MAY_SHOW).is_none() {
+    fn may_take_front(test: &str) -> bool {
+        let may = std::env::var_os(MAY_SHOW).is_some();
+        if !may {
             assert!(std::env::var_os("CI").is_none(), "CI has to set {MAY_SHOW}");
             // Past the capture, which hides the words of a test that passes.
-            let said = "NOT RUN: a_hidden_window_never_keeps_the_keyboard takes the front";
+            let said = format!("NOT RUN: {test} takes the front");
             writeln!(io::stderr(), "{said}; only CI sets {MAY_SHOW}").unwrap();
+        }
+        may
+    }
+
+    #[test]
+    fn a_hidden_window_never_keeps_the_keyboard() {
+        if !may_take_front("a_hidden_window_never_keeps_the_keyboard") {
             return;
         }
         let _alone = held(&ALONE);
@@ -2041,6 +2122,71 @@ mod tests {
             });
         }
         hide_new(&[], &[], &[]);
+    }
+
+    #[test]
+    fn a_window_that_leaves_its_tab_gives_the_keyboard_to_feresas() {
+        if !may_take_front("a_window_that_leaves_its_tab_gives_the_keyboard_to_feresas") {
+            return;
+        }
+        let _alone = held(&ALONE);
+        let (mut others, mut game) = (Program::start(), Program::start());
+        // Windows lets a program bring its own window to the front sooner than that of another.
+        let over = in_a_thread(|| window_of(0, "Static", WS_OVERLAPPEDWINDOW | WS_VISIBLE));
+        let games = game.take_front();
+        hide_new(&[game.child.id()], &[FRONTS.into()], &[]);
+        take(games).unwrap();
+        let area = Hole {
+            x: 0,
+            y: 0,
+            width: 300,
+            height: 200,
+            radius: 0,
+        };
+        for hangs in [false, true] {
+            want(games, true);
+            lay(games, over, area, &[]);
+            // The owner comes to the game from another program, which is not to have the keyboard after it.
+            let other = others.take_front();
+            until_blocking("another program in front", || is_front(other));
+            game.take_front();
+            pause_blocking(
+                Duration::from_millis(300),
+                "a game in its tab keeps the front, however long it is looked at",
+            );
+            assert!(is_front(games) && has_front(games), "it lost the front");
+            game.types();
+            if hangs {
+                game.asked("hang");
+            }
+            want(games, false);
+            match hangs {
+                // Returns only once the app has heard of it.
+                true => drop(std::thread::spawn(move || park_hanging(games))),
+                false => park(games),
+            }
+            until_blocking("the front to be Feresa's", || is_front(over));
+            assert!(!has_front(games));
+            if !hangs {
+                want(games, true);
+                lay(games, over, area, &[]);
+                front(games, Instant::now());
+                until_blocking("the game to have it back", || is_front(games));
+            }
+        }
+        game.asked("go on");
+        release(games);
+        hide_new(&[], &[], &[]);
+        close(over);
+    }
+
+    #[test]
+    fn a_busy_app_gets_no_keyboard_once_the_owner_has_gone_on() {
+        let ms = Duration::from_millis;
+        assert!(!went_on(ms(5), ms(5)), "asked for by a click");
+        assert!(!went_on(ms(90), ms(10)), "the key is let go of");
+        assert!(!went_on(ms(2_000), ms(1_950)), "nothing was done since");
+        assert!(went_on(ms(2_000), ms(100)), "typed meanwhile");
     }
 
     #[test]
