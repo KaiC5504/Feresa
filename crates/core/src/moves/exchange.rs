@@ -29,7 +29,7 @@ pub(super) async fn patiently(
 }
 
 /// Something that was not there to remove is as good as removed.
-pub(super) fn gone(removed: std::io::Result<()>) -> std::io::Result<()> {
+pub(crate) fn gone(removed: std::io::Result<()>) -> std::io::Result<()> {
     match removed {
         Err(err) if err.kind() == ErrorKind::NotFound => Ok(()),
         removed => removed,

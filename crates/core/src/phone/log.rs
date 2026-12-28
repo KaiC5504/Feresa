@@ -13,6 +13,7 @@ use feresa_protocol::{PhoneLogEntry, PhoneLogLevel, PhoneLogPage, PhoneLogParams
 use super::answers::refused;
 use super::{are_short, lock};
 use crate::Core;
+use crate::moves::exchange::gone;
 use crate::router::{blocking, internal};
 use crate::store::now_ms;
 
@@ -60,10 +61,7 @@ impl Logs {
     fn forget(&self, dir: &Path, phone: &str) -> io::Result<()> {
         let mut known = lock(&self.0);
         known.remove(phone);
-        match fs::remove_dir_all(dir.join(phone)) {
-            Err(err) if err.kind() != io::ErrorKind::NotFound => Err(err),
-            _ => Ok(()),
-        }
+        gone(fs::remove_dir_all(dir.join(phone)))
     }
 }
 
