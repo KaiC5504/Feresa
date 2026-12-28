@@ -55,6 +55,26 @@ Against the targets:
 
 No target covers it, but the CPU while chats stream is high too: about one core, most of it for the stars that twinkle beside working sessions (#320).
 
+## Beside ADEMark's own table
+
+Feresa is not listed on [ademark.dev](https://ademark.dev). Its numbers from here beside the best app there (3 to 5 December 2026):
+
+| Test | Feresa here | Best there |
+|---|---|---|
+| Cold start | 0.48 s | 1.50 s, super.engineering |
+| Relaunch | 0.46 s | 0.57 s, super.engineering |
+| New session | 5 ms | 166 ms, emdash |
+| First word | 87 ms | 244 ms, Orca |
+| Typing while chats stream, p95 | 10 ms | 45 ms, Paseo |
+| Long chat | 33 ms | 59 ms, super.engineering |
+| Memory while 5 stream, all | 631 MB | 824 MB, super.engineering |
+| Per extra chat, all | 0.4 MB | 2.6 MB, Diri |
+| Memory at rest, all | 180 MB | 119 MB, super.engineering |
+| Idle CPU | 8 % | 0.16 %, super.engineering |
+| Tokens for "hi", and for a real prompt | not measured | 19.5K and 67.0K, Paseo |
+
+This is no placing. ADEMark ran on a Mac (M5 Pro) and reads the screen, while the times here end at the page's own frame, and Windows counts memory in another way. The starts compare best: Orca took 3.22 s here and 3.59 s there, T3 Code 2.53 s and 3.13 s. Typing, the first word and memory of the same apps differ several times over between the two, so Feresa's lead there may be smaller. A real placing needs Feresa on a Mac, run with ADEMark's own tool.
+
 ## How it is measured
 
 - **The same for all**: the installed Claude Code runs in every app, but a server on this PC (`tools/bench/replay.mjs`) answers in the model's place, at a steady 60 to 80 tokens a second. No run costs tokens. Every app has a home folder of its own with one project and its own defaults.
