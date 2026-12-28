@@ -1053,7 +1053,7 @@ impl Fake {
             }
             None if message.text.trim().eq_ignore_ascii_case(DRAFT_PROMPT) => {
                 let labels = ["bug", "priority: medium"];
-                let input = json!({"title": DRAFT_TITLE, "body": DRAFT_BODY, "labels": labels});
+                let input = json!({"title": DRAFT_TITLE, "body": DRAFT_BODY, "labels": labels, "owner_brought_it_up": true});
                 self.call_feresa(DRAFT_TOOL, input);
                 self.delta("Drafted.");
                 self.end_turn(&turn, "Drafted.", false);

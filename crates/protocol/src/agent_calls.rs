@@ -47,6 +47,7 @@ agent_calls! {
     DraftGet: |_| false;
     DraftUpdate: |_| true;
     DraftPost: |_| true;
+    DraftPostFound: |_| true;
     LocalIssuesRead: |_| false;
     LocalIssueUpdate: |_| true;
     SkillPropose: |_| true;

@@ -22,7 +22,7 @@ use crate::store::{projects, sessions, threads};
 /// posted is what the card shows, and a second Post cannot make a second issue.
 static POSTING: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
 
-const BEING_POSTED: &str = "That draft is being posted.";
+pub(crate) const BEING_POSTED: &str = "That draft is being posted.";
 
 /// GitHub's own labels that say what an issue is.
 const TYPES: [&str; 4] = ["bug", "enhancement", "documentation", "question"];
@@ -54,6 +54,20 @@ pub async fn get(core: &Core, draft_id: String) -> Result<IssueDraft, RpcError> 
         .await
         .map_err(internal)?
         .ok_or_else(gone)
+}
+
+/// The project an open draft's issue goes to.
+pub(crate) async fn project_of(core: &Core, draft_id: String) -> Result<Project, RpcError> {
+    core.store
+        .call(move |db| {
+            let draft = match open(db, &draft_id)? {
+                Ok((draft, _)) => draft,
+                Err(refused) => return Ok(Err(refused)),
+            };
+            Ok(projects::get(db, &draft.project_id)?.ok_or_else(gone))
+        })
+        .await
+        .map_err(internal)?
 }
 
 /// Whether the owner can still post or discard it here.

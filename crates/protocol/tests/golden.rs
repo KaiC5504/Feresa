@@ -780,6 +780,7 @@ fn method_names_are_unique_and_match_the_table() {
         "draft.update",
         "draft.discard",
         "draft.post",
+        "draft.post_found",
         "skill.propose",
         "skill.get",
         "skill.file",

@@ -5,7 +5,7 @@ use crate::commands::{Shell, Word};
 
 const PAGE: &str = "Feresa stopped this: it opens the page outside Feresa. Use browser_open, and leave the page open if it is for the owner to see. If the owner asked for another browser, name that browser in the command.";
 const GH_PAGE: &str = "Feresa stopped this: it opens the page outside Feresa. Get the address without opening it (`--json url`, or `gh browse -n`) and use browser_open.";
-const ISSUE: &str = "Feresa stopped this: it posts the issue before the owner has seen it. Use draft_issue, then post_issue when they ask. For another repository, name it with -R owner/repo once the owner has agreed to the text.";
+const ISSUE: &str = "Feresa stopped this: this project's issues go through Feresa, which shows them in the chat. Use draft_issue: it posts what you found yourself, and keeps what the owner brought up as a draft until they ask for post_issue. For another repository, name it with -R owner/repo once the owner has agreed to the text.";
 
 /// What the session has a tool for right now.
 #[derive(Default)]

@@ -25,10 +25,16 @@ const DRAFTED: &str = "Drafted ";
 
 /// What `draft_issue` answers Claude; its first line is how the chat finds the draft again.
 pub fn draft_result_text(id: &str) -> String {
-    format!(
-        "{DRAFTED}{id}.\nThe owner sees it as a card in this chat and can edit, post or discard it. \
-         Post it with post_issue only when they ask."
+    drafted_text(
+        id,
+        "The owner sees it as a card in this chat and can edit, post or discard it. \
+         Post it with post_issue only when they ask.",
     )
+}
+
+/// `draft_issue`'s answer with what became of the draft.
+pub fn drafted_text(id: &str, then: &str) -> String {
+    format!("{DRAFTED}{id}.\n{then}")
 }
 
 /// The draft's id in a `draft_issue` answer.

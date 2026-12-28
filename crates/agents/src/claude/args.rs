@@ -66,12 +66,13 @@ pub fn args(spec: &ThreadStart) -> io::Result<Vec<OsString>> {
     if let Some(mcp) = &spec.mcp {
         args.push("--mcp-config".into());
         args.push(mcp_config(mcp).into());
-        // A draft, a proposed batch or a change to an issue Feresa keeps itself reaches nobody, finishing takes no paths and removes only
+        // The owner wants what Claude found itself posted without a prompt, which drafting does; any other draft,
+        // a proposed batch or a change to an issue Feresa keeps itself reaches nobody, finishing takes no paths and removes only
         // what the session made, asking to delete or proposing a skill only shows the owner a card, opening
         // a file only shows it,
         // a program is stopped only when this session started it, and setting the steps, reading a
         // guide or a phone's log or looking at a web page, a simulator, an app or another device's screen
-        // changes nothing, so these never wait for a permission; posting, moving, opening another
+        // changes nothing, so these never wait for a permission; posting a draft, moving, opening another
         // device's screen, which turns its own off, opening an app, which runs a program, and clicking, typing or running a script in one go
         // through the chat's permission mode like any other tool. Last, because the flag takes
         // every value up to the next flag.
