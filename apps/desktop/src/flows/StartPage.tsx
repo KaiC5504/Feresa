@@ -2,7 +2,7 @@ import { createEffect, createMemo, createSignal, createUniqueId, on, onCleanup, 
 import { useConnection } from "../client/connection";
 import { Composer, type ComposerStore, type Shown } from "../chat/Composer";
 import { ChatIcon } from "../chat/icons";
-import { latestMeta } from "../chat/metaCache";
+import { latestMeta, withModel } from "../chat/metaCache";
 import { Menu } from "../chat/pickers/Menu";
 import type { Afar } from "../devices/hub";
 import { type Look, type Source, sourcesFor, type StartOn } from "../devices/startOn";
@@ -230,23 +230,17 @@ export function StartPage(props: {
         images,
         mentions,
         attachments,
-        ...(shown === undefined ? {} : { shown }),
+        shown,
         model,
         effort,
         mode,
         meta: meta(),
-        ...(from === undefined ? {} : { from }),
-        ...(there === undefined ? {} : { on: there }),
+        from,
+        on: there,
       });
     },
     stop: async () => {},
-    setModel: async (model, effort) =>
-      void setMeta((now) => ({
-        ...now,
-        model,
-        effort: effort ?? now.effort,
-        efforts: now.model_efforts?.find((m) => m.model === model)?.efforts ?? now.efforts,
-      })),
+    setModel: async (model, effort) => void setMeta((now) => withModel(now, model, effort)),
     setMode: async (mode) => void setMeta((now) => ({ ...now, mode })),
   };
 
@@ -347,32 +341,22 @@ export function StartPage(props: {
           },
         }}
         chipsAfter={
-          <Show
-            when={from === undefined}
-            fallback={
-              <Show when={props.project.is_git}>
-                <button type="button" class="composer-quiet start-worktree" aria-pressed="true" aria-disabled="true">
-                  <ChatIcon name="branch" />
-                  <span>{branch() === undefined ? "Worktree" : `Worktree · ${branch()}`}</span>
-                </button>
-              </Show>
-            }
-          >
-            <Show when={props.project.is_git}>
-              <button
-                type="button"
-                class="composer-quiet start-worktree"
-                aria-pressed={worktree()}
-                onClick={() => {
-                  const on = !worktree();
-                  setWorktree(on);
-                  writeStored(WORKTREE_KEY, String(on));
-                }}
-              >
-                <ChatIcon name="branch" />
-                <span>Worktree</span>
-              </button>
-            </Show>
+          <Show when={props.project.is_git}>
+            <button
+              type="button"
+              class="composer-quiet start-worktree"
+              aria-pressed={inWorktree()}
+              aria-disabled={from === undefined ? undefined : "true"}
+              onClick={() => {
+                if (from !== undefined) return;
+                const on = !worktree();
+                setWorktree(on);
+                writeStored(WORKTREE_KEY, String(on));
+              }}
+            >
+              <ChatIcon name="branch" />
+              <span>{branch() === undefined ? "Worktree" : `Worktree · ${branch()}`}</span>
+            </button>
           </Show>
         }
       />

@@ -6,12 +6,13 @@ import type { Item } from "../protocol/Item";
 import type { Thread } from "../protocol/Thread";
 import type { ThreadMeta } from "../protocol/ThreadMeta";
 import { typedText } from "./attachments";
+import { withModel } from "./metaCache";
 import { askOf, chatCalls, createLocals } from "./chatCalls";
 import type { Shown } from "./Composer";
 import type { Returned } from "./drafts";
 import type { ThreadStore } from "./threadStore";
 
-const STARTING = "This chat is still being made.";
+const notYet = () => Promise.reject(new Error("This chat is still being made."));
 
 /** The message the owner sent from the start page. */
 export type FirstMessage = { text: string; images: ImageInput[]; mentions: string[]; attachments?: FileAttachment[] };
@@ -123,20 +124,15 @@ export function createStandInStore(
       sending.add(sent);
       return sent;
     },
-    rewindCheck: () => Promise.reject(new Error(STARTING)),
-    rewind: () => Promise.reject(new Error(STARTING)),
-    rewindUndo: () => Promise.reject(new Error(STARTING)),
-    forkCheck: () => Promise.reject(new Error(STARTING)),
+    rewindCheck: notYet,
+    rewind: notYet,
+    rewindUndo: notYet,
+    forkCheck: notYet,
     // The agent is being started for the message already.
     prewarm() {},
     setModel: (model, effort) => {
       const asked = calls.setModel(model, effort);
-      setMeta((now) => ({
-        ...now,
-        model,
-        effort: effort ?? now.effort,
-        efforts: now.model_efforts?.find((m) => m.model === model)?.efforts ?? now.efforts,
-      }));
+      setMeta((now) => withModel(now, model, effort));
       return asked;
     },
     setMode: (mode) => {

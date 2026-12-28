@@ -66,6 +66,14 @@ export function latestMeta(): ThreadMeta {
   };
 }
 
+/** The pickers once `model` is picked, before the core has told of it. */
+export const withModel = (meta: ThreadMeta, model: string, effort?: string): ThreadMeta => ({
+  ...meta,
+  model,
+  effort: effort ?? meta.effort,
+  efforts: meta.model_efforts?.find((m) => m.model === model)?.efforts ?? meta.efforts,
+});
+
 export function rememberMeta(threadId: string, meta: ThreadMeta): void {
   byThread.set(threadId, meta);
   const { model, effort, mode, models, efforts, model_efforts, modes } = meta;
