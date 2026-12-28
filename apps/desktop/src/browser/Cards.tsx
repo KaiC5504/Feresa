@@ -9,6 +9,7 @@ import { DownloadRow } from "./DownloadRow";
 import type { Homecoming } from "./home";
 import { goesOn, type ListedDownload } from "./downloads";
 import { IconButton } from "./IconButton";
+import { SearchBox } from "./SearchBox";
 import type { Thing } from "./sending";
 import type { Copied, PageAsk, SitePermission } from "./shell";
 import { plain, shownOrigin } from "./site";
@@ -302,19 +303,7 @@ function FindCard(props: { hold: Hold; browsing: Browsing }) {
         event.preventDefault();
       }}
     >
-      <label class="page-search">
-        <Icon name="find" />
-        <input
-          ref={box}
-          class="page-find-box"
-          type="text"
-          aria-label="Find in page"
-          autocomplete="off"
-          spellcheck={false}
-          value={find().text()}
-          onInput={() => find().search(box.value)}
-        />
-      </label>
+      <SearchBox ref={box} inputClass="page-find-box" label="Find in page" value={find().text()} onInput={(text) => find().search(text)} />
       <span class="page-find-count" role="status">
         {count()}
       </span>

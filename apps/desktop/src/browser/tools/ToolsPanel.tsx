@@ -1,6 +1,5 @@
 import { For, Match, Show, Switch } from "solid-js";
 import { createResizable } from "../../shell/resize";
-import { Icon } from "../../ui/Icon";
 import { IconButton } from "../IconButton";
 import type { Tools, ToolTab } from "../tools";
 import { ConsolePane } from "./ConsolePane";
@@ -77,22 +76,5 @@ export function ToolsPanel(props: { page: string; tools: Tools; onEdge(): void; 
         </Match>
       </Switch>
     </section>
-  );
-}
-
-export function FilterBox(props: { label: string; value: string; onInput(text: string): void }) {
-  return (
-    <label class="page-search tools-filter">
-      <Icon name="find" />
-      <input
-        type="text"
-        aria-label={props.label}
-        placeholder="Filter"
-        autocomplete="off"
-        spellcheck={false}
-        value={props.value}
-        onInput={(event) => props.onInput(event.currentTarget.value)}
-      />
-    </label>
   );
 }

@@ -1,20 +1,24 @@
 import { createEffect, createMemo, createSignal, For, on, onMount, Show } from "solid-js";
+import { Choices } from "../Choices";
 import { IconButton } from "../IconButton";
+import { SearchBox } from "../SearchBox";
 import { plain } from "../site";
 import { type Console, type Entry, type Kind, plainEntry } from "./console";
 import type { RemoteObject } from "./protocol";
-import { FilterBox } from "./ToolsPanel";
 import { shownValue } from "./values";
 
-const LEVELS = { all: "All", error: "Errors", warning: "Warnings" } as const;
-type Level = keyof typeof LEVELS;
+const LEVELS = [
+  ["all", "All"],
+  ["error", "Errors"],
+  ["warning", "Warnings"],
+] as const;
 /** Within this of the end the newest message stays in view. */
 const NEAR_END = 24;
 const past: string[] = [];
 
 export function ConsolePane(props: { console: Console }) {
   const [filter, setFilter] = createSignal("");
-  const [level, setLevel] = createSignal<Level>("all");
+  const [level, setLevel] = createSignal<(typeof LEVELS)[number][0]>("all");
   let list!: HTMLDivElement;
   let atEnd = true;
   const shown = createMemo(() => {
@@ -32,16 +36,8 @@ export function ConsolePane(props: { console: Console }) {
     <div class="tools-pane">
       <div class="tools-bar">
         <IconButton icon="clear" label="Clear the console" onClick={() => props.console.clear()} />
-        <FilterBox label="Filter messages" value={filter()} onInput={setFilter} />
-        <div class="tools-levels" role="group" aria-label="Messages shown">
-          <For each={Object.entries(LEVELS) as [Level, string][]}>
-            {([which, name]) => (
-              <button type="button" class="tools-level" aria-pressed={level() === which} onClick={() => setLevel(which)}>
-                {name}
-              </button>
-            )}
-          </For>
-        </div>
+        <SearchBox class="tools-filter" label="Filter messages" placeholder="Filter" value={filter()} onInput={setFilter} />
+        <Choices class="tools-levels" one="tools-level" label="Messages shown" all={LEVELS} chosen={level()} onChoose={setLevel} />
       </div>
       <div
         ref={list}
