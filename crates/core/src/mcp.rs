@@ -22,14 +22,14 @@ use std::time::Duration;
 use feresa_protocol::{
     AgentCall, AppUse, AppUseParams, BrowserUse, BrowserUseParams, Device, DeviceList, DraftCreate,
     DraftCreateParams, DraftGet, DraftIdParams, DraftPost, DraftPostFound, DraftState, DraftUpdate,
-    DraftUpdateParams, Empty, FileAsk, FileAskParams, FolderAsk, FoldersParams, GithubChangeIssue,
+    DraftUpdateParams, Empty, FileAsk, FileAskParams, FolderAsk, GithubChangeIssue,
     GithubChangeIssueParams, IssueDraft, LocalIssueUpdate, LocalIssueUpdateParams, LocalIssuesRead,
-    LocalIssuesReadParams, MAYBE_DONE, MCP_SERVER, MoveCheck, MoveRunning, PageAnswer,
-    PhoneLogRead, PhoneStatusGet, ProgramId, ProgramStop, ProgramStopParams, ProgramsList,
-    ProgramsListParams, RunningKind, RunningThing, ScreenUse, ScreenUseParams, SessionFinish,
-    SessionFinishParams, SessionMove, SessionMoveCheck, SessionMoveCheckParams, SessionMoveParams,
-    SimulatorUse, SimulatorUseParams, SkillPropose, SkillProposeParams, ThreadGet, ThreadGetParams,
-    ThreadId, draft_result_text, drafted_text, skill_result_text,
+    MAYBE_DONE, MCP_SERVER, MoveCheck, MoveRunning, PageAnswer, PhoneLogRead, PhoneStatusGet,
+    ProgramId, ProgramStop, ProgramStopParams, ProgramsList, ProgramsListParams, RunningKind,
+    RunningThing, ScreenUse, ScreenUseParams, SessionFinish, SessionFinishParams, SessionMove,
+    SessionMoveCheck, SessionMoveCheckParams, SessionMoveParams, SimulatorUse, SimulatorUseParams,
+    SkillPropose, ThreadGet, ThreadGetParams, ThreadId, draft_result_text, drafted_text,
+    skill_result_text,
 };
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -169,10 +169,7 @@ impl Server {
             arguments => arguments.clone(),
         };
         if let Some(answer) = self.browse(name, &arguments) {
-            return Ok(match answer {
-                Ok(answer) => shown(answer),
-                Err(text) => said(text, true),
-            });
+            return Ok(answer.map_or_else(|text| said(text, true), shown));
         }
         let answer = match name {
             "draft_issue" => self.draft(arguments),
@@ -194,52 +191,37 @@ impl Server {
             phone_log::NAME => self.phone_log(arguments),
             _ => return Err((INVALID_PARAMS, format!("Unknown tool {name}."))),
         };
-        Ok(match answer {
-            Ok(text) => said(text, false),
-            Err(text) => said(text, true),
-        })
+        let failed = answer.is_err();
+        let (Ok(text) | Err(text)) = answer;
+        Ok(said(text, failed))
     }
 
     /// `None` for a tool that is not one of the browser's, the simulator's, the screen's or the apps'.
     fn browse(&self, name: &str, arguments: &Value) -> Option<Result<PageAnswer, String>> {
-        let task = match name {
-            "simulator_open" | "screen_open" | "app_open" => "open",
-            "simulator_look" | "screen_look" | "app_look" => "look",
-            "simulator_act" | "screen_act" | "app_act" => "act",
-            "browser_open" => "open",
-            "browser_read" => "read",
-            "browser_act" => "act",
-            "browser_screenshot" => "screenshot",
-            "browser_script" => "script",
-            "browser_log" => "log",
+        let (of, task) = name.split_once('_')?;
+        match (of, task) {
+            ("simulator" | "screen" | "app", "open" | "look" | "act") => {}
+            ("browser", "open" | "read" | "act" | "screenshot" | "script" | "log") => {}
             _ => return None,
-        };
+        }
         let mut arguments = arguments.clone();
         if let Some(arguments) = arguments.as_object_mut() {
             arguments.insert("tool".into(), task.into());
         }
         let thread_id = self.thread_id.clone();
-        if name.starts_with("simulator_") {
-            return Some(parse(name, arguments).and_then(|task| {
+        Some(match of {
+            "simulator" => parse(name, arguments).and_then(|task| {
                 self.call_window::<SimulatorUse>(SimulatorUseParams { thread_id, task })
-            }));
-        }
-        if name.starts_with("screen_") {
-            return Some(parse(name, arguments).and_then(|task| {
+            }),
+            "screen" => parse(name, arguments).and_then(|task| {
                 self.call_window::<ScreenUse>(ScreenUseParams { thread_id, task })
-            }));
-        }
-        if name.starts_with("app_") {
-            return Some(
-                parse(name, arguments)
-                    .and_then(|task| self.call_window::<AppUse>(AppUseParams { thread_id, task })),
-            );
-        }
-        Some(
-            parse(name, arguments).and_then(|task| {
+            }),
+            "app" => parse(name, arguments)
+                .and_then(|task| self.call_window::<AppUse>(AppUseParams { thread_id, task })),
+            _ => parse(name, arguments).and_then(|task| {
                 self.call_window::<BrowserUse>(BrowserUseParams { thread_id, task })
             }),
-        )
+        })
     }
 
     /// `call` for what Claude does in the window, which the core too waits for after an update.
@@ -326,13 +308,8 @@ impl Server {
     }
 
     fn read_issues(&self, arguments: Value) -> Result<String, String> {
-        let args: ReadIssuesArgs = parse("read_local_issues", arguments)?;
-        let read = self.call::<LocalIssuesRead>(LocalIssuesReadParams {
-            thread_id: self.thread_id.clone(),
-            issue: args.issue,
-            closed: args.closed,
-        })?;
-        Ok(read.text)
+        let params = self.of_this_chat("read_local_issues", arguments)?;
+        Ok(self.call::<LocalIssuesRead>(params)?.text)
     }
 
     fn change_issue(&self, arguments: Value) -> Result<String, String> {
@@ -391,22 +368,13 @@ impl Server {
 
     /// Installs nothing: the owner approves it, on the card.
     fn propose_skill(&self, arguments: Value) -> Result<String, String> {
-        let args: SkillArgs = parse("propose_skill", arguments)?;
-        let proposal = self.call::<SkillPropose>(SkillProposeParams {
-            thread_id: self.thread_id.clone(),
-            name: args.name,
-            source: args.source,
-        })?;
-        Ok(skill_result_text(&proposal.id))
+        let params = self.of_this_chat("propose_skill", arguments)?;
+        Ok(skill_result_text(&self.call::<SkillPropose>(params)?.id))
     }
 
     /// Deletes nothing: the owner does, on the card.
     fn ask_to_delete(&self, arguments: Value) -> Result<String, String> {
-        let args: AskDeleteArgs = parse("ask_to_delete", arguments)?;
-        let params = FoldersParams {
-            thread_id: self.thread_id.clone(),
-            folders: args.folders,
-        };
+        let params = self.of_this_chat("ask_to_delete", arguments)?;
         let asked = self.call_within::<FolderAsk>(params, FINISH_TIMEOUT)?;
         if asked.shown.is_empty() {
             return Err(format!(
@@ -418,22 +386,18 @@ impl Server {
     }
 
     fn open_file(&self, arguments: Value) -> Result<String, String> {
-        let args: OpenFileArgs = parse("open_file", arguments)?;
-        let message = args.message.trim();
+        let mut params: FileAskParams = self.of_this_chat("open_file", arguments)?;
+        let message = params.message.trim();
         if message.is_empty() || message.contains('\n') || message.chars().count() > ASK_LONGEST {
             return Err(format!(
                 "Say in message what the owner is to do there, in one line of at most {ASK_LONGEST} characters."
             ));
         }
-        if args.line == Some(0) {
+        if params.line == Some(0) {
             return Err("The first line is 1.".into());
         }
-        let asked = self.call::<FileAsk>(FileAskParams {
-            thread_id: self.thread_id.clone(),
-            path: args.path,
-            line: args.line,
-            message: message.into(),
-        })?;
+        params.message = message.into();
+        let asked = self.call::<FileAsk>(params)?;
         Ok(format!(
             "{} is open for the owner, with your line in it. When they press Done there, it comes as their message. If you cannot go on without it, end your turn now. Never ask for a password or key in the chat instead.",
             asked.path
@@ -539,6 +503,18 @@ impl Server {
         phone_log::told(&status.phones, &page)
     }
 
+    /// `parse` for what goes to the core as Claude gave it, with this chat's id.
+    fn of_this_chat<T: DeserializeOwned>(
+        &self,
+        tool: &str,
+        mut arguments: Value,
+    ) -> Result<T, String> {
+        if let Some(arguments) = arguments.as_object_mut() {
+            arguments.insert("thread_id".into(), json!(self.thread_id));
+        }
+        parse(tool, arguments)
+    }
+
     /// The error is the message to give Claude.
     fn call<M: AgentCall>(&self, params: M::Params) -> Result<M::Result, String> {
         self.call_within::<M>(params, self.patience)
@@ -629,13 +605,6 @@ struct PostArgs {
 }
 
 #[derive(Deserialize)]
-struct ReadIssuesArgs {
-    issue: Option<u32>,
-    #[serde(default)]
-    closed: bool,
-}
-
-#[derive(Deserialize)]
 struct ChangeIssueArgs {
     issue: u32,
     title: Option<String>,
@@ -662,24 +631,6 @@ enum IssueState {
 struct BatchArgs {
     issues: Vec<u64>,
     reason: String,
-}
-
-#[derive(Deserialize)]
-struct OpenFileArgs {
-    path: String,
-    line: Option<u32>,
-    message: String,
-}
-
-#[derive(Deserialize)]
-struct AskDeleteArgs {
-    folders: Vec<String>,
-}
-
-#[derive(Deserialize)]
-struct SkillArgs {
-    name: String,
-    source: String,
 }
 
 #[derive(Deserialize)]
@@ -896,215 +847,187 @@ fn changed_labels(now: &[String], args: &UpdateArgs) -> Option<Result<Vec<String
     ))
 }
 
-fn tools(has_phone: bool) -> Value {
+/// A tool as the client lists it.
+fn tool(name: &str, description: &str, properties: Value, required: &[&str]) -> Value {
+    let mut schema = json!({
+        "type": "object",
+        "properties": properties,
+        "additionalProperties": false,
+    });
+    if !required.is_empty() {
+        schema["required"] = json!(required);
+    }
+    json!({"name": name, "description": description, "inputSchema": schema})
+}
+
+fn text(description: &str) -> Value {
+    json!({"type": "string", "description": description})
+}
+
+fn tools(has_phone: bool) -> Vec<Value> {
     let strings = |description: &str| json!({"type": "array", "items": {"type": "string"}, "description": description});
     let labels = strings(
         "Always one priority: \"priority: high\" (before other work: something lost, broken or slow in normal use, private data or safety at risk, or other work waits), \"priority: medium\" (soon) or \"priority: low\" (only what is truly rare or waits for something else). Judge by the effect on the owner in normal use, never by how small or easy the fix is, and in doubt take the higher. Feresa adds the label of the title's category and \"rare\" itself, so leave those out. On GitHub any others must exist in the repository.",
     );
-    let title = json!({
-        "type": "string",
-        "description": format!(
-            "Starts with one category in square brackets, as in \"[BUG] The list jumps\": {}.",
-            CATEGORIES.join(", ")
-        ),
-    });
-    let why_low = json!({
-        "type": "string",
-        "description": "Only with \"priority: low\", which is refused without this or why_rare: what it waits for, or that the owner asked for low.",
-    });
-    let why_rare = json!({
-        "type": "string",
-        "description": "Only with \"priority: low\": what makes this truly rare in normal use. Feresa then labels it \"rare\", which folds it away in the owner's list.",
-    });
+    let title = text(&format!(
+        "Starts with one category in square brackets, as in \"[BUG] The list jumps\": {}.",
+        CATEGORIES.join(", ")
+    ));
+    let why_low = text(
+        "Only with \"priority: low\", which is refused without this or why_rare: what it waits for, or that the owner asked for low.",
+    );
+    let why_rare = text(
+        "Only with \"priority: low\": what makes this truly rare in normal use. Feresa then labels it \"rare\", which folds it away in the owner's list.",
+    );
     let assignees = strings("GitHub logins.");
-    let draft = json!({
-        "type": "string",
-        "description": "The draft's id, as draft_issue answered it (d-…).",
-    });
+    let draft = text("The draft's id, as draft_issue answered it (d-…).");
     let topics = GUIDES.map(|(topic, _)| topic);
-    let page = json!({"type": "string", "description": "A page's id; default the last one used."});
-    let paged = |name: &str, description: &str| {
-        json!({
-            "name": name,
-            "description": description,
-            "inputSchema": {
-                "type": "object",
-                "properties": {"page": page},
-                "additionalProperties": false,
-            },
-        })
-    };
-    let mut tools = json!([
-        {
-            "name": "draft_issue",
-            "description": "Write an issue for this chat's project, instead of creating it with gh. What you found yourself is posted at once, without asking: to GitHub, or into Feresa itself for a project without a GitHub remote. In a repository the owner cannot write to it stays a draft. What the owner brought up stays a draft on a card in the chat, which they can edit, post or discard. Look at the open issues first, so none is filed twice. The repository may be public and nobody reads yours before it is posted: no names, paths of the owner's PC, keys or anything else private.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "title": title,
-                    "body": {"type": "string", "description": "The issue's description, in Markdown."},
-                    "labels": labels,
-                    "why_low": why_low,
-                    "why_rare": why_rare,
-                    "assignees": assignees,
-                    "owner_brought_it_up": {"type": "boolean", "description": "false: you found the problem or the possible improvement yourself, so it is posted now. true: the owner told you of it, or asked for this issue or for drafts, so it waits for them."},
+    let page = text("A page's id; default the last one used.");
+    let paged = |name, description| tool(name, description, json!({"page": page}), &[]);
+    let mut tools = vec![
+        tool(
+            "draft_issue",
+            "Write an issue for this chat's project, instead of creating it with gh. What you found yourself is posted at once, without asking: to GitHub, or into Feresa itself for a project without a GitHub remote. In a repository the owner cannot write to it stays a draft. What the owner brought up stays a draft on a card in the chat, which they can edit, post or discard. Look at the open issues first, so none is filed twice. The repository may be public and nobody reads yours before it is posted: no names, paths of the owner's PC, keys or anything else private.",
+            json!({
+                "title": title,
+                "body": text("The issue's description, in Markdown."),
+                "labels": labels,
+                "why_low": why_low,
+                "why_rare": why_rare,
+                "assignees": assignees,
+                "owner_brought_it_up": {"type": "boolean", "description": "false: you found the problem or the possible improvement yourself, so it is posted now. true: the owner told you of it, or asked for this issue or for drafts, so it waits for them."},
+            }),
+            &["title", "body", "labels", "owner_brought_it_up"],
+        ),
+        tool(
+            "update_draft_issue",
+            "Change a draft made with draft_issue. Only the fields given change.",
+            json!({
+                "draft": draft,
+                "title": title,
+                "body": text("Markdown."),
+                "labels": labels,
+                "why_low": why_low,
+                "why_rare": why_rare,
+                "assignees": assignees,
+            }),
+            &["draft"],
+        ),
+        tool(
+            "post_issue",
+            "Post a draft as an issue, as it is now, with the owner's edits: to GitHub, or into Feresa itself for a project without a GitHub remote. Only when the owner asks; what you found yourself is posted by draft_issue.",
+            json!({"draft": draft}),
+            &["draft"],
+        ),
+        tool(
+            "read_local_issues",
+            "Read the issues Feresa keeps itself, for a project without a GitHub remote: the list, or one in full with its comments. Issues on GitHub are read with gh.",
+            json!({
+                "issue": {"type": "integer", "minimum": 1, "description": "The number of one to read in full."},
+                "closed": {"type": "boolean", "description": "List the closed ones instead of the open ones."},
+            }),
+            &[],
+        ),
+        tool(
+            "update_local_issue",
+            "Comment on an issue Feresa keeps itself, close it or open it again. Close the one you worked on once its work is finished and merged into the main branch.",
+            json!({
+                "issue": {"type": "integer", "minimum": 1},
+                "comment": text("Markdown."),
+                "state": {"type": "string", "enum": ["open", "closed"]},
+            }),
+            &["issue"],
+        ),
+        tool(
+            "change_issue",
+            "Give a posted issue on GitHub another title or priority. Feresa changes the category's label with the title, so that they always match, and \"rare\" with the priority and its reason: to mark an issue rare, or not rare any more, give priority low, also when it is low already, with why_rare or why_low. Every other label stays. gh is not for this.",
+            json!({
+                "issue": {"type": "integer", "minimum": 1},
+                "title": title,
+                "priority": {"type": "string", "enum": ["high", "medium", "low"]},
+                "why_low": why_low,
+                "why_rare": why_rare,
+            }),
+            &["issue"],
+        ),
+        tool(
+            "propose_issue_batch",
+            "Propose open issues of this chat's project that one session can work on together, in one worktree. It shows in the chat as a card the owner starts the session from; nothing starts until they press it. Call it once per batch. In a project on GitHub the numbers are GitHub's: an issue kept only in Feresa has to be posted there first.",
+            json!({
+                "issues": {
+                    "type": "array",
+                    "items": {"type": "integer", "minimum": 1},
+                    "minItems": 1,
+                    "description": "The issues' numbers.",
                 },
-                "required": ["title", "body", "labels", "owner_brought_it_up"],
-                "additionalProperties": false,
-            },
-        },
-        {
-            "name": "update_draft_issue",
-            "description": "Change a draft made with draft_issue. Only the fields given change.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "draft": draft,
-                    "title": title,
-                    "body": {"type": "string", "description": "Markdown."},
-                    "labels": labels,
-                    "why_low": why_low,
-                    "why_rare": why_rare,
-                    "assignees": assignees,
-                },
-                "required": ["draft"],
-                "additionalProperties": false,
-            },
-        },
-        {
-            "name": "post_issue",
-            "description": "Post a draft as an issue, as it is now, with the owner's edits: to GitHub, or into Feresa itself for a project without a GitHub remote. Only when the owner asks; what you found yourself is posted by draft_issue.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {"draft": draft},
-                "required": ["draft"],
-                "additionalProperties": false,
-            },
-        },
-        {
-            "name": "read_local_issues",
-            "description": "Read the issues Feresa keeps itself, for a project without a GitHub remote: the list, or one in full with its comments. Issues on GitHub are read with gh.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "issue": {"type": "integer", "minimum": 1, "description": "The number of one to read in full."},
-                    "closed": {"type": "boolean", "description": "List the closed ones instead of the open ones."},
-                },
-                "additionalProperties": false,
-            },
-        },
-        {
-            "name": "update_local_issue",
-            "description": "Comment on an issue Feresa keeps itself, close it or open it again. Close the one you worked on once its work is finished and merged into the main branch.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "issue": {"type": "integer", "minimum": 1},
-                    "comment": {"type": "string", "description": "Markdown."},
-                    "state": {"type": "string", "enum": ["open", "closed"]},
-                },
-                "required": ["issue"],
-                "additionalProperties": false,
-            },
-        },
-        {
-            "name": "change_issue",
-            "description": "Give a posted issue on GitHub another title or priority. Feresa changes the category's label with the title, so that they always match, and \"rare\" with the priority and its reason: to mark an issue rare, or not rare any more, give priority low, also when it is low already, with why_rare or why_low. Every other label stays. gh is not for this.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "issue": {"type": "integer", "minimum": 1},
-                    "title": title,
-                    "priority": {"type": "string", "enum": ["high", "medium", "low"]},
-                    "why_low": why_low,
-                    "why_rare": why_rare,
-                },
-                "required": ["issue"],
-                "additionalProperties": false,
-            },
-        },
-        {
-            "name": "propose_issue_batch",
-            "description": "Propose open issues of this chat's project that one session can work on together, in one worktree. It shows in the chat as a card the owner starts the session from; nothing starts until they press it. Call it once per batch. In a project on GitHub the numbers are GitHub's: an issue kept only in Feresa has to be posted there first.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "issues": {
-                        "type": "array",
-                        "items": {"type": "integer", "minimum": 1},
-                        "minItems": 1,
-                        "description": "The issues' numbers.",
-                    },
-                    "reason": {"type": "string", "description": "One line on why they go together."},
-                },
-                "required": ["issues", "reason"],
-                "additionalProperties": false,
-            },
-        },
-        {
-            "name": "finish_session",
-            "description": "When the work this session was started for is finished, or the owner asks whether the session can be removed: check that everything is saved, then call this. Feresa checks it with git, removes the extra worktrees and temp files this session made, and shows the owner that the session is safe to remove, or tells you what is left. Never delete other sessions' worktrees, branches or files; ask the owner about anything you are not sure is yours.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "summary": {"type": "string", "description": "One line on what the session did."},
-                    "completed": {
-                        "type": "array",
-                        "items": {
-                            "type": "object",
-                            "properties": {
-                                "issue": {"type": "integer"},
-                                "done": {"type": "array", "items": {"type": "string"}, "minItems": 1, "description": "What was fixed or built, one short line each."},
-                            },
-                            "required": ["done"],
+                "reason": text("One line on why they go together."),
+            }),
+            &["issues", "reason"],
+        ),
+    ];
+    if has_skill_lock() {
+        tools.push(tool(
+            "propose_skill",
+            "Ask the owner to approve a new or changed agent skill, when they asked for one. Put its files in ~/.claude/skill-quarantine/<name> first, without running any of them. It shows in the chat as a card with the files, Feresa's scan and the review of a separate Claude; only the owner's approval there installs it. Call it again after the files changed.",
+            json!({
+                "name": text("The skill's folder name in the quarantine."),
+                "source": text("Where it came from: the web address, or that it was written here."),
+            }),
+            &["name", "source"],
+        ));
+    }
+    tools.extend([
+        tool(
+            "finish_session",
+            "When the work this session was started for is finished, or the owner asks whether the session can be removed: check that everything is saved, then call this. Feresa checks it with git, removes the extra worktrees and temp files this session made, and shows the owner that the session is safe to remove, or tells you what is left. Never delete other sessions' worktrees, branches or files; ask the owner about anything you are not sure is yours.",
+            json!({
+                "summary": text("One line on what the session did."),
+                "completed": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "issue": {"type": "integer"},
+                            "done": {"type": "array", "items": {"type": "string"}, "minItems": 1, "description": "What was fixed or built, one short line each."},
                         },
-                        "minItems": 1,
-                        "description": "What the owner reads on the card: one entry for each issue finished, and one without issue for other work.",
+                        "required": ["done"],
                     },
-                    "how_to_test": {"type": "array", "items": {"type": "string"}, "minItems": 1, "description": "The steps for the owner to try it, and what they should see. When nothing changed that they could try, one line saying so."},
-                    "scratch_repositories": {"type": "string", "description": "Only when Feresa's answer asks for it, once you have checked that the repositories it tells of are leftovers of your own commands: the code it gave. It deletes them."},
+                    "minItems": 1,
+                    "description": "What the owner reads on the card: one entry for each issue finished, and one without issue for other work.",
                 },
-                "required": ["summary", "completed", "how_to_test"],
-                "additionalProperties": false,
-            },
-        },
-        {
-            "name": "ask_to_delete",
-            "description": "Ask the owner to delete folders that Feresa stopped you from deleting, as they are not known to be this session's: a worktree, or the folder of a project without sessions. It shows in the chat as a card with what each holds; only the owner's click deletes one. Call it once with all the folders, and only for ones the owner wants gone or that this work left behind. Never for another session's.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "folders": {
-                        "type": "array",
-                        "items": {"type": "string"},
-                        "minItems": 1,
-                        "description": "The folders' full Windows paths.",
-                    },
+                "how_to_test": {"type": "array", "items": {"type": "string"}, "minItems": 1, "description": "The steps for the owner to try it, and what they should see. When nothing changed that they could try, one line saying so."},
+                "scratch_repositories": text("Only when Feresa's answer asks for it, once you have checked that the repositories it tells of are leftovers of your own commands: the code it gave. It deletes them."),
+            }),
+            &["summary", "completed", "how_to_test"],
+        ),
+        tool(
+            "ask_to_delete",
+            "Ask the owner to delete folders that Feresa stopped you from deleting, as they are not known to be this session's: a worktree, or the folder of a project without sessions. It shows in the chat as a card with what each holds; only the owner's click deletes one. Call it once with all the folders, and only for ones the owner wants gone or that this work left behind. Never for another session's.",
+            json!({
+                "folders": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "minItems": 1,
+                    "description": "The folders' full Windows paths.",
                 },
-                "required": ["folders"],
-                "additionalProperties": false,
-            },
-        },
+            }),
+            &["folders"],
+        ),
+        tool(
+            "open_file",
+            "Open a file of this session in a tab for the owner, at the line that needs their own hand: a value only they have, such as a key in .env, or a text only they can judge. Write the file first, with everything else in place. Not for showing what you changed, and not for what you can do yourself.",
+            json!({
+                "path": text("The file, from the session's folder or in full."),
+                "line": {"type": "integer", "minimum": 1, "description": "The line to change."},
+                "message": text("One plain line on what to do there, shown under that line."),
+            }),
+            &["path", "message"],
+        ),
         {
-            "name": "open_file",
-            "description": "Open a file of this session in a tab for the owner, at the line that needs their own hand: a value only they have, such as a key in .env, or a text only they can judge. Write the file first, with everything else in place. Not for showing what you changed, and not for what you can do yourself.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "path": {"type": "string", "description": "The file, from the session's folder or in full."},
-                    "line": {"type": "integer", "minimum": 1, "description": "The line to change."},
-                    "message": {"type": "string", "description": "One plain line on what to do there, shown under that line."},
-                },
-                "required": ["path", "message"],
-                "additionalProperties": false,
-            },
-        },
-        {
-            "name": "set_progress",
-            "description": "Set the list of steps the owner follows as Progress, with the one you are at, and again when all is finished. After a new message from the owner set it for what you do now, keeping what is unfinished as a step. Ending your turn on the last step finishes it. Feresa holds your calls when the list is missing or old.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
+            let mut progress = tool(
+                "set_progress",
+                "Set the list of steps the owner follows as Progress, with the one you are at, and again when all is finished. After a new message from the owner set it for what you do now, keeping what is unfinished as a step. Ending your turn on the last step finishes it. Feresa holds your calls when the list is missing or old.",
+                json!({
                     "steps": {
                         "type": "array",
                         "items": {"type": "string"},
@@ -1114,257 +1037,166 @@ fn tools(has_phone: bool) -> Value {
                     },
                     "current": {"type": "integer", "minimum": 1, "maximum": STEPS.end(), "description": "The step you are at, from 1. Those before it are done."},
                     "done": {"type": "boolean", "description": "All steps are finished."},
-                },
-                "required": ["steps", "current"],
-                "additionalProperties": false,
-            },
+                }),
+                &["steps", "current"],
+            );
             // Claude Code otherwise hides it until searched for.
-            "_meta": {"anthropic/alwaysLoad": true},
+            progress["_meta"] = json!({"anthropic/alwaysLoad": true});
+            progress
         },
-        {
-            "name": "list_programs",
-            "description": "The programs this session's commands started, here and on other devices: what runs and what ended, since when, exit code, CPU and RAM. Use it instead of searching Windows' processes to tell whether something still runs or has stopped.",
-            "inputSchema": {"type": "object", "properties": {}, "additionalProperties": false},
-        },
-        {
-            "name": "stop_program",
-            "description": "Stop one program of this session with everything it started. Answers once Feresa has seen all of it end, or names what is left. Use it instead of taskkill, Stop-Process or kill.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "program": {"type": "string", "description": "Its id, as list_programs gives it."},
+        tool(
+            "list_programs",
+            "The programs this session's commands started, here and on other devices: what runs and what ended, since when, exit code, CPU and RAM. Use it instead of searching Windows' processes to tell whether something still runs or has stopped.",
+            json!({}),
+            &[],
+        ),
+        tool(
+            "stop_program",
+            "Stop one program of this session with everything it started. Answers once Feresa has seen all of it end, or names what is left. Use it instead of taskkill, Stop-Process or kill.",
+            json!({"program": text("Its id, as list_programs gives it.")}),
+            &["program"],
+        ),
+        tool(
+            "move_session",
+            "Move this session, with its chats and files, to another of the owner's paired devices, where it carries on. Only when the owner asks. Never choose the device: without one, this lists them for you to ask the owner. Pass continue_with as two short plain-text lists: State, then Next, numbered.",
+            json!({
+                "device": text("The name the owner gave."),
+                "running": {
+                    "type": "string",
+                    "enum": ["wait", "stop"],
+                    "description": "The owner's choice for what else still runs.",
                 },
-                "required": ["program"],
-                "additionalProperties": false,
-            },
-        },
-        {
-            "name": "move_session",
-            "description": "Move this session, with its chats and files, to another of the owner's paired devices, where it carries on. Only when the owner asks. Never choose the device: without one, this lists them for you to ask the owner. Pass continue_with as two short plain-text lists: State, then Next, numbered.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "device": {"type": "string", "description": "The name the owner gave."},
-                    "running": {
-                        "type": "string",
-                        "enum": ["wait", "stop"],
-                        "description": "The owner's choice for what else still runs.",
-                    },
-                    "project_folder": {
-                        "type": "string",
-                        "description": "Full path there for a project that device lacks, once the owner agreed.",
-                    },
-                    "continue_with": {"type": "string"},
+                "project_folder": text("Full path there for a project that device lacks, once the owner agreed."),
+                "continue_with": {"type": "string"},
+            }),
+            &[],
+        ),
+        tool(
+            "browser_open",
+            "Open a web address, dev server or local HTML file in a new tab of Feresa's browser, or in page. For every page you open, test, or show the owner; leave open what you made for them. It holds the owner's sign-ins: use a signed-in site only as far as the task needs, and never look for cookies, tokens or passwords. Answers with the page's id and content, with refs like e12 on what can be used.",
+            json!({"url": {"type": "string"}, "page": page}),
+            &["url"],
+        ),
+        tool(
+            "browser_read",
+            "Read a page's content again.",
+            json!({
+                "page": page,
+                "from": {"type": "integer", "minimum": 0, "description": "The line to go on from."},
+            }),
+            &[],
+        ),
+        tool(
+            "browser_act",
+            "Do one thing on a page. Answers with what is new on it.",
+            json!({
+                "action": {
+                    "type": "string",
+                    "enum": ["click", "hover", "type", "press", "select", "scroll", "wait", "back", "forward", "reload", "close"],
                 },
-                "additionalProperties": false,
-            },
-        },
-        {
-            "name": "browser_open",
-            "description": "Open a web address, dev server or local HTML file in a new tab of Feresa's browser, or in page. For every page you open, test, or show the owner; leave open what you made for them. It holds the owner's sign-ins: use a signed-in site only as far as the task needs, and never look for cookies, tokens or passwords. Answers with the page's id and content, with refs like e12 on what can be used.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {"url": {"type": "string"}, "page": page},
-                "required": ["url"],
-                "additionalProperties": false,
-            },
-        },
-        {
-            "name": "browser_read",
-            "description": "Read a page's content again.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "page": page,
-                    "from": {"type": "integer", "minimum": 0, "description": "The line to go on from."},
-                },
-                "additionalProperties": false,
-            },
-        },
-        {
-            "name": "browser_act",
-            "description": "Do one thing on a page. Answers with what is new on it.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "action": {
-                        "type": "string",
-                        "enum": ["click", "hover", "type", "press", "select", "scroll", "wait", "back", "forward", "reload", "close"],
-                    },
-                    "at": {"type": "string", "description": "A ref, or x,y in a screenshot."},
-                    "text": {
-                        "type": "string",
-                        "description": "type: replaces the field's text. press: a key, like Enter or Ctrl+A. select: the option. scroll: up, down, or nothing to bring at into view. wait: text to wait for.",
-                    },
-                    "page": page,
-                },
-                "required": ["action"],
-                "additionalProperties": false,
-            },
-        },
+                "at": text("A ref, or x,y in a screenshot."),
+                "text": text("type: replaces the field's text. press: a key, like Enter or Ctrl+A. select: the option. scroll: up, down, or nothing to bring at into view. wait: text to wait for."),
+                "page": page,
+            }),
+            &["action"],
+        ),
         paged("browser_screenshot", "See a page as a picture."),
-        {
-            "name": "browser_script",
-            "description": "Run JavaScript in a page and get what it returns; await works. It sees the page's DOM, not its variables or cookies.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {"script": {"type": "string"}, "page": page},
-                "required": ["script"],
-                "additionalProperties": false,
-            },
-        },
+        tool(
+            "browser_script",
+            "Run JavaScript in a page and get what it returns; await works. It sees the page's DOM, not its variables or cookies.",
+            json!({"script": {"type": "string"}, "page": page}),
+            &["script"],
+        ),
         paged("browser_log", "A page's console messages and network requests."),
-        {
-            "name": "simulator_open",
-            "description": "Start or take up an iOS simulator on the owner's Mac, shown in this session's simulator tab; nothing shows on the Mac. Without a name it takes the one in the tab or the project's own. Waits until it takes input, and answers with its udid (for simctl over ssh, to install or launch an app) and a picture.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "simulator": {"type": "string", "description": "A simulator's name or udid."},
-                },
-                "additionalProperties": false,
-            },
-        },
-        {
-            "name": "simulator_look",
-            "description": "See the simulator's screen as a picture.",
-            "inputSchema": {"type": "object", "properties": {}, "additionalProperties": false},
-        },
-        {
-            "name": "simulator_act",
-            "description": "Do one thing in the simulator. Answers with a picture of the screen once it is still.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "action": {"type": "string", "enum": ["tap", "swipe", "type", "press", "turn"]},
-                    "at": {"type": "string", "description": "tap, swipe: x,y in the last picture."},
-                    "to": {"type": "string", "description": "swipe: where it ends, x,y. The same place as at is a long press."},
-                    "text": {
-                        "type": "string",
-                        "description": "type: goes into the field that has the cursor. press: home, lock, switcher, enter, backspace, tab, escape, up, down, left or right.",
-                    },
-                },
-                "required": ["action"],
-                "additionalProperties": false,
-            },
-        },
-        {
-            "name": "screen_open",
-            "description": "Take up the screen of another of the owner's computers, such as the laptop, shown in this session's Screen tab. Without a name it takes the one in the tab or the only one paired. Answers with a picture.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "device": {"type": "string", "description": "The computer's name in Feresa."},
-                },
-                "additionalProperties": false,
-            },
-        },
-        {
-            "name": "screen_look",
-            "description": "See that computer's screen as a picture. Its mouse pointer is not in it.",
-            "inputSchema": {"type": "object", "properties": {}, "additionalProperties": false},
-        },
-        {
-            "name": "screen_act",
-            "description": "Do one thing with that computer's mouse or keyboard. Answers with a picture of the screen once it is still. Refused while its lock screen or an admin prompt is in view: those are the owner's.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "action": {"type": "string", "enum": ["click", "double_click", "right_click", "drag", "scroll", "type", "press"]},
-                    "at": {"type": "string", "description": "click, double_click, right_click, drag, scroll: x,y in the last picture."},
-                    "to": {"type": "string", "description": "drag: where it ends, x,y."},
-                    "text": {
-                        "type": "string",
-                        "description": "type: goes where the keyboard's focus is. press: a key or several held together, such as enter, ctrl+c, alt+f4 or win+r. scroll: up, down, left or right, with how many notches after it, such as down 5.",
-                    },
-                },
-                "required": ["action"],
-                "additionalProperties": false,
-            },
-        },
-        {
-            "name": "app_open",
-            "description": "Run a Godot project, or open its editor, in this session's app tab, where the owner sees it; nothing opens on the owner's screen. A game you run again closes the one you ran before. Answers with a picture and what it printed.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "app": {"type": "string", "enum": ["godot"]},
-                    "folder": {"type": "string", "description": "The one with project.godot; default this session's."},
-                    "editor": {"type": "boolean", "description": "Open the project in the editor instead of running it."},
-                    "args": strings("Further arguments for Godot, such as a scene, or -- and what the project itself reads."),
-                    "program": {"type": "string", "description": "The full path of Godot's exe. Only needed when Feresa answers that it does not know it."},
-                },
-                "required": ["app"],
-                "additionalProperties": false,
-            },
-        },
-        {
-            "name": "app_look",
-            "description": "See the app in the tab as a picture, with what it printed since the last answer.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "window": {"type": "integer", "minimum": 1, "description": "With several windows, its number in the last answer's list."},
-                },
-                "additionalProperties": false,
-            },
-        },
-        {
-            "name": "app_act",
-            "description": "Do one thing in the app's window that the last picture shows. Answers with a new picture and what was printed since.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "action": {"type": "string", "enum": ["click", "double_click", "right_click", "drag", "hover", "scroll", "type", "press", "close"]},
-                    "at": {"type": "string", "description": "click, double_click, right_click, drag, hover, scroll: x,y in the last picture."},
-                    "to": {"type": "string", "description": "drag: where it ends, x,y."},
-                    "text": {
-                        "type": "string",
-                        "description": "type: the text. press: a key or several held together, such as Enter, W or Ctrl+S. scroll: up or down.",
-                    },
-                    "ms": {"type": "integer", "minimum": 0, "description": "How long the key or the mouse button is held, in milliseconds."},
-                },
-                "required": ["action"],
-                "additionalProperties": false,
-            },
-        },
-        {
-            "name": "guide",
-            "description": "How to do longer work with Feresa's tools well. browser: using, testing and showing pages. issues: writing GitHub issues. finish: ending the session and cleaning up. devices: running heavy commands on another of the owner's devices. Read devices before the first command there, issues before the first issue you write in a chat, a single one too, and the others once before work of several steps, not for a single one.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {"topic": {"type": "string", "enum": topics}},
-                "required": ["topic"],
-                "additionalProperties": false,
-            },
-        },
+        tool(
+            "simulator_open",
+            "Start or take up an iOS simulator on the owner's Mac, shown in this session's simulator tab; nothing shows on the Mac. Without a name it takes the one in the tab or the project's own. Waits until it takes input, and answers with its udid (for simctl over ssh, to install or launch an app) and a picture.",
+            json!({"simulator": text("A simulator's name or udid.")}),
+            &[],
+        ),
+        tool(
+            "simulator_look",
+            "See the simulator's screen as a picture.",
+            json!({}),
+            &[],
+        ),
+        tool(
+            "simulator_act",
+            "Do one thing in the simulator. Answers with a picture of the screen once it is still.",
+            json!({
+                "action": {"type": "string", "enum": ["tap", "swipe", "type", "press", "turn"]},
+                "at": text("tap, swipe: x,y in the last picture."),
+                "to": text("swipe: where it ends, x,y. The same place as at is a long press."),
+                "text": text("type: goes into the field that has the cursor. press: home, lock, switcher, enter, backspace, tab, escape, up, down, left or right."),
+            }),
+            &["action"],
+        ),
+        tool(
+            "screen_open",
+            "Take up the screen of another of the owner's computers, such as the laptop, shown in this session's Screen tab. Without a name it takes the one in the tab or the only one paired. Answers with a picture.",
+            json!({"device": text("The computer's name in Feresa.")}),
+            &[],
+        ),
+        tool(
+            "screen_look",
+            "See that computer's screen as a picture. Its mouse pointer is not in it.",
+            json!({}),
+            &[],
+        ),
+        tool(
+            "screen_act",
+            "Do one thing with that computer's mouse or keyboard. Answers with a picture of the screen once it is still. Refused while its lock screen or an admin prompt is in view: those are the owner's.",
+            json!({
+                "action": {"type": "string", "enum": ["click", "double_click", "right_click", "drag", "scroll", "type", "press"]},
+                "at": text("click, double_click, right_click, drag, scroll: x,y in the last picture."),
+                "to": text("drag: where it ends, x,y."),
+                "text": text("type: goes where the keyboard's focus is. press: a key or several held together, such as enter, ctrl+c, alt+f4 or win+r. scroll: up, down, left or right, with how many notches after it, such as down 5."),
+            }),
+            &["action"],
+        ),
+        tool(
+            "app_open",
+            "Run a Godot project, or open its editor, in this session's app tab, where the owner sees it; nothing opens on the owner's screen. A game you run again closes the one you ran before. Answers with a picture and what it printed.",
+            json!({
+                "app": {"type": "string", "enum": ["godot"]},
+                "folder": text("The one with project.godot; default this session's."),
+                "editor": {"type": "boolean", "description": "Open the project in the editor instead of running it."},
+                "args": strings("Further arguments for Godot, such as a scene, or -- and what the project itself reads."),
+                "program": text("The full path of Godot's exe. Only needed when Feresa answers that it does not know it."),
+            }),
+            &["app"],
+        ),
+        tool(
+            "app_look",
+            "See the app in the tab as a picture, with what it printed since the last answer.",
+            json!({
+                "window": {"type": "integer", "minimum": 1, "description": "With several windows, its number in the last answer's list."},
+            }),
+            &[],
+        ),
+        tool(
+            "app_act",
+            "Do one thing in the app's window that the last picture shows. Answers with a new picture and what was printed since.",
+            json!({
+                "action": {"type": "string", "enum": ["click", "double_click", "right_click", "drag", "hover", "scroll", "type", "press", "close"]},
+                "at": text("click, double_click, right_click, drag, hover, scroll: x,y in the last picture."),
+                "to": text("drag: where it ends, x,y."),
+                "text": text("type: the text. press: a key or several held together, such as Enter, W or Ctrl+S. scroll: up or down."),
+                "ms": {"type": "integer", "minimum": 0, "description": "How long the key or the mouse button is held, in milliseconds."},
+            }),
+            &["action"],
+        ),
+        tool(
+            "guide",
+            "How to do longer work with Feresa's tools well. browser: using, testing and showing pages. issues: writing GitHub issues. finish: ending the session and cleaning up. devices: running heavy commands on another of the owner's devices. Read devices before the first command there, issues before the first issue you write in a chat, a single one too, and the others once before work of several steps, not for a single one.",
+            json!({"topic": {"type": "string", "enum": topics}}),
+            &["topic"],
+        ),
     ]);
-    if let (true, Some(tools)) = (has_skill_lock(), tools.as_array_mut()) {
-        let at = tools
-            .iter()
-            .position(|tool| tool["name"] == "finish_session");
-        tools.insert(at.unwrap_or(tools.len()), propose_skill());
-    }
-    if let (true, Some(tools)) = (has_phone, tools.as_array_mut()) {
+    if has_phone {
         tools.push(phone_log::described());
     }
     tools
-}
-
-fn propose_skill() -> Value {
-    json!({
-        "name": "propose_skill",
-        "description": "Ask the owner to approve a new or changed agent skill, when they asked for one. Put its files in ~/.claude/skill-quarantine/<name> first, without running any of them. It shows in the chat as a card with the files, Feresa's scan and the review of a separate Claude; only the owner's approval there installs it. Call it again after the files changed.",
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "name": {"type": "string", "description": "The skill's folder name in the quarantine."},
-                "source": {"type": "string", "description": "Where it came from: the web address, or that it was written here."},
-            },
-            "required": ["name", "source"],
-            "additionalProperties": false,
-        },
-    })
 }
 
 #[cfg(test)]

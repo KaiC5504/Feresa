@@ -7,6 +7,7 @@ use rusqlite::Connection;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use super::{text, tool};
 use crate::store::now_ms;
 
 pub const NAME: &str = "phone_log";
@@ -28,25 +29,21 @@ pub struct Args {
 }
 
 pub fn described() -> Value {
-    let text = |description: &str| json!({"type": "string", "description": description});
-    json!({
-        "name": NAME,
-        "description": "Read the log of Feresa's app on the owner's iPhone, to look into a problem there: pages opened and closed, chats loaded and rows drawn, the link to this PC, answers, notifications, the Live card, errors and crashes. It holds ids, sizes, times and states, never what a chat says. The phone sends it by itself while on this PC's network. Without arguments, the newest lines.",
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "minutes": {"type": "integer", "description": "Only the last this many minutes."},
-                "since": text("Only from this local time on: YYYY-MM-DD HH:MM[:SS]."),
-                "until": text("Only up to this local time."),
-                "level": {"type": "string", "enum": ["info", "warn", "error"], "description": "This one and the graver ones."},
-                "part": text("One part of the app: app, page, chat, home, link, answer, push, note, card, notify, crash."),
-                "text": text("Words the line has, such as a chat's id."),
-                "phone": text("One phone's name, with more than one paired."),
-                "limit": {"type": "integer", "description": "How many lines, the newest; default 200, at most 2000."},
-            },
-            "additionalProperties": false,
-        },
-    })
+    tool(
+        NAME,
+        "Read the log of Feresa's app on the owner's iPhone, to look into a problem there: pages opened and closed, chats loaded and rows drawn, the link to this PC, answers, notifications, the Live card, errors and crashes. It holds ids, sizes, times and states, never what a chat says. The phone sends it by itself while on this PC's network. Without arguments, the newest lines.",
+        json!({
+            "minutes": {"type": "integer", "description": "Only the last this many minutes."},
+            "since": text("Only from this local time on: YYYY-MM-DD HH:MM[:SS]."),
+            "until": text("Only up to this local time."),
+            "level": {"type": "string", "enum": ["info", "warn", "error"], "description": "This one and the graver ones."},
+            "part": text("One part of the app: app, page, chat, home, link, answer, push, note, card, notify, crash."),
+            "text": text("Words the line has, such as a chat's id."),
+            "phone": text("One phone's name, with more than one paired."),
+            "limit": {"type": "integer", "description": "How many lines, the newest; default 200, at most 2000."},
+        }),
+        &[],
+    )
 }
 
 impl Args {
