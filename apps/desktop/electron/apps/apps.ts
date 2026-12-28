@@ -109,11 +109,29 @@ export class Apps {
     app_exists: ({ program }: { program: string }) => existsSync(program),
     app_projects: ({ app, folder }: { app: AppKind; folder: string }) => projectsIn(app, String(folder), DEEPEST),
     app_start: (start: AppStart) => this.start(start),
-    app_show: ({ id, area, holes }: { id: string | null; area?: Area; holes?: Hole[] }) => this.show(id, area, holes ?? []),
+    /** Whether the one it takes out of view had the keyboard. */
+    app_show: ({ id, area, holes = [] }: { id: string | null; area?: Area; holes?: Hole[] }): boolean => {
+      let hadKeyboard = false;
+      const before = this.shown;
+      this.shown = id === null || area === undefined ? undefined : { id: String(this.named(id).window), area, holes };
+      if (before !== undefined && before.id !== this.shown?.id && this.windows.some(({ window }) => String(window) === before.id)) {
+        hadKeyboard = native.appHasFront(Number(before.id));
+        native.appPark(Number(before.id));
+      }
+      this.lay();
+      return hadKeyboard;
+    },
     app_focus: ({ id }: { id: string }) => {
       if (!this.shell.noFocus) native.appFront(this.named(id).window);
     },
-    app_look: ({ id, longest }: { id: string; longest: number }) => this.look(id, longest),
+    app_look: async ({ id, longest }: { id: string; longest: number }): Promise<AppPicture> => {
+      const { width, height, pixels } = await native.appPicture(this.named(id).window);
+      const scale = Math.min(1, longest / Math.max(width, height));
+      const size = { width: Math.max(1, Math.round(width * scale)), height: Math.max(1, Math.round(height * scale)) };
+      const image = nativeImage.createFromBitmap(pixels, { width, height });
+      const jpeg = (scale === 1 ? image : image.resize({ ...size, quality: "good" })).toJPEG(JPEG_QUALITY);
+      return { src: `data:image/jpeg;base64,${jpeg.toString("base64")}`, ...size, full: { width, height } };
+    },
     app_act: ({ id, act }: { id: string; act: AppAct }) => native.appAct(this.named(id).window, act),
     app_said: ({ session }: { session: string }) => {
       const its = this.runs.filter((run) => run.session === session);
@@ -344,19 +362,6 @@ export class Apps {
     this.shell.emit("feresa://app/windows", all);
   }
 
-  /** Whether the one it takes out of view had the keyboard. */
-  private show(id: string | null, area: Area | undefined, holes: Hole[]): boolean {
-    let hadKeyboard = false;
-    const before = this.shown;
-    this.shown = id === null || area === undefined ? undefined : { id: String(this.named(id).window), area, holes };
-    if (before !== undefined && before.id !== this.shown?.id && this.windows.some(({ window }) => String(window) === before.id)) {
-      hadKeyboard = native.appHasFront(Number(before.id));
-      native.appPark(Number(before.id));
-    }
-    this.lay();
-    return hadKeyboard;
-  }
-
   private get isLaid(): boolean {
     const window = this.shell.window;
     return this.shown !== undefined && !this.hanging.has(Number(this.shown.id)) && window !== undefined && !window.isDestroyed() && window.isVisible() && !window.isMinimized();
@@ -377,15 +382,6 @@ export class Apps {
   private lay() {
     if (this.shown === undefined || !this.isLaid) return;
     native.appLay(Number(this.shown.id), this.owner, this.shown.area, this.shown.holes);
-  }
-
-  private async look(id: string, longest: number): Promise<AppPicture> {
-    const { width, height, pixels } = await native.appPicture(this.named(id).window);
-    const scale = Math.min(1, longest / Math.max(width, height));
-    const size = { width: Math.max(1, Math.round(width * scale)), height: Math.max(1, Math.round(height * scale)) };
-    const image = nativeImage.createFromBitmap(pixels, { width, height });
-    const jpeg = (scale === 1 ? image : image.resize({ ...size, quality: "good" })).toJPEG(JPEG_QUALITY);
-    return { src: `data:image/jpeg;base64,${jpeg.toString("base64")}`, ...size, full: { width, height } };
   }
 }
 

@@ -444,29 +444,6 @@ export class Pages {
     page.changed();
   }
 
-  private async still(id: string): Promise<string | null> {
-    const picture = this.get(id).contents.capturePage();
-    const image = await Promise.race([picture.catch(() => undefined), sleep(STILL_WITHIN)]);
-    return image === undefined || image.isEmpty() ? null : `data:image/jpeg;base64,${image.toJPEG(80).toString("base64")}`;
-  }
-
-  private place(id: string | null, area?: Area, free?: Rect) {
-    this.front = id ?? undefined;
-    for (const page of this.pages.values()) {
-      if (!page.alive) continue;
-      const inFront = page.id === id;
-      if (inFront !== page.inFront) page.wake();
-      page.inFront = inFront;
-    }
-    this.popups.place(id, area, free);
-  }
-
-  private focus(id: string | null) {
-    const page = id === null ? undefined : this.find(id);
-    if (page !== undefined && this.popups.has(page)) page.contents.focus();
-    else if (this.shell.window?.webContents.isFocused() === false) this.shell.window.webContents.focus();
-  }
-
   /** One at a time: a step that comes before a search is complete would lead it astray. */
   private search(page: OpenPage, text: string, back: boolean): Promise<Matches> {
     const before = this.searches.get(page);
@@ -577,9 +554,22 @@ export class Pages {
     },
     /** For the interface alone, and only for a moment. */
     browser_sound_source: ({ id }: { id: string }) => this.get(id).contents.getMediaSourceId(this.shell.window!.webContents),
-    browser_place: ({ id, area, free }: { id: string | null; area?: Area; free?: Rect }) => this.place(id, area, free),
+    browser_place: ({ id, area, free }: { id: string | null; area?: Area; free?: Rect }) => {
+      this.front = id ?? undefined;
+      for (const page of this.pages.values()) {
+        if (!page.alive) continue;
+        const inFront = page.id === id;
+        if (inFront !== page.inFront) page.wake();
+        page.inFront = inFront;
+      }
+      this.popups.place(id, area, free);
+    },
     browser_live: ({ id, live }: { id: string; live: boolean }) => this.popups.isLive(id, live),
-    browser_focus: ({ id }: { id: string | null }) => this.focus(id),
+    browser_focus: ({ id }: { id: string | null }) => {
+      const page = id === null ? undefined : this.find(id);
+      if (page !== undefined && this.popups.has(page)) page.contents.focus();
+      else if (this.shell.window?.webContents.isFocused() === false) this.shell.window.webContents.focus();
+    },
     browser_find: ({ id, text, back }: { id: string; text: string; back: boolean }) => this.search(this.get(id), text, back),
     browser_end_find: ({ id }: { id: string }) => {
       const page = this.find(id);
@@ -591,7 +581,11 @@ export class Pages {
       const page = this.pages.get(id);
       if (page !== undefined) this.closedItself(page);
     },
-    browser_still: ({ id }: { id: string }) => this.still(id),
+    browser_still: async ({ id }: { id: string }): Promise<string | null> => {
+      const picture = this.get(id).contents.capturePage();
+      const image = await Promise.race([picture.catch(() => undefined), sleep(STILL_WITHIN)]);
+      return image === undefined || image.isEmpty() ? null : `data:image/jpeg;base64,${image.toJPEG(80).toString("base64")}`;
+    },
     browser_local_pages: ({ workdir, paths }: { workdir: string; paths: string[] }) => native.localPages(workdir, paths),
     browser_settle: ({ tabs }: { tabs: string[] }) => this.settle(tabs),
     /** Whether the page comes back with its history, which it can only do as the first thing it loads. */
