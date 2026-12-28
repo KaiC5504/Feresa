@@ -399,13 +399,7 @@ pub struct RunningCore {
     pub core: Arc<Core>,
     stop: watch::Sender<bool>,
     server: JoinHandle<()>,
-    backups: Option<JoinHandle<()>>,
-    leftovers: JoinHandle<()>,
-    build_files: JoinHandle<()>,
-    run_files: JoinHandle<()>,
-    run_tasks: JoinHandle<()>,
-    told_programs: JoinHandle<()>,
-    versions: JoinHandle<()>,
+    background: Vec<JoinHandle<()>>,
     work_throughs: JoinHandle<()>,
     load: JoinHandle<()>,
     lock: InstanceLock,
@@ -433,13 +427,7 @@ impl RunningCore {
             core,
             stop,
             server,
-            backups,
-            leftovers,
-            build_files,
-            run_files,
-            run_tasks,
-            told_programs,
-            versions,
+            background,
             work_throughs,
             load,
             lock,
@@ -508,23 +496,9 @@ impl RunningCore {
                 }
             }
         }
-        load.abort();
-        let _ = load.await;
-        leftovers.abort();
-        let _ = leftovers.await;
-        build_files.abort();
-        let _ = build_files.await;
-        run_files.abort();
-        let _ = run_files.await;
-        run_tasks.abort();
-        let _ = run_tasks.await;
-        told_programs.abort();
-        let _ = told_programs.await;
-        versions.abort();
-        let _ = versions.await;
-        if let Some(backups) = backups {
-            backups.abort();
-            let _ = backups.await;
+        for task in std::iter::once(load).chain(background) {
+            task.abort();
+            let _ = task.await;
         }
         let unlinked = async {
             if let Err(err) = unlinked.await {
@@ -779,12 +753,15 @@ pub async fn start(mut config: CoreConfig, router: Router) -> Result<RunningCore
         .backup_dir
         .is_some()
         .then(|| tokio::spawn(back_up_at_start(core.clone(), in_update)));
-    let leftovers = tokio::spawn(leftovers::keep_sweeping(core.clone()));
-    let build_files = tokio::spawn(build_files::keep_small(core.clone()));
-    let run_files = tokio::spawn(runs::keep_small(core.clone()));
-    let run_tasks = tokio::spawn(runs::show_tasks(core.clone()));
-    let told_programs = tokio::spawn(programs::keep_telling(core.clone()));
-    let versions = tokio::spawn(updates::keep_sending(core.clone()));
+    let mut background = vec![
+        tokio::spawn(leftovers::keep_sweeping(core.clone())),
+        tokio::spawn(build_files::keep_small(core.clone())),
+        tokio::spawn(runs::keep_small(core.clone())),
+        tokio::spawn(runs::show_tasks(core.clone())),
+        tokio::spawn(programs::keep_telling(core.clone())),
+        tokio::spawn(updates::keep_sending(core.clone())),
+    ];
+    background.extend(backups);
     let work_throughs = tokio::spawn(work_through::keep_going(core.clone()));
     let load = core.load.start(&core);
     let of_browser = Arc::downgrade(&core);
@@ -805,13 +782,7 @@ pub async fn start(mut config: CoreConfig, router: Router) -> Result<RunningCore
         core,
         stop,
         server,
-        backups,
-        leftovers,
-        build_files,
-        run_files,
-        run_tasks,
-        told_programs,
-        versions,
+        background,
         work_throughs,
         load,
         lock,
