@@ -4,10 +4,11 @@ use std::collections::HashMap;
 
 use anyhow::Context;
 use feresa_protocol::{
-    CheckState, ChecksSummary, FileChange, FileDiff, GithubCheck, GithubComment, GithubCommit,
-    GithubCounts, GithubEvent, GithubEventKind, GithubIssue, GithubKind, GithubLabel, GithubLink,
-    GithubMeta, GithubPage, GithubPull, GithubPullChecks, GithubReview, GithubReviewComment,
-    GithubState, GithubSummary, ReviewDecision, ReviewState, TimelineEntry,
+    CheckState, ChecksSummary, FileChange, FileDiff, GithubAround, GithubCheck, GithubClosedAs,
+    GithubComment, GithubCommit, GithubCounts, GithubDetails, GithubEvent, GithubEventKind,
+    GithubIssue, GithubKind, GithubLabel, GithubLink, GithubMeta, GithubMilestone, GithubPage,
+    GithubPull, GithubPullChecks, GithubReaction, GithubReactionKind, GithubReview,
+    GithubReviewComment, GithubState, GithubSummary, ReviewDecision, ReviewState, TimelineEntry,
 };
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -38,6 +39,155 @@ fn person(actor: Option<Login>) -> (String, Option<String>) {
 
 fn login(actor: Option<Login>) -> String {
     person(actor).0
+}
+
+/// What stands beside a text, and the text itself as written.
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct AroundNode {
+    body: Option<String>,
+    url: Option<String>,
+    last_edited_at: Option<String>,
+    viewer_did_author: bool,
+    viewer_can_update: bool,
+    viewer_can_delete: bool,
+    viewer_can_react: bool,
+    reaction_groups: Option<Vec<ReactionGroup>>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ReactionGroup {
+    content: String,
+    viewer_has_reacted: bool,
+    reactors: Count,
+}
+
+impl ReactionGroup {
+    fn reaction(self) -> Option<GithubReaction> {
+        use GithubReactionKind as Kind;
+        let kind = match self.content.as_str() {
+            "THUMBS_UP" => Kind::ThumbsUp,
+            "THUMBS_DOWN" => Kind::ThumbsDown,
+            "LAUGH" => Kind::Laugh,
+            "HOORAY" => Kind::Hooray,
+            "CONFUSED" => Kind::Confused,
+            "HEART" => Kind::Heart,
+            "ROCKET" => Kind::Rocket,
+            "EYES" => Kind::Eyes,
+            _ => return None,
+        };
+        (self.reactors.total_count > 0).then_some(GithubReaction {
+            kind,
+            count: self.reactors.total_count,
+            mine: self.viewer_has_reacted,
+        })
+    }
+}
+
+impl AroundNode {
+    /// GitHub lets a repository's owner rewrite what others said there; the window offers it only
+    /// for the account's own words.
+    fn of_a_comment(self) -> (Option<String>, GithubAround) {
+        let own = self.viewer_did_author;
+        let (body, around) = self.of_an_item();
+        let can_edit = around.can_edit && own;
+        (body, GithubAround { can_edit, ..around })
+    }
+
+    fn of_an_item(self) -> (Option<String>, GithubAround) {
+        let groups = self.reaction_groups.unwrap_or_default().into_iter();
+        let around = GithubAround {
+            reactions: groups.filter_map(ReactionGroup::reaction).collect(),
+            edited: self.last_edited_at.is_some(),
+            can_react: self.viewer_can_react,
+            can_edit: self.viewer_can_update,
+            can_delete: self.viewer_can_delete,
+            url: self.url,
+        };
+        (self.body, around)
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct MilestoneNode {
+    number: u32,
+    title: String,
+    #[serde(default)]
+    progress_percentage: f64,
+}
+
+impl From<MilestoneNode> for GithubMilestone {
+    fn from(milestone: MilestoneNode) -> Self {
+        GithubMilestone {
+            number: milestone.number,
+            title: milestone.title,
+            done_percent: milestone.progress_percentage.clamp(0.0, 100.0) as u32,
+        }
+    }
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct DetailsNode {
+    milestone: Option<MilestoneNode>,
+    locked: bool,
+    viewer_subscription: Option<String>,
+    viewer_can_label: bool,
+}
+
+impl From<DetailsNode> for GithubDetails {
+    fn from(node: DetailsNode) -> Self {
+        GithubDetails {
+            milestone: node.milestone.map(Into::into),
+            locked: node.locked,
+            subscribed: node.viewer_subscription.as_deref() == Some("SUBSCRIBED"),
+            can_manage: node.viewer_can_label,
+        }
+    }
+}
+
+/// Another issue, named with how it stands.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct OtherIssue {
+    number: u32,
+    title: String,
+    url: String,
+    state: String,
+    state_reason: Option<String>,
+}
+
+impl From<OtherIssue> for GithubLink {
+    fn from(issue: OtherIssue) -> Self {
+        GithubLink {
+            kind: GithubKind::Issue,
+            number: issue.number,
+            title: issue.title,
+            url: issue.url,
+            state: Some(issue_state(&issue.state, issue.state_reason.as_deref())),
+            head: None,
+        }
+    }
+}
+
+fn issue_state(state: &str, reason: Option<&str>) -> GithubState {
+    match (state, reason) {
+        ("OPEN", _) => GithubState::Open,
+        // Issues closed before GitHub kept a reason show as done there.
+        (_, None | Some("COMPLETED")) => GithubState::Completed,
+        _ => GithubState::Closed,
+    }
+}
+
+fn closed_as(state: &str, reason: Option<&str>) -> Option<GithubClosedAs> {
+    match (state, reason) {
+        ("OPEN", _) => None,
+        (_, Some("NOT_PLANNED")) => Some(GithubClosedAs::NotPlanned),
+        (_, Some("DUPLICATE")) => Some(GithubClosedAs::Duplicate),
+        _ => Some(GithubClosedAs::Completed),
+    }
 }
 
 /// A member of a union GitHub answers with a login, or a team with a name.
@@ -111,12 +261,7 @@ struct IssueRow {
 
 impl IssueRow {
     fn summary(self) -> GithubSummary {
-        // Issues closed before GitHub kept a reason show as done there.
-        let state = match (self.state.as_str(), self.state_reason.as_deref()) {
-            ("OPEN", _) => GithubState::Open,
-            (_, None | Some("COMPLETED")) => GithubState::Completed,
-            _ => GithubState::Closed,
-        };
+        let state = issue_state(&self.state, self.state_reason.as_deref());
         let (author, avatar_url) = person(self.author);
         GithubSummary {
             kind: GithubKind::Issue,
@@ -438,6 +583,7 @@ struct MetaRepo {
     default_branch_ref: Option<BranchName>,
     labels: Nodes<LabelNode>,
     assignable_users: Nodes<Login>,
+    milestones: Option<Nodes<MilestoneNode>>,
 }
 
 #[derive(Deserialize)]
@@ -453,6 +599,10 @@ pub(super) fn meta(data: Value) -> anyhow::Result<GithubMeta> {
     let repo = repository(repo)?;
     Ok(GithubMeta {
         labels: repo.labels.all().map(Into::into).collect(),
+        milestones: repo
+            .milestones
+            .map(|page| page.all().map(Into::into).collect())
+            .unwrap_or_default(),
         assignees: repo.assignable_users.all().map(|user| user.login).collect(),
         // An empty repository has no default branch yet.
         default_branch: repo
@@ -479,12 +629,21 @@ enum Entry {
     UnlabeledEvent(LabelEvent),
     AssignedEvent(AssignEvent),
     UnassignedEvent(AssignEvent),
-    ClosedEvent(PlainEvent),
+    ClosedEvent(ClosedEvent),
     ReopenedEvent(PlainEvent),
     CrossReferencedEvent(CrossReferencedEvent),
     ConnectedEvent(ConnectedEvent),
     MergedEvent(MergedEvent),
     ReviewRequestedEvent(ReviewRequestedEvent),
+    RenamedTitleEvent(RenamedEvent),
+    MilestonedEvent(MilestoneEvent),
+    DemilestonedEvent(MilestoneEvent),
+    LockedEvent(PlainEvent),
+    UnlockedEvent(PlainEvent),
+    PinnedEvent(PlainEvent),
+    UnpinnedEvent(PlainEvent),
+    SubIssueAddedEvent(SubIssueEvent),
+    SubIssueRemovedEvent(SubIssueEvent),
     PullRequestReview(ReviewNode),
     #[serde(other)]
     Other,
@@ -499,6 +658,8 @@ struct CommentNode {
     created_at: String,
     #[serde(rename = "bodyHTML")]
     body_html: String,
+    #[serde(flatten)]
+    around: AroundNode,
 }
 
 #[derive(Deserialize)]
@@ -522,6 +683,39 @@ struct AssignEvent {
 struct PlainEvent {
     actor: Option<Login>,
     created_at: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ClosedEvent {
+    actor: Option<Login>,
+    created_at: String,
+    state_reason: Option<String>,
+    duplicate_of: Option<Referrer>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RenamedEvent {
+    actor: Option<Login>,
+    created_at: String,
+    current_title: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct MilestoneEvent {
+    actor: Option<Login>,
+    created_at: String,
+    milestone_title: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SubIssueEvent {
+    actor: Option<Login>,
+    created_at: String,
+    sub_issue: Option<Referrer>,
 }
 
 #[derive(Deserialize)]
@@ -601,6 +795,8 @@ struct ReviewNode {
     created_at: String,
     #[serde(rename = "bodyHTML")]
     body_html: String,
+    #[serde(flatten)]
+    around: AroundNode,
 }
 
 /// Where an entry sits: the repository it belongs to and its own number, which tell the item
@@ -646,6 +842,7 @@ impl Entry {
         Some(match self {
             Entry::IssueComment(node) => {
                 let (author, avatar_url) = person(node.author);
+                let (markdown, around) = node.around.of_a_comment();
                 TimelineEntry::Comment(GithubComment {
                     id: node.id,
                     author,
@@ -653,7 +850,8 @@ impl Entry {
                     association: node.author_association,
                     created_ms: time_ms(&node.created_at),
                     body_html: node.body_html,
-                    markdown: None,
+                    markdown,
+                    around,
                 })
             }
             Entry::LabeledEvent(node) => label_event(Kind::Labeled, node),
@@ -670,7 +868,12 @@ impl Entry {
                 &node.created_at,
                 node.assignee.and_then(Someone::name),
             ),
-            Entry::ClosedEvent(node) => event(Kind::Closed, node.actor, &node.created_at, None),
+            Entry::ClosedEvent(node) => {
+                let closed_as = closed_as("CLOSED", node.state_reason.as_deref());
+                let of = node.duplicate_of.and_then(|it| it.subject(item.repo));
+                let subject = closed_as.and_then(|it| closed_words(it, of));
+                event(Kind::Closed, node.actor, &node.created_at, subject)
+            }
             Entry::ReopenedEvent(node) => event(Kind::Reopened, node.actor, &node.created_at, None),
             Entry::CrossReferencedEvent(node) => event(
                 Kind::Referenced,
@@ -703,6 +906,40 @@ impl Entry {
                 &node.created_at,
                 node.requested_reviewer.and_then(Someone::name),
             ),
+            Entry::RenamedTitleEvent(node) => event(
+                Kind::Renamed,
+                node.actor,
+                &node.created_at,
+                Some(node.current_title),
+            ),
+            Entry::MilestonedEvent(node) => event(
+                Kind::Milestoned,
+                node.actor,
+                &node.created_at,
+                Some(node.milestone_title),
+            ),
+            Entry::DemilestonedEvent(node) => event(
+                Kind::Demilestoned,
+                node.actor,
+                &node.created_at,
+                Some(node.milestone_title),
+            ),
+            Entry::LockedEvent(node) => event(Kind::Locked, node.actor, &node.created_at, None),
+            Entry::UnlockedEvent(node) => event(Kind::Unlocked, node.actor, &node.created_at, None),
+            Entry::PinnedEvent(node) => event(Kind::Pinned, node.actor, &node.created_at, None),
+            Entry::UnpinnedEvent(node) => event(Kind::Unpinned, node.actor, &node.created_at, None),
+            Entry::SubIssueAddedEvent(node) => event(
+                Kind::SubIssueAdded,
+                node.actor,
+                &node.created_at,
+                node.sub_issue.and_then(|it| it.subject(item.repo)),
+            ),
+            Entry::SubIssueRemovedEvent(node) => event(
+                Kind::SubIssueRemoved,
+                node.actor,
+                &node.created_at,
+                node.sub_issue.and_then(|it| it.subject(item.repo)),
+            ),
             Entry::PullRequestReview(node) => {
                 let state = match node.state.as_str() {
                     "APPROVED" => ReviewState::Approved,
@@ -713,6 +950,12 @@ impl Entry {
                     _ => return None,
                 };
                 let (author, avatar_url) = person(node.author);
+                let (markdown, around) = node.around.of_a_comment();
+                let around = GithubAround {
+                    // GitHub keeps a review once it was sent.
+                    can_delete: false,
+                    ..around
+                };
                 TimelineEntry::Review(GithubReview {
                     comments: threads.remove(&node.id).unwrap_or_default(),
                     id: node.id,
@@ -721,10 +964,23 @@ impl Entry {
                     state,
                     submitted_ms: time_ms(node.submitted_at.as_deref().unwrap_or(&node.created_at)),
                     body_html: node.body_html,
+                    markdown,
+                    around,
                 })
             }
             Entry::Other => return None,
         })
+    }
+}
+
+/// How an event says why an issue was closed; nothing for one that is simply done. `of` is the issue
+/// it repeats.
+pub(crate) fn closed_words(closed_as: GithubClosedAs, of: Option<String>) -> Option<String> {
+    match (closed_as, of) {
+        (GithubClosedAs::Completed, _) => None,
+        (GithubClosedAs::NotPlanned, _) => Some("not planned".into()),
+        (GithubClosedAs::Duplicate, None) => Some("a duplicate".into()),
+        (GithubClosedAs::Duplicate, Some(of)) => Some(format!("a duplicate of {of}")),
     }
 }
 
@@ -771,6 +1027,15 @@ struct IssueNode {
     row: IssueRow,
     #[serde(rename = "bodyHTML")]
     body_html: String,
+    #[serde(flatten)]
+    around: AroundNode,
+    #[serde(flatten)]
+    details: DetailsNode,
+    #[serde(default)]
+    is_pinned: bool,
+    parent: Option<OtherIssue>,
+    duplicate_of: Option<OtherIssue>,
+    sub_issues: Option<Nodes<OtherIssue>>,
     assignees: Nodes<Login>,
     closed_by_pull_requests_references: Option<Nodes<LinkNode>>,
     timeline_items: Timeline,
@@ -795,10 +1060,24 @@ pub(super) fn issue(data: Value) -> anyhow::Result<Option<GithubIssue>> {
         number: node.row.number,
     };
     let timeline = timeline(node.timeline_items.nodes, &item, HashMap::new());
+    let (markdown, around) = node.around.of_an_item();
+    let closed_as = closed_as(&node.row.state, node.row.state_reason.as_deref());
+    let sub_issues = node.sub_issues.map(|page| page.all().map(Into::into));
+    let summary = node.row.summary();
     Ok(Some(GithubIssue {
-        summary: node.row.summary(),
         body_html: node.body_html,
-        markdown: None,
+        markdown,
+        around: GithubAround {
+            url: Some(summary.url.clone()),
+            ..around
+        },
+        details: node.details.into(),
+        pinned: node.is_pinned,
+        closed_as,
+        duplicate_of: node.duplicate_of.map(Into::into),
+        parent: node.parent.map(Into::into),
+        sub_issues: sub_issues.map(Iterator::collect).unwrap_or_default(),
+        summary,
         assignees: node.assignees.all().map(|user| user.login).collect(),
         timeline,
         more_on_github: node.timeline_items.page_info.has_next_page,
@@ -841,6 +1120,10 @@ struct PullNode {
     row: PullRow,
     #[serde(rename = "bodyHTML")]
     body_html: String,
+    #[serde(flatten)]
+    around: AroundNode,
+    #[serde(flatten)]
+    details: DetailsNode,
     assignees: Nodes<Login>,
     base_ref_name: String,
     head_ref_name: String,
@@ -1027,6 +1310,8 @@ struct ThreadComment {
     #[serde(rename = "bodyHTML")]
     body_html: String,
     created_at: String,
+    #[serde(flatten)]
+    around: AroundNode,
     pull_request_review: Option<ReviewId>,
 }
 
@@ -1037,7 +1322,10 @@ struct ReviewId {
 
 impl From<ThreadComment> for GithubReviewComment {
     fn from(comment: ThreadComment) -> Self {
+        let (markdown, around) = comment.around.of_a_comment();
         GithubReviewComment {
+            markdown,
+            around,
             id: comment.id,
             author: login(comment.author),
             path: comment.path,
@@ -1142,9 +1430,17 @@ pub(super) fn pull(data: Value) -> anyhow::Result<Option<GithubPull>> {
         || node.all_commits.page_info.has_next_page
         || checks_cut
         || threads_cut;
+    let (markdown, around) = node.around.of_an_item();
+    let summary = node.row.summary();
     Ok(Some(GithubPull {
-        summary: node.row.summary(),
         body_html: node.body_html,
+        markdown,
+        around: GithubAround {
+            url: Some(summary.url.clone()),
+            ..around
+        },
+        details: node.details.into(),
+        summary,
         assignees: node.assignees.all().map(|user| user.login).collect(),
         timeline,
         more_on_github,
@@ -1449,8 +1745,11 @@ struct RestComment {
     created_at: String,
     #[serde(default)]
     body_html: String,
+    body: Option<String>,
+    html_url: Option<String>,
 }
 
+/// A comment the signed-in account just made.
 pub(super) fn rest_comment(value: Value) -> anyhow::Result<GithubComment> {
     let comment: RestComment = read(value)?;
     let (author, avatar_url) = person(comment.user);
@@ -1462,7 +1761,14 @@ pub(super) fn rest_comment(value: Value) -> anyhow::Result<GithubComment> {
         association: comment.author_association,
         created_ms: time_ms(&comment.created_at),
         body_html: comment.body_html,
-        markdown: None,
+        markdown: comment.body,
+        around: GithubAround {
+            can_react: true,
+            can_edit: true,
+            can_delete: true,
+            url: comment.html_url,
+            ..GithubAround::default()
+        },
     })
 }
 

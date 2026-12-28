@@ -33,29 +33,29 @@ use feresa_protocol::{
     DeviceSetRunsFolder, DeviceStopFiles, DeviceTaskStop, DeviceTasksWatch, DeviceUnpair,
     DraftCreate, DraftDiscard, DraftGet, DraftList, DraftPost, DraftPostFound, DraftUpdate,
     FileAsk, FileReadGet, FileSearch, FileWrite, FilesExist, FilesFolder, FilesNamed, FolderAsk,
-    FolderChecksGet, FolderDelete, FolderSizes, ForkCheckGet, GithubChangeIssue, GithubCommentAdd,
-    GithubCountsGet, GithubCreateIssue, GithubCreatePr, GithubImage, GithubIssueGet, GithubList,
-    GithubMetaGet, GithubPrPreview, GithubPullChecksGet, GithubPullFiles, GithubPullGet,
-    GithubSetState, GithubStatusGet, GithubSummaryGet, GithubWriteIssue, GithubWriteIssueStop,
-    Hello, ImageGet, LoadWatch, LocalIssueComment, LocalIssueFollow, LocalIssueGet, LocalIssuePost,
-    LocalIssueSetState, LocalIssueSummary, LocalIssueUpdate, LocalIssuesCounts, LocalIssuesList,
-    LocalIssuesMeta, LocalIssuesRead, MacClosedTell, MoveList, PhoneLogRead, PhonePairStart,
-    PhonePairStop, PhoneRemove, PhoneSendFiles, PhoneSetPushKey, PhoneStatusGet, PhoneStopFiles,
-    PhoneTestPush, PlanAnswer, ProgramStop, ProgramsList, ProgramsWatch, ProjectAdd,
-    ProjectCommands, ProjectList, ProjectOwnWork, ProjectRemove, ProjectRemoveCheck,
-    ProjectReorder, ProjectSetStartSettings, ProjectStartSettings, ProjectUntracked, ProjectUpdate,
-    QuestionAnswer, QueueEdit, QueueHold, QueueMove, QueueRemove, RewindCheckGet, RpcError,
-    ScreenUse, SessionCreate, SessionDelete, SessionDeleteCheck, SessionFinish, SessionFromOwn,
-    SessionList, SessionMadeSizes, SessionMove, SessionMoveCancel, SessionMoveCheck,
-    SessionReorder, SessionTake, SessionUpdate, SimulatorUse, SkillApprove, SkillFileGet, SkillGet,
-    SkillPropose, SkillReject, SkillReviewAgain, SshFileGet, SshFolderGet, SshHosts, SshSave,
-    SshSend, SshTransferStop, SshTransfers, TerminalClose, TerminalCreate, TerminalDetach,
-    TerminalInput, TerminalList, TerminalResize, ThreadCards, ThreadClose, ThreadContext,
-    ThreadCreate, ThreadFork, ThreadGet, ThreadItems, ThreadList, ThreadMarkRead, ThreadOpen,
-    ThreadPrewarm, ThreadRead, ThreadRemoteControl, ThreadRename, ThreadRetry, ThreadRewind,
-    ThreadRewindUndo, ThreadSend, ThreadSendNow, ThreadSetMode, ThreadSetModel, ThreadStop,
-    ThreadStopTask, WebImage, WorkThroughClear, WorkThroughIssues, WorkThroughList,
-    WorkThroughStart, WorkThroughStop,
+    FolderChecksGet, FolderDelete, FolderSizes, ForkCheckGet, GithubChangeIssue, GithubChangeItem,
+    GithubCommentAdd, GithubCountsGet, GithubCreateIssue, GithubCreatePr, GithubImage,
+    GithubIssueGet, GithubList, GithubMetaGet, GithubPrPreview, GithubPullChecksGet,
+    GithubPullFiles, GithubPullGet, GithubSetState, GithubStatusGet, GithubSummaryGet,
+    GithubWriteIssue, GithubWriteIssueStop, Hello, ImageGet, LoadWatch, LocalIssueChange,
+    LocalIssueComment, LocalIssueFollow, LocalIssueGet, LocalIssuePost, LocalIssueSetState,
+    LocalIssueSummary, LocalIssueUpdate, LocalIssuesCounts, LocalIssuesList, LocalIssuesMeta,
+    LocalIssuesRead, MacClosedTell, MoveList, PhoneLogRead, PhonePairStart, PhonePairStop,
+    PhoneRemove, PhoneSendFiles, PhoneSetPushKey, PhoneStatusGet, PhoneStopFiles, PhoneTestPush,
+    PlanAnswer, ProgramStop, ProgramsList, ProgramsWatch, ProjectAdd, ProjectCommands, ProjectList,
+    ProjectOwnWork, ProjectRemove, ProjectRemoveCheck, ProjectReorder, ProjectSetStartSettings,
+    ProjectStartSettings, ProjectUntracked, ProjectUpdate, QuestionAnswer, QueueEdit, QueueHold,
+    QueueMove, QueueRemove, RewindCheckGet, RpcError, ScreenUse, SessionCreate, SessionDelete,
+    SessionDeleteCheck, SessionFinish, SessionFromOwn, SessionList, SessionMadeSizes, SessionMove,
+    SessionMoveCancel, SessionMoveCheck, SessionReorder, SessionTake, SessionUpdate, SimulatorUse,
+    SkillApprove, SkillFileGet, SkillGet, SkillPropose, SkillReject, SkillReviewAgain, SshFileGet,
+    SshFolderGet, SshHosts, SshSave, SshSend, SshTransferStop, SshTransfers, TerminalClose,
+    TerminalCreate, TerminalDetach, TerminalInput, TerminalList, TerminalResize, ThreadCards,
+    ThreadClose, ThreadContext, ThreadCreate, ThreadFork, ThreadGet, ThreadItems, ThreadList,
+    ThreadMarkRead, ThreadOpen, ThreadPrewarm, ThreadRead, ThreadRemoteControl, ThreadRename,
+    ThreadRetry, ThreadRewind, ThreadRewindUndo, ThreadSend, ThreadSendNow, ThreadSetMode,
+    ThreadSetModel, ThreadStop, ThreadStopTask, WebImage, WorkThroughClear, WorkThroughIssues,
+    WorkThroughList, WorkThroughStart, WorkThroughStop,
 };
 
 use crate::router::{Router, bad_request};
@@ -160,6 +160,7 @@ pub(crate) fn register(router: &mut Router) {
     router.on::<GithubWriteIssueStop, _, _>(github::write_issue_stop);
     router.on::<GithubCommentAdd, _, _>(github::comment);
     router.on::<GithubSetState, _, _>(github::set_state);
+    router.on::<GithubChangeItem, _, _>(github::change);
     router.on::<GithubPrPreview, _, _>(github::pr_preview);
     router.on::<GithubCreatePr, _, _>(github::create_pr);
     router.on::<GithubImage, _, _>(github::image);
@@ -182,6 +183,7 @@ pub(crate) fn register(router: &mut Router) {
     router.on::<LocalIssueFollow, _, _>(local_issues::follow);
     router.on::<LocalIssueComment, _, _>(local_issues::comment);
     router.on::<LocalIssueSetState, _, _>(local_issues::set_state);
+    router.on::<LocalIssueChange, _, _>(local_issues::change);
     router.on::<LocalIssuePost, _, _>(local_issues::post);
     router.on::<LocalIssuesRead, _, _>(local_issues::read);
     router.on::<LocalIssueUpdate, _, _>(local_issues::update);

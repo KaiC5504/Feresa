@@ -12,7 +12,7 @@ use feresa_protocol::{
 use futures_util::future::join_all;
 
 use super::{each_once, images, title};
-use crate::local_issues::is_local;
+use crate::local_issues::{is_local, with_title_of_now};
 use crate::router::{
     Ctx, bad_request, conflict, github_unavailable, internal, not_found, unavailable,
 };
@@ -153,15 +153,19 @@ pub(crate) async fn make_as(
     let (issue, pull) = links(params.from.clone());
     core.commit(move |db, out| {
         let mut session = store::create_as(db, id, &params.project_id, title, place)?;
+        let now = |link| with_title_of_now(db, &params.project_id, link);
+        let issue = issue.map(now).transpose()?;
+        let more = params.more_issues.into_iter().map(now);
+        let more = more.collect::<anyhow::Result<Vec<_>>>()?;
         if let Some(made) = &session
             && (issue.is_some() || pull.is_some())
         {
             session = store::set_links(db, &made.id, issue.as_ref(), pull.as_ref())?;
         }
         if let Some(made) = &session
-            && !params.more_issues.is_empty()
+            && !more.is_empty()
         {
-            session = store::set_more_issues(db, &made.id, &params.more_issues)?;
+            session = store::set_more_issues(db, &made.id, &more)?;
         }
         if let Some(session) = &session {
             out.broadcast::<OnSessionChanged>(session);

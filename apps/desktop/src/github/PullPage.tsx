@@ -9,8 +9,13 @@ import { ago, dayLabel } from "./format";
 import { linkedSession } from "./GithubList";
 import { GhIcon } from "./icons";
 import { ItemActions } from "./IssuePage";
-import { CommentBox, Crumb, ItemHead, Problem, SkeletonRows } from "./parts";
+import { CommentBox } from "./CommentBox";
+import { DeleteComment } from "./DeleteComment";
+import { Flags, ItemHead } from "./ItemHead";
+import { createItemTools } from "./itemTools";
+import { Crumb, Problem, SkeletonRows } from "./parts";
 import { PullFiles } from "./PullFiles";
+import { SideColumn } from "./SideColumn";
 import type { GithubStore } from "./store";
 import { Timeline } from "./Timeline";
 
@@ -52,6 +57,7 @@ export function PullPage(props: {
     return s === undefined ? undefined : linkedSession(s, props.sessions, projectId());
   };
   const [tab, setTab] = createSignal<Tab>("conversation");
+  const tools = createItemTools({ store: props.store, projectId: projectId(), kind: "pull", number: props.number });
   onMount(() => {
     props.store.openPull(projectId(), props.number);
     props.store.openFiles(projectId(), props.number);
@@ -89,14 +95,19 @@ export function PullPage(props: {
           kind="pull"
           number={props.number}
           summary={summary()}
+          tools={tools}
+          canEdit={pull()?.around.can_edit === true}
           line={
             <Show when={pull()}>
               {(p) => (
-                <span>
-                  {p().summary.author} wants to merge {p().commits.length} {p().commits.length === 1 ? "commit" : "commits"} into{" "}
-                  <span class="gh-mono gh-branch">{p().base}</span> from{" "}
-                  <span class="gh-mono gh-branch">{p().head_owner === undefined ? p().head : `${p().head_owner}:${p().head}`}</span>
-                </span>
+                <>
+                  <span>
+                    {p().summary.author} wants to merge {p().commits.length} {p().commits.length === 1 ? "commit" : "commits"} into{" "}
+                    <span class="gh-mono gh-branch">{p().base}</span> from{" "}
+                    <span class="gh-mono gh-branch">{p().head_owner === undefined ? p().head : `${p().head_owner}:${p().head}`}</span>
+                  </span>
+                  <Flags locked={p().details.locked} />
+                </>
               )}
             </Show>
           }
@@ -118,39 +129,38 @@ export function PullPage(props: {
               </div>
               <Switch>
                 <Match when={tab() === "conversation"}>
-                  <Timeline
-                    projectId={projectId()}
-                    author={p().summary.author}
-                    authorAvatar={p().summary.avatar_url}
-                    createdMs={p().summary.created_ms}
-                    bodyHtml={p().body_html}
-                    entries={p().timeline}
-                    moreUrl={p().more_on_github ? p().summary.url : undefined}
-                    afterBody={
-                      <Show when={p().checks.length > 0}>
-                        <article class="gh-entry" aria-label="Checks">
-                          <span class="gh-avatar" aria-hidden="true">
-                            <GhIcon name="check" />
-                          </span>
-                          <div class="gh-card">
-                            <div class="gh-card-head">
-                              <b>Checks</b> {checksLine(p().checks)}
+                  <div class="gh-cols">
+                    <Timeline
+                      projectId={projectId()}
+                      item={p()}
+                      tools={tools}
+                      afterBody={
+                        <Show when={p().checks.length > 0}>
+                          <article class="gh-entry" aria-label="Checks">
+                            <span class="gh-avatar" aria-hidden="true">
+                              <GhIcon name="check" />
+                            </span>
+                            <div class="gh-card">
+                              <div class="gh-card-head">
+                                <b>Checks</b> {checksLine(p().checks)}
+                              </div>
+                              <Checks checks={p().checks} />
                             </div>
-                            <Checks checks={p().checks} />
-                          </div>
-                        </article>
-                      </Show>
-                    }
-                  >
-                    <CommentBox
-                      kind="pull"
-                      state={p().summary.state}
-                      viewer={props.store.status()?.value?.login ?? ""}
-                      viewerAvatar={props.store.meta(projectId())?.value?.viewer_avatar_url}
-                      onComment={(body) => props.store.comment(projectId(), "pull", props.number, body)}
-                      onSetOpen={(open) => props.store.setOpen(projectId(), "pull", props.number, open)}
-                    />
-                  </Timeline>
+                          </article>
+                        </Show>
+                      }
+                    >
+                      <CommentBox
+                        store={props.store}
+                        projectId={projectId()}
+                        summary={p().summary}
+                        tools={tools}
+                        viewer={props.store.status()?.value?.login ?? ""}
+                        viewerAvatar={props.store.meta(projectId())?.value?.viewer_avatar_url}
+                      />
+                    </Timeline>
+                    <SideColumn store={props.store} projectId={projectId()} item={p()} tools={tools} />
+                  </div>
                 </Match>
                 <Match when={tab() === "commits"}>
                   <Show when={p().commits.length > 0} fallback={<p class="gh-note">No commits.</p>}>
@@ -195,6 +205,7 @@ export function PullPage(props: {
       <Show when={tab() === "files"}>
         <PullFiles store={props.store} projectId={projectId()} number={props.number} />
       </Show>
+      <DeleteComment tools={tools} kept={false} />
     </div>
   );
 }

@@ -13,16 +13,16 @@ use crate::{
     DeviceUnpairParams, Devices, DownloadRecord, DraftCreateParams, DraftIdParams,
     DraftUpdateParams, FileAskParams, FileAsked, FileAttachment, FileDiff, FileRead,
     FileReadParams, FileWriteParams, FileWritten, FilesFolderParams, FilesNamedParams,
-    FolderChecks, FolderListing, GithubChangeIssueParams, GithubChangedIssue, GithubComment,
-    GithubCommentParams, GithubCounts, GithubCreateIssueParams, GithubCreatePrParams,
-    GithubImageParams, GithubIssue, GithubItemParams, GithubLink, GithubListParams, GithubMeta,
-    GithubPage, GithubPrPreviewParams, GithubProjectParams, GithubPull, GithubPullChecks,
-    GithubSetStateParams, GithubStatus, GithubSummary, GithubSummaryParams, GithubWriteIssueParams,
-    GithubWriteIssueStopParams, IssueDraft, IssueSoFar, Item, ItemId, Load, LocalFiles,
-    LocalIssueChanged, LocalIssueFollowParams, LocalIssuePostParams, LocalIssueText,
-    LocalIssueUpdateParams, LocalIssuesReadParams, MacClosed, MacCommands, MadeSize, Move,
-    MoveCheck, PageAnswer, PageSuggestion, PageVisit, PhoneLogPage, PhoneLogParams,
-    PhoneRemoveParams, PhoneSendFilesParams, PhoneSetPushKeyParams, PhoneStatus,
+    FolderChecks, FolderListing, GithubChangeIssueParams, GithubChangeParams, GithubChangedIssue,
+    GithubComment, GithubCommentParams, GithubCounts, GithubCreateIssueParams,
+    GithubCreatePrParams, GithubImageParams, GithubIssue, GithubItemParams, GithubLink,
+    GithubListParams, GithubMeta, GithubPage, GithubPrPreviewParams, GithubProjectParams,
+    GithubPull, GithubPullChecks, GithubSetStateParams, GithubStatus, GithubSummary,
+    GithubSummaryParams, GithubWriteIssueParams, GithubWriteIssueStopParams, IssueDraft,
+    IssueSoFar, Item, ItemId, Load, LocalFiles, LocalIssueChanged, LocalIssueFollowParams,
+    LocalIssuePostParams, LocalIssueText, LocalIssueUpdateParams, LocalIssuesReadParams, MacClosed,
+    MacCommands, MadeSize, Move, MoveCheck, PageAnswer, PageSuggestion, PageVisit, PhoneLogPage,
+    PhoneLogParams, PhoneRemoveParams, PhoneSendFilesParams, PhoneSetPushKeyParams, PhoneStatus,
     PhoneStopFilesParams, PrPreview, ProgramStopParams, ProgramStopped, Programs,
     ProgramsListParams, ProgramsWatchParams, Project, ProjectCheck, ProjectId, ReadMark,
     ScreenAsked, ScreenUseParams, Session, SessionId, SessionMoveCancelParams,
@@ -1074,6 +1074,8 @@ methods! {
     GithubWriteIssueStop = "github.write_issue_stop": GithubWriteIssueStopParams => Empty;
     GithubCommentAdd = "github.comment": GithubCommentParams => GithubComment;
     GithubSetState = "github.set_state": GithubSetStateParams => GithubSummary;
+    /// Read the item again for what became of it.
+    GithubChangeItem = "github.change": GithubChangeParams => Empty;
     GithubPrPreview = "github.pr_preview": GithubPrPreviewParams => PrPreview;
     /// Pushes the session's branch first, then links the new pull request to the session.
     GithubCreatePr = "github.create_pr": GithubCreatePrParams => GithubLink;
@@ -1092,6 +1094,8 @@ methods! {
     LocalIssueFollow = "local_issues.follow": LocalIssueFollowParams => GithubSummary;
     LocalIssueComment = "local_issues.comment": GithubCommentParams => GithubComment;
     LocalIssueSetState = "local_issues.set_state": GithubSetStateParams => GithubSummary;
+    /// The title, the texts and the labels; the rest is only on GitHub.
+    LocalIssueChange = "local_issues.change": GithubChangeParams => Empty;
     /// Posts it to the project's GitHub repository, with its comments; Feresa's own is then gone.
     LocalIssuePost = "local_issues.post": LocalIssuePostParams => GithubLink;
     LocalIssuesRead = "local_issues.read": LocalIssuesReadParams => LocalIssueText;

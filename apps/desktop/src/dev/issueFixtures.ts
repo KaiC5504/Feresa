@@ -1,6 +1,11 @@
 import type { FakeGithub } from "../client/fake";
+import { KEPT_AROUND, KEPT_DETAILS } from "../client/fakeLocalIssues";
+import type { GithubAround } from "../protocol/GithubAround";
+import type { GithubComment } from "../protocol/GithubComment";
 import type { GithubIssue } from "../protocol/GithubIssue";
 import type { GithubLabel } from "../protocol/GithubLabel";
+import type { GithubLink } from "../protocol/GithubLink";
+import type { GithubMilestone } from "../protocol/GithubMilestone";
 
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
@@ -33,6 +38,10 @@ function kept(number: number, title: string, ago: number, labels: GithubLabel[],
     },
     body_html: "",
     markdown: "",
+    around: KEPT_AROUND,
+    details: KEPT_DETAILS,
+    pinned: false,
+    sub_issues: [],
     assignees: [],
     more_on_github: false,
     linked: [],
@@ -40,6 +49,16 @@ function kept(number: number, title: string, ago: number, labels: GithubLabel[],
     timeline,
   };
 }
+
+const keptComment = (id: string, author: string, ago: number, markdown: string): { type: "comment" } & GithubComment => ({
+  type: "comment",
+  id,
+  author,
+  created_ms: now - ago,
+  body_html: "",
+  markdown,
+  around: { ...KEPT_AROUND, can_delete: true },
+});
 
 /** Lockbox has no GitHub remote; CanvasAlert got one after its first issues. */
 export const localIssues: Record<string, GithubIssue[]> = {
@@ -50,8 +69,8 @@ export const localIssues: Record<string, GithubIssue[]> = {
       markdown:
         "**What happens**\n\nA copied password stays in the clipboard until something else is copied.\n\n**What should happen**\n\n- It is cleared after 30 seconds\n- Clipboard history never gets it\n\n```rust\nclipboard.set_text(password)?;\n```",
       timeline: [
-        { type: "comment", id: "kept-1", author: "Claude", created_ms: now - 3 * HOUR, body_html: "", markdown: "Windows takes `ExcludeClipboardContentFromMonitorProcessing` for the history." },
-        { type: "comment", id: "kept-2", author: "You", created_ms: now - 2 * HOUR, body_html: "", markdown: "Good, do both." },
+        keptComment("kept-1", "Claude", 3 * HOUR, "Windows takes `ExcludeClipboardContentFromMonitorProcessing` for the history."),
+        keptComment("kept-2", "You", 2 * HOUR, "Good, do both."),
       ],
     }),
     kept(3, "Write down how the vault file is laid out", 2 * DAY, [documentation, low, rare]),
@@ -65,18 +84,78 @@ export const localIssues: Record<string, GithubIssue[]> = {
 };
 
 const posted = (number: number, title: string, ago: number, labels: GithubLabel[]): GithubIssue => {
-  const issue = kept(number, title, ago, labels, { author: "you" });
-  const { markdown: _, ...rest } = issue;
-  return { ...rest, body_html: "<p>Seen on the phone and on the PC.</p>", summary: { ...issue.summary, url: `https://github.com/you/canvasalert/issues/${number}` } };
+  const text = "Seen on the phone and on the PC.";
+  const issue = kept(number, title, ago, labels, { author: "you", markdown: text, body_html: `<p>${text}</p>` });
+  const url = `https://github.com/you/canvasalert/issues/${number}`;
+  return { ...issue, around: { ...KEPT_AROUND, can_react: true, url }, details: { ...KEPT_DETAILS, subscribed: true }, summary: { ...issue.summary, url } };
 };
-const issues = [
-  posted(7, "A graded quiz sends its alert twice", 6 * HOUR, [bug, medium]),
+const milestones: GithubMilestone[] = [
+  { number: 1, title: "Before the exams", done_percent: 60 },
+  { number: 2, title: "On the phone", done_percent: 85 },
+];
+const linkTo = ({ summary }: GithubIssue): GithubLink => ({
+  kind: "issue",
+  number: summary.number,
+  title: summary.title,
+  url: summary.url,
+  state: summary.state,
+});
+const said = (id: number, author: string, ago: number, markdown: string, more: Partial<GithubAround> = {}): { type: "comment" } & GithubComment => ({
+  type: "comment",
+  id: `c${id}`,
+  author,
+  association: author === "you" ? "OWNER" : "CONTRIBUTOR",
+  created_ms: now - ago,
+  body_html: `<p>${markdown}</p>`,
+  markdown,
+  around: {
+    reactions: [],
+    edited: false,
+    can_react: true,
+    can_edit: author === "you",
+    can_delete: author === "you",
+    url: `https://github.com/you/canvasalert/issues/7#issuecomment-${id}`,
+    ...more,
+  },
+});
+
+const under = [
+  { ...posted(6, "Only the first alert of a quiz has a sound", 2 * DAY, [bug, low]), closed_as: "completed" as const },
+  posted(5, "An alert says when its grade changed", 3 * DAY, [enhancement]),
+];
+under[0]!.summary.state = "completed";
+const quiz = posted(7, "[BUG] A graded quiz sends its alert twice", 6 * HOUR, [bug, medium]);
+const issues: GithubIssue[] = [
+  {
+    ...quiz,
+    around: {
+      ...quiz.around,
+      reactions: [
+        { kind: "thumbs_up", count: 2, mine: false },
+        { kind: "rocket", count: 2, mine: true },
+      ],
+    },
+    details: { ...quiz.details, milestone: milestones[0] },
+    summary: { ...quiz.summary, comments: 2 },
+    sub_issues: [
+      ...under.map(linkTo),
+      { kind: "issue", number: 412, title: "Grades arrive in two messages", url: "https://github.com/instructure/canvas-lms/issues/412", state: "open" },
+    ],
+    assignees: ["you"],
+    timeline: [
+      { type: "event", kind: "labeled", actor: "you", at_ms: now - 6 * HOUR, subject: "bug", color: "d73a4a" },
+      said(1, "you", 5 * HOUR, "It happens only when the grade and the comment come together."),
+      { type: "event", kind: "renamed", actor: "you", at_ms: now - 4 * HOUR, subject: "[BUG] A graded quiz sends its alert twice" },
+      said(2, "mira-dev", HOUR, "The same here with an assignment.", { reactions: [{ kind: "heart", count: 1, mine: false }] }),
+    ],
+  },
+  ...under.map((issue) => ({ ...issue, parent: linkTo(quiz) })),
   posted(3, "Group alerts of the same course", 9 * DAY, [enhancement]),
 ];
 
 export const onGithub: FakeGithub = {
   status: { state: "ready", login: "you" },
-  meta: { labels: [bug, enhancement, documentation, high, medium, low, rare], assignees: ["you"], default_branch: "main", viewer: "you" },
+  meta: { labels: [bug, enhancement, documentation, high, medium, low, rare], assignees: ["you", "mira-dev"], milestones, default_branch: "main", viewer: "you" },
   pages: { issue: issues.map((issue) => issue.summary) },
   issues: Object.fromEntries(issues.map((issue) => [issue.summary.number, issue])),
 };

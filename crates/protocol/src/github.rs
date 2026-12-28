@@ -146,6 +146,83 @@ pub struct GithubStatus {
     pub message: Option<String>,
 }
 
+/// GitHub's eight reactions, in its order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum GithubReactionKind {
+    ThumbsUp,
+    ThumbsDown,
+    Laugh,
+    Hooray,
+    Confused,
+    Heart,
+    Rocket,
+    Eyes,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct GithubReaction {
+    pub kind: GithubReactionKind,
+    /// Never 0: one nobody gave is left out.
+    pub count: u32,
+    /// The signed-in account is among them.
+    pub mine: bool,
+}
+
+/// What stands beside a text somebody wrote, the description's or a comment's, and what the
+/// signed-in account may do with it.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, TS)]
+pub struct GithubAround {
+    #[serde(default)]
+    pub reactions: Vec<GithubReaction>,
+    #[serde(default)]
+    pub edited: bool,
+    #[serde(default)]
+    pub can_react: bool,
+    /// For the description it goes for the title too.
+    #[serde(default)]
+    pub can_edit: bool,
+    /// Never for the description.
+    #[serde(default)]
+    pub can_delete: bool,
+    /// Its own address on github.com.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub url: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct GithubMilestone {
+    pub number: u32,
+    pub title: String,
+    /// How much of it is closed, 0 to 100.
+    pub done_percent: u32,
+}
+
+/// What an issue and a pull request both have beside their texts.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, TS)]
+pub struct GithubDetails {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub milestone: Option<GithubMilestone>,
+    #[serde(default)]
+    pub locked: bool,
+    #[serde(default)]
+    pub subscribed: bool,
+    /// The signed-in account may set labels, assignees and the milestone, lock it and pin it.
+    #[serde(default)]
+    pub can_manage: bool,
+}
+
+/// Why an issue is closed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum GithubClosedAs {
+    Completed,
+    NotPlanned,
+    Duplicate,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 pub struct GithubComment {
     pub id: String,
@@ -161,10 +238,12 @@ pub struct GithubComment {
     pub created_ms: i64,
     /// GitHub's own rendering; the window sanitises it.
     pub body_html: String,
-    /// The Markdown of a comment Feresa keeps itself, whose `body_html` is empty.
+    /// The text as it was written. One Feresa keeps itself has only this and no `body_html`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub markdown: Option<String>,
+    #[serde(default)]
+    pub around: GithubAround,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -180,6 +259,16 @@ pub enum GithubEventKind {
     Connected,
     Merged,
     ReviewRequested,
+    /// `subject` is the new title.
+    Renamed,
+    Milestoned,
+    Demilestoned,
+    Locked,
+    Unlocked,
+    Pinned,
+    Unpinned,
+    SubIssueAdded,
+    SubIssueRemoved,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -223,6 +312,12 @@ pub struct GithubReviewComment {
     pub line: Option<u32>,
     pub diff_hunk: String,
     pub body_html: String,
+    /// The text as it was written.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub markdown: Option<String>,
+    #[serde(default)]
+    pub around: GithubAround,
     pub created_ms: i64,
 }
 
@@ -237,6 +332,12 @@ pub struct GithubReview {
     pub state: ReviewState,
     pub submitted_ms: i64,
     pub body_html: String,
+    /// The text as it was written.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub markdown: Option<String>,
+    #[serde(default)]
+    pub around: GithubAround,
     pub comments: Vec<GithubReviewComment>,
 }
 
@@ -253,10 +354,30 @@ pub enum TimelineEntry {
 pub struct GithubIssue {
     pub summary: GithubSummary,
     pub body_html: String,
-    /// The Markdown of an issue Feresa keeps itself, whose `body_html` is empty.
+    /// The text as it was written. One Feresa keeps itself has only this and no `body_html`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub markdown: Option<String>,
+    #[serde(default)]
+    pub around: GithubAround,
+    #[serde(default)]
+    pub details: GithubDetails,
+    #[serde(default)]
+    pub pinned: bool,
+    /// Absent while it is open.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub closed_as: Option<GithubClosedAs>,
+    /// The issue it repeats, when it was closed as a duplicate.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub duplicate_of: Option<GithubLink>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub parent: Option<GithubLink>,
+    /// Each with its `state`.
+    #[serde(default)]
+    pub sub_issues: Vec<GithubLink>,
     pub assignees: Vec<String>,
     pub timeline: Vec<TimelineEntry>,
     /// The timeline was cut short; the rest is on github.com.
@@ -295,6 +416,14 @@ pub struct GithubCheck {
 pub struct GithubPull {
     pub summary: GithubSummary,
     pub body_html: String,
+    /// The text as it was written.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub markdown: Option<String>,
+    #[serde(default)]
+    pub around: GithubAround,
+    #[serde(default)]
+    pub details: GithubDetails,
     pub assignees: Vec<String>,
     pub timeline: Vec<TimelineEntry>,
     #[serde(default)]
@@ -327,6 +456,9 @@ pub struct GithubPullChecks {
 pub struct GithubMeta {
     pub labels: Vec<GithubLabel>,
     pub assignees: Vec<String>,
+    /// The open ones.
+    #[serde(default)]
+    pub milestones: Vec<GithubMilestone>,
     pub default_branch: String,
     /// The signed-in account.
     pub viewer: String,
@@ -502,6 +634,85 @@ pub struct GithubSetStateParams {
     pub kind: GithubKind,
     pub number: u32,
     pub open: bool,
+    /// Why an issue is being closed; completed when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub closed_as: Option<GithubClosedAs>,
+    /// The issue it repeats, which `duplicate` needs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub duplicate_of: Option<u32>,
+}
+
+/// One change of the owner's to an issue or a pull request. `was` is the text the owner started
+/// from: when it is another one by now, nothing is changed.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum GithubChange {
+    /// An issue's category label follows it.
+    Title {
+        was: String,
+        title: String,
+    },
+    Body {
+        was: String,
+        body: String,
+    },
+    /// `id` is that of a comment, a review or a review's comment.
+    EditComment {
+        id: String,
+        was: String,
+        body: String,
+    },
+    DeleteComment {
+        id: String,
+    },
+    /// A priority takes the place of the one before it, and so does a category, which an issue's
+    /// title follows when it starts with one.
+    Label {
+        name: String,
+        on: bool,
+    },
+    Assignee {
+        login: String,
+        on: bool,
+    },
+    /// None at all when `number` is absent.
+    Milestone {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        number: Option<u32>,
+    },
+    /// On the description when `id` is absent.
+    Reaction {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        id: Option<String>,
+        kind: GithubReactionKind,
+        on: bool,
+    },
+    Pinned {
+        on: bool,
+    },
+    Locked {
+        on: bool,
+    },
+    Subscribed {
+        on: bool,
+    },
+    /// `number` is the issue that goes under this one, or leaves it.
+    SubIssue {
+        number: u32,
+        on: bool,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct GithubChangeParams {
+    pub project_id: ProjectId,
+    pub kind: GithubKind,
+    pub number: u32,
+    pub change: GithubChange,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]

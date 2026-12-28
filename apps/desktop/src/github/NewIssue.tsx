@@ -1,4 +1,4 @@
-import { createSignal, For, onMount, Show } from "solid-js";
+import { createSignal, For, onCleanup, onMount, Show } from "solid-js";
 import { base64Length, FILES_MB, IMAGE_TYPES, MAX_FILES, readFile } from "../chat/attachments";
 import { ClaudeMark } from "../chat/ClaudeMark";
 import type { DraftImage } from "../chat/draftImages";
@@ -23,12 +23,18 @@ type Page = {
   files: DraftImage[];
   /** The name of Claude's run while it writes. */
   writing?: string;
+  /** The issue is on its way to GitHub. */
+  creating?: boolean;
   /** What the form said before that run, for when it ends without an issue. */
   before?: Pick<Form, "title" | "body">;
   /** An answer of Claude's landed. */
   answered?: boolean;
   /** The last thing that failed. */
   problem?: string;
+  /** The issue the new one goes under. */
+  parent?: GithubLink;
+  /** An issue that was created but is not under its parent yet, and why when that failed. */
+  loose?: { issue: GithubLink; parent: GithubLink; problem?: string };
 };
 
 /** What Claude gives an issue even in a project that has no such label. */
@@ -45,6 +51,15 @@ const UNREADABLE = "That could not be read. A folder cannot be pasted, only the 
 const pageOf = (projectId: string) => pages()[projectId] ?? EMPTY;
 const keep = (projectId: string, part: Partial<Page>) =>
   setPages((all) => ({ ...all, [projectId]: { ...(all[projectId] ?? EMPTY), ...part } }));
+
+/** The project's page is for an issue under `parent` from now on, with whatever is written on it already. */
+export const writeSubIssue = (projectId: string, parent: GithubLink) => keep(projectId, { parent });
+
+/** A page left before anything was written on it is for an issue of its own again. */
+export function dropEmptySubIssue(projectId: string) {
+  const { form, ask, files, writing } = pageOf(projectId);
+  if (form.title === "" && form.body === "" && ask === "" && files.length === 0 && writing === undefined) keep(projectId, { parent: undefined });
+}
 
 /** Ends the writing without an issue: the form is again as it was before Claude began one. */
 function unwrite(projectId: string, part: Partial<Page> = {}) {
@@ -121,10 +136,10 @@ function Picker(props: {
  * project, or Claude writes them from the owner's words.
  */
 export function NewIssue(props: { store: GithubStore; project: Project; onBack(): void; onCreated(link: GithubLink): void }) {
-  const [creating, setCreating] = createSignal(false);
   const page = () => pageOf(props.project.id);
   const form = () => page().form;
   const writing = () => page().writing !== undefined;
+  const creating = () => page().creating === true;
   const meta = () => props.store.meta(props.project.id)?.value;
   onMount(() => props.store.loadMeta(props.project.id));
 
@@ -208,23 +223,45 @@ export function NewIssue(props: { store: GithubStore; project: Project; onBack()
 
   function forget(projectId: string) {
     const run = pageOf(projectId).writing;
-    setPages(({ [projectId]: _, ...rest }) => rest);
+    const { loose, creating } = pageOf(projectId);
+    setPages((all) => ({ ...all, [projectId]: { ...EMPTY, loose, creating } }));
     if (run !== undefined) stopRun(projectId, run);
+  }
+
+  let left = false;
+  onCleanup(() => (left = true));
+  /** Opens a new issue, unless the owner went on to something else while it was made. */
+  function open(projectId: string, issue: GithubLink) {
+    if (!left && props.project.id === projectId) props.onCreated(issue);
   }
 
   async function create() {
     const projectId = props.project.id;
-    setCreating(true);
-    keep(projectId, { problem: undefined });
+    keep(projectId, { creating: true, problem: undefined });
     try {
-      const { title, body, labels, assignees } = form();
+      const sent = form();
+      const { title, body, labels, assignees } = sent;
+      const { parent } = page();
       const link = await props.store.createIssue({ project_id: projectId, title: title.trim(), body, labels, assignees });
-      forget(projectId);
-      props.onCreated(link);
+      if (pageOf(projectId).form === sent) forget(projectId);
+      if (parent === undefined) open(projectId, link);
+      else await putUnder(projectId, link, parent);
     } catch (error) {
       keep(projectId, { problem: messageOf(error) });
     } finally {
-      setCreating(false);
+      keep(projectId, { creating: false });
+    }
+  }
+
+  /** The issue is there already, so only this step is made again when it fails. */
+  async function putUnder(projectId: string, issue: GithubLink, parent: GithubLink) {
+    keep(projectId, { loose: { issue, parent } });
+    try {
+      await props.store.change(projectId, "issue", parent.number, { type: "sub_issue", number: issue.number, on: true });
+      keep(projectId, { loose: undefined });
+      open(projectId, issue);
+    } catch (error) {
+      keep(projectId, { loose: { issue, parent, problem: messageOf(error) } });
     }
   }
 
@@ -232,7 +269,53 @@ export function NewIssue(props: { store: GithubStore; project: Project; onBack()
     <div class="gh-scroll">
       <div class="gh-in">
         <Crumb kind="issue" project={props.project.name} onBack={props.onBack} />
-        <h2 class="gh-item-title gh-form-title">New issue</h2>
+        <h2 class="gh-item-title gh-form-title">{page().parent === undefined ? "New issue" : "New sub-issue"}</h2>
+        <Show when={page().loose}>
+          {(loose) => (
+            <div class="gh-problem gh-loose" role={loose().problem === undefined ? "status" : "alert"}>
+              <span>
+                {loose().problem === undefined
+                  ? `#${loose().issue.number} is created. Putting it under #${loose().parent.number}…`
+                  : `#${loose().issue.number} is created, but it is not under #${loose().parent.number}: ${loose().problem}`}
+              </span>
+              <Show when={loose().problem !== undefined}>
+                <button type="button" class="gh-pill" onClick={() => void putUnder(props.project.id, loose().issue, loose().parent)}>
+                  Try again
+                </button>
+              </Show>
+              <button
+                type="button"
+                class="gh-pill gh-ghost"
+                onClick={() => {
+                  const { issue } = loose();
+                  keep(props.project.id, { loose: undefined });
+                  props.onCreated(issue);
+                }}
+              >
+                Open #{loose().issue.number}
+              </button>
+            </div>
+          )}
+        </Show>
+        <Show when={page().parent}>
+          {(parent) => (
+            <p class="gh-parent">
+              <GhIcon name="subs" />
+              <span>
+                Goes under #{parent().number} {parent().title}
+              </span>
+              <button
+                type="button"
+                class="gh-icon-button"
+                aria-label="Make it an issue of its own"
+                title="Make it an issue of its own"
+                onClick={() => keep(props.project.id, { parent: undefined })}
+              >
+                <GhIcon name="cross" />
+              </button>
+            </p>
+          )}
+        </Show>
         <div class="gh-form">
           <div class="gh-ask">
             <Show when={page().files.length > 0}>

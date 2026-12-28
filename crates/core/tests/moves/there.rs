@@ -369,6 +369,61 @@ async fn there_and_back_again() {
     assert_eq!(again.workdir, there.workdir);
 }
 
+/// The issue stays on its own device, and only there is the new title known.
+#[tokio::test]
+async fn an_issue_renamed_while_its_session_was_away_is_still_its_own() {
+    let mut lab = Lab::new(WORKTREE).await;
+    let old = "[BUG] Crash on save";
+    let made = GithubCreateIssueParams {
+        project_id: lab.project.clone(),
+        title: old.into(),
+        body: String::new(),
+        labels: Vec::new(),
+        assignees: Vec::new(),
+    };
+    let from = lab.pc.client.call::<GithubCreateIssue>(made).await.unwrap();
+    let begun = lab.pc.client.call::<SessionCreate>(SessionCreateParams {
+        project_id: lab.project.clone(),
+        title: None,
+        worktree: true,
+        from: Some(from),
+        more_issues: Vec::new(),
+    });
+    lab.session = begun.await.unwrap().id;
+    lab.thread = lab.new_chat().await;
+    let mut way = lab.there();
+    let params = way.params();
+    way.go(params).await;
+
+    let new = "[BUG] Crash on every save";
+    let rename = GithubChangeParams {
+        project_id: lab.project.clone(),
+        kind: GithubKind::Issue,
+        number: 1,
+        change: GithubChange::Title {
+            was: old.into(),
+            title: new.into(),
+        },
+    };
+    let renamed = lab.pc.client.call::<LocalIssueChange>(rename).await;
+    renamed.unwrap();
+    let there = lab.session_at(&lab.laptop).await.unwrap();
+    assert_eq!(there.issue.unwrap().title, old);
+
+    let mut way = lab.back();
+    let params = way.params();
+    way.go(params).await;
+    let after = lab.session_at(&lab.pc).await.unwrap();
+    assert_eq!(after.issue.unwrap().title, new);
+    let issue = lab.pc.client.call::<LocalIssueGet>(GithubItemParams {
+        project_id: lab.project.clone(),
+        number: 1,
+        cached: None,
+    });
+    let issue = issue.await.unwrap();
+    assert_eq!(issue.summary.session_id, Some(lab.session.clone()));
+}
+
 #[tokio::test]
 async fn a_chat_left_open_shows_what_happened_on_the_other_device() {
     let mut lab = Lab::new(WORKTREE).await;

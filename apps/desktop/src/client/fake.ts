@@ -15,7 +15,11 @@ import type { FileDiff } from "../protocol/FileDiff";
 import type { FolderEntry } from "../protocol/FolderEntry";
 import type { ForkCheck } from "../protocol/ForkCheck";
 import type { FoundDevice } from "../protocol/FoundDevice";
+import type { GithubAround } from "../protocol/GithubAround";
+import type { GithubChange } from "../protocol/GithubChange";
 import type { GithubCounts } from "../protocol/GithubCounts";
+import type { GithubEvent } from "../protocol/GithubEvent";
+import type { GithubEventKind } from "../protocol/GithubEventKind";
 import type { GithubIssue } from "../protocol/GithubIssue";
 import type { GithubKind } from "../protocol/GithubKind";
 import type { GithubLink } from "../protocol/GithubLink";
@@ -64,7 +68,8 @@ import type { WorkThrough } from "../protocol/WorkThrough";
 import type { WorktreeCheck } from "../protocol/WorktreeCheck";
 import { firstPosition, groupOf, reorder } from "../state/order";
 import { type Connection, RpcFailure } from "./connection";
-import { createFakeLocalIssues } from "./fakeLocalIssues";
+import { applied } from "../github/applied";
+import { createFakeLocalIssues, refuseChange } from "./fakeLocalIssues";
 
 export type FakeConnection = Connection & {
   /** Delivers on a microtask, as a frame from the socket would; `thread.event` only for opened threads. */
@@ -421,6 +426,66 @@ export function createFakeConnection(seed: {
 
   const asHtml = (text: string) => (text === "" ? "" : `<p>${text.replaceAll("&", "&amp;").replaceAll("<", "&lt;")}</p>`);
 
+  /** What stands beside a text of the signed-in account's own. */
+  const aroundOwn = (url: string, can_delete: boolean): GithubAround => ({ reactions: [], edited: false, can_react: true, can_edit: true, can_delete, url });
+
+  const itemNamed = (kind: GithubKind, number: number) => {
+    const item = (kind === "issue" ? github.issues : github.pulls)?.[number];
+    if (item === undefined) throw new RpcFailure("not_found", `#${number} is not on GitHub.`);
+    return item;
+  };
+
+  const issueLink = (number: number): GithubLink => {
+    const { title, url, state } = summaryOf("issue", number);
+    return { kind: "issue", number, title, url, state };
+  };
+
+  /** What GitHub's timeline says of a change; a text's own leaves no trace there. */
+  const eventOf = (change: GithubChange, milestone?: string): Partial<GithubEvent> & { kind: GithubEventKind } | undefined => {
+    switch (change.type) {
+      case "title":
+        return { kind: "renamed", subject: change.title };
+      case "label":
+        return { kind: change.on ? "labeled" : "unlabeled", subject: change.name, color: github.meta?.labels.find((l) => l.name === change.name)?.color };
+      case "assignee":
+        return { kind: change.on ? "assigned" : "unassigned", subject: change.login };
+      case "milestone":
+        return { kind: change.number === undefined ? "demilestoned" : "milestoned", subject: milestone };
+      case "locked":
+        return { kind: change.on ? "locked" : "unlocked" };
+      case "pinned":
+        return { kind: change.on ? "pinned" : "unpinned" };
+      case "sub_issue":
+        return { kind: change.on ? "sub_issue_added" : "sub_issue_removed", subject: `#${change.number} ${issueLink(change.number).title}` };
+      default:
+        return undefined;
+    }
+  };
+
+  const changeItem = (kind: GithubKind, number: number, change: GithubChange) => {
+    const before = itemNamed(kind, number);
+    refuseChange(before, change);
+    const after = applied(before, change, { meta: github.meta, issue: issueLink });
+    const event = eventOf(change, (after.details.milestone ?? before.details.milestone)?.title);
+    const rendered = <T extends { body_html: string; markdown?: string }>(text: T): T => ({ ...text, body_html: text.body_html || asHtml(text.markdown ?? "") });
+    const item = {
+      ...rendered(after),
+      summary: { ...after.summary, updated_ms: Date.now() },
+      timeline: [
+        ...after.timeline.map((entry) =>
+          entry.type === "event" ? entry : entry.type === "comment" ? rendered(entry) : { ...rendered(entry), comments: entry.comments.map(rendered) },
+        ),
+        ...(event === undefined ? [] : [{ type: "event" as const, actor: viewer(), at_ms: Date.now(), ...event }]),
+      ],
+    };
+    if ("sub_issues" in item) {
+      github.issues = { ...github.issues, [number]: item };
+      const sub = change.type === "sub_issue" ? github.issues[change.number] : undefined;
+      if (change.type === "sub_issue" && sub !== undefined) sub.parent = change.on ? issueLink(number) : undefined;
+    } else github.pulls = { ...github.pulls, [number]: item };
+    replaceSummary(item.summary);
+  };
+
   /**
    * Puts a new issue or pull request at the top of its list, numbered after every other, and keeps
    * it so it can be opened; a pull request is on `head` into `base`.
@@ -449,8 +514,17 @@ export function createFakeConnection(seed: {
       url,
     };
     pages[kind].unshift(summary);
-    const item = { summary, body_html: asHtml(more.body ?? ""), assignees: more.assignees ?? [], timeline: [], more_on_github: false };
-    if (kind === "issue") github.issues = { ...github.issues, [number]: { ...item, linked: [] } };
+    const item = {
+      summary,
+      body_html: asHtml(more.body ?? ""),
+      markdown: more.body ?? "",
+      around: aroundOwn(url, false),
+      details: { locked: false, subscribed: true, can_manage: true },
+      assignees: more.assignees ?? [],
+      timeline: [],
+      more_on_github: false,
+    };
+    if (kind === "issue") github.issues = { ...github.issues, [number]: { ...item, pinned: false, sub_issues: [], linked: [] } };
     else
       github.pulls = {
         ...github.pulls,
@@ -1112,7 +1186,7 @@ export function createFakeConnection(seed: {
             pulls: pages.pull.filter((s) => s.state === "open").length,
           }),
     "github.meta": ({ project_id }) =>
-      keptHere(project_id) ? own.meta() : (github.meta ?? { labels: [], assignees: [], default_branch: "main", viewer: viewer() }),
+      keptHere(project_id) ? own.meta() : (github.meta ?? { labels: [], assignees: [], milestones: [], default_branch: "main", viewer: viewer() }),
     "github.list": ({ project_id, kind, closed, query, cursor, cached, priority_first }) => {
       if (cached && !keptHere(project_id)) return keptOr(cursor === undefined && query === "" && !closed && !priority_first ? github.kept?.pages?.[kind] : undefined);
       return pageOf(keptHere(project_id) ? (kind === "issue" ? own.summaries(project_id) : []) : pages[kind], { closed, query, cursor, priority_first });
@@ -1158,20 +1232,37 @@ export function createFakeConnection(seed: {
         id: `fake-comment-${nextId++}`,
         author: viewer(),
         created_ms: Date.now(),
-        body_html: `<p>${body.replaceAll("&", "&amp;").replaceAll("<", "&lt;")}</p>`,
+        body_html: asHtml(body),
+        markdown: body,
+        around: aroundOwn(`${repoUrl(project_id)}/issues/${number}#issuecomment-${nextId}`, true),
       };
       const item = github.issues?.[number] ?? github.pulls?.[number];
       item?.timeline.push({ type: "comment", ...comment });
+      if (item !== undefined) replaceSummary({ ...item.summary, comments: item.summary.comments + 1, updated_ms: Date.now() });
       return comment;
     },
-    "github.set_state": ({ project_id, kind, number, open: reopen }) => {
-      if (keptHere(project_id)) return own.setOpen(project_id, number, reopen);
+    "github.set_state": ({ project_id, kind, number, open: reopen, closed_as = "completed", duplicate_of }) => {
+      if (keptHere(project_id)) return own.setOpen(project_id, number, reopen, closed_as, duplicate_of);
+      const of = duplicate_of === undefined ? undefined : issueLink(duplicate_of);
       const summary: GithubSummary = {
         ...summaryOf(kind, number),
-        state: reopen ? "open" : kind === "issue" ? "completed" : "closed",
+        state: reopen ? "open" : kind === "issue" && closed_as === "completed" ? "completed" : "closed",
+        updated_ms: Date.now(),
       };
       replaceSummary(summary);
+      const item = (kind === "issue" ? github.issues : github.pulls)?.[number];
+      const subject = reopen || closed_as === "completed" ? undefined : closed_as === "not_planned" ? "not planned" : `a duplicate of #${of?.number} ${of?.title}`;
+      item?.timeline.push({ type: "event", kind: reopen ? "reopened" : "closed", actor: viewer(), at_ms: Date.now(), ...(subject === undefined ? {} : { subject }) });
+      if (item !== undefined && "sub_issues" in item) {
+        item.closed_as = reopen ? undefined : closed_as;
+        item.duplicate_of = reopen ? undefined : of;
+      }
       return summary;
+    },
+    "github.change": ({ project_id, kind, number, change }) => {
+      if (keptHere(project_id)) own.change(project_id, number, change);
+      else changeItem(kind, number, change);
+      return {};
     },
     "local_issues.counts": ({ project_id }) => ownCounts(project_id),
     "local_issues.meta": () => own.meta(),
@@ -1187,7 +1278,12 @@ export function createFakeConnection(seed: {
       return summary;
     },
     "local_issues.comment": ({ project_id, number, body }) => own.comment(project_id, number, body),
-    "local_issues.set_state": ({ project_id, number, open: reopen }) => own.setOpen(project_id, number, reopen),
+    "local_issues.set_state": ({ project_id, number, open: reopen, closed_as, duplicate_of }) =>
+      own.setOpen(project_id, number, reopen, closed_as, duplicate_of),
+    "local_issues.change": ({ project_id, number, change }) => {
+      own.change(project_id, number, change);
+      return {};
+    },
     "local_issues.post": ({ project_id, number }) => {
       const { summary, markdown } = own.issue(project_id, number);
       const link = open(project_id, "issue", summary.title, summary.labels.map((label) => label.name), { body: markdown });

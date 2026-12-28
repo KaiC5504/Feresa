@@ -58,3 +58,14 @@ pub(super) const HEAD: &str = include_str!("queries/head.graphql");
 pub(super) const PREVIEW: &str = include_str!("queries/preview.graphql");
 
 pub(super) const BRANCH_PULLS: &str = include_str!("queries/branch_pulls.graphql");
+
+/// The node ids of an item and of an issue beside it, which mutations take in place of numbers.
+pub(super) const NODE_IDS: &str = include_str!("queries/node_ids.graphql");
+
+/// What a comment says now, and which kind it is.
+pub(super) const SAID: &str = include_str!("queries/said.graphql");
+
+/// A mutation whose answer nobody reads, named by its field.
+pub(super) fn mutation(vars: &str, field: &str, input: &str) -> String {
+    format!("mutation({vars}) {{ {field}(input: {{ {input} }}) {{ clientMutationId }} }}")
+}

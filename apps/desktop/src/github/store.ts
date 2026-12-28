@@ -1,6 +1,8 @@
 import { batch, createSignal, untrack } from "solid-js";
-import type { Connection } from "../client/connection";
+import { type Connection, RpcFailure } from "../client/connection";
 import type { FileDiff } from "../protocol/FileDiff";
+import type { GithubChange } from "../protocol/GithubChange";
+import type { GithubClosedAs } from "../protocol/GithubClosedAs";
 import type { GithubComment } from "../protocol/GithubComment";
 import type { GithubCounts } from "../protocol/GithubCounts";
 import type { GithubCreateIssueParams } from "../protocol/GithubCreateIssueParams";
@@ -15,9 +17,11 @@ import type { GithubSummary } from "../protocol/GithubSummary";
 import type { IssueFile } from "../protocol/IssueFile";
 import type { PrPreview } from "../protocol/PrPreview";
 import { messageOf, type StartFailure } from "../state/app";
+import { applied, type GithubItem, type Known, NEW_LABEL } from "./applied";
 import { linkOf, numbersWords } from "./links";
 import { createLists } from "./lists";
 import { keepSame } from "./same";
+import { createWritten } from "./written";
 
 const STARTING_ALREADY = "Another start in this project is still under way.";
 
@@ -30,10 +34,18 @@ const FRESH_FOR_MS = 30_000;
 const AHEAD_AT_ONCE = 2;
 /** A pull request fetched ahead has its files fetched too when it changes at most this many; more run to megabytes. */
 const AHEAD_FILES_AT_MOST = 50;
-/** The grey GitHub gives a label it makes along with an issue. */
-const NEW_LABEL = "ededed";
 /** How long "Started 3 sessions" stays; github.css fades it out over its last 360 ms. */
 const SAID_MS = 2400;
+
+/** The changes of an item the core has not answered yet, which show already. */
+type Going = {
+  /** The item without them. */
+  base?: GithubItem;
+  changes: GithubChange[];
+  /** How many asks wait, and the newest of them: they go one after another. */
+  waiting: number;
+  last: Promise<unknown>;
+};
 
 type Ticks = { projectId: string; issues: GithubSummary[] };
 /** The last word on a start from the ticked issues. */
@@ -83,6 +95,11 @@ function cache<T>() {
         },
       );
     },
+    /** The answer on its way is not taken. */
+    drop(key: string) {
+      asks.set(key, (asks.get(key) ?? 0) + 1);
+      pending.delete(key);
+    },
     /**
      * Shows the core's copy of an earlier answer while the fresh one is on its way, when nothing
      * shows yet; it stays `loading`, since it is not fresh.
@@ -101,7 +118,8 @@ function cache<T>() {
 }
 
 const pairKey = (projectId: string, kind: GithubKind) => `${projectId}\n${kind}`;
-const itemKey = (projectId: string, number: number) => `${projectId}\n${number}`;
+/** On GitHub an issue and a pull request never share a number. */
+export const itemKey = (projectId: string, number: number) => `${projectId}\n${number}`;
 
 /**
  * What the GitHub page has read, per project, for as long as the page is open: every list, item and
@@ -117,6 +135,8 @@ export function createGithubStore(conn: Connection) {
   const checking = new Set<string>();
   const previews = cache<PrPreview>();
   const lists = createLists(conn, fetchAhead);
+  const written = createWritten();
+  const going = new Map<string, Going>();
   const ahead: { projectId: string; kind: GithubKind; number: number }[] = [];
   let aheadRunning = 0;
   const scrolls = new Map<string, number>();
@@ -141,19 +161,86 @@ export function createGithubStore(conn: Connection) {
     if (text !== undefined && !problem) saidTimer = setTimeout(() => setSaid(), SAID_MS);
   }
 
+  const known = (projectId: string): Known => ({
+    meta: meta.get(projectId)?.value,
+    issue(number) {
+      const summary = lists.find(projectId, "issue", number);
+      return summary === undefined ? undefined : { ...linkOf(summary), state: summary.state };
+    },
+  });
+
+  /** Shows the item as its waiting changes make it, also in the lists. */
+  function showGoing(kind: GithubKind, projectId: string, number: number, { base, changes }: Going) {
+    if (base === undefined) return;
+    const shown = changes.reduce((item, change) => applied(item, change, known(projectId)), base);
+    // Newer than any copy a list was already asking for, which would bring the old one back.
+    const summary = shown.summary === base.summary ? shown.summary : { ...shown.summary, updated_ms: base.summary.updated_ms + 1 };
+    batch(() => {
+      itemCache(kind).update(itemKey(projectId, number), (now) => keepSame(now, { ...shown, summary }));
+      lists.change(projectId, kind, number, () => summary);
+    });
+  }
+
+  /** Changes an item wherever it shows; its waiting changes stay on top. */
+  function changeItem<T extends GithubItem>(kind: GithubKind, projectId: string, number: number, change: (item: T) => T) {
+    const waiting = going.get(pairKey(itemKey(projectId, number), kind));
+    if (waiting?.base === undefined) return itemCache(kind).update(itemKey(projectId, number), (item) => change(item as T));
+    waiting.base = change(waiting.base as T);
+    showGoing(kind, projectId, number, waiting);
+  }
+
+  /**
+   * Runs `ask` once every earlier one of the item is answered. `change` shows at once and goes again
+   * if it fails. The item is read when the last one is answered, and no answer asked for before counts.
+   */
+  async function inTurn<R>(kind: GithubKind, projectId: string, number: number, ask: () => Promise<R>, change?: GithubChange): Promise<R> {
+    const key = pairKey(itemKey(projectId, number), kind);
+    const mine: Going = going.get(key) ?? { base: itemCache(kind).get(itemKey(projectId, number))?.value, changes: [], waiting: 0, last: Promise.resolve() };
+    if (mine.waiting === 0) itemCache(kind).drop(itemKey(projectId, number));
+    going.set(key, mine);
+    mine.waiting += 1;
+    if (change !== undefined) {
+      mine.changes.push(change);
+      showGoing(kind, projectId, number, mine);
+    }
+    const before = mine.last;
+    const answer = before.then(ask);
+    mine.last = answer.catch(() => {});
+    try {
+      const result = await answer;
+      if (change !== undefined && mine.base !== undefined) mine.base = applied(mine.base, change, known(projectId));
+      return result;
+    } finally {
+      if (change !== undefined) {
+        mine.changes.splice(mine.changes.indexOf(change), 1);
+        showGoing(kind, projectId, number, mine);
+      }
+      mine.waiting -= 1;
+      if (mine.waiting === 0) {
+        going.delete(key);
+        if (itemCache(kind).get(itemKey(projectId, number)) !== undefined) void readBack(kind, projectId, number);
+      }
+    }
+  }
+
+  async function readBack(kind: GithubKind, projectId: string, number: number) {
+    await loadItem(kind, projectId, number);
+    const load = itemCache(kind).get(itemKey(projectId, number));
+    if (load?.state === "ready" && load.value !== undefined) lists.change(projectId, kind, number, () => load.value!.summary);
+  }
+
   /** Changes an item's summary everywhere it shows in its project; another project's #12 is another item. */
   function changeSummary(projectId: string, kind: GithubKind, number: number, change: (summary: GithubSummary) => GithubSummary) {
     batch(() => {
       lists.change(projectId, kind, number, change);
-      const key = itemKey(projectId, number);
-      if (kind === "issue") issues.update(key, (issue) => ({ ...issue, summary: change(issue.summary) }));
-      else pulls.update(key, (pull) => ({ ...pull, summary: change(pull.summary) }));
+      changeItem(kind, projectId, number, (item) => ({ ...item, summary: change(item.summary) }));
     });
   }
   const replaceSummary = (projectId: string, summary: GithubSummary) =>
     changeSummary(projectId, summary.kind, summary.number, () => summary);
 
-  const itemCache = (kind: GithubKind) => (kind === "issue" ? issues : pulls);
+  // Each holds only its own kind, which a cache asked for by `kind` cannot say.
+  const itemCache = (kind: GithubKind) => (kind === "issue" ? issues : pulls) as unknown as ReturnType<typeof cache<GithubItem>>;
   /** Asking GitHub for an item, and asking the core for its kept copy. */
   function itemAsks(kind: GithubKind, projectId: string, number: number) {
     const key = itemKey(projectId, number);
@@ -169,7 +256,9 @@ export function createGithubStore(conn: Connection) {
           showKept: () => pulls.showKept(key, () => conn.request("github.pull", kept)),
         };
   }
-  const loadItem = (kind: GithubKind, projectId: string, number: number) => itemAsks(kind, projectId, number).load();
+  /** While a change waits nothing is read: the item is read again after the last one. */
+  const loadItem = (kind: GithubKind, projectId: string, number: number): Promise<void> =>
+    going.has(pairKey(itemKey(projectId, number), kind)) ? Promise.resolve() : itemAsks(kind, projectId, number).load();
   function fileAsks(projectId: string, number: number) {
     const key = itemKey(projectId, number);
     const params = { project_id: projectId, number };
@@ -189,7 +278,7 @@ export function createGithubStore(conn: Connection) {
     const asks = itemAsks(kind, projectId, number);
     if (!items.pending(key)) {
       if (items.get(key)?.value !== undefined && items.freshWithin(key, FRESH_FOR_MS)) return;
-      void asks.load();
+      void loadItem(kind, projectId, number);
     }
     asks.showKept();
   }
@@ -349,7 +438,30 @@ export function createGithubStore(conn: Connection) {
       return item === undefined ? lists.find(projectId, kind, number) : item.summary;
     },
 
+    written,
+
     everyOpen: lists.everyOpen,
+    every: lists.every,
+    /** Items GitHub finds for the words, open and closed, or the one of that number. */
+    async search(projectId: string, words: string): Promise<GithubSummary[]> {
+      const number = /^#?(\d+)$/.exec(words.trim())?.[1];
+      const found =
+        number === undefined
+          ? (
+              await Promise.all(
+                [false, true].map((closed) => conn.request("github.list", { project_id: projectId, kind: "issue", closed, query: words.trim() })),
+              )
+            ).flatMap((page) => page.items)
+          : await conn.request("github.summary", { project_id: projectId, kind: "issue", number: Number(number) }).then(
+              (summary) => [summary],
+              (error: unknown) => {
+                if (error instanceof RpcFailure && error.code === "not_found") return [];
+                throw error;
+              },
+            );
+      lists.take(projectId, "issue", found);
+      return found;
+    },
     readOpen: lists.readOpen,
     /** Takes in an issue made here, which GitHub's search may not show yet. */
     made,
@@ -364,6 +476,7 @@ export function createGithubStore(conn: Connection) {
     /** An item that is gone from the project. */
     forget(projectId: string, kind: GithubKind, number: number) {
       lists.remove(projectId, kind, number);
+      written.forget(itemKey(projectId, number));
       if (counts.get(projectId) !== undefined) void counts.load(projectId, () => conn.request("github.counts", { project_id: projectId }));
     },
 
@@ -387,7 +500,7 @@ export function createGithubStore(conn: Connection) {
         const checks = keepSame(pull.checks, fresh.checks);
         if (checks === pull.checks) return;
         batch(() => {
-          pulls.update(key, (now) => ({ ...now, checks }));
+          changeItem<GithubPull>("pull", projectId, number, (now) => ({ ...now, checks }));
           changeSummary(projectId, "pull", number, ({ checks: _, ...summary }) =>
             fresh.summary === undefined ? summary : { ...summary, checks: fresh.summary },
           );
@@ -417,29 +530,41 @@ export function createGithubStore(conn: Connection) {
     preview: (sessionId: string) => previews.get(sessionId),
     loadPreview: (sessionId: string) => void previews.load(sessionId, () => conn.request("github.pr_preview", { session_id: sessionId })),
 
-    async comment(projectId: string, kind: GithubKind, number: number, body: string): Promise<GithubComment> {
+    comment: (projectId: string, kind: GithubKind, number: number, body: string): Promise<GithubComment> => inTurn(kind, projectId, number, async () => {
       const posted = await conn.request("github.comment", { project_id: projectId, number, body });
       // REST names a full-size picture; the timeline's 64 px one is already loaded.
       const viewerAvatar = meta.get(projectId)?.value?.viewer_avatar_url;
       const comment = viewerAvatar === undefined ? posted : { ...posted, avatar_url: viewerAvatar };
       let summary: GithubSummary | undefined;
-      const add = <T extends GithubIssue | GithubPull>(item: T): T => {
+      const add = <T extends GithubItem>(item: T): T => {
         // A read that was told of the comment can be back first.
         if (item.timeline.some((entry) => entry.type === "comment" && entry.id === comment.id)) return item;
         summary = { ...item.summary, comments: item.summary.comments + 1 };
         return { ...item, summary, timeline: [...item.timeline, { type: "comment" as const, ...comment }] };
       };
-      if (kind === "issue") issues.update(itemKey(projectId, number), add);
-      else pulls.update(itemKey(projectId, number), add);
+      changeItem(kind, projectId, number, add);
       if (summary !== undefined) replaceSummary(projectId, summary);
       return comment;
-    },
+    }),
 
-    async setOpen(projectId: string, kind: GithubKind, number: number, open: boolean) {
-      const summary = await conn.request("github.set_state", { project_id: projectId, kind, number, open });
-      replaceSummary(projectId, summary);
+    async setOpen(projectId: string, kind: GithubKind, number: number, open: boolean, why: { closed_as?: GithubClosedAs; duplicate_of?: number } = {}) {
+      const summary = await inTurn(kind, projectId, number, async () => {
+        const answer = await conn.request("github.set_state", { project_id: projectId, kind, number, open, ...why });
+        replaceSummary(projectId, answer);
+        if (kind === "issue")
+          changeItem<GithubIssue>("issue", projectId, number, ({ closed_as: _, duplicate_of: __, ...issue }) => {
+            const of = why.duplicate_of === undefined ? undefined : known(projectId).issue?.(why.duplicate_of);
+            return open ? issue : { ...issue, closed_as: why.closed_as ?? "completed", ...(of === undefined ? {} : { duplicate_of: of }) };
+          });
+        return answer;
+      });
       void counts.load(projectId, () => conn.request("github.counts", { project_id: projectId }));
       return summary;
+    },
+
+    /** Shows at once; rejects with why it was not made, and then it no longer shows. */
+    async change(projectId: string, kind: GithubKind, number: number, change: GithubChange): Promise<void> {
+      await inTurn(kind, projectId, number, () => conn.request("github.change", { project_id: projectId, kind, number, change }), change);
     },
 
     async createIssue(params: GithubCreateIssueParams): Promise<GithubLink> {

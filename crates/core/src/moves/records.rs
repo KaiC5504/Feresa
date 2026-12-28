@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, ensure};
 use feresa_agents::claude::is_conversation_id;
 use feresa_protocol::{
-    IssueDraft, Item, ItemBody, ProjectId, Session, SessionId, Terminal, TerminalId,
+    GithubLink, IssueDraft, Item, ItemBody, ProjectId, Session, SessionId, Terminal, TerminalId,
     TerminalStatus, Thread, ThreadId, ThreadMeta, ThreadStatus, Worktree,
 };
 use rusqlite::{Connection, Transaction};
@@ -20,6 +20,7 @@ use super::work::Landed;
 use crate::TERMINALS_DIR;
 use crate::git::is_ref_name;
 use crate::handlers::images::{self, IMAGES_DIR};
+use crate::local_issues::with_title_of_now;
 use crate::store::{drafts, is_id, items, projects, sessions, terminals, threads};
 use crate::worktrees::path_key;
 
@@ -214,6 +215,7 @@ pub fn write(
         .folder
         .to_str()
         .context("the session's folder is not valid text")?;
+    let now = |link: &GithubLink| with_title_of_now(tx, project, link.clone());
     drafts::remove_of_session(tx, &sent.id)?;
     sessions::replace(
         tx,
@@ -222,6 +224,12 @@ pub fn write(
             workdir: workdir.to_owned(),
             worktree,
             branch: Some(at.branch.clone()),
+            issue: sent.issue.as_ref().map(now).transpose()?,
+            more_issues: sent
+                .more_issues
+                .iter()
+                .map(now)
+                .collect::<anyhow::Result<_>>()?,
             ..sent.clone()
         },
         branch_reused && !in_project,
@@ -253,6 +261,7 @@ pub fn write(
             tx,
             &IssueDraft {
                 project_id: project.clone(),
+                posted: draft.posted.as_ref().map(now).transpose()?,
                 ..draft.clone()
             },
         )?;

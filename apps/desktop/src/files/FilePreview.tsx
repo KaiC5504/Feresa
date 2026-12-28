@@ -1,17 +1,23 @@
 import { createEffect, createSignal, on, onCleanup, onMount, Show } from "solid-js";
-import { finishCodeBlocks } from "../chat/CodeBlock";
 import { linkedFile } from "../chat/links";
 import { useLocalPages, useOpenUrl } from "../chat/linksContext";
 import { followClick, linkTo, markLink } from "../chat/Markdown";
 import { type Connection, useConnection } from "../client/connection";
 import { namedFile } from "./names";
 import type { OpenFile } from "./openFiles";
+import { createDrawing, type Drawing } from "./previewDrawing";
 import { PreviewFind } from "./previewFind";
-import { pathFrom, placeNamed, previewHtml } from "./previewHtml";
+import { pathFrom, placeNamed } from "./previewHtml";
 import "./FilePreview.css";
+
+/** Each file's preview, which stays as it is while another tab or the file's text shows. */
+const drawings = new WeakMap<OpenFile, Drawing>();
 
 /** Pictures from the web, asked for once while their file is open. */
 const fromWeb = new WeakMap<OpenFile, Map<string, Promise<string>>>();
+
+/** What each picture was last asked for with: an answer from before that is out of date. */
+const latest = new WeakMap<HTMLImageElement, Promise<string>>();
 
 /** The address a site's picture is asked for at: most sites that are written with `http:` have both. */
 function webAddress(src: string): string | undefined {
@@ -47,7 +53,7 @@ function pictureOf(conn: Connection, file: OpenFile, src: string): Promise<strin
 }
 
 /** What stands in for a picture that cannot be shown: its words, as a link when it is on a site. */
-function wordsFor(img: HTMLImageElement): Node {
+function wordsFor(img: HTMLImageElement): ChildNode {
   const src = img.dataset.picture ?? "";
   const words = document.createTextNode(img.alt || src);
   const url = webAddress(src);
@@ -75,35 +81,56 @@ export function FilePreview(props: {
   const [finds, setFinds] = createSignal(false);
   let focusFind = () => {};
   let box!: HTMLDivElement;
-  let root!: HTMLDivElement;
+  const drawing = drawings.get(file) ?? createDrawing();
+  drawings.set(file, drawing);
+  const { root, lost } = drawing;
+
+  /** Loads the pictures in `pieces` and has their links lead to the files there are, or no longer. */
+  function connect(pieces: Element[]) {
+    const inAll = <E extends Element>(what: string) => pieces.flatMap((piece) => [...piece.querySelectorAll<E>(what)]);
+    const missing = [...lost].flatMap(([img, words]) => (pieces.some((piece) => piece.contains(words)) ? [img] : []));
+    for (const img of [...inAll<HTMLImageElement>("img"), ...missing]) {
+      const asked = pictureOf(conn, file, img.dataset.picture ?? "");
+      latest.set(img, asked);
+      asked.then(
+        (src) => {
+          if (latest.get(img) !== asked) return;
+          if (img.src !== src) img.src = src;
+          lost.get(img)?.replaceWith(img);
+          lost.delete(img);
+        },
+        () => {
+          if (lost.has(img) || latest.get(img) !== asked) return;
+          const words = wordsFor(img);
+          img.replaceWith(words);
+          lost.set(img, words);
+        },
+      );
+    }
+    const links = inAll<HTMLElement>("a[data-page]").flatMap((link) => {
+      const path = pathFrom(file.path, link.dataset.page!);
+      if (path === undefined) return [];
+      // With a folder in front even a name without an ending, such as LICENSE, is taken for a file's.
+      return [{ link, path: namedFile(path) === undefined ? `./${path}` : path }];
+    });
+    if (links.length === 0) return;
+    void findPages(links.map(({ path }) => path)).then((addresses) =>
+      links.forEach(({ link }, i) => (addresses[i] ? linkTo(addresses[i], link) : link.removeAttribute("href"))),
+    );
+  }
 
   createEffect(
     on(
       () => props.text,
       (text) => {
-        let current = true;
-        onCleanup(() => (current = false));
-        root.innerHTML = previewHtml(text);
-        finishCodeBlocks(root);
-        for (const img of root.querySelectorAll("img")) {
-          pictureOf(conn, file, img.dataset.picture ?? "").then(
-            (src) => current && (img.src = src),
-            () => current && img.replaceWith(wordsFor(img)),
-          );
-        }
-        const links = [...root.querySelectorAll<HTMLElement>("a[data-page]")].flatMap((link) => {
-          const path = pathFrom(file.path, link.dataset.page!);
-          if (path === undefined) return [];
-          // With a folder in front even a name without an ending, such as LICENSE, is taken for a file's.
-          return [{ link, path: namedFile(path) === undefined ? `./${path}` : path }];
-        });
-        if (links.length === 0) return;
-        void findPages(links.map(({ path }) => path)).then((addresses) => {
-          if (current) links.forEach(({ link }, i) => addresses[i] && linkTo(addresses[i], link));
-        });
+        const before = [...root.children];
+        drawing.show(text, connect);
+        // Pictures and files may have come or changed since.
+        connect(before.filter((piece) => piece.parentNode === root));
       },
     ),
   );
+  onCleanup(drawing.pause);
   createEffect(
     on(
       () => props.finding,
@@ -113,7 +140,8 @@ export function FilePreview(props: {
   );
   onMount(() => {
     const was = file.readTo;
-    if (was !== undefined) box.scrollTop += topOf(root.children[was.block]) - topOf(box) + was.above;
+    const block = was && (root.children[was.piece]?.children[was.block] ?? root.children[was.piece]);
+    if (block) box.scrollTop += topOf(block) - topOf(box) + was.above;
     if (file.focusNext) box.focus({ preventScroll: true });
     file.focusNext = false;
   });
@@ -121,18 +149,22 @@ export function FilePreview(props: {
     if (name === "" || name === "top") box.scrollTop = 0;
     else placeNamed(root, name)?.scrollIntoView({ block: "start" });
   };
-  // After the place it was left at, which a link's heading goes before.
+  // After the place it was left at, which a link's heading goes before, and once all is drawn, as it can be anywhere.
   createEffect(() => {
     const wanted = file.wanted();
-    if (wanted === undefined || !("heading" in wanted)) return;
+    if (wanted === undefined || !("heading" in wanted) || drawing.growing()) return;
     goTo(wanted.heading);
     file.went();
   });
   // The block, not the distance: pictures come later, and the browser keeps what is on top in place as they do.
   onCleanup(() => {
     const top = topOf(box);
-    const block = [...root.children].findIndex((one) => one.getBoundingClientRect().bottom > top);
-    file.readTo = block === -1 ? undefined : { block, above: top - topOf(root.children[block]) };
+    const under = (parent: Element) => [...parent.children].findIndex((one) => one.getBoundingClientRect().bottom > top);
+    const piece = under(root);
+    const element = root.children[piece];
+    if (element === undefined) return void (file.readTo = undefined);
+    const block = under(element);
+    file.readTo = { piece, block, above: top - topOf(element.children[block] ?? element) };
   });
 
   const onClick = (event: MouseEvent) => {
@@ -140,13 +172,22 @@ export function FilePreview(props: {
     if (!href?.startsWith("#")) return followClick(event, openUrl);
     event.preventDefault();
     if (event.type !== "click") return;
-    goTo(linkedFile(href.slice(1)));
+    file.goTo({ heading: linkedFile(href.slice(1)) });
   };
 
   return (
     <div class="file-preview">
-      <div class="file-preview-page" tabindex="-1" ref={box}>
-        <div class="md file-preview-text" ref={root} onClick={onClick} onAuxClick={onClick} />
+      <div
+        class="file-preview-page"
+        tabindex="-1"
+        ref={box}
+        onClick={onClick}
+        onAuxClick={onClick}
+        // Whoever scrolls by hand meanwhile is not taken to a heading any more.
+        onWheel={() => file.went()}
+        onKeyDown={() => file.went()}
+      >
+        {root}
         <Show when={props.text.trim() === ""}>
           <p class="file-tab-plain">This file is empty.</p>
         </Show>
@@ -155,6 +196,7 @@ export function FilePreview(props: {
         <PreviewFind
           box={box}
           root={root}
+          growing={drawing.growing()}
           onReady={(focus) => (focusFind = focus)}
           onClose={() => {
             setFinds(false);

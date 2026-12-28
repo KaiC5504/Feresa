@@ -759,6 +759,7 @@ fn method_names_are_unique_and_match_the_table() {
         "github.write_issue_stop",
         "github.comment",
         "github.set_state",
+        "github.change",
         "github.pr_preview",
         "github.create_pr",
         "github.image",
@@ -771,6 +772,7 @@ fn method_names_are_unique_and_match_the_table() {
         "local_issues.follow",
         "local_issues.comment",
         "local_issues.set_state",
+        "local_issues.change",
         "local_issues.post",
         "local_issues.read",
         "local_issues.update",
@@ -906,6 +908,14 @@ fn method_github_issue_cached() {
     };
     assert_eq!(event.actor.as_deref(), Some("octocat"));
     assert!(event.avatar_url.is_some());
+    assert_eq!(issue.closed_as, Some(GithubClosedAs::Duplicate));
+    assert_eq!(issue.sub_issues[0].state, Some(GithubState::Completed));
+}
+
+#[test]
+fn method_github_change() {
+    let (params, _) = method::<GithubChangeItem>("method_github_change.json");
+    assert!(matches!(params.change, GithubChange::EditComment { .. }));
 }
 
 #[test]

@@ -321,8 +321,11 @@ export function chatSnapshot(items: Item[], account: AccountKind | null = "subsc
   };
 }
 
-/** One message and what the agent said to it over an hour, of which the owner has read the first. */
-export function answeredThread(): { items: Item[]; read: ReadMark } {
+/**
+ * One message and what the agent said to it over an hour, of which the owner has read the first. Before
+ * it come `before` short turns, all read.
+ */
+export function answeredThread(before = 0): { items: Item[]; read: ReadMark } {
   const minute = 60_000;
   const begun = Date.now() - 60 * minute;
   const line = "The builds of all sessions share one limit now, so the PC stays usable while they run. ";
@@ -337,7 +340,14 @@ export function answeredThread(): { items: Item[]; read: ReadMark } {
     at_ms: begun,
     body: { type: "user_message", text: "Can the builds leave me some CPU?", images: [], mentions: [], queued: false, worked: { ms: 513_000, outcome: "completed" } },
   };
-  return { items: [ask, say(1, 4), say(2, 5), say(3, 3), say(4, 2)], read: { to_ms: begun + 10 * minute } };
+  const earlier = Array.from({ length: before }, (_, i): Item[] => {
+    const at_ms = begun - (before - i) * minute;
+    return [
+      { id: `short-ask-${i}`, at_ms, body: { type: "user_message", text: "Go on", images: [], mentions: [], queued: false, worked: { ms: 5_000, outcome: "completed" } } },
+      { id: `short-${i}`, turn_id: `short-turn-${i}`, at_ms: at_ms + 5_000, body: { type: "assistant_text", text: "Done.", streaming: false } },
+    ];
+  }).flat();
+  return { items: [...earlier, ask, say(1, 4), say(2, 5), say(3, 3), say(4, 2)], read: { to_ms: begun + 10 * minute } };
 }
 
 export function chatFixtures(options: { count?: number; account?: AccountKind | null; tall?: boolean } = {}) {

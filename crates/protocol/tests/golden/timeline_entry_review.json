@@ -14,7 +14,29 @@
       "line": 42,
       "diff_hunk": "@@ -40,3 +40,4 @@\n const a = 1;\n+const b = 2;",
       "body_html": "<p>Name this.</p>",
-      "created_ms": 1766200000000
+      "created_ms": 1766200000000,
+      "around": {
+        "reactions": [
+          {
+            "kind": "thumbs_up",
+            "count": 2,
+            "mine": true
+          }
+        ],
+        "edited": false,
+        "can_react": false,
+        "can_edit": false,
+        "can_delete": false
+      }
     }
-  ]
+  ],
+  "around": {
+    "reactions": [],
+    "edited": false,
+    "can_react": true,
+    "can_edit": false,
+    "can_delete": false,
+    "url": "https://github.com/x/y/pull/1#pullrequestreview-1"
+  },
+  "markdown": "Two things."
 }

@@ -6,6 +6,15 @@ import type { StartSettings } from "../protocol/StartSettings";
 /** Whether Feresa keeps the issue itself, on this PC: it has no address on GitHub. */
 export const isLocal = (item: { url: string }) => item.url === "";
 
+const repositoryOf = (url: string) => url.toLowerCase().split(/\/(?:issues|pull)\//)[0];
+
+/** Whether both are in one repository: a sub-issue, a parent or the issue one repeats can lie in another. */
+export const sameRepository = (a: { url: string }, b: { url: string }) => repositoryOf(a.url) === repositoryOf(b.url);
+
+/** `#12`, or `owner/repo#12` for one in another repository than `here`. */
+export const refIn = (link: Pick<GithubLink, "number" | "url">, here: { url: string }) =>
+  sameRepository(link, here) ? `#${link.number}` : `${new URL(link.url).pathname.split("/").slice(1, 3).join("/")}#${link.number}`;
+
 type Named = Pick<GithubLink, "kind" | "number" | "title" | "url">;
 
 /**

@@ -154,24 +154,21 @@ Measured numbers from the last runs, at 100 to 175 % display scale:
 | Send on the start page to the message in the new chat | ≤ 2 frames, then on every frame | the first frame |
 | Typing while 200 deltas a second stream | median ≤ 16 ms, worst ≤ 50 ms | median 5 to 6 ms, worst 7 to 9 ms |
 | 200 KB paste, then typing | paste ≤ 200 ms; keys median ≤ 16 ms, worst ≤ 50 ms | paste 42 to 49 ms, keys median 4 to 5 ms, worst 8 ms |
-| 2,000-item chat, last item painted | median of 7 first opens, each on a fresh page, < 60 ms | 55 to 58 ms with the PC a fifth busy; thin room |
+| 2,000-item chat, last item painted | median of 7 first opens, each on a fresh page, < 60 ms | 50 ms on a quiet PC; the rows around those in sight by 60 ms (limit 100) |
 | One more word on a 100 KB reply, median frame | prose < 12 ms, code < 16, a list < 60, a table < 200 | 8, 12.4, 29.8 and 126.3 ms; script is 1 to 2 ms of it, the rest Chromium's style, layout and paint |
 | Switching sessions | message box still, same size, on 15 frames | passes |
-| Typing beside a terminal taking 2 MB of output | median ≤ 16 ms, worst ≤ 50 ms | median 4 to 5 ms, worst 41 to 50 ms: one of the first keys on a fresh page waits on a 70 to 80 ms frame; thin room |
-| Switching between long and short chats (sessions and tabs) | the chat left, then the next one at its end, no frame between; snapshot to painted < 60 ms | passes; 4 to 17 ms, and 38 to 53 ms for the first long-to-short switch in a fresh browser |
+| Typing beside a terminal taking 2 MB of output | median ≤ 16 ms, worst ≤ 50 ms | median 4 ms, worst 8 to 9 ms, on the second run in a browser (decisions §5) |
+| Switching between long and short chats (sessions and tabs) | the chat left, then the next one at its end, no frame between; snapshot to painted < 60 ms | passes; 5 to 21 ms on a busy PC, on the second run in a browser (decisions §5) |
 | The start page and the GitHub page opened from a chat with the right panel, and the chat after | nothing moves from the first frame to 600 ms later; the panel open on the first frame back | passes |
 
 The files run one at a time, and a second `npm run measure` on the PC waits for the first to end (`tests/measure/lock.ts`; decisions §5). The 2,000-item chat, the 200 KB paste, typing beside the terminal and the switches between chats are not judged over their limit while the PC is busy, and say so. On a nearly quiet PC all four pass at every scale.
 
-A Markdown file from the click to its preview, in the real window (`target\trial`, 155 Hz), which stands still for all of it; as text the same files take 15 to 200 ms. Files over 300,000 characters open as text (`docs/decisions.md` §25):
+A Markdown file from the click to its preview, in headless Chrome on the laptop (`tests/measure/preview.spec.ts`; limits 250 and 800 ms for the first words, 180 and 600 ms for the standstill):
 
-| Size | Documentation | Prose | Code | A table | A list |
-|---|---|---|---|---|---|
-| 300 KB | 333 ms | 224 ms | 100 to 489 ms | 565 ms | 355 ms |
-| 500 KB | 574 ms | 281 ms | 959 ms | 944 ms | 548 ms |
-| 1 MB | 1.2 s | | | | |
-| 2 MB | 2.6 s | | | | |
-| 5 MB | 7.9 s | | | | |
+| Size | First words | Longest standstill | All of it, meanwhile | Back from another tab |
+|---|---|---|---|---|
+| 1 MB | 69 to 157 ms | 50 to 99 ms | 0.9 to 2.3 s | 66 to 107 ms |
+| 5 MB | 169 to 408 ms | 132 to 314 ms | 3.7 to 12.5 s | 392 to 421 ms |
 
 The core with 60 sessions, a 393 MB database and a folder of 20,000 files (`crates/core/tests/speed.rs`, by hand, no limits):
 
