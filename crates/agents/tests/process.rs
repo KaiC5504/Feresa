@@ -3,6 +3,7 @@ use std::fs;
 use std::future::Future;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use feresa_agents::claude::oneshot::{self, OneShot, System};
@@ -205,22 +206,83 @@ async fn dropping_the_handle_kills_the_tree() {
     .await;
 }
 
+async fn all_of_an_orphan(process: &mut AgentProcess) {
+    for line in ["left a copy holding stdout", "and a line it did not end"] {
+        assert_eq!(process.next_line_or_exit().await, Output::Line(line.into()));
+    }
+    let started = Instant::now();
+    assert_eq!(process.next_line_or_exit().await, Output::Closed);
+    let exit = process.wait().await;
+    assert!(
+        started.elapsed() < Duration::from_secs(30),
+        "took {:?}",
+        started.elapsed()
+    );
+    assert_eq!(exit.code, Some(0));
+    assert_eq!(exit.stderr_tail, "and stderr\n");
+    assert!(
+        process.tree_size() > 0,
+        "the copy no longer holds the pipes"
+    );
+}
+
 #[tokio::test]
-async fn stdout_ends_with_the_program_though_a_grandchild_holds_it() {
+async fn output_ends_with_the_program_though_a_grandchild_holds_it() {
     within(async {
         let mut process = AgentProcess::spawn(spec(&["orphan"])).unwrap();
-        assert_eq!(
-            process.next_line_or_exit().await,
-            Output::Line("left a copy holding stdout".into())
-        );
-        let started = Instant::now();
-        assert_eq!(process.next_line_or_exit().await, Output::Closed);
-        assert!(
-            started.elapsed() < Duration::from_secs(30),
-            "took {:?}",
-            started.elapsed()
-        );
+        all_of_an_orphan(&mut process).await;
+    })
+    .await;
+}
+
+/// Spawns `orphan` with every thread that could read its pipes held until long after it exited.
+fn read_late<F: Future>(test: impl FnOnce(AgentProcess) -> F) {
+    const READERS: usize = 2;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .max_blocking_threads(READERS)
+        .build()
+        .unwrap();
+    runtime.block_on(within(async {
+        let held = Arc::new(Mutex::new(()));
+        let hold = held.lock().unwrap();
+        for _ in 0..READERS {
+            let held = held.clone();
+            tokio::task::spawn_blocking(move || drop(held.lock()));
+        }
+        let process = AgentProcess::spawn(spec(&["orphan"])).unwrap();
+        let root = Watch::open(process.pid());
+        let late = async {
+            feresa_testing::until("the program exits", || !root.alive()).await;
+            feresa_testing::pause(
+                Duration::from_secs(1),
+                "a limit on the reading would run out; a slow machine only reads later",
+            )
+            .await;
+            drop(hold);
+        };
+        tokio::join!(test(process), late);
+    }));
+}
+
+#[test]
+fn what_a_program_wrote_before_it_exited_arrives_however_late_it_is_read() {
+    read_late(|mut process| async move { all_of_an_orphan(&mut process).await });
+}
+
+#[test]
+fn what_a_program_said_against_it_arrives_however_late_it_is_read() {
+    read_late(|mut process| async move {
+        assert_eq!(process.wait().await.stderr_tail, "and stderr\n");
+    });
+}
+
+#[tokio::test]
+async fn wait_ends_though_a_grandchild_never_stops_writing_errors() {
+    within(async {
+        let mut process = AgentProcess::spawn(spec(&["orphan-noise"])).unwrap();
         assert_eq!(process.wait().await.code, Some(0));
+        assert!(process.tree_size() > 0, "the copy no longer writes");
     })
     .await;
 }

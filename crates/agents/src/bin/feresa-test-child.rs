@@ -5,9 +5,13 @@
     clippy::disallowed_methods,
     reason = "a program of its own, with no engine in it"
 )]
+#![expect(
+    clippy::zombie_processes,
+    reason = "a copy outlives this program on purpose; the test ends the tree"
+)]
 
 use std::io::{self, BufRead, Write};
-use std::process::{Command, ExitCode, Stdio};
+use std::process::{Child, Command, ExitCode, Stdio};
 use std::time::Duration;
 
 use serde_json::{Value, json};
@@ -46,18 +50,22 @@ fn main() -> ExitCode {
         // Started by the driver tests in place of claude: a CLI that never reads its input.
         "--output-format" => std::thread::sleep(AN_HOUR),
         "orphan" => {
-            #[expect(
-                clippy::zombie_processes,
-                reason = "the copy outlives this program on purpose; the test ends the tree"
-            )]
-            Command::new(std::env::current_exe().expect("own path"))
-                .arg("sleep")
-                .stdin(Stdio::null())
-                .stdout(Stdio::inherit())
-                .stderr(Stdio::null())
-                .spawn()
-                .expect("start a copy of itself");
+            leave_a_copy("sleep", Stdio::inherit());
             println!("left a copy holding stdout");
+            print!("and a line it did not end");
+            io::stdout().flush().expect("flush stdout");
+            eprintln!("and stderr");
+        }
+        "orphan-noise" => {
+            let copy = leave_a_copy("noise", Stdio::piped());
+            let mut said = io::BufReader::new(copy.stdout.expect("piped"));
+            said.read_line(&mut String::new()).expect("the copy writes");
+        }
+        "noise" => {
+            let noise = [b'n'; 4096];
+            io::stderr().write_all(&noise).expect("write stderr");
+            println!("noisy");
+            while io::stderr().write_all(&noise).is_ok() {}
         }
         "long" => {
             let mut out = io::stdout().lock();
@@ -128,6 +136,16 @@ fn main() -> ExitCode {
         }
     }
     ExitCode::SUCCESS
+}
+
+fn leave_a_copy(mode: &str, stdout: Stdio) -> Child {
+    Command::new(std::env::current_exe().expect("own path"))
+        .arg(mode)
+        .stdin(Stdio::null())
+        .stdout(stdout)
+        .stderr(Stdio::inherit())
+        .spawn()
+        .expect("start a copy of itself")
 }
 
 fn echo() {
