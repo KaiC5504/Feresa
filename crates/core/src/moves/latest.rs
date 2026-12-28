@@ -64,6 +64,7 @@ pub(super) async fn bring_up(repo: &Path, own: Option<&str>) -> Latest {
 }
 
 async fn update(repo: &Path, own: Option<&str>, latest: &mut Latest) -> anyhow::Result<()> {
+    // Exits 2 when there is none.
     let origin = git::run_unless(repo, &["remote", "get-url", "origin"], 2).await?;
     if origin.is_none() {
         latest.state = State::Alone;

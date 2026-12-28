@@ -105,6 +105,7 @@ pub(super) async fn upstream_of(folder: &Path, tips: Tips) -> anyhow::Result<Opt
 }
 
 async fn origin_of(repo: &Path) -> anyhow::Result<Option<String>> {
+    // Exits 2 when there is none.
     let Some(said) = git::run_unless(repo, &["remote", "get-url", "origin"], 2).await? else {
         return Ok(None);
     };
