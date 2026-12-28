@@ -1,5 +1,6 @@
 import type { HLJSApi, LanguageFn } from "highlight.js";
 import { createEffect, createRenderEffect, createSignal, on, onCleanup, Show } from "solid-js";
+import { getOrMake } from "../state/collections";
 import "./CodeBlock.css";
 
 type Loader = () => Promise<{ default: LanguageFn }>;
@@ -109,12 +110,7 @@ export async function highlight(code: string, lang: string): Promise<string | un
   if (loader === undefined) return undefined;
   core ??= import("highlight.js/lib/core").then((m) => m.default);
   const hljs = await core;
-  let ready = loaded.get(name);
-  if (ready === undefined) {
-    ready = loader().then((m) => hljs.registerLanguage(name, m.default));
-    loaded.set(name, ready);
-  }
-  await ready;
+  await getOrMake(loaded, name, () => loader().then((m) => hljs.registerLanguage(name, m.default)));
   return hljs.highlight(code, { language: name, ignoreIllegals: true }).value;
 }
 

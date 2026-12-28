@@ -31,6 +31,16 @@ export function without<T>(all: Record<string, T>, key: string): Record<string, 
   return rest;
 }
 
+/** The map's entry under `key`, made the first time it is asked for. */
+export function getOrMake<K, V>(map: Map<K, V>, key: K, make: () => V): V {
+  let found = map.get(key);
+  if (found === undefined) {
+    found = make();
+    map.set(key, found);
+  }
+  return found;
+}
+
 /** A copy of the map with the key set, or gone when `value` is undefined. */
 export function withEntry<K, V>(map: ReadonlyMap<K, V> | undefined, key: K, value: V | undefined): ReadonlyMap<K, V> {
   const next = new Map(map);

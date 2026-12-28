@@ -3,6 +3,7 @@ import { dataUrl } from "../chat/attachments";
 import { openImageViewer } from "../chat/ImageViewer";
 import { openLink } from "../chat/links";
 import { type Connection, useConnection } from "../client/connection";
+import { getOrMake } from "../state/collections";
 import { sanitizeGithubHtml } from "./html";
 
 const SIGNED_HOST = "private-user-images.githubusercontent.com";
@@ -18,14 +19,12 @@ const images = new Map<string, Promise<string>>();
 
 function imageData(conn: Connection, url: string): Promise<string> {
   const key = imageKey(url);
-  let data = images.get(key);
-  if (data === undefined) {
-    data = conn.request("github.image", { url }).then(dataUrl);
+  return getOrMake(images, key, () => {
+    const data = conn.request("github.image", { url }).then(dataUrl);
     // A refused or failed image is asked for again next time it shows.
     data.catch(() => images.delete(key));
-    images.set(key, data);
-  }
-  return data;
+    return data;
+  });
 }
 
 /** Feeds the height cap in github.css: width over height. */

@@ -12,6 +12,7 @@ import type { ThreadSnapshot } from "../protocol/ThreadSnapshot";
 import type { ThreadState } from "../protocol/ThreadState";
 import type { ThreadStatus } from "../protocol/ThreadStatus";
 import { applyEvent, isQueued } from "../protocol/reduce";
+import { getOrMake } from "../state/collections";
 import { askOf, chatCalls, createLocals } from "./chatCalls";
 import { hasRow } from "./items/shared";
 import { rememberMeta, seedMeta } from "./metaCache";
@@ -79,14 +80,7 @@ export function createThreadStore(
     let disposed = false;
     let warmedAt: number | undefined;
 
-    function childrenSignal(parent: string) {
-      let found = childSignals.get(parent);
-      if (found === undefined) {
-        found = createSignal<string[]>([]);
-        childSignals.set(parent, found);
-      }
-      return found;
-    }
+    const childrenSignal = (parent: string) => getOrMake(childSignals, parent, () => createSignal<string[]>([]));
 
     /** Gives `item` its signal, or fires the existing one; true when the item is new. */
     function track(item: Item): boolean {
@@ -307,15 +301,12 @@ export function createThreadStore(
       throw new Error("no such item");
     };
 
-    function image(id: string) {
-      let found = images.get(id);
-      if (found === undefined) {
-        found = conn.request("image.get", { thread_id: threadId, image_id: id });
-        found.catch(() => images.delete(id));
-        images.set(id, found);
-      }
-      return found;
-    }
+    const image = (id: string) =>
+      getOrMake(images, id, () => {
+        const asked = conn.request("image.get", { thread_id: threadId, image_id: id });
+        asked.catch(() => images.delete(id));
+        return asked;
+      });
 
     const ask = askOf(conn, threadId);
 

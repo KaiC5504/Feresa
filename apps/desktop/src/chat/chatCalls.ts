@@ -4,6 +4,7 @@ import type { Decision } from "../protocol/Decision";
 import type { FileAttachment } from "../protocol/FileAttachment";
 import type { ImageInput } from "../protocol/ImageInput";
 import type { Methods } from "../protocol/methods";
+import { getOrMake } from "../state/collections";
 import { rememberPick } from "./metaCache";
 
 /** `attachments` are already in `text`, as for a message sent. */
@@ -55,12 +56,7 @@ export function chatCalls(ask: Ask) {
 export function createLocals() {
   const locals = new Map<string, [Accessor<unknown>, Setter<unknown>]>();
   return <T>(itemId: string, key: string, initial: T): [Accessor<T>, Setter<T>] => {
-    const name = `${itemId}\n${key}`;
-    let found = locals.get(name);
-    if (found === undefined) {
-      found = createSignal<unknown>(initial) as [Accessor<unknown>, Setter<unknown>];
-      locals.set(name, found);
-    }
-    return found as unknown as [Accessor<T>, Setter<T>];
+    const made = getOrMake(locals, `${itemId}\n${key}`, () => createSignal<unknown>(initial));
+    return made as unknown as [Accessor<T>, Setter<T>];
   };
 }

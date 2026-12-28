@@ -1,5 +1,6 @@
 import { batch, createSignal, onMount, Show } from "solid-js";
 import { render } from "solid-js/web";
+import { getOrMake } from "../state/collections";
 import { listen } from "../ui/listen";
 import { ChatIcon } from "./icons";
 import "./ImageViewer.css";
@@ -144,14 +145,7 @@ function Viewer(props: ViewerOptions & { first: Picture; onGone(): void }) {
   const opener = document.activeElement instanceof HTMLElement ? document.activeElement : undefined;
   const count = props.sources.length;
   const pictures = new Map([[props.index, Promise.resolve(props.first)]]);
-  function picture(i: number) {
-    let found = pictures.get(i);
-    if (found === undefined) {
-      found = decoded(props.sources[i]!, label(i, count));
-      pictures.set(i, found);
-    }
-    return found;
-  }
+  const picture = (i: number) => getOrMake(pictures, i, () => decoded(props.sources[i]!, label(i, count)));
 
   const [shown, setShown] = createSignal({ index: props.index, ...props.first });
   const [leaving, setLeaving] = createSignal<{ src: string; rect: Rect }>();

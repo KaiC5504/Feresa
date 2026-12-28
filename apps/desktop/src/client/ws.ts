@@ -3,6 +3,7 @@ import type { HelloResult } from "../protocol/HelloResult";
 import type { Events, Methods } from "../protocol/methods";
 import { PROTOCOL_VERSION } from "../protocol/methods";
 import type { ServerFrame } from "../protocol/ServerFrame";
+import { getOrMake } from "../state/collections";
 import { NotConnected, RpcFailure } from "./connection";
 
 const FIRST_DELAY_MS = 250;
@@ -309,11 +310,7 @@ export function createWsConnection(
       }
     },
     on<E extends keyof Events>(event: E, handler: (data: Events[E]) => void) {
-      let handlers = listeners.get(event);
-      if (handlers === undefined) {
-        handlers = new Set();
-        listeners.set(event, handlers);
-      }
+      const handlers = getOrMake(listeners, event, () => new Set());
       const registered = handler as (data: unknown) => void;
       handlers.add(registered);
       return () => handlers.delete(registered);
