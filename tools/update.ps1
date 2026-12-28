@@ -38,16 +38,7 @@ if (-not $Dev) { $cargoArgs += '--release' }
 cargo build -p feresa-core -p feresa-helper -p feresa-shell-node @cargoArgs
 if ($LASTEXITCODE -ne 0) { throw 'Building the programs failed.' }
 
-$desktopDir = Join-Path $repo 'apps\desktop'
 $window = Join-Path $target 'window'
-# Electron does not come with npm's packages; this fetches it once for each version.
-Push-Location $desktopDir
-try {
-    node node_modules\electron\install.js
-    if ($LASTEXITCODE -ne 0) { throw 'Fetching Electron failed. Run npm ci in apps\desktop first.' }
-} finally {
-    Pop-Location
-}
 $packArgs = @((Join-Path $built 'feresa_shell_node.dll'), $window)
 if ($Dev) { $packArgs += '--dev' }
 $name = node (Join-Path $PSScriptRoot 'electron\pack.mjs') @packArgs
