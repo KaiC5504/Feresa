@@ -2,6 +2,8 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io;
+use std::ops::RangeInclusive;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError, Weak};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
@@ -86,7 +88,7 @@ pub(crate) struct Follower {
     family: Arc<Family>,
     state: Mutex<State>,
     /// Whether Windows tells of new and ended programs.
-    heard: bool,
+    heard: AtomicBool,
     /// What all of it is called, when none of it is for the process itself.
     all: Option<Arc<Label>>,
     on_end: Option<OnEnd>,
@@ -110,6 +112,8 @@ struct State {
     early: Option<Vec<Process>>,
     /// The last ones that have Windows start a program, each with its command.
     handing: VecDeque<(Process, String)>,
+    /// When programs ran that had ended before they could be looked at, in ticks of 100 ns.
+    missed: Option<RangeInclusive<u64>>,
 }
 
 /// A command that was running before Feresa followed its chat.
@@ -238,6 +242,15 @@ impl Seen {
 }
 
 impl State {
+    /// One ended before it could be looked at.
+    fn miss(&mut self) {
+        let now = clock();
+        let before = self.missed.take();
+        let before = before.filter(|it| now <= it.end() + ticks(HANDED_WITHIN));
+        let from = before.map_or(now - ticks(port::BEHIND), |it| *it.start());
+        self.missed = Some(from..=now);
+    }
+
     fn running(&self) -> impl Iterator<Item = &Seen> {
         self.seen.values().filter(|it| it.running())
     }
@@ -421,25 +434,26 @@ impl Follower {
     ) -> Option<Arc<Follower>> {
         let family = Arc::new(Family::of(id)?);
         family.process().run_at_full_speed();
-        let follower = Arc::new_cyclic(|follower| {
-            let heard = match family.job() {
-                Some(job) => port::listen(job, follower.clone() as Weak<dyn Hears>),
-                None => Err(io::Error::other("it has no job")),
-            };
-            Follower {
-                heard: heard
-                    .inspect_err(|err| tracing::warn!("Windows tells of no programs: {err}"))
-                    .is_ok(),
-                all,
-                on_end,
-                folder: folder.to_owned(),
-                family,
-                state: Mutex::new(State {
-                    early: Some(Vec::new()),
-                    ..State::default()
-                }),
-            }
+        let follower = Arc::new(Follower {
+            heard: AtomicBool::new(false),
+            all,
+            on_end,
+            folder: folder.to_owned(),
+            family,
+            state: Mutex::new(State {
+                early: Some(Vec::new()),
+                ..State::default()
+            }),
         });
+        let hears = Arc::downgrade(&follower) as Weak<dyn Hears>;
+        let heard = match follower.family.job() {
+            Some(job) => port::listen(job, hears),
+            None => Err(io::Error::other("it has no job")),
+        };
+        match heard {
+            Ok(()) => follower.heard.store(true, Ordering::Relaxed),
+            Err(err) => tracing::warn!("Windows tells of no programs: {err}"),
+        }
         follower.find_older(earlier);
         let mut state = follower.state();
         for process in state.early.take().unwrap_or_default() {
@@ -452,9 +466,6 @@ impl Follower {
 
     /// The command that may have had Windows start a program at `at`, in ticks of 100 ns.
     pub fn asked_windows(&self, at: u64) -> Option<String> {
-        // Windows' word on it may not have come yet.
-        self.look();
-        let ticks = |it: Duration| it.as_nanos() as u64 / 100;
         let state = self.state();
         let mut last_first = state.handing.iter().rev();
         let asked = last_first.find(|(it, _)| {
@@ -463,6 +474,13 @@ impl Follower {
             (it.started..=end + ticks(HANDED_WITHIN)).contains(&at)
         });
         asked.map(|(_, command)| command.clone())
+    }
+
+    /// Whether one that nothing is known of may have had Windows start a program at `at`.
+    pub fn may_have_asked(&self, at: u64) -> bool {
+        let state = self.state();
+        let missed = state.missed.as_ref();
+        missed.is_some_and(|it| (*it.start()..=it.end() + ticks(HANDED_WITHIN)).contains(&at))
     }
 
     pub fn folder(&self) -> &str {
@@ -675,7 +693,7 @@ impl Follower {
     /// just before.
     pub fn list(&self) -> Programs {
         let mut unsure = self.look();
-        if !self.heard {
+        if !self.heard.load(Ordering::Relaxed) {
             unsure.push(
                 "Windows does not tell Feresa when programs of this chat start and end, so one \
                  that has ended may be missing."
@@ -807,6 +825,10 @@ fn wait_for_line(process: &Process) {
     }
 }
 
+fn ticks(it: Duration) -> u64 {
+    it.as_nanos() as u64 / 100
+}
+
 /// Tells a program from a later one with its process id.
 fn mark(started: u64) -> u64 {
     (started / 10_000) & 0xffff
@@ -909,16 +931,20 @@ fn program(
 
 impl Hears for Follower {
     fn started(&self, id: u32) {
-        let Some(process) = Process::open(id) else {
+        // Another program can have its id by now.
+        let process = Process::open(id).filter(|it| self.family.holds(it));
+        let Some(process) = process else {
+            self.state().miss();
             return;
         };
-        if self.family.holds(&process) {
-            wait_for_line(&process);
-            let mut state = self.state();
-            match &mut state.early {
-                Some(early) => early.push(process),
-                None => self.add(&mut state, process),
-            }
+        wait_for_line(&process);
+        let mut state = self.state();
+        if process.command_line().is_none() && !process.running() {
+            state.miss();
+        }
+        match &mut state.early {
+            Some(early) => early.push(process),
+            None => self.add(&mut state, process),
         }
     }
 
@@ -1350,6 +1376,56 @@ mod tests {
         assert_eq!((stopped.ended, stopped.left), (1, vec![]));
         let other = format!("{}-{:x}", script.pid.unwrap(), 0x1_0000);
         assert!(!next.knows(&other));
+    }
+
+    #[test]
+    fn a_program_that_ended_before_it_was_looked_at_may_have_asked_windows() {
+        let (mut agent, follower) = followed(&format!("cmd /d /c exit & cmd /d /c {NESTED}"));
+        let (mut other, others) = followed(NESTED);
+        let runs = |follower: &Follower| {
+            let members = follower.family().members(&Tree::read().unwrap());
+            let file = |(it, _): &(Process, bool)| it.file();
+            let mut names = members.iter().filter_map(file);
+            names.any(|file| words::stem(&file).eq_ignore_ascii_case("ping"))
+        };
+        port::catch_up();
+        assert!(!follower.may_have_asked(clock()));
+        // What tells of programs waits for this one, and so comes too late for the next.
+        let held = others.state();
+        other.step();
+        wait_until("the one it waits for", || runs(&others));
+        agent.step();
+        wait_until("the one after the short one", || runs(&follower));
+        let at = clock();
+        drop(held);
+        port::catch_up();
+        assert!(follower.may_have_asked(at));
+        assert!(!others.may_have_asked(at));
+        assert!(!follower.may_have_asked(at + ticks(HANDED_WITHIN + port::BEHIND)));
+    }
+
+    #[test]
+    fn agents_followed_at_the_same_moment_are_all_heard_of() {
+        for _ in 0..10 {
+            let mut agents = [(); 4].map(|()| Agent::run(&format!("set /p x= & {NESTED}")));
+            let ids = agents.each_ref().map(Agent::id);
+            let together = std::sync::Barrier::new(ids.len());
+            let followers = std::thread::scope(|scope| {
+                let follow = |id| {
+                    together.wait();
+                    Follower::of(id, "", &[], None).unwrap()
+                };
+                let threads = ids.map(|id| scope.spawn(move || follow(id)));
+                threads.map(|it| it.join().unwrap())
+            });
+            agents.iter_mut().for_each(Agent::step);
+            for follower in followers {
+                wait_until("Windows' word on its command", || {
+                    let state = follower.state();
+                    state.running().any(|it| it.line.contains("600"))
+                });
+            }
+        }
     }
 
     #[test]

@@ -40,6 +40,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 use super::follow::{CONSOLE, Follower};
+use super::port;
 use super::words;
 use crate::load::{Process, Tree, clock};
 
@@ -662,8 +663,12 @@ fn chat_of(mut process: Process) -> Option<Arc<Follower>> {
     if process.started <= OPENING.get() + opened_within {
         return None;
     }
-    let mut chats = chats.into_iter();
-    chats.find(|it| it.asked_windows(process.started).is_some())
+    // The one that asked can have come and gone before it was heard of.
+    port::catch_up();
+    let at = process.started;
+    let asked = chats.iter().find(|it| it.asked_windows(at).is_some());
+    let asked = asked.or_else(|| chats.iter().find(|it| it.may_have_asked(at)));
+    asked.cloned()
 }
 
 /// Whether the owner may be opening a program, which Windows starts for them too.
