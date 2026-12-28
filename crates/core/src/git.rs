@@ -22,16 +22,9 @@ pub(crate) fn is_repo(folder: &Path) -> bool {
 
 /// The GitHub repository `origin` points at; `None` when git fails or `origin` is elsewhere.
 pub(crate) async fn github_origin(folder: &Path) -> Option<GithubRepo> {
-    match output(folder, &["remote", "get-url", "origin"]).await {
-        Ok(output) if output.status.success() => {
-            parse_github_url(String::from_utf8_lossy(&output.stdout).trim())
-        }
-        Ok(_) => None,
-        Err(err) => {
-            tracing::warn!("{err:#}");
-            None
-        }
-    }
+    parse_github_url(&answer(
+        output(folder, &["remote", "get-url", "origin"]).await,
+    )?)
 }
 
 /// The branch checked out in `folder`, or the short commit id when HEAD is detached; `None`
@@ -227,7 +220,22 @@ fn subcommand<'a>(args: &[&'a str]) -> &'a str {
 
 /// What git printed; fails when git does.
 pub(crate) async fn run(folder: &Path, args: &[&str]) -> anyhow::Result<Vec<u8>> {
-    let output = output(folder, args).await?;
+    run_within(folder, args, usual_limit()).await
+}
+
+/// `run` for what is text, without the line end.
+pub(crate) async fn text(folder: &Path, args: &[&str]) -> anyhow::Result<String> {
+    let printed = run(folder, args).await?;
+    Ok(String::from_utf8_lossy(&printed).trim().to_owned())
+}
+
+/// `run` with its own time limit.
+pub(crate) async fn run_within(
+    folder: &Path,
+    args: &[&str],
+    limit: Duration,
+) -> anyhow::Result<Vec<u8>> {
+    let output = output_within(folder, args, limit).await?;
     succeeded(folder, args, output.status, &output.stderr)?;
     Ok(output.stdout)
 }
