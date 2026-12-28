@@ -1,12 +1,13 @@
 //! Sending files that git does not carry to another of the owner's devices: a project's local
-//! files into the same project there, or any files into a folder there.
+//! files into the same project there, any files into a folder there, or a project it does not have.
 //!
 //! One stream carries one batch. What the two say on it, in order: `Opening::Files`,
 //! `Answer::SendThem`, each file's bytes with its hash behind them, `Reply::Received`, `Place`,
-//! and `Answer::Placed`. Hanging up before `Place` leaves the other device as it was.
+//! and `Answer::Placed`. A project of its own is one file, a git bundle. Hanging up before `Place` leaves the other device as it was.
 
 mod folders;
 mod local;
+mod project;
 mod send;
 mod take;
 
@@ -23,6 +24,7 @@ use serde::{Deserialize, Serialize};
 
 pub(crate) use folders::{ask as folders, of_this_device as folders_here};
 pub(crate) use local::{answer, compare};
+pub(crate) use project::send as send_project;
 pub(crate) use send::{look_at, notes, send, stop};
 pub(crate) use take::{Landing, Staging, landing, place_all, remove_unfinished, take};
 
@@ -50,6 +52,9 @@ pub struct Compare {
     pub called: String,
     pub project: ProjectMarks,
     pub files: Hashes,
+    /// The device that asks knows `Answer::NotThere`. Any other is told in words.
+    #[serde(default)]
+    pub knows_not_there: bool,
 }
 
 /// Announces a batch.
@@ -65,6 +70,21 @@ pub struct Batch {
 pub enum Goal {
     Project(ProjectMarks),
     Folder(String),
+    NewProject(Box<NewProject>),
+}
+
+/// A project that goes there whole.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct NewProject {
+    pub marks: ProjectMarks,
+    /// The one it gets there, which is new or empty.
+    pub folder: String,
+    /// `origin`'s address without a login.
+    pub origin: Option<String>,
+    /// The default branch of `origin`, when it is known here.
+    pub origin_head: Option<String>,
+    /// The branch the folder is on here, checked out there when no default one is known.
+    pub branch: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -189,6 +209,14 @@ pub(super) fn forget(db: &Connection, device: &DeviceId) -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_older_device_that_compares_is_told_in_words() {
+        let marks = r#"{"name":"app","path":"C:\\app","github":null,"roots":[]}"#;
+        let asked = format!(r#"{{"called":"Laptop","project":{marks},"files":{{}}}}"#);
+        let asked: Compare = serde_json::from_str(&asked).unwrap();
+        assert!(!asked.knows_not_there);
+    }
 
     #[test]
     fn a_device_that_drops_the_question_needs_an_update() {

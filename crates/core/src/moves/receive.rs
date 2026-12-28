@@ -482,7 +482,7 @@ async fn make_project(
     };
     record.keep(|it| it.project = Some(made.clone()))?;
     let (origin, head) = (prepare.origin.as_deref(), prepare.origin_head.as_deref());
-    work::set_up_project(bundle, folder, origin, head).await?;
+    work::set_up_project(bundle, folder, origin, head, None).await?;
     // Before its refs are noted, or an undo would take the newer ones for the owner's work.
     let latest = latest::bring_up(folder, None).await;
     made.refs = Some(refs_of(folder).await?);
@@ -693,7 +693,7 @@ pub(super) fn wake(core: &Arc<Core>, session: SessionId) {
     });
 }
 
-async fn new_project(folder: &Path) -> anyhow::Result<NewProject> {
+pub(crate) async fn new_project(folder: &Path) -> anyhow::Result<NewProject> {
     let made = worktrees::path_text(folder)?.to_owned();
     let made = blocking(move || {
         project_folder(&made).map_err(|_| anyhow::anyhow!("the new project's folder is gone"))

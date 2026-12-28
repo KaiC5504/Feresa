@@ -8,12 +8,13 @@ use crate::{
     ContextReport, Decision, DeleteCheck, DeviceCheckProjectParams, DeviceFolders,
     DeviceFoldersParams, DeviceLocalFilesParams, DevicePairAddressParams, DevicePairConfirmParams,
     DevicePairPickParams, DeviceRenameParams, DeviceRunEnded, DeviceRunOutput, DeviceRunParams,
-    DeviceSendFilesParams, DeviceSetRunsFolderParams, DeviceStopFilesParams, DeviceTaskStopParams,
-    DeviceTasks, DeviceTasksWatchParams, DeviceUnpairParams, Devices, DownloadRecord,
-    DraftCreateParams, DraftIdParams, DraftUpdateParams, FileAskParams, FileAsked, FileAttachment,
-    FileDiff, FileRead, FileReadParams, FileWriteParams, FileWritten, FilesFolderParams,
-    FilesNamedParams, FolderChecks, FolderListing, GithubComment, GithubCommentParams,
-    GithubCounts, GithubCreateIssueParams, GithubCreatePrParams, GithubImageParams, GithubIssue,
+    DeviceSendFilesParams, DeviceSendProjectParams, DeviceSetRunsFolderParams,
+    DeviceStopFilesParams, DeviceTaskStopParams, DeviceTasks, DeviceTasksWatchParams,
+    DeviceUnpairParams, Devices, DownloadRecord, DraftCreateParams, DraftIdParams,
+    DraftUpdateParams, FileAskParams, FileAsked, FileAttachment, FileDiff, FileRead,
+    FileReadParams, FileWriteParams, FileWritten, FilesFolderParams, FilesNamedParams,
+    FolderChecks, FolderListing, GithubComment, GithubCommentParams, GithubCounts,
+    GithubCreateIssueParams, GithubCreatePrParams, GithubImageParams, GithubIssue,
     GithubItemParams, GithubLink, GithubListParams, GithubMeta, GithubPage, GithubPrPreviewParams,
     GithubProjectParams, GithubPull, GithubPullChecks, GithubSetStateParams, GithubStatus,
     GithubSummary, GithubSummaryParams, GithubWriteIssueParams, GithubWriteIssueStopParams,
@@ -1133,6 +1134,9 @@ methods! {
     /// Answers once they are on their way; the device's `files` say how it goes. One batch at a
     /// time for each device, and a file there that `replaces` does not name is never replaced.
     DeviceSendFiles = "device.send_files": DeviceSendFilesParams => Empty;
+    /// Puts a project the device does not have there: its commits, without its local files. Goes
+    /// as a batch of files does.
+    DeviceSendProject = "device.send_project": DeviceSendProjectParams => Empty;
     /// Leaves the other device as it was. Answers `conflict` once the files are put in place.
     DeviceStopFiles = "device.stop_files": DeviceStopFilesParams => Empty;
     DeviceFoldersGet = "device.folders": DeviceFoldersParams => DeviceFolders;

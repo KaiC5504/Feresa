@@ -30,7 +30,12 @@ const LOCAL: Record<string, LocalFiles> = {
     folders: ["node_modules", "target"],
     left_out: ["app.key (a key or certificate)"],
   },
-  canvasalert: { files: [], folders: [], left_out: [], problem: "Laptop does not have this project." },
+  canvasalert: {
+    files: [{ path: ".env", bytes: 1024, state: "new" }],
+    folders: [],
+    left_out: ["app.key (a key or certificate)"],
+    missing_project: { bytes: 214_000_000, folder: "D:\\Repos\\CanvasAlert" },
+  },
 };
 
 const laptop = (more: object = {}): Devices => ({
@@ -77,7 +82,7 @@ describe("sending files to a device", () => {
     expect(rows()).toEqual([]);
     await press("Send files to Laptop");
     expect(rows()[0]).toBe("Feresa2 files, 4 KB · 1 changed on bothSend");
-    expect(rows()).toContain("CanvasAlertLaptop does not have this project.");
+    expect(rows()).toContain("CanvasAlertLaptop does not have this project.Send it there…");
     expect(rows().at(-1)).toBe("Anything else on this PC, to any folder thereOther files…");
     await press("Close the files for Laptop");
     expect(rows()).toEqual([]);
@@ -145,6 +150,40 @@ describe("sending files to a device", () => {
     const { press } = await openPage(laptop(), { ...LOCAL, canvasalert: key });
     await press("Send files to Laptop");
     expect(rows()).toContain("CanvasAlertNothing to send. Never sent: app.key (a key or certificate).");
+  });
+
+  it("a_project_that_is_not_there_goes_only_once_the_owner_agreed", async () => {
+    const { conn, view, press } = await openPage();
+    const asked = () => called(conn, "device.send_project").map((call) => call.params);
+    await press("Send files to Laptop");
+    await press("Send CanvasAlert there");
+    const folder = view.getByRole<HTMLInputElement>("textbox", { name: "214 MB would go to" });
+    expect(folder.value).toBe("D:\\Repos\\CanvasAlert");
+    expect(asked()).toEqual([]);
+    fireEvent.input(folder, { target: { value: "  " } });
+    expect(view.getByRole<HTMLButtonElement>("button", { name: "Send CanvasAlert" }).disabled).toBe(true);
+    fireEvent.input(folder, { target: { value: "E:\\Work\\CanvasAlert" } });
+    await press("Send CanvasAlert");
+    expect(asked()).toEqual([{ device_id: LAPTOP, project_id: "canvasalert", folder: "E:\\Work\\CanvasAlert" }]);
+    await waitFor(() => expect(rows()).toContain("CanvasAlert1 file, 1 KBSend"), { timeout: 10_000 });
+    expect(document.querySelector(".device-files")!.textContent).toMatch(/^Sent CanvasAlert to Laptop, today/);
+  });
+
+  it("a_project_on_its_way_is_named_and_can_be_cancelled", async () => {
+    const { conn, view, press } = await openPage();
+    const says = async (state: FilesSentState) => {
+      conn.emit("devices.changed", laptop({ files: { count: 1, to: "CanvasAlert", whole_project: true, state } }));
+      await settle();
+      return document.querySelector(".device-files")!.textContent;
+    };
+    expect(await says({ type: "packing" })).toBe("Packing CanvasAlert for LaptopCancel");
+    await press("Send files to Laptop");
+    expect(view.getByRole<HTMLButtonElement>("button", { name: "Send CanvasAlert there" }).disabled).toBe(true);
+    expect(await says({ type: "sending", sent: 1_048_576, total: 2_097_152 })).toBe("Sending CanvasAlert to Laptop, 1.0 MB of 2.0 MBCancel");
+    expect(await says({ type: "placing" })).toBe("Putting CanvasAlert in place");
+    const compared = called(conn, "device.local_files").length;
+    expect(await says({ type: "failed", why: "Laptop stopped answering." })).toBe("CanvasAlert did not go through. Laptop stopped answering.");
+    expect(called(conn, "device.local_files").length).toBeGreaterThan(compared);
   });
 
   it("the_picker_stays_shut_once_the_owner_has_left", async () => {

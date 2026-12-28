@@ -197,6 +197,7 @@ export function App(props: {
   const state = createAppState(conn, () => page() !== undefined, activity, devices, {
     onReread: hub.onReread,
     make: (projectId, on, worktree, from) => makeOn(hub, local, projectId, on, worktree, from),
+    elsewhere: hub,
   });
   /** What an update or a quit of Feresa here would touch. */
   const sessionsHere = () => state.sessions().filter((s) => hub.deviceOf(s.id) === undefined);
@@ -315,7 +316,8 @@ export function App(props: {
   const [menu, setMenu] = createSignal<{ at: Point; label: string } & ({ entries: MenuEntry[] } | { groups: MenuGroup[] })>();
   const [asking, setAsking] = createSignal<Asking>();
   // The device a start that failed was to run on, so its page opens as it was.
-  const [startOn, setStartOn] = createSignal<string>();
+  // An object of its own each time, so asking for the same device again opens the page on it again.
+  const [startOn, setStartOn] = createSignal<{ device?: string }>();
   const startProject = () => state.projects().find((p) => p.id === startIn());
   const openStart = (projectId?: string) => {
     const target = newSessionProject(state, projectId);
@@ -333,16 +335,16 @@ export function App(props: {
       openStart(projectId);
       state.setStartFrom(from);
     });
-  // Remounted only when the project or the issue it starts from changes, so a list refresh keeps what is typed.
+  // Remounted only when the project, or the issue or device it starts from, changes, so a list refresh keeps what is typed.
   const startTarget = createMemo(
     () => {
       const project = startProject();
-      return project === undefined ? undefined : { project, from: state.startFrom() };
+      return project === undefined ? undefined : { project, from: state.startFrom(), on: startOn() };
     },
     undefined,
     {
       equals: (a, b) =>
-        a?.project.id === b?.project.id && a?.from?.kind === b?.from?.kind && a?.from?.number === b?.from?.number && a?.from?.url === b?.from?.url,
+        a?.project.id === b?.project.id && a?.on === b?.on && a?.from?.kind === b?.from?.kind && a?.from?.number === b?.from?.number && a?.from?.url === b?.from?.url,
     },
   );
   const keepsIssues = (projectId: string) => isKeptHere(state.projects().find((p) => p.id === projectId));
@@ -610,7 +612,7 @@ export function App(props: {
           }
           openStart(projectId);
           state.setStartFrom(from);
-          setStartOn(picked.on?.id);
+          setStartOn({ device: picked.on?.id });
         });
       },
     );
@@ -1068,13 +1070,29 @@ export function App(props: {
     setMenu({
       at,
       label: project.name,
-      entries: hub.onlyOn(project.id) !== undefined ? [
-        { label: `New session in ${project.name}`, onSelect: () => openStart(project.id) },
-      ] : [
+      entries: [
         { label: `New session in ${project.name}`, onSelect: () => openStart(project.id) },
         ...(project.is_git ? [{ label: "Start settings", onSelect: () => void openStartSettings(project) }] : []),
         { label: "Remove project", onSelect: () => setAsking({ kind: "remove", project }) },
       ],
+    });
+  }
+
+  const othersAfar = () => (devices.devices()?.devices ?? []).flatMap((it) => hub.device(it.id) ?? []);
+
+  function deviceMenu(deviceId: string, at: Point) {
+    const there = state.projects().filter((p) => hub.projectOn(deviceId, p.id) !== undefined);
+    setMenu({
+      at,
+      label: `New session on ${hub.device(deviceId)?.name}`,
+      entries: there.map((project) => ({
+        label: `New session in ${project.name}`,
+        onSelect: () =>
+          batch(() => {
+            openStart(project.id);
+            setStartOn({ device: deviceId });
+          }),
+      })),
     });
   }
 
@@ -1173,6 +1191,13 @@ export function App(props: {
             devices={{ selected: page() === "devices" || state.phone(), onOpen: toggleDevices }}
             deviceKind={devices.kindOf}
             deviceOf={hub.deviceOf}
+            afar={{
+              list: othersAfar(),
+              elsewhere: state.elsewhere,
+              isFolded: hub.isFolded,
+              onFold: hub.fold,
+              onNewSession: deviceMenu,
+            }}
             onSelect={showSession}
             onNewSession={openStart}
             onSessionMenu={sessionMenu}
@@ -1329,16 +1354,16 @@ export function App(props: {
                   </Show>
                 </Match>
                 <Match when={startTarget()} keyed>
-                  {({ project, from }) => (
+                  {({ project, from, on }) => (
                     <StartPage
                       project={project}
                       from={from}
                       settingsSaved={settingsSaved()}
                       devices={{
                         kind: devices.devices()?.kind ?? "desktop",
-                        others: (devices.devices()?.devices ?? []).flatMap((it) => hub.device(it.id) ?? []),
+                        others: othersAfar(),
                         only: hub.onlyOn(project.id)?.id,
-                        first: startOn(),
+                        first: on?.device,
                         look: (deviceId) => lookAtBoth(hub, local, project, deviceId),
                       }}
                       onStart={(picked) => start(project.id, picked)}

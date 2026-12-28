@@ -9,7 +9,7 @@ import { PullMark, stateWord } from "../drafts/icons";
 import { GithubMark } from "../github/icons";
 import { refOf } from "../github/links";
 import { groupOf, type SessionGroup } from "../state/order";
-import { groupSessions, isComingProject, type SessionGroups, statusHere } from "../state/sessions";
+import { type Elsewhere, groupSessions, isComingProject, type SessionGroups, statusHere } from "../state/sessions";
 import { Icon } from "../ui/Icon";
 import { createPixelRatio } from "../ui/pixelRatio";
 import { StatusMark } from "../ui/StatusMark";
@@ -65,13 +65,32 @@ export function Sidebar(props: {
   deviceKind?(deviceId: string): DeviceKind;
   /** The other device a session runs on. */
   deviceOf?(sessionId: string): Afar | undefined;
+  /** The owner's other devices, whose sessions stand under this one's projects. */
+  afar?: {
+    list: Afar[];
+    elsewhere: Elsewhere;
+    isFolded(deviceId: string): boolean;
+    onFold(deviceId: string, folded: boolean): void;
+    onNewSession(deviceId: string, at: Point): void;
+  };
 }) {
   const action = children(() => props.action);
   const groups = createMemo(() => {
     const unread = props.unread;
-    const isAway = (s: Session) => props.deviceOf?.(s.id)?.away !== undefined;
-    return groupSessions(props.projects, props.sessions, (s) => unread?.has(s.id) ?? false, isAway);
+    return groupSessions(props.projects, props.sessions, (s) => unread?.has(s.id) ?? false, props.afar?.elsewhere);
   });
+  const projectNames = createMemo(() => new Map(props.projects.map((p) => [p.id, p.name])));
+  const afarSessions = createMemo(() => new Map(groups().devices.map((d) => [d.id, d.sessions])));
+  const afarById = createMemo(() => new Map(props.afar?.list.map((device) => [device.id, device])));
+  /** Those with something this device's folders do not show. */
+  const afarIds = createMemo(
+    () => {
+      const withProjects = new Set(props.projects.map((p) => props.afar?.elsewhere.onlyOn(p.id)?.id));
+      return [...afarById().keys()].filter((id) => afarSessions().has(id) || withProjects.has(id));
+    },
+    [],
+    { equals: sameIds },
+  );
   const projectIds = createMemo(() => groups().projects.map((g) => g.project.id), [], { equals: sameIds });
   const groupById = createMemo(() => new Map(groups().projects.map((g) => [g.project.id, g])));
   const now = useNow();
@@ -192,7 +211,7 @@ export function Sidebar(props: {
             return (
               <Section
                 label={group().project.name}
-                project={{
+                folder={{
                   id,
                   collapsed: group().project.collapsed,
                   movable: props.onReorderProjects !== undefined && !isComingProject(id),
@@ -225,6 +244,46 @@ export function Sidebar(props: {
                         label: `More for ${group().project.name}`,
                         onClick: (at) => props.onProjectMenu?.(id, at),
                       }
+                }
+              />
+            );
+          }}
+        </For>
+        <For each={afarIds()}>
+          {(id) => {
+            const device = createMemo<Afar>((last) => afarById().get(id) ?? last!);
+            const folded = () => props.afar?.isFolded(id) ?? false;
+            return (
+              <Section
+                label={device().name}
+                folder={{
+                  id,
+                  device: device().kind,
+                  collapsed: folded(),
+                  movable: false,
+                  onToggle: () => props.afar?.onFold(id, !folded()),
+                }}
+                sessions={afarSessions().get(id) ?? []}
+                selected={props.selected}
+                unread={props.unread}
+                now={now()}
+                movable={false}
+                grouped={{ held: undefined, byHand: () => byHand }}
+                onSelect={props.onSelect}
+                onMenu={props.onSessionMenu}
+                onRemove={props.onRemoveSession}
+                onMoveKeys={moveKeys}
+                deviceKind={props.deviceKind}
+                deviceOf={props.deviceOf}
+                projectOf={(session) => projectNames().get(session.project_id)}
+                add={
+                  device().away === undefined
+                    ? {
+                        label: `New session on ${device().name}`,
+                        menu: true,
+                        onClick: (at) => props.afar?.onNewSession(id, at),
+                      }
+                    : undefined
                 }
               />
             );
@@ -292,8 +351,8 @@ function createFold(collapsed: () => boolean) {
 
 function Section(props: {
   label: string;
-  /** A project's own section: its folder row folds its rows away, and the whole section moves. */
-  project?: { id: string; collapsed: boolean; movable: boolean; onToggle(): void };
+  /** A project's own section, or another `device`'s: its first row folds the others away, and a project's moves whole. */
+  folder?: { id: string; device?: DeviceKind; collapsed: boolean; movable: boolean; onToggle(): void };
   sessions: Session[];
   selected?: string;
   unread?: ReadonlySet<string>;
@@ -307,14 +366,16 @@ function Section(props: {
   onMoveKeys(event: KeyboardEvent): void;
   deviceKind?(deviceId: string): DeviceKind;
   deviceOf?(sessionId: string): Afar | undefined;
-  add?: { label: string; onClick(): void };
+  /** Names a session's project where the section does not. */
+  projectOf?(session: Session): string | undefined;
+  add?: { label: string; menu?: boolean; onClick(at: Point): void };
   more?: { label: string; onClick(at: Point): void };
 }) {
   const headingId = createUniqueId();
   const rowsId = createUniqueId();
   let rows: HTMLDivElement | undefined;
   let settle: (() => void) | undefined;
-  const collapsed = () => props.project?.collapsed === true;
+  const collapsed = () => props.folder?.collapsed === true;
   const ids = createMemo<string[]>(
     (last) => {
       const next = props.sessions.map((s) => s.id);
@@ -360,10 +421,10 @@ function Section(props: {
 
   const title = () => (
     <>
-      <Show when={props.project}>
-        {(project) => (
+      <Show when={props.folder}>
+        {(folder) => (
           <span class="sidebar-folder">
-            <Icon name={project().collapsed ? "folder" : "folder-open"} />
+            <Icon name={folder().device ?? (folder().collapsed ? "folder" : "folder-open")} />
           </span>
         )}
       </Show>
@@ -374,20 +435,24 @@ function Section(props: {
   return (
     <section
       class="sidebar-section"
-      classList={{ "sidebar-project": props.project !== undefined, "sidebar-folder-current": hidden()?.current }}
-      data-sort-id={props.project?.movable ? props.project.id : undefined}
+      classList={{
+        "sidebar-project": props.folder !== undefined,
+        "sidebar-device": props.folder?.device !== undefined,
+        "sidebar-folder-current": hidden()?.current,
+      }}
+      data-sort-id={props.folder?.movable ? props.folder.id : undefined}
     >
-      <div class="sidebar-section-header" data-sort-handle={props.project?.movable ? "" : undefined}>
+      <div class="sidebar-section-header" data-sort-handle={props.folder?.movable ? "" : undefined}>
         <h2 id={headingId} class="sidebar-section-title">
-          <Show when={props.project} fallback={title()}>
-            {(project) => (
+          <Show when={props.folder} fallback={title()}>
+            {(folder) => (
               <button
                 type="button"
                 class="sidebar-folder-toggle"
-                aria-expanded={!project().collapsed}
+                aria-expanded={!folder().collapsed}
                 aria-controls={props.sessions.length > 0 ? rowsId : undefined}
-                aria-keyshortcuts={project().movable ? "Alt+ArrowUp Alt+ArrowDown" : undefined}
-                onClick={() => project().onToggle()}
+                aria-keyshortcuts={folder().movable ? "Alt+ArrowUp Alt+ArrowDown" : undefined}
+                onClick={() => folder().onToggle()}
                 onKeyDown={(event) => props.onMoveKeys(event)}
               >
                 {title()}
@@ -411,10 +476,7 @@ function Section(props: {
                 class="sidebar-add"
                 aria-label={more().label}
                 aria-haspopup="menu"
-                onClick={(event) => {
-                  const box = event.currentTarget.getBoundingClientRect();
-                  more().onClick({ x: box.left, y: box.bottom + 4 });
-                }}
+                onClick={(event) => more().onClick(under(event.currentTarget))}
               >
                 <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
                   <circle cx="6" cy="12" r="1.2" />
@@ -426,7 +488,13 @@ function Section(props: {
           </Show>
           <Show when={props.add}>
             {(add) => (
-              <button type="button" class="sidebar-add" aria-label={add().label} onClick={() => add().onClick()}>
+              <button
+                type="button"
+                class="sidebar-add"
+                aria-label={add().label}
+                aria-haspopup={add().menu ? "menu" : undefined}
+                onClick={(event) => add().onClick(under(event.currentTarget))}
+              >
                 <Icon name="plus" small />
               </button>
             )}
@@ -455,6 +523,7 @@ function Section(props: {
                     now={props.now}
                     movable={props.movable && afar() === undefined}
                     afar={afar()}
+                    project={props.projectOf?.(session())}
                     group={props.grouped ? groupOf(statusHere(session()), props.unread?.has(id) ?? false) : undefined}
                     onSelect={props.onSelect}
                     onMenu={props.onMenu}
@@ -481,6 +550,8 @@ function Row(props: {
   now: number;
   movable: boolean;
   afar?: Afar;
+  /** Its project's name, in place of the device its section names. */
+  project?: string;
   group?: SessionGroup;
   onSelect(id: string): void;
   onMenu?(sessionId: string, at: Point): void;
@@ -569,12 +640,25 @@ function Row(props: {
         </span>
       </Show>{" "}
       <span class="sidebar-row-place">
-        <Show when={props.afar}>
-          {(device) => (
+        <Show
+          when={props.project}
+          fallback={
+            <Show when={props.afar}>
+              {(device) => (
+                <>
+                  <span class="sidebar-row-device">
+                    <Icon name={device().kind} />
+                    <Show when={away() === undefined}>{device().name}</Show>
+                  </span>{" "}
+                </>
+              )}
+            </Show>
+          }
+        >
+          {(name) => (
             <>
-              <span class="sidebar-row-device">
-                <Icon name={device().kind} />
-                <Show when={away() === undefined}>{device().name}</Show>
+              <span class="sidebar-row-project" data-truncate>
+                {name()}
               </span>{" "}
             </>
           )}
@@ -600,6 +684,12 @@ function Row(props: {
       </span>
     </button>
   );
+}
+
+/** Where a menu opens under its button. */
+function under(button: HTMLElement): Point {
+  const box = button.getBoundingClientRect();
+  return { x: box.left, y: box.bottom + 4 };
 }
 
 function age(ms: number, now: number): string {

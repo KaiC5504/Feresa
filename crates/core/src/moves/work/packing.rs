@@ -8,6 +8,7 @@ use std::process::Output;
 use std::sync::{Mutex, PoisonError};
 
 use anyhow::Context;
+use feresa_agents::{AgentProcess, Output as Said, Spawn};
 use feresa_protocol::SessionId;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -18,7 +19,7 @@ use super::refusals::{is_shallow, look};
 use super::settings::is_partial;
 use super::upstream::{Upstream, upstream_of};
 use super::{
-    Commit, Entry, HEADS, LITERALLY, LONG, MOVE_REFS, Work, commits, common_dir, files_of,
+    Commit, Entry, HEADS, LITERALLY, LONG, MOVE_REFS, SETTLED, Work, commits, common_dir, files_of,
     is_object_id, nul_list, on_disk, output, paths, run, text, trimmed,
 };
 use crate::git;
@@ -82,6 +83,41 @@ pub async fn pack(
     git::with_limit(LONG, pack_up(folder, session, known, whole, out)).await
 }
 
+/// Bundles a project's commits into `out`: all branches, tags and what is known of `origin`.
+/// Nothing of it goes on once this is dropped.
+pub async fn pack_whole(folder: &Path, out: &Path) -> anyhow::Result<()> {
+    let out = std::path::absolute(out)?;
+    let bundle = ["bundle", "create", "-q", text(&out)?];
+    let args = [SETTLED, &bundle, WHOLE].concat();
+    let spec = Spawn {
+        exe: "git".into(),
+        args: args.iter().map(Into::into).collect(),
+        cwd: folder.to_owned(),
+        env: std::env::vars_os()
+            .chain([("GIT_OPTIONAL_LOCKS".into(), "0".into())])
+            .collect(),
+    };
+    let packing = async {
+        // The git that packs is one that this git starts, and would go on without it.
+        let mut git = AgentProcess::spawn(spec).context("cannot run git")?;
+        git.close_stdin();
+        while git.next_line_or_exit().await != Said::Closed {}
+        let exit = git.wait().await;
+        anyhow::ensure!(
+            exit.code == Some(0),
+            "git bundle failed: {}",
+            exit.stderr_tail.trim()
+        );
+        Ok(())
+    };
+    tokio::time::timeout(LONG, packing)
+        .await
+        .context("git bundle took too long")?
+}
+
+/// What a bundle of a whole project holds.
+const WHOLE: &[&str] = &["--branches", "--tags", "--remotes=origin"];
+
 async fn pack_up(
     folder: &Path,
     session: &SessionId,
@@ -111,7 +147,7 @@ async fn pack_up(
     let out = std::path::absolute(out)?;
     let mut args = vec!["bundle", "create", "-q", text(&out)?];
     if whole {
-        args.extend(["--branches", "--tags", "--remotes=origin"]);
+        args.extend(WHOLE);
     } else {
         // The other device can know commits that are not here. With `whole` this would also leave
         // out a branch whose commit is lost, without a word.

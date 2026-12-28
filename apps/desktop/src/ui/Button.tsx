@@ -8,6 +8,8 @@ export function Button(props: {
   disabled?: boolean;
   /** Its spoken name, where the words on it need the row they are in. */
   label?: string;
+  /** Whether what it opens under itself is open. */
+  expanded?: boolean;
   ref?: HTMLButtonElement | ((button: HTMLButtonElement) => void);
   children: JSX.Element;
 }) {
@@ -17,6 +19,7 @@ export function Button(props: {
       type="button"
       class={`btn btn-${props.kind ?? "tone"} btn-${props.size ?? "md"}`}
       aria-label={props.label}
+      aria-expanded={props.expanded}
       disabled={props.disabled}
       onClick={() => props.onClick?.()}
     >
