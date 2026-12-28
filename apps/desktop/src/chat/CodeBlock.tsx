@@ -203,7 +203,7 @@ export async function copyText(text: string, button: HTMLButtonElement) {
   );
 }
 
-function escape(text: string) {
+export function escape(text: string) {
   return text.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 }
 
@@ -220,16 +220,9 @@ export function codeBlockHtml(code: string, lang: string | undefined, closed: bo
 
 /** Gives each sanitised code block under `root` its copy button and, once loaded, its highlighting. */
 export function finishCodeBlocks(root: HTMLElement) {
-  for (const head of root.querySelectorAll<HTMLElement>(".code-block > .code-head")) {
-    const button = document.createElement("button");
-    button.type = "button";
-    button.className = "code-copy";
-    button.dataset.copy = "";
-    const label = document.createElement("span");
-    label.className = "code-copy-label";
-    label.textContent = "Copy";
-    button.append(label);
-    head.append(button);
+  for (const head of root.querySelectorAll(".code-block > .code-head")) {
+    const copy = '<button type="button" class="code-copy" data-copy><span class="code-copy-label">Copy</span></button>';
+    head.insertAdjacentHTML("beforeend", copy);
   }
   for (const block of root.querySelectorAll<HTMLElement>(".code-block[data-lang]")) {
     const code = block.querySelector("pre > code");
