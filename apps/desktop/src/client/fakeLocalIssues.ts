@@ -19,6 +19,7 @@ const LABELS = [
   { name: "priority: high", color: "b60205" },
   { name: "priority: medium", color: "d93f0b" },
   { name: "priority: low", color: "fbca04" },
+  { name: "rare", color: "8b949e" },
 ];
 
 /** The issues the core keeps itself, per project; `changed` tells the window of one. */

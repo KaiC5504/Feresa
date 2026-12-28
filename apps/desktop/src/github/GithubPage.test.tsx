@@ -179,14 +179,14 @@ describe("GitHub page", () => {
     await page.findByRole("list", { name: "Issues" });
     await settle();
     const top = () => rows(page.container).slice(0, 4).map((li) => li.querySelector(".gh-mono")?.textContent);
-    expect(top()).toEqual(["#58", "#55", "#54", "#44"]);
+    expect(top()).toEqual(["#58", "#57", "#55", "#54"]);
 
     const sort = page.getByRole("button", { name: "Priority first" });
     expect(sort.getAttribute("aria-pressed")).toBe("false");
     fireEvent.click(sort);
     await settle();
     expect(sort.getAttribute("aria-pressed")).toBe("true");
-    expect(top()).toEqual(["#54", "#55", "#58", "#44"]);
+    expect(top()).toEqual(["#54", "#55", "#57", "#58"]);
 
     fireEvent.click(page.getByRole("button", { name: "Closed" }));
     await settle();
@@ -195,37 +195,37 @@ describe("GitHub page", () => {
     fireEvent.click(page.getByRole("button", { name: "Open" }));
     fireEvent.click(sort);
     await settle();
-    expect(top()).toEqual(["#58", "#55", "#54", "#44"]);
+    expect(top()).toEqual(["#58", "#57", "#55", "#54"]);
     fireEvent.click(page.getByRole("button", { name: /^Pull requests/ }));
     await page.findByRole("list", { name: "Pull requests" });
     expect(page.queryByRole("button", { name: "Priority first" })).toBeNull();
   });
 
-  it("rare_or_waiting_issues_open_in_place_and_stay_open", async () => {
+  it("rare_issues_open_in_place_and_stay_open_and_ones_that_wait_do_not_fold", async () => {
     const seed = structuredClone(githubFixtures);
-    const low = { name: "priority: low", color: "8e8e8e" };
-    seed.github!.pages!.issue = seed.github!.pages!.issue!.filter((s) => s.state === "open").slice(0, 5).map((s, i) => (i < 2 ? { ...s, labels: [low] } : s));
+    const rare = { name: "rare", color: "8e8e8e" };
+    seed.github!.pages!.issue = seed.github!.pages!.issue!.filter((s) => s.state === "open").slice(0, 5).map((s, i) => (i < 2 ? { ...s, labels: [rare] } : i === 2 ? { ...s, labels: [{ ...rare, name: "priority: low" }] } : s));
     const page = renderPage({ seed });
-    const line = await page.findByRole("button", { name: "2 rare or waiting" });
+    const line = await page.findByRole("button", { name: "2 rare" });
     expect(rows(page.container)).toHaveLength(3);
     expect(line.getAttribute("aria-expanded")).toBe("false");
 
     fireEvent.click(line);
-    const opened = () => [...page.getByRole("list", { name: "Rare or waiting" }).querySelectorAll<HTMLElement>(".gh-row")];
+    const opened = () => [...page.getByRole("list", { name: "Rare" }).querySelectorAll<HTMLElement>(".gh-row")];
     expect(opened()).toHaveLength(2);
     fireEvent.click(opened()[0]!);
     fireEvent.click(await page.findByRole("button", { name: "Issues" }));
     expect(opened()).toHaveLength(2);
-    fireEvent.click(page.getByRole("button", { name: "2 rare or waiting" }));
+    fireEvent.click(page.getByRole("button", { name: "2 rare" }));
     expect(rows(page.container)).toHaveLength(3);
   });
 
-  it("only_rare_or_waiting_issues_are_not_called_none", async () => {
+  it("only_rare_issues_are_not_called_none", async () => {
     const seed = structuredClone(githubFixtures);
-    const low = { name: "priority: low", color: "8e8e8e" };
-    seed.github!.pages!.issue = seed.github!.pages!.issue!.slice(0, 2).map((s) => ({ ...s, labels: [low] }));
+    const rare = { name: "rare", color: "8e8e8e" };
+    seed.github!.pages!.issue = seed.github!.pages!.issue!.slice(0, 2).map((s) => ({ ...s, labels: [rare] }));
     const page = renderPage({ seed });
-    await page.findByRole("button", { name: "2 rare or waiting" });
+    await page.findByRole("button", { name: "2 rare" });
     expect(page.queryByText("No open issues.")).toBeNull();
     expect(page.container.querySelector(".gh-skeleton-row")).toBeNull();
   });

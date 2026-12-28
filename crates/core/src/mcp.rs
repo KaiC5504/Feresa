@@ -37,7 +37,7 @@ use serde_json::{Value, json};
 
 use crate::browser_use::COMES_BACK_WITHIN;
 use crate::drafts::BEING_POSTED;
-use crate::issue_rules::{CATEGORIES, follows, is_low, issue_rules, low_has_reason};
+use crate::issue_rules::{CATEGORIES, follows, is_low, is_rare, issue_rules, reasoned, with_rare};
 use crate::runs::cli::spelled;
 use crate::skills::{SkillLock, SystemSkillLock};
 use crate::store::now_ms;
@@ -249,12 +249,13 @@ impl Server {
 
     fn draft(&self, arguments: Value) -> Result<String, String> {
         let args: DraftArgs = parse("draft_issue", arguments)?;
-        low_has_reason(&args.labels, args.why_low.as_deref())?;
+        let (why_low, why_rare) = (args.why_low.as_deref(), args.why_rare.as_deref());
+        let labels = reasoned(args.labels, why_low, why_rare)?;
         let params = DraftCreateParams {
             thread_id: self.thread_id.clone(),
             title: args.title,
             body: args.body,
-            labels: args.labels,
+            labels,
             assignees: args.assignees,
         };
         let draft = self.call::<DraftCreate>(params)?;
@@ -293,17 +294,17 @@ impl Server {
         follows(args.title.as_deref(), args.labels.as_deref())
             .map_err(|missing| format!("Nothing was changed. {missing}"))?;
         let draft = self.ensure_ours(&args.draft)?;
-        if let Some(labels) = &args.labels
-            && !is_low(&draft.labels)
-        {
-            low_has_reason(labels, args.why_low.as_deref())
-                .map_err(|missing| format!("Nothing was changed. {missing}"))?;
-        }
+        let labels = match changed_labels(&draft.labels, &args) {
+            None => None,
+            Some(changed) => {
+                Some(changed.map_err(|missing| format!("Nothing was changed. {missing}"))?)
+            }
+        };
         let params = DraftUpdateParams {
             draft_id: args.draft,
             title: args.title,
             body: args.body,
-            labels: args.labels,
+            labels,
             assignees: args.assignees,
         };
         let draft = self.call::<DraftUpdate>(params)?;
@@ -339,11 +340,13 @@ impl Server {
         let priority = args
             .priority
             .map(|priority| format!("priority: {priority}"));
-        low_has_reason(priority.as_slice(), args.why_low.as_deref())?;
+        let given: Vec<String> = priority.iter().cloned().collect();
+        let given = reasoned(given, args.why_low.as_deref(), args.why_rare.as_deref())?;
         let changed = self.call::<GithubChangeIssue>(GithubChangeIssueParams {
             thread_id: self.thread_id.clone(),
             issue: args.issue,
             title: args.title,
+            rare: priority.is_some().then(|| is_rare(&given)),
             priority,
         })?;
         Ok(format!(
@@ -604,6 +607,7 @@ struct DraftArgs {
     #[serde(default)]
     labels: Vec<String>,
     why_low: Option<String>,
+    why_rare: Option<String>,
     #[serde(default)]
     assignees: Vec<String>,
 }
@@ -615,6 +619,7 @@ struct UpdateArgs {
     body: Option<String>,
     labels: Option<Vec<String>>,
     why_low: Option<String>,
+    why_rare: Option<String>,
     assignees: Option<Vec<String>>,
 }
 
@@ -636,6 +641,7 @@ struct ChangeIssueArgs {
     title: Option<String>,
     priority: Option<String>,
     why_low: Option<String>,
+    why_rare: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -866,10 +872,33 @@ fn initialized(params: &Value, has_phone: bool) -> Value {
     })
 }
 
+/// The labels a draft gets, `None` when they stay. One that is low already needs no reason again.
+fn changed_labels(now: &[String], args: &UpdateArgs) -> Option<Result<Vec<String>, String>> {
+    let silent = args.why_low.is_none() && args.why_rare.is_none();
+    let labels = match &args.labels {
+        None if silent => return None,
+        labels => labels.clone().unwrap_or_else(|| now.to_vec()),
+    };
+    if silent && is_low(now) && (is_rare(now) || !is_rare(&labels)) {
+        return Some(Ok(with_rare(is_rare(now) && is_low(&labels), labels)));
+    }
+    // The label alone says nothing new of a draft whose reason is given now.
+    let labels = if args.labels.is_none() {
+        with_rare(false, labels)
+    } else {
+        labels
+    };
+    Some(reasoned(
+        labels,
+        args.why_low.as_deref(),
+        args.why_rare.as_deref(),
+    ))
+}
+
 fn tools(has_phone: bool) -> Value {
     let strings = |description: &str| json!({"type": "array", "items": {"type": "string"}, "description": description});
     let labels = strings(
-        "Always one priority: \"priority: high\" (before other work: something lost, broken or slow in normal use, private data or safety at risk, or other work waits), \"priority: medium\" (soon) or \"priority: low\" (only what is truly rare or waits for something else). Judge by the effect on the owner in normal use, never by how small or easy the fix is, and in doubt take the higher. Feresa adds the label of the title's category itself, so leave that out. On GitHub any others must exist in the repository.",
+        "Always one priority: \"priority: high\" (before other work: something lost, broken or slow in normal use, private data or safety at risk, or other work waits), \"priority: medium\" (soon) or \"priority: low\" (only what is truly rare or waits for something else). Judge by the effect on the owner in normal use, never by how small or easy the fix is, and in doubt take the higher. Feresa adds the label of the title's category and \"rare\" itself, so leave those out. On GitHub any others must exist in the repository.",
     );
     let title = json!({
         "type": "string",
@@ -880,7 +909,11 @@ fn tools(has_phone: bool) -> Value {
     });
     let why_low = json!({
         "type": "string",
-        "description": "Only with \"priority: low\", which is refused without it: what makes this truly rare in normal use, what it waits for, or that the owner asked for low.",
+        "description": "Only with \"priority: low\", which is refused without this or why_rare: what it waits for, or that the owner asked for low.",
+    });
+    let why_rare = json!({
+        "type": "string",
+        "description": "Only with \"priority: low\": what makes this truly rare in normal use. Feresa then labels it \"rare\", which folds it away in the owner's list.",
     });
     let assignees = strings("GitHub logins.");
     let draft = json!({
@@ -911,6 +944,7 @@ fn tools(has_phone: bool) -> Value {
                     "body": {"type": "string", "description": "The issue's description, in Markdown."},
                     "labels": labels,
                     "why_low": why_low,
+                    "why_rare": why_rare,
                     "assignees": assignees,
                     "owner_brought_it_up": {"type": "boolean", "description": "false: you found the problem or the possible improvement yourself, so it is posted now. true: the owner told you of it, or asked for this issue or for drafts, so it waits for them."},
                 },
@@ -929,6 +963,7 @@ fn tools(has_phone: bool) -> Value {
                     "body": {"type": "string", "description": "Markdown."},
                     "labels": labels,
                     "why_low": why_low,
+                    "why_rare": why_rare,
                     "assignees": assignees,
                 },
                 "required": ["draft"],
@@ -981,6 +1016,7 @@ fn tools(has_phone: bool) -> Value {
                     "title": title,
                     "priority": {"type": "string", "enum": ["high", "medium", "low"]},
                     "why_low": why_low,
+                    "why_rare": why_rare,
                 },
                 "required": ["issue"],
                 "additionalProperties": false,

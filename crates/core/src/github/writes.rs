@@ -119,7 +119,7 @@ pub(crate) async fn change_issue(
     let labels = labels.iter().filter_map(|label| label["name"].as_str());
     let mut labels = matching(&title, labels.map(str::to_owned).collect());
     if let Some(priority) = &params.priority {
-        labels = with_priority(priority, labels);
+        labels = with_priority(priority, params.rare, labels);
     }
     let change = json!({ "title": title, "labels": labels });
     rest(core, "PATCH", &path, Some(change)).await?;

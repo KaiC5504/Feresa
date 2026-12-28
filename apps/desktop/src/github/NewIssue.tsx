@@ -9,7 +9,7 @@ import type { GithubLink } from "../protocol/GithubLink";
 import type { Project } from "../protocol/Project";
 import { messageOf } from "../state/app";
 import { GhIcon } from "./icons";
-import { CATEGORY_LABELS, PRIORITIES } from "./lists";
+import { CATEGORY_LABELS, PRIORITIES, RARE } from "./lists";
 import { isKeptHere } from "./localIssues";
 import { MarkdownField } from "./MarkdownField";
 import { Crumb, labelColor } from "./parts";
@@ -32,7 +32,7 @@ type Page = {
 };
 
 /** What Claude gives an issue even in a project that has no such label. */
-const GIVEN = [...CATEGORY_LABELS, ...PRIORITIES];
+const GIVEN = [...CATEGORY_LABELS, ...PRIORITIES, RARE];
 const EMPTY: Page = { form: { title: "", body: "", labels: [], assignees: [] }, ask: "", files: [] };
 
 // Each project's page stays until the window closes, so leaving it loses nothing and Claude's

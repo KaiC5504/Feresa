@@ -588,8 +588,42 @@ async fn a_draft_needs_one_priority_and_its_label_follows_the_title() {
     change["why_low"] = json!("Waits for the Mac.");
     let (text, is_error) = server.call_tool("update_draft_issue", change).await;
     assert!(!is_error, "{text}");
-    let changed = drafts::get(&running.core, id).await.unwrap();
+    let changed = drafts::get(&running.core, id.clone()).await.unwrap();
     assert_eq!(changed.labels, ["design", "priority: low"]);
+    for (part, is_right, labels) in [
+        (
+            json!({"labels": ["priority: low", "rare"]}),
+            false,
+            vec!["design", "priority: low"],
+        ),
+        (
+            json!({"why_rare": "Takes a full disk."}),
+            true,
+            vec!["design", "priority: low", "rare"],
+        ),
+        (
+            json!({"labels": ["priority: low", "ui"]}),
+            true,
+            vec!["design", "priority: low", "ui", "rare"],
+        ),
+        (
+            json!({"labels": ["priority: high"], "why_rare": "x"}),
+            false,
+            vec!["design", "priority: low", "ui", "rare"],
+        ),
+        (
+            json!({"why_low": "Waits for the Mac."}),
+            true,
+            vec!["design", "priority: low", "ui"],
+        ),
+    ] {
+        let mut change = part.clone();
+        change["draft"] = json!(id);
+        let (text, is_error) = server.call_tool("update_draft_issue", change).await;
+        assert_eq!(is_error, !is_right, "{part}: {text}");
+        let now = drafts::get(&running.core, id.clone()).await.unwrap();
+        assert_eq!(now.labels, labels, "{part}");
+    }
 
     // As a draft from before it was asked for.
     let unlabelled = DraftUpdateParams {
@@ -698,6 +732,11 @@ async fn a_posted_issue_changes_with_its_label_to_match() {
         (json!({"issue": 5, "title": "The list jumps"}), "[DESIGN]"),
         (json!({"issue": 5, "priority": "urgent"}), "priority: high"),
         (json!({"issue": 5, "priority": "low"}), "why_low"),
+        (
+            json!({"issue": 5, "priority": "high", "why_rare": "x"}),
+            "why_rare",
+        ),
+        (json!({"issue": 5, "why_rare": "x"}), "why_rare"),
         (json!({"issue": 6, "priority": "high"}), "pull request"),
     ] {
         let (text, is_error) = server.call_tool("change_issue", wrong).await;
@@ -708,6 +747,9 @@ async fn a_posted_issue_changes_with_its_label_to_match() {
     let change = json!({"issue": 5, "title": "[DESIGN] The list is cramped"});
     let (text, is_error) = server.call_tool("change_issue", change).await;
     assert!(!is_error, "{text}");
+    let change = json!({"issue": 5, "priority": "low", "why_rare": "Takes a full disk."});
+    let (text, is_error) = server.call_tool("change_issue", change).await;
+    assert!(!is_error, "{text}");
     let change = json!({"issue": 5, "priority": "high"});
     let (text, is_error) = server.call_tool("change_issue", change).await;
     assert!(!is_error, "{text}");
@@ -715,6 +757,7 @@ async fn a_posted_issue_changes_with_its_label_to_match() {
         posts(&gh),
         [
             json!({"title": "[DESIGN] The list is cramped", "labels": ["design", "ui", "priority: low"]}),
+            json!({"title": "[BUG] The list jumps", "labels": ["bug", "ui", "priority: low", "rare"]}),
             json!({"title": "[BUG] The list jumps", "labels": ["bug", "ui", "priority: high"]}),
         ]
     );

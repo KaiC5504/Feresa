@@ -22,8 +22,8 @@ describe("a project without a GitHub remote", () => {
     });
     const list = await page.findByRole("list", { name: "Issues" });
     expect(shownNumbers(list)).toEqual(["#5", "#4"]);
-    fireEvent.click(page.getByRole("button", { name: "1 rare or waiting" }));
-    expect(shownNumbers(page.getByRole("list", { name: "Rare or waiting" }))).toEqual(["#3"]);
+    fireEvent.click(page.getByRole("button", { name: "1 rare" }));
+    expect(shownNumbers(page.getByRole("list", { name: "Rare" }))).toEqual(["#3"]);
     page.getByRole("heading", { name: "Issues" });
     page.getByText("Only on this PC");
     page.getByRole("button", { name: "New issue" });

@@ -147,7 +147,7 @@ export function GithubList(props: {
 }) {
   const filter = () => props.store.filter(props.projectId, props.kind);
   const list = createMemo(() => props.store.list(props.projectId, props.kind));
-  /** Every row on the page, the unfolded low ones too. */
+  /** Every row on the page, the unfolded rare ones too. */
   const rows = () => [...(list()?.items ?? []), ...(list()?.folded?.items ?? [])];
   const narrowed = () => filter().query.trim() !== "" || filter().labels.length > 0;
   // An empty answer already in hand, or counts saying there are none open, show as empty at once
@@ -298,7 +298,7 @@ export function GithubList(props: {
             type="button"
             class="gh-filter-button"
             aria-pressed={filter().priorityFirst}
-            title={noPriorities() ? "This project has no priority labels" : list()?.folded === undefined ? "High, medium, low, then the rest" : "High, medium, then the rest"}
+            title={noPriorities() ? "This project has no priority labels" : "High, medium, low, then the rest"}
             disabled={noPriorities() && !filter().priorityFirst}
             onClick={() =>
               props.store.setFilter(props.projectId, props.kind, { ...filter(), priorityFirst: !filter().priorityFirst })
@@ -379,10 +379,10 @@ export function GithubList(props: {
                     >
                       <ChatIcon name="chevron" />
                       {folded().count}
-                      {folded().atLeast ? "+" : ""} rare or waiting
+                      {folded().atLeast ? "+" : ""} rare
                     </button>
                     <Show when={folded().items.length > 0}>
-                      <ul class="gh-rows" aria-label="Rare or waiting">
+                      <ul class="gh-rows" aria-label="Rare">
                         <For each={folded().items}>{row}</For>
                       </ul>
                     </Show>

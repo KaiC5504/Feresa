@@ -456,7 +456,8 @@ pub struct WrittenIssue {
     pub title: String,
     /// GitHub Markdown.
     pub body: String,
-    /// Labels the project has, and always one of `PRIORITIES`, even when the project lacks it.
+    /// Labels the project has, and even when it lacks them the category's, one of `PRIORITIES` and
+    /// maybe `rare`.
     #[serde(default)]
     pub labels: Vec<String>,
 }
@@ -474,6 +475,10 @@ pub struct GithubChangeIssueParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub priority: Option<String>,
+    /// With the lowest priority: whether it gets the label `rare`. Left out, that stays as it is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub rare: Option<bool>,
 }
 
 /// What a changed issue is called and labelled now.

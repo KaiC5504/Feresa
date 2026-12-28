@@ -29,7 +29,7 @@ pub(crate) const CLAUDE: &str = "Claude";
 
 /// What every project can label with: one for each category, and the priorities. GitHub's own are
 /// in its colours.
-const LABELS: [(&str, &str); 12] = [
+const LABELS: [(&str, &str); 13] = [
     ("bug", "d73a4a"),
     ("performance", "f9a03f"),
     ("feature", "2da44e"),
@@ -42,6 +42,7 @@ const LABELS: [(&str, &str); 12] = [
     ("priority: high", "b60205"),
     ("priority: medium", "d93f0b"),
     ("priority: low", "fbca04"),
+    ("rare", "8b949e"),
 ];
 const OTHER_LABEL: &str = "ededed";
 
