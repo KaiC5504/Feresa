@@ -162,15 +162,12 @@ Measured numbers from the last runs, at 100 to 175 % display scale:
 
 The files run one at a time, and a second `npm run measure` on the PC waits for the first to end (`tests/measure/lock.ts`; decisions §5). The 2,000-item chat, the 200 KB paste, typing beside the terminal and the switches between chats are not judged over their limit while the PC is busy, and say so. On a nearly quiet PC all four pass at every scale.
 
-A Markdown file from the click to its preview, in the real window (`target\trial`, 155 Hz), which stands still for all of it; as text the same files take 15 to 200 ms. Files over 300,000 characters open as text (`docs/decisions.md` §25):
+A Markdown file from the click to its preview, in headless Chrome on the laptop (`tests/measure/preview.spec.ts`; limits 250 and 800 ms for the first words, 180 and 600 ms for the standstill):
 
-| Size | Documentation | Prose | Code | A table | A list |
-|---|---|---|---|---|---|
-| 300 KB | 333 ms | 224 ms | 100 to 489 ms | 565 ms | 355 ms |
-| 500 KB | 574 ms | 281 ms | 959 ms | 944 ms | 548 ms |
-| 1 MB | 1.2 s | | | | |
-| 2 MB | 2.6 s | | | | |
-| 5 MB | 7.9 s | | | | |
+| Size | First words | Longest standstill | All of it, meanwhile | Back from another tab |
+|---|---|---|---|---|
+| 1 MB | 69 to 157 ms | 50 to 99 ms | 0.9 to 2.3 s | 66 to 107 ms |
+| 5 MB | 169 to 408 ms | 132 to 314 ms | 3.7 to 12.5 s | 392 to 421 ms |
 
 The core with 60 sessions, a 393 MB database and a folder of 20,000 files (`crates/core/tests/speed.rs`, by hand, no limits):
 
