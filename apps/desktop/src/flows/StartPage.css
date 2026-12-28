@@ -86,7 +86,6 @@
 }
 
 .start-send > .icon {
-  flex: none;
   color: var(--text-2);
 }
 

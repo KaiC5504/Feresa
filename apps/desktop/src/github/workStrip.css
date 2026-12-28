@@ -15,11 +15,6 @@
   padding: 7px 8px 7px 15px;
 }
 
-.work-line > .icon,
-.work-line > .status-mark {
-  flex: none;
-}
-
 .work-title {
   font-weight: 600;
   white-space: nowrap;

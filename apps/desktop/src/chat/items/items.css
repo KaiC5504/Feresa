@@ -10,10 +10,6 @@
   text-align: left;
 }
 
-.fold-line:disabled {
-  cursor: default;
-}
-
 .fold-label,
 .run-text {
   min-width: 0;
@@ -338,7 +334,6 @@ div.fold-line {
 }
 
 .question-topic .fold-chevron {
-  flex: none;
   margin-top: 2.5px;
 }
 

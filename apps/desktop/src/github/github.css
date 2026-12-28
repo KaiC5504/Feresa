@@ -399,8 +399,6 @@
 }
 
 .gh-fold > .icon {
-  flex: none;
-  width: 16px;
   transition: transform 120ms ease-out;
 }
 
@@ -430,7 +428,6 @@
 }
 
 .gh-local-line > .icon {
-  flex: none;
   margin-right: 3px;
 }
 
@@ -593,7 +590,6 @@
 }
 
 .gh-said-problem > .gh-icon-button {
-  flex: none;
   width: 28px;
   height: 28px;
 }
@@ -1479,8 +1475,6 @@
   padding: 1px 6px;
   border-radius: 6px;
   background: var(--raised);
-  font-family: var(--font-code);
-  font-size: var(--fs-code);
 }
 
 .gh-md pre {

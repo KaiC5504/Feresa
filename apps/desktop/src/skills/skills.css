@@ -144,7 +144,6 @@ button.skill-at:hover {
 }
 
 .skill-fold > .icon {
-  flex: none;
   color: var(--text-3);
 }
 

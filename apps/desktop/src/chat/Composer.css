@@ -408,7 +408,6 @@ button.composer-quiet:hover,
 
 .popover-item:disabled {
   color: var(--text-3);
-  cursor: default;
 }
 
 .popover-item:disabled:hover {
