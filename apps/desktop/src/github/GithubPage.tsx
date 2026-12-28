@@ -45,9 +45,9 @@ export function GithubPage(props: {
   onGoToSession(sessionId: string): void;
   /** The project's draft issues, shown above its open issues. */
   drafts?: (projectId: string) => JSX.Element;
-  /** The window's store, so what the page read shows at once when it opens again; else one of its own. */
   /** The other device a project is only on. */
   onlyOn?(projectId: string): { name: string } | undefined;
+  /** The window's store, so what the page read shows at once when it opens again; else one of its own. */
   store?: GithubStore;
   local?: LocalIssues;
 }) {
@@ -91,6 +91,7 @@ export function GithubPage(props: {
     }),
   );
 
+  const openIn = (from: GithubStore, kind: GithubKind) => from.counts(props.view.projectId)?.[kind === "issue" ? "issues" : "pulls"];
   const show = (view: Partial<GithubView>) => props.onView({ projectId: props.view.projectId, ...view });
   const listOf = (kind: GithubKind) => show({ kind });
   /** Opens an issue Feresa keeps, which stays that one when the project gets its GitHub remote meanwhile. */
@@ -112,14 +113,10 @@ export function GithubPage(props: {
   );
 
   function Head() {
-    const count = (kind: GithubKind) => {
-      const counts = project() === undefined ? undefined : github.counts(project()!.id);
-      return counts === undefined ? undefined : kind === "issue" ? counts.issues : counts.pulls;
-    };
     const kindButton = (kind: GithubKind) => (
       <button type="button" aria-pressed={props.view.kind === kind} onClick={() => listOf(kind)}>
         <GhIcon name={kind === "issue" ? "issue" : "pr"} />
-        {kindWords[kind].many} <Show when={count(kind)}>{(n) => <span class="gh-count">{n()}</span>}</Show>
+        {kindWords[kind].many} <Show when={openIn(github, kind)}>{(n) => <span class="gh-count">{n()}</span>}</Show>
       </button>
     );
     return (
@@ -336,10 +333,7 @@ export function GithubPage(props: {
               }
               leftover={props.leftover}
               onRefresh={() => store().loadCounts(props.view.projectId)}
-              openCount={(() => {
-                const counts = store().counts(props.view.projectId);
-                return counts === undefined ? undefined : kind() === "issue" ? counts.issues : counts.pulls;
-              })()}
+              openCount={openIn(store(), kind())}
             />
           </Show>
         </Match>
