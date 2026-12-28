@@ -1,4 +1,4 @@
-import { type Accessor, createComputed, createEffect, createSignal, For, type JSX, Match, onCleanup, type Setter, Show, Switch } from "solid-js";
+import { type Accessor, createComputed, createEffect, createSignal, For, onCleanup, type Setter, Show } from "solid-js";
 import { useConnection } from "../client/connection";
 import { ChatIcon } from "../chat/icons";
 import { openLink } from "../chat/links";
@@ -14,6 +14,7 @@ import { useDraftsEnv } from "./context";
 import { draftsOf } from "./draftsStore";
 import { DraftMark, ExternalMark, IssueMark } from "./icons";
 import "./drafts.css";
+import { ProposalCard, QuietCard } from "./ProposalCard";
 
 type Open = [Accessor<boolean>, Setter<boolean>];
 
@@ -39,63 +40,20 @@ export function DraftCard(props: {
     const known = id();
     return known === undefined ? undefined : drafts.entry(known);
   };
-  const ready = () => {
-    const now = entry();
-    return now?.state === "ready" ? now.draft : undefined;
-  };
-  const failed = () => {
-    const now = entry();
-    return now?.state === "failed" ? now.message : undefined;
-  };
   const working = () => props.status === "pending" || props.status === "running";
 
   return (
-    <Switch>
-      <Match when={ready()}>
-        {(draft) => <Ready draft={draft()} open={props.open} onOpenIssue={props.onOpenIssue} />}
-      </Match>
-      <Match when={id() === undefined}>
-        <Quiet title={props.title}>{working() ? "Drafting…" : "Couldn't draft this issue"}</Quiet>
-      </Match>
-      <Match when={entry()?.state === "gone"}>
-        <Quiet title={props.title}>This draft is gone</Quiet>
-      </Match>
-      <Match when={failed()}>
-        {(message) => (
-          <Quiet
-            title={props.title}
-            end={
-              <Button size="sm" onClick={() => drafts.reload(id()!)}>
-                Retry
-              </Button>
-            }
-          >
-            {message()}
-          </Quiet>
-        )}
-      </Match>
-      <Match when={true}>
-        <Quiet title={props.title}>
-          <span class="draft-kind">Draft issue</span>
-        </Quiet>
-      </Match>
-    </Switch>
-  );
-}
-
-/** A card with nothing to open or press. */
-function Quiet(props: { title: string; end?: JSX.Element; children: JSX.Element }) {
-  return (
-    <div class="draft-card draft-quiet">
-      <div class="draft-head">
-        <DraftMark />
-        <span class="draft-title">{props.title}</span>
-        <Show when={props.end}>
-          <span class="draft-acts">{props.end}</span>
-        </Show>
-        <span class="draft-meta">{props.children}</span>
-      </div>
-    </div>
+    <ProposalCard
+      mark={<DraftMark />}
+      title={props.title}
+      kind="Draft issue"
+      entry={entry()}
+      unmade={working() ? "Drafting…" : "Couldn't draft this issue"}
+      gone="This draft is gone"
+      onRetry={() => drafts.reload(id()!)}
+    >
+      {(draft) => <Ready draft={draft()} open={props.open} onOpenIssue={props.onOpenIssue} />}
+    </ProposalCard>
   );
 }
 
@@ -185,13 +143,9 @@ function Ready(props: { draft: IssueDraft; open?: Open; onOpenIssue(link: Github
     <Show
       when={state() !== "discarded"}
       fallback={
-        <div class="draft-card draft-quiet draft-discarded">
-          <div class="draft-head">
-            <DraftMark />
-            <span class="draft-title">{shown().title}</span>
-            <span class="draft-meta">Discarded</span>
-          </div>
-        </div>
+        <QuietCard mark={<DraftMark />} title={shown().title} off>
+          Discarded
+        </QuietCard>
       }
     >
       <div class="draft-card" classList={{ "draft-open": open() }}>

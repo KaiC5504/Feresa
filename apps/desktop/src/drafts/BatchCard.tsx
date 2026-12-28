@@ -13,6 +13,7 @@ import { Button } from "../ui/Button";
 import { useDraftsEnv } from "./context";
 import { IssueMark, stateWord } from "./icons";
 import "./drafts.css";
+import { QuietCard } from "./ProposalCard";
 
 type Kept<T> = [Accessor<T>, Setter<T>];
 
@@ -40,15 +41,9 @@ export function BatchCard(props: {
     <Show
       when={props.status === "done" && props.projectId}
       fallback={
-        <div class="draft-card draft-quiet">
-          <div class="draft-head">
-            <BatchMark />
-            <span class="draft-title">{titleOf(props.issues)}</span>
-            <span class="draft-meta">
-              {working() ? "Proposing…" : props.status === "done" ? props.reason : "Couldn't propose these issues"}
-            </span>
-          </div>
-        </div>
+        <QuietCard mark={<BatchMark />} title={titleOf(props.issues)}>
+          {working() ? "Proposing…" : props.status === "done" ? props.reason : "Couldn't propose these issues"}
+        </QuietCard>
       }
     >
       {(projectId) => <Ready {...props} projectId={projectId()} />}

@@ -1,26 +1,20 @@
 import { createRoot, createSignal, type Signal } from "solid-js";
-import { type Connection, RpcFailure } from "../client/connection";
+import type { Connection } from "../client/connection";
 import { onReopened, perConnection } from "../client/watch";
+import { type Entry, unread } from "../drafts/ProposalCard";
 import type { SkillApproveParams } from "../protocol/SkillApproveParams";
 import type { SkillProposal } from "../protocol/SkillProposal";
-import { messageOf } from "../state/app";
-
-export type SkillEntry =
-  | { state: "loading" }
-  | { state: "ready"; skill: SkillProposal }
-  | { state: "gone" }
-  | { state: "failed"; message: string };
 
 /** One store per connection, so a card keeps what it knows while its row comes and goes. */
 export const skillsOf = perConnection(createSkillsStore);
 
 function createSkillsStore(conn: Connection) {
-  const slots = new Map<string, Signal<SkillEntry>>();
+  const slots = new Map<string, Signal<Entry<SkillProposal>>>();
 
-  function slot(id: string): Signal<SkillEntry> {
+  function slot(id: string): Signal<Entry<SkillProposal>> {
     let found = slots.get(id);
     if (found === undefined) {
-      found = createSignal<SkillEntry>({ state: "loading" });
+      found = createSignal<Entry<SkillProposal>>({ state: "loading" });
       slots.set(id, found);
       void load(id);
     }
@@ -31,8 +25,8 @@ function createSkillsStore(conn: Connection) {
     const [entry, setEntry] = slots.get(skill.id) ?? [];
     const now = entry?.();
     // Replies and events can cross on the way; the newer version wins whichever lands last.
-    if (now?.state === "ready" && now.skill.revision > skill.revision) return;
-    setEntry?.({ state: "ready", skill });
+    if (now?.state === "ready" && now.value.revision > skill.revision) return;
+    setEntry?.({ state: "ready", value: skill });
   }
 
   async function load(id: string) {
@@ -41,11 +35,7 @@ function createSkillsStore(conn: Connection) {
     } catch (error) {
       const [entry, setEntry] = slots.get(id)!;
       if (entry().state === "ready") return;
-      setEntry(
-        error instanceof RpcFailure && error.code === "not_found"
-          ? { state: "gone" }
-          : { state: "failed", message: messageOf(error) },
-      );
+      setEntry(unread(error));
     }
   }
 

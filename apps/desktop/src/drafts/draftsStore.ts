@@ -5,12 +5,7 @@ import type { DraftUpdateParams } from "../protocol/DraftUpdateParams";
 import type { IssueDraft } from "../protocol/IssueDraft";
 import { messageOf } from "../state/app";
 import { createJournal } from "../state/journal";
-
-export type DraftEntry =
-  | { state: "loading" }
-  | { state: "ready"; draft: IssueDraft }
-  | { state: "gone" }
-  | { state: "failed"; message: string };
+import { type Entry, unread } from "./ProposalCard";
 
 /** One store per connection, so every card of a draft shows the same version of it. */
 export const draftsOf = perConnection(createDraftsStore);
@@ -18,7 +13,7 @@ export const draftsOf = perConnection(createDraftsStore);
 type Slot<T> = [Accessor<T | undefined>, Setter<T | undefined>];
 
 function createDraftsStore(conn: Connection) {
-  const slots = new Map<string, Slot<DraftEntry>>();
+  const slots = new Map<string, Slot<Entry<IssueDraft>>>();
   const lists = new Map<string, Slot<{ loaded: boolean; problem?: string }>>();
   const [known, setKnown] = createSignal<string[]>([]);
   const asked = new Set<string>();
@@ -56,10 +51,10 @@ function createDraftsStore(conn: Connection) {
     const [entry, setEntry] = slot(slots, draft.id);
     const now = entry();
     // Replies and events can cross on the way; the newer version wins whichever lands last.
-    if (now?.state === "ready" && now.draft.updated_ms > draft.updated_ms) return;
+    if (now?.state === "ready" && now.value.updated_ms > draft.updated_ms) return;
     if (now === undefined || now.state !== "ready") setKnown((ids) => (ids.includes(draft.id) ? ids : [...ids, draft.id]));
     asked.add(draft.id);
-    setEntry({ state: "ready", draft });
+    setEntry({ state: "ready", value: draft });
   }
 
   async function load(id: string) {
@@ -75,11 +70,7 @@ function createDraftsStore(conn: Connection) {
     } catch (error) {
       const [entry, setEntry] = slot(slots, id);
       if (entry()?.state === "ready") return;
-      setEntry(
-        error instanceof RpcFailure && error.code === "not_found"
-          ? { state: "gone" }
-          : { state: "failed", message: messageOf(error) },
-      );
+      setEntry(unread(error));
     }
   }
 
@@ -87,7 +78,7 @@ function createDraftsStore(conn: Connection) {
   const openHeld = (projectId: string) =>
     known()
       .map((id) => slot(slots, id)[0]())
-      .flatMap((entry) => (entry?.state === "ready" ? [entry.draft] : []))
+      .flatMap((entry) => (entry?.state === "ready" ? [entry.value] : []))
       .filter((draft) => draft.project_id === projectId && draft.state === "draft");
 
   async function loadList(projectId: string) {
@@ -140,7 +131,7 @@ function createDraftsStore(conn: Connection) {
 
   return {
     /** The draft as the core last told it, read from the core the first time it is asked for. */
-    entry(id: string): DraftEntry {
+    entry(id: string): Entry<IssueDraft> {
       const found = slot(slots, id)[0]();
       if (found !== undefined) return found;
       if (!asked.has(id)) void load(id);
