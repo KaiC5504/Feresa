@@ -87,7 +87,7 @@ export function IssuePage(props: {
   const subs = createSubIssues(tools);
   // Posting ends on the issue on GitHub, without what was typed here.
   const unsent = () => {
-    if (tools.reply().trim() !== "") return "Send or clear your comment first";
+    if (tools.reply().reply.trim() !== "") return "Send or clear your comment first";
     return Object.keys(tools.edits()).length > 0 ? "Save or cancel your edit first" : undefined;
   };
   const load = () => props.store.issue(projectId(), props.number);

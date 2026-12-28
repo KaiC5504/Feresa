@@ -1,5 +1,5 @@
 import { createMemo, createSignal, onCleanup, onMount } from "solid-js";
-import { Menu, type MenuEntry, type Point } from "../flows/Menu";
+import { Menu, type MenuEntry, type MenuItem, type Point } from "../flows/Menu";
 import type { GithubSummary } from "../protocol/GithubSummary";
 import { messageOf } from "../state/app";
 import { stateMark } from "./format";
@@ -11,11 +11,17 @@ const ROWS = 30;
 /** How long the typing rests before GitHub is asked. */
 const RESTED_MS = 250;
 
-/** Whether the issue is meant by a number, `12` or `#12`, or has every one of the words in its title. */
+/** The number the words are: `12` or `#12`. */
+function numberIn(words: string): number | undefined {
+  const digits = /^#?(\d+)$/.exec(words.trim())?.[1];
+  return digits === undefined ? undefined : Number(digits);
+}
+
+/** Whether the issue's number starts with the one meant, or its title has every one of the words. */
 function isMeant(issue: GithubSummary, words: string) {
   const wanted = words.trim().toLowerCase();
-  const number = /^#?(\d+)$/.exec(wanted)?.[1];
-  if (number !== undefined && String(issue.number).startsWith(number)) return true;
+  const number = numberIn(words);
+  if (number !== undefined && String(issue.number).startsWith(String(number))) return true;
   return wanted.split(/\s+/).every((word) => issue.title.toLowerCase().includes(word));
 }
 
@@ -40,20 +46,34 @@ export function IssuePicker(props: {
     if (props.store.every(props.projectId, "issue").length === 0) props.store.readOpen(props.projectId, "issue");
   });
 
+  const every = () => props.store.every(props.projectId, "issue");
   const known = (wanted: string) =>
-    props.store.every(props.projectId, "issue").filter((issue) => !props.not.includes(issue.number) && (wanted.trim() === "" || isMeant(issue, wanted)));
+    every().filter((issue) => !props.not.includes(issue.number) && (wanted.trim() === "" || isMeant(issue, wanted)));
+  /** Whether nothing GitHub could find is missing: for a number that very issue, not others it begins. */
+  function isKnown(wanted: string) {
+    const number = numberIn(wanted);
+    return number === undefined ? known(wanted).length > 0 : every().some((issue) => issue.number === number);
+  }
   // What GitHub found may have the words in its text, so it counts whatever the title says.
   const shown = createMemo(() => {
     const here = known(words());
     const found = asked()?.words === words() ? asked()!.found.filter((issue) => !props.not.includes(issue.number)) : [];
-    return (here.length > 0 ? here : found).slice(0, ROWS);
+    const all = [...here, ...found.filter((issue) => !here.some((one) => one.number === issue.number))];
+    const number = numberIn(words());
+    return [...all.filter((issue) => issue.number === number), ...all.filter((issue) => issue.number !== number)].slice(0, ROWS);
   });
+  /** What Enter in the field picks: for a number only that very issue, which may still be on its way. */
+  function first() {
+    const number = numberIn(words());
+    const issue = shown()[0];
+    return issue === undefined || (number !== undefined && issue.number !== number) ? undefined : entryOf(issue);
+  }
 
   function onInput(next: string) {
     setWords(next);
     clearTimeout(timer);
     setAsked();
-    if (next.trim() === "" || known(next).length > 0) return;
+    if (next.trim() === "" || isKnown(next)) return;
     setAsked({ words: next, found: [], state: "loading" });
     timer = setTimeout(async () => {
       let answer: { found: GithubSummary[]; problem?: string };
@@ -67,8 +87,8 @@ export function IssuePicker(props: {
   }
 
   // The same entry for the same issue, so a list read on in the background leaves the focus where it is.
-  const entries = new WeakMap<GithubSummary, MenuEntry>();
-  function entryOf(issue: GithubSummary): MenuEntry {
+  const entries = new WeakMap<GithubSummary, MenuItem>();
+  function entryOf(issue: GithubSummary): MenuItem {
     let entry = entries.get(issue);
     if (entry === undefined) {
       const mark = stateMark(issue);
@@ -88,8 +108,9 @@ export function IssuePicker(props: {
   }
 
   const note = () => {
-    if (shown().length > 0 || asked()?.problem !== undefined) return undefined;
+    if (asked()?.problem !== undefined) return undefined;
     if (asked()?.state === "loading") return "Searching…";
+    if (shown().length > 0) return undefined;
     if (words().trim() !== "") return "No issue found.";
     return props.store.list(props.projectId, "issue")?.state === "loading" ? "Loading the issues…" : "No other issue.";
   };
@@ -99,7 +120,7 @@ export function IssuePicker(props: {
       at={props.at}
       label={props.label}
       wide
-      search={{ label: "Number or words of an issue", onInput }}
+      search={{ label: "Number or words of an issue", onInput, first }}
       entries={[...shown().map(entryOf), ...(props.more === undefined ? [] : [{ line: true } as const, ...props.more])]}
       note={note()}
       problem={asked()?.problem}

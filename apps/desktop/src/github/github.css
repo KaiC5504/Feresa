@@ -840,6 +840,11 @@
   margin-top: 8px;
 }
 
+.gh-title-now {
+  margin-top: 4px;
+  color: var(--text-2);
+}
+
 .gh-flag {
   display: inline-flex;
   align-items: center;

@@ -11,7 +11,9 @@ export type Editing = {
   overtaken?: boolean;
 };
 
-type Written = { reply: string; edits: Readonly<Record<string, Editing | undefined>> };
+/** The comment not posted yet, whether it is on its way, and why it was not posted. */
+type Reply = { reply: string; sending?: boolean; problem?: string };
+type Written = Reply & { edits: Readonly<Record<string, Editing | undefined>> };
 const NOTHING: Written = { reply: "", edits: {} };
 
 /**
@@ -23,8 +25,8 @@ export function createWritten() {
   const of = (item: string) => all()[item] ?? NOTHING;
   const put = (item: string, part: Partial<Written>) => setAll((now) => ({ ...now, [item]: { ...(now[item] ?? NOTHING), ...part } }));
   return {
-    reply: (item: string) => of(item).reply,
-    setReply: (item: string, reply: string) => put(item, { reply }),
+    reply: (item: string): Reply => of(item),
+    setReply: (item: string, part: Partial<Reply>) => put(item, part),
     edits: (item: string) => of(item).edits,
     edit: (item: string, id: string): Editing | undefined => of(item).edits[id],
     begin: (item: string, id: string, was: string) => put(item, { edits: { ...of(item).edits, [id]: { was, text: was } } }),

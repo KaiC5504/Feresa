@@ -765,8 +765,13 @@ async fn a_renamed_issue_is_still_its_sessions_and_cards() {
     create(&mut client, &project, old, &["priority: high"]).await;
     let held = session_from(&mut client, &project, link(1, old)).await;
     let new = "[FEATURE] Save without a crash";
-    let title = GithubChange::Title { title: new.into() };
-    change(&mut client, &project, 1, title).await.unwrap();
+    let title = |was: &str| GithubChange::Title {
+        was: was.into(),
+        title: new.into(),
+    };
+    let refused = change(&mut client, &project, 1, title("[BUG] Crash")).await;
+    assert_eq!(refused.unwrap_err().code, ErrorCode::Conflict);
+    change(&mut client, &project, 1, title(old)).await.unwrap();
 
     let issue = read(&mut client, &project, 1).await;
     assert_eq!(issue.summary.title, new);
@@ -774,6 +779,10 @@ async fn a_renamed_issue_is_still_its_sessions_and_cards() {
     assert_eq!(issue.summary.session_id, Some(held.id.clone()));
     let held = session(&mut client, &held.id).await;
     assert_eq!(held.issue, Some(link(1, new)));
+
+    // One started from a list that did not show the new title yet.
+    let late = session_from(&mut client, &project, link(1, old)).await;
+    assert_eq!(late.issue, Some(link(1, new)));
 
     // A card in a chat goes on naming it as it was.
     for title in [old, new] {

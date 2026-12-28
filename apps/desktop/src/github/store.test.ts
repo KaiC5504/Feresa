@@ -60,6 +60,35 @@ describe("github store", () => {
     expect(labels()).toEqual(["bug", "terminal", "ui"]);
   });
 
+  it("a_read_under_way_does_not_take_a_new_comment_off_the_page", async () => {
+    const conn = createFakeConnection(structuredClone(githubFixtures));
+    const store = createRoot((done) => {
+      dispose = done;
+      return createGithubStore(conn);
+    });
+    store.loadIssue("feresa", 58);
+    await settle();
+    const request = conn.request.bind(conn);
+    let answer = () => {};
+    conn.request = (async (method: never, params: never) => {
+      if (method !== "github.issue") return request(method, params);
+      const before = structuredClone(await request(method, params));
+      return new Promise((resolve) => (answer = () => resolve(before)));
+    }) as typeof conn.request;
+    store.loadIssue("feresa", 58);
+    await settle();
+    const old = answer;
+    await store.comment("feresa", "issue", 58, "Seen it too");
+    const says = () => store.issue("feresa", 58)?.value?.timeline.filter((entry) => entry.type === "comment" && entry.markdown === "Seen it too").length;
+    expect(says()).toBe(1);
+    old();
+    await settle();
+    expect(says()).toBe(1);
+    answer();
+    await settle();
+    expect(says()).toBe(1);
+  });
+
   it("a picked start and the ticked start share one start per project", async () => {
     const conn = createFakeConnection(structuredClone(githubFixtures));
     const store = createRoot((done) => {

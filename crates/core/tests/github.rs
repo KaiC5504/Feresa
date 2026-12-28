@@ -4301,12 +4301,20 @@ async fn a_new_title_and_label_go_together_and_reach_the_session() {
         let calls = gh.calls();
         let call = calls.iter().rev().find(|it| it.line().contains("PATCH"));
         let call = call.unwrap();
-        assert!(call.line().contains(path) || call.line().contains("/issues/58"));
+        assert!(call.line().contains(path), "{}", call.line());
         call.stdin_json()
     };
-    let title = GithubChange::Title {
+    let title = |was: &str| GithubChange::Title {
+        was: was.into(),
         title: " [FEATURE] The list glides ".into(),
     };
+    assert_code(
+        core.client
+            .call::<GithubChangeItem>(changed(project, GithubKind::Issue, title("[BUG] It jumps")))
+            .await,
+        ErrorCode::Conflict,
+    );
+    let title = title("[BUG] The list jumps");
     core.client
         .call::<GithubChangeItem>(changed(project, GithubKind::Issue, title))
         .await
@@ -4353,7 +4361,10 @@ async fn a_new_title_and_label_go_together_and_reach_the_session() {
         sent(&gh),
         json!({ "labels": ["bug", "priority: low", "rare", "ui", "feature"] })
     );
-    let empty = GithubChange::Title { title: " ".into() };
+    let empty = GithubChange::Title {
+        was: "[BUG] The list jumps".into(),
+        title: " ".into(),
+    };
     assert_code(
         core.client
             .call::<GithubChangeItem>(changed(project, GithubKind::Issue, empty))

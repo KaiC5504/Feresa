@@ -16,8 +16,7 @@ use crate::local_issues::{self, is_local};
 use crate::router::{bad_request, conflict, internal, not_found};
 use crate::store::{drafts, sessions};
 
-const CHANGED_MEANWHILE: &str =
-    "The text was changed meanwhile, so yours was not saved. Copy it, cancel and edit again.";
+const CHANGED_MEANWHILE: &str = "The text was changed meanwhile, so yours was not saved.";
 
 /// Labels are read, worked out and written back whole, so two changes at once would lose one.
 pub(super) async fn one_at_a_time() -> MutexGuard<'static, ()> {
@@ -50,7 +49,7 @@ pub(crate) async fn change(core: &Core, params: GithubChangeParams) -> Result<Em
         number: params.number,
     };
     match params.change {
-        GithubChange::Title { title } => item.set_title(&project.id, &title).await?,
+        GithubChange::Title { was, title } => item.set_title(&project.id, &was, &title).await?,
         GithubChange::Label { name, on } => item.set_label(&project.id, &name, on).await?,
         GithubChange::Body { was, body } => {
             let now = item.read().await?;
@@ -143,15 +142,16 @@ impl Item<'_> {
         Ok(())
     }
 
-    async fn set_title(&self, project: &ProjectId, title: &str) -> Result<(), RpcError> {
+    async fn set_title(&self, project: &ProjectId, was: &str, title: &str) -> Result<(), RpcError> {
         let title = title.trim();
         if title.is_empty() {
             return Err(bad_request("A title cannot be empty."));
         }
         let _turn = one_at_a_time().await;
+        let (now, labels) = title_and_labels(&self.read().await?)?;
+        unchanged_since(was, &now)?;
         let mut change = json!({ "title": title });
         if self.kind == GithubKind::Issue {
-            let (_, labels) = title_and_labels(&self.read().await?)?;
             change["labels"] = json!(matching(title, labels));
         }
         self.patch(change).await?;
@@ -172,17 +172,7 @@ impl Item<'_> {
     }
 
     async fn retitled(&self, project: &ProjectId, title: &str) -> Result<(), RpcError> {
-        let (project, title) = (project.clone(), title.to_owned());
-        let (kind, number) = (self.kind, self.number);
-        self.core
-            .commit(move |db, out| {
-                let is_it = |link: &GithubLink| {
-                    link.kind == kind && link.number == number && !is_local(link)
-                };
-                retitle(db, out, &project, is_it, &title)
-            })
-            .await
-            .map_err(internal)
+        retitled(self.core, project, self.kind, self.number, title).await
     }
 
     /// Its node id and that of issue `other`.
@@ -221,6 +211,24 @@ impl Item<'_> {
         gql(self.core, &query, json!({ "id": id, "other": other_id })).await?;
         Ok(())
     }
+}
+
+/// Tells the sessions and draft cards that hold an item on GitHub its new title.
+pub(super) async fn retitled(
+    core: &Core,
+    project: &ProjectId,
+    kind: GithubKind,
+    number: u32,
+    title: &str,
+) -> Result<(), RpcError> {
+    let (project, title) = (project.clone(), title.to_owned());
+    core.commit(move |db, out| {
+        let is_it =
+            |link: &GithubLink| link.kind == kind && link.number == number && !is_local(link);
+        retitle(db, out, &project, is_it, &title)
+    })
+    .await
+    .map_err(internal)
 }
 
 pub(super) fn title_and_labels(item: &Value) -> Result<(String, Vec<String>), RpcError> {

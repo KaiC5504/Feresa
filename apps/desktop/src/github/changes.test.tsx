@@ -48,7 +48,7 @@ function hold(conn: FakeConnection, method: string, number = 58) {
   const request = conn.request.bind(conn);
   const waiting: { go(): void; refuse(error: Error): void }[] = [];
   conn.request = ((name: never, params: never) =>
-    name === method && (params as { number: number }).number === number
+    name === method && ((params as { number?: number }).number ?? number) === number
       ? new Promise((resolve, reject) => waiting.push({ go: () => request(name, params).then(resolve as never, reject), refuse: reject }))
       : request(name, params)) as typeof conn.request;
   return waiting;
@@ -236,6 +236,96 @@ describe("the texts of an issue", () => {
     comment(page, "KaiC5504").getByText("Mine");
   });
 
+  it("choosing_edit_again_keeps_what_is_typed_and_goes_back_to_it", async () => {
+    const page = await openIssue();
+    const field = editComment(page);
+    fireEvent.input(field, { target: { value: "Half a sentence" } });
+    page.getByRole("textbox", { name: "Comment" }).focus();
+    expect(editComment(page)).toBe(field);
+    expect(field.value).toBe("Half a sentence");
+    expect(document.activeElement).toBe(field);
+  });
+
+  it("after_a_save_the_focus_goes_to_the_texts_menu_unless_the_owner_went_elsewhere", async () => {
+    const page = await openIssue();
+    const waiting = hold(page.conn, "github.change");
+    const box = page.getByRole("textbox", { name: "Comment" });
+    const saved = async (then: () => void) => {
+      fireEvent.input(editComment(page), { target: { value: `Edit ${waiting.length}` } });
+      click(page, "Save");
+      then();
+      await settle();
+      waiting.at(-1)!.go();
+      await waitFor(() => expect(page.queryByRole("textbox", { name: "Edit the comment" })).toBeNull());
+      return document.activeElement;
+    };
+    expect(await saved(() => box.focus())).toBe(box);
+    expect(await saved(() => {})).toBe(comment(page, "KaiC5504").getByRole("button", { name: /^More/ }));
+    click(page, "Edit the title");
+    fireEvent.input(page.getByRole("textbox", { name: "Title" }), { target: { value: "Another" } });
+    click(page, "Save");
+    box.focus();
+    await settle();
+    waiting.at(-1)!.go();
+    await waitFor(() => expect(page.queryByRole("textbox", { name: "Title" })).toBeNull());
+    expect(document.activeElement).toBe(box);
+  });
+
+  it("a_title_changed_meanwhile_by_a_category_keeps_the_typed_one_and_a_second_save_goes_over_it", async () => {
+    const seed = withIssue((issue) => ({ ...issue, summary: { ...issue.summary, title: "[BUG] It is lost" } }));
+    const meta = githubFixtures.github!.meta!;
+    const page = await openIssue({ ...seed, github: { ...seed!.github, meta: { ...meta, labels: [...meta.labels, { name: "feature", color: "2da44e" }] } } });
+    click(page, "Edit the title");
+    const field = page.getByRole("textbox", { name: "Title" }) as HTMLInputElement;
+    fireEvent.input(field, { target: { value: "[BUG] It is gone" } });
+    click(page, "Change labels");
+    fireEvent.click(within(page.getByRole("menu")).getByRole("menuitemcheckbox", { name: "Feature" }));
+    fireEvent.keyDown(page.getByRole("menu"), { key: "Escape" });
+    await settle();
+    click(page, "Save");
+    await page.findByText(/changed meanwhile/);
+    expect(field.value).toBe("[BUG] It is gone");
+    await waitFor(() => expect(page.getByText(/^It says now/).textContent).toBe("It says now: [FEATURE] It is lost"));
+    click(page, "Save over it");
+    await waitFor(() => expect(page.queryByRole("textbox", { name: "Title" })).toBeNull());
+    expect(changes(page).slice(1)).toEqual([
+      { type: "title", was: "[BUG] It is lost", title: "[BUG] It is gone" },
+      { type: "title", was: "[FEATURE] It is lost", title: "[BUG] It is gone" },
+    ]);
+    page.getByRole("heading", { name: /\[BUG\] It is gone/ });
+  });
+
+  it("a_comment_on_its_way_is_not_posted_twice_and_only_its_own_words_leave_the_box", async () => {
+    const page = await openIssue();
+    const waiting = hold(page.conn, "github.comment");
+    const box = () => page.getByRole("textbox", { name: "Comment" }) as HTMLTextAreaElement;
+    const back = async () => {
+      click(page, "Issues");
+      fireEvent.click(await page.findByRole("button", { name: /Terminal loses its scrollback/ }));
+    };
+    fireEvent.input(box(), { target: { value: "Once" } });
+    click(page, "Comment");
+    await back();
+    expect((page.getByRole("button", { name: "Commenting…" }) as HTMLButtonElement).disabled).toBe(true);
+    await settle();
+    waiting[0]!.go();
+    await waitFor(() => expect(box().value).toBe(""));
+    expect(waiting).toHaveLength(1);
+    fireEvent.input(box(), { target: { value: "Twice" } });
+    click(page, "Comment");
+    fireEvent.input(box(), { target: { value: "Another one" } });
+    await settle();
+    waiting[1]!.go();
+    await page.findByText("Twice");
+    expect(box().value).toBe("Another one");
+    fireEvent.click(await page.findByRole("button", { name: "Comment" }));
+    await back();
+    await settle();
+    waiting[2]!.refuse(new RpcFailure("unavailable", "GitHub did not answer."));
+    await page.findByText("GitHub did not answer.");
+    expect(box().value).toBe("Another one");
+  });
+
   it("an_edit_outlives_its_deleted_comment", async () => {
     const page = await openIssue();
     fireEvent.input(editComment(page), { target: { value: "Still mine" } });
@@ -315,6 +405,26 @@ describe("closing and sub-issues", () => {
     expect(page.state().github()?.open).toEqual({ kind: "issue", number: 54 });
   });
 
+  it("a_number_means_that_very_issue_also_when_others_begin_with_it", async () => {
+    const third = { ...issue58.summary, number: 3, title: "The third", state: "completed" as const, url: "https://github.com/KaiC5504/Feresa/issues/3" };
+    const pages = githubFixtures.github!.pages!;
+    const page = await openIssue({ ...githubFixtures, github: { ...githubFixtures.github, pages: { ...pages, issue: [...pages.issue!, third] } } });
+    click(page, "Close as");
+    pick(page, /Duplicate of/);
+    await within(page.getByRole("menu")).findByRole("menuitem", { name: /Ctrl\+Tab/ });
+    const field = page.getByRole("textbox", { name: "Number or words of an issue" });
+    fireEvent.input(field, { target: { value: "#3" } });
+    const found = () => within(page.getByRole("menu")).getAllByRole("menuitem").map((item) => item.textContent);
+    expect(found()).toContain("Smaller fix number 6#39");
+    fireEvent.keyDown(field, { key: "Enter" });
+    await settle();
+    expect(callsOf(page.conn, "github.set_state")).toEqual([]);
+    await waitFor(() => expect(found()[0]).toBe("The third#3"));
+    fireEvent.keyDown(field, { key: "Enter" });
+    await settle();
+    expect(callsOf(page.conn, "github.set_state").map((call) => call.duplicate_of)).toEqual([3]);
+  });
+
   it("asks_github_only_for_words_no_known_issue_has", async () => {
     const page = await openIssue();
     click(page, "Close as");
@@ -353,6 +463,54 @@ describe("closing and sub-issues", () => {
     ]);
     fireEvent.click(within(page.getByRole("region", { name: "Sub-issues" })).getByRole("button", { name: /Ctrl\+Tab should cycle/ }));
     expect(page.state().github()?.open).toEqual({ kind: "issue", number: 54 });
+  });
+
+  it("enter_in_the_field_picks_an_issue_and_never_the_new_one", async () => {
+    const page = await openIssue();
+    fireEvent.click(within(page.getByRole("region", { name: "Sub-issues" })).getByRole("button", { name: "Add a sub-issue" }));
+    await within(page.getByRole("menu")).findByRole("menuitem", { name: /Ctrl\+Tab/ });
+    const field = page.getByRole("textbox", { name: "Number or words of an issue" });
+    fireEvent.input(field, { target: { value: "nothing says this" } });
+    fireEvent.keyDown(field, { key: "Enter" });
+    expect(page.queryByRole("heading", { name: "New sub-issue" })).toBeNull();
+    fireEvent.input(field, { target: { value: "ctrl+tab" } });
+    fireEvent.keyDown(field, { key: "Enter" });
+    await settle();
+    expect(changes(page)).toEqual([{ type: "sub_issue", number: 54, on: true }]);
+  });
+
+  it("a_new_issue_does_not_take_the_owner_away_from_where_they_went_meanwhile", async () => {
+    const page = await openIssue(withIssue((issue) => ({ ...issue, sub_issues: [] })));
+    const creating = hold(page.conn, "github.create_issue");
+    const putting = hold(page.conn, "github.change");
+    const create = (title: string) => {
+      fireEvent.input(page.getByRole("textbox", { name: "Title" }), { target: { value: title } });
+      click(page, "Create issue");
+    };
+    click(page, "Add a sub-issue");
+    pick(page, "New sub-issue");
+    create("A part of it");
+    await settle();
+    creating[0]!.go();
+    await settle();
+    page.state().showGithub({ projectId: "feresa", kind: "pull" });
+    await settle();
+    putting[0]!.go();
+    await settle();
+    expect(page.state().github()).toMatchObject({ kind: "pull" });
+    expect(page.state().github()?.open).toBeUndefined();
+
+    page.state().showGithub({ projectId: "feresa", kind: "issue", form: "new_issue" });
+    create("On its own");
+    page.state().showGithub({ projectId: "feresa", kind: "pull" });
+    page.state().showGithub({ projectId: "feresa", kind: "issue", form: "new_issue" });
+    expect((page.getByRole("button", { name: "Creating…" }) as HTMLButtonElement).disabled).toBe(true);
+    page.state().showGithub({ projectId: "feresa", kind: "pull" });
+    await settle();
+    creating[1]!.go();
+    await settle();
+    expect(page.state().github()).toMatchObject({ kind: "pull" });
+    expect(page.state().github()?.open).toBeUndefined();
   });
 
   it("a_new_sub_issue_that_could_not_be_put_under_its_parent_is_not_made_twice", async () => {

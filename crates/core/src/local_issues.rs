@@ -53,6 +53,25 @@ pub(crate) fn is_local(link: &GithubLink) -> bool {
     link.kind == GithubKind::Issue && link.url.is_empty()
 }
 
+/// The link with the title an issue kept here has by now, for one that comes from where it still
+/// had an old one.
+pub(crate) fn with_title_of_now(
+    db: &Connection,
+    project: &ProjectId,
+    link: GithubLink,
+) -> anyhow::Result<GithubLink> {
+    if !is_local(&link) {
+        return Ok(link);
+    }
+    Ok(match store::get(db, project, link.number)? {
+        Some(issue) if issue.goes_by(&link.title) => GithubLink {
+            title: issue.title,
+            ..link
+        },
+        _ => link,
+    })
+}
+
 /// Said in a session's first message, where GitHub's issues have their address. The window says
 /// the same (`github/links.ts`).
 pub(crate) const HOW_TO_READ: &str = "It is kept only in Feresa: read it with read_local_issues.";
@@ -471,12 +490,14 @@ async fn try_change<T: Send + 'static>(
             Ok(issue) => issue,
             Err(refused) => return Ok(Err(refused)),
         };
-        let answer = match f(db, out, &mut issue)? {
+        let tx = db.transaction()?;
+        let answer = match f(&tx, out, &mut issue)? {
             Ok(answer) => answer,
             Err(refused) => return Ok(Err(refused)),
         };
         issue.updated_ms = now_ms();
-        store::save(db, &folder, &issue)?;
+        store::save(&tx, &folder, &issue)?;
+        tx.commit()?;
         out.broadcast::<OnLocalIssueChanged>(&changed(&id, number));
         Ok(Ok(answer))
     })
@@ -601,7 +622,10 @@ fn make_change(
     change: GithubChange,
 ) -> anyhow::Result<Result<(), RpcError>> {
     match change {
-        GithubChange::Title { title } => {
+        GithubChange::Title { was, title } => {
+            if let Err(refused) = github::unchanged_since(&was, &issue.title) {
+                return Ok(Err(refused));
+            }
             let title = title.trim().to_owned();
             if title.is_empty() {
                 return Ok(Err(bad_request("A title cannot be empty.")));

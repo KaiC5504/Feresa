@@ -651,6 +651,7 @@ pub struct GithubSetStateParams {
 pub enum GithubChange {
     /// An issue's category label follows it.
     Title {
+        was: String,
         title: String,
     },
     Body {

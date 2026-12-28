@@ -13,7 +13,7 @@ import { Avatar } from "./Avatar";
 import { ago, associationWord } from "./format";
 import type { GithubItem } from "./applied";
 import { GhIcon, type GhIconName } from "./icons";
-import { BODY, type ItemTools, TITLE } from "./itemTools";
+import { BODY, focusIfLost, type ItemTools, TITLE } from "./itemTools";
 import { Each, Label } from "./parts";
 import { TextBody, TextEditor } from "./TextBody";
 import { TextMenu } from "./TextMenu";
@@ -59,7 +59,7 @@ function CommentCard(props: {
           projectId={props.projectId}
           tools={props.tools}
           empty="No description."
-          onEdited={() => more?.focus()}
+          onEdited={() => focusIfLost(more)}
         />
       </div>
     </article>
@@ -221,7 +221,7 @@ function ReviewThread(props: { comment: GithubReviewComment; projectId: string; 
         around={props.comment.around}
         projectId={props.projectId}
         tools={props.tools}
-        onEdited={() => more?.focus()}
+        onEdited={() => focusIfLost(more)}
       />
     </div>
   );
@@ -261,7 +261,7 @@ function ReviewCard(props: { review: GithubReview; projectId: string; tools: Ite
           around={props.review.around}
           projectId={props.projectId}
           tools={props.tools}
-          onEdited={() => more?.focus()}
+          onEdited={() => focusIfLost(more)}
         />
         <Each of={props.review.comments} key={(comment) => comment.id}>
           {(comment) => <ReviewThread comment={comment()} projectId={props.projectId} tools={props.tools} />}

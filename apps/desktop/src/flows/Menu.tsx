@@ -7,11 +7,11 @@ export type Point = { x: number; y: number; above?: number };
  * `checked` makes the entry one of a set of choices, ticked when true; `detail` is said quietly after the label;
  * `icon` stands before the label; `line` parts the entries above it from those below; `bad` is red, for what
  * takes something away. `stays` keeps the menu open: its `checked` must be a getter and the entry the same
- * object while the menu is open, or a pick draws the entry anew and the focus is lost.
+ * object while the menu is open, or a pick draws the entry anew.
  */
-export type MenuEntry =
-  | { label: string; detail?: string; checked?: boolean; bad?: boolean; stays?: boolean; icon?(): JSX.Element; onSelect(): void }
-  | { heading: string } | { line: true };
+export type MenuItem = { label: string; detail?: string; checked?: boolean; bad?: boolean; stays?: boolean; icon?(): JSX.Element; onSelect(): void };
+export type MenuEntry = MenuItem | { heading: string } | { line: true };
+export type MenuSearch = { label: string; onInput(words: string): void; first?(): MenuItem | undefined };
 
 const EDGE = 8;
 
@@ -120,6 +120,7 @@ export function Entries(props: { entries: MenuEntry[]; many?: boolean; onPick():
  * A list of actions at a point on screen, closed by a pick, Escape, Tab or a press outside it.
  * `many` makes the ticked entries a set any number of which can be on, rather than one choice.
  * `search` puts a field on top that has the keyboard first; whoever opens the menu finds the entries for its words.
+ * Enter in it picks the first entry, or what `first` answers.
  */
 export function Menu(props: {
   at: Point;
@@ -127,7 +128,7 @@ export function Menu(props: {
   entries: MenuEntry[];
   many?: boolean;
   wide?: boolean;
-  search?: { label: string; onInput(words: string): void };
+  search?: MenuSearch;
   /** Said under the entries: why there are none, or what they wait for. */
   note?: string;
   /** Said under the entries: what went wrong. */
@@ -136,14 +137,42 @@ export function Menu(props: {
 }) {
   let list!: HTMLDivElement;
   let field: HTMLInputElement | undefined;
+  /** The entry that had the focus last, to find it again when the entries are drawn anew. */
+  let last: { at: number; text: string | null } | undefined;
   const close = createOpenMenu(() => list, props);
-  onMount(() => (field ?? itemsIn(list)[0])?.focus());
-  onMount(() => {
-    if (field === undefined) return;
-    // Fewer entries must not pull the field away from under the pointer.
-    list.style.minHeight = `${list.getBoundingClientRect().height}px`;
-    createEffect(on(() => props.entries, () => place(list, props.at), { defer: true }));
-  });
+
+  /** Puts the keyboard in the menu when it is not there: before the entries came, or since its entry was drawn anew. */
+  function takeFocus() {
+    if (document.activeElement !== list && list.contains(document.activeElement)) return;
+    const items = itemsIn(list);
+    const again = last && (items.find((item) => item.textContent === last!.text) ?? items[Math.min(last.at, items.length - 1)]);
+    (again ?? field ?? items[0] ?? list).focus();
+  }
+  createEffect(
+    on([() => props.entries, () => props.search !== undefined, () => props.note, () => props.problem], () => {
+      // Fewer entries must not pull the field away from under the pointer.
+      if (field !== undefined && field.value === "") {
+        list.style.minHeight = "";
+        list.style.minHeight = `${list.getBoundingClientRect().height}px`;
+      }
+      place(list, props.at);
+      takeFocus();
+    }),
+  );
+
+  function onFocusIn(event: FocusEvent) {
+    const items = itemsIn(list);
+    const at = items.indexOf(event.target as HTMLButtonElement);
+    if (event.target !== list) last = at < 0 ? undefined : { at, text: items[at]!.textContent };
+  }
+
+  function pickFirst(items: HTMLElement[]) {
+    if (props.search?.first === undefined) return items[0]?.click();
+    const entry = props.search.first();
+    if (entry === undefined) return;
+    if (entry.stays !== true) close(true);
+    entry.onSelect();
+  }
 
   function onKeyDown(event: KeyboardEvent) {
     const items = itemsIn(list);
@@ -151,7 +180,7 @@ export function Menu(props: {
     if (event.key === "Escape") close(true);
     else if (event.key === "Tab") close(false);
     else if (inField && event.key === "Enter" && !event.isComposing) {
-      if (field!.value.trim() !== "") items[0]?.click();
+      if (field!.value.trim() !== "") pickFirst(items);
     } else if (inField && event.key === "ArrowUp") items.at(-1)?.focus();
     else if (inField && event.key !== "ArrowDown") return void event.stopPropagation();
     else if (field !== undefined && event.key === "ArrowUp" && document.activeElement === items[0]) field.focus();
@@ -166,9 +195,11 @@ export function Menu(props: {
       class="menu"
       classList={{ "menu-many": props.many === true || props.search !== undefined, "menu-wide": props.wide === true }}
       role="menu"
+      tabIndex={-1}
       aria-label={props.label}
       style={{ left: `${props.at.x}px`, top: `${props.at.y}px` }}
       onKeyDown={onKeyDown}
+      onFocusIn={onFocusIn}
       onContextMenu={(event) => event.preventDefault()}
     >
       <Show when={props.search}>

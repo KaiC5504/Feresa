@@ -5,13 +5,13 @@ import type { GithubSummary } from "../protocol/GithubSummary";
 import { Skeleton } from "../ui/Skeleton";
 import { closedMark, stateMark, stateWord } from "./format";
 import { GhIcon } from "./icons";
-import { type ItemTools, TITLE } from "./itemTools";
+import { focusIfLost, type ItemTools, TITLE } from "./itemTools";
 
 function TitleEditor(props: { tools: ItemTools; title: string; onDone(): void }) {
   let input!: HTMLInputElement;
   const edit = () => props.tools.editing(TITLE);
   const text = () => edit()?.text ?? "";
-  const ready = () => text().trim() !== "" && text().trim() !== edit()?.was && edit()?.saving !== true && !props.tools.frozen();
+  const ready = () => text().trim() !== "" && props.tools.isChanged(TITLE, props.title) && edit()?.saving !== true && !props.tools.frozen();
   const end = () => {
     props.tools.endEdit(TITLE);
     props.onDone();
@@ -19,9 +19,7 @@ function TitleEditor(props: { tools: ItemTools; title: string; onDone(): void })
   async function save() {
     if (ready() && (await props.tools.save(TITLE, props.title))) props.onDone();
   }
-  onMount(() => {
-    if (props.tools.takesFocus(TITLE)) input.focus();
-  });
+  onMount(() => props.tools.onField(TITLE, input));
   return (
     <>
       <div class="gh-title-edit">
@@ -34,14 +32,14 @@ function TitleEditor(props: { tools: ItemTools; title: string; onDone(): void })
           onInput={(event) => props.tools.type(TITLE, event.currentTarget.value)}
           onKeyDown={(event) => {
             if (event.key === "Enter" && !event.isComposing) void save();
-            else if (event.key === "Escape" && text() === edit()?.was) end();
+            else if (event.key === "Escape" && !props.tools.isChanged(TITLE, props.title)) end();
           }}
         />
         <button type="button" class="gh-pill gh-ghost" disabled={edit()?.saving} onClick={end}>
           Cancel
         </button>
         <button type="button" class="gh-pill gh-primary" disabled={!ready()} onClick={() => void save()}>
-          {edit()?.saving ? "Saving…" : "Save"}
+          {edit()?.saving ? "Saving…" : edit()?.overtaken ? "Save over it" : "Save"}
         </button>
       </div>
       <Show when={edit()?.problem}>
@@ -50,6 +48,11 @@ function TitleEditor(props: { tools: ItemTools; title: string; onDone(): void })
             {problem()}
           </p>
         )}
+      </Show>
+      <Show when={edit()?.overtaken}>
+        <p class="gh-title-now">
+          It says now: <b>{props.title}</b>
+        </p>
       </Show>
     </>
   );
@@ -97,7 +100,7 @@ export function ItemHead(props: {
           </div>
         }
       >
-        <TitleEditor tools={props.tools} title={props.summary?.title ?? ""} onDone={() => pencil?.focus()} />
+        <TitleEditor tools={props.tools} title={props.summary?.title ?? ""} onDone={() => focusIfLost(pencil)} />
       </Show>
       <div class="gh-bar">
         <Show when={props.summary}>

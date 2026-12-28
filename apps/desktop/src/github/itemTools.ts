@@ -31,6 +31,11 @@ export function createAsk() {
   };
 }
 
+/** Gives the focus to `button` when what had it is gone, and leaves it with whatever the owner went to since. */
+export function focusIfLost(button?: HTMLElement) {
+  if (document.activeElement === null || document.activeElement === document.body) button?.focus();
+}
+
 /** What the parts of an open item's page do to it, and what the owner is typing on it. */
 export function createItemTools(props: { store: GithubStore; projectId: string; kind: GithubKind; number: number; frozen?: boolean }) {
   const { written } = props.store;
@@ -38,10 +43,11 @@ export function createItemTools(props: { store: GithubStore; projectId: string; 
   const [deleting, setDeleting] = createSignal<string>();
   let reply: FieldHandle | undefined;
   let begun: string | undefined;
+  const fields = new Map<string, { focus(): void }>();
 
   const change = (what: GithubChange) => props.store.change(props.projectId, props.kind, props.number, what);
   const changeOf = (id: string, was: string, text: string): GithubChange => {
-    if (id === TITLE) return { type: "title", title: text.trim() };
+    if (id === TITLE) return { type: "title", was, title: text.trim() };
     if (id === BODY) return { type: "body", was, body: text };
     return { type: "edit_comment", id, was, body: text };
   };
@@ -52,24 +58,50 @@ export function createItemTools(props: { store: GithubStore; projectId: string; 
     frozen: () => props.frozen === true,
 
     reply: () => written.reply(key),
-    setReply: (text: string) => written.setReply(key, text),
+    setReply: (reply: string) => written.setReply(key, { reply }),
+    async sendReply() {
+      const { reply: sent, sending } = written.reply(key);
+      if (sending || sent.trim() === "") return;
+      written.setReply(key, { sending: true, problem: undefined });
+      try {
+        await props.store.comment(props.projectId, props.kind, props.number, sent);
+        if (written.reply(key).reply === sent) written.setReply(key, { reply: "" });
+      } catch (error) {
+        written.setReply(key, { problem: messageOf(error) });
+      } finally {
+        written.setReply(key, { sending: false });
+      }
+    },
     onReplyField: (field: FieldHandle) => (reply = field),
     quote(text: string) {
-      const before = written.reply(key);
+      const before = written.reply(key).reply;
       const gap = before === "" || before.endsWith("\n\n") ? "" : before.endsWith("\n") ? "\n" : "\n\n";
       const quoted = text.trim().split(/\r?\n/).map((line) => (line === "" ? ">" : `> ${line}`));
-      written.setReply(key, `${before}${gap}${quoted.join("\n")}\n\n`);
+      written.setReply(key, { reply: `${before}${gap}${quoted.join("\n")}\n\n` });
       reply?.focus();
     },
 
     editing: (id: string) => written.edit(key, id),
     edits: () => written.edits(key),
+    /** Opens the editor of a text; one that is open already keeps what is typed in it. */
     beginEdit(id: string, was: string) {
+      if (written.edit(key, id) !== undefined) return fields.get(id)?.focus();
       begun = id;
       written.begin(key, id, was);
     },
-    /** Whether the editor was opened just now, rather than found open on coming back to the page. */
-    takesFocus: (id: string) => begun === id && ((begun = undefined), true),
+    /** An editor's field is there. It takes the focus unless it was found open on coming back to the page. */
+    onField(id: string, field: { focus(): void }) {
+      fields.set(id, field);
+      if (begun !== id) return;
+      begun = undefined;
+      field.focus();
+    },
+    /** Whether a save would change the text, which says `now` by now. */
+    isChanged(id: string, now: string) {
+      const edit = written.edit(key, id);
+      if (edit === undefined) return false;
+      return (id === TITLE ? edit.text.trim() : edit.text) !== (edit.overtaken ? now : edit.was);
+    },
     type: (id: string, text: string) => written.change(key, id, { text }),
     endEdit: (id: string) => written.end(key, id),
     /** `now` is what the text says by now, which a save after somebody else's change goes over. */

@@ -1,4 +1,4 @@
-import { createSignal, For, onMount, Show } from "solid-js";
+import { createSignal, For, onCleanup, onMount, Show } from "solid-js";
 import { base64Length, FILES_MB, IMAGE_TYPES, MAX_FILES, readFile } from "../chat/attachments";
 import { ClaudeMark } from "../chat/ClaudeMark";
 import type { DraftImage } from "../chat/draftImages";
@@ -23,6 +23,8 @@ type Page = {
   files: DraftImage[];
   /** The name of Claude's run while it writes. */
   writing?: string;
+  /** The issue is on its way to GitHub. */
+  creating?: boolean;
   /** What the form said before that run, for when it ends without an issue. */
   before?: Pick<Form, "title" | "body">;
   /** An answer of Claude's landed. */
@@ -134,10 +136,10 @@ function Picker(props: {
  * project, or Claude writes them from the owner's words.
  */
 export function NewIssue(props: { store: GithubStore; project: Project; onBack(): void; onCreated(link: GithubLink): void }) {
-  const [creating, setCreating] = createSignal(false);
   const page = () => pageOf(props.project.id);
   const form = () => page().form;
   const writing = () => page().writing !== undefined;
+  const creating = () => page().creating === true;
   const meta = () => props.store.meta(props.project.id)?.value;
   onMount(() => props.store.loadMeta(props.project.id));
 
@@ -221,25 +223,33 @@ export function NewIssue(props: { store: GithubStore; project: Project; onBack()
 
   function forget(projectId: string) {
     const run = pageOf(projectId).writing;
-    setPages(({ [projectId]: old, ...rest }) => (old?.loose === undefined ? rest : { ...rest, [projectId]: { ...EMPTY, loose: old.loose } }));
+    const { loose, creating } = pageOf(projectId);
+    setPages((all) => ({ ...all, [projectId]: { ...EMPTY, loose, creating } }));
     if (run !== undefined) stopRun(projectId, run);
+  }
+
+  let left = false;
+  onCleanup(() => (left = true));
+  /** Opens a new issue, unless the owner went on to something else while it was made. */
+  function open(projectId: string, issue: GithubLink) {
+    if (!left && props.project.id === projectId) props.onCreated(issue);
   }
 
   async function create() {
     const projectId = props.project.id;
-    setCreating(true);
-    keep(projectId, { problem: undefined });
+    keep(projectId, { creating: true, problem: undefined });
     try {
-      const { title, body, labels, assignees } = form();
+      const sent = form();
+      const { title, body, labels, assignees } = sent;
       const { parent } = page();
       const link = await props.store.createIssue({ project_id: projectId, title: title.trim(), body, labels, assignees });
-      forget(projectId);
-      if (parent === undefined) props.onCreated(link);
+      if (pageOf(projectId).form === sent) forget(projectId);
+      if (parent === undefined) open(projectId, link);
       else await putUnder(projectId, link, parent);
     } catch (error) {
       keep(projectId, { problem: messageOf(error) });
     } finally {
-      setCreating(false);
+      keep(projectId, { creating: false });
     }
   }
 
@@ -249,7 +259,7 @@ export function NewIssue(props: { store: GithubStore; project: Project; onBack()
     try {
       await props.store.change(projectId, "issue", parent.number, { type: "sub_issue", number: issue.number, on: true });
       keep(projectId, { loose: undefined });
-      props.onCreated(issue);
+      open(projectId, issue);
     } catch (error) {
       keep(projectId, { loose: { issue, parent, problem: messageOf(error) } });
     }

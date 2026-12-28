@@ -270,7 +270,7 @@ The owner asked for GitHub as "the part of Orca they miss and need now": issues 
 - **Changing an issue or a pull request** (#310), picked from samples; the owner said to build all of it.
   - **A side column** beside the texts holds labels, assignees, milestone, sub-issues, notifications, pin and lock, each changed in place. In a narrow window it goes above the texts.
   - **Reactions under the text** they are for, on the description, comments and reviews, with a button to add one.
-  - **A ⋯ menu on each text**: Quote reply, Copy link, Edit and Delete. Only the owner's own comments can be edited; deleting one asks first. A text somebody changed meanwhile is not overwritten: the core refuses, and the editor keeps what was typed, shows the newer text and offers Save over it.
+  - **A ⋯ menu on each text**: Quote reply, Copy link, Edit and Delete. Only the owner's own comments can be edited; deleting one asks first. A text or title somebody changed meanwhile is not overwritten: the core refuses, and the editor keeps what was typed, shows the newer text and offers Save over it.
   - **Closing** also offers "as not planned" and "as a duplicate" of another issue.
   - **The label rules hold here too**, in the core: one priority at a time, `rare` goes when the priority rises above low, and picking another category's label changes the word in the title with it, as a new title changes the label. A new title reaches the session that holds the issue.
   - **Pull requests** have all but close reasons, pin and sub-issues, and their titles say no category.

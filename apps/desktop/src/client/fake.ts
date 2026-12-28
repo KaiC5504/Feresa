@@ -1238,6 +1238,7 @@ export function createFakeConnection(seed: {
       };
       const item = github.issues?.[number] ?? github.pulls?.[number];
       item?.timeline.push({ type: "comment", ...comment });
+      if (item !== undefined) replaceSummary({ ...item.summary, comments: item.summary.comments + 1, updated_ms: Date.now() });
       return comment;
     },
     "github.set_state": ({ project_id, kind, number, open: reopen, closed_as = "completed", duplicate_of }) => {

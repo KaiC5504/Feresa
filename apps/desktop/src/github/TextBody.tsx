@@ -12,7 +12,7 @@ export function TextEditor(props: { id: string; now?: string; tools: ItemTools; 
   const text = () => edit()?.text ?? "";
   const ready = () =>
     props.now !== undefined &&
-    text() !== edit()?.was &&
+    props.tools.isChanged(props.id, props.now) &&
     (props.id === BODY || text().trim() !== "") &&
     edit()?.saving !== true &&
     !props.tools.frozen();
@@ -27,11 +27,9 @@ export function TextEditor(props: { id: string; now?: string; tools: ItemTools; 
       value={text()}
       readOnly={edit()?.saving}
       onInput={(value) => props.tools.type(props.id, value)}
-      onReady={(field) => {
-        if (props.tools.takesFocus(props.id)) field.focus();
-      }}
+      onReady={(field) => props.tools.onField(props.id, field)}
       onKeyDown={(event) => {
-        if (event.key === "Escape" && text() === edit()?.was) end();
+        if (event.key === "Escape" && !props.tools.isChanged(props.id, props.now ?? "")) end();
       }}
       bar={
         <>

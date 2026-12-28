@@ -12,7 +12,7 @@ use feresa_protocol::{
 };
 use serde_json::json;
 
-use super::changes::{close_as_duplicate, one_at_a_time, title_and_labels};
+use super::changes::{close_as_duplicate, one_at_a_time, retitled, title_and_labels};
 use super::{
     GH_LIMIT, GhError, NO_REMOTE, gql, item_vars, keeps_own, missing_item, parse, queries, repo_of,
     rest, unreadable,
@@ -120,6 +120,7 @@ pub(crate) async fn change_issue(
     }
     let change = json!({ "title": title, "labels": labels });
     rest(core, "PATCH", &path, Some(change)).await?;
+    retitled(core, &project.id, GithubKind::Issue, number, &title).await?;
     Ok(GithubChangedIssue { title, labels })
 }
 

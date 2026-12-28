@@ -1,5 +1,5 @@
 import { createMemo, createSignal, For, type JSX, onMount, Show } from "solid-js";
-import { Menu, type MenuEntry, type Point, pointAt } from "../flows/Menu";
+import { Menu, type MenuEntry, type MenuSearch, type Point, pointAt } from "../flows/Menu";
 import type { GithubChange } from "../protocol/GithubChange";
 import type { GithubLabel } from "../protocol/GithubLabel";
 import type { GithubLink } from "../protocol/GithubLink";
@@ -17,7 +17,7 @@ const capital = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
 /** More people than this get a search field. */
 const FEW = 8;
 
-type MenuParts = { entries: MenuEntry[]; search?: { label: string; onInput(words: string): void }; many?: boolean; note?: string; onOpen?(): void };
+type MenuParts = { entries: MenuEntry[]; search?: MenuSearch; many?: boolean; note?: string; onOpen?(): void };
 
 /** One detail: its name, what it is now, and the plus that opens what it can be. */
 function Detail(props: { title: string; change: string; canChange: boolean; menu(ask: (change: GithubChange) => void): MenuParts; tools: ItemTools; children: JSX.Element }) {

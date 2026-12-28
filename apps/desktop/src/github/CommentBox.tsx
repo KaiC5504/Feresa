@@ -2,12 +2,11 @@ import { createMemo, createSignal, Show } from "solid-js";
 import { Menu, type Point, pointAt } from "../flows/Menu";
 import type { GithubClosedAs } from "../protocol/GithubClosedAs";
 import type { GithubSummary } from "../protocol/GithubSummary";
-import { messageOf } from "../state/app";
 import { Avatar } from "./Avatar";
 import { kindWords } from "./format";
 import { GhIcon } from "./icons";
 import { IssuePicker } from "./IssuePicker";
-import type { ItemTools } from "./itemTools";
+import { createAsk, type ItemTools } from "./itemTools";
 import { MarkdownField } from "./MarkdownField";
 import type { GithubStore } from "./store";
 
@@ -79,26 +78,14 @@ export function CommentBox(props: {
   viewer: string;
   viewerAvatar?: string;
 }) {
-  const [busy, setBusy] = createSignal<"comment" | "state">();
-  const [problem, setProblem] = createSignal<string>();
-  const isEmpty = createMemo(() => props.tools.reply().trim() === "");
+  const state = createAsk();
+  const reply = () => props.tools.reply();
+  const problem = () => state.problem() ?? reply().problem;
+  const isEmpty = createMemo(() => reply().reply.trim() === "");
   const isOpen = () => props.summary.state === "open";
-  const blocked = () => busy() !== undefined || props.tools.frozen();
-
-  async function run(what: "comment" | "state", work: () => Promise<unknown>) {
-    setBusy(what);
-    setProblem();
-    try {
-      await work();
-      if (what === "comment") props.tools.setReply("");
-    } catch (error) {
-      setProblem(messageOf(error));
-    } finally {
-      setBusy();
-    }
-  }
+  const blocked = () => state.busy() || reply().sending === true || props.tools.frozen();
   const setOpen = (open: boolean, why?: Why) =>
-    void run("state", () => props.store.setOpen(props.projectId, props.summary.kind, props.summary.number, open, why));
+    void state.run(() => props.store.setOpen(props.projectId, props.summary.kind, props.summary.number, open, why));
 
   return (
     <div class="gh-reply">
@@ -106,7 +93,7 @@ export function CommentBox(props: {
       <MarkdownField
         label="Comment"
         placeholder="Add a comment. Markdown works."
-        value={props.tools.reply()}
+        value={reply().reply}
         readOnly={props.tools.frozen()}
         onInput={props.tools.setReply}
         onReady={props.tools.onReplyField}
@@ -124,7 +111,7 @@ export function CommentBox(props: {
                 when={isOpen() && props.summary.kind === "issue"}
                 fallback={
                   <button type="button" class="gh-pill gh-ghost" disabled={blocked()} onClick={() => setOpen(!isOpen())}>
-                    {busy() === "state" ? (isOpen() ? "Closing…" : "Reopening…") : `${isOpen() ? "Close" : "Reopen"} ${kindWords[props.summary.kind].one}`}
+                    {state.busy() ? (isOpen() ? "Closing…" : "Reopening…") : `${isOpen() ? "Close" : "Reopen"} ${kindWords[props.summary.kind].one}`}
                   </button>
                 }
               >
@@ -132,7 +119,7 @@ export function CommentBox(props: {
                   store={props.store}
                   projectId={props.projectId}
                   number={props.summary.number}
-                  busy={busy() === "state"}
+                  busy={state.busy()}
                   disabled={blocked()}
                   onClose={(why) => setOpen(false, why)}
                 />
@@ -142,11 +129,9 @@ export function CommentBox(props: {
               type="button"
               class="gh-pill"
               disabled={isEmpty() || blocked()}
-              onClick={() =>
-                void run("comment", () => props.store.comment(props.projectId, props.summary.kind, props.summary.number, props.tools.reply()))
-              }
+              onClick={() => void props.tools.sendReply()}
             >
-              {busy() === "comment" ? "Commenting…" : "Comment"}
+              {reply().sending ? "Commenting…" : "Comment"}
             </button>
           </>
         }

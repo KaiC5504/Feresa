@@ -16,6 +16,10 @@
 }
 
 /* A set to pick from can be a project's hundred labels. */
+.menu:focus-visible {
+  outline: none;
+}
+
 .menu-many {
   max-height: min(400px, calc(100vh - 16px));
 }

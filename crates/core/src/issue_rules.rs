@@ -186,6 +186,9 @@ pub(crate) fn ticked(
     } else if is_priority(name) {
         labels = with_rare(false, labels);
     }
+    if titled {
+        labels = matching(&title, labels);
+    }
     (title, labels)
 }
 
@@ -272,6 +275,10 @@ mod tests {
             is("[BUG] A", "bug, ui")
         );
         assert_eq!(tick("[BUG] A", &["bug"], "ui"), is("[BUG] A", "bug, ui"));
+        assert_eq!(
+            tick("[BUG] A", &["bug"], "enhancement"),
+            is("[BUG] A", "bug")
+        );
         assert_eq!(
             untick("[BUG] A", &["bug", "UI"], "ui"),
             is("[BUG] A", "bug")

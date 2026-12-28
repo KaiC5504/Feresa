@@ -530,7 +530,7 @@ export function createGithubStore(conn: Connection) {
     preview: (sessionId: string) => previews.get(sessionId),
     loadPreview: (sessionId: string) => void previews.load(sessionId, () => conn.request("github.pr_preview", { session_id: sessionId })),
 
-    async comment(projectId: string, kind: GithubKind, number: number, body: string): Promise<GithubComment> {
+    comment: (projectId: string, kind: GithubKind, number: number, body: string): Promise<GithubComment> => inTurn(kind, projectId, number, async () => {
       const posted = await conn.request("github.comment", { project_id: projectId, number, body });
       // REST names a full-size picture; the timeline's 64 px one is already loaded.
       const viewerAvatar = meta.get(projectId)?.value?.viewer_avatar_url;
@@ -545,7 +545,7 @@ export function createGithubStore(conn: Connection) {
       changeItem(kind, projectId, number, add);
       if (summary !== undefined) replaceSummary(projectId, summary);
       return comment;
-    },
+    }),
 
     async setOpen(projectId: string, kind: GithubKind, number: number, open: boolean, why: { closed_as?: GithubClosedAs; duplicate_of?: number } = {}) {
       const summary = await inTurn(kind, projectId, number, async () => {

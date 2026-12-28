@@ -41,6 +41,7 @@ describe("labels on an issue", () => {
     expect(after(feature, tick("documentation"))).toBe("[DOCS] A | documentation, ui");
     expect(after(feature, tick("feature", false))).toBe("[FEATURE] A | feature, ui");
     expect(after(issue("[docs] A", "documentation"), tick("bug"))).toBe("[BUG] A | bug");
+    expect(after(issue("[BUG] A", "bug"), tick("enhancement"))).toBe("[BUG] A | bug");
   });
 
   it("is_an_ordinary_label_without_a_category_in_the_title_and_on_a_pull_request", () => {
@@ -54,8 +55,8 @@ describe("labels on an issue", () => {
 
   it("a_new_title_brings_its_category_and_one_without_leaves_the_labels", () => {
     const bug = issue("[BUG] A", "bug", "enhancement", "ui");
-    expect(after(bug, { type: "title", title: " [DOCS] B " })).toBe("[DOCS] B | documentation, ui");
-    expect(after(bug, { type: "title", title: "B" })).toBe("B | bug, enhancement, ui");
+    expect(after(bug, { type: "title", was: "[BUG] A", title: " [DOCS] B " })).toBe("[DOCS] B | documentation, ui");
+    expect(after(bug, { type: "title", was: "[BUG] A", title: "B" })).toBe("B | bug, enhancement, ui");
   });
 });
 

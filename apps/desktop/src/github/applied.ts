@@ -57,6 +57,7 @@ function ticked(title: string, labels: GithubLabel[], name: string, on: boolean,
     const next = on ? titled(name.toLowerCase(), title) : title;
     return { title: next, labels: matching(next, labels, made) };
   }
+  if (isIssue && categoryOf(title) !== undefined && SAYS_CATEGORY.some((category) => same(category, name))) return { title, labels: matching(title, labels, made) };
   const isPriority = PRIORITIES.some((priority) => same(priority, name));
   const put = (names: string[], ...drop: string[]) => ({ title, labels: [...without(labels, [...names, ...drop]), ...names.map(made)] });
   if (on && isPriority) return same(name, LOW) && has(labels, RARE) ? put([name, RARE], ...PRIORITIES) : put([name], ...PRIORITIES, RARE);

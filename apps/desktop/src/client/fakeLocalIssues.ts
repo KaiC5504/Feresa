@@ -30,8 +30,9 @@ export function refuseChange(item: GithubItem, change: GithubChange) {
   const id = change.type === "edit_comment" || change.type === "delete_comment" || change.type === "reaction" ? change.id : undefined;
   const text: { markdown?: string } | undefined = id === undefined ? item : textsOf(item).find((one) => one.id === id);
   if (text === undefined) throw new RpcFailure("not_found", "This comment is gone.");
-  if ((change.type === "body" || change.type === "edit_comment") && (text.markdown ?? "") !== change.was)
-    throw new RpcFailure("conflict", "The text was changed meanwhile, so yours is not saved.");
+  const now = change.type === "title" ? item.summary.title : (text.markdown ?? "");
+  if ((change.type === "title" || change.type === "body" || change.type === "edit_comment") && now !== change.was)
+    throw new RpcFailure("conflict", "The text was changed meanwhile, so yours was not saved.");
 }
 const LABELS = [
   { name: "bug", color: "d73a4a" },
