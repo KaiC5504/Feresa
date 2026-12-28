@@ -60,6 +60,8 @@ export class Updates {
   onTookOver: (() => void) | undefined;
   /** An update started this program, and may have swapped the core as well. */
   readonly isAfterUpdate: boolean;
+  /** The interface that loads from here on is one that an update brought. Once another update has begun, it is the one from before. */
+  private bringsInterface: boolean;
   private withCore = false;
   /** Until the interface has said how the update inside this window ended. */
   private takingIn: Promise<void> | undefined;
@@ -78,6 +80,7 @@ export class Updates {
     this.interfaces = kept?.interfaces ?? [join(shell.starter.folder, "page")];
     this.wentBack = isBack || (kept?.wentBack ?? false);
     this.isAfterUpdate = kept?.withCore ?? (started.takesOver !== null || started.after !== null);
+    this.bringsInterface = !isBack && (kept !== undefined || started.takesOver !== null || started.after !== null);
     if (isBack) this.interfaces.shift();
     else this.stayed = kept?.stayed;
     shell.on("update-offered", (ready: UpdateReady | null) => this.offered(ready));
@@ -193,6 +196,7 @@ export class Updates {
     this.wentBack = false;
     this.isBack = false;
     this.withCore = withCore;
+    this.bringsInterface = true;
     this.interfaces.unshift(join(app, "page"));
     if (withCore) native.coreUpdated();
     await this.shell.starter.swap(join(app, "code"));
@@ -202,6 +206,7 @@ export class Updates {
     const { starter } = this.shell;
     const { stayed } = this;
     this.takingIn = undefined;
+    if (!shows) this.bringsInterface = false;
     if (stayed === undefined) {
       if (shows && this.isBack) throw new Error("The new Feresa did not stay up.");
       if (!shows && !this.isBack) {
@@ -243,8 +248,11 @@ export class Updates {
 
   readonly commands: Commands = {
     update_status: () => native.updatesOffered(),
-    update_swap: ({ withCore, seamless, inPlace }: { withCore: boolean; seamless: boolean; inPlace: boolean }) =>
-      native.updatesSwap(withCore, seamless, inPlace),
+    update_swap: ({ withCore, seamless, inPlace }: { withCore: boolean; seamless: boolean; inPlace: boolean }) => {
+      this.bringsInterface = false;
+      return native.updatesSwap(withCore, seamless, inPlace);
+    },
+    update_brought: () => this.bringsInterface,
     interface_picture: () => this.picture(),
     interface_hold: () => this.shell.hold(),
     interface_listens: () => this.shell.release(),
