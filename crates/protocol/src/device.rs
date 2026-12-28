@@ -54,7 +54,8 @@ pub struct FilesSent {
     /// The name of the project or folder they go into.
     pub to: String,
     /// They are a project of its own, which was not there.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "crate::rpc::is_false")]
+    #[ts(as = "Option<bool>", optional)]
     pub whole_project: bool,
     pub state: FilesSentState,
 }

@@ -12,4 +12,4 @@ to: string,
 /**
  * They are a project of its own, which was not there.
  */
-whole_project: boolean, state: FilesSentState, };
+whole_project?: boolean, state: FilesSentState, };

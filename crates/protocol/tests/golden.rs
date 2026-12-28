@@ -354,7 +354,7 @@ fn a_device_with_files_on_their_way() {
     ] {
         let device: Device = round_trip(&json!({
             "id": "5f0c", "name": "Laptop", "kind": "laptop", "online": true,
-            "files": { "count": 2, "to": "feresa", "whole_project": false, "state": state },
+            "files": { "count": 2, "to": "feresa", "whole_project": true, "state": state },
         }));
         assert_eq!(device.files.unwrap().state, wanted);
     }
