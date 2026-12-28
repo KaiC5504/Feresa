@@ -22,6 +22,7 @@ const template = process.env.FERESA_GODOT_TEMPLATE ?? inTemplates;
 const PROJECT = `config_version=5
 [application]
 config/name="Kites"
+config/version="${process.pid}"
 run/main_scene="res://main.tscn"
 [audio]
 driver/driver="Dummy"
@@ -148,6 +149,16 @@ public static class Seen {
 /** Every window of Godot's class from a program under `root`, with its place, its owner, and whether it is in view. */
 const windows = (root) => JSON.parse(ps(`${SEEN}[Seen]::Look('${root}\\')`));
 
+/** The buttons on the taskbar of this part's own games, which Godot names after the project and its version. */
+const buttons = () =>
+  JSON.parse(
+    ps(`Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+$element = [Windows.Automation.AutomationElement]; $scope = [Windows.Automation.TreeScope]
+$of = { param($name) [Windows.Automation.PropertyCondition]::new($element::ClassNameProperty, $name) }
+$all = foreach ($bar in 'Shell_TrayWnd', 'Shell_SecondaryTrayWnd') { foreach ($one in $element::RootElement.FindAll($scope::Children, (& $of $bar))) { $one.FindAll($scope::Descendants, (& $of 'Taskbar.TaskListButtonAutomationPeer')) | ForEach-Object { $_.Current.AutomationId } } }
+ConvertTo-Json -Compress @($all)`),
+  ).filter((id) => id.includes(`Godot.Kites.${process.pid}`));
+
 /** Whether Windows counts each window as hanging, and where the picture stands that it may show in its place. */
 export const ghosts = (root) => JSON.parse(ps(`${SEEN}[Seen]::Ghosts('${root}\\')`));
 
@@ -260,13 +271,19 @@ async function scripts(app, { program, mine, tab }, says) {
     if (front > GIVEN_BACK) fail(`${what} had the front for ${front} ms`);
     says(`${what} that a script starts goes into a tab behind the chat, on the screen for ${shown} ms and in front for ${front} in ${looks} looks`);
 
+    const inBar = buttons();
+    if (inBar.length > 0) fail(`${what} has a button on the taskbar while nothing of it is seen: ${inBar}`);
+
     if (at === 0) {
       const sees = await watch(app.root);
       await tab.click();
       await until("it to be in the tab", 10_000, () => mine().some(({ at }) => at[0] !== PARKED));
       if ((await sees()).shown === 0) fail("the watch does not see a window that is in its tab");
       says("the same watch sees it once it is in front in its tab");
+      await until("its button on the taskbar", 5_000, () => buttons().length > 0);
       await app.page.getByRole("tab").first().click();
+      await until("its button to go with its tab", 5_000, () => buttons().length === 0);
+      says("it has a button on the taskbar only while its tab is in front");
     }
     spawnSync("taskkill", ["/PID", String(taken.pid), "/F"]);
     // One the owner looked at stays, and is closed by hand.
