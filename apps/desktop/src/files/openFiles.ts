@@ -39,8 +39,8 @@ export interface OpenFile {
   /** Whether it shows as it reads, not as text to edit; undefined until its tab first shows. */
   preview: Accessor<boolean | undefined>;
   showPreview(on: boolean): void;
-  /** What was on top of the preview when it went away: which block, and how far above it the view began. */
-  readTo?: { block: number; above: number };
+  /** What was on top of the preview when it went away: which block of which piece, and how far above it the view began. */
+  readTo?: { piece: number; block: number; above: number };
   /** From the editor, at each change; `text` is only read when it is needed. */
   edited(text: () => string, dirty: boolean): void;
   /** The editor in view, which outside changes go through; answers how to let go of it. */

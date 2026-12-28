@@ -16,7 +16,13 @@
 .file-preview-text {
   max-width: var(--column-w);
   margin: 0 auto;
-  padding: 10px 28px 48px;
+  padding: 10px 0 48px;
+}
+
+/* Only the pieces on screen are laid out, so a long file costs no more than a short one. */
+.file-preview-piece {
+  padding: 0 28px;
+  content-visibility: auto;
 }
 
 .file-preview-text:empty {
@@ -28,8 +34,21 @@
   scroll-margin-top: 10px;
 }
 
-.file-preview-text > :first-child {
+/* The margins of two pieces do not collapse: 12px of the 24px stand under the block before. */
+.file-preview-piece > :is(h1, h2, h3, h4, h5, h6):first-child {
+  margin-top: 12px;
+}
+
+.file-preview-piece:first-child > :first-child {
   margin-top: 0;
+}
+
+.file-preview-piece:last-child > :last-child {
+  margin-bottom: 0;
+}
+
+.file-preview-goes-on > :last-child {
+  margin-bottom: 4px;
 }
 
 .file-preview-text img {
