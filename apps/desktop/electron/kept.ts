@@ -1,6 +1,7 @@
 import type { ChildProcessByStdio } from "node:child_process";
 import type { Duplex, Readable, Writable } from "node:stream";
 import type { BrowserWindow, DownloadItem, Rectangle, Referrer, Tray, View, WebContents, WebContentsView } from "electron";
+import type { Stopped } from "./pages/media";
 import type { Watched } from "./pages/watch";
 
 // What the window's program hands to the one an update puts in its place, and how the starter, which stays, deals with
@@ -140,6 +141,9 @@ export interface PagePlain {
   hung: boolean;
   inFront: boolean;
   asleep: boolean;
+  frozenAt: number;
+  pausedPlayers: Stopped[];
+  lostSound: boolean;
   silent: boolean;
   hiddenSince: number;
   leaves: boolean;

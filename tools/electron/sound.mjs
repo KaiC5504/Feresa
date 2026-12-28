@@ -29,7 +29,52 @@ export function loudness(app) {
   return Number(told);
 }
 
-/** The first page plays a file and the others Web Audio, each in a frame of another site, which no volume of the page itself would reach. */
+/** So many seeks leave no room in Chromium's log for what the player did at first. */
+const near = `<!doctype html><title>Near</title><div></div><script>
+  const one = globalThis.one = new Audio("/file.wav");
+  one.loop = true;
+  let seeks = 0;
+  one.onseeked = () => ++seeks < 300 && (one.currentTime = seeks % 5);
+  if (window === top) document.querySelector("div").attachShadow({ mode: "open" }).append(one);
+  one.play().then(() => one.onseeked());
+  globalThis.isReady = () => seeks >= 300;
+</script>`;
+/** Players that their document knows nothing of, each beside a paused one, and with `more` one of its own and Web Audio too. */
+const players = (more) => `<!doctype html><title>Loose</title><div></div><div></div><iframe allow=autoplay src="/near"></iframe><script>
+  const all = {};
+  const player = (name) => {
+    const one = all[name] = new Audio("/file.wav");
+    one.loop = true;
+    one.play();
+    return one;
+  };
+  const [open, closed] = document.querySelectorAll("div");
+  player("loose"), player("looseIdle");
+  open.attachShadow({ mode: "open" }).append(player("open"), player("openIdle"));
+  closed.attachShadow({ mode: "closed" }).append(player("closed"), player("closedIdle"));
+  if (${more}) {
+    document.body.append(player("own"), player("ownIdle"));
+    for (const name of ["web", "webIdle"]) {
+      const c = all[name] = new AudioContext(), o = c.createOscillator();
+      c.volume = c.createGain();
+      o.connect(c.volume).connect(c.destination);
+      o.start();
+    }
+  }
+  const pause = (one) => (one.pause ? one.pause() : one.suspend());
+  const isPaused = (one) => one.paused ?? one.state === "suspended";
+  // What Chromium is to stop has to play first.
+  setTimeout(() => { all.near = document.querySelector("iframe").contentWindow.one; for (const name in all) if (name.endsWith("Idle")) pause(all[name]); solo("loose"); globalThis.isReady = true; }, 1_000);
+  globalThis.all = all;
+  globalThis.playing = () => Object.keys(all).filter((name) => !isPaused(all[name])).join();
+  globalThis.solo = (only) => { for (const name in all) all[name].volume.gain ? (all[name].volume.gain.value = name === only ? ${LOUD} : 0) : (all[name].muted = name !== only); };
+  solo("loose");
+  setInterval(() => fetch("/tick"), 200);
+</script>`;
+
+/** What the page of that title plays, in a frame of another site, which no volume of the page itself would reach. Any other plays Web Audio. */
+const FRAMES = { First: "file", Asleep: "asleep" };
+
 export async function site() {
   const port = await freePort();
   const tone = `<!doctype html><script>const c = globalThis.c = new AudioContext(), o = c.createOscillator(), g = c.createGain(); g.gain.value = ${LOUD}; o.connect(g).connect(c.destination); o.start()</script>`;
@@ -49,7 +94,9 @@ export async function site() {
     }
     if (name === "tick") return ticks++, answer.end();
     if (name === "file") return answer.writeHead(200, { "content-type": "text/html" }).end(`<!doctype html><audio autoplay loop src="/file.wav"></audio><script>setInterval(() => fetch("/tick"), 200)</script>`);
-    answer.writeHead(200, { "content-type": "text/html" }).end(name === "tone" ? tone : `<!doctype html><title>${name}</title><iframe allow=autoplay src="http://localhost:${port}/${name === "First" ? "file" : "tone"}"></iframe>`);
+    if (name === "near") return answer.writeHead(200, { "content-type": "text/html" }).end(near);
+    if (name === "loose" || name === "asleep") return answer.writeHead(200, { "content-type": "text/html" }).end(players(name === "asleep"));
+    answer.writeHead(200, { "content-type": "text/html" }).end(name === "tone" ? tone : `<!doctype html><title>${name}</title><iframe allow=autoplay src="http://localhost:${port}/${FRAMES[name] ?? "tone"}"></iframe>`);
   });
   await new Promise((done) => server.listen(port, "127.0.0.1", done));
   return { port, ticks: () => ticks, close: () => (server.closeAllConnections(), server.close()) };
