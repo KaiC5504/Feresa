@@ -11,6 +11,7 @@ import type { PageAnswer } from "../protocol/PageAnswer";
 import type { SimulatorAsked } from "../protocol/SimulatorAsked";
 import type { SimulatorTask } from "../protocol/SimulatorTask";
 import { carry } from "../shell/carry";
+import { codeOf } from "../screen/keys";
 import type { AppState } from "../state/app";
 import { createButtons, later } from "./buttons";
 import { keyOf, usageOf } from "./keys";
@@ -43,9 +44,7 @@ const SWIPE_STEPS = 15;
 const KEY_MS = 15;
 const COMMAND = usageOf("ControlLeft")!;
 const SHIFT = usageOf("ShiftLeft")!;
-const KEYS: Record<string, string> = {
-  enter: "Enter", backspace: "Backspace", tab: "Tab", escape: "Escape", up: "ArrowUp", down: "ArrowDown", left: "ArrowLeft", right: "ArrowRight",
-};
+const KEYS = ["enter", "backspace", "tab", "escape", "up", "down", "left", "right"];
 
 /** What a command opened on the Mac is seen at most this long after its connection has ended. */
 const MAY_HAVE_OPENED_MS = 30_000;
@@ -228,8 +227,8 @@ export function createClaudeSimulators(conn: Connection, state: AppState, simula
         const name = (task.text ?? "").trim().toLowerCase();
         const buttons = createButtons(send);
         if (name === "home" || name === "lock" || name === "switcher") await buttons[name]();
-        else if (Object.hasOwn(KEYS, name)) await key(usageOf(KEYS[name]!)!);
-        else throw new Error(`There is no button ${task.text ?? ""}. There are home, lock, switcher, ${Object.keys(KEYS).join(", ")}.`);
+        else if (KEYS.includes(name)) await key(usageOf(codeOf(name)!)!);
+        else throw new Error(`There is no button ${task.text ?? ""}. There are home, lock, switcher, ${KEYS.join(", ")}.`);
         return `Pressed ${name}.`;
       }
       case "turn":
