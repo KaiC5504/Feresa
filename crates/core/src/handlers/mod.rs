@@ -37,11 +37,11 @@ use feresa_protocol::{
     GithubCreatePr, GithubImage, GithubIssueGet, GithubList, GithubMetaGet, GithubPrPreview,
     GithubPullChecksGet, GithubPullFiles, GithubPullGet, GithubSetState, GithubStatusGet,
     GithubSummaryGet, GithubWriteIssue, GithubWriteIssueStop, Hello, ImageGet, LoadWatch,
-    LocalIssueComment, LocalIssueGet, LocalIssuePost, LocalIssueSetState, LocalIssueSummary,
-    LocalIssueUpdate, LocalIssuesCounts, LocalIssuesList, LocalIssuesMeta, LocalIssuesRead,
-    MacClosedTell, MoveList, PhoneLogRead, PhonePairStart, PhonePairStop, PhoneRemove,
-    PhoneSendFiles, PhoneSetPushKey, PhoneStatusGet, PhoneStopFiles, PhoneTestPush, PlanAnswer,
-    ProgramStop, ProgramsList, ProgramsWatch, ProjectAdd, ProjectCommands, ProjectList,
+    LocalIssueComment, LocalIssueFollow, LocalIssueGet, LocalIssuePost, LocalIssueSetState,
+    LocalIssueSummary, LocalIssueUpdate, LocalIssuesCounts, LocalIssuesList, LocalIssuesMeta,
+    LocalIssuesRead, MacClosedTell, MoveList, PhoneLogRead, PhonePairStart, PhonePairStop,
+    PhoneRemove, PhoneSendFiles, PhoneSetPushKey, PhoneStatusGet, PhoneStopFiles, PhoneTestPush,
+    PlanAnswer, ProgramStop, ProgramsList, ProgramsWatch, ProjectAdd, ProjectCommands, ProjectList,
     ProjectOwnWork, ProjectRemove, ProjectRemoveCheck, ProjectReorder, ProjectSetStartSettings,
     ProjectStartSettings, ProjectUntracked, ProjectUpdate, QuestionAnswer, QueueEdit, QueueHold,
     QueueMove, QueueRemove, RewindCheckGet, RpcError, ScreenUse, SessionCreate, SessionDelete,
@@ -178,6 +178,7 @@ pub(crate) fn register(router: &mut Router) {
     router.on::<LocalIssuesList, _, _>(local_issues::list);
     router.on::<LocalIssueGet, _, _>(local_issues::issue);
     router.on::<LocalIssueSummary, _, _>(local_issues::summary);
+    router.on::<LocalIssueFollow, _, _>(local_issues::follow);
     router.on::<LocalIssueComment, _, _>(local_issues::comment);
     router.on::<LocalIssueSetState, _, _>(local_issues::set_state);
     router.on::<LocalIssuePost, _, _>(local_issues::post);

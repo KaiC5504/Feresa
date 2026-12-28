@@ -188,18 +188,28 @@ fn pc_card(body: &ItemBody, place: &Place) -> Option<PcCard> {
                 note,
             )
         }
-        ItemBody::IssueBatch { issues, reason, .. } => {
+        ItemBody::IssueBatch {
+            issues,
+            kept,
+            reason,
+            ..
+        } => {
             let numbers: Vec<String> = issues.iter().map(|n| format!("#{n}")).collect();
             let note = format!("Start it on {pc}");
             let title = numbers.join(", ");
-            let called = |n: &u64| {
-                place
+            let called = |n: &u64| match kept {
+                Some(kept) => kept
+                    .iter()
+                    .find(|issue| u64::from(issue.number) == *n)
+                    .map(|issue| &issue.title),
+                None => place
                     .issue_titles
                     .iter()
                     .find(|(known, _)| u64::from(*known) == *n)
+                    .map(|(_, title)| title),
             };
             let lines = issues.iter().map(|n| match called(n) {
-                Some((_, title)) => format!("#{n} {title}"),
+                Some(title) => format!("#{n} {title}"),
                 None => format!("#{n}"),
             });
             let kind = PcCardKind::IssueBatch;

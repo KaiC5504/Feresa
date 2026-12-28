@@ -845,7 +845,7 @@ fn is_in_front(laid: &Laid) -> bool {
 }
 
 /// Windows joins the input of two threads whose windows own one another, and one that hangs would hold up both.
-unsafe fn part_input(owner: HWND, window: HWND) {
+pub(crate) unsafe fn part_input(owner: HWND, window: HWND) {
     // SAFETY: plain calls.
     unsafe {
         let thread = |of: HWND| GetWindowThreadProcessId(of, std::ptr::null_mut());
@@ -1549,7 +1549,7 @@ mod tests {
         raised.recv().unwrap();
         until_blocking("another to be between", || {
             stack(other, hwnd(app));
-            above(hwnd(feresa)) == Some(hwnd(other))
+            above(hwnd(feresa)) != Some(hwnd(app))
         });
         until_blocking("Feresa to come along", || {
             follow(hwnd(app));

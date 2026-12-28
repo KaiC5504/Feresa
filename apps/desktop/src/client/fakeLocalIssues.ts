@@ -25,6 +25,7 @@ export function createFakeLocalIssues(
   const kept = structuredClone(seed);
   // A number is not given twice, though its issue was posted to GitHub since.
   const last = new Map<string, number>();
+  const posted: { projectId: string; number: number; title: string; there: number }[] = [];
   const of = (projectId: string) => (kept[projectId] ??= []);
   const issue = (projectId: string, number: number): GithubIssue => {
     const found = of(projectId).find((it) => it.summary.number === number);
@@ -82,7 +83,11 @@ export function createFakeLocalIssues(
       change(projectId, number, { timeline: [...timeline, event] }, { state: open ? "open" : "completed" });
       return issue(projectId, number).summary;
     },
-    remove(projectId: string, number: number) {
+    /** The number on GitHub of an issue posted there. */
+    postedAs: (projectId: string, number: number, title: string) =>
+      posted.find((it) => it.projectId === projectId && it.number === number && it.title === title)?.there,
+    remove(projectId: string, number: number, there: number) {
+      posted.push({ projectId, number, title: issue(projectId, number).summary.title, there });
       last.set(projectId, Math.max(last.get(projectId) ?? 0, ...of(projectId).map((it) => it.summary.number)));
       kept[projectId] = of(projectId).filter((it) => it.summary.number !== number);
       changed(projectId, number);

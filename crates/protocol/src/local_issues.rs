@@ -16,6 +16,19 @@ pub struct LocalIssueChanged {
     pub number: u32,
 }
 
+/// One issue Feresa keeps. Every device counts its own, so the title tells two of a number apart.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct KeptIssue {
+    pub number: u32,
+    pub title: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct LocalIssueFollowParams {
+    pub project_id: ProjectId,
+    pub issue: KeptIssue,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 pub struct LocalIssuePostParams {
     pub project_id: ProjectId,

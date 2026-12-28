@@ -9,9 +9,10 @@ use feresa_protocol::{
     DraftState, GithubComment, GithubCommentParams, GithubCounts, GithubEvent, GithubEventKind,
     GithubIssue, GithubItemParams, GithubKind, GithubLabel, GithubLink, GithubListParams,
     GithubMeta, GithubPage, GithubSetStateParams, GithubState, GithubSummary, GithubSummaryParams,
-    LocalIssueChanged, LocalIssuePostParams, LocalIssueText, LocalIssueUpdateParams,
-    LocalIssuesReadParams, OnDraftChanged, OnLocalIssueChanged, OnProjectChanged, OnSessionChanged,
-    Project, ProjectId, RpcError, Session, ThreadId, TimelineEntry,
+    KeptIssue, LocalIssueChanged, LocalIssueFollowParams, LocalIssuePostParams, LocalIssueText,
+    LocalIssueUpdateParams, LocalIssuesReadParams, OnDraftChanged, OnLocalIssueChanged,
+    OnProjectChanged, OnSessionChanged, Project, ProjectId, RpcError, Session, ThreadId,
+    TimelineEntry,
 };
 use rusqlite::Connection;
 
@@ -284,6 +285,51 @@ pub(crate) async fn summary(
     let only = std::slice::from_mut(&mut summary);
     github::mark_sessions(core, &params.project_id, only).await?;
     Ok(summary)
+}
+
+/// The issue as it is now, also after it was posted to GitHub, where its number is another one.
+pub(crate) async fn follow(
+    core: &Core,
+    params: LocalIssueFollowParams,
+) -> Result<GithubSummary, RpcError> {
+    let LocalIssueFollowParams { project_id, issue } = params;
+    let KeptIssue { number, title } = issue;
+    let id = project_id.clone();
+    let found = core.store.call(move |db| store::get(db, &id, number)).await;
+    let found = found.map_err(internal)?.filter(|it| it.title == title);
+    if let Some(there) = found.ok_or_else(|| missing(number))?.posted {
+        return github::summary(core, &project_id, there.kind, there.number).await;
+    }
+    let params = GithubSummaryParams {
+        project_id,
+        kind: GithubKind::Issue,
+        number,
+    };
+    summary(core, &params).await
+}
+
+/// Which issues the numbers stand for while the project has no GitHub remote. `None` when it has
+/// one, as they are GitHub's then.
+pub(crate) async fn named(
+    core: &Core,
+    id: &ProjectId,
+    numbers: &[u64],
+) -> Result<Option<Vec<KeptIssue>>, RpcError> {
+    look_for_remote(core, id).await?;
+    let (id, numbers) = (id.clone(), numbers.to_vec());
+    let named = core.store.call(move |db| {
+        if projects::get(db, &id)?.is_none_or(|project| project.github.is_some()) {
+            return Ok(None);
+        }
+        let mut kept = Vec::new();
+        for number in numbers.into_iter().filter_map(|n| u32::try_from(n).ok()) {
+            if let Some(LocalIssue { number, title, .. }) = store::get(db, &id, number)? {
+                kept.push(KeptIssue { number, title });
+            }
+        }
+        Ok(Some(kept))
+    });
+    named.await.map_err(internal)
 }
 
 pub(crate) struct NewIssue {

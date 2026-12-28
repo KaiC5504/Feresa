@@ -1,8 +1,8 @@
 use feresa_protocol::{
     GithubComment, GithubCommentParams, GithubCounts, GithubIssue, GithubItemParams, GithubLink,
     GithubListParams, GithubMeta, GithubPage, GithubProjectParams, GithubSetStateParams,
-    GithubSummary, GithubSummaryParams, LocalIssuePostParams, LocalIssueText,
-    LocalIssueUpdateParams, LocalIssuesReadParams, RpcError,
+    GithubSummary, GithubSummaryParams, LocalIssueFollowParams, LocalIssuePostParams,
+    LocalIssueText, LocalIssueUpdateParams, LocalIssuesReadParams, RpcError,
 };
 
 use crate::local_issues;
@@ -33,6 +33,13 @@ pub(super) async fn summary(
     params: GithubSummaryParams,
 ) -> Result<GithubSummary, RpcError> {
     local_issues::summary(&ctx.core, &params).await
+}
+
+pub(super) async fn follow(
+    ctx: Ctx,
+    params: LocalIssueFollowParams,
+) -> Result<GithubSummary, RpcError> {
+    local_issues::follow(&ctx.core, params).await
 }
 
 pub(super) async fn comment(

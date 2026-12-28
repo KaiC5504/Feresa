@@ -5,8 +5,10 @@ import { ConnectionContext, RpcFailure } from "../client/connection";
 import { createFakeConnection } from "../client/fake";
 import { makeItem, renderChat, settle, stubLayout } from "../chat/testing";
 import { CHAT_SESSION_ID } from "../dev/chatFixtures";
+import type { GithubIssue } from "../protocol/GithubIssue";
 import type { GithubLink } from "../protocol/GithubLink";
 import type { GithubSummary } from "../protocol/GithubSummary";
+import type { KeptIssue } from "../protocol/KeptIssue";
 import type { Project } from "../protocol/Project";
 import type { Session } from "../protocol/Session";
 import type { StepStatus } from "../protocol/StepStatus";
@@ -59,6 +61,8 @@ const session = (id: string, issues: number[]): Session =>
 
 function show(options: {
   issues?: number[];
+  kept?: KeptIssue[];
+  localIssues?: Record<string, GithubIssue[]>;
   status?: StepStatus;
   sessions?: Session[];
   leftover?: string[];
@@ -70,6 +74,7 @@ function show(options: {
     sessions: [],
     threads: [],
     snapshots: {},
+    localIssues: options.localIssues,
     github: {
       pages: { issue: [issue(14, "Idle chat starts late"), issue(15, "Core not answering"), issue(16, "Retry does not send"), issue(9, "Old", "completed")] },
     },
@@ -79,12 +84,13 @@ function show(options: {
   const [busy, setBusy] = createSignal(false);
   const started: { issues: GithubLink[]; together: boolean }[] = [];
   const shown: string[] = [];
+  const opened: GithubLink[] = [];
   const view = render(() => (
     <ConnectionContext.Provider value={conn}>
       <DraftsContext.Provider
         value={{
           repoOf: () => "KaiC5504/Feresa",
-          openIssue: () => {},
+          openIssue: (link) => opened.push(link),
           sessions,
           leftover: (id) => options.leftover?.includes(id) === true,
           startingIn: busy,
@@ -97,6 +103,7 @@ function show(options: {
       >
         <BatchCard
           issues={options.issues ?? [14, 15, 16]}
+          kept={options.kept}
           reason="All in how a chat starts its agent."
           status={options.status ?? "done"}
           projectId="feresa"
@@ -106,7 +113,7 @@ function show(options: {
       </DraftsContext.Provider>
     </ConnectionContext.Provider>
   ));
-  return { view, started, shown, setSessions, setBusy, card: within(view.container) };
+  return { view, conn, started, shown, opened, setSessions, setBusy, card: within(view.container) };
 }
 
 const ticks = (card: ReturnType<typeof show>["card"]) =>
@@ -292,6 +299,95 @@ describe("BatchCard", () => {
     fireEvent.click(card.getByRole("button", { name: "One session" }));
     await settle();
     card.getByText("#14, #15, #16 did not start: git said no.");
+  });
+});
+
+describe("a card of issues Feresa kept itself", () => {
+  const own = (number: number, title: string): GithubIssue => ({
+    summary: { ...issue(number, title), url: "" },
+    body_html: "",
+    markdown: "",
+    assignees: [],
+    timeline: [],
+    more_on_github: false,
+    linked: [],
+  });
+  const kept = [
+    { number: 14, title: "Crash on save" },
+    { number: 15, title: "Dark theme" },
+  ];
+  const localIssues = { feresa: [own(14, "Crash on save"), own(15, "Dark theme")] };
+
+  it("keeps meaning them once the project is on GitHub, and never GitHub's of those numbers", async () => {
+    // A session of GitHub's own #14 has nothing to do with the card.
+    const { card, conn, started, opened } = show({ issues: [14, 15, 16], kept, localIssues, sessions: [session("s1", [14, 16])] });
+    await settle();
+    card.getByText("Crash on save");
+    card.getByText("Dark theme");
+    expect(card.queryByText("Idle chat starts late")).toBeNull();
+    // #16 was no issue when it was proposed, so GitHub's one is not it either.
+    card.getByText("Not found");
+    expect(ticks(card)).toEqual(["true", "true", "false"]);
+    expect(conn.calls.filter((c) => c.method === "github.summary")).toEqual([]);
+    fireEvent.click(card.getByText("Dark theme"));
+    expect(opened).toEqual([{ kind: "issue", number: 15, title: "Dark theme", url: "" }]);
+    fireEvent.click(card.getByRole("button", { name: "One session" }));
+    await settle();
+    expect(started[0]!.issues).toEqual(kept.map((it) => ({ kind: "issue", ...it, url: "" })));
+  });
+
+  it("follows one posted to GitHub to its number there, also while it shows", async () => {
+    const { card, conn, started } = show({ issues: [14, 15], kept, localIssues });
+    await settle();
+    const there = await conn.request("local_issues.post", { project_id: "feresa", number: 14 });
+    await settle();
+    expect(there.number).not.toBe(14);
+    card.getByRole("checkbox", { name: `Include #${there.number}` });
+    fireEvent.click(card.getByRole("checkbox", { name: "Include #15" }));
+    fireEvent.click(card.getByRole("button", { name: "Start session" }));
+    await settle();
+    expect(started[0]!.issues.map((link) => [link.number, link.title, link.url])).toEqual([[there.number, "Crash on save", there.url]]);
+  });
+
+  it("starts nothing of one posted to GitHub until GitHub has answered, and offers Retry", async () => {
+    let answer: (() => void) | undefined;
+    let down = false;
+    const { card, conn } = show({
+      issues: [14],
+      kept,
+      localIssues,
+      hold: (conn) => {
+        const request = conn.request.bind(conn);
+        conn.request = async (name, params) => {
+          if (name === "local_issues.follow" && down) {
+            await new Promise<void>((resolve) => (answer = resolve));
+            if (down) throw new RpcFailure("github_unavailable", "gh did not answer.");
+          }
+          return request(name, params);
+        };
+      },
+    });
+    await settle();
+    expect(ticks(card)).toEqual(["true"]);
+    down = true;
+    await conn.request("local_issues.post", { project_id: "feresa", number: 14 });
+    await settle();
+    expect(ticks(card)).toEqual(["false"]);
+    answer!();
+    await settle();
+    expect(ticks(card)).toEqual(["false"]);
+    down = false;
+    fireEvent.click(card.getByRole("button", { name: "Retry" }));
+    await settle();
+    expect(ticks(card)).toEqual(["true"]);
+  });
+
+  it("does not take another device's issue of the same number for it", async () => {
+    const { card } = show({ issues: [14], kept: [{ number: 14, title: "Another device's" }], localIssues });
+    await settle();
+    card.getByText("Another device's");
+    card.getByText("Not found");
+    expect(ticks(card)).toEqual(["false"]);
   });
 });
 
