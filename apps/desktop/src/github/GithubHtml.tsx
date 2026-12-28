@@ -1,8 +1,8 @@
 import { createEffect, onCleanup } from "solid-js";
+import { dataUrl } from "../chat/attachments";
 import { openImageViewer } from "../chat/ImageViewer";
 import { openLink } from "../chat/links";
 import { type Connection, useConnection } from "../client/connection";
-import type { ImageInput } from "../protocol/ImageInput";
 import { sanitizeGithubHtml } from "./html";
 
 const SIGNED_HOST = "private-user-images.githubusercontent.com";
@@ -12,8 +12,6 @@ export function imageKey(url: string): string {
   const parsed = new URL(url);
   return parsed.hostname === SIGNED_HOST ? `${parsed.hostname}${parsed.pathname}` : url;
 }
-
-const dataUrl = (image: ImageInput) => `data:${image.media_type};base64,${image.data_base64}`;
 
 // Each image is fetched once per window: a page opened again shows it straight away.
 const images = new Map<string, Promise<string>>();
