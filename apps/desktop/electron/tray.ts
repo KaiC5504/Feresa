@@ -46,9 +46,7 @@ export class FeresaTray {
 
   private listen(tray: Tray) {
     tray.setContextMenu(this.menu());
-    const heard = this.shell.life.to(tray);
-    heard.on("click", () => this.window.reveal());
-    heard.on("double-click", () => this.window.reveal());
+    for (const event of ["click", "double-click"]) this.shell.life.to(tray).on(event as "click", () => this.window.reveal());
   }
 
   setUpdateReady(ready: boolean) {
@@ -61,10 +59,7 @@ export class FeresaTray {
     const draw = () => this.draw();
     this.shell.on("taskbar", draw);
     const { life, window } = this.shell;
-    const screens = life.to(screen);
-    screens.on("display-metrics-changed", draw);
-    screens.on("display-added", draw);
-    screens.on("display-removed", draw);
+    for (const event of ["display-metrics-changed", "display-added", "display-removed"]) life.to(screen).on(event as "display-added", draw);
     // To a screen of another scale, maybe.
     if (window !== undefined) life.to(window).on("moved", draw);
     draw();

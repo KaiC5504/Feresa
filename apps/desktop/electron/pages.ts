@@ -345,9 +345,8 @@ export class Pages {
       arrived(false);
       page.tell();
     });
-    heard.on("did-navigate-in-page", () => page.changed());
-    heard.on("page-title-updated", () => page.changed());
-    heard.on("did-start-loading", () => page.changed());
+    for (const event of ["did-navigate-in-page", "page-title-updated", "did-start-loading", "audio-state-changed"])
+      heard.on(event as "did-start-loading", () => page.changed());
     heard.on("did-stop-loading", () => page.stopped());
     heard.on("did-fail-load", (_event, code, words, _url, isMainFrame) => {
       const ABORTED = -3;
@@ -363,7 +362,6 @@ export class Pages {
     });
     heard.on("enter-html-full-screen", () => page.isFullScreen(true));
     heard.on("leave-html-full-screen", () => page.isFullScreen(false));
-    heard.on("audio-state-changed", () => page.changed());
     heard.on("page-favicon-updated", (_event, [address]) => {
       if (address !== undefined) void page.fetchIcon(address);
     });

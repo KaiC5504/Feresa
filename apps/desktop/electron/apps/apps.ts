@@ -151,13 +151,8 @@ export class Apps {
     if (this.followed === window) return;
     this.followed = window;
     const heard = this.shell.life.to(window);
-    const lay = () => this.lay();
-    heard.on("move", lay);
-    heard.on("resize", lay);
-    heard.on("restore", lay);
-    heard.on("minimize", () => this.parkShown());
-    heard.on("show", lay);
-    heard.on("hide", () => this.parkShown());
+    for (const event of ["move", "resize", "restore", "show"]) heard.on(event as "move", () => this.lay());
+    for (const event of ["minimize", "hide"]) heard.on(event as "hide", () => this.parkShown());
   }
 
   private named(id: string): KeptAppWindow {
