@@ -31,19 +31,9 @@
   white-space: nowrap;
 }
 
-.claude-preview-stop {
-  display: grid;
-  flex: none;
-  place-items: center;
+.icon-button.claude-preview-stop {
   width: 28px;
   height: 28px;
-  border-radius: var(--r-pill);
-  color: var(--text-2);
-}
-
-.claude-preview-stop:hover {
-  background: var(--tone);
-  color: var(--text);
 }
 
 .claude-preview-shot {
