@@ -2,7 +2,8 @@
 //! keeps it above its own, and passes on what a chat's Claude does in it.
 //!
 //! Feresa's window must never own it, not even out of sight: Windows tells what a window owns whenever that comes to
-//! the front, is minimised, hidden or shown again, and Feresa would stop until the app has answered.
+//! the front, is minimised, hidden or shown again, and Feresa would stop until the app has answered. It also joins the
+//! input of the two, and an app that starts could then take the keyboard from Feresa while the owner types.
 
 use std::cell::Cell;
 use std::collections::HashSet;
@@ -41,22 +42,24 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CHILDID_SELF, CreateWindowExW, DestroyWindow, DispatchMessageW, EVENT_OBJECT_CREATE,
-    EVENT_SYSTEM_FOREGROUND, EnumWindows, GW_HWNDPREV, GW_OWNER, GWL_EXSTYLE, GWL_STYLE,
-    GWLP_HWNDPARENT, GetClassNameW, GetClientRect, GetForegroundWindow, GetMessageW, GetWindow,
-    GetWindowLongPtrW, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow,
-    IsWindowVisible, IsZoomed, LSFW_LOCK, LSFW_UNLOCK, LockSetForegroundWindow, MSG, OBJID_WINDOW,
-    PM_NOREMOVE, PeekMessageW, PostMessageW, PostThreadMessageW, SMTO_ABORTIFHUNG,
-    SW_SHOWNOACTIVATE, SWP_ASYNCWINDOWPOS, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
-    SWP_NOOWNERZORDER, SWP_NOSENDCHANGING, SWP_NOSIZE, SWP_NOZORDER, SendMessageTimeoutW,
-    SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow, ShowWindowAsync, WINDOWPOS,
+    EVENT_OBJECT_SHOW, EVENT_SYSTEM_FOREGROUND, EnumWindows, GW_HWNDPREV, GW_OWNER, GWL_EXSTYLE,
+    GWL_STYLE, GWLP_HWNDPARENT, GetClassNameW, GetClientRect, GetForegroundWindow, GetMessageW,
+    GetShellWindow, GetWindow, GetWindowLongPtrW, GetWindowRect, GetWindowTextW,
+    GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, IsZoomed, KillTimer, LSFW_LOCK,
+    LSFW_UNLOCK, LockSetForegroundWindow, MSG, OBJID_WINDOW, PM_NOREMOVE, PeekMessageW,
+    PostMessageW, PostThreadMessageW, SMTO_ABORTIFHUNG, SW_SHOWNOACTIVATE, SWP_ASYNCWINDOWPOS,
+    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSENDCHANGING,
+    SWP_NOSIZE, SWP_NOZORDER, SendMessageTimeoutW, SetForegroundWindow, SetTimer,
+    SetWindowLongPtrW, SetWindowPos, ShowWindow, ShowWindowAsync, SwitchToThisWindow, WINDOWPOS,
     WINEVENT_OUTOFCONTEXT, WM_APP, WM_CHAR, WM_CLOSE, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDBLCLK,
     WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NULL, WM_QUIT, WM_RBUTTONDOWN,
-    WM_RBUTTONUP, WM_WINDOWPOSCHANGED, WM_WINDOWPOSCHANGING, WS_BORDER, WS_CAPTION,
+    WM_RBUTTONUP, WM_TIMER, WM_WINDOWPOSCHANGED, WM_WINDOWPOSCHANGING, WS_BORDER, WS_CAPTION,
     WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_MAXIMIZE, WS_MAXIMIZEBOX, WS_MINIMIZEBOX,
     WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
 };
 
 use crate::page_window::Hole;
+use crate::taskbar;
 
 /// Not in the bindings.
 const PW_RENDERFULLCONTENT: u32 = 2;
@@ -302,6 +305,8 @@ const KEEP: u32 = WM_APP + 1;
 static ASKED: Mutex<Vec<(isize, bool, Sender<()>)>> = Mutex::new(Vec::new());
 /// More than a desktop has.
 const MOST_WINDOWS: usize = 10_000;
+/// Windows does not tell of every program that takes the front again. In milliseconds, shorter than between two keys.
+const LOOKS_EVERY: u32 = 15;
 const RESTS_WITHIN: Duration = Duration::from_millis(200);
 
 thread_local! {
@@ -341,6 +346,7 @@ pub fn hide_new(pids: &[u32], classes: &[String], tabs: &[isize]) {
                 || from(pid_of(hwnd(it.window)), pids, &parents).is_some();
             if !stays {
                 show_again(it);
+                taskbar::ask(it.window, true);
             }
             stays
         });
@@ -403,12 +409,25 @@ fn keep_hiding(begun: impl FnOnce(u32)) {
         // Whoever waits for this holds what `heard` needs, and a hook can call it from the next message on.
         begun(GetCurrentThreadId());
         FRONT.set(GetForegroundWindow());
-        let hooks = [EVENT_OBJECT_CREATE, EVENT_SYSTEM_FOREGROUND].map(|event| {
+        let hooks = [
+            EVENT_OBJECT_CREATE,
+            EVENT_OBJECT_SHOW,
+            EVENT_SYSTEM_FOREGROUND,
+        ]
+        .map(|event| {
             let (none, how) = (std::ptr::null_mut(), WINEVENT_OUTOFCONTEXT);
             SetWinEventHook(event, event, none, Some(heard), 0, 0, how)
         });
+        let looks = SetTimer(std::ptr::null_mut(), 0, LOOKS_EVERY, None);
         while GetMessageW(&mut message, std::ptr::null_mut(), 0, 0) > 0 {
-            if message.hwnd.is_null() && message.message == LOOK {
+            if message.hwnd.is_null() && message.message == WM_TIMER {
+                let front = GetForegroundWindow();
+                if is_unseen(front) {
+                    leave_front(front);
+                } else if !front.is_null() {
+                    FRONT.set(front);
+                }
+            } else if message.hwnd.is_null() && message.message == LOOK {
                 all_windows().into_iter().for_each(hide_if_new);
             } else if message.hwnd.is_null() && message.message == KEEP {
                 let asked = std::mem::take(&mut *held(&ASKED));
@@ -420,6 +439,7 @@ fn keep_hiding(begun: impl FnOnce(u32)) {
                 DispatchMessageW(&message);
             }
         }
+        KillTimer(std::ptr::null_mut(), looks);
         for hook in hooks {
             UnhookWinEvent(hook);
         }
@@ -441,14 +461,18 @@ unsafe extern "system" fn heard(
     if event == EVENT_OBJECT_CREATE {
         return hide_if_new(window);
     }
-    if !kept(window as isize).is_some_and(|it| it.is_hidden) {
+    if kept(window as isize).is_some_and(|it| it.is_hidden) {
+        // It gets a button when it is shown and when it comes to the front, though nothing of it is drawn.
+        taskbar::ask(window as isize, false);
+    }
+    if event == EVENT_OBJECT_SHOW {
+        return;
+    }
+    if is_unseen(window) {
+        leave_front(window);
+    } else {
         FRONT.set(window);
         follow(window);
-    // SAFETY: a plain call.
-    } else if unsafe { GetForegroundWindow() } == window {
-        // What the owner types would go where they see nothing.
-        // SAFETY: a plain call; Windows checks the handle.
-        unsafe { SetForegroundWindow(FRONT.get()) };
     }
 }
 
@@ -492,6 +516,7 @@ fn hide_if_new(window: HWND) {
         is_hidden: true,
         is_taken: false,
     });
+    taskbar::ask(window as isize, false);
     leave_front(window);
 }
 
@@ -538,6 +563,7 @@ fn keep_taken(window: isize, hides: bool) {
         belong(window, its.keeper);
         its.is_hidden = true;
     }
+    taskbar::ask(window, false);
     leave_front(hwnd(window));
 }
 
@@ -580,14 +606,17 @@ fn belong(window: isize, keeper: isize) {
     }
 }
 
-/// Gives the front back when a window that is hidden now had taken it.
+/// Gives the front back when a hidden window has taken it: what the owner types would go where they see nothing.
 fn leave_front(window: HWND) {
     let front = FRONT.get();
-    // SAFETY: plain calls.
+    // SAFETY: plain calls; Windows checks the handles.
     unsafe {
-        if GetForegroundWindow() == window && front != window {
-            SetForegroundWindow(front);
+        if GetForegroundWindow() != window || front == window {
+            return;
         }
+        let is_there = IsWindowVisible(front) != 0 && IsIconic(front) == 0;
+        // `SetForegroundWindow` is refused to a program that is not in front itself.
+        SwitchToThisWindow(if is_there { front } else { GetShellWindow() }, 1);
     }
 }
 
@@ -621,6 +650,20 @@ fn is_its(it: &Kept) -> bool {
 fn kept(window: isize) -> Option<Kept> {
     let all = held(&KEPT);
     all.iter().find(|it| it.window == window).copied()
+}
+
+/// Whether it is hidden, or one that its app opened over a hidden one.
+fn is_unseen(window: HWND) -> bool {
+    let all = held(&KEPT);
+    let mut at = window;
+    while !at.is_null() {
+        if all.iter().any(|it| it.is_hidden && hwnd(it.window) == at) {
+            return true;
+        }
+        // SAFETY: a plain call.
+        at = unsafe { GetWindow(at, GW_OWNER) };
+    }
+    false
 }
 
 /// Has a tab's window kept, and drawn nowhere if `hides`, also once it places itself. Not waited for: its app.
@@ -676,6 +719,7 @@ fn uncover(window: isize) -> Option<Kept> {
         unsafe { cloak(hwnd(its.keeper), false) };
         belong(window, its.keeper);
         its.is_hidden = false;
+        taskbar::ask(window, true);
     }
     Some(*its)
 }
@@ -887,6 +931,7 @@ pub fn release(window: isize) {
     let mut all = held(&KEPT);
     if let Some(at) = all.iter().position(|it| it.window == window) {
         show_again(&all.swap_remove(at));
+        taskbar::ask(window, true);
     }
 }
 
@@ -1323,15 +1368,20 @@ impl Drop for Held {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::mpsc::{Receiver, Sender, channel};
+    use std::io::{BufRead, BufReader, Lines, Write};
+    use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
     use std::sync::{Mutex, OnceLock};
 
-    use feresa_testing::until_blocking;
+    use feresa_testing::{pause_blocking, until_blocking};
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
-    use windows_sys::Win32::UI::Input::KeyboardAndMouse::SetActiveWindow;
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+        INPUT, INPUT_KEYBOARD, KEYEVENTF_KEYUP, SendInput, SetActiveWindow,
+    };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        DefWindowProcW, HWND_BOTTOM, HWND_TOP, PostQuitMessage, RegisterClassW, SW_HIDE,
-        SW_SHOWMINNOACTIVE, SW_SHOWNA, TranslateMessage, WM_DESTROY, WNDCLASSW,
+        DefWindowProcW, HWND_BOTTOM, HWND_TOP, PM_REMOVE, PostQuitMessage, RegisterClassW, SW_HIDE,
+        SW_SHOWMINNOACTIVE, SW_SHOWNA, TranslateMessage, WM_DESTROY, WM_SETFOCUS, WNDCLASSW,
         WS_OVERLAPPEDWINDOW, WS_VISIBLE,
     };
 
@@ -1765,9 +1815,11 @@ mod tests {
             park(early);
             assert!(is_cloaked(early), "it may place itself behind another tab");
             assert!(is_cloaked(popup));
+            assert!(is_unseen(hwnd(popup)), "it may not have the keyboard");
             assert_eq!(owned_by(early), keeper);
             lay(early, owner, area, &[]);
             assert!(!is_cloaked(early));
+            assert!(!is_unseen(hwnd(popup)));
             assert!(!is_cloaked(popup));
             assert_eq!(owned_by(early), keeper);
         }
@@ -1786,6 +1838,209 @@ mod tests {
         hide_new(&[], &[], &[]);
         drop(late_goes_on);
         moves.join().unwrap();
+    }
+
+    /// Set by CI. These windows would take the keyboard of whoever works at the PC.
+    const MAY_SHOW: &str = "FERESA_TEST_WINDOWS";
+    const IS_PROGRAM: &str = "FERESA_TEST_IS_APP";
+    const FRONTS: &str = "FeresaFrontApp";
+
+    /// Another program with a window beyond every screen, which takes the front at each line it reads.
+    struct Program {
+        child: Child,
+        lines: ChildStdin,
+        said: Lines<BufReader<ChildStdout>>,
+    }
+
+    impl Program {
+        fn start() -> Program {
+            let mut child = Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "--nocapture"])
+                .arg("app_window::tests::the_program_that_takes_the_front")
+                .env(IS_PROGRAM, "1")
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap();
+            Program {
+                lines: child.stdin.take().unwrap(),
+                said: BufReader::new(child.stdout.take().unwrap()).lines(),
+                child,
+            }
+        }
+
+        fn asked(&mut self, what: &str) -> isize {
+            writeln!(self.lines, "{what}").unwrap();
+            let mut said = self.said.by_ref().map(Result::unwrap);
+            let window = said.find_map(|line| line.strip_prefix("done: ").map(str::to_owned));
+            window.expect("the program ended").parse().unwrap()
+        }
+
+        /// Its window, which was in front when this returns, however short.
+        fn take_front(&mut self) -> isize {
+            self.asked("front")
+        }
+
+        /// Presses a key that no keyboard has. From then on Windows lets hardly any other program take the front.
+        fn types(&mut self) {
+            self.asked("type");
+        }
+    }
+
+    impl Drop for Program {
+        fn drop(&mut self) {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+    }
+
+    static HAS_KEYBOARD: AtomicBool = AtomicBool::new(false);
+    static TYPED: AtomicBool = AtomicBool::new(false);
+    const NO_KEY: u16 = 0xe8;
+
+    fn press(key: u16) {
+        // SAFETY: plain data, given with its length.
+        unsafe {
+            for how in [0, KEYEVENTF_KEYUP] {
+                let mut input: INPUT = std::mem::zeroed();
+                input.r#type = INPUT_KEYBOARD;
+                input.Anonymous.ki.wVk = key;
+                input.Anonymous.ki.dwFlags = how;
+                SendInput(1, &input, size_of::<INPUT>() as i32);
+            }
+        }
+    }
+
+    unsafe extern "system" fn notes(at: HWND, what: u32, with: WPARAM, more: LPARAM) -> LRESULT {
+        if what == WM_SETFOCUS {
+            HAS_KEYBOARD.store(true, Ordering::SeqCst);
+        }
+        if what == WM_KEYDOWN && with == usize::from(NO_KEY) {
+            TYPED.store(true, Ordering::SeqCst);
+        }
+        // SAFETY: what Windows gave is passed on.
+        unsafe { DefWindowProcW(at, what, with, more) }
+    }
+
+    fn is_front(window: isize) -> bool {
+        // SAFETY: a plain call.
+        unsafe { GetForegroundWindow() == hwnd(window) }
+    }
+
+    #[test]
+    fn the_program_that_takes_the_front() {
+        if std::env::var_os(IS_PROGRAM).is_none() {
+            return;
+        }
+        let (send, asked) = channel();
+        std::thread::spawn(move || {
+            for line in io::stdin().lines() {
+                let _ = send.send(line);
+            }
+        });
+        let class = wide(FRONTS);
+        let at = OUT_OF_SIGHT - 5_000;
+        let none = std::ptr::null_mut();
+        // SAFETY: the class name outlives the calls, and the window is this thread's.
+        let window = unsafe {
+            let mut kind: WNDCLASSW = std::mem::zeroed();
+            kind.lpfnWndProc = Some(notes);
+            kind.hInstance = GetModuleHandleW(std::ptr::null());
+            kind.lpszClassName = class.as_ptr();
+            assert_ne!(RegisterClassW(&kind), 0);
+            CreateWindowExW(
+                0,
+                class.as_ptr(),
+                class.as_ptr(),
+                WS_OVERLAPPEDWINDOW,
+                at,
+                at,
+                640,
+                480,
+                none,
+                none,
+                kind.hInstance,
+                std::ptr::null(),
+            )
+        };
+        let take_messages = || {
+            // SAFETY: as above.
+            unsafe {
+                let mut message: MSG = std::mem::zeroed();
+                while PeekMessageW(&mut message, std::ptr::null_mut(), 0, 0, PM_REMOVE) != 0 {
+                    DispatchMessageW(&message);
+                }
+            }
+        };
+        loop {
+            match asked.recv_timeout(Duration::from_millis(5)) {
+                Ok(line) => {
+                    let types = line.unwrap() == "type";
+                    until_blocking("the window to have the keyboard", || {
+                        if types {
+                            press(NO_KEY);
+                            take_messages();
+                            return TYPED.swap(false, Ordering::SeqCst);
+                        }
+                        take_messages();
+                        // SAFETY: plain calls.
+                        unsafe {
+                            ShowWindow(window, SW_SHOWNA);
+                            // Windows gives the front to one that shares the input of the program in front.
+                            let front = GetForegroundWindow();
+                            let its = GetWindowThreadProcessId(front, std::ptr::null_mut());
+                            let me = GetCurrentThreadId();
+                            let is_joined = AttachThreadInput(me, its, 1) != 0;
+                            HAS_KEYBOARD.store(false, Ordering::SeqCst);
+                            SetForegroundWindow(window);
+                            if is_joined {
+                                AttachThreadInput(me, its, 0);
+                            }
+                        }
+                        // It can have lost it again by now.
+                        HAS_KEYBOARD.load(Ordering::SeqCst)
+                    });
+                    // Past the capture of the test's output, whose own words may stand before it.
+                    writeln!(io::stdout(), "\ndone: {}", window as isize).unwrap();
+                }
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => return,
+            }
+            take_messages();
+        }
+    }
+
+    #[test]
+    fn a_hidden_window_never_keeps_the_keyboard() {
+        if std::env::var_os(MAY_SHOW).is_none() {
+            assert!(std::env::var_os("CI").is_none(), "CI has to set {MAY_SHOW}");
+            // Past the capture, which hides the words of a test that passes.
+            let said = "NOT RUN: a_hidden_window_never_keeps_the_keyboard takes the front";
+            writeln!(io::stderr(), "{said}; only CI sets {MAY_SHOW}").unwrap();
+            return;
+        }
+        let _alone = held(&ALONE);
+        let (mut owners, mut game) = (Program::start(), Program::start());
+        let games = game.take_front();
+        pause_blocking(
+            Duration::from_millis(300),
+            "nothing gives the front back yet, however long it takes",
+        );
+        assert!(is_front(games), "it does not take the front at all");
+
+        let owners_window = owners.take_front();
+        until_blocking("the owner's window in front", || is_front(owners_window));
+        hide_new(&[game.child.id()], &[FRONTS.into()], &[]);
+        until_blocking("the game to be hidden", || kept(games).is_some());
+        // Again as games do, which Windows does not always tell of.
+        for _ in 0..5 {
+            owners.types();
+            game.take_front();
+            until_blocking("the front to be the owner's again", || {
+                is_front(owners_window)
+            });
+        }
+        hide_new(&[], &[], &[]);
     }
 
     #[test]
