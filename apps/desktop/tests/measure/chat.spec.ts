@@ -953,6 +953,7 @@ const OPEN_MS = 60;
 describe.each(SCALES)("opening the 2,000-item thread at display scale %s", (scale) => {
   it(`paints its last item within ${OPEN_MS} ms of the chat being shown, at the median of ${OPENS} fresh pages`, async (context) => {
     const opens: number[] = [];
+    const arounds: number[] = [];
     const fixedWork: number[] = [];
     const tenths = (ms: number) => Math.round(ms * 10) / 10;
     for (let i = 0; i < OPENS; i++) {
@@ -963,7 +964,17 @@ describe.each(SCALES)("opening the 2,000-item thread at display scale %s", (scal
         await page.evaluate(() => window.chat.fontsLoaded.then(() => undefined));
         await page.evaluate(() => document.fonts.ready.then(() => undefined));
         await frames(page, 4);
-        opens.push(tenths(await page.evaluate(() => window.chat.mount())));
+        const open = await page.evaluate(async () => {
+          const start = performance.now();
+          const painted = await window.chat.mount();
+          const scroller = document.querySelector(".chat-scroll")!;
+          const around = () =>
+            scroller.getBoundingClientRect().top - document.querySelector(".chat-row")!.getBoundingClientRect().top > scroller.clientHeight / 2;
+          while (!around() && performance.now() - start < 5000) await new Promise((resolve) => setTimeout(resolve));
+          return { painted, around: around() ? performance.now() - start : Number.POSITIVE_INFINITY };
+        });
+        opens.push(tenths(open.painted));
+        arounds.push(tenths(open.around));
       } finally {
         await context.close();
       }
@@ -971,7 +982,7 @@ describe.each(SCALES)("opening the 2,000-item thread at display scale %s", (scal
     }
     const ms = median(opens);
     const referenceMs = median(fixedWork);
-    const result = { scale, medianMs: ms, opensMs: opens, referenceMs, referencesMs: fixedWork };
+    const result = { scale, medianMs: ms, opensMs: opens, aroundMs: median(arounds), aroundsMs: arounds, referenceMs, referencesMs: fixedWork };
     writeFileSync(join(shots, `chat-open@${scale}x.json`), JSON.stringify(result, null, 2));
     expectWithin(context, [{ what: `opening (first opens ${opens.join(", ")} ms)`, ms, limit: OPEN_MS }], fixedWork);
   });

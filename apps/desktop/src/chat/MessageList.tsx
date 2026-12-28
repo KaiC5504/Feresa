@@ -246,6 +246,18 @@ export function MessageList(props: {
     });
   }
 
+  /** Places the list by its new heights, `shift` of which came in above what is read. */
+  function place(shift: number) {
+    // Read first: a list that got shorter has the browser cap the scroll position at its new end.
+    const at = scroller.scrollTop;
+    setMeasured((n) => n + 1);
+    if (follows()) stick();
+    else if (shift !== 0) {
+      scroller.scrollTop = at + shift;
+      setScrollTop(scroller.scrollTop);
+    }
+  }
+
   const observer = new ResizeObserver((entries) => {
     const off = offsets();
     const index = positions();
@@ -280,13 +292,7 @@ export function MessageList(props: {
       const i = index.get(id);
       if (i !== undefined && spaceTop + off[i]! + old <= scroller.scrollTop) shift += height - old;
     }
-    if (!changed) return;
-    setMeasured((n) => n + 1);
-    if (follows()) stick();
-    else if (shift !== 0) {
-      scroller.scrollTop += shift;
-      setScrollTop(scroller.scrollTop);
-    }
+    if (changed) place(shift);
   });
   onCleanup(() => observer.disconnect());
 
@@ -300,22 +306,28 @@ export function MessageList(props: {
   /**
    * Measures the shown rows and places the list until nothing changes, all before the browser paints.
    * The observer alone leaves rows brought in by its own scroll unmeasured until the next frame, so an
-   * opened chat showed a frame short of its end, then jumped.
+   * opened chat showed a frame short of its end, then jumped. A reader who does not follow the end keeps
+   * what they read in place.
    */
   function settle() {
     for (let pass = 0; pass < 8; pass++) {
+      const off = offsets();
+      const index = positions();
       let changed = false;
+      let shift = 0;
       for (const el of rowsEl.children as HTMLCollectionOf<HTMLElement>) {
         const id = el.dataset.rowId;
         const height = el.getBoundingClientRect().height;
         if (id === undefined || height === 0) continue;
-        if (Math.abs(height - (heights.get(id) ?? ESTIMATE)) < 0.5) continue;
+        const old = heights.get(id) ?? ESTIMATE;
+        if (Math.abs(height - old) < 0.5) continue;
         heights.set(id, height);
         changed = true;
+        const i = index.get(id);
+        if (i !== undefined && spaceTop + off[i]! + old <= scroller.scrollTop) shift += height - old;
       }
       if (!changed) return;
-      setMeasured((n) => n + 1);
-      if (follows()) stick();
+      place(shift);
     }
   }
 
@@ -368,8 +380,7 @@ export function MessageList(props: {
     const frame = requestAnimationFrame(() => {
       painted = setTimeout(() => {
         setAround(true);
-        // A reader who has left the end is kept in place by the observer, which knows what grew above them.
-        if (follows()) settle();
+        settle();
       });
     });
     onCleanup(() => {
