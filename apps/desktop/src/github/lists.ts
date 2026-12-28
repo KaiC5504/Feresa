@@ -26,6 +26,9 @@ export type List = {
 /** The labels a list is sorted by, as the core sorts by them. */
 export const PRIORITIES = ["priority: high", "priority: medium", "priority: low"];
 
+/** One for each category a title starts with, which the core sets by the title. */
+export const CATEGORY_LABELS = ["bug", "performance", "feature", "improvement", "design", "security", "tests", "documentation", "question"];
+
 /** Rows shown at first, and added each time the end is reached. */
 const ROWS = 30;
 /** GitHub's search never gives more than this many, however many match. */

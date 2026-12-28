@@ -140,7 +140,7 @@ async fn every_tool_and_guide_is_named_where_claude_sees_it() {
     for name in &names {
         let told = match *name {
             // Their own tools lead to these.
-            "update_draft_issue" => words.contains(&"draft_issue"),
+            "update_draft_issue" | "change_issue" => words.contains(&"draft_issue"),
             name if name.starts_with("browser_") => words.contains(&"browser_"),
             name => words.contains(&name),
         };

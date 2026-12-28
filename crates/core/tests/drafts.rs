@@ -237,6 +237,16 @@ async fn update_changes_only_given_fields() {
         .unwrap();
     assert_eq!(client.draft_changed().await, made);
 
+    let retitled = client
+        .call::<DraftUpdate>(DraftUpdateParams {
+            title: Some("[DESIGN] Crash on save".into()),
+            ..no_edit(&made.id)
+        })
+        .await
+        .unwrap();
+    assert_eq!(retitled.labels, ["design", "priority: high"]);
+    assert_eq!(client.draft_changed().await, retitled);
+
     let changed = client
         .call::<DraftUpdate>(DraftUpdateParams {
             title: Some("  Crash when saving  ".into()),
@@ -247,7 +257,7 @@ async fn update_changes_only_given_fields() {
     assert_eq!(changed.title, "Crash when saving");
     assert_eq!(
         (&changed.body, &changed.labels, &changed.assignees),
-        (&made.body, &made.labels, &made.assignees)
+        (&made.body, &retitled.labels, &made.assignees)
     );
     assert_eq!(client.draft_changed().await, changed);
 

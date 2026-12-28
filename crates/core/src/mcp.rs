@@ -22,14 +22,14 @@ use std::time::Duration;
 use feresa_protocol::{
     AgentCall, AppUse, AppUseParams, BrowserUse, BrowserUseParams, Device, DeviceList, DraftCreate,
     DraftCreateParams, DraftGet, DraftIdParams, DraftPost, DraftPostFound, DraftState, DraftUpdate,
-    DraftUpdateParams, Empty, FileAsk, FileAskParams, FolderAsk, FoldersParams, IssueDraft,
-    LocalIssueUpdate, LocalIssueUpdateParams, LocalIssuesRead, LocalIssuesReadParams, MAYBE_DONE,
-    MCP_SERVER, MoveCheck, MoveRunning, PageAnswer, PhoneLogRead, PhoneStatusGet, ProgramId,
-    ProgramStop, ProgramStopParams, ProgramsList, ProgramsListParams, RunningKind, RunningThing,
-    ScreenUse, ScreenUseParams, SessionFinish, SessionFinishParams, SessionMove, SessionMoveCheck,
-    SessionMoveCheckParams, SessionMoveParams, SimulatorUse, SimulatorUseParams, SkillPropose,
-    SkillProposeParams, ThreadGet, ThreadGetParams, ThreadId, draft_result_text, drafted_text,
-    skill_result_text,
+    DraftUpdateParams, Empty, FileAsk, FileAskParams, FolderAsk, FoldersParams, GithubChangeIssue,
+    GithubChangeIssueParams, IssueDraft, LocalIssueUpdate, LocalIssueUpdateParams, LocalIssuesRead,
+    LocalIssuesReadParams, MAYBE_DONE, MCP_SERVER, MoveCheck, MoveRunning, PageAnswer,
+    PhoneLogRead, PhoneStatusGet, ProgramId, ProgramStop, ProgramStopParams, ProgramsList,
+    ProgramsListParams, RunningKind, RunningThing, ScreenUse, ScreenUseParams, SessionFinish,
+    SessionFinishParams, SessionMove, SessionMoveCheck, SessionMoveCheckParams, SessionMoveParams,
+    SimulatorUse, SimulatorUseParams, SkillPropose, SkillProposeParams, ThreadGet, ThreadGetParams,
+    ThreadId, draft_result_text, drafted_text, skill_result_text,
 };
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -180,6 +180,7 @@ impl Server {
             "post_issue" => self.post(arguments),
             "read_local_issues" => self.read_issues(arguments),
             "update_local_issue" => self.update_issue(arguments),
+            "change_issue" => self.change_issue(arguments),
             "propose_issue_batch" => propose_batch(arguments),
             "propose_skill" => self.propose_skill(arguments),
             "finish_session" => self.finish(arguments),
@@ -331,6 +332,26 @@ impl Server {
             closed: args.closed,
         })?;
         Ok(read.text)
+    }
+
+    fn change_issue(&self, arguments: Value) -> Result<String, String> {
+        let args: ChangeIssueArgs = parse("change_issue", arguments)?;
+        let priority = args
+            .priority
+            .map(|priority| format!("priority: {priority}"));
+        low_has_reason(priority.as_slice(), args.why_low.as_deref())?;
+        let changed = self.call::<GithubChangeIssue>(GithubChangeIssueParams {
+            thread_id: self.thread_id.clone(),
+            issue: args.issue,
+            title: args.title,
+            priority,
+        })?;
+        Ok(format!(
+            "#{} is now \"{}\", labelled {}.",
+            args.issue,
+            changed.title,
+            changed.labels.join(", ")
+        ))
     }
 
     fn update_issue(&self, arguments: Value) -> Result<String, String> {
@@ -610,6 +631,14 @@ struct ReadIssuesArgs {
 }
 
 #[derive(Deserialize)]
+struct ChangeIssueArgs {
+    issue: u32,
+    title: Option<String>,
+    priority: Option<String>,
+    why_low: Option<String>,
+}
+
+#[derive(Deserialize)]
 struct UpdateIssueArgs {
     issue: u32,
     comment: Option<String>,
@@ -840,7 +869,7 @@ fn initialized(params: &Value, has_phone: bool) -> Value {
 fn tools(has_phone: bool) -> Value {
     let strings = |description: &str| json!({"type": "array", "items": {"type": "string"}, "description": description});
     let labels = strings(
-        "Always the issue's type (bug, enhancement, documentation or question) and one priority: \"priority: high\" (before other work: something lost, broken or slow in normal use, private data or safety at risk, or other work waits), \"priority: medium\" (soon) or \"priority: low\" (only what is truly rare or waits for something else). Judge by the effect on the owner in normal use, never by how small or easy the fix is, and in doubt take the higher. On GitHub any others must exist in the repository.",
+        "Always one priority: \"priority: high\" (before other work: something lost, broken or slow in normal use, private data or safety at risk, or other work waits), \"priority: medium\" (soon) or \"priority: low\" (only what is truly rare or waits for something else). Judge by the effect on the owner in normal use, never by how small or easy the fix is, and in doubt take the higher. Feresa adds the label of the title's category itself, so leave that out. On GitHub any others must exist in the repository.",
     );
     let title = json!({
         "type": "string",
@@ -937,6 +966,21 @@ fn tools(has_phone: bool) -> Value {
                     "issue": {"type": "integer", "minimum": 1},
                     "comment": {"type": "string", "description": "Markdown."},
                     "state": {"type": "string", "enum": ["open", "closed"]},
+                },
+                "required": ["issue"],
+                "additionalProperties": false,
+            },
+        },
+        {
+            "name": "change_issue",
+            "description": "Give a posted issue on GitHub another title or priority. Feresa changes the category's label with the title, so that they always match; every other label stays. gh is not for this.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "issue": {"type": "integer", "minimum": 1},
+                    "title": title,
+                    "priority": {"type": "string", "enum": ["high", "medium", "low"]},
+                    "why_low": why_low,
                 },
                 "required": ["issue"],
                 "additionalProperties": false,

@@ -27,7 +27,9 @@ use tokio::sync::oneshot::{Receiver, Sender, channel};
 use crate::Core;
 use crate::events::Conn;
 use crate::github;
-use crate::issue_rules::{CATEGORIES, issue_rules, low_has_reason, titled};
+use crate::issue_rules::{
+    CATEGORIES, is_priority, issue_rules, low_has_reason, matching, says_category, titled,
+};
 use crate::prefs;
 use crate::router::{agent_missing, bad_request, blocking, conflict, internal, unavailable};
 use crate::store::random_id;
@@ -154,17 +156,13 @@ fn schema() -> String {
     SCHEMA.replace("$categories", &json!(CATEGORIES).to_string())
 }
 
-fn is_priority(label: &str) -> bool {
-    PRIORITIES.iter().any(|p| p.eq_ignore_ascii_case(label))
-}
-
-/// What Feresa adds to Claude Code's own system prompt. The priority is asked for apart from the
-/// labels, so its labels are not among those offered.
+/// What Feresa adds to Claude Code's own system prompt. The category and the priority are asked for
+/// apart from the labels, so theirs are not among those offered.
 pub fn system_prompt(labels: &[String]) -> String {
     let labels: Vec<&str> = labels
         .iter()
         .map(String::as_str)
-        .filter(|label| !is_priority(label))
+        .filter(|label| !is_priority(label) && !says_category(label))
         .collect();
     if labels.is_empty() {
         format!("{ASK}\nLeave the labels empty.")
@@ -433,9 +431,9 @@ fn failed(err: io::Error) -> RpcError {
     }
 }
 
-/// The issue with its category in front of the title, only the project's own labels, in the
-/// project's spelling, and one priority. A project without the priority labels gets Claude's all
-/// the same.
+/// The issue with its category in front of the title, that category's label, only
+/// the project's own other labels, in the project's spelling, and one priority. A project without
+/// the category's or the priority's label gets it all the same.
 fn tidy(issue: IssueAnswer, labels: &[String]) -> Result<WrittenIssue, RpcError> {
     let title = titled(&issue.category, &issue.title)
         .ok_or_else(|| unavailable("Claude's answer had no title or no category."))?;
@@ -446,12 +444,18 @@ fn tidy(issue: IssueAnswer, labels: &[String]) -> Result<WrittenIssue, RpcError>
         .ok_or_else(|| unavailable("Claude's answer had no priority."))?;
     let reasoned = low_has_reason(&[priority.to_owned()], Some(&issue.why_low)).is_ok();
     let priority = if reasoned { priority } else { PRIORITIES[1] };
-    let mut kept: Vec<String> = Vec::new();
+    let own: Vec<String> = labels
+        .iter()
+        .filter(|label| says_category(label))
+        .cloned()
+        .collect();
+    let mut kept = matching(&title, own);
     for wanted in &issue.labels {
         if let Some(label) = labels
             .iter()
             .find(|l| l.eq_ignore_ascii_case(wanted.trim()))
             && !is_priority(label)
+            && !says_category(label)
             && !kept.contains(label)
         {
             kept.push(label.clone());
@@ -487,15 +491,15 @@ mod tests {
 
     #[test]
     fn the_prompt_offers_the_projects_labels_or_none() {
-        let prompt = system_prompt(&names(&["bug", "good first issue"]));
+        let prompt = system_prompt(&names(&["ui", "good first issue"]));
         assert!(prompt.starts_with(ASK), "{prompt}");
         assert!(
-            prompt.ends_with("\nPick labels only from these, or none: bug, good first issue."),
+            prompt.ends_with("\nPick labels only from these, or none: ui, good first issue."),
             "{prompt}"
         );
         assert!(system_prompt(&[]).ends_with("\nLeave the labels empty."));
-        let prompt = system_prompt(&names(&["Priority: high", "bug"]));
-        assert!(prompt.ends_with(" or none: bug."), "{prompt}");
+        let prompt = system_prompt(&names(&["Priority: high", "Bug", "enhancement", "ui"]));
+        assert!(prompt.ends_with(" or none: ui."), "{prompt}");
     }
 
     #[test]
@@ -523,6 +527,10 @@ mod tests {
         let labels = ["priority: high", "bug", "priority: low"];
         let tidied = tidy(issue("Crash", &labels), &project).unwrap();
         assert_eq!(tidied.labels, ["bug", "Priority: Low"]);
+
+        let others = names(&["Bug", "design", "enhancement", "ui"]);
+        let tidied = tidy(issue("Crash", &["design", "enhancement", "ui"]), &others).unwrap();
+        assert_eq!(tidied.labels, ["Bug", "ui", "priority: low"]);
 
         let mut unreasoned = issue("Crash", &labels);
         unreasoned.why_low = " ".into();

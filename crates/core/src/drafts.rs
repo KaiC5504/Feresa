@@ -12,6 +12,7 @@ use feresa_protocol::{
 use rusqlite::Connection;
 
 use crate::Core;
+use crate::issue_rules::matching;
 use crate::local_issues::{self, NewIssue};
 use crate::router::{conflict, internal, not_found};
 use crate::session_work::not_here;
@@ -72,6 +73,10 @@ pub async fn create(core: &Core, params: DraftCreateParams) -> Result<IssueDraft
     if let Some(project) = project.await.map_err(internal)? {
         local_issues::look_for_remote(core, &project).await?;
     }
+    let params = DraftCreateParams {
+        labels: matching(&params.title, params.labels),
+        ..params
+    };
     core.commit(move |db, out| {
         if let Err(refused) = session_of(db, Some(&params.thread_id))? {
             return Ok(Err(refused));
@@ -91,9 +96,16 @@ pub async fn update(core: &Core, params: DraftUpdateParams) -> Result<IssueDraft
         if posting().contains(&params.draft_id) {
             return Ok(Err(conflict(BEING_POSTED)));
         }
-        if let Err(refused) = open(db, &params.draft_id)? {
-            return Ok(Err(refused));
-        }
+        let draft = match open(db, &params.draft_id)? {
+            Ok((draft, _)) => draft,
+            Err(refused) => return Ok(Err(refused)),
+        };
+        let title = params.title.as_deref().unwrap_or(&draft.title);
+        let labels = matching(title, params.labels.unwrap_or(draft.labels));
+        let params = DraftUpdateParams {
+            labels: Some(labels),
+            ..params
+        };
         let changed = store::update(db, params)?;
         Ok(announce(changed, out))
     })

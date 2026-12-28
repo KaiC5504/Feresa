@@ -134,6 +134,7 @@ async fn initialize_lists_the_tools_with_instructions() {
             "post_issue",
             "read_local_issues",
             "update_local_issue",
+            "change_issue",
             "propose_issue_batch",
             "finish_session",
             "ask_to_delete",
@@ -170,9 +171,10 @@ async fn initialize_lists_the_tools_with_instructions() {
     assert_eq!(required(&tools[1]), ["draft"]);
     assert_eq!(required(&tools[2]), ["draft"]);
     assert_eq!(required(&tools[4]), ["issue"]);
-    assert_eq!(required(&tools[5]), ["issues", "reason"]);
-    assert_eq!(required(&tools[6]), ["summary", "completed", "how_to_test"]);
-    let finish = tools[6]["inputSchema"]["properties"].as_object().unwrap();
+    assert_eq!(required(&tools[5]), ["issue"]);
+    assert_eq!(required(&tools[6]), ["issues", "reason"]);
+    assert_eq!(required(&tools[7]), ["summary", "completed", "how_to_test"]);
+    let finish = tools[7]["inputSchema"]["properties"].as_object().unwrap();
     let given: Vec<&String> = finish.keys().collect();
     assert_eq!(
         given,
@@ -184,15 +186,15 @@ async fn initialize_lists_the_tools_with_instructions() {
         ],
         "Claude names no folder"
     );
-    assert_eq!(required(&tools[7]), ["folders"]);
-    assert_eq!(required(&tools[8]), ["path", "message"]);
+    assert_eq!(required(&tools[8]), ["folders"]);
+    assert_eq!(required(&tools[9]), ["path", "message"]);
     for tool in tools {
         assert!(!tool["description"].as_str().unwrap().is_empty());
         assert_eq!(tool["inputSchema"]["type"], "object");
     }
     let line = INSTRUCTIONS.len();
-    let whole: usize = tools[12..].iter().map(|tool| tool.to_string().len()).sum();
-    let deferred: usize = names[12..].iter().map(|name| name.len() + 13).sum();
+    let whole: usize = tools[13..].iter().map(|tool| tool.to_string().len()).sum();
+    let deferred: usize = names[13..].iter().map(|name| name.len() + 13).sum();
     println!(
         "tokens of the instructions, the browser's tools and the guide: {} whole, {} deferred",
         (whole + line).div_ceil(4),
@@ -221,7 +223,7 @@ async fn initialize_lists_the_tools_with_instructions() {
     assert_eq!(garbled["id"], Value::Null);
     // Still answering after the bad line.
     let again = server.request("tools/list", json!({})).await;
-    assert_eq!(again["result"]["tools"].as_array().unwrap().len(), 29);
+    assert_eq!(again["result"]["tools"].as_array().unwrap().len(), 30);
 }
 
 #[tokio::test]
@@ -535,7 +537,7 @@ async fn draft_issue_creates_and_answers_drafted_id() {
 }
 
 #[tokio::test]
-async fn a_draft_needs_a_type_and_one_priority() {
+async fn a_draft_needs_one_priority_and_its_label_follows_the_title() {
     let dir = feresa_testing::tempdir().unwrap();
     let folder = feresa_testing::tempdir().unwrap();
     let running = start_in(dir.path(), |_| {}).await;
@@ -545,9 +547,8 @@ async fn a_draft_needs_a_type_and_one_priority() {
     let wrong = [
         json!([]),
         json!(["bug"]),
-        json!(["priority: high"]),
         json!(["bug", "priority: urgent"]),
-        json!(["help wanted", "priority: high"]),
+        json!(["help wanted"]),
         json!(["bug", "priority: high", "priority: low"]),
     ];
 
@@ -580,16 +581,17 @@ async fn a_draft_needs_a_type_and_one_priority() {
     }
     let kept = drafts::get(&running.core, id.clone()).await.unwrap();
     assert_eq!(kept.labels, LABELS);
-    let mut change = json!({"draft": id, "labels": ["enhancement", "priority: low"]});
+    let mut change =
+        json!({"draft": id, "title": "[DESIGN] Crash", "labels": ["enhancement", "priority: low"]});
     let (text, is_error) = server.call_tool("update_draft_issue", change.clone()).await;
     assert!(is_error && text.contains("why_low"), "{text}");
     change["why_low"] = json!("Waits for the Mac.");
     let (text, is_error) = server.call_tool("update_draft_issue", change).await;
     assert!(!is_error, "{text}");
     let changed = drafts::get(&running.core, id).await.unwrap();
-    assert_eq!(changed.labels, ["enhancement", "priority: low"]);
+    assert_eq!(changed.labels, ["design", "priority: low"]);
 
-    // As a draft from before both were asked for.
+    // As a draft from before it was asked for.
     let unlabelled = DraftUpdateParams {
         draft_id: changed.id.clone(),
         title: None,
@@ -678,6 +680,45 @@ async fn with_repo(dir: &Path, folder: &Path, push: bool) -> (RunningCore, Arc<F
 
 fn issue(owner_brought_it_up: bool) -> Value {
     json!({"title": "[BUG] Crash", "body": "On save.", "labels": LABELS, "owner_brought_it_up": owner_brought_it_up})
+}
+
+#[tokio::test]
+async fn a_posted_issue_changes_with_its_label_to_match() {
+    let dir = feresa_testing::tempdir().unwrap();
+    let folder = feresa_testing::tempdir().unwrap();
+    let (running, gh, mut server) = with_repo(dir.path(), folder.path(), true).await;
+    let labels = ["bug", "ui", "enhancement", "priority: low"].map(|name| json!({"name": name}));
+    let issue = json!({"title": "[BUG] The list jumps", "labels": labels});
+    gh.reply("repos/owner/app/issues/5", issue.to_string());
+    let pull = json!({"title": "Fix", "labels": [], "pull_request": {}});
+    gh.reply("repos/owner/app/issues/6", pull.to_string());
+
+    for (wrong, says) in [
+        (json!({"issue": 5}), "Give a title"),
+        (json!({"issue": 5, "title": "The list jumps"}), "[DESIGN]"),
+        (json!({"issue": 5, "priority": "urgent"}), "priority: high"),
+        (json!({"issue": 5, "priority": "low"}), "why_low"),
+        (json!({"issue": 6, "priority": "high"}), "pull request"),
+    ] {
+        let (text, is_error) = server.call_tool("change_issue", wrong).await;
+        assert!(is_error && text.contains(says), "{text}");
+    }
+    assert!(posts(&gh).is_empty());
+
+    let change = json!({"issue": 5, "title": "[DESIGN] The list is cramped"});
+    let (text, is_error) = server.call_tool("change_issue", change).await;
+    assert!(!is_error, "{text}");
+    let change = json!({"issue": 5, "priority": "high"});
+    let (text, is_error) = server.call_tool("change_issue", change).await;
+    assert!(!is_error, "{text}");
+    assert_eq!(
+        posts(&gh),
+        [
+            json!({"title": "[DESIGN] The list is cramped", "labels": ["design", "ui", "priority: low"]}),
+            json!({"title": "[BUG] The list jumps", "labels": ["bug", "ui", "priority: high"]}),
+        ]
+    );
+    running.stop(Stop::Quit).await;
 }
 
 /// What was sent to be posted, without the question whose repository it is.

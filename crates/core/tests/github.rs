@@ -2065,7 +2065,7 @@ async fn create_issue_posts_json_and_returns_the_link() {
 
     let link = core
         .client
-        .call::<GithubCreateIssue>(create(" Crash on start "))
+        .call::<GithubCreateIssue>(create(" [DESIGN] Crash on start "))
         .await
         .unwrap();
     assert_eq!(
@@ -2092,9 +2092,9 @@ async fn create_issue_posts_json_and_returns_the_link() {
     assert_eq!(
         calls[0].stdin_json(),
         json!({
-            "title": "Crash on start",
+            "title": "[DESIGN] Crash on start",
             "body": "It crashes.",
-            "labels": ["bug"],
+            "labels": ["design"],
             "assignees": ["octocat"],
         })
     );
@@ -2174,9 +2174,9 @@ async fn write_issue_runs_claude_in_the_project_and_keeps_only_its_labels() {
         last = next;
     }
     assert_eq!(last.title, written.title);
-    // The fake answers `bug`, `auth` and a made-up label; cli/cli has only `auth`, and no
-    // priority labels.
-    assert_eq!(written.labels, ["auth", "priority: medium"]);
+    // The fake answers `bug`, `auth` and a made-up label; cli/cli has only `auth`, and neither the
+    // category's label nor the priorities.
+    assert_eq!(written.labels, ["bug", "auth", "priority: medium"]);
     assert!(posts(&gh).is_empty());
     core.stop().await;
 }
@@ -2429,13 +2429,13 @@ async fn write_issue_says_why_it_could_not() {
         ErrorCode::Unavailable,
     );
     assert_eq!(err.message, "Claude Code said: The fake was asked to fail.");
-    // Without the project's labels Claude still writes, and all it gives but the priority goes.
+    // Without the project's labels Claude still writes, and only the category's and the priority stay.
     let written = core
         .client
         .call::<GithubWriteIssue>(write(&project, "c", "The list jumps"))
         .await
         .unwrap();
-    assert_eq!(written.labels, ["priority: medium"]);
+    assert_eq!(written.labels, ["bug", "priority: medium"]);
     core.stop().await;
 
     let mut core = TestCore::start(FakeGh::new()).await;

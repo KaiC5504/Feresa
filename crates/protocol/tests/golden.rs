@@ -774,6 +774,7 @@ fn method_names_are_unique_and_match_the_table() {
         "local_issues.post",
         "local_issues.read",
         "local_issues.update",
+        "github.change_issue",
         "draft.list",
         "draft.get",
         "draft.create",

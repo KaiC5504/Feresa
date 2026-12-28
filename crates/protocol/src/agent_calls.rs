@@ -50,6 +50,7 @@ agent_calls! {
     DraftPostFound: |_| true;
     LocalIssuesRead: |_| false;
     LocalIssueUpdate: |_| true;
+    GithubChangeIssue: |_| true;
     SkillPropose: |_| true;
     SessionFinish: |_| true;
     FolderAsk: |_| true;

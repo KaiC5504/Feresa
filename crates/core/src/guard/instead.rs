@@ -2,11 +2,13 @@
 
 use super::reader::{Reader, UNKNOWN};
 use crate::commands::{Shell, Word};
-use crate::issue_rules::follows;
+use crate::issue_rules::{is_priority, says_category};
 
 const PAGE: &str = "Feresa stopped this: it opens the page outside Feresa. Use browser_open, and leave the page open if it is for the owner to see. If the owner asked for another browser, name that browser in the command.";
 const GH_PAGE: &str = "Feresa stopped this: it opens the page outside Feresa. Get the address without opening it (`--json url`, or `gh browse -n`) and use browser_open.";
 const ISSUE: &str = "Feresa stopped this: this project's issues go through Feresa, which shows them in the chat. Use draft_issue: it posts what you found yourself, and keeps what the owner brought up as a draft until they ask for post_issue. For another repository, name it with -R owner/repo once the owner has agreed to the text.";
+
+const CHANGE: &str = "Feresa stopped this: the title of this project's issue, its category's label and its priority change through Feresa, so that they always match. Use change_issue. Any other label goes through gh, written out in the command, and a pull request's labels through gh pr edit. For another repository, name it with -R owner/repo.";
 
 /// What the session has a tool for right now.
 #[derive(Default)]
@@ -113,27 +115,47 @@ impl Reader<'_> {
             return self.protected.instead.browser.then(|| GH_PAGE.into());
         }
         let repo = self.protected.instead.repo.as_deref()?.to_lowercase();
-        let (posts, title) = match *first {
+        match *first {
             "issue" => {
                 let own = named_repo(rest)
                     .is_none_or(|named| named.contains(UNKNOWN) || full_name(named) == repo);
                 match subcommand(rest) {
-                    Some("create" | "new") => (own, None),
-                    Some("edit") if own => (false, value_of(rest, &["--title", "-t"])),
-                    _ => (false, None),
+                    Some("create" | "new") if own => Some(ISSUE.into()),
+                    Some("edit") if own && edits_what_feresa_sets(rest) => Some(CHANGE.into()),
+                    _ => None,
                 }
             }
-            "api" => (posts_issue(rest, &repo), renamed_to(rest, &repo)),
-            _ => (false, None),
-        };
-        if posts {
-            return Some(ISSUE.into());
+            "api" if posts_issue(rest, &repo) => Some(ISSUE.into()),
+            "api" if changes_issue(rest, &repo) => Some(CHANGE.into()),
+            _ => None,
         }
-        let wrong = follows(Some(title?), None).err()?;
-        Some(format!(
-            "Feresa stopped this. {wrong} Write the category out in the command."
-        ))
     }
+}
+
+/// Whether the label follows from an issue's title or is its priority. One the text does not tell
+/// could be.
+fn is_set_by_feresa(label: &str) -> bool {
+    let label = label.trim().to_lowercase();
+    let label = label.replace("%20", " ").replace("%3a", ":");
+    label.contains(UNKNOWN) || says_category(&label) || is_priority(&label)
+}
+
+/// For `gh issue edit`. PowerShell's words come split at their commas, so an option's labels go on
+/// until the next option.
+fn edits_what_feresa_sets(words: &[&str]) -> bool {
+    let mut of_labels = false;
+    words.iter().any(|word| {
+        let mut values = *word;
+        if word.starts_with('-') {
+            let (name, value) = word.split_once('=').unwrap_or((word, ""));
+            if name == "--title" || (name.starts_with("-t") && !name.starts_with("--")) {
+                return true;
+            }
+            of_labels = matches!(name, "--add-label" | "--remove-label");
+            values = value;
+        }
+        of_labels && values.split(',').any(is_set_by_feresa)
+    })
 }
 
 fn subcommand<'t>(words: &[&'t str]) -> Option<&'t str> {
@@ -183,31 +205,54 @@ fn named_repo<'t>(words: &[&'t str]) -> Option<&'t str> {
     })
 }
 
-fn value_of<'t>(words: &[&'t str], names: &[&str]) -> Option<&'t str> {
-    words.iter().enumerate().find_map(|(at, word)| {
-        if names.contains(word) {
-            return words.get(at + 1).copied();
+/// Whether `gh api` changes the title of a posted issue, or labels of it that Feresa sets.
+fn changes_issue(words: &[&str], repo: &str) -> bool {
+    let of_one = words.iter().find_map(|word| {
+        let path = word.trim_start_matches('/').to_lowercase();
+        let (at, _) = path.match_indices("/issues/").next()?;
+        let (issues, rest) = path.split_at(at + "/issues".len());
+        is_issues(issues, repo).then(|| rest.trim_matches('/').to_owned())
+    });
+    let Some(of_one) = of_one else {
+        return false;
+    };
+    let mut parts = of_one.splitn(3, '/').skip(1);
+    let (part, label) = (parts.next(), parts.next());
+    let given = |name: &str| words.iter().any(|word| field(word).starts_with(name));
+    let from_file = words.iter().any(|word| word.starts_with("--input"));
+    let method = method(words).unwrap_or_default().to_lowercase();
+    match (part, &*method) {
+        (_, "get") => false,
+        (None, _) => from_file || given("title=") || given("labels"),
+        (Some("labels"), "put") => true,
+        (Some("labels"), "delete") => label.is_none_or(is_set_by_feresa),
+        (Some("labels"), _) => {
+            from_file
+                || words.iter().any(|word| {
+                    let label = field(word).strip_prefix("labels[]=");
+                    label.is_some_and(is_set_by_feresa)
+                })
         }
-        let (name, value) = word.split_once('=')?;
-        names.contains(&name).then_some(value)
-    })
+        _ => false,
+    }
 }
 
-/// The title `gh api` gives an issue that is already posted.
-fn renamed_to<'t>(words: &[&'t str], repo: &str) -> Option<&'t str> {
-    let to_one = words.iter().any(|word| {
-        let path = word.trim_start_matches('/').to_lowercase();
-        path.rsplit_once('/').is_some_and(|(issues, number)| {
-            is_issues(issues, repo) && !number.is_empty() && !number.contains(['?', '='])
-        })
-    });
-    let title = words.iter().find_map(|word| {
-        let field = ["--raw-field=", "--field=", "-f", "-F"]
-            .iter()
-            .find_map(|field| word.strip_prefix(field));
-        field.unwrap_or(word).strip_prefix("title=")
-    });
-    title.filter(|_| to_one)
+/// `name=value` of one of `gh api`'s fields, also where it is joined to its option.
+fn field(word: &str) -> &str {
+    ["--raw-field=", "--field=", "-f", "-F"]
+        .iter()
+        .find_map(|option| word.strip_prefix(option))
+        .unwrap_or(word)
+}
+
+fn method<'t>(words: &[&'t str]) -> Option<&'t str> {
+    words.iter().enumerate().find_map(|(at, word)| {
+        if matches!(*word, "-X" | "--method") {
+            return words.get(at + 1).copied();
+        }
+        word.strip_prefix("--method=")
+            .or_else(|| word.strip_prefix("-X"))
+    })
 }
 
 /// Whether the path, in small letters, is that of the repository's issues.
@@ -223,19 +268,12 @@ fn posts_issue(words: &[&str], repo: &str) -> bool {
     let to_issues = words
         .iter()
         .any(|word| is_issues(&word.trim_start_matches('/').to_lowercase(), repo));
-    let method = words.iter().enumerate().find_map(|(at, word)| {
-        if matches!(*word, "-X" | "--method") {
-            return words.get(at + 1).copied();
-        }
-        word.strip_prefix("--method=")
-            .or_else(|| word.strip_prefix("-X"))
-    });
     let fields = words.iter().any(|word| {
         ["-f", "-F", "--field", "--raw-field", "--input"]
             .iter()
             .any(|field| word.starts_with(field))
     });
-    to_issues && method.map_or(fields, |method| method.eq_ignore_ascii_case("post"))
+    to_issues && method(words).map_or(fields, |method| method.eq_ignore_ascii_case("post"))
 }
 
 #[cfg(test)]
@@ -373,34 +411,56 @@ mod tests {
     }
 
     #[test]
-    fn an_issue_keeps_a_category_when_it_is_renamed() {
+    fn a_posted_issues_title_category_and_priority_change_through_feresa() {
         let repo = Some("Owner/App");
-        for command in [
+        let both = [
             "gh issue edit 5 --title 'The list jumps'",
-            "gh issue edit 5 -t '[CRASH] On save' --add-label bug",
+            "gh issue edit 5 -t '[BUG] The list jumps' --add-label bug",
+            "gh issue edit 5 '-tCrash'",
             "gh issue edit 5 -R owner/app --title=Crash",
-            "t=$(cat title.txt); gh issue edit 5 --title \"$t\"",
-            "for n in 5 6; do gh issue edit $n --title \"Crash $n\"; done",
+            "gh issue edit 5 --add-label 'ui,design'",
+            "gh issue edit 5 --add-label=enhancement",
+            "gh issue edit 5 --remove-label 'ui,bug'",
+            "gh issue edit 5 --add-label ui --add-label 'priority: low'",
             "gh api -X PATCH repos/owner/app/issues/5 -f title=Crash",
-            "gh api --method PATCH repos/{owner}/{repo}/issues/5 --raw-field 'title=[bug] Crash'",
-        ] {
-            let refusal = told(command, Shell::Bash, true, repo);
-            assert!(
-                refusal.is_some_and(|it| it.contains("[PERFORMANCE]")),
-                "{command}"
-            );
+            "gh api --method PATCH 'repos/{owner}/{repo}/issues/5' --raw-field 'title=[BUG] Crash'",
+            "gh api -X PATCH repos/owner/app/issues/5 -f 'labels[]=ui'",
+            "gh api -X PATCH repos/owner/app/issues/5 --input a.json",
+            "gh api repos/owner/app/issues/5/labels -f 'labels[]=design'",
+            "gh api -X PUT repos/owner/app/issues/5/labels -f 'labels[]=ui'",
+            "gh api -X DELETE repos/owner/app/issues/5/labels",
+            "gh api -X DELETE repos/owner/app/issues/5/labels/bug",
+            "gh api -X DELETE repos/owner/app/issues/5/labels/priority%3A%20low",
+        ];
+        let in_bash = [
+            "t=$(cat title.txt); gh issue edit 5 --title \"$t\"",
+            "for l in ui bug; do gh issue edit 5 --add-label \"$l\"; done",
+            "gh issue edit 5 --add-label \"$(cat label.txt)\"",
+        ];
+        let stopped = both.map(|it| (it, Shell::Bash)).into_iter();
+        let stopped = stopped
+            .chain(both.map(|it| (it, Shell::PowerShell)))
+            .chain(in_bash.map(|it| (it, Shell::Bash)));
+        for (command, shell) in stopped {
+            let refusal = told(command, shell, true, repo);
+            assert_eq!(refusal.as_deref(), Some(CHANGE), "{command}");
         }
         for command in [
-            "gh issue edit 5 --title '[BUG] The list jumps'",
-            "gh issue edit 5 --title \"[BUG] $(cat title.txt)\"",
-            "gh issue edit 5 --add-label 'priority: high'",
+            "gh issue edit 5 --add-label 'ui,good first issue' --body 'a bug'",
+            "gh issue edit 5 --add-label ui --milestone tests",
             "gh issue edit 5 -R other/thing --title Crash",
-            "gh pr edit 5 --title Crash",
-            "gh api -X PATCH repos/owner/app/issues/5 -f 'title=[BUG] Crash'",
+            "gh pr edit 5 --title Crash --add-label bug",
+            "gh api repos/owner/app/issues/5",
+            "gh api repos/owner/app/issues/5/labels",
             "gh api -X PATCH repos/owner/app/issues/5 -f state=closed",
+            "gh api repos/owner/app/issues/5/labels -f 'labels[]=ui'",
+            "gh api -X DELETE repos/owner/app/issues/5/labels/ui",
+            "gh api repos/owner/app/issues/5/comments -f body=x",
             "gh api -X PATCH repos/other/app/issues/5 -f title=Crash",
         ] {
-            assert_eq!(told(command, Shell::Bash, true, repo), None, "{command}");
+            for shell in [Shell::Bash, Shell::PowerShell] {
+                assert_eq!(told(command, shell, true, repo), None, "{command}");
+            }
         }
     }
 

@@ -1,10 +1,10 @@
 use feresa_protocol::{
-    Empty, FileDiff, GithubComment, GithubCommentParams, GithubCounts, GithubCreateIssueParams,
-    GithubCreatePrParams, GithubImageParams, GithubIssue, GithubItemParams, GithubLink,
-    GithubListParams, GithubMeta, GithubPage, GithubPrPreviewParams, GithubProjectParams,
-    GithubPull, GithubPullChecks, GithubSetStateParams, GithubStatus, GithubSummary,
-    GithubSummaryParams, GithubWriteIssueParams, GithubWriteIssueStopParams, ImageInput, PrPreview,
-    RpcError, WebImageParams, WrittenIssue,
+    Empty, FileDiff, GithubChangeIssueParams, GithubChangedIssue, GithubComment,
+    GithubCommentParams, GithubCounts, GithubCreateIssueParams, GithubCreatePrParams,
+    GithubImageParams, GithubIssue, GithubItemParams, GithubLink, GithubListParams, GithubMeta,
+    GithubPage, GithubPrPreviewParams, GithubProjectParams, GithubPull, GithubPullChecks,
+    GithubSetStateParams, GithubStatus, GithubSummary, GithubSummaryParams, GithubWriteIssueParams,
+    GithubWriteIssueStopParams, ImageInput, PrPreview, RpcError, WebImageParams, WrittenIssue,
 };
 
 use crate::local_issues::{self, NewIssue};
@@ -134,4 +134,11 @@ pub(super) async fn image(ctx: Ctx, params: GithubImageParams) -> Result<ImageIn
 
 pub(super) async fn web_image(ctx: Ctx, params: WebImageParams) -> Result<ImageInput, RpcError> {
     ctx.core.github_images.from_web(&params.url).await
+}
+
+pub(super) async fn change_issue(
+    ctx: Ctx,
+    params: GithubChangeIssueParams,
+) -> Result<GithubChangedIssue, RpcError> {
+    github::change_issue(&ctx.core, params).await
 }

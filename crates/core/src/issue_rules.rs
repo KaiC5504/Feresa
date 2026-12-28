@@ -1,5 +1,5 @@
 //! What every issue Claude writes carries, from a chat or for the New issue page: a category in
-//! front of its title and one priority; one from a chat also its type.
+//! front of its title, the label of that category, and one priority.
 
 use feresa_protocol::PRIORITIES;
 
@@ -12,7 +12,7 @@ macro_rules! issue_rules {
 }
 pub(crate) use issue_rules;
 
-/// Finer than the labels, and what a title starts with in square brackets.
+/// What a title starts with in square brackets. Each has a label, `label_of`, to filter by.
 pub(crate) const CATEGORIES: [&str; 9] = [
     "BUG",
     "PERFORMANCE",
@@ -27,13 +27,13 @@ pub(crate) const CATEGORIES: [&str; 9] = [
 
 const LOW: &str = PRIORITIES[2];
 
-/// GitHub's own labels that say what an issue is.
-const TYPES: [&str; 4] = ["bug", "enhancement", "documentation", "question"];
+/// GitHub's own label for what is a feature or an improvement here.
+const ENHANCEMENT: &str = "enhancement";
 
 /// What a draft of Claude's lacks, all at once, of the title and the labels that are given.
 pub(crate) fn follows(title: Option<&str>, labels: Option<&[String]>) -> Result<(), String> {
     let title = title.and_then(|title| has_category(title).err());
-    let labels = labels.and_then(|labels| type_and_priority(labels).err());
+    let labels = labels.and_then(|labels| one_priority(labels).err());
     let missing: Vec<String> = title.into_iter().chain(labels).collect();
     if missing.is_empty() {
         return Ok(());
@@ -55,17 +55,56 @@ pub(crate) fn is_low(labels: &[String]) -> bool {
     labels.iter().any(|label| label.eq_ignore_ascii_case(LOW))
 }
 
-fn type_and_priority(labels: &[String]) -> Result<(), String> {
-    let count = |known: &[&str]| {
-        let is_known = |label: &&String| known.iter().any(|k| k.eq_ignore_ascii_case(label));
-        labels.iter().filter(is_known).count()
-    };
-    if count(&TYPES) > 0 && count(&PRIORITIES) == 1 {
+fn one_priority(labels: &[String]) -> Result<(), String> {
+    if labels.iter().filter(|label| is_priority(label)).count() == 1 {
         return Ok(());
     }
     Err(format!(
-        "An issue's labels must have its type, one of {TYPES:?}, and exactly one priority of {PRIORITIES:?}."
+        "An issue's labels must have exactly one priority of {PRIORITIES:?}."
     ))
+}
+
+/// GitHub's own label where it has one for the category.
+fn label_of(category: &str) -> String {
+    match category {
+        "DOCS" => "documentation".into(),
+        category => category.to_lowercase(),
+    }
+}
+
+/// Whether the label says what an issue is, which only its title's category decides.
+pub(crate) fn says_category(label: &str) -> bool {
+    let label = label.trim();
+    label.eq_ignore_ascii_case(ENHANCEMENT)
+        || CATEGORIES
+            .iter()
+            .any(|category| label_of(category).eq_ignore_ascii_case(label))
+}
+
+/// The labels with that of the title's category first, in place of any other category's. A title
+/// without a category leaves them as they are.
+pub(crate) fn matching(title: &str, labels: Vec<String>) -> Vec<String> {
+    let Some((category, _)) = split(title) else {
+        return labels;
+    };
+    let own = label_of(category);
+    let (said, mut others): (Vec<_>, Vec<_>) =
+        labels.into_iter().partition(|label| says_category(label));
+    // As the project spells it, if it does.
+    let spelled = said.into_iter().find(|it| it.eq_ignore_ascii_case(&own));
+    others.insert(0, spelled.unwrap_or(own));
+    others
+}
+
+pub(crate) fn is_priority(label: &str) -> bool {
+    PRIORITIES.iter().any(|it| it.eq_ignore_ascii_case(label))
+}
+
+/// The labels with this priority in place of any other.
+pub(crate) fn with_priority(priority: &str, mut labels: Vec<String>) -> Vec<String> {
+    labels.retain(|label| !is_priority(label));
+    labels.push(priority.to_owned());
+    labels
 }
 
 fn known(category: &str) -> Option<&'static str> {
@@ -146,7 +185,7 @@ mod tests {
 
     #[test]
     fn a_refusal_names_all_that_is_missing() {
-        let labels = ["bug".to_owned()];
+        let labels = ["ui".to_owned()];
         let refused = follows(Some("Crash"), Some(&labels)).unwrap_err();
         assert!(refused.contains("[BUG]") && refused.contains("priority: high"));
         assert_eq!(follows(None, None), Ok(()));
@@ -165,6 +204,20 @@ mod tests {
             assert_eq!(low_has_reason(&labels, Some(" ")).is_err(), needs);
             assert_eq!(low_has_reason(&labels, Some("Waits for #5.")), Ok(()));
         }
+    }
+
+    #[test]
+    fn the_label_follows_the_category() {
+        let after = |title: &str, labels: &[&str]| {
+            matching(title, labels.iter().map(|it| it.to_string()).collect())
+        };
+        for category in CATEGORIES {
+            let labels = after(&format!("[{category}] x"), &["enhancement", "bug", "ui"]);
+            assert_eq!(labels, [label_of(category).as_str(), "ui"], "{category}");
+        }
+        assert_eq!(after("[DOCS] x", &[]), ["documentation"]);
+        assert_eq!(after("[BUG] x", &["ui", "Bug"]), ["Bug", "ui"]);
+        assert_eq!(after("Crash", &["design", "bug"]), ["design", "bug"]);
     }
 
     #[test]

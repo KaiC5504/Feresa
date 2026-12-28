@@ -5,9 +5,10 @@ use std::path::Path;
 use std::time::Duration;
 
 use feresa_protocol::{
-    ErrorCode, GithubComment, GithubCommentParams, GithubCommit, GithubCreatePrParams, GithubKind,
-    GithubLink, GithubRepo, GithubSetStateParams, GithubState, GithubSummary, MAYBE_DONE,
-    OnSessionChanged, PrPreview, Project, RpcError, SessionId,
+    ErrorCode, GithubChangeIssueParams, GithubChangedIssue, GithubComment, GithubCommentParams,
+    GithubCommit, GithubCreatePrParams, GithubKind, GithubLink, GithubRepo, GithubSetStateParams,
+    GithubState, GithubSummary, MAYBE_DONE, OnSessionChanged, PRIORITIES, PrPreview, Project,
+    RpcError, SessionId,
 };
 use serde_json::json;
 
@@ -15,7 +16,7 @@ use super::{
     GH_LIMIT, GhError, NO_REMOTE, gql, item_vars, keeps_own, missing_item, parse, queries, repo_of,
     rest, unreadable,
 };
-use crate::issue_rules::untitled;
+use crate::issue_rules::{follows, is_priority, matching, untitled, with_priority};
 use crate::local_issues::{self, is_local};
 use crate::router::{bad_request, conflict, github_unavailable, internal, unavailable};
 use crate::store::sessions;
@@ -61,7 +62,7 @@ pub async fn create_issue(
         Some(json!({
             "title": title,
             "body": body,
-            "labels": labels,
+            "labels": matching(title, labels.to_vec()),
             "assignees": assignees,
         })),
     )
@@ -78,6 +79,51 @@ fn maybe_made(err: RpcError) -> RpcError {
     } else {
         err
     }
+}
+
+/// Gives a posted issue another title or priority. What it is labelled is read first, so that the
+/// category's label changes with the title and every other label stays.
+pub(crate) async fn change_issue(
+    core: &Core,
+    params: GithubChangeIssueParams,
+) -> Result<GithubChangedIssue, RpcError> {
+    let number = params.issue;
+    if params.title.is_none() && params.priority.is_none() {
+        return Err(bad_request("Give a title or a priority."));
+    }
+    if params
+        .priority
+        .as_deref()
+        .is_some_and(|it| !is_priority(it))
+    {
+        return Err(bad_request(format!("A priority is one of {PRIORITIES:?}.")));
+    }
+    follows(params.title.as_deref(), None).map_err(bad_request)?;
+    let (_, project) = local_issues::home(core, params.thread_id).await?;
+    let repo = project
+        .github
+        .ok_or_else(|| github_unavailable(NO_REMOTE))?;
+    let path = format!("repos/{}/{}/issues/{number}", repo.owner, repo.repo);
+    let now = rest(core, "GET", &path, None).await?;
+    if now["pull_request"].is_object() {
+        return Err(bad_request(format!(
+            "#{number} is a pull request. Change it with gh pr edit."
+        )));
+    }
+    let (Some(title), Some(labels)) = (now["title"].as_str(), now["labels"].as_array()) else {
+        return Err(unreadable(anyhow::anyhow!(
+            "an issue with no title or labels"
+        )));
+    };
+    let title = params.title.as_deref().unwrap_or(title).trim().to_owned();
+    let labels = labels.iter().filter_map(|label| label["name"].as_str());
+    let mut labels = matching(&title, labels.map(str::to_owned).collect());
+    if let Some(priority) = &params.priority {
+        labels = with_priority(priority, labels);
+    }
+    let change = json!({ "title": title, "labels": labels });
+    rest(core, "PATCH", &path, Some(change)).await?;
+    Ok(GithubChangedIssue { title, labels })
 }
 
 /// Issues and pull requests share their comments on GitHub.
