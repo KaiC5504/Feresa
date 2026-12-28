@@ -28,12 +28,16 @@ pub(super) trait Hears: Send + Sync {
 struct Port {
     handle: OwnedHandle,
     followers: Mutex<HashMap<usize, Weak<dyn Hears>>>,
+    /// Set once the thread runs, which on a busy PC can be most of a second after it was made.
+    heard: OnceLock<()>,
 }
 
 /// Tells `follower` of its job's programs from here on.
 pub(super) fn listen(job: &OwnedHandle, follower: Weak<dyn Hears>) -> io::Result<()> {
     static NEXT: AtomicUsize = AtomicUsize::new(1);
     let port = port()?;
+    // Nothing can be read any more of a program that has ended before its start is heard of.
+    port.heard.wait();
     let key = NEXT.fetch_add(1, Ordering::Relaxed);
     {
         let mut followers = port
@@ -95,11 +99,13 @@ fn open() -> io::Result<Port> {
         // SAFETY: `raw` is a fresh handle owned by nothing else.
         handle: unsafe { OwnedHandle::from_raw_handle(raw) },
         followers: Mutex::default(),
+        heard: OnceLock::new(),
     })
 }
 
 fn hear() {
     let Ok(port) = port() else { return };
+    let _ = port.heard.set(());
     loop {
         let (mut what, mut key, mut id) = (0, 0, ptr::null_mut());
         // SAFETY: the port is never closed, and the out pointers are live.
