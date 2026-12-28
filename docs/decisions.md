@@ -98,7 +98,7 @@ Each instruction goes to the one place that fits it, so a new one never crowds o
 - **Opens maximized**: "Make it always start from full screen", taken as maximized with the taskbar showing. A window taking over from an update keeps the old one's place and size. A no-focus test run is never maximized.
 - **The monitor's refresh rate**: "the FPS/Hz in the app should be same as the monitor refresh rate". Painting follows `requestAnimationFrame`, never a fixed timer; the core batches what feeds the screen in 4 ms windows.
 - **Feresa's interface never leaves its own page** and never opens a second window. Other sites show only in a page tab, in processes of their own with no way to Feresa's commands (§19). A link leaves for the system's browser or mail app only through a click, as a web or mail link, after a check that refuses anything a browser could misread; a page's link to another program asks first.
-- **Targets**, "take the best of what exists and do better", measured against [ADEMark](https://ademark.dev)'s tests on this PC next to Claude Code alone and Orca, T3 Code and emdash:
+- **Targets**, "take the best of what exists and do better", measured against [ADEMark](https://ademark.dev)'s tests on this PC next to Claude Code alone and Orca, T3 Code and emdash (results: `docs/benchmark.md`):
 
 | Test | Target |
 |---|---|
