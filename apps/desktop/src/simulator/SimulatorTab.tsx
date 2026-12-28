@@ -45,7 +45,7 @@ export function SimulatorTab(props: Props) {
   const [picking, setPicking] = createSignal(false);
   const udid = () => (picking() ? undefined : props.simulators.of(props.sessionId)?.udid);
   return (
-    <div class="sim-tab">
+    <div class="sim-tab fills">
       <Show
         when={udid()}
         keyed
@@ -93,8 +93,8 @@ function PickSimulator(props: Props & { onPick(one: Omit<UsedSimulator, "used_ms
                         {(picture) => <img src={picture()} alt="" />}
                       </Show>
                     </span>
-                    <span class="sim-card-name">{one.name}</span>
-                    <span class="sim-card-when">
+                    <span class="sim-card-name one-line">{one.name}</span>
+                    <span class="sim-card-when one-line">
                       {isOn(one.udid) ? "Running" : one.used_ms === 0 ? one.system : shownWhen(one.used_ms)}
                     </span>
                   </button>
@@ -120,7 +120,7 @@ function PickSimulator(props: Props & { onPick(one: Omit<UsedSimulator, "used_ms
                   {(one) => (
                     <button type="button" class="sim-line" onClick={() => props.onPick(one)}>
                       <Icon name={one.pad ? "tablet" : "phone"} />
-                      <span class="sim-line-name">{one.name}</span>
+                      <span class="sim-line-name one-line">{one.name}</span>
                       <span class="sim-line-system">{one.system}</span>
                       <Show when={one.on}>
                         <span class="sim-line-on">Running</span>

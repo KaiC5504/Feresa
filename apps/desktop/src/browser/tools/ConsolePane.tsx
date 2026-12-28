@@ -73,7 +73,7 @@ function Message(props: { entry: Entry; console: Console }) {
       </div>
       <Show when={props.entry.place}>
         {(place) => (
-          <span class="console-place" title={plain(place().whole)}>
+          <span class="console-place one-line" title={plain(place().whole)}>
             {plain(place().short)}
           </span>
         )}
@@ -164,6 +164,7 @@ function Prompt(props: { console: Console; onRun(): void }) {
       <span aria-hidden="true">›</span>
       <textarea
         ref={box}
+        class="bare-input"
         rows="1"
         aria-label="Run JavaScript"
         placeholder="Run JavaScript on the page"

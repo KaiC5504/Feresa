@@ -1,9 +1,5 @@
 .sim-tab {
   position: relative;
-  display: flex;
-  flex: 1;
-  min-width: 0;
-  min-height: 0;
 }
 
 .sim-stage {
@@ -164,12 +160,8 @@
   scale: 2;
 }
 
-.sim-card-name,
-.sim-card-when {
+.sim-card-name {
   padding: 10px 14px 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .sim-card-when {
@@ -202,9 +194,6 @@
 
 .sim-line-name {
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .sim-line-system,

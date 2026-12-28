@@ -72,10 +72,10 @@ function Preview(props: {
     <section class="panel-card claude-preview" aria-label={props.label}>
       <div class="claude-preview-line">
         <ClaudeMark size={16} />
-        <span class="claude-preview-what" title={props.work.what}>
+        <span class="claude-preview-what one-line" title={props.work.what}>
           {props.work.what}
         </span>
-        <span class="claude-preview-host" title={props.hint ?? props.where}>
+        <span class="claude-preview-host one-line" title={props.hint ?? props.where}>
           {props.where}
         </span>
         <button type="button" class="icon-button claude-preview-stop" aria-label="Stop" title="Stop" onClick={() => props.claude.stop(props.work)}>

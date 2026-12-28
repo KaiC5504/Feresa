@@ -80,9 +80,6 @@
 .page-note-what {
   flex: 1;
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .page-note .download-name {
@@ -91,12 +88,9 @@
 
 .work-logo {
   position: relative;
-  display: grid;
   flex: none;
-  place-items: center;
   width: 32px;
   height: 32px;
-  border-radius: var(--r-pill);
 }
 
 .work-logo:hover {
@@ -178,13 +172,6 @@
   min-width: 0;
 }
 
-.page-send-what > *,
-.page-send-to {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 .page-send-what > b {
   color: var(--text);
   font-weight: 600;
@@ -211,21 +198,11 @@
 }
 
 .page-send-say > textarea {
-  flex: 1;
-  min-width: 0;
   padding: 4px 0;
-  border: 0;
   outline: none;
-  background: none;
-  color: var(--text);
-  font: inherit;
   font-size: 13.5px;
   line-height: 20px;
   resize: none;
-}
-
-.page-send-say > textarea::placeholder {
-  color: var(--text-3);
 }
 
 .page-send-to {

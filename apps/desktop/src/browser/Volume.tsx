@@ -24,7 +24,7 @@ export function Volume(props: { sound: PageSound; inMenu?: boolean; disabled?: b
     <div class="volume" classList={{ "volume-silent": isSilent(props.sound) }} role="group" aria-label="Sound" onKeyDown={onKeyDown}>
       <button
         type="button"
-        class="volume-speaker"
+        class="volume-speaker round"
         role={props.inMenu ? "menuitem" : undefined}
         tabindex={props.inMenu ? "-1" : undefined}
         aria-label={isSilent(props.sound) ? "Unmute" : "Mute"}

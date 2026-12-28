@@ -8,12 +8,9 @@
 }
 
 .volume-speaker {
-  display: grid;
   flex: none;
-  place-items: center;
   width: 28px;
   height: 28px;
-  border-radius: var(--r-pill);
   color: var(--text-2);
 }
 
@@ -76,13 +73,10 @@
 }
 
 .tab-speaker {
-  display: grid;
   flex: none;
-  place-items: center;
   width: 24px;
   height: 24px;
   margin: 0 7px 0 -10px;
-  border-radius: var(--r-pill);
 }
 
 .tab:not(.tab-selected) .tab-speaker:is(:hover, [aria-expanded="true"]) {

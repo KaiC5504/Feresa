@@ -53,7 +53,7 @@ export function Notes(props: {
         {(file) => (
           <div class="popover page-note" role="status">
             <Icon name="photo" />
-            <span class="page-note-what">Saved in Downloads: {file()}</span>
+            <span class="page-note-what one-line">Saved in Downloads: {file()}</span>
           </div>
         )}
       </Show>

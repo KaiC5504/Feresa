@@ -59,18 +59,8 @@
 }
 
 .page-search > input {
-  flex: 1;
-  min-width: 0;
-  border: 0;
   outline: none;
-  background: none;
-  color: var(--text);
-  font: inherit;
   font-size: 13px;
-}
-
-.page-search > input::placeholder {
-  color: var(--text-3);
 }
 
 .page-pop-list {

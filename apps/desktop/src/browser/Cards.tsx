@@ -211,7 +211,7 @@ export function WorkCard(props: {
         onMouseDown={(event) => event.preventDefault()}
       >
         <ClaudeMark size={16} />
-        <span class="page-note-what" title={props.work.what}>
+        <span class="page-note-what one-line" title={props.work.what}>
           {props.work.what}
         </span>
         <Show when={!props.command}>
@@ -251,7 +251,7 @@ export function WorkLogo(props: {
       {(work) => (
         <button
           type="button"
-          class="work-logo"
+          class="work-logo round"
           classList={{ "is-apart": props.apart, "is-taken": work().taken }}
           aria-label="Show Claude's card"
           title={work().what}
@@ -318,7 +318,7 @@ function PickCard(props: { hold: Hold; onStop(): void }) {
   return (
     <div ref={(card) => props.hold(card)} class="popover page-note" role="group" aria-label="Picking an element">
       <Icon name="pick" />
-      <span class="page-note-what">Click something on the page</span>
+      <span class="page-note-what one-line">Click something on the page</span>
       <Button size="sm" onClick={() => props.onStop()}>
         Cancel
       </Button>
@@ -361,14 +361,15 @@ export function SendCard(props: { thing: Thing; page: string; hold: Hold; browsi
           {(picture) => <img src={`data:image/jpeg;base64,${picture()}`} alt="" />}
         </Show>
         <div class="page-send-what">
-          <b>{props.thing.title}</b>
-          <span>{props.thing.detail}</span>
+          <b class="one-line">{props.thing.title}</b>
+          <span class="one-line">{props.thing.detail}</span>
         </div>
         <IconButton icon="close" label="Do not send" keys="Escape" onClick={() => sending().drop(props.page)} />
       </div>
       <div class="page-send-say">
         <textarea
           ref={box}
+          class="bare-input"
           rows="1"
           aria-label="Message to Claude"
           placeholder="What should Claude do with it?"
@@ -388,7 +389,7 @@ export function SendCard(props: { thing: Thing; page: string; hold: Hold; browsi
           Send
         </Button>
       </div>
-      <p class="page-send-to">{chat() === undefined ? "This session has no open chat." : `Goes to “${chat()!.title}”`}</p>
+      <p class="page-send-to one-line">{chat() === undefined ? "This session has no open chat." : `Goes to “${chat()!.title}”`}</p>
     </div>
   );
 }

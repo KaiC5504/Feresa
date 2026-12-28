@@ -396,10 +396,7 @@
 .console-place {
   flex: none;
   max-width: 40%;
-  overflow: hidden;
   color: var(--text-3);
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .value + .value {
@@ -437,19 +434,9 @@
 }
 
 .console-prompt > textarea {
-  flex: 1;
-  min-width: 0;
   padding: 0;
-  border: 0;
   outline: none;
-  background: none;
-  color: var(--text);
-  font: inherit;
   resize: none;
-}
-
-.console-prompt > textarea::placeholder {
-  color: var(--text-3);
 }
 
 .net-row {

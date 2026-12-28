@@ -61,8 +61,8 @@ export function AppTab(props: Props) {
   const one = () => props.apps.inFront(props.sessionId);
   const id = () => one()?.id;
   return (
-    <div class="app-tab">
-      <div ref={room} class="app-room">
+    <div class="app-tab fills">
+      <div ref={room} class="app-room fills">
         <Show when={id()} keyed fallback={<Start {...props} />}>
           {(id) => (
             <Show when={one()?.hangs} fallback={<Laid {...props} id={id} area={area()} ratio={ratio()} />}>
@@ -212,7 +212,7 @@ function Start(props: Props) {
               {(project) => (
                 <div class="app-project">
                   <Show when={projects()!.length > 1}>
-                    <span class="app-project-name" title={project.folder}>
+                    <span class="app-project-name one-line" title={project.folder}>
                       {project.name}
                     </span>
                   </Show>

@@ -118,7 +118,7 @@ export function PageTab(props: {
   });
 
   return (
-    <section class="page-tab" aria-label="Browser page">
+    <section class="page-tab fills" aria-label="Browser page">
       <div class="page-row">
         <IconButton icon="back" label="Back" keys="Alt+ArrowLeft" disabled={!page()?.can_go_back} onClick={() => act("back")} />
         <IconButton
@@ -225,8 +225,8 @@ export function PageTab(props: {
           )}
         </Opener>
       </div>
-      <div class="page-work" data-side={tools.side()} data-tools={mine.open() ? "" : undefined}>
-      <div class="page-area" ref={area}>
+      <div class="page-work fills" data-side={tools.side()} data-tools={mine.open() ? "" : undefined}>
+      <div class="page-area fills" ref={area}>
         <Show when={phone()}>
           {(at) => (
             <div

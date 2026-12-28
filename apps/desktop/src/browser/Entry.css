@@ -30,9 +30,6 @@
 .entry-title {
   flex: 0 1 auto;
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .entry-address,
@@ -57,9 +54,6 @@
 .address-path {
   flex: 1;
   width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .entry-address > .cut:not(.cut-host) {
@@ -77,11 +71,8 @@
   position: absolute;
   top: calc(50% - 12px);
   right: 5px;
-  display: grid;
-  place-items: center;
   width: 24px;
   height: 24px;
-  border-radius: var(--r-pill);
   color: var(--text-2);
   opacity: 0;
 }

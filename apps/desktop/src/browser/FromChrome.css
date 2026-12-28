@@ -43,13 +43,10 @@
   flex: 1;
   min-width: 0;
   padding: 4px 10px;
-  overflow: hidden;
   border: 1px solid var(--line-2);
   border-radius: var(--r-row);
   background: var(--page);
   font: var(--fs-code) / var(--lh) var(--font-code);
-  text-overflow: ellipsis;
-  white-space: nowrap;
   user-select: text;
 }
 
