@@ -59,10 +59,6 @@
 
 .draft-card {
   overflow: hidden;
-  border: 1px solid var(--line);
-  border-radius: var(--r-card);
-  background: var(--surface);
-  box-shadow: var(--sh-card);
 }
 
 .draft-head {

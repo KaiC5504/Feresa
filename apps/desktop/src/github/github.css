@@ -1040,10 +1040,6 @@
 
 .gh-card {
   min-width: 0;
-  border: 1px solid var(--line);
-  border-radius: var(--r-card);
-  background: var(--surface);
-  box-shadow: var(--sh-card);
 }
 
 .gh-card-head {
