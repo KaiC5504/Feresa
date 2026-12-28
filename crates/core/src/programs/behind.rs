@@ -105,6 +105,9 @@ struct Shared {
     /// Windows tells of windows by now.
     #[cfg(test)]
     hears: bool,
+    /// How often the front was given back from a chat's tab.
+    #[cfg(test)]
+    from_tabs: u32,
 }
 
 static SHARED: Mutex<Shared> = Mutex::new(Shared {
@@ -112,6 +115,8 @@ static SHARED: Mutex<Shared> = Mutex::new(Shared {
     running: false,
     #[cfg(test)]
     hears: false,
+    #[cfg(test)]
+    from_tabs: 0,
 });
 
 fn shared() -> MutexGuard<'static, Shared> {
@@ -348,15 +353,28 @@ impl Guard {
         if !is_whole_and_shown(window) {
             return;
         }
-        self.risen = self.may_be_for_a_tab(window).then(|| Risen {
-            window,
-            from: home,
-            at: clock(),
-            since: Instant::now(),
-        });
+        // Seen in front already before Windows told of it.
+        if self.risen.as_ref().is_none_or(|it| it.window != window) {
+            self.risen = self.may_be_for_a_tab(window).then(|| Risen {
+                window,
+                from: home,
+                at: clock(),
+                since: Instant::now(),
+            });
+        }
+        if self.risen.is_none() {
+            self.leave_to_owner(window);
+        }
         self.before = window;
         if !is_switcher(window) {
             self.home = window;
+        }
+    }
+
+    /// One that a chat opened a while ago, and that is in front for no chat now.
+    fn leave_to_owner(&mut self, window: HWND) {
+        if let Some(it) = self.windows.get_mut(&window) {
+            it.free = true;
         }
     }
 
@@ -387,6 +405,7 @@ impl Guard {
         };
         if since.elapsed() >= UNCLEAR_FOR {
             self.risen = None;
+            self.leave_to_owner(window);
             return;
         }
         // SAFETY: takes nothing.
@@ -409,6 +428,10 @@ impl Guard {
             }
             _ => {
                 let given = bring_to_front(home_or_desktop(from));
+                #[cfg(test)]
+                {
+                    shared().from_tabs += 1;
+                }
                 tracing::info!(given, "a chat's tab brought up a window of Terminal's");
             }
         }
@@ -613,12 +636,19 @@ fn chat_of(mut process: Process) -> Option<Arc<Follower>> {
             }
         }
     }
+    // Terminal is one program for all its windows, whoever had it start.
+    if [TERMINALS_OWN, TERMINALS_CONSOLE]
+        .iter()
+        .any(|it| is_named(&process, it))
+    {
+        return None;
+    }
     let opened_within = OPENED_WITHIN.as_nanos() as u64 / 100;
     if process.started <= OPENING.get() + opened_within {
         return None;
     }
     let mut chats = chats.into_iter();
-    chats.find(|it| it.may_have_handed_over(process.started))
+    chats.find(|it| it.asked_windows(process.started).is_some())
 }
 
 /// Whether the owner may be opening a program, which Windows starts for them too.
@@ -637,8 +667,10 @@ fn tell_whose(program: u32) {
         return;
     };
     let line = words::short(&process.command_line().unwrap_or_default());
+    let started = process.started;
     if let Some(chat) = chat_of(process) {
         let command = chat.command_of(program);
+        let command = command.or_else(|| chat.asked_windows(started));
         let folder = chat.folder();
         tracing::info!(process = program, %line, ?command, folder, "a chat's program opened a window");
     }

@@ -64,8 +64,8 @@ pub(super) fn hands_over(line: &str) -> bool {
     const WAYS: [&[&str]; 5] = [
         &["win32_process", "create"],
         &["wmic", "create"],
-        &["schtasks"],
-        &["scheduledtask"],
+        &["schtasks", "/run"],
+        &["start-scheduledtask"],
         &["shell.application"],
     ];
     let lower = line.to_lowercase();
@@ -185,6 +185,8 @@ mod tests {
         }
         for line in [
             "powershell Get-CimInstance Win32_Process",
+            "schtasks /query",
+            "powershell Get-ScheduledTask",
             r"D:\explorer\build.exe",
             "cmd /c start notepad",
         ] {

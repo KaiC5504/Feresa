@@ -28,6 +28,9 @@ const COMMANDS_KEPT: usize = 50;
 const HANDING_KEPT: usize = 20;
 /// How long after a program has ended Windows may still start what it asked for.
 const HANDED_WITHIN: Duration = Duration::from_secs(10);
+/// How long one that runs on may still be about to ask. What Windows starts later is more likely
+/// the owner's.
+const ASKS_FOR: Duration = Duration::from_secs(60);
 /// The CPU is measured between two looks.
 const SHORTEST: Duration = Duration::from_millis(200);
 const LONGEST: Duration = Duration::from_secs(10);
@@ -102,8 +105,8 @@ struct State {
     /// Told of before the older ones were found, which waits for them: Windows tells of those too,
     /// without saying what they are. `None` from then on.
     early: Option<Vec<Process>>,
-    /// The last ones that have Windows start a program.
-    handing: VecDeque<Process>,
+    /// The last ones that have Windows start a program, each with its command.
+    handing: VecDeque<(Process, String)>,
 }
 
 /// A command that was running before Feresa followed its chat.
@@ -444,13 +447,17 @@ impl Follower {
         Some(follower)
     }
 
-    /// Whether one of its programs may have had Windows start one at `at`, in ticks of 100 ns.
-    pub fn may_have_handed_over(&self, at: u64) -> bool {
-        let within = HANDED_WITHIN.as_nanos() as u64 / 100;
-        self.state().handing.iter().any(|it| {
-            let end = it.end_time();
-            it.started <= at && end.is_none_or(|end| at <= end + within)
-        })
+    /// The command that may have had Windows start a program at `at`, in ticks of 100 ns.
+    pub fn asked_windows(&self, at: u64) -> Option<String> {
+        let ticks = |it: Duration| it.as_nanos() as u64 / 100;
+        let state = self.state();
+        let mut last_first = state.handing.iter().rev();
+        let asked = last_first.find(|(it, _)| {
+            let asks_until = it.started + ticks(ASKS_FOR);
+            let end = it.end_time().map_or(asks_until, |end| end.min(asks_until));
+            (it.started..=end + ticks(HANDED_WITHIN)).contains(&at)
+        });
+        asked.map(|(_, command)| command.clone())
     }
 
     pub fn folder(&self) -> &str {
@@ -589,7 +596,12 @@ impl Follower {
             if state.handing.len() == HANDING_KEPT {
                 state.handing.pop_front();
             }
-            state.handing.extend(Process::open(process.id));
+            let command = of
+                .as_ref()
+                .map(|it| it.command.as_ref().unwrap_or(&it.name));
+            let command = command.cloned().unwrap_or_else(|| words::short(&line));
+            let again = Process::open(process.id);
+            state.handing.extend(again.map(|it| (it, command)));
         }
         let is_anothers = above.first().and_then(|parent| state.seen.get(parent));
         let is_anothers = is_anothers.is_some_and(|it| it.is_anothers || it.is_feresa());

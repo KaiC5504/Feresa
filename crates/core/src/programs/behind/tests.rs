@@ -463,7 +463,10 @@ fn a_program_that_windows_starts_for_a_chat_is_the_chats_unless_the_owner_may_ha
     OPENING.set(0);
     assert!(chat_of(only()).is_some());
     drop((its, chat));
-    assert!(chat_of(only()).is_none(), "no chat is left that asked");
+    // A thread that tells of programs can hold the chat a moment longer.
+    until_blocking("no chat to be left that asked", || {
+        chat_of(only()).is_none()
+    });
 }
 
 #[test]
@@ -492,39 +495,45 @@ fn a_command_window_that_windows_opens_for_a_chat_goes_to_the_taskbar() {
     const SHOWN: u16 = 1;
     const LINE: &str = "ping -n 602 127.0.0.1";
     let _ends = Ends(LINE);
-    open_command_windows(WITH_CLASSIC);
     let mut owners = Program::start();
     let owners_window = owners.take_front();
-    let opened = || {
-        let mut all = all_shown().into_iter();
-        let its = |it: &HWND| with_line(LINE).iter().any(|p| p.id == process_of(*it));
-        all.find(|it| class_of(*it) == CLASSIC_CONSOLE && its(it))
-    };
 
-    let mut free = Shell::start();
-    free.run(&through_wmi(LINE, SHOWN));
-    until_blocking("a command window that is no chat's in front", || {
-        opened().is_some_and(is_front)
-    });
-    drop(Ends(LINE));
-    until_blocking("it to close", || opened().is_none());
+    for (terminal, class) in [(WITH_CLASSIC, CLASSIC_CONSOLE), (WITH_TERMINAL, TERMINAL)] {
+        open_command_windows(terminal);
+        // Terminal keeps the window of an ended program.
+        let before = RefCell::new(all_shown());
+        let opened = || {
+            let mut all = all_shown().into_iter();
+            all.find(|it| class_of(*it) == class && !before.borrow().contains(it))
+        };
+        let mut free = Shell::start();
+        free.run(&through_wmi(LINE, SHOWN));
+        until_blocking("a command window that is no chat's in front", || {
+            opened().is_some_and(is_front)
+        });
+        drop(Ends(LINE));
+        until_blocking("its program to end", || with_line(LINE).is_empty());
+        before.replace(all_shown());
 
-    let mut shell = Shell::start();
-    let _chat = Follower::of(shell.child.id(), "", &[], None).unwrap();
-    until_blocking("Windows to tell of windows", || shared().hears);
-    owners.take_front();
-    until_blocking("the owner's window in front", || is_front(owners_window));
-    pause_blocking(
-        OPENED_WITHIN,
-        "the front was the desktop's between the windows, and the owner may open programs there; \
-         a longer pause is as good",
-    );
-    shell.run(&through_wmi(LINE, SHOWN));
-    until_blocking("the command window in the taskbar", || {
-        // SAFETY: any number may be asked about.
-        let is_down = |it| unsafe { IsIconic(it) } != 0;
-        opened().is_some_and(is_down) && is_front(owners_window)
-    });
+        let mut shell = Shell::start();
+        let _chat = Follower::of(shell.child.id(), "", &[], None).unwrap();
+        until_blocking("Windows to tell of windows", || shared().hears);
+        owners.take_front();
+        until_blocking("the owner's window in front", || is_front(owners_window));
+        pause_blocking(
+            OPENED_WITHIN,
+            "the front may have been the desktop's between the windows, where the owner opens \
+             programs; a longer pause is as good",
+        );
+        shell.run(&through_wmi(LINE, SHOWN));
+        until_blocking("the command window in the taskbar", || {
+            // SAFETY: any number may be asked about.
+            let is_down = |it| unsafe { IsIconic(it) } != 0;
+            opened().is_some_and(is_down) && is_front(owners_window)
+        });
+        drop(Ends(LINE));
+        until_blocking("its program to end", || with_line(LINE).is_empty());
+    }
 }
 
 /// Has Windows Terminal open new consoles so, until this is dropped.
@@ -620,16 +629,12 @@ fn a_chats_new_tab_does_not_bring_up_the_owners_terminal() {
     for _ in 0..2 {
         owners.take_front();
         until_blocking("the owner's window in front", || is_front(owners_window));
+        let before = shared().from_tabs;
         let (window, was_there) = open_in_terminal(&mut shell);
         assert!(was_there, "it opened a window of its own");
-        until_blocking("the owner's window in front again", || {
-            is_front(owners_window)
+        until_blocking("the front to be given back", || {
+            shared().from_tabs > before && is_front(owners_window)
         });
-        pause_blocking(
-            Duration::from_millis(500),
-            "without the guard Terminal's window comes up and stays, however long it takes",
-        );
-        assert!(is_front(owners_window));
         // SAFETY: any number may be asked about.
         assert!(
             unsafe { IsIconic(window) } == 0,
