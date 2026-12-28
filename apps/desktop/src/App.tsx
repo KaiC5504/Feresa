@@ -174,6 +174,8 @@ export function App(props: {
   disk?: PickerShell;
   shell?: AppShell;
   updates?: UpdateShell;
+  /** False for an interface that no update brought, which then says nothing of one. */
+  broughtByUpdate?: boolean;
   browser?: BrowserShell;
   simulators?: SimulatorShell;
   screens?: ScreenShell;
@@ -202,8 +204,8 @@ export function App(props: {
   /** What an update or a quit of Feresa here would touch. */
   const sessionsHere = () => state.sessions().filter((s) => hub.deviceOf(s.id) === undefined);
   const stateHere = { ...state, sessions: sessionsHere };
-  // Only a window an update started gets one: what the window before it showed, and a word that it updated.
-  const handover = takeHandover();
+  const isBrought = props.broughtByUpdate ?? true;
+  const handover = takeHandover(isBrought);
   const pages = createPages(props.browser, state, handover);
   const chatConnection = holdSends(conn);
   const openFiles = createOpenFiles(conn, state);
@@ -239,7 +241,7 @@ export function App(props: {
     });
   const [nothingStopped, setNothingStopped] = createSignal<() => boolean | undefined>(() => undefined);
   /** The update the window tells about, for as long as it does. */
-  const [updated, setUpdated] = createSignal(handover);
+  const [updated, setUpdated] = createSignal(isBrought ? handover : undefined);
   createEffect(() => {
     const update = updated();
     if (update === undefined) return;

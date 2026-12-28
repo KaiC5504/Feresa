@@ -55,6 +55,7 @@ function show(
     olderCore = false,
     takenBack = undefined as (() => Promise<{ all: boolean }>) | undefined,
     rolledBack = false,
+    brought = undefined as boolean | undefined,
     browser = undefined as FakeBrowser | undefined,
     threads = [] as Thread[],
     nextCoreFails = false,
@@ -143,7 +144,7 @@ function show(
   };
   const { container } = render(() => (
     <ConnectionContext.Provider value={conn}>
-      <App updates={updates} shell={shell} browser={browser} />
+      <App updates={updates} broughtByUpdate={brought} shell={shell} browser={browser} />
     </ConnectionContext.Provider>
   ));
   // The pill lies beside the app, not in it.
@@ -363,6 +364,26 @@ describe("update", () => {
     expect(third.view.getByRole("button", { name: "Sidebar" }).getAttribute("aria-expanded")).toBe("true");
   });
 
+  it("the_older_interface_loading_again_meanwhile_says_nothing_and_leaves_the_word_to_the_new_window", async () => {
+    const first = show(windowOnly);
+    await settle();
+    fireEvent.click(first.view.getByRole("button", { name: "Sidebar" }));
+    await vi.advanceTimersByTimeAsync(5_500);
+    expect(first.steps).toEqual(["settled", "swap window", "take over"]);
+    cleanup();
+
+    const again = show(null, { brought: false });
+    await settle();
+    expect(again.view.queryByText("Updated, nothing was stopped")).toBeNull();
+    expect(again.view.getByRole("button", { name: "Sidebar" }).getAttribute("aria-expanded")).toBe("false");
+    cleanup();
+
+    const next = show(null, { brought: true });
+    await settle();
+    within(next.view.getByRole("status")).getByText("Updated, nothing was stopped");
+    expect(next.view.getByRole("button", { name: "Sidebar" }).getAttribute("aria-expanded")).toBe("false");
+  });
+
   it("an_open_start_page_comes_back_after_the_update", async () => {
     localStorage.setItem("feresa.handover", JSON.stringify({ startIn: "p1", at: Date.now() }));
     const { view } = show(null);
@@ -372,10 +393,10 @@ describe("update", () => {
 
   it("a_handover_left_by_an_update_that_never_finished_is_ignored", () => {
     localStorage.setItem("feresa.handover", JSON.stringify({ sidebarHidden: true, at: 1_000 }));
-    expect(takeHandover(1_000 + 3 * 60_000)).toBeUndefined();
+    expect(takeHandover(true, 1_000 + 3 * 60_000)).toBeUndefined();
     expect(localStorage.getItem("feresa.handover")).toBeNull();
     localStorage.setItem("feresa.handover", JSON.stringify({ sidebarHidden: true, startIn: "p1", at: 1_000 }));
-    expect(takeHandover(2_000)).toEqual({ sidebarHidden: true, startIn: "p1", nothingStopped: false, handedOver: false });
+    expect(takeHandover(true, 2_000)).toEqual({ sidebarHidden: true, startIn: "p1", nothingStopped: false, handedOver: false });
   });
 
   it("an_update_with_the_core_waits_for_the_owner", async () => {
@@ -1576,9 +1597,9 @@ describe("an update with pages open", () => {
 
   it("a_scroll_that_is_no_number_is_left_out", () => {
     localStorage.setItem("feresa.handover", JSON.stringify({ scroll: { a: 12, b: "far", c: null }, at: 1_000 }));
-    expect(takeHandover(2_000)?.scroll).toEqual({ a: 12 });
+    expect(takeHandover(true, 2_000)?.scroll).toEqual({ a: 12 });
     localStorage.setItem("feresa.handover", JSON.stringify({ scroll: "all", at: 1_000 }));
-    expect(takeHandover(2_000)?.scroll).toBeUndefined();
+    expect(takeHandover(true, 2_000)?.scroll).toBeUndefined();
   });
 });
 

@@ -170,6 +170,8 @@ export interface Host extends AppShell, UpdateShell, FileDrops, PickerShell {
   apps: AppsShell;
   screens: ScreenShell;
   coreEndpoint(): Promise<CoreEndpoint>;
+  /** An update brought the interface that asks. One from before it can load again while the update is under way. */
+  broughtByUpdate(): Promise<boolean>;
   openExternal(url: string): Promise<void>;
   /** Windows' "Hide pointer while typing" mouse setting. */
   hidesPointerWhileTyping(): Promise<boolean>;

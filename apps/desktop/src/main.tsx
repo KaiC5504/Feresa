@@ -75,6 +75,7 @@ async function show(ends: (() => void)[]) {
     ends.push(hidePointerWhileTyping(() => host.hidesPointerWhileTyping()));
   }
 
+  const isBrought = await host?.broughtByUpdate();
   const disk = host ?? createFakeDisk();
   const pickFolder = async () => (await pick("folder"))[0];
 
@@ -86,6 +87,7 @@ async function show(ends: (() => void)[]) {
         disk={disk}
         shell={host}
         updates={updates}
+        broughtByUpdate={isBrought}
         browser={browser}
         simulators={host?.simulators}
         screens={screens}

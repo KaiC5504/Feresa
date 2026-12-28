@@ -125,7 +125,9 @@ export default async function update(says) {
     started.add(back.pid);
     if (stamp(join(install, DESKTOP)).sha256 !== stamp(exes.second).sha256) fail("the program from before is not back in place");
     if (existsSync(updateDir)) fail("the broken build is offered again");
-    says("a window that does not start gives its place back to the one before");
+    if ((await page.evaluate(() => localStorage.getItem("feresa.handover"))) === null) fail("the window from before took the note of the update");
+    if ((await page.getByText(/^(Updated, nothing was stopped|Feresa updated\.)$/).count()) > 0) fail("the window from before says that it updated");
+    says("a window that does not start gives its place back to the one before, which says nothing of an update");
 
     leave(browser);
     since = Date.now();

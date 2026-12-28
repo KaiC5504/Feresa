@@ -4,7 +4,7 @@
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { join } from "node:path";
-import { coreFile, DESKTOP, freePort, processes, running, sleep, stamp, start, until } from "../../e2e-lib.mjs";
+import { chromium, coreFile, DESKTOP, freePort, processes, running, sleep, stamp, start, until } from "../../e2e-lib.mjs";
 import { electronPage, fail, release } from "../app.mjs";
 import { anotherProgram, pagesAt, withInstalled } from "../replaced.mjs";
 import { place, SHOW, show, windowsOf } from "../windows.mjs";
@@ -35,6 +35,8 @@ const processOf = ({ dataDir }, build) =>
     .filter(({ path }) => path.toLowerCase().startsWith(join(dataDir, "window", build).toLowerCase() + "\\"))
     .sort((one, other) => one.created - other.created)[0]?.pid;
 
+const UPDATED = /^(Updated, nothing was stopped|Feresa updated\.)$/;
+
 const near = (one, other, by = 2) => one !== null && one.every((value, i) => Math.abs(value - other[i]) <= by);
 
 /** A page with a typed password and an open connection, in a Feresa that is asked to put an update in. */
@@ -62,7 +64,7 @@ async function withPassword({ layout, app, begin }, web) {
     const beats = await pages.run("/form", "beats");
     await until(`${when}: the connection to go on`, 5_000, async () => (await pages.run("/form", "beats")) > beats + 2);
   };
-  return { browser, page, pages, old, isSame };
+  return { browser, page, port, pages, old, isSame };
 }
 
 async function lives(web, says) {
@@ -286,6 +288,37 @@ async function slow(web, says) {
   });
 }
 
+/** The older interface ends by itself while the new window starts, and loads again until that one has taken over. */
+async function crashesMeanwhile(web, says) {
+  await withInstalled("beside-crash-meanwhile", async (installed) => {
+    const { layout, app } = installed;
+    const { page: first, browser, old, port } = await withPassword(installed, web);
+    const staged = Date.now();
+    installed.stage("after", slowBy(25_000));
+    await until("the new window's program", 90_000, async () => processOf(layout, "after") !== undefined, 200);
+    layout.started.add(processOf(layout, "after"));
+    const next = await electronPage(layout, staged);
+    // It goes by itself after 5 seconds, also in a window that nobody sees yet, as this line makes the page think it has the focus.
+    await next.page.getByText(UPDATED).waitFor({ timeout: 30_000 });
+    void (await first.context().newCDPSession(first)).send("Page.crash").catch(() => {});
+    await sleep(1_000);
+    await browser.close().catch(() => {});
+    const again = await until("the older interface's line", 15_000, () => chromium.connectOverCDP(`http://127.0.0.1:${port}`));
+    const back = await until("the older interface", 15_000, async () => again.contexts().flatMap((context) => context.pages()).find((one) => one.url() === "feresa://app/"));
+    await back.locator(".sidebar-top").waitFor({ timeout: 15_000 });
+    await sleep(2_000);
+    if (windowsOf(old)[0].owner !== 0) fail("the new window has taken over already, so this proves nothing");
+    if ((await back.evaluate(() => localStorage.getItem("feresa.handover"))) === null) fail("the older interface took what is for the new window");
+    if ((await back.getByText(UPDATED).count()) > 0) fail("the older interface says that it updated");
+    await again.close().catch(() => {});
+    await until("the new window to take over", 60_000, async () => windowsOf(old)[0]?.owner !== 0, 200);
+    app.page = next.page;
+    await next.page.locator(".sidebar-top").waitFor({ timeout: 10_000 });
+    await next.browser.close().catch(() => {});
+    says("an older interface that ends and loads again meanwhile says nothing of the update, and the new window does");
+  });
+}
+
 /** The process of one of the two interfaces ends: the page's tab stays, and its page opens in the new window. */
 const crashes = (name, isOlder) => async (web, says) => {
   await withInstalled(name, async (installed) => {
@@ -391,4 +424,4 @@ const withSite = (check) => async (says) => {
   }
 };
 
-export const parts = { lives: withSite(lives), fails: withSite(fails), typesOn: withSite(types("beside-types", true)), typesFast: withSite(types("beside-fast", false)), late: withSite(late), slow: withSite(slow), crashesOlder: withSite(crashes("beside-crash-older", true)), crashesNew: withSite(crashes("beside-crash-new", false)), dies: withSite(dies) };
+export const parts = { lives: withSite(lives), fails: withSite(fails), typesOn: withSite(types("beside-types", true)), typesFast: withSite(types("beside-fast", false)), late: withSite(late), slow: withSite(slow), crashesMeanwhile: withSite(crashesMeanwhile), crashesOlder: withSite(crashes("beside-crash-older", true)), crashesNew: withSite(crashes("beside-crash-new", false)), dies: withSite(dies) };

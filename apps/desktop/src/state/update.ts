@@ -83,15 +83,18 @@ function only<T extends "number" | "string">(type: T, saved: unknown) {
   return Object.fromEntries(Object.entries(saved).filter(([, value]) => typeof value === type)) as Record<string, T extends "number" ? number : string>;
 }
 
-/** Read once by a window an update started; undefined for any other start. */
-export function takeHandover(now = Date.now()): Handover | undefined {
+/**
+ * What the interface before an update showed; undefined for any other start. Read once by the one the update `brought`:
+ * the one from before, loading again meanwhile, goes on with it too but leaves it for that one.
+ */
+export function takeHandover(brought = true, now = Date.now()): Handover | undefined {
   let saved: unknown;
   try {
     saved = JSON.parse(localStorage.getItem(HANDOVER_KEY) ?? "null");
   } catch {
     saved = null;
   }
-  dropHandover();
+  if (brought) dropHandover();
   if (saved === null || typeof saved !== "object") return undefined;
   const { at, sidebarHidden, startIn, nothingStopped, handedOver, scroll, typed } = saved as {
     at?: unknown;
