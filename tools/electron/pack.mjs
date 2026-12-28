@@ -88,8 +88,16 @@ async function harden(exe, dev) {
   });
 }
 
+/** Electron's program does not come with npm's packages; its own script gets it once for each version. */
+function fetchElectron() {
+  const script = join("node_modules", "electron", "install.js");
+  if (spawnSync(process.execPath, [script], { cwd: desktop, stdio: ["ignore", 2, 2] }).status !== 0)
+    throw new Error("Fetching Electron failed. Run npm ci in apps\\desktop, then this again.");
+}
+
 /** Gives the name of the build, which changes with anything in it. */
 export async function packWindow(native, folder, dev) {
+  fetchElectron();
   // Vite and Electron's own files say things of their own; only the name may reach the caller's output.
   for (const line of ["npx vite build", "npx vite build -c vite.electron.config.ts", "npx vite build -c vite.electron.config.ts --mode code"])
     if (spawnSync(line, { cwd: desktop, shell: true, stdio: ["ignore", 2, 2] }).status !== 0) throw new Error(`${line} failed`);
