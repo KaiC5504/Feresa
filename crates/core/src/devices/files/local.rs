@@ -49,9 +49,8 @@ async fn local(folder: &Path) -> anyhow::Result<Local> {
         "--exclude-standard",
         "-z",
     ];
-    let said = git::output_within(folder, &args, LIST_TIMEOUT).await?;
-    git::succeeded(folder, &args, said.status, &said.stderr)?;
-    let listed = String::from_utf8_lossy(&said.stdout).into_owned();
+    let listed = git::run_within(folder, &args, LIST_TIMEOUT).await?;
+    let listed = String::from_utf8_lossy(&listed).into_owned();
     paths.extend(listed.split_terminator('\0').map(str::to_owned));
 
     let (folder, mut left_out) = (folder.to_owned(), picked.left_out);

@@ -227,7 +227,15 @@ fn subcommand<'a>(args: &[&'a str]) -> &'a str {
 
 /// What git printed; fails when git does.
 pub(crate) async fn run(folder: &Path, args: &[&str]) -> anyhow::Result<Vec<u8>> {
-    let output = output(folder, args).await?;
+    run_within(folder, args, usual_limit()).await
+}
+
+pub(crate) async fn run_within(
+    folder: &Path,
+    args: &[&str],
+    limit: Duration,
+) -> anyhow::Result<Vec<u8>> {
+    let output = output_within(folder, args, limit).await?;
     succeeded(folder, args, output.status, &output.stderr)?;
     Ok(output.stdout)
 }

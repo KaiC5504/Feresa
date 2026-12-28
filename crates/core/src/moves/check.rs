@@ -329,9 +329,8 @@ pub(crate) async fn marks(project: &Project) -> anyhow::Result<ProjectMarks> {
 
 async fn roots(repo: &Path) -> anyhow::Result<Vec<String>> {
     let args = ["rev-list", "--max-parents=0", "HEAD"];
-    let said = git::output_within(repo, &args, LONG).await?;
-    git::succeeded(repo, &args, said.status, &said.stderr)?;
-    let said = String::from_utf8_lossy(&said.stdout);
+    let said = git::run_within(repo, &args, LONG).await?;
+    let said = String::from_utf8_lossy(&said);
     Ok(said.lines().map(str::to_owned).collect())
 }
 
@@ -351,8 +350,7 @@ pub(crate) async fn history_bytes(repo: &Path) -> anyhow::Result<u64> {
 async fn work_bytes(core: &Core, session: &Session, home: &HomeStatus) -> anyhow::Result<u64> {
     let folder = PathBuf::from(&session.workdir);
     let args = ["ls-files", "-z", "-c", "-o", "--exclude-standard"];
-    let said = git::output_within(&folder, &args, LONG).await?;
-    git::succeeded(&folder, &args, said.status, &said.stderr)?;
+    let listed = git::run_within(&folder, &args, LONG).await?;
     let mut ignored = ignored::pick(&folder).await?.files;
     let id = session.id.clone();
     let chats = core
@@ -363,7 +361,7 @@ async fn work_bytes(core: &Core, session: &Session, home: &HomeStatus) -> anyhow
         .filter_map(|thread| thread.agent_session_id);
     let (chats, projects_dir): (Vec<_>, _) = (chats.collect(), home.projects_dir.clone());
     let sum = tokio::task::spawn_blocking(move || {
-        let listed = String::from_utf8_lossy(&said.stdout);
+        let listed = String::from_utf8_lossy(&listed);
         let listed: HashSet<_> = listed.split('\0').filter(|path| !path.is_empty()).collect();
         ignored.extend(listed.into_iter().map(PathBuf::from));
         let files = ignored.into_iter().map(|path| folder.join(path));

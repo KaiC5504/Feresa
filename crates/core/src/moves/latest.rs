@@ -165,9 +165,8 @@ async fn forward(
     };
     let shown = dunce::simplified(&folder).display();
     let args = ["status", "--porcelain", "--untracked-files=no"];
-    let status = git::output_within(&folder, &args, LOOKING).await?;
-    git::succeeded(&folder, &args, status.status, &status.stderr)?;
-    if !status.stdout.is_empty() {
+    let changed = git::run_within(&folder, &args, LOOKING).await?;
+    if !changed.is_empty() {
         return Ok(Some(format!("{shown} has uncommitted changes")));
     }
     // By default a merge writes over files that git ignores, such as a `.env`.

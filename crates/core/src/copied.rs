@@ -140,9 +140,8 @@ fn first_parts(names: &[String], within: &str) -> HashSet<String> {
 async fn listed(project: &Path, wanted: &[&str]) -> anyhow::Result<Vec<String>> {
     // Literal, as a name can hold what git takes for a pattern.
     let args = [&["--literal-pathspecs", "ls-files", "-z"], wanted].concat();
-    let output = git::output_within(project, &args, LIST_TIMEOUT).await?;
-    git::succeeded(project, &args, output.status, &output.stderr)?;
-    Ok(String::from_utf8_lossy(&output.stdout)
+    let listed = git::run_within(project, &args, LIST_TIMEOUT).await?;
+    Ok(String::from_utf8_lossy(&listed)
         .split_terminator('\0')
         .map(str::to_owned)
         .collect())
