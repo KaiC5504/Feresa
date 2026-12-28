@@ -1,11 +1,11 @@
 //! Issues of projects without a GitHub remote. They are kept by the project's folder, so they are
 //! there again when a project that was removed from Feresa is added once more.
 
-use feresa_protocol::{GithubLink, ProjectId, TimelineEntry};
+use feresa_protocol::{GithubClosedAs, GithubLink, ProjectId, TimelineEntry};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct LocalIssue {
     pub number: u32,
     pub title: String,
@@ -20,9 +20,26 @@ pub struct LocalIssue {
     /// Where it is on GitHub since the owner posted it there. Its number is not given out again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub posted: Option<GithubLink>,
+    /// Absent while it is open, and for one closed as done.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub closed_as: Option<GithubClosedAs>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duplicate_of: Option<u32>,
+    /// The description was edited.
+    #[serde(default)]
+    pub edited: bool,
+    /// The titles it had before. Cards in chats, and sessions that were on another device meanwhile,
+    /// know an issue by its number and title.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub old_titles: Vec<String>,
 }
 
 impl LocalIssue {
+    /// Whether it is or was called that.
+    pub fn goes_by(&self, title: &str) -> bool {
+        self.title == title || self.old_titles.iter().any(|old| old == title)
+    }
+
     pub fn comments(&self) -> u32 {
         let comments = self.timeline.iter();
         let comments = comments.filter(|entry| matches!(entry, TimelineEntry::Comment(_)));
@@ -132,8 +149,7 @@ mod tests {
             open: true,
             created_ms: 1,
             updated_ms: 1,
-            timeline: Vec::new(),
-            posted: None,
+            ..LocalIssue::default()
         }
     }
 

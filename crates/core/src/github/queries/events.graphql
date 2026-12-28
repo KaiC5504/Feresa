@@ -1,9 +1,20 @@
+fragment Reactions on Reactable {
+  viewerCanReact
+  reactionGroups { content viewerHasReacted reactors { totalCount } }
+}
 fragment Comment on IssueComment {
   id
   author { login avatarUrl(size: 64) }
   authorAssociation
   createdAt
   bodyHTML
+  body
+  url
+  lastEditedAt
+  viewerDidAuthor
+  viewerCanUpdate
+  viewerCanDelete
+  ...Reactions
 }
 fragment Labeled on LabeledEvent { actor { login avatarUrl(size: 64) } createdAt label { name color } }
 fragment Unlabeled on UnlabeledEvent { actor { login avatarUrl(size: 64) } createdAt label { name color } }
@@ -17,8 +28,18 @@ fragment Unassigned on UnassignedEvent {
   createdAt
   assignee { ... on User { login } ... on Bot { login } ... on Mannequin { login } ... on Organization { login } }
 }
-fragment Closed on ClosedEvent { actor { login avatarUrl(size: 64) } createdAt }
+fragment Closed on ClosedEvent {
+  actor { login avatarUrl(size: 64) }
+  createdAt
+  stateReason
+  duplicateOf { ... on Issue { number title repository { nameWithOwner } } }
+}
 fragment Reopened on ReopenedEvent { actor { login avatarUrl(size: 64) } createdAt }
+fragment Renamed on RenamedTitleEvent { actor { login avatarUrl(size: 64) } createdAt currentTitle }
+fragment Milestoned on MilestonedEvent { actor { login avatarUrl(size: 64) } createdAt milestoneTitle }
+fragment Demilestoned on DemilestonedEvent { actor { login avatarUrl(size: 64) } createdAt milestoneTitle }
+fragment Locked on LockedEvent { actor { login avatarUrl(size: 64) } createdAt }
+fragment Unlocked on UnlockedEvent { actor { login avatarUrl(size: 64) } createdAt }
 fragment CrossReferenced on CrossReferencedEvent {
   actor { login avatarUrl(size: 64) }
   createdAt

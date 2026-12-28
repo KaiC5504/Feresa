@@ -924,7 +924,7 @@ async fn issue_timeline_is_in_time_order() {
     );
     assert!(!issue.more_on_github);
 
-    assert_eq!(issue.timeline.len(), 21);
+    assert_eq!(issue.timeline.len(), 23);
     assert_in_time_order(&issue.timeline);
     let comments: Vec<&GithubComment> = issue
         .timeline
@@ -969,6 +969,8 @@ async fn issue_timeline_is_in_time_order() {
              sandboxes",
             "#14961 Report the actual verification error in `gh auth status`",
             "#15009 Surface underlying errors in gh auth status terminal output",
+            "ned2/dashpot#816 Read a GitHub refusal of a tokenless request as an authentication failure (#812)",
+            "ned2/dashpot#823 Read a GraphQL error typed `RATE_LIMIT` as a rate limit",
         ]
     );
     assert_eq!(
@@ -2500,6 +2502,8 @@ async fn set_state_closes_and_reopens() {
         kind,
         number,
         open,
+        closed_as: None,
+        duplicate_of: None,
     };
 
     let closed = core
@@ -4112,5 +4116,463 @@ async fn a_lookup_under_way_is_not_started_again() {
         .await
         .expect("the turn's end waited on the lookup under way");
     assert_eq!(branch_pulls_asked(&gh), 1);
+    core.stop().await;
+}
+
+fn changed(project: &Project, kind: GithubKind, change: GithubChange) -> GithubChangeParams {
+    GithubChangeParams {
+        project_id: project.id.clone(),
+        kind,
+        number: 58,
+        change,
+    }
+}
+
+fn issue_at_github(title: &str, body: &str, labels: &[&str]) -> String {
+    let labels: Vec<Value> = labels.iter().map(|name| json!({ "name": name })).collect();
+    json!({ "title": title, "body": body, "labels": labels }).to_string()
+}
+
+#[tokio::test]
+async fn an_issue_says_what_stands_around_its_texts() {
+    let mut recorded = fixture_json("issue-14053.json");
+    let issue = &mut recorded["data"]["repository"]["issue"];
+    let other = |number: u32, state: &str, reason: Value| {
+        json!({
+            "number": number,
+            "title": format!("Issue {number}"),
+            "url": format!("https://github.com/cli/cli/issues/{number}"),
+            "state": state,
+            "stateReason": reason,
+        })
+    };
+    issue["stateReason"] = "DUPLICATE".into();
+    issue["duplicateOf"] = other(7, "OPEN", Value::Null);
+    issue["parent"] = other(6, "OPEN", Value::Null);
+    issue["subIssues"] = json!({ "nodes": [
+        other(8, "CLOSED", "COMPLETED".into()),
+        other(9, "CLOSED", "NOT_PLANNED".into()),
+    ] });
+    issue["isPinned"] = true.into();
+    issue["locked"] = true.into();
+    issue["viewerSubscription"] = "SUBSCRIBED".into();
+    issue["viewerCanLabel"] = true.into();
+    issue["viewerCanUpdate"] = true.into();
+    issue["lastEditedAt"] = "2026-09-01T10:00:00Z".into();
+    issue["milestone"] = json!({ "number": 3, "title": "v3", "progressPercentage": 62.5 });
+    issue["reactionGroups"] = json!([
+        { "content": "THUMBS_UP", "viewerHasReacted": true, "reactors": { "totalCount": 4 } },
+        { "content": "HEART", "viewerHasReacted": false, "reactors": { "totalCount": 0 } },
+    ]);
+    issue["timelineItems"]["nodes"] = json!([
+        { "__typename": "ClosedEvent", "actor": null, "createdAt": "2026-09-01T10:00:00Z",
+          "stateReason": "DUPLICATE",
+          "duplicateOf": { "number": 7, "title": "Issue 7", "repository": { "nameWithOwner": "cli/cli" } } },
+        { "__typename": "ClosedEvent", "actor": null, "createdAt": "2026-09-01T10:00:01Z",
+          "stateReason": "NOT_PLANNED", "duplicateOf": null },
+        { "__typename": "RenamedTitleEvent", "actor": null, "createdAt": "2026-09-01T10:00:02Z",
+          "currentTitle": "New" },
+        { "__typename": "MilestonedEvent", "actor": null, "createdAt": "2026-09-01T10:00:03Z",
+          "milestoneTitle": "v3" },
+        { "__typename": "SubIssueAddedEvent", "actor": null, "createdAt": "2026-09-01T10:00:04Z",
+          "subIssue": { "number": 8, "title": "Issue 8", "repository": { "nameWithOwner": "cli/cli" } } },
+        { "__typename": "LockedEvent", "actor": null, "createdAt": "2026-09-01T10:00:05Z" },
+        comment_by_viewer("Mine", true),
+        comment_by_viewer("Not mine", false),
+    ]);
+    let gh = FakeGh::new();
+    gh.reply("query Issue(", recorded.to_string());
+    let mut core = TestCore::start(gh.clone()).await;
+    let project = core.github_project().await;
+    let issue = core
+        .client
+        .call::<GithubIssueGet>(GithubItemParams {
+            project_id: project.id.clone(),
+            number: 14053,
+            cached: None,
+        })
+        .await
+        .unwrap();
+
+    assert_eq!(issue.closed_as, Some(GithubClosedAs::Duplicate));
+    assert_eq!(issue.summary.state, GithubState::Closed);
+    assert_eq!(issue.duplicate_of.unwrap().number, 7);
+    let parent = issue.parent.unwrap();
+    assert_eq!((parent.number, parent.state), (6, Some(GithubState::Open)));
+    let under: Vec<_> = issue
+        .sub_issues
+        .iter()
+        .map(|it| (it.number, it.state))
+        .collect();
+    assert_eq!(
+        under,
+        [
+            (8, Some(GithubState::Completed)),
+            (9, Some(GithubState::Closed))
+        ]
+    );
+    assert!(issue.pinned);
+    assert_eq!(
+        issue.details,
+        GithubDetails {
+            milestone: Some(GithubMilestone {
+                number: 3,
+                title: "v3".into(),
+                done_percent: 62,
+            }),
+            locked: true,
+            subscribed: true,
+            can_manage: true,
+        }
+    );
+    assert_eq!(
+        issue.around.reactions,
+        [GithubReaction {
+            kind: GithubReactionKind::ThumbsUp,
+            count: 4,
+            mine: true,
+        }]
+    );
+    assert!(issue.around.edited && issue.around.can_edit && !issue.around.can_delete);
+    assert_eq!(
+        issue.around.url.as_deref(),
+        Some("https://github.com/cli/cli/issues/14053")
+    );
+    assert!(issue.markdown.is_some_and(|text| !text.is_empty()));
+
+    let said: Vec<_> = events(&issue.timeline)
+        .iter()
+        .map(|event| (event.kind, event.subject.clone().unwrap_or_default()))
+        .collect();
+    let is = |kind, subject: &str| (kind, subject.to_owned());
+    assert_eq!(
+        said,
+        [
+            is(GithubEventKind::Closed, "a duplicate of #7 Issue 7"),
+            is(GithubEventKind::Closed, "not planned"),
+            is(GithubEventKind::Renamed, "New"),
+            is(GithubEventKind::Milestoned, "v3"),
+            is(GithubEventKind::SubIssueAdded, "#8 Issue 8"),
+            is(GithubEventKind::Locked, ""),
+        ]
+    );
+    let comments = issue.timeline.iter().filter_map(|entry| match entry {
+        TimelineEntry::Comment(it) => Some((it.markdown.clone()?, it.around.can_edit)),
+        _ => None,
+    });
+    assert_eq!(
+        comments.collect::<Vec<_>>(),
+        [("Mine".to_owned(), true), ("Not mine".to_owned(), false)]
+    );
+    core.stop().await;
+}
+
+/// GitHub lets the repository's owner change both.
+fn comment_by_viewer(body: &str, own: bool) -> Value {
+    json!({
+        "__typename": "IssueComment", "id": format!("IC_{body}"), "author": null,
+        "authorAssociation": "NONE", "createdAt": "2026-09-02T10:00:00Z",
+        "bodyHTML": format!("<p>{body}</p>"), "body": body, "url": "https://github.com/x",
+        "lastEditedAt": null, "viewerDidAuthor": own, "viewerCanUpdate": true,
+        "viewerCanDelete": true, "viewerCanReact": true, "reactionGroups": [],
+    })
+}
+
+#[tokio::test]
+async fn a_new_title_and_label_go_together_and_reach_the_session() {
+    let gh = FakeGh::new();
+    let path = "repos/cli/cli/issues/58";
+    gh.reply("--method PATCH", "{}");
+    let labels = ["bug", "priority: low", "rare", "ui"];
+    gh.reply(
+        "--method GET",
+        issue_at_github("[BUG] The list jumps", "", &labels),
+    );
+    let mut core = TestCore::start(gh.clone()).await;
+    let cloned = core.cloned_project().await;
+    let project = &cloned.project;
+    let link = GithubLink {
+        url: "https://github.com/cli/cli/issues/58".into(),
+        ..issue_link(58)
+    };
+    let session = core.session_from(project, link.clone()).await.unwrap();
+
+    let sent = |gh: &FakeGh| {
+        let calls = gh.calls();
+        let call = calls.iter().rev().find(|it| it.line().contains("PATCH"));
+        let call = call.unwrap();
+        assert!(call.line().contains(path) || call.line().contains("/issues/58"));
+        call.stdin_json()
+    };
+    let title = GithubChange::Title {
+        title: " [FEATURE] The list glides ".into(),
+    };
+    core.client
+        .call::<GithubChangeItem>(changed(project, GithubKind::Issue, title))
+        .await
+        .unwrap();
+    assert_eq!(
+        sent(&gh),
+        json!({
+            "title": "[FEATURE] The list glides",
+            "labels": ["feature", "priority: low", "rare", "ui"],
+        })
+    );
+    let listed = core
+        .client
+        .call::<SessionList>(SessionListParams { project_id: None })
+        .await
+        .unwrap();
+    let held = listed.iter().find(|it| it.id == session.id).unwrap();
+    assert_eq!(
+        held.issue,
+        Some(GithubLink {
+            title: "[FEATURE] The list glides".into(),
+            ..link
+        })
+    );
+
+    let label = |name: &str| GithubChange::Label {
+        name: name.into(),
+        on: true,
+    };
+    core.client
+        .call::<GithubChangeItem>(changed(project, GithubKind::Issue, label("priority: high")))
+        .await
+        .unwrap();
+    assert_eq!(
+        sent(&gh),
+        json!({ "labels": ["bug", "ui", "priority: high"] })
+    );
+    // A pull request's title says no category, whatever it starts with.
+    core.client
+        .call::<GithubChangeItem>(changed(project, GithubKind::Pull, label("feature")))
+        .await
+        .unwrap();
+    assert_eq!(
+        sent(&gh),
+        json!({ "labels": ["bug", "priority: low", "rare", "ui", "feature"] })
+    );
+    let empty = GithubChange::Title { title: " ".into() };
+    assert_code(
+        core.client
+            .call::<GithubChangeItem>(changed(project, GithubKind::Issue, empty))
+            .await,
+        ErrorCode::BadRequest,
+    );
+    core.stop().await;
+}
+
+#[tokio::test]
+async fn a_text_changed_meanwhile_is_not_overwritten() {
+    let gh = FakeGh::new();
+    gh.reply("--method PATCH", "{}");
+    gh.reply("--method GET", issue_at_github("A", "One\r\nTwo", &[]));
+    let node = json!({ "data": { "node": { "__typename": "IssueComment", "body": "Said" } } });
+    gh.reply("query Said(", node.to_string());
+    gh.reply("mutation(", r#"{"data":{}}"#);
+    let mut core = TestCore::start(gh.clone()).await;
+    let project = core.github_project().await;
+    let long = "@ long ".repeat(9000);
+    let body = |was: &str| GithubChange::Body {
+        was: was.into(),
+        body: long.clone(),
+    };
+    let comment = |was: &str| GithubChange::EditComment {
+        id: "IC_1".into(),
+        was: was.into(),
+        body: long.clone(),
+    };
+    for stale in [body("One"), comment("Say")] {
+        assert_code(
+            core.client
+                .call::<GithubChangeItem>(changed(&project, GithubKind::Issue, stale))
+                .await,
+            ErrorCode::Conflict,
+        );
+    }
+    let wrote = |call: &feresa_core::github::GhCall| {
+        call.line().contains("PATCH") || call.line().contains("mutation(")
+    };
+    assert!(!gh.calls().iter().any(wrote), "{:?}", gh.calls());
+
+    for fresh in [body("One\nTwo"), comment("Said")] {
+        core.client
+            .call::<GithubChangeItem>(changed(&project, GithubKind::Issue, fresh))
+            .await
+            .unwrap();
+    }
+    let calls = gh.calls();
+    let writes: Vec<_> = calls.iter().filter(|call| wrote(call)).collect();
+    assert_eq!(writes.len(), 2);
+    assert_eq!(writes[0].stdin_json(), json!({ "body": long }));
+    // On stdin, as Windows takes no command line that long.
+    assert!(writes[1].line().contains("updateIssueComment"));
+    assert!(writes[1].line().ends_with("-F body=@-"));
+    assert_eq!(writes[1].stdin.as_deref(), Some(long.as_bytes()));
+    core.stop().await;
+}
+
+#[tokio::test]
+async fn each_change_asks_github_for_the_right_thing() {
+    let gh = FakeGh::new();
+    gh.reply("--method", "{}");
+    gh.reply("mutation(", r#"{"data":{}}"#);
+    let ids =
+        json!({ "data": { "repository": { "item": { "id": "I_58" }, "other": { "id": "I_9" } } } });
+    gh.reply("query NodeIds(", ids.to_string());
+    let node = json!({ "data": { "node": { "__typename": "IssueComment", "body": "Said" } } });
+    gh.reply("query Said(", node.to_string());
+    let mut core = TestCore::start(gh.clone()).await;
+    let project = core.github_project().await;
+    let react = |id: Option<&str>, on| GithubChange::Reaction {
+        id: id.map(str::to_owned),
+        kind: GithubReactionKind::Heart,
+        on,
+    };
+    let login = || "octocat".to_owned();
+    for (change, asked) in [
+        (
+            react(None, true),
+            &["addReaction(", "id=I_58", "content=HEART"][..],
+        ),
+        (react(Some("IC_1"), false), &["removeReaction(", "id=IC_1"]),
+        (
+            GithubChange::Pinned { on: true },
+            &[" pinIssue(", "id=I_58"],
+        ),
+        (GithubChange::Pinned { on: false }, &["unpinIssue("]),
+        (GithubChange::Locked { on: true }, &[" lockLockable("]),
+        (GithubChange::Locked { on: false }, &["unlockLockable("]),
+        (
+            GithubChange::Subscribed { on: true },
+            &["state: SUBSCRIBED"],
+        ),
+        (
+            GithubChange::Subscribed { on: false },
+            &["state: UNSUBSCRIBED"],
+        ),
+        (
+            GithubChange::SubIssue {
+                number: 9,
+                on: true,
+            },
+            &["addSubIssue(", "id=I_58", "other=I_9"],
+        ),
+        (
+            GithubChange::SubIssue {
+                number: 9,
+                on: false,
+            },
+            &["removeSubIssue("],
+        ),
+        (
+            GithubChange::DeleteComment { id: "IC_1".into() },
+            &["deleteIssueComment(", "id=IC_1"],
+        ),
+        (
+            GithubChange::Assignee {
+                login: login(),
+                on: true,
+            },
+            &["POST", "issues/58/assignees"],
+        ),
+        (
+            GithubChange::Assignee {
+                login: login(),
+                on: false,
+            },
+            &["DELETE", "issues/58/assignees"],
+        ),
+        (
+            GithubChange::Milestone { number: Some(3) },
+            &["PATCH", "issues/58"],
+        ),
+        (
+            GithubChange::Milestone { number: None },
+            &["PATCH", "issues/58"],
+        ),
+    ] {
+        core.client
+            .call::<GithubChangeItem>(changed(&project, GithubKind::Issue, change))
+            .await
+            .unwrap();
+        let calls = gh.calls();
+        let line = calls.last().unwrap().line();
+        for part in asked {
+            assert!(line.contains(part), "{part} in {line}");
+        }
+    }
+    let bodies: Vec<Value> = gh
+        .calls()
+        .iter()
+        .filter(|call| call.stdin.is_some())
+        .map(|call| call.stdin_json())
+        .collect();
+    assert_eq!(
+        bodies,
+        [
+            json!({ "assignees": ["octocat"] }),
+            json!({ "assignees": ["octocat"] }),
+            json!({ "milestone": 3 }),
+            json!({ "milestone": null }),
+        ]
+    );
+    let itself = GithubChange::SubIssue {
+        number: 58,
+        on: true,
+    };
+    assert_code(
+        core.client
+            .call::<GithubChangeItem>(changed(&project, GithubKind::Issue, itself))
+            .await,
+        ErrorCode::BadRequest,
+    );
+    core.stop().await;
+}
+
+#[tokio::test]
+async fn an_issue_closes_for_a_reason() {
+    let gh = FakeGh::new();
+    gh.reply("--method PATCH", fixture("rest-issue.json"));
+    gh.reply("query Summary(", fixture("summary-issue-14053.json"));
+    gh.reply("mutation(", r#"{"data":{}}"#);
+    let ids =
+        json!({ "data": { "repository": { "item": { "id": "I_1" }, "other": { "id": "I_9" } } } });
+    gh.reply("query NodeIds(", ids.to_string());
+    let mut core = TestCore::start(gh.clone()).await;
+    let project = core.github_project().await;
+    let close = |closed_as, duplicate_of| GithubSetStateParams {
+        project_id: project.id.clone(),
+        kind: GithubKind::Issue,
+        number: 14053,
+        open: false,
+        closed_as: Some(closed_as),
+        duplicate_of,
+    };
+    core.client
+        .call::<GithubSetState>(close(GithubClosedAs::NotPlanned, None))
+        .await
+        .unwrap();
+    assert_eq!(
+        gh.calls()[0].stdin_json(),
+        json!({ "state": "closed", "state_reason": "not_planned" })
+    );
+    let nothing = close(GithubClosedAs::Duplicate, None);
+    assert_code(
+        core.client.call::<GithubSetState>(nothing).await,
+        ErrorCode::BadRequest,
+    );
+    core.client
+        .call::<GithubSetState>(close(GithubClosedAs::Duplicate, Some(9)))
+        .await
+        .unwrap();
+    let calls = gh.calls();
+    let closing = calls.iter().find(|it| it.line().contains("closeIssue("));
+    let line = closing.unwrap().line();
+    assert!(
+        line.contains("stateReason: DUPLICATE") && line.contains("other=I_9"),
+        "{line}"
+    );
     core.stop().await;
 }

@@ -1,6 +1,10 @@
 {
   "method": "github.issue",
-  "params": { "project_id": "p1", "number": 24, "cached": true },
+  "params": {
+    "project_id": "p1",
+    "number": 24,
+    "cached": true
+  },
   "result": {
     "summary": {
       "kind": "issue",
@@ -25,7 +29,14 @@
         "author": "octocat",
         "avatar_url": "https://avatars.githubusercontent.com/u/583231?s=64&v=4",
         "created_ms": 1766200000000,
-        "body_html": "<p>Yes.</p>"
+        "body_html": "<p>Yes.</p>",
+        "around": {
+          "reactions": [],
+          "edited": false,
+          "can_react": false,
+          "can_edit": false,
+          "can_delete": false
+        }
       },
       {
         "type": "event",
@@ -36,6 +47,49 @@
       }
     ],
     "more_on_github": false,
-    "linked": []
+    "linked": [],
+    "around": {
+      "reactions": [],
+      "edited": true,
+      "can_react": true,
+      "can_edit": true,
+      "can_delete": false
+    },
+    "markdown": "Show them.",
+    "details": {
+      "milestone": {
+        "number": 3,
+        "title": "v3",
+        "done_percent": 62
+      },
+      "locked": false,
+      "subscribed": true,
+      "can_manage": true
+    },
+    "pinned": true,
+    "closed_as": "duplicate",
+    "duplicate_of": {
+      "kind": "issue",
+      "number": 7,
+      "title": "Other",
+      "url": "https://github.com/KaiC5504/BiliFast/issues/7",
+      "state": "open"
+    },
+    "parent": {
+      "kind": "issue",
+      "number": 6,
+      "title": "Other",
+      "url": "https://github.com/KaiC5504/BiliFast/issues/6",
+      "state": "open"
+    },
+    "sub_issues": [
+      {
+        "kind": "issue",
+        "number": 8,
+        "title": "Other",
+        "url": "https://github.com/KaiC5504/BiliFast/issues/8",
+        "state": "completed"
+      }
+    ]
   }
 }

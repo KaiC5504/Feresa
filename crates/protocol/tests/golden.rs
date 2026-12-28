@@ -908,6 +908,14 @@ fn method_github_issue_cached() {
     };
     assert_eq!(event.actor.as_deref(), Some("octocat"));
     assert!(event.avatar_url.is_some());
+    assert_eq!(issue.closed_as, Some(GithubClosedAs::Duplicate));
+    assert_eq!(issue.sub_issues[0].state, Some(GithubState::Completed));
+}
+
+#[test]
+fn method_github_change() {
+    let (params, _) = method::<GithubChangeItem>("method_github_change.json");
+    assert!(matches!(params.change, GithubChange::EditComment { .. }));
 }
 
 #[test]

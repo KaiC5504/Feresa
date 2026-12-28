@@ -4,6 +4,14 @@ query Pull($owner: String!, $name: String!, $number: Int!) {
     pullRequest(number: $number) {
       ...PullRow
       bodyHTML
+      body
+      lastEditedAt
+      viewerCanUpdate
+      viewerCanLabel
+      viewerSubscription
+      locked
+      milestone { number title progressPercentage }
+      ...Reactions
       assignees(first: 20) { nodes { login } }
       baseRefName
       headRefName
@@ -24,6 +32,13 @@ query Pull($owner: String!, $name: String!, $number: Int!) {
               line
               diffHunk
               bodyHTML
+              body
+              url
+              lastEditedAt
+              viewerDidAuthor
+              viewerCanUpdate
+              viewerCanDelete
+              ...Reactions
               createdAt
               pullRequestReview { id }
             }
@@ -32,7 +47,7 @@ query Pull($owner: String!, $name: String!, $number: Int!) {
       }
       timelineItems(
         first: 100
-        itemTypes: [ISSUE_COMMENT, PULL_REQUEST_REVIEW, LABELED_EVENT, UNLABELED_EVENT, ASSIGNED_EVENT, UNASSIGNED_EVENT, CLOSED_EVENT, REOPENED_EVENT, CROSS_REFERENCED_EVENT, MERGED_EVENT, REVIEW_REQUESTED_EVENT]
+        itemTypes: [ISSUE_COMMENT, PULL_REQUEST_REVIEW, LABELED_EVENT, UNLABELED_EVENT, ASSIGNED_EVENT, UNASSIGNED_EVENT, CLOSED_EVENT, REOPENED_EVENT, CROSS_REFERENCED_EVENT, MERGED_EVENT, REVIEW_REQUESTED_EVENT, RENAMED_TITLE_EVENT, MILESTONED_EVENT, DEMILESTONED_EVENT, LOCKED_EVENT, UNLOCKED_EVENT]
       ) {
         pageInfo { hasNextPage }
         nodes {
@@ -45,6 +60,11 @@ query Pull($owner: String!, $name: String!, $number: Int!) {
           ...Closed
           ...Reopened
           ...CrossReferenced
+          ...Renamed
+          ...Milestoned
+          ...Demilestoned
+          ...Locked
+          ...Unlocked
           ... on MergedEvent { actor { login avatarUrl(size: 64) } createdAt mergeRefName commit { abbreviatedOid } }
           ... on ReviewRequestedEvent {
             actor { login avatarUrl(size: 64) }
@@ -58,6 +78,13 @@ query Pull($owner: String!, $name: String!, $number: Int!) {
             submittedAt
             createdAt
             bodyHTML
+            body
+            url
+            lastEditedAt
+            viewerDidAuthor
+            viewerCanUpdate
+            viewerCanDelete
+            ...Reactions
           }
         }
       }

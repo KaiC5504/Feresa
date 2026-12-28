@@ -103,13 +103,16 @@ fn label_of(category: &str) -> String {
     }
 }
 
+fn category_of(label: &str) -> Option<&'static str> {
+    CATEGORIES
+        .into_iter()
+        .find(|category| label_of(category).eq_ignore_ascii_case(label.trim()))
+}
+
 /// Whether the label says what an issue is, which only its title's category decides.
 pub(crate) fn says_category(label: &str) -> bool {
     let label = label.trim();
-    label.eq_ignore_ascii_case(ENHANCEMENT)
-        || CATEGORIES
-            .iter()
-            .any(|category| label_of(category).eq_ignore_ascii_case(label))
+    label.eq_ignore_ascii_case(ENHANCEMENT) || category_of(label).is_some()
 }
 
 /// The labels with that of the title's category first, in place of any other category's. A title
@@ -147,6 +150,43 @@ pub(crate) fn with_priority(
     labels.retain(|label| !is_priority(label));
     labels.push(priority.to_owned());
     with_rare(rare, labels)
+}
+
+/// The title and the labels once the owner ticked or unticked one: there is one priority, only the
+/// lowest can be rare, and where the title says the category, that one's label goes with it.
+/// `titled` is off for a pull request, whose title says none.
+pub(crate) fn ticked(
+    title: &str,
+    mut labels: Vec<String>,
+    name: &str,
+    on: bool,
+    titled: bool,
+) -> (String, Vec<String>) {
+    let mut title = title.to_owned();
+    if titled
+        && split(&title).is_some()
+        && let Some(category) = category_of(name)
+    {
+        if on {
+            title = self::titled(category, &title).unwrap_or(title);
+        }
+        let labels = matching(&title, labels);
+        return (title, labels);
+    }
+    if on && is_priority(name) {
+        return (title, with_priority(name, None, labels));
+    }
+    let prioritised = labels.iter().any(|label| is_priority(label));
+    if on && name.eq_ignore_ascii_case(RARE) && prioritised {
+        return (title, with_priority(LOW, Some(true), labels));
+    }
+    labels.retain(|label| !label.eq_ignore_ascii_case(name));
+    if on {
+        labels.push(name.to_owned());
+    } else if is_priority(name) {
+        labels = with_rare(false, labels);
+    }
+    (title, labels)
 }
 
 fn known(category: &str) -> Option<&'static str> {
@@ -198,6 +238,54 @@ pub(crate) fn titled(category: &str, title: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_ticked_label_keeps_to_the_rules() {
+        let of = |names: &[&str]| -> Vec<String> { names.iter().map(|&n| n.into()).collect() };
+        let after = |title: &str, labels: &[&str], name: &str, on, titled| {
+            let (title, labels) = ticked(title, of(labels), name, on, titled);
+            (title, labels.join(", "))
+        };
+        let tick = |title, labels: &[&str], name| after(title, labels, name, true, true);
+        let untick = |title, labels: &[&str], name| after(title, labels, name, false, true);
+        let is = |title: &str, labels: &str| (title.to_owned(), labels.to_owned());
+
+        let labels = ["feature", "priority: low", "rare", "ui"];
+        assert_eq!(
+            tick("[FEATURE] A", &labels, "priority: high"),
+            is("[FEATURE] A", "feature, ui, priority: high")
+        );
+        assert_eq!(
+            untick("[FEATURE] A", &labels, "priority: low"),
+            is("[FEATURE] A", "feature, ui")
+        );
+        assert_eq!(
+            tick("[BUG] A", &["bug", "priority: high"], "rare"),
+            is("[BUG] A", "bug, priority: low, rare")
+        );
+        assert_eq!(
+            tick("[FEATURE] A", &labels, "documentation"),
+            is("[DOCS] A", "documentation, priority: low, rare, ui")
+        );
+        assert_eq!(
+            untick("[BUG] A", &["bug", "ui"], "bug"),
+            is("[BUG] A", "bug, ui")
+        );
+        assert_eq!(tick("[BUG] A", &["bug"], "ui"), is("[BUG] A", "bug, ui"));
+        assert_eq!(
+            untick("[BUG] A", &["bug", "UI"], "ui"),
+            is("[BUG] A", "bug")
+        );
+
+        // Without a category in the title, and on a pull request, a category is a label like others.
+        assert_eq!(tick("A", &["bug"], "feature"), is("A", "bug, feature"));
+        assert_eq!(untick("A", &["bug"], "bug"), is("A", ""));
+        assert_eq!(tick("A", &["ui"], "rare"), is("A", "ui, rare"));
+        assert_eq!(
+            after("[BUG] A", &["bug"], "feature", true, false),
+            is("[BUG] A", "bug, feature")
+        );
+    }
 
     #[test]
     fn a_title_starts_with_exactly_one_known_category() {

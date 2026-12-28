@@ -1,8 +1,8 @@
 use feresa_protocol::{
-    GithubComment, GithubCommentParams, GithubCounts, GithubIssue, GithubItemParams, GithubLink,
-    GithubListParams, GithubMeta, GithubPage, GithubProjectParams, GithubSetStateParams,
-    GithubSummary, GithubSummaryParams, LocalIssueFollowParams, LocalIssuePostParams,
-    LocalIssueText, LocalIssueUpdateParams, LocalIssuesReadParams, RpcError,
+    Empty, GithubChangeParams, GithubComment, GithubCommentParams, GithubCounts, GithubIssue,
+    GithubItemParams, GithubLink, GithubListParams, GithubMeta, GithubPage, GithubProjectParams,
+    GithubSetStateParams, GithubSummary, GithubSummaryParams, LocalIssueFollowParams,
+    LocalIssuePostParams, LocalIssueText, LocalIssueUpdateParams, LocalIssuesReadParams, RpcError,
 };
 
 use crate::local_issues;
@@ -54,6 +54,10 @@ pub(super) async fn set_state(
     params: GithubSetStateParams,
 ) -> Result<GithubSummary, RpcError> {
     local_issues::set_state(&ctx.core, &params).await
+}
+
+pub(super) async fn change(ctx: Ctx, params: GithubChangeParams) -> Result<Empty, RpcError> {
+    local_issues::change_item(&ctx.core, params).await
 }
 
 pub(super) async fn post(ctx: Ctx, params: LocalIssuePostParams) -> Result<GithubLink, RpcError> {
