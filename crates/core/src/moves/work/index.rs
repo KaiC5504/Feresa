@@ -13,7 +13,7 @@ use uuid::Uuid;
 use super::LONG;
 use super::refs::git_dirs;
 use crate::git;
-use crate::moves::exchange::{patiently, patiently_blocking};
+use crate::moves::exchange::{gone, patiently, patiently_blocking};
 
 /// What the lock is linked from.
 const SOURCE: &str = "feresa-index-";
@@ -189,13 +189,6 @@ fn remove_once(file: &Path, id: &str) -> std::io::Result<()> {
         return Ok(());
     }
     gone(std::fs::remove_file(file))
-}
-
-fn gone(removed: std::io::Result<()>) -> std::io::Result<()> {
-    match removed {
-        Err(err) if err.kind() == ErrorKind::NotFound => Ok(()),
-        done => done,
-    }
 }
 
 /// `None` when there is no such file.

@@ -13,13 +13,14 @@ use feresa_protocol::{
 
 use super::ignored;
 use super::plan::Target;
-use super::wire::{Answer, Ask, Check, Found, ProjectMarks};
+use super::wire::{Answer, Ask, Check, Found, ProjectMarks, Reply};
 use super::{conversations, work};
 use crate::Core;
 use crate::claude_home::HomeStatus;
 use crate::claude_update::newer;
 use crate::git;
-use crate::router::{internal, not_found};
+use crate::github;
+use crate::router::internal;
 use crate::store::{new_id, projects, sessions, threads};
 use crate::worktrees::path_key;
 
@@ -83,11 +84,7 @@ pub(super) async fn look(
     folder: Option<String>,
 ) -> Result<Looked, RpcError> {
     let session = core.session_here(session).await?;
-    let paired = core.devices.list().devices;
-    let device = paired
-        .into_iter()
-        .find(|it| it.id == *to)
-        .ok_or_else(|| not_found("That device is not paired."))?;
+    let device = core.devices.paired(to)?;
     let shares_folder = sharing(core, &session).await.map_err(internal)?;
     let running = running(core, &session, from_chat).await.map_err(internal)?;
     let (problem, ready) = match ready(core, &session, &device, folder).await {
@@ -166,18 +163,8 @@ pub(crate) async fn check_project(
     project: &ProjectId,
     to: &DeviceId,
 ) -> Result<ProjectCheck, RpcError> {
-    let paired = core.devices.list().devices;
-    let device = paired
-        .into_iter()
-        .find(|it| it.id == *to)
-        .ok_or_else(|| not_found("That device is not paired."))?;
-    let id = project.clone();
-    let project = core
-        .store
-        .call(move |db| projects::get(db, &id))
-        .await
-        .map_err(internal)?
-        .ok_or_else(|| not_found("That project is not in Feresa."))?;
+    let device = core.devices.paired(to)?;
+    let project = github::project_of(core, project).await?;
     let looking = async {
         let folder = Path::new(&project.path);
         let home = can_send(core, &device, folder).await?;
@@ -241,8 +228,7 @@ async fn ask_there(core: &Arc<Core>, device: &Device, asked: Check) -> Result<Fo
     let name = &device.name;
     match core.devices.ask(&device.id, Ask::Check(asked)).await {
         Ok(Answer::Checked(found)) => Ok(found),
-        Ok(Answer::Refused(why)) => because(why),
-        Ok(_) => because(format!("{name} gave an answer that makes no sense.")),
+        Ok(other) => because(Reply::Answer(other).refusal(name)),
         Err(err) => {
             tracing::warn!("a check for a move got no answer: {err}");
             because(format!("{name} did not answer."))
@@ -546,22 +532,13 @@ pub(super) async fn place_for(
             ));
         }
     }
-    let (path, name, data_dir) = (
-        marks.path.clone(),
-        marks.name.clone(),
-        core.config.data_dir.clone(),
-    );
-    let folder = folder.map(str::to_owned);
-    let you = you.to_owned();
-    let chosen = tokio::task::spawn_blocking(move || match folder {
-        Some(folder) => usable_folder(&you, Path::new(&folder), &data_dir),
-        None => Ok(suggested(Path::new(&path), &name)),
-    })
-    .await?;
-    match chosen {
-        Ok(folder) => Ok(Target::New { folder }),
-        Err(why) => because(why),
-    }
+    let folder = match folder {
+        Some(folder) => usable_new_folder(core, you, folder)
+            .await
+            .map_err(NotReady::Because)?,
+        None => suggested_folder(marks).await?,
+    };
+    Ok(Target::New { folder })
 }
 
 fn is_usable(project: &Project) -> bool {

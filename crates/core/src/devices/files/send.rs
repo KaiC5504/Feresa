@@ -324,11 +324,7 @@ pub(super) async fn go(
     };
     match placed.await {
         Ok(Reply::Answer(Answer::Placed(placed))) => Ok((placed, hashes)),
-        Ok(Reply::Answer(Answer::Refused(why))) => failed(why),
-        Ok(_) => failed(format!(
-            "{} gave an answer that makes no sense.",
-            device.name
-        )),
+        Ok(other) => failed(other.refusal(&device.name)),
         Err(err) => {
             tracing::warn!("a device did not say whether it has put files in place: {err}");
             let name = &device.name;
@@ -377,13 +373,7 @@ async fn send_all(
     });
     match ready_there? {
         Reply::Answer(Answer::SendThem) => {}
-        Reply::Answer(Answer::Refused(why)) => return failed(why),
-        _ => {
-            return failed(format!(
-                "{} gave an answer that makes no sense.",
-                device.name
-            ));
-        }
+        other => return failed(other.refusal(&device.name)),
     }
 
     let total = ready.batch.files.iter().map(|it| it.bytes).sum();
@@ -433,11 +423,7 @@ async fn send_all(
         }
         match answer(core, device, &mut stream).await.map_err(gone)? {
             Reply::Received => Ok(hashes),
-            Reply::Answer(Answer::Refused(why)) => failed(why),
-            _ => failed(format!(
-                "{} gave an answer that makes no sense.",
-                device.name
-            )),
+            other => failed(other.refusal(&device.name)),
         }
     };
     let hashes = tokio::select! {

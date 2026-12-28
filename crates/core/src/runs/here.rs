@@ -16,7 +16,7 @@ use tokio::time::{MissedTickBehavior, interval, timeout};
 use super::shell::Shell;
 use super::{Load, Run, Said, SmallFile, Wanted, What, copy, room, say};
 use crate::load::drive_of;
-use crate::moves::wire::{STANDSTILL, STILL_WORKING};
+use crate::moves::wire::{STANDSTILL, STILL_WORKING, hex};
 use crate::moves::{never_sent, work};
 use crate::programs::Follower;
 use crate::{Core, awake, git, worktrees};
@@ -112,7 +112,7 @@ fn at_it(core: &Core) -> Said {
 
 fn key(from: &DeviceId, project: &str) -> String {
     let hash = Sha256::digest(format!("{}\n{project}", from.0));
-    hash[..8].iter().map(|byte| format!("{byte:02x}")).collect()
+    hex(&hash[..8])
 }
 
 async fn work_off(core: &Arc<Core>, key: &str, stream: &mut Stream) -> Result<i32, Stop> {

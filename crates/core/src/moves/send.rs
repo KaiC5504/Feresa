@@ -14,7 +14,7 @@ use tokio::time::sleep;
 use super::check::{self, Looked, Ready};
 use super::plan::{Kept, Leaving, Outgoing};
 use super::recover::meet;
-use super::wire::{Announced, Answer, Ask, Found, Note, Part, Prepare};
+use super::wire::{Announced, Answer, Ask, Found, Note, Part, Prepare, Reply};
 use super::{Stopped, broke, conversations, delete_folder, ignored, records, stopped, work};
 use crate::Core;
 use crate::git;
@@ -381,19 +381,17 @@ async fn carry(
     leaving.state = MoveState::Sending;
     save(core, leaving).await?;
     let name = leaving.plan.device.clone();
-    let packed = pack(core, leaving, &looked.session, &ready, cut, staging).await?;
-    leaving.bytes = (0, packed.parts.iter().map(|it| it.bytes).sum());
+    let (prepare, parts) = pack(core, leaving, &looked.session, &ready, cut, staging).await?;
+    leaving.bytes = (0, parts.iter().map(|it| it.bytes).sum());
     leaving.plan.announced = true;
     save(core, leaving).await?;
     core.moving.track(leaving.shown());
 
-    let prepare = packed.prepare(leaving);
     match ask(core, leaving, Ask::Prepare(Box::new(prepare))).await? {
         Answer::Prepared(_) => {}
-        Answer::Refused(why) => return stopped(why),
-        _ => return stopped(format!("{name} gave an answer that makes no sense.")),
+        other => return stopped(Reply::Answer(other).refusal(&name)),
     }
-    for part in &packed.parts {
+    for part in &parts {
         let progress = |sent| core.moving.progress(core, &leaving.id, &part.name, sent);
         let file = staging.join(&part.name);
         let sent = core
@@ -413,8 +411,7 @@ async fn carry(
             leaving.plan.left_out.extend(left_out);
             leaving.plan.notes.extend(latest);
         }
-        Answer::Refused(why) => return stopped(why),
-        _ => return stopped(format!("{name} gave an answer that makes no sense.")),
+        other => return stopped(Reply::Answer(other).refusal(&name)),
     }
     hand_over(core, leaving).await
 }
@@ -439,49 +436,9 @@ async fn ask(core: &Core, leaving: &Leaving, ask: Ask) -> Result<Answer, Stopped
         })
 }
 
-struct Packed {
-    session: Session,
-    epoch: u64,
-    ready: ReadyToGo,
-    origin: Option<String>,
-    origin_head: Option<String>,
-    parts: Vec<Part>,
-    note: Note,
-}
-
-struct ReadyToGo {
-    marks: super::wire::ProjectMarks,
-    folder: Option<String>,
-}
-
-impl Packed {
-    fn prepare(&self, leaving: &Leaving) -> Prepare {
-        let parts = self.parts.iter().map(|part| Announced {
-            name: part.name.clone(),
-            bytes: part.bytes,
-            sha256: part.sha256.clone(),
-        });
-        Prepare {
-            move_id: leaving.id.clone(),
-            session_id: leaving.session_id.clone(),
-            title: self.session.title.clone(),
-            project: self.ready.marks.name.clone(),
-            called: leaving.plan.device.clone(),
-            epoch: self.epoch + 1,
-            marks: self.ready.marks.clone(),
-            folder: self.ready.folder.clone(),
-            origin: self.origin.clone(),
-            origin_head: self.origin_head.clone(),
-            work: leaving.plan.work.clone().expect("the work is packed"),
-            parts: parts.collect(),
-            note: self.note.clone(),
-        }
-    }
-}
-
 const NOT_PACKED: &str = "The session's work could not be packed.";
 
-/// Writes the parts into the staging folder.
+/// Writes the parts into the staging folder, and answers how the move is announced.
 async fn pack(
     core: &Arc<Core>,
     leaving: &mut Leaving,
@@ -489,7 +446,7 @@ async fn pack(
     ready: &Ready,
     stopped: Vec<String>,
     staging: &Path,
-) -> Result<Packed, Stopped> {
+) -> Result<(Prepare, Vec<Part>), Stopped> {
     let not_packed = || broke(NOT_PACKED);
     let making = staging.to_owned();
     tokio::task::spawn_blocking(move || std::fs::create_dir_all(making))
@@ -552,31 +509,40 @@ async fn pack(
     .flatten()
     .map_err(not_packed())?;
 
-    leaving.plan.work = Some(work);
+    leaving.plan.work = Some(work.clone());
     leaving.plan.left_out = ignored.left_out.clone();
     leaving.plan.ignored = ignored.sent;
-    Ok(Packed {
-        epoch,
-        ready: ReadyToGo {
-            marks: ready.marks.clone(),
-            folder: match &ready.found {
-                Found::Missing { folder } => Some(folder.clone()),
-                Found::Here { .. } => leaving.plan.project_folder.clone(),
-            },
+    let announced = parts.iter().map(|part| Announced {
+        name: part.name.clone(),
+        bytes: part.bytes,
+        sha256: part.sha256.clone(),
+    });
+    let prepare = Prepare {
+        move_id: leaving.id.clone(),
+        session_id: leaving.session_id.clone(),
+        title: session.title,
+        project: ready.marks.name.clone(),
+        called: leaving.plan.device.clone(),
+        epoch: epoch + 1,
+        marks: ready.marks.clone(),
+        folder: match &ready.found {
+            Found::Missing { folder } => Some(folder.clone()),
+            Found::Here { .. } => leaving.plan.project_folder.clone(),
         },
         origin,
         origin_head,
-        parts,
+        work,
+        parts: announced.collect(),
         note: Note {
             thread_id: leaving.plan.thread_id.clone(),
-            old_folder: session.workdir.clone(),
+            old_folder: session.workdir,
             stopped,
             left_out: ignored.left_out,
             folders,
             continue_with: leaving.plan.continue_with.clone(),
         },
-        session,
-    })
+    };
+    Ok((prepare, parts))
 }
 
 /// `origin`'s address without a login, and its default branch.
@@ -654,9 +620,7 @@ pub(super) async fn tell_to_go(core: &Arc<Core>, mut leaving: Leaving) {
 async fn until_answered(core: &Core, leaving: &Leaving, ask: Ask) -> Option<Answer> {
     let mut pause = Duration::from_millis(500);
     loop {
-        let paired = core.devices.list().devices;
-        let device = paired.iter().find(|it| it.id == leaving.device_id)?;
-        if device.online {
+        if core.devices.paired(&leaving.device_id).ok()?.online {
             match core.devices.ask(&leaving.device_id, ask.clone()).await {
                 // Not yet done with it.
                 Ok(Answer::MoveIs(_)) => {}

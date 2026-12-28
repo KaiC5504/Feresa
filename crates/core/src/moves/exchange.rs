@@ -28,6 +28,14 @@ pub(super) async fn patiently(
     unreachable!("the last attempt is always done")
 }
 
+/// Something that was not there to remove is as good as removed.
+pub(super) fn gone(removed: std::io::Result<()>) -> std::io::Result<()> {
+    match removed {
+        Err(err) if err.kind() == ErrorKind::NotFound => Ok(()),
+        removed => removed,
+    }
+}
+
 /// `patiently` for a thread that may block.
 pub(crate) fn patiently_blocking(
     check: impl Fn() -> anyhow::Result<()>,

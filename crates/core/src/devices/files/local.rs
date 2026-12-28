@@ -14,7 +14,7 @@ use feresa_protocol::{
 use super::take::is_inside;
 use super::{Compare, MOST, are_same, last_same, no_answer};
 use crate::Core;
-use crate::moves::wire::{Answer, Ask, one_line};
+use crate::moves::wire::{Answer, Ask, Reply, one_line};
 use crate::moves::{
     Hashes, find_project, history_bytes, ignored, is_waiting, link_on_the_way, marks, never_sent,
     suggested_folder,
@@ -203,13 +203,7 @@ pub(crate) async fn compare(
                 Err(err) => unread(err),
             };
         }
-        Ok(Answer::Refused(why)) => return because(why),
-        Ok(_) => {
-            return because(format!(
-                "{} gave an answer that makes no sense.",
-                device.name
-            ));
-        }
+        Ok(other) => return because(Reply::Answer(other).refusal(&device.name)),
         Err(err) => {
             tracing::warn!("a comparison of files got no answer: {err}");
             return because(no_answer(&device.name, &err));

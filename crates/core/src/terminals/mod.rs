@@ -27,6 +27,7 @@ use tokio::time::Instant;
 
 use crate::events::{Conn, ConnId, event_frame};
 use crate::live::{Owner, terminal_tag};
+use crate::moves::wire::hex;
 use crate::paths::{loses_an_end, plain};
 use crate::programs::Quick;
 use crate::router::{bad_request, blocking, internal, not_found, unavailable};
@@ -1039,8 +1040,7 @@ impl Term {
 
 fn encode_log(key: Option<&ChildKey>, seq: u64, partial: &[u8], text: &str) -> Vec<u8> {
     let key = key.map_or("-", |key| key.0.as_str());
-    let hex: String = partial.iter().map(|byte| format!("{byte:02x}")).collect();
-    let mut log = format!("{LOG_HEADER}{key} {seq} {hex}\n").into_bytes();
+    let mut log = format!("{LOG_HEADER}{key} {seq} {}\n", hex(partial)).into_bytes();
     log.extend_from_slice(text.as_bytes());
     log
 }

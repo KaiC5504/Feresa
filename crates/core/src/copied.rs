@@ -13,6 +13,7 @@ use feresa_protocol::UntrackedEntry;
 use sha2::{Digest, Sha256};
 
 use crate::git;
+use crate::moves::wire::hex;
 
 /// In the worktree's git folder, which goes with the worktree.
 const RECORD: &str = "feresa-copied.json";
@@ -226,11 +227,7 @@ fn pass_on(mut input: File, mut output: impl Write) -> io::Result<String> {
     loop {
         let read = input.read(&mut part)?;
         if read == 0 {
-            return Ok(hash
-                .finalize()
-                .iter()
-                .map(|byte| format!("{byte:02x}"))
-                .collect());
+            return Ok(hex(&hash.finalize()));
         }
         hash.update(&part[..read]);
         output.write_all(&part[..read])?;

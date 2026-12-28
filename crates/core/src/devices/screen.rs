@@ -166,20 +166,16 @@ fn not_set_up(name: &str) -> Closed {
 async fn put_in(core: &Core, to: &DeviceId) -> Closed {
     match ask(core, to, true, SET_UP_WITHIN).await {
         Ok((_, Reply::Received)) => (SCREEN_SET_UP, String::new()),
-        Ok(_) => (SCREEN_AWAY, makes_no_sense(&core.devices.name_of(to))),
+        Ok((_, other)) => (SCREEN_AWAY, other.refusal(&core.devices.name_of(to))),
         Err(closed) => closed,
     }
-}
-
-fn makes_no_sense(name: &str) -> String {
-    format!("{name} gave an answer that makes no sense.")
 }
 
 async fn open(core: &Core, to: &DeviceId) -> Result<(Stream, Sealer, Opener), Closed> {
     let name = core.devices.name_of(to);
     let (mut stream, reply) = ask(core, to, false, SILENCE * 2).await?;
     if !matches!(reply, Reply::Received) {
-        return Err((SCREEN_AWAY, makes_no_sense(&name)));
+        return Err((SCREEN_AWAY, reply.refusal(&name)));
     }
     let data_dir = core.config.data_dir.clone();
     let key = spawn_blocking(move || device_key(&data_dir, false)).await;
