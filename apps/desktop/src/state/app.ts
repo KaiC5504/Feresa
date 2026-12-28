@@ -1312,7 +1312,7 @@ export function createAppState(
     /** `behind` leaves the front as it is. */
     openSimulator(sessionId: string, { behind = false }: { behind?: boolean } = {}) {
       if (standInSessions.has(sessionId)) return;
-      if (behind) tabMemory.addSimulator(sessionId);
+      if (behind) tabMemory.add(sessionId, { simulator: true });
       else tabMemory.show(sessionId, { kind: "simulator", id: sessionId });
     },
 
@@ -1322,7 +1322,7 @@ export function createAppState(
     /** Puts the device's screen in the session's Screen tab, opening that where there is none. */
     openScreen(sessionId: string, deviceId: string, { behind = false }: { behind?: boolean } = {}) {
       if (standInSessions.has(sessionId)) return;
-      tabMemory.addScreen(sessionId, deviceId);
+      tabMemory.add(sessionId, { screen: deviceId });
       if (!behind) tabMemory.show(sessionId, { kind: "screen", id: sessionId });
     },
 
@@ -1335,7 +1335,7 @@ export function createAppState(
     /** Opens the session's App tab; `behind` leaves the front as it is. */
     openApp(sessionId: string, app: AppKind, { behind = false }: { behind?: boolean } = {}) {
       if (standInSessions.has(sessionId)) return;
-      tabMemory.addApp(sessionId, app);
+      tabMemory.add(sessionId, { app });
       if (!behind) tabMemory.show(sessionId, { kind: "app", id: sessionId });
     },
 
