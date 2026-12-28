@@ -1,7 +1,6 @@
 //! The keys of the phone link, in one file that only this Windows account can read.
 
 use std::collections::BTreeMap;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::{fs, io, ptr, slice};
@@ -18,6 +17,7 @@ use windows_sys::Win32::Security::Cryptography::{
 };
 
 use crate::lock;
+use crate::moves::exchange::write_through;
 
 const FILE: &str = "phone.keys";
 const DAMAGED: &str = "phone.keys.damaged";
@@ -186,10 +186,7 @@ pub(crate) fn is_apple_key(pem: &str) -> bool {
 /// A stop in the middle leaves the old file, never half of the new one.
 fn write_whole(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let temp = path.with_extension("keys.tmp");
-    let mut file = fs::File::create(&temp)?;
-    file.write_all(bytes)?;
-    file.sync_all()?;
-    drop(file);
+    write_through(&temp, bytes)?;
     fs::rename(&temp, path)
 }
 
