@@ -15,6 +15,7 @@ export function IssueBatch(props: ItemProps) {
   return (
     <BatchCard
       issues={body().issues}
+      kept={body().kept}
       reason={body().reason}
       status={body().status}
       projectId={projectId()}

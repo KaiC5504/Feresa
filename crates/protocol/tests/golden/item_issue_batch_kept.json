@@ -1,0 +1,12 @@
+{
+  "id": "i11",
+  "turn_id": "u3",
+  "at_ms": 1766200000000,
+  "body": {
+    "type": "issue_batch",
+    "issues": [1, 2],
+    "kept": [{ "number": 1, "title": "Crash on save" }],
+    "reason": "Both are about saving.",
+    "status": "done"
+  }
+}

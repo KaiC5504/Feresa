@@ -1179,12 +1179,19 @@ export function createFakeConnection(seed: {
       pageOf(own.summaries(project_id), { closed, query, cursor, priority_first }),
     "local_issues.issue": ({ project_id, number }) => own.issue(project_id, number),
     "local_issues.summary": ({ project_id, number }) => own.issue(project_id, number).summary,
+    "local_issues.follow": ({ project_id, issue: { number, title } }) => {
+      const there = own.postedAs(project_id, number, title);
+      if (there !== undefined) return summaryOf("issue", there);
+      const { summary } = own.issue(project_id, number);
+      if (summary.title !== title) throw new RpcFailure("not_found", `There is no issue #${number} on this PC.`);
+      return summary;
+    },
     "local_issues.comment": ({ project_id, number, body }) => own.comment(project_id, number, body),
     "local_issues.set_state": ({ project_id, number, open: reopen }) => own.setOpen(project_id, number, reopen),
     "local_issues.post": ({ project_id, number }) => {
       const { summary, markdown } = own.issue(project_id, number);
       const link = open(project_id, "issue", summary.title, summary.labels.map((label) => label.name), { body: markdown });
-      own.remove(project_id, number);
+      own.remove(project_id, number, link.number);
       return link;
     },
     "github.pr_preview": ({ session_id }) => {

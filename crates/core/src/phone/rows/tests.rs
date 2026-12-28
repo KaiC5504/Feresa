@@ -1,4 +1,4 @@
-use feresa_protocol::{Approval, Completed, GithubKind, ItemId, ProjectId, Question};
+use feresa_protocol::{Approval, Completed, GithubKind, ItemId, KeptIssue, ProjectId, Question};
 use serde_json::Value;
 
 use super::*;
@@ -376,6 +376,7 @@ fn a_batch_names_its_issues_as_far_as_they_are_known() {
     };
     let body = ItemBody::IssueBatch {
         issues: vec![7, 9],
+        kept: None,
         reason: "Both touch the queue.".into(),
         status: StepStatus::Done,
     };
@@ -385,6 +386,21 @@ fn a_batch_names_its_issues_as_far_as_they_are_known() {
     };
     assert_eq!(card.lines, ["#7 Uploads vanish", "#9"]);
     assert_eq!(row.title, "Issues for one session: #7, #9");
+
+    let kept_here = ItemBody::IssueBatch {
+        issues: vec![7, 8],
+        kept: Some(vec![KeptIssue {
+            number: 7,
+            title: "Crash on save".into(),
+        }]),
+        reason: "Both touch the queue.".into(),
+        status: StepStatus::Done,
+    };
+    let row = rows(&[item("b", kept_here)], &place).remove(0);
+    let RowBody::Card { card } = row.body else {
+        panic!("it is a card");
+    };
+    assert_eq!(card.lines, ["#7 Crash on save", "#8"]);
 }
 
 #[test]
@@ -476,6 +492,7 @@ fn what_only_a_device_decides_names_it_when_the_phone_has_several() {
             "batch",
             ItemBody::IssueBatch {
                 issues: vec![7],
+                kept: None,
                 reason: String::new(),
                 status,
             },

@@ -97,6 +97,7 @@ import type { Load } from "./Load";
 import type { LoadWatchParams } from "./LoadWatchParams";
 import type { LocalFiles } from "./LocalFiles";
 import type { LocalIssueChanged } from "./LocalIssueChanged";
+import type { LocalIssueFollowParams } from "./LocalIssueFollowParams";
 import type { LocalIssuePostParams } from "./LocalIssuePostParams";
 import type { LocalIssueText } from "./LocalIssueText";
 import type { LocalIssueUpdateParams } from "./LocalIssueUpdateParams";
@@ -348,6 +349,7 @@ export interface Methods {
   "local_issues.list": { params: GithubListParams; result: GithubPage };
   "local_issues.issue": { params: GithubItemParams; result: GithubIssue };
   "local_issues.summary": { params: GithubSummaryParams; result: GithubSummary };
+  "local_issues.follow": { params: LocalIssueFollowParams; result: GithubSummary };
   "local_issues.comment": { params: GithubCommentParams; result: GithubComment };
   "local_issues.set_state": { params: GithubSetStateParams; result: GithubSummary };
   "local_issues.post": { params: LocalIssuePostParams; result: GithubLink };

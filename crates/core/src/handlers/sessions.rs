@@ -241,7 +241,9 @@ fn check_more_issues(from: Option<&GithubLink>, more: &[GithubLink]) -> Result<(
             "Only a session started from an issue can take more issues.",
         ));
     };
-    let mut seen = HashSet::from([from.number]);
+    // An issue Feresa keeps can have the number of one on GitHub.
+    let key = |link: &GithubLink| (link.number, is_local(link));
+    let mut seen = HashSet::from([key(from)]);
     for link in more {
         if link.kind != GithubKind::Issue {
             return Err(bad_request(format!(
@@ -249,7 +251,7 @@ fn check_more_issues(from: Option<&GithubLink>, more: &[GithubLink]) -> Result<(
                 link.number
             )));
         }
-        if !seen.insert(link.number) {
+        if !seen.insert(key(link)) {
             return Err(bad_request(format!(
                 "Issue #{} is given twice.",
                 link.number
