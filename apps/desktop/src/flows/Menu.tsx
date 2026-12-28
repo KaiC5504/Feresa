@@ -1,5 +1,6 @@
 import { createEffect, For, type JSX, Match, on, onMount, Show, Switch } from "solid-js";
 import { Alert } from "../ui/Alert";
+import { Drawing } from "../ui/Icon";
 import { listen } from "../ui/listen";
 import "./flows.css";
 
@@ -94,9 +95,7 @@ export function Entries(props: { entries: MenuEntry[]; many?: boolean; onPick():
                 <Show when={item().checked !== undefined}>
                   <span class="menu-check" aria-hidden="true">
                     <Show when={item().checked}>
-                      <svg class="icon" viewBox="0 0 24 24">
-                        <path d="M5 12l4 4 10-10" />
-                      </svg>
+                      <Drawing path="M5 12l4 4 10-10" />
                     </Show>
                   </span>
                 </Show>

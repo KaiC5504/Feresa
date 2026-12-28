@@ -10,6 +10,7 @@ import type { StepStatus } from "../protocol/StepStatus";
 import { messageOf } from "../state/app";
 import { withEntry } from "../state/collections";
 import { Button } from "../ui/Button";
+import { Drawing } from "../ui/Icon";
 import { useDraftsEnv } from "./context";
 import { IssueMark, stateWord } from "./icons";
 import "./drafts.css";
@@ -203,7 +204,7 @@ function Ready(props: {
                   disabled={!free(number) || busy()}
                   onClick={() => toggle(number)}
                 >
-                  <TickMark />
+                  <Drawing path="m6 12.5 4 4 8-9" />
                 </button>
                 <button
                   type="button"
@@ -297,14 +298,6 @@ function BatchMark() {
     <svg class="icon issue-mark issue-mark-draft" viewBox="0 0 24 24" aria-hidden="true">
       <circle cx="9" cy="12" r="6" />
       <path d="M14.5 6.6a6 6 0 0 1 0 10.8" />
-    </svg>
-  );
-}
-
-function TickMark() {
-  return (
-    <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
-      <path d="m6 12.5 4 4 8-9" />
     </svg>
   );
 }
