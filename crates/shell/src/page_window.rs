@@ -15,13 +15,14 @@ use windows_sys::Win32::Graphics::Gdi::{
     ClientToScreen, CombineRgn, CreateRectRgn, CreateRoundRectRgn, DeleteObject, RGN_DIFF,
     SetWindowRgn,
 };
-use windows_sys::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AllowSetForegroundWindow, GW_HWNDPREV, GW_OWNER, GWLP_HWNDPARENT, GetClientRect, GetWindow,
-    GetWindowRect, GetWindowThreadProcessId, IsIconic, IsWindowVisible, SW_SHOWNOACTIVATE,
+    GetWindowRect, IsIconic, IsWindowVisible, SW_SHOWNOACTIVATE, SWP_ASYNCWINDOWPOS,
     SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SetWindowLongPtrW,
     SetWindowPos, ShowWindow,
 };
+
+use crate::app_window::part_input;
 
 /// In the screen's pixels, counted from the corner of what the window's program draws.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -134,7 +135,8 @@ fn is_above(window: HWND, under: HWND) -> bool {
 }
 
 /// Puts `window` straight above `under` if it is below, and changes no other window's place. Windows keeps a window
-/// above its owner only when one of the two moves, not when it is given that owner.
+/// above its owner only when one of the two moves, not when it is given that owner. It also places none beside that of a
+/// program run as administrator; then `window` goes below `under`, and `under` below it.
 fn raise_over(window: HWND, under: HWND) {
     const TRIES: usize = 3;
     for _ in 0..TRIES {
@@ -145,12 +147,19 @@ fn raise_over(window: HWND, under: HWND) {
         unsafe {
             let next = GetWindow(under, GW_HWNDPREV);
             let how = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
-            SetWindowPos(window, next, 0, 0, 0, 0, how);
+            if SetWindowPos(window, next, 0, 0, 0, 0, how) != 0 {
+                continue;
+            }
+            if SetWindowPos(window, under, 0, 0, 0, 0, how) != 0 {
+                // It is another program's, which can be busy.
+                SetWindowPos(under, window, 0, 0, 0, 0, how | SWP_ASYNCWINDOWPOS);
+                return;
+            }
         }
     }
 }
 
-/// `window` stays above `owner`, a window of this thread, goes to the tray with it and never holds up its keyboard.
+/// `window`, one of this program, stays above `owner`, goes to the tray with it and never holds up its keyboard.
 pub fn own(window: isize, owner: isize) -> io::Result<()> {
     let (window, owner) = (hwnd(window), hwnd(owner));
     // Windows paints one of its own under every window, which would show as white where `cut` leaves nothing.
@@ -166,8 +175,7 @@ pub fn own(window: isize, owner: isize) -> io::Result<()> {
             return Err(io::Error::from_raw_os_error(GetLastError() as i32));
         }
         // Windows joins the input of two threads whose windows own one another, and one that hangs would hold up both.
-        let other = GetWindowThreadProcessId(window, std::ptr::null_mut());
-        AttachThreadInput(GetCurrentThreadId(), other, 0);
+        part_input(owner, window);
     }
     raise_over(window, owner);
     Ok(())
@@ -210,8 +218,13 @@ pub fn let_front(pid: u32) {
 
 #[cfg(test)]
 mod tests {
+    use std::process::Command;
+    use std::sync::mpsc::channel;
+    use std::time::Duration;
+
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DestroyWindow, HWND_BOTTOM, WS_EX_NOACTIVATE, WS_POPUP,
+        CreateWindowExW, DestroyWindow, HWND_BOTTOM, HWND_TOP, MSG, PM_NOREMOVE, PeekMessageW,
+        WS_EX_NOACTIVATE, WS_POPUP,
     };
     use windows_sys::w;
 
@@ -286,5 +299,57 @@ mod tests {
         own(page.0 as isize, new.0 as isize).unwrap();
         assert!(is_above(page.0, new.0));
         assert!(is_above(other.0, page.0));
+    }
+
+    #[test]
+    fn a_page_waits_for_no_new_window_that_is_busy() {
+        let page = Window::new();
+        let at = page.0 as isize;
+        let (made, is_made) = channel();
+        let (go, goes) = channel();
+        let busy = std::thread::spawn(move || {
+            let new = Window::new();
+            new.goes(HWND_TOP);
+            made.send(new.0 as isize).unwrap();
+            let had_not_to_wait = goes.recv_timeout(Duration::from_secs(10)).is_ok();
+            // SAFETY: a plain call; Windows does what was asked of this thread's windows in it.
+            unsafe {
+                let mut message: MSG = std::mem::zeroed();
+                PeekMessageW(&mut message, std::ptr::null_mut(), 0, 0, PM_NOREMOVE);
+            }
+            (had_not_to_wait, is_above(hwnd(at), new.0))
+        });
+        let new = is_made.recv().unwrap();
+        page.goes(HWND_BOTTOM);
+        own(at, new).unwrap();
+        let _ = go.send(());
+        assert_eq!(busy.join().unwrap(), (true, true));
+    }
+
+    /// To a program with low rights every other one is what a program run as administrator is to Feresa.
+    #[test]
+    fn a_page_comes_over_the_new_window_beside_a_program_with_more_rights() {
+        let folder = feresa_testing::tempdir().unwrap();
+        let low = folder.path().join("low.exe");
+        std::fs::copy(std::env::current_exe().unwrap(), &low).unwrap();
+        let label = Command::new("icacls")
+            .arg(&low)
+            .args(["/setintegritylevel", "low"])
+            .output()
+            .unwrap();
+        assert!(label.status.success(), "{label:?}");
+        let ran = Command::new(&low)
+            .args([
+                "--exact",
+                "--test-threads=1",
+                "page_window::tests::a_page_waits_for_no_new_window_that_is_busy",
+                "page_window::tests::a_page_that_fell_behind_the_new_window_lies_over_it_once_it_is_owned",
+                "page_window::tests::a_page_that_falls_behind_later_comes_back_as_it_follows",
+            ])
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&ran.stdout);
+        assert!(ran.status.success(), "{said}");
+        assert!(said.contains("3 passed"), "{said}");
     }
 }
