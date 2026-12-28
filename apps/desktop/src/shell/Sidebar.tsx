@@ -9,7 +9,7 @@ import { PullMark, stateWord } from "../drafts/icons";
 import { GithubMark } from "../github/icons";
 import { refOf } from "../github/links";
 import { groupOf, type SessionGroup } from "../state/order";
-import { groupSessions, isComingProject, type SessionGroups, statusHere } from "../state/sessions";
+import { type Elsewhere, groupSessions, isComingProject, type SessionGroups, statusHere } from "../state/sessions";
 import { Icon } from "../ui/Icon";
 import { createPixelRatio } from "../ui/pixelRatio";
 import { StatusMark } from "../ui/StatusMark";
@@ -68,8 +68,7 @@ export function Sidebar(props: {
   /** The owner's other devices, whose sessions stand under this one's projects. */
   afar?: {
     list: Afar[];
-    /** The device a project is only on. */
-    onlyOn(projectId: string): Afar | undefined;
+    elsewhere: Elsewhere;
     isFolded(deviceId: string): boolean;
     onFold(deviceId: string, folded: boolean): void;
     onNewSession(deviceId: string, at: Point): void;
@@ -78,10 +77,7 @@ export function Sidebar(props: {
   const action = children(() => props.action);
   const groups = createMemo(() => {
     const unread = props.unread;
-    return groupSessions(props.projects, props.sessions, (s) => unread?.has(s.id) ?? false, {
-      deviceOf: (id) => props.deviceOf?.(id),
-      onlyOn: (id) => props.afar?.onlyOn(id),
-    });
+    return groupSessions(props.projects, props.sessions, (s) => unread?.has(s.id) ?? false, props.afar?.elsewhere);
   });
   const projectNames = createMemo(() => new Map(props.projects.map((p) => [p.id, p.name])));
   const afarSessions = createMemo(() => new Map(groups().devices.map((d) => [d.id, d.sessions])));
@@ -89,7 +85,7 @@ export function Sidebar(props: {
   /** Those with something this device's folders do not show. */
   const afarIds = createMemo(
     () => {
-      const withProjects = new Set(props.projects.map((p) => props.afar?.onlyOn(p.id)?.id));
+      const withProjects = new Set(props.projects.map((p) => props.afar?.elsewhere.onlyOn(p.id)?.id));
       return [...afarById().keys()].filter((id) => afarSessions().has(id) || withProjects.has(id));
     },
     [],

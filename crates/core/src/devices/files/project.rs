@@ -43,15 +43,13 @@ pub(crate) async fn send(
     if let Some(why) = work::refuse_whole(&folder).await.map_err(internal)? {
         return Err(bad_request(why));
     }
-    let (origin, head) = origin_of(&folder).await.map_err(internal)?;
+    let (origin, origin_head) = origin_of(&folder).await.map_err(internal)?;
     let new = NewProject {
         marks: marks(&project).await.map_err(internal)?,
         folder: to,
         origin,
-        branch: match head {
-            Some(head) => Some(head),
-            None => git::branch(&folder).await,
-        },
+        origin_head,
+        branch: git::branch(&folder).await,
     };
     let shown = FilesSent {
         count: 1,
@@ -194,8 +192,8 @@ async fn make(
     new: &NewProject,
 ) -> anyhow::Result<()> {
     let existed = folder.exists();
-    let (origin, branch) = (new.origin.as_deref(), new.branch.as_deref());
-    work::set_up_project(bundle, folder, origin, branch).await?;
+    let (origin, head) = (new.origin.as_deref(), new.origin_head.as_deref());
+    work::set_up_project(bundle, folder, origin, head, new.branch.as_deref()).await?;
     let added = add(core, folder).await;
     if added.is_err() {
         let back = work::take_back_project(folder, existed).await;

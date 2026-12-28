@@ -81,7 +81,9 @@ pub struct NewProject {
     pub folder: String,
     /// `origin`'s address without a login.
     pub origin: Option<String>,
-    /// The branch to check out there, which is `origin`'s default one if there is an `origin`.
+    /// The default branch of `origin`, when it is known here.
+    pub origin_head: Option<String>,
+    /// The branch the folder is on here, checked out there when no default one is known.
     pub branch: Option<String>,
 }
 

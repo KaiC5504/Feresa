@@ -245,6 +245,23 @@ describe("a new session", () => {
     expect(chip("Device")?.textContent).toContain("This PC");
     await pickThere("Feresa");
     await vi.waitFor(() => expect(chip("Device")?.textContent).toContain("Laptop"));
+    await pick("Device", "This PC");
+    await vi.waitFor(() => expect(chip("Device")?.textContent).toContain("This PC"));
+    await pickThere("Feresa");
+    await vi.waitFor(() => expect(chip("Device")?.textContent).toContain("Laptop"));
+  });
+
+  it.each(["Feresa", "Trip notes"])("shows in the laptop's part while it is made there, in %s", async (project) => {
+    const { laptop } = await startPage();
+    await pickThere(project);
+    await vi.waitFor(() => expect(chip("Device")?.textContent).toContain("Laptop"));
+    const request = laptop.request.bind(laptop);
+    laptop.request = (method, params) => (method === "session.create" ? new Promise(() => {}) : request(method, params));
+    await vi.waitFor(() => {
+      send("Add socks");
+      const part = screen.getByRole("listbox", { name: /^Laptop/ });
+      expect(part.textContent).toContain("Add socks");
+    });
   });
 
   it("starts where the project is, when that is only the laptop", async () => {

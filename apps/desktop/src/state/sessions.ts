@@ -14,13 +14,13 @@ export type SessionGroups = {
 
 /** Which sessions and projects are not on this device. */
 export type Elsewhere = {
-  /** The device a session runs on; undefined for one that is here. */
-  deviceOf(sessionId: string): { id: string } | undefined;
+  /** The device whose part of the sidebar a session stands in; undefined for one among the projects here. */
+  partOf(session: Session): string | undefined;
   /** The device a project is only on; undefined for one that is here. */
   onlyOn(projectId: string): { id: string } | undefined;
 };
 
-const NOWHERE: Elsewhere = { deviceOf: () => undefined, onlyOn: () => undefined };
+export const NOWHERE: Elsewhere = { partOf: () => undefined, onlyOn: () => undefined };
 
 /**
  * The sidebar's order: the pinned first, as the owner set them, then each project's that are here, then
@@ -40,7 +40,7 @@ export function groupSessions(
   const here: Session[] = [];
   const devices = new Map<string, Session[]>();
   for (const session of grouped) {
-    const device = elsewhere.deviceOf(session.id)?.id;
+    const device = elsewhere.partOf(session);
     if (device === undefined) here.push(session);
     else devices.set(device, [...(devices.get(device) ?? []), session]);
   }

@@ -766,9 +766,15 @@ async fn a_missing_project_is_set_up_whole() {
     assert_eq!(work.base.as_deref(), Some("origin/main"));
     let project = devices.dir.path().join("new/place/app");
     let origin = "https://github.com/acme/app.git";
-    set_up_project(&devices.bundle(), &project, Some(origin), Some("main"))
-        .await
-        .unwrap();
+    set_up_project(
+        &devices.bundle(),
+        &project,
+        Some(origin),
+        Some("main"),
+        None,
+    )
+    .await
+    .unwrap();
     settle_config(&project, "true");
     assert_eq!(
         git(&project, &["for-each-ref", "--format=%(refname)"])
@@ -822,7 +828,7 @@ async fn a_project_is_never_set_up_over_something() {
     let taken = devices.dir.path().join("taken");
     write(&taken, "mine.txt", "mine");
     assert!(
-        set_up_project(&devices.bundle(), &taken, None, None)
+        set_up_project(&devices.bundle(), &taken, None, None, None)
             .await
             .is_err()
     );
@@ -830,7 +836,7 @@ async fn a_project_is_never_set_up_over_something() {
 
     let option = devices.dir.path().join("option");
     for (origin, branch) in [(Some("--unset"), None), (None, Some("--all"))] {
-        let made = set_up_project(&devices.bundle(), &option, origin, branch).await;
+        let made = set_up_project(&devices.bundle(), &option, origin, branch, None).await;
         assert!(made.is_err());
         assert!(!option.exists());
     }
@@ -838,10 +844,18 @@ async fn a_project_is_never_set_up_over_something() {
     let broken = devices.dir.path().join("broken.bundle");
     std::fs::write(&broken, "not a bundle").unwrap();
     let folder = devices.dir.path().join("fresh/app");
-    assert!(set_up_project(&broken, &folder, None, None).await.is_err());
+    assert!(
+        set_up_project(&broken, &folder, None, None, None)
+            .await
+            .is_err()
+    );
     assert!(!folder.exists());
     std::fs::create_dir_all(&folder).unwrap();
-    assert!(set_up_project(&broken, &folder, None, None).await.is_err());
+    assert!(
+        set_up_project(&broken, &folder, None, None, None)
+            .await
+            .is_err()
+    );
     assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 0);
 }
 

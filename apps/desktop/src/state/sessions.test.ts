@@ -103,7 +103,7 @@ describe("grouping the sidebar", () => {
       ],
       undefined,
       {
-        deviceOf: (id) => (there.has(id) ? { id: "laptop" } : undefined),
+        partOf: ({ id }) => (there.has(id) ? "laptop" : undefined),
         onlyOn: (id) => (id === only.id ? { id: "laptop" } : undefined),
       },
     );

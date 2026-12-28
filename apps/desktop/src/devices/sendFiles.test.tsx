@@ -181,7 +181,9 @@ describe("sending files to a device", () => {
     expect(view.getByRole<HTMLButtonElement>("button", { name: "Send CanvasAlert there" }).disabled).toBe(true);
     expect(await says({ type: "sending", sent: 1_048_576, total: 2_097_152 })).toBe("Sending CanvasAlert to Laptop, 1.0 MB of 2.0 MBCancel");
     expect(await says({ type: "placing" })).toBe("Putting CanvasAlert in place");
+    const compared = called(conn, "device.local_files").length;
     expect(await says({ type: "failed", why: "Laptop stopped answering." })).toBe("CanvasAlert did not go through. Laptop stopped answering.");
+    expect(called(conn, "device.local_files").length).toBeGreaterThan(compared);
   });
 
   it("the_picker_stays_shut_once_the_owner_has_left", async () => {

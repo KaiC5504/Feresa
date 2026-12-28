@@ -39,6 +39,7 @@ import {
   isArriving,
   isComingProject,
   type Elsewhere,
+  NOWHERE,
   type SessionGroups,
 } from "./sessions";
 import { createTabMemory, type FileNote, nextFront, orderTabs, parseTabKey as parseKey, sameTab, type TabRef, tabKey } from "./tabs";
@@ -78,6 +79,8 @@ export interface AppState {
   /** The sessions, with those on their way here. */
   sessions: Accessor<Session[]>;
   groups: Accessor<SessionGroups>;
+  /** What the sidebar shows in the parts of other devices, sessions still being started there included. */
+  elsewhere: Elsewhere;
   selectedProject: Accessor<Project | undefined>;
   selectedSession: Accessor<Session | undefined>;
   /** Whether the selected session's chats are loaded. */
@@ -455,7 +458,7 @@ export function createAppState(
   // Starts under way, each shown as a stand-in session and chat from the frame Send is pressed. The
   // session the core makes stays out of the lists until it takes its stand-in's place: while it is
   // being made, any new session in the project is held back; once named, only it.
-  type StandIn = { sessionId: string; threadId: string; open(): ThreadStore };
+  type StandIn = { sessionId: string; threadId: string; on?: string; open(): ThreadStore };
   const standInSessions = new Map<string, StandIn>();
   const standInChats = new Map<string, StandIn>();
   // Another start in the same project may finish first; what it made is no longer anyone's to hold.
@@ -513,7 +516,9 @@ export function createAppState(
     );
   }
 
-  const groups = createMemo(() => groupSessions(listedProjects(), shownSessions(), undefined, afar.elsewhere));
+  const { partOf, onlyOn } = afar.elsewhere ?? NOWHERE;
+  const elsewhere: Elsewhere = { partOf: (session) => standInSessions.get(session.id)?.on ?? partOf(session), onlyOn };
+  const groups = createMemo(() => groupSessions(listedProjects(), shownSessions(), undefined, elsewhere));
 
   // What is shown: the wanted session while it exists, else the first one of its project, else the first of all.
   const selection = createMemo((): { projectId?: string; sessionId?: string } => {
@@ -1118,6 +1123,7 @@ export function createAppState(
     lists,
     projects: projects.list,
     listedProjects,
+    elsewhere,
     sessions: shownSessions,
     groups,
     selectedProject,
@@ -1281,6 +1287,7 @@ export function createAppState(
       const standIn: StandIn = {
         sessionId,
         threadId,
+        on: start.on?.id,
         open() {
           views += 1;
           return store;

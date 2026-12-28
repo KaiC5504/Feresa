@@ -214,6 +214,7 @@ describe("the sessions of another device", () => {
     await turn(conn, false);
     expect(row("Now on the laptop")).toBeUndefined();
     expect(row(gone.title)?.textContent).toContain("Moved to Laptop");
+    expect(inPart("Laptop")).toEqual([gone.title]);
   });
 
   /** The session "toast", which moved to the laptop and left its files here. */

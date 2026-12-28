@@ -60,7 +60,8 @@ export function SendFiles(props: { device: Device; projects: Project[]; state: D
   createEffect(
     on(
       () => props.device.files?.state.type,
-      (now) => now === "done" && void compareAll(ids()),
+      // A project that failed near its end can be there all the same.
+      (now) => (now === "done" || (now === "failed" && props.device.files?.whole_project)) && void compareAll(ids()),
       { defer: true },
     ),
   );

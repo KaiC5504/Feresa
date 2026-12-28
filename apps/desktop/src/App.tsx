@@ -316,7 +316,8 @@ export function App(props: {
   const [menu, setMenu] = createSignal<{ at: Point; label: string } & ({ entries: MenuEntry[] } | { groups: MenuGroup[] })>();
   const [asking, setAsking] = createSignal<Asking>();
   // The device a start that failed was to run on, so its page opens as it was.
-  const [startOn, setStartOn] = createSignal<string>();
+  // An object of its own each time, so asking for the same device again opens the page on it again.
+  const [startOn, setStartOn] = createSignal<{ device?: string }>();
   const startProject = () => state.projects().find((p) => p.id === startIn());
   const openStart = (projectId?: string) => {
     const target = newSessionProject(state, projectId);
@@ -611,7 +612,7 @@ export function App(props: {
           }
           openStart(projectId);
           state.setStartFrom(from);
-          setStartOn(picked.on?.id);
+          setStartOn({ device: picked.on?.id });
         });
       },
     );
@@ -1089,7 +1090,7 @@ export function App(props: {
         onSelect: () =>
           batch(() => {
             openStart(project.id);
-            setStartOn(deviceId);
+            setStartOn({ device: deviceId });
           }),
       })),
     });
@@ -1192,7 +1193,7 @@ export function App(props: {
             deviceOf={hub.deviceOf}
             afar={{
               list: othersAfar(),
-              onlyOn: hub.onlyOn,
+              elsewhere: state.elsewhere,
               isFolded: hub.isFolded,
               onFold: hub.fold,
               onNewSession: deviceMenu,
@@ -1362,7 +1363,7 @@ export function App(props: {
                         kind: devices.devices()?.kind ?? "desktop",
                         others: othersAfar(),
                         only: hub.onlyOn(project.id)?.id,
-                        first: on,
+                        first: on?.device,
                         look: (deviceId) => lookAtBoth(hub, local, project, deviceId),
                       }}
                       onStart={(picked) => start(project.id, picked)}

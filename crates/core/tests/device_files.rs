@@ -513,6 +513,28 @@ async fn a_project_without_commits_says_so() {
 }
 
 #[tokio::test]
+async fn the_branch_it_is_on_does_not_pass_for_the_default_one_of_origin() {
+    let mut two = two(plenty).await;
+    let other = only_here(&mut two).await;
+    let address = "https://example.com/acme/other.git";
+    git(&other, &["remote", "add", "origin", address]);
+    git(&other, &["checkout", "-q", "-b", "topic"]);
+    for branch in ["main", "topic"] {
+        let pushed = format!("refs/remotes/origin/{branch}");
+        git(&other, &["update-ref", &pushed, branch]);
+    }
+    let to = two.dir.path().join("new");
+    two.send_project(&to).await.unwrap();
+    assert_eq!(two.done().await, (1, vec![]));
+    assert_eq!(git(&to, &["symbolic-ref", "--short", "HEAD"]), "topic");
+    let known = git(
+        &to,
+        &["for-each-ref", "--format=%(refname)", "refs/remotes"],
+    );
+    assert_eq!(known, "refs/remotes/origin/main\nrefs/remotes/origin/topic");
+}
+
+#[tokio::test]
 async fn a_project_goes_there_whole() {
     let mut two = two(plenty).await;
     let other = only_here(&mut two).await;

@@ -50,6 +50,8 @@ export type Hub = {
   projectOn(deviceId: string, projectId: string): string | undefined;
   /** The device a project is only on; undefined for one that is here. */
   onlyOn(projectId: string): Afar | undefined;
+  /** The paired device a session belongs to, also while only what is left of it here can be shown. */
+  partOf(session: Session): string | undefined;
   /** Whether the owner has folded that device's sessions away. */
   isFolded(deviceId: string): boolean;
   fold(deviceId: string, folded: boolean): void;
@@ -415,6 +417,7 @@ export function createHub(local: Connection, dial?: Dial): Hub {
       connectionTo: () => undefined,
       projectOn: () => undefined,
       onlyOn: () => undefined,
+      partOf: () => undefined,
       isFolded: () => false,
       fold: () => {},
       onReread: () => () => {},
@@ -691,6 +694,11 @@ export function createHub(local: Connection, dial?: Dial): Hub {
     connectionTo: (deviceId) => fars().get(deviceId)?.conn,
     projectOn,
     onlyOn: (projectId) => afar(view().only.get(projectId)),
+    partOf({ id, place }) {
+      const from = view().sessions.get(id)?.from;
+      if (from !== undefined || place?.type !== "moved") return from;
+      return fars().has(place.device_id) ? place.device_id : undefined;
+    },
     isFolded: (deviceId) => folded().has(deviceId),
     fold,
     onReread(handler) {
