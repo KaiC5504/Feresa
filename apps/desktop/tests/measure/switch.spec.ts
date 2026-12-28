@@ -1,6 +1,6 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { type Browser, chromium, type Page } from "playwright-core";
+import { type Browser, type BrowserContext, chromium, type Page } from "playwright-core";
 import { type PreviewServer, preview } from "vite";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { longThread } from "../../src/dev/chatFixtures";
@@ -209,57 +209,77 @@ function switchChat(page: Page, target: string, tag: string): Promise<Switch> {
   );
 }
 
+/** From the chat of the first name, by a click on the row or tab of the second, to the chat of the third. */
+const RUNS: [string, string, string][] = [
+  ["ISSUE", "Typing lag under load", "TYPING"],
+  ["TYPING", "Worktree cleanup on delete", "SHORT"],
+  ["SHORT", "Issue view for GitHub", "ISSUE"],
+  ["ISSUE", "Codex", "CODEX"],
+  ["CODEX", "Claude Code", "ISSUE"],
+];
+
 describe.each(SCALES)("switching between long and short chats at display scale %s", (scale) => {
+  async function openChats(context: BrowserContext): Promise<Page> {
+    const page = await context.newPage();
+    // Each chat opens its own thread a socket's wait later, and notes when its snapshot came.
+    await page.addInitScript(
+      ([chats, wait]) => {
+        type Fake = { request(method: string, params: Record<string, unknown>): Promise<Record<string, unknown>> };
+        const probe = window as unknown as { opened: { thread: string; at: number }[] };
+        probe.opened = [];
+        let fake: Fake | undefined;
+        Object.defineProperty(window, "feresaFake", {
+          configurable: true,
+          get: () => fake,
+          set(value: Fake) {
+            fake = value;
+            const answer = value.request.bind(value);
+            value.request = async (method, params) => {
+              const answered = await answer(method, params);
+              const items = chats[params.thread_id as string];
+              if (items === undefined || (method !== "thread.open" && method !== "thread.items")) return answered;
+              await new Promise((done) => setTimeout(done, wait));
+              if (method === "thread.items") {
+                const start = Math.max(0, params.start as number);
+                return items.slice(start, start + (params.limit as number)) as never;
+              }
+              const first = Math.max(0, items.length - (params.tail as number));
+              probe.opened.push({ thread: params.thread_id as string, at: performance.now() });
+              return { ...answered, total_items: items.length, first_index: first, items: items.slice(first) };
+            };
+          },
+        });
+      },
+      [CHATS as Record<string, unknown[]>, OPEN_MS] as const,
+    );
+    await page.goto(url);
+    await page.locator(".chat-row").first().waitFor();
+    await page.evaluate(() => document.fonts.ready.then(() => undefined));
+    await page.waitForTimeout(300);
+    return page;
+  }
+
+  // Not judged: Chromium compiles the graphics program of each new kind of drawing as it first meets it,
+  // which holds up a frame for 50 to 110 ms. It keeps them in its profile, which is empty here at every
+  // start; the window's own is not.
+  beforeAll(async () => {
+    const context = await browser.newContext({ viewport: { width: WIDTH, height: HEIGHT }, deviceScaleFactor: scale });
+    try {
+      const page = await openChats(context);
+      for (const [, target, to] of RUNS) await switchChat(page, target, to);
+    } finally {
+      await context.close();
+    }
+  });
+
   it("shows the chat it leaves, then the next one whole at its end, with nothing between", async (test) => {
     const context = await browser.newContext({ viewport: { width: WIDTH, height: HEIGHT }, deviceScaleFactor: scale });
     try {
-      const page = await context.newPage();
-      // Each chat opens its own thread a socket's wait later, and notes when its snapshot came.
-      await page.addInitScript(
-        ([chats, wait]) => {
-          type Fake = { request(method: string, params: Record<string, unknown>): Promise<Record<string, unknown>> };
-          const probe = window as unknown as { opened: { thread: string; at: number }[] };
-          probe.opened = [];
-          let fake: Fake | undefined;
-          Object.defineProperty(window, "feresaFake", {
-            configurable: true,
-            get: () => fake,
-            set(value: Fake) {
-              fake = value;
-              const answer = value.request.bind(value);
-              value.request = async (method, params) => {
-                const answered = await answer(method, params);
-                const items = chats[params.thread_id as string];
-                if (items === undefined || (method !== "thread.open" && method !== "thread.items")) return answered;
-                await new Promise((done) => setTimeout(done, wait));
-                if (method === "thread.items") {
-                  const start = Math.max(0, params.start as number);
-                  return items.slice(start, start + (params.limit as number)) as never;
-                }
-                const first = Math.max(0, items.length - (params.tail as number));
-                probe.opened.push({ thread: params.thread_id as string, at: performance.now() });
-                return { ...answered, total_items: items.length, first_index: first, items: items.slice(first) };
-              };
-            },
-          });
-        },
-        [CHATS as Record<string, unknown[]>, OPEN_MS] as const,
-      );
-      await page.goto(url);
-      await page.locator(".chat-row").first().waitFor();
-      await page.evaluate(() => document.fonts.ready.then(() => undefined));
-      await page.waitForTimeout(300);
-      const runs: [string, string, string][] = [
-        ["ISSUE", "Typing lag under load", "TYPING"],
-        ["TYPING", "Worktree cleanup on delete", "SHORT"],
-        ["SHORT", "Issue view for GitHub", "ISSUE"],
-        ["ISSUE", "Codex", "CODEX"],
-        ["CODEX", "Claude Code", "ISSUE"],
-      ];
+      const page = await openChats(context);
       const recorded: Record<string, Switch> = {};
       const painted: Timed[] = [];
       const fixedWork = [await reference(browser, scale)];
-      for (const [from, target, to] of runs) {
+      for (const [from, target, to] of RUNS) {
         const run = await switchChat(page, target, to);
         fixedWork.push(await reference(browser, scale));
         recorded[`${from} to ${to}`] = run;

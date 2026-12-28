@@ -62,7 +62,8 @@ function sameIds(a: string[], b: string[]) {
 export type GoTo = { itemId: string };
 
 /**
- * The thread's rows, windowed: only those within about one screen of the viewport are in the document.
+ * The thread's rows, windowed: only those within about one screen of the viewport are in the document,
+ * and in the first frame only those in sight.
  * A row is one item, a run of steps drawn as one line, or the line a finished turn is folded behind.
  * Heights are measured as items render and estimated until then; a change above the viewport is
  * offset in the scroll position so nothing on screen moves.
@@ -96,6 +97,11 @@ export function MessageList(props: {
   const [scrollTop, setScrollTop] = createSignal(AT_END);
   const [viewport, setViewport] = createSignal(0);
   const [pinned, setPinned] = createSignal(true);
+  /**
+   * Whether the rows a screen above and below are drawn too. An opened chat first paints the rows in
+   * sight alone: those around them are over half of the work, and nobody sees them yet.
+   */
+  const [around, setAround] = createSignal(false);
   const [loadingOlder, setLoadingOlder] = createSignal(false);
 
   const isPresent = useContext(PresenceContext);
@@ -196,8 +202,9 @@ export function MessageList(props: {
       const count = off.length - 1;
       const view = viewport();
       const top = scrollTop() === AT_END ? off[count]! - view : scrollTop() - spaceTop;
-      const from = top - view;
-      const to = top + 2 * view;
+      const margin = around() ? view : 0;
+      const from = top - margin;
+      const to = top + view + margin;
       let low = 0;
       let high = count;
       while (low < high) {
@@ -354,6 +361,21 @@ export function MessageList(props: {
   });
   createEffect(() => {
     if (store.phase() === "ready") queueMicrotask(() => setPlacedOnce(true));
+  });
+  createEffect(() => {
+    if (!placedOnce() || viewport() === 0 || around()) return;
+    let painted: ReturnType<typeof setTimeout> | undefined;
+    const frame = requestAnimationFrame(() => {
+      painted = setTimeout(() => {
+        setAround(true);
+        // A reader who has left the end is kept in place by the observer, which knows what grew above them.
+        if (follows()) settle();
+      });
+    });
+    onCleanup(() => {
+      cancelAnimationFrame(frame);
+      clearTimeout(painted);
+    });
   });
 
   // What the owner reads: an answer whose end is on screen while they are there.
