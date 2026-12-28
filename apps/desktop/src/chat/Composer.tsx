@@ -4,12 +4,10 @@ import {
   createSignal,
   For,
   type JSX,
-  Match,
   on,
   onCleanup,
   onMount,
   Show,
-  Switch,
   untrack,
 } from "solid-js";
 import { onKeepNow } from "../shell/carry";
@@ -45,11 +43,10 @@ import {
 } from "./fileDrop";
 import { ChatIcon } from "./icons";
 import { ImageCard } from "./ImageCard";
-import { MentionPicker, mentionItems, mentionText } from "./pickers/MentionPicker";
+import { mentionText } from "./pickers/MentionPicker";
 import { type AgentPick, ModelPicker } from "./pickers/ModelPicker";
 import { ModePicker } from "./pickers/ModePicker";
-import { SlashPicker, slashItems } from "./pickers/SlashPicker";
-import type { Suggestion } from "./pickers/Suggestions";
+import { type Suggestion, Suggestions } from "./pickers/Suggestions";
 import type { ThreadStore } from "./threadStore";
 
 type Attached = DraftImage;
@@ -247,10 +244,16 @@ export function Composer(props: {
 
   const suggestions = (): Suggestion[] => {
     const t = trigger();
-    if (t?.kind === "slash") return slashItems(store.meta().slash_commands, t.query);
-    if (t?.kind === "mention") return mentionItems(matches.latest ?? []);
-    return [];
+    if (t?.kind === "mention") return (matches.latest ?? []).map((path) => ({ value: path, label: path }));
+    if (t === undefined) return [];
+    const q = t.query.toLowerCase();
+    return store
+      .meta()
+      .slash_commands.filter((c) => c.name.toLowerCase().startsWith(q))
+      .map((c) => ({ value: c.name, label: `/${c.name}`, detail: c.description }));
   };
+  /** Whether Claude has reported its commands, so an empty list means nothing matched. */
+  const hasCommands = () => store.meta().slash_commands.length > 0;
 
   createEffect(on(suggestions, () => setActive(0)));
 
@@ -503,22 +506,16 @@ export function Composer(props: {
             Drop to add to your message
           </div>
         </Show>
-        <Show when={trigger()}>
-          {(t) => (
-            <Switch>
-              <Match when={t().kind === "slash"}>
-                <SlashPicker
-                  items={suggestions()}
-                  active={active()}
-                  known={store.meta().slash_commands.length > 0}
-                  onPick={pick}
-                  onHover={setActive}
-                />
-              </Match>
-              <Match when={t().kind === "mention"}>
-                <MentionPicker items={suggestions()} active={active()} onPick={pick} onHover={setActive} />
-              </Match>
-            </Switch>
+        <Show when={trigger()?.kind} keyed>
+          {(kind) => (
+            <Suggestions
+              label={kind === "slash" ? "Commands" : "Files"}
+              items={suggestions()}
+              active={active()}
+              empty={kind === "mention" ? "No files match." : hasCommands() ? "No commands match." : "Commands appear once Claude starts."}
+              onPick={pick}
+              onHover={setActive}
+            />
           )}
         </Show>
         <Show when={images().length > 0}>
