@@ -26,7 +26,7 @@ use crate::commands::Shell;
 use crate::events::{Conn, ConnId};
 use crate::live::Owner;
 use crate::load::{Family, Lent};
-use crate::router::{conflict, internal, not_found, unavailable};
+use crate::router::{blocking, conflict, internal, not_found, unavailable};
 use crate::runs::By;
 use crate::store::threads;
 use crate::{Core, lock};
@@ -313,8 +313,7 @@ pub(crate) async fn stop(
         let its = followers.into_iter().find(|it| it.knows(&id))?;
         Some(its.stop(&id))
     };
-    let stopped = tokio::task::spawn_blocking(end).await;
-    let stopped = stopped.map_err(|err| internal(err.into()))?;
+    let stopped = blocking(end).await?;
     let stopped = stopped.ok_or_else(unknown)?.ok_or_else(|| {
         conflict("Claude Code runs that for itself, as it does MCP servers. Nothing was stopped.")
     })?;

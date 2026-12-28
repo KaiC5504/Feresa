@@ -19,7 +19,7 @@ use crate::moves::{
     Hashes, find_project, history_bytes, ignored, is_waiting, link_on_the_way, marks, never_sent,
     suggested_folder,
 };
-use crate::router::{conflict, internal, not_found};
+use crate::router::{blocking, conflict, internal, not_found};
 use crate::store::projects;
 use crate::{git, moves, worktrees};
 
@@ -178,9 +178,9 @@ pub(crate) async fn compare(
     };
     let hashing = {
         let (core, folder, files) = (core.clone(), folder.clone(), files.clone());
-        tokio::task::spawn_blocking(move || hashes(&core, &folder, files.into_keys()))
+        blocking(move || hashes(&core, &folder, files.into_keys()))
     };
-    let here = hashing.await.map_err(|err| internal(err.into()))?;
+    let here = hashing.await?;
     let asked = Compare {
         called: device.name.clone(),
         project: marks,

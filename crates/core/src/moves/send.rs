@@ -14,6 +14,7 @@ use tokio::time::sleep;
 use super::check::{self, Looked, Ready};
 use super::plan::{Kept, Leaving, Outgoing};
 use super::recover::meet;
+use super::undo::blocking;
 use super::wire::{Announced, Answer, Ask, Found, Note, Part, Prepare, Reply};
 use super::{Stopped, broke, conversations, delete_folder, ignored, records, stopped, work};
 use crate::Core;
@@ -449,11 +450,8 @@ async fn pack(
 ) -> Result<(Prepare, Vec<Part>), Stopped> {
     let not_packed = || broke(NOT_PACKED);
     let making = staging.to_owned();
-    tokio::task::spawn_blocking(move || std::fs::create_dir_all(making))
-        .await
-        .map_err(anyhow::Error::from)
-        .and_then(|made| Ok(made?))
-        .map_err(not_packed())?;
+    let made = blocking(move || Ok(std::fs::create_dir_all(making)?)).await;
+    made.map_err(not_packed())?;
     let folder = PathBuf::from(&looked.workdir);
     let (tips, whole) = match &ready.found {
         Found::Here { tips } => (&tips[..], false),
@@ -489,7 +487,7 @@ async fn pack(
     );
     let (into, from, move_id) = (staging.to_owned(), folder, leaving.id.clone());
     let folders = picked.folders.clone();
-    let (session, ignored, parts) = tokio::task::spawn_blocking(move || {
+    let (session, ignored, parts) = blocking(move || {
         let ignored = ignored::pack(&from, &picked, &into)?;
         let chats: Vec<_> = records.threads.iter().map(|it| &it.thread).collect();
         let ids: Vec<_> = chats
@@ -502,11 +500,9 @@ async fn pack(
             .iter()
             .map(|name| Part::of(move_id.clone(), name, &into.join(name)))
             .collect::<std::io::Result<Vec<_>>>()?;
-        anyhow::Ok((records.session, ignored, parts))
+        Ok((records.session, ignored, parts))
     })
     .await
-    .map_err(anyhow::Error::from)
-    .flatten()
     .map_err(not_packed())?;
 
     leaving.plan.work = Some(work.clone());
