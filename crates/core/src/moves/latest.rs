@@ -64,14 +64,11 @@ pub(super) async fn bring_up(repo: &Path, own: Option<&str>) -> Latest {
 }
 
 async fn update(repo: &Path, own: Option<&str>, latest: &mut Latest) -> anyhow::Result<()> {
-    let args = ["remote", "get-url", "origin"];
-    let origin = git::output(repo, &args).await?;
-    // Exits 2 when there is none.
-    if origin.status.code() == Some(2) {
+    let origin = git::run_unless(repo, &["remote", "get-url", "origin"], 2).await?;
+    if origin.is_none() {
         latest.state = State::Alone;
         return Ok(());
     }
-    git::succeeded(repo, &args, origin.status, &origin.stderr)?;
     let known = worktrees::origin_head(repo).await?;
     let known = known.and_then(|head| Some(head.strip_prefix("origin/")?.to_owned()));
     let branch = match known {
