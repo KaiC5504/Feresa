@@ -133,13 +133,14 @@ pub(super) fn put_message(
     async move { sending.await.map(drop) }
 }
 
-/// Does what the request asks of a chat, or looks up what one can start with; `None` for a request that is not one of these.
+/// Does what the request asks of a chat, or looks up what one can start with; a request that is
+/// not one of these comes back.
 pub(super) fn act(
     core: &Arc<Core>,
     conn: &Conn,
     request: Request,
-) -> Option<BoxFuture<'static, Reply>> {
-    Some(match request {
+) -> Result<BoxFuture<'static, Reply>, Request> {
+    Ok(match request {
         Request::Stop { thread_id } => {
             let thread_id = ThreadId(thread_id);
             pass::<ThreadStop>(core, conn, ThreadStopParams { thread_id })
@@ -227,7 +228,7 @@ pub(super) fn act(
             let core = core.clone();
             replied(async move { starts::issues(&core, project_id, query).await })
         }
-        _ => return None,
+        other => return Err(other),
     })
 }
 

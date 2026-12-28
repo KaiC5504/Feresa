@@ -134,12 +134,8 @@ pub(super) async fn get(repo: &Path, args: &[&str]) -> anyhow::Result<Option<Str
 
 async fn said(repo: &Path, args: &[&str]) -> anyhow::Result<Option<String>> {
     let args = [&["config"], args].concat();
-    let said = git::output(repo, &args).await?;
-    if said.status.code() == Some(1) {
-        return Ok(None);
-    }
-    git::succeeded(repo, &args, said.status, &said.stderr)?;
-    Ok(Some(String::from_utf8_lossy(&said.stdout).into_owned()))
+    let said = git::run_unless(repo, &args, 1).await?;
+    Ok(said.map(|said| String::from_utf8_lossy(&said).into_owned()))
 }
 
 async fn set(repo: &Path, branch: &str, key: &str, to: Option<&str>) -> anyhow::Result<()> {

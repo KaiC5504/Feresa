@@ -7,11 +7,13 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::thread;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use anyhow::{Context, bail, ensure};
 use rusqlite::backup::{Backup, StepResult};
 use rusqlite::{Connection, OpenFlags};
+
+use crate::store::now_ms;
 
 /// The newest snapshots are always kept, however close together.
 const KEEP_NEWEST: usize = 20;
@@ -42,7 +44,7 @@ pub struct Restored {
 /// Copies the database `db` holds into `dir` with SQLite's online backup, under a temp name that
 /// is renamed only once the copy is whole, then deletes what retention no longer keeps.
 pub fn snapshot(db: &Connection, dir: &Path) -> anyhow::Result<PathBuf> {
-    snapshot_at(db, dir, unix_secs(SystemTime::now()))
+    snapshot_at(db, dir, now_ms() / 1000)
 }
 
 fn snapshot_at(db: &Connection, dir: &Path, now: i64) -> anyhow::Result<PathBuf> {
@@ -200,11 +202,6 @@ fn beside(path: &Path, suffix: &str) -> PathBuf {
     let mut name = OsString::from(path.as_os_str());
     name.push(suffix);
     PathBuf::from(name)
-}
-
-fn unix_secs(time: SystemTime) -> i64 {
-    time.duration_since(UNIX_EPOCH)
-        .map_or(0, |since| since.as_secs() as i64)
 }
 
 /// `feresa-20261220-155615Z.db`.

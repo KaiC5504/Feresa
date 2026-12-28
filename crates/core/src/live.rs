@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use feresa_agents::claude::SpawnTag;
@@ -13,8 +13,8 @@ use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use tokio::time::Instant;
 
-use crate::Core;
 use crate::store::{terminals, threads};
+use crate::{Core, lock};
 
 /// How long a child someone else holds is asked for again.
 const HELD_WAIT: Duration = Duration::from_secs(5);
@@ -250,8 +250,4 @@ async fn end_child(host: Arc<dyn ProcessHost>, info: ChildInfo) -> io::Result<()
     }
     child.control.saved(last);
     Ok(())
-}
-
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }

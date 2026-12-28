@@ -13,9 +13,9 @@ use feresa_protocol::{DeviceId, ProjectId};
 use tokio::time::timeout;
 
 use super::project::{place_of, set_up};
-use super::{Batch, Coming, Goal, MOST, Place, Placed, Sum, are_same};
+use super::{Batch, Coming, Goal, MOST, Place, Placed, Sum, keep_same};
 use crate::devices::SILENCE;
-use crate::moves::exchange::{patiently_blocking, put, there};
+use crate::moves::exchange::{gone, patiently_blocking, put, there};
 use crate::moves::wire::{self, Answer, Reply, STANDSTILL, hash_of, one_line};
 use crate::moves::{self, Hashes, link_on_the_way, never_sent, project_like, room_for};
 use crate::{Core, awake};
@@ -28,11 +28,8 @@ const LONGEST_PATH: usize = 1_000;
 
 /// Deletes what a core that ended suddenly had taken in.
 pub(crate) fn remove_unfinished(data_dir: &Path) {
-    match fs::remove_dir_all(data_dir.join(STAGING)) {
-        Err(err) if err.kind() != ErrorKind::NotFound => {
-            tracing::warn!("cannot delete files that had not all arrived: {err}");
-        }
-        _ => {}
+    if let Err(err) = gone(fs::remove_dir_all(data_dir.join(STAGING))) {
+        tracing::warn!("cannot delete files that had not all arrived: {err}");
     }
 }
 
@@ -327,12 +324,7 @@ pub(crate) async fn place_all(
         }
     };
     if let Some(project) = landing.project {
-        let noted = core
-            .store
-            .call(move |db| are_same(db, &from, &project, same));
-        if let Err(err) = noted.await {
-            tracing::error!("cannot note which files are the same: {err:#}");
-        }
+        keep_same(&core, from, project, same).await;
     }
     said
 }

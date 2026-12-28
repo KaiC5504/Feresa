@@ -15,7 +15,7 @@ use tokio::sync::Notify;
 use tokio::time::sleep;
 
 use super::take::is_inside;
-use super::{Batch, Coming, Goal, MOST, Place, Placed, Sum, are_same, lock, no_answer};
+use super::{Batch, Coming, Goal, MOST, Place, Placed, Sum, keep_same, lock, no_answer};
 use crate::devices::{Unreachable, note};
 use crate::moves::wire::{self, Answer, NotSent, Opening, Reply, STANDSTILL, one_line};
 use crate::moves::{Hashes, link_on_the_way, marks, never_sent};
@@ -78,28 +78,43 @@ pub(crate) async fn send(core: &Arc<Core>, params: DeviceSendFilesParams) -> Res
         let core = &sending;
         let _counted = core.devices.files.count();
         let _awake = awake::ask("Feresa is sending files to another of your devices.");
-        let state = match go(core, &device, &ready, &shown, &way).await {
+        let went = match go(core, &device, &ready, &shown, &way).await {
             Ok((said, hashes)) => {
                 if let Some(project) = ready.project {
                     let same = said.placed.iter();
                     let same = same.filter_map(|path| hashes.get_key_value(path));
                     let same = same.map(|(path, hash)| (path.clone(), hash.clone()));
-                    keep_same(core, &device.id, project, same.collect()).await;
+                    keep_same(core, device.id.clone(), project, same.collect()).await;
                 }
-                FilesSentState::Done {
-                    ended_ms: now_ms(),
-                    placed: said.placed.len() as u32,
-                    notes: notes(&device.name, &said),
-                }
+                Ok((said.placed.len() as u32, notes(&device.name, &said)))
             }
-            Err(End::Stopped) => FilesSentState::Stopped,
-            Err(End::Failed(why)) => FilesSentState::Failed { why },
+            Err(end) => Err(end),
         };
-        // Before the owner hears that it is over, so the next batch can start at once.
-        drop(way);
-        show(core, &device.id, FilesSent { state, ..shown }).await;
+        over(core, &device.id, shown, way, went).await;
     });
     Ok(())
+}
+
+/// Tells how it `went`: how many files are in place, with sentences about some of them.
+pub(super) async fn over(
+    core: &Arc<Core>,
+    to: &DeviceId,
+    shown: FilesSent,
+    way: OnItsWay,
+    went: Result<(u32, Vec<String>), End>,
+) {
+    let state = match went {
+        Ok((placed, notes)) => FilesSentState::Done {
+            ended_ms: now_ms(),
+            placed,
+            notes,
+        },
+        Err(End::Stopped) => FilesSentState::Stopped,
+        Err(End::Failed(why)) => FilesSentState::Failed { why },
+    };
+    // Before the owner hears that it is over, so the next batch can start at once.
+    drop(way);
+    show(core, to, FilesSent { state, ..shown }).await;
 }
 
 /// Leaves the other device as it was.
@@ -174,14 +189,6 @@ pub(super) async fn show(core: &Arc<Core>, to: &DeviceId, files: FilesSent) {
         Ok(())
     })
     .await;
-}
-
-async fn keep_same(core: &Arc<Core>, to: &DeviceId, project: ProjectId, same: Hashes) {
-    let to = to.clone();
-    let kept = core.store.call(move |db| are_same(db, &to, &project, same));
-    if let Err(err) = kept.await {
-        tracing::error!("cannot note which files are the same: {err:#}");
-    }
 }
 
 async fn ready(
@@ -324,11 +331,7 @@ pub(super) async fn go(
     };
     match placed.await {
         Ok(Reply::Answer(Answer::Placed(placed))) => Ok((placed, hashes)),
-        Ok(Reply::Answer(Answer::Refused(why))) => failed(why),
-        Ok(_) => failed(format!(
-            "{} gave an answer that makes no sense.",
-            device.name
-        )),
+        Ok(other) => failed(other.refusal(&device.name)),
         Err(err) => {
             tracing::warn!("a device did not say whether it has put files in place: {err}");
             let name = &device.name;
@@ -377,13 +380,7 @@ async fn send_all(
     });
     match ready_there? {
         Reply::Answer(Answer::SendThem) => {}
-        Reply::Answer(Answer::Refused(why)) => return failed(why),
-        _ => {
-            return failed(format!(
-                "{} gave an answer that makes no sense.",
-                device.name
-            ));
-        }
+        other => return failed(other.refusal(&device.name)),
     }
 
     let total = ready.batch.files.iter().map(|it| it.bytes).sum();
@@ -433,11 +430,7 @@ async fn send_all(
         }
         match answer(core, device, &mut stream).await.map_err(gone)? {
             Reply::Received => Ok(hashes),
-            Reply::Answer(Answer::Refused(why)) => failed(why),
-            _ => failed(format!(
-                "{} gave an answer that makes no sense.",
-                device.name
-            )),
+            other => failed(other.refusal(&device.name)),
         }
     };
     let hashes = tokio::select! {

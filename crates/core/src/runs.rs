@@ -18,7 +18,7 @@ mod there;
 
 use std::collections::HashMap;
 use std::io::{self, ErrorKind};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use base64::Engine;
@@ -34,6 +34,7 @@ pub(crate) use room::{keep_small, set_folder, spare, usual_folder};
 pub(crate) use tasks::{By, show as show_tasks};
 pub(crate) use there::run;
 
+use crate::lock;
 use crate::moves::wire::STANDSTILL;
 
 const GB: u64 = 1 << 30;
@@ -92,8 +93,10 @@ pub(crate) struct Runs {
 
 impl Runs {
     fn folder(&self, key: &str) -> Arc<tokio::sync::Mutex<()>> {
-        let mut folders = self.folders.lock().unwrap_or_else(PoisonError::into_inner);
-        folders.entry(key.to_owned()).or_default().clone()
+        lock(&self.folders)
+            .entry(key.to_owned())
+            .or_default()
+            .clone()
     }
 }
 

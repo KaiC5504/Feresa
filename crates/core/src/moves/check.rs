@@ -13,13 +13,13 @@ use feresa_protocol::{
 
 use super::ignored;
 use super::plan::Target;
-use super::wire::{Answer, Ask, Check, Found, ProjectMarks};
+use super::wire::{Answer, Ask, Check, Found, ProjectMarks, Reply};
 use super::{conversations, work};
 use crate::Core;
 use crate::claude_home::HomeStatus;
 use crate::claude_update::newer;
 use crate::git;
-use crate::router::{internal, not_found};
+use crate::router::internal;
 use crate::store::{new_id, projects, sessions, threads};
 use crate::worktrees::path_key;
 
@@ -50,13 +50,17 @@ pub(super) struct Ready {
 impl Looked {
     pub fn missing(&self) -> Option<MissingProject> {
         let ready = self.ready.as_ref()?;
-        match &ready.found {
-            Found::Here { .. } => None,
-            Found::Missing { folder } => Some(MissingProject {
-                bytes: ready.project_bytes,
-                folder: folder.clone(),
-            }),
-        }
+        missing(&ready.found, ready.project_bytes)
+    }
+}
+
+fn missing(found: &Found, bytes: u64) -> Option<MissingProject> {
+    match found {
+        Found::Here { .. } => None,
+        Found::Missing { folder } => Some(MissingProject {
+            bytes,
+            folder: folder.clone(),
+        }),
     }
 }
 
@@ -83,11 +87,7 @@ pub(super) async fn look(
     folder: Option<String>,
 ) -> Result<Looked, RpcError> {
     let session = core.session_here(session).await?;
-    let paired = core.devices.list().devices;
-    let device = paired
-        .into_iter()
-        .find(|it| it.id == *to)
-        .ok_or_else(|| not_found("That device is not paired."))?;
+    let device = core.devices.paired(to)?;
     let shares_folder = sharing(core, &session).await.map_err(internal)?;
     let running = running(core, &session, from_chat).await.map_err(internal)?;
     let (problem, ready) = match ready(core, &session, &device, folder).await {
@@ -166,18 +166,8 @@ pub(crate) async fn check_project(
     project: &ProjectId,
     to: &DeviceId,
 ) -> Result<ProjectCheck, RpcError> {
-    let paired = core.devices.list().devices;
-    let device = paired
-        .into_iter()
-        .find(|it| it.id == *to)
-        .ok_or_else(|| not_found("That device is not paired."))?;
-    let id = project.clone();
-    let project = core
-        .store
-        .call(move |db| projects::get(db, &id))
-        .await
-        .map_err(internal)?
-        .ok_or_else(|| not_found("That project is not in Feresa."))?;
+    let device = core.devices.paired(to)?;
+    let project = core.project(project).await?;
     let looking = async {
         let folder = Path::new(&project.path);
         let home = can_send(core, &device, folder).await?;
@@ -192,25 +182,18 @@ pub(crate) async fn check_project(
             work_bytes: 0,
             project_bytes,
         };
-        Ok(match ask_there(core, &device, asked).await? {
-            Found::Here { .. } => None,
-            Found::Missing { folder } => Some(MissingProject {
-                bytes: project_bytes,
-                folder,
-            }),
-        })
+        let found = ask_there(core, &device, asked).await?;
+        Ok(missing(&found, project_bytes))
     };
-    match looking.await {
-        Ok(missing_project) => Ok(ProjectCheck {
-            problem: None,
-            missing_project,
-        }),
-        Err(NotReady::Because(why)) => Ok(ProjectCheck {
-            problem: Some(why),
-            missing_project: None,
-        }),
-        Err(NotReady::Broke(err)) => Err(internal(err)),
-    }
+    let (problem, missing_project) = match looking.await {
+        Ok(missing) => (None, missing),
+        Err(NotReady::Because(why)) => (Some(why), None),
+        Err(NotReady::Broke(err)) => return Err(internal(err)),
+    };
+    Ok(ProjectCheck {
+        problem,
+        missing_project,
+    })
 }
 
 /// What has to be right on this device before anything of `workdir` can go to the other.
@@ -241,8 +224,7 @@ async fn ask_there(core: &Arc<Core>, device: &Device, asked: Check) -> Result<Fo
     let name = &device.name;
     match core.devices.ask(&device.id, Ask::Check(asked)).await {
         Ok(Answer::Checked(found)) => Ok(found),
-        Ok(Answer::Refused(why)) => because(why),
-        Ok(_) => because(format!("{name} gave an answer that makes no sense.")),
+        Ok(other) => because(Reply::Answer(other).refusal(name)),
         Err(err) => {
             tracing::warn!("a check for a move got no answer: {err}");
             because(format!("{name} did not answer."))
@@ -329,9 +311,8 @@ pub(crate) async fn marks(project: &Project) -> anyhow::Result<ProjectMarks> {
 
 async fn roots(repo: &Path) -> anyhow::Result<Vec<String>> {
     let args = ["rev-list", "--max-parents=0", "HEAD"];
-    let said = git::output_within(repo, &args, LONG).await?;
-    git::succeeded(repo, &args, said.status, &said.stderr)?;
-    let said = String::from_utf8_lossy(&said.stdout);
+    let said = git::run_within(repo, &args, LONG).await?;
+    let said = String::from_utf8_lossy(&said);
     Ok(said.lines().map(str::to_owned).collect())
 }
 
@@ -351,8 +332,7 @@ pub(crate) async fn history_bytes(repo: &Path) -> anyhow::Result<u64> {
 async fn work_bytes(core: &Core, session: &Session, home: &HomeStatus) -> anyhow::Result<u64> {
     let folder = PathBuf::from(&session.workdir);
     let args = ["ls-files", "-z", "-c", "-o", "--exclude-standard"];
-    let said = git::output_within(&folder, &args, LONG).await?;
-    git::succeeded(&folder, &args, said.status, &said.stderr)?;
+    let listed = git::run_within(&folder, &args, LONG).await?;
     let mut ignored = ignored::pick(&folder).await?.files;
     let id = session.id.clone();
     let chats = core
@@ -363,7 +343,7 @@ async fn work_bytes(core: &Core, session: &Session, home: &HomeStatus) -> anyhow
         .filter_map(|thread| thread.agent_session_id);
     let (chats, projects_dir): (Vec<_>, _) = (chats.collect(), home.projects_dir.clone());
     let sum = tokio::task::spawn_blocking(move || {
-        let listed = String::from_utf8_lossy(&said.stdout);
+        let listed = String::from_utf8_lossy(&listed);
         let listed: HashSet<_> = listed.split('\0').filter(|path| !path.is_empty()).collect();
         ignored.extend(listed.into_iter().map(PathBuf::from));
         let files = ignored.into_iter().map(|path| folder.join(path));
@@ -548,22 +528,13 @@ pub(super) async fn place_for(
             ));
         }
     }
-    let (path, name, data_dir) = (
-        marks.path.clone(),
-        marks.name.clone(),
-        core.config.data_dir.clone(),
-    );
-    let folder = folder.map(str::to_owned);
-    let you = you.to_owned();
-    let chosen = tokio::task::spawn_blocking(move || match folder {
-        Some(folder) => usable_folder(&you, Path::new(&folder), &data_dir),
-        None => Ok(suggested(Path::new(&path), &name)),
-    })
-    .await?;
-    match chosen {
-        Ok(folder) => Ok(Target::New { folder }),
-        Err(why) => because(why),
-    }
+    let folder = match folder {
+        Some(folder) => usable_new_folder(core, you, folder)
+            .await
+            .map_err(NotReady::Because)?,
+        None => suggested_folder(marks).await?,
+    };
+    Ok(Target::New { folder })
 }
 
 fn is_usable(project: &Project) -> bool {

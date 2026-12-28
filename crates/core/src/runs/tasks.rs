@@ -2,7 +2,7 @@
 //! saved, and nothing is asked of another device for it: what a run says on its stream is all.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use feresa_protocol::{
@@ -17,10 +17,10 @@ use tokio::time::{Instant, sleep, sleep_until, timeout};
 
 use super::printed::Printed;
 use super::{Said, What};
-use crate::Core;
 use crate::events::{Conn, ConnId};
 use crate::router::{conflict, unavailable};
 use crate::store::now_ms;
+use crate::{Core, lock};
 
 /// The other device waits up to ten seconds for a program to end.
 const STOPPING: Duration = Duration::from_secs(15);
@@ -79,13 +79,11 @@ struct Hold {
 impl Hold {
     /// Only the first who ends it counts.
     fn first(&self, by: By) {
-        let mut first = self.by.lock().unwrap_or_else(PoisonError::into_inner);
-        first.get_or_insert(by);
+        lock(&self.by).get_or_insert(by);
     }
 
     fn asks(&self) -> Option<mpsc::Sender<Asked>> {
-        let asks = self.asks.lock().unwrap_or_else(PoisonError::into_inner);
-        asks.clone()
+        lock(&self.asks).clone()
     }
 }
 
@@ -374,7 +372,7 @@ impl Tasks {
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
-        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+        lock(&self.state)
     }
 }
 
@@ -441,19 +439,13 @@ impl Shown {
     }
 
     pub fn stopped_by(&self) -> Option<By> {
-        let by = self.hold.by.lock().unwrap_or_else(PoisonError::into_inner);
-        *by
+        *lock(&self.hold.by)
     }
 
     /// From here on the other device is asked what others want to know of the command.
     pub fn answers(&self) -> mpsc::Receiver<Asked> {
         let (asks, asked) = mpsc::channel(4);
-        let mut to = self
-            .hold
-            .asks
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        *to = Some(asks);
+        *lock(&self.hold.asks) = Some(asks);
         asked
     }
 

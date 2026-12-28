@@ -119,7 +119,7 @@ async fn open(core: &Core, to: &DeviceId) -> Result<Stream, (u16, String)> {
         Err(err) if err.kind() == ErrorKind::UnexpectedEof => {
             Err((UPDATE, format!("Update Feresa on {name} first.")))
         }
-        Ok(_) => Err((AWAY, format!("{name} gave an answer that makes no sense."))),
+        Ok((_, other)) => Err((AWAY, other.refusal(&name))),
         Err(err) => {
             tracing::debug!("a window did not reach another device: {err}");
             Err((AWAY, format!("{name} did not answer.")))

@@ -105,14 +105,10 @@ pub(super) async fn upstream_of(folder: &Path, tips: Tips) -> anyhow::Result<Opt
 }
 
 async fn origin_of(repo: &Path) -> anyhow::Result<Option<String>> {
-    let args = ["remote", "get-url", "origin"];
-    let said = git::output(repo, &args).await?;
-    // Exits 2 when there is none.
-    if said.status.code() == Some(2) {
+    let Some(said) = git::run_unless(repo, &["remote", "get-url", "origin"], 2).await? else {
         return Ok(None);
-    }
-    git::succeeded(repo, &args, said.status, &said.stderr)?;
-    let address = trimmed(&said.stdout);
+    };
+    let address = trimmed(&said);
     let place = without_login(&address);
     let hashed = run(repo, &["hash-object", "--stdin"], place.as_bytes(), &[]).await?;
     Ok(Some(trimmed(&hashed)))

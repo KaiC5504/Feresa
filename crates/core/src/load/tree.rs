@@ -1,8 +1,11 @@
 //! The processes a chat's agent has started, and what each uses.
 
 use std::collections::HashMap;
+use std::ffi::OsString;
 use std::io;
+use std::os::windows::ffi::OsStringExt;
 use std::os::windows::io::{AsHandle, AsRawHandle, FromRawHandle, OwnedHandle};
+use std::path::PathBuf;
 use std::ptr;
 
 use windows_sys::Wdk::System::Threading::{
@@ -70,6 +73,11 @@ impl Tree {
             .filter_map(|&id| Process::open(id))
             .filter(|child| (started..=self.at).contains(&child.started))
             .collect()
+    }
+
+    /// Whether any process names this one as its parent.
+    pub fn has_children(&self, id: u32) -> bool {
+        self.children.contains_key(&id)
     }
 
     pub fn ids(&self) -> impl Iterator<Item = u32> {
@@ -159,32 +167,21 @@ impl Process {
     pub fn parent(&self) -> Option<u32> {
         // PROCESS_BASIC_INFORMATION: six fields as wide as a pointer, the last the parent's id.
         let mut basic = [0usize; 6];
-        self.ask(ProcessBasicInformation, &mut basic)?;
+        ask(&self.handle, ProcessBasicInformation, &mut basic)?;
         Some(basic[5] as u32)
     }
 
     /// The program's file.
     pub fn file(&self) -> Option<String> {
-        let mut name = vec![0u16; 32768];
-        let mut length = name.len() as u32;
-        // SAFETY: the handle is open with the right this needs, and `name` holds `length`
-        // characters.
-        let ok = unsafe {
-            QueryFullProcessImageNameW(
-                self.handle.as_raw_handle(),
-                0,
-                name.as_mut_ptr(),
-                &mut length,
-            )
-        };
-        (ok != 0).then(|| String::from_utf16_lossy(&name[..length as usize]))
+        let file = file(&self.handle).ok()?;
+        Some(file.to_string_lossy().into_owned())
     }
 
     pub fn command_line(&self) -> Option<String> {
         // A UNICODE_STRING, its length in bytes in the lowest 16 bits, with the text behind it.
         const HEAD: usize = 2;
         let mut buffer = vec![0usize; HEAD + (64 << 10) / size_of::<usize>() + 1];
-        self.ask(ProcessCommandLineInformation, &mut buffer)?;
+        ask(&self.handle, ProcessCommandLineInformation, &mut buffer)?;
         let length = usize::from(buffer[0] as u16) / 2;
         let bytes = buffer[HEAD..].iter().flat_map(|part| part.to_le_bytes());
         let bytes: Vec<u8> = bytes.take(length * 2).collect();
@@ -195,20 +192,6 @@ impl Process {
             .map(|pair| u16::from_le_bytes(*pair))
             .collect();
         Some(String::from_utf16_lossy(&text))
-    }
-
-    fn ask(&self, class: PROCESSINFOCLASS, into: &mut [usize]) -> Option<()> {
-        // SAFETY: the handle is open, and `into` is writable for the size given.
-        let status = unsafe {
-            NtQueryInformationProcess(
-                self.handle.as_raw_handle(),
-                class,
-                into.as_mut_ptr().cast(),
-                size_of_val(into) as u32,
-                ptr::null_mut(),
-            )
-        };
-        (status >= 0).then_some(())
     }
 
     /// Asks Windows to end it, which it does a moment later.
@@ -304,6 +287,38 @@ impl Process {
         let ours = PROCESS_POWER_THROTTLING_EXECUTION_SPEED;
         read != 0 && speed.ControlMask & ours != 0 && speed.StateMask & ours == 0
     }
+}
+
+/// The program a process runs, by a handle that may query it.
+pub(crate) fn file(process: &OwnedHandle) -> io::Result<PathBuf> {
+    let mut name = vec![0u16; 32768];
+    let mut length = name.len() as u32;
+    // SAFETY: the handle is open, and `name` holds `length` characters.
+    let ok = unsafe {
+        QueryFullProcessImageNameW(process.as_raw_handle(), 0, name.as_mut_ptr(), &mut length)
+    };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(OsString::from_wide(&name[..length as usize]).into())
+}
+
+pub(crate) fn ask(
+    process: &OwnedHandle,
+    class: PROCESSINFOCLASS,
+    into: &mut [usize],
+) -> Option<()> {
+    // SAFETY: the handle is open, and `into` is writable for the size given.
+    let status = unsafe {
+        NtQueryInformationProcess(
+            process.as_raw_handle(),
+            class,
+            into.as_mut_ptr().cast(),
+            size_of_val(into) as u32,
+            ptr::null_mut(),
+        )
+    };
+    (status >= 0).then_some(())
 }
 
 /// When it started and ended, 0 while it runs, and its CPU time.
