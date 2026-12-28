@@ -2065,7 +2065,7 @@ async fn create_issue_posts_json_and_returns_the_link() {
 
     let link = core
         .client
-        .call::<GithubCreateIssue>(create(" Crash on start "))
+        .call::<GithubCreateIssue>(create(" [DESIGN] Crash on start "))
         .await
         .unwrap();
     assert_eq!(
@@ -2092,9 +2092,9 @@ async fn create_issue_posts_json_and_returns_the_link() {
     assert_eq!(
         calls[0].stdin_json(),
         json!({
-            "title": "Crash on start",
+            "title": "[DESIGN] Crash on start",
             "body": "It crashes.",
-            "labels": ["bug"],
+            "labels": ["design"],
             "assignees": ["octocat"],
         })
     );
@@ -2151,7 +2151,7 @@ async fn write_issue_runs_claude_in_the_project_and_keeps_only_its_labels() {
         .call::<GithubWriteIssue>(write(&project, "a", "  The list jumps to the top \n"))
         .await
         .unwrap();
-    assert_eq!(written.title, "Fake issue from a description");
+    assert_eq!(written.title, "[BUG] Fake issue from a description");
     assert_eq!(
         written.body,
         format!(
@@ -2174,9 +2174,9 @@ async fn write_issue_runs_claude_in_the_project_and_keeps_only_its_labels() {
         last = next;
     }
     assert_eq!(last.title, written.title);
-    // The fake answers `bug`, `auth` and a made-up label; cli/cli has only `auth`, and no
-    // priority labels.
-    assert_eq!(written.labels, ["auth", "priority: medium"]);
+    // The fake answers `bug`, `auth` and a made-up label; cli/cli has only `auth`, and neither the
+    // category's label nor the priorities.
+    assert_eq!(written.labels, ["bug", "auth", "priority: medium"]);
     assert!(posts(&gh).is_empty());
     core.stop().await;
 }
@@ -2334,7 +2334,7 @@ async fn a_write_stopped_before_it_began_stops_as_it_begins() {
         .call::<GithubWriteIssue>(write(&project, "b", "The list jumps"))
         .await
         .unwrap();
-    assert_eq!(written.title, "Fake issue from a description");
+    assert_eq!(written.title, "[BUG] Fake issue from a description");
     core.stop().await;
 }
 
@@ -2404,7 +2404,7 @@ async fn a_second_write_for_the_project_stops_the_first() {
         .call::<GithubWriteIssue>(write(&project, "b", "The list jumps"))
         .await
         .unwrap();
-    assert_eq!(written.title, "Fake issue from a description");
+    assert_eq!(written.title, "[BUG] Fake issue from a description");
     assert_code(running.await.unwrap(), ErrorCode::Conflict);
     core.stop().await;
 }
@@ -2429,13 +2429,13 @@ async fn write_issue_says_why_it_could_not() {
         ErrorCode::Unavailable,
     );
     assert_eq!(err.message, "Claude Code said: The fake was asked to fail.");
-    // Without the project's labels Claude still writes, and all it gives but the priority goes.
+    // Without the project's labels Claude still writes, and only the category's and the priority stay.
     let written = core
         .client
         .call::<GithubWriteIssue>(write(&project, "c", "The list jumps"))
         .await
         .unwrap();
-    assert_eq!(written.labels, ["priority: medium"]);
+    assert_eq!(written.labels, ["bug", "priority: medium"]);
     core.stop().await;
 
     let mut core = TestCore::start(FakeGh::new()).await;
@@ -2780,10 +2780,11 @@ async fn preview_title_and_body_from_the_issue() {
     gh.reply("query Preview(", fixture("preview-none.json"));
     let mut core = TestCore::start(gh.clone()).await;
     let cloned = core.cloned_project().await;
-    let from_issue = core
-        .session_from(&cloned.project, issue_link(58))
-        .await
-        .unwrap();
+    let link = GithubLink {
+        title: "[BUG] Crash on start".into(),
+        ..issue_link(58)
+    };
+    let from_issue = core.session_from(&cloned.project, link).await.unwrap();
     let preview = core.preview(&from_issue).await.unwrap();
     assert_eq!(
         (preview.title.as_str(), preview.body.as_str()),
@@ -3055,7 +3056,7 @@ async fn a_posted_draft_goes_to_github_as_edited() {
         .client
         .call::<DraftCreate>(DraftCreateParams {
             thread_id: thread.id,
-            title: "Crash".into(),
+            title: "[BUG] Crash".into(),
             body: "It crashes.".into(),
             labels: vec!["bug".into(), "priority: high".into()],
             assignees: vec![],

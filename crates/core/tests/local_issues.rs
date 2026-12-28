@@ -310,7 +310,7 @@ async fn a_draft_is_posted_into_feresa() {
     let thread = chat(&mut client, &session).await;
     let mut claude = Server::start(lab.dir.path(), &thread);
     claude.initialize().await;
-    let mut found = json!({"title": "Crash on save", "body": "Steps.", "labels": ["bug", "priority: high"], "owner_brought_it_up": true});
+    let mut found = json!({"title": "[BUG] Crash on save", "body": "Steps.", "labels": ["bug", "priority: high"], "owner_brought_it_up": true});
     let (text, is_error) = claude.call_tool("draft_issue", found.clone()).await;
     assert!(!is_error, "{text}");
     let draft = draft_id_in(&text).unwrap().to_owned();

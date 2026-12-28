@@ -3,6 +3,7 @@ use feresa_protocol::{
 };
 
 use super::title;
+use crate::issue_rules::follows;
 use crate::router::{Ctx, bad_request, conflict};
 use crate::{drafts, github};
 
@@ -18,11 +19,11 @@ pub(super) async fn get(ctx: Ctx, params: DraftIdParams) -> Result<IssueDraft, R
 }
 
 pub(super) async fn create(ctx: Ctx, params: DraftCreateParams) -> Result<IssueDraft, RpcError> {
-    drafts::type_and_priority(&params.labels).map_err(bad_request)?;
     let params = DraftCreateParams {
         title: title(&params.title)?,
         ..params
     };
+    follows(Some(&params.title), Some(&params.labels)).map_err(bad_request)?;
     drafts::create(&ctx.core, params).await
 }
 

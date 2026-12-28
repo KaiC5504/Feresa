@@ -7,11 +7,12 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use feresa_protocol::{
     DraftCreateParams, DraftState, DraftUpdateParams, GithubLink, IssueDraft, OnDraftChanged,
-    PRIORITIES, Project, ProjectId, RpcError, SessionId, ThreadId,
+    Project, ProjectId, RpcError, SessionId, ThreadId,
 };
 use rusqlite::Connection;
 
 use crate::Core;
+use crate::issue_rules::matching;
 use crate::local_issues::{self, NewIssue};
 use crate::router::{conflict, internal, not_found};
 use crate::session_work::not_here;
@@ -23,23 +24,6 @@ use crate::store::{projects, sessions, threads};
 static POSTING: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
 
 pub(crate) const BEING_POSTED: &str = "That draft is being posted.";
-
-/// GitHub's own labels that say what an issue is.
-const TYPES: [&str; 4] = ["bug", "enhancement", "documentation", "question"];
-
-/// What an issue of Claude's lacks to say what it is and how soon it should be done.
-pub(crate) fn type_and_priority(labels: &[String]) -> Result<(), String> {
-    let count = |known: &[&str]| {
-        let is_known = |label: &&String| known.iter().any(|k| k.eq_ignore_ascii_case(label));
-        labels.iter().filter(is_known).count()
-    };
-    if count(&TYPES) > 0 && count(&PRIORITIES) == 1 {
-        return Ok(());
-    }
-    Err(format!(
-        "An issue's labels must have its type, one of {TYPES:?}, and exactly one priority of {PRIORITIES:?}."
-    ))
-}
 
 pub async fn list(core: &Core, project_id: ProjectId) -> Result<Vec<IssueDraft>, RpcError> {
     core.store
@@ -89,6 +73,10 @@ pub async fn create(core: &Core, params: DraftCreateParams) -> Result<IssueDraft
     if let Some(project) = project.await.map_err(internal)? {
         local_issues::look_for_remote(core, &project).await?;
     }
+    let params = DraftCreateParams {
+        labels: matching(&params.title, params.labels),
+        ..params
+    };
     core.commit(move |db, out| {
         if let Err(refused) = session_of(db, Some(&params.thread_id))? {
             return Ok(Err(refused));
@@ -108,9 +96,16 @@ pub async fn update(core: &Core, params: DraftUpdateParams) -> Result<IssueDraft
         if posting().contains(&params.draft_id) {
             return Ok(Err(conflict(BEING_POSTED)));
         }
-        if let Err(refused) = open(db, &params.draft_id)? {
-            return Ok(Err(refused));
-        }
+        let draft = match open(db, &params.draft_id)? {
+            Ok((draft, _)) => draft,
+            Err(refused) => return Ok(Err(refused)),
+        };
+        let title = params.title.as_deref().unwrap_or(&draft.title);
+        let labels = matching(title, params.labels.unwrap_or(draft.labels));
+        let params = DraftUpdateParams {
+            labels: Some(labels),
+            ..params
+        };
         let changed = store::update(db, params)?;
         Ok(announce(changed, out))
     })

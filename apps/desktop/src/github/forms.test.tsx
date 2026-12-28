@@ -175,7 +175,7 @@ describe("claude writes the issue", () => {
     expect(callsOf(page.conn, "github.write_issue")).toEqual([
       { project_id: "feresa", run: expect.any(String), text: "The model menu widens when I point at Default", files: [] },
     ]);
-    expect(valueOf(page, "Title")).toBe("Fake issue from a description");
+    expect(valueOf(page, "Title")).toBe("[BUG] Fake issue from a description");
     expect(valueOf(page, "Description")).toBe("Written by the fake claude from: The model menu widens when I point at Default");
     const picked = within(page.getByRole("group", { name: "Labels" }));
     picked.getByText("bug");
@@ -188,7 +188,7 @@ describe("claude writes the issue", () => {
     expect(callsOf(page.conn, "github.create_issue")).toEqual([
       {
         project_id: "feresa",
-        title: "Fake issue from a description",
+        title: "[BUG] Fake issue from a description",
         body: "Written by the fake claude from: The model menu widens when I point at Default",
         labels: ["bug", "priority: medium"],
         assignees: [],

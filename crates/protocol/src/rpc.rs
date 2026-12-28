@@ -13,25 +13,26 @@ use crate::{
     DeviceUnpairParams, Devices, DownloadRecord, DraftCreateParams, DraftIdParams,
     DraftUpdateParams, FileAskParams, FileAsked, FileAttachment, FileDiff, FileRead,
     FileReadParams, FileWriteParams, FileWritten, FilesFolderParams, FilesNamedParams,
-    FolderChecks, FolderListing, GithubComment, GithubCommentParams, GithubCounts,
-    GithubCreateIssueParams, GithubCreatePrParams, GithubImageParams, GithubIssue,
-    GithubItemParams, GithubLink, GithubListParams, GithubMeta, GithubPage, GithubPrPreviewParams,
-    GithubProjectParams, GithubPull, GithubPullChecks, GithubSetStateParams, GithubStatus,
-    GithubSummary, GithubSummaryParams, GithubWriteIssueParams, GithubWriteIssueStopParams,
-    IssueDraft, IssueSoFar, Item, ItemId, Load, LocalFiles, LocalIssueChanged,
-    LocalIssueFollowParams, LocalIssuePostParams, LocalIssueText, LocalIssueUpdateParams,
-    LocalIssuesReadParams, MacClosed, MacCommands, MadeSize, Move, MoveCheck, PageAnswer,
-    PageSuggestion, PageVisit, PhoneLogPage, PhoneLogParams, PhoneRemoveParams,
-    PhoneSendFilesParams, PhoneSetPushKeyParams, PhoneStatus, PhoneStopFilesParams, PrPreview,
-    ProgramStopParams, ProgramStopped, Programs, ProgramsListParams, ProgramsWatchParams, Project,
-    ProjectCheck, ProjectId, ReadMark, ScreenAsked, ScreenUseParams, Session, SessionId,
-    SessionMoveCancelParams, SessionMoveCheckParams, SessionMoveParams, SessionTakeParams,
-    SimulatorAsked, SimulatorUseParams, SkillApproveParams, SkillFileParams, SkillFileShown,
-    SkillIdParams, SkillProposal, SkillProposeParams, SlashCommand, SshFile, SshFolder,
-    SshFolderParams, SshPathParams, SshSendParams, SshSent, SshTransfer, SshTransferParams,
-    Terminal, TerminalAttach, TerminalId, TerminalOutput, TerminalRemoved, Thread, ThreadAlert,
-    ThreadEvent, ThreadId, ThreadMeta, WebImageParams, WorkThrough, WorkThroughChanged,
-    WorkThroughParams, WorkThroughStartParams, WrittenIssue,
+    FolderChecks, FolderListing, GithubChangeIssueParams, GithubChangedIssue, GithubComment,
+    GithubCommentParams, GithubCounts, GithubCreateIssueParams, GithubCreatePrParams,
+    GithubImageParams, GithubIssue, GithubItemParams, GithubLink, GithubListParams, GithubMeta,
+    GithubPage, GithubPrPreviewParams, GithubProjectParams, GithubPull, GithubPullChecks,
+    GithubSetStateParams, GithubStatus, GithubSummary, GithubSummaryParams, GithubWriteIssueParams,
+    GithubWriteIssueStopParams, IssueDraft, IssueSoFar, Item, ItemId, Load, LocalFiles,
+    LocalIssueChanged, LocalIssueFollowParams, LocalIssuePostParams, LocalIssueText,
+    LocalIssueUpdateParams, LocalIssuesReadParams, MacClosed, MacCommands, MadeSize, Move,
+    MoveCheck, PageAnswer, PageSuggestion, PageVisit, PhoneLogPage, PhoneLogParams,
+    PhoneRemoveParams, PhoneSendFilesParams, PhoneSetPushKeyParams, PhoneStatus,
+    PhoneStopFilesParams, PrPreview, ProgramStopParams, ProgramStopped, Programs,
+    ProgramsListParams, ProgramsWatchParams, Project, ProjectCheck, ProjectId, ReadMark,
+    ScreenAsked, ScreenUseParams, Session, SessionId, SessionMoveCancelParams,
+    SessionMoveCheckParams, SessionMoveParams, SessionTakeParams, SimulatorAsked,
+    SimulatorUseParams, SkillApproveParams, SkillFileParams, SkillFileShown, SkillIdParams,
+    SkillProposal, SkillProposeParams, SlashCommand, SshFile, SshFolder, SshFolderParams,
+    SshPathParams, SshSendParams, SshSent, SshTransfer, SshTransferParams, Terminal,
+    TerminalAttach, TerminalId, TerminalOutput, TerminalRemoved, Thread, ThreadAlert, ThreadEvent,
+    ThreadId, ThreadMeta, WebImageParams, WorkThrough, WorkThroughChanged, WorkThroughParams,
+    WorkThroughStartParams, WrittenIssue,
 };
 
 pub trait Method {
@@ -1095,6 +1096,8 @@ methods! {
     LocalIssuePost = "local_issues.post": LocalIssuePostParams => GithubLink;
     LocalIssuesRead = "local_issues.read": LocalIssuesReadParams => LocalIssueText;
     LocalIssueUpdate = "local_issues.update": LocalIssueUpdateParams => LocalIssueText;
+    /// Gives an issue on GitHub another title or priority, with the labels to match.
+    GithubChangeIssue = "github.change_issue": GithubChangeIssueParams => GithubChangedIssue;
     /// The project's drafts not yet posted or discarded, oldest first.
     DraftList = "draft.list": GithubProjectParams => Vec<IssueDraft>;
     DraftGet = "draft.get": DraftIdParams => IssueDraft;

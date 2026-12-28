@@ -8,7 +8,12 @@ import { RpcFailure } from "./connection";
 const OWNER = "You";
 const LABELS = [
   { name: "bug", color: "d73a4a" },
-  { name: "enhancement", color: "a2eeef" },
+  { name: "performance", color: "f9a03f" },
+  { name: "feature", color: "2da44e" },
+  { name: "improvement", color: "a2eeef" },
+  { name: "design", color: "e99ad0" },
+  { name: "security", color: "8250df" },
+  { name: "tests", color: "bfd4f2" },
   { name: "documentation", color: "0075ca" },
   { name: "question", color: "d876e3" },
   { name: "priority: high", color: "b60205" },

@@ -33,11 +33,11 @@ use feresa_protocol::{
     DeviceSetRunsFolder, DeviceStopFiles, DeviceTaskStop, DeviceTasksWatch, DeviceUnpair,
     DraftCreate, DraftDiscard, DraftGet, DraftList, DraftPost, DraftPostFound, DraftUpdate,
     FileAsk, FileReadGet, FileSearch, FileWrite, FilesExist, FilesFolder, FilesNamed, FolderAsk,
-    FolderChecksGet, FolderDelete, FolderSizes, ForkCheckGet, GithubCommentAdd, GithubCountsGet,
-    GithubCreateIssue, GithubCreatePr, GithubImage, GithubIssueGet, GithubList, GithubMetaGet,
-    GithubPrPreview, GithubPullChecksGet, GithubPullFiles, GithubPullGet, GithubSetState,
-    GithubStatusGet, GithubSummaryGet, GithubWriteIssue, GithubWriteIssueStop, Hello, ImageGet,
-    LoadWatch, LocalIssueComment, LocalIssueFollow, LocalIssueGet, LocalIssuePost,
+    FolderChecksGet, FolderDelete, FolderSizes, ForkCheckGet, GithubChangeIssue, GithubCommentAdd,
+    GithubCountsGet, GithubCreateIssue, GithubCreatePr, GithubImage, GithubIssueGet, GithubList,
+    GithubMetaGet, GithubPrPreview, GithubPullChecksGet, GithubPullFiles, GithubPullGet,
+    GithubSetState, GithubStatusGet, GithubSummaryGet, GithubWriteIssue, GithubWriteIssueStop,
+    Hello, ImageGet, LoadWatch, LocalIssueComment, LocalIssueFollow, LocalIssueGet, LocalIssuePost,
     LocalIssueSetState, LocalIssueSummary, LocalIssueUpdate, LocalIssuesCounts, LocalIssuesList,
     LocalIssuesMeta, LocalIssuesRead, MacClosedTell, MoveList, PhoneLogRead, PhonePairStart,
     PhonePairStop, PhoneRemove, PhoneSendFiles, PhoneSetPushKey, PhoneStatusGet, PhoneStopFiles,
@@ -185,6 +185,7 @@ pub(crate) fn register(router: &mut Router) {
     router.on::<LocalIssuePost, _, _>(local_issues::post);
     router.on::<LocalIssuesRead, _, _>(local_issues::read);
     router.on::<LocalIssueUpdate, _, _>(local_issues::update);
+    router.on::<GithubChangeIssue, _, _>(github::change_issue);
     router.on::<DraftList, _, _>(drafts::list);
     router.on::<DraftGet, _, _>(drafts::get);
     router.on::<DraftCreate, _, _>(drafts::create);

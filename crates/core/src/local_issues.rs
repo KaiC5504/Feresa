@@ -17,6 +17,7 @@ use feresa_protocol::{
 use rusqlite::Connection;
 
 use crate::events::Outbox;
+use crate::issue_rules::matching;
 use crate::router::{bad_request, conflict, github_unavailable, internal, not_found};
 use crate::store::local_issues::{self as store, LocalIssue};
 use crate::store::{drafts, new_id, now_ms, projects, sessions, threads};
@@ -26,10 +27,16 @@ use crate::{Core, git, github, worktrees};
 pub(crate) const OWNER: &str = "You";
 pub(crate) const CLAUDE: &str = "Claude";
 
-/// What every project can label with, in GitHub's own colours.
-const LABELS: [(&str, &str); 7] = [
+/// What every project can label with: one for each category, and the priorities. GitHub's own are
+/// in its colours.
+const LABELS: [(&str, &str); 12] = [
     ("bug", "d73a4a"),
-    ("enhancement", "a2eeef"),
+    ("performance", "f9a03f"),
+    ("feature", "2da44e"),
+    ("improvement", "a2eeef"),
+    ("design", "e99ad0"),
+    ("security", "8250df"),
+    ("tests", "bfd4f2"),
     ("documentation", "0075ca"),
     ("question", "d876e3"),
     ("priority: high", "b60205"),
@@ -365,9 +372,9 @@ pub(crate) fn make(
     let now = now_ms();
     let issue = LocalIssue {
         number: 0,
+        labels: matching(&new.title, new.labels),
         title: new.title.trim().to_owned(),
         body: new.body,
-        labels: new.labels,
         assignees: new.assignees,
         author: new.author.to_owned(),
         open: true,
@@ -618,7 +625,7 @@ fn being_posted() -> RpcError {
 }
 
 /// The chat's session, when it runs here, and its project.
-async fn home(core: &Core, chat: ThreadId) -> Result<(Session, Project), RpcError> {
+pub(crate) async fn home(core: &Core, chat: ThreadId) -> Result<(Session, Project), RpcError> {
     let thread = core.store.call(move |db| threads::get(db, &chat)).await;
     let thread = thread
         .map_err(internal)?

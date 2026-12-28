@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-use crate::{ProjectId, SessionId};
+use crate::{ProjectId, SessionId, ThreadId};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
@@ -458,6 +458,28 @@ pub struct WrittenIssue {
     pub body: String,
     /// Labels the project has, and always one of `PRIORITIES`, even when the project lacks it.
     #[serde(default)]
+    pub labels: Vec<String>,
+}
+
+/// From Feresa's MCP server, on Claude's `change_issue`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct GithubChangeIssueParams {
+    /// The chat whose project's issue it is.
+    pub thread_id: ThreadId,
+    pub issue: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub title: Option<String>,
+    /// One of `PRIORITIES`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub priority: Option<String>,
+}
+
+/// What a changed issue is called and labelled now.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct GithubChangedIssue {
+    pub title: String,
     pub labels: Vec<String>,
 }
 

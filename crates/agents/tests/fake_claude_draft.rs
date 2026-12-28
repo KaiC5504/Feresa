@@ -99,7 +99,7 @@ async fn the_fake_drafts_an_issue_through_its_mcp_server() {
         drafts,
         [&ItemBody::IssueDraft {
             draft_id: Some("d-fake01".into()),
-            title: "Fake issue".into(),
+            title: "[BUG] Fake issue".into(),
             status: StepStatus::Done,
         }]
     );

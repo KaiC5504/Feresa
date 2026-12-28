@@ -76,12 +76,13 @@ const COMPACTED: u64 = 3_000;
 /// How many intervals a compaction takes.
 const COMPACT_TICKS: u32 = 40;
 const DRAFT_PROMPT: &str = "draft an issue";
-const DRAFT_TITLE: &str = "Fake issue";
+const DRAFT_TITLE: &str = "[BUG] Fake issue";
 const DRAFT_BODY: &str = "Drafted by the fake claude.";
 const BATCH_PROMPT: &str = "propose a batch";
 const FINISH_PROMPT: &str = "finish the session";
 const ASK_DELETE_PROMPT: &str = "ask to delete ";
 const BATCH_REASON: &str = "Both touch the fake claude.";
+const ISSUE_CATEGORY: &str = "BUG";
 const ISSUE_TITLE: &str = "Fake issue from a description";
 /// Labels a project may have, and one no project has, so the core's check shows.
 const ISSUE_LABELS: [&str; 3] = ["bug", "auth", "made-up-label"];
@@ -240,16 +241,17 @@ fn write_issue(description: &str, effort: &str, files: Option<&str>, live: bool)
         body += &format!("\n{name} says: {}", String::from_utf8_lossy(&bytes));
     }
     let issue = json!({
+        "category": ISSUE_CATEGORY,
         "title": ISSUE_TITLE,
         "body": body,
         "labels": ISSUE_LABELS,
         "priority": "medium",
     });
     if live {
-        // The title first, as Claude writes it: in the order of the schema.
+        // The category and the title first, as Claude writes it: in the order of the schema.
         let text = format!(
-            r#"{{"title": {}, "body": {}}}"#,
-            issue["title"], issue["body"]
+            r#"{{"category": {}, "title": {}, "body": {}}}"#,
+            issue["category"], issue["title"], issue["body"]
         );
         let block = json!({"type": "tool_use", "name": "StructuredOutput", "input": {}});
         emit(&json!({"type": "stream_event", "event":

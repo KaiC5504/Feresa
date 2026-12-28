@@ -9,7 +9,7 @@ import type { GithubLink } from "../protocol/GithubLink";
 import type { Project } from "../protocol/Project";
 import { messageOf } from "../state/app";
 import { GhIcon } from "./icons";
-import { PRIORITIES } from "./lists";
+import { CATEGORY_LABELS, PRIORITIES } from "./lists";
 import { isKeptHere } from "./localIssues";
 import { MarkdownField } from "./MarkdownField";
 import { Crumb, labelColor } from "./parts";
@@ -31,6 +31,8 @@ type Page = {
   problem?: string;
 };
 
+/** What Claude gives an issue even in a project that has no such label. */
+const GIVEN = [...CATEGORY_LABELS, ...PRIORITIES];
 const EMPTY: Page = { form: { title: "", body: "", labels: [], assignees: [] }, ask: "", files: [] };
 
 // Each project's page stays until the window closes, so leaving it loses nothing and Claude's
@@ -129,11 +131,11 @@ export function NewIssue(props: { store: GithubStore; project: Project; onBack()
   const change = (part: Partial<Form>) => keep(props.project.id, { form: { ...form(), ...part } });
 
   const canWrite = () => (page().ask.trim() !== "" || page().files.length > 0) && !writing() && !creating();
-  /** The project's labels, and once Claude gave a priority also those it lacks, so another can be picked. */
+  /** The project's labels, and once Claude gave a category and a priority also those it lacks, so another can be picked. */
   const labels = () => {
     const own = meta()?.labels ?? [];
     if (!page().answered) return own;
-    return [...own, ...PRIORITIES.filter((name) => !own.some((label) => label.name === name)).map((name) => ({ name }))];
+    return [...own, ...GIVEN.filter((name) => !own.some((label) => label.name === name)).map((name) => ({ name }))];
   };
 
   async function addFiles(pasted: File[]) {
@@ -178,7 +180,7 @@ export function NewIssue(props: { store: GithubStore; project: Project; onBack()
       );
       if (pageOf(projectId).writing !== run) return;
       const known = props.store.meta(projectId)?.value?.labels.map((label) => label.name);
-      const labels = known === undefined ? written.labels : written.labels.filter((name) => known.includes(name) || PRIORITIES.includes(name));
+      const labels = known === undefined ? written.labels : written.labels.filter((name) => known.includes(name) || GIVEN.includes(name));
       keep(projectId, {
         form: { ...pageOf(projectId).form, title: written.title, body: written.body, labels },
         ask: "",

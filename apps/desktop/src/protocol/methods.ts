@@ -65,6 +65,8 @@ import type { FoldersAsked } from "./FoldersAsked";
 import type { FoldersParams } from "./FoldersParams";
 import type { ForkCheck } from "./ForkCheck";
 import type { ForkParams } from "./ForkParams";
+import type { GithubChangeIssueParams } from "./GithubChangeIssueParams";
+import type { GithubChangedIssue } from "./GithubChangedIssue";
 import type { GithubComment } from "./GithubComment";
 import type { GithubCommentParams } from "./GithubCommentParams";
 import type { GithubCounts } from "./GithubCounts";
@@ -356,6 +358,7 @@ export interface Methods {
   "local_issues.post": { params: LocalIssuePostParams; result: GithubLink };
   "local_issues.read": { params: LocalIssuesReadParams; result: LocalIssueText };
   "local_issues.update": { params: LocalIssueUpdateParams; result: LocalIssueText };
+  "github.change_issue": { params: GithubChangeIssueParams; result: GithubChangedIssue };
   "draft.list": { params: GithubProjectParams; result: Array<IssueDraft> };
   "draft.get": { params: DraftIdParams; result: IssueDraft };
   "draft.create": { params: DraftCreateParams; result: IssueDraft };

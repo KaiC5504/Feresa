@@ -19,6 +19,7 @@ pub mod github;
 mod guard;
 mod handlers;
 pub mod instance;
+mod issue_rules;
 pub mod issue_writer;
 mod leftovers;
 pub mod live;
