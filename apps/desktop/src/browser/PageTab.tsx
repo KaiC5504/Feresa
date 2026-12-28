@@ -170,9 +170,9 @@ export function PageTab(props: {
           )}
         </Opener>
         <Opener
-          icon={mine.device() === "tablet" ? "tablet" : "phone"}
+          icon={mine.how.device === "tablet" ? "tablet" : "phone"}
           label="Screen size"
-          pressed={mine.device() !== undefined}
+          pressed={mine.how.device !== undefined}
           disabled={page() === undefined}
           opens={["size"]}
           browsing={props.browsing}
@@ -185,12 +185,12 @@ export function PageTab(props: {
                     icon={icon}
                     label={label}
                     note={note}
-                    checked={mine.device() === device}
+                    checked={mine.how.device === device}
                     onClick={() => resize(() => tools.show(props.id, device))}
                   />
                 )}
               </For>
-              <Show when={mine.device() !== undefined}>
+              <Show when={mine.how.device !== undefined}>
                 <hr />
                 <Item icon="turn" label="Turn" onClick={() => resize(() => tools.turn(props.id))} />
               </Show>

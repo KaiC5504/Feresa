@@ -23,7 +23,7 @@ export function ToolsPanel(props: { page: string; tools: Tools; onEdge(): void; 
   const inspect = () => {
     if (inspecting()) return props.tools.stopPicking(props.page);
     void props.tools.pick(props.page, (node) => {
-      mine.setTab("elements");
+      mine.set({ tab: "elements" });
       void mine.elements.reveal(node).catch(() => {});
     });
   };
@@ -45,8 +45,8 @@ export function ToolsPanel(props: { page: string; tools: Tools; onEdge(): void; 
                 type="button"
                 role="tab"
                 class="tools-tab"
-                aria-selected={mine.tab() === tab}
-                onClick={() => mine.setTab(tab)}
+                aria-selected={mine.how.tab === tab}
+                onClick={() => mine.set({ tab })}
               >
                 {name}
                 <Show when={tab === "console" && mine.console.errors().length > 0}>
@@ -65,13 +65,13 @@ export function ToolsPanel(props: { page: string; tools: Tools; onEdge(): void; 
         <IconButton icon="close" label="Close developer tools" keys="F12" onClick={() => props.tools.toggle(props.page)} />
       </div>
       <Switch>
-        <Match when={mine.tab() === "elements"}>
+        <Match when={mine.how.tab === "elements"}>
           <ElementsPane elements={mine.elements} />
         </Match>
-        <Match when={mine.tab() === "console"}>
+        <Match when={mine.how.tab === "console"}>
           <ConsolePane console={mine.console} />
         </Match>
-        <Match when={mine.tab() === "network"}>
+        <Match when={mine.how.tab === "network"}>
           <NetworkPane network={mine.network} onReload={props.onReload} />
         </Match>
       </Switch>
