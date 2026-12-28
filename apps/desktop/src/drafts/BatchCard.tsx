@@ -268,16 +268,15 @@ function useSummaries(projectId: string, numbers: number[], names: KeptIssue[] |
   };
   const ask = (number: number) => {
     put(setProblems, number, undefined);
+    // A kept issue can be GitHub's by now, and its old summary must not start meanwhile.
+    if (names !== undefined) put(setSeen, number, undefined);
     request(number).then(
       (found) => {
         kept.put(projectId, found);
         if (live) put(setSeen, number, found);
       },
       (error: unknown) => {
-        if (!live) return;
-        // A kept issue seen before can be GitHub's by now, so the old summary must not start.
-        if (names !== undefined) put(setSeen, number, undefined);
-        else if (untrack(seen).has(number)) return;
+        if (!live || untrack(seen).has(number)) return;
         const missing = error instanceof RpcFailure && error.code === "not_found";
         put(setProblems, number, { message: messageOf(error), missing });
       },

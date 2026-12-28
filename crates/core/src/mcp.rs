@@ -705,7 +705,7 @@ fn listed(lines: impl Iterator<Item = String>) -> String {
     lines.join("\n")
 }
 
-/// The card is the chat's own item, made from the call itself, so the core keeps nothing.
+/// The card is the chat's own item, made from the call itself, so the core is not asked.
 fn propose_batch(arguments: Value) -> Result<String, String> {
     let args: BatchArgs = parse("propose_issue_batch", arguments)?;
     if args.issues.is_empty() || args.issues.contains(&0) {
@@ -884,7 +884,7 @@ fn tools(has_phone: bool) -> Value {
         },
         {
             "name": "propose_issue_batch",
-            "description": "Propose open issues of this chat's project that one session can work on together, in one worktree. It shows in the chat as a card the owner starts the session from; nothing starts until they press it. Call it once per batch.",
+            "description": "Propose open issues of this chat's project that one session can work on together, in one worktree. It shows in the chat as a card the owner starts the session from; nothing starts until they press it. Call it once per batch. In a project on GitHub the numbers are GitHub's: an issue kept only in Feresa has to be posted there first.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

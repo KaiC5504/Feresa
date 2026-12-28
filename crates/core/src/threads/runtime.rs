@@ -2160,7 +2160,6 @@ impl ThreadTask {
         }
     }
 
-    /// Numbers, applies, stores and sends one event; the only way the state changes.
     /// Writes on a proposed batch which issues its numbers stand for, as the same numbers are
     /// GitHub's once the project gets a remote. The driver, which knows no project, sends the item
     /// without them each time.
@@ -2193,6 +2192,7 @@ impl ThreadTask {
         }
     }
 
+    /// Numbers, applies, stores and sends one event; the only way the state changes.
     async fn emit(&mut self, event: ThreadEvent) {
         let seq = self.state.seq + 1;
         let before = self.state.status;

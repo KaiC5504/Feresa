@@ -349,6 +349,39 @@ describe("a card of issues Feresa kept itself", () => {
     expect(started[0]!.issues.map((link) => [link.number, link.title, link.url])).toEqual([[there.number, "Crash on save", there.url]]);
   });
 
+  it("starts nothing of one posted to GitHub until GitHub has answered, and offers Retry", async () => {
+    let answer: (() => void) | undefined;
+    let down = false;
+    const { card, conn } = show({
+      issues: [14],
+      kept,
+      localIssues,
+      hold: (conn) => {
+        const request = conn.request.bind(conn);
+        conn.request = async (name, params) => {
+          if (name === "local_issues.follow" && down) {
+            await new Promise<void>((resolve) => (answer = resolve));
+            if (down) throw new RpcFailure("github_unavailable", "gh did not answer.");
+          }
+          return request(name, params);
+        };
+      },
+    });
+    await settle();
+    expect(ticks(card)).toEqual(["true"]);
+    down = true;
+    await conn.request("local_issues.post", { project_id: "feresa", number: 14 });
+    await settle();
+    expect(ticks(card)).toEqual(["false"]);
+    answer!();
+    await settle();
+    expect(ticks(card)).toEqual(["false"]);
+    down = false;
+    fireEvent.click(card.getByRole("button", { name: "Retry" }));
+    await settle();
+    expect(ticks(card)).toEqual(["true"]);
+  });
+
   it("does not take another device's issue of the same number for it", async () => {
     const { card } = show({ issues: [14], kept: [{ number: 14, title: "Another device's" }], localIssues });
     await settle();

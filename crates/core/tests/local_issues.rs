@@ -503,6 +503,26 @@ async fn a_proposed_batch_keeps_meaning_its_issues_once_there_is_a_remote() {
     gh().reply("query Summary(", there);
     let posted = follow(kept(1, "Crash on save")).await.unwrap();
     assert_eq!(posted.number, 14053);
+
+    // One of each kind can have the same number, and both go in one session.
+    let mut together = async |more: GithubLink| {
+        let params = SessionCreateParams {
+            project_id: project.id.clone(),
+            title: None,
+            worktree: false,
+            from: Some(link(2, "Dark theme")),
+            more_issues: vec![more],
+        };
+        client.call::<SessionCreate>(params).await
+    };
+    let theirs = GithubLink {
+        url: "https://github.com/cli/cli/issues/2".into(),
+        ..link(2, "Crash on save")
+    };
+    let made = together(theirs.clone()).await.unwrap();
+    assert_eq!(made.more_issues, [theirs]);
+    let twice = together(link(2, "Dark theme")).await.unwrap_err();
+    assert_eq!(twice.code, ErrorCode::BadRequest);
     lab.stop().await;
 }
 
