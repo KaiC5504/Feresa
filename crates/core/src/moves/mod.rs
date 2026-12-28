@@ -31,10 +31,15 @@ use tokio::time::Instant;
 
 pub use self::carried::{FilesUndo, FilesUndone, Hashes, Packed};
 pub(crate) use self::carried::{is_waiting, link_on_the_way};
-pub(crate) use self::check::{check, check_project, marks, project_like, room_for};
-pub(crate) use self::receive::{arriving_in, expects};
+pub(crate) use self::check::{
+    check, check_project, find_project, history_bytes, marks, project_like, room_for,
+    suggested_folder, usable_new_folder,
+};
+pub(crate) use self::receive::{arriving_in, expects, new_project};
 pub(crate) use self::recover::{meet, recover, take};
-pub(crate) use self::send::{call_off, cancel, forget_work, is_as_sent, start, turn_ended};
+pub(crate) use self::send::{
+    call_off, cancel, forget_work, is_as_sent, origin_of, start, turn_ended,
+};
 use self::wire::{Answer, Ask};
 use crate::Core;
 use crate::events::Outbox;
@@ -173,7 +178,7 @@ impl Moving {
 
     /// Held while a move changes the branches of the project: a landing fails when one it looked
     /// at is moved by another session that arrives at the same time.
-    fn repo(&self, path: &Path) -> Arc<tokio::sync::Mutex<()>> {
+    pub(crate) fn repo(&self, path: &Path) -> Arc<tokio::sync::Mutex<()>> {
         let mut repos = lock(&self.repos);
         repos.entry(path.to_owned()).or_default().clone()
     }

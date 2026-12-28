@@ -5,6 +5,7 @@ import type { DeviceKind } from "../protocol/DeviceKind";
 import type { DeviceFolders } from "../protocol/DeviceFolders";
 import type { Devices } from "../protocol/Devices";
 import type { DeviceSendFilesParams } from "../protocol/DeviceSendFilesParams";
+import type { DeviceSendProjectParams } from "../protocol/DeviceSendProjectParams";
 import type { LocalFiles } from "../protocol/LocalFiles";
 import type { Move } from "../protocol/Move";
 import type { MoveCheck } from "../protocol/MoveCheck";
@@ -60,6 +61,8 @@ export type DevicesState = {
   localFiles(deviceId: string, projectId: string): Promise<LocalFiles>;
   /** Resolves once they are on their way; the device's `files` say how it goes. */
   sendFiles(params: DeviceSendFilesParams): Promise<void>;
+  /** Puts a project there that the device does not have; as with files, its `files` say how it goes. */
+  sendProject(params: DeviceSendProjectParams): Promise<void>;
   stopFiles(deviceId: string): Promise<void>;
   /** A folder of the device, its Downloads when no path is given. */
   folders(deviceId: string, path?: string): Promise<DeviceFolders>;
@@ -243,6 +246,9 @@ export function createDevices(conn: Connection): DevicesState {
     localFiles: (deviceId, projectId) => conn.request("device.local_files", { device_id: deviceId, project_id: projectId }),
     async sendFiles(params) {
       await conn.request("device.send_files", params);
+    },
+    async sendProject(params) {
+      await conn.request("device.send_project", params);
     },
     async stopFiles(deviceId) {
       await conn.request("device.stop_files", { device_id: deviceId });

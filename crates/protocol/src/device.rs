@@ -53,6 +53,10 @@ pub struct FilesSent {
     pub count: u32,
     /// The name of the project or folder they go into.
     pub to: String,
+    /// They are a project of its own, which was not there.
+    #[serde(default, skip_serializing_if = "crate::rpc::is_false")]
+    #[ts(as = "Option<bool>", optional)]
+    pub whole_project: bool,
     pub state: FilesSentState,
 }
 
@@ -61,6 +65,8 @@ pub struct FilesSent {
 pub enum FilesSentState {
     /// An iPhone fetches them once Feresa is open on it.
     Waiting,
+    /// A project's history is put together here, before any of it goes.
+    Packing,
     /// In bytes. Until all are there nothing changes on the other device.
     Sending {
         sent: u64,
@@ -117,6 +123,10 @@ pub struct LocalFiles {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub problem: Option<String>,
+    /// The other device does not have the project; what sending it there would take.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub missing_project: Option<MissingProject>,
     /// Without those that are the same on both.
     pub files: Vec<LocalFile>,
     /// The folders git ignores as a whole, which are made again there.
@@ -454,6 +464,14 @@ pub struct DeviceSendFilesParams {
     pub device_id: DeviceId,
     pub to: FilesGoTo,
     pub files: Vec<FileToSend>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct DeviceSendProjectParams {
+    pub device_id: DeviceId,
+    pub project_id: ProjectId,
+    /// The full path it gets there, of a folder that is new or empty.
+    pub folder: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]

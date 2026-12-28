@@ -12,6 +12,7 @@ use feresa_link::Stream;
 use feresa_protocol::{DeviceId, ProjectId};
 use tokio::time::timeout;
 
+use super::project::{place_of, set_up};
 use super::{Batch, Coming, Goal, MOST, Place, Placed, Sum, are_same};
 use crate::devices::SILENCE;
 use crate::moves::exchange::{patiently_blocking, put, there};
@@ -56,6 +57,12 @@ impl Staging {
     pub(crate) fn kept(folder: PathBuf) -> io::Result<Staging> {
         fs::create_dir_all(&folder)?;
         Ok(Staging { folder, kept: true })
+    }
+
+    /// Deletes it, also when a program that has just ended still holds something in it.
+    pub(super) async fn delete(mut self) {
+        self.kept = true;
+        moves::delete_folder(&self.folder).await;
     }
 
     /// Where the file at this place in the batch is until then.
@@ -104,6 +111,26 @@ pub(crate) async fn take(core: &Arc<Core>, from: DeviceId, batch: Batch, mut str
         () = core.devices.closing() => Err(End::Gone),
     };
     let answer = match arriving {
+        Ok((_, staging, _)) if let Goal::NewProject(new) = &batch.to => {
+            let setting_up = set_up(
+                core.clone(),
+                one_line(&batch.called),
+                new.as_ref().clone(),
+                staging,
+            );
+            let setting_up = wire::while_working(&mut stream, tokio::spawn(setting_up));
+            match setting_up.await {
+                Ok(Ok(())) => Answer::Placed(Placed {
+                    placed: batch.files.into_iter().map(|it| it.path).collect(),
+                    ..Placed::default()
+                }),
+                Ok(Err(why)) => Answer::Refused(why),
+                Err(err) => {
+                    tracing::error!("setting up a project broke off: {err}");
+                    Answer::Refused(moves::WENT_WRONG.into())
+                }
+            }
+        }
         Ok((landing, staging, hashes)) => {
             // On its own, so a stream that closes meanwhile does not leave it half done.
             let placing = place_all(core.clone(), from, batch, landing, staging.into(), hashes);
@@ -171,12 +198,20 @@ pub(crate) async fn landing(core: &Arc<Core>, batch: &Batch, here: u64) -> Resul
                 project: None,
             }
         }
+        Goal::NewProject(new) => Landing {
+            folder: place_of(core, &you, new).await?,
+            project: None,
+        },
     };
     if let Some(why) = refused(batch, &landing.folder) {
         return Err(why);
     }
     let sizes = batch.files.iter().map(|it| it.bytes);
-    let needed = sizes.fold(0, u64::saturating_add);
+    let mut needed = sizes.fold(0, u64::saturating_add);
+    if matches!(batch.to, Goal::NewProject(_)) {
+        // Once as it arrives and once where it lands.
+        needed = needed.saturating_mul(2);
+    }
     room_for(core, &you, &landing.folder, needed.saturating_sub(here)).await?;
     Ok(landing)
 }
@@ -197,6 +232,9 @@ fn usable(you: &str, folder: PathBuf, data_dir: &Path) -> Result<PathBuf, String
 fn refused(batch: &Batch, folder: &Path) -> Option<String> {
     if batch.files.is_empty() || batch.files.len() > MOST {
         return Some("That is not a number of files that can go at once.".into());
+    }
+    if matches!(batch.to, Goal::NewProject(_)) && batch.files.len() != 1 {
+        return Some("What was announced makes no sense. Update Feresa on both devices.".into());
     }
     let into_project = matches!(batch.to, Goal::Project(_));
     let mut seen = HashSet::new();

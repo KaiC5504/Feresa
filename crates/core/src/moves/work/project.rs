@@ -15,14 +15,16 @@ use crate::moves::exchange::patiently;
 use crate::worktrees;
 
 /// Makes a project from a bundle packed with `whole`, as a clone would: `origin` with this
-/// address, its default branch (such as `main`) checked out. The folder must be new or empty.
+/// address, its default branch (such as `main`) checked out, or else `branch`, or the likeliest one.
+/// The folder must be new or empty.
 pub async fn set_up_project(
     bundle: &Path,
     folder: &Path,
     origin: Option<&str>,
     origin_head: Option<&str>,
+    branch: Option<&str>,
 ) -> anyhow::Result<()> {
-    git::with_limit(LONG, set_up(bundle, folder, origin, origin_head)).await
+    git::with_limit(LONG, set_up(bundle, folder, origin, origin_head, branch)).await
 }
 
 async fn set_up(
@@ -30,7 +32,17 @@ async fn set_up(
     folder: &Path,
     origin: Option<&str>,
     origin_head: Option<&str>,
+    branch: Option<&str>,
 ) -> anyhow::Result<()> {
+    // Another device named them, and git would take these for options.
+    anyhow::ensure!(
+        !origin.is_some_and(|url| url.starts_with('-')),
+        "the address of origin is an option"
+    );
+    anyhow::ensure!(
+        origin_head.is_none_or(git::is_ref_name),
+        "the default branch has no name of a branch"
+    );
     let existed = folder.exists();
     if existed {
         anyhow::ensure!(
@@ -41,7 +53,7 @@ async fn set_up(
     }
     std::fs::create_dir_all(folder)?;
     let mut refs = String::new();
-    let made = fill_project(bundle, folder, origin, origin_head, &mut refs).await;
+    let made = fill_project(bundle, folder, origin, origin_head, branch, &mut refs).await;
     let Err(err) = made else {
         return Ok(());
     };
@@ -49,6 +61,13 @@ async fn set_up(
         Ok(()) => err,
         Err(left) => err.context(format!("{left:#}")),
     })
+}
+
+/// Deletes a project that `set_up_project` has just made, unless something has been put in it since.
+/// The folder stays when it `existed` before.
+pub async fn take_back_project(folder: &Path, existed: bool) -> anyhow::Result<()> {
+    let refs = refs_of(folder).await?;
+    git::with_limit(LONG, take_back(folder, existed, &refs)).await
 }
 
 /// Deletes a project half made, unless something else has been put in it.
@@ -139,6 +158,7 @@ async fn fill_project(
     folder: &Path,
     origin: Option<&str>,
     origin_head: Option<&str>,
+    branch: Option<&str>,
     refs: &mut String,
 ) -> anyhow::Result<()> {
     let bundle = std::path::absolute(bundle)?;
@@ -194,7 +214,7 @@ async fn fill_project(
     };
     let checked_out = default
         .or_else(|| {
-            let usual = [origin_head.unwrap_or("main"), "main", "master"];
+            let usual = [origin_head.or(branch).unwrap_or("main"), "main", "master"];
             let named = |name: &&str| branches.iter().any(|branch| branch == name);
             usual.into_iter().find(named).map(str::to_owned)
         })
@@ -229,7 +249,7 @@ mod tests {
         git::run(&from, &args).await.unwrap();
         std::fs::create_dir(&folder).unwrap();
         std::fs::write(folder.join("a.txt"), "the owner's\n").unwrap();
-        let made = fill_project(&bundle, &folder, None, None, &mut String::new()).await;
+        let made = fill_project(&bundle, &folder, None, None, None, &mut String::new()).await;
         assert!(made.is_err());
         let text = std::fs::read_to_string(folder.join("a.txt")).unwrap();
         assert_eq!(text, "the owner's\n");

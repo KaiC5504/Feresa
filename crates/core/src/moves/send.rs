@@ -579,13 +579,16 @@ async fn pack(
     })
 }
 
-async fn origin_of(project: &Path) -> anyhow::Result<(Option<String>, Option<String>)> {
+/// `origin`'s address without a login, and its default branch.
+pub(crate) async fn origin_of(project: &Path) -> anyhow::Result<(Option<String>, Option<String>)> {
     let said = git::output(project, &["remote", "get-url", "origin"]).await?;
     let origin = said.status.success().then(|| {
         let address = String::from_utf8_lossy(&said.stdout);
         without_login(address.trim())
     });
-    Ok((origin, worktrees::origin_head(project).await?))
+    let head = worktrees::origin_head(project).await?;
+    let head = head.and_then(|head| Some(head.strip_prefix("origin/")?.to_owned()));
+    Ok((origin, head))
 }
 
 /// The address without what can hold a password or a token. The name `ssh` signs in with stays.

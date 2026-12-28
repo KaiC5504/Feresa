@@ -341,6 +341,7 @@ fn a_device_with_files_on_their_way() {
             json!({ "type": "sending", "sent": 1, "total": 2 }),
             FilesSentState::Sending { sent: 1, total: 2 },
         ),
+        (json!({ "type": "packing" }), FilesSentState::Packing),
         (json!({ "type": "placing" }), FilesSentState::Placing),
         (
             json!({ "type": "done", "ended_ms": 1000, "placed": 1, "notes": ["b.txt stayed."] }),
@@ -353,7 +354,7 @@ fn a_device_with_files_on_their_way() {
     ] {
         let device: Device = round_trip(&json!({
             "id": "5f0c", "name": "Laptop", "kind": "laptop", "online": true,
-            "files": { "count": 2, "to": "feresa", "state": state },
+            "files": { "count": 2, "to": "feresa", "whole_project": true, "state": state },
         }));
         assert_eq!(device.files.unwrap().state, wanted);
     }
@@ -796,6 +797,7 @@ fn method_names_are_unique_and_match_the_table() {
         "device.unpair",
         "device.local_files",
         "device.send_files",
+        "device.send_project",
         "device.stop_files",
         "device.folders",
         "device.check_project",

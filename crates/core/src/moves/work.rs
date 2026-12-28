@@ -31,9 +31,9 @@ use serde::{Deserialize, Serialize};
 
 pub use self::index::clear_locks;
 pub use self::landing::{Landed, Landing, LandingPlace, WorkUndo, install, install_recording};
-pub use self::packing::{pack, saved_as, tips};
-pub use self::project::set_up_project;
-pub use self::refusals::refuse_reason;
+pub use self::packing::{pack, pack_whole, saved_as, tips};
+pub use self::project::{set_up_project, take_back_project};
+pub use self::refusals::{refuse_reason, refuse_whole};
 pub use self::snapshot::{Snapshot, snapshot, unpack};
 pub use self::undoing::{Undone, undo};
 use crate::git::{self, Extra};

@@ -8,6 +8,7 @@ import type { FilesSent } from "../protocol/FilesSent";
 import type { FileToSend } from "../protocol/FileToSend";
 import type { LocalFile } from "../protocol/LocalFile";
 import type { LocalFiles } from "../protocol/LocalFiles";
+import type { MissingProject } from "../protocol/MissingProject";
 import type { Project } from "../protocol/Project";
 import { messageOf } from "../state/app";
 import { useNow } from "../state/clock";
@@ -15,7 +16,7 @@ import type { DevicesState } from "../state/devices";
 import { Button } from "../ui/Button";
 import { Icon } from "../ui/Icon";
 import { foldersDisk } from "./foldersDisk";
-import { amountWords, fileWords, filesWords, onTheWay, settledWords, staysWords } from "./words";
+import { amountWords, canCancel, fileWords, filesWords, megabytes, onTheWay, settledWords, staysWords } from "./words";
 import "../picker/FilePicker.css";
 import "./devices.css";
 
@@ -59,7 +60,8 @@ export function SendFiles(props: { device: Device; projects: Project[]; state: D
   createEffect(
     on(
       () => props.device.files?.state.type,
-      (now) => now === "done" && void compareAll(ids()),
+      // A project that failed near its end can be there all the same.
+      (now) => (now === "done" || (now === "failed" && props.device.files?.whole_project)) && void compareAll(ids()),
       { defer: true },
     ),
   );
@@ -87,6 +89,11 @@ export function SendFiles(props: { device: Device; projects: Project[]; state: D
       const going = files.map(({ path, there }) => (there === undefined ? { path } : { path, replaces: there }));
       await send({ type: "project", project_id: project.id }, going);
     });
+  const sendWhole = (project: Project, folder: string) =>
+    act(async () => {
+      await props.state.sendProject({ device_id: id(), project_id: project.id, folder });
+      setOpen((all) => new Set([...all].filter((one) => one !== project.id)));
+    });
   const sendOthers = () =>
     act(async () => {
       const [device, name] = [id(), props.device.name];
@@ -112,14 +119,38 @@ export function SendFiles(props: { device: Device; projects: Project[]; state: D
             <Show
               when={files().length > 0}
               fallback={
-                <div class="send-row">
-                  <span class="send-name" data-truncate>
-                    {project.name}
-                  </span>
-                  <span class="send-about" data-truncate>
-                    {local() === undefined ? "Comparing…" : settledWords(local()!)}
-                  </span>
-                </div>
+                <>
+                  <div class="send-row">
+                    <span class="send-name" data-truncate>
+                      {project.name}
+                    </span>
+                    <span class="send-about" data-truncate>
+                      {local() === undefined ? "Comparing…" : settledWords(local()!, props.device.name)}
+                    </span>
+                    <Show when={local()?.missing_project}>
+                      <Button
+                        kind="ghost"
+                        size="sm"
+                        label={`Send ${project.name} there`}
+                        expanded={isOpen()}
+                        disabled={onTheWay(props.device.files)}
+                        onClick={() => setOpen((all) => flip(all, project.id))}
+                      >
+                        Send it there…
+                      </Button>
+                    </Show>
+                  </div>
+                  <Show when={isOpen() && local()?.missing_project}>
+                    {(missing) => (
+                      <MissingOffer
+                        name={project.name}
+                        missing={missing()}
+                        busy={onTheWay(props.device.files)}
+                        onSend={(folder) => sendWhole(project, folder)}
+                      />
+                    )}
+                  </Show>
+                </>
               }
             >
               <div class="send-row">
@@ -200,6 +231,40 @@ export function SendFiles(props: { device: Device; projects: Project[]; state: D
   );
 }
 
+/** What sending a project the device does not have would take; nothing goes before the owner agrees. */
+function MissingOffer(props: { name: string; missing: MissingProject; busy: boolean; onSend(folder: string): Promise<void> }) {
+  const folderId = createUniqueId();
+  const [typed, setTyped] = createSignal<string>();
+  const [asking, setAsking] = createSignal(false);
+  const folder = () => (typed() ?? props.missing.folder).trim();
+  const off = () => props.busy || asking() || folder() === "";
+  async function send() {
+    if (off()) return;
+    setAsking(true);
+    await props.onSend(folder()).finally(() => setAsking(false));
+  }
+  return (
+    <div class="send-offer">
+      <label for={folderId}>{`${megabytes(Math.max(1, props.missing.bytes))} MB would go to`}</label>
+      <div class="send-offer-line">
+        <input
+          id={folderId}
+          class="dialog-input"
+          value={typed() ?? props.missing.folder}
+          disabled={asking()}
+          spellcheck={false}
+          onInput={(event) => setTyped(event.currentTarget.value)}
+          onKeyDown={(event) => event.key === "Enter" && void send()}
+        />
+        <Button kind="primary" label={`Send ${props.name}`} disabled={off()} onClick={() => void send()}>
+          Send project
+        </Button>
+      </div>
+      <p>All its commits go along. Changes that are not committed stay here.</p>
+    </div>
+  );
+}
+
 /** How the files on their way to a device go, or how the last ones went. */
 export function FilesLine(props: { files: FilesSent; name: string; onStop(): Promise<void> }) {
   const now = useNow();
@@ -231,7 +296,7 @@ export function FilesLine(props: { files: FilesSent; name: string; onStop(): Pro
         <span role="status" aria-live={state().type === "sending" ? "off" : "polite"}>
           {filesWords(props.files, props.name, now())}
         </span>
-        <Show when={state().type === "sending" || state().type === "waiting"}>
+        <Show when={canCancel(props.files)}>
           <button type="button" onClick={() => void stop()}>
             Cancel
           </button>

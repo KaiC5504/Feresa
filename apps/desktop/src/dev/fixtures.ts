@@ -291,7 +291,12 @@ export const startPicks = {
       folders: ["node_modules", "target"],
       left_out: ["AuthKey.p8 (a key or certificate)"],
     },
-    lockbox: { files: [], folders: [], left_out: [], problem: "Laptop does not have this project." },
+    lockbox: {
+      files: [{ path: ".env", bytes: 310, state: "new" as const }],
+      folders: [],
+      left_out: [],
+      missing_project: { bytes: 120_000_000, folder: "C:\\Work\\Lockbox" },
+    },
   },
   commands: {
     feresa: [

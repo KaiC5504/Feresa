@@ -60,10 +60,18 @@ const paired: Devices = {
 
 async function startPage(seed: Partial<Seed> = {}, laptop: FakeAfar = createFakeAfar(), project = "Feresa") {
   const opened = await open({ devices: paired, ...seed }, "toast", undefined, undefined, () => laptop);
-  await vi.waitFor(() => screen.getByRole("listbox", { name: /^Trip notes/ }));
-  fireEvent.click(screen.getByRole("button", { name: `New session in ${project}` }));
+  await vi.waitFor(() => screen.getByRole("listbox", { name: /^Laptop/ }));
+  const here = screen.queryByRole("button", { name: `New session in ${project}` });
+  if (here !== null) fireEvent.click(here);
+  else await pickThere(project);
   await vi.waitFor(() => screen.getByRole("region", { name: "New session" }));
   return { ...opened, laptop };
+}
+
+/** Starts a session in one of the laptop's projects, from its part of the sidebar. */
+async function pickThere(project: string) {
+  fireEvent.click(screen.getByRole("button", { name: "New session on Laptop" }));
+  fireEvent.click(await vi.waitFor(() => screen.getByRole("menuitem", { name: `New session in ${project}` })));
 }
 
 const chip = (name: string) => screen.queryByRole("button", { name: new RegExp(`^${name}: `) });
@@ -230,6 +238,30 @@ describe("a new session", () => {
     expect(screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Message" }).value).toBe("Take mine");
     expect(document.body.textContent).toContain("Laptop has too little room.");
     expect(called(conn, "session.delete")).toHaveLength(1);
+  });
+
+  it("starts on the laptop from its part of the sidebar, also in a project both have", async () => {
+    await startPage();
+    expect(chip("Device")?.textContent).toContain("This PC");
+    await pickThere("Feresa");
+    await vi.waitFor(() => expect(chip("Device")?.textContent).toContain("Laptop"));
+    await pick("Device", "This PC");
+    await vi.waitFor(() => expect(chip("Device")?.textContent).toContain("This PC"));
+    await pickThere("Feresa");
+    await vi.waitFor(() => expect(chip("Device")?.textContent).toContain("Laptop"));
+  });
+
+  it.each(["Feresa", "Trip notes"])("shows in the laptop's part while it is made there, in %s", async (project) => {
+    const { laptop } = await startPage();
+    await pickThere(project);
+    await vi.waitFor(() => expect(chip("Device")?.textContent).toContain("Laptop"));
+    const request = laptop.request.bind(laptop);
+    laptop.request = (method, params) => (method === "session.create" ? new Promise(() => {}) : request(method, params));
+    await vi.waitFor(() => {
+      send("Add socks");
+      const part = screen.getByRole("listbox", { name: /^Laptop/ });
+      expect(part.textContent).toContain("Add socks");
+    });
   });
 
   it("starts where the project is, when that is only the laptop", async () => {

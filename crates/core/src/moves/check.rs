@@ -336,7 +336,7 @@ async fn roots(repo: &Path) -> anyhow::Result<Vec<String>> {
 }
 
 /// What the project's commits take on the disk.
-async fn history_bytes(repo: &Path) -> anyhow::Result<u64> {
+pub(crate) async fn history_bytes(repo: &Path) -> anyhow::Result<u64> {
     let said = git::run(repo, &["count-objects", "-v"]).await?;
     let kilobytes: u64 = String::from_utf8_lossy(&said)
         .lines()
@@ -610,11 +610,21 @@ pub(crate) async fn project_like(
     you: &str,
     marks: &ProjectMarks,
 ) -> Result<Project, String> {
+    let found = find_project(core, you, marks).await?;
+    found.ok_or_else(|| format!("{you} does not have this project."))
+}
+
+/// `project_like`, with `None` when there is no such project here.
+pub(crate) async fn find_project(
+    core: &Core,
+    you: &str,
+    marks: &ProjectMarks,
+) -> Result<Option<Project>, String> {
     let all = core.store.call(|db| projects::list(db)).await;
     let all = all.map_err(|err| in_words(you, NotReady::Broke(err)))?;
     match alike(&all, marks, None).await {
-        Alike::One(project) => Ok(project.clone()),
-        Alike::None => Err(format!("{you} does not have this project.")),
+        Alike::One(project) => Ok(Some(project.clone())),
+        Alike::None => Ok(None),
         Alike::More(folders) => Err(format!(
             "{you} has this project in more than one folder: {folders}."
         )),
@@ -637,6 +647,27 @@ async fn is_same(project: &Project, marks: &ProjectMarks) -> bool {
             }
         },
     }
+}
+
+/// Where a project of another device that is not here would go.
+pub(crate) async fn suggested_folder(marks: &ProjectMarks) -> anyhow::Result<PathBuf> {
+    let (path, name) = (marks.path.clone(), marks.name.clone());
+    let looking = move || suggested(Path::new(&path), &name);
+    Ok(tokio::task::spawn_blocking(looking).await?)
+}
+
+/// The folder a new project is to go into. The error is a sentence for the owner of the device it
+/// comes from.
+pub(crate) async fn usable_new_folder(
+    core: &Core,
+    you: &str,
+    folder: &str,
+) -> Result<PathBuf, String> {
+    let (folder, data_dir) = (PathBuf::from(folder), core.config.data_dir.clone());
+    let called = you.to_owned();
+    let looking = move || usable_folder(&called, &folder, &data_dir);
+    let looked = tokio::task::spawn_blocking(looking).await;
+    looked.unwrap_or_else(|err| Err(in_words(you, err.into())))
 }
 
 fn has_drive(folder: &Path) -> bool {

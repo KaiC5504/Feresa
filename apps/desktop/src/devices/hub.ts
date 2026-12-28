@@ -50,6 +50,11 @@ export type Hub = {
   projectOn(deviceId: string, projectId: string): string | undefined;
   /** The device a project is only on; undefined for one that is here. */
   onlyOn(projectId: string): Afar | undefined;
+  /** The paired device a session belongs to, also while only what is left of it here can be shown. */
+  partOf(session: Session): string | undefined;
+  /** Whether the owner has folded that device's sessions away. */
+  isFolded(deviceId: string): boolean;
+  fold(deviceId: string, folded: boolean): void;
   /** Sessions whose chats have to be read again: they came from another device, or theirs is back. */
   onReread(handler: (sessionIds: string[]) => void): () => void;
 };
@@ -247,7 +252,8 @@ function createFar(
     });
     const away = createMemo(() => {
       const { name, online } = device();
-      if (!online) return `${name} is off`;
+      // It can be on a moment before it is dialed, and until then nothing can be asked of it.
+      if (!online || dialed() === undefined) return `${name} is off`;
       if (dialed()?.refused()) return `Update Feresa on ${name}`;
       return silent() ? `${name} does not answer` : undefined;
     });
@@ -400,14 +406,6 @@ function same<T extends object>(a: T, b: T): boolean {
   return [...keys].every((key) => a[key] === b[key]);
 }
 
-/** Each device counts places on its own, so among the sessions here another one goes by its age. */
-function positionAmong(here: Session[], session: Session): number {
-  if (here.length === 0) return session.position;
-  const older = here.find((s) => s.created_ms <= session.created_ms);
-  const before = 0.3 + session.created_ms / 1e13;
-  return (older === undefined ? here.at(-1)!.position + 1 : older.position) - before;
-}
-
 /** Without `dial` the window knows only its own core. Call inside a reactive root. */
 export function createHub(local: Connection, dial?: Dial): Hub {
   if (dial === undefined)
@@ -419,6 +417,9 @@ export function createHub(local: Connection, dial?: Dial): Hub {
       connectionTo: () => undefined,
       projectOn: () => undefined,
       onlyOn: () => undefined,
+      partOf: () => undefined,
+      isFolded: () => false,
+      fold: () => {},
       onReread: () => () => {},
     };
 
@@ -427,7 +428,7 @@ export function createHub(local: Connection, dial?: Dial): Hub {
   const [view, setView] = createSignal(emptyView());
   const speaker = createSpeaker();
   const rereads = new Set<(sessionIds: string[]) => void>();
-  let folded = new Set(read<string[]>(FOLDED_KEY));
+  const [folded, setFolded] = createSignal<ReadonlySet<string>>(new Set(read<string[]>(FOLDED_KEY)));
   let ready = false;
 
   function look(): View {
@@ -442,7 +443,7 @@ export function createHub(local: Connection, dial?: Dial): Hub {
         const known = sameProject(shown, project);
         ids.set(project.id, known?.id ?? project.id);
         if (known !== undefined) continue;
-        const added = { ...project, position: ++last, collapsed: folded.has(project.id) };
+        const added = { ...project, position: ++last };
         const was = before.projects.get(project.id);
         shown.push(was !== undefined && same(was, added) ? was : added);
         next.only.set(project.id, far.id);
@@ -450,11 +451,7 @@ export function createHub(local: Connection, dial?: Dial): Hub {
     }
     for (const project of shown) next.projects.set(project.id, project);
 
-    const inProject = new Map<string, Session[]>();
-    for (const session of [...own.lists.sessions].sort(byPosition)) {
-      next.sessions.set(session.id, { session, from: undefined, source: session });
-      inProject.set(session.project_id, [...(inProject.get(session.project_id) ?? []), session]);
-    }
+    for (const session of own.lists.sessions) next.sessions.set(session.id, { session, from: undefined, source: session });
     for (const far of fars().values()) {
       for (const source of far.lists.sessions) {
         if (source.place?.type === "moved" || source.place?.type === "arriving") continue;
@@ -464,8 +461,7 @@ export function createHub(local: Connection, dial?: Dial): Hub {
           continue;
         if (other?.from !== undefined && fars().get(other.from)?.away() === undefined) continue;
         const project_id = next.ids.get(far.id)?.get(source.project_id) ?? source.project_id;
-        const position = positionAmong(inProject.get(project_id) ?? [], source);
-        const session = { ...source, project_id, position };
+        const session = { ...source, project_id };
         const was = before.sessions.get(source.id);
         const kept = was?.from === far.id && was.source === source && same(was.session, session);
         next.sessions.set(source.id, kept ? was : { session, from: far.id, source });
@@ -605,13 +601,12 @@ export function createHub(local: Connection, dial?: Dial): Hub {
     return typeof project_id === "string" ? fars().get(only.get(project_id) ?? "") : undefined;
   }
 
-  /** Folding is this window's own business: the other device's window folds as its owner left it. */
-  function fold(projectId: string, collapsed: boolean): Project {
-    folded = new Set([...folded].filter((id) => id !== projectId));
-    if (collapsed) folded.add(projectId);
-    write(FOLDED_KEY, [...folded]);
-    recompute();
-    return view().projects.get(projectId)!;
+  function fold(deviceId: string, away: boolean) {
+    const next = new Set(folded());
+    if (away) next.add(deviceId);
+    else next.delete(deviceId);
+    write(FOLDED_KEY, [...next]);
+    setFolded(next);
   }
 
   /** The moves of this device, and those that take a session from another one. */
@@ -682,8 +677,6 @@ export function createHub(local: Connection, dial?: Dial): Hub {
       }
       const far = farFor(asked);
       if (far === undefined) return local.request(method, params);
-      if (method === "project.update" && typeof asked.collapsed === "boolean")
-        return fold(asked.project_id as string, asked.collapsed) as never;
       return askFar(far, method, params);
     },
   };
@@ -701,6 +694,13 @@ export function createHub(local: Connection, dial?: Dial): Hub {
     connectionTo: (deviceId) => fars().get(deviceId)?.conn,
     projectOn,
     onlyOn: (projectId) => afar(view().only.get(projectId)),
+    partOf({ id, place }) {
+      const from = view().sessions.get(id)?.from;
+      if (from !== undefined || place?.type !== "moved") return from;
+      return fars().has(place.device_id) ? place.device_id : undefined;
+    },
+    isFolded: (deviceId) => folded().has(deviceId),
+    fold,
     onReread(handler) {
       rereads.add(handler);
       return () => rereads.delete(handler);

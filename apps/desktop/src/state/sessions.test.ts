@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Project } from "../protocol/Project";
 import type { Session } from "../protocol/Session";
-import { groupSessions } from "./sessions";
+import { firstSession, groupSessions } from "./sessions";
 
 const project: Project = {
   id: "p1",
@@ -88,6 +88,29 @@ describe("grouping the sidebar", () => {
       ],
     );
     expect(groups.pinned.map((s) => s.id)).toEqual(["idle", "running"]);
+  });
+
+  it("puts another device's after the projects here, and leaves out a project only it has", () => {
+    const only = { ...project, id: "only-there" };
+    const there = new Set(["laptop-idle", "laptop-running", "laptop-other"]);
+    const groups = groupSessions(
+      [project, only],
+      [
+        session("here", { position: 9 }),
+        session("laptop-idle", { position: 1 }),
+        session("laptop-running", { position: 2, status: "running" }),
+        session("laptop-other", { position: 0, project_id: only.id }),
+      ],
+      undefined,
+      {
+        partOf: ({ id }) => (there.has(id) ? "laptop" : undefined),
+        onlyOn: (id) => (id === only.id ? { id: "laptop" } : undefined),
+      },
+    );
+    expect(groups.projects.map((g) => [g.project.id, g.sessions.map((s) => s.id)])).toEqual([[project.id, ["here"]]]);
+    expect(groups.devices).toHaveLength(1);
+    expect(groups.devices[0]!.sessions.map((s) => s.id)).toEqual(["laptop-running", "laptop-other", "laptop-idle"]);
+    expect(firstSession(groups, project.id)?.id).toBe("here");
   });
 
   it("goes by what the sidebar shows as unread", () => {

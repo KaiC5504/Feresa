@@ -331,6 +331,24 @@
   padding-left: 22px;
 }
 
+/* Another device's part, set off from this one's folders. */
+.sidebar-device {
+  padding-top: 19px;
+}
+
+.sidebar-device .sidebar-section-title {
+  color: var(--text-3);
+  font-size: 11.5px;
+  font-weight: 650;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.sidebar-device .sidebar-folder-toggle {
+  letter-spacing: inherit;
+  text-transform: inherit;
+}
+
 .sidebar-section-actions {
   display: flex;
   gap: 2px;
@@ -469,6 +487,18 @@
 }
 
 .sidebar-row-moved .sidebar-row-device {
+  color: var(--text-3);
+}
+
+.sidebar-row-project {
+  flex: 0 1 auto;
+  max-width: 55%;
+  overflow: hidden;
+  color: var(--text-2);
+  text-overflow: ellipsis;
+}
+
+.sidebar-row-moved .sidebar-row-project {
   color: var(--text-3);
 }
 

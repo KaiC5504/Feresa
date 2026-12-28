@@ -101,6 +101,10 @@ pub enum Answer {
     },
     /// Of the files asked about, those that are there.
     Compared(Hashes),
+    /// The project is not there, and would go into this folder.
+    NotThere {
+        folder: String,
+    },
     Folders(DeviceFolders),
     Phones(Box<Told>),
     /// The bytes of the announced files may follow.
@@ -404,6 +408,10 @@ pub(crate) async fn read_reply(stream: &mut Stream, device: &str) -> io::Result<
         Reply::Answer(Answer::Checked(Found::Missing { folder })) => {
             let folder = one_line(&folder);
             Reply::Answer(Answer::Checked(Found::Missing { folder }))
+        }
+        Reply::Answer(Answer::NotThere { folder }) => {
+            let folder = one_line(&folder);
+            Reply::Answer(Answer::NotThere { folder })
         }
         reply => reply,
     })

@@ -29,19 +29,19 @@ use feresa_protocol::{
     BrowserSuggest, BrowserUse, BrowserVisit, ChangesDiff, ChangesDiscard, ChangesList, CoreAtWork,
     CoreHandover, CoreShutdown, CoreTakenBack, DeviceCheckProject, DeviceFoldersGet, DeviceList,
     DeviceLocalFiles, DevicePairAddress, DevicePairConfirm, DevicePairPick, DevicePairStart,
-    DevicePairStop, DeviceRename, DeviceRun, DeviceSendFiles, DeviceSetRunsFolder, DeviceStopFiles,
-    DeviceTaskStop, DeviceTasksWatch, DeviceUnpair, DraftCreate, DraftDiscard, DraftGet, DraftList,
-    DraftPost, DraftUpdate, FileAsk, FileReadGet, FileSearch, FileWrite, FilesExist, FilesFolder,
-    FilesNamed, FolderAsk, FolderChecksGet, FolderDelete, FolderSizes, ForkCheckGet,
-    GithubCommentAdd, GithubCountsGet, GithubCreateIssue, GithubCreatePr, GithubImage,
-    GithubIssueGet, GithubList, GithubMetaGet, GithubPrPreview, GithubPullChecksGet,
-    GithubPullFiles, GithubPullGet, GithubSetState, GithubStatusGet, GithubSummaryGet,
-    GithubWriteIssue, GithubWriteIssueStop, Hello, ImageGet, LoadWatch, LocalIssueComment,
-    LocalIssueFollow, LocalIssueGet, LocalIssuePost, LocalIssueSetState, LocalIssueSummary,
-    LocalIssueUpdate, LocalIssuesCounts, LocalIssuesList, LocalIssuesMeta, LocalIssuesRead,
-    MacClosedTell, MoveList, PhoneLogRead, PhonePairStart, PhonePairStop, PhoneRemove,
-    PhoneSendFiles, PhoneSetPushKey, PhoneStatusGet, PhoneStopFiles, PhoneTestPush, PlanAnswer,
-    ProgramStop, ProgramsList, ProgramsWatch, ProjectAdd, ProjectCommands, ProjectList,
+    DevicePairStop, DeviceRename, DeviceRun, DeviceSendFiles, DeviceSendProject,
+    DeviceSetRunsFolder, DeviceStopFiles, DeviceTaskStop, DeviceTasksWatch, DeviceUnpair,
+    DraftCreate, DraftDiscard, DraftGet, DraftList, DraftPost, DraftUpdate, FileAsk, FileReadGet,
+    FileSearch, FileWrite, FilesExist, FilesFolder, FilesNamed, FolderAsk, FolderChecksGet,
+    FolderDelete, FolderSizes, ForkCheckGet, GithubCommentAdd, GithubCountsGet, GithubCreateIssue,
+    GithubCreatePr, GithubImage, GithubIssueGet, GithubList, GithubMetaGet, GithubPrPreview,
+    GithubPullChecksGet, GithubPullFiles, GithubPullGet, GithubSetState, GithubStatusGet,
+    GithubSummaryGet, GithubWriteIssue, GithubWriteIssueStop, Hello, ImageGet, LoadWatch,
+    LocalIssueComment, LocalIssueFollow, LocalIssueGet, LocalIssuePost, LocalIssueSetState,
+    LocalIssueSummary, LocalIssueUpdate, LocalIssuesCounts, LocalIssuesList, LocalIssuesMeta,
+    LocalIssuesRead, MacClosedTell, MoveList, PhoneLogRead, PhonePairStart, PhonePairStop,
+    PhoneRemove, PhoneSendFiles, PhoneSetPushKey, PhoneStatusGet, PhoneStopFiles, PhoneTestPush,
+    PlanAnswer, ProgramStop, ProgramsList, ProgramsWatch, ProjectAdd, ProjectCommands, ProjectList,
     ProjectOwnWork, ProjectRemove, ProjectRemoveCheck, ProjectReorder, ProjectSetStartSettings,
     ProjectStartSettings, ProjectUntracked, ProjectUpdate, QuestionAnswer, QueueEdit, QueueHold,
     QueueMove, QueueRemove, RewindCheckGet, RpcError, ScreenUse, SessionCreate, SessionDelete,
@@ -207,6 +207,7 @@ pub(crate) fn register(router: &mut Router) {
     router.on::<DeviceUnpair, _, _>(devices::unpair);
     router.on::<DeviceLocalFiles, _, _>(devices::local_files);
     router.on::<DeviceSendFiles, _, _>(devices::send_files);
+    router.on::<DeviceSendProject, _, _>(devices::send_project);
     router.on::<DeviceStopFiles, _, _>(devices::stop_files);
     router.on::<DeviceFoldersGet, _, _>(devices::folders);
     router.on::<DeviceCheckProject, _, _>(devices::check_project);
