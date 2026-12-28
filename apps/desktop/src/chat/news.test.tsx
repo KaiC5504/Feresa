@@ -1,16 +1,32 @@
 import { cleanup, fireEvent } from "@solidjs/testing-library";
 import { createRoot, createSignal } from "solid-js";
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Item } from "../protocol/Item";
 import type { ReadMark } from "../protocol/ReadMark";
 import type { Worked } from "../protocol/Worked";
 import { addRead, createNews } from "./news";
-import { makeItem, renderChat, settle, stubLayout, VIEWPORT_H } from "./testing";
+import { makeItem, nextFrame, renderChat, settle, stubLayout, VIEWPORT_H } from "./testing";
 
 /** What every row measures: two and a bit fit the viewport. */
 const ROW_H = 300;
 
-beforeAll(stubLayout);
+/** Reports every row's height once it is watched, as the browser does before it paints. */
+class RowObserver {
+  constructor(private report: ResizeObserverCallback) {}
+  observe(el: Element) {
+    if (!el.classList.contains("chat-row")) return;
+    const entry = { target: el, borderBoxSize: [{ blockSize: ROW_H, inlineSize: 0 }] } as unknown as ResizeObserverEntry;
+    queueMicrotask(() => el.isConnected && this.report([entry], this));
+  }
+  unobserve() {}
+  disconnect() {}
+}
+
+beforeAll(() => {
+  vi.stubGlobal("ResizeObserver", RowObserver);
+  stubLayout();
+});
+afterAll(() => vi.unstubAllGlobals());
 beforeEach(() => {
   vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
     return { height: this.classList.contains("chat-row") ? ROW_H : 0 } as DOMRect;
@@ -67,6 +83,28 @@ describe("what is new", () => {
     expect(view.rows()).toEqual(["u", "turn:u", "a", "d"]);
     expect(view.scroller.scrollTop).toBe(4 * ROW_H - VIEWPORT_H);
     expect(view.reads()).toEqual([]);
+  });
+
+  it("only_the_rows_in_sight_are_drawn_for_the_first_frame_and_those_around_them_after_it", async () => {
+    const many = [sent("u", 1), ...Array.from({ length: 30 }, (_, i) => say(`s${i}`, 10 * (i + 1)))];
+    const view = renderChat({ items: many, read: { to_ms: 0 }, status: "idle", present: () => false });
+    const rows = () => [...view.container.querySelectorAll<HTMLElement>("[data-row-id]")].map((row) => row.dataset.rowId);
+    // The frame's callbacks run right before it is painted.
+    await nextFrame();
+    const inSight = Math.ceil(VIEWPORT_H / ROW_H) + 1;
+    const first = rows();
+    expect(first.length).toBeGreaterThan(0);
+    expect(first.length).toBeLessThanOrEqual(inSight);
+    const scroller = view.container.querySelector<HTMLElement>(".chat-scroll")!;
+    /** How far below the top of the view the row `id` is. */
+    const placeOf = (id: string) => {
+      const above = /translateY\(([\d.]+)px\)/.exec(view.container.querySelector<HTMLElement>(".chat-window")!.style.transform)![1];
+      return Number(above) + rows().indexOf(id) * ROW_H - scroller.scrollTop;
+    };
+    const place = placeOf("s0");
+    await vi.waitFor(() => expect(rows().length).toBeGreaterThan(inSight));
+    expect(rows()).toEqual(expect.arrayContaining(first));
+    expect(placeOf("s0")).toBe(place);
   });
 
   it("a_core_that_keeps_no_mark_shows_nothing_as_new", async () => {

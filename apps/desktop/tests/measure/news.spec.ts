@@ -88,6 +88,45 @@ describe.each(SCALES)("new answers at display scale %s", (scale) => {
     expect((await pills(page))[0]!.ink, "the dust drifts on").not.toBe(late[0]!.ink);
   });
 
+  it("has the first new answer in its place on every frame, whatever comes in above it", async () => {
+    const context = await browser.newContext({ viewport: { width: WIDTH, height: HEIGHT }, deviceScaleFactor: scale });
+    try {
+      const other = await context.newPage();
+      // Rows shorter than a row not yet measured is taken for: several rounds of them fill the screen above.
+      await other.goto(`${url}&before=40&mount=manual`);
+      await other.evaluate(() => window.chat.fontsLoaded.then(() => undefined));
+      const seen = await other.evaluate(
+        () =>
+          new Promise<{ under: number; rows: number }[]>((resolve) => {
+            const frames: { under: number; rows: number }[] = [];
+            const tick = () => {
+              const channel = new MessageChannel();
+              channel.port1.onmessage = () => {
+                const row = document.querySelector('[data-item-id="answer-2"]');
+                if (row !== null)
+                  frames.push({
+                    under: row.getBoundingClientRect().top - document.querySelector(".chat-scroll")!.getBoundingClientRect().top,
+                    rows: document.querySelectorAll(".chat-row").length,
+                  });
+                if (frames.length < 30) requestAnimationFrame(tick);
+                else resolve(frames);
+              };
+              channel.port2.postMessage(0);
+            };
+            requestAnimationFrame(tick);
+            void window.chat.mount();
+          }),
+      );
+      expect(seen.at(-1)!.rows, "the rows above came in").toBeGreaterThan(seen[0]!.rows + 5);
+      expect(seen[0]!.under).toBeGreaterThan(0);
+      expect(seen[0]!.under).toBeLessThan(120);
+      const moved = seen.map((frame) => frame.under - seen[0]!.under).filter((by) => Math.abs(by) >= 0.5);
+      expect(moved, "how far it was off its place, frame by frame").toEqual([]);
+    } finally {
+      await context.close();
+    }
+  });
+
   it("blows the pills away as the owner writes back, with every answer where it was", async () => {
     const answers = () =>
       page.evaluate(() => [...document.querySelectorAll('.chat-row[data-item-id^="answer"]')].map((row) => row.getBoundingClientRect().top));

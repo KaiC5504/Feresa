@@ -1,7 +1,7 @@
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type Browser, chromium, type Page } from "playwright-core";
+import { type Browser, chromium } from "playwright-core";
 import { build, type PreviewServer, preview } from "vite";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { expectWithin, median, references } from "./quiet";
@@ -14,6 +14,10 @@ const PIECE_BYTES = 64 * 1024;
 const TOTAL_BYTES = 2 * 1024 * 1024;
 const EVERY_MS = 16;
 const TYPED = "Keep the chosen labels per project and show a count.";
+// The first run in a browser is not judged: Chromium compiles the graphics program of each new kind of
+// drawing as it first meets it, which holds up a frame for 50 to 110 ms. It keeps them in its profile,
+// which is empty here at every start; the window's own is not.
+//
 // The flood runs this long before the keys are measured. The terminal's first output costs one long
 // task while it builds its glyphs and warms up its parser: keys typed in that first 100 ms took up to
 // 160 ms, every key after it under 16 ms.
@@ -21,7 +25,7 @@ const WARM_MS = 500;
 
 let server: PreviewServer;
 let browser: Browser;
-let page: Page;
+let url: string;
 
 beforeAll(async () => {
   await build({
@@ -30,14 +34,9 @@ beforeAll(async () => {
     build: { outDir, emptyOutDir: true, rolldownOptions: { input: join(root, "src/terminal/measure/index.html") } },
   });
   server = await preview({ root, logLevel: "silent", build: { outDir }, preview: { host: "127.0.0.1", port: 0 } });
-  const url = new URL("src/terminal/measure/index.html", server.resolvedUrls?.local[0]).href;
+  url = new URL("src/terminal/measure/index.html", server.resolvedUrls?.local[0]).href;
   // Headless, so no window is ever shown or brought to the front.
   browser = await chromium.launch({ channel: "chrome", headless: true });
-  page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
-  await page.goto(url);
-  await page.locator(".composer-input").waitFor();
-  await page.locator(".terminal-screen .xterm").waitFor();
-  await page.evaluate(() => document.fonts.ready.then(() => undefined));
   mkdirSync(shots, { recursive: true });
 }, 120_000);
 
@@ -47,10 +46,14 @@ afterAll(async () => {
   rmSync(outDir, { recursive: true, force: true });
 });
 
-describe("a terminal flooding beside the chat", () => {
-  // The terminal takes 2 MB in 64 KB pieces every 16 ms, repeated for as long as the typing lasts.
-  it("still shows keys typed in the composer within 16 ms at the median and 50 ms at worst", async (context) => {
-    const before = await references(browser);
+/** Types on a fresh page while its terminal takes the flood, and says how long each key took to show. */
+async function typeBesideFlood(): Promise<{ lags: number[]; sent: number }> {
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  try {
+    await page.goto(url);
+    await page.locator(".composer-input").waitFor();
+    await page.locator(".terminal-screen .xterm").waitFor();
+    await page.evaluate(() => document.fonts.ready.then(() => undefined));
     await page.focus(".composer-input");
     await page.evaluate(
       ({ pieceBytes, totalBytes, everyMs }) => {
@@ -92,7 +95,7 @@ describe("a terminal flooding beside the chat", () => {
       const flood = (window as unknown as { flood: { sent(): number; total: number } }).flood;
       return flood.sent() >= flood.total;
     });
-    const result = await page.evaluate(
+    return await page.evaluate(
       () =>
         new Promise<{ lags: number[]; sent: number }>((resolve) => {
           const flood = (
@@ -111,6 +114,17 @@ describe("a terminal flooding beside the chat", () => {
           );
         }),
     );
+  } finally {
+    await page.close();
+  }
+}
+
+describe("a terminal flooding beside the chat", () => {
+  // The terminal takes 2 MB in 64 KB pieces every 16 ms, repeated for as long as the typing lasts.
+  it("still shows keys typed in the composer within 16 ms at the median and 50 ms at worst", async (context) => {
+    await typeBesideFlood();
+    const before = await references(browser);
+    const result = await typeBesideFlood();
     const fixedWork = [...before, ...(await references(browser))];
     const round = (ms: number) => Math.round(ms * 10) / 10;
     const numbers = {

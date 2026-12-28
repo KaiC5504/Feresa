@@ -62,7 +62,8 @@ function sameIds(a: string[], b: string[]) {
 export type GoTo = { itemId: string };
 
 /**
- * The thread's rows, windowed: only those within about one screen of the viewport are in the document.
+ * The thread's rows, windowed: only those within about one screen of the viewport are in the document,
+ * and in the first frame only those in sight.
  * A row is one item, a run of steps drawn as one line, or the line a finished turn is folded behind.
  * Heights are measured as items render and estimated until then; a change above the viewport is
  * offset in the scroll position so nothing on screen moves.
@@ -96,6 +97,11 @@ export function MessageList(props: {
   const [scrollTop, setScrollTop] = createSignal(AT_END);
   const [viewport, setViewport] = createSignal(0);
   const [pinned, setPinned] = createSignal(true);
+  /**
+   * Whether the rows a screen above and below are drawn too. An opened chat first paints the rows in
+   * sight alone: those around them are over half of the work, and nobody sees them yet.
+   */
+  const [around, setAround] = createSignal(false);
   const [loadingOlder, setLoadingOlder] = createSignal(false);
 
   const isPresent = useContext(PresenceContext);
@@ -196,8 +202,9 @@ export function MessageList(props: {
       const count = off.length - 1;
       const view = viewport();
       const top = scrollTop() === AT_END ? off[count]! - view : scrollTop() - spaceTop;
-      const from = top - view;
-      const to = top + 2 * view;
+      const margin = around() ? view : 0;
+      const from = top - margin;
+      const to = top + view + margin;
       let low = 0;
       let high = count;
       while (low < high) {
@@ -239,6 +246,18 @@ export function MessageList(props: {
     });
   }
 
+  /** Places the list by its new heights, `shift` of which came in above what is read. */
+  function place(shift: number) {
+    // Read first: a list that got shorter has the browser cap the scroll position at its new end.
+    const at = scroller.scrollTop;
+    setMeasured((n) => n + 1);
+    if (follows()) stick();
+    else if (shift !== 0) {
+      scroller.scrollTop = at + shift;
+      setScrollTop(scroller.scrollTop);
+    }
+  }
+
   const observer = new ResizeObserver((entries) => {
     const off = offsets();
     const index = positions();
@@ -273,13 +292,7 @@ export function MessageList(props: {
       const i = index.get(id);
       if (i !== undefined && spaceTop + off[i]! + old <= scroller.scrollTop) shift += height - old;
     }
-    if (!changed) return;
-    setMeasured((n) => n + 1);
-    if (follows()) stick();
-    else if (shift !== 0) {
-      scroller.scrollTop += shift;
-      setScrollTop(scroller.scrollTop);
-    }
+    if (changed) place(shift);
   });
   onCleanup(() => observer.disconnect());
 
@@ -293,22 +306,28 @@ export function MessageList(props: {
   /**
    * Measures the shown rows and places the list until nothing changes, all before the browser paints.
    * The observer alone leaves rows brought in by its own scroll unmeasured until the next frame, so an
-   * opened chat showed a frame short of its end, then jumped.
+   * opened chat showed a frame short of its end, then jumped. A reader who does not follow the end keeps
+   * what they read in place.
    */
   function settle() {
     for (let pass = 0; pass < 8; pass++) {
+      const off = offsets();
+      const index = positions();
       let changed = false;
+      let shift = 0;
       for (const el of rowsEl.children as HTMLCollectionOf<HTMLElement>) {
         const id = el.dataset.rowId;
         const height = el.getBoundingClientRect().height;
         if (id === undefined || height === 0) continue;
-        if (Math.abs(height - (heights.get(id) ?? ESTIMATE)) < 0.5) continue;
+        const old = heights.get(id) ?? ESTIMATE;
+        if (Math.abs(height - old) < 0.5) continue;
         heights.set(id, height);
         changed = true;
+        const i = index.get(id);
+        if (i !== undefined && spaceTop + off[i]! + old <= scroller.scrollTop) shift += height - old;
       }
       if (!changed) return;
-      setMeasured((n) => n + 1);
-      if (follows()) stick();
+      place(shift);
     }
   }
 
@@ -354,6 +373,20 @@ export function MessageList(props: {
   });
   createEffect(() => {
     if (store.phase() === "ready") queueMicrotask(() => setPlacedOnce(true));
+  });
+  createEffect(() => {
+    if (!placedOnce() || viewport() === 0 || around()) return;
+    let painted: ReturnType<typeof setTimeout> | undefined;
+    const frame = requestAnimationFrame(() => {
+      painted = setTimeout(() => {
+        setAround(true);
+        settle();
+      });
+    });
+    onCleanup(() => {
+      cancelAnimationFrame(frame);
+      clearTimeout(painted);
+    });
   });
 
   // What the owner reads: an answer whose end is on screen while they are there.
