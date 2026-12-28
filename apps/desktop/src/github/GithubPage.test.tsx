@@ -39,6 +39,23 @@ describe("GitHub page", () => {
     await again.findByRole("button", { name: "Kazumi" });
   });
 
+  it("project_menu_follows_the_sidebars_order_at_once", async () => {
+    const seed = structuredClone(githubFixtures);
+    seed.projects = seed.projects!.map((p, index, all) => ({ ...p, position: all.length - index }));
+    const page = renderPage({ seed });
+    fireEvent.click(await page.findByRole("button", { name: "Feresa" }));
+    const names = () =>
+      within(page.getByRole("menu", { name: "Projects" }))
+        .getAllByRole("menuitemradio")
+        .map((i) => /^(Feresa|Kazumi|Notes)/.exec(i.textContent!)![0]);
+    expect(names()).toEqual(["Notes", "Kazumi", "Feresa"]);
+
+    // Read before the core has answered: the menu must not wait for it, as the sidebar does not.
+    const moving = page.state().reorderProjects(["kazumi", "feresa", "notes"]);
+    expect(names()).toEqual(["Kazumi", "Feresa", "Notes"]);
+    await moving;
+  });
+
   it("counts_show_on_the_kind_pills", async () => {
     const page = renderPage();
     const issues = await page.findByRole("button", { name: "Issues 44" });

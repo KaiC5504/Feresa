@@ -7,6 +7,7 @@ import type { GithubLink } from "../protocol/GithubLink";
 import type { Project } from "../protocol/Project";
 import type { Session } from "../protocol/Session";
 import type { GithubView, StartFailure } from "../state/app";
+import { byPosition } from "../state/order";
 import { Icon } from "../ui/Icon";
 import { kindWords } from "./format";
 import { GithubList } from "./GithubList";
@@ -176,7 +177,7 @@ export function GithubPage(props: {
             <Menu
               at={at()}
               label="Projects"
-              entries={props.projects.map((p) => ({
+              entries={[...props.projects].sort(byPosition).map((p) => ({
                 label: p.name,
                 detail: p.github === undefined ? `Only on ${deviceOf(p.id)}` : `${p.github.owner}/${p.github.repo}`,
                 checked: p.id === props.view.projectId,
