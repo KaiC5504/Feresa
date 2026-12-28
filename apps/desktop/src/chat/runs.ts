@@ -1,5 +1,6 @@
 import type { Item } from "../protocol/Item";
 import type { ItemBody } from "../protocol/ItemBody";
+import type { ToolKind } from "../protocol/ToolKind";
 import type { ChatIconName } from "./icons";
 
 /**
@@ -23,14 +24,11 @@ export function rowsOf(ids: string[], kind: (id: string) => ItemBody["type"] | u
   const rowOf = new Map<string, string>();
   let run: string[] = [];
   const close = () => {
-    if (run.length === 1) {
-      keys.push(run[0]!);
-      rowOf.set(run[0]!, run[0]!);
-    } else if (run.length > 1) {
-      keys.push(run[0]!);
-      runs.set(run[0]!, run);
-      for (const id of run) rowOf.set(id, run[0]!);
-    }
+    const [key] = run;
+    if (key === undefined) return;
+    keys.push(key);
+    if (run.length > 1) runs.set(key, run);
+    for (const id of run) rowOf.set(id, key);
     run = [];
   };
   for (const id of ids) {
@@ -67,6 +65,19 @@ const TALLIES = {
 
 type TallyName = keyof typeof TALLIES;
 
+const TALLY_OF: Partial<Record<ToolKind, TallyName>> = {
+  command: "command",
+  read: "read",
+  edit: "edit",
+  write: "edit",
+  search: "search",
+  web_fetch: "web",
+  web_search: "web",
+  mcp: "mcp",
+};
+
+export const toolIcon = (kind: ToolKind): ChatIconName => TALLIES[TALLY_OF[kind] ?? "tool"].icon;
+
 // The titles the core gives Claude's calls to Feresa's own tools.
 const OWN_STEPS = new Map<string, { tally: TallyName; doing: string }>([
   ["Posted issue", { tally: "issue", doing: "posting an issue" }],
@@ -81,25 +92,7 @@ function tallyOf(body: ItemBody): TallyName | undefined {
     case "todo":
       return "plan";
     case "tool_step":
-      if (OWN_STEPS.has(body.title)) return OWN_STEPS.get(body.title)!.tally;
-      switch (body.kind) {
-        case "command":
-          return "command";
-        case "read":
-          return "read";
-        case "edit":
-        case "write":
-          return "edit";
-        case "search":
-          return "search";
-        case "web_fetch":
-        case "web_search":
-          return "web";
-        case "mcp":
-          return "mcp";
-        default:
-          return body.title === "SendMessage" ? "message" : "tool";
-      }
+      return OWN_STEPS.get(body.title)?.tally ?? TALLY_OF[body.kind] ?? (body.title === "SendMessage" ? "message" : "tool");
     default:
       return undefined;
   }
