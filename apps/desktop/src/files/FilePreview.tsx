@@ -16,6 +16,9 @@ const drawings = new WeakMap<OpenFile, Drawing>();
 /** Pictures from the web, asked for once while their file is open. */
 const fromWeb = new WeakMap<OpenFile, Map<string, Promise<string>>>();
 
+/** What each picture was last asked for with: an answer from before that is out of date. */
+const latest = new WeakMap<HTMLImageElement, Promise<string>>();
+
 /** The address a site's picture is asked for at: most sites that are written with `http:` have both. */
 function webAddress(src: string): string | undefined {
   const written = src.trim().replace(/^(http:)?\/\//i, "https://");
@@ -87,14 +90,17 @@ export function FilePreview(props: {
     const inAll = <E extends Element>(what: string) => pieces.flatMap((piece) => [...piece.querySelectorAll<E>(what)]);
     const missing = [...lost].flatMap(([img, words]) => (pieces.some((piece) => piece.contains(words)) ? [img] : []));
     for (const img of [...inAll<HTMLImageElement>("img"), ...missing]) {
-      pictureOf(conn, file, img.dataset.picture ?? "").then(
+      const asked = pictureOf(conn, file, img.dataset.picture ?? "");
+      latest.set(img, asked);
+      asked.then(
         (src) => {
+          if (latest.get(img) !== asked) return;
           if (img.src !== src) img.src = src;
           lost.get(img)?.replaceWith(img);
           lost.delete(img);
         },
         () => {
-          if (lost.has(img)) return;
+          if (lost.has(img) || latest.get(img) !== asked) return;
           const words = wordsFor(img);
           img.replaceWith(words);
           lost.set(img, words);
@@ -143,20 +149,12 @@ export function FilePreview(props: {
     if (name === "" || name === "top") box.scrollTop = 0;
     else placeNamed(root, name)?.scrollIntoView({ block: "start" });
   };
-  /** The heading to go to once all is drawn; scrolling by hand meanwhile calls it off. */
-  const [awaited, setAwaited] = createSignal<string>();
-  // After the place it was left at, which a link's heading goes before.
+  // After the place it was left at, which a link's heading goes before, and once all is drawn, as it can be anywhere.
   createEffect(() => {
     const wanted = file.wanted();
-    if (wanted === undefined || !("heading" in wanted)) return;
-    setAwaited(wanted.heading);
+    if (wanted === undefined || !("heading" in wanted) || drawing.growing()) return;
+    goTo(wanted.heading);
     file.went();
-  });
-  createEffect(() => {
-    const name = awaited();
-    if (name === undefined || drawing.growing()) return;
-    goTo(name);
-    setAwaited();
   });
   // The block, not the distance: pictures come later, and the browser keeps what is on top in place as they do.
   onCleanup(() => {
@@ -174,7 +172,7 @@ export function FilePreview(props: {
     if (!href?.startsWith("#")) return followClick(event, openUrl);
     event.preventDefault();
     if (event.type !== "click") return;
-    setAwaited(linkedFile(href.slice(1)));
+    file.goTo({ heading: linkedFile(href.slice(1)) });
   };
 
   return (
@@ -185,8 +183,9 @@ export function FilePreview(props: {
         ref={box}
         onClick={onClick}
         onAuxClick={onClick}
-        onWheel={() => setAwaited()}
-        onKeyDown={() => setAwaited()}
+        // Whoever scrolls by hand meanwhile is not taken to a heading any more.
+        onWheel={() => file.went()}
+        onKeyDown={() => file.went()}
       >
         {root}
         <Show when={props.text.trim() === ""}>

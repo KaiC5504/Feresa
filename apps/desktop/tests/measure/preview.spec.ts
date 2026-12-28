@@ -184,6 +184,17 @@ describe("the preview of a large Markdown file", () => {
     await page.getByText("New words above.").first().waitFor({ state: "attached" });
     await settle(page);
     expect(await topOf("Part 300"), "after a change above").toBe(before);
+
+    await page.keyboard.press("Control+f");
+    await page.locator(".file-preview-find input").fill("Item 5 of part 20 with");
+    await settle(page);
+    const found = await page.evaluate(() => {
+      const [range] = CSS.highlights.get("file-found-now") as unknown as Set<Range>;
+      const box = document.querySelector(".file-preview-page")!.getBoundingClientRect();
+      const { top, bottom } = range!.getBoundingClientRect();
+      return { words: String(range), isInView: top >= box.top && bottom <= box.bottom };
+    });
+    expect(found).toEqual({ words: "Item 5 of part 20 with", isInView: true });
     await page.context().close();
   });
 });

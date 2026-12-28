@@ -137,11 +137,12 @@ export function previewPieces(text: string): { pieces: Piece[]; links: string } 
   let own: Token[] = [];
   let size = 0;
   const cut = (goesOn = false) => {
-    if (own.length === 0) return;
+    if (own.every(({ type }) => type === "space" || type === "def")) return;
     const blocks = own;
+    const { start = "", loose = false } = blocks[0] as Partial<Tokens.List>;
     const raw = blocks.map((token) => token.raw).join("");
     pieces.push({
-      key: `${(blocks[0] as Partial<Tokens.List>).start ?? ""} ${goesOn} ${raw}`,
+      key: `${start} ${loose} ${goesOn} ${raw}`,
       hasLinks: raw.includes("["),
       goesOn,
       height: blocks.reduce((sum, token) => sum + heightOf(token), 0),

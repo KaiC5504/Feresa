@@ -607,6 +607,41 @@ describe("a Markdown file", () => {
     await waitFor(() => expect(headings(page)).toHaveLength(101));
   });
 
+  it("opens_as_text_with_a_huge_table_in_it", async () => {
+    const app = await show((seed) => {
+      seed.files!.push("table.md");
+      seed.fileTexts!["table.md"] = `# Rows\n\n| a | b |\n|---|---|\n${"| 1 | 2 |\n".repeat(31_000)}`;
+    });
+    await app.open("table.md");
+    await app.findByRole("button", { name: "Preview" });
+    expect(preview(app)).toBeNull();
+  });
+
+  it("asks_for_its_pictures_and_links_again_when_it_comes_back", async () => {
+    const app = await show((seed) => {
+      seed.files!.push("a.md", "one.png");
+      seed.fileTexts!["one.png"] = "data:image/png;base64,T05F";
+      seed.fileTexts!["a.md"] = "![One](one.png) ![Two](two.png) [new](new.ts)\n";
+    });
+    await app.open("README.md");
+    await app.open("a.md");
+    const page = await drawn(app);
+    const picture = (name: string) => page.querySelector<HTMLImageElement>(`img[alt="${name}"]`);
+    await waitFor(() => expect(picture("One")?.src).toBe("data:image/png;base64,T05F"));
+    await waitFor(() => expect(picture("Two")).toBeNull());
+    expect(page.textContent).toContain("Two");
+    expect(within(page).queryByRole("link", { name: "new" })).toBeNull();
+    fireEvent.click(app.tab("README.md")!);
+    await waitFor(() => expect(preview(app)?.querySelector("h1")?.textContent).toBe("Issues"));
+    const write = async (path: string, text: string) => app.conn.request("files.write", { session_id: SESSION, path, text });
+    await write("two.png", "data:image/png;base64,VFdP");
+    await write("new.ts", "new");
+    fireEvent.click(app.tab("a.md")!);
+    await waitFor(() => expect(picture("Two")?.src).toBe("data:image/png;base64,VFdP"));
+    expect(page.textContent).not.toContain("Two");
+    await waitFor(() => expect(within(page).getByRole("link", { name: "new" })).toBeTruthy());
+  });
+
   it("makes_only_what_changed_anew", async () => {
     const { createDrawing } = await import("./previewDrawing");
     const drawing = createDrawing();
@@ -624,6 +659,14 @@ describe("a Markdown file", () => {
     expect(await whole(long())).toHaveLength(1);
     expect(await whole("# Short\n")).toHaveLength(1);
     expect(drawing.root.textContent!.trim()).toBe("Short");
+    // One blank line makes every item of a list a paragraph.
+    const items = Array.from({ length: 900 }, (_, i) => `- Item ${i} of the list\n`);
+    await whole(items.join(""));
+    expect(drawing.root.querySelectorAll("li > p")).toHaveLength(0);
+    await whole(items.join("").replace("- Item 890", "\n- Item 890"));
+    expect(drawing.root.querySelectorAll("li > p")).toHaveLength(900);
+    await whole("\n\n");
+    expect(drawing.root.childNodes).toHaveLength(0);
   });
 
   it("goes_to_a_heading_that_is_still_to_be_made", async () => {

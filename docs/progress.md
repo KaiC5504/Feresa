@@ -166,8 +166,8 @@ A Markdown file from the click to its preview, in headless Chrome on the laptop 
 
 | Size | First words | Longest standstill | All of it, meanwhile | Back from another tab |
 |---|---|---|---|---|
-| 1 MB | 69 to 150 ms | 50 to 94 ms | 0.9 to 2.3 s | 66 to 104 ms |
-| 5 MB | 169 to 392 ms | 132 to 313 ms | 3.7 to 12.5 s | 392 to 421 ms |
+| 1 MB | 69 to 157 ms | 50 to 99 ms | 0.9 to 2.3 s | 66 to 107 ms |
+| 5 MB | 169 to 408 ms | 132 to 314 ms | 3.7 to 12.5 s | 392 to 421 ms |
 
 The core with 60 sessions, a 393 MB database and a folder of 20,000 files (`crates/core/tests/speed.rs`, by hand, no limits):
 
