@@ -42,20 +42,14 @@ export function Modal(props: {
     }
     if (event.key !== "Tab") return props.onKeyDown?.(event);
     const all = [...box.querySelectorAll<HTMLElement>(FOCUSABLE)];
-    const first = all[0];
-    const last = all[all.length - 1];
-    if (first === undefined) {
-      event.preventDefault();
-      box.focus();
-      return;
-    }
-    if (event.shiftKey && (document.activeElement === first || document.activeElement === box)) {
-      event.preventDefault();
-      last?.focus();
-    } else if (!event.shiftKey && document.activeElement === last) {
-      event.preventDefault();
-      first?.focus();
-    }
+    const [first] = all;
+    const last = all.at(-1);
+    const at = document.activeElement;
+    // Round from one end to the other; in between the browser moves it.
+    const to = first === undefined ? box : event.shiftKey ? (at === first || at === box) && last : at === last && first;
+    if (!to) return;
+    event.preventDefault();
+    to.focus();
   }
 
   function onScrimPress(event: PointerEvent) {
