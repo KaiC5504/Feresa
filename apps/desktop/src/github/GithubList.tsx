@@ -10,7 +10,7 @@ import { ago, checksWords, kindWords, stateMark } from "./format";
 import { GhIcon } from "./icons";
 import { LabelFilter } from "./LabelFilter";
 import { issuesOf, sameItem } from "./links";
-import { PRIORITIES } from "./lists";
+import { type ListFilter, PRIORITIES } from "./lists";
 import { GhButton, GhIconButton, Labels, Problem, SkeletonRows } from "./parts";
 import type { GithubStore } from "./store";
 
@@ -226,7 +226,7 @@ export function GithubList(props: {
     const more = list()?.more;
     return more?.state === "failed" ? more.message : undefined;
   };
-  const search = (query: string) => props.store.setFilter(props.projectId, props.kind, { ...filter(), query });
+  const change = (part: Partial<ListFilter>) => props.store.setFilter(props.projectId, props.kind, { ...filter(), ...part });
   const noPriorities = () => {
     const labels = props.store.meta(props.projectId)?.value?.labels;
     return labels !== undefined && !labels.some((label) => PRIORITIES.includes(label.name));
@@ -240,15 +240,13 @@ export function GithubList(props: {
         props.onOpen(summary);
       }}
       onRest={() => props.store.fetchAhead(props.projectId, summary.kind, summary.number, true)}
-      {...(props.onStartIssues === undefined
-        ? {}
-        : {
-            tick: {
-              on: tickedNumbers().has(summary.number),
-              locked: !tickable(summary),
-              toggle: () => toggle(summary),
-            },
-          })}
+      tick={
+        props.onStartIssues && {
+          on: tickedNumbers().has(summary.number),
+          locked: !tickable(summary),
+          toggle: () => toggle(summary),
+        }
+      }
     />
   );
   const words = () => kindWords[props.kind];
@@ -276,7 +274,7 @@ export function GithubList(props: {
           role="search"
           onSubmit={(event) => {
             event.preventDefault();
-            search(text());
+            change({ query: text() });
           }}
         >
           <GhIcon name="search" />
@@ -288,7 +286,7 @@ export function GithubList(props: {
             spellcheck={false}
             onInput={(event) => {
               setText(event.currentTarget.value);
-              if (event.currentTarget.value === "" && filter().query !== "") search("");
+              if (event.currentTarget.value === "" && filter().query !== "") change({ query: "" });
             }}
           />
         </form>
@@ -300,27 +298,17 @@ export function GithubList(props: {
             aria-pressed={filter().priorityFirst}
             title={noPriorities() ? "This project has no priority labels" : "High, medium, low, then the rest"}
             disabled={noPriorities() && !filter().priorityFirst}
-            onClick={() =>
-              props.store.setFilter(props.projectId, props.kind, { ...filter(), priorityFirst: !filter().priorityFirst })
-            }
+            onClick={() => change({ priorityFirst: !filter().priorityFirst })}
           >
             <GhIcon name="sort" />
             Priority first
           </button>
         </Show>
         <div class="gh-states" role="group" aria-label="State">
-          <button
-            type="button"
-            aria-pressed={!filter().closed}
-            onClick={() => props.store.setFilter(props.projectId, props.kind, { ...filter(), closed: false })}
-          >
+          <button type="button" aria-pressed={!filter().closed} onClick={() => change({ closed: false })}>
             Open
           </button>
-          <button
-            type="button"
-            aria-pressed={filter().closed}
-            onClick={() => props.store.setFilter(props.projectId, props.kind, { ...filter(), closed: true })}
-          >
+          <button type="button" aria-pressed={filter().closed} onClick={() => change({ closed: true })}>
             Closed
           </button>
         </div>
