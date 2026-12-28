@@ -267,6 +267,7 @@ export function createGithubStore(conn: Connection) {
     /** Every item again, keeping what is shown until they come. */
     loadList: lists.refresh,
     more: lists.more,
+    fold: lists.fold,
     /** Opens the list: what changed is asked for unless the page is coming back to it from one of its items. */
     openList(projectId: string, kind: GithubKind) {
       if (left.delete(pairKey(projectId, kind)) && lists.list(projectId, kind)?.state === "ready") return;

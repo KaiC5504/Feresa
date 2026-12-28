@@ -9,6 +9,7 @@ import { messageOf } from "../state/app";
 import { StatusMark } from "../ui/StatusMark";
 import { linkedSession } from "./GithubList";
 import { GhIcon } from "./icons";
+import { isLow, LOW } from "./lists";
 import { Labels, labelColor, Problem, SkeletonRows } from "./parts";
 import { keepPicks, picksOf, workThroughsOf } from "./workThroughs";
 import "./workStrip.css";
@@ -264,8 +265,16 @@ function SetUp(props: {
     const only = label();
     return free()?.filter((issue) => only === undefined || issue.labels.some((one) => one.name === only)) ?? [];
   });
-  const ticked = (number: number) => !picks().unticked.includes(number);
-  const chosen = () => shown().filter((issue) => ticked(issue.number));
+  // Rare or waiting ones are worked on only when asked for, one by one or by their label.
+  const ticked = (issue: GithubSummary) =>
+    picks().ticked.includes(issue.number) || (!picks().unticked.includes(issue.number) && (!isLow(issue) || label() === LOW));
+  const tick = (issue: GithubSummary, on: boolean) => {
+    const without = (numbers: number[]) => numbers.filter((number) => number !== issue.number);
+    const unticked = without(picks().unticked);
+    const byHand = without(picks().ticked);
+    pick(on ? { unticked, ticked: isLow(issue) ? [...byHand, issue.number] : byHand } : { unticked: [...unticked, issue.number], ticked: byHand });
+  };
+  const chosen = () => shown().filter(ticked);
 
   const chip = (on: () => boolean, press: () => void, words: JSX.Element) => (
     <button type="button" class="work-chip" aria-pressed={on()} onClick={press}>
@@ -316,20 +325,14 @@ function SetUp(props: {
         <ul class="work-list work-choose" aria-label="Issues to work on, in this order">
           <For each={shown()}>
             {(issue) => (
-              <li class="work-row" classList={{ "work-off": !ticked(issue.number) }}>
+              <li class="work-row" classList={{ "work-off": !ticked(issue) }}>
                 <button
                   type="button"
                   role="checkbox"
                   class="work-tick"
-                  aria-checked={ticked(issue.number)}
+                  aria-checked={ticked(issue)}
                   aria-label={`Work on #${issue.number}`}
-                  onClick={() =>
-                    pick({
-                      unticked: ticked(issue.number)
-                        ? [...picks().unticked, issue.number]
-                        : picks().unticked.filter((number) => number !== issue.number),
-                    })
-                  }
+                  onClick={() => tick(issue, !ticked(issue))}
                 >
                   <GhIcon name="check" />
                 </button>

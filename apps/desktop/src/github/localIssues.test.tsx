@@ -21,7 +21,9 @@ describe("a project without a GitHub remote", () => {
       seed: { ...seed, projects: ghProjects.filter((p) => p.github === undefined), github: { status: { state: "missing" } } },
     });
     const list = await page.findByRole("list", { name: "Issues" });
-    expect(shownNumbers(list)).toEqual(["#5", "#4", "#3"]);
+    expect(shownNumbers(list)).toEqual(["#5", "#4"]);
+    fireEvent.click(page.getByRole("button", { name: "1 rare or waiting" }));
+    expect(shownNumbers(page.getByRole("list", { name: "Rare or waiting" }))).toEqual(["#3"]);
     page.getByRole("heading", { name: "Issues" });
     page.getByText("Only on this PC");
     page.getByRole("button", { name: "New issue" });
@@ -32,7 +34,7 @@ describe("a project without a GitHub remote", () => {
 
   it("shows_issues_when_pull_requests_were_shown_last", async () => {
     const page = renderPage({ seed, view: { projectId: "notes", kind: "pull" } });
-    expect(shownNumbers(await page.findByRole("list", { name: "Issues" }))).toEqual(["#5", "#4", "#3"]);
+    expect(shownNumbers(await page.findByRole("list", { name: "Issues" }))).toEqual(["#5", "#4"]);
   });
 
   it("an_issue_opens_with_its_text_and_takes_a_comment_a_close_and_a_reopen", async () => {
@@ -72,7 +74,7 @@ describe("a project without a GitHub remote", () => {
     const page = renderPage({ seed, view: { projectId: "notes" } });
     const list = await page.findByRole("list", { name: "Issues" });
     await page.conn.request("local_issues.set_state", { project_id: "notes", kind: "issue", number: 4, open: false });
-    await waitFor(() => expect(shownNumbers(list)).toEqual(["#5", "#3"]));
+    await waitFor(() => expect(shownNumbers(list)).toEqual(["#5"]));
   });
 
   it("names_the_other_device_when_the_project_is_only_there", async () => {
