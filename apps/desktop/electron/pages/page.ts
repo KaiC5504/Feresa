@@ -7,9 +7,9 @@ import type { KeptPage, PagePlain } from "../kept";
 import type { Life } from "../life";
 import type { Page } from "../pages";
 import { type Field, fieldsOf, fillFields, fillSession, type Kept } from "./carried";
-import { goOnPlaying, stopPlaying } from "./media";
+import { goOnPlaying, mendPlayers, resumeContexts, stopPlaying } from "./media";
 import { type PageFiles, type PageTrips, rust } from "./native";
-import { look, listen, scrollTo, type Watched } from "./watch";
+import { look, listen, MENDS_AGAIN, scrollTo, type Watched } from "./watch";
 
 const BLANK = "about:blank";
 /** A page can change its title or address without end, thousands of times a second. */
@@ -22,6 +22,8 @@ const SLEEPS_AFTER = 10 * 60_000;
 /** A page that has not answered by then may have lost the question. */
 const ANSWERS_WITHIN = 10_000;
 const HANGS_AFTER = 15_000;
+/** A site may start its own sound again by then. */
+const SITES_WITHIN = 1_000;
 /** A click opens its page within this time. */
 const CLICK_COUNTS_FOR = 1_000;
 
@@ -31,7 +33,7 @@ const whole = (url: string) => url.split("#")[0];
 /** All of `PagePlain`, by the compiler's word. */
 const PLAIN = Object.keys({
   claude: 0, work: 0, servers: 0, isPopup: 0, asked: 0, leftBlank: 0, scrollDown: 0, fields: 0, fieldsOf: 0, owesSince: 0, filled: 0, comesBack: 0,
-  downloading: 0, gone: 0, hung: 0, inFront: 0, asleep: 0, silent: 0, hiddenSince: 0, leaves: 0, asksToLeave: 0, wentLast: 0, untrusted: 0, press: 0, keyAt: 0,
+  downloading: 0, gone: 0, hung: 0, inFront: 0, asleep: 0, frozenAt: 0, lostSound: 0, silent: 0, hiddenSince: 0, leaves: 0, asksToLeave: 0, wentLast: 0, untrusted: 0, press: 0, keyAt: 0,
   claudeAt: 0, failed: 0, prints: 0, fullScreen: 0, hasShown: 0, icon: 0, iconOnWay: 0, watched: 0, told: 0, toldAt: 0,
 } satisfies Record<keyof PagePlain, 0>) as (keyof PagePlain)[];
 
@@ -76,6 +78,10 @@ export class OpenPage implements Page, PagePlain {
   hung = false;
   inFront = false;
   asleep = false;
+  frozenAt = 0;
+  /** Chromium's sound process ended while it slept. */
+  lostSound = false;
+  private mendedAt = 0;
   /** The owner hears nothing of it, whatever it plays. */
   silent = false;
   hiddenSince = Date.now();
@@ -430,7 +436,9 @@ export class OpenPage implements Page, PagePlain {
     this.asleep = true;
     // Only a silent one can be playing.
     void (this.silent ? stopPlaying(this.cdp) : Promise.resolve()).then(() => {
-      if (this.asleep) this.cdp.tell("Page.setWebLifecycleState", { state: "frozen" });
+      if (!this.asleep) return;
+      this.frozenAt = Date.now();
+      this.cdp.tell("Page.setWebLifecycleState", { state: "frozen" });
     });
   }
 
@@ -440,6 +448,24 @@ export class OpenPage implements Page, PagePlain {
     this.asleep = false;
     this.cdp.tell("Page.setWebLifecycleState", { state: "active" });
     void goOnPlaying(this.cdp);
+    if (this.lostSound) this.mendSound(this.frozenAt);
+    this.lostSound = false;
+  }
+
+  /** Chromium's sound process did, `at` this time. A sleeping page hears of it once it wakes. */
+  soundEnded(at: number) {
+    if (this.asleep) this.lostSound = true;
+    else this.mendSound(at);
+  }
+
+  private mendSound(stoodStillAt: number) {
+    this.life.after(SITES_WITHIN, () => {
+      if (!this.alive || this.gone) return;
+      void resumeContexts(this.cdp, stoodStillAt);
+      if (Date.now() - this.mendedAt < MENDS_AGAIN) return;
+      this.mendedAt = Date.now();
+      void mendPlayers(this.cdp);
+    });
   }
 
   /** What another window could not go on from. A dead one has lost it; one that hangs may yet come back. */

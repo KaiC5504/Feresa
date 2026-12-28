@@ -85,29 +85,35 @@ const PROMPT = `(() => {
   Object.defineProperty(globalThis, "prompt", { ...as, value: prompt });
 })()`;
 
+/** One that breaks again within this time is left, as nothing here can play sound. */
+export const MENDS_AGAIN = 10_000;
 /**
  * A video or a sound breaks when Chromium's sound process ends, and only one loaded again can be played. What streams
- * into a `blob:` is the site's own to load. One that breaks again soon after is left, as nothing here can play sound.
+ * into a `blob:` is the site's own to load.
  */
+export const MEND = `(one, played) => {
+  if (!/AUDIO_RENDERER_ERROR/.test(one.error?.message) || !/^(https?|file|data):/.test(one.currentSrc)) return false;
+  const { currentTime, playbackRate } = one;
+  const goesOn = played || !one.paused;
+  one.load();
+  Object.assign(one, { currentTime, playbackRate });
+  if (goesOn) one.play().catch(() => {});
+  // Loaded again, an autoplaying one would start.
+  else one.pause();
+  return true;
+}`;
+
+/** Hears only of those in the document itself; `mendPlayers` finds the others. */
 const MENDS = `(() => {
   if (globalThis.feresaMends) return;
   const mended = globalThis.feresaMends = new WeakMap();
   addEventListener("error", ({ target: one }) => {
-    const isBroken = () => /AUDIO_RENDERER_ERROR/.test(one.error?.message);
-    if (!(one instanceof HTMLMediaElement) || !isBroken() || performance.now() - mended.get(one) < 10_000) return;
+    if (!(one instanceof HTMLMediaElement) || !/AUDIO_RENDERER_ERROR/.test(one.error?.message) || performance.now() - mended.get(one) < ${MENDS_AGAIN}) return;
     // Chromium pauses one that was playing, right after this.
     let played = false;
     one.addEventListener("pause", () => (played = true), { once: true });
     setTimeout(() => {
-      if (!isBroken() || !/^(https?|file|data):/.test(one.currentSrc)) return;
-      mended.set(one, performance.now());
-      const { currentTime, playbackRate } = one;
-      const goesOn = played || !one.paused;
-      one.load();
-      Object.assign(one, { currentTime, playbackRate });
-      if (goesOn) one.play().catch(() => {});
-      // Loaded again, an autoplaying one would start.
-      else one.pause();
+      if ((${MEND})(one, played)) mended.set(one, performance.now());
     }, 1_000);
   }, true);
 })()`;
