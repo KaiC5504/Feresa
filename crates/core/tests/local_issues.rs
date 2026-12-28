@@ -103,6 +103,8 @@ async fn set_open(client: &mut Client, project: &Project, number: u32, open: boo
             kind: GithubKind::Issue,
             number,
             open,
+            closed_as: None,
+            duplicate_of: None,
         })
         .await
         .unwrap();
@@ -728,5 +730,198 @@ async fn a_pull_request_closes_no_issue_of_github_for_a_local_one() {
         (preview.title.as_str(), preview.body.as_str()),
         ("New session", "")
     );
+    lab.stop().await;
+}
+
+async fn change(
+    client: &mut Client,
+    project: &Project,
+    number: u32,
+    change: GithubChange,
+) -> Result<Empty, RpcError> {
+    let params = GithubChangeParams {
+        project_id: project.id.clone(),
+        kind: GithubKind::Issue,
+        number,
+        change,
+    };
+    client.call::<LocalIssueChange>(params).await
+}
+
+async fn read(client: &mut Client, project: &Project, number: u32) -> GithubIssue {
+    let issue = client.call::<LocalIssueGet>(item(project, number)).await;
+    issue.unwrap()
+}
+
+fn label_names(issue: &GithubIssue) -> Vec<&str> {
+    let labels = issue.summary.labels.iter();
+    labels.map(|label| label.name.as_str()).collect()
+}
+
+#[tokio::test]
+async fn a_renamed_issue_is_still_its_sessions_and_cards() {
+    let (lab, mut client, project) = start().await;
+    let old = "[BUG] Crash on save";
+    create(&mut client, &project, old, &["priority: high"]).await;
+    let held = session_from(&mut client, &project, link(1, old)).await;
+    let new = "[FEATURE] Save without a crash";
+    let title = |was: &str| GithubChange::Title {
+        was: was.into(),
+        title: new.into(),
+    };
+    let refused = change(&mut client, &project, 1, title("[BUG] Crash")).await;
+    assert_eq!(refused.unwrap_err().code, ErrorCode::Conflict);
+    change(&mut client, &project, 1, title(old)).await.unwrap();
+
+    let issue = read(&mut client, &project, 1).await;
+    assert_eq!(issue.summary.title, new);
+    assert_eq!(label_names(&issue), ["feature", "priority: high"]);
+    assert_eq!(issue.summary.session_id, Some(held.id.clone()));
+    let held = session(&mut client, &held.id).await;
+    assert_eq!(held.issue, Some(link(1, new)));
+
+    // One started from a list that did not show the new title yet.
+    let late = session_from(&mut client, &project, link(1, old)).await;
+    assert_eq!(late.issue, Some(link(1, new)));
+
+    // A card in a chat goes on naming it as it was.
+    for title in [old, new] {
+        let found = client
+            .call::<LocalIssueFollow>(LocalIssueFollowParams {
+                project_id: project.id.clone(),
+                issue: KeptIssue {
+                    number: 1,
+                    title: title.into(),
+                },
+            })
+            .await;
+        assert_eq!(found.unwrap().title, new);
+    }
+    let other = client
+        .call::<LocalIssueFollow>(LocalIssueFollowParams {
+            project_id: project.id.clone(),
+            issue: KeptIssue {
+                number: 1,
+                title: "Never its title".into(),
+            },
+        })
+        .await;
+    assert_eq!(other.unwrap_err().code, ErrorCode::NotFound);
+
+    // Another category's label takes the title along.
+    let docs = GithubChange::Label {
+        name: "documentation".into(),
+        on: true,
+    };
+    change(&mut client, &project, 1, docs).await.unwrap();
+    let issue = read(&mut client, &project, 1).await;
+    assert_eq!(issue.summary.title, "[DOCS] Save without a crash");
+    assert_eq!(label_names(&issue), ["documentation", "priority: high"]);
+    let held = session(&mut client, &held.id).await;
+    assert_eq!(held.issue, Some(link(1, "[DOCS] Save without a crash")));
+    lab.stop().await;
+}
+
+#[tokio::test]
+async fn texts_of_a_kept_issue_are_edited_and_a_comment_deleted() {
+    let (lab, mut client, project) = start().await;
+    create(&mut client, &project, "Crash on save", &[]).await;
+    comment(&mut client, &project, 1, "First").await;
+    comment(&mut client, &project, 1, "Second").await;
+    let ids = |issue: &GithubIssue| -> Vec<(String, String)> {
+        let entries = issue.timeline.iter().filter_map(|entry| match entry {
+            TimelineEntry::Comment(it) => Some((it.id.clone(), it.markdown.clone().unwrap())),
+            _ => None,
+        });
+        entries.collect()
+    };
+    let before = read(&mut client, &project, 1).await;
+    assert!(before.around.can_edit && !before.around.edited && !before.around.can_react);
+    let (first, second) = (ids(&before)[0].0.clone(), ids(&before)[1].0.clone());
+
+    let body = |was: &str| GithubChange::Body {
+        was: was.into(),
+        body: "New".into(),
+    };
+    let refused = change(&mut client, &project, 1, body("Something else")).await;
+    assert_eq!(refused.unwrap_err().code, ErrorCode::Conflict);
+    let was = before.markdown.clone().unwrap();
+    change(&mut client, &project, 1, body(&was)).await.unwrap();
+    let edit = |was: &str| GithubChange::EditComment {
+        id: first.clone(),
+        was: was.into(),
+        body: "First, better".into(),
+    };
+    let refused = change(&mut client, &project, 1, edit("Else")).await;
+    assert_eq!(refused.unwrap_err().code, ErrorCode::Conflict);
+    change(&mut client, &project, 1, edit("First"))
+        .await
+        .unwrap();
+    let delete = GithubChange::DeleteComment { id: second };
+    change(&mut client, &project, 1, delete.clone())
+        .await
+        .unwrap();
+    let gone = change(&mut client, &project, 1, delete).await;
+    assert_eq!(gone.unwrap_err().code, ErrorCode::NotFound);
+
+    let after = read(&mut client, &project, 1).await;
+    assert_eq!(after.markdown.as_deref(), Some("New"));
+    assert!(after.around.edited);
+    assert_eq!(ids(&after), [(first, "First, better".to_owned())]);
+    assert_eq!(after.summary.comments, 1);
+
+    let lock = GithubChange::Locked { on: true };
+    let refused = change(&mut client, &project, 1, lock).await;
+    assert_eq!(refused.unwrap_err().code, ErrorCode::BadRequest);
+    assert!(gh().calls().is_empty(), "{:?}", gh().calls());
+    lab.stop().await;
+}
+
+#[tokio::test]
+async fn a_kept_issue_closes_as_not_planned_or_a_duplicate() {
+    let (lab, mut client, project) = start().await;
+    for title in ["Crash on save", "Crash when saving"] {
+        create(&mut client, &project, title, &[]).await;
+    }
+    let close = |number, closed_as, duplicate_of| GithubSetStateParams {
+        project_id: project.id.clone(),
+        kind: GithubKind::Issue,
+        number,
+        open: false,
+        closed_as: Some(closed_as),
+        duplicate_of,
+    };
+    for (of, code) in [
+        (None, ErrorCode::BadRequest),
+        (Some(2), ErrorCode::BadRequest),
+        (Some(9), ErrorCode::NotFound),
+    ] {
+        let params = close(2, GithubClosedAs::Duplicate, of);
+        let refused = client.call::<LocalIssueSetState>(params).await;
+        assert_eq!(refused.unwrap_err().code, code, "{of:?}");
+    }
+    let params = close(2, GithubClosedAs::Duplicate, Some(1));
+    let closed = client.call::<LocalIssueSetState>(params).await.unwrap();
+    assert_eq!(closed.state, GithubState::Closed);
+    let issue = read(&mut client, &project, 2).await;
+    assert_eq!(issue.closed_as, Some(GithubClosedAs::Duplicate));
+    assert_eq!(
+        issue.duplicate_of.map(|it| (it.number, it.state)),
+        Some((1, Some(GithubState::Open)))
+    );
+    let [TimelineEntry::Event(event)] = &issue.timeline[..] else {
+        panic!("{:?}", issue.timeline);
+    };
+    assert_eq!(
+        event.subject.as_deref(),
+        Some("a duplicate of #1 Crash on save")
+    );
+
+    set_open(&mut client, &project, 2, true).await;
+    let issue = read(&mut client, &project, 2).await;
+    assert_eq!((issue.closed_as, issue.duplicate_of), (None, None));
+    let params = close(2, GithubClosedAs::NotPlanned, None);
+    let closed = client.call::<LocalIssueSetState>(params).await.unwrap();
+    assert_eq!(closed.state, GithubState::Closed);
     lab.stop().await;
 }

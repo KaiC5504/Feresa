@@ -1,0 +1,8 @@
+query Said($id: ID!) {
+  node(id: $id) {
+    __typename
+    ... on IssueComment { body }
+    ... on PullRequestReview { body }
+    ... on PullRequestReviewComment { body }
+  }
+}

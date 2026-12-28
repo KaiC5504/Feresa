@@ -1,10 +1,11 @@
 use feresa_protocol::{
-    Empty, FileDiff, GithubChangeIssueParams, GithubChangedIssue, GithubComment,
-    GithubCommentParams, GithubCounts, GithubCreateIssueParams, GithubCreatePrParams,
-    GithubImageParams, GithubIssue, GithubItemParams, GithubLink, GithubListParams, GithubMeta,
-    GithubPage, GithubPrPreviewParams, GithubProjectParams, GithubPull, GithubPullChecks,
-    GithubSetStateParams, GithubStatus, GithubSummary, GithubSummaryParams, GithubWriteIssueParams,
-    GithubWriteIssueStopParams, ImageInput, PrPreview, RpcError, WebImageParams, WrittenIssue,
+    Empty, FileDiff, GithubChangeIssueParams, GithubChangeParams, GithubChangedIssue,
+    GithubComment, GithubCommentParams, GithubCounts, GithubCreateIssueParams,
+    GithubCreatePrParams, GithubImageParams, GithubIssue, GithubItemParams, GithubLink,
+    GithubListParams, GithubMeta, GithubPage, GithubPrPreviewParams, GithubProjectParams,
+    GithubPull, GithubPullChecks, GithubSetStateParams, GithubStatus, GithubSummary,
+    GithubSummaryParams, GithubWriteIssueParams, GithubWriteIssueStopParams, ImageInput, PrPreview,
+    RpcError, WebImageParams, WrittenIssue,
 };
 
 use crate::local_issues::{self, NewIssue};
@@ -112,6 +113,10 @@ pub(super) async fn set_state(
     params: GithubSetStateParams,
 ) -> Result<GithubSummary, RpcError> {
     github::set_state(&ctx.core, &params).await
+}
+
+pub(super) async fn change(ctx: Ctx, params: GithubChangeParams) -> Result<Empty, RpcError> {
+    github::change(&ctx.core, params).await
 }
 
 pub(super) async fn pr_preview(

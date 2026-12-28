@@ -5,13 +5,14 @@ use std::path::Path;
 use std::time::Duration;
 
 use feresa_protocol::{
-    ErrorCode, GithubChangeIssueParams, GithubChangedIssue, GithubComment, GithubCommentParams,
-    GithubCommit, GithubCreatePrParams, GithubKind, GithubLink, GithubRepo, GithubSetStateParams,
-    GithubState, GithubSummary, MAYBE_DONE, OnSessionChanged, PRIORITIES, PrPreview, Project,
-    RpcError, SessionId,
+    ErrorCode, GithubChangeIssueParams, GithubChangedIssue, GithubClosedAs, GithubComment,
+    GithubCommentParams, GithubCommit, GithubCreatePrParams, GithubKind, GithubLink, GithubRepo,
+    GithubSetStateParams, GithubState, GithubSummary, MAYBE_DONE, OnSessionChanged, PRIORITIES,
+    PrPreview, Project, RpcError, SessionId,
 };
 use serde_json::json;
 
+use super::changes::{close_as_duplicate, one_at_a_time, retitled, title_and_labels};
 use super::{
     GH_LIMIT, GhError, NO_REMOTE, gql, item_vars, keeps_own, missing_item, parse, queries, repo_of,
     rest, unreadable,
@@ -104,25 +105,22 @@ pub(crate) async fn change_issue(
         .github
         .ok_or_else(|| github_unavailable(NO_REMOTE))?;
     let path = format!("repos/{}/{}/issues/{number}", repo.owner, repo.repo);
+    let _turn = one_at_a_time().await;
     let now = rest(core, "GET", &path, None).await?;
     if now["pull_request"].is_object() {
         return Err(bad_request(format!(
             "#{number} is a pull request. Change it with gh pr edit."
         )));
     }
-    let (Some(title), Some(labels)) = (now["title"].as_str(), now["labels"].as_array()) else {
-        return Err(unreadable(anyhow::anyhow!(
-            "an issue with no title or labels"
-        )));
-    };
-    let title = params.title.as_deref().unwrap_or(title).trim().to_owned();
-    let labels = labels.iter().filter_map(|label| label["name"].as_str());
-    let mut labels = matching(&title, labels.map(str::to_owned).collect());
+    let (title, labels) = title_and_labels(&now)?;
+    let title = params.title.unwrap_or(title).trim().to_owned();
+    let mut labels = matching(&title, labels);
     if let Some(priority) = &params.priority {
         labels = with_priority(priority, params.rare, labels);
     }
     let change = json!({ "title": title, "labels": labels });
     rest(core, "PATCH", &path, Some(change)).await?;
+    retitled(core, &project.id, GithubKind::Issue, number, &title).await?;
     Ok(GithubChangedIssue { title, labels })
 }
 
@@ -148,6 +146,10 @@ pub async fn comment(core: &Core, params: &GithubCommentParams) -> Result<Github
     parse::rest_comment(created).map_err(unreadable)
 }
 
+pub(crate) fn no_original() -> RpcError {
+    bad_request("Say which issue it repeats.")
+}
+
 /// Closes or reopens, then reads the item again for its full row.
 pub async fn set_state(
     core: &Core,
@@ -161,17 +163,29 @@ pub async fn set_state(
         GithubKind::Issue => "issues",
         GithubKind::Pull => "pulls",
     };
-    let state = if params.open { "open" } else { "closed" };
-    rest(
-        core,
-        "PATCH",
-        &format!(
-            "repos/{}/{}/{collection}/{}",
-            repo.owner, repo.repo, params.number
-        ),
-        Some(json!({ "state": state })),
-    )
-    .await?;
+    let path = format!(
+        "repos/{}/{}/{collection}/{}",
+        repo.owner, repo.repo, params.number
+    );
+    let closed_as = params.closed_as.filter(|_| {
+        // Only an issue is closed for a reason.
+        !params.open && params.kind == GithubKind::Issue
+    });
+    let change = match closed_as {
+        Some(GithubClosedAs::Duplicate) => {
+            let of = params.duplicate_of.ok_or_else(no_original)?;
+            close_as_duplicate(core, repo, params.number, of).await?;
+            return super::summary(core, &params.project_id, params.kind, params.number).await;
+        }
+        Some(GithubClosedAs::NotPlanned) => {
+            json!({ "state": "closed", "state_reason": "not_planned" })
+        }
+        Some(GithubClosedAs::Completed) => {
+            json!({ "state": "closed", "state_reason": "completed" })
+        }
+        None => json!({ "state": if params.open { "open" } else { "closed" } }),
+    };
+    rest(core, "PATCH", &path, Some(change)).await?;
     super::summary(core, &params.project_id, params.kind, params.number).await
 }
 

@@ -382,6 +382,7 @@ describe("GitHub page", () => {
     );
     expect(order.map((line) => line.replace(/ \d+ (minutes|hours?) ago$| just now$/, ""))).toEqual([
       "KaiC5504 opened this",
+      "Sub-issues",
       "event: KaiC5504 added bug",
       "reviewer-bot commented",
       "event: KaiC5504 assigned themselves",
@@ -394,7 +395,7 @@ describe("GitHub page", () => {
     expect(boxes.map((b) => b.getAttribute("aria-checked"))).toEqual(["true", "false"]);
     // Each event's actor has a small picture frame before the name, showing the initial until a picture comes.
     expect([...timeline.querySelectorAll(".gh-event .gh-avatar-small")].map((a) => a.textContent)).toEqual(["K", "K"]);
-    page.getByText("Assignee");
+    expect(within(page.getByRole("region", { name: "Assignees" })).getByText("KaiC5504")).toBeTruthy();
     page.getByRole("button", { name: /#59 Fix #58/ });
   });
 

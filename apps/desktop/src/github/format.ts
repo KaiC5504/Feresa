@@ -1,4 +1,5 @@
 import type { ChecksSummary } from "../protocol/ChecksSummary";
+import type { GithubClosedAs } from "../protocol/GithubClosedAs";
 import type { GithubKind } from "../protocol/GithubKind";
 import type { GithubSummary } from "../protocol/GithubSummary";
 import type { GhIconName } from "./icons";
@@ -57,6 +58,12 @@ export function stateMark(item: Pick<GithubSummary, "kind" | "state" | "draft">)
 export function stateWord(item: Pick<GithubSummary, "state" | "draft">): string {
   if (item.state === "open") return item.draft ? "Draft" : "Open";
   return item.state === "merged" ? "Merged" : "Closed";
+}
+
+/** The state in the head of an issue's page, which says why it is closed. */
+export function closedMark(as: GithubClosedAs): { icon: GhIconName; tone: Tone; word: string } {
+  if (as === "completed") return { icon: "issueDone", tone: "done", word: "Closed" };
+  return { icon: "issueSkipped", tone: "closed", word: as === "duplicate" ? "Duplicate" : "Not planned" };
 }
 
 export function checksWords(checks: ChecksSummary): { text: string; tone: "run" | "fail" | "pass" } {

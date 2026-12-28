@@ -1,7 +1,8 @@
 import { fireEvent, render } from "@solidjs/testing-library";
+import { createSignal } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { GroupMenu } from "./GroupMenu";
-import type { MenuEntry } from "./Menu";
+import { Menu, type MenuEntry } from "./Menu";
 
 function open() {
   const picked = vi.fn();
@@ -31,6 +32,42 @@ function open() {
     },
   };
 }
+
+describe("a menu whose entries come late", () => {
+  afterEach(() => void vi.restoreAllMocks());
+
+  it("is_placed_again_takes_the_keyboard_and_keeps_it_when_the_entries_are_drawn_anew", () => {
+    const ROW = 30;
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      return new DOMRect(0, 0, 200, ROW * this.querySelectorAll("[role=menuitem]").length);
+    });
+    const [entries, setEntries] = createSignal<MenuEntry[]>([]);
+    const onClose = vi.fn();
+    const y = innerHeight - 100;
+    const view = render(() => (
+      <>
+        <button type="button">Opener</button>
+        <Menu at={{ x: 0, y, above: y - 40 }} label="Late" entries={entries()} note="Loading" onClose={onClose} />
+      </>
+    ));
+    const menu = view.getByRole("menu");
+    const at = () => document.activeElement?.textContent;
+    expect(document.activeElement).toBe(menu);
+    fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+    expect(onClose).toHaveBeenCalledOnce();
+
+    const named = (...labels: string[]) => labels.map((label): MenuEntry => ({ label, onSelect: () => {} }));
+    setEntries(named("a", "b", "c", "d"));
+    expect(at()).toBe("a");
+    expect(menu.style.top).toBe(`${y - 40 - 4 * ROW}px`);
+    fireEvent.keyDown(document.activeElement!, { key: "End" });
+    setEntries(named("d", "c", "b", "a"));
+    expect(at()).toBe("d");
+    setEntries(named("x", "y"));
+    expect(at()).toBe("x");
+    expect(menu.style.top).toBe(`${y}px`);
+  });
+});
 
 describe("a menu in two columns", () => {
   it("starts_on_the_first_entry_of_the_first_group", () => {

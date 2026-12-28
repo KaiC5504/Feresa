@@ -2,6 +2,7 @@
 //! token of its own.
 
 mod by_priority;
+mod changes;
 mod gh;
 pub(crate) mod images;
 mod links;
@@ -20,14 +21,18 @@ use feresa_protocol::{
 };
 use serde_json::{Value, json};
 
+pub(crate) use self::changes::{change, relink, retitle, unchanged_since};
 pub use self::gh::{FakeGh, GhCall, GhError, GhOutput, GhRunner, SystemGh};
 pub use self::images::Images;
 pub use self::links::link_session_pull;
 pub(crate) use self::links::{
     PullLookups, link_listed_pulls, link_session_pull_or_log, session_pull_now,
 };
+pub(crate) use self::parse::closed_words;
 use self::remembered::Key;
-pub(crate) use self::writes::{CREATE_PR_MAX, can_write, change_issue, pull_head, uncommitted};
+pub(crate) use self::writes::{
+    CREATE_PR_MAX, can_write, change_issue, no_original, pull_head, uncommitted,
+};
 pub use self::writes::{comment, create_issue, create_pr, pr_preview, set_state};
 use crate::Core;
 use crate::local_issues::{self, is_local};
@@ -141,6 +146,17 @@ pub(crate) async fn repo_of(
 /// Runs a GraphQL query and returns its `data`. Text variables go as raw fields (`-f`), so a
 /// value starting with `@` is never read as a file name; the others are typed (`-F`).
 pub(crate) async fn gql(core: &Core, query: &str, vars: Value) -> Result<Value, RpcError> {
+    gql_saying(core, query, vars, None).await
+}
+
+/// The same with `body` as the variable of that name, on stdin: a text can be longer than Windows
+/// lets a command line be.
+async fn gql_saying(
+    core: &Core,
+    query: &str,
+    vars: Value,
+    body: Option<&str>,
+) -> Result<Value, RpcError> {
     let mut args = vec![
         "api".to_owned(),
         "graphql".to_owned(),
@@ -156,7 +172,11 @@ pub(crate) async fn gql(core: &Core, query: &str, vars: Value) -> Result<Value, 
             }
         }
     }
-    let stdout = run(core, args, None).await?;
+    if body.is_some() {
+        args.extend(["-F".to_owned(), "body=@-".to_owned()]);
+    }
+    let stdin = body.map(|body| body.as_bytes().to_vec());
+    let stdout = run(core, args, stdin).await?;
     let mut answer: Value =
         serde_json::from_slice(&stdout).map_err(|err| unreadable(anyhow::Error::new(err)))?;
     Ok(answer["data"].take())

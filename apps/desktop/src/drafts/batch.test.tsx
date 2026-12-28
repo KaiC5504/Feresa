@@ -3,6 +3,7 @@ import { createSignal } from "solid-js";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { ConnectionContext, RpcFailure } from "../client/connection";
 import { createFakeConnection } from "../client/fake";
+import { KEPT_AROUND, KEPT_DETAILS } from "../client/fakeLocalIssues";
 import { makeItem, renderChat, settle, stubLayout } from "../chat/testing";
 import { CHAT_SESSION_ID } from "../dev/chatFixtures";
 import type { GithubIssue } from "../protocol/GithubIssue";
@@ -307,6 +308,10 @@ describe("a card of issues Feresa kept itself", () => {
     summary: { ...issue(number, title), url: "" },
     body_html: "",
     markdown: "",
+    around: KEPT_AROUND,
+    details: KEPT_DETAILS,
+    pinned: false,
+    sub_issues: [],
     assignees: [],
     timeline: [],
     more_on_github: false,

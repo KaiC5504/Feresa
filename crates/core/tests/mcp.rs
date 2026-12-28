@@ -749,9 +749,27 @@ async fn a_posted_issue_changes_with_its_label_to_match() {
     }
     assert!(posts(&gh).is_empty());
 
+    let link = GithubLink {
+        kind: GithubKind::Issue,
+        number: 5,
+        title: "[BUG] The list jumps".into(),
+        url: "https://github.com/owner/app/issues/5".into(),
+        state: None,
+        head: None,
+    };
+    let linked = running.core.store.call(move |db| {
+        let id = sessions::list(db, None)?[0].id.clone();
+        sessions::set_links(db, &id, Some(&link), None)
+    });
+    linked.await.unwrap();
+    assert_eq!(held_title(&running.core).await, "[BUG] The list jumps");
     let change = json!({"issue": 5, "title": "[DESIGN] The list is cramped"});
     let (text, is_error) = server.call_tool("change_issue", change).await;
     assert!(!is_error, "{text}");
+    assert_eq!(
+        held_title(&running.core).await,
+        "[DESIGN] The list is cramped"
+    );
     let change = json!({"issue": 5, "priority": "low", "why_rare": "Takes a full disk."});
     let (text, is_error) = server.call_tool("change_issue", change).await;
     assert!(!is_error, "{text}");
@@ -767,6 +785,12 @@ async fn a_posted_issue_changes_with_its_label_to_match() {
         ]
     );
     running.stop(Stop::Quit).await;
+}
+
+/// The title the only session knows its issue by.
+async fn held_title(core: &Core) -> String {
+    let all = core.store.call(|db| sessions::list(db, None)).await;
+    all.unwrap()[0].issue.clone().unwrap().title
 }
 
 /// What was sent to be posted, without the question whose repository it is.

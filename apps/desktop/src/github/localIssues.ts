@@ -13,6 +13,7 @@ const KEPT_HERE: Partial<Record<keyof Methods, keyof Methods>> = {
   "github.summary": "local_issues.summary",
   "github.comment": "local_issues.comment",
   "github.set_state": "local_issues.set_state",
+  "github.change": "local_issues.change",
 };
 
 /** Whether the issues of a project are kept on this PC, as it has no GitHub remote. */

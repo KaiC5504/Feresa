@@ -3,6 +3,7 @@ import { createSignal } from "solid-js";
 import { afterEach, describe, expect, it } from "vitest";
 import { ConnectionContext } from "../client/connection";
 import { createFakeConnection } from "../client/fake";
+import { KEPT_AROUND, KEPT_DETAILS } from "../client/fakeLocalIssues";
 import type { GithubLink } from "../protocol/GithubLink";
 import type { GithubPull } from "../protocol/GithubPull";
 import type { Project } from "../protocol/Project";
@@ -55,6 +56,8 @@ const pull = (head: string, head_owner?: string): GithubPull => ({
     url: pullLink.url,
   },
   body_html: "",
+  around: KEPT_AROUND,
+  details: KEPT_DETAILS,
   assignees: [],
   timeline: [],
   more_on_github: false,

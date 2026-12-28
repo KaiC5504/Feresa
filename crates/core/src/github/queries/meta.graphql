@@ -3,6 +3,9 @@ query Meta($owner: String!, $name: String!) {
   repository(owner: $owner, name: $name) {
     defaultBranchRef { name }
     labels(first: 100, orderBy: { field: NAME, direction: ASC }) { nodes { name color } }
+    milestones(first: 50, states: OPEN, orderBy: { field: DUE_DATE, direction: ASC }) {
+      nodes { number title progressPercentage }
+    }
     assignableUsers(first: 100) { nodes { login } }
   }
 }

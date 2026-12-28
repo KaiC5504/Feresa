@@ -66,6 +66,7 @@ import type { FoldersParams } from "./FoldersParams";
 import type { ForkCheck } from "./ForkCheck";
 import type { ForkParams } from "./ForkParams";
 import type { GithubChangeIssueParams } from "./GithubChangeIssueParams";
+import type { GithubChangeParams } from "./GithubChangeParams";
 import type { GithubChangedIssue } from "./GithubChangedIssue";
 import type { GithubComment } from "./GithubComment";
 import type { GithubCommentParams } from "./GithubCommentParams";
@@ -343,6 +344,7 @@ export interface Methods {
   "github.write_issue_stop": { params: GithubWriteIssueStopParams; result: Empty };
   "github.comment": { params: GithubCommentParams; result: GithubComment };
   "github.set_state": { params: GithubSetStateParams; result: GithubSummary };
+  "github.change": { params: GithubChangeParams; result: Empty };
   "github.pr_preview": { params: GithubPrPreviewParams; result: PrPreview };
   "github.create_pr": { params: GithubCreatePrParams; result: GithubLink };
   "github.image": { params: GithubImageParams; result: ImageInput };
@@ -355,6 +357,7 @@ export interface Methods {
   "local_issues.follow": { params: LocalIssueFollowParams; result: GithubSummary };
   "local_issues.comment": { params: GithubCommentParams; result: GithubComment };
   "local_issues.set_state": { params: GithubSetStateParams; result: GithubSummary };
+  "local_issues.change": { params: GithubChangeParams; result: Empty };
   "local_issues.post": { params: LocalIssuePostParams; result: GithubLink };
   "local_issues.read": { params: LocalIssuesReadParams; result: LocalIssueText };
   "local_issues.update": { params: LocalIssueUpdateParams; result: LocalIssueText };

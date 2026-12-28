@@ -1,0 +1,15 @@
+{
+  "method": "github.change",
+  "params": {
+    "project_id": "p-1",
+    "kind": "issue",
+    "number": 24,
+    "change": {
+      "type": "edit_comment",
+      "id": "IC_1",
+      "was": "Yes.",
+      "body": "No."
+    }
+  },
+  "result": {}
+}
