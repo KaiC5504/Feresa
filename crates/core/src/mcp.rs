@@ -509,9 +509,12 @@ impl Server {
         tool: &str,
         mut arguments: Value,
     ) -> Result<T, String> {
-        if let Some(arguments) = arguments.as_object_mut() {
-            arguments.insert("thread_id".into(), json!(self.thread_id));
-        }
+        let Some(given) = arguments.as_object_mut() else {
+            return Err(format!(
+                "Wrong arguments for {tool}: they are not an object."
+            ));
+        };
+        given.insert("thread_id".into(), json!(self.thread_id));
         parse(tool, arguments)
     }
 

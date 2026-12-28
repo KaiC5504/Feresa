@@ -498,7 +498,9 @@ impl Candidate {
 /// The issues Claude may take by itself, and where the next page starts.
 pub(super) fn candidates(data: Value) -> anyhow::Result<(Vec<GithubSummary>, Option<String>)> {
     let Nodes { page_info, nodes } = repository::<CandidatesRepo>(data)?.issues;
-    let trusted = nodes.into_iter().flatten().filter(Candidate::is_trusted);
+    let nodes: Option<Vec<Candidate>> = nodes.into_iter().collect();
+    let nodes = nodes.context("GitHub answered in a shape Feresa does not know")?;
+    let trusted = nodes.into_iter().filter(Candidate::is_trusted);
     let issues = trusted.map(|one| one.row.summary(GithubKind::Issue));
     Ok((issues.collect(), page_info.next()))
 }

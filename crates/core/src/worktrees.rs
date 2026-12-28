@@ -356,7 +356,7 @@ pub(crate) async fn same_name(repo: &Path, a: &str, b: &str) -> anyhow::Result<b
 
 pub(crate) async fn branches(repo: &Path) -> anyhow::Result<Vec<String>> {
     let args = ["for-each-ref", "--format=%(refname:lstrip=2)", "refs/heads"];
-    let names = git::text(repo, &args).await?;
+    let names = String::from_utf8_lossy(&git::run(repo, &args).await?).into_owned();
     Ok(names.lines().map(str::to_owned).collect())
 }
 
@@ -369,8 +369,8 @@ pub(crate) fn free_folder(root: &Path, branch: &str) -> PathBuf {
 }
 
 pub(crate) async fn checked_out(repo: &Path, branch: &str) -> anyhow::Result<bool> {
-    let list = git::text(repo, &["worktree", "list", "--porcelain"]).await?;
-    for line in list.lines() {
+    let list = git::run(repo, &["worktree", "list", "--porcelain"]).await?;
+    for line in String::from_utf8_lossy(&list).lines() {
         if let Some(used) = line.trim_end().strip_prefix("branch refs/heads/")
             && same_name(repo, used, branch).await?
         {
@@ -1274,9 +1274,9 @@ struct Entry {
 }
 
 async fn worktrees_of(repo: &Path) -> anyhow::Result<Vec<Entry>> {
-    let list = git::text(repo, &["worktree", "list", "--porcelain"]).await?;
+    let list = git::run(repo, &["worktree", "list", "--porcelain"]).await?;
     let mut entries: Vec<Entry> = Vec::new();
-    for line in list.lines() {
+    for line in String::from_utf8_lossy(&list).lines() {
         if let Some(path) = line.strip_prefix("worktree ") {
             entries.push(Entry {
                 path: path.into(),
