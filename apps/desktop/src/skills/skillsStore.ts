@@ -10,15 +10,6 @@ export type SkillEntry =
   | { state: "gone" }
   | { state: "failed"; message: string };
 
-export type SkillsStore = {
-  /** The proposal as the core last told it, read from the core the first time it is asked for. */
-  entry(id: string): SkillEntry;
-  reload(id: string): void;
-  approve(params: SkillApproveParams): Promise<void>;
-  reject(id: string): Promise<void>;
-  reviewAgain(id: string): Promise<void>;
-};
-
 const stores = new WeakMap<Connection, SkillsStore>();
 
 /** One store per connection, so a card keeps what it knows while its row comes and goes. */
@@ -31,7 +22,7 @@ export function skillsOf(conn: Connection): SkillsStore {
   return store;
 }
 
-function createSkillsStore(conn: Connection): SkillsStore {
+function createSkillsStore(conn: Connection) {
   const slots = new Map<string, Signal<SkillEntry>>();
 
   function slot(id: string): Signal<SkillEntry> {
@@ -87,13 +78,16 @@ function createSkillsStore(conn: Connection): SkillsStore {
   );
 
   return {
-    entry: (id) => slot(id)[0](),
-    reload(id) {
+    /** The proposal as the core last told it, read from the core the first time it is asked for. */
+    entry: (id: string) => slot(id)[0](),
+    reload(id: string) {
       slot(id)[1]({ state: "loading" });
       void load(id);
     },
-    approve: (params) => act(params.skill_id, conn.request("skill.approve", params)),
-    reject: (id) => act(id, conn.request("skill.reject", { skill_id: id })),
-    reviewAgain: (id) => act(id, conn.request("skill.review", { skill_id: id })),
+    approve: (params: SkillApproveParams) => act(params.skill_id, conn.request("skill.approve", params)),
+    reject: (id: string) => act(id, conn.request("skill.reject", { skill_id: id })),
+    reviewAgain: (id: string) => act(id, conn.request("skill.review", { skill_id: id })),
   };
 }
+
+export type SkillsStore = ReturnType<typeof createSkillsStore>;

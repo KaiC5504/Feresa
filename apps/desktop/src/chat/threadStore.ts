@@ -2,12 +2,10 @@ import { type Accessor, batch, createEffect, createRoot, createSignal, on, onCle
 import type { Connection } from "../client/connection";
 import type { Decision } from "../protocol/Decision";
 import type { FileAttachment } from "../protocol/FileAttachment";
-import type { ForkCheck } from "../protocol/ForkCheck";
 import type { ImageInput } from "../protocol/ImageInput";
 import type { Item } from "../protocol/Item";
 import type { ItemBody } from "../protocol/ItemBody";
 import type { ReadMark } from "../protocol/ReadMark";
-import type { RewindCheck } from "../protocol/RewindCheck";
 import type { Thread } from "../protocol/Thread";
 import type { ThreadEventData } from "../protocol/ThreadEventData";
 import type { ThreadMeta } from "../protocol/ThreadMeta";
@@ -24,74 +22,6 @@ const PAGE = 200;
 const PREWARM_GAP_MS = 5000;
 
 export { emptyMeta } from "./metaCache";
-
-export type ThreadStore = {
-  phase: Accessor<"loading" | "ready" | "failed">;
-  thread: Accessor<Thread | undefined>;
-  status: Accessor<ThreadStatus>;
-  meta: Accessor<ThreadMeta>;
-  running: Accessor<boolean>;
-  /** How far the owner has read the chat, here or anywhere else; undefined where that is not kept. */
-  read: Accessor<ReadMark | undefined>;
-  markRead(read: ReadMark): void;
-  /** The session's folder, which the chat's steps show their paths from. */
-  workdir: Accessor<string | undefined>;
-  /** Top-level item ids in thread order, without the queued messages; an item's own updates do not change it. */
-  ids: Accessor<string[]>;
-  /** The last list of steps, while it stands before the items loaded so far. */
-  stepsBefore: Accessor<string | undefined>;
-  /** The messages that wait for a turn of their own, in the order they go out. */
-  queued: Accessor<string[]>;
-  /** The questions waiting for an answer, a subagent's too, oldest first. */
-  questions: Accessor<string[]>;
-  /** The drafted issues and proposed skills loaded so far, an agent's too, oldest first. */
-  cards: Accessor<string[]>;
-  /** The item's own signal: it fires for that item's updates and no other's. */
-  item(id: string): Accessor<Item>;
-  /** Item kind, read without subscribing to the item's updates. */
-  kindOf(id: string): ItemBody["type"] | undefined;
-  children(id: string): Accessor<string[]>;
-  /** View state of an item, such as an open fold or a typed answer, that outlives its row leaving the window. */
-  local<T>(itemId: string, key: string, initial: T): [Accessor<T>, Setter<T>];
-  image(id: string): Promise<ImageInput>;
-  searchFiles(query: string): Promise<string[]>;
-  hasOlder: Accessor<boolean>;
-  loadOlder(): Promise<number>;
-  /** Loads older items until this one, and so all that came after it, is in; false when the chat does not have it. */
-  reach(id: string): Promise<boolean>;
-  reopen(): Promise<void>;
-  /** `attachments` are already in `text` as `@` references; the message shows them as chips. */
-  send(text: string, images: ImageInput[], mentions: string[], attachments?: FileAttachment[]): Promise<void>;
-  stop(): Promise<void>;
-  /** Gets a queued message to the agent at once, ahead of the others; nothing the agent is at is stopped. */
-  sendNow(itemId: string): Promise<void>;
-  /** While held, a queued message is open in the message box and does not go out. */
-  queueHold(itemId: string, hold: boolean): Promise<void>;
-  queueRemove(itemId: string): Promise<void>;
-  /** Puts a queued message in front of another one, or last. */
-  queueMove(itemId: string, before?: string): Promise<void>;
-  /** Changes a queued message and lets go of it. */
-  queueEdit(itemId: string, message: Message): Promise<void>;
-  /** Stops one task of the meta's `background_tasks`; the turn and the other tasks carry on. */
-  stopTask(taskId: string): Promise<void>;
-  /** Asks the core to start the agent ahead of a message; at most once in five seconds, sooner after the thread fails or the connection returns. */
-  prewarm(): void;
-  /** For a failed thread: carries on the turn it gave up on, or starts its agent again and sends the message it never got. */
-  retry(): Promise<void>;
-  /** What taking the chat back to before one of the owner's messages would do. */
-  rewindCheck(itemId: string): Promise<RewindCheck>;
-  /** `losing` are the files with changes of the owner's own that they were told of. */
-  rewind(itemId: string, files: boolean, losing: string[]): Promise<void>;
-  /** Until the next message is sent. */
-  rewindUndo(): Promise<void>;
-  forkCheck(itemId: string): Promise<ForkCheck>;
-  answerApproval(itemId: string, decision: Decision): Promise<void>;
-  answerQuestion(itemId: string, answers: string[][]): Promise<void>;
-  answerPlan(itemId: string, approve: boolean, feedback?: string): Promise<void>;
-  setModel(model: string, effort?: string): Promise<void>;
-  setMode(mode: string): Promise<void>;
-  dispose(): void;
-};
 
 /** `attachments` are already in `text`, as for a message sent. */
 export type Message = { text: string; images: ImageInput[]; mentions: string[]; attachments: FileAttachment[] };
@@ -125,7 +55,7 @@ export function createThreadStore(
   threadId: string,
   workdir: Accessor<string | undefined> = () => undefined,
   initialStatus: ThreadStatus = "idle",
-): ThreadStore {
+) {
   return createRoot((dispose) => {
     let state: ThreadState = { seq: 0, items: [], status: "idle", meta: seedMeta(threadId) };
     const signals = new Map<string, ItemSignal>();
@@ -396,7 +326,7 @@ export function createThreadStore(
       return found;
     }
 
-    const done = (request: Promise<unknown>) => request.then(() => undefined);
+    const done = (request: Promise<unknown>): Promise<void> => request.then(() => undefined);
 
     const locals = new Map<string, [Accessor<unknown>, Setter<unknown>]>();
     function local<T>(itemId: string, key: string, initial: T): [Accessor<T>, Setter<T>] {
@@ -415,30 +345,42 @@ export function createThreadStore(
       status,
       meta,
       running: () => !["idle", "failed"].includes(status()),
+      /** How far the owner has read the chat, here or anywhere else; undefined where that is not kept. */
       read,
       // One that is lost is shown as new again, and read again then.
-      markRead: (read) => void conn.request("thread.read", { thread_id: threadId, read }).catch(() => {}),
+      markRead: (read: ReadMark) => void conn.request("thread.read", { thread_id: threadId, read }).catch(() => {}),
+      /** The session's folder, which the chat's steps show their paths from. */
       workdir,
+      /** Top-level item ids in thread order, without the queued messages; an item's own updates do not change it. */
       ids,
+      /** The last list of steps, while it stands before the items loaded so far. */
       stepsBefore,
+      /** The messages that wait for a turn of their own, in the order they go out. */
       queued,
+      /** The questions waiting for an answer, a subagent's too, oldest first. */
       questions,
+      /** The drafted issues and proposed skills loaded so far, an agent's too, oldest first. */
       cards,
-      item: (id) => signals.get(id)?.[0] ?? missing,
-      kindOf: (id) => kinds.get(id),
-      children: (id) => childrenSignal(id)[0],
+      /** The item's own signal: it fires for that item's updates and no other's. */
+      item: (id: string) => signals.get(id)?.[0] ?? missing,
+      /** Item kind, read without subscribing to the item's updates. */
+      kindOf: (id: string) => kinds.get(id),
+      children: (id: string) => childrenSignal(id)[0],
+      /** View state of an item, such as an open fold or a typed answer, that outlives its row leaving the window. */
       local,
       image,
-      searchFiles: (query) => {
+      searchFiles: (query: string) => {
         const session = thread()?.session_id;
         if (session === undefined) return Promise.resolve([]);
         return conn.request("files.search", { session_id: session, query, limit: 20 });
       },
       hasOlder: () => firstIndex() > 0,
       loadOlder,
+      /** Loads older items until this one, and so all that came after it, is in; false when the chat does not have it. */
       reach,
       reopen,
-      send: (text, images, mentions, attachments = []) =>
+      /** `attachments` are already in `text` as `@` references; the message shows them as chips. */
+      send: (text: string, images: ImageInput[], mentions: string[], attachments: FileAttachment[] = []) =>
         done(
           conn.request("thread.send", {
             thread_id: threadId,
@@ -449,11 +391,14 @@ export function createThreadStore(
           }),
         ),
       stop: () => done(conn.request("thread.stop", { thread_id: threadId })),
-      sendNow: (itemId) => done(conn.request("thread.send_now", { thread_id: threadId, item_id: itemId })),
-      queueHold: (itemId, hold) =>
+      /** Gets a queued message to the agent at once, ahead of the others; nothing the agent is at is stopped. */
+      sendNow: (itemId: string) => done(conn.request("thread.send_now", { thread_id: threadId, item_id: itemId })),
+      /** While held, a queued message is open in the message box and does not go out. */
+      queueHold: (itemId: string, hold: boolean) =>
         done(conn.request("thread.queue_hold", { thread_id: threadId, item_id: itemId, hold })),
-      queueRemove: (itemId) => done(conn.request("thread.queue_remove", { thread_id: threadId, item_id: itemId })),
-      queueMove: (itemId, before) =>
+      queueRemove: (itemId: string) => done(conn.request("thread.queue_remove", { thread_id: threadId, item_id: itemId })),
+      /** Puts a queued message in front of another one, or last. */
+      queueMove: (itemId: string, before?: string) =>
         done(
           conn.request("thread.queue_move", {
             thread_id: threadId,
@@ -461,26 +406,33 @@ export function createThreadStore(
             ...(before === undefined ? {} : { before }),
           }),
         ),
-      queueEdit: (itemId, message) =>
+      /** Changes a queued message and lets go of it. */
+      queueEdit: (itemId: string, message: Message) =>
         done(conn.request("thread.queue_edit", { thread_id: threadId, item_id: itemId, ...message })),
-      stopTask: (taskId) => done(conn.request("thread.stop_task", { thread_id: threadId, task_id: taskId })),
+      /** Stops one task of the meta's `background_tasks`; the turn and the other tasks carry on. */
+      stopTask: (taskId: string) => done(conn.request("thread.stop_task", { thread_id: threadId, task_id: taskId })),
+      /** Asks the core to start the agent ahead of a message; at most once in five seconds, sooner after the thread fails or the connection returns. */
       prewarm: () => {
         const now = Date.now();
         if (warmedAt !== undefined && now - warmedAt < PREWARM_GAP_MS) return;
         warmedAt = now;
         conn.request("thread.prewarm", { thread_id: threadId }).catch(() => {});
       },
+      /** For a failed thread: carries on the turn it gave up on, or starts its agent again and sends the message it never got. */
       retry: () => done(conn.request("thread.retry", { thread_id: threadId })),
-      rewindCheck: (itemId) => conn.request("thread.rewind_check", { thread_id: threadId, item_id: itemId }),
-      rewind: (itemId, files, losing) =>
+      /** What taking the chat back to before one of the owner's messages would do. */
+      rewindCheck: (itemId: string) => conn.request("thread.rewind_check", { thread_id: threadId, item_id: itemId }),
+      /** `losing` are the files with changes of the owner's own that they were told of. */
+      rewind: (itemId: string, files: boolean, losing: string[]) =>
         done(conn.request("thread.rewind", { thread_id: threadId, item_id: itemId, files, losing })),
+      /** Until the next message is sent. */
       rewindUndo: () => done(conn.request("thread.rewind_undo", { thread_id: threadId })),
-      forkCheck: (itemId) => conn.request("thread.fork_check", { thread_id: threadId, item_id: itemId }),
-      answerApproval: (itemId, decision) =>
+      forkCheck: (itemId: string) => conn.request("thread.fork_check", { thread_id: threadId, item_id: itemId }),
+      answerApproval: (itemId: string, decision: Decision) =>
         done(conn.request("thread.answer_approval", { thread_id: threadId, item_id: itemId, decision })),
-      answerQuestion: (itemId, answers) =>
+      answerQuestion: (itemId: string, answers: string[][]) =>
         done(conn.request("thread.answer_question", { thread_id: threadId, item_id: itemId, answers })),
-      answerPlan: (itemId, approve, feedback) =>
+      answerPlan: (itemId: string, approve: boolean, feedback?: string) =>
         done(
           conn.request("thread.answer_plan", {
             thread_id: threadId,
@@ -489,13 +441,13 @@ export function createThreadStore(
             ...(feedback === undefined ? {} : { feedback }),
           }),
         ),
-      setModel: (model, effort) => {
+      setModel: (model: string, effort?: string) => {
         rememberPick({ model, effort });
         return done(
           conn.request("thread.set_model", { thread_id: threadId, model, ...(effort === undefined ? {} : { effort }) }),
         );
       },
-      setMode: (mode) => {
+      setMode: (mode: string) => {
         rememberPick({ mode });
         return done(conn.request("thread.set_mode", { thread_id: threadId, mode }));
       },
@@ -509,3 +461,5 @@ export function createThreadStore(
     };
   });
 }
+
+export type ThreadStore = ReturnType<typeof createThreadStore>;

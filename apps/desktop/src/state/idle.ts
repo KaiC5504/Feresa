@@ -42,15 +42,6 @@ export function somethingOpen(root: ParentNode = document): boolean {
   );
 }
 
-export interface Activity {
-  moment(): Moment;
-  /**
-   * Whether the owner used the window within `HERE_MS`. Tracked, it runs again at the first input
-   * after they were away, but not as they leave.
-   */
-  here(): boolean;
-}
-
 const TOUCHES = ["keydown", "keyup", "input", "wheel", "compositionstart", "compositionupdate"] as const;
 
 /** Follows the owner's keyboard and pointer in the window. Call inside a reactive root. */
@@ -58,7 +49,7 @@ export function createActivity(options: {
   now?: () => number;
   focused?: () => boolean;
   fileDrags?: (handler: (drag: FileDrag) => void) => () => void;
-} = {}): Activity {
+} = {}) {
   const now = options.now ?? Date.now;
   const focused = options.focused ?? (() => document.hasFocus() && document.visibilityState !== "hidden");
   let lastInput = now();
@@ -136,9 +127,15 @@ export function createActivity(options: {
       dragging: held || filesOver,
       open: somethingOpen(),
     }),
+    /**
+     * Whether the owner used the window within `HERE_MS`. Tracked, it runs again at the first input
+     * after they were away, but not as they leave.
+     */
     here() {
       returned();
       return isHere();
     },
   };
 }
+
+export type Activity = ReturnType<typeof createActivity>;

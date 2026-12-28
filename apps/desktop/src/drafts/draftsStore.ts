@@ -11,27 +11,6 @@ export type DraftEntry =
   | { state: "gone" }
   | { state: "failed"; message: string };
 
-export type DraftsStore = {
-  /** The draft as the core last told it, read from the core the first time it is asked for. */
-  entry(id: string): DraftEntry;
-  /**
-   * The project's open drafts, oldest first; undefined until the core has listed them. Those of a
-   * session on another device are left out, as the core leaves them out.
-   */
-  open(projectId: string): IssueDraft[] | undefined;
-  listProblem(projectId: string): string | undefined;
-  /** Takes a draft read elsewhere; an older version than the one held changes nothing. */
-  keep(draft: IssueDraft): void;
-  reload(id: string): void;
-  reloadList(projectId: string): void;
-  post(id: string): Promise<IssueDraft>;
-  update(params: DraftUpdateParams): Promise<IssueDraft>;
-  discard(id: string): Promise<IssueDraft>;
-  /** Whether a card has changes to it that the core does not have yet, which posting it would leave out. */
-  editing(id: string): boolean;
-  setEditing(id: string, on: boolean): void;
-};
-
 const stores = new WeakMap<Connection, DraftsStore>();
 
 /** One store per connection, so every card of a draft shows the same version of it. */
@@ -46,7 +25,7 @@ export function draftsOf(conn: Connection): DraftsStore {
 
 type Slot<T> = [Accessor<T | undefined>, Setter<T | undefined>];
 
-function createDraftsStore(conn: Connection): DraftsStore {
+function createDraftsStore(conn: Connection) {
   const slots = new Map<string, Slot<DraftEntry>>();
   const lists = new Map<string, Slot<{ loaded: boolean; problem?: string }>>();
   const [known, setKnown] = createSignal<string[]>([]);
@@ -171,13 +150,18 @@ function createDraftsStore(conn: Connection): DraftsStore {
   );
 
   return {
-    entry(id) {
+    /** The draft as the core last told it, read from the core the first time it is asked for. */
+    entry(id: string): DraftEntry {
       const found = slot(slots, id)[0]();
       if (found !== undefined) return found;
       if (!asked.has(id)) void load(id);
       return { state: "loading" };
     },
-    open(projectId) {
+    /**
+     * The project's open drafts, oldest first; undefined until the core has listed them. Those of a
+     * session on another device are left out, as the core leaves them out.
+     */
+    open(projectId: string) {
       if (!listed.has(projectId)) {
         listed.add(projectId);
         void loadList(projectId);
@@ -187,21 +171,25 @@ function createDraftsStore(conn: Connection): DraftsStore {
         .filter((draft) => !away().has(draft.id))
         .sort((a, b) => a.created_ms - b.created_ms);
     },
-    listProblem: (projectId) => slot(lists, projectId)[0]()?.problem,
+    listProblem: (projectId: string) => slot(lists, projectId)[0]()?.problem,
+    /** Takes a draft read elsewhere; an older version than the one held changes nothing. */
     keep: heard,
-    reload(id) {
+    reload(id: string) {
       slot(slots, id)[1](undefined);
       void load(id);
     },
-    reloadList(projectId) {
+    reloadList(projectId: string) {
       listed.add(projectId);
       slot(lists, projectId)[1](undefined);
       void loadList(projectId);
     },
-    post: (id) => act(id, conn.request("draft.post", { draft_id: id })),
-    update: (params) => act(params.draft_id, conn.request("draft.update", params)),
-    discard: (id) => act(id, conn.request("draft.discard", { draft_id: id })),
-    editing: (id) => edited().includes(id),
-    setEditing: (id, on) => setEdited((now) => [...now.filter((other) => other !== id), ...(on ? [id] : [])]),
+    post: (id: string) => act(id, conn.request("draft.post", { draft_id: id })),
+    update: (params: DraftUpdateParams) => act(params.draft_id, conn.request("draft.update", params)),
+    discard: (id: string) => act(id, conn.request("draft.discard", { draft_id: id })),
+    /** Whether a card has changes to it that the core does not have yet, which posting it would leave out. */
+    editing: (id: string) => edited().includes(id),
+    setEditing: (id: string, on: boolean) => setEdited((now) => [...now.filter((other) => other !== id), ...(on ? [id] : [])]),
   };
 }
+
+export type DraftsStore = ReturnType<typeof createDraftsStore>;

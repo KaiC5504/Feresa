@@ -5,7 +5,6 @@ import { detectHost, type NextCore, type UpdateReady, type UpdateShell } from ".
 import { type AppState, messageOf } from "./app";
 import { type Activity, createActivity, quiet } from "./idle";
 import { countWorking, type Going } from "./sessions";
-import { within } from "./within";
 
 /** "2 agents working, 1 session moving, 1 terminal", for the confirm before the core restarts. */
 export function runningSummary(agents: number, terminals: number, moves = 0, deletes = 0, files = 0): string {
@@ -130,31 +129,6 @@ export function createNothingStopped(conn: Connection, state: AppState, handover
   return nothing;
 }
 
-export interface Updater {
-  ready: Accessor<UpdateReady | undefined>;
-  /** A window-only update, or any another device sent, waiting for a quiet moment to put itself in; nothing is shown for it. */
-  waiting: Accessor<boolean>;
-  /** A page alone has kept the update waiting long enough to offer its button, and still does. */
-  heldByPages: Accessor<boolean>;
-  /** The owner pressed Update, and it goes in by itself once this is over; undefined when it waits for no page. */
-  waitsFor: Accessor<Holding | undefined>;
-  /** The staged update leaves this window, its web pages and its simulators as they are. */
-  staysInWindow(): boolean;
-  /** An update that restarts the core, held until nothing runs; one that hands over, until it breaks no move. */
-  waitingForQuiet: Accessor<boolean>;
-  waitForQuiet(): void;
-  /** What a core restart would interrupt; empty when nothing runs. */
-  running(): Promise<string>;
-  /** Whether putting the staged update in now would stop something, so the owner is asked first. */
-  interrupts(): boolean;
-  /**
-   * Puts in what the owner agreed to. With the core, a seamless update hands its agents and terminals
-   * over; any other restarts it. False when nothing was done, as the build ready by now would do more
-   * than that and has its own question.
-   */
-  apply(offered: UpdateReady): Promise<boolean>;
-}
-
 /**
  * Whether what was agreed to covers `now`: a core that hands over may go in for one that restarts, never the other way,
  * and so may an update that leaves the window for one that replaces it.
@@ -206,7 +180,7 @@ export function createUpdater(
     /** An update changed the core alone, under this window. */
     coreChanged?: () => void;
   } = {},
-): Updater {
+) {
   const [ready, setReady] = createSignal<UpdateReady>();
   onCleanup(shell.onUpdateReady((status) => setReady(status ?? undefined)));
   createEffect(
@@ -636,22 +610,36 @@ export function createUpdater(
 
   return {
     ready,
+    /** A window-only update, or any another device sent, waiting for a quiet moment to put itself in; nothing is shown for it. */
     waiting,
+    /** A page alone has kept the update waiting long enough to offer its button, and still does. */
     heldByPages,
+    /** The owner pressed Update, and it goes in by itself once this is over; undefined when it waits for no page. */
     waitsFor: () => (agreedTo() === undefined ? undefined : (blocking() ?? slow())),
+    /** The staged update leaves this window, its web pages and its simulators as they are. */
     staysInWindow: () => inPlace(ready()),
+    /** An update that restarts the core, held until nothing runs; one that hands over, until it breaks no move. */
     waitingForQuiet,
     waitForQuiet() {
       setNothingRuns(false);
       refusedBuild = undefined;
       setWaitingForQuiet(true);
     },
+    /** What a core restart would interrupt; empty when nothing runs. */
     running,
+    /** Whether putting the staged update in now would stop something, so the owner is asked first. */
     interrupts() {
       const status = ready();
       return status !== undefined && status.with_core && (!status.seamless || breaksMove());
     },
     // One left waiting for a page was agreed to as it is, and asks nothing more.
-    apply: async (offered) => (await applyByHand(offered)) || agreedTo() !== undefined,
+    /**
+     * Puts in what the owner agreed to. With the core, a seamless update hands its agents and terminals
+     * over; any other restarts it. False when nothing was done, as the build ready by now would do more
+     * than that and has its own question.
+     */
+    apply: async (offered: UpdateReady) => (await applyByHand(offered)) || agreedTo() !== undefined,
   };
 }
+
+export type Updater = ReturnType<typeof createUpdater>;

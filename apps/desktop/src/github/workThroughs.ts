@@ -1,17 +1,7 @@
-import { type Accessor, createEffect, createRoot, createSignal, on } from "solid-js";
+import { createEffect, createRoot, createSignal, on } from "solid-js";
 import type { Connection } from "../client/connection";
-import type { GithubSummary } from "../protocol/GithubSummary";
 import type { WorkThrough } from "../protocol/WorkThrough";
 import { createJournal } from "../state/journal";
-
-export type WorkThroughs = {
-  /** What Claude works through in each project; undefined until the core has said. */
-  all: Accessor<ReadonlyMap<string, WorkThrough> | undefined>;
-  issues(projectId: string): Promise<GithubSummary[]>;
-  start(projectId: string, issues: number[], atOnce: number): Promise<void>;
-  stop(projectId: string): Promise<void>;
-  clear(projectId: string): Promise<void>;
-};
 
 const stores = new WeakMap<Connection, WorkThroughs>();
 
@@ -24,7 +14,7 @@ export function workThroughsOf(conn: Connection): WorkThroughs {
   return store;
 }
 
-function createWorkThroughs(conn: Connection): WorkThroughs {
+function createWorkThroughs(conn: Connection) {
   const [all, setAll] = createSignal<ReadonlyMap<string, WorkThrough>>();
   const journal = createJournal();
 
@@ -68,20 +58,23 @@ function createWorkThroughs(conn: Connection): WorkThroughs {
   );
 
   return {
+    /** What Claude works through in each project; undefined until the core has said. */
     all,
-    issues: (projectId) => conn.request("work_through.issues", { project_id: projectId }),
-    async start(projectId, issues, atOnce) {
+    issues: (projectId: string) => conn.request("work_through.issues", { project_id: projectId }),
+    async start(projectId: string, issues: number[], atOnce: number) {
       set(projectId, await conn.request("work_through.start", { project_id: projectId, issues, at_once: atOnce }));
     },
-    async stop(projectId) {
+    async stop(projectId: string) {
       await conn.request("work_through.stop", { project_id: projectId });
     },
-    async clear(projectId) {
+    async clear(projectId: string) {
       await conn.request("work_through.clear", { project_id: projectId });
       set(projectId, undefined);
     },
   };
 }
+
+export type WorkThroughs = ReturnType<typeof createWorkThroughs>;
 
 /** How the owner last set it up in a project. `ticked` holds the issues ticked by hand, as low ones start without. */
 export type Picks = { label?: string; atOnce: number; unticked: number[]; ticked: number[] };

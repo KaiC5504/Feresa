@@ -14,17 +14,11 @@ const WORKING: Record<ThreadStatus, boolean> = {
   failed: false,
 };
 
-export type ChangesStore = {
-  changes: Accessor<Changes | undefined>;
-  problem: Accessor<string | undefined>;
-  refresh(): Promise<void>;
-};
-
 /**
  * The session's changed files, read again when one of its agents stops working, when the window gets focus,
  * when the session works in another `folder` and when its core is back.
  */
-export function createChangesStore(conn: Connection, sessionId: string, folder: Accessor<string | undefined>): ChangesStore {
+export function createChangesStore(conn: Connection, sessionId: string, folder: Accessor<string | undefined>) {
   const [changes, setChanges] = createSignal<Changes>();
   const [problem, setProblem] = createSignal<string>();
   const was = new Map<string, ThreadStatus>();
@@ -67,3 +61,5 @@ export function createChangesStore(conn: Connection, sessionId: string, folder: 
     refresh,
   };
 }
+
+export type ChangesStore = ReturnType<typeof createChangesStore>;

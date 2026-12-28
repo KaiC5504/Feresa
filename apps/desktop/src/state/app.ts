@@ -10,23 +10,18 @@ import { isLocal, issuesOf, sameItem, startTextFor, withSkill } from "../github/
 import type { StartOn } from "../devices/startOn";
 import type { AppKind } from "../protocol/AppKind";
 import type { AgentKind } from "../protocol/AgentKind";
-import type { DeleteCheck } from "../protocol/DeleteCheck";
 import type { FileAttachment } from "../protocol/FileAttachment";
 import type { GithubKind } from "../protocol/GithubKind";
 import type { GithubLink } from "../protocol/GithubLink";
 import type { ImageInput } from "../protocol/ImageInput";
-import type { MadeSize } from "../protocol/MadeSize";
 import type { Methods } from "../protocol/methods";
 import type { Move } from "../protocol/Move";
-import type { Project } from "../protocol/Project";
 import type { Session } from "../protocol/Session";
 import type { SessionDeleteParams } from "../protocol/SessionDeleteParams";
-import type { SlashCommand } from "../protocol/SlashCommand";
 import type { StartSettings } from "../protocol/StartSettings";
 import type { Terminal } from "../protocol/Terminal";
 import type { Thread } from "../protocol/Thread";
 import type { ThreadMeta } from "../protocol/ThreadMeta";
-import type { UntrackedEntry } from "../protocol/UntrackedEntry";
 import { type Activity, createActivity } from "./idle";
 import { createJournal, mergeReply } from "./journal";
 import { firstPosition, reorder } from "./order";
@@ -40,7 +35,6 @@ import {
   isComingProject,
   type Elsewhere,
   NOWHERE,
-  type SessionGroups,
 } from "./sessions";
 import { createTabMemory, type FileNote, nextFront, orderTabs, parseTabKey as parseKey, sameTab, type TabRef, tabKey } from "./tabs";
 import { createThreads, type Loading } from "./threads";
@@ -66,181 +60,6 @@ export interface DeleteOptions {
   force?: boolean;
   /** The delete check whose losses the owner agreed to; the core refuses to lose anything else. */
   agreed?: string;
-}
-
-export interface AppState {
-  connection: Connection["state"];
-  /** True once the connection has been open, so a later drop reads as reconnecting. */
-  everOpen: Accessor<boolean>;
-  lists: Accessor<Loading>;
-  projects: Accessor<Project[]>;
-  /** The projects as the sidebar lists them: with one still being sent here, by its name. */
-  listedProjects: Accessor<Project[]>;
-  /** The sessions, with those on their way here. */
-  sessions: Accessor<Session[]>;
-  groups: Accessor<SessionGroups>;
-  /** What the sidebar shows in the parts of other devices, sessions still being started there included. */
-  elsewhere: Elsewhere;
-  selectedProject: Accessor<Project | undefined>;
-  selectedSession: Accessor<Session | undefined>;
-  /** Whether the selected session's chats are loaded. */
-  tabsLoading: Accessor<Loading | undefined>;
-  /** The selected session's open tabs, in strip order. */
-  tabs: Accessor<TabRef[]>;
-  /** The selected session's chats that are not open as tabs, most recent first. */
-  closedTabs: Accessor<Thread[]>;
-  frontTab: Accessor<TabRef | undefined>;
-  /**
-   * The tab in view: the front one, or the one before it while the selected session's chats first
-   * load, so the message box is not swapped for a loading state for those frames. A page that is
-   * covered is not in view, and neither is any tab of a session still arriving.
-   */
-  shownTab: Accessor<TabRef | undefined>;
-  thread(threadId: string): Thread | undefined;
-  terminal(terminalId: string): Terminal | undefined;
-  /** Whether the owner has not seen the chat since an alert. */
-  unreadChat(threadId: string): boolean;
-  /** Whether the owner has this chat in front of them and is there; tracked, it runs again when they are back. */
-  isReading(threadId: string): boolean;
-  /** Sessions with a chat the owner has not seen since an alert. */
-  unreadSessions: Accessor<Set<string>>;
-  windowFocused: Accessor<boolean>;
-  /** True while something covers the chats, such as the start page: the chat in front is not seen. */
-  covered: Accessor<boolean>;
-  /** The GitHub page while it fills the island; selecting a session leaves it. */
-  github: Accessor<GithubView | undefined>;
-  /**
-   * Shows the GitHub page. What is not given comes from the page as it is, else from the last project
-   * and kind shown; an item or form is shown only when asked for.
-   */
-  showGithub(view?: Partial<GithubView>): void;
-  /** Whether the Phone page fills the island; it and the GitHub page take each other's place. */
-  phone: Accessor<boolean>;
-  showPhone(shown?: boolean): void;
-  /** The issue or pull request the open start page starts from. */
-  startFrom: Accessor<GithubLink | undefined>;
-  setStartFrom(from?: GithubLink): void;
-  reload(): Promise<void>;
-  addProject(path: string): Promise<void>;
-  startSettings(projectId: string): Promise<{ settings: StartSettings; commands: SlashCommand[] }>;
-  setStartSettings(projectId: string, skill: string | undefined, files: string[]): Promise<void>;
-  /** What a folder of the project, `""` for its own, holds that git does not track. */
-  untracked(projectId: string, folder: string): Promise<UntrackedEntry[]>;
-  /** The unsaved work in its sessions' temp files, which go with it. */
-  removeProjectCheck(projectId: string): Promise<DeleteCheck>;
-  /** `agreed` names the check whose losses the owner agreed to. */
-  removeProject(projectId: string, agreed?: string): Promise<void>;
-  /**
-   * Shows the new session and its first chat at once, with the message sent, as stand-ins for the
-   * ones the core then makes. `made` resolves once they have taken the stand-ins' place, with `sent`,
-   * the first message on its way; it fails, and the stand-ins go, when the core could not make them.
-   */
-  startSession(
-    projectId: string,
-    start: SessionStart,
-  ): { sessionId: string; threadId: string; made: Promise<{ sessionId: string; threadId: string; sent: Promise<void> }> };
-  /** Whether the session or chat is a stand-in for one the core is still making. */
-  standIn(id: string): boolean;
-  /** The store of a stand-in chat. */
-  standInStore(threadId: string): ThreadStore | undefined;
-  /**
-   * Starts each issue in a session of its own, or all of them in one, each with its first message,
-   * without showing any of them. An issue that fails does not stop the rest; resolves to those.
-   */
-  startIssues(
-    projectId: string,
-    issues: GithubLink[],
-    together: boolean,
-    picks: IssuePicks,
-    onUnsent: Unsent,
-  ): Promise<StartFailure[]>;
-  /** A session a start made but not its first chat; starting its issues again uses or replaces it. */
-  leftover(sessionId: string): boolean;
-  renameSession(sessionId: string, title: string): Promise<void>;
-  pinSession(sessionId: string, pinned: boolean): Promise<void>;
-  /** Puts one list's sessions (a project's, or the pinned) in this order, at once and in the core. */
-  reorderSessions(sessionIds: string[]): Promise<void>;
-  reorderProjects(projectIds: string[]): Promise<void>;
-  /** Folds a project's sessions away under its folder row, or shows them again. */
-  collapseProject(projectId: string, collapsed: boolean): Promise<void>;
-  archiveSession(sessionId: string, archived?: boolean): Promise<void>;
-  /**
-   * Takes the session out of the lists at once, then has the core delete it; it comes back when the
-   * core would not. Answers why the branch that was to go is still there, if it is.
-   */
-  deleteSession(sessionId: string, options?: DeleteOptions): Promise<string | undefined>;
-  /** How many deleted sessions the core has not answered for yet. */
-  beingDeleted: Accessor<number>;
-  /** What deleting the session would lose. */
-  deleteCheck(sessionId: string): Promise<DeleteCheck>;
-  /** The sizes of the folders in the check's `made`; counting them can take seconds. */
-  madeSizes(sessionId: string): Promise<MadeSize[]>;
-  newChat(sessionId: string, agent: AgentKind): Promise<void>;
-  /** Makes a chat that goes on from a reply, in a session of its own or beside the first, and puts it in front. */
-  forkChat(threadId: string, itemId: string, newSession: boolean): Promise<void>;
-  renameChat(threadId: string, title: string): Promise<void>;
-  /** Selects the session and puts the chat in front; false when either is gone. */
-  showChat(sessionId: string, threadId: string): boolean;
-  markRead(threadId: string): void;
-  selectSession(sessionId: string): void;
-  selectProject(projectId: string): void;
-  /** On an SSH host when one is named, which has a tab from the start. */
-  openTerminal(sessionId: string, host?: string): Promise<void>;
-  /** Runs a file of the session's folder in a terminal of its own; false where the core is too old to. */
-  runFile(sessionId: string, path: string): Promise<boolean>;
-  /** The host of a tab that is still on the way to it. */
-  hostOnTheWay(id: string): string | undefined;
-  openDiff(sessionId: string, path: string): void;
-  /** Opens an agent's work as a tab; `itemId` is the item it has in the chat that started it. */
-  openAgent(threadId: string, itemId: string, name: string): void;
-  /** What an agent's tab is called. */
-  agentName(tab: { thread: string; id: string }): string;
-  /** `path` is from the session's folder; `behind` leaves the front as it is. */
-  openFile(sessionId: string, path: string, opts?: { note?: FileNote; behind?: boolean }): void;
-  /** What a chat asked the owner to do in an open file. */
-  fileNote(sessionId: string, path: string): FileNote | undefined;
-  dropFileNote(sessionId: string, path: string): void;
-  /** `behind` leaves the front as it is. */
-  openSimulator(sessionId: string, opts?: { behind?: boolean }): void;
-  /** Whether a session that is not archived has a Simulator tab. */
-  hasSimulator(sessionId: string): boolean;
-  /** Puts the device's screen in the session's Screen tab, opening that where there is none. */
-  openScreen(sessionId: string, deviceId: string, opts?: { behind?: boolean }): void;
-  /** The device whose screen the Screen tab of a session that is not archived shows. */
-  screenOf(sessionId: string): string | undefined;
-  /** Opens the session's App tab; `behind` leaves the front as it is. */
-  openApp(sessionId: string, app: AppKind, opts?: { behind?: boolean }): void;
-  /** What the App tab of a session that is not archived is for. */
-  appOf(sessionId: string): AppKind | undefined;
-  /** The sessions with an App tab. */
-  appsShown(): string[];
-  /** The devices whose screens the sessions show. */
-  screensShown(): string[];
-  selectTab(tab: TabRef): void;
-  /**
-   * Closing a terminal's tab closes the terminal; a chat's tab only hides the chat. A page in front
-   * goes back to the tab it stands behind, such as the page that opened it, and an agent to its chat.
-   */
-  /** `sessionId` is for a file outside the session in view. */
-  closeTab(tab: TabRef, sessionId?: string): void;
-  /**
-   * Opens a web page as a tab at the end of the strip, or right after the tab with the key `after`,
-   * and answers its id. Those opened `behind` one tab stand after it in the order they were opened.
-   * Without an address it is a new page. The shell names its own pop-ups with `id`. Does nothing in
-   * a session still being made or on its way here.
-   */
-  openPage(sessionId: string, address?: string, opts?: { id?: string; behind?: boolean; after?: string }): string;
-  /** A page open as a tab in any session, as remembered. */
-  page(id: string): { sessionId: string; url: string; title: string; sound?: PageSound } | undefined;
-  /** The pages open as tabs in one session. */
-  pagesOf(sessionId: string): { id: string; url: string; title: string }[];
-  /** Whether the page is still a tab of a session that is not archived. */
-  hasPage(id: string): boolean;
-  setPage(id: string, change: { url?: string; title?: string }): void;
-  setPageSound(id: string, sound: PageSound): void;
-  /** Brings a closed chat back as a tab. */
-  openTab(threadId: string): void;
-  retryTabs(): void;
 }
 
 export type SessionStart = {
@@ -396,7 +215,7 @@ export function createAppState(
     make(projectId: string, on: StartOn, worktree: boolean, from?: GithubLink): Promise<{ session: Session; conn: Connection }>;
     elsewhere?: Elsewhere;
   } = { onReread: () => () => {}, make: () => Promise.reject(new Error("No other device is paired.")) },
-): AppState {
+) {
   const sends = holdSends(conn);
   const projects = createProjects();
   const sessions = createSessions();
@@ -1119,48 +938,71 @@ export function createAppState(
 
   return {
     connection: conn.state,
+    /** True once the connection has been open, so a later drop reads as reconnecting. */
     everOpen,
     lists,
     projects: projects.list,
+    /** The projects as the sidebar lists them: with one still being sent here, by its name. */
     listedProjects,
+    /** What the sidebar shows in the parts of other devices, sessions still being started there included. */
     elsewhere,
+    /** The sessions, with those on their way here. */
     sessions: shownSessions,
     groups,
     selectedProject,
     selectedSession,
+    /** Whether the selected session's chats are loaded. */
     tabsLoading: () => {
       const id = selectedSessionId();
       return id === undefined ? undefined : threads.status(id);
     },
+    /** The selected session's open tabs, in strip order. */
     tabs: () => {
       const id = selectedSessionId();
       return id === undefined ? [] : tabsOf(id);
     },
+    /** The selected session's chats that are not open as tabs, most recent first. */
     closedTabs: () => {
       const id = selectedSessionId();
       return id === undefined ? [] : closedOf(id);
     },
     frontTab,
+    /**
+     * The tab in view: the front one, or the one before it while the selected session's chats first
+     * load, so the message box is not swapped for a loading state for those frames. A page that is
+     * covered is not in view, and neither is any tab of a session still arriving.
+     */
     shownTab,
     thread: threads.find,
     terminal: findTerminal,
+    /** Whether the owner has not seen the chat since an alert. */
     unreadChat,
-    isReading: (id) => watched() === id && activity.here(),
+    /** Whether the owner has this chat in front of them and is there; tracked, it runs again when they are back. */
+    isReading: (id: string) => watched() === id && activity.here(),
+    /** Sessions with a chat the owner has not seen since an alert. */
     unreadSessions: () => new Set(shownSessions().filter(unreadSession).map((s) => s.id)),
     windowFocused,
+    /** True while something covers the chats, such as the start page: the chat in front is not seen. */
     covered: isCovered,
+    /** The GitHub page while it fills the island; selecting a session leaves it. */
     github,
+    /** Whether the Phone page fills the island; it and the GitHub page take each other's place. */
     phone,
     showPhone: (shown = true) =>
       batch(() => {
         if (shown) setGithubWanted();
         setPhone(shown);
       }),
+    /** The issue or pull request the open start page starts from. */
     startFrom,
-    setStartFrom: (from) => setStartFrom(from),
+    setStartFrom: (from?: GithubLink) => setStartFrom(from),
     reload,
 
-    showGithub(view = {}) {
+    /**
+     * Shows the GitHub page. What is not given comes from the page as it is, else from the last project
+     * and kind shown; an item or form is shown only when asked for.
+     */
+    showGithub(view: Partial<GithubView> = {}) {
       const now = github();
       batch(() => {
         setPhone(false);
@@ -1173,7 +1015,7 @@ export function createAppState(
       });
     },
 
-    async addProject(path) {
+    async addProject(path: string) {
       try {
         const project = await change("projects", () => conn.request("project.add", { path }), projects.upsert);
         batch(() => {
@@ -1190,7 +1032,7 @@ export function createAppState(
       }
     },
 
-    async startSettings(projectId) {
+    async startSettings(projectId: string) {
       const [settings, commands] = await Promise.all([
         conn.request("project.start_settings", { project_id: projectId }),
         conn.request("project.commands", { project_id: projectId }),
@@ -1198,7 +1040,7 @@ export function createAppState(
       return { settings, commands };
     },
 
-    async setStartSettings(projectId, skill, files) {
+    async setStartSettings(projectId: string, skill: string | undefined, files: string[]) {
       await conn.request("project.set_start_settings", {
         project_id: projectId,
         ...(skill === undefined ? {} : { skill }),
@@ -1206,18 +1048,26 @@ export function createAppState(
       });
     },
 
-    untracked: (projectId, folder) => conn.request("project.untracked", { project_id: projectId, folder }),
+    /** What a folder of the project, `""` for its own, holds that git does not track. */
+    untracked: (projectId: string, folder: string) => conn.request("project.untracked", { project_id: projectId, folder }),
 
-    removeProjectCheck(projectId) {
+    /** The unsaved work in its sessions' temp files, which go with it. */
+    removeProjectCheck(projectId: string) {
       return conn.request("project.remove_check", { project_id: projectId });
     },
 
-    async removeProject(projectId, agreed) {
+    /** `agreed` names the check whose losses the owner agreed to. */
+    async removeProject(projectId: string, agreed?: string) {
       await conn.request("project.remove", { project_id: projectId, agreed });
       forgetProject(projectId);
     },
 
-    startSession(projectId, start) {
+    /**
+     * Shows the new session and its first chat at once, with the message sent, as stand-ins for the
+     * ones the core then makes. `made` resolves once they have taken the stand-ins' place, with `sent`,
+     * the first message on its way; it fails, and the stand-ins go, when the core could not make them.
+     */
+    startSession(projectId: string, start: SessionStart) {
       const now = Date.now();
       const sessionId = `starting-${now.toString(36)}-${++standIns}`;
       const threadId = `${sessionId}-chat`;
@@ -1357,12 +1207,19 @@ export function createAppState(
       return { sessionId, threadId, made };
     },
 
-    standIn: (id) => standInSessions.has(id) || standInChats.has(id),
-    standInStore: (threadId) => standInChats.get(threadId)?.open(),
+    /** Whether the session or chat is a stand-in for one the core is still making. */
+    standIn: (id: string) => standInSessions.has(id) || standInChats.has(id),
+    /** The store of a stand-in chat. */
+    standInStore: (threadId: string) => standInChats.get(threadId)?.open(),
 
+    /** A session a start made but not its first chat; starting its issues again uses or replaces it. */
     leftover,
 
-    async startIssues(projectId, issues, together, picks, onUnsent) {
+    /**
+     * Starts each issue in a session of its own, or all of them in one, each with its first message,
+     * without showing any of them. An issue that fails does not stop the rest; resolves to those.
+     */
+    async startIssues(projectId: string, issues: GithubLink[], together: boolean, picks: IssuePicks, onUnsent: Unsent) {
       const sorted = [...issues].sort((a, b) => a.number - b.number);
       // One after another, so git never adds two worktrees to the repository at once; the highest
       // number is made last, so it lands at the top of the sidebar as it is at the top of the list.
@@ -1389,30 +1246,32 @@ export function createAppState(
     },
 
     // A stand-in has nothing in the core to change yet; the sidebar offers it no menu.
-    async renameSession(sessionId, title) {
+    async renameSession(sessionId: string, title: string) {
       if (standInSessions.has(sessionId)) return;
       await change("sessions", () => conn.request("session.update", { session_id: sessionId, title }), upsertSession);
     },
 
-    async pinSession(sessionId, pinned) {
+    async pinSession(sessionId: string, pinned: boolean) {
       if (standInSessions.has(sessionId)) return;
       await change("sessions", () => conn.request("session.update", { session_id: sessionId, pinned }), upsertSession);
     },
 
-    reorderSessions(all) {
+    /** Puts one list's sessions (a project's, or the pinned) in this order, at once and in the core. */
+    reorderSessions(all: string[]) {
       const sessionIds = all.filter((id) => sessions.list().some((s) => s.id === id) && !standInSessions.has(id));
       return rightAway("sessions", sessions, reorder(sessions.list(), sessionIds), () =>
         conn.request("session.reorder", { session_ids: sessionIds }),
       );
     },
 
-    reorderProjects(projectIds) {
+    reorderProjects(projectIds: string[]) {
       return rightAway("projects", projects, reorder(projects.list(), projectIds), () =>
         conn.request("project.reorder", { project_ids: projectIds }),
       );
     },
 
-    async collapseProject(projectId, collapsed) {
+    /** Folds a project's sessions away under its folder row, or shows them again. */
+    async collapseProject(projectId: string, collapsed: boolean) {
       if (isComingProject(projectId)) return;
       const next = projects.list().map((p) => (p.id === projectId && p.collapsed !== collapsed ? { ...p, collapsed } : p));
       return rightAway("projects", projects, next, () =>
@@ -1420,7 +1279,7 @@ export function createAppState(
       );
     },
 
-    async archiveSession(sessionId, archived = true) {
+    async archiveSession(sessionId: string, archived = true) {
       if (standInSessions.has(sessionId)) return;
       await change(
         "sessions",
@@ -1429,7 +1288,11 @@ export function createAppState(
       );
     },
 
-    async deleteSession(sessionId, options) {
+    /**
+     * Takes the session out of the lists at once, then has the core delete it; it comes back when the
+     * core would not. Answers why the branch that was to go is still there, if it is.
+     */
+    async deleteSession(sessionId: string, options?: DeleteOptions) {
       if (standInSessions.has(sessionId)) return;
       const params: SessionDeleteParams = { session_id: sessionId };
       if (options?.deleteBranch) params.delete_branch = true;
@@ -1455,27 +1318,32 @@ export function createAppState(
       }
     },
 
+    /** How many deleted sessions the core has not answered for yet. */
     beingDeleted: () => deleting().size,
 
-    deleteCheck(sessionId) {
+    /** What deleting the session would lose. */
+    deleteCheck(sessionId: string) {
       return conn.request("session.delete_check", { session_id: sessionId });
     },
 
-    madeSizes(sessionId) {
+    /** The sizes of the folders in the check's `made`; counting them can take seconds. */
+    madeSizes(sessionId: string) {
       return conn.request("session.made_sizes", { session_id: sessionId });
     },
 
     newChat,
+    /** Makes a chat that goes on from a reply, in a session of its own or beside the first, and puts it in front. */
     forkChat,
 
-    async renameChat(threadId, title) {
+    async renameChat(threadId: string, title: string) {
       if (standInChats.has(threadId)) return;
       await change("threads", () => conn.request("thread.rename", { thread_id: threadId, title }), threads.upsert);
     },
 
     markRead,
 
-    showChat(sessionId, threadId) {
+    /** Selects the session and puts the chat in front; false when either is gone. */
+    showChat(sessionId: string, threadId: string) {
       const session = sessions.list().find((s) => s.id === sessionId && !s.archived);
       if (session === undefined || deleting().has(sessionId)) return false;
       const listed = threads.status(sessionId)?.state === "ready";
@@ -1488,7 +1356,7 @@ export function createAppState(
       return true;
     },
 
-    selectSession(sessionId) {
+    selectSession(sessionId: string) {
       const session = shownSessions().find((s) => s.id === sessionId);
       batch(() => {
         leavePages();
@@ -1496,14 +1364,15 @@ export function createAppState(
       });
     },
 
-    selectProject(projectId) {
+    selectProject(projectId: string) {
       batch(() => {
         leavePages();
         setWanted({ projectId });
       });
     },
 
-    async openTerminal(sessionId, host) {
+    /** On an SSH host when one is named, which has a tab from the start. */
+    async openTerminal(sessionId: string, host?: string) {
       if (standInSessions.has(sessionId)) return;
       if (host !== undefined) return openOnHost(sessionId, host);
       const terminal = await conn.request("terminal.create", { session_id: sessionId });
@@ -1511,7 +1380,8 @@ export function createAppState(
       tabMemory.show(sessionId, { kind: "terminal", id: terminal.id });
     },
 
-    async runFile(sessionId, path) {
+    /** Runs a file of the session's folder in a terminal of its own; false where the core is too old to. */
+    async runFile(sessionId: string, path: string) {
       if (standInSessions.has(sessionId)) return true;
       const terminal = await conn.request("terminal.create", { session_id: sessionId, run: path });
       // A core that does not know `run` opens a plain terminal. One that does names it after the
@@ -1526,61 +1396,84 @@ export function createAppState(
       return true;
     },
 
-    hostOnTheWay: (id) => onTheWay().find((one) => one.id === id)?.host,
+    /** The host of a tab that is still on the way to it. */
+    hostOnTheWay: (id: string) => onTheWay().find((one) => one.id === id)?.host,
 
-    openDiff(sessionId, path) {
+    openDiff(sessionId: string, path: string) {
       tabMemory.show(sessionId, { kind: "diff", path });
     },
 
-    openAgent(threadId, itemId, name) {
+    /** Opens an agent's work as a tab; `itemId` is the item it has in the chat that started it. */
+    openAgent(threadId: string, itemId: string, name: string) {
       const sessionId = threads.find(threadId)?.session_id;
       if (sessionId !== undefined) tabMemory.showAgent(sessionId, { thread: threadId, id: itemId, name });
     },
 
-    agentName({ thread, id }) {
+    /** What an agent's tab is called. */
+    agentName({ thread, id }: { thread: string; id: string }) {
       const agents = tabMemory.entry(threads.find(thread)?.session_id ?? "")?.agents ?? [];
       return agents.find((agent) => agent.thread === thread && agent.id === id)?.name || "Agent";
     },
-    openFile(sessionId, path, { note, behind = false } = {}) {
+    /** `path` is from the session's folder; `behind` leaves the front as it is. */
+    openFile(sessionId: string, path: string, { note, behind = false }: { note?: FileNote; behind?: boolean } = {}) {
       if (standInSessions.has(sessionId)) return;
       tabMemory.addFile(sessionId, path, note, !behind);
     },
 
-    fileNote: (sessionId, path) => tabMemory.entry(sessionId)?.files.find((file) => file.path === path)?.note,
+    /** What a chat asked the owner to do in an open file. */
+    fileNote: (sessionId: string, path: string) => tabMemory.entry(sessionId)?.files.find((file) => file.path === path)?.note,
     dropFileNote: tabMemory.dropNote,
 
-    openSimulator(sessionId, { behind = false } = {}) {
+    /** `behind` leaves the front as it is. */
+    openSimulator(sessionId: string, { behind = false }: { behind?: boolean } = {}) {
       if (standInSessions.has(sessionId)) return;
       if (behind) tabMemory.addSimulator(sessionId);
       else tabMemory.show(sessionId, { kind: "simulator", id: sessionId });
     },
 
-    hasSimulator: (sessionId) =>
+    /** Whether a session that is not archived has a Simulator tab. */
+    hasSimulator: (sessionId: string) =>
       tabMemory.entry(sessionId)?.simulator === true && shownSessions().some((s) => s.id === sessionId && !s.archived),
 
-    openScreen(sessionId, deviceId, { behind = false } = {}) {
+    /** Puts the device's screen in the session's Screen tab, opening that where there is none. */
+    openScreen(sessionId: string, deviceId: string, { behind = false }: { behind?: boolean } = {}) {
       if (standInSessions.has(sessionId)) return;
       tabMemory.addScreen(sessionId, deviceId);
       if (!behind) tabMemory.show(sessionId, { kind: "screen", id: sessionId });
     },
 
-    screenOf: (sessionId) =>
+    /** The device whose screen the Screen tab of a session that is not archived shows. */
+    screenOf: (sessionId: string) =>
       shownSessions().some((s) => s.id === sessionId && !s.archived) ? tabMemory.entry(sessionId)?.screen : undefined,
 
+    /** The devices whose screens the sessions show. */
     screensShown: () => tabMemory.screens(shownSessions().filter((s) => !s.archived).map((s) => s.id)),
 
-    openApp(sessionId, app, { behind = false } = {}) {
+    /** Opens the session's App tab; `behind` leaves the front as it is. */
+    openApp(sessionId: string, app: AppKind, { behind = false }: { behind?: boolean } = {}) {
       if (standInSessions.has(sessionId)) return;
       tabMemory.addApp(sessionId, app);
       if (!behind) tabMemory.show(sessionId, { kind: "app", id: sessionId });
     },
 
-    appOf: (sessionId) =>
+    /** What the App tab of a session that is not archived is for. */
+    appOf: (sessionId: string) =>
       shownSessions().some((s) => s.id === sessionId && !s.archived) ? tabMemory.entry(sessionId)?.app : undefined,
 
+    /** The sessions with an App tab. */
     appsShown: () => shownSessions().filter((s) => !s.archived && tabMemory.entry(s.id)?.app !== undefined).map((s) => s.id),
 
-    openPage(sessionId, address = "", { id = crypto.randomUUID(), behind = false, after } = {}) {
+    /**
+     * Opens a web page as a tab at the end of the strip, or right after the tab with the key `after`,
+     * and answers its id. Those opened `behind` one tab stand after it in the order they were opened.
+     * Without an address it is a new page. The shell names its own pop-ups with `id`. Does nothing in
+     * a session still being made or on its way here.
+     */
+    openPage(
+      sessionId: string,
+      address = "",
+      { id = crypto.randomUUID(), behind = false, after }: { id?: string; behind?: boolean; after?: string } = {},
+    ) {
       if (standInSessions.has(sessionId) || isArriving(shownSessions().find((s) => s.id === sessionId))) return id;
       const last = tabsOf(sessionId).at(-1);
       const behindTab = after ?? (last === undefined ? undefined : tabKey(last));
@@ -1589,28 +1482,36 @@ export function createAppState(
       return id;
     },
 
+    /** A page open as a tab in any session, as remembered. */
     page: tabMemory.page,
-    pagesOf: (sessionId) => tabMemory.entry(sessionId)?.pages ?? [],
+    /** The pages open as tabs in one session. */
+    pagesOf: (sessionId: string) => tabMemory.entry(sessionId)?.pages ?? [],
+    /** Whether the page is still a tab of a session that is not archived. */
     hasPage,
 
-    setPage(id, { url, title }) {
+    setPage(id: string, { url, title }: { url?: string; title?: string }) {
       const page = tabMemory.page(id);
       if (page === undefined) return;
       const next = { url: url ?? page.url, title: title ?? page.title };
       if (next.url !== page.url || next.title !== page.title) tabMemory.setPage(page.sessionId, id, next);
     },
 
-    setPageSound(id, sound) {
+    setPageSound(id: string, sound: PageSound) {
       const page = tabMemory.page(id);
       if (page !== undefined) tabMemory.setPage(page.sessionId, id, { sound });
     },
 
-    selectTab(tab) {
+    selectTab(tab: TabRef) {
       const sessionId = sessionOfTab(tab);
       if (sessionId !== undefined) tabMemory.setFront(sessionId, tab);
     },
 
-    closeTab(tab, of) {
+    /**
+     * Closing a terminal's tab closes the terminal; a chat's tab only hides the chat. A page in front
+     * goes back to the tab it stands behind, such as the page that opened it, and an agent to its chat.
+     * `of` is for a file outside the session in view.
+     */
+    closeTab(tab: TabRef, of?: string) {
       const sessionId = of ?? sessionOfTab(tab);
       if (sessionId === undefined || standInSessions.has(sessionId)) return;
       const tabs = tabsOf(sessionId);
@@ -1637,7 +1538,8 @@ export function createAppState(
       }
     },
 
-    openTab(threadId) {
+    /** Brings a closed chat back as a tab. */
+    openTab(threadId: string) {
       const thread = threads.find(threadId);
       if (thread !== undefined) tabMemory.show(thread.session_id, { kind: "chat", id: threadId });
     },
@@ -1648,3 +1550,5 @@ export function createAppState(
     },
   };
 }
+
+export type AppState = ReturnType<typeof createAppState>;
