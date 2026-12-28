@@ -5,6 +5,7 @@ import { type PreviewServer, preview } from "vite";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { longThread } from "../../src/dev/chatFixtures";
 import type { Item } from "../../src/protocol/Item";
+import { expectWithin, reference, type Timed } from "./quiet";
 
 const SCALES = [1, 1.25, 1.5, 1.75];
 const WIDTH = 1440;
@@ -209,7 +210,7 @@ function switchChat(page: Page, target: string, tag: string): Promise<Switch> {
 }
 
 describe.each(SCALES)("switching between long and short chats at display scale %s", (scale) => {
-  it("shows the chat it leaves, then the next one whole at its end, with nothing between", async () => {
+  it("shows the chat it leaves, then the next one whole at its end, with nothing between", async (test) => {
     const context = await browser.newContext({ viewport: { width: WIDTH, height: HEIGHT }, deviceScaleFactor: scale });
     try {
       const page = await context.newPage();
@@ -256,8 +257,11 @@ describe.each(SCALES)("switching between long and short chats at display scale %
         ["CODEX", "Claude Code", "ISSUE"],
       ];
       const recorded: Record<string, Switch> = {};
+      const painted: Timed[] = [];
+      const fixedWork = [await reference(browser, scale)];
       for (const [from, target, to] of runs) {
         const run = await switchChat(page, target, to);
+        fixedWork.push(await reference(browser, scale));
         recorded[`${from} to ${to}`] = run;
         writeFileSync(join(shots, `switch-chats@${scale}x.json`), JSON.stringify(recorded, null, 1));
         const { frames, opened } = run;
@@ -272,8 +276,10 @@ describe.each(SCALES)("switching between long and short chats at display scale %
           expect(f.tag, `${at}: the chat it left until the snapshot, then the next one`).toBe(f.afterSnapshot ? to : from);
           expect(f.fromBottom, `${at}: at its end`).toBeLessThanOrEqual(1);
         }
-        expect(frames[shown]!.at - opened!, `${from} to ${to}: snapshot to painted`).toBeLessThan(PAINT_MS);
+        painted.push({ what: `${from} to ${to}, snapshot to painted,`, ms: Math.round((frames[shown]!.at - opened!) * 10) / 10, limit: PAINT_MS });
       }
+      writeFileSync(join(shots, `switch-times@${scale}x.json`), JSON.stringify({ painted, references: fixedWork }, null, 1));
+      expectWithin(test, painted, fixedWork);
     } finally {
       await context.close();
     }
