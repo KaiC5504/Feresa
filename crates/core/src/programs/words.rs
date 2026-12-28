@@ -59,6 +59,23 @@ pub(crate) fn past_ssh_to<'t>(args: impl Iterator<Item = &'t str>, host: &str) -
     None
 }
 
+/// Whether the line has Windows start a program, which then comes from Windows and not from it.
+pub(super) fn hands_over(line: &str) -> bool {
+    const WAYS: [&[&str]; 6] = [
+        &["win32_process", "create"],
+        &["wmic", "create"],
+        &["schtasks", "/run"],
+        &["schtasks", "-run"],
+        &["start-scheduledtask"],
+        &["shell.application"],
+    ];
+    let lower = line.to_lowercase();
+    parts(line).0.eq_ignore_ascii_case("explorer")
+        || WAYS
+            .iter()
+            .any(|way| way.iter().all(|word| lower.contains(word)))
+}
+
 /// A command line without the folder of its program.
 pub(super) fn short(line: &str) -> String {
     let (program, rest) = parts(line);
@@ -153,6 +170,30 @@ mod tests {
         assert!(!to_mac("ssh vps mac"));
         assert!(!to_mac("scp a mac:b"));
         assert!(!to_mac("ssh"));
+    }
+
+    #[test]
+    fn a_line_that_has_windows_start_a_program_is_known() {
+        for line in [
+            r"C:\Windows\explorer.exe D:\app\run.cmd",
+            "powershell -Command Invoke-CimMethod Win32_Process -MethodName Create -Arguments @{}",
+            "wmic process call create notepad",
+            "schtasks /run /tn build",
+            "schtasks -run -tn build",
+            "powershell Start-ScheduledTask build",
+            "powershell (New-Object -ComObject Shell.Application).ShellExecute('a.exe')",
+        ] {
+            assert!(hands_over(line), "{line}");
+        }
+        for line in [
+            "powershell Get-CimInstance Win32_Process",
+            "schtasks /query",
+            "powershell Get-ScheduledTask",
+            r"D:\explorer\build.exe",
+            "cmd /c start notepad",
+        ] {
+            assert!(!hands_over(line), "{line}");
+        }
     }
 
     #[test]

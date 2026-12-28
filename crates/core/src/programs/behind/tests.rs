@@ -5,11 +5,13 @@ use std::process::{Child, ChildStdin, Command, Stdio};
 use feresa_testing::{pause_blocking, until_blocking};
 use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, GW_HWNDNEXT, GetWindow, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
+    CreateWindowExW, DefWindowProcW, GW_HWNDNEXT, GetWindow, RegisterClassW, WNDCLASSW,
+    WS_OVERLAPPEDWINDOW, WS_POPUP, WS_VISIBLE,
 };
 
 use super::*;
 use crate::load::Family;
+use crate::load::tree::tests::{Agent, WAIT};
 
 const NOBODY: Look = Look {
     age: Duration::from_secs(2),
@@ -75,8 +77,7 @@ fn a_window_is_let_go_of_after_a_while_or_once_the_owner_has_it() {
 const MAY_SHOW: &str = "FERESA_TEST_WINDOWS";
 const IS_PROGRAM: &str = "FERESA_TEST_IS_WINDOW";
 
-/// A program with one window, which it opens in front, and brings there again, at each line it
-/// reads.
+/// A program with one window, which it opens in front, and brings there again, when it is told to.
 struct Program {
     child: Child,
     lines: ChildStdin,
@@ -85,11 +86,15 @@ struct Program {
 
 impl Program {
     fn start() -> Program {
+        Program::with_window("STATIC")
+    }
+
+    fn with_window(class: &str) -> Program {
         let mut command = Command::new(std::env::current_exe().unwrap());
         command
             .args(["--exact", "--nocapture"])
             .arg("programs::behind::tests::the_program_with_a_window")
-            .env(IS_PROGRAM, "1")
+            .env(IS_PROGRAM, class)
             .creation_flags(CREATE_NO_WINDOW)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped());
@@ -103,15 +108,34 @@ impl Program {
 
     /// The window, which was in front when this returns, however short.
     fn take_front(&mut self) -> HWND {
-        writeln!(self.lines, "front").unwrap();
+        self.ask("front")
+    }
+
+    /// As Terminal does it, which leaves it at that when the front is taken back at once. Windows
+    /// may not let it.
+    fn ask_for_front_once(&mut self) {
+        self.ask("once more");
+    }
+
+    /// Has it start a program whose console is in that window of Terminal's, as far as the hidden
+    /// window of a console tells.
+    fn open_tab_in(&mut self, window: HWND) -> HWND {
+        self.ask(&format!("tab {}", window.expose_provenance()))
+    }
+
+    fn ask(&mut self, line: &str) -> HWND {
+        writeln!(self.lines, "{line}").unwrap();
         let line = self
             .said
             .by_ref()
             .map(Result::unwrap)
-            .find_map(|line| line.strip_prefix("in front: ").map(str::to_owned));
-        let window: usize = line.expect("the program ended").parse().unwrap();
-        ptr::with_exposed_provenance_mut(window)
+            .find_map(|line| line.strip_prefix("window: ").map(str::to_owned));
+        window_of(&line.expect("the program ended"))
     }
+}
+
+fn window_of(number: &str) -> HWND {
+    ptr::with_exposed_provenance_mut(number.parse().unwrap())
 }
 
 impl Drop for Program {
@@ -123,9 +147,9 @@ impl Drop for Program {
 
 #[test]
 fn the_program_with_a_window() {
-    if std::env::var_os(IS_PROGRAM).is_none() {
+    let Ok(class) = std::env::var(IS_PROGRAM) else {
         return;
-    }
+    };
     let (send, asked) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         for line in io::stdin().lines() {
@@ -133,19 +157,35 @@ fn the_program_with_a_window() {
         }
     });
     let mut window: HWND = ptr::null_mut();
+    let mut tabs = Vec::new();
+    // Past the capture of the test's output, whose own words may stand before it.
+    let answer = |it: HWND| {
+        writeln!(io::stdout(), "\nwindow: {}", it.expose_provenance()).unwrap();
+    };
     loop {
         match asked.recv_timeout(Duration::from_millis(10)) {
-            Ok(_) => {
-                if window.is_null() {
-                    window = open_window();
+            Ok(line) => match line.unwrap().split_once(' ') {
+                None => {
+                    if window.is_null() {
+                        window = open_window(&class, ptr::null_mut());
+                    }
+                    until_blocking("the window to take the front", || {
+                        take_messages();
+                        bring_to_front(window)
+                    });
+                    answer(window);
                 }
-                until_blocking("the window to take the front", || {
-                    take_messages();
-                    bring_to_front(window)
-                });
-                // Past the capture of the test's output, whose own words may stand before it.
-                writeln!(io::stdout(), "\nin front: {}", window.expose_provenance()).unwrap();
-            }
+                Some(("once", _)) => {
+                    bring_to_front(window);
+                    answer(window);
+                }
+                Some(("tab", terminal)) => {
+                    let mut tab = Program::with_window(HIDDEN);
+                    answer(tab.ask(&format!("hidden {terminal}")));
+                    tabs.push(tab);
+                }
+                Some((_, terminal)) => answer(open_window(&class, window_of(terminal))),
+            },
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
             Err(_) => return,
         }
@@ -153,30 +193,35 @@ fn the_program_with_a_window() {
     }
 }
 
-fn take_messages() {
-    let mut message = MSG::default();
-    // SAFETY: `message` is live, and the window is this thread's.
-    while unsafe { PeekMessageW(&mut message, ptr::null_mut(), 0, 0, PM_REMOVE) } != 0 {
-        // SAFETY: as above.
-        unsafe { DispatchMessageW(&message) };
-    }
-}
-
-fn open_window() -> HWND {
+/// One with an owner stays hidden. Windows names the owner of a pop-up only.
+fn open_window(class: &str, owner: HWND) -> HWND {
     let words = |text: &str| -> Vec<u16> { text.encode_utf16().chain([0]).collect() };
-    let (class, title) = (words("STATIC"), words("Feresa test"));
-    // SAFETY: both texts end with a null, and the class is one of Windows' own.
+    let (name, title) = (words(class), words("Feresa test"));
+    let style = match owner.is_null() {
+        true => WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+        false => WS_POPUP,
+    };
+    let kind = WNDCLASSW {
+        lpfnWndProc: Some(DefWindowProcW),
+        lpszClassName: name.as_ptr(),
+        ..Default::default()
+    };
+    // SAFETY: both texts end with a null and live through the calls. The class is one of Windows'
+    // own or is made here, with Windows' own way to answer messages.
     let window = unsafe {
+        if class != "STATIC" {
+            RegisterClassW(&kind);
+        }
         CreateWindowExW(
             0,
-            class.as_ptr(),
+            name.as_ptr(),
             title.as_ptr(),
-            WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+            style,
             100,
             100,
             400,
             300,
-            ptr::null_mut(),
+            owner,
             ptr::null_mut(),
             ptr::null_mut(),
             ptr::null(),
@@ -399,4 +444,238 @@ fn the_front_goes_back_to_a_command_window_of_the_owners() {
     for it in family.ids().unwrap().into_iter().filter_map(Process::open) {
         let _ = it.terminate();
     }
+}
+
+/// A line for `Shell` that has WMI start a program, which leaves the shell's job by that.
+fn through_wmi(program: &str, show: u16) -> String {
+    format!(
+        "powershell -NoProfile -Command \"$how = New-CimInstance Win32_ProcessStartup -ClientOnly \
+         -Property @{{ShowWindow=[uint16]{show}}}; Invoke-CimMethod Win32_Process Create \
+         -Arguments @{{CommandLine='{program}'; ProcessStartupInformation=$how}}\""
+    )
+}
+
+/// The programs with just this command line. They are in no job a test could end them by.
+fn with_line(line: &str) -> Vec<Process> {
+    let all = Tree::read().unwrap();
+    let open = all.ids().filter_map(Process::open);
+    open.filter(|it| it.command_line().is_some_and(|its| its.trim() == line))
+        .collect()
+}
+
+/// Any chat that asked Windows for a program could have asked for this one, so only one test at a
+/// time has such a chat.
+pub(in crate::programs) fn only_one_asking() -> MutexGuard<'static, ()> {
+    static ASKING: Mutex<()> = Mutex::new(());
+    ASKING.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// A program that waits, with a command line only this run of the tests has: one that a run before
+/// left behind would be taken for it.
+fn own_line(count: u16) -> String {
+    format!("ping -n {count} -w {} 127.0.0.1", std::process::id())
+}
+
+struct Ends(String);
+
+impl Drop for Ends {
+    fn drop(&mut self) {
+        for it in with_line(&self.0) {
+            let _ = it.terminate();
+        }
+    }
+}
+
+#[test]
+fn a_program_that_windows_starts_for_a_chat_is_the_chats_unless_the_owner_may_have_opened_it() {
+    let _asking = only_one_asking();
+    const HIDDEN: u16 = 0;
+    let line = own_line(601);
+    let _ends = Ends(line.clone());
+    let only = || with_line(&line).pop().unwrap();
+    let start = |shell: &mut Shell| {
+        shell.run(&through_wmi(&line, HIDDEN));
+        until_blocking("the program that WMI starts", || {
+            !with_line(&line).is_empty()
+        });
+    };
+
+    let mut shell = Shell::start();
+    let chat = Follower::of(shell.child.id(), "", &[], None).unwrap();
+    start(&mut shell);
+    assert!(!chat.family().holds(&only()), "it did not leave the job");
+    let its = chat_of(only()).expect("it is no chat's");
+    assert!(Arc::ptr_eq(&its, &chat));
+
+    // Where the owner was is kept for each thread, so this is not seen by the guard.
+    OPENING.set(only().started);
+    assert!(chat_of(only()).is_none());
+    OPENING.set(0);
+    assert!(chat_of(only()).is_some());
+    drop((its, chat));
+    // A thread that tells of programs can hold the chat a moment longer.
+    until_blocking("no chat to be left that asked", || {
+        chat_of(only()).is_none()
+    });
+}
+
+#[test]
+fn what_an_agent_started_before_it_was_followed_is_its_too() {
+    let agent = Agent::run(WAIT);
+    let key = Process::open(agent.id()).unwrap().key();
+    let ping = || {
+        let under = Tree::read().unwrap().under(key);
+        under.into_iter().find(|it| is_named(it, "ping"))
+    };
+    until_blocking("the command", || ping().is_some());
+    assert!(chat_of(ping().unwrap()).is_none());
+    let chat = Follower::of(agent.id(), "", &[], None).unwrap();
+    assert!(!chat.family().holds(&ping().unwrap()));
+    assert!(chat_of(ping().unwrap()).is_some());
+}
+
+#[test]
+fn a_command_window_that_windows_opens_for_a_chat_goes_to_the_taskbar() {
+    let Some(_screen) =
+        screen("a_command_window_that_windows_opens_for_a_chat_goes_to_the_taskbar")
+    else {
+        return;
+    };
+    let _asking = only_one_asking();
+    const SHOWN: u16 = 1;
+    let line = own_line(602);
+    let _ends = Ends(line.clone());
+    let mut owners = Program::start();
+    let owners_window = owners.take_front();
+
+    for (terminal, class) in [(WITH_CLASSIC, CLASSIC_CONSOLE), (WITH_TERMINAL, TERMINAL)] {
+        open_command_windows(terminal);
+        // Terminal keeps the window of an ended program.
+        let before = RefCell::new(all_shown());
+        let opened = || {
+            let mut all = all_shown().into_iter();
+            all.find(|it| class_of(*it) == class && !before.borrow().contains(it))
+        };
+        // SAFETY: any number may be asked about.
+        let is_down = |it| unsafe { IsIconic(it) } != 0;
+        loop {
+            let mut free = Shell::start();
+            free.run(&through_wmi(&line, SHOWN));
+            until_blocking("a command window that is no chat's", || {
+                opened().is_some_and(|it| is_front(it) || is_down(it))
+            });
+            let done = opened().is_some_and(is_front);
+            drop(Ends(line.clone()));
+            until_blocking("its program to end", || with_line(&line).is_empty());
+            before.replace(all_shown());
+            // Otherwise it was taken for one of the chat that a test beside this one has.
+            if done {
+                break;
+            }
+        }
+
+        let mut shell = Shell::start();
+        let _chat = Follower::of(shell.child.id(), "", &[], None).unwrap();
+        until_blocking("Windows to tell of windows", || shared().hears);
+        owners.take_front();
+        until_blocking("the owner's window in front", || is_front(owners_window));
+        pause_blocking(
+            OPENED_WITHIN,
+            "the front may have been the desktop's between the windows, where the owner opens \
+             programs; a longer pause is as good",
+        );
+        shell.run(&through_wmi(&line, SHOWN));
+        until_blocking("the command window in the taskbar", || {
+            opened().is_some_and(is_down) && is_front(owners_window)
+        });
+        drop(Ends(line.clone()));
+        until_blocking("its program to end", || with_line(&line).is_empty());
+    }
+}
+
+/// A stand-in for Terminal, as the real one stops reading its settings again after a while and so
+/// cannot be told each time to open tabs.
+#[test]
+fn a_chats_new_tab_does_not_bring_up_the_owners_terminal() {
+    let Some(_screen) = screen("a_chats_new_tab_does_not_bring_up_the_owners_terminal") else {
+        return;
+    };
+    let mut terminal = Program::with_window(TERMINAL);
+    let mut free = Program::start();
+    let terminals_window = terminal.take_front();
+    free.open_tab_in(terminals_window);
+    let mut owners = Program::start();
+    let owners_window = owners.take_front();
+
+    let mut chats = Program::start();
+    let _chat = Follower::of(chats.child.id(), "", &[], None).unwrap();
+    until_blocking("Windows to tell of windows", || shared().hears);
+    for _ in 0..2 {
+        // Again with a newer tab should this machine take too long over one, or a window of CI's
+        // own come to the front.
+        until_blocking("the front to be given back", || {
+            let before = shared().from_tabs;
+            owners.take_front();
+            if !is_front(owners_window) {
+                return false;
+            }
+            chats.open_tab_in(terminals_window);
+            terminal.ask_for_front_once();
+            pause_blocking(
+                Duration::from_millis(200),
+                "when the guard takes longer, or Windows refused, there is one more round",
+            );
+            shared().from_tabs > before && is_front(owners_window)
+        });
+        // SAFETY: any number may be asked about.
+        let is_down = unsafe { IsIconic(terminals_window) } != 0;
+        assert!(!is_down, "the owner's Terminal is minimised");
+    }
+
+    pause_blocking(
+        CONSOLE_BEFORE,
+        "Terminal can ask again when the tab's program is no longer new; a longer pause is as good",
+    );
+    until_blocking("the front to be given back for the same tab", || {
+        let before = shared().from_tabs;
+        owners.take_front();
+        if !is_front(owners_window) {
+            return false;
+        }
+        terminal.ask_for_front_once();
+        pause_blocking(
+            Duration::from_millis(200),
+            "when Windows refused, it is asked once more",
+        );
+        shared().from_tabs > before && is_front(owners_window)
+    });
+}
+
+#[test]
+fn the_owners_new_tab_brings_up_their_terminal_while_a_chat_runs_commands() {
+    let test = "the_owners_new_tab_brings_up_their_terminal_while_a_chat_runs_commands";
+    let Some(_screen) = screen(test) else {
+        return;
+    };
+    let mut terminal = Program::with_window(TERMINAL);
+    let mut free = Program::start();
+    let terminals_window = terminal.take_front();
+    free.open_tab_in(terminals_window);
+    let mut owners = Program::start();
+    let owners_window = owners.take_front();
+
+    let mut chats = Program::start();
+    let _chat = Follower::of(chats.child.id(), "", &[], None).unwrap();
+    until_blocking("Windows to tell of windows", || shared().hears);
+    owners.take_front();
+    until_blocking("the owner's window in front", || is_front(owners_window));
+    // A console of the chat's that is in no window of Terminal's.
+    chats.open_tab_in(owners_window);
+    free.open_tab_in(terminals_window);
+    terminal.take_front();
+    pause_blocking(
+        Duration::from_millis(500),
+        "nothing may happen; a slow guard could only miss its mistake",
+    );
+    assert!(is_front(terminals_window));
 }

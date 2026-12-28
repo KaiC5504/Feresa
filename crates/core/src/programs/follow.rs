@@ -2,6 +2,8 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io;
+use std::ops::RangeInclusive;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError, Weak};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
@@ -25,6 +27,14 @@ const ENDED_KEPT: usize = 60;
 const ENDED_SHOWN: usize = 5;
 const RAN_LONG: i64 = 10_000;
 const COMMANDS_KEPT: usize = 50;
+const HANDING_KEPT: usize = 20;
+/// How long after a program has ended Windows may still start what it asked for.
+const HANDED_WITHIN: Duration = Duration::from_secs(10);
+/// How long ago one that was missed can have started.
+const MISSED_WITHIN: Duration = Duration::from_secs(2);
+/// How long one that runs on may still be about to ask. What Windows starts later is more likely
+/// the owner's.
+const ASKS_FOR: Duration = Duration::from_secs(60);
 /// The CPU is measured between two looks.
 const SHORTEST: Duration = Duration::from_millis(200);
 const LONGEST: Duration = Duration::from_secs(10);
@@ -32,6 +42,9 @@ const LONGEST: Duration = Duration::from_secs(10);
 const PATIENCE: Duration = Duration::from_secs(10);
 const REFUSED: Duration = Duration::from_secs(1);
 const LOOK_EVERY: Duration = Duration::from_millis(20);
+/// Windows tells of a new program before others can read its command line.
+const LINE_WITHIN: Duration = Duration::from_millis(200);
+const LINE_EVERY: Duration = Duration::from_millis(2);
 /// The Mac's name to this PC's ssh.
 pub(crate) const MAC: &str = "mac";
 /// Changes when something the window is told of starts or ends, in any chat: a connection to the
@@ -77,7 +90,7 @@ pub(crate) struct Follower {
     family: Arc<Family>,
     state: Mutex<State>,
     /// Whether Windows tells of new and ended programs.
-    heard: bool,
+    heard: AtomicBool,
     /// What all of it is called, when none of it is for the process itself.
     all: Option<Arc<Label>>,
     on_end: Option<OnEnd>,
@@ -99,6 +112,10 @@ struct State {
     /// Told of before the older ones were found, which waits for them: Windows tells of those too,
     /// without saying what they are. `None` from then on.
     early: Option<Vec<Process>>,
+    /// The last ones that have Windows start a program, each with its command.
+    handing: VecDeque<(Process, String)>,
+    /// When programs ran that had ended before they could be looked at, in ticks of 100 ns.
+    missed: Option<RangeInclusive<u64>>,
 }
 
 /// A command that was running before Feresa followed its chat.
@@ -227,6 +244,15 @@ impl Seen {
 }
 
 impl State {
+    /// One ended before it could be looked at.
+    fn miss(&mut self) {
+        let now = clock();
+        let before = self.missed.take();
+        let before = before.filter(|it| now <= it.end() + ticks(HANDED_WITHIN));
+        let from = before.map_or(now - ticks(MISSED_WITHIN), |it| *it.start());
+        self.missed = Some(from..=now);
+    }
+
     fn running(&self) -> impl Iterator<Item = &Seen> {
         self.seen.values().filter(|it| it.running())
     }
@@ -410,25 +436,26 @@ impl Follower {
     ) -> Option<Arc<Follower>> {
         let family = Arc::new(Family::of(id)?);
         family.process().run_at_full_speed();
-        let follower = Arc::new_cyclic(|follower| {
-            let heard = match family.job() {
-                Some(job) => port::listen(job, follower.clone() as Weak<dyn Hears>),
-                None => Err(io::Error::other("it has no job")),
-            };
-            Follower {
-                heard: heard
-                    .inspect_err(|err| tracing::warn!("Windows tells of no programs: {err}"))
-                    .is_ok(),
-                all,
-                on_end,
-                folder: folder.to_owned(),
-                family,
-                state: Mutex::new(State {
-                    early: Some(Vec::new()),
-                    ..State::default()
-                }),
-            }
+        let follower = Arc::new(Follower {
+            heard: AtomicBool::new(false),
+            all,
+            on_end,
+            folder: folder.to_owned(),
+            family,
+            state: Mutex::new(State {
+                early: Some(Vec::new()),
+                ..State::default()
+            }),
         });
+        let hears = Arc::downgrade(&follower) as Weak<dyn Hears>;
+        let heard = match follower.family.job() {
+            Some(job) => port::listen(job, hears),
+            None => Err(io::Error::other("it has no job")),
+        };
+        match heard {
+            Ok(()) => follower.heard.store(true, Ordering::Relaxed),
+            Err(err) => tracing::warn!("Windows tells of no programs: {err}"),
+        }
         follower.find_older(earlier);
         let mut state = follower.state();
         for process in state.early.take().unwrap_or_default() {
@@ -437,6 +464,25 @@ impl Follower {
         drop(state);
         behind::keep(&follower);
         Some(follower)
+    }
+
+    /// The command that may have had Windows start a program at `at`, in ticks of 100 ns.
+    pub fn asked_windows(&self, at: u64) -> Option<String> {
+        let state = self.state();
+        let mut last_first = state.handing.iter().rev();
+        let asked = last_first.find(|(it, _)| {
+            let asks_until = it.started + ticks(ASKS_FOR);
+            let end = it.end_time().map_or(asks_until, |end| end.min(asks_until));
+            (it.started..=end + ticks(HANDED_WITHIN)).contains(&at)
+        });
+        asked.map(|(_, command)| command.clone())
+    }
+
+    /// Whether one that nothing is known of may have had Windows start a program at `at`.
+    pub fn may_have_asked(&self, at: u64) -> bool {
+        let state = self.state();
+        let missed = state.missed.as_ref();
+        missed.is_some_and(|it| (*it.start()..=it.end() + ticks(HANDED_WITHIN)).contains(&at))
     }
 
     pub fn folder(&self) -> &str {
@@ -541,7 +587,11 @@ impl Follower {
         }
         lower(&process);
         process.run_at_full_speed();
-        let line = process.command_line().unwrap_or_default();
+        let line = process.command_line();
+        if line.is_none() && !process.running() {
+            state.miss();
+        }
+        let line = line.unwrap_or_default();
         let parent = process.parent();
         let known = parent
             .and_then(|parent| state.by_id(parent))
@@ -568,6 +618,20 @@ impl Follower {
                 (Vec::new(), Some(Arc::new(label)), true)
             }
         };
+        // PowerShell is given its command out of sight.
+        let asked = of.as_ref().and_then(|it| it.asked.as_ref());
+        let asked = asked.filter(|_| above.is_empty());
+        if words::hands_over(&line) || asked.is_some_and(|(it, _)| words::hands_over(it)) {
+            if state.handing.len() == HANDING_KEPT {
+                state.handing.pop_front();
+            }
+            let command = of
+                .as_ref()
+                .map(|it| it.command.as_ref().unwrap_or(&it.name));
+            let command = command.cloned().unwrap_or_else(|| words::short(&line));
+            let again = Process::open(process.id);
+            state.handing.extend(again.map(|it| (it, command)));
+        }
         let is_anothers = above.first().and_then(|parent| state.seen.get(parent));
         let is_anothers = is_anothers.is_some_and(|it| it.is_anothers || it.is_feresa());
         let file = process.file().filter(|_| !is_anothers);
@@ -609,6 +673,7 @@ impl Follower {
             }
             match Process::open(id) {
                 Some(process) if self.family.holds(&process) => {
+                    wait_for_line(&process);
                     self.add(&mut self.state(), process);
                 }
                 Some(_) => {}
@@ -634,7 +699,7 @@ impl Follower {
     /// just before.
     pub fn list(&self) -> Programs {
         let mut unsure = self.look();
-        if !self.heard {
+        if !self.heard.load(Ordering::Relaxed) {
             unsure.push(
                 "Windows does not tell Feresa when programs of this chat start and end, so one \
                  that has ended may be missing."
@@ -755,6 +820,21 @@ impl Follower {
     }
 }
 
+/// Nearly always at once; a few programs have none, or do not let it be read.
+fn wait_for_line(process: &Process) {
+    let begun = Instant::now();
+    while process.command_line().is_none_or(|it| it.is_empty())
+        && process.running()
+        && begun.elapsed() < LINE_WITHIN
+    {
+        sleep(LINE_EVERY);
+    }
+}
+
+fn ticks(it: Duration) -> u64 {
+    it.as_nanos() as u64 / 100
+}
+
 /// Tells a program from a later one with its process id.
 fn mark(started: u64) -> u64 {
     (started / 10_000) & 0xffff
@@ -857,15 +937,17 @@ fn program(
 
 impl Hears for Follower {
     fn started(&self, id: u32) {
-        let Some(process) = Process::open(id) else {
+        // Another program can have its id by now.
+        let process = Process::open(id).filter(|it| self.family.holds(it));
+        let Some(process) = process else {
+            self.state().miss();
             return;
         };
-        if self.family.holds(&process) {
-            let mut state = self.state();
-            match &mut state.early {
-                Some(early) => early.push(process),
-                None => self.add(&mut state, process),
-            }
+        wait_for_line(&process);
+        let mut state = self.state();
+        match &mut state.early {
+            Some(early) => early.push(process),
+            None => self.add(&mut state, process),
         }
     }
 
@@ -907,6 +989,7 @@ mod tests {
     use super::*;
     use crate::load::open_process;
     use crate::load::tree::tests::{Agent, in_time, wait_until};
+    use crate::programs::behind::tests::only_one_asking;
 
     const NESTED: &str = "ping -n 600 127.0.0.1";
 
@@ -1297,6 +1380,57 @@ mod tests {
         assert_eq!((stopped.ended, stopped.left), (1, vec![]));
         let other = format!("{}-{:x}", script.pid.unwrap(), 0x1_0000);
         assert!(!next.knows(&other));
+    }
+
+    #[test]
+    fn a_program_that_ended_before_it_was_looked_at_may_have_asked_windows() {
+        let _asking = only_one_asking();
+        let (mut agent, follower) = followed(&format!("cmd /d /c exit & cmd /d /c {NESTED}"));
+        let (mut other, others) = followed(NESTED);
+        let runs = |follower: &Follower| {
+            let members = follower.family().members(&Tree::read().unwrap());
+            let file = |(it, _): &(Process, bool)| it.file();
+            let mut names = members.iter().filter_map(file);
+            names.any(|file| words::stem(&file).eq_ignore_ascii_case("ping"))
+        };
+        port::catch_up();
+        assert!(!follower.may_have_asked(clock()));
+        // What tells of programs waits for this one, and so comes too late for the next.
+        let held = others.state();
+        other.step();
+        wait_until("the one it waits for", || runs(&others));
+        agent.step();
+        wait_until("the one after the short one", || runs(&follower));
+        drop(held);
+        port::catch_up();
+        let at = clock();
+        assert!(follower.may_have_asked(at));
+        assert!(!others.may_have_asked(at));
+        assert!(!follower.may_have_asked(at + ticks(2 * HANDED_WITHIN)));
+    }
+
+    #[test]
+    fn agents_followed_at_the_same_moment_are_all_heard_of() {
+        for _ in 0..10 {
+            let mut agents = [(); 4].map(|()| Agent::run(&format!("set /p x= & {NESTED}")));
+            let ids = agents.each_ref().map(Agent::id);
+            let together = std::sync::Barrier::new(ids.len());
+            let followers = std::thread::scope(|scope| {
+                let follow = |id| {
+                    together.wait();
+                    Follower::of(id, "", &[], None).unwrap()
+                };
+                let threads = ids.map(|id| scope.spawn(move || follow(id)));
+                threads.map(|it| it.join().unwrap())
+            });
+            agents.iter_mut().for_each(Agent::step);
+            for follower in followers {
+                wait_until("Windows' word on its command", || {
+                    let state = follower.state();
+                    state.running().any(|it| it.line.contains("600"))
+                });
+            }
+        }
     }
 
     #[test]

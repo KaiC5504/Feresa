@@ -7,10 +7,18 @@
 //! With Windows Terminal as the default terminal a command window is Terminal's, whose process no
 //! chat started. The hidden window that each console has there belongs to the program inside, and is
 //! tied to Terminal's window only a moment after that one took the front.
+//!
+//! Terminal can also be set to open a new console as a tab in a window it has, and then brings that
+//! one to the front. It may be the owner's, so only the front is given back.
+//!
+//! What a chat's program has Windows start, through Explorer, WMI or a task, comes from Windows.
+//! Nothing says who asked for it, so it is taken for the chat's when one of its programs has just
+//! asked Windows for one, or was gone too soon to tell, and the owner was not where they open
+//! programs themselves.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::cmp::Reverse;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ptr;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{Duration, Instant};
@@ -33,8 +41,9 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 use super::follow::{CONSOLE, Follower};
+use super::port;
 use super::words;
-use crate::load::{Process, Tree, clock};
+use crate::load::{Key, Process, Tree, clock};
 
 /// How long a new window is kept behind. After that a program may bring its window up, as one that
 /// the owner allowed to does.
@@ -64,6 +73,18 @@ const TERMINALS_OWN: &str = "windowsterminal";
 const HIDDEN: &str = "PseudoConsoleWindow";
 /// What starts the programs the owner opens.
 const DESKTOP: &str = "explorer";
+/// These start what somebody else asks for.
+const FOR_OTHERS: [&str; 3] = [DESKTOP, "svchost", "wmiprvse"];
+/// The desktop, folders, the taskbar, Start and its search.
+const OPENS_FOR_OWNER: [&str; 4] = [
+    DESKTOP,
+    "startmenuexperiencehost",
+    "searchhost",
+    "searchapp",
+];
+/// How long a program the owner opened there may take to start.
+/// A test takes the front from the desktop itself, and does not wait that long.
+const OPENED_WITHIN: Duration = Duration::from_millis(if cfg!(test) { 500 } else { 5000 });
 /// The taskbar, its previews and what Alt+Tab shows, of Windows 10 and 11.
 const SWITCHERS: [&str; 9] = [
     "Shell_TrayWnd",
@@ -84,6 +105,9 @@ struct Shared {
     /// Windows tells of windows by now.
     #[cfg(test)]
     hears: bool,
+    /// How often the front was given back from a chat's tab.
+    #[cfg(test)]
+    from_tabs: u32,
 }
 
 static SHARED: Mutex<Shared> = Mutex::new(Shared {
@@ -91,6 +115,8 @@ static SHARED: Mutex<Shared> = Mutex::new(Shared {
     running: false,
     #[cfg(test)]
     hears: false,
+    #[cfg(test)]
+    from_tabs: 0,
 });
 
 fn shared() -> MutexGuard<'static, Shared> {
@@ -182,6 +208,15 @@ struct Unclear {
     sent_back: bool,
 }
 
+/// A window of Terminal's that came to the front by itself, perhaps for a chat's new tab.
+struct Risen {
+    window: HWND,
+    /// Where the owner was.
+    from: HWND,
+    at: u64,
+    since: Instant,
+}
+
 enum Inside {
     /// The chat's program in it.
     Chats(u32),
@@ -193,6 +228,12 @@ struct Guard {
     /// The chats' own, and all that were there at the start.
     windows: HashMap<HWND, Window>,
     unclear: HashMap<HWND, Unclear>,
+    risen: Option<Risen>,
+    /// Programs with a window that are no chat's. What is found out about a chat later would else
+    /// take one from the owner that they are in by then.
+    others: HashSet<Key>,
+    /// The hidden windows of the chats' tabs that the front was taken back from, and since when.
+    tabs: HashMap<HWND, Instant>,
     /// The last in front, but for the ones sent back.
     before: HWND,
     /// The same without the taskbar and Alt+Tab: where the owner was.
@@ -216,6 +257,9 @@ impl Guard {
                 .map(|it| (it, old(process_of(it))))
                 .collect(),
             unclear: HashMap::new(),
+            risen: None,
+            others: HashSet::new(),
+            tabs: HashMap::new(),
             before: front,
             home: front,
         }
@@ -232,7 +276,7 @@ impl Guard {
             let inside = match class == TERMINAL {
                 true => inside_of(window),
                 false if class == HIDDEN => Inside::Others,
-                false if is_of_a_chat(process) => Inside::Chats(process),
+                false if self.is_chats(process) => Inside::Chats(process),
                 false => Inside::Others,
             };
             let program = match inside {
@@ -267,6 +311,21 @@ impl Guard {
             );
         }
         self.windows.get_mut(&window)
+    }
+
+    fn is_chats(&mut self, process: u32) -> bool {
+        let Some(process) = Process::open(process) else {
+            return false;
+        };
+        let key = process.key();
+        if self.others.contains(&key) {
+            return false;
+        }
+        let is_chats = chat_of(process).is_some();
+        if !is_chats {
+            self.others.insert(key);
+        }
+        is_chats
     }
 
     fn shown(&mut self, window: HWND) {
@@ -313,16 +372,117 @@ impl Guard {
         if !is_whole_and_shown(window) {
             return;
         }
+        // Seen in front already before Windows told of it.
+        if self.risen.as_ref().is_none_or(|it| it.window != window) {
+            self.risen = self.may_be_for_a_tab(window).then(|| Risen {
+                window,
+                from: home,
+                at: clock(),
+                since: Instant::now(),
+            });
+        }
+        if self.risen.is_none() {
+            self.leave_to_owner(window);
+        }
         self.before = window;
         if !is_switcher(window) {
             self.home = window;
         }
     }
 
+    /// One that a chat opened a while ago, and that is in front for no chat now.
+    fn leave_to_owner(&mut self, window: HWND) {
+        if let Some(it) = self.windows.get_mut(&window) {
+            it.free = true;
+        }
+    }
+
+    fn may_be_for_a_tab(&self, window: HWND) -> bool {
+        if window == self.home || class_of(window) != TERMINAL {
+            return false;
+        }
+        let look = Look {
+            age: PICKED_AFTER,
+            from_its_own: false,
+            from_switcher: is_switcher(self.before),
+            // An earlier press was for the window the owner was in, which this one now covers.
+            clicked: is_down(&[VK_LBUTTON, VK_RBUTTON, VK_MBUTTON]) && is_under_mouse(window),
+            switching: is_down(&[VK_MENU, VK_LWIN, VK_RWIN]),
+        };
+        !picked(look) && (self.has_kept_tab(window) || has_new_console())
+    }
+
+    /// Terminal can bring its window up for the same tab again seconds later.
+    fn has_kept_tab(&self, window: HWND) -> bool {
+        self.tabs.values().any(|it| it.elapsed() < KEPT_FOR)
+            && consoles_in(window)
+                .iter()
+                .any(|it| self.tabs.contains_key(it))
+    }
+
+    fn give_back_from_tab(&mut self) {
+        let Some(&Risen {
+            window,
+            from,
+            at,
+            since,
+        }) = self.risen.as_ref()
+        else {
+            return;
+        };
+        if since.elapsed() >= UNCLEAR_FOR {
+            self.risen = None;
+            self.leave_to_owner(window);
+            return;
+        }
+        // SAFETY: takes nothing.
+        if unsafe { GetForegroundWindow() } != window {
+            return;
+        }
+        let mut tabs = consoles_in(window);
+        tabs.retain(|it| self.tabs.contains_key(it) || is_new_tab(*it, at));
+        if tabs.is_empty() {
+            return;
+        }
+        self.risen = None;
+        let mut rises = false;
+        for tab in tabs {
+            let since = self.tabs.entry(tab).or_insert_with(Instant::now);
+            rises |= since.elapsed() < KEPT_FOR;
+        }
+        if !rises {
+            self.leave_to_owner(window);
+            return;
+        }
+        self.before = from;
+        self.home = from;
+        match self.windows.get_mut(&window) {
+            Some(it) if !it.free => {
+                it.since = Instant::now();
+                self.came_to_front(window);
+            }
+            _ => {
+                let given = bring_to_front(home_or_desktop(from));
+                #[cfg(test)]
+                {
+                    shared().from_tabs += 1;
+                }
+                tracing::info!(given, "a chat's tab brought up a window of Terminal's");
+            }
+        }
+    }
+
     fn look(&mut self) {
         self.clear_up();
+        self.give_back_from_tab();
         // SAFETY: takes nothing.
         let front = unsafe { GetForegroundWindow() };
+        // The owner may have gone to another window just before this one came up. Were that one told
+        // of last, the front would go back to where they were earlier.
+        take_messages();
+        if has_told_of_front() {
+            return;
+        }
         if self.windows.get(&front).is_some_and(Window::kept)
             || self.unclear.get(&front).is_some_and(|it| it.sent_back)
             // One that took the front before it showed.
@@ -394,12 +554,18 @@ impl Guard {
     fn tidy(&mut self) {
         // SAFETY: any number may be asked about.
         self.windows.retain(|it, _| unsafe { IsWindow(*it) } != 0);
+        // SAFETY: as above.
+        self.tabs.retain(|it, _| unsafe { IsWindow(*it) } != 0);
+        self.others
+            .retain(|key| Process::open(key.0).is_some_and(|it| it.key() == *key));
     }
 }
 
 thread_local! {
     /// Told by Windows and not looked at yet. What is done about one can bring the next.
     static TOLD: RefCell<Vec<(u32, HWND)>> = const { RefCell::new(Vec::new()) };
+    /// When the owner was last where they open programs, in ticks of 100 ns.
+    static OPENING: Cell<u64> = const { Cell::new(0) };
 }
 
 unsafe extern "system" fn told(
@@ -414,6 +580,21 @@ unsafe extern "system" fn told(
     if object == OBJID_WINDOW && child == CHILDID_SELF as i32 && !window.is_null() {
         TOLD.with_borrow_mut(|it| it.push((event, window)));
     }
+}
+
+/// This is where Windows calls `told`.
+fn take_messages() {
+    let mut message = MSG::default();
+    // SAFETY: `message` is live, and only this thread's own are taken.
+    while unsafe { PeekMessageW(&mut message, ptr::null_mut(), 0, 0, PM_REMOVE) } != 0 {
+        // SAFETY: as above.
+        unsafe { DispatchMessageW(&message) };
+    }
+}
+
+fn has_told_of_front() -> bool {
+    let is_front = |(event, _): &(u32, HWND)| *event == EVENT_SYSTEM_FOREGROUND;
+    TOLD.with_borrow(|it| it.iter().any(is_front))
 }
 
 fn hear() {
@@ -434,9 +615,14 @@ fn hear() {
     let mut tidied = Instant::now();
     loop {
         let starts = |it: &Window| it.kept() && it.since.elapsed() < STARTS_FOR;
-        let wait = if !guard.unclear.is_empty() || guard.windows.values().any(starts) {
+        let is_unclear = !guard.unclear.is_empty() || guard.risen.is_some();
+        let newest_tab = guard.tabs.values().map(Instant::elapsed).min();
+        let has_tab = |within| newest_tab.is_some_and(|it| it < within);
+        let wait = if has_told_of_front() {
+            Duration::ZERO
+        } else if is_unclear || has_tab(STARTS_FOR) || guard.windows.values().any(starts) {
             STARTING_LOOK
-        } else if guard.windows.values().any(Window::kept) {
+        } else if has_tab(KEPT_FOR) || guard.windows.values().any(Window::kept) {
             LOOK_EVERY
         } else {
             TIDY_EVERY
@@ -445,16 +631,20 @@ fn hear() {
         unsafe {
             MsgWaitForMultipleObjects(0, ptr::null(), 0, wait.as_millis() as u32, QS_ALLINPUT);
         }
-        let mut message = MSG::default();
-        // SAFETY: `message` is live; this is where Windows calls `told`.
-        while unsafe { PeekMessageW(&mut message, ptr::null_mut(), 0, 0, PM_REMOVE) } != 0 {
-            // SAFETY: as above.
-            unsafe { DispatchMessageW(&message) };
+        take_messages();
+        if owner_may_open(guard.before) {
+            OPENING.set(clock());
         }
         for (event, window) in TOLD.take() {
             match event {
                 // A console takes the front, and the keys, a moment before it shows.
-                EVENT_SYSTEM_FOREGROUND if is_whole(window) => guard.came_to_front(window),
+                EVENT_SYSTEM_FOREGROUND if is_whole(window) => {
+                    guard.came_to_front(window);
+                    // What they open there can be the next one told of.
+                    if owner_may_open(guard.before) {
+                        OPENING.set(clock());
+                    }
+                }
                 EVENT_OBJECT_SHOW if is_whole_and_shown(window) => guard.shown(window),
                 _ => {}
             }
@@ -479,7 +669,65 @@ fn chats() -> Vec<Arc<Follower>> {
 }
 
 fn is_of_a_chat(process: u32) -> bool {
-    Process::open(process).is_some_and(|it| chats().iter().any(|chat| chat.family().holds(&it)))
+    Process::open(process).and_then(chat_of).is_some()
+}
+
+/// The chat a program comes from, also when it is not in the chat's job.
+fn chat_of(mut process: Process) -> Option<Arc<Follower>> {
+    let chats = chats();
+    loop {
+        let is_its = |chat: &&Arc<Follower>| {
+            let family = chat.family();
+            family.holds(&process) || family.agent() == process.key()
+        };
+        if let Some(chat) = chats.iter().find(is_its) {
+            return Some(chat.clone());
+        }
+        let by = process.parent()?;
+        match Process::open(by) {
+            // The id of its parent has passed to another one.
+            Some(parent) if parent.started > process.started => return None,
+            Some(parent) if FOR_OTHERS.iter().any(|it| is_named(&parent, it)) => break,
+            Some(parent) => process = parent,
+            None => {
+                // Windows' own services run and may not be looked at.
+                let tree = Tree::read().ok()?;
+                if !tree.ids().any(|it| it == by) {
+                    return None;
+                }
+                break;
+            }
+        }
+    }
+    // Terminal is one program for all its windows, whoever had it start.
+    if [TERMINALS_OWN, TERMINALS_CONSOLE]
+        .iter()
+        .any(|it| is_named(&process, it))
+    {
+        return None;
+    }
+    let opened_within = OPENED_WITHIN.as_nanos() as u64 / 100;
+    if process.started <= OPENING.get() + opened_within {
+        return None;
+    }
+    let at = process.started;
+    let asked = || chats.iter().find(|it| it.asked_windows(at).is_some());
+    let asked = asked().or_else(|| {
+        // The one that asked can have come and gone before it was heard of.
+        port::catch_up();
+        asked().or_else(|| chats.iter().find(|it| it.may_have_asked(at)))
+    });
+    asked.cloned()
+}
+
+/// Whether the owner may be opening a program, which Windows starts for them too.
+fn owner_may_open(before: HWND) -> bool {
+    // SAFETY: takes a key's number only. Each is asked, as asking is what forgets a press.
+    let keys = [VK_LWIN, VK_RWIN].map(|it| unsafe { GetAsyncKeyState(it.into()) } != 0);
+    let front = Process::open(process_of(before));
+    keys != [false; 2]
+        || front.is_some_and(|it| OPENS_FOR_OWNER.iter().any(|name| is_named(&it, name)))
+        || is_switcher(under_mouse())
 }
 
 /// So that the owner can find out which command opened a window.
@@ -487,10 +735,11 @@ fn tell_whose(program: u32) {
     let Some(process) = Process::open(program) else {
         return;
     };
-    let chats = chats();
-    if let Some(chat) = chats.iter().find(|it| it.family().holds(&process)) {
-        let line = words::short(&process.command_line().unwrap_or_default());
+    let line = words::short(&process.command_line().unwrap_or_default());
+    let started = process.started;
+    if let Some(chat) = chat_of(process) {
         let command = chat.command_of(program);
+        let command = command.or_else(|| chat.asked_windows(started));
         let folder = chat.folder();
         tracing::info!(process = program, %line, ?command, folder, "a chat's program opened a window");
     }
@@ -504,16 +753,27 @@ fn inside_of(window: HWND) -> Inside {
         let Some(process) = Process::open(process_of(hidden)) else {
             continue;
         };
-        let program = match is_of_a_chat(process.id) {
-            true => Some(process.id),
-            false => handed_over_to(&process),
-        };
-        match program {
+        match chats_program(&process) {
             Some(program) => chats = Some(program),
             None => return Inside::Others,
         }
     }
     chats.map_or(Inside::Unclear, Inside::Chats)
+}
+
+/// Whether the hidden window of a console is for a chat's tab that was new at `at`.
+fn is_new_tab(hidden: HWND, at: u64) -> bool {
+    let from = at.saturating_sub(CONSOLE_BEFORE.as_nanos() as u64 / 100);
+    let process = Process::open(process_of(hidden));
+    process.is_some_and(|it| it.started >= from && chats_program(&it).is_some())
+}
+
+/// The chats' program that a hidden window of a console, which names this process, is for.
+fn chats_program(named: &Process) -> Option<u32> {
+    match is_of_a_chat(named.id) {
+        true => Some(named.id),
+        false => handed_over_to(named),
+    }
 }
 
 /// The chats' program whose console went to this one of Terminal's. Nothing in Windows names it, so
@@ -619,15 +879,20 @@ fn is_switcher(window: HWND) -> bool {
 }
 
 fn is_under_mouse(window: HWND) -> bool {
+    let under = under_mouse();
+    under == window || is_switcher(under)
+}
+
+/// Null when there is none.
+fn under_mouse() -> HWND {
     let mut at = POINT::default();
     // SAFETY: the out pointer is live, and the found window may be none.
-    let under = unsafe {
-        if GetCursorPos(&mut at) == 0 {
-            return false;
+    unsafe {
+        match GetCursorPos(&mut at) {
+            0 => ptr::null_mut(),
+            _ => GetAncestor(WindowFromPoint(at), GA_ROOT),
         }
-        GetAncestor(WindowFromPoint(at), GA_ROOT)
-    };
-    under == window || is_switcher(under)
+    }
 }
 
 /// Whether a mouse button is down, or was since this was last asked.
@@ -714,4 +979,4 @@ fn minimise(window: HWND) {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
