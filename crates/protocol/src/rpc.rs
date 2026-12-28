@@ -1103,6 +1103,9 @@ methods! {
     DraftDiscard = "draft.discard": DraftIdParams => IssueDraft;
     /// Posts the draft as it is now, edits included.
     DraftPost = "draft.post": DraftIdParams => IssueDraft;
+    /// Posts what Claude found itself, which nobody has read yet: only into Feresa or a repository
+    /// the owner can write to.
+    DraftPostFound = "draft.post_found": DraftIdParams => IssueDraft;
     /// Copies the skill out of the quarantine, scans the copy and has it reviewed, for a card in the
     /// chat. The same files again answer with the card they are on already.
     SkillPropose = "skill.propose": SkillProposeParams => SkillProposal;

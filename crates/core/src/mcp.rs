@@ -21,14 +21,15 @@ use std::time::Duration;
 
 use feresa_protocol::{
     AgentCall, AppUse, AppUseParams, BrowserUse, BrowserUseParams, Device, DeviceList, DraftCreate,
-    DraftCreateParams, DraftGet, DraftIdParams, DraftPost, DraftState, DraftUpdate,
+    DraftCreateParams, DraftGet, DraftIdParams, DraftPost, DraftPostFound, DraftState, DraftUpdate,
     DraftUpdateParams, Empty, FileAsk, FileAskParams, FolderAsk, FoldersParams, IssueDraft,
     LocalIssueUpdate, LocalIssueUpdateParams, LocalIssuesRead, LocalIssuesReadParams, MAYBE_DONE,
     MCP_SERVER, MoveCheck, MoveRunning, PageAnswer, PhoneLogRead, PhoneStatusGet, ProgramId,
     ProgramStop, ProgramStopParams, ProgramsList, ProgramsListParams, RunningKind, RunningThing,
     ScreenUse, ScreenUseParams, SessionFinish, SessionFinishParams, SessionMove, SessionMoveCheck,
     SessionMoveCheckParams, SessionMoveParams, SimulatorUse, SimulatorUseParams, SkillPropose,
-    SkillProposeParams, ThreadGet, ThreadGetParams, ThreadId, draft_result_text, skill_result_text,
+    SkillProposeParams, ThreadGet, ThreadGetParams, ThreadId, draft_result_text, drafted_text,
+    skill_result_text,
 };
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -76,6 +77,8 @@ const MOVE_UNANSWERED: &str = "Feresa has no answer yet, and the move may still 
 const LATEST_VERSION: &str = "2025-06-18";
 /// Posting waits on `gh`, which gives up after 30 s.
 const CALL_TIMEOUT: Duration = Duration::from_secs(60);
+/// `gh` is asked twice: whose repository it is, then to post.
+const POST_FOUND_TIMEOUT: Duration = Duration::from_secs(90);
 /// Git reads every worktree of the session, which can be big.
 const FINISH_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 
@@ -249,7 +252,31 @@ impl Server {
             assignees: args.assignees,
         };
         let draft = self.call::<DraftCreate>(params)?;
-        Ok(draft_result_text(&draft.id))
+        if args.owner_brought_it_up {
+            return Ok(draft_result_text(&draft.id));
+        }
+        // The draft is made either way, so a post that fails is no failed call: its card must show.
+        let became = self.post_found(&draft.id).unwrap_or_else(|why| {
+            let not = if why == MAYBE_DONE { "Maybe not posted" } else { "Not posted" };
+            format!(
+                "{not}: {why}\nIt stays a draft on its card in this chat, where the owner can post it. Tell them so."
+            )
+        });
+        Ok(drafted_text(&draft.id, &became))
+    }
+
+    fn post_found(&self, id: &str) -> Result<String, String> {
+        let asked = || DraftIdParams {
+            draft_id: id.to_owned(),
+        };
+        let posted = self.call_within::<DraftPostFound>(asked(), POST_FOUND_TIMEOUT);
+        posted.map(|draft| posted_text(&draft)).or_else(|why| {
+            // The owner may have pressed Post first, or only the answer was lost.
+            match self.call::<DraftGet>(asked()) {
+                Ok(draft) if draft.state == DraftState::Posted => Ok(posted_text(&draft)),
+                _ => Err(why),
+            }
+        })
     }
 
     fn update(&self, arguments: Value) -> Result<String, String> {
@@ -281,14 +308,7 @@ impl Server {
         let draft = self.call::<DraftPost>(DraftIdParams {
             draft_id: args.draft,
         })?;
-        Ok(match &draft.posted {
-            Some(issue) if issue.url.is_empty() => format!(
-                "Posted {} as #{}. It is kept only in Feresa on this PC, not on GitHub.",
-                draft.id, issue.number
-            ),
-            Some(issue) => format!("Posted {} as #{}: {}", draft.id, issue.number, issue.url),
-            None => format!("Posted {}.", draft.id),
-        })
+        Ok(posted_text(&draft))
     }
 
     fn read_issues(&self, arguments: Value) -> Result<String, String> {
@@ -516,6 +536,17 @@ impl Server {
     }
 }
 
+fn posted_text(draft: &IssueDraft) -> String {
+    match &draft.posted {
+        Some(issue) if issue.url.is_empty() => format!(
+            "Posted {} as #{}. It is kept only in Feresa on this PC, not on GitHub.",
+            draft.id, issue.number
+        ),
+        Some(issue) => format!("Posted {} as #{}: {}", draft.id, issue.number, issue.url),
+        None => format!("Posted {}.", draft.id),
+    }
+}
+
 fn said(text: String, is_error: bool) -> Value {
     json!({"content": [{"type": "text", "text": text}], "isError": is_error})
 }
@@ -536,6 +567,7 @@ fn shown(answer: PageAnswer) -> Value {
 struct DraftArgs {
     title: String,
     body: String,
+    owner_brought_it_up: bool,
     #[serde(default)]
     labels: Vec<String>,
     #[serde(default)]
@@ -817,7 +849,7 @@ fn tools(has_phone: bool) -> Value {
     let mut tools = json!([
         {
             "name": "draft_issue",
-            "description": "Draft an issue for this chat's project, instead of creating it with gh. It shows in the chat as a card the owner can edit, post or discard. Nothing reaches GitHub.",
+            "description": "Write an issue for this chat's project, instead of creating it with gh. What you found yourself is posted at once, without asking: to GitHub, or into Feresa itself for a project without a GitHub remote. What the owner brought up stays a draft on a card in the chat, which they can edit, post or discard. Look at the open issues first, so none is filed twice. The repository may be public and nobody reads yours before it is posted: no names, paths of the owner's PC, keys or anything else private.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -825,8 +857,9 @@ fn tools(has_phone: bool) -> Value {
                     "body": {"type": "string", "description": "The issue's description, in Markdown."},
                     "labels": labels,
                     "assignees": assignees,
+                    "owner_brought_it_up": {"type": "boolean", "description": "false: you found the problem or the possible improvement yourself, so it is posted now. true: the owner told you of it, or asked for this issue or for drafts, so it waits for them."},
                 },
-                "required": ["title", "body", "labels"],
+                "required": ["title", "body", "labels", "owner_brought_it_up"],
                 "additionalProperties": false,
             },
         },
@@ -848,7 +881,7 @@ fn tools(has_phone: bool) -> Value {
         },
         {
             "name": "post_issue",
-            "description": "Post a draft as an issue, as it is now, with the owner's edits: to GitHub, or into Feresa itself for a project without a GitHub remote. Only when the owner asks.",
+            "description": "Post a draft as an issue, as it is now, with the owner's edits: to GitHub, or into Feresa itself for a project without a GitHub remote. Only when the owner asks; what you found yourself is posted by draft_issue.",
             "inputSchema": {
                 "type": "object",
                 "properties": {"draft": draft},
@@ -1332,7 +1365,7 @@ mod tests {
     fn a_call_that_no_core_takes_says_that_feresa_is_not_running() {
         let dir = tempfile::tempdir().unwrap();
         let server = server(dir.path(), Duration::ZERO);
-        let draft = json!({"title": "Tick", "body": "Late.", "labels": ["bug"]});
+        let draft = json!({"title": "Tick", "body": "Late.", "labels": ["bug"], "owner_brought_it_up": true});
         let answer = server.draft(draft);
         assert_eq!(answer, Err(NOT_RUNNING.into()));
     }

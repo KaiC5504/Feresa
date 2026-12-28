@@ -362,6 +362,7 @@ export interface Methods {
   "draft.update": { params: DraftUpdateParams; result: IssueDraft };
   "draft.discard": { params: DraftIdParams; result: IssueDraft };
   "draft.post": { params: DraftIdParams; result: IssueDraft };
+  "draft.post_found": { params: DraftIdParams; result: IssueDraft };
   "skill.propose": { params: SkillProposeParams; result: SkillProposal };
   "skill.get": { params: SkillIdParams; result: SkillProposal };
   "skill.file": { params: SkillFileParams; result: SkillFileShown };

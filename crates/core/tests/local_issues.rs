@@ -310,9 +310,8 @@ async fn a_draft_is_posted_into_feresa() {
     let thread = chat(&mut client, &session).await;
     let mut claude = Server::start(lab.dir.path(), &thread);
     claude.initialize().await;
-    let draft =
-        json!({"title": "Crash on save", "body": "Steps.", "labels": ["bug", "priority: high"]});
-    let (text, is_error) = claude.call_tool("draft_issue", draft).await;
+    let mut found = json!({"title": "Crash on save", "body": "Steps.", "labels": ["bug", "priority: high"], "owner_brought_it_up": true});
+    let (text, is_error) = claude.call_tool("draft_issue", found.clone()).await;
     assert!(!is_error, "{text}");
     let draft = draft_id_in(&text).unwrap().to_owned();
     assert!(local(&mut client, &project).await.is_empty());
@@ -333,6 +332,15 @@ async fn a_draft_is_posted_into_feresa() {
     assert_eq!(issue.summary.author, "Claude");
     assert_eq!(issue.markdown.as_deref(), Some("Steps."));
     assert_eq!(issue.summary.labels.len(), 2);
+
+    found["owner_brought_it_up"] = json!(false);
+    let (text, is_error) = claude.call_tool("draft_issue", found).await;
+    assert!(!is_error, "{text}");
+    let draft = draft_id_in(&text).unwrap();
+    let kept =
+        format!("Posted {draft} as #2. It is kept only in Feresa on this PC, not on GitHub.");
+    assert_eq!(text, drafted_text(draft, &kept));
+    assert_eq!(local(&mut client, &project).await, [2, 1]);
     assert!(gh().calls().is_empty());
     lab.stop().await;
 }

@@ -56,6 +56,20 @@ pub async fn get(core: &Core, draft_id: String) -> Result<IssueDraft, RpcError> 
         .ok_or_else(gone)
 }
 
+/// The project an open draft's issue goes to.
+pub(crate) async fn project_of(core: &Core, draft_id: String) -> Result<Project, RpcError> {
+    core.store
+        .call(move |db| {
+            let draft = match open(db, &draft_id)? {
+                Ok((draft, _)) => draft,
+                Err(refused) => return Ok(Err(refused)),
+            };
+            Ok(projects::get(db, &draft.project_id)?.ok_or_else(gone))
+        })
+        .await
+        .map_err(internal)?
+}
+
 /// Whether the owner can still post or discard it here.
 pub(crate) async fn is_open(core: &Core, draft_id: String) -> Result<bool, RpcError> {
     let draft = core.store.call(move |db| store::open(db, &draft_id)).await;

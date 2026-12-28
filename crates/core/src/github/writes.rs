@@ -1,4 +1,4 @@
-//! Changes on GitHub, each one only on the owner's word: through `gh api` REST with the body
+//! Changes on GitHub, each one only on the owner's word, apart from the issues Claude found itself: through `gh api` REST with the body
 //! as JSON on stdin. A session's branch is pushed with git, never gh.
 
 use std::path::Path;
@@ -28,6 +28,13 @@ pub(crate) const CREATE_PR_MAX: Duration = PUSH_TIMEOUT
     .saturating_add(git::GIT_TIMEOUT.saturating_mul(4));
 /// More than the form shows; the count of the rest is in `ahead`.
 const MAX_LISTED: &str = "--max-count=100";
+
+/// Whether the owner may push to the repository.
+pub(crate) async fn can_write(core: &Core, repo: &GithubRepo) -> Result<bool, RpcError> {
+    let path = format!("repos/{}/{}", repo.owner, repo.repo);
+    let found = rest(core, "GET", &path, None).await?;
+    Ok(found["permissions"]["push"] == true)
+}
 
 /// Creates an issue in the project's repository.
 pub async fn create_issue(
