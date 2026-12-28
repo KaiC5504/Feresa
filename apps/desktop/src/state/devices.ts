@@ -8,6 +8,7 @@ import type { MovePhase } from "../protocol/MovePhase";
 import type { SessionMoveParams } from "../protocol/SessionMoveParams";
 import { messageOf } from "./app";
 import { createJournal } from "./journal";
+import { readStored, writeStored } from "./stored";
 
 const GONE_ON_KEY = "feresa.moves.done";
 /** The first wait before asking for the moves again after a failure; it doubles up to the longest. */
@@ -26,20 +27,12 @@ function partOf(phase: MovePhase): number | undefined {
   return phase.type === "failed" || phase.type === "cancelled" ? undefined : 1;
 }
 
-function rememberedGoneOn(): Record<string, string> {
-  try {
-    return JSON.parse(localStorage.getItem(GONE_ON_KEY) ?? "{}") as Record<string, string>;
-  } catch {
-    return {};
-  }
-}
-
 /** The paired devices and the sessions moving between them. Call inside a reactive root. */
 export function createDevices(conn: Connection) {
   const [devices, setDevices] = createSignal<Devices>();
   const [problem, setProblem] = createSignal<string>();
   const [moves, setMoves] = createSignal<Record<string, Move>>({});
-  const [goneOn, setGoneOn] = createSignal(rememberedGoneOn());
+  const [goneOn, setGoneOn] = createSignal(readStored<Record<string, string>>(GONE_ON_KEY, {}));
   const journal = createJournal();
   const lastPart = new Map<string, number>();
   // The whole list travels each time, so one number tells whether an event came after a request.
@@ -166,11 +159,7 @@ export function createDevices(conn: Connection) {
       const move = moves()[sessionId];
       if (move === undefined || underWay(move)) return;
       setGoneOn((all) => ({ ...all, [sessionId]: move.id }));
-      try {
-        localStorage.setItem(GONE_ON_KEY, JSON.stringify(goneOn()));
-      } catch {
-        // A full or blocked storage only shows the ended move once more after a restart.
-      }
+      writeStored(GONE_ON_KEY, JSON.stringify(goneOn()));
     },
     goneOnFrom: (move: Move) => goneOn()[move.session_id] === move.id,
 

@@ -17,6 +17,7 @@ import { messageOf } from "../state/app";
 import "./Composer.css";
 import type { AgentKind } from "../protocol/AgentKind";
 import type { FileAttachment } from "../protocol/FileAttachment";
+import { writeStored } from "../state/stored";
 import { base64Length, FILES_MB, IMAGE_TYPES, MAX_FILES, MAX_MESSAGE, readFile, thumbnail, withAttachments } from "./attachments";
 import type { Message } from "./chatCalls";
 import {
@@ -137,13 +138,7 @@ export function Composer(props: {
   function save() {
     clearTimeout(saveTimer);
     saveTimer = undefined;
-    const text = draft();
-    try {
-      if (text === "") localStorage.removeItem(props.draftKey);
-      else localStorage.setItem(props.draftKey, text);
-    } catch {
-      // A full or blocked storage loses the saved draft, never the text in the box.
-    }
+    writeStored(props.draftKey, draft() || undefined);
   }
   onCleanup(save);
   onCleanup(onKeepNow(() => saveTimer !== undefined && save()));

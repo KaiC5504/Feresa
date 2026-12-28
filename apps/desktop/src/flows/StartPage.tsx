@@ -18,6 +18,7 @@ import type { ImageInput } from "../protocol/ImageInput";
 import type { Project } from "../protocol/Project";
 import type { ThreadMeta } from "../protocol/ThreadMeta";
 import { messageOf } from "../state/app";
+import { writeStored } from "../state/stored";
 import { Button } from "../ui/Button";
 import { Constellation } from "../ui/Constellation";
 import { Icon } from "../ui/Icon";
@@ -75,14 +76,6 @@ function remembered(key: string) {
   }
 }
 
-function remember(key: string, value: string) {
-  try {
-    localStorage.setItem(key, value);
-  } catch {
-    // A blocked storage forgets the pick; the page still works.
-  }
-}
-
 const kindWords: Record<GithubKind, string> = { issue: "issue", pull: "pull request" };
 
 /** The agent the start page opens with: the last one picked. */
@@ -105,7 +98,7 @@ export function StartPage(props: {
   const from = props.from;
   const draftKey = startDraftKey(props.project.id, from);
   const filledKey = `${draftKey}.filled`;
-  if (from !== undefined && remembered(draftKey) === null) remember(draftKey, startText(from));
+  if (from !== undefined && remembered(draftKey) === null) writeStored(draftKey, startText(from));
   const [branch, setBranch] = createSignal(from?.kind === "issue" ? `issue-${from.number}` : undefined);
   if (from?.kind === "pull") {
     const owner = props.project.github?.owner.toLowerCase();
@@ -141,7 +134,7 @@ export function StartPage(props: {
               // The draft outlives the page, so one nobody changed may still have an earlier skill.
               const before = remembered(filledKey) ?? text;
               const to = withSkill(text, settings);
-              remember(filledKey, to);
+              writeStored(filledKey, to);
               setRedraft({ from: [text, before], to });
             },
             // The message then goes without a skill.
@@ -350,7 +343,7 @@ export function StartPage(props: {
           ready: Object.values(READY),
           onPick: (picked) => {
             setAgent(picked);
-            remember(AGENT_KEY, picked);
+            writeStored(AGENT_KEY, picked);
           },
         }}
         chipsAfter={
@@ -373,7 +366,7 @@ export function StartPage(props: {
                 onClick={() => {
                   const on = !worktree();
                   setWorktree(on);
-                  remember(WORKTREE_KEY, String(on));
+                  writeStored(WORKTREE_KEY, String(on));
                 }}
               >
                 <ChatIcon name="branch" />

@@ -36,6 +36,7 @@ import {
   type Elsewhere,
   NOWHERE,
 } from "./sessions";
+import { readStored, writeStored } from "./stored";
 import { createTabMemory, type FileNote, nextFront, orderTabs, parseTabKey as parseKey, sameTab, type TabRef, tabKey } from "./tabs";
 import { createThreads, type Loading } from "./threads";
 
@@ -93,15 +94,11 @@ const SESSION_KEY = "feresa.session";
 const GITHUB_KEY = "feresa.github";
 
 function rememberedGithub(): { projectId?: string; kind?: GithubKind } {
-  try {
-    const saved = JSON.parse(localStorage.getItem(GITHUB_KEY) ?? "{}") as { projectId?: unknown; kind?: unknown };
-    return {
-      projectId: typeof saved.projectId === "string" ? saved.projectId : undefined,
-      kind: saved.kind === "issue" || saved.kind === "pull" ? saved.kind : undefined,
-    };
-  } catch {
-    return {};
-  }
+  const saved = readStored<{ projectId?: unknown; kind?: unknown }>(GITHUB_KEY, {});
+  return {
+    projectId: typeof saved.projectId === "string" ? saved.projectId : undefined,
+    kind: saved.kind === "issue" || saved.kind === "pull" ? saved.kind : undefined,
+  };
 }
 
 /** The kind of list an item or form belongs to, when the view does not say. */
@@ -260,11 +257,7 @@ export function createAppState(
       if (view === undefined || view.projectId === "") return;
       if (view.projectId === lastGithub.projectId && view.kind === lastGithub.kind) return;
       lastGithub = { projectId: view.projectId, kind: view.kind };
-      try {
-        localStorage.setItem(GITHUB_KEY, JSON.stringify(lastGithub));
-      } catch {
-        // A full or blocked storage only forgets the pick for the next start.
-      }
+      writeStored(GITHUB_KEY, JSON.stringify(lastGithub));
     }),
   );
   const isCovered = () => covered() || github() !== undefined || phone();
@@ -927,11 +920,7 @@ export function createAppState(
   createEffect(
     on(openedSessionId, (id) => {
       if (id === undefined) return;
-      try {
-        if (!standInSessions.has(id)) localStorage.setItem(SESSION_KEY, id);
-      } catch {
-        // A full or blocked storage only forgets the session for the next start.
-      }
+      if (!standInSessions.has(id)) writeStored(SESSION_KEY, id);
       void openSession(id);
     }),
   );

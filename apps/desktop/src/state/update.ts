@@ -5,6 +5,7 @@ import { detectHost, type NextCore, type UpdateReady, type UpdateShell } from ".
 import { type AppState, messageOf } from "./app";
 import { type Activity, createActivity, quiet } from "./idle";
 import { countWorking, type Going } from "./sessions";
+import { readStored, writeStored } from "./stored";
 
 /** "2 agents working, 1 session moving, 1 terminal", for the confirm before the core restarts. */
 export function runningSummary(agents: number, terminals: number, moves = 0, deletes = 0, files = 0): string {
@@ -61,21 +62,8 @@ const BUSY_LOOK_MS = 50;
 /** How long the pages get to save their sign-ins and scroll positions. */
 const SETTLE_MS = 3_000;
 
-function leaveHandover(handover: Handover) {
-  try {
-    localStorage.setItem(HANDOVER_KEY, JSON.stringify({ ...handover, at: Date.now() }));
-  } catch {
-    // A full or blocked storage only loses the sidebar's state and the notice.
-  }
-}
-
-function dropHandover() {
-  try {
-    localStorage.removeItem(HANDOVER_KEY);
-  } catch {
-    // Nothing was kept.
-  }
-}
+const leaveHandover = (handover: Handover) => writeStored(HANDOVER_KEY, JSON.stringify({ ...handover, at: Date.now() }));
+const dropHandover = () => writeStored(HANDOVER_KEY, undefined);
 
 function only<T extends "number" | "string">(type: T, saved: unknown) {
   if (saved === null || typeof saved !== "object") return undefined;
@@ -87,23 +75,10 @@ function only<T extends "number" | "string">(type: T, saved: unknown) {
  * the one from before, loading again meanwhile, goes on with it too but leaves it for that one.
  */
 export function takeHandover(brought = true, now = Date.now()): Handover | undefined {
-  let saved: unknown;
-  try {
-    saved = JSON.parse(localStorage.getItem(HANDOVER_KEY) ?? "null");
-  } catch {
-    saved = null;
-  }
+  const saved = readStored<unknown>(HANDOVER_KEY, null);
   if (brought) dropHandover();
   if (saved === null || typeof saved !== "object") return undefined;
-  const { at, sidebarHidden, startIn, nothingStopped, handedOver, scroll, typed } = saved as {
-    at?: unknown;
-    sidebarHidden?: unknown;
-    startIn?: unknown;
-    nothingStopped?: unknown;
-    handedOver?: unknown;
-    scroll?: unknown;
-    typed?: unknown;
-  };
+  const { at, sidebarHidden, startIn, nothingStopped, handedOver, scroll, typed } = saved as Record<string, unknown>;
   if (typeof at !== "number" || now - at > HANDOVER_FRESH_MS || at > now) return undefined;
   return {
     sidebarHidden: sidebarHidden === true,

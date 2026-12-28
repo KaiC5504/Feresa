@@ -3,6 +3,7 @@ import type { PageSound } from "../browser/shell";
 import type { AppKind } from "../protocol/AppKind";
 import type { Terminal } from "../protocol/Terminal";
 import type { Thread } from "../protocol/Thread";
+import { readStored, writeStored } from "./stored";
 
 export type TabRef =
   | { kind: "chat"; id: string }
@@ -126,12 +127,7 @@ function toSave(page: PageEntry): PageEntry {
 
 /** Only well-formed entries are kept: a damaged one only costs which tabs were open, so it is dropped. */
 export function readTabMemory(): TabMemory {
-  let saved: unknown;
-  try {
-    saved = JSON.parse(localStorage.getItem(TABS_KEY) ?? "{}");
-  } catch {
-    return {};
-  }
+  const saved = readStored<unknown>(TABS_KEY, {});
   if (saved === null || typeof saved !== "object" || Array.isArray(saved)) return {};
   const memory: TabMemory = {};
   for (const [sessionId, entry] of Object.entries(saved)) {
@@ -225,11 +221,7 @@ export function createTabMemory() {
 
   function save(next: TabMemory) {
     const saved = Object.entries(next).map(([id, entry]) => [id, { ...entry, pages: entry.pages.map(toSave) }]);
-    try {
-      localStorage.setItem(TABS_KEY, JSON.stringify(Object.fromEntries(saved)));
-    } catch {
-      // A full or blocked storage only forgets the tabs for the next start.
-    }
+    writeStored(TABS_KEY, JSON.stringify(Object.fromEntries(saved)));
     return next;
   }
 

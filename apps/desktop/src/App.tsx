@@ -106,6 +106,7 @@ import { createDevices, underWay } from "./state/devices";
 import { createActivity, quiet } from "./state/idle";
 import { createNotifier } from "./state/notify";
 import { countWorking, isArriving, movesUnderWay } from "./state/sessions";
+import { writeStored } from "./state/stored";
 import { createNothingStopped, createUpdater, takeHandover, type Updater } from "./state/update";
 import { parseTabKey, tabKey } from "./state/tabs";
 import { Button } from "./ui/Button";
@@ -297,22 +298,14 @@ export function App(props: {
     const fromRow = document.activeElement === panelRowButton;
     const hidden = !panelHidden();
     setPanelHidden(hidden);
-    try {
-      localStorage.setItem(PANEL_KEY, hidden ? "hidden" : "shown");
-    } catch {
-      // A full or blocked storage only forgets the choice for the next start.
-    }
+    writeStored(PANEL_KEY, hidden ? "hidden" : "shown");
     if (fromRow && !hidden) panelButton?.focus();
   }
   /** Swaps the panel's cards for the files and back; with the panel hidden, brings it in with the files. */
   function toggleFiles() {
     const shown = panelHidden() || !filesShown();
     setFilesShown(shown);
-    try {
-      localStorage.setItem(FILES_KEY, shown ? "shown" : "hidden");
-    } catch {
-      // A full or blocked storage only forgets the choice for the next start.
-    }
+    writeStored(FILES_KEY, shown ? "shown" : "hidden");
     if (panelHidden()) togglePanel();
   }
   const [menu, setMenu] = createSignal<{ at: Point; label: string } & ({ entries: MenuEntry[] } | { groups: MenuGroup[] })>();

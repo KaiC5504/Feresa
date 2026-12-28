@@ -2,6 +2,7 @@ import { createEffect, createRoot, createSignal, on } from "solid-js";
 import type { Connection } from "../client/connection";
 import type { WorkThrough } from "../protocol/WorkThrough";
 import { createJournal } from "../state/journal";
+import { readStored } from "../state/stored";
 
 const stores = new WeakMap<Connection, WorkThroughs>();
 
@@ -82,17 +83,13 @@ export type Picks = { label?: string; atOnce: number; unticked: number[]; ticked
 const picksKey = (projectId: string) => `feresa.workThrough.${projectId}`;
 
 export function picksOf(projectId: string): Picks {
-  try {
-    const { label, atOnce, unticked, ticked } = JSON.parse(localStorage.getItem(picksKey(projectId)) ?? "{}") as Partial<Picks>;
-    return {
-      ...(typeof label === "string" ? { label } : {}),
-      atOnce: atOnce === 2 || atOnce === 3 ? atOnce : 1,
-      unticked: Array.isArray(unticked) ? unticked : [],
-      ticked: Array.isArray(ticked) ? ticked : [],
-    };
-  } catch {
-    return { atOnce: 1, unticked: [], ticked: [] };
-  }
+  const { label, atOnce, unticked, ticked } = readStored<Partial<Picks>>(picksKey(projectId), {});
+  return {
+    ...(typeof label === "string" ? { label } : {}),
+    atOnce: atOnce === 2 || atOnce === 3 ? atOnce : 1,
+    unticked: Array.isArray(unticked) ? unticked : [],
+    ticked: Array.isArray(ticked) ? ticked : [],
+  };
 }
 
 export const keepPicks = (projectId: string, picks: Picks) =>
