@@ -1,4 +1,5 @@
 import { createEffect, createSignal, on, onCleanup } from "solid-js";
+import { isSame } from "./same";
 import type { BrowserShell, Hole, Rect } from "./shell";
 
 const DIALOG = '[role="dialog"]';
@@ -35,12 +36,7 @@ function holesIn(page: Rect, selector: string): Hole[] {
   });
 }
 
-const sameHoles = (a: Hole[], b: Hole[]) =>
-  a.length === b.length &&
-  a.every((hole, i) => {
-    const other = b[i]!;
-    return (["x", "y", "width", "height", "radius"] as const).every((side) => hole[side] === other[side]);
-  });
+const sameHoles = (a: Hole[], b: Hole[]) => a.length === b.length && a.every((hole, i) => isSame(hole, b[i]!));
 
 /** Once the picture (`elementtiming`) has reached the screen, which a count of frames runs ahead of. */
 const presented = () =>

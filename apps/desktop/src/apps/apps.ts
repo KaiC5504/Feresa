@@ -1,4 +1,5 @@
 import { createEffect, createSignal, onCleanup } from "solid-js";
+import { keep, readKept } from "../browser/storage";
 import type { AppKind } from "../protocol/AppKind";
 import { carry } from "../shell/carry";
 import type { AppState } from "../state/app";
@@ -9,22 +10,13 @@ const PROGRAMS_KEY = "feresa.apps";
 /** An editor on a full PC takes far longer than usual. An app that has no window by then never opens one. */
 const OPENS_WITHIN = 240_000;
 
-function readPrograms(): Partial<Record<AppKind, string>> {
-  try {
-    const saved: unknown = JSON.parse(localStorage.getItem(PROGRAMS_KEY) ?? "{}");
-    return saved !== null && typeof saved === "object" ? saved : {};
-  } catch {
-    return {};
-  }
-}
-
 /** `before` are the windows that were there already. */
 export type Starting = { run: number; editor: boolean; before: readonly string[] };
 
 /** Other apps' windows in the sessions' tabs. Call inside a reactive root. */
 export function createApps(shell: AppsShell, state: AppState) {
   const [windows, setWindows] = createSignal<AppWindow[]>(carry("app windows", (): AppWindow[] => windows()) ?? []);
-  const [programs, setPrograms] = createSignal(readPrograms());
+  const [programs, setPrograms] = createSignal<Partial<Record<AppKind, string>>>(readKept(PROGRAMS_KEY) ?? {});
   const [chosen, setChosen] = createSignal<Record<string, string | undefined>>(carry("apps chosen", (): Record<string, string | undefined> => chosen()) ?? {});
   const [starting, setStarting] = createSignal<Record<string, Starting | undefined>>(carry("apps being started", (): Record<string, Starting | undefined> => starting()) ?? {});
   /** The sessions whose tab goes once their editor has closed. */
@@ -54,12 +46,7 @@ export function createApps(shell: AppsShell, state: AppState) {
   function remember(app: AppKind, program: string | undefined) {
     const quiet = program && APPS[app].quiet(program);
     if (programs()[app] === quiet) return;
-    const next = setPrograms((all) => ({ ...all, [app]: quiet }));
-    try {
-      localStorage.setItem(PROGRAMS_KEY, JSON.stringify(next));
-    } catch {
-      // A full or blocked storage only forgets it for the next start.
-    }
+    keep(PROGRAMS_KEY, JSON.stringify(setPrograms((all) => ({ ...all, [app]: quiet }))));
   }
 
   /** Where its program is, as long as it is still there: a new version often has a new name. */
