@@ -5,6 +5,7 @@ import type { MadeCheck } from "../protocol/MadeCheck";
 import type { MadeSize } from "../protocol/MadeSize";
 import type { Session } from "../protocol/Session";
 import { type DeleteOptions, messageOf } from "../state/app";
+import { createAsk } from "../state/ask";
 import { Alert } from "../ui/Alert";
 import { Button } from "../ui/Button";
 import { count, lostIn, nameOf } from "./losses";
@@ -20,6 +21,8 @@ export function Dialog(props: {
   busy: boolean;
   onClose(): void;
   children: JSX.Element;
+  /** The words on a first button that only closes it. */
+  cancel?: string;
   actions: JSX.Element;
 }) {
   const titleId = createUniqueId();
@@ -33,7 +36,16 @@ export function Dialog(props: {
         {props.children}
       </div>
       <Alert class="flow-error" text={props.error} />
-      <div class="dialog-actions">{props.actions}</div>
+      <div class="dialog-actions">
+        <Show when={props.cancel}>
+          {(words) => (
+            <Button disabled={props.busy} onClick={props.onClose}>
+              {words()}
+            </Button>
+          )}
+        </Show>
+        {props.actions}
+      </div>
     </Modal>
   );
 }
@@ -54,32 +66,16 @@ export function ConfirmDialog(props: {
   /** A second way forward beside the action, such as doing it later. */
   secondary?: { label: string; onClick(): void };
 }) {
-  const [busy, setBusy] = createSignal(false);
-  const [error, setError] = createSignal<string>();
-
-  async function confirm() {
-    setBusy(true);
-    setError(undefined);
-    try {
-      await props.onConfirm();
-      props.onClose();
-    } catch (failure) {
-      setError(messageOf(failure));
-      setBusy(false);
-    }
-  }
-
+  const { busy, problem, run } = createAsk({ done: () => props.onClose() });
   return (
     <Dialog
       title={props.title}
-      error={error()}
+      error={problem()}
       busy={busy()}
       onClose={props.onClose}
+      cancel={props.cancel ?? "Cancel"}
       actions={
         <>
-          <Button disabled={busy()} onClick={props.onClose}>
-            {props.cancel ?? "Cancel"}
-          </Button>
           <Show when={props.secondary}>
             {(secondary) => (
               <Button disabled={busy()} onClick={() => secondary().onClick()}>
@@ -88,7 +84,7 @@ export function ConfirmDialog(props: {
             )}
           </Show>
           <span class="dialog-danger">
-            <Button disabled={busy()} onClick={() => void confirm()}>
+            <Button disabled={busy()} onClick={() => void run(() => props.onConfirm())}>
               {props.action}
             </Button>
           </span>
@@ -117,39 +113,24 @@ export function RenameDialog(props: {
   onClose(): void;
 }) {
   const [value, setValue] = createSignal(props.title);
-  const [busy, setBusy] = createSignal(false);
-  const [error, setError] = createSignal<string>();
+  const { busy, problem, run } = createAsk({ done: () => props.onClose() });
   const inputId = createUniqueId();
   const clean = () => value().trim();
-
-  async function save() {
-    if (clean() === "" || busy()) return;
-    setBusy(true);
-    setError(undefined);
-    try {
-      await props.onRename(clean());
-      props.onClose();
-    } catch (failure) {
-      setError(messageOf(failure));
-      setBusy(false);
-    }
-  }
+  const save = () => {
+    if (clean() !== "" && !busy()) void run(() => props.onRename(clean()));
+  };
 
   return (
     <Dialog
       title={props.heading ?? "Rename session"}
-      error={error()}
+      error={problem()}
       busy={busy()}
       onClose={props.onClose}
+      cancel="Cancel"
       actions={
-        <>
-          <Button disabled={busy()} onClick={props.onClose}>
-            Cancel
-          </Button>
-          <Button kind="primary" disabled={busy() || clean() === ""} onClick={() => void save()}>
-            Rename
-          </Button>
-        </>
+        <Button kind="primary" disabled={busy() || clean() === ""} onClick={save}>
+          Rename
+        </Button>
       }
     >
       <label class="dialog-label" for={inputId}>
@@ -162,7 +143,7 @@ export function RenameDialog(props: {
         value={value()}
         onInput={(event) => setValue(event.currentTarget.value)}
         onKeyDown={(event) => {
-          if (event.key === "Enter") void save();
+          if (event.key === "Enter") save();
         }}
         onFocus={(event) => event.currentTarget.select()}
       />
@@ -223,44 +204,29 @@ export function RemoveProjectDialog(props: {
   onClose(): void;
 }) {
   const [check, { refetch }] = createResource(() => props.check());
-  const [busy, setBusy] = createSignal(false);
-  const [error, setError] = createSignal<string>();
+  const { busy, problem, run } = createAsk({ done: () => props.onClose(), failed: () => void refetch() });
   const made = () => (check.state === "ready" ? (check().made ?? []) : []);
   const lost = () => made().filter((one) => one.stays === undefined);
   const staying = () => made().filter((one) => one.stays !== undefined);
   const wouldLose = () => lost().length > 0 || props.unsaved.length > 0 || props.editor !== undefined;
   const reread = createReread(wouldLose);
 
-  async function confirm() {
-    setBusy(true);
-    setError(undefined);
-    try {
-      await props.onRemove(lost().length > 0 ? check()?.id : undefined);
-      props.onClose();
-    } catch (failure) {
-      setError(messageOf(failure));
-      setBusy(false);
-      void refetch();
-    }
-  }
-
   return (
     <Dialog
       title={`Remove “${props.name}” from Feresa?`}
-      error={error()}
+      error={problem()}
       busy={busy()}
       onClose={props.onClose}
+      cancel="Cancel"
       actions={
-        <>
-          <Button disabled={busy()} onClick={props.onClose}>
-            Cancel
+        <span class="dialog-danger">
+          <Button
+            disabled={busy() || reread()}
+            onClick={() => void run(() => props.onRemove(lost().length > 0 ? check()?.id : undefined))}
+          >
+            {wouldLose() ? "Remove anyway" : "Remove project"}
           </Button>
-          <span class="dialog-danger">
-            <Button disabled={busy() || reread()} onClick={() => void confirm()}>
-              {wouldLose() ? "Remove anyway" : "Remove project"}
-            </Button>
-          </span>
-        </>
+        </span>
       }
     >
       <p>Its sessions, their chats and their temp files are removed from Feresa. {KEPT}</p>
@@ -371,29 +337,27 @@ export function DeleteSessionDialog(props: {
       error={failed()}
       busy={false}
       onClose={props.onClose}
+      cancel="Cancel"
       actions={
-        <>
-          <Button onClick={props.onClose}>Cancel</Button>
-          <span class="dialog-danger">
-            <Show
-              when={!unchecked()}
-              fallback={
-                <Button
-                  onClick={() => {
-                    void refetch();
-                    void recount();
-                  }}
-                >
-                  Check again
-                </Button>
-              }
-            >
-              <Button disabled={counting() || reread()} onClick={confirm}>
-                {wouldLose() ? "Delete anyway" : "Delete session"}
+        <span class="dialog-danger">
+          <Show
+            when={!unchecked()}
+            fallback={
+              <Button
+                onClick={() => {
+                  void refetch();
+                  void recount();
+                }}
+              >
+                Check again
               </Button>
-            </Show>
-          </span>
-        </>
+            }
+          >
+            <Button disabled={counting() || reread()} onClick={confirm}>
+              {wouldLose() ? "Delete anyway" : "Delete session"}
+            </Button>
+          </Show>
+        </span>
       }
     >
       <Show when={props.device}>

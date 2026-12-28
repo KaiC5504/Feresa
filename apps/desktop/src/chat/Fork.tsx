@@ -1,7 +1,7 @@
 import { createSignal, Show } from "solid-js";
 import { Portal } from "solid-js/web";
 import { Menu, type MenuEntry, type Point } from "../flows/Menu";
-import { messageOf } from "../state/app";
+import { createAsk } from "../state/ask";
 import { Alert } from "../ui/Alert";
 import { ChatIcon } from "./icons";
 import "./Rewind.css";
@@ -14,23 +14,11 @@ export type Fork = (itemId: string, newSession: boolean) => Promise<void>;
 export function ForkTool(props: { store: ThreadStore; itemId: string; onFork: Fork }) {
   let button!: HTMLButtonElement;
   const [menu, setMenu] = createSignal<{ at: Point; entries: MenuEntry[] }>();
-  const [busy, setBusy] = createSignal(false);
-  const [problem, setProblem] = createSignal<string>();
-
-  async function attempt(work: () => Promise<void>) {
-    if (busy()) return;
-    setBusy(true);
-    setProblem(undefined);
-    try {
-      await work();
-    } catch (failure) {
-      setProblem(messageOf(failure));
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  const fork = (newSession: boolean) => void attempt(() => props.onFork(props.itemId, newSession));
+  const ask = createAsk();
+  const attempt = (work: () => Promise<void>) => {
+    if (!ask.busy()) void ask.run(work);
+  };
+  const fork = (newSession: boolean) => attempt(() => props.onFork(props.itemId, newSession));
 
   const open = () =>
     attempt(async () => {
@@ -54,13 +42,13 @@ export function ForkTool(props: { store: ThreadStore; itemId: string; onFork: Fo
         ref={button}
         aria-haspopup="menu"
         aria-expanded={menu() !== undefined}
-        aria-busy={busy()}
-        onClick={() => void open()}
+        aria-busy={ask.busy()}
+        onClick={open}
       >
         <ChatIcon name="branch" />
         Fork
       </button>
-      <Alert as="span" class="notice-error" text={problem()} />
+      <Alert as="span" class="notice-error" text={ask.problem()} />
       <Show when={menu()}>
         {(now) => (
           <Portal>

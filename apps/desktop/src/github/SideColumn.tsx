@@ -3,10 +3,11 @@ import { Menu, type MenuEntry, type MenuSearch, type Point, pointAt } from "../f
 import type { GithubChange } from "../protocol/GithubChange";
 import type { GithubLabel } from "../protocol/GithubLabel";
 import type { GithubLink } from "../protocol/GithubLink";
+import { createAsk } from "../state/ask";
 import { Alert } from "../ui/Alert";
 import { categoryOf, type GithubItem, isCategory } from "./applied";
 import { GhIcon, type GhIconName } from "./icons";
-import { createAsk, type ItemTools } from "./itemTools";
+import type { ItemTools } from "./itemTools";
 import { isLocal } from "./links";
 import { CATEGORY_LABELS, PRIORITIES } from "./lists";
 import { GhIconButton, labelColor, Labels } from "./parts";

@@ -4,6 +4,7 @@ import { Dialog } from "../flows/Dialog";
 import { count } from "../flows/losses";
 import type { RewindFile } from "../protocol/RewindFile";
 import { messageOf } from "../state/app";
+import { createAsk } from "../state/ask";
 import { Button } from "../ui/Button";
 import { chatDraftKey, returnDraft } from "./drafts";
 import { ChatIcon } from "./icons";
@@ -46,8 +47,13 @@ export function RewindTool(props: { store: ThreadStore; threadId: string; itemId
 function RewindDialog(props: { store: ThreadStore; threadId: string; itemId: string; onClose(): void }) {
   const [check, { refetch }] = createResource(() => props.store.rewindCheck(props.itemId));
   const [withFiles, setWithFiles] = createSignal(true);
-  const [busy, setBusy] = createSignal(false);
-  const [error, setError] = createSignal<string>();
+  const { busy, problem, run } = createAsk({
+    done() {
+      props.onClose();
+      focusBox();
+    },
+    failed: () => void refetch(),
+  });
   const group = createUniqueId();
   const found = () => (check.state === "ready" ? check().files : undefined);
   const changes = () => {
@@ -62,35 +68,19 @@ function RewindDialog(props: { store: ThreadStore; threadId: string; itemId: str
   const own = () => changes().filter((file) => file.own);
   const taking = () => withFiles() && changes().length > 0;
 
-  async function confirm() {
-    setBusy(true);
-    setError(undefined);
-    try {
-      await rewind(props.store, props.threadId, props.itemId, taking() ? changes() : undefined);
-      props.onClose();
-      focusBox();
-    } catch (failure) {
-      setError(messageOf(failure));
-      setBusy(false);
-      void refetch();
-    }
-  }
+  const confirm = () => void run(() => rewind(props.store, props.threadId, props.itemId, taking() ? changes() : undefined));
 
   return (
     <Dialog
       title="Rewind to before this message?"
-      error={error() ?? (check.state === "errored" ? messageOf(check.error) : undefined)}
+      error={problem() ?? (check.state === "errored" ? messageOf(check.error) : undefined)}
       busy={busy()}
       onClose={props.onClose}
+      cancel="Cancel"
       actions={
-        <>
-          <Button disabled={busy()} onClick={props.onClose}>
-            Cancel
-          </Button>
-          <Button kind="primary" disabled={busy() || found() === undefined} onClick={() => void confirm()}>
-            {taking() ? "Rewind chat and files" : "Rewind chat"}
-          </Button>
-        </>
+        <Button kind="primary" disabled={busy() || found() === undefined} onClick={confirm}>
+          {taking() ? "Rewind chat and files" : "Rewind chat"}
+        </Button>
       }
     >
       <p>It goes back to the message box, and everything after it leaves the chat. You can undo this until you send.</p>
@@ -167,25 +157,17 @@ function focusBox() {
 
 /** On top of the message box after a rewind, until the next message is sent. */
 export function RewoundStrip(props: { store: ThreadStore; threadId: string }) {
-  const [busy, setBusy] = createSignal(false);
-  const [problem, setProblem] = createSignal<string>();
+  const { busy, problem, run } = createAsk();
   const says = (messages: number, files: number) =>
     `Rewound ${count(messages, "message", "messages")}${files === 0 ? "" : `, ${count(files, "file", "files")} put back`}`;
 
-  async function undo() {
-    setBusy(true);
-    setProblem(undefined);
-    try {
+  const undo = () =>
+    void run(async () => {
       await props.store.rewindUndo();
       const text = putBack.get(props.threadId);
       putBack.delete(props.threadId);
       if (text !== undefined) returnDraft(chatDraftKey(props.threadId), { text: "", images: [], files: [], over: text });
-    } catch (failure) {
-      setProblem(messageOf(failure));
-    } finally {
-      setBusy(false);
-    }
-  }
+    });
 
   return (
     <Show when={props.store.phase() === "ready" && props.store.meta().rewound}>
@@ -194,7 +176,7 @@ export function RewoundStrip(props: { store: ThreadStore; threadId: string }) {
           <div class="rewound" role="status">
             <span class="rewound-says">{says(rewound().messages, rewound().files)}</span>
             <Show when={problem()}>{(text) => <span class="notice-error">{text()}</span>}</Show>
-            <Button size="sm" disabled={busy()} onClick={() => void undo()}>
+            <Button size="sm" disabled={busy()} onClick={undo}>
               Undo
             </Button>
           </div>

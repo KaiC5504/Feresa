@@ -1,8 +1,9 @@
 import { createEffect, createSignal, For, on, onMount, Show } from "solid-js";
 import type { GithubLink } from "../protocol/GithubLink";
 import type { Project } from "../protocol/Project";
+import type { PrPreview } from "../protocol/PrPreview";
 import type { Session } from "../protocol/Session";
-import { messageOf } from "../state/app";
+import { createAsk } from "../state/ask";
 import { GhIcon } from "./icons";
 import { MarkdownField } from "./MarkdownField";
 import { Crumb, GhButton, Problem, SkeletonRows } from "./parts";
@@ -73,8 +74,7 @@ export function NewPull(props: {
   const [title, setTitle] = createSignal<string>();
   const [body, setBody] = createSignal<string>();
   const [draft, setDraft] = createSignal(false);
-  const [creating, setCreating] = createSignal(false);
-  const [problem, setProblem] = createSignal<string>();
+  const { busy: creating, problem, run } = createAsk();
   onMount(() => props.store.loadPreview(props.sessionId));
 
   // A branch that already has an open pull request goes straight to it.
@@ -87,12 +87,8 @@ export function NewPull(props: {
     ),
   );
 
-  async function create() {
-    const p = preview();
-    if (p === undefined) return;
-    setCreating(true);
-    setProblem();
-    try {
+  const create = (p: PrPreview) =>
+    void run(async () => {
       const link = await props.store.createPull(props.project.id, {
         session_id: props.sessionId,
         base: p.base,
@@ -101,12 +97,7 @@ export function NewPull(props: {
         draft: draft(),
       });
       props.onOpen(link);
-    } catch (error) {
-      setProblem(messageOf(error));
-    } finally {
-      setCreating(false);
-    }
-  }
+    });
 
   return (
     <div class="gh-scroll">
@@ -175,7 +166,7 @@ export function NewPull(props: {
                   <GhButton
                     kind="primary"
                     disabled={p().ahead === 0 || (title() ?? p().title).trim() === "" || creating()}
-                    onClick={() => void create()}
+                    onClick={() => create(p())}
                   >
                     {creating() ? "Pushing…" : "Push and create"}
                   </GhButton>
