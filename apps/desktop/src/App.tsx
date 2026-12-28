@@ -101,7 +101,7 @@ import type { SimulatorShell } from "./simulator/shell";
 import { createClaudeSimulators } from "./simulator/claude";
 import { createSimulators } from "./simulator/simulators";
 import { SimulatorTab } from "./simulator/SimulatorTab";
-import { createAppState, type DeleteOptions, holdSends, messageOf, StartFailed, type TabRef } from "./state/app";
+import { createAppState, type DeleteOptions, holdSends, type Loading, messageOf, StartFailed, type TabRef } from "./state/app";
 import { createDevices, underWay } from "./state/devices";
 import { createActivity, quiet } from "./state/idle";
 import { createNotifier } from "./state/notify";
@@ -194,6 +194,12 @@ export function App(props: {
     return typeof open === "object" ? open.startIn : undefined;
   });
   const leavePage = () => setPage();
+  /** Leaves the page in front in the same step, so what is behind it is never in view between the two. */
+  const leavePageFor = (show: () => void) =>
+    batch(() => {
+      leavePage();
+      show();
+    });
   const devices = createDevices(conn);
   // A device that is back may have ended a move meanwhile.
   onCleanup(hub.onReread(() => void devices.reload()));
@@ -203,6 +209,8 @@ export function App(props: {
     make: (projectId, on, worktree, from) => makeOn(hub, local, projectId, on, worktree, from),
     elsewhere: hub,
   });
+  const projectNamed = (id: string | undefined) => state.projects().find((p) => p.id === id);
+  const sessionNamed = (id: string | undefined) => state.sessions().find((s) => s.id === id);
   /** What an update or a quit of Feresa here would touch. */
   const sessionsHere = () => state.sessions().filter((s) => hub.deviceOf(s.id) === undefined);
   const stateHere = { ...state, sessions: sessionsHere };
@@ -312,7 +320,7 @@ export function App(props: {
   // The device a start that failed was to run on, so its page opens as it was.
   // An object of its own each time, so asking for the same device again opens the page on it again.
   const [startOn, setStartOn] = createSignal<{ device?: string }>();
-  const startProject = () => state.projects().find((p) => p.id === startIn());
+  const startProject = () => projectNamed(startIn());
   const openStart = (projectId?: string) => {
     const target = newSessionProject(state, projectId);
     state.setStartFrom();
@@ -341,9 +349,9 @@ export function App(props: {
         a?.project.id === b?.project.id && a?.on === b?.on && a?.from?.kind === b?.from?.kind && a?.from?.number === b?.from?.number && a?.from?.url === b?.from?.url,
     },
   );
-  const keepsIssues = (projectId: string) => isKeptHere(state.projects().find((p) => p.id === projectId));
+  const keepsIssues = (projectId: string) => isKeptHere(projectNamed(projectId));
   const repoOf = (projectId: string) => {
-    const github = state.projects().find((p) => p.id === projectId)?.github;
+    const github = projectNamed(projectId)?.github;
     return github === undefined ? undefined : `${github.owner}/${github.repo}`;
   };
   /** Opens an issue or pull request on the GitHub page, in the project whose repository it is in. */
@@ -358,18 +366,15 @@ export function App(props: {
       if (!isLocal(link)) openLink(link.url);
       return;
     }
-    batch(() => {
-      leavePage();
-      state.showGithub({ projectId: owner, kind: link.kind, open: { kind: link.kind, number: link.number, ...(isLocal(link) ? { local: true } : {}) } });
-    });
+    const open = { kind: link.kind, number: link.number, local: isLocal(link) || undefined };
+    leavePageFor(() => state.showGithub({ projectId: owner, kind: link.kind, open }));
   };
-  const sessionNamed = (id: string) => state.sessions().find((s) => s.id === id);
   /** The folder on this device a session is about: its own, or its project's here when another device has the session. */
   const folderHere = (sessionId: string | undefined): FolderHere | undefined => {
-    const session = sessionNamed(sessionId ?? "");
+    const session = sessionNamed(sessionId);
     if (session === undefined) return undefined;
     if (hub.deviceOf(session.id) === undefined) return { path: session.workdir, of: "session" };
-    const project = state.projects().find((p) => p.id === session.project_id);
+    const project = projectNamed(session.project_id);
     return project && hub.onlyOn(project.id) === undefined ? { path: project.path, of: "project" } : undefined;
   };
   /** The other device with the session's own issues, when the project's page here shows this device's. */
@@ -479,15 +484,10 @@ export function App(props: {
     if (!isSite(href) || !openLinkedPage(href)) openLink(href);
   };
   const askDelete = (sessionId: string) => {
-    const session = state.sessions().find((s) => s.id === sessionId);
+    const session = sessionNamed(sessionId);
     if (session !== undefined) setAsking({ kind: "delete", session });
   };
-  /** Leaves the page in front in the same step, so the session behind it is never in view between the two. */
-  const showSession = (sessionId: string) =>
-    batch(() => {
-      leavePage();
-      state.selectSession(sessionId);
-    });
+  const showSession = (sessionId: string) => leavePageFor(() => state.selectSession(sessionId));
   const draftsEnv: DraftsEnv = {
     repoOf,
     keepsIssues,
@@ -506,16 +506,8 @@ export function App(props: {
       if (projectId === undefined) state.setStartFrom();
     }),
   );
-  const showGithub = () =>
-    batch(() => {
-      leavePage();
-      state.showGithub();
-    });
-  const showPhone = () =>
-    batch(() => {
-      leavePage();
-      state.showPhone();
-    });
+  const showGithub = () => leavePageFor(() => state.showGithub());
+  const showPhone = () => leavePageFor(() => state.showPhone());
   const showDevices = () =>
     batch(() => {
       state.showPhone(false);
@@ -545,18 +537,19 @@ export function App(props: {
     // Focus was on the page that just went; the new chat's message box takes it, as after any send.
     focusMessageBox();
     const attachments = picked.attachments ?? [];
-    const images = picked.shown?.images ?? picked.images.map((image) => ({ ...image, name: "Image" }));
+    const message = {
+      text: typedText(picked.text, attachments),
+      images: picked.shown?.images ?? picked.images.map((image) => ({ ...image, name: "Image" })),
+      files: picked.shown?.files ?? attachments,
+    };
     // Until another device has it, only this window would know the message.
-    const arrived =
-      picked.on === undefined
-        ? () => {}
-        : keepUnsent(startDraftKey(projectId, from), { text: typedText(picked.text, attachments), images, files: picked.shown?.files ?? attachments });
+    const arrived = picked.on === undefined ? () => {} : keepUnsent(startDraftKey(projectId, from), message);
     void made.then(({ sent }) => sent).then(arrived, arrived);
     made.then(
       ({ sessionId, threadId, sent }) => {
         // Chips hold full paths in the project folder; a worktree session's chat must point at its own copy,
         // but only where the worktree has one: untracked and ignored files stay where they are.
-        const projectPath = state.projects().find((p) => p.id === projectId)?.path;
+        const projectPath = projectNamed(projectId)?.path;
         const session = sessionNamed(sessionId);
         // The check never holds the handback for long: a box the owner starts typing in takes no returned text.
         const inSession = async <T extends { path: string }>(files: T[]): Promise<T[]> => {
@@ -578,12 +571,7 @@ export function App(props: {
           });
         };
         sent.catch(async (error: unknown) =>
-          returnDraft(chatDraftKey(threadId), {
-            text: typedText(picked.text, attachments),
-            images,
-            files: await inSession(picked.shown?.files ?? attachments),
-            problem: messageOf(error),
-          }),
+          returnDraft(chatDraftKey(threadId), { ...message, files: await inSession(message.files), problem: messageOf(error) }),
         );
       },
       // Nothing was made: the message, and whatever followed it in the chat, goes back to the start
@@ -591,16 +579,15 @@ export function App(props: {
       // front simply takes it.
       (error: unknown) => {
         if (!state.projects().some((p) => p.id === projectId)) return;
-        const first = { text: typedText(picked.text, attachments), images, files: picked.shown?.files ?? attachments };
         const failed = error instanceof StartFailed ? error : undefined;
-        const back = (failed?.after ?? []).reduce(joinDrafts, first);
+        const back = (failed?.after ?? []).reduce(joinDrafts, message);
         const onItsPage =
           startIn() === projectId && state.startFrom()?.kind === from?.kind && state.startFrom()?.number === from?.number;
         const covered = state.covered();
         batch(() => {
           returnDraft(startDraftKey(projectId, from), { ...back, problem: messageOf(error) });
           if (!onItsPage && (failed?.shown === false || covered)) {
-            const name = state.projects().find((p) => p.id === projectId)?.name ?? "the project";
+            const name = projectNamed(projectId)?.name ?? "the project";
             notice.tell(`The new session in ${name} could not be made: ${messageOf(error)} Its message is back on the start page.`);
             return;
           }
@@ -615,18 +602,8 @@ export function App(props: {
   /** Starts issues on the picks the start page would open with, staying on the page they were picked on. */
   async function startIssues(projectId: string, issues: GithubLink[], together: boolean) {
     const { model, effort, mode } = latestMeta();
-    return state.startIssues(
-      projectId,
-      issues,
-      together,
-      {
-        agent: pickedAgent(),
-        ...(model === undefined ? {} : { model }),
-        ...(effort === undefined ? {} : { effort }),
-        ...(mode === undefined ? {} : { mode }),
-      },
-      (threadId, text, error) =>
-        returnDraft(chatDraftKey(threadId), { text, images: [], files: [], problem: messageOf(error) }),
+    return state.startIssues(projectId, issues, together, { agent: pickedAgent(), model, effort, mode }, (threadId, text, error) =>
+      returnDraft(chatDraftKey(threadId), { text, images: [], files: [], problem: messageOf(error) }),
     );
   }
 
@@ -748,14 +725,7 @@ export function App(props: {
   }
 
   const pickFolder = async () => props.pickFolder?.();
-  const listsFailed = () => {
-    const lists = state.lists();
-    return lists.state === "failed" ? lists.message : undefined;
-  };
-  const tabsFailed = () => {
-    const tabs = state.tabsLoading();
-    return tabs?.state === "failed" ? tabs.message : undefined;
-  };
+  const failureOf = (loading: Loading | undefined) => (loading?.state === "failed" ? loading.message : undefined);
   const tabLabel = (tab: TabRef) => {
     if (tab.kind === "chat") return state.thread(tab.id)?.title ?? "";
     if (tab.kind === "terminal") return state.terminal(tab.id)?.title ?? "Terminal";
@@ -831,10 +801,7 @@ export function App(props: {
     const tab = parseTabKey(shownKey() ?? "");
     return tab?.kind === "chat" ? tab.id : shownAgent()?.thread;
   });
-  const sessionOfThread = (threadId: string) => {
-    const sessionId = state.thread(threadId)?.session_id;
-    return state.sessions().find((s) => s.id === sessionId);
-  };
+  const sessionOfThread = (threadId: string) => sessionNamed(state.thread(threadId)?.session_id);
   // The tabs stay with the tab in view: kept as they were until the session's chat list is in.
   const shownTabs = createMemo<ReturnType<typeof tabItems>>((before) => {
     const tabs = state.tabsLoading();
@@ -1013,7 +980,7 @@ export function App(props: {
     });
   }
 
-  const deviceTasks = createDeviceTasks(chatConnection, (id) => state.sessions().find((s) => s.id === id)?.title);
+  const deviceTasks = createDeviceTasks(chatConnection, (id) => sessionNamed(id)?.title);
   const movesEnv = createMovesEnv(state, devices, hub, {
     useHere(sessionId) {
       const place = sessionNamed(sessionId)?.place;
@@ -1029,7 +996,7 @@ export function App(props: {
   };
 
   function sessionMenu(sessionId: string, at: Point) {
-    const session = state.sessions().find((s) => s.id === sessionId);
+    const session = sessionNamed(sessionId);
     if (session === undefined || state.standIn(sessionId) || isArriving(session)) return;
     if (hub.deviceOf(sessionId)?.away !== undefined) return;
     setMenu({
@@ -1059,7 +1026,7 @@ export function App(props: {
   }
 
   function projectMenu(projectId: string, at: Point) {
-    const project = state.projects().find((p) => p.id === projectId);
+    const project = projectNamed(projectId);
     if (project === undefined) return;
     setMenu({
       at,
@@ -1313,7 +1280,7 @@ export function App(props: {
                 <Match when={state.lists().state === "loading"}>
                   <LoadingState />
                 </Match>
-                <Match when={listsFailed()}>
+                <Match when={failureOf(state.lists())}>
                   {(message) => (
                     <EmptyState title="Feresa could not load your projects" text={message()}>
                       <Button onClick={() => void state.reload()}>Try again</Button>
@@ -1425,7 +1392,7 @@ export function App(props: {
                           storeOf={state.standInStore}
                           workdir={sessionOfThread(threadId())?.workdir}
                           branch={sessionOfThread(threadId())?.branch}
-                          project={state.projects().find((p) => p.id === sessionOfThread(threadId())?.project_id)?.name}
+                          project={projectNamed(sessionOfThread(threadId())?.project_id)?.name}
                         />
                       )}
                     </Match>
@@ -1468,7 +1435,7 @@ export function App(props: {
                           return simulators && browsing ? (
                             <SimulatorTab
                               sessionId={tab.id}
-                              project={state.projects().find((p) => p.id === session?.project_id)?.name}
+                              project={projectNamed(session?.project_id)?.name}
                               simulators={simulators}
                               browsing={browsing}
                               claude={claudeSimulators}
@@ -1521,7 +1488,7 @@ export function App(props: {
                         );
                       }}
                     </Match>
-                    <Match when={tabsFailed()}>
+                    <Match when={failureOf(state.tabsLoading())}>
                       {(message) => (
                         <EmptyState title="The chats could not be loaded" text={message()}>
                           <Button onClick={state.retryTabs}>Try again</Button>
@@ -1756,7 +1723,7 @@ export function App(props: {
             return (
               <MoveDialog
                 title={ask.session.title}
-                project={state.projects().find((p) => p.id === ask.session.project_id)?.name ?? "The project"}
+                project={projectNamed(ask.session.project_id)?.name ?? "The project"}
                 devices={devicesToMoveTo(ask.session.id)}
                 picked={ask.device}
                 check={(deviceId) => devices.check(ask.session.id, deviceId)}
