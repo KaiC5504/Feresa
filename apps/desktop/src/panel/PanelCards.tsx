@@ -412,22 +412,15 @@ function RunRow(props: {
         "panel-task-gone": ended() !== undefined && props.now - ended()!.at_ms >= ENDED_SHOWN_MS,
       }}
     >
-      <Show
-        when={props.onOpen === undefined && inside().length > 0}
-        fallback={
-          <Show when={props.onOpen} fallback={<div class="panel-task-row">{parts()}</div>}>
-            <button
-              type="button"
-              class="panel-task-row panel-task-opens"
-              aria-current={props.shown ? "true" : undefined}
-              onClick={() => props.onOpen?.()}
-            >
-              {parts()}
-            </button>
-          </Show>
-        }
-      >
-        <button type="button" class="panel-task-row" aria-expanded={open()} onClick={() => setOpen(!open())}>
+      <Show when={props.onOpen !== undefined || inside().length > 0} fallback={<div class="panel-task-row">{parts()}</div>}>
+        <button
+          type="button"
+          class="panel-task-row"
+          classList={{ "panel-task-opens": props.onOpen !== undefined }}
+          aria-current={props.onOpen !== undefined && props.shown ? "true" : undefined}
+          aria-expanded={props.onOpen === undefined ? open() : undefined}
+          onClick={() => (props.onOpen === undefined ? setOpen(!open()) : props.onOpen())}
+        >
           {parts()}
         </button>
       </Show>
