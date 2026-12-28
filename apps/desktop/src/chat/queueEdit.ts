@@ -5,7 +5,8 @@ import { type DraftFile, type DraftImage, keepFiles, keepImages, loadFiles, load
 import { chatDraftKey, returnDraft, takeDraft } from "./drafts";
 import { questionState } from "./questionState";
 import type { ItemBody } from "../protocol/ItemBody";
-import type { Message, ThreadStore } from "./threadStore";
+import type { Message } from "./chatCalls";
+import type { ThreadStore } from "./threadStore";
 
 /** A queued message open in the message box, with the text and a mark of the attachments it had. */
 export type QueueEdit = { itemId: string; text: string; mentions: string[]; attached: string };

@@ -18,6 +18,7 @@ import "./Composer.css";
 import type { AgentKind } from "../protocol/AgentKind";
 import type { FileAttachment } from "../protocol/FileAttachment";
 import { base64Length, FILES_MB, IMAGE_TYPES, MAX_FILES, MAX_MESSAGE, readFile, thumbnail, withAttachments } from "./attachments";
+import type { Message } from "./chatCalls";
 import {
   type DraftFile,
   type DraftImage,
@@ -47,7 +48,7 @@ import { type AgentPick, ModelPicker } from "./pickers/ModelPicker";
 import { ModePicker } from "./pickers/ModePicker";
 import { SlashPicker, slashItems } from "./pickers/SlashPicker";
 import type { Suggestion } from "./pickers/Suggestions";
-import type { Message, ThreadStore } from "./threadStore";
+import type { ThreadStore } from "./threadStore";
 
 type Attached = DraftImage;
 type Trigger = { kind: "mention" | "slash"; start: number; query: string };
