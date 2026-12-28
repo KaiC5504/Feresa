@@ -7,17 +7,21 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use feresa_protocol::{
-    DeviceId, DeviceLocalFilesParams, LocalFile, LocalFileState, LocalFiles, RpcError,
+    DeviceId, DeviceLocalFilesParams, LocalFile, LocalFileState, LocalFiles, MissingProject,
+    RpcError,
 };
 
 use super::take::is_inside;
 use super::{Compare, MOST, are_same, last_same, no_answer};
 use crate::Core;
 use crate::moves::wire::{Answer, Ask, one_line};
-use crate::moves::{Hashes, ignored, is_waiting, link_on_the_way, marks, never_sent, project_like};
+use crate::moves::{
+    Hashes, find_project, history_bytes, ignored, is_waiting, link_on_the_way, marks, never_sent,
+    suggested_folder,
+};
 use crate::router::{conflict, internal, not_found};
 use crate::store::projects;
-use crate::{git, moves};
+use crate::{git, moves, worktrees};
 
 const LIST_TIMEOUT: Duration = Duration::from_secs(60);
 
@@ -148,19 +152,26 @@ pub(crate) async fn compare(
         Ok(local) => local,
         Err(err) => return unread(err),
     };
-    if files.len() > MOST {
-        return because(format!(
-            "Git leaves out {} files here, too many to compare. Send them with Other files.",
-            files.len()
-        ));
-    }
+    // Whether the project is there at all is asked with none of them.
+    let too_many = (files.len() > MOST).then_some(files.len());
+    let files = match too_many {
+        Some(_) => BTreeMap::new(),
+        None => files,
+    };
     let nothing = LocalFiles {
         folders,
         left_out,
         ..LocalFiles::default()
     };
-    if files.is_empty() {
-        return Ok(nothing);
+    match worktrees::commit_exists(&folder, "HEAD").await {
+        Ok(true) => {}
+        // Nothing tells it apart on another device.
+        Ok(false) => {
+            return because(
+                "This project has no commits yet. Make the first one, then send it.".into(),
+            );
+        }
+        Err(err) => return unread(err),
     }
     let marks = match marks(&project).await {
         Ok(marks) => marks,
@@ -175,9 +186,24 @@ pub(crate) async fn compare(
         called: device.name.clone(),
         project: marks,
         files: here.clone(),
+        knows_not_there: true,
     };
     let there = match core.devices.ask(&device_id, Ask::Compare(asked)).await {
+        Ok(Answer::Compared(_)) if let Some(count) = too_many => {
+            return because(format!(
+                "Git leaves out {count} files here, too many to compare. Send them with Other files."
+            ));
+        }
         Ok(Answer::Compared(there)) => there,
+        Ok(Answer::NotThere { folder: to }) => {
+            return match history_bytes(&folder).await {
+                Ok(bytes) => Ok(LocalFiles {
+                    missing_project: Some(MissingProject { bytes, folder: to }),
+                    ..nothing
+                }),
+                Err(err) => unread(err),
+            };
+        }
         Ok(Answer::Refused(why)) => return because(why),
         Ok(_) => {
             return because(format!(
@@ -231,8 +257,20 @@ fn hashes(core: &Core, folder: &Path, paths: impl Iterator<Item = String>) -> Ha
 /// What the project here has of the files another device asks about.
 pub(crate) async fn answer(core: &Arc<Core>, from: DeviceId, asked: Compare) -> Answer {
     let called = one_line(&asked.called);
-    let project = match project_like(core, &called, &asked.project).await {
-        Ok(project) => project,
+    let project = match find_project(core, &called, &asked.project).await {
+        Ok(Some(project)) => project,
+        Ok(None) if asked.knows_not_there => {
+            return match suggested_folder(&asked.project).await {
+                Ok(folder) => Answer::NotThere {
+                    folder: folder.to_string_lossy().into_owned(),
+                },
+                Err(err) => {
+                    tracing::error!("cannot suggest a folder for a project: {err:#}");
+                    Answer::Refused(moves::WENT_WRONG.into())
+                }
+            };
+        }
+        Ok(None) => return Answer::Refused(format!("{called} does not have this project.")),
         Err(why) => return Answer::Refused(why),
     };
     let sent = asked.files;

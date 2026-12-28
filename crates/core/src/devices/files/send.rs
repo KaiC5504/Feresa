@@ -15,8 +15,8 @@ use tokio::sync::Notify;
 use tokio::time::sleep;
 
 use super::take::is_inside;
-use super::{Batch, Coming, Goal, MOST, Place, Placed, Sum, are_same, lock};
-use crate::devices::note;
+use super::{Batch, Coming, Goal, MOST, Place, Placed, Sum, are_same, lock, no_answer};
+use crate::devices::{Unreachable, note};
 use crate::moves::wire::{self, Answer, NotSent, Opening, Reply, STANDSTILL, one_line};
 use crate::moves::{Hashes, link_on_the_way, marks, never_sent};
 use crate::router::{bad_request, blocking, conflict, internal, not_found};
@@ -29,25 +29,32 @@ const TOLD_EVERY: Duration = Duration::from_millis(500);
 const MOST_NOTES: usize = 8;
 
 /// A file to send, as it was when the batch was put together.
-struct Source {
-    file: PathBuf,
-    modified: Option<SystemTime>,
+pub(super) struct Source {
+    pub(super) file: PathBuf,
+    pub(super) modified: Option<SystemTime>,
 }
 
-struct Ready {
-    batch: Batch,
-    sources: Vec<Source>,
+pub(super) struct Ready {
+    pub(super) batch: Batch,
+    pub(super) sources: Vec<Source>,
     /// The name of where they go.
-    to: String,
-    project: Option<ProjectId>,
+    pub(super) to: String,
+    pub(super) project: Option<ProjectId>,
 }
 
-enum End {
+impl Ready {
+    pub(super) fn about_to_go(&self) -> FilesSentState {
+        let total = self.batch.files.iter().map(|it| it.bytes).sum();
+        FilesSentState::Sending { sent: 0, total }
+    }
+}
+
+pub(super) enum End {
     Stopped,
     Failed(String),
 }
 
-fn failed<T>(why: impl Into<String>) -> Result<T, End> {
+pub(super) fn failed<T>(why: impl Into<String>) -> Result<T, End> {
     Err(End::Failed(why.into()))
 }
 
@@ -59,11 +66,11 @@ pub(crate) async fn send(core: &Arc<Core>, params: DeviceSendFilesParams) -> Res
     }
     let ready = ready(core, &device, params).await?;
     let way = OnItsWay::begin(core, &device)?;
-    let total = ready.batch.files.iter().map(|it| it.bytes).sum();
     let shown = FilesSent {
         count: ready.sources.len() as u32,
         to: ready.to.clone(),
-        state: FilesSentState::Sending { sent: 0, total },
+        whole_project: false,
+        state: ready.about_to_go(),
     };
     show(core, &device.id, shown.clone()).await;
     let sending = core.clone();
@@ -118,14 +125,14 @@ pub(super) struct Leaving {
 }
 
 /// The one batch on its way to a device, until this is dropped.
-struct OnItsWay {
+pub(super) struct OnItsWay {
     core: Arc<Core>,
     to: DeviceId,
-    stopped: Arc<Notify>,
+    pub(super) stopped: Arc<Notify>,
 }
 
 impl OnItsWay {
-    fn begin(core: &Arc<Core>, to: &Device) -> Result<OnItsWay, RpcError> {
+    pub(super) fn begin(core: &Arc<Core>, to: &Device) -> Result<OnItsWay, RpcError> {
         let mut leaving = lock(&core.devices.files.leaving);
         if leaving.contains_key(&to.id) {
             let why = format!("Files are on their way to {} already.", to.name);
@@ -158,7 +165,7 @@ impl Drop for OnItsWay {
     }
 }
 
-async fn show(core: &Arc<Core>, to: &DeviceId, files: FilesSent) {
+pub(super) async fn show(core: &Arc<Core>, to: &DeviceId, files: FilesSent) {
     let to = to.clone();
     note(core, move |_, state| {
         if state.paired.iter().any(|it| it.id == to) {
@@ -292,7 +299,7 @@ fn look(asked: FileToSend, root: Option<&Path>) -> Result<(Coming, Source), Stri
 }
 
 /// What the other device made of them, and the hashes of what was sent.
-async fn go(
+pub(super) async fn go(
     core: &Arc<Core>,
     device: &Device,
     ready: &Ready,
@@ -324,10 +331,14 @@ async fn go(
         )),
         Err(err) => {
             tracing::warn!("a device did not say whether it has put files in place: {err}");
-            failed(format!(
-                "{} stopped answering while it put them in place, so some may be there.",
-                device.name
-            ))
+            let name = &device.name;
+            failed(if shown.whole_project {
+                format!("{name} stopped answering while it set the project up, so it may be there.")
+            } else {
+                format!(
+                    "{name} stopped answering while it put them in place, so some may be there."
+                )
+            })
         }
     }
 }
@@ -359,7 +370,12 @@ async fn send_all(
         .open(&device.id, &opening)
         .await
         .map_err(gone)?;
-    match answer(core, device, &mut stream).await.map_err(gone)? {
+    let ready_there = answer(core, device, &mut stream).await;
+    let ready_there = ready_there.map_err(|err| match shown.whole_project {
+        true => End::Failed(no_answer(&device.name, &Unreachable(err))),
+        false => gone(err),
+    });
+    match ready_there? {
         Reply::Answer(Answer::SendThem) => {}
         Reply::Answer(Answer::Refused(why)) => return failed(why),
         _ => {

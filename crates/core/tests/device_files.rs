@@ -25,12 +25,13 @@ use pair::{Device, pair};
 /// two first uses at once can fail.
 static RECYCLE_BIN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-fn git(folder: &Path, args: &[&str]) {
+fn git(folder: &Path, args: &[&str]) -> String {
     let settings = ["-c", "user.name=Test", "-c", "user.email=test@example.com"];
     let mut git = Command::new("git");
     let done = git.arg("-C").arg(folder).args(settings).args(args).output();
     let done = done.unwrap();
     assert!(done.status.success(), "{args:?}: {done:?}");
+    String::from_utf8(done.stdout).unwrap().trim().to_owned()
 }
 
 type FreeSpace = fn(&Path) -> io::Result<u64>;
@@ -98,6 +99,16 @@ fn read(folder: &Path, name: &str) -> String {
     std::fs::read_to_string(folder.join(name)).unwrap()
 }
 
+fn on_their_way(device: &Device) -> Vec<PathBuf> {
+    match std::fs::read_dir(device.data_dir().join("incoming-files")) {
+        Ok(inside) => inside.map(|it| it.unwrap().path()).collect(),
+        Err(err) => {
+            assert_eq!(err.kind(), io::ErrorKind::NotFound);
+            Vec::new()
+        }
+    }
+}
+
 impl Two {
     async fn compare(&mut self) -> LocalFiles {
         let params = DeviceLocalFilesParams {
@@ -124,6 +135,32 @@ impl Two {
         self.pc.client.call::<DeviceSendFiles>(params).await
     }
 
+    async fn send_project(&mut self, folder: &Path) -> Result<Empty, RpcError> {
+        let params = DeviceSendProjectParams {
+            device_id: self.device_id.clone(),
+            project_id: self.project_id.clone(),
+            folder: folder.to_str().unwrap().into(),
+        };
+        self.pc.client.call::<DeviceSendProject>(params).await
+    }
+
+    async fn failed(&mut self) -> String {
+        match self.over().await {
+            FilesSentState::Failed { why } => why,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// Neither device keeps a copy of what was on its way.
+    fn nothing_is_left(&self) {
+        self.nothing_is_left_here();
+        assert_eq!(on_their_way(&self.laptop), Vec::<PathBuf>::new());
+    }
+
+    fn nothing_is_left_here(&self) {
+        assert_eq!(on_their_way(&self.pc), Vec::<PathBuf>::new());
+    }
+
     fn project(&self) -> FilesGoTo {
         FilesGoTo::Project {
             project_id: self.project_id.clone(),
@@ -133,15 +170,22 @@ impl Two {
     async fn over(&mut self) -> FilesSentState {
         let state = |devices: &Devices| devices.devices[0].files.clone().map(|it| it.state);
         let is_over = |devices: &Devices| {
-            use FilesSentState::{Placing, Sending};
-            !matches!(state(devices), None | Some(Sending { .. } | Placing))
+            use FilesSentState::{Packing, Placing, Sending};
+            !matches!(
+                state(devices),
+                None | Some(Packing | Sending { .. } | Placing)
+            )
         };
         state(&self.pc.client.until(is_over).await).unwrap()
     }
 
-    /// How many are in place, and the notes.
     async fn send(&mut self, to: FilesGoTo, files: Vec<FileToSend>) -> (u32, Vec<String>) {
         self.ask(to, files).await.unwrap();
+        self.done().await
+    }
+
+    /// How many are in place, and the notes.
+    async fn done(&mut self) -> (u32, Vec<String>) {
         match self.over().await {
             FilesSentState::Done { placed, notes, .. } => (placed, notes),
             other => panic!("{other:?}"),
@@ -392,19 +436,233 @@ async fn a_batch_that_is_stopped_leaves_the_other_device_as_it_was() {
     assert_eq!(there, "another");
 }
 
-#[tokio::test]
-async fn a_project_that_is_not_there_says_so() {
-    let mut two = two(plenty).await;
+/// Gives the PC another project, which the laptop does not have.
+async fn only_here(two: &mut Two) -> PathBuf {
     let other = two.dir.path().join("other");
     write(&other, "b.txt", "b");
+    write(&other, ".gitignore", ".env\n*.key\n");
     git(&other, &["init", "-q", "-b", "main"]);
     git(&other, &["add", "-A"]);
     git(&other, &["commit", "-q", "-m", "another beginning"]);
-    write(&other, ".env", "x");
     two.project_id = add(&mut two.pc, &other).await;
+    other
+}
+
+#[tokio::test]
+async fn a_project_that_is_not_there_says_so_whatever_it_has_to_send() {
+    let mut two = two(plenty).await;
+    let other = only_here(&mut two).await;
+    for (file, left_out) in [
+        (None, vec![]),
+        (
+            Some("app.key"),
+            vec!["app.key (a key or certificate)".to_owned()],
+        ),
+        (
+            Some(".env"),
+            vec!["app.key (a key or certificate)".to_owned()],
+        ),
+    ] {
+        if let Some(name) = file {
+            write(&other, name, "x");
+        }
+        let compared = two.compare().await;
+        let missing = compared.missing_project.expect("it is not there");
+        assert!(Path::new(&missing.folder).is_absolute(), "{missing:?}");
+        assert_eq!((compared.problem, compared.files), (None, vec![]));
+        assert_eq!(compared.left_out, left_out);
+    }
+}
+
+#[tokio::test]
+async fn a_project_that_is_there_with_nothing_to_send_is_up_to_date() {
+    let mut two = two(plenty).await;
+    assert_eq!(two.compare().await, LocalFiles::default());
+}
+
+#[tokio::test]
+async fn with_too_many_files_to_compare_it_still_says_whether_the_project_is_there() {
+    let mut two = two(plenty).await;
+    let too_many = |folder: &Path| {
+        for n in 0..=2_000 {
+            write(folder, &format!("{n}.log"), "");
+        }
+    };
+    too_many(&two.here);
+    let why = "Git leaves out 2001 files here, too many to compare. Send them with Other files.";
+    assert_eq!(two.compare().await.problem.as_deref(), Some(why));
+    let other = only_here(&mut two).await;
+    too_many(&other);
     let compared = two.compare().await;
-    let why = "Laptop does not have this project.";
-    assert_eq!(compared.problem.as_deref(), Some(why));
+    assert_eq!((compared.problem, compared.files), (None, vec![]));
+    assert!(compared.missing_project.is_some());
+}
+
+#[tokio::test]
+async fn a_project_without_commits_says_so() {
+    let mut two = two(plenty).await;
+    let empty = two.dir.path().join("empty");
+    std::fs::create_dir(&empty).unwrap();
+    git(&empty, &["init", "-q", "-b", "main"]);
+    two.project_id = add(&mut two.pc, &empty).await;
+    let why = "This project has no commits yet. Make the first one, then send it.";
+    assert_eq!(two.compare().await.problem.as_deref(), Some(why));
+    let refused = two.send_project(&two.dir.path().join("new")).await;
+    assert_eq!(refused.unwrap_err().message, why);
+    assert_eq!(two.pc.paired_with().await.files, None);
+}
+
+#[tokio::test]
+async fn a_project_goes_there_whole() {
+    let mut two = two(plenty).await;
+    let other = only_here(&mut two).await;
+    let address = "https://me:token@example.com/acme/other.git";
+    git(&other, &["remote", "add", "origin", address]);
+    for args in [
+        ["update-ref", "refs/remotes/origin/main", "HEAD"],
+        [
+            "symbolic-ref",
+            "refs/remotes/origin/HEAD",
+            "refs/remotes/origin/main",
+        ],
+    ] {
+        git(&other, &args);
+    }
+    git(&other, &["branch", "topic"]);
+    write(&other, "b.txt", "not pushed");
+    git(&other, &["commit", "-q", "-a", "-m", "second"]);
+    write(&other, "b.txt", "not committed");
+    write(&other, ".env", "x");
+    write(&other, "app.key", "secret");
+
+    let to = two.dir.path().join("laptop/new/other");
+    two.send_project(&to).await.unwrap();
+    let going = two.pc.paired_with().await.files.unwrap();
+    assert_eq!((going.count, going.to.as_str()), (1, "other"));
+    assert!(going.whole_project);
+    assert_eq!(two.done().await, (1, vec![]));
+
+    assert_eq!(read(&to, "b.txt"), "not pushed");
+    assert!(!to.join(".env").exists() && !to.join("app.key").exists());
+    for (args, said) in [
+        (&["rev-list", "--count", "main"][..], "2"),
+        (&["rev-list", "--count", "topic"], "1"),
+        (&["symbolic-ref", "--short", "HEAD"], "main"),
+        (
+            &["remote", "get-url", "origin"],
+            "https://example.com/acme/other.git",
+        ),
+        (&["rev-parse", "--abbrev-ref", "main@{u}"], "origin/main"),
+        (&["status", "--porcelain"], ""),
+    ] {
+        assert_eq!(git(&to, args), said, "{args:?}");
+    }
+    let projects = two
+        .laptop
+        .client
+        .call::<ProjectList>(ProjectListParams {})
+        .await;
+    let projects = projects.unwrap();
+    let there = projects.iter().find(|it| Path::new(&it.path) == to);
+    assert!(there.is_some_and(|it| it.is_git), "{projects:?}");
+
+    let compared = two.compare().await;
+    assert_eq!(compared.missing_project, None);
+    assert_eq!(compared.left_out, ["app.key (a key or certificate)"]);
+    assert_eq!(two.states().await, [(".env".into(), LocalFileState::New)]);
+    let again = two.dir.path().join("laptop/again");
+    two.send_project(&again).await.unwrap();
+    let why = two.failed().await;
+    assert!(
+        why.starts_with("Laptop has this project already, in "),
+        "{why}"
+    );
+    assert!(!again.exists());
+    two.nothing_is_left();
+}
+
+#[tokio::test]
+async fn a_project_never_goes_into_a_folder_that_holds_something() {
+    let mut two = two(plenty).await;
+    only_here(&mut two).await;
+    let taken = two.dir.path().join("taken");
+    write(&taken, "mine.txt", "mine");
+    two.send_project(&taken).await.unwrap();
+    let why = two.failed().await;
+    assert!(
+        why.ends_with("on Laptop is already there and is not empty."),
+        "{why}"
+    );
+    assert_eq!(std::fs::read_dir(&taken).unwrap().count(), 1);
+    two.nothing_is_left();
+}
+
+#[tokio::test]
+async fn a_project_that_cannot_be_set_up_leaves_nothing_there() {
+    let mut two = two(plenty).await;
+    let other = only_here(&mut two).await;
+    // Windows takes no file of this name, which another system can have committed.
+    let id = git(&other, &["rev-parse", "HEAD:b.txt"]);
+    let listed = two.dir.path().join("listed");
+    std::fs::write(&listed, format!("100644 blob {id}\ta:b\n")).unwrap();
+    let mut mktree = Command::new("git");
+    let listed = std::fs::File::open(listed).unwrap();
+    let tree = mktree.arg("-C").arg(&other).arg("mktree").stdin(listed);
+    let tree = String::from_utf8(tree.output().unwrap().stdout).unwrap();
+    let commit = git(&other, &["commit-tree", tree.trim(), "-m", "named"]);
+    git(&other, &["update-ref", "HEAD", &commit]);
+    let to = two.dir.path().join("new/place/other");
+    two.send_project(&to).await.unwrap();
+    let why = "The project could not be set up on Laptop.";
+    assert_eq!(two.failed().await, why);
+    assert!(!two.dir.path().join("new").exists());
+    let projects = two
+        .laptop
+        .client
+        .call::<ProjectList>(ProjectListParams {})
+        .await;
+    assert_eq!(projects.unwrap().len(), 1);
+    two.nothing_is_left();
+}
+
+static PROJECT_ASKED: AtomicBool = AtomicBool::new(false);
+static PROJECT_GO_ON: AtomicBool = AtomicBool::new(false);
+
+fn project_held(_: &Path) -> io::Result<u64> {
+    PROJECT_ASKED.store(true, Ordering::SeqCst);
+    feresa_testing::until_blocking("the test goes on", || PROJECT_GO_ON.load(Ordering::SeqCst));
+    Ok(1 << 40)
+}
+
+#[tokio::test]
+async fn a_project_can_be_stopped_on_its_way() {
+    let mut two = two(project_held).await;
+    only_here(&mut two).await;
+    let to = two.dir.path().join("new");
+    let params = DeviceStopFilesParams {
+        device_id: two.device_id.clone(),
+    };
+    // While it is packed, or at the latest while the laptop looks for room.
+    two.send_project(&to).await.unwrap();
+    let second = two.send_project(&to).await;
+    assert_eq!(second.unwrap_err().code, ErrorCode::Conflict);
+    let stop = two.pc.client.call::<DeviceStopFiles>(params.clone()).await;
+    stop.unwrap();
+    assert_eq!(two.over().await, FilesSentState::Stopped);
+    // And once it is packed.
+    PROJECT_ASKED.store(false, Ordering::SeqCst);
+    two.send_project(&to).await.unwrap();
+    until("the laptop looks", || PROJECT_ASKED.load(Ordering::SeqCst)).await;
+    let stop = two.pc.client.call::<DeviceStopFiles>(params).await;
+    stop.unwrap();
+    assert_eq!(two.over().await, FilesSentState::Stopped);
+    assert!(!to.exists());
+    two.nothing_is_left_here();
+
+    PROJECT_GO_ON.store(true, Ordering::SeqCst);
+    two.send_project(&to).await.unwrap();
+    assert_eq!(two.done().await, (1, vec![]));
+    assert_eq!(read(&to, "b.txt"), "b");
 }
 
 #[tokio::test]

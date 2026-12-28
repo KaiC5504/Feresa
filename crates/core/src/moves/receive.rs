@@ -693,7 +693,7 @@ pub(super) fn wake(core: &Arc<Core>, session: SessionId) {
     });
 }
 
-async fn new_project(folder: &Path) -> anyhow::Result<NewProject> {
+pub(crate) async fn new_project(folder: &Path) -> anyhow::Result<NewProject> {
     let made = worktrees::path_text(folder)?.to_owned();
     let made = blocking(move || {
         project_folder(&made).map_err(|_| anyhow::anyhow!("the new project's folder is gone"))

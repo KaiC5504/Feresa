@@ -828,6 +828,13 @@ async fn a_project_is_never_set_up_over_something() {
     );
     assert_eq!(files(&taken).len(), 1);
 
+    let option = devices.dir.path().join("option");
+    for (origin, branch) in [(Some("--unset"), None), (None, Some("--all"))] {
+        let made = set_up_project(&devices.bundle(), &option, origin, branch).await;
+        assert!(made.is_err());
+        assert!(!option.exists());
+    }
+
     let broken = devices.dir.path().join("broken.bundle");
     std::fs::write(&broken, "not a bundle").unwrap();
     let folder = devices.dir.path().join("fresh/app");

@@ -31,6 +31,15 @@ async fn set_up(
     origin: Option<&str>,
     origin_head: Option<&str>,
 ) -> anyhow::Result<()> {
+    // Another device named them, and git would take these for options.
+    anyhow::ensure!(
+        !origin.is_some_and(|url| url.starts_with('-')),
+        "the address of origin is an option"
+    );
+    anyhow::ensure!(
+        origin_head.is_none_or(git::is_ref_name),
+        "the default branch has no name of a branch"
+    );
     let existed = folder.exists();
     if existed {
         anyhow::ensure!(
@@ -49,6 +58,13 @@ async fn set_up(
         Ok(()) => err,
         Err(left) => err.context(format!("{left:#}")),
     })
+}
+
+/// Deletes a project that `set_up_project` has just made, unless something has been put in it since.
+/// The folder stays when it `existed` before.
+pub async fn take_back_project(folder: &Path, existed: bool) -> anyhow::Result<()> {
+    let refs = refs_of(folder).await?;
+    git::with_limit(LONG, take_back(folder, existed, &refs)).await
 }
 
 /// Deletes a project half made, unless something else has been put in it.
