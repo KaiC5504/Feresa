@@ -1,0 +1,22 @@
+.icon-button,
+.page-note-button {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: var(--r-pill);
+  color: var(--text-2);
+}
+
+.icon-button:hover:enabled,
+.icon-button[aria-expanded="true"],
+.icon-button[aria-pressed="true"],
+.page-note-button:hover {
+  background: var(--tone);
+  color: var(--text);
+}
+
+.icon-button:disabled {
+  opacity: 0.4;
+}

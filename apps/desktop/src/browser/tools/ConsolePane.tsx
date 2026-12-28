@@ -1,8 +1,9 @@
 import { createEffect, createMemo, createSignal, For, on, onMount, Show } from "solid-js";
+import { IconButton } from "../IconButton";
 import { plain } from "../site";
 import { type Console, type Entry, type Kind, plainEntry } from "./console";
 import type { RemoteObject } from "./protocol";
-import { FilterBox, ToolButton } from "./ToolsPanel";
+import { FilterBox } from "./ToolsPanel";
 import { shownValue } from "./values";
 
 const LEVELS = { all: "All", error: "Errors", warning: "Warnings" } as const;
@@ -30,7 +31,7 @@ export function ConsolePane(props: { console: Console }) {
   return (
     <div class="tools-pane">
       <div class="tools-bar">
-        <ToolButton icon="clear" label="Clear the console" onClick={() => props.console.clear()} />
+        <IconButton icon="clear" label="Clear the console" onClick={() => props.console.clear()} />
         <FilterBox label="Filter messages" value={filter()} onInput={setFilter} />
         <div class="tools-levels" role="group" aria-label="Messages shown">
           <For each={Object.entries(LEVELS) as [Level, string][]}>

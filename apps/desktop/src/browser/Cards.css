@@ -11,6 +11,11 @@
   pointer-events: none;
 }
 
+/* Beside a phone, not over it. */
+.page-notes-narrow {
+  width: min(360px, calc(100% - 28px));
+}
+
 .page-notes-asks,
 .page-notes-downloads {
   display: contents;
@@ -82,21 +87,6 @@
 
 .page-note .download-name {
   font-weight: 600;
-}
-
-.page-note-button {
-  display: grid;
-  flex: none;
-  place-items: center;
-  width: 32px;
-  height: 32px;
-  border-radius: var(--r-pill);
-  color: var(--text-2);
-}
-
-.page-note-button:hover {
-  background: var(--tone);
-  color: var(--text);
 }
 
 .work-logo {

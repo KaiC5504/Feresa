@@ -106,23 +106,12 @@
   font-variant-numeric: tabular-nums;
 }
 
-.tools-button {
-  display: grid;
-  flex: none;
-  place-items: center;
+.tools .icon-button {
   width: 28px;
   height: 28px;
-  border-radius: var(--r-pill);
-  color: var(--text-2);
 }
 
-.tools-button:hover,
-.tools-button[aria-pressed="true"] {
-  background: var(--tone);
-  color: var(--text);
-}
-
-.tools-button[aria-pressed="true"] {
+.tools > .tools-head > .icon-button[aria-pressed="true"] {
   color: var(--accent-text);
 }
 

@@ -1,6 +1,7 @@
 import { For, Match, Show, Switch } from "solid-js";
 import { createResizable } from "../../shell/resize";
-import { Icon, type IconName } from "../../ui/Icon";
+import { Icon } from "../../ui/Icon";
+import { IconButton } from "../IconButton";
 import type { Tools, ToolTab } from "../tools";
 import { ConsolePane } from "./ConsolePane";
 import { ElementsPane } from "./ElementsPane";
@@ -37,7 +38,7 @@ export function ToolsPanel(props: { page: string; tools: Tools; onEdge(): void; 
         <width.Handle label="Resize the developer tools" class="tools-handle-left" />
       </Show>
       <div class="tools-head">
-        <ToolButton icon="pick" label="Pick an element" pressed={inspecting()} onClick={inspect} />
+        <IconButton icon="pick" label="Pick an element" pressed={inspecting()} onClick={inspect} />
         <div class="tools-tabs" role="tablist" aria-label="Developer tools">
           <For each={TABS}>
             {([tab, name]) => (
@@ -56,13 +57,13 @@ export function ToolsPanel(props: { page: string; tools: Tools; onEdge(): void; 
             )}
           </For>
         </div>
-        <ToolButton icon="program" label={`Open ${props.tools.engine}'s tools`} onClick={() => props.onEdge()} />
-        <ToolButton
+        <IconButton icon="program" label={`Open ${props.tools.engine}'s tools`} onClick={() => props.onEdge()} />
+        <IconButton
           icon={isRight() ? "dock-bottom" : "dock-right"}
           label={isRight() ? "Move to the bottom" : "Move to the right"}
           onClick={() => props.tools.move()}
         />
-        <ToolButton icon="close" label="Close developer tools" keys="F12" onClick={() => props.tools.toggle(props.page)} />
+        <IconButton icon="close" label="Close developer tools" keys="F12" onClick={() => props.tools.toggle(props.page)} />
       </div>
       <Switch>
         <Match when={mine.tab() === "elements"}>
@@ -76,22 +77,6 @@ export function ToolsPanel(props: { page: string; tools: Tools; onEdge(): void; 
         </Match>
       </Switch>
     </section>
-  );
-}
-
-export function ToolButton(props: { icon: IconName; label: string; keys?: string; pressed?: boolean; onClick(): void }) {
-  return (
-    <button
-      type="button"
-      class="tools-button"
-      aria-label={props.label}
-      aria-keyshortcuts={props.keys}
-      aria-pressed={props.pressed}
-      title={props.label}
-      onClick={() => props.onClick()}
-    >
-      <Icon name={props.icon} />
-    </button>
   );
 }
 

@@ -1,11 +1,13 @@
 import { type Accessor, createEffect, createMemo, createSignal, type JSX, Match, on, onCleanup, onMount, Show, Switch, untrack } from "solid-js";
 import type { Browsing } from "../browser/browsing";
-import { createHolds, SendCard, WorkCard, WorkLogo } from "../browser/Cards";
+import { WorkLogo } from "../browser/Cards";
+import { IconButton } from "../browser/IconButton";
+import { createSaving, Notes } from "../browser/Notes";
 import type { Attempt } from "../flows/Notice";
 import type { ScreenButton } from "../protocol/ScreenButton";
 import { isFeresas } from "../simulator/keys";
 import { Button } from "../ui/Button";
-import { Icon, type IconName } from "../ui/Icon";
+import { Icon } from "../ui/Icon";
 import { StatusMark } from "../ui/StatusMark";
 import type { ClaudeScreens } from "./claude";
 import type { DeviceScreen, ScreenState } from "./device";
@@ -21,7 +23,6 @@ const TASKBAR_PX = 60;
 const GOES_AFTER_MS = 500;
 /** They show themselves this long with the first picture. */
 const INTRODUCED_MS = 2_500;
-const SAVED_MS = 5_000;
 /** Of a picture for the chat, its longer side. */
 const SENT_PX = 2_000;
 const LINE_PX = 40;
@@ -46,7 +47,6 @@ export function ScreenTab(props: Props) {
   const key = `screen:${props.sessionId}`;
   let tab!: HTMLDivElement;
   let stage!: HTMLDivElement;
-  let notes!: HTMLDivElement;
 
   createEffect(() => {
     const seen = screens.seen();
@@ -104,25 +104,11 @@ export function ScreenTab(props: Props) {
   onCleanup(hands.letGo);
 
   const pill = createPill(live);
-  const work = () => props.claude?.atWork(props.sessionId)?.work;
+  const at = () => props.claude?.atWork(props.sessionId);
   // The logo is beside the buttons, so they come up for a moment to show it.
-  const isShort = createMemo(() => work() !== undefined && props.browsing.claudeCard.short());
+  const isShort = createMemo(() => at() !== undefined && props.browsing.claudeCard.short());
   createEffect(() => isShort() && pill.introduce());
-  const [saving, setSaving] = createSignal(false);
-  const [saved, setSaved] = createSignal<string>();
-  let savedGoes: number | undefined;
-  onCleanup(() => clearTimeout(savedGoes));
-  const save = () =>
-    props.attempt("The picture was not saved.", async () => {
-      setSaving(true);
-      try {
-        setSaved(await screens.save(name(), await screen.whole()));
-        clearTimeout(savedGoes);
-        savedGoes = window.setTimeout(setSaved, SAVED_MS);
-      } finally {
-        setSaving(false);
-      }
-    });
+  const saving = createSaving(props.attempt, async () => screens.save(name(), await screen.whole()));
   function sendPicture() {
     const data = screen.picture(SENT_PX)?.split(",")[1];
     if (data === undefined) return;
@@ -151,19 +137,19 @@ export function ScreenTab(props: Props) {
         // The keyboard stays with the screen.
         onMouseDown={(event) => event.preventDefault()}
       >
-        <WorkLogo apart work={work()} browsing={props.browsing} />
-        <Tool
+        <WorkLogo apart work={at()?.work} browsing={props.browsing} />
+        <IconButton
           icon="moon"
           label={own() ? `Turn ${name()}’s own screen off` : `Turn ${name()}’s own screen on`}
           pressed={!own()}
           onClick={() => screens.setOwnScreen(deviceId, !own())}
         />
-        <Tool icon="fit" label={real() ? "Fit it in the tab" : "Show it in real size"} pressed={!real()} onClick={() => screens.setReal(deviceId, !real())} />
+        <IconButton icon="fit" label={real() ? "Fit it in the tab" : "Show it in real size"} pressed={!real()} onClick={() => screens.setReal(deviceId, !real())} />
         <hr />
-        <Tool icon="photo" label="Save a picture" disabled={!live() || saving()} onClick={() => void save()} />
-        <Tool icon="send" label="Send picture to chat" disabled={!live()} onClick={sendPicture} />
+        <IconButton icon="photo" label="Save a picture" disabled={!live() || saving.isSaving()} onClick={saving.save} />
+        <IconButton icon="send" label="Send picture to chat" disabled={!live()} onClick={sendPicture} />
         <hr />
-        <Tool icon="power" label="Disconnect" onClick={() => props.onClose()} />
+        <IconButton icon="power" label="Disconnect" onClick={() => props.onClose()} />
       </div>
       <div
         ref={stage}
@@ -205,9 +191,7 @@ export function ScreenTab(props: Props) {
           <span>Lock screen or admin prompt</span>
         </div>
       </Show>
-      <div class="page-notes" ref={notes}>
-        <Notes {...props} column={() => notes} tab={key} saved={saved()} />
-      </div>
+      <Notes label="Claude on this screen" tab={key} browsing={props.browsing} claude={props.claude} at={at()} saved={saving.saved()} />
     </div>
   );
 }
@@ -347,43 +331,5 @@ function Over(props: { state: ScreenState; name: string; hasPicture: boolean; on
         </Match>
       </Switch>
     </div>
-  );
-}
-
-function Notes(props: Props & { column(): HTMLElement; tab: string; saved?: string }) {
-  const hold = createHolds(() => props.column());
-  return (
-    <>
-      <Show when={props.claude?.atWork(props.sessionId)}>
-        {(at) => <WorkCard label="Claude on this screen" work={at().work} hold={hold} claude={props.claude!} browsing={props.browsing} />}
-      </Show>
-      <Show when={props.browsing.sending.thing(props.tab)} keyed>
-        {(thing) => <SendCard thing={thing} page={props.tab} hold={hold} browsing={props.browsing} />}
-      </Show>
-      <Show when={props.saved}>
-        {(file) => (
-          <div class="popover page-note" role="status">
-            <Icon name="photo" />
-            <span class="page-note-what">Saved in Downloads: {file()}</span>
-          </div>
-        )}
-      </Show>
-    </>
-  );
-}
-
-function Tool(props: { icon: IconName; label: string; pressed?: boolean; disabled?: boolean; onClick(): void }) {
-  return (
-    <button
-      type="button"
-      class="screen-tool"
-      aria-label={props.label}
-      aria-pressed={props.pressed}
-      title={props.label}
-      disabled={props.disabled}
-      onClick={() => props.onClick()}
-    >
-      <Icon name={props.icon} />
-    </button>
   );
 }

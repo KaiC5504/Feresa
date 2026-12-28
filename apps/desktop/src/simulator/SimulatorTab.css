@@ -6,11 +6,6 @@
   min-height: 0;
 }
 
-/* Beside the phone, not over it. */
-.sim-stage > .page-notes {
-  width: min(360px, calc(100% - 28px));
-}
-
 .sim-stage {
   --rail-w: 42px;
   --gap: 26px;
@@ -133,25 +128,6 @@
   margin: 3px auto;
   border: 0;
   border-top: 1px solid var(--line-2);
-}
-
-.sim-tool {
-  display: grid;
-  flex: none;
-  place-items: center;
-  width: 32px;
-  height: 32px;
-  border-radius: var(--r-pill);
-  color: var(--text-2);
-}
-
-.sim-tool:hover:enabled {
-  background: var(--tone);
-  color: var(--text);
-}
-
-.sim-tool:disabled {
-  opacity: 0.4;
 }
 
 .sim-pick {

@@ -8,10 +8,6 @@
   background: #0c0c0c;
 }
 
-.screen-tab > .page-notes {
-  width: min(360px, calc(100% - 28px));
-}
-
 .screen-stage {
   position: absolute;
   inset: 0;
@@ -120,28 +116,8 @@
   background: var(--line-2);
 }
 
-.screen-tool {
-  display: grid;
-  flex: none;
-  place-items: center;
-  width: 32px;
-  height: 32px;
-  border-radius: var(--r-pill);
-  color: var(--text-2);
-}
-
-.screen-tool:hover:enabled {
-  background: var(--tone);
-  color: var(--text);
-}
-
-.screen-tool[aria-pressed="true"] {
+.screen-pill > .icon-button[aria-pressed="true"]:not(:hover) {
   background: var(--raised);
-  color: var(--text);
-}
-
-.screen-tool:disabled {
-  opacity: 0.4;
 }
 
 /* Said for a moment, and then out of the way of what it is about. */

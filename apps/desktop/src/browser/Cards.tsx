@@ -8,6 +8,7 @@ import type { ClaudePages } from "./claude";
 import { DownloadRow } from "./DownloadRow";
 import type { Homecoming } from "./home";
 import { goesOn, type ListedDownload } from "./downloads";
+import { IconButton } from "./IconButton";
 import type { Thing } from "./sending";
 import type { Copied, PageAsk, SitePermission } from "./shell";
 import { plain, shownOrigin } from "./site";
@@ -183,21 +184,6 @@ export function Cards(props: { page: string; browsing: Browsing; claude: ClaudeP
         </Show>
       </div>
     </div>
-  );
-}
-
-function IconButton(props: { icon: IconName; label: string; keys?: string; onClick(): void }) {
-  return (
-    <button
-      type="button"
-      class="page-note-button"
-      aria-label={props.label}
-      aria-keyshortcuts={props.keys}
-      title={props.label}
-      onClick={() => props.onClick()}
-    >
-      <Icon name={props.icon} />
-    </button>
   );
 }
 

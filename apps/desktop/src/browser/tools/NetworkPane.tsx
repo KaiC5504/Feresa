@@ -1,9 +1,10 @@
 import { createMemo, createResource, createSignal, For, Match, Show, Switch } from "solid-js";
 import { Button } from "../../ui/Button";
+import { IconButton } from "../IconButton";
 import { plain, shownBytes } from "../site";
 import type { Network, Request } from "./network";
 import type { Headers } from "./protocol";
-import { FilterBox, ToolButton } from "./ToolsPanel";
+import { FilterBox } from "./ToolsPanel";
 
 const TYPES = {
   all: ["All", () => true],
@@ -41,7 +42,7 @@ export function NetworkPane(props: { network: Network; onReload(): void }) {
   return (
     <div class="tools-pane">
       <div class="tools-bar">
-        <ToolButton icon="clear" label="Clear the requests" onClick={() => props.network.clear()} />
+        <IconButton icon="clear" label="Clear the requests" onClick={() => props.network.clear()} />
         <FilterBox label="Filter requests" value={filter()} onInput={setFilter} />
         <div class="tools-levels" role="group" aria-label="Requests shown">
           <For each={Object.entries(TYPES) as [Type, (typeof TYPES)[Type]][]}>
@@ -118,7 +119,7 @@ function Details(props: { request: Request; network: Network; onClose(): void })
           </button>
         </div>
         <span class="tools-room" />
-        <ToolButton icon="close" label="Close the request" onClick={() => props.onClose()} />
+        <IconButton icon="close" label="Close the request" onClick={() => props.onClose()} />
       </div>
       <div class="tools-list net-text">
         <Switch>

@@ -7,10 +7,6 @@
   border-radius: inherit;
 }
 
-.app-tab > .page-notes {
-  width: min(360px, calc(100% - 28px));
-}
-
 .app-room {
   position: relative;
   display: flex;

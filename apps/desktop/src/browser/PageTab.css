@@ -15,30 +15,12 @@
   padding: 0 10px 8px;
 }
 
-.page-button {
+.page-row .icon-button {
   position: relative;
-  display: grid;
-  flex: none;
-  place-items: center;
-  width: 32px;
-  height: 32px;
-  border-radius: var(--r-pill);
-  color: var(--text-2);
 }
 
-.page-button:hover:enabled,
-.page-button[aria-expanded="true"],
-.page-button[aria-pressed="true"]:not(.page-star) {
-  background: var(--tone);
-  color: var(--text);
-}
-
-.page-button:disabled {
-  opacity: 0.4;
-}
-
-.page-star[aria-pressed="true"] {
-  color: var(--text);
+.page-star[aria-pressed="true"]:not(:hover) {
+  background: none;
 }
 
 .page-star[aria-pressed="true"] > .icon {
@@ -73,7 +55,7 @@
   box-shadow: 0 0 0 1px var(--line-2), var(--sh-focal);
 }
 
-.page-button > .page-count {
+.page-row .page-count {
   position: absolute;
   top: 1px;
   right: -1px;
