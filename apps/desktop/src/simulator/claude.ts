@@ -1,7 +1,8 @@
-import { batch, createEffect, createMemo, createSignal, on, onCleanup } from "solid-js";
-import { createPreviews } from "../browser/previews";
+import { batch, createEffect, createSignal, on, onCleanup } from "solid-js";
+import { doing, notPut, pointIn, settled } from "../browser/asked";
+import { createPreviewed, createPreviews } from "../browser/previews";
 import { createUnseen } from "../browser/unseen";
-import { type Ask, type ClaudeWork, createWorks } from "../browser/works";
+import { type Ask, createWorks, wordsFor } from "../browser/works";
 import type { Connection } from "../client/connection";
 import type { Attempt } from "../flows/Notice";
 import type { ImageInput } from "../protocol/ImageInput";
@@ -17,13 +18,6 @@ import type { Simulator, SimulatorOrder } from "./shell";
 import type { Simulators } from "./simulators";
 import { createFinger, placeOn } from "./touch";
 
-const WORDS = {
-  taken: "The owner took the simulator over.",
-  late: "The simulator took too long.",
-  again: "What you asked for may have been done: look at the simulator before you do it again.",
-  yours: "You have this simulator",
-  back: "Has the simulator back",
-};
 const NONE_OPEN = "No simulator is open in this session. Open one with simulator_open.";
 const STILL_STARTING = "It is still starting. Call simulator_open again to go on waiting.";
 
@@ -39,11 +33,8 @@ const STARTS_WITHIN = 38_000;
 const HOME_SHOWS = { width: 300, letters: 16_000, still: 2_000 };
 /** After this it has long started, and an app that shows little is no sign of anything. */
 const SURELY_STARTED = 90_000;
-const STILL_MS = 700;
-/** A busy Mac takes this long to begin to show what was done. */
-const ANSWERS_WITHIN = 1_500;
-/** A cursor that blinks never leaves the screen still. */
-const MOVES_AT_MOST = 3_000;
+/** A busy Mac takes long to begin to show what was done, and a cursor that blinks never leaves the screen still. */
+const SETTLES = { look: LOOK_EVERY_MS, answers: 1_500, still: 700, moves: 3_000 };
 
 const TAP_MS = 80;
 const LONG_PRESS_MS = 800;
@@ -63,21 +54,9 @@ const PREVIEW_W = 400;
 
 type Use = MacCommand & { udid: string };
 
-function doing(task: SimulatorTask, name: string): string {
+function doingIn(task: SimulatorTask, name: string): string {
   if (task.tool === "open") return `Opening ${name}`;
-  if (task.tool === "look") return "Looking at the screen";
-  switch (task.action) {
-    case "tap":
-      return "Tapping";
-    case "swipe":
-      return "Swiping";
-    case "type":
-      return "Typing";
-    case "press":
-      return `Pressing ${task.text ?? "a button"}`;
-    case "turn":
-      return "Turning it";
-  }
+  return task.tool === "look" ? "Looking at the screen" : doing(task.action, task.text ?? "a button");
 }
 
 /**
@@ -86,7 +65,7 @@ function doing(task: SimulatorTask, name: string): string {
  */
 export function createClaudeSimulators(conn: Connection, state: AppState, simulators: Simulators, attempt: Attempt) {
   const { shell } = simulators;
-  const works = createWorks("simulators", conn, attempt, WORDS, () => {});
+  const works = createWorks("simulators", conn, attempt, wordsFor("simulator"), () => {});
   /** Its screen as Claude sees it, for as long as Claude uses it. */
   const screens = new Map<string, ReturnType<Simulators["view"]> & { size: { width: number; height: number } }>();
   /** Since when each has run that was started here. */
@@ -173,16 +152,6 @@ export function createClaudeSimulators(conn: Connection, state: AppState, simula
     }
   }
 
-  /** Waits until the screen has answered and is still; whether it changed since `before`, a count of its changes. */
-  async function settled(udid: string, before: number) {
-    const screen = screenOf(udid);
-    const began = performance.now();
-    const passed = () => performance.now() - began;
-    while (screen.changes() === before && passed() < ANSWERS_WITHIN) await later(LOOK_EVERY_MS);
-    while ((screen.stillFor() ?? 0) < STILL_MS && passed() < MOVES_AT_MOST) await later(LOOK_EVERY_MS);
-    return screen.changes() !== before;
-  }
-
   /** The picture's size as Claude gets it. */
   function shownSize(udid: string) {
     const { width, height } = screenOf(udid).size;
@@ -198,12 +167,9 @@ export function createClaudeSimulators(conn: Connection, state: AppState, simula
   }
 
   function placeIn(udid: string, said: string | undefined, what: string) {
-    const { width, height } = shownSize(udid);
-    const [, x, y] = /^\s*(\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)\s*$/.exec(said ?? "") ?? [];
-    if (x === undefined || Number(x) > width || Number(y) > height) {
-      throw new Error(`Give ${what} as x,y in the picture, which is ${width} by ${height}. Nothing was done.`);
-    }
-    return placeOn({ left: 0, top: 0, width, height }, simulators.isTurned(udid), Number(x), Number(y));
+    const size = shownSize(udid);
+    const { x, y } = pointIn(size, said, what);
+    return placeOn({ left: 0, top: 0, ...size }, simulators.isTurned(udid), x, y);
   }
 
   async function act(udid: string, ask: Ask, task: Extract<SimulatorTask, { tool: "act" }>, begins: () => void): Promise<string> {
@@ -278,14 +244,7 @@ export function createClaudeSimulators(conn: Connection, state: AppState, simula
       works.goOn(ask);
       ask.place = one.udid;
       works.goOn(ask);
-      if (!put(session, thread, one)) {
-        const now = simulators.of(session);
-        throw new Error(
-          now === undefined
-            ? "This session can take no simulator now."
-            : `The owner has ${now.name} open in this session's tab. Use that one, by leaving the name out, or ask them.`,
-        );
-      }
+      if (!put(session, thread, one)) throw notPut("simulator", simulators.of(session)?.name);
     }
     const one = simulators.of(session);
     if (one === undefined) throw new Error(NONE_OPEN);
@@ -293,7 +252,7 @@ export function createClaudeSimulators(conn: Connection, state: AppState, simula
     ask.place = udid;
     works.goOn(ask);
     return works.inTurn(udid, ask, async () => {
-      works.use(udid, thread, session, doing(task, one.name));
+      works.use(udid, thread, session, doingIn(task, one.name));
       const screen = await ready(udid, ask, session);
       let text = "";
       let before = screen.changes();
@@ -301,7 +260,7 @@ export function createClaudeSimulators(conn: Connection, state: AppState, simula
       else if (task.tool === "act") {
         ask.begun = true;
         text = await act(udid, ask, task, () => (before = screen.changes()));
-        if (!(await settled(udid, before))) text += " The screen did not change.";
+        if (!(await settled(screenOf(udid), before, SETTLES))) text += " The screen did not change.";
       }
       works.goOn(ask);
       return { text, image: seen(udid) };
@@ -357,29 +316,14 @@ export function createClaudeSimulators(conn: Connection, state: AppState, simula
     }),
   );
 
-  const usedIn = (session: string) => {
-    const udid = simulators.of(session)?.udid;
-    return uses().findLast((use) => use.session_id === session && use.udid === udid);
-  };
-  const workFor = (session: string) => {
-    const udid = simulators.of(session)?.udid;
-    return udid === undefined ? undefined : works.workIn(udid);
-  };
   /** What Claude does in the session's simulator, itself or by a command. */
-  function atWork(session: string): { work: ClaudeWork; command: boolean } | undefined {
-    const work = workFor(session);
-    if (work !== undefined) return { work, command: false };
-    const use = usedIn(session);
-    if (use === undefined) return undefined;
-    return {
-      command: true,
-      work: { place: use.udid, thread: use.thread_id, session, what: use.what, taken: false, over: false },
-    };
+  function atWork(session: string) {
+    const udid = simulators.of(session)?.udid;
+    const use = uses().findLast((use) => use.session_id === session && use.udid === udid);
+    return works.atWork(udid, session, use && { thread: use.thread_id, what: use.what });
   }
 
-  createEffect(() => {
-    if (state.lists().state === "ready") works.drop((work) => simulators.of(work.session)?.udid !== work.place);
-  });
+  works.dropWhen(state, (work) => simulators.of(work.session)?.udid !== work.place);
   createEffect(() => {
     // One that went off or left its tab begins anew when it comes back: its last picture says nothing then.
     const used = uses().filter((use) => simulators.of(use.session_id)?.udid === use.udid);
@@ -395,11 +339,7 @@ export function createClaudeSimulators(conn: Connection, state: AppState, simula
 
   const unseen = createUnseen("simulator", conn, state, state.hasSimulator, (session) => atWork(session) !== undefined);
 
-  const previewed = createMemo(() => {
-    const session = state.selectedSession()?.id;
-    const at = session === undefined ? undefined : atWork(session)?.work;
-    return at?.over === false ? at : undefined;
-  });
+  const previewed = createPreviewed(state, (session) => atWork(session)?.work);
   const previews = createPreviews(
     () => previewed()?.place,
     (udid) => {

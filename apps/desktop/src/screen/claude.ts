@@ -1,7 +1,8 @@
-import { batch, createEffect, createMemo, onCleanup } from "solid-js";
-import { createPreviews } from "../browser/previews";
+import { batch, createEffect, onCleanup } from "solid-js";
+import { doing, notPut, pointIn, scrollOf, settled } from "../browser/asked";
+import { createPreviewed, createPreviews } from "../browser/previews";
 import { createUnseen } from "../browser/unseen";
-import { type Ask, createWorks } from "../browser/works";
+import { type Ask, createWorks, wordsFor } from "../browser/works";
 import type { Connection } from "../client/connection";
 import type { Attempt } from "../flows/Notice";
 import type { PageAnswer } from "../protocol/PageAnswer";
@@ -16,13 +17,7 @@ import { keysOf } from "./keys";
 import type { Place } from "./place";
 import type { Screens } from "./screens";
 
-const WORDS = {
-  taken: "The owner took the screen over.",
-  late: "The screen took too long.",
-  again: "What you asked for may have been done: look at the screen before you do it again.",
-  yours: "You have this screen",
-  back: "Has the screen back",
-};
+const WORDS = wordsFor("screen");
 const NONE_OPEN = "No screen is open in this session. Open one with screen_open.";
 const STILL_CONNECTING = "It is still connecting. Call screen_open again to go on waiting.";
 
@@ -34,10 +29,8 @@ const LOOK_EVERY_MS = 50;
 const CONNECTS_WITHIN = 38_000;
 /** A first picture comes at once; without one the last stands. */
 const FRESH_WITHIN = 1_500;
-const STILL_MS = 500;
-const ANSWERS_WITHIN = 1_200;
 /** A cursor that blinks or a video never leaves the screen still. */
-const MOVES_AT_MOST = 3_000;
+const SETTLES = { look: LOOK_EVERY_MS, answers: 1_200, still: 500, moves: 3_000 };
 
 const STEP_MS = 40;
 const TWICE_MS = 70;
@@ -45,27 +38,12 @@ const DRAG_STEPS = 20;
 /** Programs take a drag for one only after a moment on either end. */
 const DRAG_HOLD_MS = 120;
 const NOTCH = 120;
-const USUAL_NOTCHES = 3;
-const MOST_NOTCHES = 50;
+const WHEELS: Record<string, [x: number, y: number]> = { up: [0, NOTCH], down: [0, -NOTCH], left: [-NOTCH, 0], right: [NOTCH, 0] };
 const TYPED_AT_ONCE = 40;
 
-function doing(task: ScreenTask, name: string): string {
+function doingIn(task: ScreenTask, name: string): string {
   if (task.tool === "open") return `Opening ${name}`;
-  if (task.tool === "look") return "Looking at the screen";
-  switch (task.action) {
-    case "click":
-    case "double_click":
-    case "right_click":
-      return "Clicking";
-    case "drag":
-      return "Dragging";
-    case "scroll":
-      return "Scrolling";
-    case "type":
-      return "Typing";
-    case "press":
-      return `Pressing ${task.text ?? "a key"}`;
-  }
+  return task.tool === "look" ? "Looking at the screen" : doing(task.action, task.text);
 }
 
 /** Lets the chats' Claudes see and use the screens of the owner's other devices. Call inside a reactive root. */
@@ -121,23 +99,11 @@ export function createClaudeScreens(conn: Connection, state: AppState, screens: 
     }
   }
 
-  /** Waits until the screen has answered and is still; whether it changed since `before`, a count of its changes. */
-  async function settled(screen: DeviceScreen, before: number) {
-    const began = performance.now();
-    const passed = () => performance.now() - began;
-    while (screen.changes() === before && passed() < ANSWERS_WITHIN) await later(LOOK_EVERY_MS);
-    while ((screen.stillFor() ?? 0) < STILL_MS && passed() < MOVES_AT_MOST) await later(LOOK_EVERY_MS);
-    return screen.changes() !== before;
-  }
-
   function placeIn({ canvas }: DeviceScreen, said: string | undefined, what: string): Place {
     const scale = Math.min(1, LONGEST / Math.max(canvas.width, canvas.height));
     const [width, height] = [Math.round(canvas.width * scale), Math.round(canvas.height * scale)];
-    const [, x, y] = /^\s*(\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)\s*$/.exec(said ?? "") ?? [];
-    if (x === undefined || Number(x) > width || Number(y) > height) {
-      throw new Error(`Give ${what} as x,y in the picture, which is ${width} by ${height}. Nothing was done.`);
-    }
-    return { x: Number(x) / width, y: Number(y) / height };
+    const { x, y } = pointIn({ width, height }, said, what);
+    return { x: x / width, y: y / height };
   }
 
   async function act(screen: DeviceScreen, name: string, ask: Ask, task: Extract<ScreenTask, { tool: "act" }>): Promise<string> {
@@ -198,16 +164,14 @@ export function createClaudeScreens(conn: Connection, state: AppState, screens: 
         }
         case "scroll": {
           const at = placeIn(screen, task.at, "at");
-          const [, way, count] = /^\s*(up|down|left|right)(?:\s+(\d+))?\s*$/i.exec(task.text ?? "") ?? [];
-          if (way === undefined) throw new Error("Give text as up, down, left or right, with how many notches after it, such as down 5. Nothing was done.");
-          const notches = Math.min(Number(count ?? USUAL_NOTCHES), MOST_NOTCHES);
-          const [x, y] = { up: [0, NOTCH], down: [0, -NOTCH], left: [-NOTCH, 0], right: [NOTCH, 0] }[way.toLowerCase()] as [number, number];
+          const { way, notches } = scrollOf(task.text, Object.keys(WHEELS));
+          const [x, y] = WHEELS[way]!;
           await pointAt(at);
           for (let notch = 0; notch < notches; notch++) {
             input({ ask: "wheel", x, y });
             await later(STEP_MS / 2);
           }
-          return `Scrolled ${way.toLowerCase()} ${notches}.`;
+          return `Scrolled ${way} ${notches}.`;
         }
         case "type": {
           const characters = [...(task.text ?? "")];
@@ -241,11 +205,7 @@ export function createClaudeScreens(conn: Connection, state: AppState, screens: 
       works.goOn(ask);
       if (!put(session, thread, wanted)) {
         const now = state.screenOf(session);
-        throw new Error(
-          now === undefined
-            ? "This session can take no screen now."
-            : `The owner has ${screens.nameOf(now)} open in this session's tab. Use that one, by leaving the name out, or ask them.`,
-        );
+        throw notPut("screen", now && screens.nameOf(now));
       }
     }
     const device = state.screenOf(session);
@@ -254,7 +214,7 @@ export function createClaudeScreens(conn: Connection, state: AppState, screens: 
     ask.place = device;
     works.goOn(ask);
     return works.inTurn(device, ask, async () => {
-      works.use(device, thread, session, doing(task, name));
+      works.use(device, thread, session, doingIn(task, name));
       const screen = screens.of(device);
       await ready(screen, name, ask, session);
       let text = "";
@@ -262,7 +222,7 @@ export function createClaudeScreens(conn: Connection, state: AppState, screens: 
       else if (task.tool === "act") {
         const before = screen.changes();
         text = await act(screen, name, ask, task);
-        if (!(await settled(screen, before))) text += " The screen did not change.";
+        if (!(await settled(screen, before, SETTLES))) text += " The screen did not change.";
       }
       works.goOn(ask);
       if (screen.guarded() === true) text += " Its lock screen or an admin prompt is in view, which only the owner may deal with.";
@@ -274,20 +234,11 @@ export function createClaudeScreens(conn: Connection, state: AppState, screens: 
 
   onCleanup(conn.on("screen.asked", (asked) => works.reply(asked, (ask) => run(asked, ask))));
 
-  const workFor = (session: string) => {
-    const device = state.screenOf(session);
-    return device === undefined ? undefined : works.workIn(device);
-  };
   /** What Claude does on the screen in the session's tab, also when it is another session's Claude. */
-  const atWork = (session: string) => {
-    const work = workFor(session);
-    return work && { work, command: false };
-  };
-  const unseen = createUnseen("screen", conn, state, (session) => state.screenOf(session) !== undefined, (session) => workFor(session) !== undefined);
+  const atWork = (session: string) => works.atWork(state.screenOf(session), session);
+  const unseen = createUnseen("screen", conn, state, (session) => state.screenOf(session) !== undefined, (session) => atWork(session) !== undefined);
 
-  createEffect(() => {
-    if (state.lists().state === "ready") works.drop((work) => state.screenOf(work.session) !== work.place);
-  });
+  works.dropWhen(state, (work) => state.screenOf(work.session) !== work.place);
   createEffect<string[]>((before) => {
     const used = works.works().filter((work) => !work.over).map(({ place }) => place);
     const shown = state.screensShown();
@@ -295,10 +246,9 @@ export function createClaudeScreens(conn: Connection, state: AppState, screens: 
     return used;
   }, []);
 
-  const previewed = createMemo(() => {
-    const session = state.selectedSession()?.id;
-    const work = session === undefined ? undefined : workFor(session);
-    return work?.over === false && work.session === session ? work : undefined;
+  const previewed = createPreviewed(state, (session) => {
+    const work = atWork(session)?.work;
+    return work?.session === session ? work : undefined;
   });
   const previews = createPreviews(
     () => previewed()?.place,
