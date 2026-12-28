@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use feresa_agents::Install;
 use feresa_agents::claude::oneshot::{self, OneShot, System};
-use feresa_protocol::{OnSessionChanged, OnThreadChanged, Session, SessionId, ThreadId};
+use feresa_protocol::{OnSessionChanged, OnThreadChanged, SessionId, ThreadId};
 use futures_util::future::BoxFuture;
 
 use crate::Core;
@@ -165,14 +165,12 @@ pub(crate) fn start(
         let Some(core) = core.upgrade() else {
             return;
         };
-        let title = match answer {
-            Ok(raw) => match clean_title(&raw) {
-                Some(title) => title,
-                None => {
-                    tracing::info!(thread = %thread.0, "Claude's answer was not a short title");
-                    return;
-                }
-            },
+        let title = match answer.map(|raw| clean_title(&raw)) {
+            Ok(Some(title)) => title,
+            Ok(None) => {
+                tracing::info!(thread = %thread.0, "Claude's answer was not a short title");
+                return;
+            }
             Err(err) => {
                 tracing::info!(thread = %thread.0, "no title from Claude: {err}");
                 return;
@@ -202,17 +200,13 @@ pub(crate) fn start(
             })
             .await;
         match saved {
-            Ok(Some(session)) => session_retitled(&core, &session).await,
+            Ok(Some(session)) => crate::handlers::sessions::follow_title(&core, &session).await,
             Ok(None) => {}
             Err(err) => {
                 tracing::error!(thread = %thread.0, "saving Claude's title failed: {err:#}")
             }
         }
     });
-}
-
-pub(crate) async fn session_retitled(core: &Arc<Core>, session: &Session) {
-    crate::handlers::sessions::follow_title(core, session).await;
 }
 
 #[cfg(test)]
