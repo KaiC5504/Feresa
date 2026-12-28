@@ -99,7 +99,6 @@
   flex: 0 1 auto;
   min-height: 0;
   max-height: 328px;
-  margin: 0;
   overflow: auto;
   list-style: none;
 }
