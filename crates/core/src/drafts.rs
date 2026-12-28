@@ -22,7 +22,7 @@ use crate::store::{projects, sessions, threads};
 /// posted is what the card shows, and a second Post cannot make a second issue.
 static POSTING: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
 
-const BEING_POSTED: &str = "That draft is being posted.";
+pub(crate) const BEING_POSTED: &str = "That draft is being posted.";
 
 /// GitHub's own labels that say what an issue is.
 const TYPES: [&str; 4] = ["bug", "enhancement", "documentation", "question"];

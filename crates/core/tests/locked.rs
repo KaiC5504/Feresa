@@ -1757,6 +1757,7 @@ async fn drafts_of_a_session_that_is_not_here_are_refused() {
         ),
         (DraftDiscard::NAME, id.clone()),
         (DraftPost::NAME, id.clone()),
+        (DraftPostFound::NAME, id.clone()),
     ];
     for place in [moving(), moved(), arriving()] {
         lab.put(&running, place).await;

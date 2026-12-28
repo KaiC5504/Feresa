@@ -36,7 +36,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use crate::browser_use::COMES_BACK_WITHIN;
-use crate::drafts::type_and_priority;
+use crate::drafts::{BEING_POSTED, type_and_priority};
 use crate::runs::cli::spelled;
 use crate::skills::{SkillLock, SystemSkillLock};
 use crate::store::now_ms;
@@ -256,27 +256,30 @@ impl Server {
             return Ok(draft_result_text(&draft.id));
         }
         // The draft is made either way, so a post that fails is no failed call: its card must show.
-        let became = self.post_found(&draft.id).unwrap_or_else(|why| {
-            let not = if why == MAYBE_DONE { "Maybe not posted" } else { "Not posted" };
-            format!(
-                "{not}: {why}\nIt stays a draft on its card in this chat, where the owner can post it. Tell them so."
-            )
-        });
-        Ok(drafted_text(&draft.id, &became))
+        Ok(drafted_text(&draft.id, &self.post_found(&draft.id)))
     }
 
-    fn post_found(&self, id: &str) -> Result<String, String> {
+    /// Posts the draft and says what became of it.
+    fn post_found(&self, id: &str) -> String {
         let asked = || DraftIdParams {
             draft_id: id.to_owned(),
         };
-        let posted = self.call_within::<DraftPostFound>(asked(), POST_FOUND_TIMEOUT);
-        posted.map(|draft| posted_text(&draft)).or_else(|why| {
-            // The owner may have pressed Post first, or only the answer was lost.
-            match self.call::<DraftGet>(asked()) {
-                Ok(draft) if draft.state == DraftState::Posted => Ok(posted_text(&draft)),
-                _ => Err(why),
-            }
-        })
+        let why = match self.call_within::<DraftPostFound>(asked(), POST_FOUND_TIMEOUT) {
+            Ok(draft) => return posted_text(&draft),
+            Err(why) => why,
+        };
+        // The owner may have posted or discarded it first, or only the answer was lost.
+        match self.call::<DraftGet>(asked()) {
+            Ok(draft) if draft.state == DraftState::Posted => posted_text(&draft),
+            Ok(draft) if draft.state == DraftState::Discarded => format!("Not posted: {why}"),
+            _ if why == BEING_POSTED => why,
+            _ if why == MAYBE_DONE => format!(
+                "{why}\nLook for it among the open issues. If it is there, tell the owner its number and that they can discard the draft. If not, tell them they can post it from its card in this chat."
+            ),
+            _ => format!(
+                "Not posted: {why}\nIt stays a draft on its card in this chat, where the owner can post it. Tell them so."
+            ),
+        }
     }
 
     fn update(&self, arguments: Value) -> Result<String, String> {
@@ -849,7 +852,7 @@ fn tools(has_phone: bool) -> Value {
     let mut tools = json!([
         {
             "name": "draft_issue",
-            "description": "Write an issue for this chat's project, instead of creating it with gh. What you found yourself is posted at once, without asking: to GitHub, or into Feresa itself for a project without a GitHub remote. What the owner brought up stays a draft on a card in the chat, which they can edit, post or discard. Look at the open issues first, so none is filed twice. The repository may be public and nobody reads yours before it is posted: no names, paths of the owner's PC, keys or anything else private.",
+            "description": "Write an issue for this chat's project, instead of creating it with gh. What you found yourself is posted at once, without asking: to GitHub, or into Feresa itself for a project without a GitHub remote. In a repository the owner cannot write to it stays a draft. What the owner brought up stays a draft on a card in the chat, which they can edit, post or discard. Look at the open issues first, so none is filed twice. The repository may be public and nobody reads yours before it is posted: no names, paths of the owner's PC, keys or anything else private.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

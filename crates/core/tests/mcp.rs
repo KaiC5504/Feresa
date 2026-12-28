@@ -16,7 +16,7 @@ use std::time::Duration;
 
 use feresa_agents::driver::Output;
 use feresa_agents::{AgentDriver, Input, McpLaunch, Running, ThreadStart};
-use feresa_core::github::{FakeGh, GhOutput};
+use feresa_core::github::{FakeGh, GhError, GhOutput};
 use feresa_core::instance::INSTANCE_FILE;
 use feresa_core::router::Router;
 use feresa_core::store::projects::{self, NewProject};
@@ -673,27 +673,44 @@ async fn only_what_claude_found_itself_is_posted_at_once() {
 
 #[tokio::test]
 async fn a_found_issue_that_cannot_be_posted_stays_a_draft() {
-    for (push, sent, why) in [
-        (false, 0, "owner/app is not the owner's repository"),
-        (true, 1, "no reply for"),
+    let refused = GhOutput {
+        status: 1,
+        stdout: Vec::new(),
+        stderr: b"gh: Issues are disabled (HTTP 410)".to_vec(),
+    };
+    let garbled = GhOutput {
+        status: 0,
+        stdout: b"<html>".to_vec(),
+        stderr: Vec::new(),
+    };
+    for (push, answer, sent, says) in [
+        (
+            false,
+            None,
+            0,
+            "Not posted: owner/app is not the owner's repository",
+        ),
+        (
+            true,
+            Some(Ok(refused)),
+            1,
+            "Not posted: GitHub said: Issues are disabled",
+        ),
+        (true, Some(Err(GhError::TimedOut)), 1, MAYBE_DONE),
+        (true, Some(Ok(garbled)), 1, MAYBE_DONE),
     ] {
         let dir = feresa_testing::tempdir().unwrap();
         let folder = feresa_testing::tempdir().unwrap();
         let (running, gh, mut server) = with_repo(dir.path(), folder.path(), push).await;
-        if push {
-            let refused = GhOutput {
-                status: 1,
-                stdout: Vec::new(),
-                stderr: b"no reply for this".to_vec(),
-            };
-            gh.reply_with("repos/owner/app/issues", refused);
+        match answer {
+            Some(Ok(output)) => gh.reply_with("repos/owner/app/issues", output),
+            Some(Err(err)) => gh.fail("repos/owner/app/issues", err),
+            None => {}
         }
         let (text, is_error) = server.call_tool("draft_issue", issue(false)).await;
         assert!(!is_error, "{text}");
-        assert!(
-            text.contains(why) && text.contains("Not posted: "),
-            "{text}"
-        );
+        let (_, became) = text.split_once('\n').unwrap();
+        assert!(became.starts_with(says), "{text}");
         let id = draft_id_in(&text).unwrap().to_owned();
         let kept = drafts::get(&running.core, id).await.unwrap();
         assert_eq!((kept.state, kept.posted), (DraftState::Draft, None));
