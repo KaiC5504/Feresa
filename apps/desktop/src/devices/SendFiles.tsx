@@ -244,7 +244,7 @@ function MissingOffer(props: { name: string; missing: MissingProject; busy: bool
   }
   return (
     <div class="send-offer">
-      <label for={folderId}>{`${megabytes(props.missing.bytes)} MB would go to`}</label>
+      <label for={folderId}>{`${megabytes(Math.max(1, props.missing.bytes))} MB would go to`}</label>
       <div class="send-offer-line">
         <input
           id={folderId}
