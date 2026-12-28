@@ -9,6 +9,7 @@ import { kindWords } from "./format";
 import { GhIcon } from "./icons";
 import { IssuePicker } from "./IssuePicker";
 import type { ItemTools } from "./itemTools";
+import { isLocal } from "./links";
 import { MarkdownField } from "./MarkdownField";
 import { GhButton } from "./parts";
 import type { GithubStore } from "./store";
@@ -77,11 +78,11 @@ export function CommentBox(props: {
   projectId: string;
   summary: GithubSummary;
   tools: ItemTools;
-  /** The signed-in account, whose comment it will be. */
-  viewer: string;
-  viewerAvatar?: string;
 }) {
   const state = createAsk();
+  const meta = () => props.store.meta(props.projectId)?.value;
+  /** The signed-in account, whose comment it will be. */
+  const viewer = () => (isLocal(props.summary) ? meta()?.viewer : props.store.status()?.value?.login) ?? "";
   const reply = () => props.tools.reply();
   const problem = () => state.problem() ?? reply().problem;
   const isEmpty = createMemo(() => reply().reply.trim() === "");
@@ -92,7 +93,7 @@ export function CommentBox(props: {
 
   return (
     <div class="gh-reply">
-      <Avatar name={props.viewer} url={props.viewerAvatar} />
+      <Avatar name={viewer()} url={meta()?.viewer_avatar_url} />
       <MarkdownField
         label="Comment"
         placeholder="Add a comment. Markdown works."
