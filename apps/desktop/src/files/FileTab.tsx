@@ -15,9 +15,6 @@ const FilePreview = lazy(() => import("./FilePreview").then((m) => ({ default: m
 /** How often the file on screen is read again, so what changes it shows here. */
 const LOOK_MS = 1_000;
 
-/** The window stands still while a preview is made, for about half a second at this many characters. */
-const MOST_READ = 300_000;
-
 /** One of the session's files: text to edit, or a picture. */
 export function FileTab(props: {
   file: OpenFile;
@@ -34,7 +31,7 @@ export function FileTab(props: {
   createComputed(() => {
     if (file.shown().state !== "text" || file.preview() !== undefined) return;
     // At a line there is something to do in the text.
-    file.showPreview(isMarkdown(file.path) && props.note?.line === undefined && file.base().text.length <= MOST_READ);
+    file.showPreview(isMarkdown(file.path) && props.note?.line === undefined);
   });
   const previewing = () => file.preview() === true;
   const read = createMemo(() => {

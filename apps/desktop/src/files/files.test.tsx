@@ -577,21 +577,119 @@ describe("a Markdown file", () => {
     expect(app.saved()).toEqual([]);
   });
 
-  it("opens_as_text_when_it_is_very_large_and_reads_at_the_button", async () => {
-    const long = (length: number) => "# Long\n\n".padEnd(length, "word ");
+  /** Far more than is drawn in one turn, with `last` as its last heading. */
+  const long = (last = "The end") => `${Array.from({ length: 100 }, (_, i) => `## Part ${i}\n\n${"word ".repeat(400)}\n\n`).join("")}## ${last}\n`;
+  const withLong = (seed: Seed) => {
+    seed.files!.push("long.md");
+    seed.fileTexts!["long.md"] = long();
+  };
+  const headings = (page: HTMLElement) => [...page.querySelectorAll("h2")].map((heading) => heading.textContent);
+
+  it("shows_the_start_of_a_very_large_file_before_the_rest_is_made", async () => {
+    const app = await show(withLong);
+    await app.open("long.md");
+    const page = await drawn(app);
+    expect(headings(page)[0]).toBe("Part 0");
+    expect(headings(page)).not.toContain("The end");
+    await waitFor(() => expect(headings(page)).toEqual([...Array.from({ length: 100 }, (_, i) => `Part ${i}`), "The end"]));
+  });
+
+  it("keeps_a_preview_while_its_tab_is_behind_and_goes_on_with_it_after", async () => {
+    const app = await show(withLong);
+    await app.open("README.md");
+    await app.open("long.md");
+    const first = (await drawn(app)).querySelector("h2")!;
+    fireEvent.click(app.tab("README.md")!);
+    await waitFor(() => expect(preview(app)?.querySelector("h1")?.textContent).toBe("Issues"));
+    fireEvent.click(app.tab("long.md")!);
+    const page = await drawn(app);
+    expect(page.querySelector("h2")).toBe(first);
+    await waitFor(() => expect(headings(page)).toHaveLength(101));
+  });
+
+  it("makes_only_what_changed_anew", async () => {
+    const { createDrawing } = await import("./previewDrawing");
+    const drawing = createDrawing();
+    const whole = async (text: string) => {
+      const made: Element[] = [];
+      drawing.show(text, (pieces) => made.push(...pieces));
+      await waitFor(() => expect(drawing.growing()).toBe(false));
+      return made;
+    };
+    const all = await whole(long());
+    expect(all).toEqual([...drawing.root.children]);
+    expect(await whole(long().replace("## Part 50", "New words.\n\n## Part 50"))).toHaveLength(1);
+    expect(drawing.root.textContent!.split("New words.")).toHaveLength(2);
+    expect(headings(drawing.root)).toHaveLength(101);
+    expect(await whole(long())).toHaveLength(1);
+    expect(await whole("# Short\n")).toHaveLength(1);
+    expect(drawing.root.textContent!.trim()).toBe("Short");
+  });
+
+  it("goes_to_a_heading_that_is_still_to_be_made", async () => {
+    const scrolled = vi.fn();
+    Element.prototype.scrollIntoView = function () {
+      if (this.tagName === "H2") scrolled(this.textContent);
+    };
     const app = await show((seed) => {
-      seed.files!.push("most.md", "more.md");
-      Object.assign(seed.fileTexts!, { "most.md": long(300_000), "more.md": long(300_001) });
+      withLong(seed);
+      seed.fileTexts!["README.md"] = "[end](long.md#the-end)\n";
     });
-    await app.open("most.md");
-    expect((await drawn(app)).querySelector("h1")?.textContent).toBe("Long");
-    await app.open("more.md");
-    await waitFor(() => expect(app.front()).toBe("more.md"));
-    fireEvent.click(await app.findByRole("button", { name: "Preview" }));
-    expect((await drawn(app)).querySelector("h1")?.textContent).toBe("Long");
-    fireEvent.click(app.tab("most.md")!);
-    fireEvent.click(app.tab("more.md")!);
-    await app.findByRole("button", { name: "Edit the text" });
+    await app.open("README.md");
+    fireEvent.click(await within(await drawn(app)).findByRole("link", { name: "end" }));
+    await waitFor(() => expect(scrolled.mock.calls).toEqual([["The end"]]));
+  });
+
+  it("counts_what_find_looks_for_once_all_is_made", async () => {
+    const app = await show(withLong);
+    await app.open("long.md");
+    await drawn(app);
+    fireEvent.keyDown(window, { code: "KeyF", key: "f", ctrlKey: true });
+    fireEvent.input(await app.findByRole("textbox", { name: "Find in file" }), { target: { value: "part 9" } });
+    await app.findByText("1 of 11");
+  });
+
+  it("reads_the_same_in_pieces_as_whole", async () => {
+    const { previewPieces } = await import("./previewHtml");
+    const { Marked } = await import("marked");
+    const filler = `${"Some more words. ".repeat(600)}\n\n`;
+    const text = [
+      `See [far] and ![x](a.png).\n\n${filler}`,
+      `<details>\n<summary>More</summary>\n\n${filler}<details>\n\n${filler}</details>\n\n## Inside\n\n${filler}</details>\n\n`,
+      `<div>\n\n${filler}${filler}`,
+      `| a | b |\n|---|---|\n${"| 1 | **2** |\n".repeat(900)}\n`,
+      `## [Two][far]\n\n${filler}> quoted\n\n[far]: https://example.com/far\n`,
+    ].join("");
+    const { pieces } = previewPieces(text);
+    expect(pieces.length).toBeGreaterThan(5);
+    const page = document.createElement("div");
+    page.innerHTML = pieces.map(({ html }) => `<section>${html()}</section>`).join("");
+    const whole = document.createElement("div");
+    whole.innerHTML = new Marked({ gfm: true }).parse(text) as string;
+    const shape = (root: Element) =>
+      [...root.querySelectorAll("h2, p, details, summary, td, th, a, strong, blockquote")].map((one) => `${one.tagName} ${one.closest("details") !== null} ${one.textContent!.trim()}`);
+    expect(shape(page)).toEqual(shape(whole));
+    expect(page.querySelector("h2 a")!.getAttribute("href")).toBe("https://example.com/far");
+    expect(page.querySelectorAll("section > details > details")).toHaveLength(1);
+  });
+
+  it("goes_on_with_the_numbers_of_a_long_list", async () => {
+    const { previewPieces } = await import("./previewHtml");
+    const { pieces } = previewPieces(Array.from({ length: 900 }, (_, i) => `${i + 5}. Item ${i + 5} with some words`).join("\n"));
+    const lists = pieces.map(({ html }) => {
+      const root = document.createElement("div");
+      root.innerHTML = html();
+      return root.querySelector("ol")!;
+    });
+    expect(lists.length).toBeGreaterThan(2);
+    let next = 5;
+    for (const list of lists) {
+      expect(list.start).toBe(next);
+      expect(list.children[0]!.textContent).toContain(`Item ${next} `);
+      next += list.children.length;
+    }
+    expect(next).toBe(905);
+    expect(pieces.map(({ goesOn }) => goesOn)).toEqual(pieces.map((_, i) => i < pieces.length - 1));
   });
 
   it("is_the_only_kind_with_a_preview", async () => {
@@ -660,22 +758,23 @@ describe("a Markdown file", () => {
     const html = '<div class="viewer code-block" role="dialog" data-drag-region data-copy tabindex="0" popover style="position:fixed">x</div><dialog open>y</dialog>';
     const app = await show((seed) => (seed.fileTexts!["README.md"] = `${html}\n\n---\n\n**end**\n`));
     await app.open("README.md");
-    const box = (await drawn(app)).querySelector("div")!;
+    const box = (await drawn(app)).querySelector(".file-preview-piece > div")!;
     expect(box.getAttributeNames()).toEqual(["class"]);
     expect(box.className).toBe("code-block");
     expect(app.queryByRole("dialog")).toBeNull();
   });
 
   it("starts_with_a_line_across_or_with_settings", async () => {
-    const { previewHtml } = await import("./previewHtml");
+    const { previewPieces } = await import("./previewHtml");
+    const previewHtml = (text: string) => previewPieces(text).pieces.map(({ html }) => html()).join("");
     expect(previewHtml("---\n\n# Title\n\n---\n")).toMatch(/^<hr>\s*<h1>Title<\/h1>/);
     expect(previewHtml("---\nname: a\n---\n# Title\n")).toContain("name: a</code>");
   });
 
   it("leads_to_an_anchor_written_by_hand", async () => {
-    const { placeNamed, previewHtml } = await import("./previewHtml");
+    const { placeNamed, previewPieces } = await import("./previewHtml");
     const root = document.createElement("div");
-    root.innerHTML = previewHtml('<a id="far"></a>\n\n# Near\n');
+    root.innerHTML = previewPieces('<a id="far"></a>\n\n# Near\n').pieces.map(({ html }) => html()).join("");
     expect(placeNamed(root, "far")?.tagName).toBe("A");
     expect(placeNamed(root, "near")?.tagName).toBe("H1");
     expect(placeNamed(root, "none")).toBeUndefined();
