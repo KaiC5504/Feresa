@@ -1,15 +1,17 @@
 use std::path::Path;
 
 use feresa_protocol::{
-    DeleteCheck, Empty, MadeCheck, OnProjectChanged, OnProjectRemoved, OwnWork, OwnWorkParams,
-    Project, ProjectAddParams, ProjectCommandsParams, ProjectId, ProjectListParams,
-    ProjectRemoveCheckParams, ProjectRemoveParams, ProjectRemoved, ProjectReorderParams,
-    ProjectUpdateParams, RpcError, Session, SetStartSettingsParams, SlashCommand, StartSettings,
-    StartSettingsParams, UntrackedEntry, UntrackedParams,
+    DeleteCheck, Empty, MadeCheck, OnProjectChanged, OnProjectRemoved, Project, ProjectAdd,
+    ProjectAddParams, ProjectCommands, ProjectId, ProjectList, ProjectOwnWork, ProjectRemove,
+    ProjectRemoveCheck, ProjectRemoveCheckParams, ProjectRemoveParams, ProjectRemoved,
+    ProjectReorder, ProjectReorderParams, ProjectSetStartSettings, ProjectStartSettings,
+    ProjectUntracked, ProjectUpdate, ProjectUpdateParams, RpcError, Session, UntrackedEntry,
+    UntrackedParams,
 };
+use rusqlite::Connection;
 
 use super::sessions::{agreed_to, made_check, remember};
-use super::{each_once, images};
+use super::{each_once, ensure_git, images};
 use crate::Core;
 use crate::copied;
 use crate::git;
@@ -17,7 +19,10 @@ use crate::made::{self, Found, Kind};
 use crate::moves;
 use crate::paths::{self, FolderError};
 use crate::prefs;
-use crate::router::{Ctx, bad_request, blocking, conflict, internal, not_found, unavailable};
+use crate::router::{
+    Ctx, Router, bad_request, blocking, conflict, internal, no_such_project, not_found, refuse,
+    unavailable,
+};
 use crate::session_work::on_the_move;
 use crate::start_settings;
 use crate::store::projects::{self as store, NewProject};
@@ -25,15 +30,45 @@ use crate::store::{made as made_store, sessions, threads};
 use crate::threads::Scope;
 use crate::worktrees::{self, Losses};
 
-pub(super) async fn list(ctx: Ctx, _: ProjectListParams) -> Result<Vec<Project>, RpcError> {
-    ctx.core
-        .store
-        .call(|db| store::list(db))
+pub(super) fn register(router: &mut Router) {
+    router.on::<ProjectList, _, _>(async |ctx, _| ctx.core.db(|db| store::list(db)).await);
+    router.on::<ProjectAdd, _, _>(add);
+    router.on::<ProjectRemove, _, _>(remove);
+    router.on::<ProjectRemoveCheck, _, _>(remove_check);
+    router.on::<ProjectCommands, _, _>(async |ctx, params| {
+        in_project(&ctx.core, params.project_id, |db, id| {
+            prefs::commands(db, id)
+        })
         .await
-        .map_err(internal)
+    });
+    router.on::<ProjectStartSettings, _, _>(async |ctx, params| {
+        in_project(&ctx.core, params.project_id, |db, id| {
+            start_settings::shown(db, id)
+        })
+        .await
+    });
+    router.on::<ProjectSetStartSettings, _, _>(async |ctx, params| {
+        let id = params.project_id.clone();
+        let kept = start_settings::checked(params)?;
+        in_project(&ctx.core, id, move |db, id| {
+            start_settings::set(db, id, &kept)?;
+            start_settings::shown(db, id)
+        })
+        .await
+    });
+    router.on::<ProjectUntracked, _, _>(untracked);
+    router.on::<ProjectUpdate, _, _>(update);
+    router.on::<ProjectReorder, _, _>(reorder);
+    router.on::<ProjectOwnWork, _, _>(async |ctx, params| {
+        let project = ctx.core.project(&params.project_id).await?;
+        ensure_git(&project)?;
+        worktrees::own_work(Path::new(&project.path))
+            .await
+            .map_err(internal)
+    });
 }
 
-pub(super) async fn add(ctx: Ctx, params: ProjectAddParams) -> Result<Project, RpcError> {
+async fn add(ctx: Ctx, params: ProjectAddParams) -> Result<Project, RpcError> {
     let requested = params.path.clone();
     let (folder, is_git) = blocking(move || {
         paths::project_folder(&requested).map(|folder| {
@@ -56,19 +91,18 @@ pub(super) async fn add(ctx: Ctx, params: ProjectAddParams) -> Result<Project, R
         github,
     };
     ctx.core
-        .commit(move |db, out| {
+        .change(move |db, out| {
             let project = store::insert(db, new)?;
             if let Some(project) = &project {
                 out.broadcast::<OnProjectChanged>(project);
             }
             Ok(project)
         })
-        .await
-        .map_err(internal)?
+        .await?
         .ok_or_else(|| conflict(format!("{} is already a project.", params.path)))
 }
 
-pub(super) async fn remove(ctx: Ctx, params: ProjectRemoveParams) -> Result<Empty, RpcError> {
+async fn remove(ctx: Ctx, params: ProjectRemoveParams) -> Result<Empty, RpcError> {
     let agreed = agreed_to(&ctx.core, params.agreed)?;
     for folder in in_temps(&ctx.core, &params.project_id).await? {
         if let Ok(survey) = &folder.holds
@@ -83,15 +117,13 @@ pub(super) async fn remove(ctx: Ctx, params: ProjectRemoveParams) -> Result<Empt
     let id = params.project_id.clone();
     let removed = ctx
         .core
-        .commit(move |db, out| {
+        .change(move |db, out| {
             // Under the lock a session's place is written under, so none sets off meanwhile.
             let in_project = sessions::list(db, Some(&id))?;
-            if let Err(refused) = ensure_settled(&in_project) {
-                return Ok(Err(refused));
-            }
+            ensure_settled(&in_project).map_err(refuse)?;
             // A session that has never been here has no row until it is.
             if let Some(title) = moves::arriving_in(db, &id)? {
-                return Ok(Err(still_moving(&title)));
+                return Err(refuse(still_moving(&title)));
             }
             let threads = threads::in_project(db, &id)?;
             let mut temps = Vec::new();
@@ -105,12 +137,11 @@ pub(super) async fn remove(ctx: Ctx, params: ProjectRemoveParams) -> Result<Empt
                 start_settings::forget(db, &id)?;
                 out.broadcast::<OnProjectRemoved>(&ProjectRemoved { project_id: id });
             }
-            Ok(Ok(removed.then_some((in_project, threads, temps))))
+            Ok(removed.then_some((in_project, threads, temps)))
         })
-        .await
-        .map_err(internal)??;
+        .await?;
     let Some((in_project, threads, temps)) = removed else {
-        return Err(not_found("That project is not in Feresa."));
+        return Err(no_such_project());
     };
     ctx.core
         .threads
@@ -138,10 +169,7 @@ pub(super) async fn remove(ctx: Ctx, params: ProjectRemoveParams) -> Result<Empt
     Ok(Empty {})
 }
 
-pub(super) async fn remove_check(
-    ctx: Ctx,
-    params: ProjectRemoveCheckParams,
-) -> Result<DeleteCheck, RpcError> {
+async fn remove_check(ctx: Ctx, params: ProjectRemoveCheckParams) -> Result<DeleteCheck, RpcError> {
     let mut losses = Losses::default();
     let mut made: Vec<MadeCheck> = in_temps(&ctx.core, &params.project_id)
         .await?
@@ -161,11 +189,7 @@ pub(super) async fn remove_check(
 /// The repositories in the temp folders of the project's sessions, which go with it.
 async fn in_temps(core: &Core, id: &ProjectId) -> Result<Vec<Found>, RpcError> {
     let id = id.clone();
-    let in_project = core
-        .store
-        .call(move |db| sessions::list(db, Some(&id)))
-        .await
-        .map_err(internal)?;
+    let in_project = core.db(move |db| sessions::list(db, Some(&id))).await?;
     let mut found = Vec::new();
     for session in in_project {
         found.extend(made::in_temp(core, &session.id).await.map_err(internal)?);
@@ -175,10 +199,8 @@ async fn in_temps(core: &Core, id: &ProjectId) -> Result<Vec<Found>, RpcError> {
 
 /// A session on its way still needs its project, here or to come back to.
 fn ensure_settled(in_project: &[Session]) -> Result<(), RpcError> {
-    match in_project
-        .iter()
-        .find(|session| on_the_move(&session.place).is_some())
-    {
+    let mut sessions = in_project.iter();
+    match sessions.find(|session| on_the_move(&session.place).is_some()) {
         Some(session) => Err(still_moving(&session.title)),
         None => Ok(()),
     }
@@ -190,9 +212,9 @@ fn still_moving(title: &str) -> RpcError {
     ))
 }
 
-pub(super) async fn update(ctx: Ctx, params: ProjectUpdateParams) -> Result<Project, RpcError> {
+async fn update(ctx: Ctx, params: ProjectUpdateParams) -> Result<Project, RpcError> {
     ctx.core
-        .commit(move |db, out| {
+        .change(move |db, out| {
             let Some(collapsed) = params.collapsed else {
                 return store::get(db, &params.project_id);
             };
@@ -202,113 +224,43 @@ pub(super) async fn update(ctx: Ctx, params: ProjectUpdateParams) -> Result<Proj
             }
             Ok(project)
         })
-        .await
-        .map_err(internal)?
-        .ok_or_else(|| not_found("That project is not in Feresa."))
+        .await?
+        .ok_or_else(no_such_project)
 }
 
-pub(super) async fn reorder(ctx: Ctx, params: ProjectReorderParams) -> Result<Empty, RpcError> {
+async fn reorder(ctx: Ctx, params: ProjectReorderParams) -> Result<Empty, RpcError> {
     each_once(&params.project_ids)?;
     ctx.core
-        .commit(move |db, out| {
+        .change(move |db, out| {
             for project in store::reorder(db, &params.project_ids)? {
                 out.broadcast::<OnProjectChanged>(&project);
             }
             Ok(Empty {})
         })
         .await
-        .map_err(internal)
 }
 
-pub(super) async fn commands(
-    ctx: Ctx,
-    params: ProjectCommandsParams,
-) -> Result<Vec<SlashCommand>, RpcError> {
-    ctx.core
-        .store
-        .call(move |db| {
-            if store::path(db, &params.project_id)?.is_none() {
-                return Ok(None);
-            }
-            prefs::commands(db, &params.project_id).map(Some)
-        })
-        .await
-        .map_err(internal)?
-        .ok_or_else(|| not_found("That project is not in Feresa."))
+/// What `read` finds, once the project is known to be there.
+async fn in_project<T: Send + 'static>(
+    core: &Core,
+    id: ProjectId,
+    read: impl FnOnce(&mut Connection, &ProjectId) -> anyhow::Result<T> + Send + 'static,
+) -> Result<T, RpcError> {
+    let found = core.db(move |db| match store::path(db, &id)? {
+        Some(_) => read(db, &id).map(Some),
+        None => Ok(None),
+    });
+    found.await?.ok_or_else(no_such_project)
 }
 
-pub(super) async fn start_settings(
-    ctx: Ctx,
-    params: StartSettingsParams,
-) -> Result<StartSettings, RpcError> {
-    ctx.core
-        .store
-        .call(move |db| {
-            if store::path(db, &params.project_id)?.is_none() {
-                return Ok(None);
-            }
-            start_settings::shown(db, &params.project_id).map(Some)
-        })
-        .await
-        .map_err(internal)?
-        .ok_or_else(|| not_found("That project is not in Feresa."))
-}
-
-pub(super) async fn set_start_settings(
-    ctx: Ctx,
-    params: SetStartSettingsParams,
-) -> Result<StartSettings, RpcError> {
-    let id = params.project_id.clone();
-    let kept = start_settings::checked(params)?;
-    ctx.core
-        .store
-        .call(move |db| {
-            if store::path(db, &id)?.is_none() {
-                return Ok(None);
-            }
-            start_settings::set(db, &id, &kept)?;
-            start_settings::shown(db, &id).map(Some)
-        })
-        .await
-        .map_err(internal)?
-        .ok_or_else(|| not_found("That project is not in Feresa."))
-}
-
-pub(super) async fn own_work(ctx: Ctx, params: OwnWorkParams) -> Result<OwnWork, RpcError> {
-    let project = ctx
-        .core
-        .store
-        .call(move |db| store::get(db, &params.project_id))
-        .await
-        .map_err(internal)?
-        .ok_or_else(|| not_found("That project is not in Feresa."))?;
-    if !project.is_git {
-        return Err(bad_request("This project folder is not a git repository."));
-    }
-    worktrees::own_work(Path::new(&project.path))
-        .await
-        .map_err(internal)
-}
-
-pub(super) async fn untracked(
-    ctx: Ctx,
-    params: UntrackedParams,
-) -> Result<Vec<UntrackedEntry>, RpcError> {
+async fn untracked(ctx: Ctx, params: UntrackedParams) -> Result<Vec<UntrackedEntry>, RpcError> {
     let folder = if params.folder.is_empty() {
         String::new()
     } else {
         start_settings::inside(&params.folder)?
     };
-    let project = ctx
-        .core
-        .store
-        .call(move |db| store::get(db, &params.project_id))
-        .await
-        .map_err(internal)?
-        .ok_or_else(|| not_found("That project is not in Feresa."))?;
-    if !project.is_git {
-        return Err(bad_request("This project folder is not a git repository."));
-    }
+    let project = ctx.core.project(&params.project_id).await?;
+    ensure_git(&project)?;
     let found = copied::untracked_in(Path::new(&project.path), &folder).await;
     found.map_err(|err| {
         tracing::error!("listing {} failed: {err:#}", project.path);

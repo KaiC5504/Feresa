@@ -19,7 +19,6 @@ use super::parse::BranchPulls;
 use super::{gql, parse, queries, unreadable};
 use crate::Core;
 use crate::git::{self, Head};
-use crate::router::internal;
 use crate::store::sessions::Left;
 use crate::store::{projects, sessions};
 
@@ -147,12 +146,7 @@ impl Drop for Held<'_> {
 /// in that folder. When a lookup there is already under way, that one looks once more instead.
 pub async fn link_session_pull(core: &Core, session_id: &SessionId) -> Result<(), RpcError> {
     let id = session_id.clone();
-    let session = core
-        .store
-        .call(move |db| sessions::get(db, &id))
-        .await
-        .map_err(internal)?;
-    let Some(session) = session else {
+    let Some(session) = core.db(move |db| sessions::get(db, &id)).await? else {
         return Ok(());
     };
     match core.pull_lookups.hold(Folder::of(&session), true) {
@@ -201,21 +195,13 @@ async fn look_up(core: &Core, mut held: Held<'_>) -> Result<(), RpcError> {
 /// folder has one of its own. GitHub is asked about that worktree's branch once the session is
 /// idle, and again only while its pull request is open.
 async fn link_folder_pull(core: &Core, folder: &Folder) -> Result<(), RpcError> {
-    let held = {
-        let folder = folder.clone();
-        core.store
-            .call(move |db| {
-                let repo =
-                    projects::get(db, &folder.project_id)?.and_then(|project| project.github);
-                let Some(repo) = repo else {
-                    return Ok(None);
-                };
-                Ok(Some((repo, sessions_in(db, &folder)?)))
-            })
-            .await
-            .map_err(internal)?
-    };
-    let Some((repo, stored)) = held else {
+    let of = folder.clone();
+    let held = core.db(move |db| {
+        let repo = projects::get(db, &of.project_id)?.and_then(|project| project.github);
+        repo.map(|repo| Ok((repo, sessions_in(db, &of)?)))
+            .transpose()
+    });
+    let Some((repo, stored)) = held.await? else {
         return Ok(());
     };
     let path = Path::new(&folder.workdir);
@@ -262,7 +248,7 @@ async fn link_folder_pull(core: &Core, folder: &Folder) -> Result<(), RpcError> 
         return Ok(());
     }
     let folder = folder.clone();
-    core.commit(move |db, out| {
+    core.change(move |db, out| {
         for one in sessions_in(db, &folder)? {
             let (pull, left) = next(&one);
             let Stored { session, .. } = one;
@@ -282,7 +268,6 @@ async fn link_folder_pull(core: &Core, folder: &Folder) -> Result<(), RpcError> 
         Ok(())
     })
     .await
-    .map_err(internal)
 }
 
 async fn branch_pulls(
@@ -479,7 +464,7 @@ pub(super) async fn refresh_pull_links(
         head: None,
     };
     let project_id = project_id.clone();
-    core.commit(move |db, out| {
+    core.change(move |db, out| {
         for session in sessions::list(db, Some(&project_id))? {
             let Some(stored) = session
                 .pull
@@ -504,7 +489,6 @@ pub(super) async fn refresh_pull_links(
         Ok(())
     })
     .await
-    .map_err(internal)
 }
 
 #[cfg(test)]

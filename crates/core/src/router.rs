@@ -1,17 +1,20 @@
 use std::any::Any;
 use std::collections::HashMap;
+use std::fmt;
 use std::future::Future;
 use std::panic::AssertUnwindSafe;
 use std::pin::Pin;
 use std::sync::Arc;
 
-use feresa_protocol::{ErrorCode, Method, RpcError};
+use feresa_protocol::{ErrorCode, Method, Project, ProjectId, RpcError, Thread, ThreadId};
 use futures_util::FutureExt;
+use rusqlite::Connection;
 use serde::Serialize;
 use serde_json::Value;
 
 use crate::Core;
-use crate::events::Conn;
+use crate::events::{Conn, Outbox};
+use crate::store::{projects, threads};
 
 /// What a handler gets besides its params: the core, and the connection that asked.
 pub struct Ctx {
@@ -100,6 +103,36 @@ fn panic_message(panic: &(dyn Any + Send)) -> &str {
     }
 }
 
+impl Core {
+    /// [`Store::call`](crate::store::Store::call) for a request: what went wrong is only logged.
+    pub(crate) async fn db<T: Send + 'static>(
+        &self,
+        f: impl FnOnce(&mut Connection) -> anyhow::Result<T> + Send + 'static,
+    ) -> Result<T, RpcError> {
+        self.store.call(f).await.map_err(internal)
+    }
+
+    /// [`Core::commit`] for a request: what went wrong is only logged.
+    pub(crate) async fn change<T: Send + 'static>(
+        &self,
+        f: impl FnOnce(&mut Connection, &mut Outbox) -> anyhow::Result<T> + Send + 'static,
+    ) -> Result<T, RpcError> {
+        self.commit(f).await.map_err(internal)
+    }
+
+    pub(crate) async fn project(&self, id: &ProjectId) -> Result<Project, RpcError> {
+        let id = id.clone();
+        let project = self.db(move |db| projects::get(db, &id)).await?;
+        project.ok_or_else(no_such_project)
+    }
+
+    pub(crate) async fn chat(&self, id: &ThreadId) -> Result<Thread, RpcError> {
+        let id = id.clone();
+        let thread = self.db(move |db| threads::get(db, &id)).await?;
+        thread.ok_or_else(no_such_chat)
+    }
+}
+
 /// Runs blocking work (file system checks) off the async threads.
 pub(crate) async fn blocking<T: Send + 'static>(
     f: impl FnOnce() -> T + Send + 'static,
@@ -109,64 +142,81 @@ pub(crate) async fn blocking<T: Send + 'static>(
         .map_err(|err| internal(err.into()))
 }
 
-pub(crate) fn bad_request(message: impl Into<String>) -> RpcError {
+fn error(code: ErrorCode, message: impl Into<String>) -> RpcError {
     RpcError {
-        code: ErrorCode::BadRequest,
+        code,
         message: message.into(),
     }
+}
+
+pub(crate) fn bad_request(message: impl Into<String>) -> RpcError {
+    error(ErrorCode::BadRequest, message)
 }
 
 pub(crate) fn not_found(message: impl Into<String>) -> RpcError {
-    RpcError {
-        code: ErrorCode::NotFound,
-        message: message.into(),
-    }
+    error(ErrorCode::NotFound, message)
 }
 
 pub(crate) fn conflict(message: impl Into<String>) -> RpcError {
-    RpcError {
-        code: ErrorCode::Conflict,
-        message: message.into(),
-    }
+    error(ErrorCode::Conflict, message)
 }
 
 pub(crate) fn agent_missing(message: impl Into<String>) -> RpcError {
-    RpcError {
-        code: ErrorCode::AgentMissing,
-        message: message.into(),
-    }
+    error(ErrorCode::AgentMissing, message)
 }
 
 pub(crate) fn agent_busy(message: impl Into<String>) -> RpcError {
-    RpcError {
-        code: ErrorCode::AgentBusy,
-        message: message.into(),
-    }
+    error(ErrorCode::AgentBusy, message)
 }
 
 pub(crate) fn unavailable(message: impl Into<String>) -> RpcError {
-    RpcError {
-        code: ErrorCode::Unavailable,
-        message: message.into(),
-    }
+    error(ErrorCode::Unavailable, message)
 }
 
 pub(crate) fn github_unavailable(message: impl Into<String>) -> RpcError {
-    RpcError {
-        code: ErrorCode::GithubUnavailable,
-        message: message.into(),
+    error(ErrorCode::GithubUnavailable, message)
+}
+
+pub(crate) fn no_such_project() -> RpcError {
+    not_found("That project is not in Feresa.")
+}
+
+pub(crate) fn no_such_chat() -> RpcError {
+    not_found("That chat does not exist.")
+}
+
+/// An answer on its way through `anyhow`.
+#[derive(Debug)]
+struct Refused(RpcError);
+
+impl fmt::Display for Refused {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0.message)
     }
 }
 
-/// Logs `err` with its causes; the client gets a message with none of its detail.
+impl std::error::Error for Refused {}
+
+/// Ends work on the database, which fails with `anyhow`, with an answer for the client.
+pub(crate) fn refuse(answer: RpcError) -> anyhow::Error {
+    Refused(answer).into()
+}
+
+/// Logs `err` with its causes; the client gets a message with none of its detail. What
+/// [`refuse`] made is the answer itself.
 pub(crate) fn internal(err: anyhow::Error) -> RpcError {
-    tracing::error!("{err:#}");
-    internal_error()
+    match err.downcast() {
+        Ok(Refused(answer)) => answer,
+        Err(err) => {
+            tracing::error!("{err:#}");
+            internal_error()
+        }
+    }
 }
 
 fn internal_error() -> RpcError {
-    RpcError {
-        code: ErrorCode::Internal,
-        message: "Something went wrong inside Feresa. The core log has the details.".into(),
-    }
+    error(
+        ErrorCode::Internal,
+        "Something went wrong inside Feresa. The core log has the details.",
+    )
 }

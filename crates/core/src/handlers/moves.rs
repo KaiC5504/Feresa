@@ -1,32 +1,25 @@
 use feresa_protocol::{
-    Empty, Move, MoveCheck, RpcError, Session, SessionMoveCancelParams, SessionMoveCheckParams,
-    SessionMoveParams, SessionTakeParams,
+    MoveList, SessionMove, SessionMoveCancel, SessionMoveCheck, SessionMoveCheckParams, SessionTake,
 };
 
 use crate::moves;
-use crate::router::{Ctx, internal};
+use crate::router::{Router, internal};
 
-pub(super) async fn check(ctx: Ctx, params: SessionMoveCheckParams) -> Result<MoveCheck, RpcError> {
-    let SessionMoveCheckParams {
-        session_id,
-        device_id,
-        thread_id,
-    } = params;
-    moves::check(&ctx.core, &session_id, &device_id, thread_id.as_ref()).await
-}
-
-pub(super) async fn start(ctx: Ctx, params: SessionMoveParams) -> Result<Move, RpcError> {
-    moves::start(&ctx.core, params).await
-}
-
-pub(super) async fn cancel(ctx: Ctx, params: SessionMoveCancelParams) -> Result<Empty, RpcError> {
-    moves::cancel(&ctx.core, &params.session_id).await
-}
-
-pub(super) async fn take(ctx: Ctx, params: SessionTakeParams) -> Result<Session, RpcError> {
-    moves::take(&ctx.core, &params.session_id).await
-}
-
-pub(super) async fn list(ctx: Ctx, _: Empty) -> Result<Vec<Move>, RpcError> {
-    moves::list(&ctx.core).await.map_err(internal)
+pub(super) fn register(router: &mut Router) {
+    router.on::<SessionMoveCheck, _, _>(async |ctx, params| {
+        let SessionMoveCheckParams {
+            session_id,
+            device_id,
+            thread_id,
+        } = params;
+        moves::check(&ctx.core, &session_id, &device_id, thread_id.as_ref()).await
+    });
+    router.on::<SessionMove, _, _>(async |ctx, params| moves::start(&ctx.core, params).await);
+    router.on::<SessionMoveCancel, _, _>(async |ctx, params| {
+        moves::cancel(&ctx.core, &params.session_id).await
+    });
+    router.on::<SessionTake, _, _>(async |ctx, params| {
+        moves::take(&ctx.core, &params.session_id).await
+    });
+    router.on::<MoveList, _, _>(async |ctx, _| moves::list(&ctx.core).await.map_err(internal));
 }

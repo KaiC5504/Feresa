@@ -18,6 +18,7 @@ use ureq::http::Uri;
 use ureq::http::header::LOCATION;
 use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
 
+use crate::lock;
 use crate::router::{bad_request, blocking, unavailable};
 
 const MAX_BYTES: u64 = 10 * 1024 * 1024;
@@ -204,25 +205,12 @@ fn encode(bytes: Vec<u8>) -> ImageInput {
 
 /// From the bytes, not from what the server says.
 fn media_type(bytes: &[u8]) -> Option<&'static str> {
-    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
-        Some("image/png")
-    } else if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
-        Some("image/jpeg")
-    } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
-        Some("image/gif")
-    } else if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
-        Some("image/webp")
-    } else if bytes.len() >= 12
-        && &bytes[4..8] == b"ftyp"
-        && matches!(&bytes[8..12], b"avif" | b"avis")
-    {
-        Some("image/avif")
-    } else if bytes.starts_with(b"BM") {
-        Some("image/bmp")
-    } else if is_svg(bytes) {
-        Some("image/svg+xml")
-    } else {
-        None
+    use ImageFormat::{Bmp, Gif, Jpeg, Png, WebP};
+    match image::guess_format(bytes) {
+        Ok(format @ (Png | Jpeg | Gif | WebP | Bmp)) => Some(format.to_mime_type()),
+        _ if matches!(bytes.get(4..12), Some(b"ftypavif" | b"ftypavis")) => Some("image/avif"),
+        _ if is_svg(bytes) => Some("image/svg+xml"),
+        _ => None,
     }
 }
 
@@ -365,10 +353,7 @@ impl DiskCache {
             return;
         }
         touch(&path);
-        let _held = self
-            .evicting
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _held = lock(&self.evicting);
         evict(&self.dir, self.cap);
     }
 }

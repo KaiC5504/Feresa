@@ -5,22 +5,37 @@ use std::path::Path;
 
 use anyhow::Context;
 use feresa_protocol::{
-    ForkCheck, ForkParams, OnSessionChanged, Project, RpcError, SessionId, Thread, ThreadId,
-    ThreadPointParams,
+    ForkCheck, ForkCheckGet, ForkParams, ItemId, OnSessionChanged, Project, RpcError, SessionId,
+    Thread, ThreadFork, ThreadId,
 };
 
-use super::{images, sessions as make_session};
+use super::{ensure_git, images, sessions as make_session};
 use crate::Core;
 use crate::rewind::points::Points;
 use crate::rewind::transcript::{self, Cut};
 use crate::rewind::{self, ForkPoint, store as kept};
-use crate::router::{Ctx, bad_request, blocking, conflict, internal, not_found, unavailable};
+use crate::router::{
+    Ctx, Router, blocking, conflict, internal, no_such_chat, no_such_project, not_found, refuse,
+    unavailable,
+};
 use crate::session_work::not_here;
 use crate::store::items::{self, Row};
 use crate::store::sessions::{self, Place};
 use crate::store::{new_id, now_ms, projects, threads};
 use crate::threads::Command;
 use crate::worktrees::{self, Made};
+
+pub(super) fn register(router: &mut Router) {
+    router.on::<ForkCheckGet, _, _>(async |ctx, params| {
+        let point = point(&ctx, &params.thread_id, params.item_id).await?;
+        let source = source(&ctx.core, &params.thread_id).await?;
+        Ok(ForkCheck {
+            worktree: source.project.is_git,
+            files: point.files.is_some_and(|files| files.head.is_some()),
+        })
+    });
+    router.on::<ThreadFork, _, _>(fork);
+}
 
 /// The chat, its session and its project.
 struct Source {
@@ -31,7 +46,7 @@ struct Source {
 
 async fn source(core: &Core, id: &ThreadId) -> Result<Source, RpcError> {
     let id = id.clone();
-    let found = core.store.call(move |db| {
+    let found = core.db(move |db| {
         let Some(thread) = threads::get(db, &id)? else {
             return Ok(None);
         };
@@ -43,55 +58,33 @@ async fn source(core: &Core, id: &ThreadId) -> Result<Source, RpcError> {
             project,
         }))
     });
-    let found = found.await.map_err(internal)?;
-    found.ok_or_else(|| not_found("That chat does not exist."))
+    found.await?.ok_or_else(no_such_chat)
 }
 
-async fn point(ctx: &Ctx, params: &ThreadPointParams) -> Result<ForkPoint, RpcError> {
-    let item_id = params.item_id.clone();
-    ctx.core
-        .threads
-        .ask(&ctx.core, &params.thread_id, move |reply| {
-            Command::ForkPoint {
-                item_id: item_id.clone(),
-                reply,
-            }
-        })
-        .await
+async fn point(ctx: &Ctx, chat: &ThreadId, item_id: ItemId) -> Result<ForkPoint, RpcError> {
+    let threads = &ctx.core.threads;
+    let asked = threads.ask(&ctx.core, chat, move |reply| Command::ForkPoint {
+        item_id: item_id.clone(),
+        reply,
+    });
+    asked.await
 }
 
-pub(super) async fn check(ctx: Ctx, params: ThreadPointParams) -> Result<ForkCheck, RpcError> {
-    let point = point(&ctx, &params).await?;
-    let source = source(&ctx.core, &params.thread_id).await?;
-    Ok(ForkCheck {
-        worktree: source.project.is_git,
-        files: point.files.is_some_and(|files| files.head.is_some()),
-    })
-}
-
-pub(super) async fn fork(ctx: Ctx, params: ForkParams) -> Result<Thread, RpcError> {
+async fn fork(ctx: Ctx, params: ForkParams) -> Result<Thread, RpcError> {
     let ForkParams {
         thread_id,
         item_id,
         new_session,
     } = params;
-    let asked = ThreadPointParams { thread_id, item_id };
-    let point = point(&ctx, &asked).await?;
+    let point = point(&ctx, &thread_id, item_id).await?;
     let core = &ctx.core;
-    let source = source(core, &asked.thread_id).await?;
+    let source = source(core, &thread_id).await?;
     if !new_session {
         return make(core, &source, &point, None).await;
     }
-    if !source.project.is_git {
-        return Err(bad_request("This project folder is not a git repository."));
-    }
+    ensure_git(&source.project)?;
     let made = worktree(&source, &point).await.map_err(internal)?;
-    let kept = Made {
-        path: made.path.clone(),
-        branch: made.branch.clone(),
-        base: made.base.clone(),
-        made_branch: made.made_branch,
-    };
+    let kept = made.clone();
     let place = make_session::with_its_files(core, &source.project, made).await?;
     let done = async {
         put_files(core, &source, &point, &kept.path)
@@ -182,14 +175,12 @@ async fn make(
     let (from, agent) = (source.thread.id.clone(), source.thread.agent);
     let (beside, project) = (source.session.id.clone(), source.project.id.clone());
     let place = place.map(|(place, _)| place);
-    core.commit(move |db, out| {
+    core.change(move |db, out| {
         let session = match place {
             Some(place) => {
                 let id = SessionId(new_id());
                 let made = sessions::create_as(db, id, &project, Some(title.clone()), place)?;
-                let Some(made) = made else {
-                    return Ok(Err(not_found("That project is not in Feresa.")));
-                };
+                let made = made.ok_or_else(|| refuse(no_such_project()))?;
                 out.broadcast::<OnSessionChanged>(&made);
                 made.id
             }
@@ -197,19 +188,17 @@ async fn make(
         };
         let there = sessions::get(db, &session)?;
         if let Some(refused) = there.and_then(|session| not_here(&session.place)) {
-            return Ok(Err(refused));
+            return Err(refuse(refused));
         }
         if threads::create_as(db, id.clone(), &session, agent)?.is_none() {
-            return Ok(Err(not_found("That session does not exist.")));
+            return Err(refuse(not_found("That session does not exist.")));
         }
         threads::set_agent_session(db, &id, agent_session.as_deref())?;
         items::save(db, &id, 1, &meta, &rows, &[], None)?;
         kept::copy_ids(db, &from, &id)?;
         let named = threads::rename(db, &id, &title)?;
-        Ok(named
-            .map(|change| change.announce(out))
-            .ok_or_else(|| not_found("That chat does not exist.")))
+        Ok(named.map(|change| change.announce(out)))
     })
-    .await
-    .map_err(internal)?
+    .await?
+    .ok_or_else(no_such_chat)
 }

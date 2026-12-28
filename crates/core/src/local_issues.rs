@@ -3,25 +3,27 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Mutex, MutexGuard};
 
 use feresa_protocol::{
     Empty, GithubAround, GithubChange, GithubChangeParams, GithubClosedAs, GithubComment,
     GithubCommentParams, GithubCounts, GithubDetails, GithubEvent, GithubEventKind, GithubIssue,
     GithubItemParams, GithubKind, GithubLabel, GithubLink, GithubListParams, GithubMeta,
-    GithubPage, GithubSetStateParams, GithubState, GithubSummary, GithubSummaryParams, KeptIssue,
-    LocalIssueChanged, LocalIssueFollowParams, LocalIssuePostParams, LocalIssueText,
-    LocalIssueUpdateParams, LocalIssuesReadParams, OnLocalIssueChanged, OnProjectChanged, Project,
-    ProjectId, RpcError, Session, ThreadId, TimelineEntry,
+    GithubPage, GithubSetStateParams, GithubState, GithubSummary, KeptIssue, LocalIssueChanged,
+    LocalIssueFollowParams, LocalIssuePostParams, LocalIssueText, LocalIssueUpdateParams,
+    LocalIssuesReadParams, OnLocalIssueChanged, OnProjectChanged, Project, ProjectId, RpcError,
+    Session, ThreadId, TimelineEntry,
 };
 use rusqlite::Connection;
 
 use crate::events::Outbox;
 use crate::issue_rules::{matching, ticked};
-use crate::router::{bad_request, conflict, github_unavailable, internal, not_found};
+use crate::router::{
+    bad_request, conflict, github_unavailable, no_such_project, not_found, refuse,
+};
 use crate::store::local_issues::{self as store, LocalIssue};
-use crate::store::{new_id, now_ms, projects, threads};
-use crate::{Core, git, github, worktrees};
+use crate::store::{new_id, now_ms, projects};
+use crate::{Core, git, github, lock, worktrees};
 
 /// Who made or changed one: they have no account to name.
 pub(crate) const OWNER: &str = "You";
@@ -129,8 +131,7 @@ fn missing(number: u32) -> RpcError {
 /// one now.
 pub(crate) async fn look_for_remote(core: &Core, id: &ProjectId) -> Result<(), RpcError> {
     let wanted = id.clone();
-    let project = core.store.call(move |db| projects::get(db, &wanted)).await;
-    let Some(project) = project.map_err(internal)? else {
+    let Some(project) = core.db(move |db| projects::get(db, &wanted)).await? else {
         return Ok(());
     };
     let folder = Path::new(&project.path);
@@ -140,43 +141,34 @@ pub(crate) async fn look_for_remote(core: &Core, id: &ProjectId) -> Result<(), R
     let Some(repo) = git::github_origin(folder).await else {
         return Ok(());
     };
-    core.commit(move |db, out| {
+    core.change(move |db, out| {
         if let Some(project) = projects::set_github(db, &project.id, &repo)? {
             out.broadcast::<OnProjectChanged>(&project);
         }
         Ok(())
     })
     .await
-    .map_err(internal)
 }
 
 pub(crate) async fn all(core: &Core, id: &ProjectId) -> Result<Vec<LocalIssue>, RpcError> {
     let id = id.clone();
-    let issues = core.store.call(move |db| store::list(db, &id)).await;
-    issues.map_err(internal)
+    core.db(move |db| store::list(db, &id)).await
 }
 
 async fn one(core: &Core, id: &ProjectId, number: u32) -> Result<LocalIssue, RpcError> {
     let id = id.clone();
-    let issue = core.store.call(move |db| kept(db, &id, number)).await;
-    issue.map_err(internal)?
+    core.db(move |db| kept(db, &id, number)).await
 }
 
-fn kept(
-    db: &Connection,
-    id: &ProjectId,
-    number: u32,
-) -> anyhow::Result<Result<LocalIssue, RpcError>> {
-    let Some(issue) = store::get(db, id, number)? else {
-        return Ok(Err(missing(number)));
-    };
-    Ok(match &issue.posted {
-        Some(there) => Err(not_found(format!(
+fn kept(db: &Connection, id: &ProjectId, number: u32) -> anyhow::Result<LocalIssue> {
+    let issue = store::get(db, id, number)?.ok_or_else(|| refuse(missing(number)))?;
+    match &issue.posted {
+        Some(there) => Err(refuse(not_found(format!(
             "#{number} is on GitHub now, as #{}: {}",
             there.number, there.url
-        ))),
+        )))),
         None => Ok(issue),
-    })
+    }
 }
 
 pub(crate) async fn counts(core: &Core, id: &ProjectId) -> Result<GithubCounts, RpcError> {
@@ -291,8 +283,8 @@ pub(crate) async fn issue(core: &Core, params: &GithubItemParams) -> Result<Gith
     let mut duplicate_of = None;
     if let Some(of) = issue.duplicate_of {
         let id = params.project_id.clone();
-        let original = core.store.call(move |db| store::get(db, &id, of)).await;
-        duplicate_of = original.map_err(internal)?.map(|it| {
+        let original = core.db(move |db| store::get(db, &id, of)).await?;
+        duplicate_of = original.map(|it| {
             let state = Some(summary_of(&it).state);
             // One posted to GitHub since is found there.
             let link = it.posted.clone().unwrap_or_else(|| link_of(&it));
@@ -346,14 +338,15 @@ fn offered(comment: GithubComment) -> GithubComment {
 
 pub(crate) async fn summary(
     core: &Core,
-    params: &GithubSummaryParams,
+    project: &ProjectId,
+    kind: GithubKind,
+    number: u32,
 ) -> Result<GithubSummary, RpcError> {
-    if params.kind == GithubKind::Pull {
+    if kind == GithubKind::Pull {
         return Err(github_unavailable(github::NO_REMOTE));
     }
-    let mut summary = summary_of(&one(core, &params.project_id, params.number).await?);
-    let only = std::slice::from_mut(&mut summary);
-    github::mark_sessions(core, &params.project_id, only).await?;
+    let mut summary = summary_of(&one(core, project, number).await?);
+    github::mark_sessions(core, project, std::slice::from_mut(&mut summary)).await?;
     Ok(summary)
 }
 
@@ -365,17 +358,12 @@ pub(crate) async fn follow(
     let LocalIssueFollowParams { project_id, issue } = params;
     let KeptIssue { number, title } = issue;
     let id = project_id.clone();
-    let found = core.store.call(move |db| store::get(db, &id, number)).await;
-    let found = found.map_err(internal)?.filter(|it| it.goes_by(&title));
+    let found = core.db(move |db| store::get(db, &id, number)).await?;
+    let found = found.filter(|it| it.goes_by(&title));
     if let Some(there) = found.ok_or_else(|| missing(number))?.posted {
         return github::summary(core, &project_id, there.kind, there.number).await;
     }
-    let params = GithubSummaryParams {
-        project_id,
-        kind: GithubKind::Issue,
-        number,
-    };
-    summary(core, &params).await
+    summary(core, &project_id, GithubKind::Issue, number).await
 }
 
 /// Which issues the numbers stand for while the project has no GitHub remote. `None` when it has
@@ -387,7 +375,7 @@ pub(crate) async fn named(
 ) -> Result<Option<Vec<KeptIssue>>, RpcError> {
     look_for_remote(core, id).await?;
     let (id, numbers) = (id.clone(), numbers.to_vec());
-    let named = core.store.call(move |db| {
+    core.db(move |db| {
         if projects::get(db, &id)?.is_none_or(|project| project.github.is_some()) {
             return Ok(None);
         }
@@ -398,8 +386,8 @@ pub(crate) async fn named(
             }
         }
         Ok(Some(kept))
-    });
-    named.await.map_err(internal)
+    })
+    .await
 }
 
 pub(crate) struct NewIssue {
@@ -419,10 +407,9 @@ pub(crate) async fn create(
         return Err(bad_request("A title cannot be empty."));
     }
     let id = project.clone();
-    core.commit(move |db, out| make(db, out, &id, new))
-        .await
-        .map_err(internal)?
-        .ok_or_else(|| not_found("That project is not in Feresa."))
+    core.change(move |db, out| make(db, out, &id, new))
+        .await?
+        .ok_or_else(no_such_project)
 }
 
 /// `None` when there is no such project.
@@ -465,7 +452,7 @@ async fn change<T: Send + 'static>(
     number: u32,
     f: impl FnOnce(&mut LocalIssue) -> T + Send + 'static,
 ) -> Result<T, RpcError> {
-    try_change(core, project, number, |_, _, issue| Ok(Ok(f(issue)))).await
+    try_change(core, project, number, |_, _, issue| Ok(f(issue))).await
 }
 
 /// Changes an issue and tells the window, unless `f` refuses. One being posted stays as GitHub is
@@ -474,35 +461,24 @@ async fn try_change<T: Send + 'static>(
     core: &Core,
     project: &ProjectId,
     number: u32,
-    f: impl FnOnce(&Connection, &mut Outbox, &mut LocalIssue) -> anyhow::Result<Result<T, RpcError>>
-    + Send
-    + 'static,
+    f: impl FnOnce(&Connection, &mut Outbox, &mut LocalIssue) -> anyhow::Result<T> + Send + 'static,
 ) -> Result<T, RpcError> {
     let id = project.clone();
-    core.commit(move |db, out| {
+    core.change(move |db, out| {
         if posting().contains(&(id.0.clone(), number)) {
-            return Ok(Err(being_posted()));
+            return Err(refuse(being_posted()));
         }
-        let Some(folder) = store::folder(db, &id)? else {
-            return Ok(Err(missing(number)));
-        };
-        let mut issue = match kept(db, &id, number)? {
-            Ok(issue) => issue,
-            Err(refused) => return Ok(Err(refused)),
-        };
+        let folder = store::folder(db, &id)?.ok_or_else(|| refuse(missing(number)))?;
+        let mut issue = kept(db, &id, number)?;
         let tx = db.transaction()?;
-        let answer = match f(&tx, out, &mut issue)? {
-            Ok(answer) => answer,
-            Err(refused) => return Ok(Err(refused)),
-        };
+        let answer = f(&tx, out, &mut issue)?;
         issue.updated_ms = now_ms();
         store::save(&tx, &folder, &issue)?;
         tx.commit()?;
         out.broadcast::<OnLocalIssueChanged>(&changed(&id, number));
-        Ok(Ok(answer))
+        Ok(answer)
     })
     .await
-    .map_err(internal)?
 }
 
 fn add_comment(issue: &mut LocalIssue, author: &str, body: &str) -> GithubComment {
@@ -603,13 +579,10 @@ pub(crate) async fn change_item(
     if params.kind == GithubKind::Pull {
         return Err(github_unavailable(github::NO_REMOTE));
     }
-    let project = params.project_id.clone();
-    try_change(
-        core,
-        &params.project_id,
-        params.number,
-        move |db, out, issue| make_change(db, out, &project, issue, params.change),
-    )
+    let id = params.project_id.clone();
+    try_change(core, &id, params.number, move |db, out, issue| {
+        make_change(db, out, &params.project_id, issue, params.change)
+    })
     .await?;
     Ok(Empty {})
 }
@@ -620,15 +593,13 @@ fn make_change(
     project: &ProjectId,
     issue: &mut LocalIssue,
     change: GithubChange,
-) -> anyhow::Result<Result<(), RpcError>> {
+) -> anyhow::Result<()> {
     match change {
         GithubChange::Title { was, title } => {
-            if let Err(refused) = github::unchanged_since(&was, &issue.title) {
-                return Ok(Err(refused));
-            }
+            github::unchanged_since(&was, &issue.title).map_err(refuse)?;
             let title = title.trim().to_owned();
             if title.is_empty() {
-                return Ok(Err(bad_request("A title cannot be empty.")));
+                return Err(refuse(bad_request("A title cannot be empty.")));
             }
             let labels = matching(&title, issue.labels.clone());
             rename(db, out, project, issue, title)?;
@@ -640,30 +611,25 @@ fn make_change(
             relabel(issue, labels);
         }
         GithubChange::Body { was, body } => {
-            if let Err(refused) = github::unchanged_since(&was, &issue.body) {
-                return Ok(Err(refused));
-            }
+            github::unchanged_since(&was, &issue.body).map_err(refuse)?;
             issue.body = body;
             issue.edited = true;
         }
         GithubChange::EditComment { id, was, body } => {
             if body.trim().is_empty() {
-                return Ok(Err(bad_request("A comment cannot be empty.")));
+                return Err(refuse(bad_request("A comment cannot be empty.")));
             }
             let mut comments = issue.timeline.iter_mut().filter_map(|entry| match entry {
                 TimelineEntry::Comment(comment) => Some(comment),
                 _ => None,
             });
-            let Some(comment) = comments.find(|comment| comment.id == id) else {
-                return Ok(Err(comment_gone()));
-            };
+            let comment = comments.find(|comment| comment.id == id);
+            let comment = comment.ok_or_else(|| refuse(comment_gone()))?;
             if comment.author != OWNER {
-                return Ok(Err(bad_request("Only your own comments can be edited.")));
+                return Err(refuse(bad_request("Only your own comments can be edited.")));
             }
             let now = comment.markdown.as_deref().unwrap_or_default();
-            if let Err(refused) = github::unchanged_since(&was, now) {
-                return Ok(Err(refused));
-            }
+            github::unchanged_since(&was, now).map_err(refuse)?;
             comment.markdown = Some(body);
             comment.around.edited = true;
         }
@@ -673,7 +639,7 @@ fn make_change(
                 .timeline
                 .retain(|entry| !matches!(entry, TimelineEntry::Comment(it) if it.id == id));
             if issue.timeline.len() == before {
-                return Ok(Err(comment_gone()));
+                return Err(refuse(comment_gone()));
             }
         }
         GithubChange::Assignee { .. }
@@ -683,10 +649,10 @@ fn make_change(
         | GithubChange::Locked { .. }
         | GithubChange::Subscribed { .. }
         | GithubChange::SubIssue { .. } => {
-            return Ok(Err(bad_request("Only an issue on GitHub has that.")));
+            return Err(refuse(bad_request("Only an issue on GitHub has that.")));
         }
     }
-    Ok(Ok(()))
+    Ok(())
 }
 
 fn comment_gone() -> RpcError {
@@ -724,30 +690,22 @@ pub(crate) async fn set_state(
         move |db, _, issue| {
             if open {
                 set_open(issue, OWNER, true);
-                return Ok(Ok(()));
+                return Ok(());
             }
             let original = match (closed_as, of) {
-                (GithubClosedAs::Duplicate, None) => return Ok(Err(github::no_original())),
+                (GithubClosedAs::Duplicate, None) => return Err(refuse(github::no_original())),
                 (GithubClosedAs::Duplicate, Some(of)) if of == issue.number => {
-                    return Ok(Err(bad_request("Pick another issue than this one.")));
+                    return Err(refuse(bad_request("Pick another issue than this one.")));
                 }
-                (GithubClosedAs::Duplicate, Some(of)) => match kept(db, &id, of)? {
-                    Ok(original) => Some(original),
-                    Err(refused) => return Ok(Err(refused)),
-                },
+                (GithubClosedAs::Duplicate, Some(of)) => Some(kept(db, &id, of)?),
                 _ => None,
             };
             close(issue, OWNER, closed_as, original.as_ref());
-            Ok(Ok(()))
+            Ok(())
         },
     )
     .await?;
-    let params = GithubSummaryParams {
-        project_id: params.project_id.clone(),
-        kind: params.kind,
-        number: params.number,
-    };
-    summary(core, &params).await
+    summary(core, &params.project_id, params.kind, params.number).await
 }
 
 /// The text GitHub gets: the comments are not the owner's account's to post one by one with their
@@ -778,33 +736,23 @@ pub(crate) async fn post(
     let claim = (id.0.clone(), number);
     let mine = claim.clone();
     let (project, folder, issue) = core
-        .store
-        .call(move |db| {
-            let Some(project) = projects::get(db, &id)? else {
-                return Ok(Err(not_found("That project is not in Feresa.")));
-            };
+        .db(move |db| {
+            let project = projects::get(db, &id)?.ok_or_else(|| refuse(no_such_project()))?;
             if project.github.is_none() {
-                return Ok(Err(github_unavailable(github::NO_REMOTE)));
+                return Err(refuse(github_unavailable(github::NO_REMOTE)));
             }
-            let Some(folder) = store::folder(db, &id)? else {
-                return Ok(Err(missing(number)));
-            };
-            let issue = match kept(db, &id, number)? {
-                Ok(issue) => issue,
-                Err(refused) => return Ok(Err(refused)),
-            };
+            let folder = store::folder(db, &id)?.ok_or_else(|| refuse(missing(number)))?;
+            let issue = kept(db, &id, number)?;
             if !issue.open {
-                return Ok(Err(conflict(format!(
-                    "#{number} is closed. Reopen it first."
-                ))));
+                let closed = format!("#{number} is closed. Reopen it first.");
+                return Err(refuse(conflict(closed)));
             }
             if !posting().insert(mine) {
-                return Ok(Err(being_posted()));
+                return Err(refuse(being_posted()));
             }
-            Ok(Ok((project, folder, issue)))
+            Ok((project, folder, issue))
         })
-        .await
-        .map_err(internal)??;
+        .await?;
     let _claim = Claim(claim);
     let link = github::create_issue(
         core,
@@ -816,7 +764,7 @@ pub(crate) async fn post(
     )
     .await?;
     let there = link.clone();
-    core.commit(move |db, out| {
+    core.change(move |db, out| {
         let posted = LocalIssue {
             posted: Some(there.clone()),
             ..issue
@@ -827,8 +775,7 @@ pub(crate) async fn post(
         out.broadcast::<OnLocalIssueChanged>(&changed(&project.id, number));
         Ok(())
     })
-    .await
-    .map_err(internal)?;
+    .await?;
     Ok(link)
 }
 
@@ -855,7 +802,7 @@ impl Drop for Claim {
 }
 
 fn posting() -> MutexGuard<'static, BTreeSet<(String, u32)>> {
-    POSTING.lock().unwrap_or_else(PoisonError::into_inner)
+    lock(&POSTING)
 }
 
 fn being_posted() -> RpcError {
@@ -864,17 +811,10 @@ fn being_posted() -> RpcError {
 
 /// The chat's session, when it runs here, and its project.
 pub(crate) async fn home(core: &Core, chat: ThreadId) -> Result<(Session, Project), RpcError> {
-    let thread = core.store.call(move |db| threads::get(db, &chat)).await;
-    let thread = thread
-        .map_err(internal)?
-        .ok_or_else(|| not_found("That chat does not exist."))?;
+    let thread = core.chat(&chat).await?;
     let session = core.session_here(&thread.session_id).await?;
     look_for_remote(core, &session.project_id).await?;
-    let id = session.project_id.clone();
-    let project = core.store.call(move |db| projects::get(db, &id)).await;
-    let project = project
-        .map_err(internal)?
-        .ok_or_else(|| not_found("That project is not in Feresa."))?;
+    let project = core.project(&session.project_id).await?;
     Ok((session, project))
 }
 
