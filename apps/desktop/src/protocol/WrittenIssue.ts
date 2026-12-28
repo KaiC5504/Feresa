@@ -9,6 +9,7 @@ export type WrittenIssue = { title: string,
  */
 body: string, 
 /**
- * Labels the project has, and always one of `PRIORITIES`, even when the project lacks it.
+ * Labels the project has, and even when it lacks them the category's, one of `PRIORITIES` and
+ * maybe `rare`.
  */
 labels: Array<string>, };

@@ -1,5 +1,5 @@
 //! What every issue Claude writes carries, from a chat or for the New issue page: a category in
-//! front of its title, the label of that category, and one priority.
+//! front of its title, the label of that category, one priority, and `rare` for the rare ones.
 
 use feresa_protocol::PRIORITIES;
 
@@ -26,6 +26,8 @@ pub(crate) const CATEGORIES: [&str; 9] = [
 ];
 
 const LOW: &str = PRIORITIES[2];
+/// Folds an issue away under the others in the window's list (`RARE` in `github/lists.ts`).
+const RARE: &str = "rare";
 
 /// GitHub's own label for what is a feature or an improvement here.
 const ENHANCEMENT: &str = "enhancement";
@@ -41,14 +43,43 @@ pub(crate) fn follows(title: Option<&str>, labels: Option<&[String]>) -> Result<
     Err(missing.join(" "))
 }
 
-/// Holds Claude to its reason for the lowest priority, as it gave that too easily.
-pub(crate) fn low_has_reason(labels: &[String], why: Option<&str>) -> Result<(), String> {
-    if !is_low(labels) || why.is_some_and(|why| !why.trim().is_empty()) {
-        return Ok(());
+/// Holds Claude to its reason for the lowest priority, as it gave that too easily. The answer is the
+/// labels with `rare` among them exactly when the reason is that.
+pub(crate) fn reasoned(
+    labels: Vec<String>,
+    why_low: Option<&str>,
+    why_rare: Option<&str>,
+) -> Result<Vec<String>, String> {
+    let said = |why: Option<&str>| why.is_some_and(|why| !why.trim().is_empty());
+    let rare = said(why_rare);
+    if rare && !is_low(&labels) {
+        return Err(format!(
+            "why_rare goes only with {LOW:?}: give that priority in the same call."
+        ));
     }
-    Err(format!(
-        "{LOW:?} is only for what is truly rare in normal use or waits for something else. Say in why_low which it is, or take the priority above it."
-    ))
+    if !rare && is_rare(&labels) {
+        return Err(format!(
+            "The label {RARE:?} is only for what is truly rare in normal use. Say what makes it so in why_rare, or leave the label out."
+        ));
+    }
+    if is_low(&labels) && !rare && !said(why_low) {
+        return Err(format!(
+            "{LOW:?} is only for what is truly rare in normal use or waits for something else. Say in why_rare what makes it rare or in why_low what it waits for, or take the priority above it."
+        ));
+    }
+    Ok(with_rare(rare, labels))
+}
+
+pub(crate) fn with_rare(rare: bool, mut labels: Vec<String>) -> Vec<String> {
+    labels.retain(|label| !label.eq_ignore_ascii_case(RARE));
+    if rare {
+        labels.push(RARE.to_owned());
+    }
+    labels
+}
+
+pub(crate) fn is_rare(labels: &[String]) -> bool {
+    labels.iter().any(|label| label.eq_ignore_ascii_case(RARE))
 }
 
 pub(crate) fn is_low(labels: &[String]) -> bool {
@@ -96,15 +127,26 @@ pub(crate) fn matching(title: &str, labels: Vec<String>) -> Vec<String> {
     others
 }
 
+/// Whether Feresa gives the label itself: it says the category, the priority or that it is rare.
+pub(crate) fn is_set_by_feresa(label: &str) -> bool {
+    says_category(label) || is_priority(label) || label.trim().eq_ignore_ascii_case(RARE)
+}
+
 pub(crate) fn is_priority(label: &str) -> bool {
     PRIORITIES.iter().any(|it| it.eq_ignore_ascii_case(label))
 }
 
-/// The labels with this priority in place of any other.
-pub(crate) fn with_priority(priority: &str, mut labels: Vec<String>) -> Vec<String> {
+/// The labels with this priority in place of any other. Only the lowest one can be rare; `rare` left
+/// out keeps what an issue of that priority says already.
+pub(crate) fn with_priority(
+    priority: &str,
+    rare: Option<bool>,
+    mut labels: Vec<String>,
+) -> Vec<String> {
+    let rare = priority.eq_ignore_ascii_case(LOW) && rare.unwrap_or_else(|| is_rare(&labels));
     labels.retain(|label| !is_priority(label));
     labels.push(priority.to_owned());
-    labels
+    with_rare(rare, labels)
 }
 
 fn known(category: &str) -> Option<&'static str> {
@@ -199,11 +241,37 @@ mod tests {
             ("priority: low", true),
             ("Priority: Low", true),
         ] {
-            let labels = ["bug".to_owned(), label.to_owned()];
-            assert_eq!(low_has_reason(&labels, None).is_err(), needs, "{label}");
-            assert_eq!(low_has_reason(&labels, Some(" ")).is_err(), needs);
-            assert_eq!(low_has_reason(&labels, Some("Waits for #5.")), Ok(()));
+            let labels = vec!["bug".to_owned(), label.to_owned()];
+            let after = |why_low, why_rare| reasoned(labels.clone(), why_low, why_rare);
+            assert_eq!(after(None, None).is_err(), needs, "{label}");
+            assert_eq!(after(Some(" "), Some(" ")).is_err(), needs);
+            assert_eq!(after(Some("Waits for #5."), None), Ok(labels.clone()));
+            assert_eq!(after(None, Some("Takes a full disk.")).is_ok(), needs);
         }
+    }
+
+    #[test]
+    fn an_issue_is_rare_only_by_its_reason_and_only_at_the_lowest_priority() {
+        let names =
+            |list: &[&str]| -> Vec<String> { list.iter().map(|it| it.to_string()).collect() };
+        let low = names(&["bug", LOW]);
+        let rare = names(&["bug", LOW, RARE]);
+        assert_eq!(
+            reasoned(low.clone(), None, Some("A full disk.")),
+            Ok(rare.clone())
+        );
+        assert_eq!(
+            reasoned(rare.clone(), None, Some("A full disk.")),
+            Ok(rare.clone())
+        );
+        let refused = reasoned(rare.clone(), Some("Waits for #5."), None).unwrap_err();
+        assert!(refused.contains("why_rare"), "{refused}");
+
+        assert_eq!(with_priority(LOW, Some(true), low.clone()), rare);
+        assert_eq!(with_priority(LOW, Some(false), rare.clone()), low);
+        assert_eq!(with_priority(LOW, None, rare.clone()), rare);
+        let high = names(&["bug", "priority: high"]);
+        assert_eq!(with_priority("priority: high", Some(true), rare), high);
     }
 
     #[test]

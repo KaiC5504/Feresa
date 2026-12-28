@@ -12,4 +12,8 @@ thread_id: ThreadId, issue: number, title?: string,
 /**
  * One of `PRIORITIES`.
  */
-priority?: string, };
+priority?: string, 
+/**
+ * With the lowest priority: whether it gets the label `rare`. Left out, that stays as it is.
+ */
+rare?: boolean, };

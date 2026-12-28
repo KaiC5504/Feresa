@@ -28,7 +28,7 @@ use crate::Core;
 use crate::events::Conn;
 use crate::github;
 use crate::issue_rules::{
-    CATEGORIES, is_priority, issue_rules, low_has_reason, matching, says_category, titled,
+    CATEGORIES, is_set_by_feresa, issue_rules, matching, reasoned, says_category, titled,
 };
 use crate::prefs;
 use crate::router::{agent_missing, bad_request, blocking, conflict, internal, unavailable};
@@ -41,9 +41,9 @@ const EFFORT: &str = "medium";
 const TOOLS: [&str; 3] = ["Read", "Grep", "Glob"];
 /// `schema` puts the categories in. The category comes first, so that the form can show it in front
 /// of the title while Claude still writes.
-const SCHEMA: &str = r#"{"type":"object","properties":{"category":{"type":"string","enum":$categories},"title":{"type":"string"},"body":{"type":"string"},"labels":{"type":"array","items":{"type":"string"}},"priority":{"type":"string","enum":["high","medium","low"]},"why_low":{"type":"string"}},"required":["category","title","body","labels","priority","why_low"],"additionalProperties":false}"#;
+const SCHEMA: &str = r#"{"type":"object","properties":{"category":{"type":"string","enum":$categories},"title":{"type":"string"},"body":{"type":"string"},"labels":{"type":"array","items":{"type":"string"}},"priority":{"type":"string","enum":["high","medium","low"]},"why_low":{"type":"string"},"why_rare":{"type":"string"}},"required":["category","title","body","labels","priority","why_low","why_rare"],"additionalProperties":false}"#;
 const ASK: &str = concat!(
-    "The user, who owns this project, describes a problem in it. Write it up as a GitHub issue: a short title, and a body in GitHub Markdown that says what happens and what should happen instead. Read the project's CLAUDE.md first if there is one, and follow it. Read the project's other files if that helps, and change nothing. Give it a category, which Feresa puts in front of the title, so leave it out there, and a priority. For low, why_low says what makes it truly rare or what it waits for, and otherwise it is empty; low without it becomes medium.\n",
+    "The user, who owns this project, describes a problem in it. Write it up as a GitHub issue: a short title, and a body in GitHub Markdown that says what happens and what should happen instead. Read the project's CLAUDE.md first if there is one, and follow it. Read the project's other files if that helps, and change nothing. Give it a category, which Feresa puts in front of the title, so leave it out there, and a priority. For low, why_rare says what makes it truly rare, or why_low what it waits for; otherwise both are empty. Low without either becomes medium, and Feresa adds the label rare itself.\n",
     issue_rules!()
 );
 /// After the owner's words. The issue may be public, and the files cannot go with it.
@@ -78,9 +78,12 @@ pub struct IssueAnswer {
     pub labels: Vec<String>,
     /// `high`, `medium` or `low`.
     pub priority: String,
-    /// What makes it rare or what it waits for; without it, `low` becomes `medium`.
+    /// What it waits for. Without this and `why_rare`, `low` becomes `medium`.
     #[serde(default)]
     pub why_low: String,
+    /// What makes it rare, for the label of that name.
+    #[serde(default)]
+    pub why_rare: String,
 }
 
 /// Hears the title and the body as far as they are written.
@@ -156,13 +159,13 @@ fn schema() -> String {
     SCHEMA.replace("$categories", &json!(CATEGORIES).to_string())
 }
 
-/// What Feresa adds to Claude Code's own system prompt. The category and the priority are asked for
-/// apart from the labels, so theirs are not among those offered.
+/// What Feresa adds to Claude Code's own system prompt. What decides Feresa's own labels is asked for
+/// apart, so those are not among the ones offered.
 pub fn system_prompt(labels: &[String]) -> String {
     let labels: Vec<&str> = labels
         .iter()
         .map(String::as_str)
-        .filter(|label| !is_priority(label) && !says_category(label))
+        .filter(|label| !is_set_by_feresa(label))
         .collect();
     if labels.is_empty() {
         format!("{ASK}\nLeave the labels empty.")
@@ -432,8 +435,8 @@ fn failed(err: io::Error) -> RpcError {
 }
 
 /// The issue with its category in front of the title, that category's label, only
-/// the project's own other labels, in the project's spelling, and one priority. A project without
-/// the category's or the priority's label gets it all the same.
+/// the project's own other labels, in the project's spelling, one priority, and `rare` with its
+/// reason. A project without one of these labels gets it all the same.
 fn tidy(issue: IssueAnswer, labels: &[String]) -> Result<WrittenIssue, RpcError> {
     let title = titled(&issue.category, &issue.title)
         .ok_or_else(|| unavailable("Claude's answer had no title or no category."))?;
@@ -442,8 +445,9 @@ fn tidy(issue: IssueAnswer, labels: &[String]) -> Result<WrittenIssue, RpcError>
         .into_iter()
         .find(|known| known.eq_ignore_ascii_case(&priority))
         .ok_or_else(|| unavailable("Claude's answer had no priority."))?;
-    let reasoned = low_has_reason(&[priority.to_owned()], Some(&issue.why_low)).is_ok();
-    let priority = if reasoned { priority } else { PRIORITIES[1] };
+    let why_rare = (priority == PRIORITIES[2]).then_some(issue.why_rare.as_str());
+    let last = reasoned(vec![priority.to_owned()], Some(&issue.why_low), why_rare)
+        .unwrap_or_else(|_| vec![PRIORITIES[1].to_owned()]);
     let own: Vec<String> = labels
         .iter()
         .filter(|label| says_category(label))
@@ -454,15 +458,16 @@ fn tidy(issue: IssueAnswer, labels: &[String]) -> Result<WrittenIssue, RpcError>
         if let Some(label) = labels
             .iter()
             .find(|l| l.eq_ignore_ascii_case(wanted.trim()))
-            && !is_priority(label)
-            && !says_category(label)
+            && !is_set_by_feresa(label)
             && !kept.contains(label)
         {
             kept.push(label.clone());
         }
     }
-    let own = labels.iter().find(|l| l.eq_ignore_ascii_case(priority));
-    kept.push(own.map_or_else(|| priority.to_owned(), String::clone));
+    for given in last {
+        let own = labels.iter().find(|l| l.eq_ignore_ascii_case(&given));
+        kept.push(own.cloned().unwrap_or(given));
+    }
     Ok(WrittenIssue {
         title,
         body: issue.body,
@@ -485,7 +490,8 @@ mod tests {
             body: "It crashes.".into(),
             labels: names(labels),
             priority: "low".into(),
-            why_low: "Only on a full disk.".into(),
+            why_low: "Waits for #5.".into(),
+            why_rare: String::new(),
         }
     }
 
@@ -498,7 +504,13 @@ mod tests {
             "{prompt}"
         );
         assert!(system_prompt(&[]).ends_with("\nLeave the labels empty."));
-        let prompt = system_prompt(&names(&["Priority: high", "Bug", "enhancement", "ui"]));
+        let prompt = system_prompt(&names(&[
+            "Priority: high",
+            "Bug",
+            "enhancement",
+            "rare",
+            "ui",
+        ]));
         assert!(prompt.ends_with(" or none: ui."), "{prompt}");
     }
 
@@ -536,6 +548,16 @@ mod tests {
         unreasoned.why_low = " ".into();
         let tidied = tidy(unreasoned, &project).unwrap();
         assert_eq!(tidied.labels, ["bug", "priority: medium"]);
+
+        let mut rare = issue("Crash", &["Rare"]);
+        let tidied = tidy(rare.clone(), &names(&["bug", "Rare"])).unwrap();
+        assert_eq!(tidied.labels, ["bug", "priority: low"]);
+        rare.why_rare = "Only on a full disk.".into();
+        let tidied = tidy(rare.clone(), &names(&["bug", "Rare"])).unwrap();
+        assert_eq!(tidied.labels, ["bug", "priority: low", "Rare"]);
+        rare.priority = "high".into();
+        let tidied = tidy(rare, &project).unwrap();
+        assert_eq!(tidied.labels, ["bug", "priority: high"]);
 
         for priority in ["", "urgent"] {
             let mut without = issue("Crash", &labels);

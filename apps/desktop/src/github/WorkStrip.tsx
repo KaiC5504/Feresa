@@ -9,7 +9,7 @@ import { messageOf } from "../state/app";
 import { StatusMark } from "../ui/StatusMark";
 import { linkedSession } from "./GithubList";
 import { GhIcon } from "./icons";
-import { isLow, LOW } from "./lists";
+import { isLow, isRare, LOW, RARE } from "./lists";
 import { Labels, labelColor, Problem, SkeletonRows } from "./parts";
 import { keepPicks, picksOf, workThroughsOf } from "./workThroughs";
 import "./workStrip.css";
@@ -266,13 +266,15 @@ function SetUp(props: {
     return free()?.filter((issue) => only === undefined || issue.labels.some((one) => one.name === only)) ?? [];
   });
   // Rare or waiting ones are worked on only when asked for, one by one or by their label.
+  const apart = (issue: GithubSummary) => isLow(issue) || isRare(issue);
+  const askedFor = () => [LOW, RARE].includes(label()?.toLowerCase() ?? "");
   const ticked = (issue: GithubSummary) =>
-    picks().ticked.includes(issue.number) || (!picks().unticked.includes(issue.number) && (!isLow(issue) || label() === LOW));
+    picks().ticked.includes(issue.number) || (!picks().unticked.includes(issue.number) && (!apart(issue) || askedFor()));
   const tick = (issue: GithubSummary, on: boolean) => {
     const without = (numbers: number[]) => numbers.filter((number) => number !== issue.number);
     const unticked = without(picks().unticked);
     const byHand = without(picks().ticked);
-    pick(on ? { unticked, ticked: isLow(issue) ? [...byHand, issue.number] : byHand } : { unticked: [...unticked, issue.number], ticked: byHand });
+    pick(on ? { unticked, ticked: apart(issue) ? [...byHand, issue.number] : byHand } : { unticked: [...unticked, issue.number], ticked: byHand });
   };
   const chosen = () => shown().filter(ticked);
 

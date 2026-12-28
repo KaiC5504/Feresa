@@ -2,13 +2,13 @@
 
 use super::reader::{Reader, UNKNOWN};
 use crate::commands::{Shell, Word};
-use crate::issue_rules::{is_priority, says_category};
+use crate::issue_rules;
 
 const PAGE: &str = "Feresa stopped this: it opens the page outside Feresa. Use browser_open, and leave the page open if it is for the owner to see. If the owner asked for another browser, name that browser in the command.";
 const GH_PAGE: &str = "Feresa stopped this: it opens the page outside Feresa. Get the address without opening it (`--json url`, or `gh browse -n`) and use browser_open.";
 const ISSUE: &str = "Feresa stopped this: this project's issues go through Feresa, which shows them in the chat. Use draft_issue: it posts what you found yourself, and keeps what the owner brought up as a draft until they ask for post_issue. For another repository, name it with -R owner/repo once the owner has agreed to the text.";
 
-const CHANGE: &str = "Feresa stopped this: the title of this project's issue, its category's label and its priority change through Feresa, so that they always match. Use change_issue. Any other label goes through gh, written out in the command, and a pull request's labels through gh pr edit. For another repository, name it with -R owner/repo.";
+const CHANGE: &str = "Feresa stopped this: the title of this project's issue, its category's label, its priority and the label rare change through Feresa, so that they always match. Use change_issue. Any other label goes through gh, written out in the command, and a pull request's labels through gh pr edit. For another repository, name it with -R owner/repo.";
 
 /// What the session has a tool for right now.
 #[derive(Default)]
@@ -132,12 +132,11 @@ impl Reader<'_> {
     }
 }
 
-/// Whether the label follows from an issue's title or is its priority. One the text does not tell
-/// could be.
+/// Whether Feresa gives the label itself. One the text does not tell could be.
 fn is_set_by_feresa(label: &str) -> bool {
     let label = label.trim().to_lowercase();
     let label = label.replace("%20", " ").replace("%3a", ":");
-    label.contains(UNKNOWN) || says_category(&label) || is_priority(&label)
+    label.contains(UNKNOWN) || issue_rules::is_set_by_feresa(&label)
 }
 
 /// For `gh issue edit`. PowerShell's words come split at their commas, so an option's labels go on
@@ -420,6 +419,7 @@ mod tests {
             "gh issue edit 5 -R owner/app --title=Crash",
             "gh issue edit 5 --add-label 'ui,design'",
             "gh issue edit 5 --add-label=enhancement",
+            "gh issue edit 5 --add-label rare",
             "gh issue edit 5 --remove-label 'ui,bug'",
             "gh issue edit 5 --add-label ui --add-label 'priority: low'",
             "gh api -X PATCH repos/owner/app/issues/5 -f title=Crash",

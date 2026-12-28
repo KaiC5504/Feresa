@@ -12,6 +12,7 @@ const documentation: GithubLabel = { name: "documentation", color: "0075ca" };
 const high: GithubLabel = { name: "priority: high", color: "b60205" };
 const medium: GithubLabel = { name: "priority: medium", color: "d93f0b" };
 const low: GithubLabel = { name: "priority: low", color: "fbca04" };
+const rare: GithubLabel = { name: "rare", color: "8b949e" };
 
 function kept(number: number, title: string, ago: number, labels: GithubLabel[], more: Partial<GithubIssue> & { author?: string; closed?: boolean } = {}): GithubIssue {
   const { author = "You", closed = false, ...rest } = more;
@@ -53,13 +54,13 @@ export const localIssues: Record<string, GithubIssue[]> = {
         { type: "comment", id: "kept-2", author: "You", created_ms: now - 2 * HOUR, body_html: "", markdown: "Good, do both." },
       ],
     }),
-    kept(3, "Write down how the vault file is laid out", 2 * DAY, [documentation, low]),
+    kept(3, "Write down how the vault file is laid out", 2 * DAY, [documentation, low, rare]),
     kept(2, "Search does not find entries with an accent", 4 * DAY, [bug], { closed: true }),
   ],
   canvasalert: [
     kept(3, "Mute one course's announcements", DAY, [enhancement]),
     kept(2, "The due date is an hour off after the clocks change", 3 * DAY, [bug, high]),
-    kept(1, "Say in the README how to get a token", 6 * DAY, [documentation, low]),
+    kept(1, "Say in the README how to get a token", 6 * DAY, [documentation, low, rare]),
   ],
 };
 
@@ -75,7 +76,7 @@ const issues = [
 
 export const onGithub: FakeGithub = {
   status: { state: "ready", login: "you" },
-  meta: { labels: [bug, enhancement, documentation, high, medium, low], assignees: ["you"], default_branch: "main", viewer: "you" },
+  meta: { labels: [bug, enhancement, documentation, high, medium, low, rare], assignees: ["you"], default_branch: "main", viewer: "you" },
   pages: { issue: issues.map((issue) => issue.summary) },
   issues: Object.fromEntries(issues.map((issue) => [issue.summary.number, issue])),
 };

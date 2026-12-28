@@ -131,9 +131,9 @@ describe("lists of a project with many issues", () => {
     expect(page.github.calls).toHaveLength(asked);
   });
 
-  it("low_issues_fold_under_the_others_until_opened", async () => {
-    const low = { name: "priority: low", color: "8e8e8e" };
-    const page = setup(manyIssues(70).map((s) => (s.number % 2 === 0 ? { ...s, labels: [...s.labels, low] } : s)));
+  it("rare_issues_fold_under_the_others_until_opened", async () => {
+    const rare = { name: "rare", color: "8e8e8e" };
+    const page = setup(manyIssues(70).map((s) => (s.number % 2 === 0 ? { ...s, labels: [...s.labels, rare] } : s)));
     await page.open();
     expect(page.numbers()).toHaveLength(30);
     expect(page.numbers().every((number) => number % 2 === 1)).toBe(true);
@@ -151,22 +151,22 @@ describe("lists of a project with many issues", () => {
     // 50 is the only bug among the even ones.
     page.filter({ labels: ["bug"] });
     expect([page.numbers(), page.list().folded?.count]).toEqual([[25], 1]);
-    page.filter({ labels: ["priority: low"] });
+    page.filter({ labels: ["rare"] });
     expect([page.numbers()[0], page.list().folded]).toEqual([70, undefined]);
     page.filter({ query: "number 70" });
     expect([page.numbers(), page.list().folded]).toEqual([[70], undefined]);
   });
 
-  it("low_issues_wait_for_the_first_whole_read_and_a_count_cut_short_says_so", async () => {
-    const low = { name: "priority: low", color: "8e8e8e" };
-    const page = setup(manyIssues(100).map((s) => (s.number > 70 ? { ...s, labels: [low] } : s)));
+  it("rare_issues_wait_for_the_first_whole_read_and_a_count_cut_short_says_so", async () => {
+    const rare = { name: "rare", color: "8e8e8e" };
+    const page = setup(manyIssues(100).map((s) => (s.number > 70 ? { ...s, labels: [rare] } : s)));
     page.github.holding = true;
     page.lists.open("p", "issue");
     await settle();
     page.release();
     page.github.holding = true;
     await settle();
-    // The first page is in and holds only low ones; the second is on its way.
+    // The first page is in and holds only rare ones; the second is on its way.
     expect(page.list()).toMatchObject({ state: "ready", items: [], more: { state: "loading" } });
     expect(page.list().folded).toBeUndefined();
 

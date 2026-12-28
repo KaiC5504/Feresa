@@ -17,7 +17,7 @@ export type List = {
   /** The rows to show; `more` adds to them. */
   items: GithubSummary[];
   /**
-   * The issues of low priority, folded under the others: how many, and once unfolded the rows to show.
+   * The rare issues, folded under the others: how many, and once unfolded the rows to show.
    * `atLeast` says that not every issue is known, so there can be more.
    */
   folded?: { count: number; atLeast: boolean; open: boolean; items: GithubSummary[] };
@@ -28,11 +28,15 @@ export type List = {
   more?: { state: "loading" } | { state: "failed"; message: string };
 };
 
-/** Issues that are rare or wait for something, which stand apart from what to do next. */
+/** Issues the owner will hardly ever meet, which stand apart from what to do next. */
+export const RARE = "rare";
+/** Issues that are rare or wait for something. */
 export const LOW = "priority: low";
 /** The labels a list is sorted by, as the core sorts by them. */
 export const PRIORITIES = ["priority: high", "priority: medium", LOW];
-export const isLow = (summary: GithubSummary) => summary.labels.some((label) => label.name === LOW);
+const has = (summary: GithubSummary, name: string) => summary.labels.some((label) => label.name.toLowerCase() === name);
+export const isRare = (summary: GithubSummary) => has(summary, RARE);
+export const isLow = (summary: GithubSummary) => has(summary, LOW);
 
 /** One for each category a title starts with, which the core sets by the title. */
 export const CATEGORY_LABELS = ["bug", "performance", "feature", "improvement", "design", "security", "tests", "documentation", "question"];
@@ -332,18 +336,18 @@ export function createLists(conn: Connection, fetchAhead: (projectId: string, ki
     return found.sort((a, b) => (f.priorityFirst ? rank(a) - rank(b) : 0) || newestFirst(a, b));
   }
 
-  /** A search or the label itself asks for the low ones, so only a list without either folds them. */
+  /** A search or the label itself asks for the rare ones, so only a list without either folds them. */
   const folds = (kind: GithubKind, f: ListFilter) =>
-    kind === "issue" && !f.closed && f.query.trim() === "" && !f.labels.includes(LOW);
+    kind === "issue" && !f.closed && f.query.trim() === "" && !f.labels.some((name) => name.toLowerCase() === RARE);
 
-  /** What the filter lets through as the list shows it: the low ones last, or only counted while folded. */
+  /** What the filter lets through as the list shows it: the rare ones last, or only counted while folded. */
   function laidOut(projectId: string, kind: GithubKind, f: ListFilter) {
     const all = matching(projectId, kind, f);
-    if (!folds(kind, f)) return { rows: all, low: 0, open: false };
-    const low = all.filter(isLow);
-    const others = all.filter((summary) => !isLow(summary));
+    if (!folds(kind, f)) return { rows: all, rare: 0, open: false };
+    const rare = all.filter(isRare);
+    const others = all.filter((summary) => !isRare(summary));
     const open = unfolded().has(pairKey(projectId, kind));
-    return { rows: open ? [...others, ...low] : others, low: low.length, open };
+    return { rows: open ? [...others, ...rare] : others, rare: rare.length, open };
   }
 
   function list(projectId: string, kind: GithubKind): List | undefined {
@@ -351,15 +355,15 @@ export function createLists(conn: Connection, fetchAhead: (projectId: string, ki
     const now = readings()[readingKey(projectId, kind, f.closed)];
     if (now === undefined) return undefined;
     const key = listKey(projectId, kind, f);
-    const { rows: found, low, open } = laidOut(projectId, kind, f);
+    const { rows: found, rare, open } = laidOut(projectId, kind, f);
     const room = shown()[key] ?? ROWS;
-    const others = open ? found.length - low : found.length;
+    const others = open ? found.length - rare : found.length;
     // Until a project is read once, each page would change the count and move the line.
-    const held = low > 0 && !open && now.going && !now.complete && !readFrom.has(readingKey(projectId, kind, f.closed));
+    const held = rare > 0 && !open && now.going && !now.complete && !readFrom.has(readingKey(projectId, kind, f.closed));
     const rows = {
       items: found.slice(0, Math.min(room, others)),
       // Under rows still to come, the line would move away from the pointer.
-      ...(low > 0 && !held && room >= others ? { folded: { count: low, atLeast: !now.complete, open, items: found.slice(others, room) } } : {}),
+      ...(rare > 0 && !held && room >= others ? { folded: { count: rare, atLeast: !now.complete, open, items: found.slice(others, room) } } : {}),
     };
     const coming: List["more"] = held && now.known ? { state: "loading" } : undefined;
     if (needsAnswer(f, now.complete)) {
@@ -423,7 +427,7 @@ export function createLists(conn: Connection, fetchAhead: (projectId: string, ki
         if (now.stopped !== undefined) resume(projectId, kind, f.closed, now.stopped);
       }
     },
-    /** Opens the low issues in place, or folds them again. */
+    /** Opens the rare issues in place, or folds them again. */
     fold(projectId: string, kind: GithubKind, away: boolean) {
       const pair = pairKey(projectId, kind);
       batch(() => {

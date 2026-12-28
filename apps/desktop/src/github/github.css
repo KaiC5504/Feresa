@@ -370,7 +370,7 @@
   transition: opacity 150ms;
 }
 
-/* The issues of low priority, under all the others. */
+/* The rare issues, under all the others. */
 .gh-fold {
   display: flex;
   align-items: center;

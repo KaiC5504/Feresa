@@ -90,7 +90,7 @@ describe("the strip that sets Claude to work through the issues", () => {
   });
 
   it("leaves the low ones unticked until ticked by hand or asked for by their label", async () => {
-    const page = await show([], [issue(5, ["bug"]), issue(6, ["bug", "priority: low"]), issue(7, ["priority: low"])]);
+    const page = await show([], [issue(5, ["bug"]), issue(6, ["bug", "priority: low"]), issue(7, ["priority: low"]), issue(8, ["rare"])]);
     await page.press("Set up");
     page.strip().getByRole("button", { name: "Start 1 issue" });
     fireEvent.click(page.strip().getByRole("checkbox", { name: "Work on #6" }));
