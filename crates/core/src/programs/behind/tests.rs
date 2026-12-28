@@ -474,7 +474,7 @@ fn with_line(line: &str) -> Vec<Process> {
 
 /// Any chat that asked Windows for a program could have asked for this one, so only one test at a
 /// time has such a chat.
-fn only_one_asking() -> MutexGuard<'static, ()> {
+pub(in crate::programs) fn only_one_asking() -> MutexGuard<'static, ()> {
     static ASKING: Mutex<()> = Mutex::new(());
     ASKING.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -565,14 +565,23 @@ fn a_command_window_that_windows_opens_for_a_chat_goes_to_the_taskbar() {
             let mut all = all_shown().into_iter();
             all.find(|it| class_of(*it) == class && !before.borrow().contains(it))
         };
-        let mut free = Shell::start();
-        free.run(&through_wmi(&line, SHOWN));
-        until_blocking("a command window that is no chat's in front", || {
-            opened().is_some_and(is_front)
-        });
-        drop(Ends(line.clone()));
-        until_blocking("its program to end", || with_line(&line).is_empty());
-        before.replace(all_shown());
+        // SAFETY: any number may be asked about.
+        let is_down = |it| unsafe { IsIconic(it) } != 0;
+        loop {
+            let mut free = Shell::start();
+            free.run(&through_wmi(&line, SHOWN));
+            until_blocking("a command window that is no chat's", || {
+                opened().is_some_and(|it| is_front(it) || is_down(it))
+            });
+            let done = opened().is_some_and(is_front);
+            drop(Ends(line.clone()));
+            until_blocking("its program to end", || with_line(&line).is_empty());
+            before.replace(all_shown());
+            // Otherwise it was taken for one of the chat that a test beside this one has.
+            if done {
+                break;
+            }
+        }
 
         let mut shell = Shell::start();
         let _chat = Follower::of(shell.child.id(), "", &[], None).unwrap();
@@ -586,8 +595,6 @@ fn a_command_window_that_windows_opens_for_a_chat_goes_to_the_taskbar() {
         );
         shell.run(&through_wmi(&line, SHOWN));
         until_blocking("the command window in the taskbar", || {
-            // SAFETY: any number may be asked about.
-            let is_down = |it| unsafe { IsIconic(it) } != 0;
             opened().is_some_and(is_down) && is_front(owners_window)
         });
         drop(Ends(line.clone()));

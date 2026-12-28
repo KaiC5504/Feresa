@@ -30,6 +30,8 @@ const COMMANDS_KEPT: usize = 50;
 const HANDING_KEPT: usize = 20;
 /// How long after a program has ended Windows may still start what it asked for.
 const HANDED_WITHIN: Duration = Duration::from_secs(10);
+/// How long ago one that was missed can have started.
+const MISSED_WITHIN: Duration = Duration::from_secs(2);
 /// How long one that runs on may still be about to ask. What Windows starts later is more likely
 /// the owner's.
 const ASKS_FOR: Duration = Duration::from_secs(60);
@@ -247,7 +249,7 @@ impl State {
         let now = clock();
         let before = self.missed.take();
         let before = before.filter(|it| now <= it.end() + ticks(HANDED_WITHIN));
-        let from = before.map_or(now - ticks(port::BEHIND), |it| *it.start());
+        let from = before.map_or(now - ticks(MISSED_WITHIN), |it| *it.start());
         self.missed = Some(from..=now);
     }
 
@@ -585,7 +587,11 @@ impl Follower {
         }
         lower(&process);
         process.run_at_full_speed();
-        let line = process.command_line().unwrap_or_default();
+        let line = process.command_line();
+        if line.is_none() && !process.running() {
+            state.miss();
+        }
+        let line = line.unwrap_or_default();
         let parent = process.parent();
         let known = parent
             .and_then(|parent| state.by_id(parent))
@@ -939,9 +945,6 @@ impl Hears for Follower {
         };
         wait_for_line(&process);
         let mut state = self.state();
-        if process.command_line().is_none() && !process.running() {
-            state.miss();
-        }
         match &mut state.early {
             Some(early) => early.push(process),
             None => self.add(&mut state, process),
@@ -986,6 +989,7 @@ mod tests {
     use super::*;
     use crate::load::open_process;
     use crate::load::tree::tests::{Agent, in_time, wait_until};
+    use crate::programs::behind::tests::only_one_asking;
 
     const NESTED: &str = "ping -n 600 127.0.0.1";
 
@@ -1380,6 +1384,7 @@ mod tests {
 
     #[test]
     fn a_program_that_ended_before_it_was_looked_at_may_have_asked_windows() {
+        let _asking = only_one_asking();
         let (mut agent, follower) = followed(&format!("cmd /d /c exit & cmd /d /c {NESTED}"));
         let (mut other, others) = followed(NESTED);
         let runs = |follower: &Follower| {
@@ -1396,12 +1401,12 @@ mod tests {
         wait_until("the one it waits for", || runs(&others));
         agent.step();
         wait_until("the one after the short one", || runs(&follower));
-        let at = clock();
         drop(held);
         port::catch_up();
+        let at = clock();
         assert!(follower.may_have_asked(at));
         assert!(!others.may_have_asked(at));
-        assert!(!follower.may_have_asked(at + ticks(HANDED_WITHIN + port::BEHIND)));
+        assert!(!follower.may_have_asked(at + ticks(2 * HANDED_WITHIN)));
     }
 
     #[test]

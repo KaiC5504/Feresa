@@ -61,10 +61,11 @@ pub(crate) fn past_ssh_to<'t>(args: impl Iterator<Item = &'t str>, host: &str) -
 
 /// Whether the line has Windows start a program, which then comes from Windows and not from it.
 pub(super) fn hands_over(line: &str) -> bool {
-    const WAYS: [&[&str]; 5] = [
+    const WAYS: [&[&str]; 6] = [
         &["win32_process", "create"],
         &["wmic", "create"],
         &["schtasks", "/run"],
+        &["schtasks", "-run"],
         &["start-scheduledtask"],
         &["shell.application"],
     ];
@@ -178,6 +179,7 @@ mod tests {
             "powershell -Command Invoke-CimMethod Win32_Process -MethodName Create -Arguments @{}",
             "wmic process call create notepad",
             "schtasks /run /tn build",
+            "schtasks -run -tn build",
             "powershell Start-ScheduledTask build",
             "powershell (New-Object -ComObject Shell.Application).ShellExecute('a.exe')",
         ] {

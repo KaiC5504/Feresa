@@ -24,7 +24,7 @@ use windows_sys::Win32::System::Threading::INFINITE;
 
 /// How far behind Windows its thread can be: most of a second was seen while a program was loading
 /// from a busy drive.
-pub(super) const BEHIND: Duration = Duration::from_secs(if cfg!(test) { 60 } else { 2 });
+const BEHIND: Duration = Duration::from_secs(if cfg!(test) { 60 } else { 2 });
 /// The key of a mark. The jobs have those from 1 on.
 const MARK: usize = 0;
 

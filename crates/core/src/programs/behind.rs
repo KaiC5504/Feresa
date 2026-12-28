@@ -13,11 +13,12 @@
 //!
 //! What a chat's program has Windows start, through Explorer, WMI or a task, comes from Windows.
 //! Nothing says who asked for it, so it is taken for the chat's when one of its programs has just
-//! asked Windows for one and the owner was not where they open programs themselves.
+//! asked Windows for one, or was gone too soon to tell, and the owner was not where they open
+//! programs themselves.
 
 use std::cell::{Cell, RefCell};
 use std::cmp::Reverse;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ptr;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{Duration, Instant};
@@ -42,7 +43,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 use super::follow::{CONSOLE, Follower};
 use super::port;
 use super::words;
-use crate::load::{Process, Tree, clock};
+use crate::load::{Key, Process, Tree, clock};
 
 /// How long a new window is kept behind. After that a program may bring its window up, as one that
 /// the owner allowed to does.
@@ -228,6 +229,9 @@ struct Guard {
     windows: HashMap<HWND, Window>,
     unclear: HashMap<HWND, Unclear>,
     risen: Option<Risen>,
+    /// Programs with a window that are no chat's. What is found out about a chat later would else
+    /// take one from the owner that they are in by then.
+    others: HashSet<Key>,
     /// The hidden windows of the chats' tabs that the front was taken back from, and since when.
     tabs: HashMap<HWND, Instant>,
     /// The last in front, but for the ones sent back.
@@ -254,6 +258,7 @@ impl Guard {
                 .collect(),
             unclear: HashMap::new(),
             risen: None,
+            others: HashSet::new(),
             tabs: HashMap::new(),
             before: front,
             home: front,
@@ -271,7 +276,7 @@ impl Guard {
             let inside = match class == TERMINAL {
                 true => inside_of(window),
                 false if class == HIDDEN => Inside::Others,
-                false if is_of_a_chat(process) => Inside::Chats(process),
+                false if self.is_chats(process) => Inside::Chats(process),
                 false => Inside::Others,
             };
             let program = match inside {
@@ -306,6 +311,21 @@ impl Guard {
             );
         }
         self.windows.get_mut(&window)
+    }
+
+    fn is_chats(&mut self, process: u32) -> bool {
+        let Some(process) = Process::open(process) else {
+            return false;
+        };
+        let key = process.key();
+        if self.others.contains(&key) {
+            return false;
+        }
+        let is_chats = chat_of(process).is_some();
+        if !is_chats {
+            self.others.insert(key);
+        }
+        is_chats
     }
 
     fn shown(&mut self, window: HWND) {
@@ -431,6 +451,7 @@ impl Guard {
             rises |= since.elapsed() < KEPT_FOR;
         }
         if !rises {
+            self.leave_to_owner(window);
             return;
         }
         self.before = from;
@@ -529,6 +550,8 @@ impl Guard {
         self.windows.retain(|it, _| unsafe { IsWindow(*it) } != 0);
         // SAFETY: as above.
         self.tabs.retain(|it, _| unsafe { IsWindow(*it) } != 0);
+        self.others
+            .retain(|key| Process::open(key.0).is_some_and(|it| it.key() == *key));
     }
 }
 
@@ -597,7 +620,13 @@ fn hear() {
         for (event, window) in TOLD.take() {
             match event {
                 // A console takes the front, and the keys, a moment before it shows.
-                EVENT_SYSTEM_FOREGROUND if is_whole(window) => guard.came_to_front(window),
+                EVENT_SYSTEM_FOREGROUND if is_whole(window) => {
+                    guard.came_to_front(window);
+                    // What they open there can be the next one told of.
+                    if owner_may_open(guard.before) {
+                        OPENING.set(clock());
+                    }
+                }
                 EVENT_OBJECT_SHOW if is_whole_and_shown(window) => guard.shown(window),
                 _ => {}
             }
@@ -663,11 +692,13 @@ fn chat_of(mut process: Process) -> Option<Arc<Follower>> {
     if process.started <= OPENING.get() + opened_within {
         return None;
     }
-    // The one that asked can have come and gone before it was heard of.
-    port::catch_up();
     let at = process.started;
-    let asked = chats.iter().find(|it| it.asked_windows(at).is_some());
-    let asked = asked.or_else(|| chats.iter().find(|it| it.may_have_asked(at)));
+    let asked = || chats.iter().find(|it| it.asked_windows(at).is_some());
+    let asked = asked().or_else(|| {
+        // The one that asked can have come and gone before it was heard of.
+        port::catch_up();
+        asked().or_else(|| chats.iter().find(|it| it.may_have_asked(at)))
+    });
     asked.cloned()
 }
 
@@ -930,4 +961,4 @@ fn minimise(window: HWND) {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
