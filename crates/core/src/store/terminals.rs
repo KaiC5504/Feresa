@@ -1,7 +1,7 @@
 use feresa_protocol::{SessionId, Terminal, TerminalId, TerminalStatus};
-use rusqlite::{Connection, OptionalExtension, Row, params};
+use rusqlite::{Connection, Row, params};
 
-use super::{new_id, now_ms};
+use super::{new_id, now_ms, row, rows};
 
 /// A new terminal row, titled `name` or, where the session has that already, the
 /// next free number after it; `None` when there is
@@ -14,21 +14,12 @@ pub fn create(
     name: &str,
 ) -> anyhow::Result<Option<Terminal>> {
     let tx = db.transaction()?;
-    let exists = tx
-        .query_row(
-            "SELECT 1 FROM sessions WHERE id = ?1",
-            [&session_id.0],
-            |_| Ok(()),
-        )
-        .optional()?
-        .is_some();
-    if !exists {
+    let sql = "SELECT 1 FROM sessions WHERE id = ?1";
+    if row(&tx, sql, [&session_id.0], |_| Ok(()))?.is_none() {
         return Ok(None);
     }
-    let taken: Vec<String> = tx
-        .prepare_cached("SELECT title FROM terminals WHERE session_id = ?1")?
-        .query_map([&session_id.0], |row| row.get(0))?
-        .collect::<Result<_, _>>()?;
+    let sql = "SELECT title FROM terminals WHERE session_id = ?1";
+    let taken: Vec<String> = rows(&tx, sql, [&session_id.0], |row| row.get(0))?;
     let terminal = Terminal {
         id: TerminalId(new_id()),
         session_id: session_id.clone(),
@@ -46,13 +37,8 @@ pub fn create(
 
 /// Every stored terminal, as exited: no shell outlives the core that started it.
 pub fn all(db: &Connection) -> anyhow::Result<Vec<Terminal>> {
-    let mut statement = db.prepare_cached(
-        "SELECT id, session_id, title, shell, created_ms, host FROM terminals ORDER BY created_ms, id",
-    )?;
-    let terminals = statement
-        .query_map([], from_row)?
-        .collect::<Result<_, _>>()?;
-    Ok(terminals)
+    let sql = "SELECT id, session_id, title, shell, created_ms, host FROM terminals ORDER BY created_ms, id";
+    rows(db, sql, [], from_row)
 }
 
 pub fn of_session(db: &Connection, session_id: &SessionId) -> anyhow::Result<Vec<Terminal>> {
@@ -63,10 +49,8 @@ pub fn of_session(db: &Connection, session_id: &SessionId) -> anyhow::Result<Vec
 
 /// The session a stored terminal belongs to.
 pub fn session_of(db: &Connection, id: &TerminalId) -> anyhow::Result<Option<SessionId>> {
-    let mut statement = db.prepare_cached("SELECT session_id FROM terminals WHERE id = ?1")?;
-    Ok(statement
-        .query_row([&id.0], |row| Ok(SessionId(row.get(0)?)))
-        .optional()?)
+    let sql = "SELECT session_id FROM terminals WHERE id = ?1";
+    row(db, sql, [&id.0], |row| row.get(0).map(SessionId))
 }
 
 /// Adds a terminal that has its id already.
