@@ -1,8 +1,10 @@
-import { type Accessor, createEffect, createMemo, createSignal, on, onCleanup } from "solid-js";
+import { type Accessor, createEffect, createMemo, createSignal, on } from "solid-js";
 import type { Connection } from "../client/connection";
+import { onEvent } from "../client/watch";
 import type { Changes } from "../protocol/Changes";
 import type { ThreadStatus } from "../protocol/ThreadStatus";
 import { messageOf } from "../state/app";
+import { listen } from "../ui/listen";
 
 const WORKING: Record<ThreadStatus, boolean> = {
   starting: true,
@@ -38,28 +40,19 @@ export function createChangesStore(conn: Connection, sessionId: string, folder: 
     }
   }
 
-  const off = conn.on("thread.changed", (thread) => {
+  onEvent(conn, "thread.changed", (thread) => {
     if (thread.session_id !== sessionId) return;
     const before = was.get(thread.id);
     was.set(thread.id, thread.status);
     // A thread first heard of after this store started may have been working before; one that is not working now is read for.
     if (before === undefined ? !WORKING[thread.status] : WORKING[before] && !WORKING[thread.status]) void refresh();
   });
-  const onFocus = () => void refresh();
-  window.addEventListener("focus", onFocus);
-  onCleanup(() => {
-    off();
-    window.removeEventListener("focus", onFocus);
-  });
+  listen(window, "focus", () => void refresh());
   void refresh();
   createEffect(on(createMemo(folder), () => void refresh(), { defer: true }));
   createEffect(on(conn.state, (state) => void (state === "open" && refresh()), { defer: true }));
 
-  return {
-    changes,
-    problem,
-    refresh,
-  };
+  return { changes, problem, refresh };
 }
 
 export type ChangesStore = ReturnType<typeof createChangesStore>;

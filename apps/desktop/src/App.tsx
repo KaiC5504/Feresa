@@ -111,6 +111,7 @@ import { createNothingStopped, createUpdater, takeHandover, type Updater } from 
 import { parseTabKey, tabKey } from "./state/tabs";
 import { Button } from "./ui/Button";
 import { Icon, type IconName } from "./ui/Icon";
+import { listen } from "./ui/listen";
 
 type Asking =
   | { kind: "delete"; session: Session }
@@ -261,9 +262,7 @@ export function App(props: {
   const [filesShown, setFilesShown] = createSignal(localStorage.getItem(FILES_KEY) === "shown");
   const panelSize = createPanelSize();
   const [wide, setWide] = createSignal(window.innerWidth >= PANEL_MIN_W);
-  const onResize = () => setWide(window.innerWidth >= PANEL_MIN_W);
-  window.addEventListener("resize", onResize);
-  onCleanup(() => window.removeEventListener("resize", onResize));
+  listen(window, "resize", () => setWide(window.innerWidth >= PANEL_MIN_W));
   const [chatStore, setChatStore] = createSignal<ThreadStore>();
   /** Whether something else has the tabs' place. */
   const tabsCovered = () => state.covered() || isArriving(state.selectedSession());
@@ -1162,8 +1161,7 @@ export function App(props: {
     const handled = event.repeat ? pages.front() !== undefined && pageKey(key) !== undefined : shortcut(key);
     if (handled) event.preventDefault();
   };
-  window.addEventListener("keydown", onKeyDown);
-  onCleanup(() => window.removeEventListener("keydown", onKeyDown));
+  listen(window, "keydown", onKeyDown);
   if (props.browser !== undefined) onCleanup(props.browser.onKey(shortcut));
 
   return (

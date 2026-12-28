@@ -1,5 +1,6 @@
-import { createEffect, createSignal, For, type JSX, onCleanup, Show } from "solid-js";
+import { createEffect, createSignal, For, type JSX, Show } from "solid-js";
 import type { Choice } from "../../protocol/Choice";
+import { listen } from "../../ui/listen";
 import { ChatIcon } from "../icons";
 import "./Menu.css";
 
@@ -64,21 +65,15 @@ export function Menu(props: {
   const lit = (id: string) => (active() ?? sideFor()) === id;
   const sideRow = () => [...(list?.querySelectorAll<HTMLElement>(".popover-row") ?? [])].find((row) => row.dataset.id === sideFor());
 
-  const onOutside = (event: PointerEvent) => {
-    if (!root.contains(event.target as Node)) close();
-  };
   function close() {
     setOpen(false);
     setActive(undefined);
     setSideFor(undefined);
-    document.removeEventListener("pointerdown", onOutside);
   }
-  function toggle() {
-    if (open()) return close();
-    setOpen(true);
-    document.addEventListener("pointerdown", onOutside);
-  }
-  onCleanup(() => document.removeEventListener("pointerdown", onOutside));
+  const toggle = () => (open() ? close() : setOpen(true));
+  listen(document, "pointerdown", (event) => {
+    if (open() && !root.contains(event.target as Node)) close();
+  });
 
   function openSide(id: string, focus: boolean) {
     focusSide = focus;

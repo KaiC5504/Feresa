@@ -1,7 +1,8 @@
-import { createMemo, createSignal, For, type JSX, onCleanup, Show } from "solid-js";
+import { createMemo, createSignal, For, type JSX, Show } from "solid-js";
 import { useConnection } from "../client/connection";
 import type { ContextCategory } from "../protocol/ContextCategory";
 import type { RateLimit } from "../protocol/RateLimit";
+import { listen } from "../ui/listen";
 import { type ContextStore, type ContextUse, contextUse, createContextStore, rows, shortTokens } from "./contextStore";
 import type { ThreadStore } from "./threadStore";
 import "./Meters.css";
@@ -35,20 +36,15 @@ export function Meters(props: { store: Pick<ThreadStore, "thread" | "meta">; lim
   const [open, setOpen] = createSignal<string>();
   const openLimit = () => limits().find((limit) => limit.label === open());
   let root!: HTMLDivElement;
-  const onOutside = (event: PointerEvent) => {
-    if (!root.contains(event.target as Node)) close();
-  };
-  function close() {
-    setOpen(undefined);
-    document.removeEventListener("pointerdown", onOutside);
-  }
+  const close = () => setOpen(undefined);
   function toggle(meter: string) {
     if (open() === meter) return close();
     setOpen(meter);
-    document.addEventListener("pointerdown", onOutside);
     if (meter === CONTEXT) void report()?.refresh();
   }
-  onCleanup(() => document.removeEventListener("pointerdown", onOutside));
+  listen(document, "pointerdown", (event) => {
+    if (open() !== undefined && !root.contains(event.target as Node)) close();
+  });
 
   return (
     <Show when={context() !== undefined || limits().length > 0}>

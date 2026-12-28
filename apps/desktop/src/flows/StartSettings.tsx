@@ -1,4 +1,4 @@
-import { createMemo, createSignal, createUniqueId, For, onCleanup, onMount, Show } from "solid-js";
+import { createMemo, createSignal, createUniqueId, For, onMount, Show } from "solid-js";
 import { KindIcon } from "../chat/FileChip";
 import { ChatIcon } from "../chat/icons";
 import type { SlashCommand } from "../protocol/SlashCommand";
@@ -6,6 +6,7 @@ import type { StartSettings } from "../protocol/StartSettings";
 import { messageOf } from "../state/app";
 import { Button } from "../ui/Button";
 import { Icon } from "../ui/Icon";
+import { listen } from "../ui/listen";
 import { Dialog } from "./Dialog";
 import "./StartSettings.css";
 
@@ -125,11 +126,9 @@ function SkillField(props: {
     if (refocus) field.focus();
   }
 
-  const outside = (event: PointerEvent) => {
+  listen(document, "pointerdown", (event) => {
     if (open() && !box.contains(event.target as Node)) close(false);
-  };
-  onMount(() => document.addEventListener("pointerdown", outside, true));
-  onCleanup(() => document.removeEventListener("pointerdown", outside, true));
+  }, true);
 
   return (
     <div ref={box} class="skill-pick">

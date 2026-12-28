@@ -1,5 +1,6 @@
-import { batch, createSignal, onCleanup, onMount, Show } from "solid-js";
+import { batch, createSignal, onMount, Show } from "solid-js";
 import { render } from "solid-js/web";
+import { listen } from "../ui/listen";
 import { ChatIcon } from "./icons";
 import "./ImageViewer.css";
 
@@ -175,9 +176,7 @@ function Viewer(props: ViewerOptions & { first: Picture; onGone(): void }) {
   let source: HTMLElement | undefined;
   let target = props.index;
 
-  const onResize = () => setResized((n) => n + 1);
-  window.addEventListener("resize", onResize);
-  onCleanup(() => window.removeEventListener("resize", onResize));
+  listen(window, "resize", () => setResized((n) => n + 1));
 
   /** The picture on show leaves its thumbnail's place empty, as if it had come out of it. */
   function hideThumb(i: number | undefined) {

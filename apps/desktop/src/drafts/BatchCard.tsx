@@ -1,5 +1,6 @@
 import { type Accessor, createMemo, createSignal, For, onCleanup, type Setter, Show, untrack } from "solid-js";
 import { RpcFailure, useConnection } from "../client/connection";
+import { onEvent } from "../client/watch";
 import { issuesOf, linkOf, sameItem } from "../github/links";
 import { summariesFor } from "../panel/summaries";
 import type { GithubLink } from "../protocol/GithubLink";
@@ -279,11 +280,9 @@ function useSummaries(projectId: string, numbers: number[], names: KeptIssue[] |
     );
   };
   if (names !== undefined)
-    onCleanup(
-      conn.on("local_issues.changed", (changed) => {
-        if (changed.project_id === projectId && names.some((it) => it.number === changed.number)) ask(changed.number);
-      }),
-    );
+    onEvent(conn, "local_issues.changed", (changed) => {
+      if (changed.project_id === projectId && names.some((it) => it.number === changed.number)) ask(changed.number);
+    });
   for (const number of numbers) {
     // What was last seen under a kept issue's number can be another device's, or posted since.
     const known = names === undefined ? kept.get(projectId, "issue", number, local) : undefined;

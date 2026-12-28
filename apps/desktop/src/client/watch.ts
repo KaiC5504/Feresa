@@ -1,5 +1,6 @@
 import { createEffect, createSignal, on, onCleanup, untrack } from "solid-js";
 import type { Events } from "../protocol/methods";
+import { listen } from "../ui/listen";
 import type { Connection } from "./connection";
 
 /** Makes one of these for each connection, the first time it is asked for, and answers with that one from then on. */
@@ -28,9 +29,7 @@ export function onReopened(conn: Connection, run: () => void) {
 /** Keeps the core watching something while the owner of this is shown in a visible window with a connection. */
 export function watchWhileVisible(conn: Connection, watch: (on: boolean) => Promise<unknown>): void {
   const [visible, setVisible] = createSignal(document.visibilityState === "visible");
-  const onVisibility = () => setVisible(document.visibilityState === "visible");
-  document.addEventListener("visibilitychange", onVisibility);
-  onCleanup(() => document.removeEventListener("visibilitychange", onVisibility));
+  listen(document, "visibilitychange", () => setVisible(document.visibilityState === "visible"));
 
   createEffect(() => {
     if (conn.state() !== "open" || !visible()) return;
