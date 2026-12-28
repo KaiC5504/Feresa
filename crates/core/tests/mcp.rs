@@ -473,7 +473,7 @@ async fn draft_issue_creates_and_answers_drafted_id() {
     let (text, is_error) = server
         .call_tool(
             "draft_issue",
-            json!({"title": "Crash on save", "body": "Steps to reproduce.", "labels": ["bug", "priority: high"], "owner_brought_it_up": true}),
+            json!({"title": "[BUG] Crash on save", "body": "Steps to reproduce.", "labels": ["bug", "priority: high"], "owner_brought_it_up": true}),
         )
         .await;
     assert!(!is_error, "{text}");
@@ -484,7 +484,7 @@ async fn draft_issue_creates_and_answers_drafted_id() {
     assert_eq!(draft_id_in(&text), Some(draft.id.as_str()));
     assert_eq!(
         (draft.title.as_str(), draft.body.as_str()),
-        ("Crash on save", "Steps to reproduce.")
+        ("[BUG] Crash on save", "Steps to reproduce.")
     );
     assert_eq!(draft.labels, ["bug", "priority: high"]);
     assert!(draft.assignees.is_empty());
@@ -499,7 +499,7 @@ async fn draft_issue_creates_and_answers_drafted_id() {
     assert!(!is_error, "{text}");
     assert_eq!(text, format!("Changed {}.", draft.id));
     let changed = drafts::get(&running.core, draft.id.clone()).await.unwrap();
-    assert_eq!(changed.title, "Crash on save");
+    assert_eq!(changed.title, "[BUG] Crash on save");
     assert_eq!(changed.body, "Better steps.");
 
     // The core's own words come back as the tool's error, so Claude can say what went wrong.
@@ -514,7 +514,7 @@ async fn draft_issue_creates_and_answers_drafted_id() {
     let (text, is_error) = server
         .call_tool(
             "update_draft_issue",
-            json!({"draft": "d-nosuch", "title": "x"}),
+            json!({"draft": "d-nosuch", "title": "[BUG] x"}),
         )
         .await;
     assert!(is_error);
@@ -551,7 +551,8 @@ async fn a_draft_needs_a_type_and_one_priority() {
         json!(["bug", "priority: high", "priority: low"]),
     ];
 
-    let mut arguments = json!({"title": "Crash", "body": "On save.", "owner_brought_it_up": true});
+    let mut arguments =
+        json!({"title": "[BUG] Crash", "body": "On save.", "owner_brought_it_up": true});
     let (text, is_error) = server.call_tool("draft_issue", arguments.clone()).await;
     assert!(is_error && text.contains("\"priority: medium\""), "{text}");
     for labels in &wrong {
@@ -599,6 +600,61 @@ async fn a_draft_needs_a_type_and_one_priority() {
     running.stop(Stop::Quit).await;
 }
 
+#[tokio::test]
+async fn a_draft_needs_a_title_with_one_category_but_the_owners_does_not() {
+    let dir = feresa_testing::tempdir().unwrap();
+    let folder = feresa_testing::tempdir().unwrap();
+    let (running, gh, mut server) = with_repo(dir.path(), folder.path(), true).await;
+    let url = "https://github.com/owner/app/issues/61";
+    gh.reply(
+        "repos/owner/app/issues",
+        json!({"number": 61, "title": "Crash", "html_url": url}).to_string(),
+    );
+    let wrong = ["Crash", "[CRASH] On save", "[BUG] [DESIGN] Crash", "[BUG]"];
+
+    let mut arguments = issue(true);
+    for title in wrong {
+        arguments["title"] = json!(title);
+        for brought_up in [false, true] {
+            arguments["owner_brought_it_up"] = json!(brought_up);
+            let (text, is_error) = server.call_tool("draft_issue", arguments.clone()).await;
+            assert!(
+                is_error && text.contains("[PERFORMANCE]"),
+                "{title}: {text}"
+            );
+        }
+    }
+    assert!(gh.calls().is_empty());
+
+    let (text, is_error) = server.call_tool("draft_issue", issue(true)).await;
+    assert!(!is_error, "{text}");
+    let id = draft_id_in(&text).unwrap().to_owned();
+    for title in wrong {
+        let change = json!({"draft": id, "title": title});
+        let (text, is_error) = server.call_tool("update_draft_issue", change).await;
+        assert!(
+            is_error && text.starts_with("Nothing was changed."),
+            "{text}"
+        );
+    }
+    let kept = drafts::get(&running.core, id.clone()).await.unwrap();
+    assert_eq!(kept.title, "[BUG] Crash");
+
+    // From here as the card asks, on the owner's click.
+    let edited = json!({"draft_id": id, "title": "Crash"});
+    let edited = json!({"id": 2, "method": DraftUpdate::NAME, "params": edited});
+    let answer = ask(&running, &edited).await;
+    assert_eq!(answer["result"]["title"], "Crash", "{answer}");
+    let (text, is_error) = server.call_tool("post_issue", json!({"draft": id})).await;
+    assert!(is_error && text.starts_with("Not posted."), "{text}");
+    assert!(posts(&gh).is_empty());
+    let post = json!({"id": 3, "method": DraftPost::NAME, "params": {"draft_id": id}});
+    let answer = ask(&running, &post).await;
+    assert_eq!(answer["result"]["state"], "posted", "{answer}");
+    assert_eq!(posts(&gh)[0]["title"], "Crash");
+    running.stop(Stop::Quit).await;
+}
+
 /// A core whose `gh` says whether the owner may push to `owner/app`, and a chat's server on it.
 async fn with_repo(dir: &Path, folder: &Path, push: bool) -> (RunningCore, Arc<FakeGh>, Server) {
     let gh = FakeGh::new();
@@ -615,7 +671,7 @@ async fn with_repo(dir: &Path, folder: &Path, push: bool) -> (RunningCore, Arc<F
 }
 
 fn issue(owner_brought_it_up: bool) -> Value {
-    json!({"title": "Crash", "body": "On save.", "labels": LABELS, "owner_brought_it_up": owner_brought_it_up})
+    json!({"title": "[BUG] Crash", "body": "On save.", "labels": LABELS, "owner_brought_it_up": owner_brought_it_up})
 }
 
 /// What was sent to be posted, without the question whose repository it is.
@@ -635,7 +691,7 @@ async fn only_what_claude_found_itself_is_posted_at_once() {
     let url = "https://github.com/owner/app/issues/61";
     gh.reply(
         "repos/owner/app/issues",
-        json!({"number": 61, "title": "Crash", "html_url": url}).to_string(),
+        json!({"number": 61, "title": "[BUG] Crash", "html_url": url}).to_string(),
     );
 
     let (text, is_error) = server.call_tool("draft_issue", issue(true)).await;
@@ -666,7 +722,7 @@ async fn only_what_claude_found_itself_is_posted_at_once() {
     assert_eq!(posted.posted.map(|link| link.number), Some(61));
     assert_eq!(
         posts(&gh),
-        [json!({"title": "Crash", "body": "On save.", "labels": LABELS, "assignees": []})]
+        [json!({"title": "[BUG] Crash", "body": "On save.", "labels": LABELS, "assignees": []})]
     );
     running.stop(Stop::Quit).await;
 }
@@ -728,14 +784,13 @@ async fn mcp_reconnects_after_core_restart() {
     let first_port = running.port;
     let mut server = Server::start(dir.path(), &thread);
     server.initialize().await;
-    let draft =
-        json!({"title": "Before", "body": "One.", "labels": LABELS, "owner_brought_it_up": true});
+    let draft = json!({"title": "[BUG] Before", "body": "One.", "labels": LABELS, "owner_brought_it_up": true});
     let (text, is_error) = server.call_tool("draft_issue", draft).await;
     assert!(!is_error, "{text}");
     running.stop(Stop::Quit).await;
 
     let away = tokio::spawn(async move {
-        let draft = json!({"title": "While away", "body": "Two.", "labels": LABELS, "owner_brought_it_up": true});
+        let draft = json!({"title": "[BUG] While away", "body": "Two.", "labels": LABELS, "owner_brought_it_up": true});
         let answer = server.call_tool("draft_issue", draft).await;
         (server, answer)
     });
@@ -751,7 +806,7 @@ async fn mcp_reconnects_after_core_restart() {
     let (text, is_error) = server
         .call_tool(
             "draft_issue",
-            json!({"title": "After", "body": "Three.", "labels": LABELS, "owner_brought_it_up": true}),
+            json!({"title": "[BUG] After", "body": "Three.", "labels": LABELS, "owner_brought_it_up": true}),
         )
         .await;
     assert!(!is_error, "{text}");
@@ -761,7 +816,7 @@ async fn mcp_reconnects_after_core_restart() {
         .into_iter()
         .map(|draft| draft.title)
         .collect();
-    assert_eq!(titles, ["Before", "While away", "After"]);
+    assert_eq!(titles, ["[BUG] Before", "[BUG] While away", "[BUG] After"]);
     running.stop(Stop::Quit).await;
 }
 
@@ -792,18 +847,18 @@ async fn a_request_asked_again_is_done_once_also_by_the_next_core() {
             json!({"thread_id": thread, "title": title, "body": "Late.", "labels": LABELS});
         json!({"id": 2, "once": once, "method": DraftCreate::NAME, "params": params})
     };
-    let made = ask(&running, &create("a", "Tick")).await;
+    let made = ask(&running, &create("a", "[BUG] Tick")).await;
     assert!(made["result"]["id"].is_string(), "{made}");
-    assert_eq!(ask(&running, &create("a", "Tick")).await, made);
+    assert_eq!(ask(&running, &create("a", "[BUG] Tick")).await, made);
     let refused = ask(&running, &create("b", "")).await;
     assert!(refused["error"].is_object(), "{refused}");
     running.stop(Stop::Handover).await;
 
     let running = start_in(dir.path(), |_| {}).await;
-    assert_eq!(ask(&running, &create("a", "Tick")).await, made);
+    assert_eq!(ask(&running, &create("a", "[BUG] Tick")).await, made);
     assert_eq!(ask(&running, &create("b", "")).await, refused);
     assert_eq!(drafts_of(&running.core, &project).await.len(), 1);
-    ask(&running, &create("c", "Tock")).await;
+    ask(&running, &create("c", "[BUG] Tock")).await;
     assert_eq!(drafts_of(&running.core, &project).await.len(), 2);
     running.stop(Stop::Quit).await;
 }
@@ -845,8 +900,7 @@ async fn a_tool_whose_answer_was_lost_gets_it_from_the_next_core() {
     let mut instance: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
     instance["port"] = listener.local_addr().unwrap().port().into();
     std::fs::write(&file, instance.to_string()).unwrap();
-    let draft =
-        json!({"title": "Tick", "body": "Late.", "labels": LABELS, "owner_brought_it_up": true});
+    let draft = json!({"title": "[BUG] Tick", "body": "Late.", "labels": LABELS, "owner_brought_it_up": true});
     let asking = tokio::spawn(async move {
         let answer = server.call_tool("draft_issue", draft).await;
         (server, answer)
@@ -863,7 +917,7 @@ async fn a_tool_whose_answer_was_lost_gets_it_from_the_next_core() {
     assert_eq!(text, draft_result_text(&made[0].id));
 
     // It reads the draft before it changes it, and only the change is written down.
-    let change = json!({"draft": made[0].id, "title": "Tock"});
+    let change = json!({"draft": made[0].id, "title": "[BUG] Tock"});
     let (text, is_error) = server.call_tool("update_draft_issue", change).await;
     assert!(!is_error, "{text}");
     let written = running.core.store.call(|db| {
@@ -911,7 +965,7 @@ async fn a_tool_cut_off_by_a_crash_is_not_done_again_and_says_so() {
 
     let mut server = Server::start(dir.path(), &thread);
     let asking = tokio::spawn(async move {
-        let draft = json!({"title": "Tick", "body": "Late.", "labels": LABELS, "owner_brought_it_up": true});
+        let draft = json!({"title": "[BUG] Tick", "body": "Late.", "labels": LABELS, "owner_brought_it_up": true});
         server.call_tool("draft_issue", draft).await
     });
     tokio::time::timeout(TIMEOUT, making.recv())
@@ -972,7 +1026,7 @@ async fn drafts_of_another_chat_are_refused() {
         let (text, is_error) = server
             .call_tool(
                 "update_draft_issue",
-                json!({"draft": theirs.id, "title": "Mine now"}),
+                json!({"draft": theirs.id, "title": "[BUG] Mine now"}),
             )
             .await;
         assert!(is_error, "{text}");

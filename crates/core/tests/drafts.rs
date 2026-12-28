@@ -207,7 +207,7 @@ async fn drafts_survive_a_reopen() {
     let (_, thread) = seed(&running.core, "app").await;
     let mut client = Client::connect(&running).await;
     let made = client
-        .call::<DraftCreate>(new_draft(&thread, "Crash on save"))
+        .call::<DraftCreate>(new_draft(&thread, "[BUG] Crash on save"))
         .await
         .unwrap();
     running.stop(Stop::Quit).await;
@@ -232,7 +232,7 @@ async fn update_changes_only_given_fields() {
     let (_, thread) = seed(&running.core, "app").await;
     let mut client = Client::connect(&running).await;
     let made = client
-        .call::<DraftCreate>(new_draft(&thread, "Crash on save"))
+        .call::<DraftCreate>(new_draft(&thread, "[BUG] Crash on save"))
         .await
         .unwrap();
     assert_eq!(client.draft_changed().await, made);
@@ -291,7 +291,7 @@ async fn post_issue_posts_the_edited_version() {
     let (project, thread) = seed(&running.core, "app").await;
     let mut client = Client::connect(&running).await;
     let made = client
-        .call::<DraftCreate>(new_draft(&thread, "Crash on save"))
+        .call::<DraftCreate>(new_draft(&thread, "[BUG] Crash on save"))
         .await
         .unwrap();
     client
@@ -387,7 +387,7 @@ async fn discard_then_post_is_conflict() {
     let (_, thread) = seed(&running.core, "app").await;
     let mut client = Client::connect(&running).await;
     let made = client
-        .call::<DraftCreate>(new_draft(&thread, "Not wanted"))
+        .call::<DraftCreate>(new_draft(&thread, "[BUG] Not wanted"))
         .await
         .unwrap();
     client.draft_changed().await;
@@ -558,7 +558,7 @@ async fn draft_belongs_to_the_threads_project() {
     let (project, thread) = seed(&running.core, "other").await;
     let mut client = Client::connect(&running).await;
     let made = client
-        .call::<DraftCreate>(new_draft(&thread, "Where am I"))
+        .call::<DraftCreate>(new_draft(&thread, "[BUG] Where am I"))
         .await
         .unwrap();
     assert_eq!(made.project_id, project);
@@ -576,7 +576,7 @@ async fn draft_belongs_to_the_threads_project() {
     );
 
     let unknown = client
-        .call::<DraftCreate>(new_draft(&ThreadId("no-such-chat".into()), "Lost"))
+        .call::<DraftCreate>(new_draft(&ThreadId("no-such-chat".into()), "[BUG] Lost"))
         .await
         .unwrap_err();
     assert_eq!(unknown.code, ErrorCode::NotFound);

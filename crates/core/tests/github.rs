@@ -2151,7 +2151,7 @@ async fn write_issue_runs_claude_in_the_project_and_keeps_only_its_labels() {
         .call::<GithubWriteIssue>(write(&project, "a", "  The list jumps to the top \n"))
         .await
         .unwrap();
-    assert_eq!(written.title, "Fake issue from a description");
+    assert_eq!(written.title, "[BUG] Fake issue from a description");
     assert_eq!(
         written.body,
         format!(
@@ -2334,7 +2334,7 @@ async fn a_write_stopped_before_it_began_stops_as_it_begins() {
         .call::<GithubWriteIssue>(write(&project, "b", "The list jumps"))
         .await
         .unwrap();
-    assert_eq!(written.title, "Fake issue from a description");
+    assert_eq!(written.title, "[BUG] Fake issue from a description");
     core.stop().await;
 }
 
@@ -2404,7 +2404,7 @@ async fn a_second_write_for_the_project_stops_the_first() {
         .call::<GithubWriteIssue>(write(&project, "b", "The list jumps"))
         .await
         .unwrap();
-    assert_eq!(written.title, "Fake issue from a description");
+    assert_eq!(written.title, "[BUG] Fake issue from a description");
     assert_code(running.await.unwrap(), ErrorCode::Conflict);
     core.stop().await;
 }
@@ -3055,7 +3055,7 @@ async fn a_posted_draft_goes_to_github_as_edited() {
         .client
         .call::<DraftCreate>(DraftCreateParams {
             thread_id: thread.id,
-            title: "Crash".into(),
+            title: "[BUG] Crash".into(),
             body: "It crashes.".into(),
             labels: vec!["bug".into(), "priority: high".into()],
             assignees: vec![],

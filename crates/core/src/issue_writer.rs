@@ -20,13 +20,14 @@ use feresa_protocol::{
 };
 use futures_util::future::BoxFuture;
 use serde::Deserialize;
-use serde_json::Value;
+use serde_json::{Value, json};
 use tokio::sync::oneshot::error::TryRecvError;
 use tokio::sync::oneshot::{Receiver, Sender, channel};
 
 use crate::Core;
 use crate::events::Conn;
 use crate::github;
+use crate::issue_rules::{CATEGORIES, issue_rules, titled};
 use crate::prefs;
 use crate::router::{agent_missing, bad_request, blocking, conflict, internal, unavailable};
 use crate::store::random_id;
@@ -36,8 +37,13 @@ const TIMEOUT: Duration = Duration::from_secs(5 * 60);
 /// fifths sooner.
 const EFFORT: &str = "medium";
 const TOOLS: [&str; 3] = ["Read", "Grep", "Glob"];
-const SCHEMA: &str = r#"{"type":"object","properties":{"title":{"type":"string"},"body":{"type":"string"},"labels":{"type":"array","items":{"type":"string"}},"priority":{"type":"string","enum":["high","medium","low"]}},"required":["title","body","labels","priority"],"additionalProperties":false}"#;
-const ASK: &str = "The user describes a problem in this project. Write it up as a GitHub issue: a short title, and a body in GitHub Markdown that says what happens and what should happen instead. Read the project's CLAUDE.md first if there is one, and follow it. Read the project's other files if that helps, and change nothing. Give it a priority: high (before other work), medium (soon) or low (can wait).";
+/// `schema` puts the categories in. The category comes first, so that the form can show it in front
+/// of the title while Claude still writes.
+const SCHEMA: &str = r#"{"type":"object","properties":{"category":{"type":"string","enum":$categories},"title":{"type":"string"},"body":{"type":"string"},"labels":{"type":"array","items":{"type":"string"}},"priority":{"type":"string","enum":["high","medium","low"]}},"required":["category","title","body","labels","priority"],"additionalProperties":false}"#;
+const ASK: &str = concat!(
+    "The user, who owns this project, describes a problem in it. Write it up as a GitHub issue: a short title, and a body in GitHub Markdown that says what happens and what should happen instead. Read the project's CLAUDE.md first if there is one, and follow it. Read the project's other files if that helps, and change nothing. Give it a category, which Feresa puts in front of the title, so leave it out there, and a priority.\n",
+    issue_rules!()
+);
 /// After the owner's words. The issue may be public, and the files cannot go with it.
 const FILES_ASK: &str = "The user added these files to show the problem. Read every one before you write. They are not attached to the issue, so put what matters in them into words:";
 /// Under the data folder; holds a folder for each run that was given files.
@@ -63,6 +69,8 @@ pub struct IssueAsk {
 /// Claude's issue as it answered.
 #[derive(Debug, Clone, Deserialize)]
 pub struct IssueAnswer {
+    /// One of `CATEGORIES`, which goes in front of the title.
+    pub category: String,
     pub title: String,
     pub body: String,
     pub labels: Vec<String>,
@@ -108,10 +116,13 @@ impl IssueWriter for ClaudeIssueWriter {
         Box::pin(async move {
             let mut heard = |answer: Value| {
                 let text = |key: &str| answer[key].as_str().unwrap_or_default();
-                so_far(text("title"), text("body"));
+                so_far(
+                    &titled(text("category"), text("title")).unwrap_or_default(),
+                    text("body"),
+                );
             };
             let answer =
-                oneshot::ask_json_live(&install, &ask.text, &opts, SCHEMA, &mut heard, stop)
+                oneshot::ask_json_live(&install, &ask.text, &opts, &schema(), &mut heard, stop)
                     .await?;
             serde_json::from_value(answer)
                 .map_err(|_| io::Error::other("Claude's answer was not an issue."))
@@ -136,6 +147,10 @@ impl IssueWriter for NoIssueWriter {
     }
 }
 
+fn schema() -> String {
+    SCHEMA.replace("$categories", &json!(CATEGORIES).to_string())
+}
+
 fn is_priority(label: &str) -> bool {
     PRIORITIES.iter().any(|p| p.eq_ignore_ascii_case(label))
 }
@@ -149,10 +164,10 @@ pub fn system_prompt(labels: &[String]) -> String {
         .filter(|label| !is_priority(label))
         .collect();
     if labels.is_empty() {
-        format!("{ASK} Leave the labels empty.")
+        format!("{ASK}\nLeave the labels empty.")
     } else {
         format!(
-            "{ASK} Pick labels only from these, or none: {}.",
+            "{ASK}\nPick labels only from these, or none: {}.",
             labels.join(", ")
         )
     }
@@ -415,13 +430,11 @@ fn failed(err: io::Error) -> RpcError {
     }
 }
 
-/// The issue with a trimmed title, only the project's own labels, in the project's spelling, and
+/// The issue with its category in front of the title, only the project's own labels, in the project's spelling, and
 /// one priority. A project without the priority labels gets Claude's all the same.
 fn tidy(issue: IssueAnswer, labels: &[String]) -> Result<WrittenIssue, RpcError> {
-    let title = issue.title.trim().to_owned();
-    if title.is_empty() {
-        return Err(unavailable("Claude's answer had no title."));
-    }
+    let title = titled(&issue.category, &issue.title)
+        .ok_or_else(|| unavailable("Claude's answer had no title or no category."))?;
     let priority = format!("priority: {}", issue.priority.trim());
     let priority = PRIORITIES
         .into_iter()
@@ -457,6 +470,7 @@ mod tests {
 
     fn issue(title: &str, labels: &[&str]) -> IssueAnswer {
         IssueAnswer {
+            category: "BUG".into(),
             title: title.into(),
             body: "It crashes.".into(),
             labels: names(labels),
@@ -469,12 +483,20 @@ mod tests {
         let prompt = system_prompt(&names(&["bug", "good first issue"]));
         assert!(prompt.starts_with(ASK), "{prompt}");
         assert!(
-            prompt.ends_with(" Pick labels only from these, or none: bug, good first issue."),
+            prompt.ends_with("\nPick labels only from these, or none: bug, good first issue."),
             "{prompt}"
         );
-        assert!(system_prompt(&[]).ends_with(" Leave the labels empty."));
+        assert!(system_prompt(&[]).ends_with("\nLeave the labels empty."));
         let prompt = system_prompt(&names(&["Priority: high", "bug"]));
         assert!(prompt.ends_with(" or none: bug."), "{prompt}");
+    }
+
+    #[test]
+    fn the_answer_is_asked_for_with_its_category_first() {
+        let schema = schema();
+        let read: Value = serde_json::from_str(&schema).unwrap();
+        assert_eq!(read["properties"]["category"]["enum"], json!(CATEGORIES));
+        assert!(schema.find("\"category\"") < schema.find("\"title\""));
     }
 
     #[test]
@@ -484,7 +506,7 @@ mod tests {
             &names(&["bug", "ui", "docs"]),
         )
         .unwrap();
-        assert_eq!(tidied.title, "Crash on start");
+        assert_eq!(tidied.title, "[BUG] Crash on start");
         assert_eq!(tidied.labels, ["bug", "ui", "priority: low"]);
     }
 
@@ -514,9 +536,13 @@ mod tests {
     }
 
     #[test]
-    fn an_issue_without_a_title_is_refused() {
-        let err = tidy(issue("  ", &[]), &[]).unwrap_err();
-        assert_eq!(err.message, "Claude's answer had no title.");
+    fn an_issue_without_a_title_or_a_category_is_refused() {
+        let mut odd = issue("Crash", &[]);
+        odd.category = "CRASH".into();
+        for answer in [issue("  ", &[]), odd] {
+            let err = tidy(answer, &[]).unwrap_err();
+            assert_eq!(err.message, "Claude's answer had no title or no category.");
+        }
     }
 
     fn running(runs: &Runs) -> Vec<String> {

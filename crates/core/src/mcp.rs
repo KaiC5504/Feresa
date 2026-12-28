@@ -36,7 +36,8 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use crate::browser_use::COMES_BACK_WITHIN;
-use crate::drafts::{BEING_POSTED, type_and_priority};
+use crate::drafts::BEING_POSTED;
+use crate::issue_rules::{CATEGORIES, has_category, issue_rules, type_and_priority};
 use crate::runs::cli::spelled;
 use crate::skills::{SkillLock, SystemSkillLock};
 use crate::store::now_ms;
@@ -53,7 +54,10 @@ pub(crate) const RULES: &str = include_str!("guides/rules.md");
 pub(crate) const AGENT_RULES: &str = include_str!("guides/agents.md");
 const GUIDES: [(&str, &str); 4] = [
     ("browser", include_str!("guides/browser.md")),
-    ("issues", include_str!("guides/issues.md")),
+    (
+        "issues",
+        concat!(include_str!("guides/issues.md"), issue_rules!()),
+    ),
     ("finish", include_str!("guides/finish.md")),
     ("devices", include_str!("guides/devices.md")),
 ];
@@ -284,10 +288,11 @@ impl Server {
 
     fn update(&self, arguments: Value) -> Result<String, String> {
         let args: UpdateArgs = parse("update_draft_issue", arguments)?;
-        if let Some(labels) = &args.labels {
-            type_and_priority(labels)
-                .map_err(|missing| format!("Nothing was changed. {missing}"))?;
-        }
+        let title = args.title.as_deref().map_or(Ok(()), has_category);
+        let labels = args.labels.as_deref().map_or(Ok(()), type_and_priority);
+        title
+            .and(labels)
+            .map_err(|missing| format!("Nothing was changed. {missing}"))?;
         self.ensure_ours(&args.draft)?;
         let params = DraftUpdateParams {
             draft_id: args.draft,
@@ -304,9 +309,11 @@ impl Server {
         let args: PostArgs = parse("post_issue", arguments)?;
         let draft = self.ensure_ours(&args.draft)?;
         if draft.state == DraftState::Draft {
-            type_and_priority(&draft.labels).map_err(|missing| {
-                format!("Not posted. {missing} Set them with update_draft_issue, then post it.")
-            })?;
+            has_category(&draft.title)
+                .and_then(|()| type_and_priority(&draft.labels))
+                .map_err(|missing| {
+                    format!("Not posted. {missing} Set that with update_draft_issue, then post it.")
+                })?;
         }
         let draft = self.call::<DraftPost>(DraftIdParams {
             draft_id: args.draft,
@@ -829,8 +836,15 @@ fn initialized(params: &Value, has_phone: bool) -> Value {
 fn tools(has_phone: bool) -> Value {
     let strings = |description: &str| json!({"type": "array", "items": {"type": "string"}, "description": description});
     let labels = strings(
-        "Always the issue's type (bug, enhancement, documentation or question) and one priority: \"priority: high\" (before other work), \"priority: medium\" (soon) or \"priority: low\" (can wait). On GitHub any others must exist in the repository.",
+        "Always the issue's type (bug, enhancement, documentation or question) and one priority: \"priority: high\" (before other work: lost, broken or slow in normal use), \"priority: medium\" (soon) or \"priority: low\" (only what is truly rare or waits for something else). In doubt take the higher; the guide issues has examples. On GitHub any others must exist in the repository.",
     );
+    let title = json!({
+        "type": "string",
+        "description": format!(
+            "Starts with one category in square brackets, as in \"[BUG] The list jumps\": {}.",
+            CATEGORIES.join(", ")
+        ),
+    });
     let assignees = strings("GitHub logins.");
     let draft = json!({
         "type": "string",
@@ -856,7 +870,7 @@ fn tools(has_phone: bool) -> Value {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "title": {"type": "string", "description": "The issue's title."},
+                    "title": title,
                     "body": {"type": "string", "description": "The issue's description, in Markdown."},
                     "labels": labels,
                     "assignees": assignees,
@@ -873,7 +887,7 @@ fn tools(has_phone: bool) -> Value {
                 "type": "object",
                 "properties": {
                     "draft": draft,
-                    "title": {"type": "string"},
+                    "title": title,
                     "body": {"type": "string", "description": "Markdown."},
                     "labels": labels,
                     "assignees": assignees,
