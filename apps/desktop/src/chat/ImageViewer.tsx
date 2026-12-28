@@ -301,6 +301,22 @@ function Viewer(props: ViewerOptions & { first: Picture; onGone(): void }) {
     event.preventDefault();
   }
 
+  const arrow = (label: string, place: string, by: -1 | 1, end: number) =>
+    (
+      <button
+        type="button"
+        class={`viewer-arrow ${place}`}
+        aria-label={label}
+        hidden={shown().index === end}
+        onClick={(event) => {
+          event.stopPropagation();
+          void step(by);
+        }}
+      >
+        <ChatIcon name="chevron" />
+      </button>
+    ) as HTMLButtonElement;
+
   return (
     <div
       ref={root}
@@ -333,32 +349,8 @@ function Viewer(props: ViewerOptions & { first: Picture; onGone(): void }) {
           <ChatIcon name="close" />
         </button>
         <Show when={count > 1}>
-          <button
-            ref={prev}
-            type="button"
-            class="viewer-arrow viewer-prev"
-            aria-label="Previous image"
-            hidden={shown().index === 0}
-            onClick={(event) => {
-              event.stopPropagation();
-              void step(-1);
-            }}
-          >
-            <ChatIcon name="chevron" />
-          </button>
-          <button
-            ref={next}
-            type="button"
-            class="viewer-arrow viewer-next"
-            aria-label="Next image"
-            hidden={shown().index === count - 1}
-            onClick={(event) => {
-              event.stopPropagation();
-              void step(1);
-            }}
-          >
-            <ChatIcon name="chevron" />
-          </button>
+          {(prev = arrow("Previous image", "viewer-prev", -1, 0))}
+          {(next = arrow("Next image", "viewer-next", 1, count - 1))}
           <p class="viewer-count" aria-hidden="true">
             {shown().index + 1} / {count}
           </p>
