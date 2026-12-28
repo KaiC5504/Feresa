@@ -7,7 +7,7 @@ use feresa_protocol::{DeviceId, DeviceKind, DeviceUpdate, DeviceUpdateState};
 use rusqlite::Connection;
 use tokio::time::Instant;
 
-use super::{Devices, State, note, say_hello};
+use super::{State, note, say_hello};
 use crate::Core;
 use crate::store::devices::PairedDevice;
 use crate::store::prefs;
@@ -174,10 +174,4 @@ pub(crate) async fn has(core: &Arc<Core>, id: &DeviceId, built_ms: i64) {
         versions.says(db, &id, built_ms)
     })
     .await;
-}
-
-impl Devices {
-    pub(super) fn own_version(&self) -> Option<i64> {
-        self.state().versions.own
-    }
 }

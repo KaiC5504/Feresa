@@ -27,7 +27,7 @@ use windows_sys::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATU
 use crate::moves::exchange::write_through;
 use crate::moves::wire::{self, Answer, Ask, Hello, NotSent, Opening, Part, Reply};
 use crate::router::{Router, bad_request, conflict, internal, not_found};
-use crate::runs::{self, Run};
+use crate::runs;
 use crate::store::devices::{self as store, PairedDevice};
 use crate::store::moves;
 use crate::store::{now_ms, prefs};
@@ -348,7 +348,7 @@ impl Devices {
             Ok(None) => Ok(()),
             Ok(Some(why)) => anyhow::bail!(why),
             Err(err) => {
-                let name = self.state().named(to).to_owned();
+                let name = self.name_of(to);
                 tracing::warn!("sending {} to {name} failed: {err}", part.name);
                 anyhow::bail!("{name} stopped answering.")
             }
@@ -365,11 +365,6 @@ impl Devices {
             Ok(stream)
         })
         .await?
-    }
-
-    /// A stream for one command that the device is to run.
-    pub(crate) async fn open_run(&self, to: &DeviceId, run: Run) -> io::Result<Stream> {
-        self.open(to, &Opening::Run(run)).await
     }
 
     pub(crate) fn screens_shown(&self) -> u32 {
@@ -413,18 +408,17 @@ impl Devices {
         from: &DeviceId,
         within: Duration,
     ) -> io::Result<Reply> {
-        let name = self.state().named(from).to_owned();
+        let name = self.name_of(from);
         timeout(within, wire::read_reply(stream, &name)).await?
     }
 
     fn hello(&self) -> Hello {
-        let built_ms = self.own_version();
         let state = self.state();
         Hello {
             version: LINK_VERSION,
             name: state.name.clone(),
             kind: self.kind,
-            built_ms,
+            built_ms: state.versions.own,
             addresses: state
                 .link
                 .as_ref()

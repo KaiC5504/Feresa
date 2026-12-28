@@ -51,13 +51,17 @@ pub(super) struct Ready {
 impl Looked {
     pub fn missing(&self) -> Option<MissingProject> {
         let ready = self.ready.as_ref()?;
-        match &ready.found {
-            Found::Here { .. } => None,
-            Found::Missing { folder } => Some(MissingProject {
-                bytes: ready.project_bytes,
-                folder: folder.clone(),
-            }),
-        }
+        missing(&ready.found, ready.project_bytes)
+    }
+}
+
+fn missing(found: &Found, bytes: u64) -> Option<MissingProject> {
+    match found {
+        Found::Here { .. } => None,
+        Found::Missing { folder } => Some(MissingProject {
+            bytes,
+            folder: folder.clone(),
+        }),
     }
 }
 
@@ -179,25 +183,18 @@ pub(crate) async fn check_project(
             work_bytes: 0,
             project_bytes,
         };
-        Ok(match ask_there(core, &device, asked).await? {
-            Found::Here { .. } => None,
-            Found::Missing { folder } => Some(MissingProject {
-                bytes: project_bytes,
-                folder,
-            }),
-        })
+        let found = ask_there(core, &device, asked).await?;
+        Ok(missing(&found, project_bytes))
     };
-    match looking.await {
-        Ok(missing_project) => Ok(ProjectCheck {
-            problem: None,
-            missing_project,
-        }),
-        Err(NotReady::Because(why)) => Ok(ProjectCheck {
-            problem: Some(why),
-            missing_project: None,
-        }),
-        Err(NotReady::Broke(err)) => Err(internal(err)),
-    }
+    let (problem, missing_project) = match looking.await {
+        Ok(missing) => (None, missing),
+        Err(NotReady::Because(why)) => (Some(why), None),
+        Err(NotReady::Broke(err)) => return Err(internal(err)),
+    };
+    Ok(ProjectCheck {
+        problem,
+        missing_project,
+    })
 }
 
 /// What has to be right on this device before anything of `workdir` can go to the other.
