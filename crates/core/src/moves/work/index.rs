@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use std::fs::File;
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Mutex, MutexGuard};
 
 use anyhow::Context;
 use uuid::Uuid;
@@ -25,7 +25,7 @@ const NEXT: &str = "feresa-next-index-";
 static IN_USE: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
 
 fn in_use() -> MutexGuard<'static, BTreeSet<String>> {
-    IN_USE.lock().unwrap_or_else(PoisonError::into_inner)
+    crate::lock(&IN_USE)
 }
 
 /// Deletes the locks on an index that a landing or an undo cut off in this repository left

@@ -27,7 +27,7 @@ mod turn_back;
 mod waits;
 
 use std::future::Future;
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
 
 use anyhow::Context;
@@ -46,11 +46,11 @@ use tokio::sync::{mpsc, watch};
 use tokio::task::{AbortHandle, JoinSet};
 use tokio_tungstenite::tungstenite::Message;
 
-use crate::Core;
 use crate::awake::StayAwake;
 use crate::events::Conn;
 use crate::router::{Ctx, Router, internal, unavailable};
 use crate::store::{now_ms, phones as store};
+use crate::{Core, lock};
 pub(crate) use everywhere::Told;
 use home::Home;
 pub(crate) use log::read as read_log;
@@ -805,9 +805,4 @@ impl Heard {
             .inspect_err(|err| tracing::error!("cannot read a {event} event: {err}"))
             .ok()
     }
-}
-
-/// The guarded values stay consistent even if a holder panicked.
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }

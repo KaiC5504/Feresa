@@ -10,7 +10,7 @@ use std::fs::{self, File};
 use std::io::{self, ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
 
 use feresa_link::{Incoming, LINK_VERSION, Link, LinkEvent, PeerId, Stream};
@@ -30,7 +30,7 @@ use crate::runs::{self, Run};
 use crate::store::devices::{self as store, PairedDevice};
 use crate::store::moves;
 use crate::store::{now_ms, prefs};
-use crate::{Core, moves as moving, updates};
+use crate::{Core, lock, moves as moving, updates};
 
 pub(crate) mod files;
 mod pairing;
@@ -232,7 +232,7 @@ impl Devices {
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
-        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+        lock(&self.state)
     }
 
     pub(crate) fn list(&self) -> DeviceList {

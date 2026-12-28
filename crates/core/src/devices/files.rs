@@ -14,8 +14,8 @@ mod take;
 use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::SystemTime;
 
 use feresa_protocol::{DeviceId, ProjectId};
@@ -29,6 +29,7 @@ pub(crate) use send::{look_at, notes, send, stop};
 pub(crate) use take::{Landing, Staging, landing, place_all, remove_unfinished, take};
 
 use super::Unreachable;
+use crate::lock;
 use crate::moves::Hashes;
 use crate::moves::wire::{ProjectMarks, hash_of};
 use crate::store::prefs;
@@ -169,10 +170,6 @@ impl Files {
         lock(&self.hashes).insert(file.to_owned(), known);
         Ok(hash)
     }
-}
-
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 const SAME: &str = "files.same.";

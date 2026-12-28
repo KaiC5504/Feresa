@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, PoisonError};
+use std::sync::Mutex;
 use std::{fs, io, ptr, slice};
 
 use anyhow::Context;
@@ -16,6 +16,8 @@ use windows_sys::Win32::Foundation::LocalFree;
 use windows_sys::Win32::Security::Cryptography::{
     CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptProtectData, CryptUnprotectData,
 };
+
+use crate::lock;
 
 const FILE: &str = "phone.keys";
 const DAMAGED: &str = "phone.keys.damaged";
@@ -113,7 +115,7 @@ impl Secrets {
 
     /// Written before it counts, so what a caller was told is kept is on the disk.
     fn change(&self, change: impl FnOnce(&mut Kept)) -> anyhow::Result<()> {
-        let _writing = self.writing.lock().unwrap_or_else(PoisonError::into_inner);
+        let _writing = lock(&self.writing);
         let mut next = self.lock().clone();
         change(&mut next);
         let sealed = protect(&serde_json::to_vec(&next)?).context("locking the phone keys")?;
@@ -123,7 +125,7 @@ impl Secrets {
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Kept> {
-        self.kept.lock().unwrap_or_else(PoisonError::into_inner)
+        lock(&self.kept)
     }
 }
 

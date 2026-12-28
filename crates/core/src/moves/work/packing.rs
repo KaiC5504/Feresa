@@ -5,7 +5,7 @@ use std::ffi::OsStr;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::process::Output;
-use std::sync::{Mutex, PoisonError};
+use std::sync::Mutex;
 
 use anyhow::Context;
 use feresa_agents::{AgentProcess, Output as Said, Spawn};
@@ -23,6 +23,7 @@ use super::{
     is_object_id, nul_list, on_disk, output, paths, run, text, trimmed,
 };
 use crate::git;
+use crate::lock;
 use crate::worktrees;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -381,7 +382,7 @@ impl<'a> Bench<'a> {
     /// Makes an index of a tree, without times and sizes. Only an id may stand for the tree, as a
     /// tree read before is not read again.
     pub(super) async fn read_tree(&self, index: &str, tree: &str) -> anyhow::Result<()> {
-        let known = || self.read.lock().unwrap_or_else(PoisonError::into_inner);
+        let known = || lock(&self.read);
         let read = known().get(tree).cloned();
         let read = match read {
             Some(read) => read,

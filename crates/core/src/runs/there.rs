@@ -231,14 +231,12 @@ async fn send(
     if !left_out.is_empty() {
         note(format!("not sent: {}", left_out.join(", ")));
     }
-    let mut file = tokio::fs::File::open(&bundle)
-        .await
-        .map_err(|err| internal(err.into()))?;
-    let bytes = file
-        .metadata()
-        .await
-        .map_err(|err| internal(err.into()))?
-        .len();
+    let opening = async {
+        let file = tokio::fs::File::open(&bundle).await?;
+        let bytes = file.metadata().await?.len();
+        anyhow::Ok((file, bytes))
+    };
+    let (mut file, bytes) = opening.await.map_err(internal)?;
     let load = Load {
         command,
         folder,

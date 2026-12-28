@@ -13,7 +13,7 @@ mod quick;
 mod words;
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use feresa_agents::driver::HookAsk;
 use feresa_protocol::{
@@ -22,7 +22,6 @@ use feresa_protocol::{
 };
 use serde_json::Value;
 
-use crate::Core;
 use crate::commands::Shell;
 use crate::events::{Conn, ConnId};
 use crate::live::Owner;
@@ -30,6 +29,7 @@ use crate::load::{Family, Lent};
 use crate::router::{conflict, internal, not_found, unavailable};
 use crate::runs::By;
 use crate::store::threads;
+use crate::{Core, lock};
 pub(crate) use apps::app_of;
 pub(crate) use follow::{Earlier, Follower, MAC, OnEnd, Ran};
 pub(crate) use quick::Quick;
@@ -211,11 +211,11 @@ impl Programs {
     }
 
     fn chats(&self) -> MutexGuard<'_, HashMap<ThreadId, Chat>> {
-        self.chats.lock().unwrap_or_else(PoisonError::into_inner)
+        lock(&self.chats)
     }
 
     fn watchers(&self) -> MutexGuard<'_, HashMap<ConnId, Watcher>> {
-        self.watchers.lock().unwrap_or_else(PoisonError::into_inner)
+        lock(&self.watchers)
     }
 }
 

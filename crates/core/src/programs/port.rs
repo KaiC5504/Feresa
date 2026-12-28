@@ -22,6 +22,8 @@ use windows_sys::Win32::System::SystemServices::{
 };
 use windows_sys::Win32::System::Threading::INFINITE;
 
+use crate::lock;
+
 /// How far behind Windows its thread can be: most of a second was seen while a program was loading
 /// from a busy drive.
 const BEHIND: Duration = Duration::from_secs(if cfg!(test) { 60 } else { 2 });
@@ -54,10 +56,7 @@ pub(super) fn listen(job: &OwnedHandle, follower: Weak<dyn Hears>) -> io::Result
     let port = port()?;
     let key = NEXT.fetch_add(1, Ordering::Relaxed);
     {
-        let mut followers = port
-            .followers
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let mut followers = lock(&port.followers);
         followers.retain(|_, follower| follower.strong_count() > 0);
         followers.insert(key, follower);
     }
@@ -72,7 +71,7 @@ pub(super) fn listen(job: &OwnedHandle, follower: Weak<dyn Hears>) -> io::Result
 /// Waits until all that Windows has told so far is passed on.
 pub(super) fn catch_up() {
     let Ok(port) = port() else { return };
-    let mut marks = port.marks.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut marks = lock(&port.marks);
     marks.put += 1;
     let mark = marks.put;
     // SAFETY: the port is never closed, and nothing is read through the null.
@@ -158,18 +157,12 @@ fn hear() {
             continue;
         }
         if key == MARK {
-            let mut marks = port.marks.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut marks = lock(&port.marks);
             marks.reached = what;
             port.passed.notify_all();
             continue;
         }
-        let follower = {
-            let followers = port
-                .followers
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            followers.get(&key).and_then(Weak::upgrade)
-        };
+        let follower = lock(&port.followers).get(&key).and_then(Weak::upgrade);
         let Some(follower) = follower else { continue };
         // Where a file's port has a pointer, a job's has the process id.
         let id = id.addr() as u32;

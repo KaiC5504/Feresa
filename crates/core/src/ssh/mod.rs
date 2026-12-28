@@ -10,7 +10,7 @@ pub(crate) mod transfers;
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use base64::Engine;
@@ -23,6 +23,7 @@ use tokio::time::Instant;
 
 use self::sftp::{CHUNK, Failure, OpenFile, Sftp};
 use self::transfers::Transfers;
+use crate::lock;
 use crate::router::{bad_request, blocking, not_found, unavailable};
 
 #[cfg(windows)]
@@ -436,10 +437,6 @@ fn why_gone(host: &str, said: &str) -> String {
             _ => format!("The connection to {host} ended."),
         }
     }
-}
-
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 #[cfg(test)]

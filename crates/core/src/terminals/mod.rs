@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use std::ffi::OsString;
 use std::future::Future;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use std::{env, fs, io, mem};
 
@@ -25,13 +25,13 @@ use tokio::sync::{Notify, mpsc, watch};
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
-use crate::Core;
 use crate::events::{Conn, ConnId, event_frame};
 use crate::live::{Owner, terminal_tag};
 use crate::paths::{loses_an_end, plain};
 use crate::programs::Quick;
 use crate::router::{bad_request, blocking, internal, not_found, unavailable};
 use crate::store::{sessions, terminals as store};
+use crate::{Core, lock};
 
 const TITLE: &str = "Terminal";
 /// Windows refuses to start a program in a folder with a longer path.
@@ -90,10 +90,7 @@ impl Terminals {
             })
             .await?;
         for (here, terminal) in stored {
-            let child = core
-                .live
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
+            let child = lock(&core.live)
                 .as_ref()
                 .and_then(|live| live.terminals.get(&terminal.id).cloned());
             let term = Term::new(terminal, &self.dir, true);
@@ -1253,12 +1250,6 @@ impl Scrollback {
         }
         self.text[cut..].find('\n').map_or(cut, |at| cut + at + 1)
     }
-}
-
-/// The guarded state stays consistent even if a holder panicked, so a poisoned lock is still
-/// usable.
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 #[cfg(test)]

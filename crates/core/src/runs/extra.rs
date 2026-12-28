@@ -2,7 +2,7 @@
 //! held, and its Claude told how to run it there. What runs already stays where it is.
 
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, PoisonError};
+use std::sync::Arc;
 use std::time::Duration;
 
 use feresa_agents::driver::HookAsk;
@@ -13,12 +13,12 @@ use tokio::time::{Instant, timeout};
 use super::cli::{quoted, spelled};
 use super::heavy::{STAYS, heavy_part, to_learn};
 use super::there::place_of;
-use crate::Core;
 use crate::commands::{Shell, split};
 use crate::guard::folders_run_in;
 use crate::moves::wire::{Answer, Ask};
 use crate::programs::Ran;
 use crate::store::prefs;
+use crate::{Core, lock};
 
 /// How long a device that could not run a project's command is left alone with that project.
 const FAILED: Duration = Duration::from_secs(10 * 60);
@@ -35,7 +35,7 @@ pub(super) type With = (DeviceId, String);
 impl super::Runs {
     /// Whether the device could be kept for one command: not when another has it already.
     fn keep(&self, with: With, time: Duration) -> bool {
-        let mut kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut kept = lock(&self.kept);
         kept.retain(|_, until| *until > Instant::now());
         if kept.contains_key(&with) {
             return false;
@@ -45,13 +45,11 @@ impl super::Runs {
     }
 
     fn keep_on(&self, with: With, time: Duration) {
-        let mut kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
-        kept.insert(with, Instant::now() + time);
+        lock(&self.kept).insert(with, Instant::now() + time);
     }
 
     pub(super) fn let_go(&self, with: &With) {
-        let mut kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
-        kept.remove(with);
+        lock(&self.kept).remove(with);
     }
 
     pub(super) fn failed(&self, with: With) {

@@ -65,7 +65,7 @@ use std::io;
 use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use anyhow::Context;
@@ -349,7 +349,7 @@ impl Core {
         let until = Instant::now() + QUIET_WITHIN;
         loop {
             if let Ok(_quiet) = self.asked.try_write() {
-                *self.next.lock().unwrap_or_else(PoisonError::into_inner) = Some(next);
+                *lock(&self.next) = Some(next);
                 self.begin_handover();
                 return true;
             }
@@ -436,11 +436,7 @@ impl RunningCore {
         let mut next = None;
         if how == Stop::Handover {
             core.handing_over.store(true, Ordering::SeqCst);
-            next = core
-                .next
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .take();
+            next = crate::lock(&core.next).take();
         }
         let _ = stop.send(true);
         // Before the chats are let go, which would otherwise look like ended ones.
@@ -852,4 +848,9 @@ pub fn base_router() -> Router {
     let mut router = Router::new();
     handlers::register(&mut router);
     router
+}
+
+/// The guarded values stay consistent even if a holder panicked.
+pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }

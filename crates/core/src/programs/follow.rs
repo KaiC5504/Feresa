@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::io;
 use std::ops::RangeInclusive;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError, Weak};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, Weak};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
@@ -20,6 +20,7 @@ use super::port::{self, Hears};
 use super::{behind, words};
 use crate::commands::Shell;
 use crate::load::{Family, Key, Process, Tree, as_ms, clock, cpu_time};
+use crate::lock;
 
 /// The ones that ended which are kept to be asked about.
 const ENDED_KEPT: usize = 60;
@@ -816,7 +817,7 @@ impl Follower {
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
-        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+        lock(&self.state)
     }
 }
 
