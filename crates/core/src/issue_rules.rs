@@ -53,7 +53,9 @@ pub(crate) fn reasoned(
     let said = |why: Option<&str>| why.is_some_and(|why| !why.trim().is_empty());
     let rare = said(why_rare);
     if rare && !is_low(&labels) {
-        return Err(format!("why_rare goes only with {LOW:?}."));
+        return Err(format!(
+            "why_rare goes only with {LOW:?}: give that priority in the same call."
+        ));
     }
     if !rare && is_rare(&labels) {
         return Err(format!(

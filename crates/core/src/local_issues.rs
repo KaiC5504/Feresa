@@ -27,7 +27,7 @@ use crate::{Core, git, github, worktrees};
 pub(crate) const OWNER: &str = "You";
 pub(crate) const CLAUDE: &str = "Claude";
 
-/// What every project can label with: one for each category, and the priorities. GitHub's own are
+/// What every project can label with: one for each category, the priorities and `rare`. GitHub's own are
 /// in its colours.
 const LABELS: [(&str, &str); 13] = [
     ("bug", "d73a4a"),

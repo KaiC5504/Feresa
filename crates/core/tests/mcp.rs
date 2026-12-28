@@ -592,6 +592,11 @@ async fn a_draft_needs_one_priority_and_its_label_follows_the_title() {
     assert_eq!(changed.labels, ["design", "priority: low"]);
     for (part, is_right, labels) in [
         (
+            json!({"body": "On close.", "why_low": "", "why_rare": " "}),
+            true,
+            vec!["design", "priority: low"],
+        ),
+        (
             json!({"labels": ["priority: low", "rare"]}),
             false,
             vec!["design", "priority: low"],

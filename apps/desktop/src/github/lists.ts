@@ -34,7 +34,7 @@ export const RARE = "rare";
 export const LOW = "priority: low";
 /** The labels a list is sorted by, as the core sorts by them. */
 export const PRIORITIES = ["priority: high", "priority: medium", LOW];
-const has = (summary: GithubSummary, name: string) => summary.labels.some((label) => label.name === name);
+const has = (summary: GithubSummary, name: string) => summary.labels.some((label) => label.name.toLowerCase() === name);
 export const isRare = (summary: GithubSummary) => has(summary, RARE);
 export const isLow = (summary: GithubSummary) => has(summary, LOW);
 
@@ -338,7 +338,7 @@ export function createLists(conn: Connection, fetchAhead: (projectId: string, ki
 
   /** A search or the label itself asks for the rare ones, so only a list without either folds them. */
   const folds = (kind: GithubKind, f: ListFilter) =>
-    kind === "issue" && !f.closed && f.query.trim() === "" && !f.labels.includes(RARE);
+    kind === "issue" && !f.closed && f.query.trim() === "" && !f.labels.some((name) => name.toLowerCase() === RARE);
 
   /** What the filter lets through as the list shows it: the rare ones last, or only counted while folded. */
   function laidOut(projectId: string, kind: GithubKind, f: ListFilter) {

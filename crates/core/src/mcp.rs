@@ -874,7 +874,8 @@ fn initialized(params: &Value, has_phone: bool) -> Value {
 
 /// The labels a draft gets, `None` when they stay. One that is low already needs no reason again.
 fn changed_labels(now: &[String], args: &UpdateArgs) -> Option<Result<Vec<String>, String>> {
-    let silent = args.why_low.is_none() && args.why_rare.is_none();
+    let said = |why: &Option<String>| why.as_deref().is_some_and(|why| !why.trim().is_empty());
+    let silent = !said(&args.why_low) && !said(&args.why_rare);
     let labels = match &args.labels {
         None if silent => return None,
         labels => labels.clone().unwrap_or_else(|| now.to_vec()),
@@ -1008,7 +1009,7 @@ fn tools(has_phone: bool) -> Value {
         },
         {
             "name": "change_issue",
-            "description": "Give a posted issue on GitHub another title or priority. Feresa changes the category's label with the title, so that they always match; every other label stays. gh is not for this.",
+            "description": "Give a posted issue on GitHub another title or priority. Feresa changes the category's label with the title, so that they always match, and \"rare\" with the priority and its reason: to mark an issue rare, or not rare any more, give priority low, also when it is low already, with why_rare or why_low. Every other label stays. gh is not for this.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

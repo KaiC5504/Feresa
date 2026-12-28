@@ -204,7 +204,7 @@ describe("GitHub page", () => {
   it("rare_issues_open_in_place_and_stay_open_and_ones_that_wait_do_not_fold", async () => {
     const seed = structuredClone(githubFixtures);
     const rare = { name: "rare", color: "8e8e8e" };
-    seed.github!.pages!.issue = seed.github!.pages!.issue!.filter((s) => s.state === "open").slice(0, 5).map((s, i) => (i < 2 ? { ...s, labels: [rare] } : i === 2 ? { ...s, labels: [{ ...rare, name: "priority: low" }] } : s));
+    seed.github!.pages!.issue = seed.github!.pages!.issue!.filter((s) => s.state === "open").slice(0, 5).map((s, i) => (i < 2 ? { ...s, labels: [{ ...rare, name: i === 0 ? "Rare" : "rare" }] } : i === 2 ? { ...s, labels: [{ ...rare, name: "priority: low" }] } : s));
     const page = renderPage({ seed });
     const line = await page.findByRole("button", { name: "2 rare" });
     expect(rows(page.container)).toHaveLength(3);

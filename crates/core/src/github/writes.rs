@@ -82,7 +82,7 @@ fn maybe_made(err: RpcError) -> RpcError {
 }
 
 /// Gives a posted issue another title or priority. What it is labelled is read first, so that the
-/// category's label changes with the title and every other label stays.
+/// category's label changes with the title, `rare` with the priority, and every other label stays.
 pub(crate) async fn change_issue(
     core: &Core,
     params: GithubChangeIssueParams,

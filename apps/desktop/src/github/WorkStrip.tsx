@@ -267,7 +267,7 @@ function SetUp(props: {
   });
   // Rare or waiting ones are worked on only when asked for, one by one or by their label.
   const apart = (issue: GithubSummary) => isLow(issue) || isRare(issue);
-  const askedFor = () => label() === LOW || label() === RARE;
+  const askedFor = () => [LOW, RARE].includes(label()?.toLowerCase() ?? "");
   const ticked = (issue: GithubSummary) =>
     picks().ticked.includes(issue.number) || (!picks().unticked.includes(issue.number) && (!apart(issue) || askedFor()));
   const tick = (issue: GithubSummary, on: boolean) => {
