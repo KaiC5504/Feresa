@@ -210,7 +210,9 @@
   contain-intrinsic-height: 19px;
 }
 
-.dom-row:hover {
+.dom-row:hover,
+.css-rule:not([data-fixed]) > .css-property:hover,
+.net-row:hover {
   background: rgb(255 255 255 / 0.03);
 }
 
@@ -225,7 +227,8 @@
   height: 19px;
 }
 
-.dom-fold::before {
+.dom-fold::before,
+.value-open::before {
   position: absolute;
   top: 6px;
   left: 5px;
@@ -235,7 +238,13 @@
   content: "";
 }
 
-.dom-row[aria-expanded="true"] > .dom-fold::before {
+.value-open::before {
+  top: 5px;
+  left: 2px;
+}
+
+.dom-row[aria-expanded="true"] > .dom-fold::before,
+.value-open[aria-expanded="true"]::before {
   top: 7px;
   left: 4px;
   border: 4px solid transparent;
@@ -243,8 +252,16 @@
   border-top: 6px solid var(--text-3);
 }
 
+.value-open[aria-expanded="true"]::before {
+  left: 1px;
+}
+
 .dom-mark,
-.dom-comment {
+.dom-comment,
+.value-name,
+.value-none,
+.net-line,
+[data-value="undefined"] {
   color: var(--text-3);
 }
 
@@ -299,7 +316,9 @@
 }
 
 .css-media,
-.css-origin {
+.css-origin,
+.css-add,
+.net-text > h3 {
   color: var(--text-3);
   font-family: var(--font-ui);
   font-size: 11.5px;
@@ -309,12 +328,9 @@
   float: right;
 }
 
-.css-property {
+.css-property,
+.css-add {
   padding-left: 16px;
-}
-
-.css-rule:not([data-fixed]) > .css-property:hover {
-  background: rgb(255 255 255 / 0.03);
 }
 
 .css-overridden {
@@ -333,10 +349,6 @@
 }
 
 .css-add {
-  padding-left: 16px;
-  color: var(--text-3);
-  font-family: var(--font-ui);
-  font-size: 11.5px;
   opacity: 0;
 }
 
@@ -402,24 +414,6 @@
   user-select: text;
 }
 
-.value-open::before {
-  position: absolute;
-  top: 5px;
-  left: 2px;
-  border: 4px solid transparent;
-  border-right: 0;
-  border-left: 6px solid var(--text-3);
-  content: "";
-}
-
-.value-open[aria-expanded="true"]::before {
-  top: 7px;
-  left: 1px;
-  border: 4px solid transparent;
-  border-bottom: 0;
-  border-top: 6px solid var(--text-3);
-}
-
 .value-parts {
   display: block;
   padding-left: 14px;
@@ -428,12 +422,6 @@
 .value.value-part {
   display: block;
   margin-left: 0;
-}
-
-.value-name,
-.value-none,
-[data-value="undefined"] {
-  color: var(--text-3);
 }
 
 .console-prompt {
@@ -473,10 +461,6 @@
   font: inherit;
   text-align: left;
   white-space: nowrap;
-}
-
-.net-row:hover {
-  background: rgb(255 255 255 / 0.03);
 }
 
 .net-row[aria-pressed="true"] {
@@ -548,19 +532,12 @@
 
 .net-text > h3 {
   margin: 14px 0 4px;
-  color: var(--text-3);
-  font-family: var(--font-ui);
-  font-size: 11.5px;
   font-weight: 650;
 }
 
 .net-text > pre {
   font: inherit;
   white-space: pre-wrap;
-}
-
-.net-line {
-  color: var(--text-3);
 }
 
 .net-headers {

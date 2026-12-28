@@ -178,7 +178,8 @@
   min-width: 0;
 }
 
-.page-send-what > * {
+.page-send-what > *,
+.page-send-to {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -229,7 +230,4 @@
 
 .page-send-to {
   padding: 0 4px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
