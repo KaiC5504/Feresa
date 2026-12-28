@@ -11,13 +11,10 @@ import { IssueMark, PullMark } from "../drafts/icons";
 import { isLocal, startText, withSkill } from "../github/links";
 import type { AgentKind } from "../protocol/AgentKind";
 import type { DeviceKind } from "../protocol/DeviceKind";
-import type { FileAttachment } from "../protocol/FileAttachment";
 import type { GithubKind } from "../protocol/GithubKind";
 import type { GithubLink } from "../protocol/GithubLink";
-import type { ImageInput } from "../protocol/ImageInput";
 import type { Project } from "../protocol/Project";
-import type { ThreadMeta } from "../protocol/ThreadMeta";
-import { messageOf } from "../state/app";
+import { messageOf, type SessionStart } from "../state/app";
 import { writeStored } from "../state/stored";
 import { Button } from "../ui/Button";
 import { Constellation } from "../ui/Constellation";
@@ -27,25 +24,8 @@ import "./StartPage.css";
 export const AGENT_KEY = "feresa.newSession.agent";
 export const WORKTREE_KEY = "feresa.newSession.worktree";
 
-export type Start = {
-  agent: AgentKind;
-  worktree: boolean;
-  text: string;
-  images: ImageInput[];
-  mentions: string[];
-  attachments?: FileAttachment[];
-  /** The message as the box showed it, for handing back if it fails. */
-  shown?: Shown;
-  model?: string;
-  effort?: string;
-  mode?: string;
-  /** The issue or pull request the session starts from; `session.create` takes it as is. */
-  from?: GithubLink;
-  /** The pickers as the page showed them. */
-  meta?: ThreadMeta;
-  /** The other device it starts on. */
-  on?: StartOn;
-};
+/** `shown` is the message as the box showed it, for handing back if it fails. */
+export type Start = SessionStart & { shown?: Shown };
 
 /** The devices a new session can start on. */
 export type StartDevices = {
