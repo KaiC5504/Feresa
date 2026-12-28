@@ -24,13 +24,8 @@
   height: 100%;
 }
 
-.app-starting {
-  display: flex;
+.app-room > .busy {
   flex: 1;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 12px;
   color: var(--text-2);
 }
 

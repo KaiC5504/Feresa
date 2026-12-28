@@ -1,5 +1,6 @@
-import { type Accessor, createEffect, createMemo, createSignal, type JSX, Match, on, onCleanup, onMount, Show, Switch, untrack } from "solid-js";
+import { type Accessor, createEffect, createMemo, createSignal, Match, on, onCleanup, onMount, Show, Switch, untrack } from "solid-js";
 import type { Browsing } from "../browser/browsing";
+import { Busy } from "../browser/Busy";
 import { WorkLogo } from "../browser/Cards";
 import { IconButton } from "../browser/IconButton";
 import { createSaving, Notes } from "../browser/Notes";
@@ -8,7 +9,6 @@ import type { ScreenButton } from "../protocol/ScreenButton";
 import { isFeresas } from "../simulator/keys";
 import { Button } from "../ui/Button";
 import { Icon } from "../ui/Icon";
-import { StatusMark } from "../ui/StatusMark";
 import type { ClaudeScreens } from "./claude";
 import type { DeviceScreen, ScreenState } from "./device";
 import { cursorOf, edgeOf, placeIn, shownSize } from "./place";
@@ -290,12 +290,6 @@ function Over(props: { state: ScreenState; name: string; hasPicture: boolean; on
     const { state } = props;
     return state.is === "away" || state.is === "ended" || state.is === "update" ? state : undefined;
   };
-  const Busy = (busy: { children: JSX.Element }) => (
-    <div class="screen-busy" role="status">
-      <StatusMark status="running" />
-      <span>{busy.children}</span>
-    </div>
-  );
   return (
     <div class="screen-over" classList={{ "has-picture": props.hasPicture }}>
       <Switch fallback={<Busy>Connecting to {props.name}</Busy>}>

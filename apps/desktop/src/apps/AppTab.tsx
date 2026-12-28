@@ -1,5 +1,6 @@
 import { createEffect, createResource, createSignal, For, on, onCleanup, onMount, Show } from "solid-js";
 import type { Browsing } from "../browser/browsing";
+import { Busy } from "../browser/Busy";
 import { createCover } from "../browser/cover";
 import { Notes } from "../browser/Notes";
 import type { Hole, Rect } from "../browser/shell";
@@ -8,7 +9,6 @@ import type { Attempt } from "../flows/Notice";
 import type { AppKind } from "../protocol/AppKind";
 import { Button } from "../ui/Button";
 import { createPixelRatio } from "../ui/pixelRatio";
-import { StatusMark } from "../ui/StatusMark";
 import type { Apps } from "./apps";
 import type { ClaudeApps } from "./claude";
 import { APPS } from "./kinds";
@@ -193,10 +193,7 @@ function Start(props: Props) {
     <Show
       when={!starting()}
       fallback={
-        <div class="app-starting" role="status">
-          <StatusMark status="running" />
-          <span>Starting {kind().name}</span>
-        </div>
+        <Busy>Starting {kind().name}</Busy>
       }
     >
       <Show when={!projects.loading}>

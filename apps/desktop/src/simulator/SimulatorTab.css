@@ -89,14 +89,9 @@
   touch-action: none;
 }
 
-.sim-starting {
+.sim-phone > .busy {
   position: absolute;
   inset: 0;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 12px;
   padding: 20px;
   border-radius: inherit;
   background: #000;
@@ -152,33 +147,8 @@
   color: var(--text-2);
 }
 
-.sim-cards {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 12px;
-}
-
-.sim-card {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-  overflow: hidden;
-  border: 1px solid var(--line);
-  border-radius: 14px;
-  background: var(--surface);
-  text-align: left;
-}
-
-.sim-card:hover {
-  border-color: var(--line-2);
-}
-
 .sim-card-picture {
-  display: grid;
-  place-items: center;
   height: 190px;
-  overflow: hidden;
-  background: var(--raised);
   color: var(--text-3);
 }
 

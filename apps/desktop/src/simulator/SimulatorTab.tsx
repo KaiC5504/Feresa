@@ -1,5 +1,6 @@
 import { createEffect, createSignal, For, on, onCleanup, onMount, Show } from "solid-js";
 import type { Browsing } from "../browser/browsing";
+import { Busy } from "../browser/Busy";
 import { WorkLogo } from "../browser/Cards";
 import { IconButton } from "../browser/IconButton";
 import { createSaving, Notes } from "../browser/Notes";
@@ -8,13 +9,13 @@ import type { Attempt } from "../flows/Notice";
 import { Button } from "../ui/Button";
 import { Icon } from "../ui/Icon";
 import { Skeleton } from "../ui/Skeleton";
-import { StatusMark } from "../ui/StatusMark";
 import { createButtons } from "./buttons";
 import type { ClaudeSimulators } from "./claude";
 import { isFeresas, usageOf } from "./keys";
 import type { SimulatorOrder, SimulatorStep } from "./shell";
 import type { Simulators, UsedSimulator } from "./simulators";
 import { createFinger, placeOn } from "./touch";
+import "../browser/PictureCard.css";
 import "./SimulatorTab.css";
 
 const STEPS: Record<SimulatorStep, string> = {
@@ -83,10 +84,10 @@ function PickSimulator(props: Props & { onPick(one: Omit<UsedSimulator, "used_ms
         <Show when={cards().length > 0}>
           <section aria-label="Your simulators">
             <h2 class="entry-section">Your simulators</h2>
-            <div class="sim-cards">
+            <div class="picture-cards">
               <For each={cards()}>
                 {(one) => (
-                  <button type="button" class="sim-card" onClick={() => props.onPick(one)}>
+                  <button type="button" class="picture-card" onClick={() => props.onPick(one)}>
                     <span class="sim-card-picture">
                       <Show when={one.picture} fallback={<Icon name={one.pad ? "tablet" : "phone"} />}>
                         {(picture) => <img src={picture()} alt="" />}
@@ -246,10 +247,7 @@ function Phone(props: Props & { one: UsedSimulator; onAnother(): void }) {
               }}
             />
             <Show when={!running()}>
-              <div class="sim-starting" role="status">
-                <StatusMark status="running" />
-                <span>{step()}</span>
-              </div>
+              <Busy>{step()}</Busy>
             </Show>
           </div>
         </div>
