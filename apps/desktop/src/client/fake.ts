@@ -1350,7 +1350,35 @@ export function createFakeConnection(seed: {
       saveDevices({ ...devices, devices: devices.devices.filter((d) => d.id !== device_id) });
       return {};
     },
-    "device.local_files": ({ project_id }) => localFiles[project_id] ?? { files: [], folders: [], left_out: [] },
+    "device.local_files": ({ project_id }) => {
+      const known = localFiles[project_id] ?? { files: [], folders: [], left_out: [] };
+      return known.missing_project === undefined ? known : { ...known, files: [] };
+    },
+    "device.send_project": ({ device_id, project_id }) => {
+      const known = localFiles[project_id];
+      const total = known?.missing_project?.bytes;
+      if (known === undefined || total === undefined)
+        throw new RpcFailure("conflict", `${deviceNamed(device_id).name} has this project already.`);
+      const batch = { count: 1, to: projects.find((p) => p.id === project_id)?.name ?? "", whole_project: true };
+      const steps: FilesSentState[] = [
+        { type: "packing" },
+        ...[0, 0.3, 0.6, 1].map((part) => ({ type: "sending" as const, sent: total * part, total })),
+        { type: "placing" },
+      ];
+      const step = (at: number) => {
+        if (at > 0 && filesTo(device_id)?.state.type === "stopped") return;
+        const state = steps[at];
+        if (state !== undefined) {
+          saveFiles(device_id, { ...batch, state });
+          return void setTimeout(() => step(at + 1), STEP_MS);
+        }
+        const { missing_project: _, ...there } = known;
+        localFiles = { ...localFiles, [project_id]: there };
+        saveFiles(device_id, { ...batch, state: { type: "done", ended_ms: Date.now(), placed: 1, notes: [] } });
+      };
+      step(0);
+      return {};
+    },
     "device.send_files": ({ device_id, to, files }) => {
       if (!deviceNamed(device_id).online) throw new RpcFailure("conflict", `${deviceNamed(device_id).name} is off.`);
       const project = to.type === "project" ? to.project_id : undefined;
@@ -1381,7 +1409,7 @@ export function createFakeConnection(seed: {
     },
     "device.stop_files": ({ device_id }) => {
       const files = filesTo(device_id);
-      if (files?.state.type === "sending") saveFiles(device_id, { ...files, state: { type: "stopped" } });
+      if (files?.state.type === "sending" || files?.state.type === "packing") saveFiles(device_id, { ...files, state: { type: "stopped" } });
       return {};
     },
     "device.folders": ({ path = `${THERE}\\Downloads` }) => {

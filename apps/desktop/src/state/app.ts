@@ -38,6 +38,7 @@ import {
   groupSessions,
   isArriving,
   isComingProject,
+  type Elsewhere,
   type SessionGroups,
 } from "./sessions";
 import { createTabMemory, type FileNote, nextFront, orderTabs, parseTabKey as parseKey, sameTab, type TabRef, tabKey } from "./tabs";
@@ -390,6 +391,7 @@ export function createAppState(
   afar: {
     onReread(handler: (sessionIds: string[]) => void): () => void;
     make(projectId: string, on: StartOn, worktree: boolean, from?: GithubLink): Promise<{ session: Session; conn: Connection }>;
+    elsewhere?: Elsewhere;
   } = { onReread: () => () => {}, make: () => Promise.reject(new Error("No other device is paired.")) },
 ): AppState {
   const sends = holdSends(conn);
@@ -511,7 +513,7 @@ export function createAppState(
     );
   }
 
-  const groups = createMemo(() => groupSessions(listedProjects(), shownSessions()));
+  const groups = createMemo(() => groupSessions(listedProjects(), shownSessions(), undefined, afar.elsewhere));
 
   // What is shown: the wanted session while it exists, else the first one of its project, else the first of all.
   const selection = createMemo((): { projectId?: string; sessionId?: string } => {

@@ -301,6 +301,29 @@
   padding: 6px 10px 0;
 }
 
+.send-offer {
+  display: grid;
+  gap: 6px;
+  padding: 0 8px 14px 26px;
+}
+
+.send-offer label,
+.send-offer p {
+  color: var(--text-3);
+  font-size: 12.5px;
+}
+
+.send-offer-line {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.send-offer-line > .dialog-input {
+  flex: 1;
+  min-width: 0;
+}
+
 .send-problem {
   padding: 4px 8px 0 26px;
   color: var(--del);

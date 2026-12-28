@@ -27,7 +27,7 @@ const devices = (online: boolean, paired = true): Devices => ({
 
 const rows = () => screen.getAllByRole("option");
 const row = (title: string) => rows().find((it) => it.textContent?.includes(title));
-const inProject = (name: string) =>
+const inPart = (name: string) =>
   within(screen.getByRole("listbox", { name: new RegExp(`^${name}`) }))
     .getAllByRole("option")
     .map((it) => it.querySelector(".sidebar-row-title")?.textContent);
@@ -53,13 +53,36 @@ afterEach(() => {
 });
 
 describe("the sessions of another device", () => {
-  it("are in the same project, each with the device it runs on", async () => {
+  it("stand in the device's own part, each with its project, and only this PC's projects are folders", async () => {
     await withLaptop();
-    expect(inProject("Feresa")).toContain(TITLE);
-    expect(row(TITLE)?.textContent).toContain("Laptop");
-    expect(row(TITLE)?.textContent).toContain("offline-notes");
-    expect(row("Pack list")?.textContent).toContain("Laptop");
-    expect(inProject("Trip notes")).toEqual(["Pack list"]);
+    expect(inPart("Laptop")).toEqual([TITLE, "Tidy the settings page", "Pack list"]);
+    expect(inPart("Feresa")).not.toContain(TITLE);
+    expect(row(TITLE)?.querySelector(".sidebar-row-place")?.textContent).toMatch(/^Feresa offline-notes/);
+    expect(row("Pack list")?.querySelector(".sidebar-row-place")?.textContent).toMatch(/^Trip notes main/);
+    expect(screen.queryByRole("button", { name: /^Trip notes/ })).toBeNull();
+    expect([...document.querySelectorAll(".sidebar-project .sidebar-section-name")].at(-1)?.textContent).toBe("Laptop");
+  });
+
+  it("fold away together, also after a restart", async () => {
+    await withLaptop();
+    const heading = () => screen.getByRole("button", { name: /^Laptop/ });
+    expect(heading().getAttribute("aria-expanded")).toBe("true");
+    fireEvent.click(heading());
+    await settle();
+    expect(heading().getAttribute("aria-expanded")).toBe("false");
+    cleanup();
+    await withLaptop();
+    expect(heading().getAttribute("aria-expanded")).toBe("false");
+    fireEvent.click(heading());
+    await settle();
+    expect(heading().getAttribute("aria-expanded")).toBe("true");
+  });
+
+  it("start no new one there while it is off", async () => {
+    const { conn } = await withLaptop();
+    expect(screen.getByRole("button", { name: "New session on Laptop" })).toBeDefined();
+    await turn(conn, false);
+    expect(screen.queryByRole("button", { name: "New session on Laptop" })).toBeNull();
   });
 
   it("are chatted with on their own device", async () => {
@@ -112,11 +135,10 @@ describe("the sessions of another device", () => {
     const { conn, view } = await withLaptop();
     fireEvent.click(row(TITLE)!);
     await vi.waitFor(() => expect(view.container.textContent).toContain("here on the laptop"));
-    expect(inProject("Feresa").at(-1)).not.toBe(TITLE);
     await turn(conn, false);
     expect(row(TITLE)?.textContent).toContain("Laptop is off");
     expect(row(TITLE)?.className).toContain("sidebar-row-moved");
-    expect(inProject("Feresa").slice(-2)).toContain(TITLE);
+    expect(inPart("Laptop")).toContain(TITLE);
     expect(view.container.textContent).toContain("here on the laptop");
     expect(view.container.querySelector(".moved-bar")?.textContent).toContain("Laptop is off");
 

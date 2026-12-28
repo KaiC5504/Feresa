@@ -8,32 +8,49 @@ import { byGroup, byPinnedPosition, byPosition, firstPosition, groupOf } from ".
 export type SessionGroups = {
   pinned: Session[];
   projects: { project: Project; sessions: Session[] }[];
+  /** What runs on each of the owner's other devices. */
+  devices: { id: string; sessions: Session[] }[];
 };
 
+/** Which sessions and projects are not on this device. */
+export type Elsewhere = {
+  /** The device a session runs on; undefined for one that is here. */
+  deviceOf(sessionId: string): { id: string } | undefined;
+  /** The device a project is only on; undefined for one that is here. */
+  onlyOn(projectId: string): { id: string } | undefined;
+};
+
+const NOWHERE: Elsewhere = { deviceOf: () => undefined, onlyOn: () => undefined };
+
 /**
- * The sidebar's order: the pinned first, as the owner set them, then each project's by group and by
- * place within it; archived left out. `isUnread` is what the sidebar shows, when that is not the core's word.
- * Those of a device that is away (`isAway`) come last.
+ * The sidebar's order: the pinned first, as the owner set them, then each project's that are here, then
+ * each other device's, both by group and by place within it; archived left out. `isUnread` is what the
+ * sidebar shows, when that is not the core's word.
  */
 export function groupSessions(
   projects: Project[],
   sessions: Session[],
   isUnread: (session: Session) => boolean = (session) => session.unread,
-  isAway: (session: Session) => boolean = () => false,
+  elsewhere: Elsewhere = NOWHERE,
 ): SessionGroups {
   const known = new Set(projects.map((p) => p.id));
   const shown = sessions.filter((s) => !s.archived && known.has(s.project_id)).sort(byPosition);
   const group = new Map(shown.map((s) => [s.id, groupOf(statusHere(s), isUnread(s))]));
-  const away = new Set(shown.filter(isAway).map((s) => s.id));
-  const grouped = shown
-    .filter((s) => !s.pinned)
-    .sort((a, b) => Number(away.has(a.id)) - Number(away.has(b.id)) || byGroup(group.get(a.id)!, group.get(b.id)!));
+  const grouped = shown.filter((s) => !s.pinned).sort((a, b) => byGroup(group.get(a.id)!, group.get(b.id)!));
+  const here: Session[] = [];
+  const devices = new Map<string, Session[]>();
+  for (const session of grouped) {
+    const device = elsewhere.deviceOf(session.id)?.id;
+    if (device === undefined) here.push(session);
+    else devices.set(device, [...(devices.get(device) ?? []), session]);
+  }
   return {
     pinned: shown.filter((s) => s.pinned).sort(byPinnedPosition),
-    projects: [...projects].sort(byPosition).map((project) => ({
-      project,
-      sessions: grouped.filter((s) => s.project_id === project.id),
-    })),
+    projects: projects
+      .filter((project) => elsewhere.onlyOn(project.id) === undefined)
+      .sort(byPosition)
+      .map((project) => ({ project, sessions: here.filter((s) => s.project_id === project.id) })),
+    devices: [...devices].map(([id, sessions]) => ({ id, sessions })),
   };
 }
 
@@ -91,7 +108,7 @@ export function countStillHere(sessions: Session[], going: Going[], sessionId: s
 
 /** The session the sidebar shows first for a project, or overall; one still arriving is never picked for the owner. */
 export function firstSession(groups: SessionGroups, projectId?: string): Session | undefined {
-  const lists = [groups.pinned, ...groups.projects.map((g) => g.sessions)];
+  const lists = [groups.pinned, ...groups.projects.map((g) => g.sessions), ...groups.devices.map((g) => g.sessions)];
   return lists.flat().find((s) => !isArriving(s) && (projectId === undefined || s.project_id === projectId));
 }
 

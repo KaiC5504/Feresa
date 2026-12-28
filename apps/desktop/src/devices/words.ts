@@ -93,34 +93,40 @@ export function staysWords({ folders, left_out }: LocalFiles): string[] {
   ];
 }
 
-/** What a project says when nothing of it needs sending. */
-export function settledWords({ problem, left_out }: LocalFiles): string {
+/** What a project says when none of its files need sending. */
+export function settledWords({ problem, missing_project, left_out }: LocalFiles, device: string): string {
   if (problem !== undefined) return problem;
+  if (missing_project !== undefined) return `${device} does not have this project.`;
   return left_out.length === 0 ? "Up to date" : `Nothing to send. ${staysWords({ files: [], folders: [], left_out })[0]}`;
 }
 
 export const onTheWay = (files: FilesSent | undefined) =>
-  files?.state.type === "sending" || files?.state.type === "placing";
+  files !== undefined && ["packing", "sending", "placing"].includes(files.state.type);
+
+export const canCancel = ({ state }: FilesSent) => ["waiting", "packing", "sending"].includes(state.type);
 
 export const filesWhenStopped = (device: string) => `The files on their way to ${device} stop and have to be sent again.`;
 
 /** How a batch of files goes or went. */
-export function filesWords({ count, to, state }: FilesSent, device: string, now = Date.now()): string {
-  const all = counted(count, "file");
+export function filesWords({ count, to, whole_project, state }: FilesSent, device: string, now = Date.now()): string {
+  const all = whole_project ? to : counted(count, "file");
+  const target = whole_project ? device : to;
   switch (state.type) {
     case "waiting":
       return `${all} ${count === 1 ? "waits" : "wait"} until Feresa is opened on ${device}`;
+    case "packing":
+      return `Packing ${all} for ${device}`;
     case "sending":
-      return `Sending ${all} to ${to}, ${shownSize(state.sent)} of ${shownSize(state.total)}`;
+      return `Sending ${all} to ${target}, ${shownSize(state.sent)} of ${shownSize(state.total)}`;
     case "placing":
       return `Putting ${all} in place`;
     case "done": {
       const when = dayAndTime(state.ended_ms, now);
-      if (state.placed === 0) return `Nothing was put into ${to}, ${when}.`;
-      return `Sent ${state.placed === count ? all : `${state.placed} of ${all}`} to ${to}, ${when}.`;
+      if (state.placed === 0) return `Nothing was put into ${target}, ${when}.`;
+      return `Sent ${state.placed === count ? all : `${state.placed} of ${all}`} to ${target}, ${when}.`;
     }
     case "failed":
-      return `The files for ${to} did not go through. ${state.why}`;
+      return `${whole_project ? to : `The files for ${to}`} did not go through. ${state.why}`;
     case "stopped":
       return `Cancelled. Nothing was changed on ${device}.`;
   }
