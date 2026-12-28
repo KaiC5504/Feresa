@@ -38,6 +38,9 @@ const LONGEST: Duration = Duration::from_secs(10);
 const PATIENCE: Duration = Duration::from_secs(10);
 const REFUSED: Duration = Duration::from_secs(1);
 const LOOK_EVERY: Duration = Duration::from_millis(20);
+/// Windows tells of a new program before others can read its command line.
+const LINE_WITHIN: Duration = Duration::from_millis(200);
+const LINE_EVERY: Duration = Duration::from_millis(2);
 /// The Mac's name to this PC's ssh.
 pub(crate) const MAC: &str = "mac";
 /// Changes when something the window is told of starts or ends, in any chat: a connection to the
@@ -644,6 +647,7 @@ impl Follower {
             }
             match Process::open(id) {
                 Some(process) if self.family.holds(&process) => {
+                    wait_for_line(&process);
                     self.add(&mut self.state(), process);
                 }
                 Some(_) => {}
@@ -790,6 +794,17 @@ impl Follower {
     }
 }
 
+/// Nearly always at once; a few programs have none, or do not let it be read.
+fn wait_for_line(process: &Process) {
+    let begun = Instant::now();
+    while process.command_line().is_none_or(|it| it.is_empty())
+        && process.running()
+        && begun.elapsed() < LINE_WITHIN
+    {
+        sleep(LINE_EVERY);
+    }
+}
+
 /// Tells a program from a later one with its process id.
 fn mark(started: u64) -> u64 {
     (started / 10_000) & 0xffff
@@ -896,6 +911,7 @@ impl Hears for Follower {
             return;
         };
         if self.family.holds(&process) {
+            wait_for_line(&process);
             let mut state = self.state();
             match &mut state.early {
                 Some(early) => early.push(process),

@@ -6,7 +6,7 @@ use feresa_testing::{pause_blocking, until_blocking};
 use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, GW_HWNDNEXT, GetWindow, RegisterClassW, WNDCLASSW,
-    WS_OVERLAPPEDWINDOW, WS_VISIBLE,
+    WS_OVERLAPPEDWINDOW, WS_POPUP, WS_VISIBLE,
 };
 
 use super::*;
@@ -111,6 +111,12 @@ impl Program {
         self.ask("front")
     }
 
+    /// As Terminal does it, which leaves it at that when the front is taken back at once. Windows
+    /// may not let it.
+    fn ask_for_front_once(&mut self) {
+        self.ask("once more");
+    }
+
     /// Has it start a program whose console is in that window of Terminal's, as far as the hidden
     /// window of a console tells.
     fn open_tab_in(&mut self, window: HWND) -> HWND {
@@ -169,6 +175,10 @@ fn the_program_with_a_window() {
                     });
                     answer(window);
                 }
+                Some(("once", _)) => {
+                    bring_to_front(window);
+                    answer(window);
+                }
                 Some(("tab", terminal)) => {
                     let mut tab = Program::with_window(HIDDEN);
                     answer(tab.ask(&format!("hidden {terminal}")));
@@ -192,11 +202,14 @@ fn take_messages() {
     }
 }
 
-/// One with an owner stays hidden.
+/// One with an owner stays hidden. Windows names the owner of a pop-up only.
 fn open_window(class: &str, owner: HWND) -> HWND {
     let words = |text: &str| -> Vec<u16> { text.encode_utf16().chain([0]).collect() };
     let (name, title) = (words(class), words("Feresa test"));
-    let shown = if owner.is_null() { WS_VISIBLE } else { 0 };
+    let style = match owner.is_null() {
+        true => WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+        false => WS_POPUP,
+    };
     let kind = WNDCLASSW {
         lpfnWndProc: Some(DefWindowProcW),
         lpszClassName: name.as_ptr(),
@@ -212,7 +225,7 @@ fn open_window(class: &str, owner: HWND) -> HWND {
             0,
             name.as_ptr(),
             title.as_ptr(),
-            WS_OVERLAPPEDWINDOW | shown,
+            style,
             100,
             100,
             400,
@@ -594,16 +607,16 @@ fn a_chats_new_tab_does_not_bring_up_the_owners_terminal() {
     let _chat = Follower::of(chats.child.id(), "", &[], None).unwrap();
     until_blocking("Windows to tell of windows", || shared().hears);
     for _ in 0..2 {
-        owners.take_front();
-        until_blocking("the owner's window in front", || is_front(owners_window));
         let before = shared().from_tabs;
         // Again with a newer tab should this machine take too long over one.
         until_blocking("the front to be given back", || {
+            owners.take_front();
+            until_blocking("the owner's window in front", || is_front(owners_window));
             chats.open_tab_in(terminals_window);
-            terminal.take_front();
+            terminal.ask_for_front_once();
             pause_blocking(
                 Duration::from_millis(200),
-                "when the guard takes longer there is one more round",
+                "when the guard takes longer, or Windows refused, there is one more round",
             );
             shared().from_tabs > before
         });
@@ -614,6 +627,23 @@ fn a_chats_new_tab_does_not_bring_up_the_owners_terminal() {
         let is_down = unsafe { IsIconic(terminals_window) } != 0;
         assert!(!is_down, "the owner's Terminal is minimised");
     }
+
+    pause_blocking(
+        CONSOLE_BEFORE,
+        "Terminal can ask again when the tab's program is no longer new; a longer pause is as good",
+    );
+    let before = shared().from_tabs;
+    until_blocking("the front to be given back for the same tab", || {
+        terminal.ask_for_front_once();
+        pause_blocking(
+            Duration::from_millis(200),
+            "when Windows refused, it is asked once more",
+        );
+        shared().from_tabs > before
+    });
+    until_blocking("the owner's window in front once more", || {
+        is_front(owners_window)
+    });
 }
 
 #[test]

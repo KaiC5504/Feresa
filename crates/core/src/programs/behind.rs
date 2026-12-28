@@ -83,8 +83,6 @@ const OPENS_FOR_OWNER: [&str; 4] = [
 /// How long a program the owner opened there may take to start.
 /// A test takes the front from the desktop itself, and does not wait that long.
 const OPENED_WITHIN: Duration = Duration::from_millis(if cfg!(test) { 500 } else { 5000 });
-/// How long a chat's new tab may bring its window up again by itself.
-const TAB_RISES_FOR: Duration = Duration::from_secs(3);
 /// The taskbar, its previews and what Alt+Tab shows, of Windows 10 and 11.
 const SWITCHERS: [&str; 9] = [
     "Shell_TrayWnd",
@@ -390,7 +388,15 @@ impl Guard {
             clicked: is_down(&[VK_LBUTTON, VK_RBUTTON, VK_MBUTTON]) && is_under_mouse(window),
             switching: is_down(&[VK_MENU, VK_LWIN, VK_RWIN]),
         };
-        !picked(look) && has_new_console()
+        !picked(look) && (self.has_kept_tab(window) || has_new_console())
+    }
+
+    /// Terminal can bring its window up for the same tab again seconds later.
+    fn has_kept_tab(&self, window: HWND) -> bool {
+        self.tabs.values().any(|it| it.elapsed() < KEPT_FOR)
+            && consoles_in(window)
+                .iter()
+                .any(|it| self.tabs.contains_key(it))
     }
 
     fn give_back_from_tab(&mut self) {
@@ -412,11 +418,18 @@ impl Guard {
         if unsafe { GetForegroundWindow() } != window {
             return;
         }
-        let Some(tab) = new_tab_in(window, at) else {
+        let mut tabs = consoles_in(window);
+        tabs.retain(|it| self.tabs.contains_key(it) || is_new_tab(*it, at));
+        if tabs.is_empty() {
             return;
-        };
+        }
         self.risen = None;
-        if self.tabs.entry(tab).or_insert_with(Instant::now).elapsed() >= TAB_RISES_FOR {
+        let mut rises = false;
+        for tab in tabs {
+            let since = self.tabs.entry(tab).or_insert_with(Instant::now);
+            rises |= since.elapsed() < KEPT_FOR;
+        }
+        if !rises {
             return;
         }
         self.before = from;
@@ -558,9 +571,11 @@ fn hear() {
     loop {
         let starts = |it: &Window| it.kept() && it.since.elapsed() < STARTS_FOR;
         let is_unclear = !guard.unclear.is_empty() || guard.risen.is_some();
-        let wait = if is_unclear || guard.windows.values().any(starts) {
+        let newest_tab = guard.tabs.values().map(Instant::elapsed).min();
+        let has_tab = |within| newest_tab.is_some_and(|it| it < within);
+        let wait = if is_unclear || has_tab(STARTS_FOR) || guard.windows.values().any(starts) {
             STARTING_LOOK
-        } else if guard.windows.values().any(Window::kept) {
+        } else if has_tab(KEPT_FOR) || guard.windows.values().any(Window::kept) {
             LOOK_EVERY
         } else {
             TIDY_EVERY
@@ -692,13 +707,11 @@ fn inside_of(window: HWND) -> Inside {
     chats.map_or(Inside::Unclear, Inside::Chats)
 }
 
-/// The hidden window of a chat's tab in a window of Terminal's, if it was new at `at`.
-fn new_tab_in(window: HWND, at: u64) -> Option<HWND> {
+/// Whether the hidden window of a console is for a chat's tab that was new at `at`.
+fn is_new_tab(hidden: HWND, at: u64) -> bool {
     let from = at.saturating_sub(CONSOLE_BEFORE.as_nanos() as u64 / 100);
-    consoles_in(window).into_iter().find(|hidden| {
-        let process = Process::open(process_of(*hidden));
-        process.is_some_and(|it| it.started >= from && chats_program(&it).is_some())
-    })
+    let process = Process::open(process_of(hidden));
+    process.is_some_and(|it| it.started >= from && chats_program(&it).is_some())
 }
 
 /// The chats' program that a hidden window of a console, which names this process, is for.
