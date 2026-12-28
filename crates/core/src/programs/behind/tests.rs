@@ -538,10 +538,11 @@ fn a_command_window_that_windows_opens_for_a_chat_goes_to_the_taskbar() {
 
 /// Has Windows Terminal open new consoles so, until this is dropped.
 struct TerminalOpens {
-    before: Vec<(std::path::PathBuf, Option<String>)>,
+    before: Vec<(std::path::PathBuf, String)>,
 }
 
 impl TerminalOpens {
+    /// Only once Terminal has run, which makes its settings as it first starts.
     fn tabs() -> TerminalOpens {
         let local = std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap());
         // Installed from the Store, and on its own.
@@ -549,24 +550,26 @@ impl TerminalOpens {
             r"Packages\Microsoft.WindowsTerminal_8wekyb3d8bbwe\LocalState",
             r"Microsoft\Windows Terminal",
         ];
-        let before = places.map(|place| {
-            let folder = local.join(place);
-            std::fs::create_dir_all(&folder).unwrap();
-            let file = folder.join("settings.json");
-            let text = std::fs::read_to_string(&file).ok();
-            std::fs::write(&file, r#"{"windowingBehavior": "useAnyExisting"}"#).unwrap();
-            (file, text)
+        let files = places.map(|place| local.join(place).join("settings.json"));
+        let read = |file: &std::path::PathBuf| {
+            let text = std::fs::read_to_string(file).ok()?;
+            Some((file.clone(), text))
+        };
+        let mut before = Vec::new();
+        until_blocking("Terminal's settings", || {
+            before = files.iter().filter_map(read).collect();
+            !before.is_empty()
         });
-        TerminalOpens {
-            before: before.into(),
+        for (file, _) in &before {
+            std::fs::write(file, r#"{"windowingBehavior": "useAnyExisting"}"#).unwrap();
         }
+        TerminalOpens { before }
     }
 }
 
 impl Drop for TerminalOpens {
     fn drop(&mut self) {
         for (file, text) in &self.before {
-            let text = text.as_deref().unwrap_or("{}");
             let _ = std::fs::write(file, text);
         }
     }
@@ -611,6 +614,7 @@ fn a_chats_new_tab_does_not_bring_up_the_owners_terminal() {
     };
 
     open_command_windows(WITH_TERMINAL);
+    open_in_terminal(&mut free);
     let opens = TerminalOpens::tabs();
     // Terminal reads its settings a moment after they changed, and a chat of a test beside this one
     // can be taken for the one that opened it.
