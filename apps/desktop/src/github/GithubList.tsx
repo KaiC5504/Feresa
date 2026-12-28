@@ -154,7 +154,7 @@ export function GithubList(props: {
   // rather than as rows still coming.
   const knownEmpty = () => {
     const now = list();
-    if (now !== undefined && now.items.length === 0 && now.folded === undefined && now.known === true) return true;
+    if (now !== undefined && now.items.length === 0 && now.folded === undefined && now.more === undefined && now.known === true) return true;
     return props.openCount === 0 && !filter().closed && !narrowed();
   };
   const [text, setText] = createSignal(filter().query);
@@ -215,6 +215,8 @@ export function GithubList(props: {
       () => [rows().length, list()?.folded?.count],
       () =>
         queueMicrotask(() => {
+          // A failure changes the list too, so asking after one would never end.
+          if (list()?.more?.state === "failed") return;
           if (scroller.clientHeight > 0 && scroller.scrollHeight <= scroller.clientHeight) props.store.more(props.projectId, props.kind);
         }),
     ),
@@ -296,7 +298,7 @@ export function GithubList(props: {
             type="button"
             class="gh-filter-button"
             aria-pressed={filter().priorityFirst}
-            title={noPriorities() ? "This project has no priority labels" : "High, medium, low, then the rest"}
+            title={noPriorities() ? "This project has no priority labels" : list()?.folded === undefined ? "High, medium, low, then the rest" : "High, medium, then the rest"}
             disabled={noPriorities() && !filter().priorityFirst}
             onClick={() =>
               props.store.setFilter(props.projectId, props.kind, { ...filter(), priorityFirst: !filter().priorityFirst })
@@ -355,7 +357,7 @@ export function GithubList(props: {
               <Show
                 when={now().items.length > 0}
                 fallback={
-                  <Show when={now().folded === undefined && (now().state === "ready" || (now().state === "loading" && knownEmpty()))} fallback={<Show when={now().folded === undefined && now().state === "loading"}><SkeletonRows count={6} /></Show>}>
+                  <Show when={now().folded === undefined && now().more === undefined && (now().state === "ready" || (now().state === "loading" && knownEmpty()))} fallback={<Show when={now().folded === undefined && now().more === undefined && now().state === "loading"}><SkeletonRows count={6} /></Show>}>
                     <p class="gh-note">{nothing()}</p>
                   </Show>
                 }
@@ -376,7 +378,8 @@ export function GithubList(props: {
                       onClick={() => props.store.fold(props.projectId, props.kind, folded().open)}
                     >
                       <ChatIcon name="chevron" />
-                      {folded().count} rare or waiting
+                      {folded().count}
+                      {folded().atLeast ? "+" : ""} rare or waiting
                     </button>
                     <Show when={folded().items.length > 0}>
                       <ul class="gh-rows" aria-label="Rare or waiting">

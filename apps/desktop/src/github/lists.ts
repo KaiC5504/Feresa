@@ -16,8 +16,11 @@ export type List = {
   state: "loading" | "ready" | "failed";
   /** The rows to show; `more` adds to them. */
   items: GithubSummary[];
-  /** The issues of low priority, folded under the others: how many, and once unfolded the rows to show. */
-  folded?: { count: number; open: boolean; items: GithubSummary[] };
+  /**
+   * The issues of low priority, folded under the others: how many, and once unfolded the rows to show.
+   * `atLeast` says that not every issue is known, so there can be more.
+   */
+  folded?: { count: number; atLeast: boolean; open: boolean; items: GithubSummary[] };
   message?: string;
   /** What it holds was a real answer once, from GitHub or the core's kept copy, though maybe not fresh. */
   known?: boolean;
@@ -351,21 +354,26 @@ export function createLists(conn: Connection, fetchAhead: (projectId: string, ki
     const { rows: found, low, open } = laidOut(projectId, kind, f);
     const room = shown()[key] ?? ROWS;
     const others = open ? found.length - low : found.length;
+    // Until a project is read once, each page would change the count and move the line.
+    const held = low > 0 && !open && now.going && !now.complete && !readFrom.has(readingKey(projectId, kind, f.closed));
     const rows = {
       items: found.slice(0, Math.min(room, others)),
       // Under rows still to come, the line would move away from the pointer.
-      ...(low > 0 && room >= others ? { folded: { count: low, open, items: found.slice(others, room) } } : {}),
+      ...(low > 0 && !held && room >= others ? { folded: { count: low, atLeast: !now.complete, open, items: found.slice(others, room) } } : {}),
     };
+    const coming: List["more"] = held && now.known ? { state: "loading" } : undefined;
     if (needsAnswer(f, now.complete)) {
       const { state, message, known, more } = answers()[key] ?? { state: "loading", known: false };
-      return { state, message, known, more: found.length > room ? undefined : more, ...rows };
+      return { state, message, known, more: found.length > room ? undefined : (more ?? coming), ...rows };
     }
     const more: List["more"] =
       now.stopped !== undefined && room >= found.length
         ? { state: "failed", message: now.stopped.message }
         : now.going && now.known && !now.complete && now.state === "ready" && room > Math.max(found.length, ROWS)
           ? { state: "loading" }
-          : undefined;
+          : found.length > room
+            ? undefined
+            : coming;
     return { state: now.state, message: now.message, known: now.known, more, ...rows };
   }
 

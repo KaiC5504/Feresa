@@ -1,5 +1,5 @@
 import { cleanup, fireEvent, within } from "@solidjs/testing-library";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { FakeConnection } from "../client/fake";
 import { githubFixtures } from "../dev/githubFixtures";
 import { callsOf, renderPage, settle } from "./testing";
@@ -228,6 +228,29 @@ describe("GitHub page", () => {
     await page.findByRole("button", { name: "2 rare or waiting" });
     expect(page.queryByText("No open issues.")).toBeNull();
     expect(page.container.querySelector(".gh-skeleton-row")).toBeNull();
+  });
+
+  it("a_short_list_whose_next_page_fails_asks_again_only_on_retry", async () => {
+    const tall = vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(1000);
+    try {
+      const page = renderPage();
+      const real = page.conn.request;
+      let asked = 0;
+      page.conn.request = ((method: string, params: { cursor?: string }) => {
+        if (method !== "github.list" || params.cursor === undefined) return real(method as never, params as never);
+        asked += 1;
+        // An endless round would hang the test rather than fail it.
+        return asked > 5 ? new Promise(() => {}) : Promise.reject(new Error("gh timed out after 30 s."));
+      }) as typeof real;
+      await settle();
+      for (let i = 0; i < 20; i++) await settle();
+      expect(asked).toBe(1);
+      fireEvent.click(page.getByRole("button", { name: /Try again|Retry/ }));
+      for (let i = 0; i < 20; i++) await settle();
+      expect(asked).toBe(2);
+    } finally {
+      tall.mockRestore();
+    }
   });
 
   it("priority_first_waits_for_a_project_with_priority_labels", async () => {
