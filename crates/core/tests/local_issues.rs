@@ -422,6 +422,90 @@ async fn posting_one_to_github_takes_its_comments_and_leads_its_session_there() 
     lab.stop().await;
 }
 
+fn batch(issues: &[u64], status: StepStatus) -> ThreadEvent {
+    ThreadEvent::Upsert {
+        item: Item {
+            id: ItemId(format!("batch-{issues:?}")),
+            turn_id: None,
+            parent_id: None,
+            at_ms: 1,
+            body: ItemBody::IssueBatch {
+                issues: issues.to_vec(),
+                kept: None,
+                reason: "They go together.".into(),
+                status,
+            },
+        },
+    }
+}
+
+/// The issues the next finished card names, as the window is told.
+async fn card(window: &mut Client) -> Option<Vec<KeptIssue>> {
+    loop {
+        if let ThreadEvent::Upsert { item } = window.event::<OnThreadEvent>().await.event
+            && let ItemBody::IssueBatch {
+                kept,
+                status: StepStatus::Done,
+                ..
+            } = item.body
+        {
+            return kept;
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_proposed_batch_keeps_meaning_its_issues_once_there_is_a_remote() {
+    let (mut lab, mut client, project) = start().await;
+    create(&mut client, &project, "Crash on save", &[]).await;
+    create(&mut client, &project, "Dark theme", &[]).await;
+    let kept = |number, title: &str| KeptIssue {
+        number,
+        title: title.into(),
+    };
+    let session = client.session(&project, false).await;
+    let (thread, agent) = lab.chat(&mut client, &session).await;
+    client
+        .call::<ThreadOpen>(ThreadOpenParams {
+            thread_id: thread.clone(),
+            tail: None,
+        })
+        .await
+        .unwrap();
+    agent.emit(batch(&[2, 1, 9], StepStatus::Running)).await;
+    agent.emit(batch(&[2, 1, 9], StepStatus::Done)).await;
+    let named = Some(vec![kept(2, "Dark theme"), kept(1, "Crash on save")]);
+    assert_eq!(card(&mut client).await, named);
+
+    // The driver sends the item again without them, and by now the numbers are GitHub's.
+    add_remote(&lab);
+    agent.emit(batch(&[2, 1, 9], StepStatus::Done)).await;
+    assert_eq!(card(&mut client).await, named);
+    agent.emit(batch(&[2, 1], StepStatus::Done)).await;
+    assert_eq!(card(&mut client).await, None);
+
+    gh().reply("repos/cli/cli/issues", on_github(14053, "Crash on save"));
+    client
+        .call::<LocalIssuePost>(post(&project, 1))
+        .await
+        .unwrap();
+    let mut follow = async |issue| {
+        let project_id = project.id.clone();
+        let params = LocalIssueFollowParams { project_id, issue };
+        client.call::<LocalIssueFollow>(params).await
+    };
+    let still_here = follow(kept(2, "Dark theme")).await.unwrap();
+    assert_eq!((still_here.number, still_here.url.as_str()), (2, ""));
+    let another = follow(kept(2, "Another device's")).await.unwrap_err();
+    assert_eq!(another.code, ErrorCode::NotFound);
+
+    let there = include_str!("fixtures/github/summary-issue-14053.json");
+    gh().reply("query Summary(", there);
+    let posted = follow(kept(1, "Crash on save")).await.unwrap();
+    assert_eq!(posted.number, 14053);
+    lab.stop().await;
+}
+
 #[tokio::test]
 async fn an_issue_is_posted_once_when_pressed_twice() {
     let (lab, mut client, project) = start().await;

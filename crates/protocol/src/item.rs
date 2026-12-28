@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 use crate::rpc::is_false;
-use crate::{ItemId, TurnId, TurnOutcome};
+use crate::{ItemId, KeptIssue, TurnId, TurnOutcome};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 pub struct Item {
@@ -100,6 +100,11 @@ pub enum ItemBody {
     /// which the owner starts from the card.
     IssueBatch {
         issues: Vec<u64>,
+        /// Those of them Feresa itself kept when this was proposed. Absent when the numbers are
+        /// GitHub's, so a project that gets its remote later does not change what they mean.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        kept: Option<Vec<KeptIssue>>,
         reason: String,
         status: StepStatus,
     },

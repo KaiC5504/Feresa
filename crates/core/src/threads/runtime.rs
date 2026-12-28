@@ -44,6 +44,7 @@ use crate::events::{Conn, ConnId, event_frame};
 use crate::handlers::{images, sessions as session_handlers};
 use crate::live::Owner;
 use crate::load::warn::Told;
+use crate::local_issues;
 use crate::made::ENTER_WORKTREE;
 use crate::prefs::{self, Catalog};
 use crate::programs::{Earlier, OnEnd};
@@ -1174,6 +1175,9 @@ impl ThreadTask {
         {
             self.remember_compaction(compacted).await;
         }
+        if let ThreadEvent::Upsert { item } = &mut event {
+            self.name_kept_issues(item).await;
+        }
         self.answered(&event);
         if let ThreadEvent::Upsert { item } = &event {
             self.steps.saw(item);
@@ -2157,6 +2161,38 @@ impl ThreadTask {
     }
 
     /// Numbers, applies, stores and sends one event; the only way the state changes.
+    /// Writes on a proposed batch which issues its numbers stand for, as the same numbers are
+    /// GitHub's once the project gets a remote. The driver, which knows no project, sends the item
+    /// without them each time.
+    async fn name_kept_issues(&self, item: &mut Item) {
+        let ItemBody::IssueBatch {
+            issues,
+            kept,
+            status: StepStatus::Done,
+            ..
+        } = &mut item.body
+        else {
+            return;
+        };
+        let before = self.state.items.iter().rfind(|it| it.id == item.id);
+        if let Some(ItemBody::IssueBatch {
+            kept: named,
+            status: StepStatus::Done,
+            ..
+        }) = before.map(|it| &it.body)
+        {
+            kept.clone_from(named);
+            return;
+        }
+        match local_issues::named(&self.core, &self.project_id, issues).await {
+            Ok(named) => *kept = named,
+            Err(err) => tracing::warn!(
+                thread = %self.id.0,
+                "cannot tell which issues a batch is of: {}", err.message
+            ),
+        }
+    }
+
     async fn emit(&mut self, event: ThreadEvent) {
         let seq = self.state.seq + 1;
         let before = self.state.status;

@@ -118,6 +118,7 @@ async fn the_fake_proposes_a_batch_through_its_mcp_server() {
         batches,
         [&ItemBody::IssueBatch {
             issues: vec![1, 2],
+            kept: None,
             reason: "Both touch the fake claude.".into(),
             status: StepStatus::Done,
         }]

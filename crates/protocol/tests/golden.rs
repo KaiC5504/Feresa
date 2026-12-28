@@ -767,6 +767,7 @@ fn method_names_are_unique_and_match_the_table() {
         "local_issues.list",
         "local_issues.issue",
         "local_issues.summary",
+        "local_issues.follow",
         "local_issues.comment",
         "local_issues.set_state",
         "local_issues.post",
@@ -940,10 +941,27 @@ fn item_issue_draft() {
 #[test]
 fn item_issue_batch() {
     let item: Item = golden("item_issue_batch.json");
-    let ItemBody::IssueBatch { issues, status, .. } = item.body else {
+    let ItemBody::IssueBatch {
+        issues,
+        kept,
+        status,
+        ..
+    } = item.body
+    else {
         panic!("not an issue batch");
     };
     assert_eq!((issues, status), (vec![14, 15, 16], StepStatus::Done));
+    assert_eq!(kept, None);
+
+    let kept_here: Item = golden("item_issue_batch_kept.json");
+    let ItemBody::IssueBatch { kept, .. } = kept_here.body else {
+        panic!("not an issue batch");
+    };
+    let one = KeptIssue {
+        number: 1,
+        title: "Crash on save".into(),
+    };
+    assert_eq!(kept, Some(vec![one]));
 }
 
 #[test]

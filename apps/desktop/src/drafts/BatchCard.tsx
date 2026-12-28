@@ -2,7 +2,9 @@ import { type Accessor, createMemo, createSignal, For, onCleanup, type Setter, S
 import { RpcFailure, useConnection } from "../client/connection";
 import { issuesOf, linkOf, sameItem } from "../github/links";
 import { summariesFor } from "../panel/summaries";
+import type { GithubLink } from "../protocol/GithubLink";
 import type { GithubSummary } from "../protocol/GithubSummary";
+import type { KeptIssue } from "../protocol/KeptIssue";
 import type { StepStatus } from "../protocol/StepStatus";
 import { messageOf } from "../state/app";
 import { Button } from "../ui/Button";
@@ -18,6 +20,8 @@ type Kept<T> = [Accessor<T>, Setter<T>];
  */
 export function BatchCard(props: {
   issues: number[];
+  /** Those of them Feresa itself kept when the card was made; absent when the numbers are GitHub's. */
+  kept?: KeptIssue[];
   reason: string;
   status: StepStatus;
   /** The chat's project; unknown while its session loads. */
@@ -54,6 +58,7 @@ const titleOf = (issues: number[]) => (issues.length === 1 ? "1 issue" : `${issu
 
 function Ready(props: {
   issues: number[];
+  kept?: KeptIssue[];
   reason: string;
   projectId: string;
   isAfar?: boolean;
@@ -61,17 +66,30 @@ function Ready(props: {
   problem: Kept<string | undefined>;
 }) {
   const env = useDraftsEnv();
-  const summaries = useSummaries(props.projectId, props.issues, env.keepsIssues?.(props.projectId) === true);
+  const summaries = useSummaries(props.projectId, props.issues, props.kept, env.keepsIssues?.(props.projectId) === true);
   const [unticked, setUnticked] = props.unticked;
   const [problem, setProblem] = props.problem;
   // Only the card that was pressed says so; any other start in the project just holds it.
   const [pressed, setPressed] = createSignal(false);
   const busy = () => env.startingIn(props.projectId);
 
+  /** What is known of an issue before its summary comes. */
+  const named = (number: number): GithubLink | undefined => {
+    if (props.kept !== undefined) {
+      const title = props.kept.find((issue) => issue.number === number)?.title;
+      return title === undefined ? undefined : { kind: "issue", number, title, url: "" };
+    }
+    const repo = env.repoOf(props.projectId);
+    return repo === undefined ? undefined : { kind: "issue", number, title: `#${number}`, url: `https://github.com/${repo}/issues/${number}` };
+  };
+  const isIt = (link: GithubLink, number: number) => {
+    const known = summaries.of(number) ?? (props.kept && named(number));
+    if (known !== undefined) return sameItem(link, known);
+    return props.kept === undefined && link.number === number;
+  };
   const holder = (number: number) => {
     // A kept summary can name a session deleted since.
-    const summary = summaries.of(number);
-    const marked = summary?.session_id;
+    const marked = summaries.of(number)?.session_id;
     if (marked !== undefined && env.sessions().some((s) => s.id === marked)) return marked;
     return env
       .sessions()
@@ -79,7 +97,7 @@ function Ready(props: {
         (s) =>
           s.project_id === props.projectId &&
           !s.archived &&
-          issuesOf(s).some((issue) => (summary === undefined ? issue.number === number : sameItem(issue, summary))),
+          issuesOf(s).some((issue) => isIt(issue, number)),
       )?.id;
   };
   // Only an issue whose summary came can start, so a wrong number or a pull request's never starts.
@@ -98,10 +116,8 @@ function Ready(props: {
   });
   const openRow = (number: number) => {
     const known = summaries.of(number);
-    const repo = env.repoOf(props.projectId);
-    if (known !== undefined) env.openIssue(linkOf(known), props.projectId);
-    else if (repo !== undefined)
-      env.openIssue({ kind: "issue", number, title: `#${number}`, url: `https://github.com/${repo}/issues/${number}` }, props.projectId);
+    const link = known === undefined ? named(number) : linkOf(known);
+    if (link !== undefined) env.openIssue(link, props.projectId);
   };
 
   function start(together: boolean) {
@@ -168,6 +184,8 @@ function Ready(props: {
           {(number) => {
             const summary = () => summaries.of(number);
             const state = () => summary()?.state;
+            // One posted to GitHub since has another number there.
+            const shown = () => `#${summary()?.number ?? number}`;
             const held = () => (free(number) ? undefined : holder(number));
             const why = () => {
               const problem = summaries.problem(number);
@@ -183,7 +201,7 @@ function Ready(props: {
                   role="checkbox"
                   class="batch-tick"
                   aria-checked={on()}
-                  aria-label={`Include #${number}`}
+                  aria-label={`Include ${shown()}`}
                   title={held() !== undefined ? "Already in a session" : why()}
                   disabled={!free(number) || busy()}
                   onClick={() => toggle(number)}
@@ -197,9 +215,9 @@ function Ready(props: {
                   onClick={() => openRow(number)}
                 >
                   <IssueMark state={state() ?? "open"} muted={state() === undefined} label={state() && stateWord(state()!)} />
-                  <span class="batch-title">{summary()?.title ?? `Issue #${number}`}</span>
+                  <span class="batch-title">{summary()?.title ?? named(number)?.title ?? `Issue ${shown()}`}</span>
                   <Show when={why()}>{(text) => <span class="batch-why">{text()}</span>}</Show>
-                  <span class="batch-number">{`#${number}`}</span>
+                  <span class="batch-number">{shown()}</span>
                 </button>
                 <Show when={summaries.problem(number)?.missing === false}>
                   <button type="button" class="batch-held" onClick={() => summaries.ask(number)}>
@@ -228,7 +246,7 @@ type Problem = { message: string; missing: boolean };
  * Each issue's summary: the one last seen at once, and a fresh one each time the card shows,
  * as a kept copy can be minutes old and the card decides what can start.
  */
-function useSummaries(projectId: string, numbers: number[], local: boolean) {
+function useSummaries(projectId: string, numbers: number[], names: KeptIssue[] | undefined, local: boolean) {
   const conn = useConnection();
   const kept = summariesFor(conn);
   const [seen, setSeen] = createSignal<ReadonlyMap<number, GithubSummary>>(new Map());
@@ -242,22 +260,38 @@ function useSummaries(projectId: string, numbers: number[], local: boolean) {
       else next.set(number, value);
       return next;
     });
+  const request = async (number: number) => {
+    if (names === undefined) return conn.request("github.summary", { project_id: projectId, kind: "issue", number });
+    const issue = names.find((it) => it.number === number);
+    if (issue === undefined) throw new RpcFailure("not_found", `There was no issue #${number} when this was proposed.`);
+    return conn.request("local_issues.follow", { project_id: projectId, issue });
+  };
   const ask = (number: number) => {
     put(setProblems, number, undefined);
-    conn.request("github.summary", { project_id: projectId, kind: "issue", number }).then(
+    request(number).then(
       (found) => {
         kept.put(projectId, found);
         if (live) put(setSeen, number, found);
       },
       (error: unknown) => {
-        if (!live || untrack(seen).has(number)) return;
+        if (!live) return;
+        // A kept issue seen before can be GitHub's by now, so the old summary must not start.
+        if (names !== undefined) put(setSeen, number, undefined);
+        else if (untrack(seen).has(number)) return;
         const missing = error instanceof RpcFailure && error.code === "not_found";
         put(setProblems, number, { message: messageOf(error), missing });
       },
     );
   };
+  if (names !== undefined)
+    onCleanup(
+      conn.on("local_issues.changed", (changed) => {
+        if (changed.project_id === projectId && names.some((it) => it.number === changed.number)) ask(changed.number);
+      }),
+    );
   for (const number of numbers) {
-    const known = kept.get(projectId, "issue", number, local);
+    // What was last seen under a kept issue's number can be another device's, or posted since.
+    const known = names === undefined ? kept.get(projectId, "issue", number, local) : undefined;
     if (known !== undefined) put(setSeen, number, known.summary);
     ask(number);
   }

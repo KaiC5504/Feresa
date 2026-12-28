@@ -864,6 +864,7 @@ impl Mapper {
             Role::Batch => {
                 let body = ItemBody::IssueBatch {
                     issues: issue_numbers(&input),
+                    kept: None,
                     reason: text_field(&input, "reason").unwrap_or_default(),
                     status: StepStatus::Running,
                 };
@@ -3429,6 +3430,7 @@ mod tests {
         let effects = mapper.line(&tool_use_line("toolu_1", BATCH_TOOL, input.clone()), 1);
         let running = ItemBody::IssueBatch {
             issues: vec![14, 15, 16],
+            kept: None,
             reason: "All in the chat start.".into(),
             status: StepStatus::Running,
         };

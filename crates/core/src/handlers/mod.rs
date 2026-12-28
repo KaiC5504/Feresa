@@ -37,24 +37,24 @@ use feresa_protocol::{
     GithubIssueGet, GithubList, GithubMetaGet, GithubPrPreview, GithubPullChecksGet,
     GithubPullFiles, GithubPullGet, GithubSetState, GithubStatusGet, GithubSummaryGet,
     GithubWriteIssue, GithubWriteIssueStop, Hello, ImageGet, LoadWatch, LocalIssueComment,
-    LocalIssueGet, LocalIssuePost, LocalIssueSetState, LocalIssueSummary, LocalIssueUpdate,
-    LocalIssuesCounts, LocalIssuesList, LocalIssuesMeta, LocalIssuesRead, MacClosedTell, MoveList,
-    PhoneLogRead, PhonePairStart, PhonePairStop, PhoneRemove, PhoneSendFiles, PhoneSetPushKey,
-    PhoneStatusGet, PhoneStopFiles, PhoneTestPush, PlanAnswer, ProgramStop, ProgramsList,
-    ProgramsWatch, ProjectAdd, ProjectCommands, ProjectList, ProjectOwnWork, ProjectRemove,
-    ProjectRemoveCheck, ProjectReorder, ProjectSetStartSettings, ProjectStartSettings,
-    ProjectUntracked, ProjectUpdate, QuestionAnswer, QueueEdit, QueueHold, QueueMove, QueueRemove,
-    RewindCheckGet, RpcError, ScreenUse, SessionCreate, SessionDelete, SessionDeleteCheck,
-    SessionFinish, SessionFromOwn, SessionList, SessionMadeSizes, SessionMove, SessionMoveCancel,
-    SessionMoveCheck, SessionReorder, SessionTake, SessionUpdate, SimulatorUse, SkillApprove,
-    SkillFileGet, SkillGet, SkillPropose, SkillReject, SkillReviewAgain, SshFileGet, SshFolderGet,
-    SshHosts, SshSave, SshSend, SshTransferStop, SshTransfers, TerminalClose, TerminalCreate,
-    TerminalDetach, TerminalInput, TerminalList, TerminalResize, ThreadCards, ThreadClose,
-    ThreadContext, ThreadCreate, ThreadFork, ThreadGet, ThreadItems, ThreadList, ThreadMarkRead,
-    ThreadOpen, ThreadPrewarm, ThreadRead, ThreadRemoteControl, ThreadRename, ThreadRetry,
-    ThreadRewind, ThreadRewindUndo, ThreadSend, ThreadSendNow, ThreadSetMode, ThreadSetModel,
-    ThreadStop, ThreadStopTask, WebImage, WorkThroughClear, WorkThroughIssues, WorkThroughList,
-    WorkThroughStart, WorkThroughStop,
+    LocalIssueFollow, LocalIssueGet, LocalIssuePost, LocalIssueSetState, LocalIssueSummary,
+    LocalIssueUpdate, LocalIssuesCounts, LocalIssuesList, LocalIssuesMeta, LocalIssuesRead,
+    MacClosedTell, MoveList, PhoneLogRead, PhonePairStart, PhonePairStop, PhoneRemove,
+    PhoneSendFiles, PhoneSetPushKey, PhoneStatusGet, PhoneStopFiles, PhoneTestPush, PlanAnswer,
+    ProgramStop, ProgramsList, ProgramsWatch, ProjectAdd, ProjectCommands, ProjectList,
+    ProjectOwnWork, ProjectRemove, ProjectRemoveCheck, ProjectReorder, ProjectSetStartSettings,
+    ProjectStartSettings, ProjectUntracked, ProjectUpdate, QuestionAnswer, QueueEdit, QueueHold,
+    QueueMove, QueueRemove, RewindCheckGet, RpcError, ScreenUse, SessionCreate, SessionDelete,
+    SessionDeleteCheck, SessionFinish, SessionFromOwn, SessionList, SessionMadeSizes, SessionMove,
+    SessionMoveCancel, SessionMoveCheck, SessionReorder, SessionTake, SessionUpdate, SimulatorUse,
+    SkillApprove, SkillFileGet, SkillGet, SkillPropose, SkillReject, SkillReviewAgain, SshFileGet,
+    SshFolderGet, SshHosts, SshSave, SshSend, SshTransferStop, SshTransfers, TerminalClose,
+    TerminalCreate, TerminalDetach, TerminalInput, TerminalList, TerminalResize, ThreadCards,
+    ThreadClose, ThreadContext, ThreadCreate, ThreadFork, ThreadGet, ThreadItems, ThreadList,
+    ThreadMarkRead, ThreadOpen, ThreadPrewarm, ThreadRead, ThreadRemoteControl, ThreadRename,
+    ThreadRetry, ThreadRewind, ThreadRewindUndo, ThreadSend, ThreadSendNow, ThreadSetMode,
+    ThreadSetModel, ThreadStop, ThreadStopTask, WebImage, WorkThroughClear, WorkThroughIssues,
+    WorkThroughList, WorkThroughStart, WorkThroughStop,
 };
 
 use crate::router::{Router, bad_request};
@@ -178,6 +178,7 @@ pub(crate) fn register(router: &mut Router) {
     router.on::<LocalIssuesList, _, _>(local_issues::list);
     router.on::<LocalIssueGet, _, _>(local_issues::issue);
     router.on::<LocalIssueSummary, _, _>(local_issues::summary);
+    router.on::<LocalIssueFollow, _, _>(local_issues::follow);
     router.on::<LocalIssueComment, _, _>(local_issues::comment);
     router.on::<LocalIssueSetState, _, _>(local_issues::set_state);
     router.on::<LocalIssuePost, _, _>(local_issues::post);

@@ -18,19 +18,19 @@ use crate::{
     GithubProjectParams, GithubPull, GithubPullChecks, GithubSetStateParams, GithubStatus,
     GithubSummary, GithubSummaryParams, GithubWriteIssueParams, GithubWriteIssueStopParams,
     IssueDraft, IssueSoFar, Item, ItemId, Load, LocalFiles, LocalIssueChanged,
-    LocalIssuePostParams, LocalIssueText, LocalIssueUpdateParams, LocalIssuesReadParams, MacClosed,
-    MacCommands, MadeSize, Move, MoveCheck, PageAnswer, PageSuggestion, PageVisit, PhoneLogPage,
-    PhoneLogParams, PhoneRemoveParams, PhoneSendFilesParams, PhoneSetPushKeyParams, PhoneStatus,
-    PhoneStopFilesParams, PrPreview, ProgramStopParams, ProgramStopped, Programs,
-    ProgramsListParams, ProgramsWatchParams, Project, ProjectCheck, ProjectId, ReadMark,
-    ScreenAsked, ScreenUseParams, Session, SessionId, SessionMoveCancelParams,
-    SessionMoveCheckParams, SessionMoveParams, SessionTakeParams, SimulatorAsked,
-    SimulatorUseParams, SkillApproveParams, SkillFileParams, SkillFileShown, SkillIdParams,
-    SkillProposal, SkillProposeParams, SlashCommand, SshFile, SshFolder, SshFolderParams,
-    SshPathParams, SshSendParams, SshSent, SshTransfer, SshTransferParams, Terminal,
-    TerminalAttach, TerminalId, TerminalOutput, TerminalRemoved, Thread, ThreadAlert, ThreadEvent,
-    ThreadId, ThreadMeta, WebImageParams, WorkThrough, WorkThroughChanged, WorkThroughParams,
-    WorkThroughStartParams, WrittenIssue,
+    LocalIssueFollowParams, LocalIssuePostParams, LocalIssueText, LocalIssueUpdateParams,
+    LocalIssuesReadParams, MacClosed, MacCommands, MadeSize, Move, MoveCheck, PageAnswer,
+    PageSuggestion, PageVisit, PhoneLogPage, PhoneLogParams, PhoneRemoveParams,
+    PhoneSendFilesParams, PhoneSetPushKeyParams, PhoneStatus, PhoneStopFilesParams, PrPreview,
+    ProgramStopParams, ProgramStopped, Programs, ProgramsListParams, ProgramsWatchParams, Project,
+    ProjectCheck, ProjectId, ReadMark, ScreenAsked, ScreenUseParams, Session, SessionId,
+    SessionMoveCancelParams, SessionMoveCheckParams, SessionMoveParams, SessionTakeParams,
+    SimulatorAsked, SimulatorUseParams, SkillApproveParams, SkillFileParams, SkillFileShown,
+    SkillIdParams, SkillProposal, SkillProposeParams, SlashCommand, SshFile, SshFolder,
+    SshFolderParams, SshPathParams, SshSendParams, SshSent, SshTransfer, SshTransferParams,
+    Terminal, TerminalAttach, TerminalId, TerminalOutput, TerminalRemoved, Thread, ThreadAlert,
+    ThreadEvent, ThreadId, ThreadMeta, WebImageParams, WorkThrough, WorkThroughChanged,
+    WorkThroughParams, WorkThroughStartParams, WrittenIssue,
 };
 
 pub trait Method {
@@ -1086,6 +1086,8 @@ methods! {
     LocalIssuesList = "local_issues.list": GithubListParams => GithubPage;
     LocalIssueGet = "local_issues.issue": GithubItemParams => GithubIssue;
     LocalIssueSummary = "local_issues.summary": GithubSummaryParams => GithubSummary;
+    /// The issue as it is now, which is GitHub's once it was posted there.
+    LocalIssueFollow = "local_issues.follow": LocalIssueFollowParams => GithubSummary;
     LocalIssueComment = "local_issues.comment": GithubCommentParams => GithubComment;
     LocalIssueSetState = "local_issues.set_state": GithubSetStateParams => GithubSummary;
     /// Posts it to the project's GitHub repository, with its comments; Feresa's own is then gone.
