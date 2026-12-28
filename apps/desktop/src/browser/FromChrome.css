@@ -1,7 +1,6 @@
 .from-chrome {
   display: grid;
   gap: 14px;
-  margin: 0;
   padding: 0;
   counter-reset: step;
   list-style: none;

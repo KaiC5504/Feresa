@@ -28,7 +28,6 @@
 }
 
 .entry-title {
-  flex: 0 1 auto;
   min-width: 0;
 }
 
@@ -148,7 +147,6 @@
 }
 
 .cut-head {
-  flex: 0 1 auto;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;

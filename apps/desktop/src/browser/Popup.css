@@ -1,19 +1,13 @@
 .page-pop.popover {
-  position: absolute;
   inset: 36px 10px auto auto;
   z-index: 12;
-  display: flex;
-  flex-direction: column;
   width: 260px;
   max-width: calc(100% - 20px);
   max-height: min(520px, 100vh - 130px);
-  padding: 6px;
   overflow: hidden;
-  border: 1px solid var(--line-2);
   border-radius: 14px;
   outline: none;
   background: var(--pop);
-  box-shadow: var(--sh-focal);
 }
 
 .page-pop.page-pop-wide {

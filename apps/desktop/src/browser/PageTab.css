@@ -72,7 +72,6 @@
 }
 
 .page-full > .popover {
-  position: absolute;
   inset: 12px auto auto 50%;
   flex-direction: row;
   align-items: center;

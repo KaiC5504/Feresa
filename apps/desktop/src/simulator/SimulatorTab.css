@@ -56,7 +56,6 @@
     0 0 0 var(--bezel) #0a0a0a,
     0 0 0 calc(var(--bezel) + 1.5px) #4a4a4a,
     0 24px 44px -14px #000;
-  outline: none;
   translate: -50% -50%;
 }
 

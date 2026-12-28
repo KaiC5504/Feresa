@@ -86,7 +86,6 @@
 
 .tools-levels {
   display: flex;
-  flex: 0 1 auto;
   min-width: 0;
   overflow: hidden;
 }
@@ -101,8 +100,6 @@
   color: #ffffff;
   font-size: 10px;
   font-weight: 600;
-  line-height: 15px;
-  text-align: center;
   font-variant-numeric: tabular-nums;
 }
 
@@ -142,7 +139,6 @@
 /* Under each other once side by side leaves too little for either. */
 .tools-pane-row {
   container-type: size;
-  flex-direction: row;
 }
 
 .tools-list {
@@ -204,7 +200,6 @@
 .dom-row {
   position: relative;
   padding-right: 12px;
-  color: var(--text);
   white-space: pre;
   content-visibility: auto;
   contain-intrinsic-height: 19px;
@@ -275,10 +270,6 @@
 [data-value="number"],
 [data-value="boolean"] {
   color: var(--accent-text);
-}
-
-.dom-text {
-  color: var(--text);
 }
 
 .css-rules {
@@ -362,7 +353,6 @@
   gap: 8px;
   padding: 3px 12px 3px 8px;
   border-bottom: 1px solid var(--line);
-  color: var(--text);
 }
 
 .console-entry[data-kind="error"] {
@@ -406,7 +396,6 @@
 .value-open {
   position: relative;
   padding-left: 13px;
-  font: inherit;
   text-align: left;
   user-select: text;
 }
@@ -445,7 +434,6 @@
   width: 100%;
   padding: 3px 12px;
   color: var(--text-2);
-  font: inherit;
   text-align: left;
   white-space: nowrap;
 }

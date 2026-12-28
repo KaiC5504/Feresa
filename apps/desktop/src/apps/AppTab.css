@@ -29,11 +29,6 @@
   overflow-y: auto;
 }
 
-.app-start .empty-actions {
-  flex-direction: column;
-  align-items: center;
-}
-
 .app-project {
   display: flex;
   align-items: center;
