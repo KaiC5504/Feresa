@@ -40,18 +40,19 @@ function database(): Promise<IDBDatabase | undefined> {
       };
       request.onsuccess = () => {
         const db = request.result;
-        if (givenUp) {
-          // The block has passed, so the next save opens it again rather than staying on the window's copy.
-          db.close();
-          if (opening === mine) opening = undefined;
-          for (const save of afterBlock) save();
-          return;
-        }
-        // A newer window upgrading the database must not be blocked by this one; the next save opens it again.
-        db.onversionchange = () => {
+        /** The next save opens it again. */
+        const close = () => {
           db.close();
           if (opening === mine) opening = undefined;
         };
+        if (givenUp) {
+          // The block has passed, so there is no staying on the window's copy.
+          close();
+          for (const save of afterBlock) save();
+          return;
+        }
+        // A newer window upgrading the database must not be blocked by this one.
+        db.onversionchange = close;
         resolve(db);
       };
       request.onerror = () => resolve(undefined);
@@ -72,30 +73,34 @@ function keptLists<T>(storeName: string, stored: (item: T) => T, sameItem: (a: T
   const held = new Map<string, T[]>();
   // Kept while the database could not be opened: the window showed them without what it had stored.
   const unsaved = new Set<string>();
-  afterBlock.push(() => {
-    const keys = [...unsaved];
-    unsaved.clear();
-    if (keys.length === 0) return;
+  const change = (keys: string[], work: (store: IDBObjectStore) => void) =>
     void database().then((db) => {
       if (db === undefined) {
         for (const key of keys) unsaved.add(key);
         return;
       }
       try {
-        const store = db.transaction(storeName, "readwrite").objectStore(storeName);
-        for (const key of keys) {
-          const kept = held.get(key) ?? [];
-          const request = store.get(key);
-          request.onsuccess = () => {
-            const found = Array.isArray(request.result) ? (request.result as T[]) : [];
-            const merged = [...found.filter((item) => !kept.some((mine) => sameItem(item, mine))), ...kept];
-            if (merged.length === 0) store.delete(key);
-            else store.put(merged.map(stored), key);
-            if (held.get(key) === kept) held.set(key, merged);
-          };
-        }
+        work(db.transaction(storeName, "readwrite").objectStore(storeName));
       } catch {
         // A full or blocked database keeps the window's copy only.
+      }
+    });
+  const put = (store: IDBObjectStore, key: string, list: T[]) =>
+    list.length === 0 ? store.delete(key) : store.put(list.map(stored), key);
+  const listIn = ({ result }: IDBRequest) => (Array.isArray(result) ? (result as T[]) : []);
+  afterBlock.push(() => {
+    const keys = [...unsaved];
+    unsaved.clear();
+    if (keys.length === 0) return;
+    change(keys, (store) => {
+      for (const key of keys) {
+        const kept = held.get(key) ?? [];
+        const request = store.get(key);
+        request.onsuccess = () => {
+          const merged = [...listIn(request).filter((item) => !kept.some((mine) => sameItem(item, mine))), ...kept];
+          put(store, key, merged);
+          if (held.get(key) === kept) held.set(key, merged);
+        };
       }
     });
   });
@@ -112,7 +117,7 @@ function keptLists<T>(storeName: string, stored: (item: T) => T, sameItem: (a: T
         if (db === undefined) return resolve(undefined);
         try {
           const request = db.transaction(storeName).objectStore(storeName).get(draftKey);
-          request.onsuccess = () => resolve(Array.isArray(request.result) ? (request.result as T[]) : []);
+          request.onsuccess = () => resolve(listIn(request));
           request.onerror = () => resolve(undefined);
         } catch {
           resolve(undefined);
@@ -126,19 +131,7 @@ function keptLists<T>(storeName: string, stored: (item: T) => T, sameItem: (a: T
     keep(draftKey: string, list: T[]) {
       held.set(draftKey, list);
       // Each write waits on the one open, so the writes start, and land, in the order they were made.
-      void database().then((db) => {
-        if (db === undefined) {
-          unsaved.add(draftKey);
-          return;
-        }
-        try {
-          const store = db.transaction(storeName, "readwrite").objectStore(storeName);
-          if (list.length === 0) store.delete(draftKey);
-          else store.put(list.map(stored), draftKey);
-        } catch {
-          // A full or blocked database keeps the window's copy only.
-        }
-      });
+      change([draftKey], (store) => put(store, draftKey, list));
     },
   };
 }
