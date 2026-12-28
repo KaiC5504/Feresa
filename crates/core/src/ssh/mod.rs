@@ -20,14 +20,13 @@ use futures_util::StreamExt;
 use futures_util::future::join_all;
 use tokio::process::Command;
 use tokio::time::Instant;
+use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 
 use self::sftp::{CHUNK, Failure, OpenFile, Sftp};
 use self::transfers::Transfers;
 use crate::lock;
 use crate::router::{bad_request, blocking, not_found, unavailable};
 
-#[cfg(windows)]
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 /// For a connection nobody can type into: it fails rather than asks, and notices within half a
 /// minute that the host is gone. What the owner set up for their own sign-ins stays out of it.
 const UNSEEN: [&str; 9] = [
@@ -96,7 +95,6 @@ impl SshSetup {
                 ssh
             }
         };
-        #[cfg(windows)]
         command.creation_flags(CREATE_NO_WINDOW);
         command
     }
