@@ -477,6 +477,12 @@ impl Guard {
         self.give_back_from_tab();
         // SAFETY: takes nothing.
         let front = unsafe { GetForegroundWindow() };
+        // The owner may have gone to another window just before this one came up. Were that one told
+        // of last, the front would go back to where they were earlier.
+        take_messages();
+        if has_told_of_front() {
+            return;
+        }
         if self.windows.get(&front).is_some_and(Window::kept)
             || self.unclear.get(&front).is_some_and(|it| it.sent_back)
             // One that took the front before it showed.
@@ -576,6 +582,21 @@ unsafe extern "system" fn told(
     }
 }
 
+/// This is where Windows calls `told`.
+fn take_messages() {
+    let mut message = MSG::default();
+    // SAFETY: `message` is live, and only this thread's own are taken.
+    while unsafe { PeekMessageW(&mut message, ptr::null_mut(), 0, 0, PM_REMOVE) } != 0 {
+        // SAFETY: as above.
+        unsafe { DispatchMessageW(&message) };
+    }
+}
+
+fn has_told_of_front() -> bool {
+    let is_front = |(event, _): &(u32, HWND)| *event == EVENT_SYSTEM_FOREGROUND;
+    TOLD.with_borrow(|it| it.iter().any(is_front))
+}
+
 fn hear() {
     let listen = |event| {
         let how = WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS;
@@ -597,7 +618,9 @@ fn hear() {
         let is_unclear = !guard.unclear.is_empty() || guard.risen.is_some();
         let newest_tab = guard.tabs.values().map(Instant::elapsed).min();
         let has_tab = |within| newest_tab.is_some_and(|it| it < within);
-        let wait = if is_unclear || has_tab(STARTS_FOR) || guard.windows.values().any(starts) {
+        let wait = if has_told_of_front() {
+            Duration::ZERO
+        } else if is_unclear || has_tab(STARTS_FOR) || guard.windows.values().any(starts) {
             STARTING_LOOK
         } else if has_tab(KEPT_FOR) || guard.windows.values().any(Window::kept) {
             LOOK_EVERY
@@ -608,12 +631,7 @@ fn hear() {
         unsafe {
             MsgWaitForMultipleObjects(0, ptr::null(), 0, wait.as_millis() as u32, QS_ALLINPUT);
         }
-        let mut message = MSG::default();
-        // SAFETY: `message` is live; this is where Windows calls `told`.
-        while unsafe { PeekMessageW(&mut message, ptr::null_mut(), 0, 0, PM_REMOVE) } != 0 {
-            // SAFETY: as above.
-            unsafe { DispatchMessageW(&message) };
-        }
+        take_messages();
         if owner_may_open(guard.before) {
             OPENING.set(clock());
         }

@@ -193,15 +193,6 @@ fn the_program_with_a_window() {
     }
 }
 
-fn take_messages() {
-    let mut message = MSG::default();
-    // SAFETY: `message` is live, and the window is this thread's.
-    while unsafe { PeekMessageW(&mut message, ptr::null_mut(), 0, 0, PM_REMOVE) } != 0 {
-        // SAFETY: as above.
-        unsafe { DispatchMessageW(&message) };
-    }
-}
-
 /// One with an owner stays hidden. Windows names the owner of a pop-up only.
 fn open_window(class: &str, owner: HWND) -> HWND {
     let words = |text: &str| -> Vec<u16> { text.encode_utf16().chain([0]).collect() };
@@ -620,21 +611,21 @@ fn a_chats_new_tab_does_not_bring_up_the_owners_terminal() {
     let _chat = Follower::of(chats.child.id(), "", &[], None).unwrap();
     until_blocking("Windows to tell of windows", || shared().hears);
     for _ in 0..2 {
-        let before = shared().from_tabs;
-        // Again with a newer tab should this machine take too long over one.
+        // Again with a newer tab should this machine take too long over one, or a window of CI's
+        // own come to the front.
         until_blocking("the front to be given back", || {
+            let before = shared().from_tabs;
             owners.take_front();
-            until_blocking("the owner's window in front", || is_front(owners_window));
+            if !is_front(owners_window) {
+                return false;
+            }
             chats.open_tab_in(terminals_window);
             terminal.ask_for_front_once();
             pause_blocking(
                 Duration::from_millis(200),
                 "when the guard takes longer, or Windows refused, there is one more round",
             );
-            shared().from_tabs > before
-        });
-        until_blocking("the owner's window in front again", || {
-            is_front(owners_window)
+            shared().from_tabs > before && is_front(owners_window)
         });
         // SAFETY: any number may be asked about.
         let is_down = unsafe { IsIconic(terminals_window) } != 0;
@@ -645,17 +636,18 @@ fn a_chats_new_tab_does_not_bring_up_the_owners_terminal() {
         CONSOLE_BEFORE,
         "Terminal can ask again when the tab's program is no longer new; a longer pause is as good",
     );
-    let before = shared().from_tabs;
     until_blocking("the front to be given back for the same tab", || {
+        let before = shared().from_tabs;
+        owners.take_front();
+        if !is_front(owners_window) {
+            return false;
+        }
         terminal.ask_for_front_once();
         pause_blocking(
             Duration::from_millis(200),
             "when Windows refused, it is asked once more",
         );
-        shared().from_tabs > before
-    });
-    until_blocking("the owner's window in front once more", || {
-        is_front(owners_window)
+        shared().from_tabs > before && is_front(owners_window)
     });
 }
 
