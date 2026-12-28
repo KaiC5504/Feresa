@@ -50,43 +50,43 @@ export function TextEditor(props: { id: string; now?: string; tools: ItemTools; 
   );
 }
 
+/** A text of the item with its writer. One Feresa keeps itself has no `body_html`. */
+export type Written = { id: string; author: string; body_html: string; markdown?: string; around: GithubAround };
+
 /** What somebody wrote, or its editor, and the reactions under it. */
 export function TextBody(props: {
-  id: string;
-  html: string;
-  markdown?: string;
-  around: GithubAround;
+  text: Written;
   projectId: string;
   tools: ItemTools;
   /** What stands for no text at all; without it nothing does. */
   empty?: string;
   onEdited?(): void;
 }) {
-  const edit = () => props.tools.editing(props.id);
-  const isEmpty = () => props.html.trim() === "" && (props.markdown ?? "").trim() === "";
+  const edit = () => props.tools.editing(props.text.id);
+  const isEmpty = () => props.text.body_html.trim() === "" && (props.text.markdown ?? "").trim() === "";
   return (
     <>
       <Show when={edit() !== undefined}>
         <div class="gh-text-edit">
-          <TextEditor id={props.id} now={props.markdown ?? ""} tools={props.tools} onDone={props.onEdited} />
+          <TextEditor id={props.text.id} now={props.text.markdown ?? ""} tools={props.tools} onDone={props.onEdited} />
         </div>
       </Show>
       <Show when={edit() === undefined || edit()?.overtaken}>
         <Show when={!isEmpty()} fallback={<Show when={props.empty}>{(words) => <p class="gh-empty-body">{words()}</p>}</Show>}>
           <Show
-            when={props.html.trim() !== ""}
+            when={props.text.body_html.trim() !== ""}
             fallback={
               <div class="gh-written">
-                <Markdown text={props.markdown ?? ""} done />
+                <Markdown text={props.text.markdown ?? ""} done />
               </div>
             }
           >
-            <GithubHtml html={props.html} projectId={props.projectId} />
+            <GithubHtml html={props.text.body_html} projectId={props.projectId} />
           </Show>
         </Show>
       </Show>
-      <Show when={edit() === undefined && (!isEmpty() || props.empty !== undefined || props.around.reactions.length > 0)}>
-        <Reactions id={props.id} around={props.around} tools={props.tools} />
+      <Show when={edit() === undefined && (!isEmpty() || props.empty !== undefined || props.text.around.reactions.length > 0)}>
+        <Reactions id={props.text.id} around={props.text.around} tools={props.tools} />
       </Show>
     </>
   );

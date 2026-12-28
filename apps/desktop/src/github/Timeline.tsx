@@ -1,7 +1,6 @@
 import { createMemo, For, type JSX, Match, Show, Switch } from "solid-js";
 import "../chat/DiffView.css";
 import { openLink } from "../chat/links";
-import type { GithubAround } from "../protocol/GithubAround";
 import type { GithubComment } from "../protocol/GithubComment";
 import type { GithubEvent } from "../protocol/GithubEvent";
 import type { GithubReview } from "../protocol/GithubReview";
@@ -15,52 +14,37 @@ import type { GithubItem } from "./applied";
 import { GhIcon, type GhIconName } from "./icons";
 import { BODY, focusIfLost, type ItemTools, TITLE } from "./itemTools";
 import { Each, Label } from "./parts";
-import { TextBody, TextEditor } from "./TextBody";
+import { TextBody, TextEditor, type Written } from "./TextBody";
 import { TextMenu } from "./TextMenu";
 
-/** A comment card; the body of the issue or pull request is the first one. */
-function CommentCard(props: {
-  id: string;
-  author: string;
-  avatar?: string;
+const EMPTY = "No description.";
+
+/** A comment or a review; the body of the issue or pull request is the first one. */
+function TextCard(props: {
+  text: Written & { avatar_url?: string };
   verb: string;
   at: number;
-  html: string;
-  markdown?: string;
-  around: GithubAround;
+  /** At the end of its head. */
+  tag?: JSX.Element;
+  empty?: string;
   projectId: string;
-  tag?: string;
   tools: ItemTools;
+  children?: JSX.Element;
 }) {
   const now = useNow();
   let more: HTMLButtonElement | undefined;
   return (
-    <article class="gh-entry" aria-label={`${props.author} ${props.verb}`}>
-      <Avatar name={props.author} url={props.avatar} />
+    <article class="gh-entry" aria-label={`${props.text.author} ${props.verb}`}>
+      <Avatar name={props.text.author} url={props.text.avatar_url} />
       <div class="gh-card">
         <div class="gh-card-head">
-          <b>{props.author}</b> {props.verb} {ago(props.at, now())}
-          <Show when={props.around.edited}> · edited</Show>
-          <Show when={props.tag}>{(tag) => <span class="gh-tag">{tag()}</span>}</Show>
-          <TextMenu
-            id={props.id}
-            author={props.author}
-            markdown={props.markdown}
-            around={props.around}
-            tools={props.tools}
-            ref={(button) => (more = button)}
-          />
+          <b>{props.text.author}</b> {props.verb} {ago(props.at, now())}
+          <Show when={props.text.around.edited}> · edited</Show>
+          {props.tag}
+          <TextMenu text={props.text} tools={props.tools} ref={(button) => (more = button)} />
         </div>
-        <TextBody
-          id={props.id}
-          html={props.html}
-          markdown={props.markdown}
-          around={props.around}
-          projectId={props.projectId}
-          tools={props.tools}
-          empty="No description."
-          onEdited={() => focusIfLost(more)}
-        />
+        <TextBody text={props.text} projectId={props.projectId} tools={props.tools} empty={props.empty} onEdited={() => focusIfLost(more)} />
+        {props.children}
       </div>
     </article>
   );
@@ -190,14 +174,7 @@ function ReviewThread(props: { comment: GithubReviewComment; projectId: string; 
             {props.comment.path}
           </code>
           <span class="gh-hunk-line">{props.comment.line === undefined ? "Outdated" : `line ${props.comment.line}`}</span>
-          <TextMenu
-            id={props.comment.id}
-            author={props.comment.author}
-            markdown={props.comment.markdown}
-            around={props.comment.around}
-            tools={props.tools}
-            ref={(button) => (more = button)}
-          />
+          <TextMenu text={props.comment} tools={props.tools} ref={(button) => (more = button)} />
         </header>
         <div class="diff-body">
           <div class="diff-lines">
@@ -214,15 +191,7 @@ function ReviewThread(props: { comment: GithubReviewComment; projectId: string; 
           </div>
         </div>
       </section>
-      <TextBody
-        id={props.comment.id}
-        html={props.comment.body_html}
-        markdown={props.comment.markdown}
-        around={props.comment.around}
-        projectId={props.projectId}
-        tools={props.tools}
-        onEdited={() => focusIfLost(more)}
-      />
+      <TextBody text={props.comment} projectId={props.projectId} tools={props.tools} onEdited={() => focusIfLost(more)} />
     </div>
   );
 }
@@ -235,55 +204,31 @@ const reviewWords: Record<GithubReview["state"], string> = {
 };
 
 function ReviewCard(props: { review: GithubReview; projectId: string; tools: ItemTools }) {
-  const now = useNow();
-  let more: HTMLButtonElement | undefined;
   return (
-    <article class="gh-entry" aria-label={`${props.review.author} reviewed`}>
-      <Avatar name={props.review.author} url={props.review.avatar_url} />
-      <div class="gh-card">
-        <div class="gh-card-head">
-          <b>{props.review.author}</b> reviewed {ago(props.review.submitted_ms, now())}
-          <Show when={props.review.around.edited}> · edited</Show>
-          <span class={`gh-review-tag gh-review-${props.review.state}`}>{reviewWords[props.review.state]}</span>
-          <TextMenu
-            id={props.review.id}
-            author={props.review.author}
-            markdown={props.review.markdown}
-            around={props.review.around}
-            tools={props.tools}
-            ref={(button) => (more = button)}
-          />
-        </div>
-        <TextBody
-          id={props.review.id}
-          html={props.review.body_html}
-          markdown={props.review.markdown}
-          around={props.review.around}
-          projectId={props.projectId}
-          tools={props.tools}
-          onEdited={() => focusIfLost(more)}
-        />
-        <Each of={props.review.comments} key={(comment) => comment.id}>
-          {(comment) => <ReviewThread comment={comment()} projectId={props.projectId} tools={props.tools} />}
-        </Each>
-      </div>
-    </article>
+    <TextCard
+      text={props.review}
+      verb="reviewed"
+      at={props.review.submitted_ms}
+      tag={<span class={`gh-review-tag gh-review-${props.review.state}`}>{reviewWords[props.review.state]}</span>}
+      projectId={props.projectId}
+      tools={props.tools}
+    >
+      <Each of={props.review.comments} key={(comment) => comment.id}>
+        {(comment) => <ReviewThread comment={comment()} projectId={props.projectId} tools={props.tools} />}
+      </Each>
+    </TextCard>
   );
 }
 
 function Comment(props: { comment: GithubComment; projectId: string; tools: ItemTools }) {
   return (
-    <CommentCard
-      id={props.comment.id}
-      author={props.comment.author}
-      avatar={props.comment.avatar_url}
+    <TextCard
+      text={props.comment}
       verb="commented"
       at={props.comment.created_ms}
-      html={props.comment.body_html}
-      markdown={props.comment.markdown}
-      around={props.comment.around}
+      tag={<Show when={associationWord(props.comment.association)}>{(tag) => <span class="gh-tag">{tag()}</span>}</Show>}
+      empty={EMPTY}
       projectId={props.projectId}
-      tag={associationWord(props.comment.association)}
       tools={props.tools}
     />
   );
@@ -312,15 +257,11 @@ export function Timeline(props: { projectId: string; item: GithubItem; tools: It
   });
   return (
     <div class="gh-timeline">
-      <CommentCard
-        id={BODY}
-        author={summary().author}
-        avatar={summary().avatar_url}
+      <TextCard
+        text={{ ...props.item, id: BODY, author: summary().author, avatar_url: summary().avatar_url }}
         verb="opened this"
         at={summary().created_ms}
-        html={props.item.body_html}
-        markdown={props.item.markdown}
-        around={props.item.around}
+        empty={EMPTY}
         projectId={props.projectId}
         tools={props.tools}
       />
