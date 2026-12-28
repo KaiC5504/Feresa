@@ -47,7 +47,7 @@ export function PlanProposal(props: ItemProps) {
           fallback={
             <>
               <textarea
-                class="ask-input ask-feedback"
+                class="dialog-input ask-feedback"
                 aria-label="Feedback"
                 placeholder="What should change?"
                 rows={2}

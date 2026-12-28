@@ -428,18 +428,7 @@ div.fold-line {
   color: var(--tab-on-text);
 }
 
-.ask-input {
-  width: 100%;
-  height: var(--btn-h);
-  padding: 0 12px;
-  border: 1px solid var(--line-2);
-  border-radius: var(--r-row);
-  background: var(--page);
-  color: var(--text);
-  font: inherit;
-}
-
-.ask-input::placeholder {
+.ask-feedback::placeholder {
   color: var(--text-3);
 }
 

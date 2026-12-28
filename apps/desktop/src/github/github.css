@@ -475,31 +475,8 @@
   position: absolute;
   top: 13px;
   left: 11px;
-  display: grid;
-  place-items: center;
-  width: 16px;
-  height: 16px;
-  border: 1.5px solid var(--text-3);
-  border-radius: 5px;
   opacity: 0;
   transition: opacity 150ms;
-}
-
-.gh-tick .icon {
-  width: 11px;
-  height: 11px;
-  opacity: 0;
-  stroke-width: 3.2;
-}
-
-.gh-tick[aria-checked="true"] {
-  border-color: #e6e6e6;
-  background: #e6e6e6;
-  color: #151515;
-}
-
-.gh-tick[aria-checked="true"] .icon {
-  opacity: 1;
 }
 
 .gh-rows > li:hover > .gh-tick,
@@ -657,7 +634,8 @@
   font-size: 12.5px;
 }
 
-.gh-label {
+.gh-label,
+.draft-label {
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -668,10 +646,13 @@
   color: var(--text-2);
   font-size: 12px;
   line-height: 1;
+}
+
+.gh-label {
   white-space: nowrap;
 }
 
-.gh-label i {
+:is(.gh-label, .draft-label, .work-chip) i {
   width: 7px;
   height: 7px;
   border-radius: var(--r-pill);

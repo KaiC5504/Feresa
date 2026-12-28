@@ -197,7 +197,7 @@ function Ready(props: {
                 <button
                   type="button"
                   role="checkbox"
-                  class="batch-tick"
+                  class="tick batch-tick"
                   aria-checked={on()}
                   aria-label={`Include ${shown()}`}
                   title={held() !== undefined ? "Already in a session" : why()}

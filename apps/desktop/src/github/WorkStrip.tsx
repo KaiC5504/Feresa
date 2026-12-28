@@ -298,7 +298,7 @@ function SetUp(props: {
                 <button
                   type="button"
                   role="checkbox"
-                  class="work-tick"
+                  class="tick work-tick"
                   aria-checked={ticked(issue)}
                   aria-label={`Work on #${issue.number}`}
                   onClick={() => tick(issue, !ticked(issue))}

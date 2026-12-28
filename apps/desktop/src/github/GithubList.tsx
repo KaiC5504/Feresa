@@ -92,7 +92,7 @@ export function Row(props: {
           <button
             type="button"
             role="checkbox"
-            class="gh-tick"
+            class="tick gh-tick"
             aria-checked={tick().on}
             aria-label={`Select #${props.summary.number}`}
             title={tick().locked ? "Already in a session" : undefined}
