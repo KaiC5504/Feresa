@@ -107,12 +107,16 @@ export class Replay {
     send("content_block_start", { index: 0, content_block: { type: "text", text: "" } });
     if (words) say(words[0]);
     else {
-      const until = performance.now() + Number(amount) * 1000;
+      const began = performance.now();
+      const until = began + Number(amount) * 1000;
+      let steps = 0;
       for (let said = 0; performance.now() < until && !response.destroyed; ) {
         let step = "";
         for (let i = 0; i < PER_STEP; i++, said++) step += `${WORDS[said % WORDS.length]}${said % 14 === 13 ? ".\n\n" : " "}`;
         say(step);
-        await new Promise((done) => setTimeout(done, EVERY_MS));
+        // By the clock, as Windows wakes a timer some 10 ms late.
+        const next = began + ++steps * EVERY_MS;
+        await new Promise((done) => setTimeout(done, Math.max(0, next - performance.now() - 8)));
       }
       say("\n\nSTREAMEND");
     }

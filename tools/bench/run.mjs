@@ -164,12 +164,12 @@ export class Bench {
     await this.app.openChat(this.page, 0);
     await this.see(this.app.says, "A0", "says");
     await sleep(700);
-    const gone = this.see(this.app.says, "A0", "gone");
+    const seen = this.page.run(newAt, this.app.says, "A0", this.app.box, 10_000);
     const at = now();
     await this.app.newChat(this.page);
-    const left = await gone;
-    const empty = await until("an empty message box", 10_000, () => this.page.run(emptyAt, this.app.box), 1);
-    return Math.max(left, empty) - at;
+    const drawn = await seen;
+    if (drawn === null) throw new Error(`${this.app.name}: no new chat in 10 s`);
+    return drawn - at;
   }
 
   async firstWord(mark) {
@@ -177,16 +177,18 @@ export class Bench {
     await sleep(600);
     const seen = this.see(app.says, mark, "says", 60_000);
     let at;
+    let presses = 0;
     const enter = page.enter;
     page.enter = (...given) => {
-      at = now();
+      at ??= now();
+      presses++;
       return enter.apply(page, given);
     };
     await app.send(page, `mark ${mark}`).finally(() => delete page.enter);
     const drawn = await seen;
     const asked = this.replay.requests.findLast(({ said }) => said === `mark ${mark}`).at;
     await this.rests();
-    return { whole: drawn - at, before: asked - at, after: drawn - asked };
+    return { whole: drawn - at, before: asked - at, after: drawn - asked, presses };
   }
 
   async longChat() {
@@ -214,17 +216,21 @@ const isEmpty = (selector) => {
   const box = document.querySelector(selector);
   return box !== null && box.getBoundingClientRect().width > 0 && (box.value ?? box.textContent).replace("❯", "").trim() === "";
 };
-const emptyAt = (selector) =>
+/** When the old chat's `text` was gone and an empty message box there, both in one frame. */
+const newAt = (says, text, selector, ms) =>
   new Promise((done) => {
+    const end = performance.now() + ms;
     const look = () => {
       const box = document.querySelector(selector);
-      if (box && box.getBoundingClientRect().width > 0 && (box.value ?? box.textContent).replace("❯", "").trim() === "") {
+      const isOld = [...document.querySelectorAll(says)].some((one) => one.getBoundingClientRect().height > 0 && one.textContent.includes(text));
+      if (!isOld && box && box.getBoundingClientRect().width > 0 && (box.value ?? box.textContent).replace("❯", "").trim() === "") {
         const channel = new MessageChannel();
         channel.port1.onmessage = () => done(performance.timeOrigin + performance.now());
         channel.port2.postMessage(0);
-      } else requestAnimationFrame(look);
+      } else if (performance.now() > end) done(null);
+      else requestAnimationFrame(look);
     };
     look();
   });
 
-export { isEmpty, under, LONG_TURNS };
+export { isEmpty, under };

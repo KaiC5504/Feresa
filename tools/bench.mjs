@@ -1,6 +1,6 @@
 // Feresa beside Claude Code alone, Orca, T3 Code and emdash on this PC (docs/benchmark.md).
 //
-//   node tools/bench.mjs prepare [app...]        a home for each app, with one chat in it
+//   node tools/bench.mjs prepare [app...]        a home for each app, with one chat in it; puts older results aside
 //   node tools/bench.mjs long [app...]           a chat of 2,000 messages in each home
 //   node tools/bench.mjs start [rounds] [app...]  the starts, the apps in turn
 //   node tools/bench.mjs chat [app...]           everything in a running app
@@ -10,10 +10,11 @@
 // Claude Code talks to a server here that answers in the model's place, and everything runs in homes of its own on a
 // desktop nobody sees, so no run costs tokens, touches the owner's data or takes the front.
 
-import { appendFileSync, cpSync, existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { appendFileSync, existsSync, readFileSync, renameSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { Host } from "./bench/host.mjs";
-import { now, place, sleep, until } from "./bench/lib.mjs";
+import { claudeExe, now, place, sleep, until } from "./bench/lib.mjs";
 import { Replay } from "./bench/replay.mjs";
 import { Bench, quiet } from "./bench/run.mjs";
 import { cliChat, cliStart } from "./bench/cli-tests.mjs";
@@ -21,14 +22,14 @@ import { cliChat, cliStart } from "./bench/cli-tests.mjs";
 const NAMES = ["feresa", "orca", "t3code", "emdash"];
 const results = join(place, "results.jsonl");
 const homeOf = (name) => join(place, "homes", name);
+const claudeVersion = spawnSync(claudeExe, ["--version"], { encoding: "utf8" }).stdout.trim();
 const note = (app, test, value) => {
-  appendFileSync(results, `${JSON.stringify({ app, test, when: new Date().toISOString(), ...value })}\n`);
+  appendFileSync(results, `${JSON.stringify({ app, test, when: new Date().toISOString(), claude: claudeVersion, ...value })}\n`);
   console.log(app, test, JSON.stringify(value).slice(0, 300));
 };
 
 /** Runs `work` for each app named, each on a host of its own. A failed app holds no other one up. */
-async function each(names, work, isTogether = false) {
-  // Claude Code's settings hold the server's address, so it stays the same for a home from run to run.
+async function each(names, test, work, isTogether = false) {
   const one = async (name) => {
     const replay = await Replay.open();
     const host = await Host.open();
@@ -37,7 +38,7 @@ async function each(names, work, isTogether = false) {
       await work(new Bench(app, host, replay, homeOf(name)), name);
     } catch (error) {
       console.error(`${name} FAILED: ${error.stack}`);
-      note(name, "failed", { why: error.message });
+      note(name, test, { failed: error.message });
       process.exitCode = 1;
     } finally {
       await host.close();
@@ -48,27 +49,33 @@ async function each(names, work, isTogether = false) {
   else for (const name of names) await one(name);
 }
 
+/** A new home with one short chat in it, and the app open in it. */
+async function furnish(bench) {
+  rmSync(bench.root, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
+  await bench.start();
+  await bench.app.prepare(bench.page, bench.home);
+  await bench.ask("mark A0", "A0");
+}
+
 const works = {
-  prepare: (names) =>
-    each(names, async (bench, name) => {
-      if (existsSync(homeOf(name))) rmSync(homeOf(name), { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
-      mkdirSync(homeOf(name), { recursive: true });
-      await bench.start();
-      await bench.app.prepare(bench.page, bench.home);
-      await bench.ask("mark A0", "A0");
+  prepare(names) {
+    if (existsSync(results)) renameSync(results, join(place, `results-${Date.now()}.jsonl`));
+    return each(names, "prepare", async (bench, name) => {
+      await furnish(bench);
       await sleep(3_000);
       await bench.stop();
       console.log(name, "is ready");
-    }),
+    });
+  },
 
+  // In a home of its own from the start: emdash keeps whole paths of what it made in the first one.
   long: (names) =>
     each(
       names,
+      "long made",
       async (bench, name) => {
-        cpSync(homeOf(name), `${homeOf(name)}-long`, { recursive: true });
         bench.root = `${homeOf(name)}-long`;
-        await bench.start();
-        await until("the message box", 60_000, () => bench.page.sees(bench.app.box));
+        await furnish(bench);
         const began = now();
         await bench.longChat();
         await sleep(3_000);
@@ -81,7 +88,7 @@ const works = {
   async start([count = "8", ...names]) {
     for (let run = 0; run < Number(count); run++) {
       const turn = [...names.slice(run % names.length), ...names.slice(0, run % names.length)];
-      await each(turn, async (bench, name) => {
+      await each(turn, "start", async (bench, name) => {
         const load = await quiet(bench.host);
         if (name === "cli") return note(name, "start", { load, ...(await cliStart(bench)) });
         const cold = await bench.startTime(2 * run);
@@ -95,7 +102,7 @@ const works = {
   },
 
   chat: (names) =>
-    each(names, async (bench, name) => {
+    each(names, "chat", async (bench, name) => {
       if (name === "cli") return cliChat(bench, (test, value) => note(name, test, value));
       const { app, host, replay } = bench;
       const say = (test, value) => note(name, test, value);
@@ -154,13 +161,13 @@ const works = {
     }),
 
   trouble: (names) =>
-    each(names, async (bench, name) => {
+    each(names, "trouble", async (bench, name) => {
       const { trouble } = await import("./bench/trouble.mjs");
       await trouble(bench, name, (test, value) => note(name, test, value));
     }),
 
   open: (names) =>
-    each(names, async (bench, name) => {
+    each(names, "long chat", async (bench, name) => {
       bench.root = `${homeOf(name)}-long`;
       const { app } = bench;
       const last = "L1000";

@@ -6,10 +6,11 @@ import { median, share } from "./lib.mjs";
 const APPS = [["feresa", "Feresa"], ["cli", "Claude Code alone"], ["orca", "Orca"], ["t3code", "T3 Code"], ["emdash", "emdash"]];
 const ms = (n) => (n >= 1000 ? `${(n / 1000).toFixed(2)} s` : n < 20 ? `${n.toFixed(1)} ms` : `${Math.round(n)} ms`);
 const mb = (n) => `${n < 10 ? n.toFixed(1) : Math.round(n)} MB`;
-const cent = (n) => `${n.toFixed(2)} %`;
-const middle = (pick, show) => (runs) => show(median(runs.flatMap(pick).filter((one) => one !== null)));
+const cent = (n) => `${n.toFixed(n < 1 ? 1 : 0)} %`;
 /** A key that never showed counts as the 2 s it was waited for. */
-const slow = (pick, show) => (runs) => show(share(runs.flatMap(pick).map((one) => one ?? 2_000), 0.95));
+const all = (runs, pick) => runs.flatMap(pick).map((one) => one ?? 2_000);
+const middle = (pick, show) => (runs) => show(median(all(runs, pick)));
+const slow = (pick, show) => (runs) => show(share(all(runs, pick), 0.95));
 const perChat = (field) => ({ chats, before, after }) => (median(after[field]) - median(before[field])) / chats;
 
 const ROWS = [
@@ -47,7 +48,9 @@ export function table(results) {
     const cells = APPS.map(([app]) => {
       const runs = results.filter((one) => one.app === app && one.test === test);
       const good = runs.filter(({ failed }) => failed === undefined);
-      return good.length > 0 ? tell(good) : runs.length > 0 ? "failed" : "not measured";
+      if (app === "cli" && title.includes("without Claude")) return "–";
+      if (good.length === 0) return runs.length > 0 ? "failed" : "not measured";
+      return tell(good) + (good.length < runs.length ? ` (${runs.length - good.length} of ${runs.length} failed)` : "");
     });
     lines.push(`| ${title} | ${cells.join(" | ")} |`);
   }
