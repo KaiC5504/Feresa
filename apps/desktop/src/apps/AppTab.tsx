@@ -98,10 +98,17 @@ function Laid(props: Props & { id: string; area?: Rect & { radius: number }; rat
     () => props.area,
   );
   cover.turnTo(props.id);
+  let owesKeyboard = false;
+  const giveBack = () => {
+    if (!owesKeyboard || cover.hides() || cover.keyboard()) return;
+    owesKeyboard = false;
+    // The owner can have gone to another program meanwhile.
+    if (document.hasFocus()) void shell.focus(props.id).catch(() => {});
+  };
   createEffect(() => {
     const { area, ratio: scale } = props;
     if (area === undefined) return;
-    if (cover.hides()) return void shell.show(null).catch(() => {});
+    if (cover.hides()) return void shell.show(null).then((had) => (owesKeyboard ||= had)).catch(() => {});
     const real = <T extends Hole>(box: T) => ({
       x: Math.round(box.x * scale),
       y: Math.round(box.y * scale),
@@ -110,7 +117,7 @@ function Laid(props: Props & { id: string; area?: Rect & { radius: number }; rat
       radius: Math.round(box.radius * scale),
     });
     const placed = cover.placing();
-    void shell.show(props.id, real(area), holes().map(real)).catch(() => {}).finally(placed);
+    void shell.show(props.id, real(area), holes().map(real)).then(giveBack).catch(() => {}).finally(placed);
   });
   onCleanup(() => void shell.show(null).catch(() => {}));
   return (

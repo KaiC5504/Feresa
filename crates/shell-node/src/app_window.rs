@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use feresa_shell::app_window::{self, Deed};
 use feresa_shell::page_window::Hole;
@@ -97,8 +97,14 @@ pub(crate) fn rest() {
 }
 
 #[napi]
+pub fn app_has_front(window: i64) -> bool {
+    app_window::has_front(window as isize)
+}
+
+#[napi]
 pub fn app_front(window: i64) {
-    in_turn(window, app_window::front);
+    let asked = Instant::now();
+    in_turn(window, move |window| app_window::front(window, asked));
 }
 
 /// For the thread of Feresa's window.
@@ -131,7 +137,7 @@ pub fn app_park(window: i64) {
     std::thread::spawn(move || {
         let is_late = parked.recv_timeout(PARKS_WITHIN) == Err(RecvTimeoutError::Timeout);
         if is_late && laid.load(Ordering::Relaxed) == turn {
-            app_window::hide(window as isize);
+            app_window::park_hanging(window as isize);
         }
     });
 }

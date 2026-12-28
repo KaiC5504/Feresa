@@ -48,8 +48,11 @@ export interface AppsShell {
   exists(program: string): Promise<boolean>;
   /** Answers with a number that its end is told by. */
   start(start: AppStart): Promise<number>;
-  /** Lays the window there, or takes the one in view out of it. In the screen's pixels, from the corner of Feresa's window. */
-  show(id: string | null, area?: Rect & { radius: number }, holes?: Hole[]): Promise<void>;
+  /**
+   * Lays the window there, or takes the one in view out of it. In the screen's pixels, from the corner of Feresa's window.
+   * Answers whether the one it takes out had the keyboard, which Feresa's window has from then on.
+   */
+  show(id: string | null, area?: Rect & { radius: number }, holes?: Hole[]): Promise<boolean>;
   /** Hands it the keyboard. */
   focus(id: string): Promise<void>;
   /** As it is now, at most `longest` pixels long. */

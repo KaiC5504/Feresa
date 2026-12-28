@@ -38,7 +38,7 @@ async function show(tabs: object = {}, { knows = true, projects = [{ folder: "C:
       setTimeout(() => tell(opens), 0);
       return 7;
     }),
-    show: vi.fn(async () => {}),
+    show: vi.fn(async (_id: string | null, ..._where: unknown[]) => false),
     focus: vi.fn(async () => {}),
     look: vi.fn(async () => ({ src: "data:image/jpeg;base64,PIC", width: 1000, height: 500, full: { width: 2000, height: 1000 } })),
     act: vi.fn(async (_: string, act: AppAct) => void acts.push(act)),
@@ -311,6 +311,33 @@ it("a_game_that_does_not_answer_leaves_the_tab_and_can_be_stopped_there", async 
   app.tell({ ...GAME, command });
   await waitFor(() => expect(app.shell.show).toHaveBeenLastCalledWith("11", expect.anything(), expect.anything()));
   expect(app.queryByText("Rain does not answer")).toBeNull();
+});
+
+it("a_dialog_over_a_game_gives_the_keyboard_back_only_if_it_took_it_and_the_owner_is_still_here", async () => {
+  const app = await show();
+  app.tell({ ...GAME, command });
+  await waitFor(() => expect(app.tab()).toBeDefined());
+  fireEvent.click(app.tab()!);
+  const isLaid = () => waitFor(() => expect(app.shell.show).toHaveBeenLastCalledWith("11", expect.anything(), expect.anything()));
+  await isLaid();
+  const isHere = vi.spyOn(document, "hasFocus");
+  const times = async (had: boolean, here: boolean) => {
+    app.shell.focus.mockClear();
+    app.shell.show.mockImplementation(async (id) => id === null && had);
+    isHere.mockReturnValue(here);
+    const dialog = document.createElement("div");
+    dialog.setAttribute("role", "dialog");
+    document.body.append(dialog);
+    await waitFor(() => expect(app.shell.show).toHaveBeenLastCalledWith(null), { timeout: 2_000 });
+    expect(app.shell.focus).not.toHaveBeenCalled();
+    dialog.remove();
+    await isLaid();
+    await new Promise((done) => setTimeout(done, 20));
+    return app.shell.focus.mock.calls;
+  };
+  expect(await times(true, true)).toEqual([["11"]]);
+  expect(await times(false, true)).toEqual([]);
+  expect(await times(true, false)).toEqual([]);
 });
 
 it("a_game_under_a_name_of_its_own_is_not_taken_for_godots_program", async () => {

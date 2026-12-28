@@ -23,6 +23,7 @@ interface Native {
   appRelease(windows: number[]): void;
   appLay(window: number, owner: number, area: Area, holes: Hole[]): void;
   appPark(window: number): void;
+  appHasFront(window: number): boolean;
   appFront(window: number): void;
   appClose(window: number): void;
   appAnswers(window: number): Promise<boolean>;
@@ -348,13 +349,17 @@ export class Apps {
     this.shell.emit("feresa://app/windows", all);
   }
 
-  private show(id: string | null, area: Area | undefined, holes: Hole[]) {
+  /** Whether the one it takes out of view had the keyboard. */
+  private show(id: string | null, area: Area | undefined, holes: Hole[]): boolean {
+    let hadKeyboard = false;
     const before = this.shown;
     this.shown = id === null || area === undefined ? undefined : { id: String(this.named(id).window), area, holes };
     if (before !== undefined && before.id !== this.shown?.id && this.windows.some(({ window }) => String(window) === before.id)) {
+      hadKeyboard = native.appHasFront(Number(before.id));
       native.appPark(Number(before.id));
     }
     this.lay();
+    return hadKeyboard;
   }
 
   private get isLaid(): boolean {
