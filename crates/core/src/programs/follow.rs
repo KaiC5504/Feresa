@@ -452,6 +452,8 @@ impl Follower {
 
     /// The command that may have had Windows start a program at `at`, in ticks of 100 ns.
     pub fn asked_windows(&self, at: u64) -> Option<String> {
+        // Windows' word on it may not have come yet.
+        self.look();
         let ticks = |it: Duration| it.as_nanos() as u64 / 100;
         let state = self.state();
         let mut last_first = state.handing.iter().rev();

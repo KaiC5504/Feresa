@@ -479,11 +479,17 @@ fn only_one_asking() -> MutexGuard<'static, ()> {
     ASKING.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-struct Ends(&'static str);
+/// A program that waits, with a command line only this run of the tests has: one that a run before
+/// left behind would be taken for it.
+fn own_line(count: u16) -> String {
+    format!("ping -n {count} -w {} 127.0.0.1", std::process::id())
+}
+
+struct Ends(String);
 
 impl Drop for Ends {
     fn drop(&mut self) {
-        for it in with_line(self.0) {
+        for it in with_line(&self.0) {
             let _ = it.terminate();
         }
     }
@@ -493,13 +499,13 @@ impl Drop for Ends {
 fn a_program_that_windows_starts_for_a_chat_is_the_chats_unless_the_owner_may_have_opened_it() {
     let _asking = only_one_asking();
     const HIDDEN: u16 = 0;
-    const LINE: &str = "ping -n 601 127.0.0.1";
-    let _ends = Ends(LINE);
-    let only = || with_line(LINE).pop().unwrap();
+    let line = own_line(601);
+    let _ends = Ends(line.clone());
+    let only = || with_line(&line).pop().unwrap();
     let start = |shell: &mut Shell| {
-        shell.run(&through_wmi(LINE, HIDDEN));
+        shell.run(&through_wmi(&line, HIDDEN));
         until_blocking("the program that WMI starts", || {
-            !with_line(LINE).is_empty()
+            !with_line(&line).is_empty()
         });
     };
 
@@ -546,8 +552,8 @@ fn a_command_window_that_windows_opens_for_a_chat_goes_to_the_taskbar() {
     };
     let _asking = only_one_asking();
     const SHOWN: u16 = 1;
-    const LINE: &str = "ping -n 602 127.0.0.1";
-    let _ends = Ends(LINE);
+    let line = own_line(602);
+    let _ends = Ends(line.clone());
     let mut owners = Program::start();
     let owners_window = owners.take_front();
 
@@ -560,12 +566,12 @@ fn a_command_window_that_windows_opens_for_a_chat_goes_to_the_taskbar() {
             all.find(|it| class_of(*it) == class && !before.borrow().contains(it))
         };
         let mut free = Shell::start();
-        free.run(&through_wmi(LINE, SHOWN));
+        free.run(&through_wmi(&line, SHOWN));
         until_blocking("a command window that is no chat's in front", || {
             opened().is_some_and(is_front)
         });
-        drop(Ends(LINE));
-        until_blocking("its program to end", || with_line(LINE).is_empty());
+        drop(Ends(line.clone()));
+        until_blocking("its program to end", || with_line(&line).is_empty());
         before.replace(all_shown());
 
         let mut shell = Shell::start();
@@ -578,14 +584,14 @@ fn a_command_window_that_windows_opens_for_a_chat_goes_to_the_taskbar() {
             "the front may have been the desktop's between the windows, where the owner opens \
              programs; a longer pause is as good",
         );
-        shell.run(&through_wmi(LINE, SHOWN));
+        shell.run(&through_wmi(&line, SHOWN));
         until_blocking("the command window in the taskbar", || {
             // SAFETY: any number may be asked about.
             let is_down = |it| unsafe { IsIconic(it) } != 0;
             opened().is_some_and(is_down) && is_front(owners_window)
         });
-        drop(Ends(LINE));
-        until_blocking("its program to end", || with_line(LINE).is_empty());
+        drop(Ends(line.clone()));
+        until_blocking("its program to end", || with_line(&line).is_empty());
     }
 }
 
