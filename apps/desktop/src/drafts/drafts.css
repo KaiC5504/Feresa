@@ -104,7 +104,8 @@
   color: var(--text-3);
 }
 
-.draft-chevron:hover {
+.draft-chevron:hover,
+.batch-held:hover {
   background: var(--tone);
   color: var(--text);
 }
@@ -342,21 +343,14 @@
   font-size: 12px;
 }
 
-.batch-held:hover {
-  background: var(--tone);
-  color: var(--text);
-}
-
-.safe-line {
+.safe-line,
+.safe-old .draft-title,
+.safe-issue > .draft-number {
   color: var(--text-3);
 }
 
 .safe-old .icon {
   opacity: 0.35;
-}
-
-.safe-old .draft-title {
-  color: var(--text-3);
 }
 
 .safe-part {
@@ -396,10 +390,6 @@
   margin-right: 4px;
   color: var(--done-gh);
   align-self: center;
-}
-
-.safe-issue > .draft-number {
-  color: var(--text-3);
 }
 
 ul + .safe-issue,

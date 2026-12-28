@@ -41,7 +41,8 @@
   color: var(--text-3);
 }
 
-.work-need {
+.work-need,
+.work-said.work-need {
   color: var(--warn);
 }
 
@@ -156,10 +157,6 @@ button.work-row:focus-visible {
   font-size: 12.5px;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.work-said.work-need {
-  color: var(--warn);
 }
 
 .work-labels {

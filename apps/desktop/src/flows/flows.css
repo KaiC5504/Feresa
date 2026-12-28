@@ -15,11 +15,13 @@
   box-shadow: var(--sh-focal);
 }
 
-/* A set to pick from can be a project's hundred labels. */
-.menu:focus-visible {
+.menu:focus-visible,
+.menu-search:focus-visible,
+.dialog-scrim > [role="dialog"] {
   outline: none;
 }
 
+/* A set to pick from can be a project's hundred labels. */
 .menu-many {
   max-height: min(400px, calc(100vh - 16px));
 }
@@ -44,10 +46,6 @@
   color: var(--text);
   font: inherit;
   font-size: 13px;
-}
-
-.menu-search:focus-visible {
-  outline: none;
 }
 
 .menu-search::placeholder {
@@ -163,10 +161,6 @@
   place-items: center;
   padding: 16px;
   background: var(--scrim);
-}
-
-.dialog-scrim > [role="dialog"] {
-  outline: none;
 }
 
 .dialog {

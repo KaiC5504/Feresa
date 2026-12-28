@@ -124,7 +124,8 @@ button.skill-at:hover {
   background: rgb(255 255 255 / 0.025);
 }
 
-.skill-fold:focus-visible {
+.skill-fold:focus-visible,
+.skill-source:focus-visible {
   outline-offset: -2px;
 }
 
@@ -221,10 +222,6 @@ button.skill-at:hover {
   font: var(--fs-code) / 1.65 var(--font-code);
   font-variant-ligatures: none;
   tab-size: 4;
-}
-
-.skill-source:focus-visible {
-  outline-offset: -2px;
 }
 
 /* Wrapped, so nothing can hide far to the right of a line. */

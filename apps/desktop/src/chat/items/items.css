@@ -14,7 +14,8 @@
   cursor: default;
 }
 
-.fold-label {
+.fold-label,
+.run-text {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -88,7 +89,12 @@ div.fold-line {
 }
 
 .thinking > .fold-line,
-.other > .fold-line {
+.other > .fold-line,
+.step > .fold-line,
+.step > .fold-line .fold-label code,
+.step-status,
+.todo-entry[data-status="done"],
+.ask-outcome {
   color: var(--text-3);
 }
 
@@ -107,13 +113,10 @@ div.fold-line {
   padding: 3px 0;
 }
 
-.step > .fold-line,
-.step > .fold-line .fold-label code {
-  color: var(--text-3);
-}
-
 :is(.step, .thinking) > .fold-line:not(:disabled):hover,
-.step > .fold-line:has(.fold-button:enabled):hover :is(.fold-label, .fold-label code) {
+.step > .fold-line:has(.fold-button:enabled):hover :is(.fold-label, .fold-label code),
+.question-line:hover .question-topic,
+.run-line:hover {
   color: var(--text);
 }
 
@@ -125,21 +128,12 @@ div.fold-line {
   margin-left: 8px;
 }
 
-.step-status {
-  color: var(--text-3);
-}
-
 .step-running {
   color: var(--accent-text);
 }
 
 .step-pending {
   color: var(--warn);
-}
-
-.step-failed,
-.step-denied {
-  color: var(--del);
 }
 
 .step-output {
@@ -168,10 +162,6 @@ div.fold-line {
 .step-held,
 .step-error {
   margin-top: 0;
-}
-
-.step-error {
-  color: var(--del);
 }
 
 .user {
@@ -245,7 +235,11 @@ div.fold-line {
   font-size: 0.93em;
 }
 
-.notice-error {
+.step-failed,
+.step-denied,
+.step-error,
+.notice-error,
+.run-failed {
   color: var(--del);
 }
 
@@ -279,10 +273,6 @@ div.fold-line {
   color: var(--text);
 }
 
-.todo-entry[data-status="done"] {
-  color: var(--text-3);
-}
-
 .subagent-body {
   margin-left: 8px;
   padding-left: 18px;
@@ -306,10 +296,7 @@ div.fold-line {
   color: var(--text-2);
 }
 
-.subagent-child {
-  margin-top: 10px;
-}
-
+.subagent-child,
 .subagent-summary {
   margin-top: 10px;
 }
@@ -361,10 +348,6 @@ div.fold-line {
 
 .question-topic[aria-expanded="true"] .fold-chevron {
   transform: rotate(90deg);
-}
-
-.question-line:hover .question-topic {
-  color: var(--text);
 }
 
 .question-answer {
@@ -478,10 +461,6 @@ div.fold-line {
   gap: 6px;
 }
 
-.ask-outcome {
-  color: var(--text-3);
-}
-
 .ask-failed {
   color: var(--warn);
 }
@@ -497,24 +476,9 @@ div.fold-line {
   text-align: left;
 }
 
-.run-line:hover {
-  color: var(--text);
-}
-
-.run-text {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 .run-now {
   font-family: var(--font-code);
   font-size: var(--fs-code);
-}
-
-.run-failed {
-  color: var(--del);
 }
 
 .run-check {

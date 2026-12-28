@@ -23,14 +23,10 @@
 
 /*
  * The text box's focus lights the composer's own border, with no second ring: a 1 px outline laid
- * exactly over it. Buttons inside keep their own ring.
+ * exactly over it. Buttons inside keep their own ring. Files dragged from Explorer over the chat
+ * light it too, with a quiet word over the box.
  */
-.composer:has(.composer-input:focus-visible) {
-  outline: 1px solid var(--text-2);
-  outline-offset: -1px;
-}
-
-/* Files dragged from Explorer over the chat: the focus border, and a quiet word over the box. */
+.composer:has(.composer-input:focus-visible),
 .composer[data-dropping] {
   outline: 1px solid var(--text-2);
   outline-offset: -1px;
@@ -157,7 +153,8 @@
 
 button.composer-quiet:hover,
 .composer-quiet[aria-expanded="true"],
-.composer-quiet[aria-pressed="true"] {
+.composer-quiet[aria-pressed="true"],
+.composer-chip:hover {
   color: var(--text);
 }
 
@@ -215,10 +212,6 @@ button.composer-quiet:hover,
   font-size: 12.5px;
   font-weight: 600;
   white-space: nowrap;
-}
-
-.composer-chip:hover {
-  color: var(--text);
 }
 
 /* The 16 px box keeps icons sharp; the chip still spaces them as 14 px. */
