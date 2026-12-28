@@ -131,6 +131,58 @@ describe("lists of a project with many issues", () => {
     expect(page.github.calls).toHaveLength(asked);
   });
 
+  it("low_issues_fold_under_the_others_until_opened", async () => {
+    const low = { name: "priority: low", color: "8e8e8e" };
+    const page = setup(manyIssues(70).map((s) => (s.number % 2 === 0 ? { ...s, labels: [...s.labels, low] } : s)));
+    await page.open();
+    expect(page.numbers()).toHaveLength(30);
+    expect(page.numbers().every((number) => number % 2 === 1)).toBe(true);
+    expect(page.list().folded).toBeUndefined();
+    page.lists.more("p", "issue");
+    expect(page.numbers()).toHaveLength(35);
+    expect(page.list().folded).toEqual({ count: 35, atLeast: false, open: false, items: [] });
+
+    page.lists.fold("p", "issue", false);
+    expect(page.numbers()).toHaveLength(35);
+    expect(page.list().folded!.items.map((s) => s.number)).toEqual(Array.from({ length: 35 }, (_, i) => 70 - 2 * i));
+    page.lists.fold("p", "issue", true);
+    expect(page.list().folded).toEqual({ count: 35, atLeast: false, open: false, items: [] });
+
+    // 50 is the only bug among the even ones.
+    page.filter({ labels: ["bug"] });
+    expect([page.numbers(), page.list().folded?.count]).toEqual([[25], 1]);
+    page.filter({ labels: ["priority: low"] });
+    expect([page.numbers()[0], page.list().folded]).toEqual([70, undefined]);
+    page.filter({ query: "number 70" });
+    expect([page.numbers(), page.list().folded]).toEqual([[70], undefined]);
+  });
+
+  it("low_issues_wait_for_the_first_whole_read_and_a_count_cut_short_says_so", async () => {
+    const low = { name: "priority: low", color: "8e8e8e" };
+    const page = setup(manyIssues(100).map((s) => (s.number > 70 ? { ...s, labels: [low] } : s)));
+    page.github.holding = true;
+    page.lists.open("p", "issue");
+    await settle();
+    page.release();
+    page.github.holding = true;
+    await settle();
+    // The first page is in and holds only low ones; the second is on its way.
+    expect(page.list()).toMatchObject({ state: "ready", items: [], more: { state: "loading" } });
+    expect(page.list().folded).toBeUndefined();
+
+    page.github.fail = true;
+    page.release();
+    await quiet(page.github.calls);
+    expect(page.list()).toMatchObject({ items: [], more: { state: "failed" }, folded: { count: 30, atLeast: true } });
+
+    page.github.fail = false;
+    page.lists.more("p", "issue");
+    await quiet(page.github.calls);
+    for (let i = 0; i < 2; i++) page.lists.more("p", "issue");
+    expect(page.numbers()).toHaveLength(70);
+    expect(page.list().folded).toMatchObject({ count: 30, atLeast: false });
+  });
+
   it("a_filter_picked_before_everything_is_read_still_finds_all_of_it", async () => {
     const page = setup(manyIssues(130));
     page.lists.open("p", "issue");

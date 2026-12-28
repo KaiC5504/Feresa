@@ -370,6 +370,38 @@
   transition: opacity 150ms;
 }
 
+/* The issues of low priority, under all the others. */
+.gh-fold {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  margin-top: 4px;
+  padding: 10px;
+  border-radius: 12px;
+  color: var(--text-3);
+  text-align: left;
+}
+
+.gh-fold:hover {
+  background: color-mix(in srgb, var(--text) 3%, transparent);
+  color: var(--text-2);
+}
+
+.gh-fold:focus-visible {
+  outline-offset: -2px;
+}
+
+.gh-fold > .icon {
+  flex: none;
+  width: 16px;
+  transition: transform 120ms ease-out;
+}
+
+.gh-fold[aria-expanded="true"] > .icon {
+  transform: rotate(90deg);
+}
+
 /* The issues kept only on this PC, above the ones on GitHub. */
 .gh-local {
   display: flex;

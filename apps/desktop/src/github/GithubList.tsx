@@ -1,4 +1,5 @@
 import { createEffect, createMemo, createSignal, For, type JSX, on, onCleanup, onMount, Show } from "solid-js";
+import { ChatIcon } from "../chat/icons";
 import type { GithubKind } from "../protocol/GithubKind";
 import type { GithubLink } from "../protocol/GithubLink";
 import type { GithubSummary } from "../protocol/GithubSummary";
@@ -146,12 +147,14 @@ export function GithubList(props: {
 }) {
   const filter = () => props.store.filter(props.projectId, props.kind);
   const list = createMemo(() => props.store.list(props.projectId, props.kind));
+  /** Every row on the page, the unfolded low ones too. */
+  const rows = () => [...(list()?.items ?? []), ...(list()?.folded?.items ?? [])];
   const narrowed = () => filter().query.trim() !== "" || filter().labels.length > 0;
   // An empty answer already in hand, or counts saying there are none open, show as empty at once
   // rather than as rows still coming.
   const knownEmpty = () => {
     const now = list();
-    if (now !== undefined && now.items.length === 0 && now.known === true) return true;
+    if (now !== undefined && now.items.length === 0 && now.folded === undefined && now.more === undefined && now.known === true) return true;
     return props.openCount === 0 && !filter().closed && !narrowed();
   };
   const [text, setText] = createSignal(filter().query);
@@ -178,14 +181,14 @@ export function GithubList(props: {
         : [...ticked(), summary],
     );
   const selectAll = () =>
-    setTicked([...ticked(), ...(list()?.items ?? []).filter((s) => !tickedNumbers().has(s.number) && tickable(s))]);
+    setTicked([...ticked(), ...rows().filter((s) => !tickedNumbers().has(s.number) && tickable(s))]);
   // An issue that gets a session while ticked, from anywhere else, leaves the ticks. A start from
   // here settles its own once it ends, so the bar holds still while it runs. The list's copy is
   // asked, as the core marks it when the list comes again.
   createEffect(() => {
     if (starting()) return;
     const now = ticked();
-    const kept = now.filter((s) => tickable(list()?.items.find((item) => item.number === s.number) ?? s));
+    const kept = now.filter((s) => tickable(rows().find((item) => item.number === s.number) ?? s));
     if (kept.length < now.length) setTicked(kept);
   });
 
@@ -209,9 +212,11 @@ export function GithubList(props: {
   // A page too short to scroll could never ask for the next one, so it asks once laid out.
   createEffect(
     on(
-      () => list()?.items.length,
+      () => [rows().length, list()?.folded?.count],
       () =>
         queueMicrotask(() => {
+          // A failure changes the list too, so asking after one would never end.
+          if (list()?.more?.state === "failed") return;
           if (scroller.clientHeight > 0 && scroller.scrollHeight <= scroller.clientHeight) props.store.more(props.projectId, props.kind);
         }),
     ),
@@ -226,6 +231,26 @@ export function GithubList(props: {
     const labels = props.store.meta(props.projectId)?.value?.labels;
     return labels !== undefined && !labels.some((label) => PRIORITIES.includes(label.name));
   };
+  const row = (summary: GithubSummary) => (
+    <Row
+      summary={summary}
+      inSession={inSession(summary)}
+      onOpen={() => {
+        props.store.leaveList(props.projectId, props.kind, scroller.scrollTop);
+        props.onOpen(summary);
+      }}
+      onRest={() => props.store.fetchAhead(props.projectId, summary.kind, summary.number, true)}
+      {...(props.onStartIssues === undefined
+        ? {}
+        : {
+            tick: {
+              on: tickedNumbers().has(summary.number),
+              locked: !tickable(summary),
+              toggle: () => toggle(summary),
+            },
+          })}
+    />
+  );
   const words = () => kindWords[props.kind];
   const nothing = () => {
     if (narrowed()) return "Nothing matches.";
@@ -273,7 +298,7 @@ export function GithubList(props: {
             type="button"
             class="gh-filter-button"
             aria-pressed={filter().priorityFirst}
-            title={noPriorities() ? "This project has no priority labels" : "High, medium, low, then the rest"}
+            title={noPriorities() ? "This project has no priority labels" : list()?.folded === undefined ? "High, medium, low, then the rest" : "High, medium, then the rest"}
             disabled={noPriorities() && !filter().priorityFirst}
             onClick={() =>
               props.store.setFilter(props.projectId, props.kind, { ...filter(), priorityFirst: !filter().priorityFirst })
@@ -332,35 +357,37 @@ export function GithubList(props: {
               <Show
                 when={now().items.length > 0}
                 fallback={
-                  <Show when={now().state === "ready" || (now().state === "loading" && knownEmpty())} fallback={<Show when={now().state === "loading"}><SkeletonRows count={6} /></Show>}>
+                  <Show when={now().folded === undefined && now().more === undefined && (now().state === "ready" || (now().state === "loading" && knownEmpty()))} fallback={<Show when={now().folded === undefined && now().more === undefined && now().state === "loading"}><SkeletonRows count={6} /></Show>}>
                     <p class="gh-note">{nothing()}</p>
                   </Show>
                 }
               >
                 <ul class="gh-rows" aria-label={words().many}>
                   <For each={now().items}>
-                    {(summary) => (
-                      <Row
-                        summary={summary}
-                        inSession={inSession(summary)}
-                        onOpen={() => {
-                          props.store.leaveList(props.projectId, props.kind, scroller.scrollTop);
-                          props.onOpen(summary);
-                        }}
-                        onRest={() => props.store.fetchAhead(props.projectId, summary.kind, summary.number, true)}
-                        {...(props.onStartIssues === undefined
-                          ? {}
-                          : {
-                              tick: {
-                                on: tickedNumbers().has(summary.number),
-                                locked: !tickable(summary),
-                                toggle: () => toggle(summary),
-                              },
-                            })}
-                      />
-                    )}
+                    {row}
                   </For>
                 </ul>
+              </Show>
+              <Show when={now().folded}>
+                {(folded) => (
+                  <>
+                    <button
+                      type="button"
+                      class="gh-fold"
+                      aria-expanded={folded().open}
+                      onClick={() => props.store.fold(props.projectId, props.kind, folded().open)}
+                    >
+                      <ChatIcon name="chevron" />
+                      {folded().count}
+                      {folded().atLeast ? "+" : ""} rare or waiting
+                    </button>
+                    <Show when={folded().items.length > 0}>
+                      <ul class="gh-rows" aria-label="Rare or waiting">
+                        <For each={folded().items}>{row}</For>
+                      </ul>
+                    </Show>
+                  </>
+                )}
               </Show>
               <Show when={now().more?.state === "loading"}>
                 <SkeletonRows count={2} />

@@ -83,21 +83,22 @@ function createWorkThroughs(conn: Connection): WorkThroughs {
   };
 }
 
-/** How the owner last set it up in a project. */
-export type Picks = { label?: string; atOnce: number; unticked: number[] };
+/** How the owner last set it up in a project. `ticked` holds the issues ticked by hand, as low ones start without. */
+export type Picks = { label?: string; atOnce: number; unticked: number[]; ticked: number[] };
 
 const picksKey = (projectId: string) => `feresa.workThrough.${projectId}`;
 
 export function picksOf(projectId: string): Picks {
   try {
-    const { label, atOnce, unticked } = JSON.parse(localStorage.getItem(picksKey(projectId)) ?? "{}") as Partial<Picks>;
+    const { label, atOnce, unticked, ticked } = JSON.parse(localStorage.getItem(picksKey(projectId)) ?? "{}") as Partial<Picks>;
     return {
       ...(typeof label === "string" ? { label } : {}),
       atOnce: atOnce === 2 || atOnce === 3 ? atOnce : 1,
       unticked: Array.isArray(unticked) ? unticked : [],
+      ticked: Array.isArray(ticked) ? ticked : [],
     };
   } catch {
-    return { atOnce: 1, unticked: [] };
+    return { atOnce: 1, unticked: [], ticked: [] };
   }
 }
 

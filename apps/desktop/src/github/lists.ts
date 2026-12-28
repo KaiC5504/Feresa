@@ -16,6 +16,11 @@ export type List = {
   state: "loading" | "ready" | "failed";
   /** The rows to show; `more` adds to them. */
   items: GithubSummary[];
+  /**
+   * The issues of low priority, folded under the others: how many, and once unfolded the rows to show.
+   * `atLeast` says that not every issue is known, so there can be more.
+   */
+  folded?: { count: number; atLeast: boolean; open: boolean; items: GithubSummary[] };
   message?: string;
   /** What it holds was a real answer once, from GitHub or the core's kept copy, though maybe not fresh. */
   known?: boolean;
@@ -23,8 +28,11 @@ export type List = {
   more?: { state: "loading" } | { state: "failed"; message: string };
 };
 
+/** Issues that are rare or wait for something, which stand apart from what to do next. */
+export const LOW = "priority: low";
 /** The labels a list is sorted by, as the core sorts by them. */
-export const PRIORITIES = ["priority: high", "priority: medium", "priority: low"];
+export const PRIORITIES = ["priority: high", "priority: medium", LOW];
+export const isLow = (summary: GithubSummary) => summary.labels.some((label) => label.name === LOW);
 
 /** One for each category a title starts with, which the core sets by the title. */
 export const CATEGORY_LABELS = ["bug", "performance", "feature", "improvement", "design", "security", "tests", "documentation", "question"];
@@ -97,6 +105,7 @@ export function createLists(conn: Connection, fetchAhead: (projectId: string, ki
   const [answers, setAnswers] = createSignal<Record<string, Answer>>({});
   const [filters, setFilters] = createSignal<Record<string, ListFilter>>({});
   const [shown, setShown] = createSignal<Record<string, number>>({});
+  const [unfolded, setUnfolded] = createSignal<ReadonlySet<string>>(new Set());
   const reads = new Map<string, number>();
   // Lists opened again while their items are still being read, so what changed since is asked after.
   const again = new Set<string>();
@@ -323,25 +332,49 @@ export function createLists(conn: Connection, fetchAhead: (projectId: string, ki
     return found.sort((a, b) => (f.priorityFirst ? rank(a) - rank(b) : 0) || newestFirst(a, b));
   }
 
+  /** A search or the label itself asks for the low ones, so only a list without either folds them. */
+  const folds = (kind: GithubKind, f: ListFilter) =>
+    kind === "issue" && !f.closed && f.query.trim() === "" && !f.labels.includes(LOW);
+
+  /** What the filter lets through as the list shows it: the low ones last, or only counted while folded. */
+  function laidOut(projectId: string, kind: GithubKind, f: ListFilter) {
+    const all = matching(projectId, kind, f);
+    if (!folds(kind, f)) return { rows: all, low: 0, open: false };
+    const low = all.filter(isLow);
+    const others = all.filter((summary) => !isLow(summary));
+    const open = unfolded().has(pairKey(projectId, kind));
+    return { rows: open ? [...others, ...low] : others, low: low.length, open };
+  }
+
   function list(projectId: string, kind: GithubKind): List | undefined {
     const f = filter(projectId, kind);
     const now = readings()[readingKey(projectId, kind, f.closed)];
     if (now === undefined) return undefined;
     const key = listKey(projectId, kind, f);
-    const found = matching(projectId, kind, f);
+    const { rows: found, low, open } = laidOut(projectId, kind, f);
     const room = shown()[key] ?? ROWS;
-    const rows = found.slice(0, room);
+    const others = open ? found.length - low : found.length;
+    // Until a project is read once, each page would change the count and move the line.
+    const held = low > 0 && !open && now.going && !now.complete && !readFrom.has(readingKey(projectId, kind, f.closed));
+    const rows = {
+      items: found.slice(0, Math.min(room, others)),
+      // Under rows still to come, the line would move away from the pointer.
+      ...(low > 0 && !held && room >= others ? { folded: { count: low, atLeast: !now.complete, open, items: found.slice(others, room) } } : {}),
+    };
+    const coming: List["more"] = held && now.known ? { state: "loading" } : undefined;
     if (needsAnswer(f, now.complete)) {
       const { state, message, known, more } = answers()[key] ?? { state: "loading", known: false };
-      return { state, message, known, more: found.length > room ? undefined : more, items: rows };
+      return { state, message, known, more: found.length > room ? undefined : (more ?? coming), ...rows };
     }
     const more: List["more"] =
       now.stopped !== undefined && room >= found.length
         ? { state: "failed", message: now.stopped.message }
         : now.going && now.known && !now.complete && now.state === "ready" && room > Math.max(found.length, ROWS)
           ? { state: "loading" }
-          : undefined;
-    return { state: now.state, message: now.message, known: now.known, more, items: rows };
+          : found.length > room
+            ? undefined
+            : coming;
+    return { state: now.state, message: now.message, known: now.known, more, ...rows };
   }
 
   /** Asks for what a list lacks: on a change of filter only what is not fresh, on Refresh everything. */
@@ -377,7 +410,7 @@ export function createLists(conn: Connection, fetchAhead: (projectId: string, ki
       const key = listKey(projectId, kind, f);
       const now = readings()[readingKey(projectId, kind, f.closed)];
       if (now === undefined) return;
-      const found = matching(projectId, kind, f).length;
+      const found = laidOut(projectId, kind, f).rows.length;
       const room = shown()[key] ?? ROWS;
       if (found > room) showMore(key);
       else if (needsAnswer(f, now.complete)) {
@@ -389,6 +422,15 @@ export function createLists(conn: Connection, fetchAhead: (projectId: string, ki
         if (found === room) showMore(key);
         if (now.stopped !== undefined) resume(projectId, kind, f.closed, now.stopped);
       }
+    },
+    /** Opens the low issues in place, or folds them again. */
+    fold(projectId: string, kind: GithubKind, away: boolean) {
+      const pair = pairKey(projectId, kind);
+      batch(() => {
+        setUnfolded((now) => new Set(away ? [...now].filter((one) => one !== pair) : [...now, pair]));
+        // The others may fill the rows shown, which would leave none for these.
+        if (!away) showMore(listKey(projectId, kind, filter(projectId, kind)));
+      });
     },
     /** What the list shown is, to keep its scroll by. */
     keyOf: (projectId: string, kind: GithubKind) => listKey(projectId, kind, filter(projectId, kind)),

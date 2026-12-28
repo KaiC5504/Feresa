@@ -89,6 +89,21 @@ describe("the strip that sets Claude to work through the issues", () => {
     expect(callsOf(page.conn, "work_through.start")).toEqual([{ project_id: PROJECT, issues: [8], at_once: 1 }]);
   });
 
+  it("leaves the low ones unticked until ticked by hand or asked for by their label", async () => {
+    const page = await show([], [issue(5, ["bug"]), issue(6, ["bug", "priority: low"]), issue(7, ["priority: low"])]);
+    await page.press("Set up");
+    page.strip().getByRole("button", { name: "Start 1 issue" });
+    fireEvent.click(page.strip().getByRole("checkbox", { name: "Work on #6" }));
+    await page.press("Cancel");
+    await page.press("Set up");
+    page.strip().getByRole("button", { name: "Start 2 issues" });
+    fireEvent.click(page.strip().getByRole("checkbox", { name: "Work on #6" }));
+    page.strip().getByRole("button", { name: "Start 1 issue" });
+    await page.press("priority: low");
+    await page.press("Start 1 issue");
+    expect(callsOf(page.conn, "work_through.start")).toEqual([{ project_id: PROJECT, issues: [7], at_once: 1 }]);
+  });
+
   it("highlights the label and the number just picked, and only those", async () => {
     const page = await show();
     await page.press("Set up");
