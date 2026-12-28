@@ -11,7 +11,7 @@ use feresa_protocol::{
 };
 
 use super::acts::put_message;
-use super::answers::refused;
+use super::answers::failed;
 use super::once::once;
 use super::{about, store};
 use crate::events::Conn;
@@ -112,18 +112,9 @@ pub(super) fn start(
     once(core, key, async move {
         match begin(&working, &conn, mine, starting).await {
             Ok(()) => Reply::Sent {},
-            Err(err) if working.handing_over() => Reply::Failed {
-                code: Failure::Unavailable,
-                message: err.message,
-            },
+            Err(err) if working.handing_over() => failed(Failure::Unavailable, &err.message),
             // The phone would try what may work later again by itself, making a worktree each time.
-            Err(err) => match refused(err) {
-                Reply::Failed { message, .. } => Reply::Failed {
-                    code: Failure::Other,
-                    message,
-                },
-                other => other,
-            },
+            Err(err) => failed(Failure::Other, &err.message),
         }
     })
 }

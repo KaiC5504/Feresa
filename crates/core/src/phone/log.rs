@@ -13,7 +13,7 @@ use feresa_protocol::{PhoneLogEntry, PhoneLogLevel, PhoneLogPage, PhoneLogParams
 use super::answers::refused;
 use super::{are_short, lock};
 use crate::Core;
-use crate::router::internal;
+use crate::router::{blocking, internal};
 use crate::store::now_ms;
 
 const FOLDER: &str = "phone-logs";
@@ -76,18 +76,16 @@ pub(super) fn is_brief(lines: &[LogLine]) -> bool {
 
 /// Keeps what a phone sent, unless it was removed meanwhile.
 pub(super) async fn take(core: Arc<Core>, phone: String, lines: Vec<LogLine>) -> Reply {
-    let kept = tokio::task::spawn_blocking(move || {
+    let kept = blocking(move || {
         if core.phones.lock().paired(&phone).is_none() {
             return Ok(());
         }
         let dir = core.config.data_dir.join(FOLDER);
         core.phones.logs.keep(&dir, &phone, lines, now_ms())
     });
-    match kept.await {
-        Ok(Ok(())) => Reply::Done {},
-        Ok(Err(err)) => refused(internal(err.into())),
-        Err(err) => refused(internal(err.into())),
-    }
+    let kept = kept.await;
+    let kept = kept.and_then(|kept| kept.map_err(|err| internal(err.into())));
+    kept.map_or_else(refused, |()| Reply::Done {})
 }
 
 pub(super) async fn forget(core: &Arc<Core>, phone: &str) -> anyhow::Result<()> {

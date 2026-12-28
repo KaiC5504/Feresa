@@ -22,7 +22,7 @@ use tokio::sync::{OwnedSemaphorePermit, mpsc, oneshot, watch};
 use tokio::time::Instant;
 
 use super::acts::{self, Pictures};
-use super::answers::{self, Given, refused};
+use super::answers::{self, Given, failed, refused};
 use super::chat::{Chat, Missed};
 use super::files;
 use super::home::{self, Home};
@@ -248,8 +248,7 @@ impl Talk {
     }
 
     fn fail(&mut self, id: u64, code: Failure, message: &str) -> Result<(), End> {
-        let message = message.to_owned();
-        self.reply(id, Reply::Failed { code, message })
+        self.reply(id, failed(code, message))
     }
 
     /// Starts on a request. What it asks of a chat is on its way when this returns, so requests
@@ -327,9 +326,7 @@ impl Talk {
                     item_id,
                     answer,
                 };
-                let answered = answers::give(&self.core, &self.phone, given);
-                self.work
-                    .push(Box::pin(async move { Done::Reply(id, answered.await) }));
+                self.work(id, answers::give(&self.core, &self.phone, given));
             }
             Request::SetPush { push } => {
                 let (core, phone) = (self.core.clone(), self.phone.clone());
@@ -338,7 +335,7 @@ impl Talk {
                         .phones
                         .change_phone(&core, &phone, |phone| phone.push = push);
                     change.await;
-                    Done::Reply(id, Reply::Done {})
+                    Reply::Done {}
                 });
             }
             Request::PicturePart {
@@ -374,8 +371,7 @@ impl Talk {
                     };
                     let conn = &self.client.conn;
                     let started = starts::start(&self.core, conn, &self.phone, starting);
-                    self.work
-                        .push(Box::pin(async move { Done::Reply(id, started.await) }));
+                    self.work(id, started);
                 }
                 Err(err) => self.reply(id, refused(err))?,
             },
@@ -385,7 +381,7 @@ impl Talk {
             }
             Request::Log { lines } => {
                 let taken = log::take(self.core.clone(), self.phone.clone(), lines);
-                self.see_through(id, async move { Done::Reply(id, taken.await) });
+                self.see_through(id, taken);
             }
             Request::Unpair {} => {
                 let (core, phone, conn) =
@@ -415,31 +411,19 @@ impl Talk {
                 self.others = Some(devices.clone());
                 self.reply(id, Reply::Devices { devices })?;
             }
-            request @ (Request::Folders { .. }
-            | Request::BringFiles { .. }
-            | Request::FilePart { .. }
-            | Request::PlaceFiles { .. }
-            | Request::DropFiles { .. }
-            | Request::FetchPart { .. }
-            | Request::FilesFetched { .. }) => {
-                let work = files::ask(&self.core, &self.phone, request, &mut self.last_part);
-                match work {
-                    Some(done) => self.work(id, done),
-                    None => self.fail(id, Failure::Unsupported, "Update Feresa on your PC.")?,
+            request => {
+                let conn = &self.client.conn;
+                let asked = acts::act(&self.core, conn, request).or_else(|other| {
+                    files::ask(&self.core, &self.phone, other, &mut self.last_part)
+                });
+                match asked {
+                    Ok(done) => self.work(id, done),
+                    Err(other) => {
+                        let done = turn_back::ask(&self.core, conn, other);
+                        self.see_through(id, done);
+                    }
                 }
             }
-            request @ (Request::RewindCheck { .. }
-            | Request::Rewind { .. }
-            | Request::RewindUndo { .. }
-            | Request::ForkCheck { .. }
-            | Request::Fork { .. }) => {
-                let done = turn_back::ask(&self.core, &self.client.conn, request);
-                self.see_through(id, async move { Done::Reply(id, done.await) });
-            }
-            request => match acts::act(&self.core, &self.client.conn, request) {
-                Some(done) => self.work(id, done),
-                None => self.fail(id, Failure::Unsupported, "Update Feresa on your PC.")?,
-            },
         }
         Ok(())
     }
@@ -462,7 +446,7 @@ impl Talk {
         Ok(())
     }
 
-    fn work(&mut self, id: u64, reply: BoxFuture<'static, Reply>) {
+    fn work(&mut self, id: u64, reply: impl Future<Output = Reply> + Send + 'static) {
         self.work
             .push(Box::pin(async move { Done::Reply(id, reply.await) }));
     }
@@ -622,15 +606,7 @@ impl Talk {
                 None => {}
             },
             Heard::Thread(now) => {
-                for (id, open) in &mut self.chats {
-                    if let Open::Ready(chat) = open
-                        && chat.hear_of(&now)
-                        && *id != now.id
-                    {
-                        chat.changed = true;
-                        self.due.get_or_insert_with(|| Instant::now() + GATHER);
-                    }
-                }
+                self.each_open(|chat| chat.hear_of(&now) && chat.thread.id != now.id);
                 let id = now.id.clone();
                 match self.chats.get_mut(&id) {
                     Some(Open::Asked { thread, .. }) => *thread = Some(now),
@@ -646,35 +622,34 @@ impl Talk {
                     None => {}
                 }
             }
-            Heard::Session(session) => {
-                for open in self.chats.values_mut() {
-                    if let Open::Ready(chat) = open
-                        && chat.place.session_id == session.id.0
-                        && (chat.place.session_title != session.title
-                            || chat.place.runs != session.place)
-                    {
-                        chat.place.session_title.clone_from(&session.title);
-                        chat.place.runs.clone_from(&session.place);
-                        chat.changed = true;
-                        self.due.get_or_insert_with(|| Instant::now() + GATHER);
-                    }
+            Heard::Session(session) => self.each_open(|chat| {
+                let place = &mut chat.place;
+                let is_new = place.session_id == session.id.0
+                    && (place.session_title != session.title || place.runs != session.place);
+                if is_new {
+                    place.session_title.clone_from(&session.title);
+                    place.runs.clone_from(&session.place);
                 }
-            }
-            Heard::Draft(draft) => {
-                for open in self.chats.values_mut() {
-                    if let Open::Ready(chat) = open
-                        && chat.hear_of_draft(draft.clone())
-                    {
-                        chat.changed = true;
-                        self.due.get_or_insert_with(|| Instant::now() + GATHER);
-                    }
-                }
-            }
+                is_new
+            }),
+            Heard::Draft(draft) => self.each_open(|chat| chat.hear_of_draft(draft.clone())),
             Heard::SessionGone(id) => self.gone(|chat| chat.place.session_id == id.0)?,
             Heard::ProjectGone(id) => self.gone(|chat| chat.project_id == id)?,
             Heard::Project(_) | Heard::Ended { .. } => {}
         }
         Ok(())
+    }
+
+    /// Tells soon of the open chats this is news for.
+    fn each_open(&mut self, hears: impl Fn(&mut Chat) -> bool) {
+        for open in self.chats.values_mut() {
+            if let Open::Ready(chat) = open
+                && hears(chat)
+            {
+                chat.changed = true;
+                self.due.get_or_insert_with(|| Instant::now() + GATHER);
+            }
+        }
     }
 
     fn gone(&mut self, went: impl Fn(&Chat) -> bool) -> Result<(), End> {
@@ -778,10 +753,10 @@ impl Talk {
     }
 
     /// Runs `work` to its end even when the phone goes away meanwhile.
-    fn see_through(&mut self, id: u64, work: impl Future<Output = Done> + Send + 'static) {
+    fn see_through(&mut self, id: u64, work: impl Future<Output = Reply> + Send + 'static) {
         let done = self.promise(id);
         self.core.phones.spawn(async move {
-            let _ = done.send(work.await);
+            let _ = done.send(Done::Reply(id, work.await));
         });
     }
 
@@ -789,11 +764,8 @@ impl Talk {
     fn promise(&mut self, id: u64) -> oneshot::Sender<Done> {
         let (done, result) = oneshot::channel();
         self.work.push(Box::pin(async move {
-            result.await.unwrap_or_else(|_| {
-                let message = "Feresa is stopping.".into();
-                let code = Failure::Unavailable;
-                Done::Reply(id, Reply::Failed { code, message })
-            })
+            let stopping = |_| Done::Reply(id, failed(Failure::Unavailable, "Feresa is stopping."));
+            result.await.unwrap_or_else(stopping)
         }));
         done
     }
@@ -818,8 +790,8 @@ fn is_brief(request: &Request) -> bool {
         | Request::ForkCheck { thread_id, item_id }
         | Request::Fork {
             thread_id, item_id, ..
-        } => are_short([thread_id, item_id]),
-        Request::Rewind {
+        }
+        | Request::Rewind {
             thread_id, item_id, ..
         } => are_short([thread_id, item_id]),
         Request::SetModel {

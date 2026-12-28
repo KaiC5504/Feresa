@@ -6,8 +6,9 @@ use std::time::Duration;
 
 use feresa_phone_protocol::{Answer, Answered, AskState, Failure, Reply};
 use feresa_protocol::{
-    ApprovalAnswer, ApprovalAnswerParams, Decision, ErrorCode, Item, ItemBody, ItemId, PlanAnswer,
-    PlanAnswerParams, QuestionAnswer, QuestionAnswerParams, RpcError, ThreadEvent, ThreadId,
+    ApprovalAnswer, ApprovalAnswerParams, Decision, Empty, ErrorCode, Item, ItemBody, ItemId,
+    PlanAnswer, PlanAnswerParams, QuestionAnswer, QuestionAnswerParams, RpcError, ThreadEvent,
+    ThreadId,
 };
 use tokio::sync::mpsc;
 use tokio::time::Instant;
@@ -160,31 +161,25 @@ async fn pass_on(
 ) -> Result<(), RpcError> {
     let (thread_id, item_id) = (thread_id.clone(), item_id.clone());
     let (phones, conn) = (&core.phones, &client.conn);
-    let approval = |decision| ApprovalAnswerParams {
-        thread_id: thread_id.clone(),
-        item_id: item_id.clone(),
-        decision,
+    let decide = |decision| {
+        let params = ApprovalAnswerParams {
+            thread_id: thread_id.clone(),
+            item_id: item_id.clone(),
+            decision,
+        };
+        phones.call::<ApprovalAnswer>(core, conn, params)
     };
-    match answer {
-        Answer::Allow => {
-            let params = approval(Decision::Allowed);
-            phones.call::<ApprovalAnswer>(core, conn, params).await?;
-        }
-        Answer::AllowForSession => {
-            let params = approval(Decision::AllowedForSession);
-            phones.call::<ApprovalAnswer>(core, conn, params).await?;
-        }
-        Answer::Deny => {
-            let params = approval(Decision::Denied);
-            phones.call::<ApprovalAnswer>(core, conn, params).await?;
-        }
+    let Empty {} = match answer {
+        Answer::Allow => decide(Decision::Allowed).await?,
+        Answer::AllowForSession => decide(Decision::AllowedForSession).await?,
+        Answer::Deny => decide(Decision::Denied).await?,
         Answer::Question { answers } => {
             let params = QuestionAnswerParams {
                 thread_id,
                 item_id,
                 answers: answers.clone(),
             };
-            phones.call::<QuestionAnswer>(core, conn, params).await?;
+            phones.call::<QuestionAnswer>(core, conn, params).await?
         }
         Answer::Plan { approve, feedback } => {
             let params = PlanAnswerParams {
@@ -193,9 +188,9 @@ async fn pass_on(
                 approve: *approve,
                 feedback: feedback.clone(),
             };
-            phones.call::<PlanAnswer>(core, conn, params).await?;
+            phones.call::<PlanAnswer>(core, conn, params).await?
         }
-    }
+    };
     Ok(())
 }
 
@@ -284,7 +279,7 @@ fn not_taken() -> Reply {
     )
 }
 
-fn failed(code: Failure, message: &str) -> Reply {
+pub(super) fn failed(code: Failure, message: &str) -> Reply {
     Reply::Failed {
         code,
         message: message.to_owned(),

@@ -16,8 +16,9 @@ use futures_util::stream::FuturesUnordered;
 use tokio::sync::{mpsc, watch};
 use tokio::time::Instant;
 
+use super::chat::place_of;
 use super::pulls::{self, Checks};
-use super::rows::{self, Place};
+use super::rows;
 use super::{Client, GATHER, Heard};
 use crate::Core;
 use crate::events::OUTBOUND_QUEUE;
@@ -75,9 +76,12 @@ async fn follow(core: &Arc<Core>, home: &watch::Sender<Home>) -> anyhow::Result<
         watches += 1;
         let watch = watches;
         let failures = model.watched.get(&id).map_or(0, |before| before.failures);
-        model
-            .watched
-            .insert(id.clone(), Watched::new(watch, failures));
+        let watched = Watched {
+            watch,
+            failures,
+            ..Watched::default()
+        };
+        model.watched.insert(id.clone(), watched);
         let conn = client.conn.clone();
         let snapshot = core.threads.ask(core, &id, move |reply| Command::Watch {
             conn: conn.clone(),
@@ -166,6 +170,7 @@ struct Model {
 }
 
 /// What a chat at work asks and does, from its own events.
+#[derive(Default)]
 struct Watched {
     /// Which asking for its snapshot this is, so one asked for before is not taken for it.
     watch: u64,
@@ -233,8 +238,6 @@ impl Model {
         is_at_work(thread) && session.is_none_or(|session| session.place.is_here())
     }
 
-    /// `None` when nothing on Home can have changed; else the chats that may have begun or
-    /// stopped working.
     /// A pull request is linked some time after the turn that opened it has ended.
     fn is_new_pull(&self, heard: &Heard) -> bool {
         let Heard::Session(session) = heard else {
@@ -245,6 +248,8 @@ impl Model {
         number(session).is_some_and(|number| known != Some(number))
     }
 
+    /// `None` when nothing on Home can have changed; else the chats that may have begun or
+    /// stopped working.
     fn hear(&mut self, heard: Heard) -> Option<Vec<ThreadId>> {
         match heard {
             Heard::Event(data) => {
@@ -321,24 +326,11 @@ impl Model {
 
     fn session(&self, session: &Session, threads: &[&Thread]) -> Option<HomeSession> {
         let project = self.projects.get(&session.project_id);
-        let project = project
-            .map(|project| project.name.clone())
-            .unwrap_or_default();
         let mut asks: Vec<Ask> = threads
             .iter()
             .filter_map(|thread| Some((thread, self.watched.get(&thread.id)?)))
             .flat_map(|(thread, watched)| {
-                let place = Place {
-                    session_id: session.id.0.clone(),
-                    thread_id: thread.id.0.clone(),
-                    session_title: session.title.clone(),
-                    project: project.clone(),
-                    is_git: false,
-                    runs: session.place.clone(),
-                    drafts: Vec::new(),
-                    issue_titles: Vec::new(),
-                    device: None,
-                };
+                let place = place_of(thread, session, project);
                 let asks = watched.waiting.iter();
                 asks.filter_map(move |item| rows::ask(item, &place))
             })
@@ -363,7 +355,9 @@ impl Model {
         let base = HomeSession {
             session_id: session.id.0.clone(),
             title: session.title.clone(),
-            project: project.clone(),
+            project: project
+                .map(|project| project.name.clone())
+                .unwrap_or_default(),
             at_ms: session.updated_ms,
             branch: session.branch.clone(),
             issues: issues(session),
@@ -455,17 +449,6 @@ impl Model {
 }
 
 impl Watched {
-    fn new(watch: u64, failures: u32) -> Watched {
-        Watched {
-            watch,
-            seq: None,
-            held: Vec::new(),
-            failures,
-            waiting: Vec::new(),
-            doing: Vec::new(),
-        }
-    }
-
     fn read(&mut self, snapshot: Snapshot) {
         self.failures = 0;
         for item in snapshot.items {

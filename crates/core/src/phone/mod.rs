@@ -93,6 +93,7 @@ pub enum PhoneNet {
     Internet,
 }
 
+#[derive(Default)]
 pub(crate) struct Phones {
     net: PhoneNet,
     code_life: Duration,
@@ -181,24 +182,9 @@ impl Phones {
         Phones {
             net,
             code_life,
-            router: OnceLock::new(),
-            secrets: OnceLock::new(),
-            state: Mutex::default(),
-            running: tokio::sync::Mutex::default(),
-            keeping: tokio::sync::Mutex::default(),
             tasks: Mutex::new(Some(JoinSet::new())),
-            awake: StayAwake::default(),
-            home: watch::Sender::new(None),
-            push_to: watch::Sender::default(),
-            doing: once::Doing::default(),
-            making: tokio::sync::RwLock::default(),
-            telling: tell::Telling::default(),
-            logs: log::Logs::default(),
             apple_base,
-            apple: OnceLock::new(),
-            pulls: pulls::Pulls::default(),
-            files: files::Files::default(),
-            everywhere: everywhere::Everywhere::default(),
+            ..Phones::default()
         }
     }
 
@@ -635,11 +621,7 @@ impl Phones {
     /// Drops a token Apple says is gone; the phone sends a new one when it is next opened.
     pub(crate) async fn drop_token(&self, core: &Arc<Core>, phone: &str, token: &str) {
         self.change_phone(core, phone, |phone| {
-            let push = &mut phone.push;
-            for kept in [&mut push.device_token, &mut push.start_token] {
-                kept.take_if(|kept| kept == token);
-            }
-            push.card.take_if(|card| card.token == token);
+            cards::drop_token(&mut phone.push, token)
         })
         .await;
     }
