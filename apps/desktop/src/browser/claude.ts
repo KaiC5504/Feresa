@@ -10,7 +10,7 @@ import type { AppState } from "../state/app";
 import { tabKey } from "../state/tabs";
 import { doing } from "./asked";
 import type { Pages } from "./pages";
-import { createWatch } from "./previews";
+import { createPreviewed, createWatch } from "./previews";
 import type { BrowserShell, PagePicture } from "./shell";
 import { plain, shownTitle } from "./site";
 import { type Ask, createWorks } from "./works";
@@ -134,10 +134,7 @@ export function createClaudePages(shell: BrowserShell, conn: Connection, state: 
   document.addEventListener("visibilitychange", onVisibility);
   onCleanup(() => document.removeEventListener("visibilitychange", onVisibility));
   /** The page the preview shows: the one Claude used last in the session in view. */
-  const previewed = createMemo(() => {
-    const session = state.selectedSession()?.id;
-    return works.works().findLast((work) => work.session === session && !work.over);
-  });
+  const previewed = createPreviewed(state, (session) => works.works().findLast((work) => work.session === session && !work.over));
   const pictured = createMemo(() => (isWatched() && inView() ? previewed()?.place : undefined));
   createEffect(
     on(
@@ -156,17 +153,15 @@ export function createClaudePages(shell: BrowserShell, conn: Connection, state: 
   );
 
   return {
-    busy: works.busy,
+    ...works.forOwner,
     workIn: works.workIn,
     previewed,
     picture: () => picture()?.src,
     watch,
     takeOver(page: string) {
-      works.takeOver(page);
+      works.forOwner.takeOver(page);
       pages.focusFront();
     },
-    giveBack: works.giveBack,
-    stop: works.stop,
   };
 }
 

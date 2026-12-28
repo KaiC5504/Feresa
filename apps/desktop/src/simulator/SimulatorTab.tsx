@@ -196,12 +196,8 @@ function Phone(props: Props & { one: UsedSimulator; onAnother(): void }) {
   createEffect(on(running, (now) => now && phone.focus({ preventScroll: true })));
 
   const saving = createSaving(props.attempt, () => shell.save(udid, name));
-  function sendPicture() {
-    const picture = pictureOf()?.split(",")[1];
-    if (picture === undefined) return;
-    const text = `The picture shows the screen of the iOS simulator “${name}” (${system}).`;
-    props.browsing.sending.offer(key, { icon: "picture", title: "Picture of the simulator", detail: name, picture, text });
-  }
+  const sendPicture = () =>
+    props.browsing.sending.offer(key, "simulator", name, pictureOf(), `The picture shows the screen of the iOS simulator “${name}” (${system}).`);
 
   const place = (event: MouseEvent) => placeOn(canvas.getBoundingClientRect(), turned(), event.clientX, event.clientY);
   function onKey(event: KeyboardEvent, down: boolean) {

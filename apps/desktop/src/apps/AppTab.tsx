@@ -236,8 +236,7 @@ function Start(props: Props) {
 
 /** Offers a picture of the window to the chat, in a card over it. */
 export async function sendAppPicture(apps: Apps, browsing: Browsing, one: AppWindow) {
-  const picture = (await apps.shell.look(one.id, STILL_W)).src.split(",")[1]!;
+  const { src } = await apps.shell.look(one.id, STILL_W);
   const name = APPS[one.app].label(one.title);
-  const text = `The picture shows the window of “${name}”.`;
-  browsing.sending.offer(`app:${one.session}`, { icon: "picture", title: "Picture of the app", detail: name, picture, text });
+  browsing.sending.offer(`app:${one.session}`, "app", name, src, `The picture shows the window of “${name}”.`);
 }

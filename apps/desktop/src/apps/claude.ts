@@ -258,7 +258,7 @@ export function createClaudeApps(conn: Connection, state: AppState, apps: Apps, 
   );
 
   return {
-    busy: works.busy,
+    ...works.forOwner,
     atWork,
     previewed,
     picture,
@@ -267,9 +267,6 @@ export function createClaudeApps(conn: Connection, state: AppState, apps: Apps, 
       const one = apps.inFront(session);
       return one === undefined ? "" : APPS[one.app].label(one.title);
     },
-    takeOver: works.takeOver,
-    giveBack: works.giveBack,
-    stop: works.stop,
   };
 }
 

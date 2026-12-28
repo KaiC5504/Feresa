@@ -135,8 +135,6 @@ export function createWorks(kind: string, conn: Connection, attempt: Attempt, wo
 
   return {
     works,
-    /** Something is asked for that has no answer yet. */
-    busy: () => asks.size > 0,
     workIn,
     change,
     goOn,
@@ -175,22 +173,26 @@ export function createWorks(kind: string, conn: Connection, attempt: Attempt, wo
         // The core gave up on it, and has told Claude so.
         .catch(() => {});
     },
-    takeOver(place: string) {
-      change(place, { taken: true, what: words.yours });
-      refuse((ask) => ask.place === place, words.taken);
-      rest(place);
-    },
-    giveBack(place: string) {
-      if (workIn(place)?.over) setWorks((all) => all.filter((work) => work.place !== place));
-      else change(place, { taken: false, what: words.back });
-    },
-    /** The chat's own Stop. */
-    stop({ thread }: Pick<ClaudeWork, "thread">) {
-      refuse((ask) => ask.thread === thread, STOPPED);
-      for (const work of works()) if (work.thread === thread) rest(work.place);
-      void attempt("The chat did not stop.", async () => {
-        await conn.request("thread.stop", { thread_id: thread });
-      });
+    forOwner: {
+      /** Something is asked for that has no answer yet. */
+      busy: () => asks.size > 0,
+      takeOver(place: string) {
+        change(place, { taken: true, what: words.yours });
+        refuse((ask) => ask.place === place, words.taken);
+        rest(place);
+      },
+      giveBack(place: string) {
+        if (workIn(place)?.over) setWorks((all) => all.filter((work) => work.place !== place));
+        else change(place, { taken: false, what: words.back });
+      },
+      /** The chat's own Stop. */
+      stop({ thread }: Pick<ClaudeWork, "thread">) {
+        refuse((ask) => ask.thread === thread, STOPPED);
+        for (const work of works()) if (work.thread === thread) rest(work.place);
+        void attempt("The chat did not stop.", async () => {
+          await conn.request("thread.stop", { thread_id: thread });
+        });
+      },
     },
   };
 }

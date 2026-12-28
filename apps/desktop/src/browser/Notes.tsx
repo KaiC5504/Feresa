@@ -34,7 +34,7 @@ export function Notes(props: {
   /** The tab, as `sending` knows it. */
   tab: string;
   browsing: Browsing;
-  claude?: Pick<ClaudeWorks, "takeOver" | "giveBack" | "stop">;
+  claude?: ClaudeWorks["forOwner"];
   at?: { work: ClaudeWork; command: boolean };
   /** The file that a picture was saved in just now. */
   saved?: string;

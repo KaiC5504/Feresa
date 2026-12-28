@@ -349,15 +349,12 @@ export function createClaudeSimulators(conn: Connection, state: AppState, simula
   );
 
   return {
-    busy: works.busy,
+    ...works.forOwner,
     atWork,
     isUsedByCommand: (udid: string) => uses().some((use) => use.udid === udid),
     previewed,
     ...previews,
     nameOf: (udid: string) => simulators.list()?.find((one) => one.udid === udid)?.name ?? simulators.of(previewed()?.session ?? "")?.name ?? "",
-    takeOver: works.takeOver,
-    giveBack: works.giveBack,
-    stop: works.stop,
   };
 }
 

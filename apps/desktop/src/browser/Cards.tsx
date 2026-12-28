@@ -197,7 +197,7 @@ export function WorkCard(props: {
   /** Only a command of Claude's is at work there, which cannot be kept from it. */
   command?: boolean;
   hold: Hold;
-  claude: Pick<ClaudeWorks, "takeOver" | "giveBack" | "stop">;
+  claude: ClaudeWorks["forOwner"];
   browsing: CardOf;
 }) {
   return (

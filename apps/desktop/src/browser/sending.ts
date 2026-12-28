@@ -185,8 +185,11 @@ export function createSending(
     setWords: (page: string, text: string) => setWords((all) => ({ ...all, [page]: text })),
     sending,
     chatOf,
-    /** Takes something from a Simulator or Screen tab, which stands under its tab's key here. */
-    offer: hold,
+    /** Takes a picture, a data address, from a Simulator, Screen or App tab, which stands under its tab's key here. */
+    offer(tab: string, what: "simulator" | "screen" | "app", name: string, picture: string | undefined, text: string) {
+      const data = picture?.split(",")[1];
+      if (data !== undefined) hold(tab, { icon: "picture", title: `Picture of the ${what}`, detail: name, picture: data, text });
+    },
     drop(page: string) {
       hold(page);
       pages.focusFront();

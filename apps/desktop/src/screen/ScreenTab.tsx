@@ -109,12 +109,8 @@ export function ScreenTab(props: Props) {
   const isShort = createMemo(() => at() !== undefined && props.browsing.claudeCard.short());
   createEffect(() => isShort() && pill.introduce());
   const saving = createSaving(props.attempt, async () => screens.save(name(), await screen.whole()));
-  function sendPicture() {
-    const data = screen.picture(SENT_PX)?.split(",")[1];
-    if (data === undefined) return;
-    const text = `The picture shows the screen of my other computer “${name()}”.`;
-    props.browsing.sending.offer(key, { icon: "picture", title: "Picture of the screen", detail: name(), picture: data, text });
-  }
+  const sendPicture = () =>
+    props.browsing.sending.offer(key, "screen", name(), screen.picture(SENT_PX), `The picture shows the screen of my other computer “${name()}”.`);
   const own = () => screens.ownScreen(deviceId);
   const real = () => screens.isReal(deviceId);
 

@@ -259,14 +259,11 @@ export function createClaudeScreens(conn: Connection, state: AppState, screens: 
   );
 
   return {
-    busy: works.busy,
+    ...works.forOwner,
     atWork,
     previewed,
     ...previews,
     nameOf: screens.nameOf,
-    takeOver: works.takeOver,
-    giveBack: works.giveBack,
-    stop: works.stop,
   };
 }
 
