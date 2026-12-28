@@ -1,3 +1,4 @@
+import { without } from "../state/collections";
 import { moveDraft, type Returned, returnDraft, takeDraft, takeReturned } from "./drafts";
 import { loadFiles, loadImages } from "./draftImages";
 import { readStored, writeStored } from "../state/stored";
@@ -14,8 +15,7 @@ export function keepUnsent(pageKey: string, message: Returned): () => void {
   write({ ...unsent(), [key]: pageKey });
   returnDraft(key, message);
   return () => {
-    const { [key]: _, ...rest } = unsent();
-    write(rest);
+    write(without(unsent(), key));
     takeDraft(key);
     takeReturned(key);
   };

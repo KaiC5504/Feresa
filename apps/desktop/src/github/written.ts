@@ -1,4 +1,5 @@
 import { createSignal } from "solid-js";
+import { without } from "../state/collections";
 
 /** A text being edited, from `was` to `text`. */
 export type Editing = {
@@ -34,10 +35,7 @@ export function createWritten() {
       const now = of(item).edits[id];
       if (now !== undefined) put(item, { edits: { ...of(item).edits, [id]: { ...now, ...part } } });
     },
-    end(item: string, id: string) {
-      const { [id]: _, ...edits } = of(item).edits;
-      put(item, { edits });
-    },
+    end: (item: string, id: string) => put(item, { edits: without(of(item).edits, id) }),
     forget: (item: string) => setAll(({ [item]: _, ...rest }) => rest),
   };
 }

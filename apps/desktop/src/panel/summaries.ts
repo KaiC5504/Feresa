@@ -1,4 +1,4 @@
-import type { Connection } from "../client/connection";
+import { perConnection } from "../client/watch";
 import { isLocal } from "../github/links";
 import type { GithubKind } from "../protocol/GithubKind";
 import type { GithubSummary } from "../protocol/GithubSummary";
@@ -11,29 +11,19 @@ export const STALE_MS = 10 * 60_000;
 
 export type Kept = { summary: GithubSummary; at: number };
 
-export type Summaries = {
-  /** `local` for an issue kept on this PC, which is another one than GitHub's of its number. */
-  get(projectId: string, kind: GithubKind, number: number, local?: boolean): Kept | undefined;
-  put(projectId: string, summary: GithubSummary): void;
-};
-
 const keyOf = (projectId: string, kind: GithubKind, number: number, local: boolean) =>
   `${projectId}/${local ? "local-" : ""}${kind}/${number}`;
-
-// One per connection, so a test's fresh fake starts from what storage holds and nothing more.
-const byConnection = new WeakMap<Connection, Summaries>();
 
 /**
  * The last summary seen of each issue and pull request, kept across sessions, tabs and window
  * restarts, so their marks show their state at once instead of grey until the answer comes.
  */
-export function summariesFor(conn: Connection): Summaries {
-  const known = byConnection.get(conn);
-  if (known !== undefined) return known;
+export const summariesFor = perConnection(() => {
   const kept = new Map(readStored<[string, Kept][]>(STORED, []));
-  const summaries: Summaries = {
-    get: (projectId, kind, number, local = false) => kept.get(keyOf(projectId, kind, number, local)),
-    put(projectId, summary) {
+  return {
+    /** `local` for an issue kept on this PC, which is another one than GitHub's of its number. */
+    get: (projectId: string, kind: GithubKind, number: number, local = false) => kept.get(keyOf(projectId, kind, number, local)),
+    put(projectId: string, summary: GithubSummary) {
       const key = keyOf(projectId, summary.kind, summary.number, isLocal(summary));
       kept.delete(key);
       kept.set(key, { summary, at: Date.now() });
@@ -44,6 +34,4 @@ export function summariesFor(conn: Connection): Summaries {
       writeStored(STORED, JSON.stringify([...kept]));
     },
   };
-  byConnection.set(conn, summaries);
-  return summaries;
-}
+});

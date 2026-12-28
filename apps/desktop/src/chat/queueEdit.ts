@@ -5,6 +5,7 @@ import { type DraftFile, type DraftImage, keepFiles, keepImages, loadFiles, load
 import { chatDraftKey, returnDraft, takeDraft } from "./drafts";
 import { questionState } from "./questionState";
 import type { ItemBody } from "../protocol/ItemBody";
+import { without } from "../state/collections";
 import { readStored, writeStored } from "../state/stored";
 import type { Message } from "./chatCalls";
 import type { ThreadStore } from "./threadStore";
@@ -78,8 +79,7 @@ export async function startEdit(store: ThreadStore, threadId: string, itemId: st
 function close(threadId: string, edit: QueueEdit) {
   if (editIn(threadId) !== edit) return;
   holding.delete(threadId);
-  const { [threadId]: _, ...rest } = edits();
-  setEdits(rest);
+  setEdits(without(edits(), threadId));
 }
 
 /** Its draft goes once the message box of the edit has gone, which saves it as it goes. */

@@ -1,5 +1,6 @@
-import { createEffect, createRoot, createSignal, on, type Signal } from "solid-js";
+import { createRoot, createSignal, type Signal } from "solid-js";
 import { type Connection, RpcFailure } from "../client/connection";
+import { onReopened, perConnection } from "../client/watch";
 import type { SkillApproveParams } from "../protocol/SkillApproveParams";
 import type { SkillProposal } from "../protocol/SkillProposal";
 import { messageOf } from "../state/app";
@@ -10,17 +11,8 @@ export type SkillEntry =
   | { state: "gone" }
   | { state: "failed"; message: string };
 
-const stores = new WeakMap<Connection, SkillsStore>();
-
 /** One store per connection, so a card keeps what it knows while its row comes and goes. */
-export function skillsOf(conn: Connection): SkillsStore {
-  let store = stores.get(conn);
-  if (store === undefined) {
-    store = createSkillsStore(conn);
-    stores.set(conn, store);
-  }
-  return store;
-}
+export const skillsOf = perConnection(createSkillsStore);
 
 function createSkillsStore(conn: Connection) {
   const slots = new Map<string, Signal<SkillEntry>>();
@@ -70,11 +62,9 @@ function createSkillsStore(conn: Connection) {
   conn.on("skill.changed", keep);
   // Changes made while the core was away, as across its restart, sent no event this window saw.
   createRoot(() =>
-    createEffect(
-      on(conn.state, (now, before) => {
-        if (now === "open" && before !== undefined && before !== "open") for (const id of slots.keys()) void load(id);
-      }),
-    ),
+    onReopened(conn, () => {
+      for (const id of slots.keys()) void load(id);
+    }),
   );
 
   return {

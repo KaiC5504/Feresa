@@ -22,6 +22,7 @@ import type { StartSettings } from "../protocol/StartSettings";
 import type { Terminal } from "../protocol/Terminal";
 import type { Thread } from "../protocol/Thread";
 import type { ThreadMeta } from "../protocol/ThreadMeta";
+import { findIn, withEntry, withItem, withMember } from "./collections";
 import { type Activity, createActivity } from "./idle";
 import { createJournal, mergeReply } from "./journal";
 import { firstPosition, reorder } from "./order";
@@ -279,12 +280,7 @@ export function createAppState(
   type Held = { projectId: string; known: ReadonlySet<string> } | { made: string };
   const [held, setHeld] = createSignal<ReadonlyMap<string, Held>>(new Map());
   const hold = (standInId: string, what?: Held) =>
-    setHeld((now) => {
-      const next = new Map(now);
-      if (what === undefined) next.delete(standInId);
-      else next.set(standInId, what);
-      return next;
-    });
+    setHeld((now) => withEntry(now, standInId, what));
   const coming = createMemo(() => comingRows(moves.arrivals(), projects.list(), sessions.list()));
   const listedProjects = createMemo(() =>
     coming().projects.length === 0 ? projects.list() : [...projects.list(), ...coming().projects],
@@ -303,12 +299,7 @@ export function createAppState(
   // Sessions the owner deleted that the core has not answered for yet.
   const [deleting, setDeleting] = createSignal<ReadonlyMap<string, Promise<unknown>>>(new Map());
   const setGoing = (sessionId: string, answer?: Promise<unknown>) =>
-    setDeleting((now) => {
-      const next = new Map(now);
-      if (answer === undefined) next.delete(sessionId);
-      else next.set(sessionId, answer);
-      return next;
-    });
+    setDeleting((now) => withEntry(now, sessionId, answer));
   const shownSessions = createMemo(() => {
     const here = leaving().size === 0 ? heldBack() : heldBack().map(onItsWay);
     return coming().sessions.length === 0 ? here : [...here, ...coming().sessions];
@@ -482,13 +473,7 @@ export function createAppState(
   }
 
   function upsertTerminal(terminal: Terminal) {
-    setTerminals((all) => {
-      const list = all[terminal.session_id] ?? [];
-      const next = list.some((t) => t.id === terminal.id)
-        ? list.map((t) => (t.id === terminal.id ? terminal : t))
-        : [...list, terminal];
-      return { ...all, [terminal.session_id]: next };
-    });
+    setTerminals((all) => ({ ...all, [terminal.session_id]: withItem(all[terminal.session_id] ?? [], terminal) }));
   }
 
   function dropTerminal(terminalId: string) {
@@ -529,13 +514,7 @@ export function createAppState(
     if (tab.kind === "agent") return threads.find(tab.thread)?.session_id;
     return selectedSessionId();
   };
-  function findTerminal(terminalId: string) {
-    for (const list of Object.values(terminals())) {
-      const hit = list.find((t) => t.id === terminalId);
-      if (hit !== undefined) return hit;
-    }
-    return undefined;
-  }
+  const findTerminal = (terminalId: string) => findIn(terminals(), terminalId);
 
   async function openOnHost(sessionId: string, host: string) {
     const tab: TabRef = { kind: "host", id: `${++hostsAsked}` };
@@ -685,13 +664,7 @@ export function createAppState(
   const linkKey = (links: (GithubLink | undefined)[]) =>
     links.flatMap((link) => (link === undefined ? [] : [`${isLocal(link) ? "local-" : ""}${link.kind}-${link.number}`])).join(" ");
 
-  const setLeftover = (sessionId: string, on: boolean) =>
-    setUnstarted((now) => {
-      const next = new Set(now);
-      if (on) next.add(sessionId);
-      else next.delete(sessionId);
-      return next;
-    });
+  const setLeftover = (sessionId: string, on: boolean) => setUnstarted((now) => withMember(now, sessionId, on));
 
   /**
    * Makes a session linked to `links` (the first is its `from`) and its first chat. A session left

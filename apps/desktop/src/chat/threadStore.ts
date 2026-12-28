@@ -1,5 +1,6 @@
-import { type Accessor, batch, createEffect, createRoot, createSignal, on, onCleanup, type Setter } from "solid-js";
+import { type Accessor, batch, createRoot, createSignal, onCleanup, type Setter } from "solid-js";
 import type { Connection } from "../client/connection";
+import { onReopened } from "../client/watch";
 import type { FileAttachment } from "../protocol/FileAttachment";
 import type { ImageInput } from "../protocol/ImageInput";
 import type { Item } from "../protocol/Item";
@@ -253,14 +254,10 @@ export function createThreadStore(
       }),
     );
 
-    createEffect(
-      on(conn.state, (now, before) => {
-        if (now === "open" && before !== undefined && before !== "open") {
-          warmedAt = undefined;
-          void reopen();
-        }
-      }),
-    );
+    onReopened(conn, () => {
+      warmedAt = undefined;
+      void reopen();
+    });
 
     void reopen();
 

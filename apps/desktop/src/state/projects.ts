@@ -1,5 +1,5 @@
-import { createSignal } from "solid-js";
 import type { Project } from "../protocol/Project";
+import { createList } from "./collections";
 
 /** Windows paths compare without case, separator style or a trailing separator. */
 export function pathKey(path: string): string {
@@ -7,21 +7,12 @@ export function pathKey(path: string): string {
 }
 
 export function createProjects() {
-  const [list, set] = createSignal<Project[]>([]);
+  const projects = createList<Project>();
   return {
-    list,
-    set,
-    upsert(project: Project) {
-      set((all) =>
-        all.some((p) => p.id === project.id) ? all.map((p) => (p.id === project.id ? project : p)) : [...all, project],
-      );
-    },
-    drop(projectId: string) {
-      set((all) => all.filter((p) => p.id !== projectId));
-    },
+    ...projects,
     byPath(path: string) {
       const key = pathKey(path);
-      return list().find((p) => pathKey(p.path) === key);
+      return projects.list().find((p) => pathKey(p.path) === key);
     },
   };
 }

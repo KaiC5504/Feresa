@@ -7,6 +7,7 @@ import type { GithubSummary } from "../protocol/GithubSummary";
 import type { KeptIssue } from "../protocol/KeptIssue";
 import type { StepStatus } from "../protocol/StepStatus";
 import { messageOf } from "../state/app";
+import { withEntry } from "../state/collections";
 import { Button } from "../ui/Button";
 import { useDraftsEnv } from "./context";
 import { IssueMark, stateWord } from "./icons";
@@ -254,12 +255,7 @@ function useSummaries(projectId: string, numbers: number[], names: KeptIssue[] |
   let live = true;
   onCleanup(() => (live = false));
   const put = <T,>(set: Setter<ReadonlyMap<number, T>>, number: number, value: T | undefined) =>
-    set((now) => {
-      const next = new Map(now);
-      if (value === undefined) next.delete(number);
-      else next.set(number, value);
-      return next;
-    });
+    set((now) => withEntry(now, number, value));
   const request = async (number: number) => {
     if (names === undefined) return conn.request("github.summary", { project_id: projectId, kind: "issue", number });
     const issue = names.find((it) => it.number === number);

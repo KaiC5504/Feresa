@@ -1,5 +1,6 @@
-import { type Accessor, batch, createEffect, createRoot, createSignal, on, type Setter } from "solid-js";
+import { type Accessor, batch, createRoot, createSignal, type Setter } from "solid-js";
 import { type Connection, RpcFailure } from "../client/connection";
+import { onReopened, perConnection } from "../client/watch";
 import type { DraftUpdateParams } from "../protocol/DraftUpdateParams";
 import type { IssueDraft } from "../protocol/IssueDraft";
 import { messageOf } from "../state/app";
@@ -11,17 +12,8 @@ export type DraftEntry =
   | { state: "gone" }
   | { state: "failed"; message: string };
 
-const stores = new WeakMap<Connection, DraftsStore>();
-
 /** One store per connection, so every card of a draft shows the same version of it. */
-export function draftsOf(conn: Connection): DraftsStore {
-  let store = stores.get(conn);
-  if (store === undefined) {
-    store = createDraftsStore(conn);
-    stores.set(conn, store);
-  }
-  return store;
-}
+export const draftsOf = perConnection(createDraftsStore);
 
 type Slot<T> = [Accessor<T | undefined>, Setter<T | undefined>];
 
@@ -140,13 +132,10 @@ function createDraftsStore(conn: Connection) {
   });
   // Changes made while the core was away, as across its restart, sent no event this window saw.
   createRoot(() =>
-    createEffect(
-      on(conn.state, (now, before) => {
-        if (now !== "open" || before === undefined || before === "open") return;
-        for (const id of asked) void load(id);
-        for (const projectId of listed) void loadList(projectId);
-      }),
-    ),
+    onReopened(conn, () => {
+      for (const id of asked) void load(id);
+      for (const projectId of listed) void loadList(projectId);
+    }),
   );
 
   return {

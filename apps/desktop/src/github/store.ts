@@ -17,6 +17,7 @@ import type { GithubSummary } from "../protocol/GithubSummary";
 import type { IssueFile } from "../protocol/IssueFile";
 import type { PrPreview } from "../protocol/PrPreview";
 import { messageOf, type StartFailure } from "../state/app";
+import { withMember } from "../state/collections";
 import { applied, type GithubItem, type Known, NEW_LABEL } from "./applied";
 import { linkOf, numbersWords } from "./links";
 import { createLists } from "./lists";
@@ -146,13 +147,8 @@ export function createGithubStore(conn: Connection) {
   const [ticks, setTicks] = createSignal<Ticks>({ projectId: "", issues: [] });
   // Kept here rather than in the list, so a list shown again while its start runs cannot run it twice.
   const [running, setRunning] = createSignal<ReadonlySet<string>>(new Set());
-  const hold = (projectId: string) => setRunning((now) => new Set(now).add(projectId));
-  const release = (projectId: string) =>
-    setRunning((now) => {
-      const next = new Set(now);
-      next.delete(projectId);
-      return next;
-    });
+  const hold = (projectId: string) => setRunning((now) => withMember(now, projectId, true));
+  const release = (projectId: string) => setRunning((now) => withMember(now, projectId, false));
   const [said, setSaid] = createSignal<Said & { projectId: string }>();
   let saidTimer: ReturnType<typeof setTimeout> | undefined;
   function say(projectId: string, text?: string, problem = false) {

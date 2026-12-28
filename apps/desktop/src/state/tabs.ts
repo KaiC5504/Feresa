@@ -3,6 +3,7 @@ import type { PageSound } from "../browser/shell";
 import type { AppKind } from "../protocol/AppKind";
 import type { Terminal } from "../protocol/Terminal";
 import type { Thread } from "../protocol/Thread";
+import { without } from "./collections";
 import { readStored, writeStored } from "./stored";
 
 export type TabRef =
@@ -335,10 +336,7 @@ export function createTabMemory() {
       }));
     },
     dropSession(sessionId: string) {
-      setMemory((all) => {
-        const { [sessionId]: _, ...rest } = all;
-        return save(rest);
-      });
+      setMemory((all) => save(without(all, sessionId)));
     },
   };
 }

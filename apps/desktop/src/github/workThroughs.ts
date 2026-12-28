@@ -1,19 +1,12 @@
 import { createEffect, createRoot, createSignal, on } from "solid-js";
 import type { Connection } from "../client/connection";
+import { perConnection } from "../client/watch";
 import type { WorkThrough } from "../protocol/WorkThrough";
+import { withEntry } from "../state/collections";
 import { createJournal } from "../state/journal";
 import { readStored } from "../state/stored";
 
-const stores = new WeakMap<Connection, WorkThroughs>();
-
-export function workThroughsOf(conn: Connection): WorkThroughs {
-  let store = stores.get(conn);
-  if (store === undefined) {
-    store = createWorkThroughs(conn);
-    stores.set(conn, store);
-  }
-  return store;
-}
+export const workThroughsOf = perConnection(createWorkThroughs);
 
 function createWorkThroughs(conn: Connection) {
   const [all, setAll] = createSignal<ReadonlyMap<string, WorkThrough>>();
@@ -21,12 +14,7 @@ function createWorkThroughs(conn: Connection) {
 
   const set = (projectId: string, now: WorkThrough | undefined) => {
     journal.touch(projectId);
-    setAll((before) => {
-      const next = new Map(before);
-      if (now === undefined) next.delete(projectId);
-      else next.set(projectId, now);
-      return next;
-    });
+    setAll((before) => withEntry(before, projectId, now));
   };
 
   async function load() {
