@@ -144,11 +144,11 @@ const works = {
         return { all, streaming, seconds: (now() - from) / 1000, uses: await using };
       });
       await sleep(60_000);
-      await go("rest with 15 more", async () => {
+      await go("more chats", async () => {
         const before = await bench.uses(15_000);
         await times(15, (i) => bench.chat(`M${i}`));
         await sleep(30_000);
-        return { before, after: await bench.uses(15_000) };
+        return { chats: 15, before, after: await bench.uses(15_000) };
       });
       await bench.stop();
     }),

@@ -10,7 +10,7 @@ const cent = (n) => `${n.toFixed(2)} %`;
 const middle = (pick, show) => (runs) => show(median(runs.flatMap(pick).filter((one) => one !== null)));
 /** A key that never showed counts as the 2 s it was waited for. */
 const slow = (pick, show) => (runs) => show(share(runs.flatMap(pick).map((one) => one ?? 2_000), 0.95));
-const perChat = (field, chats) => ({ before, after }) => (median(after[field]) - median(before[field])) / chats;
+const perChat = (field) => ({ chats, before, after }) => (median(after[field]) - median(before[field])) / chats;
 
 const ROWS = [
   ["Cold start", "start", middle(({ cold }) => cold.ready, ms)],
@@ -33,8 +33,8 @@ const ROWS = [
   ["Memory while 5 stream, without Claude, p95", "under load", slow(({ uses }) => uses.mbApp, mb)],
   ["Memory while 5 stream, all, p95", "under load", slow(({ uses }) => uses.mbAll, mb)],
   ["CPU while 5 stream, without Claude", "under load", middle(({ uses }) => uses.cpuApp, cent)],
-  ["Per extra chat, without Claude", "rest with 15 more", middle(perChat("mbApp", 15), mb)],
-  ["Per extra chat, all", "rest with 15 more", middle(perChat("mbAll", 15), mb)],
+  ["Per extra chat, without Claude", "more chats", middle(perChat("mbApp"), mb)],
+  ["Per extra chat, all", "more chats", middle(perChat("mbAll"), mb)],
   ["Follow-ups that arrived", "follow-ups", (runs) => `${Math.min(...runs.map(({ reached }) => reached))} of 3`],
   ["Message box locked", "follow-ups", (runs) => (runs.some(({ locks }) => locks > 0) ? `yes, up to ${ms(Math.max(...runs.map(({ longest }) => longest)))}` : "never")],
   ["Agent killed", "agent killed", (runs) => (runs.every(({ goesOn }) => goesOn) ? "goes on" : "stops")],

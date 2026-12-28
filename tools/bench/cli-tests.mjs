@@ -94,6 +94,6 @@ export async function cliChat(bench, say) {
   const before = await bench.uses(10_000);
   for (let i = 0; i < 5; i++) await firstWord(bench, (await opened(bench, `y${i}y`)).it, `M${i}`);
   await sleep(20_000);
-  say("rest with 5 more", { before, after: await bench.uses(10_000) });
+  say("more chats", { chats: 5, before, after: await bench.uses(10_000) });
   await host.ask("end");
 }
