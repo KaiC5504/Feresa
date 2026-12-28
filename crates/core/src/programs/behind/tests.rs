@@ -5,7 +5,8 @@ use std::process::{Child, ChildStdin, Command, Stdio};
 use feresa_testing::{pause_blocking, until_blocking};
 use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, GW_HWNDNEXT, GetWindow, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
+    CreateWindowExW, DefWindowProcW, GW_HWNDNEXT, GetWindow, RegisterClassW, WNDCLASSW,
+    WS_OVERLAPPEDWINDOW, WS_VISIBLE,
 };
 
 use super::*;
@@ -76,8 +77,7 @@ fn a_window_is_let_go_of_after_a_while_or_once_the_owner_has_it() {
 const MAY_SHOW: &str = "FERESA_TEST_WINDOWS";
 const IS_PROGRAM: &str = "FERESA_TEST_IS_WINDOW";
 
-/// A program with one window, which it opens in front, and brings there again, at each line it
-/// reads.
+/// A program with one window, which it opens in front, and brings there again, when it is told to.
 struct Program {
     child: Child,
     lines: ChildStdin,
@@ -86,11 +86,15 @@ struct Program {
 
 impl Program {
     fn start() -> Program {
+        Program::with_window("STATIC")
+    }
+
+    fn with_window(class: &str) -> Program {
         let mut command = Command::new(std::env::current_exe().unwrap());
         command
             .args(["--exact", "--nocapture"])
             .arg("programs::behind::tests::the_program_with_a_window")
-            .env(IS_PROGRAM, "1")
+            .env(IS_PROGRAM, class)
             .creation_flags(CREATE_NO_WINDOW)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped());
@@ -104,15 +108,28 @@ impl Program {
 
     /// The window, which was in front when this returns, however short.
     fn take_front(&mut self) -> HWND {
-        writeln!(self.lines, "front").unwrap();
+        self.ask("front")
+    }
+
+    /// Has it start a program whose console is in that window of Terminal's, as far as the hidden
+    /// window of a console tells.
+    fn open_tab_in(&mut self, window: HWND) -> HWND {
+        self.ask(&format!("tab {}", window.expose_provenance()))
+    }
+
+    fn ask(&mut self, line: &str) -> HWND {
+        writeln!(self.lines, "{line}").unwrap();
         let line = self
             .said
             .by_ref()
             .map(Result::unwrap)
-            .find_map(|line| line.strip_prefix("in front: ").map(str::to_owned));
-        let window: usize = line.expect("the program ended").parse().unwrap();
-        ptr::with_exposed_provenance_mut(window)
+            .find_map(|line| line.strip_prefix("window: ").map(str::to_owned));
+        window_of(&line.expect("the program ended"))
     }
+}
+
+fn window_of(number: &str) -> HWND {
+    ptr::with_exposed_provenance_mut(number.parse().unwrap())
 }
 
 impl Drop for Program {
@@ -124,9 +141,9 @@ impl Drop for Program {
 
 #[test]
 fn the_program_with_a_window() {
-    if std::env::var_os(IS_PROGRAM).is_none() {
+    let Ok(class) = std::env::var(IS_PROGRAM) else {
         return;
-    }
+    };
     let (send, asked) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         for line in io::stdin().lines() {
@@ -134,19 +151,31 @@ fn the_program_with_a_window() {
         }
     });
     let mut window: HWND = ptr::null_mut();
+    let mut tabs = Vec::new();
+    // Past the capture of the test's output, whose own words may stand before it.
+    let answer = |it: HWND| {
+        writeln!(io::stdout(), "\nwindow: {}", it.expose_provenance()).unwrap();
+    };
     loop {
         match asked.recv_timeout(Duration::from_millis(10)) {
-            Ok(_) => {
-                if window.is_null() {
-                    window = open_window();
+            Ok(line) => match line.unwrap().split_once(' ') {
+                None => {
+                    if window.is_null() {
+                        window = open_window(&class, ptr::null_mut());
+                    }
+                    until_blocking("the window to take the front", || {
+                        take_messages();
+                        bring_to_front(window)
+                    });
+                    answer(window);
                 }
-                until_blocking("the window to take the front", || {
-                    take_messages();
-                    bring_to_front(window)
-                });
-                // Past the capture of the test's output, whose own words may stand before it.
-                writeln!(io::stdout(), "\nin front: {}", window.expose_provenance()).unwrap();
-            }
+                Some(("tab", terminal)) => {
+                    let mut tab = Program::with_window(HIDDEN);
+                    answer(tab.ask(&format!("hidden {terminal}")));
+                    tabs.push(tab);
+                }
+                Some((_, terminal)) => answer(open_window(&class, window_of(terminal))),
+            },
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
             Err(_) => return,
         }
@@ -163,21 +192,32 @@ fn take_messages() {
     }
 }
 
-fn open_window() -> HWND {
+/// One with an owner stays hidden.
+fn open_window(class: &str, owner: HWND) -> HWND {
     let words = |text: &str| -> Vec<u16> { text.encode_utf16().chain([0]).collect() };
-    let (class, title) = (words("STATIC"), words("Feresa test"));
-    // SAFETY: both texts end with a null, and the class is one of Windows' own.
+    let (name, title) = (words(class), words("Feresa test"));
+    let shown = if owner.is_null() { WS_VISIBLE } else { 0 };
+    let kind = WNDCLASSW {
+        lpfnWndProc: Some(DefWindowProcW),
+        lpszClassName: name.as_ptr(),
+        ..Default::default()
+    };
+    // SAFETY: both texts end with a null and live through the calls. The class is one of Windows'
+    // own or is made here, with Windows' own way to answer messages.
     let window = unsafe {
+        if class != "STATIC" {
+            RegisterClassW(&kind);
+        }
         CreateWindowExW(
             0,
-            class.as_ptr(),
+            name.as_ptr(),
             title.as_ptr(),
-            WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+            WS_OVERLAPPEDWINDOW | shown,
             100,
             100,
             400,
             300,
-            ptr::null_mut(),
+            owner,
             ptr::null_mut(),
             ptr::null_mut(),
             ptr::null(),
@@ -536,120 +576,71 @@ fn a_command_window_that_windows_opens_for_a_chat_goes_to_the_taskbar() {
     }
 }
 
-/// Has Windows Terminal open new consoles so, until this is dropped.
-struct TerminalOpens {
-    before: Vec<(std::path::PathBuf, String)>,
-}
-
-impl TerminalOpens {
-    /// Only once Terminal has run, which makes its settings as it first starts.
-    fn tabs() -> TerminalOpens {
-        let local = std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap());
-        // Installed from the Store, and on its own.
-        let places = [
-            r"Packages\Microsoft.WindowsTerminal_8wekyb3d8bbwe\LocalState",
-            r"Microsoft\Windows Terminal",
-        ];
-        let files = places.map(|place| local.join(place).join("settings.json"));
-        let read = |file: &std::path::PathBuf| {
-            let text = std::fs::read_to_string(file).ok()?;
-            Some((file.clone(), text))
-        };
-        let mut before = Vec::new();
-        until_blocking("Terminal's settings", || {
-            before = files.iter().filter_map(read).collect();
-            !before.is_empty()
-        });
-        for (file, _) in &before {
-            std::fs::write(file, r#"{"windowingBehavior": "useAnyExisting"}"#).unwrap();
-        }
-        TerminalOpens { before }
-    }
-}
-
-impl Drop for TerminalOpens {
-    fn drop(&mut self) {
-        for (file, text) in &self.before {
-            let _ = std::fs::write(file, text);
-        }
-    }
-}
-
-/// Has the shell open a console, and gives Terminal's window it is in and whether that was there
-/// before.
-fn open_in_terminal(shell: &mut Shell) -> (HWND, bool) {
-    let windows = || {
-        let mut all = all_shown();
-        all.retain(|it| class_of(*it) == TERMINAL);
-        all
-    };
-    let there = windows();
-    let tabs: Vec<HWND> = there.iter().flat_map(|it| consoles_in(*it)).collect();
-    shell.run("start \"\" ping -n 600 127.0.0.1");
-    let mut found = ptr::null_mut();
-    until_blocking("the console in a window of Terminal's", || {
-        let is_new = |it: &HWND| consoles_in(*it).iter().any(|tab| !tabs.contains(tab));
-        found = windows().into_iter().find(is_new).unwrap_or(found);
-        !found.is_null()
-    });
-    (found, there.contains(&found))
-}
-
+/// A stand-in for Terminal, as the real one stops reading its settings again after a while and so
+/// cannot be told each time to open tabs.
 #[test]
 fn a_chats_new_tab_does_not_bring_up_the_owners_terminal() {
     let Some(_screen) = screen("a_chats_new_tab_does_not_bring_up_the_owners_terminal") else {
         return;
     };
-    let mut free = Shell::start();
-    let frees = Family::of(free.child.id()).unwrap();
-    let mut shell = Shell::start();
+    let mut terminal = Program::with_window(TERMINAL);
+    let mut free = Program::start();
+    let terminals_window = terminal.take_front();
+    free.open_tab_in(terminals_window);
     let mut owners = Program::start();
     let owners_window = owners.take_front();
-    let end = |family: &Family| {
-        for it in family.ids().unwrap().into_iter().filter_map(Process::open) {
-            if it.key() != family.agent() {
-                let _ = it.terminate();
-            }
-        }
-    };
 
-    open_command_windows(WITH_TERMINAL);
-    open_in_terminal(&mut free);
-    let opens = TerminalOpens::tabs();
-    // Terminal reads its settings a moment after they changed, and a chat of a test beside this one
-    // can be taken for the one that opened it.
-    until_blocking("a tab that brings up the window it goes to", || {
-        owners.take_front();
-        let (window, was_there) = open_in_terminal(&mut free);
-        pause_blocking(
-            Duration::from_millis(500),
-            "Terminal brings its window up in its own time; later only means one more round",
-        );
-        was_there && is_front(window)
-    });
-
-    let chat = Follower::of(shell.child.id(), "", &[], None).unwrap();
+    let mut chats = Program::start();
+    let _chat = Follower::of(chats.child.id(), "", &[], None).unwrap();
     until_blocking("Windows to tell of windows", || shared().hears);
     for _ in 0..2 {
         owners.take_front();
         until_blocking("the owner's window in front", || is_front(owners_window));
         let before = shared().from_tabs;
-        let (window, was_there) = open_in_terminal(&mut shell);
-        assert!(was_there, "it opened a window of its own");
+        // Again with a newer tab should this machine take too long over one.
         until_blocking("the front to be given back", || {
-            shared().from_tabs > before && is_front(owners_window)
+            chats.open_tab_in(terminals_window);
+            terminal.take_front();
+            pause_blocking(
+                Duration::from_millis(200),
+                "when the guard takes longer there is one more round",
+            );
+            shared().from_tabs > before
+        });
+        until_blocking("the owner's window in front again", || {
+            is_front(owners_window)
         });
         // SAFETY: any number may be asked about.
-        assert!(
-            unsafe { IsIconic(window) } == 0,
-            "the owner's Terminal is minimised"
-        );
+        let is_down = unsafe { IsIconic(terminals_window) } != 0;
+        assert!(!is_down, "the owner's Terminal is minimised");
     }
+}
 
-    drop(opens);
-    until_blocking("Terminal to open windows again", || {
-        !open_in_terminal(&mut free).1
-    });
-    end(&frees);
-    end(chat.family());
+#[test]
+fn the_owners_new_tab_brings_up_their_terminal_while_a_chat_runs_commands() {
+    let test = "the_owners_new_tab_brings_up_their_terminal_while_a_chat_runs_commands";
+    let Some(_screen) = screen(test) else {
+        return;
+    };
+    let mut terminal = Program::with_window(TERMINAL);
+    let mut free = Program::start();
+    let terminals_window = terminal.take_front();
+    free.open_tab_in(terminals_window);
+    let mut owners = Program::start();
+    let owners_window = owners.take_front();
+
+    let mut chats = Program::start();
+    let _chat = Follower::of(chats.child.id(), "", &[], None).unwrap();
+    until_blocking("Windows to tell of windows", || shared().hears);
+    owners.take_front();
+    until_blocking("the owner's window in front", || is_front(owners_window));
+    // A console of the chat's that is in no window of Terminal's.
+    chats.open_tab_in(owners_window);
+    free.open_tab_in(terminals_window);
+    terminal.take_front();
+    pause_blocking(
+        Duration::from_millis(500),
+        "nothing may happen; a slow guard could only miss its mistake",
+    );
+    assert!(is_front(terminals_window));
 }
