@@ -128,6 +128,30 @@ export function Menu(props: {
     event.stopPropagation();
   }
 
+  const item = (
+    choice: Choice,
+    list: () => Pick<MenuGroup, "current" | "disabled" | "onPick">,
+    onKeyDown?: (event: KeyboardEvent) => void,
+  ) => (
+    <button
+      type="button"
+      class="popover-item"
+      role="menuitemradio"
+      aria-checked={choice.id === list().current}
+      disabled={list().disabled?.includes(choice.id)}
+      onKeyDown={onKeyDown}
+      onClick={() => {
+        list().onPick(choice.id);
+        close();
+      }}
+    >
+      <span class="popover-item-label">{choice.label}</span>
+      <Show when={choice.id === list().current}>
+        <ChatIcon name="check" />
+      </Show>
+    </button>
+  );
+
   return (
     <div
       class="picker"
@@ -183,23 +207,7 @@ export function Menu(props: {
                         onPointerEnter={() => hoverRow(choice.id, submenu() !== undefined)}
                         onFocusIn={() => setActive(choice.id)}
                       >
-                        <button
-                          type="button"
-                          class="popover-item"
-                          role="menuitemradio"
-                          aria-checked={choice.id === group.current}
-                          disabled={group.disabled?.includes(choice.id)}
-                          onKeyDown={toSide}
-                          onClick={() => {
-                            group.onPick(choice.id);
-                            close();
-                          }}
-                        >
-                          <span class="popover-item-label">{choice.label}</span>
-                          <Show when={choice.id === group.current}>
-                            <ChatIcon name="check" />
-                          </Show>
-                        </button>
+                        {item(choice, () => group, toSide)}
                         {/* Kept on every row that has a side list, so the menu is as wide whichever row is lit. */}
                         <Show when={submenu()}>
                           {(sub) => (
@@ -241,25 +249,7 @@ export function Menu(props: {
               onKeyDown={onSideKeyDown}
             >
               <p class="popover-header">{sub().name}</p>
-              <For each={sub().choices}>
-                {(choice) => (
-                  <button
-                    type="button"
-                    class="popover-item"
-                    role="menuitemradio"
-                    aria-checked={choice.id === sub().current}
-                    onClick={() => {
-                      sub().onPick(choice.id);
-                      close();
-                    }}
-                  >
-                    <span class="popover-item-label">{choice.label}</span>
-                    <Show when={choice.id === sub().current}>
-                      <ChatIcon name="check" />
-                    </Show>
-                  </button>
-                )}
-              </For>
+              <For each={sub().choices}>{(choice) => item(choice, sub)}</For>
             </div>
           )}
         </Show>
