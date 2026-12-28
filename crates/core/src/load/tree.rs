@@ -72,6 +72,11 @@ impl Tree {
             .collect()
     }
 
+    /// Whether any process names this one as its parent.
+    pub fn has_children(&self, id: u32) -> bool {
+        self.children.contains_key(&id)
+    }
+
     pub fn ids(&self) -> impl Iterator<Item = u32> {
         self.children.values().flatten().copied()
     }

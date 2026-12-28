@@ -141,6 +141,7 @@ struct Seen {
     of: Option<Arc<Label>>,
 }
 
+#[derive(Default)]
 struct Label {
     name: String,
     command: Option<String>,
@@ -380,9 +381,7 @@ impl State {
         shell.then(|| {
             Arc::new(Label {
                 name: words::unwrapped(line).unwrap_or_else(|| "A PowerShell command".into()),
-                command: None,
-                item: None,
-                asked: None,
+                ..Label::default()
             })
         })
     }
@@ -421,9 +420,7 @@ impl Follower {
     pub fn of_all(id: u32, folder: &str, command: &str) -> Option<Arc<Follower>> {
         let label = Label {
             name: words::one_line(command),
-            command: None,
-            item: None,
-            asked: None,
+            ..Label::default()
         };
         Follower::new(id, folder, Some(Arc::new(label)), &[], None)
     }
@@ -612,9 +609,7 @@ impl Follower {
             None => {
                 let label = Label {
                     name: words::short(&line),
-                    command: None,
-                    item: None,
-                    asked: None,
+                    ..Label::default()
                 };
                 (Vec::new(), Some(Arc::new(label)), true)
             }
@@ -832,7 +827,7 @@ fn wait_for_line(process: &Process) {
     }
 }
 
-fn ticks(it: Duration) -> u64 {
+pub(super) fn ticks(it: Duration) -> u64 {
     it.as_nanos() as u64 / 100
 }
 

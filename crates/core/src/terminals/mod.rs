@@ -3,8 +3,6 @@
 //! carries the seq of the last record it holds, so a core that takes over a running shell asks
 //! the host for the records after it.
 
-mod children;
-
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::future::Future;
@@ -27,6 +25,7 @@ use tokio::time::Instant;
 
 use crate::events::{Conn, ConnId, event_frame};
 use crate::live::{Owner, terminal_tag};
+use crate::load::Tree;
 use crate::moves::exchange::gone;
 use crate::moves::wire::hex;
 use crate::paths::{loses_an_end, plain};
@@ -248,17 +247,13 @@ impl Terminals {
         if shells.is_empty() {
             return Vec::new();
         }
-        let parents = children::parents();
-        if let Err(err) = &parents {
+        let tree = Tree::read();
+        if let Err(err) = &tree {
             tracing::error!("cannot tell which shells are busy, so all count as it: {err}");
         }
         shells
             .into_iter()
-            .filter(|(_, pid)| {
-                parents
-                    .as_ref()
-                    .map_or(true, |parents| parents.contains(pid))
-            })
+            .filter(|(_, pid)| tree.as_ref().map_or(true, |tree| tree.has_children(*pid)))
             .map(|(term, _)| term.record())
             .collect()
     }
