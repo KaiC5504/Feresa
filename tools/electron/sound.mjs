@@ -29,8 +29,18 @@ export function loudness(app) {
   return Number(told);
 }
 
+/** So many seeks leave no room in Chromium's log for what the player did at first. */
+const near = `<!doctype html><title>Near</title><div></div><script>
+  const one = globalThis.one = new Audio("/file.wav");
+  one.loop = true;
+  let seeks = 0;
+  one.onseeked = () => ++seeks < 300 && (one.currentTime = seeks % 5);
+  if (window === top) document.querySelector("div").attachShadow({ mode: "open" }).append(one);
+  one.play().then(() => one.onseeked());
+  globalThis.isReady = () => seeks >= 300;
+</script>`;
 /** Players that their document knows nothing of, each beside a paused one, and with `more` one of its own and Web Audio too. */
-const players = (more) => `<!doctype html><div></div><div></div><script>
+const players = (more) => `<!doctype html><title>Loose</title><div></div><div></div><iframe allow=autoplay src="/near"></iframe><script>
   const all = {};
   const player = (name) => {
     const one = all[name] = new Audio("/file.wav");
@@ -54,7 +64,7 @@ const players = (more) => `<!doctype html><div></div><div></div><script>
   const pause = (one) => (one.pause ? one.pause() : one.suspend());
   const isPaused = (one) => one.paused ?? one.state === "suspended";
   // What Chromium is to stop has to play first.
-  setTimeout(() => { for (const name in all) if (name.endsWith("Idle")) pause(all[name]); globalThis.isReady = true; }, 1_000);
+  setTimeout(() => { all.near = document.querySelector("iframe").contentWindow.one; for (const name in all) if (name.endsWith("Idle")) pause(all[name]); solo("loose"); globalThis.isReady = true; }, 1_000);
   globalThis.all = all;
   globalThis.playing = () => Object.keys(all).filter((name) => !isPaused(all[name])).join();
   globalThis.solo = (only) => { for (const name in all) all[name].volume.gain ? (all[name].volume.gain.value = name === only ? ${LOUD} : 0) : (all[name].muted = name !== only); };
@@ -63,7 +73,7 @@ const players = (more) => `<!doctype html><div></div><div></div><script>
 </script>`;
 
 /** What the page of that title plays, in a frame of another site, which no volume of the page itself would reach. Any other plays Web Audio. */
-const FRAMES = { First: "file", Loose: "loose", Asleep: "asleep" };
+const FRAMES = { First: "file", Asleep: "asleep" };
 
 export async function site() {
   const port = await freePort();
@@ -84,6 +94,7 @@ export async function site() {
     }
     if (name === "tick") return ticks++, answer.end();
     if (name === "file") return answer.writeHead(200, { "content-type": "text/html" }).end(`<!doctype html><audio autoplay loop src="/file.wav"></audio><script>setInterval(() => fetch("/tick"), 200)</script>`);
+    if (name === "near") return answer.writeHead(200, { "content-type": "text/html" }).end(near);
     if (name === "loose" || name === "asleep") return answer.writeHead(200, { "content-type": "text/html" }).end(players(name === "asleep"));
     answer.writeHead(200, { "content-type": "text/html" }).end(name === "tone" ? tone : `<!doctype html><title>${name}</title><iframe allow=autoplay src="http://localhost:${port}/${FRAMES[name] ?? "tone"}"></iframe>`);
   });

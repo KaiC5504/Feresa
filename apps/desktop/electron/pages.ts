@@ -184,7 +184,7 @@ export class Pages {
   }
 
   get isSettled() {
-    return this.stores.isSettled && ![...this.pages.values()].some((page) => page.isHalfway && page.alive);
+    return this.stores.isSettled && ![...this.pages.values()].some((page) => (page.isHalfway || page.soundSteps > 0) && page.alive);
   }
 
   keep(): KeptPages {

@@ -7,7 +7,7 @@ import type { KeptPage, PagePlain } from "../kept";
 import type { Life } from "../life";
 import type { Page } from "../pages";
 import { type Field, fieldsOf, fillFields, fillSession, type Kept } from "./carried";
-import { goOnPlaying, mendPlayers, resumeContexts, stopPlaying } from "./media";
+import { cutOff, goOnPlaying, mendPlayers, resumeContexts, type Stopped, stopPlaying } from "./media";
 import { type PageFiles, type PageTrips, rust } from "./native";
 import { look, listen, MENDS_AGAIN, scrollTo, type Watched } from "./watch";
 
@@ -33,7 +33,7 @@ const whole = (url: string) => url.split("#")[0];
 /** All of `PagePlain`, by the compiler's word. */
 const PLAIN = Object.keys({
   claude: 0, work: 0, servers: 0, isPopup: 0, asked: 0, leftBlank: 0, scrollDown: 0, fields: 0, fieldsOf: 0, owesSince: 0, filled: 0, comesBack: 0,
-  downloading: 0, gone: 0, hung: 0, inFront: 0, asleep: 0, frozenAt: 0, lostSound: 0, silent: 0, hiddenSince: 0, leaves: 0, asksToLeave: 0, wentLast: 0, untrusted: 0, press: 0, keyAt: 0,
+  downloading: 0, gone: 0, hung: 0, inFront: 0, asleep: 0, frozenAt: 0, pausedPlayers: 0, lostSound: 0, silent: 0, hiddenSince: 0, leaves: 0, asksToLeave: 0, wentLast: 0, untrusted: 0, press: 0, keyAt: 0,
   claudeAt: 0, failed: 0, prints: 0, fullScreen: 0, hasShown: 0, icon: 0, iconOnWay: 0, watched: 0, told: 0, toldAt: 0,
 } satisfies Record<keyof PagePlain, 0>) as (keyof PagePlain)[];
 
@@ -79,9 +79,14 @@ export class OpenPage implements Page, PagePlain {
   inFront = false;
   asleep = false;
   frozenAt = 0;
+  /** What played as it fell asleep. */
+  pausedPlayers: Stopped[] = [];
   /** Chromium's sound process ended while it slept. */
   lostSound = false;
   private mendedAt = 0;
+  private sound: Promise<unknown> = Promise.resolve();
+  /** So many steps with its sound are under way or wait, which another program could not finish. */
+  soundSteps = 0;
   /** The owner hears nothing of it, whatever it plays. */
   silent = false;
   hiddenSince = Date.now();
@@ -435,11 +440,23 @@ export class OpenPage implements Page, PagePlain {
     if (Date.now() - this.hiddenSince < SLEEPS_AFTER) return;
     this.asleep = true;
     // Only a silent one can be playing.
-    void (this.silent ? stopPlaying(this.cdp) : Promise.resolve()).then(() => {
+    if (this.silent) this.inTurn(async () => void (this.pausedPlayers = await stopPlaying(this.cdp)));
+    this.inTurn(async () => {
       if (!this.asleep) return;
       this.frozenAt = Date.now();
       this.cdp.tell("Page.setWebLifecycleState", { state: "frozen" });
     });
+  }
+
+  /** One step with its sound after another: it may wake while what plays is still being stopped. */
+  private inTurn(step: () => Promise<unknown>) {
+    this.soundSteps++;
+    // One that hangs would hold up an update.
+    const orLate = () => Promise.race([step(), new Promise<void>((late) => this.life.after(ANSWERS_WITHIN, late))]);
+    this.sound = this.sound
+      .then(orLate)
+      .catch(() => {})
+      .then(() => this.soundSteps--);
   }
 
   wake() {
@@ -447,7 +464,7 @@ export class OpenPage implements Page, PagePlain {
     if (!this.asleep) return;
     this.asleep = false;
     this.cdp.tell("Page.setWebLifecycleState", { state: "active" });
-    void goOnPlaying(this.cdp);
+    this.inTurn(() => goOnPlaying(this.cdp, this.pausedPlayers.splice(0)));
     if (this.lostSound) this.mendSound(this.frozenAt);
     this.lostSound = false;
   }
@@ -459,12 +476,14 @@ export class OpenPage implements Page, PagePlain {
   }
 
   private mendSound(stoodStillAt: number) {
-    this.life.after(SITES_WITHIN, () => {
+    this.inTurn(async () => {
+      const [players] = await Promise.all([cutOff(this.cdp), new Promise<void>((done) => this.life.after(SITES_WITHIN, done))]);
       if (!this.alive || this.gone) return;
-      void resumeContexts(this.cdp, stoodStillAt);
+      if (this.asleep) return void (this.lostSound = true);
+      await resumeContexts(this.cdp, stoodStillAt);
       if (Date.now() - this.mendedAt < MENDS_AGAIN) return;
       this.mendedAt = Date.now();
-      void mendPlayers(this.cdp);
+      await mendPlayers(this.cdp, players);
     });
   }
 
