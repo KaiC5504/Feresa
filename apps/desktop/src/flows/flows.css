@@ -20,6 +20,36 @@
   max-height: min(400px, calc(100vh - 16px));
 }
 
+.menu-wide {
+  width: min(400px, calc(100vw - 16px));
+  max-width: none;
+}
+
+.menu-search {
+  position: sticky;
+  z-index: 1;
+  top: 0;
+  flex: none;
+  height: 32px;
+  margin-bottom: 6px;
+  padding: 0 12px;
+  border: 1px solid var(--line-2);
+  border-radius: var(--r-pill);
+  outline: 0;
+  background: var(--page);
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+}
+
+.menu-search:focus-visible {
+  outline: none;
+}
+
+.menu-search::placeholder {
+  color: var(--text-3);
+}
+
 .menu-groups {
   display: grid;
   grid-template-columns: 128px minmax(0, 1fr);
@@ -94,6 +124,18 @@
   background: var(--tone);
   color: var(--text);
   outline: none;
+}
+
+.menu-bad,
+.menu-bad:is(:hover, :focus-visible) {
+  color: var(--del);
+}
+
+.menu-problem {
+  padding: 4px 10px;
+  color: var(--del);
+  font-size: 12.5px;
+  overflow-wrap: anywhere;
 }
 
 .menu-line {

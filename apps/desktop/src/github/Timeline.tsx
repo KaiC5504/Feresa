@@ -1,7 +1,7 @@
-import { For, type JSX, Match, Show, Switch } from "solid-js";
+import { createMemo, For, type JSX, Match, Show, Switch } from "solid-js";
 import "../chat/DiffView.css";
 import { openLink } from "../chat/links";
-import { Markdown } from "../chat/Markdown";
+import type { GithubAround } from "../protocol/GithubAround";
 import type { GithubComment } from "../protocol/GithubComment";
 import type { GithubEvent } from "../protocol/GithubEvent";
 import type { GithubReview } from "../protocol/GithubReview";
@@ -11,40 +11,56 @@ import type { TimelineEntry } from "../protocol/TimelineEntry";
 import { useNow } from "../state/clock";
 import { Avatar } from "./Avatar";
 import { ago, associationWord } from "./format";
-import { GithubHtml } from "./GithubHtml";
+import type { GithubItem } from "./applied";
 import { GhIcon, type GhIconName } from "./icons";
-import { Label } from "./parts";
+import { BODY, type ItemTools, TITLE } from "./itemTools";
+import { Each, Label } from "./parts";
+import { TextBody, TextEditor } from "./TextBody";
+import { TextMenu } from "./TextMenu";
 
 /** A comment card; the body of the issue or pull request is the first one. */
-export function CommentCard(props: {
+function CommentCard(props: {
+  id: string;
   author: string;
   avatar?: string;
   verb: string;
   at: number;
   html: string;
-  /** The text as written, for what GitHub has not rendered; it shows instead of `html`. */
   markdown?: string;
+  around: GithubAround;
   projectId: string;
   tag?: string;
+  tools: ItemTools;
 }) {
   const now = useNow();
+  let more: HTMLButtonElement | undefined;
   return (
     <article class="gh-entry" aria-label={`${props.author} ${props.verb}`}>
       <Avatar name={props.author} url={props.avatar} />
       <div class="gh-card">
         <div class="gh-card-head">
           <b>{props.author}</b> {props.verb} {ago(props.at, now())}
+          <Show when={props.around.edited}> · edited</Show>
           <Show when={props.tag}>{(tag) => <span class="gh-tag">{tag()}</span>}</Show>
+          <TextMenu
+            id={props.id}
+            author={props.author}
+            markdown={props.markdown}
+            around={props.around}
+            tools={props.tools}
+            ref={(button) => (more = button)}
+          />
         </div>
-        <Show when={(props.markdown ?? props.html).trim() !== ""} fallback={<p class="gh-empty-body">No description.</p>}>
-          <Show when={props.markdown} fallback={<GithubHtml html={props.html} projectId={props.projectId} />}>
-            {(text) => (
-              <div class="gh-written">
-                <Markdown text={text()} done />
-              </div>
-            )}
-          </Show>
-        </Show>
+        <TextBody
+          id={props.id}
+          html={props.html}
+          markdown={props.markdown}
+          around={props.around}
+          projectId={props.projectId}
+          tools={props.tools}
+          empty="No description."
+          onEdited={() => more?.focus()}
+        />
       </div>
     </article>
   );
@@ -61,7 +77,18 @@ const eventIcons: Record<GithubEvent["kind"], GhIconName> = {
   connected: "link",
   merged: "merged",
   review_requested: "eye",
+  renamed: "pencil",
+  milestoned: "flag",
+  demilestoned: "flag",
+  locked: "lock",
+  unlocked: "lock",
+  pinned: "pin",
+  unpinned: "pin",
+  sub_issue_added: "subs",
+  sub_issue_removed: "subs",
 };
+/** One closed for another reason than that the work is done says which. */
+const iconOf = (event: GithubEvent): GhIconName => (event.kind === "closed" && event.subject !== undefined ? "issueSkipped" : eventIcons[event.kind]);
 
 function EventWords(props: { event: GithubEvent }) {
   const subject = () => props.event.subject ?? "";
@@ -78,6 +105,7 @@ function EventWords(props: { event: GithubEvent }) {
       <Match when={props.event.kind === "unassigned"}>
         unassigned <b>{subject()}</b>
       </Match>
+      <Match when={props.event.kind === "closed" && props.event.subject}>closed this as {subject()}</Match>
       <Match when={props.event.kind === "closed"}>closed this</Match>
       <Match when={props.event.kind === "reopened"}>reopened this</Match>
       <Match when={props.event.kind === "referenced"}>mentioned this in {subject()}</Match>
@@ -86,6 +114,21 @@ function EventWords(props: { event: GithubEvent }) {
       <Match when={props.event.kind === "review_requested"}>
         asked <b>{subject()}</b> for a review
       </Match>
+      <Match when={props.event.kind === "renamed"}>
+        renamed this to <b>{subject()}</b>
+      </Match>
+      <Match when={props.event.kind === "milestoned"}>
+        put this in the milestone <b>{subject()}</b>
+      </Match>
+      <Match when={props.event.kind === "demilestoned"}>
+        took this out of the milestone <b>{subject()}</b>
+      </Match>
+      <Match when={props.event.kind === "locked"}>locked the conversation</Match>
+      <Match when={props.event.kind === "unlocked"}>unlocked the conversation</Match>
+      <Match when={props.event.kind === "pinned"}>pinned this</Match>
+      <Match when={props.event.kind === "unpinned"}>unpinned this</Match>
+      <Match when={props.event.kind === "sub_issue_added"}>added the sub-issue {subject()}</Match>
+      <Match when={props.event.kind === "sub_issue_removed"}>took out the sub-issue {subject()}</Match>
     </Switch>
   );
 }
@@ -95,7 +138,7 @@ function EventRow(props: { event: GithubEvent }) {
   return (
     <div class="gh-event">
       <span class="gh-event-icon">
-        <GhIcon name={eventIcons[props.event.kind]} />
+        <GhIcon name={iconOf(props.event)} />
       </span>
       <Show when={props.event.actor}>
         {(actor) => <Avatar name={actor()} url={props.event.avatar_url} small />}
@@ -136,7 +179,8 @@ export function hunkLines(diffHunk: string): HunkLine[] {
 
 const signs: Record<LineKind, string> = { add: "+", del: "-", context: " " };
 
-function ReviewThread(props: { comment: GithubReviewComment; projectId: string }) {
+function ReviewThread(props: { comment: GithubReviewComment; projectId: string; tools: ItemTools }) {
+  let more: HTMLButtonElement | undefined;
   return (
     <div class="gh-review-comment">
       <section class="diff-file gh-hunk" aria-label={`${props.comment.path}, ${props.comment.line === undefined ? "outdated" : `line ${props.comment.line}`}`}>
@@ -146,6 +190,14 @@ function ReviewThread(props: { comment: GithubReviewComment; projectId: string }
             {props.comment.path}
           </code>
           <span class="gh-hunk-line">{props.comment.line === undefined ? "Outdated" : `line ${props.comment.line}`}</span>
+          <TextMenu
+            id={props.comment.id}
+            author={props.comment.author}
+            markdown={props.comment.markdown}
+            around={props.comment.around}
+            tools={props.tools}
+            ref={(button) => (more = button)}
+          />
         </header>
         <div class="diff-body">
           <div class="diff-lines">
@@ -162,7 +214,15 @@ function ReviewThread(props: { comment: GithubReviewComment; projectId: string }
           </div>
         </div>
       </section>
-      <GithubHtml html={props.comment.body_html} projectId={props.projectId} />
+      <TextBody
+        id={props.comment.id}
+        html={props.comment.body_html}
+        markdown={props.comment.markdown}
+        around={props.comment.around}
+        projectId={props.projectId}
+        tools={props.tools}
+        onEdited={() => more?.focus()}
+      />
     </div>
   );
 }
@@ -174,87 +234,127 @@ const reviewWords: Record<GithubReview["state"], string> = {
   dismissed: "Dismissed",
 };
 
-function ReviewCard(props: { review: GithubReview; projectId: string }) {
+function ReviewCard(props: { review: GithubReview; projectId: string; tools: ItemTools }) {
   const now = useNow();
+  let more: HTMLButtonElement | undefined;
   return (
     <article class="gh-entry" aria-label={`${props.review.author} reviewed`}>
       <Avatar name={props.review.author} url={props.review.avatar_url} />
       <div class="gh-card">
         <div class="gh-card-head">
           <b>{props.review.author}</b> reviewed {ago(props.review.submitted_ms, now())}
+          <Show when={props.review.around.edited}> · edited</Show>
           <span class={`gh-review-tag gh-review-${props.review.state}`}>{reviewWords[props.review.state]}</span>
+          <TextMenu
+            id={props.review.id}
+            author={props.review.author}
+            markdown={props.review.markdown}
+            around={props.review.around}
+            tools={props.tools}
+            ref={(button) => (more = button)}
+          />
         </div>
-        <Show when={props.review.body_html.trim() !== ""}>
-          <GithubHtml html={props.review.body_html} projectId={props.projectId} />
-        </Show>
-        <For each={props.review.comments}>{(comment) => <ReviewThread comment={comment} projectId={props.projectId} />}</For>
+        <TextBody
+          id={props.review.id}
+          html={props.review.body_html}
+          markdown={props.review.markdown}
+          around={props.review.around}
+          projectId={props.projectId}
+          tools={props.tools}
+          onEdited={() => more?.focus()}
+        />
+        <Each of={props.review.comments} key={(comment) => comment.id}>
+          {(comment) => <ReviewThread comment={comment()} projectId={props.projectId} tools={props.tools} />}
+        </Each>
       </div>
     </article>
   );
 }
 
-function Comment(props: { comment: GithubComment; projectId: string }) {
+function Comment(props: { comment: GithubComment; projectId: string; tools: ItemTools }) {
   return (
     <CommentCard
+      id={props.comment.id}
       author={props.comment.author}
       avatar={props.comment.avatar_url}
       verb="commented"
       at={props.comment.created_ms}
       html={props.comment.body_html}
       markdown={props.comment.markdown}
+      around={props.comment.around}
       projectId={props.projectId}
       tag={associationWord(props.comment.association)}
+      tools={props.tools}
     />
   );
 }
 
+/** The entry when it is of that type, which TypeScript does not see through an accessor. */
+const asType = <T extends TimelineEntry["type"]>(entry: TimelineEntry, type: T) =>
+  entry.type === type ? (entry as Extract<TimelineEntry, { type: T }>) : undefined;
+
+const entryKey = (entry: TimelineEntry) =>
+  entry.type === "event" ? `${entry.kind} ${entry.at_ms} ${entry.actor} ${entry.subject}` : `${entry.type} ${entry.id}`;
+
+const idsIn = (entries: TimelineEntry[]) =>
+  entries.flatMap((entry) => (entry.type === "event" ? [] : entry.type === "comment" ? entry.id : [entry.id, ...entry.comments.map((comment) => comment.id)]));
+
 /**
  * The body first, then comments, events and reviews oldest first, on one thread line; `afterBody`
- * (a pull request's checks) follows the body and `children` (the comment box) ends it.
+ * (a pull request's checks, an issue's sub-issues) follows the body and `children` (the comment box) ends it.
  */
-export function Timeline(props: {
-  projectId: string;
-  author: string;
-  authorAvatar?: string;
-  createdMs: number;
-  bodyHtml: string;
-  markdown?: string;
-  entries: TimelineEntry[];
-  /** Where the rest is, when GitHub sent only the first part. */
-  moreUrl?: string;
-  afterBody?: JSX.Element;
-  children?: JSX.Element;
-}) {
+export function Timeline(props: { projectId: string; item: GithubItem; tools: ItemTools; afterBody?: JSX.Element; children?: JSX.Element }) {
+  const summary = () => props.item.summary;
+  /** Edits of comments that somebody deleted meanwhile, whose text only the owner may throw away. */
+  const orphans = createMemo(() => {
+    const there = new Set([TITLE, BODY, ...idsIn(props.item.timeline)]);
+    return Object.keys(props.tools.edits()).filter((id) => !there.has(id));
+  });
   return (
     <div class="gh-timeline">
       <CommentCard
-        author={props.author}
-        avatar={props.authorAvatar}
+        id={BODY}
+        author={summary().author}
+        avatar={summary().avatar_url}
         verb="opened this"
-        at={props.createdMs}
-        html={props.bodyHtml}
-        markdown={props.markdown}
+        at={summary().created_ms}
+        html={props.item.body_html}
+        markdown={props.item.markdown}
+        around={props.item.around}
         projectId={props.projectId}
+        tools={props.tools}
       />
       {props.afterBody}
-      <For each={props.entries}>
+      <Each of={props.item.timeline} key={entryKey}>
         {(entry) => (
           <Switch>
-            <Match when={entry.type === "comment" && entry}>{(comment) => <Comment comment={comment()} projectId={props.projectId} />}</Match>
-            <Match when={entry.type === "event" && entry}>{(event) => <EventRow event={event()} />}</Match>
-            <Match when={entry.type === "review" && entry}>{(review) => <ReviewCard review={review()} projectId={props.projectId} />}</Match>
+            <Match when={asType(entry(), "comment")}>
+              {(comment) => <Comment comment={comment()} projectId={props.projectId} tools={props.tools} />}
+            </Match>
+            <Match when={asType(entry(), "event")}>{(event) => <EventRow event={event()} />}</Match>
+            <Match when={asType(entry(), "review")}>
+              {(review) => <ReviewCard review={review()} projectId={props.projectId} tools={props.tools} />}
+            </Match>
           </Switch>
         )}
-      </For>
-      <Show when={props.moreUrl}>
-        {(url) => (
-          <p class="gh-more-on-github">
-            The rest is on GitHub.{" "}
-            <button type="button" class="gh-link" onClick={() => openLink(url())}>
-              Open it there
-            </button>
-          </p>
+      </Each>
+      <For each={orphans()}>
+        {(id) => (
+          <div class="gh-orphan">
+            <TextEditor id={id} tools={props.tools} />
+          </div>
         )}
+      </For>
+      <Show when={props.item.more_on_github}>
+        <p class="gh-more-on-github">
+          The rest is on GitHub.{" "}
+          <button type="button" class="gh-link" onClick={() => openLink(summary().url)}>
+            Open it there
+          </button>
+        </p>
+      </Show>
+      <Show when={props.item.details.locked}>
+        <p class="gh-more-on-github">Locked: only people with write access can comment.</p>
       </Show>
       {props.children}
     </div>

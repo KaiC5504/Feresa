@@ -35,6 +35,31 @@ describe("github store", () => {
     expect(stateIn("b")).toEqual({ listed: "open", opened: "open" });
   });
 
+  it("a_list_read_under_way_does_not_bring_a_changed_label_back", async () => {
+    const conn = createFakeConnection(structuredClone(githubFixtures));
+    const store = createRoot((done) => {
+      dispose = done;
+      return createGithubStore(conn);
+    });
+    store.loadList("feresa", "issue");
+    store.loadIssue("feresa", 58);
+    await settle();
+    const labels = () => store.list("feresa", "issue")?.items.find((s) => s.number === 58)?.labels.map((label) => label.name);
+    store.loadList("feresa", "issue");
+    const change = store.change("feresa", "issue", 58, { type: "label", name: "ui", on: true });
+    expect(labels()).toEqual(["bug", "terminal", "ui"]);
+    const request = conn.request.bind(conn);
+    let answer = () => {};
+    conn.request = ((method: never, params: never) =>
+      method === "github.change" ? new Promise((resolve) => (answer = () => resolve(request(method, params) as never))) : request(method, params)) as typeof conn.request;
+    await settle();
+    expect(labels()).toEqual(["bug", "terminal", "ui"]);
+    answer();
+    await change;
+    await settle();
+    expect(labels()).toEqual(["bug", "terminal", "ui"]);
+  });
+
   it("a picked start and the ticked start share one start per project", async () => {
     const conn = createFakeConnection(structuredClone(githubFixtures));
     const store = createRoot((done) => {

@@ -1,7 +1,9 @@
 import type { FakeGithub } from "../client/fake";
 import type { FileDiff } from "../protocol/FileDiff";
+import type { GithubAround } from "../protocol/GithubAround";
 import type { GithubIssue } from "../protocol/GithubIssue";
 import type { GithubLabel } from "../protocol/GithubLabel";
+import type { GithubMilestone } from "../protocol/GithubMilestone";
 import type { GithubPull } from "../protocol/GithubPull";
 import type { GithubSummary } from "../protocol/GithubSummary";
 import type { Project } from "../protocol/Project";
@@ -145,8 +147,39 @@ export const ghPulls: GithubSummary[] = [
   summary("pull", 52, "Remember the sidebar width", 6 * DAY, { state: "merged" }),
 ];
 
+/** A text on GitHub: the signed-in account may edit its own, and delete it when it is a comment. */
+const around = (url: string, author: string, extra: Partial<GithubAround> = {}): GithubAround => ({
+  reactions: [],
+  edited: false,
+  can_react: true,
+  can_edit: author === GH_OWNER,
+  can_delete: author === GH_OWNER && url.includes("#"),
+  url,
+  ...extra,
+});
+
+const milestones: GithubMilestone[] = [
+  { number: 1, title: "Version 1.0", done_percent: 60 },
+  { number: 2, title: "iPhone app", done_percent: 85 },
+];
+
 const issueDetail: GithubIssue = {
   summary: issue58,
+  markdown:
+    "After an update that restarts the core, a terminal comes back empty.\n\n- [x] Reproduce it\n- [ ] Fix it and add a test\n\n```rust\nlet history = ring.snapshot(); // lost on swap\n```",
+  around: around(issue58.url, GH_OWNER, {
+    reactions: [
+      { kind: "thumbs_up", count: 2, mine: false },
+      { kind: "rocket", count: 2, mine: true },
+    ],
+  }),
+  details: { milestone: milestones[0], locked: false, subscribed: true, can_manage: true },
+  pinned: false,
+  sub_issues: [
+    { kind: "issue", number: 51, title: "Worktree names fall back to a date", url: url("issues", 51), state: "completed" },
+    { kind: "issue", number: 57, title: "Show the PDF mark for dropped PDFs in sent messages", url: url("issues", 57), state: "open" },
+    { kind: "issue", number: 7, title: "Resizing drops the scrollback of an alternate screen", url: "https://github.com/xtermjs/xterm.js/issues/7", state: "open" },
+  ],
   body_html:
     '<p dir="auto">After an update that restarts the core, a terminal comes back empty.</p>' +
     '<ul class="contains-task-list"><li class="task-list-item"><input type="checkbox" class="task-list-item-checkbox" checked disabled> Reproduce it</li>' +
@@ -162,6 +195,8 @@ const issueDetail: GithubIssue = {
       association: "CONTRIBUTOR",
       created_ms: now - HOUR,
       body_html: '<p dir="auto">Seen it too after <code>tools\\update.ps1</code>.</p>',
+      markdown: "Seen it too after `tools\\update.ps1`.",
+      around: around(`${issue58.url}#issuecomment-1`, "reviewer-bot", { reactions: [{ kind: "heart", count: 1, mine: false }] }),
     },
     { type: "event", kind: "assigned", actor: GH_OWNER, at_ms: now - 50 * MINUTE, subject: GH_OWNER },
     {
@@ -171,6 +206,8 @@ const issueDetail: GithubIssue = {
       association: "OWNER",
       created_ms: now - 30 * MINUTE,
       body_html: '<p dir="auto">The store keeps it; the new core does not read it back.</p>',
+      markdown: "The store keeps it; the new core does not read it back.",
+      around: around(`${issue58.url}#issuecomment-2`, GH_OWNER),
     },
   ],
   more_on_github: false,
@@ -179,6 +216,9 @@ const issueDetail: GithubIssue = {
 
 const pullDetail: GithubPull = {
   summary: pull59,
+  markdown: "Fixes #58. The new core reads the scrollback from the store before it opens the terminals.",
+  around: around(pull59.url, GH_OWNER),
+  details: { locked: false, subscribed: true, can_manage: true },
   body_html: '<p dir="auto">Fixes #58. The new core reads the scrollback from the store before it opens the terminals.</p>',
   assignees: [GH_OWNER],
   timeline: [
@@ -189,6 +229,8 @@ const pullDetail: GithubPull = {
       state: "changes_requested",
       submitted_ms: now - 2 * HOUR,
       body_html: "",
+      markdown: "",
+      around: around(`${pull59.url}#pullrequestreview-1`, "reviewer-bot"),
       comments: [
         {
           id: "rc1",
@@ -199,11 +241,22 @@ const pullDetail: GithubPull = {
             "@@ -139,4 +139,5 @@ pub fn open(id: &TerminalId) -> Result<Terminal> {\n     let ring = Ring::new(SCROLLBACK);\n-    let history = ring.snapshot();\n+    let history = store.scrollback(&id).await?;\n+    ring.restore(history);",
           body_html:
             '<p dir="auto">If the store has no scrollback for this terminal, <code>?</code> turns it into an error and the terminal never opens.</p>',
+          markdown: "If the store has no scrollback for this terminal, `?` turns it into an error and the terminal never opens.",
+          around: around(`${pull59.url}#discussion_r1`, "reviewer-bot", { reactions: [{ kind: "eyes", count: 1, mine: true }] }),
           created_ms: now - 2 * HOUR,
         },
       ],
     },
-    { type: "comment", id: "pc1", author: GH_OWNER, association: "OWNER", created_ms: now - 40 * MINUTE, body_html: "<p>Fixed in the last commit.</p>" },
+    {
+      type: "comment",
+      id: "pc1",
+      author: GH_OWNER,
+      association: "OWNER",
+      created_ms: now - 40 * MINUTE,
+      body_html: "<p>Fixed in the last commit.</p>",
+      markdown: "Fixed in the last commit.",
+      around: around(`${pull59.url}#issuecomment-3`, GH_OWNER),
+    },
   ],
   more_on_github: false,
   base: "main",
@@ -290,6 +343,7 @@ export const ghFake: FakeGithub = {
   meta: {
     labels: [bug, terminal, ui, core, label("keys", "8e8e8e")],
     assignees: [GH_OWNER, "reviewer-bot"],
+    milestones,
     default_branch: "main",
     viewer: GH_OWNER,
   },

@@ -16,7 +16,7 @@ import { IssuePage } from "./IssuePage";
 import { isLocal } from "./links";
 import { createLocalIssues, isKeptHere, type LocalIssues } from "./localIssues";
 import { LocalStrip } from "./LocalStrip";
-import { NewIssue } from "./NewIssue";
+import { dropEmptySubIssue, NewIssue, writeSubIssue } from "./NewIssue";
 import { NewPull, PickSession } from "./NewPull";
 import { PullPage } from "./PullPage";
 import { Problem } from "./parts";
@@ -62,6 +62,14 @@ export function GithubPage(props: {
   const kind = (): GithubKind => (keptHere() ? "issue" : props.view.kind);
   const openIssue = () => (props.view.open?.kind === "issue" ? props.view.open : undefined);
   const openPull = () => (props.view.open?.kind === "pull" && !keptHere() ? props.view.open : undefined);
+  /** The store the open issue is in. */
+  const issueStore = () => (props.view.open?.local === true ? local.store : store());
+  /** What posts the open issue, when it is kept here though the project is on GitHub by now. */
+  function postingOf(number: number) {
+    if (props.view.open?.local !== true || !onGithub()) return undefined;
+    const { projectId } = props.view;
+    return { run: () => void postOpen(number), posting: local.posting(projectId) !== undefined, problem: local.problem(projectId) };
+  }
   const ready = () => keptHere() || github.status()?.value?.state === "ready";
   const [menuAt, setMenuAt] = createSignal<Point>();
   createEffect(() => {
@@ -164,7 +172,11 @@ export function GithubPage(props: {
               <button
                 type="button"
                 class="gh-pill gh-primary"
-                onClick={() => show(kind() === "issue" ? { form: "new_issue" } : { form: "new_pull" })}
+                onClick={() => {
+                  if (kind() !== "issue") return show({ form: "new_pull" });
+                  dropEmptySubIssue(props.view.projectId);
+                  show({ form: "new_issue" });
+                }}
               >
                 <Icon name="plus" />
                 New {kindWords[kind()].one}
@@ -239,23 +251,19 @@ export function GithubPage(props: {
         <Match when={openIssue()} keyed>
           {(open) => (
             <IssuePage
-              store={open.local === true ? local.store : store()}
+              store={issueStore()}
               project={project()!}
               number={open.number}
               sessions={props.sessions}
               onBack={() => listOf(props.view.kind)}
               onStart={(from) => props.onStart(props.view.projectId, from)}
               onGoToSession={props.onGoToSession}
-              onOpenItem={(kind, number) => show({ open: { kind, number } })}
-              post={
-                open.local === true && onGithub()
-                  ? {
-                      run: () => void postOpen(open.number),
-                      posting: local.posting(props.view.projectId) !== undefined,
-                      problem: local.problem(props.view.projectId),
-                    }
-                  : undefined
-              }
+              onOpenItem={({ kind, number, url }) => (isLocal({ url }) ? openLocal(number) : show({ open: { kind, number } }))}
+              onNewSubIssue={(parent) => {
+                writeSubIssue(props.view.projectId, parent);
+                show({ kind: "issue", form: "new_issue" });
+              }}
+              post={postingOf(open.number)}
             />
           )}
         </Match>

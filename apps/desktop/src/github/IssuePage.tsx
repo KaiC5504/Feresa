@@ -1,6 +1,5 @@
-import { createSignal, For, onMount, Show } from "solid-js";
+import { onMount, Show } from "solid-js";
 import { openLink } from "../chat/links";
-import type { GithubKind } from "../protocol/GithubKind";
 import type { GithubLink } from "../protocol/GithubLink";
 import type { GithubSummary } from "../protocol/GithubSummary";
 import type { Project } from "../protocol/Project";
@@ -8,10 +7,16 @@ import type { Session } from "../protocol/Session";
 import { useNow } from "../state/clock";
 import { ago, commentsWord } from "./format";
 import { linkedSession } from "./GithubList";
+import { CommentBox } from "./CommentBox";
+import { DeleteComment } from "./DeleteComment";
 import { GhIcon } from "./icons";
-import { isLocal, linkOf } from "./links";
-import { CommentBox, Crumb, ItemHead, Labels, Problem, SkeletonRows } from "./parts";
+import { Flags, ItemHead } from "./ItemHead";
+import { createItemTools } from "./itemTools";
+import { isLocal, linkOf, refIn } from "./links";
+import { Crumb, Problem, SkeletonRows } from "./parts";
+import { SideColumn } from "./SideColumn";
 import type { GithubStore } from "./store";
+import { createSubIssues, openNamed, SubIssuePicker, SubIssues } from "./SubIssues";
 import { Timeline } from "./Timeline";
 
 /** Start session, or Go to session when one is linked, and GitHub; the same on both item pages. */
@@ -61,14 +66,30 @@ export function IssuePage(props: {
   onBack(): void;
   onStart(from: GithubLink): void;
   onGoToSession(sessionId: string): void;
-  onOpenItem(kind: GithubKind, number: number): void;
+  /** Another issue or pull request of the project. */
+  onOpenItem(link: GithubLink): void;
+  /** Opens the form for a new issue under this one. */
+  onNewSubIssue(parent: GithubLink): void;
   /** Given for an issue on this PC whose project is on GitHub by now. */
   post?: { run(): void; posting: boolean; problem?: string };
 }) {
   const now = useNow();
-  // Posting ends on the issue on GitHub, without what was typed here.
-  const [unsent, setUnsent] = createSignal(false);
   const projectId = () => props.project.id;
+  const tools = createItemTools({
+    store: props.store,
+    projectId: projectId(),
+    kind: "issue",
+    number: props.number,
+    get frozen() {
+      return props.post?.posting === true;
+    },
+  });
+  const subs = createSubIssues(tools);
+  // Posting ends on the issue on GitHub, without what was typed here.
+  const unsent = () => {
+    if (tools.reply().trim() !== "") return "Send or clear your comment first";
+    return Object.keys(tools.edits()).length > 0 ? "Save or cancel your edit first" : undefined;
+  };
   const load = () => props.store.issue(projectId(), props.number);
   const issue = () => load()?.value;
   const summary = () => issue()?.summary ?? props.store.summary(projectId(), "issue", props.number);
@@ -89,14 +110,40 @@ export function IssuePage(props: {
           kind="issue"
           number={props.number}
           summary={summary()}
+          closedAs={issue()?.closed_as}
+          tools={tools}
+          canEdit={issue()?.around.can_edit === true}
           line={
-            <Show when={summary()}>
-              {(s) => (
-                <span>
-                  {s().author} opened {ago(s().created_ms, now())} · {commentsWord(s().comments)}
-                </span>
-              )}
-            </Show>
+            <>
+              <Show when={issue()?.duplicate_of}>
+                {(of) => (
+                  <span>
+                    of{" "}
+                    <button type="button" class="gh-link" title={of().title} onClick={() => openNamed(of(), summary()!, props.onOpenItem)}>
+                      {refIn(of(), summary()!)}
+                    </button>
+                  </span>
+                )}
+              </Show>
+              <Show when={summary()}>
+                {(s) => (
+                  <span>
+                    {s().author} opened {ago(s().created_ms, now())} · {commentsWord(s().comments)}
+                  </span>
+                )}
+              </Show>
+              <Show when={issue()?.parent}>
+                {(parent) => (
+                  <span>
+                    Part of{" "}
+                    <button type="button" class="gh-link" onClick={() => openNamed(parent(), summary()!, props.onOpenItem)}>
+                      {refIn(parent(), summary()!)} {parent().title}
+                    </button>
+                  </span>
+                )}
+              </Show>
+              <Show when={issue()}>{(it) => <Flags pinned={it().pinned} locked={it().details.locked} />}</Show>
+            </>
           }
           actions={
             <>
@@ -106,8 +153,8 @@ export function IssuePage(props: {
                   <button
                     type="button"
                     class="gh-pill"
-                    disabled={post().posting || unsent()}
-                    title={unsent() ? "Send or clear your comment first" : undefined}
+                    disabled={post().posting || unsent() !== undefined}
+                    title={unsent()}
                     onClick={() => post().run()}
                   >
                     {post().posting ? "Posting…" : "Post to GitHub"}
@@ -124,63 +171,40 @@ export function IssuePage(props: {
             </p>
           )}
         </Show>
-        <Show when={issue()}>
-          {(it) => (
-            <div class="gh-facts">
-              <Show when={it().summary.labels.length > 0}>
-                <span>
-                  <b>Labels</b>
-                  <Labels labels={it().summary.labels} />
-                </span>
-              </Show>
-              <Show when={it().assignees.length > 0}>
-                <span>
-                  <b>{it().assignees.length === 1 ? "Assignee" : "Assignees"}</b>
-                  {it().assignees.join(", ")}
-                </span>
-              </Show>
-              <For each={it().linked}>
-                {(link) => (
-                  <span>
-                    <b>Pull request</b>
-                    <button type="button" class="gh-link" onClick={() => props.onOpenItem(link.kind, link.number)}>
-                      #{link.number} {link.title}
-                    </button>
-                  </span>
-                )}
-              </For>
-            </div>
-          )}
-        </Show>
         <Show when={load()?.state === "failed" && load()?.message}>
           {(message) => <Problem message={message()} onRetry={() => props.store.loadIssue(projectId(), props.number)} />}
         </Show>
         <Show when={issue()} fallback={<Show when={load()?.state !== "failed"}><SkeletonRows count={3} /></Show>}>
           {(it) => (
-            <Timeline
-              projectId={projectId()}
-              author={it().summary.author}
-              authorAvatar={it().summary.avatar_url}
-              createdMs={it().summary.created_ms}
-              bodyHtml={it().body_html}
-              markdown={it().markdown}
-              entries={it().timeline}
-              moreUrl={it().more_on_github ? it().summary.url : undefined}
-            >
-              <CommentBox
-                kind="issue"
-                state={it().summary.state}
-                viewer={(isLocal(it().summary) ? props.store.meta(projectId())?.value?.viewer : props.store.status()?.value?.login) ?? ""}
-                viewerAvatar={props.store.meta(projectId())?.value?.viewer_avatar_url}
-                locked={props.post?.posting}
-                onUnsent={setUnsent}
-                onComment={(body) => props.store.comment(projectId(), "issue", props.number, body)}
-                onSetOpen={(open) => props.store.setOpen(projectId(), "issue", props.number, open)}
+            <div class="gh-cols">
+              <Timeline
+                projectId={projectId()}
+                item={it()}
+                tools={tools}
+                afterBody={<SubIssues issue={it()} tools={tools} subs={subs} onOpen={props.onOpenItem} />}
+              >
+                <CommentBox
+                  store={props.store}
+                  projectId={projectId()}
+                  summary={it().summary}
+                  tools={tools}
+                  viewer={(isLocal(it().summary) ? props.store.meta(projectId())?.value?.viewer : props.store.status()?.value?.login) ?? ""}
+                  viewerAvatar={props.store.meta(projectId())?.value?.viewer_avatar_url}
+                />
+              </Timeline>
+              <SideColumn store={props.store} projectId={projectId()} item={it()} tools={tools} subs={subs} onOpenPull={props.onOpenItem} />
+              <SubIssuePicker
+                store={props.store}
+                projectId={projectId()}
+                issue={it()}
+                subs={subs}
+                onNew={() => props.onNewSubIssue(linkOf(it().summary))}
               />
-            </Timeline>
+            </div>
           )}
         </Show>
       </div>
+      <DeleteComment tools={tools} kept={props.store.summary(projectId(), "issue", props.number)?.url === ""} />
     </div>
   );
 }

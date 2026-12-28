@@ -1,5 +1,8 @@
-import { createSignal, type JSX, Show } from "solid-js";
+import { createSignal, type JSX, onMount, Show } from "solid-js";
 import { Markdown } from "../chat/Markdown";
+
+/** Puts the owner at the end of the text, also from the preview. */
+export type FieldHandle = { focus(): void };
 
 /** Markdown with Write and Preview, the preview in the chat's own renderer. */
 export function MarkdownField(props: {
@@ -12,13 +15,26 @@ export function MarkdownField(props: {
   tall?: boolean;
   /** Buttons under the box, as the comment box has. */
   bar?: JSX.Element;
+  onReady?(field: FieldHandle): void;
+  onKeyDown?(event: KeyboardEvent): void;
 }) {
   const [preview, setPreview] = createSignal(false);
   let box: HTMLTextAreaElement | undefined;
   // What a drag of the corner set, for the next box after a look at the preview.
   let dragged = "";
+  onMount(() =>
+    props.onReady?.({
+      focus() {
+        setPreview(false);
+        if (box === undefined) return;
+        box.focus();
+        box.setSelectionRange(box.value.length, box.value.length);
+        box.scrollIntoView?.({ block: "center" });
+      },
+    }),
+  );
   return (
-    <div class="gh-box" classList={{ "gh-box-tall": props.tall === true }}>
+    <div class="gh-box" classList={{ "gh-box-tall": props.tall === true }} onKeyDown={(event) => props.onKeyDown?.(event)}>
       <div class="gh-write-preview" role="tablist" aria-label={props.label}>
         <button type="button" role="tab" aria-selected={!preview()} onClick={() => setPreview(false)}>
           Write

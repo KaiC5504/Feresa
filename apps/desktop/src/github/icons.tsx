@@ -24,6 +24,19 @@ const paths = {
   commit: "M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM3 12h6M15 12h6",
   list: "M9 6h11M9 12h11M9 18h11M4.5 6h.01M4.5 12h.01M4.5 18h.01",
   file: "M14 3H6v18h12V7zM14 3v4h4",
+  plus: "M12 6v12M6 12h12",
+  dots: "M5.5 12h.02M12 12h.02M18.5 12h.02",
+  down: "M7 10l5 5 5-5",
+  smile: "M12 20a8 8 0 1 0 0-16 8 8 0 0 0 0 16zM9 14c.7 1 1.7 1.5 3 1.5s2.3-.5 3-1.5M9.5 10v.01M14.5 10v.01",
+  pencil: "M5 19l1-4L16 5l3 3L9 18zM14 7l3 3",
+  bin: "M5 7h14M10 7V5h4v2M7 7l1 12h8l1-12",
+  quote: "M10 7H6v5h4zM10 12c0 3-1.5 4.5-4 5M18 7h-4v5h4zM18 12c0 3-1.5 4.5-4 5",
+  pin: "M9 4h6l-1 6 3 3H7l3-3zM12 13v7",
+  lock: "M7 11h10v8H7zM9 11V8a3 3 0 0 1 6 0v3",
+  bell: "M7 16V11a5 5 0 0 1 10 0v5l1.5 2h-13zM11 20h2",
+  flag: "M6 20V5h11l-2 4 2 4H6",
+  subs: "M6 5v9a3 3 0 0 0 3 3h3M6 9h6M15 9h4M15 17h4",
+  copy: "M9 9h10v10H9zM5 15V5h10",
 };
 
 export type GhIconName = keyof typeof paths;

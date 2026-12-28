@@ -29,6 +29,10 @@ type Page = {
   answered?: boolean;
   /** The last thing that failed. */
   problem?: string;
+  /** The issue the new one goes under. */
+  parent?: GithubLink;
+  /** An issue that was created but is not under its parent yet, and why when that failed. */
+  loose?: { issue: GithubLink; parent: GithubLink; problem?: string };
 };
 
 /** What Claude gives an issue even in a project that has no such label. */
@@ -45,6 +49,15 @@ const UNREADABLE = "That could not be read. A folder cannot be pasted, only the 
 const pageOf = (projectId: string) => pages()[projectId] ?? EMPTY;
 const keep = (projectId: string, part: Partial<Page>) =>
   setPages((all) => ({ ...all, [projectId]: { ...(all[projectId] ?? EMPTY), ...part } }));
+
+/** The project's page is for an issue under `parent` from now on, with whatever is written on it already. */
+export const writeSubIssue = (projectId: string, parent: GithubLink) => keep(projectId, { parent });
+
+/** A page left before anything was written on it is for an issue of its own again. */
+export function dropEmptySubIssue(projectId: string) {
+  const { form, ask, files, writing } = pageOf(projectId);
+  if (form.title === "" && form.body === "" && ask === "" && files.length === 0 && writing === undefined) keep(projectId, { parent: undefined });
+}
 
 /** Ends the writing without an issue: the form is again as it was before Claude began one. */
 function unwrite(projectId: string, part: Partial<Page> = {}) {
@@ -208,7 +221,7 @@ export function NewIssue(props: { store: GithubStore; project: Project; onBack()
 
   function forget(projectId: string) {
     const run = pageOf(projectId).writing;
-    setPages(({ [projectId]: _, ...rest }) => rest);
+    setPages(({ [projectId]: old, ...rest }) => (old?.loose === undefined ? rest : { ...rest, [projectId]: { ...EMPTY, loose: old.loose } }));
     if (run !== undefined) stopRun(projectId, run);
   }
 
@@ -218,9 +231,11 @@ export function NewIssue(props: { store: GithubStore; project: Project; onBack()
     keep(projectId, { problem: undefined });
     try {
       const { title, body, labels, assignees } = form();
+      const { parent } = page();
       const link = await props.store.createIssue({ project_id: projectId, title: title.trim(), body, labels, assignees });
       forget(projectId);
-      props.onCreated(link);
+      if (parent === undefined) props.onCreated(link);
+      else await putUnder(projectId, link, parent);
     } catch (error) {
       keep(projectId, { problem: messageOf(error) });
     } finally {
@@ -228,11 +243,69 @@ export function NewIssue(props: { store: GithubStore; project: Project; onBack()
     }
   }
 
+  /** The issue is there already, so only this step is made again when it fails. */
+  async function putUnder(projectId: string, issue: GithubLink, parent: GithubLink) {
+    keep(projectId, { loose: { issue, parent } });
+    try {
+      await props.store.change(projectId, "issue", parent.number, { type: "sub_issue", number: issue.number, on: true });
+      keep(projectId, { loose: undefined });
+      props.onCreated(issue);
+    } catch (error) {
+      keep(projectId, { loose: { issue, parent, problem: messageOf(error) } });
+    }
+  }
+
   return (
     <div class="gh-scroll">
       <div class="gh-in">
         <Crumb kind="issue" project={props.project.name} onBack={props.onBack} />
-        <h2 class="gh-item-title gh-form-title">New issue</h2>
+        <h2 class="gh-item-title gh-form-title">{page().parent === undefined ? "New issue" : "New sub-issue"}</h2>
+        <Show when={page().loose}>
+          {(loose) => (
+            <div class="gh-problem gh-loose" role={loose().problem === undefined ? "status" : "alert"}>
+              <span>
+                {loose().problem === undefined
+                  ? `#${loose().issue.number} is created. Putting it under #${loose().parent.number}…`
+                  : `#${loose().issue.number} is created, but it is not under #${loose().parent.number}: ${loose().problem}`}
+              </span>
+              <Show when={loose().problem !== undefined}>
+                <button type="button" class="gh-pill" onClick={() => void putUnder(props.project.id, loose().issue, loose().parent)}>
+                  Try again
+                </button>
+              </Show>
+              <button
+                type="button"
+                class="gh-pill gh-ghost"
+                onClick={() => {
+                  const { issue } = loose();
+                  keep(props.project.id, { loose: undefined });
+                  props.onCreated(issue);
+                }}
+              >
+                Open #{loose().issue.number}
+              </button>
+            </div>
+          )}
+        </Show>
+        <Show when={page().parent}>
+          {(parent) => (
+            <p class="gh-parent">
+              <GhIcon name="subs" />
+              <span>
+                Goes under #{parent().number} {parent().title}
+              </span>
+              <button
+                type="button"
+                class="gh-icon-button"
+                aria-label="Make it an issue of its own"
+                title="Make it an issue of its own"
+                onClick={() => keep(props.project.id, { parent: undefined })}
+              >
+                <GhIcon name="cross" />
+              </button>
+            </p>
+          )}
+        </Show>
         <div class="gh-form">
           <div class="gh-ask">
             <Show when={page().files.length > 0}>

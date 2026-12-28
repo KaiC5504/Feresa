@@ -3,6 +3,7 @@ import { createSignal, Show } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ConnectionContext } from "../client/connection";
 import { createFakeConnection, type FakeConnection } from "../client/fake";
+import { KEPT_AROUND, KEPT_DETAILS } from "../client/fakeLocalIssues";
 import { Menu, type MenuEntry, type Point } from "../flows/Menu";
 import type { Changes } from "../protocol/Changes";
 import type { CheckState } from "../protocol/CheckState";
@@ -110,7 +111,19 @@ function connect(issues: GithubSummary[] = [summary(issueLink)], pulls: GithubSu
     changes: { s1: changes },
     github: { pages: { issue: issues, pull: pulls } },
     localIssues: {
-      feresa: kept.map((s) => ({ summary: s, body_html: "", markdown: "", assignees: [], timeline: [], more_on_github: false, linked: [] })),
+      feresa: kept.map((s) => ({
+        summary: s,
+        body_html: "",
+        markdown: "",
+        around: KEPT_AROUND,
+        details: KEPT_DETAILS,
+        pinned: false,
+        sub_issues: [],
+        assignees: [],
+        timeline: [],
+        more_on_github: false,
+        linked: [],
+      })),
     },
   });
 }

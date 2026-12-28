@@ -448,6 +448,11 @@ export function createLists(conn: Connection, fetchAhead: (projectId: string, ki
     remove: (projectId: string, kind: GithubKind, number: number) => merge(projectId, kind, [], (s) => s.number === number),
     /** Every open item known, whatever the filter shows, newest first. */
     everyOpen: (projectId: string, kind: GithubKind) => [...known(projectId, kind).values()].filter((s) => !isClosed(s)).sort(newestFirst),
+    /** Every item known, the open ones first and each half newest first. */
+    every: (projectId: string, kind: GithubKind) =>
+      [...known(projectId, kind).values()].sort((a, b) => Number(isClosed(a)) - Number(isClosed(b)) || newestFirst(a, b)),
+    /** Takes in items read apart from any list. */
+    take: (projectId: string, kind: GithubKind, fresh: GithubSummary[]) => merge(projectId, kind, fresh),
     readOpen: (projectId: string, kind: GithubKind) => void read(projectId, kind, false),
     /** Changes an item in its project's lists; another project's #12 is another item. */
     change(projectId: string, kind: GithubKind, number: number, change: (summary: GithubSummary) => GithubSummary) {
