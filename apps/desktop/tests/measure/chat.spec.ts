@@ -949,6 +949,8 @@ describe.each(SCALES)("a thread of very tall replies at display scale %s", (scal
 // holds for the median of several.
 const OPENS = 7;
 const OPEN_MS = 60;
+/** The rows around those in sight come after the first frame, and hold up the first key or scroll while they do. */
+const AROUND_MS = 100;
 
 describe.each(SCALES)("opening the 2,000-item thread at display scale %s", (scale) => {
   it(`paints its last item within ${OPEN_MS} ms of the chat being shown, at the median of ${OPENS} fresh pages`, async (context) => {
@@ -984,6 +986,13 @@ describe.each(SCALES)("opening the 2,000-item thread at display scale %s", (scal
     const referenceMs = median(fixedWork);
     const result = { scale, medianMs: ms, opensMs: opens, aroundMs: median(arounds), aroundsMs: arounds, referenceMs, referencesMs: fixedWork };
     writeFileSync(join(shots, `chat-open@${scale}x.json`), JSON.stringify(result, null, 2));
-    expectWithin(context, [{ what: `opening (first opens ${opens.join(", ")} ms)`, ms, limit: OPEN_MS }], fixedWork);
+    expectWithin(
+      context,
+      [
+        { what: `opening (first opens ${opens.join(", ")} ms)`, ms, limit: OPEN_MS },
+        { what: `opening with the rows around those in sight (${arounds.join(", ")} ms)`, ms: median(arounds), limit: AROUND_MS },
+      ],
+      fixedWork,
+    );
   });
 });
