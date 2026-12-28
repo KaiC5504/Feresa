@@ -117,7 +117,7 @@ impl Reader<'_> {
         let repo = self.protected.instead.repo.as_deref()?.to_lowercase();
         match *first {
             "issue" => {
-                let own = named_repo(rest)
+                let own = given(rest, "-R", "--repo")
                     .is_none_or(|named| named.contains(UNKNOWN) || full_name(named) == repo);
                 match subcommand(rest) {
                     Some("create" | "new") if own => Some(ISSUE.into()),
@@ -194,13 +194,14 @@ fn is_page(text: &str) -> bool {
     path.ends_with(".html") || path.ends_with(".htm")
 }
 
-fn named_repo<'t>(words: &[&'t str]) -> Option<&'t str> {
+/// What an option is given, in the next word or joined to it.
+fn given<'t>(words: &[&'t str], short: &str, long: &str) -> Option<&'t str> {
     words.iter().enumerate().find_map(|(at, word)| {
-        if matches!(*word, "-R" | "--repo") {
+        if *word == short || *word == long {
             return words.get(at + 1).copied();
         }
-        word.strip_prefix("--repo=")
-            .or_else(|| word.strip_prefix("-R"))
+        let joined = word.strip_prefix(long).and_then(|it| it.strip_prefix('='));
+        joined.or_else(|| word.strip_prefix(short))
     })
 }
 
@@ -245,13 +246,7 @@ fn field(word: &str) -> &str {
 }
 
 fn method<'t>(words: &[&'t str]) -> Option<&'t str> {
-    words.iter().enumerate().find_map(|(at, word)| {
-        if matches!(*word, "-X" | "--method") {
-            return words.get(at + 1).copied();
-        }
-        word.strip_prefix("--method=")
-            .or_else(|| word.strip_prefix("-X"))
-    })
+    given(words, "-X", "--method")
 }
 
 /// Whether the path, in small letters, is that of the repository's issues.
