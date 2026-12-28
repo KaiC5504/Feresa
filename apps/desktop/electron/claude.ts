@@ -3,13 +3,12 @@ import type { PageTask } from "../src/protocol/PageTask";
 import { Focus } from "./claude/focus";
 import { CLOSED, Hand, handIn, lastCall, short, type Used, world } from "./claude/hand";
 import type { SharedTools } from "./claude/types";
-import { WORLD } from "./claude/typing";
 import { goesOnWith, knownOf, workOf } from "./claude/work";
 import type { KeptClaude } from "./kept";
 import { native } from "./native";
 import type { Page, Pages } from "./pages";
 import { isOfStores } from "./pages/stores";
-import { isOfPrinting } from "./pages/watch";
+import { isOfPrinting, WORLD } from "./pages/watch";
 import type { Commands, Shell } from "./shell";
 
 /** The browser sends up to three pictures ahead of this, so about four a second reach the interface. */

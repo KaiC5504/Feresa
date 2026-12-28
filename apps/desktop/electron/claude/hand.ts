@@ -3,10 +3,11 @@ import type { PagePicture } from "../../src/browser/shell";
 import type { PageTask } from "../../src/protocol/PageTask";
 import { native as shell } from "../native";
 import type { Page } from "../pages";
+import { inPage, WORLD } from "../pages/watch";
 import type { Focus } from "./focus";
 import { press } from "./keyboard";
 import type { SharedTools } from "./types";
-import { claudeTypes, IS_ELSEWHERE, typeElsewhere, WORLD } from "./typing";
+import { claudeTypes, IS_ELSEWHERE, typeElsewhere } from "./typing";
 import { native, workOf } from "./work";
 
 /** Apart from Feresa's own, so that a script of Claude's cannot get in its way. */
@@ -81,10 +82,7 @@ function twoNumbers(at: string): [number, number] | undefined {
 export const handIn = (page: Page) => `(${native.claudeHand()})(${page.work.nextRef})`;
 
 /** Calls the script that finds things in the page, whatever has become of Claude's turn. */
-export async function lastCall(page: Page, call: string): Promise<void> {
-  const contextId = await world(page, WORLD, (method, params) => page.cdp.send(method, params));
-  await page.cdp.send("Runtime.evaluate", { expression: `void ${handIn(page)}.${call}`, contextId });
-}
+export const lastCall = (page: Page, call: string) => inPage(page.cdp, `void ${handIn(page)}.${call}`);
 
 type Send = <T>(method: string, params?: object) => Promise<T>;
 
