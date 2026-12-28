@@ -1,11 +1,13 @@
 import type { PageSound } from "../browser/shell";
 import { pagesFocused } from "../shell/focus";
 import { type Accessor, batch, createEffect, createMemo, createRoot, createSignal, on, onCleanup } from "solid-js";
+import { askOf, chatCalls } from "../chat/chatCalls";
 import { chatDraftKey, moveDraft, type Returned, takeDraft } from "../chat/drafts";
-import { latestMeta, rememberPick } from "../chat/metaCache";
+import { latestMeta } from "../chat/metaCache";
 import { createStandInStore, firstTitle } from "../chat/standIn";
 import { seedFirstMessage, type ThreadStore } from "../chat/threadStore";
 import { type Connection, NotConnected, RpcFailure } from "../client/connection";
+import { onEvent } from "../client/watch";
 import { isLocal, issuesOf, sameItem, startTextFor, withSkill } from "../github/links";
 import type { StartOn } from "../devices/startOn";
 import type { AppKind } from "../protocol/AppKind";
@@ -17,11 +19,11 @@ import type { ImageInput } from "../protocol/ImageInput";
 import type { Methods } from "../protocol/methods";
 import type { Move } from "../protocol/Move";
 import type { Session } from "../protocol/Session";
-import type { SessionDeleteParams } from "../protocol/SessionDeleteParams";
 import type { StartSettings } from "../protocol/StartSettings";
 import type { Terminal } from "../protocol/Terminal";
 import type { Thread } from "../protocol/Thread";
 import type { ThreadMeta } from "../protocol/ThreadMeta";
+import { listen } from "../ui/listen";
 import { findIn, withEntry, withItem, withMember } from "./collections";
 import { type Activity, createActivity } from "./idle";
 import { createJournal, mergeReply } from "./journal";
@@ -248,10 +250,7 @@ export function createAppState(
       all.find((p) => p.github !== undefined)?.id ??
       all[0]?.id ??
       "";
-    const view: GithubView = { projectId, kind: want.kind ?? kindOf(want) ?? lastGithub.kind ?? "issue" };
-    if (want.open !== undefined) view.open = want.open;
-    if (want.form !== undefined) view.form = want.form;
-    return view;
+    return { projectId, kind: want.kind ?? kindOf(want) ?? lastGithub.kind ?? "issue", open: want.open, form: want.form };
   });
   createEffect(
     on(github, (view) => {
@@ -266,6 +265,11 @@ export function createAppState(
     batch(() => {
       setGithubWanted();
       setPhone(false);
+    });
+  const show = (want: { projectId?: string; sessionId?: string }) =>
+    batch(() => {
+      leavePages();
+      setWanted(want);
     });
 
   // Starts under way, each shown as a stand-in session and chat from the frame Send is pressed. The
@@ -330,7 +334,7 @@ export function createAppState(
     const hit = shownSessions().find((s) => s.id === want.sessionId && !s.archived);
     if (hit !== undefined && listedProjects().some((p) => p.id === hit.project_id))
       return { projectId: hit.project_id, sessionId: hit.id };
-    if (want.projectId !== undefined && projects.list().some((p) => p.id === want.projectId))
+    if (want.projectId !== undefined && projects.has(want.projectId))
       return { projectId: want.projectId, sessionId: firstSession(groups(), want.projectId)?.id };
     const first = firstSession(groups());
     if (first !== undefined) return { projectId: first.project_id, sessionId: first.id };
@@ -338,8 +342,11 @@ export function createAppState(
   });
   const selectedSessionId = createMemo(() => selection().sessionId);
   const selectedProjectId = createMemo(() => selection().projectId);
-  const selectedSession = () => shownSessions().find((s) => s.id === selectedSessionId());
-  const selectedProject = () => projects.list().find((p) => p.id === selectedProjectId());
+  const shownSession = (id: string | undefined) => shownSessions().find((s) => s.id === id);
+  /** Whether it is in the lists and not archived. */
+  const isKept = (id: string | undefined) => shownSession(id)?.archived === false;
+  const selectedSession = () => shownSession(selectedSessionId());
+  const selectedProject = () => projects.get(selectedProjectId());
   // A session picked in place of one that is gone is kept, so one landing at the top later does not
   // take its place. A wanted session only held back while a start is made is still waited for.
   createEffect(() => {
@@ -348,7 +355,7 @@ export function createAppState(
     if (now.sessionId === undefined || now.sessionId === want.sessionId) return;
     const there = sessions
       .list()
-      .some((s) => s.id === want.sessionId && !s.archived && projects.list().some((p) => p.id === s.project_id));
+      .some((s) => s.id === want.sessionId && !s.archived && projects.has(s.project_id));
     if (!there) setWanted(now);
   });
 
@@ -392,7 +399,7 @@ export function createAppState(
   // project is marked until the core names the session.
   const starting = new Set<string>();
   const startingIn = (sessionId: string) => {
-    const projectId = sessions.list().find((s) => s.id === sessionId)?.project_id;
+    const projectId = sessions.get(sessionId)?.project_id;
     return starting.has(sessionId) || (projectId !== undefined && starting.has(projectId));
   };
   // Sessions whose first chat could not be made. A later start linking exactly the same uses one;
@@ -403,7 +410,7 @@ export function createAppState(
   const chatLists = new Map<string, number>();
   async function openSession(sessionId: string) {
     // Its chats are on their way too: they are read once it is here.
-    if (isArriving(shownSessions().find((s) => s.id === sessionId))) return;
+    if (isArriving(shownSession(sessionId))) return;
     if (standInSessions.has(sessionId)) return threads.setStatus(sessionId, { state: "ready" });
     const status = threads.status(sessionId)?.state;
     if (status === "loading" || status === "ready") return;
@@ -417,11 +424,11 @@ export function createAppState(
         // The chats are what the session is for; without its terminals it still opens.
         conn.request("terminal.list", { session_id: sessionId }).catch(() => terminalsOf(sessionId)),
       ]);
-      if (chatLists.get(sessionId) !== mine || !sessions.list().some((s) => s.id === sessionId)) return;
+      if (chatLists.get(sessionId) !== mine || !sessions.has(sessionId)) return;
       setTerminals((all) => ({ ...all, [sessionId]: terminalList }));
       threads.loaded(sessionId, list, journal.threads.since(mark));
       // A start that could not make its chat leaves the session for its retry to use.
-      const elsewhere = sessions.list().find((s) => s.id === sessionId)?.place !== undefined;
+      const elsewhere = sessions.get(sessionId)?.place !== undefined;
       if (threads.list(sessionId).length === 0 && !elsewhere && !startingIn(sessionId) && !unstarted().has(sessionId))
         await newChat(sessionId, "claude");
     } catch (error) {
@@ -442,10 +449,14 @@ export function createAppState(
     return result;
   }
 
-  function forgetSession(sessionId: string) {
-    const session = sessions.list().find((s) => s.id === sessionId);
+  function touchGone(sessionId: string) {
     journal.sessions.touch(sessionId);
     for (const thread of threads.list(sessionId)) journal.threads.touch(thread.id);
+  }
+
+  function forgetSession(sessionId: string) {
+    const session = sessions.get(sessionId);
+    touchGone(sessionId);
     batch(() => {
       if (session !== undefined && selectedSessionId() === sessionId) setWanted({ projectId: session.project_id });
       sessions.drop(sessionId);
@@ -459,8 +470,7 @@ export function createAppState(
     batch(() => {
       projects.drop(projectId);
       for (const id of sessions.dropProject(projectId)) {
-        journal.sessions.touch(id);
-        for (const thread of threads.list(id)) journal.threads.touch(thread.id);
+        touchGone(id);
         dropSessionTabs(id);
       }
     });
@@ -641,7 +651,7 @@ export function createAppState(
   }
 
   function upsertSession(reported: Session) {
-    const shown = sessions.list().find((s) => s.id === reported.id);
+    const shown = sessions.get(reported.id);
     const session = keepAhead("sessions", shown, reported);
     batch(() => {
       // It came back with what was written on the other device.
@@ -651,15 +661,19 @@ export function createAppState(
     });
   }
 
+  // A stand-in has nothing in the core to change yet; the sidebar offers it no menu.
+  async function updateSession(params: Methods["session.update"]["params"]) {
+    if (standInSessions.has(params.session_id)) return;
+    await change("sessions", () => conn.request("session.update", params), upsertSession);
+  }
+
   function createSession(projectId: string, worktree: boolean, from?: GithubLink, more: GithubLink[] = []) {
-    const params =
-      from !== undefined
-        ? { project_id: projectId, worktree: true, from, ...(more.length > 0 ? { more_issues: more } : {}) }
-        : worktree
-          ? { project_id: projectId, worktree }
-          : { project_id: projectId };
+    const params = { project_id: projectId, worktree: from !== undefined || worktree || undefined, from, more_issues: more.length > 0 ? more : undefined };
     return change("sessions", () => conn.request("session.create", params), sessions.upsert);
   }
+
+  const createChat = (on: Connection, sessionId: string, agent: AgentKind) =>
+    change("threads", () => on.request("thread.create", { session_id: sessionId, agent }), threads.upsert);
 
   const linkKey = (links: (GithubLink | undefined)[]) =>
     links.flatMap((link) => (link === undefined ? [] : [`${isLocal(link) ? "local-" : ""}${link.kind}-${link.number}`])).join(" ");
@@ -702,11 +716,7 @@ export function createAppState(
       made = session;
       starting.add(session.id);
       starting.delete(projectId);
-      const thread = await change(
-        "threads",
-        () => conn.request("thread.create", { session_id: session.id, agent }),
-        threads.upsert,
-      ).catch((error: unknown) => {
+      const thread = await createChat(conn, session.id, agent).catch((error: unknown) => {
         setLeftover(session.id, true);
         throw error;
       });
@@ -726,8 +736,7 @@ export function createAppState(
       const { session, conn: there } = await afar.make(projectId, on, worktree, from);
       starting.add(session.id);
       try {
-        const create = () => there.request("thread.create", { session_id: session.id, agent });
-        return { session, thread: await change("threads", create, threads.upsert) };
+        return { session, thread: await createChat(there, session.id, agent) };
       } catch (error) {
         starting.delete(session.id);
         throw error;
@@ -740,34 +749,15 @@ export function createAppState(
   // What the start page showed is set on the chat before the message, so the agent never runs on
   // picks the page did not show, whatever the core seeded the new chat with.
   async function sendFirst(threadId: string, start: SessionStart) {
-    if (start.model !== undefined) {
-      rememberPick({ model: start.model, effort: start.effort });
-      await sends.request("thread.set_model", {
-        thread_id: threadId,
-        model: start.model,
-        ...(start.effort === undefined ? {} : { effort: start.effort }),
-      });
-    }
-    if (start.mode !== undefined) {
-      rememberPick({ mode: start.mode });
-      await sends.request("thread.set_mode", { thread_id: threadId, mode: start.mode });
-    }
-    await sends.request("thread.send", {
-      thread_id: threadId,
-      text: start.text,
-      images: start.images,
-      mentions: start.mentions,
-      ...(start.attachments?.length ? { attachments: start.attachments } : {}),
-    });
+    const chat = chatCalls(askOf(sends, threadId));
+    if (start.model !== undefined) await chat.setModel(start.model, start.effort);
+    if (start.mode !== undefined) await chat.setMode(start.mode);
+    await chat.send(start.text, start.images, start.mentions, start.attachments);
   }
 
   async function newChat(sessionId: string, agent: AgentKind) {
     if (standInSessions.has(sessionId)) return;
-    const thread = await change(
-      "threads",
-      () => conn.request("thread.create", { session_id: sessionId, agent }),
-      threads.upsert,
-    );
+    const thread = await createChat(conn, sessionId, agent);
     tabMemory.show(sessionId, { kind: "chat", id: thread.id });
   }
 
@@ -779,32 +769,26 @@ export function createAppState(
     );
     batch(() => {
       tabMemory.show(thread.session_id, { kind: "chat", id: thread.id });
-      if (newSession) setWanted({ projectId: sessions.list().find((s) => s.id === thread.session_id)?.project_id, sessionId: thread.session_id });
+      if (newSession) setWanted({ projectId: sessions.get(thread.session_id)?.project_id, sessionId: thread.session_id });
     });
   }
 
-  onCleanup(
-    conn.on("project.changed", (project) => {
-      journal.projects.touch(project.id);
-      projects.upsert(keepAhead("projects", projects.list().find((p) => p.id === project.id), project));
-    }),
-  );
-  onCleanup(conn.on("project.removed", ({ project_id }) => forgetProject(project_id)));
-  onCleanup(
-    conn.on("session.changed", (session) => {
-      journal.sessions.touch(session.id);
-      upsertSession(session);
-    }),
-  );
-  onCleanup(conn.on("session.removed", ({ session_id }) => forgetSession(session_id)));
-  onCleanup(conn.on("terminal.changed", upsertTerminal));
-  onCleanup(conn.on("terminal.removed", ({ terminal_id }) => dropTerminal(terminal_id)));
-  onCleanup(
-    conn.on("thread.changed", (thread) => {
-      journal.threads.touch(thread.id);
-      threads.upsert(thread);
-    }),
-  );
+  onEvent(conn, "project.changed", (project) => {
+    journal.projects.touch(project.id);
+    projects.upsert(keepAhead("projects", projects.get(project.id), project));
+  });
+  onEvent(conn, "project.removed", ({ project_id }) => forgetProject(project_id));
+  onEvent(conn, "session.changed", (session) => {
+    journal.sessions.touch(session.id);
+    upsertSession(session);
+  });
+  onEvent(conn, "session.removed", ({ session_id }) => forgetSession(session_id));
+  onEvent(conn, "terminal.changed", upsertTerminal);
+  onEvent(conn, "terminal.removed", ({ terminal_id }) => dropTerminal(terminal_id));
+  onEvent(conn, "thread.changed", (thread) => {
+    journal.threads.touch(thread.id);
+    threads.upsert(thread);
+  });
 
   onCleanup(
     afar.onReread((ids) => {
@@ -822,14 +806,8 @@ export function createAppState(
     }),
   );
 
-  const onFocus = () => setOwnFocused(true);
-  const onBlur = () => setOwnFocused(false);
-  window.addEventListener("focus", onFocus);
-  window.addEventListener("blur", onBlur);
-  onCleanup(() => {
-    window.removeEventListener("focus", onFocus);
-    window.removeEventListener("blur", onBlur);
-  });
+  listen(window, "focus", () => setOwnFocused(true));
+  listen(window, "blur", () => setOwnFocused(false));
 
   const reading = new Set<string>();
   function markRead(threadId: string) {
@@ -842,14 +820,13 @@ export function createAppState(
       .finally(() => reading.delete(threadId));
   }
 
-  const frontTab = () => {
+  /** What `read` tells of the selected session, or `none` without one. */
+  const ofSelected = <T, N>(read: (sessionId: string) => T, none: N) => () => {
     const id = selectedSessionId();
-    return id === undefined ? undefined : frontOf(id);
+    return id === undefined ? none : read(id);
   };
-  const hasPage = (id: string) => {
-    const sessionId = tabMemory.page(id)?.sessionId;
-    return shownSessions().some((s) => s.id === sessionId && !s.archived);
-  };
+  const frontTab = ofSelected(frontOf, undefined);
+  const hasPage = (id: string) => isKept(tabMemory.page(id)?.sessionId);
   const shownTab = createMemo<TabRef | undefined>(
     (before) => {
       if (isArriving(selectedSession())) return undefined;
@@ -914,20 +891,11 @@ export function createAppState(
     selectedProject,
     selectedSession,
     /** Whether the selected session's chats are loaded. */
-    tabsLoading: () => {
-      const id = selectedSessionId();
-      return id === undefined ? undefined : threads.status(id);
-    },
+    tabsLoading: ofSelected(threads.status, undefined),
     /** The selected session's open tabs, in strip order. */
-    tabs: () => {
-      const id = selectedSessionId();
-      return id === undefined ? [] : tabsOf(id);
-    },
+    tabs: ofSelected(tabsOf, []),
     /** The selected session's chats that are not open as tabs, most recent first. */
-    closedTabs: () => {
-      const id = selectedSessionId();
-      return id === undefined ? [] : closedOf(id);
-    },
+    closedTabs: ofSelected(closedOf, []),
     frontTab,
     /**
      * The tab in view: the front one, or the one before it while the selected session's chats first
@@ -978,20 +946,13 @@ export function createAppState(
     },
 
     async addProject(path: string) {
-      try {
-        const project = await change("projects", () => conn.request("project.add", { path }), projects.upsert);
-        batch(() => {
-          leavePages();
-          setWanted({ projectId: project.id });
-        });
-      } catch (error) {
+      const added = change("projects", () => conn.request("project.add", { path }), projects.upsert);
+      const project = await added.catch((error: unknown) => {
         const existing = error instanceof RpcFailure && error.code === "conflict" ? projects.byPath(path) : undefined;
         if (existing === undefined) throw error;
-        batch(() => {
-          leavePages();
-          setWanted({ projectId: existing.id });
-        });
-      }
+        return existing;
+      });
+      show({ projectId: project.id });
     },
 
     async startSettings(projectId: string) {
@@ -1003,20 +964,14 @@ export function createAppState(
     },
 
     async setStartSettings(projectId: string, skill: string | undefined, files: string[]) {
-      await conn.request("project.set_start_settings", {
-        project_id: projectId,
-        ...(skill === undefined ? {} : { skill }),
-        files,
-      });
+      await conn.request("project.set_start_settings", { project_id: projectId, skill, files });
     },
 
     /** What a folder of the project, `""` for its own, holds that git does not track. */
     untracked: (projectId: string, folder: string) => conn.request("project.untracked", { project_id: projectId, folder }),
 
     /** The unsaved work in its sessions' temp files, which go with it. */
-    removeProjectCheck(projectId: string) {
-      return conn.request("project.remove_check", { project_id: projectId });
-    },
+    removeProjectCheck: (projectId: string) => conn.request("project.remove_check", { project_id: projectId }),
 
     /** `agreed` names the check whose losses the owner agreed to. */
     async removeProject(projectId: string, agreed?: string) {
@@ -1035,7 +990,7 @@ export function createAppState(
       const threadId = `${sessionId}-chat`;
       const message = { text: start.text, images: start.images, mentions: start.mentions, attachments: start.attachments };
       const title = firstTitle(message);
-      const workdir = projects.list().find((p) => p.id === projectId)?.path ?? "";
+      const workdir = projects.get(projectId)?.path ?? "";
       // In the project's folder the session is on the folder's branch, which a session there already shows.
       const branch = start.worktree
         ? undefined
@@ -1154,7 +1109,7 @@ export function createAppState(
           handedOver.add(madeSession.id);
           drop();
           // Its project may have been removed while it was being made.
-          if (!sessions.list().some((s) => s.id === madeSession.id)) return;
+          if (!sessions.has(madeSession.id)) return;
           // Its one chat is already listed, so its tabs are there on the frame it shows.
           if (threads.status(madeSession.id) === undefined) threads.setStatus(madeSession.id, { state: "ready" });
           tabMemory.show(madeSession.id, { kind: "chat", id: madeThread.id });
@@ -1207,20 +1162,13 @@ export function createAppState(
       return failed;
     },
 
-    // A stand-in has nothing in the core to change yet; the sidebar offers it no menu.
-    async renameSession(sessionId: string, title: string) {
-      if (standInSessions.has(sessionId)) return;
-      await change("sessions", () => conn.request("session.update", { session_id: sessionId, title }), upsertSession);
-    },
-
-    async pinSession(sessionId: string, pinned: boolean) {
-      if (standInSessions.has(sessionId)) return;
-      await change("sessions", () => conn.request("session.update", { session_id: sessionId, pinned }), upsertSession);
-    },
+    renameSession: (sessionId: string, title: string) => updateSession({ session_id: sessionId, title }),
+    pinSession: (sessionId: string, pinned: boolean) => updateSession({ session_id: sessionId, pinned }),
+    archiveSession: (sessionId: string, archived = true) => updateSession({ session_id: sessionId, archived }),
 
     /** Puts one list's sessions (a project's, or the pinned) in this order, at once and in the core. */
     reorderSessions(all: string[]) {
-      const sessionIds = all.filter((id) => sessions.list().some((s) => s.id === id) && !standInSessions.has(id));
+      const sessionIds = all.filter((id) => sessions.has(id) && !standInSessions.has(id));
       return rightAway("sessions", sessions, reorder(sessions.list(), sessionIds), () =>
         conn.request("session.reorder", { session_ids: sessionIds }),
       );
@@ -1241,26 +1189,14 @@ export function createAppState(
       );
     },
 
-    async archiveSession(sessionId: string, archived = true) {
-      if (standInSessions.has(sessionId)) return;
-      await change(
-        "sessions",
-        () => conn.request("session.update", { session_id: sessionId, archived }),
-        upsertSession,
-      );
-    },
-
     /**
      * Takes the session out of the lists at once, then has the core delete it; it comes back when the
      * core would not. Answers why the branch that was to go is still there, if it is.
      */
     async deleteSession(sessionId: string, options?: DeleteOptions) {
       if (standInSessions.has(sessionId)) return;
-      const params: SessionDeleteParams = { session_id: sessionId };
-      if (options?.deleteBranch) params.delete_branch = true;
-      if (options?.force) params.force = true;
-      if (options?.agreed !== undefined) params.agreed = options.agreed;
-      const answer = conn.request("session.delete", params);
+      const { deleteBranch, force, agreed } = options ?? {};
+      const answer = conn.request("session.delete", { session_id: sessionId, delete_branch: deleteBranch || undefined, force: force || undefined, agreed });
       batch(() => {
         const session = selectedSession();
         if (session?.id === sessionId) setWanted({ projectId: session.project_id });
@@ -1273,7 +1209,7 @@ export function createAppState(
       } catch (error) {
         // With the answer lost, only the core's lists tell whether the session went.
         if (error instanceof NotConnected) await new Promise<void>((done) => reloadWaiters.push(done));
-        if (sessions.list().some((s) => s.id === sessionId)) throw error;
+        if (sessions.has(sessionId)) throw error;
         return undefined;
       } finally {
         setGoing(sessionId);
@@ -1284,14 +1220,10 @@ export function createAppState(
     beingDeleted: () => deleting().size,
 
     /** What deleting the session would lose. */
-    deleteCheck(sessionId: string) {
-      return conn.request("session.delete_check", { session_id: sessionId });
-    },
+    deleteCheck: (sessionId: string) => conn.request("session.delete_check", { session_id: sessionId }),
 
     /** The sizes of the folders in the check's `made`; counting them can take seconds. */
-    madeSizes(sessionId: string) {
-      return conn.request("session.made_sizes", { session_id: sessionId });
-    },
+    madeSizes: (sessionId: string) => conn.request("session.made_sizes", { session_id: sessionId }),
 
     newChat,
     /** Makes a chat that goes on from a reply, in a session of its own or beside the first, and puts it in front. */
@@ -1319,19 +1251,10 @@ export function createAppState(
     },
 
     selectSession(sessionId: string) {
-      const session = shownSessions().find((s) => s.id === sessionId);
-      batch(() => {
-        leavePages();
-        setWanted({ projectId: session?.project_id, sessionId });
-      });
+      show({ projectId: shownSession(sessionId)?.project_id, sessionId });
     },
 
-    selectProject(projectId: string) {
-      batch(() => {
-        leavePages();
-        setWanted({ projectId });
-      });
-    },
+    selectProject: (projectId: string) => show({ projectId }),
 
     /** On an SSH host when one is named, which has a tab from the start. */
     async openTerminal(sessionId: string, host?: string) {
@@ -1394,8 +1317,7 @@ export function createAppState(
     },
 
     /** Whether a session that is not archived has a Simulator tab. */
-    hasSimulator: (sessionId: string) =>
-      tabMemory.entry(sessionId)?.simulator === true && shownSessions().some((s) => s.id === sessionId && !s.archived),
+    hasSimulator: (sessionId: string) => tabMemory.entry(sessionId)?.simulator === true && isKept(sessionId),
 
     /** Puts the device's screen in the session's Screen tab, opening that where there is none. */
     openScreen(sessionId: string, deviceId: string, { behind = false }: { behind?: boolean } = {}) {
@@ -1405,8 +1327,7 @@ export function createAppState(
     },
 
     /** The device whose screen the Screen tab of a session that is not archived shows. */
-    screenOf: (sessionId: string) =>
-      shownSessions().some((s) => s.id === sessionId && !s.archived) ? tabMemory.entry(sessionId)?.screen : undefined,
+    screenOf: (sessionId: string) => (isKept(sessionId) ? tabMemory.entry(sessionId)?.screen : undefined),
 
     /** The devices whose screens the sessions show. */
     screensShown: () => tabMemory.screens(shownSessions().filter((s) => !s.archived).map((s) => s.id)),
@@ -1419,8 +1340,7 @@ export function createAppState(
     },
 
     /** What the App tab of a session that is not archived is for. */
-    appOf: (sessionId: string) =>
-      shownSessions().some((s) => s.id === sessionId && !s.archived) ? tabMemory.entry(sessionId)?.app : undefined,
+    appOf: (sessionId: string) => (isKept(sessionId) ? tabMemory.entry(sessionId)?.app : undefined),
 
     /** The sessions with an App tab. */
     appsShown: () => shownSessions().filter((s) => !s.archived && tabMemory.entry(s.id)?.app !== undefined).map((s) => s.id),
@@ -1436,7 +1356,7 @@ export function createAppState(
       address = "",
       { id = crypto.randomUUID(), behind = false, after }: { id?: string; behind?: boolean; after?: string } = {},
     ) {
-      if (standInSessions.has(sessionId) || isArriving(shownSessions().find((s) => s.id === sessionId))) return id;
+      if (standInSessions.has(sessionId) || isArriving(shownSession(sessionId))) return id;
       const last = tabsOf(sessionId).at(-1);
       const behindTab = after ?? (last === undefined ? undefined : tabKey(last));
       const page = { id, url: address, title: "", ...(behindTab === undefined ? {} : { after: behindTab }) };

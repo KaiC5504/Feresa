@@ -19,6 +19,8 @@ export function createList<T extends Named>() {
   return {
     list,
     set,
+    get: (id: string | undefined) => list().find((it) => it.id === id),
+    has: (id: string) => list().some((it) => it.id === id),
     upsert: (item: T) => void set((all) => withItem(all, item)),
     drop: (id: string) => void set((all) => all.filter((it) => it.id !== id)),
   };

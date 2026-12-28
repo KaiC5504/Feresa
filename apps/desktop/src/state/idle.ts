@@ -1,6 +1,7 @@
 import { createSignal, onCleanup } from "solid-js";
 import { holdsEdit } from "../chat/queueEdit";
 import type { FileDrag } from "../shell/host";
+import { listen } from "../ui/listen";
 
 /** How long the window must be left alone, while in front, before a window-only update swaps it. */
 export const IDLE_MS = 5_000;
@@ -65,54 +66,27 @@ export function createActivity(options: {
     lastInput = lastUsed = now();
     if (back) setReturned((times) => times + 1);
   };
-  const listeners: [string, (event: Event) => void][] = [
-    ...TOUCHES.map((name): [string, () => void] => [name, touch]),
-    [
-      "pointerdown",
-      () => {
-        held = true;
-        touch();
-      },
-    ],
-    [
-      "pointerup",
-      () => {
-        held = false;
-        touch();
-      },
-    ],
-    [
-      "pointercancel",
-      () => {
-        held = false;
-        touch();
-      },
-    ],
-    [
-      // A window drag hands the pointer to Windows, so its button-up never reaches the page.
-      "pointermove",
-      (event) => {
-        const { buttons, screenX: x, screenY: y } = event as PointerEvent;
-        if (buttons === 0) held = false;
-        // Windows also reports a pointer lying still when a window comes up or moves under it.
-        const moved = pointer !== undefined && (pointer.x !== x || pointer.y !== y);
-        pointer = { x, y };
-        if (moved) touch();
-        else lastInput = now();
-      },
-    ],
-    [
-      // Caught on the way down, so every field's blur passes here too; only the window's counts.
-      "blur",
-      (event) => {
-        if (!(event.target instanceof Node)) held = false;
-      },
-    ],
-  ];
-  for (const [name, listener] of listeners) window.addEventListener(name, listener, true);
-  onCleanup(() => {
-    for (const [name, listener] of listeners) window.removeEventListener(name, listener, true);
-  });
+  const hold = (on: boolean) => () => {
+    held = on;
+    touch();
+  };
+  for (const name of TOUCHES) listen(window, name, touch, true);
+  listen(window, "pointerdown", hold(true), true);
+  listen(window, "pointerup", hold(false), true);
+  listen(window, "pointercancel", hold(false), true);
+  // A window drag hands the pointer to Windows, so its button-up never reaches the page.
+  listen(window, "pointermove", ({ buttons, screenX: x, screenY: y }) => {
+    if (buttons === 0) held = false;
+    // Windows also reports a pointer lying still when a window comes up or moves under it.
+    const moved = pointer !== undefined && (pointer.x !== x || pointer.y !== y);
+    pointer = { x, y };
+    if (moved) touch();
+    else lastInput = now();
+  }, true);
+  // Caught on the way down, so every field's blur passes here too; only the window's counts.
+  listen(window, "blur", (event) => {
+    if (!(event.target instanceof Node)) held = false;
+  }, true);
   const stopDrags = options.fileDrags?.((drag) => {
     filesOver = drag.type === "over";
     touch();

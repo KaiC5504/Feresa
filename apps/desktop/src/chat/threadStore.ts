@@ -1,11 +1,9 @@
-import { type Accessor, batch, createRoot, createSignal, onCleanup, type Setter } from "solid-js";
+import { type Accessor, batch, createRoot, createSignal, type Setter } from "solid-js";
 import type { Connection } from "../client/connection";
-import { onReopened } from "../client/watch";
-import type { FileAttachment } from "../protocol/FileAttachment";
+import { onEvent, onReopened } from "../client/watch";
 import type { ImageInput } from "../protocol/ImageInput";
 import type { Item } from "../protocol/Item";
 import type { ItemBody } from "../protocol/ItemBody";
-import type { Methods } from "../protocol/methods";
 import type { ReadMark } from "../protocol/ReadMark";
 import type { Thread } from "../protocol/Thread";
 import type { ThreadEventData } from "../protocol/ThreadEventData";
@@ -14,7 +12,7 @@ import type { ThreadSnapshot } from "../protocol/ThreadSnapshot";
 import type { ThreadState } from "../protocol/ThreadState";
 import type { ThreadStatus } from "../protocol/ThreadStatus";
 import { applyEvent, isQueued } from "../protocol/reduce";
-import { chatCalls, createLocals } from "./chatCalls";
+import { askOf, chatCalls, createLocals } from "./chatCalls";
 import { hasRow } from "./items/shared";
 import { rememberMeta, seedMeta } from "./metaCache";
 
@@ -248,11 +246,9 @@ export function createThreadStore(
       if (data.thread_id === threadId) enqueue(data);
     });
 
-    onCleanup(
-      conn.on("thread.changed", (now) => {
-        if (now.id === threadId && phase() === "ready") setRead(now.read);
-      }),
-    );
+    onEvent(conn, "thread.changed", (now) => {
+      if (now.id === threadId && phase() === "ready") setRead(now.read);
+    });
 
     onReopened(conn, () => {
       warmedAt = undefined;
@@ -321,8 +317,7 @@ export function createThreadStore(
       return found;
     }
 
-    const ask = <M extends keyof Methods>(method: M, params: Omit<Methods[M]["params"], "thread_id">): Promise<void> =>
-      conn.request(method, { thread_id: threadId, ...params } as Methods[M]["params"]).then(() => undefined);
+    const ask = askOf(conn, threadId);
 
     return {
       phase,
@@ -363,9 +358,6 @@ export function createThreadStore(
       /** Loads older items until this one, and so all that came after it, is in; false when the chat does not have it. */
       reach,
       reopen,
-      /** `attachments` are already in `text` as `@` references; the message shows them as chips. */
-      send: (text: string, images: ImageInput[], mentions: string[], attachments: FileAttachment[] = []) =>
-        ask("thread.send", { text, images, mentions, attachments: attachments.length > 0 ? attachments : undefined }),
       ...chatCalls(ask),
       /** Asks the core to start the agent ahead of a message; at most once in five seconds, sooner after the thread fails or the connection returns. */
       prewarm: () => {

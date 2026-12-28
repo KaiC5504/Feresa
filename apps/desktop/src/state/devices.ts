@@ -1,12 +1,15 @@
 import { batch, createEffect, createMemo, createSignal, on, onCleanup } from "solid-js";
 import type { Connection } from "../client/connection";
+import { onEvent } from "../client/watch";
 import type { Devices } from "../protocol/Devices";
 import type { DeviceSendFilesParams } from "../protocol/DeviceSendFilesParams";
 import type { DeviceSendProjectParams } from "../protocol/DeviceSendProjectParams";
+import type { Methods } from "../protocol/methods";
 import type { Move } from "../protocol/Move";
 import type { MovePhase } from "../protocol/MovePhase";
 import type { SessionMoveParams } from "../protocol/SessionMoveParams";
 import { messageOf } from "./app";
+import { without } from "./collections";
 import { createJournal } from "./journal";
 import { readStored, writeStored } from "./stored";
 
@@ -48,25 +51,19 @@ export function createDevices(conn: Connection) {
     setMoves((all) => ({ ...all, [move.session_id]: move }));
   }
 
-  onCleanup(
-    conn.on("devices.changed", (next) => {
-      heard += 1;
-      setDevices(next);
-      setProblem();
-    }),
-  );
-  onCleanup(
-    conn.on("move.changed", (move) => {
-      journal.touch(move.session_id);
-      keepMove(move);
-    }),
-  );
-  onCleanup(
-    conn.on("session.removed", ({ session_id }) => {
-      journal.touch(session_id);
-      setMoves(({ [session_id]: _, ...rest }) => rest);
-    }),
-  );
+  onEvent(conn, "devices.changed", (next) => {
+    heard += 1;
+    setDevices(next);
+    setProblem();
+  });
+  onEvent(conn, "move.changed", (move) => {
+    journal.touch(move.session_id);
+    keepMove(move);
+  });
+  onEvent(conn, "session.removed", ({ session_id }) => {
+    journal.touch(session_id);
+    setMoves((all) => without(all, session_id));
+  });
 
   /** Applies a reply that is the whole list, unless an event has said something newer meanwhile. */
   async function whole(ask: () => Promise<Devices>) {
@@ -125,6 +122,8 @@ export function createDevices(conn: Connection) {
   const current = createMemo(() => Object.values(moves()).filter(underWay));
   const device = (deviceId: string) => devices()?.devices.find((d) => d.id === deviceId);
   const isThis = (deviceId: string) => devices()?.id === deviceId;
+  /** For what an event answers, or how it ended alone. */
+  const tell = <M extends keyof Methods>(method: M, params: Methods[M]["params"]) => conn.request(method, params).then(() => undefined);
   const startPairing = () => whole(() => conn.request("device.pair_start", {}));
 
   return {
@@ -166,58 +165,37 @@ export function createDevices(conn: Connection) {
     reload,
     startPairing,
     stopPairing: () => whole(() => conn.request("device.pair_stop", {})),
-    async pick(deviceId: string) {
-      await conn.request("device.pair_pick", { device_id: deviceId });
-    },
+    pick: (deviceId: string) => tell("device.pair_pick", { device_id: deviceId }),
     /** Pairs with the device at a typed address, opening Pair a device first if it has closed. */
     async connect(address: string) {
       const pairing = devices()?.pairing;
       if (pairing === undefined || pairing.failed !== undefined) await startPairing();
       await conn.request("device.pair_address", { address: address.trim() });
     },
-    async confirm(same: boolean) {
-      await conn.request("device.pair_confirm", { same });
-    },
+    confirm: (same: boolean) => tell("device.pair_confirm", { same }),
     /** This device when no id is given. */
-    async rename(deviceId: string | undefined, name: string) {
-      await conn.request("device.rename", deviceId === undefined ? { name } : { device_id: deviceId, name });
-    },
+    rename: (deviceId: string | undefined, name: string) => tell("device.rename", { device_id: deviceId, name }),
     /** Has other devices' commands run in this folder of this device. */
-    async setRunsFolder(folder: string) {
-      await conn.request("device.set_runs_folder", { folder });
-    },
-    async unpair(deviceId: string) {
-      await conn.request("device.unpair", { device_id: deviceId });
-    },
+    setRunsFolder: (folder: string) => tell("device.set_runs_folder", { folder }),
+    unpair: (deviceId: string) => tell("device.unpair", { device_id: deviceId }),
     /** What git leaves out of a project here, against the same project there. */
     localFiles: (deviceId: string, projectId: string) => conn.request("device.local_files", { device_id: deviceId, project_id: projectId }),
     /** Resolves once they are on their way; the device's `files` say how it goes. */
-    async sendFiles(params: DeviceSendFilesParams) {
-      await conn.request("device.send_files", params);
-    },
+    sendFiles: (params: DeviceSendFilesParams) => tell("device.send_files", params),
     /** Puts a project there that the device does not have; as with files, its `files` say how it goes. */
-    async sendProject(params: DeviceSendProjectParams) {
-      await conn.request("device.send_project", params);
-    },
-    async stopFiles(deviceId: string) {
-      await conn.request("device.stop_files", { device_id: deviceId });
-    },
+    sendProject: (params: DeviceSendProjectParams) => tell("device.send_project", params),
+    stopFiles: (deviceId: string) => tell("device.stop_files", { device_id: deviceId }),
     /** A folder of the device, its Downloads when no path is given. */
-    folders: (deviceId: string, path?: string) =>
-      conn.request("device.folders", path === undefined ? { device_id: deviceId } : { device_id: deviceId, path }),
+    folders: (deviceId: string, path?: string) => conn.request("device.folders", { device_id: deviceId, path }),
     check: (sessionId: string, deviceId: string) => conn.request("session.move_check", { session_id: sessionId, device_id: deviceId }),
     async move(params: SessionMoveParams) {
       const mark = journal.now();
       const move = await conn.request("session.move", params);
       if (!journal.since(mark)(move.session_id)) keepMove(move);
     },
-    async cancel(sessionId: string) {
-      await conn.request("session.move_cancel", { session_id: sessionId });
-    },
+    cancel: (sessionId: string) => tell("session.move_cancel", { session_id: sessionId }),
     /** Makes a session run here again, or carry on here without the device it comes from. */
-    async take(sessionId: string) {
-      await conn.request("session.take", { session_id: sessionId });
-    },
+    take: (sessionId: string) => tell("session.take", { session_id: sessionId }),
   };
 }
 

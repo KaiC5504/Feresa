@@ -1,4 +1,5 @@
 import { type Accessor, createSignal, type Setter } from "solid-js";
+import type { Connection } from "../client/connection";
 import type { Decision } from "../protocol/Decision";
 import type { FileAttachment } from "../protocol/FileAttachment";
 import type { ImageInput } from "../protocol/ImageInput";
@@ -8,9 +9,20 @@ import { rememberPick } from "./metaCache";
 /** `attachments` are already in `text`, as for a message sent. */
 export type Message = { text: string; images: ImageInput[]; mentions: string[]; attachments: FileAttachment[] };
 
-/** What can be asked of a chat; `ask` sends it with the chat's id and answers once it is done. */
-export function chatCalls(ask: <M extends keyof Methods>(method: M, params: Omit<Methods[M]["params"], "thread_id">) => Promise<void>) {
+type Ask = <M extends keyof Methods>(method: M, params: Omit<Methods[M]["params"], "thread_id">) => Promise<void>;
+
+/** Asks `method` of one chat, and answers once it is done. */
+export const askOf =
+  (conn: Connection, threadId: string): Ask =>
+  (method, params) =>
+    conn.request(method, { thread_id: threadId, ...params } as Methods[typeof method]["params"]).then(() => undefined);
+
+/** What can be asked of a chat. */
+export function chatCalls(ask: Ask) {
   return {
+    /** `attachments` are already in `text` as `@` references; the message shows them as chips. */
+    send: (text: string, images: ImageInput[], mentions: string[], attachments: FileAttachment[] = []) =>
+      ask("thread.send", { text, images, mentions, attachments: attachments.length > 0 ? attachments : undefined }),
     stop: () => ask("thread.stop", {}),
     /** Gets a queued message to the agent at once, ahead of the others; nothing the agent is at is stopped. */
     sendNow: (itemId: string) => ask("thread.send_now", { item_id: itemId }),

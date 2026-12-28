@@ -3,11 +3,10 @@ import type { Connection } from "../client/connection";
 import type { FileAttachment } from "../protocol/FileAttachment";
 import type { ImageInput } from "../protocol/ImageInput";
 import type { Item } from "../protocol/Item";
-import type { Methods } from "../protocol/methods";
 import type { Thread } from "../protocol/Thread";
 import type { ThreadMeta } from "../protocol/ThreadMeta";
 import { typedText } from "./attachments";
-import { chatCalls, createLocals } from "./chatCalls";
+import { askOf, chatCalls, createLocals } from "./chatCalls";
 import type { Shown } from "./Composer";
 import type { Returned } from "./drafts";
 import type { ThreadStore } from "./threadStore";
@@ -76,9 +75,7 @@ export function createStandInStore(
   const none: Accessor<string[]> = () => [];
   const sending = new Set<Promise<void>>();
 
-  const calls = chatCalls((method, params) =>
-    real.then((threadId) => conn.request(method, { thread_id: threadId, ...params } as Methods[typeof method]["params"])).then(() => undefined),
-  );
+  const calls = chatCalls((method, params) => real.then((threadId) => askOf(conn, threadId)(method, params)));
 
   return {
     phase: () => "ready",
@@ -111,12 +108,10 @@ export function createStandInStore(
     loadOlder: async () => 0,
     reach: async () => false,
     reopen: async () => {},
+    ...calls,
     send(text, images, mentions, attachments = [], shown?: Shown) {
       const sent = real.then(
-        (threadId) =>
-          conn
-            .request("thread.send", { thread_id: threadId, text, images, mentions, attachments: attachments.length > 0 ? attachments : undefined })
-            .then(() => undefined),
+        (threadId) => chatCalls(askOf(conn, threadId)).send(text, images, mentions, attachments),
         () => {
           options.onUnsent({
             text: typedText(text, attachments),
@@ -128,7 +123,6 @@ export function createStandInStore(
       sending.add(sent);
       return sent;
     },
-    ...calls,
     rewindCheck: () => Promise.reject(new Error(STARTING)),
     rewind: () => Promise.reject(new Error(STARTING)),
     rewindUndo: () => Promise.reject(new Error(STARTING)),
