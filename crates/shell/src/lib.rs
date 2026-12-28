@@ -12,6 +12,7 @@ pub mod picker;
 pub mod places;
 pub mod quiet;
 pub mod takeover;
+mod taskbar;
 pub mod toast;
 pub mod update;
 pub mod updates;

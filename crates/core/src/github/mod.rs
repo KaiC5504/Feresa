@@ -27,7 +27,7 @@ pub(crate) use self::links::{
     PullLookups, link_listed_pulls, link_session_pull_or_log, session_pull_now,
 };
 use self::remembered::Key;
-pub(crate) use self::writes::{CREATE_PR_MAX, pull_head, uncommitted};
+pub(crate) use self::writes::{CREATE_PR_MAX, can_write, pull_head, uncommitted};
 pub use self::writes::{comment, create_issue, create_pr, pr_preview, set_state};
 use crate::Core;
 use crate::local_issues::{self, is_local};

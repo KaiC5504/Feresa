@@ -31,30 +31,31 @@ use feresa_protocol::{
     DeviceLocalFiles, DevicePairAddress, DevicePairConfirm, DevicePairPick, DevicePairStart,
     DevicePairStop, DeviceRename, DeviceRun, DeviceSendFiles, DeviceSendProject,
     DeviceSetRunsFolder, DeviceStopFiles, DeviceTaskStop, DeviceTasksWatch, DeviceUnpair,
-    DraftCreate, DraftDiscard, DraftGet, DraftList, DraftPost, DraftUpdate, FileAsk, FileReadGet,
-    FileSearch, FileWrite, FilesExist, FilesFolder, FilesNamed, FolderAsk, FolderChecksGet,
-    FolderDelete, FolderSizes, ForkCheckGet, GithubCommentAdd, GithubCountsGet, GithubCreateIssue,
-    GithubCreatePr, GithubImage, GithubIssueGet, GithubList, GithubMetaGet, GithubPrPreview,
-    GithubPullChecksGet, GithubPullFiles, GithubPullGet, GithubSetState, GithubStatusGet,
-    GithubSummaryGet, GithubWriteIssue, GithubWriteIssueStop, Hello, ImageGet, LoadWatch,
-    LocalIssueComment, LocalIssueFollow, LocalIssueGet, LocalIssuePost, LocalIssueSetState,
-    LocalIssueSummary, LocalIssueUpdate, LocalIssuesCounts, LocalIssuesList, LocalIssuesMeta,
-    LocalIssuesRead, MacClosedTell, MoveList, PhoneLogRead, PhonePairStart, PhonePairStop,
-    PhoneRemove, PhoneSendFiles, PhoneSetPushKey, PhoneStatusGet, PhoneStopFiles, PhoneTestPush,
-    PlanAnswer, ProgramStop, ProgramsList, ProgramsWatch, ProjectAdd, ProjectCommands, ProjectList,
-    ProjectOwnWork, ProjectRemove, ProjectRemoveCheck, ProjectReorder, ProjectSetStartSettings,
-    ProjectStartSettings, ProjectUntracked, ProjectUpdate, QuestionAnswer, QueueEdit, QueueHold,
-    QueueMove, QueueRemove, RewindCheckGet, RpcError, ScreenUse, SessionCreate, SessionDelete,
-    SessionDeleteCheck, SessionFinish, SessionFromOwn, SessionList, SessionMadeSizes, SessionMove,
-    SessionMoveCancel, SessionMoveCheck, SessionReorder, SessionTake, SessionUpdate, SimulatorUse,
-    SkillApprove, SkillFileGet, SkillGet, SkillPropose, SkillReject, SkillReviewAgain, SshFileGet,
-    SshFolderGet, SshHosts, SshSave, SshSend, SshTransferStop, SshTransfers, TerminalClose,
-    TerminalCreate, TerminalDetach, TerminalInput, TerminalList, TerminalResize, ThreadCards,
-    ThreadClose, ThreadContext, ThreadCreate, ThreadFork, ThreadGet, ThreadItems, ThreadList,
-    ThreadMarkRead, ThreadOpen, ThreadPrewarm, ThreadRead, ThreadRemoteControl, ThreadRename,
-    ThreadRetry, ThreadRewind, ThreadRewindUndo, ThreadSend, ThreadSendNow, ThreadSetMode,
-    ThreadSetModel, ThreadStop, ThreadStopTask, WebImage, WorkThroughClear, WorkThroughIssues,
-    WorkThroughList, WorkThroughStart, WorkThroughStop,
+    DraftCreate, DraftDiscard, DraftGet, DraftList, DraftPost, DraftPostFound, DraftUpdate,
+    FileAsk, FileReadGet, FileSearch, FileWrite, FilesExist, FilesFolder, FilesNamed, FolderAsk,
+    FolderChecksGet, FolderDelete, FolderSizes, ForkCheckGet, GithubCommentAdd, GithubCountsGet,
+    GithubCreateIssue, GithubCreatePr, GithubImage, GithubIssueGet, GithubList, GithubMetaGet,
+    GithubPrPreview, GithubPullChecksGet, GithubPullFiles, GithubPullGet, GithubSetState,
+    GithubStatusGet, GithubSummaryGet, GithubWriteIssue, GithubWriteIssueStop, Hello, ImageGet,
+    LoadWatch, LocalIssueComment, LocalIssueFollow, LocalIssueGet, LocalIssuePost,
+    LocalIssueSetState, LocalIssueSummary, LocalIssueUpdate, LocalIssuesCounts, LocalIssuesList,
+    LocalIssuesMeta, LocalIssuesRead, MacClosedTell, MoveList, PhoneLogRead, PhonePairStart,
+    PhonePairStop, PhoneRemove, PhoneSendFiles, PhoneSetPushKey, PhoneStatusGet, PhoneStopFiles,
+    PhoneTestPush, PlanAnswer, ProgramStop, ProgramsList, ProgramsWatch, ProjectAdd,
+    ProjectCommands, ProjectList, ProjectOwnWork, ProjectRemove, ProjectRemoveCheck,
+    ProjectReorder, ProjectSetStartSettings, ProjectStartSettings, ProjectUntracked, ProjectUpdate,
+    QuestionAnswer, QueueEdit, QueueHold, QueueMove, QueueRemove, RewindCheckGet, RpcError,
+    ScreenUse, SessionCreate, SessionDelete, SessionDeleteCheck, SessionFinish, SessionFromOwn,
+    SessionList, SessionMadeSizes, SessionMove, SessionMoveCancel, SessionMoveCheck,
+    SessionReorder, SessionTake, SessionUpdate, SimulatorUse, SkillApprove, SkillFileGet, SkillGet,
+    SkillPropose, SkillReject, SkillReviewAgain, SshFileGet, SshFolderGet, SshHosts, SshSave,
+    SshSend, SshTransferStop, SshTransfers, TerminalClose, TerminalCreate, TerminalDetach,
+    TerminalInput, TerminalList, TerminalResize, ThreadCards, ThreadClose, ThreadContext,
+    ThreadCreate, ThreadFork, ThreadGet, ThreadItems, ThreadList, ThreadMarkRead, ThreadOpen,
+    ThreadPrewarm, ThreadRead, ThreadRemoteControl, ThreadRename, ThreadRetry, ThreadRewind,
+    ThreadRewindUndo, ThreadSend, ThreadSendNow, ThreadSetMode, ThreadSetModel, ThreadStop,
+    ThreadStopTask, WebImage, WorkThroughClear, WorkThroughIssues, WorkThroughList,
+    WorkThroughStart, WorkThroughStop,
 };
 
 use crate::router::{Router, bad_request};
@@ -190,6 +191,7 @@ pub(crate) fn register(router: &mut Router) {
     router.on::<DraftUpdate, _, _>(drafts::update);
     router.on::<DraftDiscard, _, _>(drafts::discard);
     router.on::<DraftPost, _, _>(drafts::post);
+    router.on::<DraftPostFound, _, _>(drafts::post_found);
     router.on::<SkillPropose, _, _>(skills::propose);
     router.on::<SkillGet, _, _>(skills::get);
     router.on::<SkillFileGet, _, _>(skills::file);

@@ -4,14 +4,19 @@
 use std::collections::VecDeque;
 use std::ffi::OsString;
 use std::io;
+use std::os::windows::io::{AsHandle, AsRawHandle, OwnedHandle};
 use std::path::PathBuf;
 use std::process::Stdio;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::ptr;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command};
+use tokio::sync::Notify;
 use tokio::task::JoinHandle;
+use windows_sys::Win32::Foundation::ERROR_OPERATION_ABORTED;
+use windows_sys::Win32::System::IO::CancelIoEx;
 use windows_sys::Win32::System::Threading::{CREATE_NO_WINDOW, CREATE_SUSPENDED};
 
 use crate::alone::spawn_alone;
@@ -19,14 +24,10 @@ use crate::job::Job;
 use crate::lines::MAX_LINE;
 
 const STDERR_TAIL: usize = 64 << 10;
-/// How long `wait` gives stderr to drain once the program has exited. A grandchild that
-/// inherited the pipe can keep it open much longer, so end of stderr is not waited for.
-const STDERR_SETTLE: Duration = Duration::from_millis(250);
 /// Pause before reading stderr again after a read error, so a lasting error cannot spin.
 const STDERR_RETRY: Duration = Duration::from_millis(10);
-/// Once the program has exited, how long a quiet stdout is read before it counts as ended. A
-/// grandchild that inherited the pipe can keep it open long after.
-const STDOUT_SETTLE: Duration = Duration::from_millis(250);
+/// Between two tries of `end_idle_read`: the first can come before the read has begun.
+const IDLE_AGAIN: Duration = Duration::from_millis(10);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Spawn {
@@ -54,8 +55,12 @@ pub struct AgentProcess {
     pid: u32,
     stdin: Option<ChildStdin>,
     stdout: Lines<BufReader<ChildStdout>>,
+    stdout_pipe: OwnedHandle,
     stderr_tail: Arc<Mutex<Tail>>,
     stderr_reader: Option<JoinHandle<()>>,
+    stderr_pipe: OwnedHandle,
+    /// Told when a read of stderr got nothing: the pipe was empty, or it cannot be read.
+    stderr_idle: Arc<Notify>,
     exited: bool,
 }
 
@@ -82,16 +87,23 @@ impl AgentProcess {
         let stdin = piped(child.stdin.take())?;
         let stdout = piped(child.stdout.take())?;
         let stderr = piped(child.stderr.take())?;
+        let stdout_pipe = stdout.as_handle().try_clone_to_owned()?;
+        let stderr_pipe = stderr.as_handle().try_clone_to_owned()?;
         let stderr_tail = Arc::new(Mutex::new(Tail::default()));
-        let stderr_reader = tokio::spawn(keep_tail(stderr, stderr_tail.clone()));
+        let stderr_idle = Arc::new(Notify::new());
+        let stderr_reader =
+            tokio::spawn(keep_tail(stderr, stderr_tail.clone(), stderr_idle.clone()));
         Ok(AgentProcess {
             job,
             child,
             pid,
             stdin: Some(stdin),
             stdout: Lines::new(BufReader::with_capacity(1 << 16, stdout), MAX_LINE),
+            stdout_pipe,
             stderr_tail,
             stderr_reader: Some(stderr_reader),
+            stderr_pipe,
+            stderr_idle,
             exited: false,
         })
     }
@@ -129,9 +141,12 @@ impl AgentProcess {
                 _ = self.child.wait() => self.exited = true,
             }
         }
-        tokio::time::timeout(STDOUT_SETTLE, self.stdout.next())
-            .await
-            .unwrap_or(Output::Closed)
+        loop {
+            end_idle_read(&self.stdout_pipe);
+            if let Ok(output) = tokio::time::timeout(IDLE_AGAIN, self.stdout.next()).await {
+                return output;
+            }
+        }
     }
 
     pub fn close_stdin(&mut self) {
@@ -163,17 +178,33 @@ impl AgentProcess {
             .await
             .ok()
             .and_then(|status| status.code());
-        if let Some(reader) = self.stderr_reader.as_mut()
-            && tokio::time::timeout(STDERR_SETTLE, reader).await.is_ok()
-        {
-            self.stderr_reader = None;
+        self.read_stderr_left().await;
+        let stderr_tail = self.tail().text();
+        Exit { code, stderr_tail }
+    }
+
+    /// Once the program has exited, waits until all it wrote to stderr is in the tail. A
+    /// grandchild that inherited the pipe can keep it open long after.
+    async fn read_stderr_left(&mut self) {
+        // A grandchild that never stops writing keeps the pipe from being empty. The pipe holds less
+        // than this, so once this much more is read, all from before the exit is.
+        let enough = self.tail().seen + 2 * STDERR_TAIL as u64;
+        while let Some(reader) = self.stderr_reader.as_mut() {
+            end_idle_read(&self.stderr_pipe);
+            tokio::select! {
+                _ = reader => self.stderr_reader = None,
+                () = self.stderr_idle.notified() => return,
+                () = tokio::time::sleep(IDLE_AGAIN) => if self.tail().seen >= enough {
+                    return;
+                },
+            }
         }
-        let stderr_tail = self
-            .stderr_tail
+    }
+
+    fn tail(&self) -> MutexGuard<'_, Tail> {
+        self.stderr_tail
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .text();
-        Exit { code, stderr_tail }
     }
 
     /// Ends input, waits up to `grace` for the program to leave by itself, then kills the tree.
@@ -216,8 +247,17 @@ fn piped<T>(pipe: Option<T>) -> io::Result<T> {
     pipe.ok_or_else(|| io::Error::other("a standard stream of the child is not piped"))
 }
 
+/// Ends a read that waits on an empty pipe; one that has data keeps it. A read of a program's
+/// output ended so after the program's exit has therefore missed nothing the program wrote, which
+/// no time limit can promise on a busy machine.
+fn end_idle_read(pipe: &OwnedHandle) {
+    // SAFETY: the handle is open, and a null OVERLAPPED stands for every read on the pipe. With no
+    // read waiting it fails, and changes nothing.
+    unsafe { CancelIoEx(pipe.as_raw_handle(), ptr::null()) };
+}
+
 /// Reads stderr to its end so the program never blocks on it, keeping only the last bytes.
-async fn keep_tail(mut stderr: ChildStderr, tail: Arc<Mutex<Tail>>) {
+async fn keep_tail(mut stderr: ChildStderr, tail: Arc<Mutex<Tail>>, idle: Arc<Notify>) {
     let mut chunk = vec![0; 8192];
     loop {
         match stderr.read(&mut chunk).await {
@@ -227,7 +267,12 @@ async fn keep_tail(mut stderr: ChildStderr, tail: Arc<Mutex<Tail>>) {
                 .unwrap_or_else(PoisonError::into_inner)
                 .push(&chunk[..read]),
             // Giving up would leave the program to block once the pipe is full.
-            Err(_) => tokio::time::sleep(STDERR_RETRY).await,
+            Err(error) => {
+                idle.notify_one();
+                if error.raw_os_error() != Some(ERROR_OPERATION_ABORTED as i32) {
+                    tokio::time::sleep(STDERR_RETRY).await;
+                }
+            }
         }
     }
 }
@@ -237,11 +282,14 @@ async fn keep_tail(mut stderr: ChildStderr, tail: Arc<Mutex<Tail>>) {
 struct Tail {
     bytes: VecDeque<u8>,
     cut: bool,
+    /// All that was ever pushed.
+    seen: u64,
 }
 
 impl Tail {
     fn push(&mut self, chunk: &[u8]) {
         self.bytes.extend(chunk);
+        self.seen += chunk.len() as u64;
         let excess = self.bytes.len().saturating_sub(STDERR_TAIL);
         if excess > 0 {
             self.bytes.drain(..excess);

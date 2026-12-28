@@ -1,19 +1,19 @@
-//! Changes on GitHub, each one only on the owner's word: through `gh api` REST with the body
+//! Changes on GitHub, each one only on the owner's word, apart from the issues Claude found itself: through `gh api` REST with the body
 //! as JSON on stdin. A session's branch is pushed with git, never gh.
 
 use std::path::Path;
 use std::time::Duration;
 
 use feresa_protocol::{
-    GithubComment, GithubCommentParams, GithubCommit, GithubCreatePrParams, GithubKind, GithubLink,
-    GithubRepo, GithubSetStateParams, GithubState, GithubSummary, OnSessionChanged, PrPreview,
-    Project, RpcError, SessionId,
+    ErrorCode, GithubComment, GithubCommentParams, GithubCommit, GithubCreatePrParams, GithubKind,
+    GithubLink, GithubRepo, GithubSetStateParams, GithubState, GithubSummary, MAYBE_DONE,
+    OnSessionChanged, PrPreview, Project, RpcError, SessionId,
 };
 use serde_json::json;
 
 use super::{
-    GH_LIMIT, NO_REMOTE, gql, item_vars, keeps_own, missing_item, parse, queries, repo_of, rest,
-    unreadable,
+    GH_LIMIT, GhError, NO_REMOTE, gql, item_vars, keeps_own, missing_item, parse, queries, repo_of,
+    rest, unreadable,
 };
 use crate::local_issues::{self, is_local};
 use crate::router::{bad_request, conflict, github_unavailable, internal, unavailable};
@@ -28,6 +28,13 @@ pub(crate) const CREATE_PR_MAX: Duration = PUSH_TIMEOUT
     .saturating_add(git::GIT_TIMEOUT.saturating_mul(4));
 /// More than the form shows; the count of the rest is in `ahead`.
 const MAX_LISTED: &str = "--max-count=100";
+
+/// Whether the owner may push to the repository.
+pub(crate) async fn can_write(core: &Core, repo: &GithubRepo) -> Result<bool, RpcError> {
+    let path = format!("repos/{}/{}", repo.owner, repo.repo);
+    let found = rest(core, "GET", &path, None).await?;
+    Ok(found["permissions"]["push"] == true)
+}
 
 /// Creates an issue in the project's repository.
 pub async fn create_issue(
@@ -57,8 +64,19 @@ pub async fn create_issue(
             "assignees": assignees,
         })),
     )
-    .await?;
-    parse::rest_link(GithubKind::Issue, created).map_err(unreadable)
+    .await
+    .map_err(maybe_made)?;
+    parse::rest_link(GithubKind::Issue, created).map_err(|err| maybe_made(unreadable(err)))
+}
+
+/// GitHub may have made the issue when its answer never came or cannot be read, and an error that
+/// only says so would have it posted twice.
+fn maybe_made(err: RpcError) -> RpcError {
+    if err.code == ErrorCode::Internal || err.message == GhError::TimedOut.to_string() {
+        unavailable(MAYBE_DONE)
+    } else {
+        err
+    }
 }
 
 /// Issues and pull requests share their comments on GitHub.

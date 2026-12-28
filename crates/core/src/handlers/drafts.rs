@@ -3,7 +3,7 @@ use feresa_protocol::{
 };
 
 use super::title;
-use crate::router::{Ctx, bad_request};
+use crate::router::{Ctx, bad_request, conflict};
 use crate::{drafts, github};
 
 pub(super) async fn list(
@@ -55,4 +55,18 @@ pub(super) async fn post(ctx: Ctx, params: DraftIdParams) -> Result<IssueDraft, 
         .await
     })
     .await
+}
+
+/// An issue in somebody else's repository cannot be taken back, so those wait for the owner's Post.
+pub(super) async fn post_found(ctx: Ctx, params: DraftIdParams) -> Result<IssueDraft, RpcError> {
+    let project = drafts::project_of(&ctx.core, params.draft_id.clone()).await?;
+    if let Some(repo) = &project.github
+        && !github::can_write(&ctx.core, repo).await?
+    {
+        return Err(conflict(format!(
+            "{}/{} is not the owner's repository, so only they post there.",
+            repo.owner, repo.repo
+        )));
+    }
+    post(ctx, params).await
 }
