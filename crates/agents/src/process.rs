@@ -59,8 +59,8 @@ pub struct AgentProcess {
     stderr_tail: Arc<Mutex<Tail>>,
     stderr_reader: Option<JoinHandle<()>>,
     stderr_pipe: OwnedHandle,
-    /// Told when a read of stderr was ended because the pipe was empty.
-    stderr_empty: Arc<Notify>,
+    /// Told when a read of stderr got nothing: the pipe was empty, or it cannot be read.
+    stderr_idle: Arc<Notify>,
     exited: bool,
 }
 
@@ -90,9 +90,9 @@ impl AgentProcess {
         let stdout_pipe = stdout.as_handle().try_clone_to_owned()?;
         let stderr_pipe = stderr.as_handle().try_clone_to_owned()?;
         let stderr_tail = Arc::new(Mutex::new(Tail::default()));
-        let stderr_empty = Arc::new(Notify::new());
+        let stderr_idle = Arc::new(Notify::new());
         let stderr_reader =
-            tokio::spawn(keep_tail(stderr, stderr_tail.clone(), stderr_empty.clone()));
+            tokio::spawn(keep_tail(stderr, stderr_tail.clone(), stderr_idle.clone()));
         Ok(AgentProcess {
             job,
             child,
@@ -103,7 +103,7 @@ impl AgentProcess {
             stderr_tail,
             stderr_reader: Some(stderr_reader),
             stderr_pipe,
-            stderr_empty,
+            stderr_idle,
             exited: false,
         })
     }
@@ -193,7 +193,7 @@ impl AgentProcess {
             end_idle_read(&self.stderr_pipe);
             tokio::select! {
                 _ = reader => self.stderr_reader = None,
-                () = self.stderr_empty.notified() => return,
+                () = self.stderr_idle.notified() => return,
                 () = tokio::time::sleep(IDLE_AGAIN) => if self.tail().seen >= enough {
                     return;
                 },
@@ -257,7 +257,7 @@ fn end_idle_read(pipe: &OwnedHandle) {
 }
 
 /// Reads stderr to its end so the program never blocks on it, keeping only the last bytes.
-async fn keep_tail(mut stderr: ChildStderr, tail: Arc<Mutex<Tail>>, empty: Arc<Notify>) {
+async fn keep_tail(mut stderr: ChildStderr, tail: Arc<Mutex<Tail>>, idle: Arc<Notify>) {
     let mut chunk = vec![0; 8192];
     loop {
         match stderr.read(&mut chunk).await {
@@ -266,11 +266,13 @@ async fn keep_tail(mut stderr: ChildStderr, tail: Arc<Mutex<Tail>>, empty: Arc<N
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .push(&chunk[..read]),
-            Err(error) if error.raw_os_error() == Some(ERROR_OPERATION_ABORTED as i32) => {
-                empty.notify_one();
-            }
             // Giving up would leave the program to block once the pipe is full.
-            Err(_) => tokio::time::sleep(STDERR_RETRY).await,
+            Err(error) => {
+                idle.notify_one();
+                if error.raw_os_error() != Some(ERROR_OPERATION_ABORTED as i32) {
+                    tokio::time::sleep(STDERR_RETRY).await;
+                }
+            }
         }
     }
 }
