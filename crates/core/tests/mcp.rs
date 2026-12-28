@@ -566,6 +566,9 @@ async fn a_draft_needs_a_type_and_one_priority() {
     let listed = drafts::list(&running.core, project.clone()).await.unwrap();
     assert!(listed.is_empty());
 
+    arguments["labels"] = json!(["bug", "priority: low"]);
+    let (text, is_error) = server.call_tool("draft_issue", arguments.clone()).await;
+    assert!(is_error && text.contains("why_low"), "{text}");
     arguments["labels"] = json!(LABELS);
     let (text, is_error) = server.call_tool("draft_issue", arguments).await;
     assert!(!is_error, "{text}");
@@ -577,7 +580,10 @@ async fn a_draft_needs_a_type_and_one_priority() {
     }
     let kept = drafts::get(&running.core, id.clone()).await.unwrap();
     assert_eq!(kept.labels, LABELS);
-    let change = json!({"draft": id, "labels": ["enhancement", "priority: low"]});
+    let mut change = json!({"draft": id, "labels": ["enhancement", "priority: low"]});
+    let (text, is_error) = server.call_tool("update_draft_issue", change.clone()).await;
+    assert!(is_error && text.contains("why_low"), "{text}");
+    change["why_low"] = json!("Waits for the Mac.");
     let (text, is_error) = server.call_tool("update_draft_issue", change).await;
     assert!(!is_error, "{text}");
     let changed = drafts::get(&running.core, id).await.unwrap();

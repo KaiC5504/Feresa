@@ -1,5 +1,5 @@
 //! What every issue Claude writes carries, from a chat or for the New issue page: a category in
-//! front of its title, its type and one priority.
+//! front of its title and one priority; one from a chat also its type.
 
 use feresa_protocol::PRIORITIES;
 
@@ -25,11 +25,37 @@ pub(crate) const CATEGORIES: [&str; 9] = [
     "QUESTION",
 ];
 
+const LOW: &str = PRIORITIES[2];
+
 /// GitHub's own labels that say what an issue is.
 const TYPES: [&str; 4] = ["bug", "enhancement", "documentation", "question"];
 
-/// What an issue of Claude's lacks to say what it is and how soon it should be done.
-pub(crate) fn type_and_priority(labels: &[String]) -> Result<(), String> {
+/// What a draft of Claude's lacks, all at once, of the title and the labels that are given.
+pub(crate) fn follows(title: Option<&str>, labels: Option<&[String]>) -> Result<(), String> {
+    let title = title.and_then(|title| has_category(title).err());
+    let labels = labels.and_then(|labels| type_and_priority(labels).err());
+    let missing: Vec<String> = title.into_iter().chain(labels).collect();
+    if missing.is_empty() {
+        return Ok(());
+    }
+    Err(missing.join(" "))
+}
+
+/// Holds Claude to its reason for the lowest priority, as it gave that too easily.
+pub(crate) fn low_has_reason(labels: &[String], why: Option<&str>) -> Result<(), String> {
+    if !is_low(labels) || why.is_some_and(|why| !why.trim().is_empty()) {
+        return Ok(());
+    }
+    Err(format!(
+        "{LOW:?} is only for what is truly rare in normal use or waits for something else. Say in why_low which it is, or take the priority above it."
+    ))
+}
+
+pub(crate) fn is_low(labels: &[String]) -> bool {
+    labels.iter().any(|label| label.eq_ignore_ascii_case(LOW))
+}
+
+fn type_and_priority(labels: &[String]) -> Result<(), String> {
     let count = |known: &[&str]| {
         let is_known = |label: &&String| known.iter().any(|k| k.eq_ignore_ascii_case(label));
         labels.iter().filter(is_known).count()
@@ -54,8 +80,7 @@ fn split(title: &str) -> Option<(&'static str, &str)> {
     Some((known(category)?, rest.trim()))
 }
 
-/// Refuses a title of Claude's that does not start with exactly one category.
-pub(crate) fn has_category(title: &str) -> Result<(), String> {
+fn has_category(title: &str) -> Result<(), String> {
     if let Some((category, rest)) = split(title)
         && !rest.is_empty()
         && split(rest).is_none()
@@ -65,9 +90,17 @@ pub(crate) fn has_category(title: &str) -> Result<(), String> {
     }
     let choices = CATEGORIES.map(|category| format!("[{category}]"));
     Err(format!(
-        "An issue's title must start with exactly one category, as in \"[BUG] The list jumps\". The categories are {}.",
+        "An issue's title must start with exactly one category in capitals and one space, as in \"[BUG] The list jumps\". The categories are {}.",
         choices.join(", ")
     ))
+}
+
+/// The title without its category, for where it stands inside another one.
+pub(crate) fn untitled(title: &str) -> &str {
+    split(title)
+        .map(|(_, rest)| rest)
+        .filter(|rest| !rest.is_empty())
+        .unwrap_or(title)
 }
 
 /// The title with this category in front, in place of any it had; `None` without a known category
@@ -108,6 +141,37 @@ mod tests {
             for category in CATEGORIES {
                 assert!(refused.contains(&format!("[{category}]")), "{refused}");
             }
+        }
+    }
+
+    #[test]
+    fn a_refusal_names_all_that_is_missing() {
+        let labels = ["bug".to_owned()];
+        let refused = follows(Some("Crash"), Some(&labels)).unwrap_err();
+        assert!(refused.contains("[BUG]") && refused.contains("priority: high"));
+        assert_eq!(follows(None, None), Ok(()));
+    }
+
+    #[test]
+    fn only_the_lowest_priority_needs_a_reason() {
+        for (label, needs) in [
+            ("priority: high", false),
+            ("priority: medium", false),
+            ("priority: low", true),
+            ("Priority: Low", true),
+        ] {
+            let labels = ["bug".to_owned(), label.to_owned()];
+            assert_eq!(low_has_reason(&labels, None).is_err(), needs, "{label}");
+            assert_eq!(low_has_reason(&labels, Some(" ")).is_err(), needs);
+            assert_eq!(low_has_reason(&labels, Some("Waits for #5.")), Ok(()));
+        }
+    }
+
+    #[test]
+    fn a_title_reads_without_its_category() {
+        assert_eq!(untitled("[BUG] Crash"), "Crash");
+        for title in ["Crash", "[x] Crash", "[BUG]"] {
+            assert_eq!(untitled(title), title);
         }
     }
 

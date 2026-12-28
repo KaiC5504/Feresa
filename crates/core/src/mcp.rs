@@ -37,7 +37,7 @@ use serde_json::{Value, json};
 
 use crate::browser_use::COMES_BACK_WITHIN;
 use crate::drafts::BEING_POSTED;
-use crate::issue_rules::{CATEGORIES, has_category, issue_rules, type_and_priority};
+use crate::issue_rules::{CATEGORIES, follows, is_low, issue_rules, low_has_reason};
 use crate::runs::cli::spelled;
 use crate::skills::{SkillLock, SystemSkillLock};
 use crate::store::now_ms;
@@ -248,6 +248,7 @@ impl Server {
 
     fn draft(&self, arguments: Value) -> Result<String, String> {
         let args: DraftArgs = parse("draft_issue", arguments)?;
+        low_has_reason(&args.labels, args.why_low.as_deref())?;
         let params = DraftCreateParams {
             thread_id: self.thread_id.clone(),
             title: args.title,
@@ -288,12 +289,15 @@ impl Server {
 
     fn update(&self, arguments: Value) -> Result<String, String> {
         let args: UpdateArgs = parse("update_draft_issue", arguments)?;
-        let title = args.title.as_deref().map_or(Ok(()), has_category);
-        let labels = args.labels.as_deref().map_or(Ok(()), type_and_priority);
-        title
-            .and(labels)
+        follows(args.title.as_deref(), args.labels.as_deref())
             .map_err(|missing| format!("Nothing was changed. {missing}"))?;
-        self.ensure_ours(&args.draft)?;
+        let draft = self.ensure_ours(&args.draft)?;
+        if let Some(labels) = &args.labels
+            && !is_low(&draft.labels)
+        {
+            low_has_reason(labels, args.why_low.as_deref())
+                .map_err(|missing| format!("Nothing was changed. {missing}"))?;
+        }
         let params = DraftUpdateParams {
             draft_id: args.draft,
             title: args.title,
@@ -309,11 +313,9 @@ impl Server {
         let args: PostArgs = parse("post_issue", arguments)?;
         let draft = self.ensure_ours(&args.draft)?;
         if draft.state == DraftState::Draft {
-            has_category(&draft.title)
-                .and_then(|()| type_and_priority(&draft.labels))
-                .map_err(|missing| {
-                    format!("Not posted. {missing} Set that with update_draft_issue, then post it.")
-                })?;
+            follows(Some(&draft.title), Some(&draft.labels)).map_err(|missing| {
+                format!("Not posted. {missing} Set that with update_draft_issue, then post it.")
+            })?;
         }
         let draft = self.call::<DraftPost>(DraftIdParams {
             draft_id: args.draft,
@@ -580,6 +582,7 @@ struct DraftArgs {
     owner_brought_it_up: bool,
     #[serde(default)]
     labels: Vec<String>,
+    why_low: Option<String>,
     #[serde(default)]
     assignees: Vec<String>,
 }
@@ -590,6 +593,7 @@ struct UpdateArgs {
     title: Option<String>,
     body: Option<String>,
     labels: Option<Vec<String>>,
+    why_low: Option<String>,
     assignees: Option<Vec<String>>,
 }
 
@@ -836,7 +840,7 @@ fn initialized(params: &Value, has_phone: bool) -> Value {
 fn tools(has_phone: bool) -> Value {
     let strings = |description: &str| json!({"type": "array", "items": {"type": "string"}, "description": description});
     let labels = strings(
-        "Always the issue's type (bug, enhancement, documentation or question) and one priority: \"priority: high\" (before other work: lost, broken or slow in normal use), \"priority: medium\" (soon) or \"priority: low\" (only what is truly rare or waits for something else). In doubt take the higher; the guide issues has examples. On GitHub any others must exist in the repository.",
+        "Always the issue's type (bug, enhancement, documentation or question) and one priority: \"priority: high\" (before other work: something lost, broken or slow in normal use, private data or safety at risk, or other work waits), \"priority: medium\" (soon) or \"priority: low\" (only what is truly rare or waits for something else). Judge by the effect on the owner in normal use, never by how small or easy the fix is, and in doubt take the higher. On GitHub any others must exist in the repository.",
     );
     let title = json!({
         "type": "string",
@@ -844,6 +848,10 @@ fn tools(has_phone: bool) -> Value {
             "Starts with one category in square brackets, as in \"[BUG] The list jumps\": {}.",
             CATEGORIES.join(", ")
         ),
+    });
+    let why_low = json!({
+        "type": "string",
+        "description": "Only with \"priority: low\", which is refused without it: what makes this truly rare in normal use, what it waits for, or that the owner asked for low.",
     });
     let assignees = strings("GitHub logins.");
     let draft = json!({
@@ -873,6 +881,7 @@ fn tools(has_phone: bool) -> Value {
                     "title": title,
                     "body": {"type": "string", "description": "The issue's description, in Markdown."},
                     "labels": labels,
+                    "why_low": why_low,
                     "assignees": assignees,
                     "owner_brought_it_up": {"type": "boolean", "description": "false: you found the problem or the possible improvement yourself, so it is posted now. true: the owner told you of it, or asked for this issue or for drafts, so it waits for them."},
                 },
@@ -890,6 +899,7 @@ fn tools(has_phone: bool) -> Value {
                     "title": title,
                     "body": {"type": "string", "description": "Markdown."},
                     "labels": labels,
+                    "why_low": why_low,
                     "assignees": assignees,
                 },
                 "required": ["draft"],
@@ -1239,7 +1249,7 @@ fn tools(has_phone: bool) -> Value {
         },
         {
             "name": "guide",
-            "description": "How to do longer work with Feresa's tools well. browser: using, testing and showing pages. issues: writing GitHub issues. finish: ending the session and cleaning up. devices: running heavy commands on another of the owner's devices. Read devices before the first command there, and the others once before work of several steps, not for a single one.",
+            "description": "How to do longer work with Feresa's tools well. browser: using, testing and showing pages. issues: writing GitHub issues. finish: ending the session and cleaning up. devices: running heavy commands on another of the owner's devices. Read devices before the first command there, issues before the first issue you write in a chat, a single one too, and the others once before work of several steps, not for a single one.",
             "inputSchema": {
                 "type": "object",
                 "properties": {"topic": {"type": "string", "enum": topics}},

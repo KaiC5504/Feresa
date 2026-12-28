@@ -3,7 +3,7 @@ use feresa_protocol::{
 };
 
 use super::title;
-use crate::issue_rules::{has_category, type_and_priority};
+use crate::issue_rules::follows;
 use crate::router::{Ctx, bad_request, conflict};
 use crate::{drafts, github};
 
@@ -23,8 +23,7 @@ pub(super) async fn create(ctx: Ctx, params: DraftCreateParams) -> Result<IssueD
         title: title(&params.title)?,
         ..params
     };
-    has_category(&params.title).map_err(bad_request)?;
-    type_and_priority(&params.labels).map_err(bad_request)?;
+    follows(Some(&params.title), Some(&params.labels)).map_err(bad_request)?;
     drafts::create(&ctx.core, params).await
 }
 

@@ -2,6 +2,7 @@
 
 use super::reader::{Reader, UNKNOWN};
 use crate::commands::{Shell, Word};
+use crate::issue_rules::follows;
 
 const PAGE: &str = "Feresa stopped this: it opens the page outside Feresa. Use browser_open, and leave the page open if it is for the owner to see. If the owner asked for another browser, name that browser in the command.";
 const GH_PAGE: &str = "Feresa stopped this: it opens the page outside Feresa. Get the address without opening it (`--json url`, or `gh browse -n`) and use browser_open.";
@@ -112,16 +113,26 @@ impl Reader<'_> {
             return self.protected.instead.browser.then(|| GH_PAGE.into());
         }
         let repo = self.protected.instead.repo.as_deref()?.to_lowercase();
-        let posts = match *first {
+        let (posts, title) = match *first {
             "issue" => {
                 let own = named_repo(rest)
                     .is_none_or(|named| named.contains(UNKNOWN) || full_name(named) == repo);
-                own && matches!(subcommand(rest), Some("create" | "new"))
+                match subcommand(rest) {
+                    Some("create" | "new") => (own, None),
+                    Some("edit") if own => (false, value_of(rest, &["--title", "-t"])),
+                    _ => (false, None),
+                }
             }
-            "api" => posts_issue(rest, &repo),
-            _ => false,
+            "api" => (posts_issue(rest, &repo), renamed_to(rest, &repo)),
+            _ => (false, None),
         };
-        posts.then(|| ISSUE.into())
+        if posts {
+            return Some(ISSUE.into());
+        }
+        let wrong = follows(Some(title?), None).err()?;
+        Some(format!(
+            "Feresa stopped this. {wrong} Write the category out in the command."
+        ))
     }
 }
 
@@ -172,15 +183,46 @@ fn named_repo<'t>(words: &[&'t str]) -> Option<&'t str> {
     })
 }
 
+fn value_of<'t>(words: &[&'t str], names: &[&str]) -> Option<&'t str> {
+    words.iter().enumerate().find_map(|(at, word)| {
+        if names.contains(word) {
+            return words.get(at + 1).copied();
+        }
+        let (name, value) = word.split_once('=')?;
+        names.contains(&name).then_some(value)
+    })
+}
+
+/// The title `gh api` gives an issue that is already posted.
+fn renamed_to<'t>(words: &[&'t str], repo: &str) -> Option<&'t str> {
+    let to_one = words.iter().any(|word| {
+        let path = word.trim_start_matches('/').to_lowercase();
+        path.rsplit_once('/').is_some_and(|(issues, number)| {
+            is_issues(issues, repo) && !number.is_empty() && !number.contains(['?', '='])
+        })
+    });
+    let title = words.iter().find_map(|word| {
+        let field = ["--raw-field=", "--field=", "-f", "-F"]
+            .iter()
+            .find_map(|field| word.strip_prefix(field));
+        field.unwrap_or(word).strip_prefix("title=")
+    });
+    title.filter(|_| to_one)
+}
+
+/// Whether the path, in small letters, is that of the repository's issues.
+fn is_issues(path: &str, repo: &str) -> bool {
+    matches!(
+        path,
+        "repos/{owner}/{repo}/issues" | "repos/:owner/:repo/issues"
+    ) || path == format!("repos/{repo}/issues")
+}
+
 /// `gh api` posts by itself once it is given a field.
 fn posts_issue(words: &[&str], repo: &str) -> bool {
-    let to_issues = words.iter().any(|word| {
-        let path = word.trim_start_matches('/').to_lowercase();
-        matches!(
-            &*path,
-            "repos/{owner}/{repo}/issues" | "repos/:owner/:repo/issues"
-        ) || path == format!("repos/{repo}/issues")
-    });
+    let to_issues = words
+        .iter()
+        .any(|word| is_issues(&word.trim_start_matches('/').to_lowercase(), repo));
     let method = words.iter().enumerate().find_map(|(at, word)| {
         if matches!(*word, "-X" | "--method") {
             return words.get(at + 1).copied();
@@ -325,6 +367,38 @@ mod tests {
             "gh api -X GET repos/owner/app/issues -f state=open",
             "gh api repos/owner/app/issues/5/comments -f body=x",
             "gh pr create -t x -b y",
+        ] {
+            assert_eq!(told(command, Shell::Bash, true, repo), None, "{command}");
+        }
+    }
+
+    #[test]
+    fn an_issue_keeps_a_category_when_it_is_renamed() {
+        let repo = Some("Owner/App");
+        for command in [
+            "gh issue edit 5 --title 'The list jumps'",
+            "gh issue edit 5 -t '[CRASH] On save' --add-label bug",
+            "gh issue edit 5 -R owner/app --title=Crash",
+            "t=$(cat title.txt); gh issue edit 5 --title \"$t\"",
+            "for n in 5 6; do gh issue edit $n --title \"Crash $n\"; done",
+            "gh api -X PATCH repos/owner/app/issues/5 -f title=Crash",
+            "gh api --method PATCH repos/{owner}/{repo}/issues/5 --raw-field 'title=[bug] Crash'",
+        ] {
+            let refusal = told(command, Shell::Bash, true, repo);
+            assert!(
+                refusal.is_some_and(|it| it.contains("[PERFORMANCE]")),
+                "{command}"
+            );
+        }
+        for command in [
+            "gh issue edit 5 --title '[BUG] The list jumps'",
+            "gh issue edit 5 --title \"[BUG] $(cat title.txt)\"",
+            "gh issue edit 5 --add-label 'priority: high'",
+            "gh issue edit 5 -R other/thing --title Crash",
+            "gh pr edit 5 --title Crash",
+            "gh api -X PATCH repos/owner/app/issues/5 -f 'title=[BUG] Crash'",
+            "gh api -X PATCH repos/owner/app/issues/5 -f state=closed",
+            "gh api -X PATCH repos/other/app/issues/5 -f title=Crash",
         ] {
             assert_eq!(told(command, Shell::Bash, true, repo), None, "{command}");
         }

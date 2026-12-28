@@ -2780,10 +2780,11 @@ async fn preview_title_and_body_from_the_issue() {
     gh.reply("query Preview(", fixture("preview-none.json"));
     let mut core = TestCore::start(gh.clone()).await;
     let cloned = core.cloned_project().await;
-    let from_issue = core
-        .session_from(&cloned.project, issue_link(58))
-        .await
-        .unwrap();
+    let link = GithubLink {
+        title: "[BUG] Crash on start".into(),
+        ..issue_link(58)
+    };
+    let from_issue = core.session_from(&cloned.project, link).await.unwrap();
     let preview = core.preview(&from_issue).await.unwrap();
     assert_eq!(
         (preview.title.as_str(), preview.body.as_str()),

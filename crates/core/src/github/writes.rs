@@ -15,6 +15,7 @@ use super::{
     GH_LIMIT, GhError, NO_REMOTE, gql, item_vars, keeps_own, missing_item, parse, queries, repo_of,
     rest, unreadable,
 };
+use crate::issue_rules::untitled;
 use crate::local_issues::{self, is_local};
 use crate::router::{bad_request, conflict, github_unavailable, internal, unavailable};
 use crate::store::sessions;
@@ -238,7 +239,7 @@ pub async fn pr_preview(core: &Core, session_id: &SessionId) -> Result<PrPreview
     let there: Vec<&GithubLink> = held.filter(|issue| !is_local(issue)).collect();
     let (title, body) = match there[..] {
         [issue] => (
-            format!("Fix #{}: {}", issue.number, issue.title),
+            format!("Fix #{}: {}", issue.number, untitled(&issue.title)),
             format!("Fixes #{}.", issue.number),
         ),
         // GitHub closes only the issue right after a keyword, so each one gets its own.

@@ -27,7 +27,7 @@ use tokio::sync::oneshot::{Receiver, Sender, channel};
 use crate::Core;
 use crate::events::Conn;
 use crate::github;
-use crate::issue_rules::{CATEGORIES, issue_rules, titled};
+use crate::issue_rules::{CATEGORIES, issue_rules, low_has_reason, titled};
 use crate::prefs;
 use crate::router::{agent_missing, bad_request, blocking, conflict, internal, unavailable};
 use crate::store::random_id;
@@ -39,9 +39,9 @@ const EFFORT: &str = "medium";
 const TOOLS: [&str; 3] = ["Read", "Grep", "Glob"];
 /// `schema` puts the categories in. The category comes first, so that the form can show it in front
 /// of the title while Claude still writes.
-const SCHEMA: &str = r#"{"type":"object","properties":{"category":{"type":"string","enum":$categories},"title":{"type":"string"},"body":{"type":"string"},"labels":{"type":"array","items":{"type":"string"}},"priority":{"type":"string","enum":["high","medium","low"]}},"required":["category","title","body","labels","priority"],"additionalProperties":false}"#;
+const SCHEMA: &str = r#"{"type":"object","properties":{"category":{"type":"string","enum":$categories},"title":{"type":"string"},"body":{"type":"string"},"labels":{"type":"array","items":{"type":"string"}},"priority":{"type":"string","enum":["high","medium","low"]},"why_low":{"type":"string"}},"required":["category","title","body","labels","priority","why_low"],"additionalProperties":false}"#;
 const ASK: &str = concat!(
-    "The user, who owns this project, describes a problem in it. Write it up as a GitHub issue: a short title, and a body in GitHub Markdown that says what happens and what should happen instead. Read the project's CLAUDE.md first if there is one, and follow it. Read the project's other files if that helps, and change nothing. Give it a category, which Feresa puts in front of the title, so leave it out there, and a priority.\n",
+    "The user, who owns this project, describes a problem in it. Write it up as a GitHub issue: a short title, and a body in GitHub Markdown that says what happens and what should happen instead. Read the project's CLAUDE.md first if there is one, and follow it. Read the project's other files if that helps, and change nothing. Give it a category, which Feresa puts in front of the title, so leave it out there, and a priority. For low, why_low says what makes it truly rare or what it waits for, and otherwise it is empty; low without it becomes medium.\n",
     issue_rules!()
 );
 /// After the owner's words. The issue may be public, and the files cannot go with it.
@@ -76,6 +76,9 @@ pub struct IssueAnswer {
     pub labels: Vec<String>,
     /// `high`, `medium` or `low`.
     pub priority: String,
+    /// What makes it rare or what it waits for; without it, `low` becomes `medium`.
+    #[serde(default)]
+    pub why_low: String,
 }
 
 /// Hears the title and the body as far as they are written.
@@ -430,8 +433,9 @@ fn failed(err: io::Error) -> RpcError {
     }
 }
 
-/// The issue with its category in front of the title, only the project's own labels, in the project's spelling, and
-/// one priority. A project without the priority labels gets Claude's all the same.
+/// The issue with its category in front of the title, only the project's own labels, in the
+/// project's spelling, and one priority. A project without the priority labels gets Claude's all
+/// the same.
 fn tidy(issue: IssueAnswer, labels: &[String]) -> Result<WrittenIssue, RpcError> {
     let title = titled(&issue.category, &issue.title)
         .ok_or_else(|| unavailable("Claude's answer had no title or no category."))?;
@@ -440,6 +444,8 @@ fn tidy(issue: IssueAnswer, labels: &[String]) -> Result<WrittenIssue, RpcError>
         .into_iter()
         .find(|known| known.eq_ignore_ascii_case(&priority))
         .ok_or_else(|| unavailable("Claude's answer had no priority."))?;
+    let reasoned = low_has_reason(&[priority.to_owned()], Some(&issue.why_low)).is_ok();
+    let priority = if reasoned { priority } else { PRIORITIES[1] };
     let mut kept: Vec<String> = Vec::new();
     for wanted in &issue.labels {
         if let Some(label) = labels
@@ -475,6 +481,7 @@ mod tests {
             body: "It crashes.".into(),
             labels: names(labels),
             priority: "low".into(),
+            why_low: "Only on a full disk.".into(),
         }
     }
 
@@ -516,6 +523,11 @@ mod tests {
         let labels = ["priority: high", "bug", "priority: low"];
         let tidied = tidy(issue("Crash", &labels), &project).unwrap();
         assert_eq!(tidied.labels, ["bug", "Priority: Low"]);
+
+        let mut unreasoned = issue("Crash", &labels);
+        unreasoned.why_low = " ".into();
+        let tidied = tidy(unreasoned, &project).unwrap();
+        assert_eq!(tidied.labels, ["bug", "priority: medium"]);
 
         for priority in ["", "urgent"] {
             let mut without = issue("Crash", &labels);
