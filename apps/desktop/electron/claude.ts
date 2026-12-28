@@ -2,14 +2,15 @@ import { setTimeout as sleep } from "node:timers/promises";
 import type { PageTask } from "../src/protocol/PageTask";
 import { Focus } from "./claude/focus";
 import { CLOSED, Hand, handIn, lastCall, short, type Used, world } from "./claude/hand";
-import type { SharedTools } from "./claude/types";
 import { goesOnWith, knownOf, workOf } from "./claude/work";
 import type { KeptClaude } from "./kept";
 import { native } from "./native";
-import type { Page, Pages } from "./pages";
+import type { Pages } from "./pages";
+import type { OpenPage } from "./pages/page";
 import { isOfStores } from "./pages/stores";
 import { isOfPrinting, WORLD } from "./pages/watch";
 import type { Commands, Shell } from "./shell";
+import type { Tools } from "./tools";
 
 /** The browser sends up to three pictures ahead of this, so about four a second reach the interface. */
 const PICTURE_EVERY = 800;
@@ -23,12 +24,12 @@ type Request = { requestId: string; frameId?: string; type?: string };
 export class Claude {
   /** The one page the interface wants pictures of. */
   private pictured: string | undefined;
-  private readonly focus: Focus;
+  readonly focus: Focus;
 
   constructor(
-    private readonly shell: Shell,
+    readonly shell: Shell,
     private readonly pages: Pages,
-    private readonly tools: SharedTools,
+    readonly tools: Tools,
     kept?: KeptClaude,
   ) {
     this.focus = new Focus(shell, pages);
@@ -51,7 +52,7 @@ export class Claude {
   }
 
   /** The page stays live wherever it is, until `rest`. */
-  private begin(page: Page) {
+  private begin(page: OpenPage) {
     if (page.claude) return;
     page.claude = true;
     page.wake();
@@ -65,7 +66,7 @@ export class Claude {
     this.picture(page.id);
   }
 
-  private listen(page: Page) {
+  private listen(page: OpenPage) {
     const { contents, cdp } = page;
     const { kept, documents } = workOf(page);
     const life = page.life.part();
@@ -97,7 +98,7 @@ export class Claude {
     };
   }
 
-  private rest(page: Page) {
+  private rest(page: OpenPage) {
     if (!page.claude) return;
     page.claude = false;
     page.work.turn++;
@@ -108,7 +109,7 @@ export class Claude {
     page.tell();
   }
 
-  private heard(page: Page, method: string, told: never) {
+  private heard(page: OpenPage, method: string, told: never) {
     const { kept, documents } = workOf(page);
     switch (method) {
       case "Page.screencastFrame":
@@ -140,7 +141,7 @@ export class Claude {
     }
   }
 
-  private answer(page: Page, { type, message }: Dialog) {
+  private answer(page: OpenPage, { type, message }: Dialog) {
     if (isOfPrinting(message) || isOfStores(message)) return;
     const { kept, saysYes } = workOf(page);
     const accept = type === "alert" || saysYes;
@@ -154,7 +155,7 @@ export class Claude {
     page.cdp.tell("Page.handleJavaScriptDialog", { accept });
   }
 
-  private async wantsFile(page: Page, { backendNodeId }: { backendNodeId: number }) {
+  private async wantsFile(page: OpenPage, { backendNodeId }: { backendNodeId: number }) {
     const { cdp } = page;
     const executionContextId = await world(page, WORLD, (method, params) => cdp.send(method, params));
     const { object } = await cdp.send<{ object: { objectId: string } }>("DOM.resolveNode", { backendNodeId, executionContextId });
@@ -166,13 +167,13 @@ export class Claude {
     if (result.value !== undefined) workOf(page).kept.note(`The page asks for a file: type its full path into ${result.value}.`);
   }
 
-  private show(page: Page, { data, sessionId }: Frame) {
+  private show(page: OpenPage, { data, sessionId }: Frame) {
     this.shell.emit("feresa://browser/picture", { id: page.id, data });
     void sleep(PICTURE_EVERY).then(() => page.cdp.tell("Page.screencastFrameAck", { sessionId }));
   }
 
   /** Asked again the browser sends one at once, also when nothing moves. */
-  private picture(id: string) {
+  picture(id: string) {
     const page = this.pages.find(id);
     if (page === undefined || !page.claude || this.pictured !== id) return;
     page.cdp.tell("Page.startScreencast", { format: "jpeg", quality: 60, maxWidth: PICTURE_SIDE, maxHeight: PICTURE_SIDE });
@@ -182,14 +183,7 @@ export class Claude {
     const page = this.pages.find(id);
     if (page === undefined) throw new Error(CLOSED);
     this.begin(page);
-    const around = {
-      focus: this.focus,
-      tools: this.tools,
-      close: () => this.shell.emit("feresa://browser/closed", id),
-      picture: () => this.picture(id),
-      isMinimised: () => this.shell.window?.isMinimized() ?? false,
-    };
-    return new Hand(page, around, page.work.turn).run(task);
+    return new Hand(page, this, page.work.turn).run(task);
   }
 
   readonly commands: Commands = {
