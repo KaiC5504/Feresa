@@ -25,6 +25,9 @@ const ENDED_KEPT: usize = 60;
 const ENDED_SHOWN: usize = 5;
 const RAN_LONG: i64 = 10_000;
 const COMMANDS_KEPT: usize = 50;
+const HANDING_KEPT: usize = 20;
+/// How long after a program has ended Windows may still start what it asked for.
+const HANDED_WITHIN: Duration = Duration::from_secs(10);
 /// The CPU is measured between two looks.
 const SHORTEST: Duration = Duration::from_millis(200);
 const LONGEST: Duration = Duration::from_secs(10);
@@ -99,6 +102,8 @@ struct State {
     /// Told of before the older ones were found, which waits for them: Windows tells of those too,
     /// without saying what they are. `None` from then on.
     early: Option<Vec<Process>>,
+    /// The last ones that have Windows start a program.
+    handing: VecDeque<Process>,
 }
 
 /// A command that was running before Feresa followed its chat.
@@ -439,6 +444,15 @@ impl Follower {
         Some(follower)
     }
 
+    /// Whether one of its programs may have had Windows start one at `at`, in ticks of 100 ns.
+    pub fn may_have_handed_over(&self, at: u64) -> bool {
+        let within = HANDED_WITHIN.as_nanos() as u64 / 100;
+        self.state().handing.iter().any(|it| {
+            let end = it.end_time();
+            it.started <= at && end.is_none_or(|end| at <= end + within)
+        })
+    }
+
     pub fn folder(&self) -> &str {
         &self.folder
     }
@@ -568,6 +582,15 @@ impl Follower {
                 (Vec::new(), Some(Arc::new(label)), true)
             }
         };
+        // PowerShell is given its command out of sight.
+        let asked = of.as_ref().and_then(|it| it.asked.as_ref());
+        let asked = asked.filter(|_| above.is_empty());
+        if words::hands_over(&line) || asked.is_some_and(|(it, _)| words::hands_over(it)) {
+            if state.handing.len() == HANDING_KEPT {
+                state.handing.pop_front();
+            }
+            state.handing.extend(Process::open(process.id));
+        }
         let is_anothers = above.first().and_then(|parent| state.seen.get(parent));
         let is_anothers = is_anothers.is_some_and(|it| it.is_anothers || it.is_feresa());
         let file = process.file().filter(|_| !is_anothers);
