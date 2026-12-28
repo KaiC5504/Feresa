@@ -126,6 +126,7 @@ impl Files {
         Some(FilesSent {
             count: offer.count,
             to: "the Feresa folder".into(),
+            whole_project: false,
             state: offer.state.clone(),
         })
     }

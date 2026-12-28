@@ -8,4 +8,8 @@ export type FilesSent = { count: number,
 /**
  * The name of the project or folder they go into.
  */
-to: string, state: FilesSentState, };
+to: string, 
+/**
+ * They are a project of its own, which was not there.
+ */
+whole_project: boolean, state: FilesSentState, };
