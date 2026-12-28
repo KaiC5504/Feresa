@@ -18,6 +18,7 @@ import "./Composer.css";
 import type { AgentKind } from "../protocol/AgentKind";
 import type { FileAttachment } from "../protocol/FileAttachment";
 import { writeStored } from "../state/stored";
+import { Alert } from "../ui/Alert";
 import { base64Length, FILES_MB, IMAGE_TYPES, MAX_FILES, MAX_MESSAGE, readFile, thumbnail, withAttachments } from "./attachments";
 import type { Message } from "./chatCalls";
 import {
@@ -542,13 +543,7 @@ export function Composer(props: {
             </For>
           </div>
         </Show>
-        <Show when={problem()}>
-          {(text) => (
-            <p class="composer-problem" role="alert">
-              {text()}
-            </p>
-          )}
-        </Show>
+        <Alert class="composer-problem" text={problem()} />
         {/* Typed text hides the placeholder that would say it. */}
         <Show when={draft() !== "" && props.locked}>{(why) => <p class="composer-locked">{why()}</p>}</Show>
         <textarea

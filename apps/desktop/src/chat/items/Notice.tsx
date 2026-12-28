@@ -1,6 +1,7 @@
 import { createMemo, For, Show } from "solid-js";
 import { useIsHere } from "../../devices/context";
 import { messageOf } from "../../state/app";
+import { Alert } from "../../ui/Alert";
 import { Button } from "../../ui/Button";
 import { CompactLine, landedState } from "../CompactCard";
 import { ChatIcon } from "../icons";
@@ -76,13 +77,7 @@ function TextNotice(props: ItemProps) {
           <Button size="sm" disabled={busy()} onClick={retry}>
             Retry
           </Button>
-          <Show when={problem()}>
-            {(text) => (
-              <span class="notice-error" role="alert">
-                {text()}
-              </span>
-            )}
-          </Show>
+          <Alert as="span" class="notice-error" text={problem()} />
         </div>
       </Show>
     </>

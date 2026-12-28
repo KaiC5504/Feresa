@@ -2,6 +2,7 @@ import { createSignal, Show } from "solid-js";
 import { Portal } from "solid-js/web";
 import { Menu, type MenuEntry, type Point } from "../flows/Menu";
 import { messageOf } from "../state/app";
+import { Alert } from "../ui/Alert";
 import { ChatIcon } from "./icons";
 import "./Rewind.css";
 import type { ThreadStore } from "./threadStore";
@@ -59,13 +60,7 @@ export function ForkTool(props: { store: ThreadStore; itemId: string; onFork: Fo
         <ChatIcon name="branch" />
         Fork
       </button>
-      <Show when={problem()}>
-        {(text) => (
-          <span class="notice-error" role="alert">
-            {text()}
-          </span>
-        )}
-      </Show>
+      <Alert as="span" class="notice-error" text={problem()} />
       <Show when={menu()}>
         {(now) => (
           <Portal>

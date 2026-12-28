@@ -6,11 +6,12 @@ import type { Session } from "../protocol/Session";
 import type { WorkIssue } from "../protocol/WorkIssue";
 import type { WorkThrough as Work } from "../protocol/WorkThrough";
 import { messageOf } from "../state/app";
+import { Alert } from "../ui/Alert";
 import { StatusMark } from "../ui/StatusMark";
 import { linkedSession } from "./GithubList";
 import { GhIcon } from "./icons";
 import { isLow, isRare, LOW, RARE } from "./lists";
-import { Labels, labelColor, Problem, SkeletonRows } from "./parts";
+import { GhButton, GhIconButton, Labels, labelColor, Problem, SkeletonRows } from "./parts";
 import { keepPicks, picksOf, workThroughsOf } from "./workThroughs";
 import "./workStrip.css";
 
@@ -40,9 +41,7 @@ export function WorkStrip(props: { projectId: string; sessions: Session[] } & Pl
   }
 
   const toggle = (shown: string, hidden: string) => (
-    <button type="button" class="gh-pill gh-ghost" aria-expanded={open()} onClick={() => setOpen((is) => !is)}>
-      {open() ? shown : hidden}
-    </button>
+    <GhButton kind="ghost" expanded={open()} onClick={() => setOpen((is) => !is)}>{open() ? shown : hidden}</GhButton>
   );
 
   return (
@@ -87,21 +86,15 @@ export function WorkStrip(props: { projectId: string; sessions: Session[] } & Pl
                 <span class="gh-space" />
                 {toggle("Hide", "Show")}
                 <Show when={work().state === "on"}>
-                  <button type="button" class="gh-pill" disabled={asking()} onClick={() => void act(store.stop(props.projectId))}>
-                    {stopWords(work())}
-                  </button>
+                  <GhButton disabled={asking()} onClick={() => void act(store.stop(props.projectId))}>{stopWords(work())}</GhButton>
                 </Show>
                 <Show when={work().state === "ended"}>
-                  <button
-                    type="button"
-                    class="gh-icon-button"
-                    aria-label="Dismiss"
-                    title="Dismiss"
+                  <GhIconButton
+                    icon="cross"
+                    label="Dismiss"
                     disabled={asking()}
                     onClick={() => void act(store.clear(props.projectId), () => setOpen(false))}
-                  >
-                    <GhIcon name="cross" />
-                  </button>
+                  />
                 </Show>
               </div>
               <Show when={open()}>
@@ -114,13 +107,7 @@ export function WorkStrip(props: { projectId: string; sessions: Session[] } & Pl
             </>
           )}
         </Show>
-        <Show when={problem()}>
-          {(message) => (
-            <p class="work-problem" role="alert">
-              {message()}
-            </p>
-          )}
-        </Show>
+        <Alert class="work-problem" text={problem()} />
       </section>
     </Show>
   );
@@ -349,9 +336,9 @@ function SetUp(props: {
         </ul>
         <div class="work-foot">
           <span class="work-dim">Merges each one by itself once its checks pass</span>
-          <button
-            type="button"
-            class="gh-pill gh-primary"
+          <GhButton
+            kind="primary"
+            icon="play"
             disabled={props.starting || chosen().length === 0}
             onClick={() =>
               props.onStart(
@@ -360,9 +347,8 @@ function SetUp(props: {
               )
             }
           >
-            <GhIcon name="play" />
             Start {chosen().length} {chosen().length === 1 ? "issue" : "issues"}
-          </button>
+          </GhButton>
         </div>
       </Match>
     </Switch>

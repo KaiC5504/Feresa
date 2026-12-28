@@ -11,7 +11,7 @@ import { GhIcon } from "./icons";
 import { LabelFilter } from "./LabelFilter";
 import { issuesOf, sameItem } from "./links";
 import { PRIORITIES } from "./lists";
-import { Labels, Problem, SkeletonRows } from "./parts";
+import { GhButton, GhIconButton, Labels, Problem, SkeletonRows } from "./parts";
 import type { GithubStore } from "./store";
 
 /** Within this many pixels of the end, the next page is asked for. */
@@ -324,19 +324,15 @@ export function GithubList(props: {
             Closed
           </button>
         </div>
-        <button
-          type="button"
-          class="gh-icon-button"
-          aria-label="Refresh"
-          title="Refresh"
+        <GhIconButton
+          icon="refresh"
+          label="Refresh"
           onClick={() => {
             props.store.loadList(props.projectId, props.kind);
             props.store.loadMeta(props.projectId);
             props.onRefresh?.();
           }}
-        >
-          <GhIcon name="refresh" />
-        </button>
+        />
       </div>
       <div
         ref={scroller}
@@ -406,15 +402,7 @@ export function GithubList(props: {
               <div class="gh-said" classList={{ "gh-said-problem": now().problem }} role={now().problem ? "alert" : "status"}>
                 <span>{now().text}</span>
                 <Show when={now().problem}>
-                  <button
-                    type="button"
-                    class="gh-icon-button"
-                    aria-label="Dismiss"
-                    title="Dismiss"
-                    onClick={() => props.store.hush(props.projectId)}
-                  >
-                    <GhIcon name="cross" />
-                  </button>
+                  <GhIconButton icon="cross" label="Dismiss" onClick={() => props.store.hush(props.projectId)} />
                 </Show>
               </div>
             )}
@@ -422,29 +410,17 @@ export function GithubList(props: {
           <Show when={ticked().length > 0}>
             <div class="gh-startbar" role="toolbar" aria-label="Ticked issues" aria-busy={starting()}>
               <span class="gh-startbar-count">{ticked().length} selected</span>
-              <button type="button" class="gh-pill gh-ghost" onClick={selectAll}>
-                Select all
-              </button>
-              <button type="button" class="gh-pill gh-ghost" onClick={clear}>
-                Clear
-              </button>
+              <GhButton kind="ghost" onClick={selectAll}>Select all</GhButton>
+              <GhButton kind="ghost" onClick={clear}>Clear</GhButton>
               <span class="gh-startbar-line" />
               <Show
                 when={ticked().length > 1}
                 fallback={
-                  <button type="button" class="gh-pill gh-primary" disabled={starting()} onClick={() => start(false)}>
-                    <GhIcon name="play" />
-                    Start session
-                  </button>
+                  <GhButton kind="primary" icon="play" disabled={starting()} onClick={() => start(false)}>Start session</GhButton>
                 }
               >
-                <button type="button" class="gh-pill" disabled={starting()} onClick={() => start(true)}>
-                  One session
-                </button>
-                <button type="button" class="gh-pill gh-primary" disabled={starting()} onClick={() => start(false)}>
-                  <GhIcon name="play" />
-                  {ticked().length} sessions
-                </button>
+                <GhButton disabled={starting()} onClick={() => start(true)}>One session</GhButton>
+                <GhButton kind="primary" icon="play" disabled={starting()} onClick={() => start(false)}>{ticked().length} sessions</GhButton>
               </Show>
             </div>
           </Show>

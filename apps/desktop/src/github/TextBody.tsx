@@ -1,9 +1,11 @@
 import { Show } from "solid-js";
 import { Markdown } from "../chat/Markdown";
 import type { GithubAround } from "../protocol/GithubAround";
+import { Alert } from "../ui/Alert";
 import { GithubHtml } from "./GithubHtml";
 import { BODY, type ItemTools } from "./itemTools";
 import { MarkdownField } from "./MarkdownField";
+import { GhButton } from "./parts";
 import { Reactions } from "./Reactions";
 
 /** `now` is what the text says by now; absent when it is gone, and then only a cancel ends the edit. */
@@ -33,24 +35,15 @@ export function TextEditor(props: { id: string; now?: string; tools: ItemTools; 
       }}
       bar={
         <>
-          <Show when={props.now === undefined ? "This comment is gone. Copy what you need of the text." : edit()?.problem}>
-            {(problem) => (
-              <span class="gh-error" role="alert">
-                {problem()}
-              </span>
-            )}
-          </Show>
-          <button type="button" class="gh-pill gh-ghost" disabled={edit()?.saving} onClick={end}>
-            Cancel
-          </button>
-          <button
-            type="button"
-            class="gh-pill gh-primary"
+          <Alert as="span" class="gh-error" text={props.now === undefined ? "This comment is gone. Copy what you need of the text." : edit()?.problem} />
+          <GhButton kind="ghost" disabled={edit()?.saving} onClick={end}>Cancel</GhButton>
+          <GhButton
+            kind="primary"
             disabled={!ready()}
             onClick={() => void props.tools.save(props.id, props.now ?? "").then((saved) => saved && props.onDone?.())}
           >
             {edit()?.saving ? "Saving…" : edit()?.overtaken ? "Save over it" : "Save"}
-          </button>
+          </GhButton>
         </>
       }
     />

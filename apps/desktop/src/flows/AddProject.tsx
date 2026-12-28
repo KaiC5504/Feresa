@@ -1,5 +1,6 @@
 import { createSignal, Show } from "solid-js";
 import { messageOf } from "../state/app";
+import { Alert } from "../ui/Alert";
 import { Button } from "../ui/Button";
 import { Icon } from "../ui/Icon";
 import "./flows.css";
@@ -51,11 +52,7 @@ export function AddProject(props: {
           <Icon name="folder-plus" />
         </button>
       </Show>
-      <Show when={error()}>
-        <p class="flow-error" role="alert">
-          {error()}
-        </p>
-      </Show>
+      <Alert class="flow-error" text={error()} />
     </div>
   );
 }

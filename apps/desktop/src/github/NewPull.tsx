@@ -5,7 +5,7 @@ import type { Session } from "../protocol/Session";
 import { messageOf } from "../state/app";
 import { GhIcon } from "./icons";
 import { MarkdownField } from "./MarkdownField";
-import { Crumb, Problem, SkeletonRows } from "./parts";
+import { Crumb, GhButton, Problem, SkeletonRows } from "./parts";
 import type { GithubStore } from "./store";
 
 /** Asked first from the page's New pull request: which session's branch to send. */
@@ -171,17 +171,14 @@ export function NewPull(props: {
                     <input type="checkbox" checked={draft()} onChange={(event) => setDraft(event.currentTarget.checked)} />
                     Draft
                   </label>
-                  <button type="button" class="gh-pill gh-ghost" onClick={() => props.onBack()}>
-                    Cancel
-                  </button>
-                  <button
-                    type="button"
-                    class="gh-pill gh-primary"
+                  <GhButton kind="ghost" onClick={() => props.onBack()}>Cancel</GhButton>
+                  <GhButton
+                    kind="primary"
                     disabled={p().ahead === 0 || (title() ?? p().title).trim() === "" || creating()}
                     onClick={() => void create()}
                   >
                     {creating() ? "Pushing…" : "Push and create"}
-                  </button>
+                  </GhButton>
                 </div>
               </div>
             </>

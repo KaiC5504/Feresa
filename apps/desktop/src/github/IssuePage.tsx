@@ -5,15 +5,15 @@ import type { GithubSummary } from "../protocol/GithubSummary";
 import type { Project } from "../protocol/Project";
 import type { Session } from "../protocol/Session";
 import { useNow } from "../state/clock";
+import { Alert } from "../ui/Alert";
 import { ago, commentsWord } from "./format";
 import { linkedSession } from "./GithubList";
 import { CommentBox } from "./CommentBox";
 import { DeleteComment } from "./DeleteComment";
-import { GhIcon } from "./icons";
 import { Flags, ItemHead } from "./ItemHead";
 import { createItemTools } from "./itemTools";
 import { isLocal, linkOf, refIn } from "./links";
-import { Crumb, Problem, SkeletonRows } from "./parts";
+import { Crumb, GhButton, Problem, SkeletonRows } from "./parts";
 import { SideColumn } from "./SideColumn";
 import type { GithubStore } from "./store";
 import { createSubIssues, openNamed, SubIssuePicker, SubIssues } from "./SubIssues";
@@ -33,24 +33,15 @@ export function ItemActions(props: {
           <Show
             when={props.sessionId}
             fallback={
-              <button type="button" class="gh-pill gh-primary" onClick={() => props.onStart(linkOf(summary()))}>
-                <GhIcon name="play" />
-                Start session
-              </button>
+              <GhButton kind="primary" icon="play" onClick={() => props.onStart(linkOf(summary()))}>Start session</GhButton>
             }
           >
             {(id) => (
-              <button type="button" class="gh-pill" onClick={() => props.onGoToSession(id())}>
-                <GhIcon name="term" />
-                Go to session
-              </button>
+              <GhButton icon="term" onClick={() => props.onGoToSession(id())}>Go to session</GhButton>
             )}
           </Show>
           <Show when={!isLocal(summary())}>
-            <button type="button" class="gh-pill gh-ghost" onClick={() => openLink(summary().url)}>
-              <GhIcon name="ext" />
-              GitHub
-            </button>
+            <GhButton kind="ghost" icon="ext" onClick={() => openLink(summary().url)}>GitHub</GhButton>
           </Show>
         </>
       )}
@@ -150,27 +141,15 @@ export function IssuePage(props: {
               <ItemActions summary={summary()} sessionId={sessionId()} onStart={props.onStart} onGoToSession={props.onGoToSession} />
               <Show when={summary()?.state === "open" && props.post}>
                 {(post) => (
-                  <button
-                    type="button"
-                    class="gh-pill"
-                    disabled={post().posting || unsent() !== undefined}
-                    title={unsent()}
-                    onClick={() => post().run()}
-                  >
+                  <GhButton disabled={post().posting || unsent() !== undefined} title={unsent()} onClick={() => post().run()}>
                     {post().posting ? "Posting…" : "Post to GitHub"}
-                  </button>
+                  </GhButton>
                 )}
               </Show>
             </>
           }
         />
-        <Show when={props.post?.problem}>
-          {(problem) => (
-            <p class="gh-error" role="alert">
-              {problem()}
-            </p>
-          )}
-        </Show>
+        <Alert class="gh-error" text={props.post?.problem} />
         <Show when={load()?.state === "failed" && load()?.message}>
           {(message) => <Problem message={message()} onRetry={() => props.store.loadIssue(projectId(), props.number)} />}
         </Show>

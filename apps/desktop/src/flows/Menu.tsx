@@ -1,4 +1,5 @@
 import { createEffect, For, type JSX, Match, on, onMount, Show, Switch } from "solid-js";
+import { Alert } from "../ui/Alert";
 import { listen } from "../ui/listen";
 import "./flows.css";
 
@@ -214,13 +215,7 @@ export function Menu(props: {
       </Show>
       <Entries entries={props.entries} many={props.many} onPick={() => close(true)} />
       <Show when={props.note}>{(note) => <p class="menu-heading">{note()}</p>}</Show>
-      <Show when={props.problem}>
-        {(problem) => (
-          <p class="menu-problem" role="alert">
-            {problem()}
-          </p>
-        )}
-      </Show>
+      <Alert class="menu-problem" text={props.problem} />
     </div>
   );
 }

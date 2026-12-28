@@ -3,12 +3,13 @@ import { openLink } from "../chat/links";
 import { type Point, pointAt } from "../flows/Menu";
 import type { GithubIssue } from "../protocol/GithubIssue";
 import type { GithubLink } from "../protocol/GithubLink";
+import { Alert } from "../ui/Alert";
 import { stateMark } from "./format";
 import { GhIcon } from "./icons";
 import { IssuePicker } from "./IssuePicker";
 import { createAsk, type ItemTools } from "./itemTools";
 import { refIn, sameRepository } from "./links";
-import { Each } from "./parts";
+import { Each, GhIconButton } from "./parts";
 import type { GithubStore } from "./store";
 
 /** Opens an issue another one names: here, or on github.com when it is in another repository. */
@@ -66,26 +67,15 @@ export function SubIssues(props: { issue: GithubIssue; tools: ItemTools; subs: S
             <span style={{ width: `${all().length === 0 ? 0 : (100 * done()) / all().length}%` }} />
           </span>
           <Show when={mayChange()}>
-            <button
-              type="button"
-              class="gh-icon-button"
-              aria-label="Add a sub-issue"
-              title="Add a sub-issue"
-              aria-haspopup="menu"
-              aria-expanded={props.subs.at() !== undefined}
+            <GhIconButton
+              icon="plus"
+              label="Add a sub-issue"
+              open={props.subs.at() !== undefined}
               onClick={(event) => props.subs.setAt(pointAt(event.currentTarget))}
-            >
-              <GhIcon name="plus" />
-            </button>
+            />
           </Show>
         </div>
-        <Show when={props.subs.problem()}>
-          {(problem) => (
-            <p class="gh-error gh-subs-problem" role="alert">
-              {problem()}
-            </p>
-          )}
-        </Show>
+        <Alert class="gh-error gh-subs-problem" text={props.subs.problem()} />
         <ul>
           <Each of={all()} key={(link) => link.url}>
             {(link) => {
@@ -101,15 +91,13 @@ export function SubIssues(props: { issue: GithubIssue; tools: ItemTools; subs: S
                     </span>
                   </button>
                   <Show when={mayChange() && sameRepository(link(), props.issue.summary)}>
-                    <button
-                      type="button"
-                      class="gh-icon-button gh-sub-out"
-                      aria-label={`Take out #${link().number}`}
+                    <GhIconButton
+                      icon="cross"
+                      label={`Take out #${link().number}`}
                       title="Take out"
+                      class="gh-sub-out"
                       onClick={() => props.subs.put(link().number, false)}
-                    >
-                      <GhIcon name="cross" />
-                    </button>
+                    />
                   </Show>
                 </li>
               );

@@ -19,7 +19,7 @@ import { LocalStrip } from "./LocalStrip";
 import { dropEmptySubIssue, NewIssue, writeSubIssue } from "./NewIssue";
 import { NewPull, PickSession } from "./NewPull";
 import { PullPage } from "./PullPage";
-import { Problem } from "./parts";
+import { GhButton, Problem } from "./parts";
 import { createGithubStore, type GithubStore } from "./store";
 import { WorkStrip } from "./WorkStrip";
 import "./github.css";
@@ -169,9 +169,8 @@ export function GithubPage(props: {
             </Show>
             <span class="gh-space" />
             <Show when={ready()}>
-              <button
-                type="button"
-                class="gh-pill gh-primary"
+              <GhButton
+                kind="primary"
                 onClick={() => {
                   if (kind() !== "issue") return show({ form: "new_pull" });
                   dropEmptySubIssue(props.view.projectId);
@@ -180,7 +179,7 @@ export function GithubPage(props: {
               >
                 <Icon name="plus" />
                 New {kindWords[kind()].one}
-              </button>
+              </GhButton>
             </Show>
           </Show>
         </Show>
@@ -228,17 +227,13 @@ export function GithubPage(props: {
                 <Match when={why() === "missing"}>
                   <EmptyState title="GitHub CLI is not installed" text="Feresa reads GitHub through gh. Install it from a terminal:">
                     <code class="gh-command">{INSTALL}</code>
-                    <button type="button" class="gh-pill" onClick={github.loadStatus}>
-                      Try again
-                    </button>
+                    <GhButton onClick={github.loadStatus}>Try again</GhButton>
                   </EmptyState>
                 </Match>
                 <Match when={why() === "signed_out"}>
                   <EmptyState title="Sign in to GitHub" text="Feresa reads GitHub through gh, which is signed out. Sign in from a terminal:">
                     <code class="gh-command">{SIGN_IN}</code>
-                    <button type="button" class="gh-pill" onClick={github.loadStatus}>
-                      Try again
-                    </button>
+                    <GhButton onClick={github.loadStatus}>Try again</GhButton>
                   </EmptyState>
                 </Match>
                 <Match when={why() === "failed"}>

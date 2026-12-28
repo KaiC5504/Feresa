@@ -5,6 +5,7 @@ import type { MadeCheck } from "../protocol/MadeCheck";
 import type { MadeSize } from "../protocol/MadeSize";
 import type { Session } from "../protocol/Session";
 import { type DeleteOptions, messageOf } from "../state/app";
+import { Alert } from "../ui/Alert";
 import { Button } from "../ui/Button";
 import { count, lostIn, nameOf } from "./losses";
 import { Modal } from "./Modal";
@@ -31,11 +32,7 @@ export function Dialog(props: {
       <div id={bodyId} class="dialog-body">
         {props.children}
       </div>
-      <Show when={props.error}>
-        <p class="flow-error" role="alert">
-          {props.error}
-        </p>
-      </Show>
+      <Alert class="flow-error" text={props.error} />
       <div class="dialog-actions">{props.actions}</div>
     </Modal>
   );

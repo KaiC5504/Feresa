@@ -3,12 +3,13 @@ import { Menu, type MenuEntry, type MenuSearch, type Point, pointAt } from "../f
 import type { GithubChange } from "../protocol/GithubChange";
 import type { GithubLabel } from "../protocol/GithubLabel";
 import type { GithubLink } from "../protocol/GithubLink";
+import { Alert } from "../ui/Alert";
 import { categoryOf, type GithubItem, isCategory } from "./applied";
 import { GhIcon, type GhIconName } from "./icons";
 import { createAsk, type ItemTools } from "./itemTools";
 import { isLocal } from "./links";
 import { CATEGORY_LABELS, PRIORITIES } from "./lists";
-import { Labels, labelColor } from "./parts";
+import { GhIconButton, labelColor, Labels } from "./parts";
 import type { GithubStore } from "./store";
 import type { SubIssueTools } from "./SubIssues";
 
@@ -29,31 +30,21 @@ function Detail(props: { title: string; change: string; canChange: boolean; menu
       <h3>
         {props.title}
         <Show when={props.canChange}>
-          <button
-            type="button"
-            class="gh-icon-button gh-plus"
-            aria-label={props.change}
-            title={props.change}
-            aria-haspopup="menu"
-            aria-expanded={at() !== undefined}
+          <GhIconButton
+            icon="plus"
+            label={props.change}
+            class="gh-plus"
+            open={at() !== undefined}
             onClick={(event) => {
               menu.onOpen?.();
               setAt(pointAt(event.currentTarget));
             }}
-          >
-            <GhIcon name="plus" />
-          </button>
+          />
         </Show>
       </h3>
       <div class="gh-side-value">{props.children}</div>
       {/* While the menu is open it says so itself. */}
-      <Show when={at() === undefined && ask.problem()}>
-        {(problem) => (
-          <p class="gh-error" role="alert">
-            {problem()}
-          </p>
-        )}
-      </Show>
+      <Alert class="gh-error" text={at() === undefined && ask.problem()} />
       <Show when={at()}>
         {(point) => (
           <Menu
@@ -81,13 +72,7 @@ function OnOff(props: { icon: GhIconName; label: string; change: GithubChange; t
         <GhIcon name={props.icon} />
         {props.label}
       </button>
-      <Show when={ask.problem()}>
-        {(problem) => (
-          <p class="gh-error" role="alert">
-            {problem()}
-          </p>
-        )}
-      </Show>
+      <Alert class="gh-error" text={ask.problem()} />
     </>
   );
 }
