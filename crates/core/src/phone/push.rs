@@ -2,7 +2,7 @@
 
 use std::fmt;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use base64::Engine;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
@@ -20,6 +20,7 @@ use serde_json::{Value, json};
 
 use super::cards::TOKEN_WAIT_MS;
 use super::secrets::AppleKey;
+use crate::store::now_ms;
 
 /// Apple's limit on a push's body, in bytes.
 pub const MAX_BODY: usize = 4096;
@@ -172,10 +173,10 @@ impl Apple {
         if token.is_empty() || !token.bytes().all(|byte| byte.is_ascii_hexdigit()) {
             return Err(PushError::Gone);
         }
-        let mut signed = self.signed(key, &app.team_id, now_s(), None)?;
+        let mut signed = self.signed(key, &app.team_id, now_ms() / 1000, None)?;
         let mut reply = self.post(app, token, push, &signed).await?;
         if reply.reason == EXPIRED {
-            signed = self.signed(key, &app.team_id, now_s(), Some(&signed))?;
+            signed = self.signed(key, &app.team_id, now_ms() / 1000, Some(&signed))?;
             reply = self.post(app, token, push, &signed).await?;
         }
         judge(reply, app.apple, push.body.len())
@@ -265,12 +266,6 @@ fn tls() -> rustls::ClientConfig {
     .with_no_client_auth();
     config.alpn_protocols = vec![b"h2".to_vec()];
     config
-}
-
-fn now_s() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |since| since.as_secs() as i64)
 }
 
 fn sign(key: &AppleKey, team_id: &str, now_s: i64) -> Result<String, PushError> {
