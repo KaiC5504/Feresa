@@ -298,7 +298,8 @@ async function crashesMeanwhile(web, says) {
     await until("the new window's program", 90_000, async () => processOf(layout, "after") !== undefined, 200);
     layout.started.add(processOf(layout, "after"));
     const next = await electronPage(layout, staged);
-    await next.page.locator(".sidebar-top").waitFor({ timeout: 30_000 });
+    // It goes by itself after 5 seconds, also in a window that nobody sees yet, as this line makes the page think it has the focus.
+    await next.page.getByText(UPDATED).waitFor({ timeout: 30_000 });
     void (await first.context().newCDPSession(first)).send("Page.crash").catch(() => {});
     await sleep(1_000);
     await browser.close().catch(() => {});
@@ -312,7 +313,7 @@ async function crashesMeanwhile(web, says) {
     await again.close().catch(() => {});
     await until("the new window to take over", 60_000, async () => windowsOf(old)[0]?.owner !== 0, 200);
     app.page = next.page;
-    await next.page.getByText(UPDATED).waitFor({ timeout: 10_000 });
+    await next.page.locator(".sidebar-top").waitFor({ timeout: 10_000 });
     await next.browser.close().catch(() => {});
     says("an older interface that ends and loads again meanwhile says nothing of the update, and the new window does");
   });

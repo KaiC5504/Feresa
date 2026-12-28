@@ -121,6 +121,7 @@ const goesBack = (name, hasProgram) => async (says) => {
       const page = await (await crash(app, main))(".sidebar-top");
       await page.getByText("Feresa went back to the version before", { exact: false }).waitFor({ timeout: 40_000 });
       if ((await page.evaluate(() => globalThis.interfaceIs)) !== undefined) fail("the interface that failed is there again");
+      if (await page.evaluate(() => feresaShell.invoke("update_brought"))) fail("the interface from before counts as the update's");
       if (hasProgram && (await main(() => globalThis.programIs)) !== name) fail("the update's program never ran, so this proves nothing");
       if (readFileSync(join(install, DESKTOP), "utf8") !== "before") fail("the program from before is not back in place");
       if ((await views()) !== before) fail("the pop-up's view was left in the window");
