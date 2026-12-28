@@ -12,7 +12,7 @@ use feresa_protocol::{
 };
 
 use super::take::is_inside;
-use super::{Compare, MOST, are_same, last_same, no_answer};
+use super::{Compare, MOST, are_same, keep_same, last_same, no_answer};
 use crate::Core;
 use crate::moves::wire::{Answer, Ask, Reply, one_line};
 use crate::moves::{
@@ -292,12 +292,7 @@ pub(crate) async fn answer(core: &Arc<Core>, from: DeviceId, asked: Compare) -> 
     let same = same
         .filter(|(path, hash)| sent.get(path) == Some(hash))
         .collect();
-    let noted = core
-        .store
-        .call(move |db| are_same(db, &from, &project.id, same));
-    if let Err(err) = noted.await {
-        tracing::error!("cannot note which files are the same: {err:#}");
-    }
+    keep_same(core, from, project.id, same).await;
     Answer::Compared(there)
 }
 

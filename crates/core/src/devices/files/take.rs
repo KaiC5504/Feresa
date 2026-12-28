@@ -13,7 +13,7 @@ use feresa_protocol::{DeviceId, ProjectId};
 use tokio::time::timeout;
 
 use super::project::{place_of, set_up};
-use super::{Batch, Coming, Goal, MOST, Place, Placed, Sum, are_same};
+use super::{Batch, Coming, Goal, MOST, Place, Placed, Sum, keep_same};
 use crate::devices::SILENCE;
 use crate::moves::exchange::{patiently_blocking, put, there};
 use crate::moves::wire::{self, Answer, Reply, STANDSTILL, hash_of, one_line};
@@ -327,12 +327,7 @@ pub(crate) async fn place_all(
         }
     };
     if let Some(project) = landing.project {
-        let noted = core
-            .store
-            .call(move |db| are_same(db, &from, &project, same));
-        if let Err(err) = noted.await {
-            tracing::error!("cannot note which files are the same: {err:#}");
-        }
+        keep_same(&core, from, project, same).await;
     }
     said
 }

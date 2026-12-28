@@ -29,10 +29,10 @@ pub(crate) use send::{look_at, notes, send, stop};
 pub(crate) use take::{Landing, Staging, landing, place_all, remove_unfinished, take};
 
 use super::Unreachable;
-use crate::lock;
 use crate::moves::Hashes;
 use crate::moves::wire::{ProjectMarks, hash_of};
 use crate::store::prefs;
+use crate::{Core, lock};
 
 /// The most files of one batch, and of one project's list.
 const MOST: usize = 2_000;
@@ -183,7 +183,16 @@ fn last_same(db: &Connection, device: &DeviceId, project: &ProjectId) -> anyhow:
     Ok(prefs::get(db, &key(device, project))?.unwrap_or_default())
 }
 
-/// Notes files that are now the same on both.
+/// Notes files that are now the same on both, or logs why it cannot.
+async fn keep_same(core: &Core, device: DeviceId, project: ProjectId, same: Hashes) {
+    let kept = core
+        .store
+        .call(move |db| are_same(db, &device, &project, same));
+    if let Err(err) = kept.await {
+        tracing::error!("cannot note which files are the same: {err:#}");
+    }
+}
+
 fn are_same(
     db: &Connection,
     device: &DeviceId,
