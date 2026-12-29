@@ -1,16 +1,10 @@
-use rusqlite::{Connection, OptionalExtension};
+use rusqlite::Connection;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 /// `None` when nothing is stored under `key`.
 pub fn get<T: DeserializeOwned>(db: &Connection, key: &str) -> anyhow::Result<Option<T>> {
-    let json: Option<String> = db
-        .prepare_cached("SELECT json FROM prefs WHERE key = ?1")?
-        .query_row([key], |row| row.get(0))
-        .optional()?;
-    json.map(|json| serde_json::from_str(&json))
-        .transpose()
-        .map_err(Into::into)
+    super::json(db, "SELECT json FROM prefs WHERE key = ?1", [key])
 }
 
 pub fn set<T: Serialize>(db: &Connection, key: &str, value: &T) -> anyhow::Result<()> {

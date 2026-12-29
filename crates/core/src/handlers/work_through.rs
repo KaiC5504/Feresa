@@ -1,32 +1,22 @@
 use feresa_protocol::{
-    Empty, GithubSummary, RpcError, WorkThrough, WorkThroughParams, WorkThroughStartParams,
+    WorkThroughClear, WorkThroughIssues, WorkThroughList, WorkThroughStart, WorkThroughStop,
 };
 
-use crate::router::Ctx;
+use crate::router::Router;
 use crate::{github, work_through};
 
-pub(super) async fn issues(
-    ctx: Ctx,
-    params: WorkThroughParams,
-) -> Result<Vec<GithubSummary>, RpcError> {
-    github::candidates(&ctx.core, &params.project_id).await
-}
-
-pub(super) async fn list(ctx: Ctx, _params: Empty) -> Result<Vec<WorkThrough>, RpcError> {
-    work_through::list(&ctx.core).await
-}
-
-pub(super) async fn start(
-    ctx: Ctx,
-    params: WorkThroughStartParams,
-) -> Result<WorkThrough, RpcError> {
-    work_through::start(&ctx.core, params).await
-}
-
-pub(super) async fn stop(ctx: Ctx, params: WorkThroughParams) -> Result<Empty, RpcError> {
-    work_through::stop(&ctx.core, params.project_id).await
-}
-
-pub(super) async fn clear(ctx: Ctx, params: WorkThroughParams) -> Result<Empty, RpcError> {
-    work_through::clear(&ctx.core, params.project_id).await
+pub(super) fn register(router: &mut Router) {
+    router.on::<WorkThroughIssues, _, _>(async |ctx, params| {
+        github::candidates(&ctx.core, &params.project_id).await
+    });
+    router.on::<WorkThroughList, _, _>(async |ctx, _| work_through::list(&ctx.core).await);
+    router.on::<WorkThroughStart, _, _>(async |ctx, params| {
+        work_through::start(&ctx.core, params).await
+    });
+    router.on::<WorkThroughStop, _, _>(async |ctx, params| {
+        work_through::stop(&ctx.core, params.project_id).await
+    });
+    router.on::<WorkThroughClear, _, _>(async |ctx, params| {
+        work_through::clear(&ctx.core, params.project_id).await
+    });
 }

@@ -5,9 +5,9 @@ use std::path::{Path, PathBuf};
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
-use feresa_protocol::{ImageGetParams, ImageInput, ImageRef, RpcError, ThreadId};
+use feresa_protocol::{ImageGet, ImageInput, ImageRef, RpcError, ThreadId};
 
-use crate::router::{Ctx, bad_request, blocking, internal, not_found};
+use crate::router::{Router, bad_request, blocking, internal, not_found};
 use crate::store::{is_id, new_id};
 
 /// What an agent accepts, and the extension each is stored with.
@@ -28,8 +28,40 @@ pub(crate) fn media_type(id: &str) -> Option<&'static str> {
     is_id(stem).then_some(*media)
 }
 
+pub(super) fn register(router: &mut Router) {
+    router.on::<ImageGet, _, _>(async |ctx, params| {
+        let data_dir = &ctx.core.config.data_dir;
+        let (path, media_type) = named(data_dir, &params.thread_id, &params.image_id)?;
+        let bytes = blocking(move || std::fs::read(path)).await?;
+        Ok(ImageInput {
+            media_type: media_type.into(),
+            data_base64: BASE64.encode(bytes.map_err(unread)?),
+        })
+    });
+}
+
 fn folder(data_dir: &Path, thread: &ThreadId) -> PathBuf {
     data_dir.join(IMAGES_DIR).join(&thread.0)
+}
+
+/// An image's file, and what kind it is. Both ids become path components, so only names Feresa
+/// itself makes are accepted.
+fn named(
+    data_dir: &Path,
+    thread: &ThreadId,
+    id: &str,
+) -> Result<(PathBuf, &'static str), RpcError> {
+    match media_type(id) {
+        Some(media_type) if is_id(&thread.0) => Ok((folder(data_dir, thread).join(id), media_type)),
+        _ => Err(bad_request("That is not an image id.")),
+    }
+}
+
+fn unread(err: std::io::Error) -> RpcError {
+    match err.kind() {
+        std::io::ErrorKind::NotFound => not_found("There is no such image."),
+        _ => internal(anyhow::anyhow!("reading an image: {err}")),
+    }
 }
 
 /// Stores the images of a message and returns what its item refers to them by.
@@ -163,27 +195,6 @@ pub(crate) async fn load(
     .await?
 }
 
-pub(super) async fn get(ctx: Ctx, params: ImageGetParams) -> Result<ImageInput, RpcError> {
-    // Both ids become path components, so only names Feresa itself makes are accepted.
-    let media_type = media_type(&params.image_id)
-        .filter(|_| is_id(&params.thread_id.0))
-        .ok_or_else(|| bad_request("That is not an image id."))?;
-    let path = folder(&ctx.core.config.data_dir, &params.thread_id).join(&params.image_id);
-    let bytes = blocking(move || std::fs::read(path))
-        .await?
-        .map_err(|err| {
-            if err.kind() == std::io::ErrorKind::NotFound {
-                not_found("There is no such image.")
-            } else {
-                internal(anyhow::anyhow!("reading an image: {err}"))
-            }
-        })?;
-    Ok(ImageInput {
-        media_type: media_type.into(),
-        data_base64: BASE64.encode(bytes),
-    })
-}
-
 /// How long an image is, and up to `most` bytes of it from `at` on.
 pub(crate) async fn part(
     data_dir: &Path,
@@ -192,10 +203,7 @@ pub(crate) async fn part(
     at: u64,
     most: usize,
 ) -> Result<(u64, Vec<u8>), RpcError> {
-    if media_type(id).is_none() || !is_id(&thread.0) {
-        return Err(bad_request("That is not an image id."));
-    }
-    let path = folder(data_dir, thread).join(id);
+    let (path, _) = named(data_dir, thread, id)?;
     let read = move || {
         let mut file = std::fs::File::open(path)?;
         let size = file.metadata()?.len();
@@ -204,12 +212,7 @@ pub(crate) async fn part(
         file.take(most as u64).read_to_end(&mut bytes)?;
         Ok((size, bytes))
     };
-    blocking(read)
-        .await?
-        .map_err(|err: std::io::Error| match err.kind() {
-            std::io::ErrorKind::NotFound => not_found("There is no such image."),
-            _ => internal(anyhow::anyhow!("reading an image: {err}")),
-        })
+    blocking(read).await?.map_err(unread)
 }
 
 #[cfg(test)]

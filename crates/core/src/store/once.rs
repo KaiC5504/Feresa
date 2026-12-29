@@ -2,9 +2,9 @@
 
 use std::time::Duration;
 
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, params};
 
-use super::now_ms;
+use super::{now_ms, row};
 
 /// Far longer than anyone asks again.
 const KEPT_FOR: Duration = Duration::from_secs(2 * 24 * 60 * 60);
@@ -20,12 +20,8 @@ pub enum Before {
 /// What became of the request before. One that is new counts as begun from here on.
 pub fn begin(db: &mut Connection, id: &str) -> anyhow::Result<Before> {
     let tx = db.transaction()?;
-    let known: Option<Option<String>> = tx
-        .query_row("SELECT answer FROM once WHERE id = ?1", [id], |row| {
-            row.get(0)
-        })
-        .optional()?;
-    let before = match known {
+    let sql = "SELECT answer FROM once WHERE id = ?1";
+    let before = match row(&tx, sql, [id], |row| row.get(0))? {
         Some(Some(answer)) => Before::Answered(answer),
         Some(None) => Before::Begun,
         None => {

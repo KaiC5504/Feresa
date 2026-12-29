@@ -4,7 +4,7 @@
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use feresa_agents::update::{installed_by_winget, update_claude};
@@ -16,9 +16,9 @@ use tokio::task::JoinHandle;
 use tokio::time::{Instant, MissedTickBehavior};
 use ureq::Agent;
 
-use crate::Core;
 use crate::github::images;
 use crate::threads::Drivers;
+use crate::{Core, lock};
 
 /// The version of the newest release, as Claude Code's own updater reads it.
 const LATEST_URL: &str = "https://downloads.claude.ai/claude-code-releases/latest";
@@ -357,10 +357,6 @@ pub(crate) fn newer(latest: &str, installed: &str) -> bool {
 
 fn numbers(version: &str) -> Option<Vec<u32>> {
     version.split('.').map(|part| part.parse().ok()).collect()
-}
-
-fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 #[cfg(test)]

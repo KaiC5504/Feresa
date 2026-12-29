@@ -2,9 +2,9 @@ use std::path::Path;
 
 use anyhow::Context;
 use feresa_protocol::{GithubRepo, Project, ProjectId};
-use rusqlite::{Connection, OptionalExtension, Row, params};
+use rusqlite::{Connection, Row, params};
 
-use super::{Ordered, first_position, made, new_id, now_ms};
+use super::{Ordered, first_position, made, new_id, now_ms, row, rows};
 
 pub struct NewProject {
     pub name: String,
@@ -20,25 +20,16 @@ const SELECT: &str =
 
 /// In the sidebar's order.
 pub fn list(db: &Connection) -> anyhow::Result<Vec<Project>> {
-    let mut statement = db.prepare_cached(&format!("{SELECT} ORDER BY position, id"))?;
-    let projects = statement
-        .query_map([], from_row)?
-        .collect::<Result<_, _>>()?;
-    Ok(projects)
+    rows(db, &format!("{SELECT} ORDER BY position, id"), [], from_row)
 }
 
 pub fn get(db: &Connection, id: &ProjectId) -> anyhow::Result<Option<Project>> {
-    Ok(db
-        .query_row(&format!("{SELECT} WHERE id = ?1"), [&id.0], from_row)
-        .optional()?)
+    row(db, &format!("{SELECT} WHERE id = ?1"), [&id.0], from_row)
 }
 
 pub fn path(db: &Connection, id: &ProjectId) -> anyhow::Result<Option<String>> {
-    Ok(db
-        .query_row("SELECT path FROM projects WHERE id = ?1", [&id.0], |row| {
-            row.get(0)
-        })
-        .optional()?)
+    let sql = "SELECT path FROM projects WHERE id = ?1";
+    row(db, sql, [&id.0], |row| row.get(0))
 }
 
 /// Puts the new project first. `None` when a project with the same `path_key` is already stored.

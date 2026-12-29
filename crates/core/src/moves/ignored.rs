@@ -52,15 +52,14 @@ async fn pick_within(folder: &Path, limits: &Limits) -> anyhow::Result<Picked> {
         "--directory",
         "-z",
     ];
-    let said = git::output_within(folder, &args, LIST_TIMEOUT).await?;
-    git::succeeded(folder, &args, said.status, &said.stderr)?;
+    let listed = git::run_within(folder, &args, LIST_TIMEOUT).await?;
     let mut picked = Picked {
         files: Vec::new(),
         left_out: Vec::new(),
         folders: Vec::new(),
     };
     let mut room = limits.room();
-    let listed = String::from_utf8_lossy(&said.stdout);
+    let listed = String::from_utf8_lossy(&listed);
     let listed: Vec<_> = listed.split('\0').filter(|path| !path.is_empty()).collect();
     for path in &listed {
         // What an install or an undo is doing here, or had to leave.

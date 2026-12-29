@@ -2,15 +2,15 @@
 //! see nothing in it for as long as it holds anything: it can have what is in a `.env`.
 
 use std::collections::HashMap;
-use std::fs::{self, File};
-use std::io::{ErrorKind, Write};
+use std::fs;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use anyhow::Context;
 
 use super::disk::{There, delete, gone, is, is_real_folder, look, names_in, patiently, read_list};
 use super::{FilesUndo, LONGEST_LIST, Placed, step};
-use crate::moves::exchange::there;
+use crate::moves::exchange::{there, write_through};
 use crate::store::is_id;
 
 const PREFIX: &str = ".feresa-";
@@ -57,10 +57,7 @@ fn write_ignore(folder: &Path, text: &str) -> anyhow::Result<()> {
     } else {
         ignore.clone()
     };
-    let mut file = File::create(&new)?;
-    file.write_all(text.as_bytes())?;
-    file.sync_all()?;
-    drop(file);
+    write_through(&new, text.as_bytes())?;
     if new != ignore {
         step()?;
         patiently(|| fs::rename(&new, &ignore))?;

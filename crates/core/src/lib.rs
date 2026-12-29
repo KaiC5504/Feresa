@@ -65,7 +65,7 @@ use std::io;
 use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use anyhow::Context;
@@ -349,7 +349,7 @@ impl Core {
         let until = Instant::now() + QUIET_WITHIN;
         loop {
             if let Ok(_quiet) = self.asked.try_write() {
-                *self.next.lock().unwrap_or_else(PoisonError::into_inner) = Some(next);
+                *lock(&self.next) = Some(next);
                 self.begin_handover();
                 return true;
             }
@@ -399,13 +399,7 @@ pub struct RunningCore {
     pub core: Arc<Core>,
     stop: watch::Sender<bool>,
     server: JoinHandle<()>,
-    backups: Option<JoinHandle<()>>,
-    leftovers: JoinHandle<()>,
-    build_files: JoinHandle<()>,
-    run_files: JoinHandle<()>,
-    run_tasks: JoinHandle<()>,
-    told_programs: JoinHandle<()>,
-    versions: JoinHandle<()>,
+    background: Vec<JoinHandle<()>>,
     work_throughs: JoinHandle<()>,
     load: JoinHandle<()>,
     lock: InstanceLock,
@@ -433,13 +427,7 @@ impl RunningCore {
             core,
             stop,
             server,
-            backups,
-            leftovers,
-            build_files,
-            run_files,
-            run_tasks,
-            told_programs,
-            versions,
+            background,
             work_throughs,
             load,
             lock,
@@ -448,11 +436,7 @@ impl RunningCore {
         let mut next = None;
         if how == Stop::Handover {
             core.handing_over.store(true, Ordering::SeqCst);
-            next = core
-                .next
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .take();
+            next = crate::lock(&core.next).take();
         }
         let _ = stop.send(true);
         // Before the chats are let go, which would otherwise look like ended ones.
@@ -508,23 +492,9 @@ impl RunningCore {
                 }
             }
         }
-        load.abort();
-        let _ = load.await;
-        leftovers.abort();
-        let _ = leftovers.await;
-        build_files.abort();
-        let _ = build_files.await;
-        run_files.abort();
-        let _ = run_files.await;
-        run_tasks.abort();
-        let _ = run_tasks.await;
-        told_programs.abort();
-        let _ = told_programs.await;
-        versions.abort();
-        let _ = versions.await;
-        if let Some(backups) = backups {
-            backups.abort();
-            let _ = backups.await;
+        for task in std::iter::once(load).chain(background) {
+            task.abort();
+            let _ = task.await;
         }
         let unlinked = async {
             if let Err(err) = unlinked.await {
@@ -779,12 +749,15 @@ pub async fn start(mut config: CoreConfig, router: Router) -> Result<RunningCore
         .backup_dir
         .is_some()
         .then(|| tokio::spawn(back_up_at_start(core.clone(), in_update)));
-    let leftovers = tokio::spawn(leftovers::keep_sweeping(core.clone()));
-    let build_files = tokio::spawn(build_files::keep_small(core.clone()));
-    let run_files = tokio::spawn(runs::keep_small(core.clone()));
-    let run_tasks = tokio::spawn(runs::show_tasks(core.clone()));
-    let told_programs = tokio::spawn(programs::keep_telling(core.clone()));
-    let versions = tokio::spawn(updates::keep_sending(core.clone()));
+    let mut background = vec![
+        tokio::spawn(leftovers::keep_sweeping(core.clone())),
+        tokio::spawn(build_files::keep_small(core.clone())),
+        tokio::spawn(runs::keep_small(core.clone())),
+        tokio::spawn(runs::show_tasks(core.clone())),
+        tokio::spawn(programs::keep_telling(core.clone())),
+        tokio::spawn(updates::keep_sending(core.clone())),
+    ];
+    background.extend(backups);
     let work_throughs = tokio::spawn(work_through::keep_going(core.clone()));
     let load = core.load.start(&core);
     let of_browser = Arc::downgrade(&core);
@@ -805,13 +778,7 @@ pub async fn start(mut config: CoreConfig, router: Router) -> Result<RunningCore
         core,
         stop,
         server,
-        backups,
-        leftovers,
-        build_files,
-        run_files,
-        run_tasks,
-        told_programs,
-        versions,
+        background,
         work_throughs,
         load,
         lock,
@@ -881,4 +848,9 @@ pub fn base_router() -> Router {
     let mut router = Router::new();
     handlers::register(&mut router);
     router
+}
+
+/// The guarded values stay consistent even if a holder panicked.
+pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }

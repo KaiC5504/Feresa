@@ -2,9 +2,9 @@
 
 use std::sync::Arc;
 
+use super::behind::is_named;
 use super::follow::CONSOLE;
 use super::port::{self, Hears};
-use super::words;
 use crate::load::{Family, Process, Tree};
 
 pub(crate) struct Quick {
@@ -40,8 +40,7 @@ impl Quick {
 }
 
 fn is_console(process: &Process) -> bool {
-    let file = process.file().unwrap_or_default();
-    words::stem(&file).eq_ignore_ascii_case(CONSOLE)
+    is_named(process, CONSOLE)
 }
 
 impl Hears for Quick {

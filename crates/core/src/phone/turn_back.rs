@@ -13,6 +13,7 @@ use futures_util::FutureExt;
 use futures_util::future::{BoxFuture, ready};
 
 use super::acts::{pass, replied};
+use super::answers::failed;
 use crate::Core;
 use crate::events::Conn;
 use crate::router::{bad_request, internal, not_found};
@@ -115,10 +116,7 @@ pub(super) fn ask(core: &Arc<Core>, conn: &Conn, request: Request) -> BoxFuture<
                 Ok(Reply::Forked { thread_id })
             })
         }
-        _ => {
-            let (code, message) = (Failure::Unsupported, "Update Feresa on your PC.".into());
-            ready(Reply::Failed { code, message }).boxed()
-        }
+        _ => ready(failed(Failure::Unsupported, "Update Feresa on your PC.")).boxed(),
     }
 }
 

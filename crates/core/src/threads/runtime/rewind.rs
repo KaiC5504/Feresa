@@ -152,11 +152,7 @@ impl ThreadTask {
     }
 
     async fn set_rewound(&mut self, rewound: Option<Rewound>) {
-        let meta = ThreadMeta {
-            rewound,
-            ..self.state.meta.clone()
-        };
-        self.emit(ThreadEvent::Meta { meta }).await;
+        self.set_meta(|meta| meta.rewound = rewound).await;
     }
 
     fn at_rest(&self) -> Result<(), RpcError> {
@@ -186,12 +182,7 @@ impl ThreadTask {
         let item = &self.state.items[at];
         let text = owners(item).unwrap_or_default().to_owned();
         let chat = self.id.clone();
-        let kept = self
-            .core
-            .store
-            .call(move |db| kept::of(db, &chat))
-            .await
-            .map_err(internal)?;
+        let kept = self.core.db(move |db| kept::of(db, &chat)).await?;
         let given = |item: &Item| kept.get(&item.id)?.uuid.clone();
         let unheard = |item: &Item| {
             let ItemBody::UserMessage { worked, .. } = &item.body else {
@@ -244,7 +235,7 @@ impl ThreadTask {
             .collect();
         let since = self.state.items[at].at_ms;
         let (chat, session_id) = (self.id.clone(), self.session_id.clone());
-        let read = self.core.store.call(move |db| {
+        let read = self.core.db(move |db| {
             let session = sessions::get(db, &session_id)?;
             let mut others = Vec::new();
             for thread in threads::list(db, &session_id)? {
@@ -255,7 +246,7 @@ impl ThreadTask {
             }
             Ok((session, kept::of(db, &chat)?, others))
         });
-        let (session, kept, others) = read.await.map_err(internal)?;
+        let (session, kept, others) = read.await?;
         let session = session.ok_or_else(|| not_found("That session does not exist."))?;
         if session.worktree.is_none() {
             return Ok(Err(
@@ -424,17 +415,12 @@ impl ThreadTask {
             return Ok(None);
         }
         let id = self.id.clone();
-        let undo = self.core.store.call(move |db| kept::undo(db, &id));
-        undo.await.map_err(internal)
+        self.core.db(move |db| kept::undo(db, &id)).await
     }
 
     async fn keep_way_back(&self, undo: Undo) -> Result<(), RpcError> {
         let id = self.id.clone();
-        let saved = self
-            .core
-            .store
-            .call(move |db| kept::set_undo(db, &id, &undo));
-        saved.await.map_err(internal)
+        self.core.db(move |db| kept::set_undo(db, &id, &undo)).await
     }
 
     async fn forget_undo(&self) {
@@ -531,8 +517,7 @@ impl ThreadTask {
         while self.taking.join_next().await.is_some() {}
         self.copied().await;
         let chat = self.id.clone();
-        let kept = self.core.store.call(move |db| kept::of(db, &chat));
-        let mut kept = kept.await.map_err(internal)?;
+        let mut kept = self.core.db(move |db| kept::of(db, &chat)).await?;
         let end = next.unwrap_or(self.state.items.len());
         let asked = self.state.items[..end]
             .iter()
@@ -544,8 +529,7 @@ impl ThreadTask {
         };
         let before_next = next.and_then(|at| kept.remove(&self.state.items[at].id)?.before);
         let items = self.state.items[..end].iter();
-        let items =
-            items.filter(|item| !matches!(item.body, ItemBody::UserMessage { queued: true, .. }));
+        let items = items.filter(|item| !is_queued(item));
         let meta = ThreadMeta {
             remote_control: None,
             compacting: None,
@@ -565,7 +549,7 @@ impl ThreadTask {
 }
 
 /// The item in a chat whose agent never had it under way.
-fn over(mut item: Item) -> Item {
+pub(super) fn over(mut item: Item) -> Item {
     match &mut item.body {
         ItemBody::ToolStep(step) => stop(&mut step.status),
         ItemBody::Subagent { status, .. } => stop(status),

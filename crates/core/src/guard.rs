@@ -206,34 +206,30 @@ pub(crate) async fn refuses(core: &Core, id: &SessionId, ask: &HookAsk) -> Optio
     let command = ask.input.get("command")?.as_str()?.to_owned();
     let shell = Shell::of(&ask.tool);
     let cwd = ask.cwd.to_string_lossy().into_owned();
-    let judged = match Protected::read(core, id).await {
-        Ok(protected) => {
-            let judged = tokio::task::spawn_blocking(move || {
-                let refusal = judge(&command, shell, &cwd, &protected);
-                (refusal, protected.wanted.into_inner(), protected.merges)
-            });
-            judged.await.map_err(anyhow::Error::from)
-        }
-        Err(err) => Err(err),
+    let judged = async {
+        let protected = Protected::read(core, id).await?;
+        let judged = tokio::task::spawn_blocking(move || {
+            let refusal = judge(&command, shell, &cwd, &protected);
+            (refusal, protected.wanted.into_inner(), protected.merges)
+        });
+        anyhow::Ok(judged.await?)
     };
-    let judged = match judged {
-        Ok((refusal, wanted, merges)) => {
-            if refusal.is_some() && !wanted.is_empty() {
+    match judged.await {
+        Ok((None, _, merges)) => merge::held(core, id, merges).await,
+        Ok((refusal, wanted, _)) => {
+            if !wanted.is_empty() {
                 keep(core, id, wanted).await;
             }
-            match refusal {
-                Some(refusal) => Ok(Some(refusal)),
-                None => Ok(merge::held(core, id, merges).await),
-            }
+            refusal
         }
-        Err(err) => Err(err),
-    };
-    judged.unwrap_or_else(|err| {
-        tracing::error!(session = %id.0, "judging a command failed: {err:#}");
-        Some(
-            "Feresa could not tell what this command deletes, so it did not run. Try again.".into(),
-        )
-    })
+        Err(err) => {
+            tracing::error!(session = %id.0, "judging a command failed: {err:#}");
+            Some(
+                "Feresa could not tell what this command deletes, so it did not run. Try again."
+                    .into(),
+            )
+        }
+    }
 }
 
 async fn keep(core: &Core, id: &SessionId, wanted: Vec<PathBuf>) {

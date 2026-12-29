@@ -40,7 +40,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WINEVENT_SKIPOWNPROCESS, WM_NULL, WindowFromPoint,
 };
 
-use super::follow::{CONSOLE, Follower};
+use super::follow::{CONSOLE, Follower, ticks};
 use super::port;
 use super::words;
 use crate::load::{Key, Process, Tree, clock};
@@ -706,8 +706,7 @@ fn chat_of(mut process: Process) -> Option<Arc<Follower>> {
     {
         return None;
     }
-    let opened_within = OPENED_WITHIN.as_nanos() as u64 / 100;
-    if process.started <= OPENING.get() + opened_within {
+    if process.started <= OPENING.get() + ticks(OPENED_WITHIN) {
         return None;
     }
     let at = process.started;
@@ -763,7 +762,7 @@ fn inside_of(window: HWND) -> Inside {
 
 /// Whether the hidden window of a console is for a chat's tab that was new at `at`.
 fn is_new_tab(hidden: HWND, at: u64) -> bool {
-    let from = at.saturating_sub(CONSOLE_BEFORE.as_nanos() as u64 / 100);
+    let from = at.saturating_sub(ticks(CONSOLE_BEFORE));
     let process = Process::open(process_of(hidden));
     process.is_some_and(|it| it.started >= from && chats_program(&it).is_some())
 }
@@ -820,7 +819,7 @@ fn has_new_console() -> bool {
 /// The programs that got a console of their own shortly before `at`, the last one first. `among` are
 /// the processes to look through.
 fn consoles_before(at: u64, among: impl Iterator<Item = u32>) -> impl Iterator<Item = u32> {
-    let from = at.saturating_sub(CONSOLE_BEFORE.as_nanos() as u64 / 100);
+    let from = at.saturating_sub(ticks(CONSOLE_BEFORE));
     let mut consoles: Vec<Process> = among
         .filter_map(Process::open)
         .filter(|it| (from..=at).contains(&it.started) && is_named(it, CONSOLE))
@@ -829,7 +828,7 @@ fn consoles_before(at: u64, among: impl Iterator<Item = u32>) -> impl Iterator<I
     consoles.into_iter().filter_map(|it| it.parent())
 }
 
-fn is_named(process: &Process, name: &str) -> bool {
+pub(super) fn is_named(process: &Process, name: &str) -> bool {
     let file = process.file().unwrap_or_default();
     words::stem(&file).eq_ignore_ascii_case(name)
 }

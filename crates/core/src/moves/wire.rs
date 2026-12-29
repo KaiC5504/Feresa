@@ -316,6 +316,16 @@ pub(crate) enum Reply {
     NotSetUp,
 }
 
+impl Reply {
+    /// What the owner hears when the device called `name` did not answer what it was asked.
+    pub(crate) fn refusal(self, name: &str) -> String {
+        match self {
+            Reply::Answer(Answer::Refused(why)) => why,
+            _ => format!("{name} gave an answer that makes no sense."),
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 struct Message<T> {
     version: u32,
@@ -394,27 +404,21 @@ pub(crate) async fn read_reply(stream: &mut Stream, device: &str) -> io::Result<
         let why = format!("Update Feresa on {behind} first.");
         return Ok(Reply::Answer(Answer::Refused(why)));
     }
-    Ok(match reply? {
-        Reply::Answer(Answer::Refused(why)) => Reply::Answer(Answer::Refused(one_line(&why))),
-        Reply::Answer(Answer::Installed { left_out, latest }) => {
-            let left_out = lines(&left_out);
-            let latest = latest.map(|said| one_line(&said));
-            Reply::Answer(Answer::Installed { left_out, latest })
+    let mut reply = reply?;
+    if let Reply::Answer(answer) = &mut reply {
+        match answer {
+            Answer::Refused(text)
+            | Answer::Checked(Found::Missing { folder: text })
+            | Answer::NotThere { folder: text } => *text = one_line(text),
+            Answer::Installed { left_out, latest } => {
+                *left_out = lines(left_out);
+                *latest = latest.as_deref().map(one_line);
+            }
+            Answer::Cancelled { left } => *left = lines(left),
+            _ => {}
         }
-        Reply::Answer(Answer::Cancelled { left }) => {
-            let left = lines(&left);
-            Reply::Answer(Answer::Cancelled { left })
-        }
-        Reply::Answer(Answer::Checked(Found::Missing { folder })) => {
-            let folder = one_line(&folder);
-            Reply::Answer(Answer::Checked(Found::Missing { folder }))
-        }
-        Reply::Answer(Answer::NotThere { folder }) => {
-            let folder = one_line(&folder);
-            Reply::Answer(Answer::NotThere { folder })
-        }
-        reply => reply,
-    })
+    }
+    Ok(reply)
 }
 
 fn lines(names: &[String]) -> Vec<String> {
@@ -633,7 +637,7 @@ fn chunk(left: u64) -> usize {
     left.min(CHUNK as u64) as usize
 }
 
-fn hex(bytes: &[u8]) -> String {
+pub(crate) fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 

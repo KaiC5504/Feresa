@@ -42,10 +42,8 @@ impl Steps {
     }
 
     pub fn message(&mut self) {
-        self.calls = 0;
+        self.set();
         self.listed = false;
-        self.refused = 0;
-        self.refused_at = None;
     }
 
     pub fn saw(&mut self, item: &Item) {

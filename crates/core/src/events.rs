@@ -1,11 +1,13 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex};
 
 use feresa_protocol::{EventKind, RpcError, ServerFrame};
 use serde_json::Value;
 use tokio::sync::{Notify, mpsc, watch};
 use tokio_tungstenite::tungstenite::{Message, Utf8Bytes};
+
+use crate::lock;
 
 /// Frames that may wait for one connection. A client this far behind is not reading, and it is
 /// closed rather than letting its queue grow without bound or holding back everyone else.
@@ -199,9 +201,4 @@ fn encode(frame: &ServerFrame) -> Option<Utf8Bytes> {
             None
         }
     }
-}
-
-/// The guarded maps stay consistent even if a holder panicked, so a poisoned lock is still usable.
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }

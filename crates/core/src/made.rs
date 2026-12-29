@@ -7,20 +7,20 @@ mod remove;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
 use feresa_agents::driver::{HookAsk, HookPoint};
 use feresa_protocol::{Session, SessionId, ThreadId};
 use serde_json::Value;
 
-use crate::Core;
 use crate::commands::Shell;
 use crate::guard::{Added, worktrees_added};
 use crate::load::drive_of;
 use crate::store::made as store;
 pub use crate::store::made::Kind;
 use crate::worktrees::path_key;
+use crate::{Core, lock};
 pub use remove::{Agreed, Outcome, Scope, Why, remove};
 pub(crate) use remove::{Found, drop_temp, found, holds, in_temp, is_apart, kept_by, remove_alone};
 
@@ -71,19 +71,15 @@ pub(crate) async fn open_temp(core: &Core, id: &SessionId) -> Option<PathBuf> {
 
 /// The folders the session made that are still there, with their sizes.
 pub async fn of(core: &Core, id: &SessionId) -> anyhow::Result<Vec<OwnFolder>> {
-    let folders = present(core, id).await?;
-    let sizes = folders
-        .iter()
-        .map(|row| size(&row.path, core.config.size_timeout));
-    let sizes = futures_util::future::join_all(sizes).await;
-    let sized = folders.into_iter().zip(sizes);
-    Ok(sized
-        .map(|(row, bytes)| OwnFolder {
+    let sized = present(core, id)
+        .await?
+        .into_iter()
+        .map(async |row| OwnFolder {
+            bytes: size(&row.path, core.config.size_timeout).await,
             path: row.path,
             kind: row.kind,
-            bytes,
-        })
-        .collect())
+        });
+    Ok(futures_util::future::join_all(sized).await)
 }
 
 pub(crate) async fn present(core: &Core, id: &SessionId) -> anyhow::Result<Vec<store::Row>> {
@@ -99,11 +95,8 @@ pub(crate) async fn present(core: &Core, id: &SessionId) -> anyhow::Result<Vec<s
 /// How many bytes of each drive the session's folders take, its own worktree among them; a
 /// folder that cannot be counted is left out.
 pub(crate) async fn space(core: &Core, id: &SessionId) -> anyhow::Result<HashMap<String, u64>> {
-    let mut folders: Vec<PathBuf> = present(core, id)
-        .await?
-        .into_iter()
-        .map(|row| row.path)
-        .collect();
+    let made = present(core, id).await?.into_iter();
+    let mut folders: Vec<PathBuf> = made.map(|row| row.path).collect();
     if let Ok(Session {
         worktree: Some(_),
         workdir,
@@ -317,7 +310,7 @@ impl Commands {
     }
 
     fn running(&self) -> MutexGuard<'_, Vec<Running>> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        lock(&self.0)
     }
 }
 

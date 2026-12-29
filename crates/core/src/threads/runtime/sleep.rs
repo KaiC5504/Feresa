@@ -12,7 +12,7 @@ use super::{KILL_WAIT, ThreadTask, Work, is_waiting, now_ms};
 use crate::live::Owner;
 use crate::moves;
 use crate::prefs;
-use crate::router::{internal, not_found};
+use crate::router::{internal, no_such_chat, not_found};
 use crate::session_work::not_here;
 use crate::store::sessions;
 use crate::threads::store as thread_store;
@@ -37,8 +37,8 @@ impl ThreadTask {
         let loaded = match thread_store::load(&self.core, &self.id).await {
             Ok(Some(loaded)) => loaded,
             Ok(None) => {
-                self.forgotten = true;
-                return Err(not_found("That chat does not exist."));
+                self.over = Some(no_such_chat());
+                return Err(no_such_chat());
             }
             Err(err) => return Err(internal(err.context("loading a chat"))),
         };

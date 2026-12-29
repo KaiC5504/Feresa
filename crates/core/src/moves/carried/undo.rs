@@ -1,7 +1,7 @@
 //! Taking installed files out again.
 
-use std::fs::{self, File};
-use std::io::{ErrorKind, Write};
+use std::fs;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use anyhow::Context;
@@ -15,7 +15,7 @@ use super::{
     BEGUN, Entry, FilesUndo, FilesUndone, LINKS, MovedOut, OUTCOME, PLACING, Placed, TAKEN_OUT,
     step,
 };
-use crate::moves::exchange::{patiently_blocking, put, there};
+use crate::moves::exchange::{patiently_blocking, put, there, write_through};
 
 impl FilesUndo {
     /// Puts everything back as it was, except for what was changed since. After an install that
@@ -145,10 +145,7 @@ impl FilesUndo {
     /// Written before anything is changed on account of it.
     fn save(&self, undone: &FilesUndone) -> anyhow::Result<()> {
         let new = self.aside.join(format!("{OUTCOME}.new"));
-        let mut file = File::create(&new)?;
-        file.write_all(&serde_json::to_vec(undone)?)?;
-        file.sync_all()?;
-        drop(file);
+        write_through(&new, &serde_json::to_vec(undone)?)?;
         patiently(|| fs::rename(&new, self.aside.join(OUTCOME)))?;
         step()
     }

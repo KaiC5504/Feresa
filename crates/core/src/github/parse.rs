@@ -148,25 +148,36 @@ impl From<DetailsNode> for GithubDetails {
     }
 }
 
-/// Another issue, named with how it stands.
+/// Another issue or pull request, named with how it stands where that is asked for.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct OtherIssue {
+struct OtherItem {
     number: u32,
     title: String,
     url: String,
+    #[serde(default)]
     state: String,
     state_reason: Option<String>,
+    #[serde(default)]
+    is_cross_repository: bool,
 }
 
-impl From<OtherIssue> for GithubLink {
-    fn from(issue: OtherIssue) -> Self {
+impl OtherItem {
+    fn issue(self) -> GithubLink {
+        let state = issue_state(&self.state, self.state_reason.as_deref());
         GithubLink {
             kind: GithubKind::Issue,
-            number: issue.number,
-            title: issue.title,
-            url: issue.url,
-            state: Some(issue_state(&issue.state, issue.state_reason.as_deref())),
+            ..self.pull(Some(state))
+        }
+    }
+
+    fn pull(self, state: Option<GithubState>) -> GithubLink {
+        GithubLink {
+            kind: GithubKind::Pull,
+            number: self.number,
+            title: self.title,
+            url: self.url,
+            state,
             head: None,
         }
     }
@@ -204,7 +215,10 @@ impl Someone {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct Nodes<T> {
+    #[serde(default)]
+    page_info: PageInfo,
     #[serde(default = "Vec::new")]
     nodes: Vec<Option<T>>,
 }
@@ -215,12 +229,19 @@ impl<T> Nodes<T> {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct PageInfo {
     #[serde(default)]
     has_next_page: bool,
     end_cursor: Option<String>,
+}
+
+impl PageInfo {
+    /// Where the next page starts, when there is one.
+    fn next(self) -> Option<String> {
+        self.end_cursor.filter(|_| self.has_next_page)
+    }
 }
 
 #[derive(Deserialize)]
@@ -244,77 +265,48 @@ impl From<LabelNode> for GithubLabel {
     }
 }
 
+/// An issue or a pull request in a list.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct IssueRow {
+struct ItemRow {
     number: u32,
     title: String,
     url: String,
     state: String,
-    state_reason: Option<String>,
     created_at: String,
     updated_at: String,
     author: Option<Login>,
     comments: Count,
     labels: Nodes<LabelNode>,
-}
-
-impl IssueRow {
-    fn summary(self) -> GithubSummary {
-        let state = issue_state(&self.state, self.state_reason.as_deref());
-        let (author, avatar_url) = person(self.author);
-        GithubSummary {
-            kind: GithubKind::Issue,
-            number: self.number,
-            title: self.title,
-            state,
-            draft: false,
-            author,
-            avatar_url,
-            created_ms: time_ms(&self.created_at),
-            updated_ms: time_ms(&self.updated_at),
-            comments: self.comments.total_count,
-            labels: self.labels.all().map(Into::into).collect(),
-            url: self.url,
-            checks: None,
-            review: None,
-            session_id: None,
-        }
-    }
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct PullRow {
-    number: u32,
-    title: String,
-    url: String,
-    state: String,
+    /// Only an issue's.
+    state_reason: Option<String>,
+    /// Only a pull request's, as the rest.
     #[serde(default)]
     is_draft: bool,
-    created_at: String,
-    updated_at: String,
-    author: Option<Login>,
-    comments: Count,
-    labels: Nodes<LabelNode>,
     review_decision: Option<String>,
-    commits: Nodes<RollupCommit>,
+    commits: Option<Nodes<Commit<Checked<RollupCounts>>>>,
 }
 
 #[derive(Deserialize)]
-struct RollupCommit {
-    commit: RollupHolder,
+struct Commit<T> {
+    commit: T,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct RollupHolder {
-    status_check_rollup: Option<Rollup>,
+struct Checked<T> {
+    status_check_rollup: Option<Rollup<T>>,
 }
 
 #[derive(Deserialize)]
-struct Rollup {
-    contexts: RollupCounts,
+struct Rollup<T> {
+    contexts: T,
+}
+
+/// The checks of a page of one commit, the last.
+fn contexts<T>(last_commit: Nodes<Commit<Checked<T>>>) -> Option<T> {
+    let commit = last_commit.all().next()?.commit;
+    Some(commit.status_check_rollup?.contexts)
 }
 
 #[derive(Deserialize)]
@@ -340,23 +332,21 @@ fn pull_state(state: &str) -> GithubState {
     }
 }
 
-impl PullRow {
-    fn summary(self) -> GithubSummary {
-        let state = pull_state(&self.state);
+impl ItemRow {
+    fn summary(self, kind: GithubKind) -> GithubSummary {
+        let state = match kind {
+            GithubKind::Issue => issue_state(&self.state, self.state_reason.as_deref()),
+            GithubKind::Pull => pull_state(&self.state),
+        };
         let review = match self.review_decision.as_deref() {
             Some("APPROVED") => Some(ReviewDecision::Approved),
             Some("CHANGES_REQUESTED") => Some(ReviewDecision::ChangesRequested),
             Some("REVIEW_REQUIRED") => Some(ReviewDecision::ReviewRequired),
             _ => None,
         };
-        let rollup = self
-            .commits
-            .all()
-            .next()
-            .and_then(|commit| commit.commit.status_check_rollup);
         let (author, avatar_url) = person(self.author);
         GithubSummary {
-            kind: GithubKind::Pull,
+            kind,
             number: self.number,
             title: self.title,
             state,
@@ -368,7 +358,7 @@ impl PullRow {
             comments: self.comments.total_count,
             labels: self.labels.all().map(Into::into).collect(),
             url: self.url,
-            checks: rollup.and_then(|rollup| checks_summary(rollup.contexts)),
+            checks: self.commits.and_then(contexts).and_then(checks_summary),
             review,
             session_id: None,
         }
@@ -417,8 +407,8 @@ fn checks_summary(counts: RollupCounts) -> Option<ChecksSummary> {
 #[derive(Deserialize)]
 #[serde(tag = "__typename")]
 enum Row {
-    Issue(IssueRow),
-    PullRequest(PullRow),
+    Issue(ItemRow),
+    PullRequest(ItemRow),
     #[serde(other)]
     Other,
 }
@@ -426,8 +416,8 @@ enum Row {
 impl Row {
     fn summary(self) -> Option<GithubSummary> {
         match self {
-            Row::Issue(row) => Some(row.summary()),
-            Row::PullRequest(row) => Some(row.summary()),
+            Row::Issue(row) => Some(row.summary(GithubKind::Issue)),
+            Row::PullRequest(row) => Some(row.summary(GithubKind::Pull)),
             Row::Other => None,
         }
     }
@@ -437,8 +427,15 @@ fn read<T: DeserializeOwned>(data: Value) -> anyhow::Result<T> {
     serde_json::from_value(data).context("GitHub answered in a shape Feresa does not know")
 }
 
-/// Missing when GitHub answered for no repository, which `gh` reports as a failure first.
-fn repository<T>(repository: Option<T>) -> anyhow::Result<T> {
+#[derive(Deserialize)]
+struct Answer<T> {
+    /// Missing when GitHub answered for no repository, which `gh` reports as a failure first.
+    repository: Option<T>,
+}
+
+/// What GitHub answered about the repository asked for.
+fn repository<T: DeserializeOwned>(data: Value) -> anyhow::Result<T> {
+    let Answer { repository } = read(data)?;
     repository.context("GitHub answered without the repository")
 }
 
@@ -457,45 +454,24 @@ struct Search {
 
 pub(super) fn page(data: Value) -> anyhow::Result<GithubPage> {
     let ListData { search } = read(data)?;
-    let cursor = search
-        .page_info
-        .has_next_page
-        .then_some(search.page_info.end_cursor)
-        .flatten();
+    let rows = search.nodes.into_iter().flatten();
     Ok(GithubPage {
-        items: search
-            .nodes
-            .into_iter()
-            .flatten()
-            .filter_map(Row::summary)
-            .collect(),
+        items: rows.filter_map(Row::summary).collect(),
         total: search.issue_count,
-        cursor,
+        cursor: search.page_info.next(),
     })
 }
 
 #[derive(Deserialize)]
-struct CandidatesData {
-    repository: Option<CandidatesRepo>,
-}
-
-#[derive(Deserialize)]
 struct CandidatesRepo {
-    issues: CandidateIssues,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct CandidateIssues {
-    page_info: PageInfo,
-    nodes: Vec<Candidate>,
+    issues: Nodes<Candidate>,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Candidate {
     #[serde(flatten)]
-    row: IssueRow,
+    row: ItemRow,
     viewer_did_author: bool,
     by: Option<Author>,
 }
@@ -521,19 +497,12 @@ impl Candidate {
 
 /// The issues Claude may take by itself, and where the next page starts.
 pub(super) fn candidates(data: Value) -> anyhow::Result<(Vec<GithubSummary>, Option<String>)> {
-    let CandidatesData { repository: repo } = read(data)?;
-    let CandidateIssues { page_info, nodes } = repository(repo)?.issues;
+    let Nodes { page_info, nodes } = repository::<CandidatesRepo>(data)?.issues;
+    let nodes: Option<Vec<Candidate>> = nodes.into_iter().collect();
+    let nodes = nodes.context("GitHub answered in a shape Feresa does not know")?;
     let trusted = nodes.into_iter().filter(Candidate::is_trusted);
-    let next = page_info
-        .has_next_page
-        .then_some(page_info.end_cursor)
-        .flatten();
-    Ok((trusted.map(|one| one.row.summary()).collect(), next))
-}
-
-#[derive(Deserialize)]
-struct SummaryData {
-    repository: Option<SummaryRepo>,
+    let issues = trusted.map(|one| one.row.summary(GithubKind::Issue));
+    Ok((issues.collect(), page_info.next()))
 }
 
 #[derive(Deserialize)]
@@ -544,15 +513,8 @@ struct SummaryRepo {
 
 /// `None` when the repository has no issue or pull request of that number.
 pub(super) fn summary(data: Value) -> anyhow::Result<Option<GithubSummary>> {
-    let SummaryData { repository: repo } = read(data)?;
-    Ok(repository(repo)?
-        .issue_or_pull_request
-        .and_then(Row::summary))
-}
-
-#[derive(Deserialize)]
-struct CountsData {
-    repository: Option<CountsRepo>,
+    let repo: SummaryRepo = repository(data)?;
+    Ok(repo.issue_or_pull_request.and_then(Row::summary))
 }
 
 #[derive(Deserialize)]
@@ -563,18 +525,11 @@ struct CountsRepo {
 }
 
 pub(super) fn counts(data: Value) -> anyhow::Result<GithubCounts> {
-    let CountsData { repository: repo } = read(data)?;
-    let repo = repository(repo)?;
+    let repo: CountsRepo = repository(data)?;
     Ok(GithubCounts {
         issues: repo.issues.total_count,
         pulls: repo.pull_requests.total_count,
     })
-}
-
-#[derive(Deserialize)]
-struct MetaData {
-    viewer: Login,
-    repository: Option<MetaRepo>,
 }
 
 #[derive(Deserialize)]
@@ -592,11 +547,8 @@ struct BranchName {
 }
 
 pub(super) fn meta(data: Value) -> anyhow::Result<GithubMeta> {
-    let MetaData {
-        viewer,
-        repository: repo,
-    } = read(data)?;
-    let repo = repository(repo)?;
+    let viewer: Login = read(data["viewer"].clone())?;
+    let repo: MetaRepo = repository(data)?;
     Ok(GithubMeta {
         labels: repo.labels.all().map(Into::into).collect(),
         milestones: repo
@@ -615,35 +567,28 @@ pub(super) fn meta(data: Value) -> anyhow::Result<GithubMeta> {
 }
 
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Timeline {
-    page_info: PageInfo,
-    nodes: Vec<Option<Entry>>,
-}
-
-#[derive(Deserialize)]
 #[serde(tag = "__typename")]
 enum Entry {
     IssueComment(CommentNode),
-    LabeledEvent(LabelEvent),
-    UnlabeledEvent(LabelEvent),
-    AssignedEvent(AssignEvent),
-    UnassignedEvent(AssignEvent),
-    ClosedEvent(ClosedEvent),
-    ReopenedEvent(PlainEvent),
-    CrossReferencedEvent(CrossReferencedEvent),
-    ConnectedEvent(ConnectedEvent),
-    MergedEvent(MergedEvent),
-    ReviewRequestedEvent(ReviewRequestedEvent),
-    RenamedTitleEvent(RenamedEvent),
-    MilestonedEvent(MilestoneEvent),
-    DemilestonedEvent(MilestoneEvent),
-    LockedEvent(PlainEvent),
-    UnlockedEvent(PlainEvent),
-    PinnedEvent(PlainEvent),
-    UnpinnedEvent(PlainEvent),
-    SubIssueAddedEvent(SubIssueEvent),
-    SubIssueRemovedEvent(SubIssueEvent),
+    LabeledEvent(EventNode),
+    UnlabeledEvent(EventNode),
+    AssignedEvent(EventNode),
+    UnassignedEvent(EventNode),
+    ClosedEvent(EventNode),
+    ReopenedEvent(EventNode),
+    CrossReferencedEvent(EventNode),
+    ConnectedEvent(EventNode),
+    MergedEvent(EventNode),
+    ReviewRequestedEvent(EventNode),
+    RenamedTitleEvent(EventNode),
+    MilestonedEvent(EventNode),
+    DemilestonedEvent(EventNode),
+    LockedEvent(EventNode),
+    UnlockedEvent(EventNode),
+    PinnedEvent(EventNode),
+    UnpinnedEvent(EventNode),
+    SubIssueAddedEvent(EventNode),
+    SubIssueRemovedEvent(EventNode),
     PullRequestReview(ReviewNode),
     #[serde(other)]
     Other,
@@ -662,84 +607,22 @@ struct CommentNode {
     around: AroundNode,
 }
 
+/// Who did what and when. What it was about each kind says in a field of its own.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct LabelEvent {
+struct EventNode {
     actor: Option<Login>,
     created_at: String,
     label: Option<LabelNode>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct AssignEvent {
-    actor: Option<Login>,
-    created_at: String,
     assignee: Option<Someone>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct PlainEvent {
-    actor: Option<Login>,
-    created_at: String,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ClosedEvent {
-    actor: Option<Login>,
-    created_at: String,
+    requested_reviewer: Option<Someone>,
     state_reason: Option<String>,
     duplicate_of: Option<Referrer>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct RenamedEvent {
-    actor: Option<Login>,
-    created_at: String,
-    current_title: String,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct MilestoneEvent {
-    actor: Option<Login>,
-    created_at: String,
-    milestone_title: String,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct SubIssueEvent {
-    actor: Option<Login>,
-    created_at: String,
-    sub_issue: Option<Referrer>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct CrossReferencedEvent {
-    actor: Option<Login>,
-    created_at: String,
-    source: Option<Referrer>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ConnectedEvent {
-    actor: Option<Login>,
-    created_at: String,
     source: Option<Referrer>,
     subject: Option<Referrer>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct MergedEvent {
-    actor: Option<Login>,
-    created_at: String,
+    sub_issue: Option<Referrer>,
+    current_title: Option<String>,
+    milestone_title: Option<String>,
     commit: Option<ShortCommit>,
 }
 
@@ -747,14 +630,6 @@ struct MergedEvent {
 #[serde(rename_all = "camelCase")]
 struct ShortCommit {
     abbreviated_oid: String,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ReviewRequestedEvent {
-    actor: Option<Login>,
-    created_at: String,
-    requested_reviewer: Option<Someone>,
 }
 
 #[derive(Deserialize)]
@@ -806,30 +681,40 @@ struct Item<'a> {
     number: u32,
 }
 
-fn event(
-    kind: GithubEventKind,
-    actor: Option<Login>,
-    at: &str,
-    subject: Option<String>,
-) -> TimelineEntry {
-    let (actor, avatar_url) = actor.map(|actor| (actor.login, actor.avatar_url)).unzip();
-    TimelineEntry::Event(GithubEvent {
-        kind,
-        actor,
-        avatar_url: avatar_url.flatten(),
-        at_ms: time_ms(at),
-        subject,
-        color: None,
-    })
-}
-
-fn label_event(kind: GithubEventKind, node: LabelEvent) -> TimelineEntry {
-    let (subject, color) = node.label.map(|label| (label.name, label.color)).unzip();
-    let mut entry = event(kind, node.actor, &node.created_at, subject);
-    if let TimelineEntry::Event(event) = &mut entry {
-        event.color = color;
+impl EventNode {
+    fn entry(self, kind: GithubEventKind, item: &Item) -> TimelineEntry {
+        use GithubEventKind as Kind;
+        let named = |other: Option<Referrer>| other.and_then(|it| it.subject(item.repo));
+        let (label, color) = self.label.map(|label| (label.name, label.color)).unzip();
+        let subject = match kind {
+            Kind::Labeled | Kind::Unlabeled => label,
+            Kind::Assigned | Kind::Unassigned => self.assignee.and_then(Someone::name),
+            Kind::ReviewRequested => self.requested_reviewer.and_then(Someone::name),
+            Kind::Closed => closed_as("CLOSED", self.state_reason.as_deref())
+                .and_then(|it| closed_words(it, named(self.duplicate_of))),
+            Kind::Referenced => named(self.source),
+            // Either end may be this item; the subject is the other one.
+            Kind::Connected => named(match self.source {
+                Some(source) if source.number != Some(item.number) => Some(source),
+                _ => self.subject,
+            }),
+            Kind::SubIssueAdded | Kind::SubIssueRemoved => named(self.sub_issue),
+            Kind::Renamed => self.current_title,
+            Kind::Milestoned | Kind::Demilestoned => self.milestone_title,
+            Kind::Merged => self.commit.map(|commit| commit.abbreviated_oid),
+            Kind::Reopened | Kind::Locked | Kind::Unlocked | Kind::Pinned | Kind::Unpinned => None,
+        };
+        let actor = self.actor.map(|actor| (actor.login, actor.avatar_url));
+        let (actor, avatar_url) = actor.unzip();
+        TimelineEntry::Event(GithubEvent {
+            kind,
+            actor,
+            avatar_url: avatar_url.flatten(),
+            at_ms: time_ms(&self.created_at),
+            subject,
+            color,
+        })
     }
-    entry
 }
 
 impl Entry {
@@ -854,92 +739,25 @@ impl Entry {
                     around,
                 })
             }
-            Entry::LabeledEvent(node) => label_event(Kind::Labeled, node),
-            Entry::UnlabeledEvent(node) => label_event(Kind::Unlabeled, node),
-            Entry::AssignedEvent(node) => event(
-                Kind::Assigned,
-                node.actor,
-                &node.created_at,
-                node.assignee.and_then(Someone::name),
-            ),
-            Entry::UnassignedEvent(node) => event(
-                Kind::Unassigned,
-                node.actor,
-                &node.created_at,
-                node.assignee.and_then(Someone::name),
-            ),
-            Entry::ClosedEvent(node) => {
-                let closed_as = closed_as("CLOSED", node.state_reason.as_deref());
-                let of = node.duplicate_of.and_then(|it| it.subject(item.repo));
-                let subject = closed_as.and_then(|it| closed_words(it, of));
-                event(Kind::Closed, node.actor, &node.created_at, subject)
-            }
-            Entry::ReopenedEvent(node) => event(Kind::Reopened, node.actor, &node.created_at, None),
-            Entry::CrossReferencedEvent(node) => event(
-                Kind::Referenced,
-                node.actor,
-                &node.created_at,
-                node.source.and_then(|source| source.subject(item.repo)),
-            ),
-            Entry::ConnectedEvent(node) => {
-                // Either end may be this item; the subject is the other one.
-                let other = match node.source {
-                    Some(source) if source.number != Some(item.number) => Some(source),
-                    _ => node.subject,
-                };
-                event(
-                    Kind::Connected,
-                    node.actor,
-                    &node.created_at,
-                    other.and_then(|other| other.subject(item.repo)),
-                )
-            }
-            Entry::MergedEvent(node) => event(
-                Kind::Merged,
-                node.actor,
-                &node.created_at,
-                node.commit.map(|commit| commit.abbreviated_oid),
-            ),
-            Entry::ReviewRequestedEvent(node) => event(
-                Kind::ReviewRequested,
-                node.actor,
-                &node.created_at,
-                node.requested_reviewer.and_then(Someone::name),
-            ),
-            Entry::RenamedTitleEvent(node) => event(
-                Kind::Renamed,
-                node.actor,
-                &node.created_at,
-                Some(node.current_title),
-            ),
-            Entry::MilestonedEvent(node) => event(
-                Kind::Milestoned,
-                node.actor,
-                &node.created_at,
-                Some(node.milestone_title),
-            ),
-            Entry::DemilestonedEvent(node) => event(
-                Kind::Demilestoned,
-                node.actor,
-                &node.created_at,
-                Some(node.milestone_title),
-            ),
-            Entry::LockedEvent(node) => event(Kind::Locked, node.actor, &node.created_at, None),
-            Entry::UnlockedEvent(node) => event(Kind::Unlocked, node.actor, &node.created_at, None),
-            Entry::PinnedEvent(node) => event(Kind::Pinned, node.actor, &node.created_at, None),
-            Entry::UnpinnedEvent(node) => event(Kind::Unpinned, node.actor, &node.created_at, None),
-            Entry::SubIssueAddedEvent(node) => event(
-                Kind::SubIssueAdded,
-                node.actor,
-                &node.created_at,
-                node.sub_issue.and_then(|it| it.subject(item.repo)),
-            ),
-            Entry::SubIssueRemovedEvent(node) => event(
-                Kind::SubIssueRemoved,
-                node.actor,
-                &node.created_at,
-                node.sub_issue.and_then(|it| it.subject(item.repo)),
-            ),
+            Entry::LabeledEvent(node) => node.entry(Kind::Labeled, item),
+            Entry::UnlabeledEvent(node) => node.entry(Kind::Unlabeled, item),
+            Entry::AssignedEvent(node) => node.entry(Kind::Assigned, item),
+            Entry::UnassignedEvent(node) => node.entry(Kind::Unassigned, item),
+            Entry::ClosedEvent(node) => node.entry(Kind::Closed, item),
+            Entry::ReopenedEvent(node) => node.entry(Kind::Reopened, item),
+            Entry::CrossReferencedEvent(node) => node.entry(Kind::Referenced, item),
+            Entry::ConnectedEvent(node) => node.entry(Kind::Connected, item),
+            Entry::MergedEvent(node) => node.entry(Kind::Merged, item),
+            Entry::ReviewRequestedEvent(node) => node.entry(Kind::ReviewRequested, item),
+            Entry::RenamedTitleEvent(node) => node.entry(Kind::Renamed, item),
+            Entry::MilestonedEvent(node) => node.entry(Kind::Milestoned, item),
+            Entry::DemilestonedEvent(node) => node.entry(Kind::Demilestoned, item),
+            Entry::LockedEvent(node) => node.entry(Kind::Locked, item),
+            Entry::UnlockedEvent(node) => node.entry(Kind::Unlocked, item),
+            Entry::PinnedEvent(node) => node.entry(Kind::Pinned, item),
+            Entry::UnpinnedEvent(node) => node.entry(Kind::Unpinned, item),
+            Entry::SubIssueAddedEvent(node) => node.entry(Kind::SubIssueAdded, item),
+            Entry::SubIssueRemovedEvent(node) => node.entry(Kind::SubIssueRemoved, item),
             Entry::PullRequestReview(node) => {
                 let state = match node.state.as_str() {
                     "APPROVED" => ReviewState::Approved,
@@ -1009,12 +827,6 @@ fn timeline(
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct IssueData {
-    repository: Option<IssueRepo>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
 struct IssueRepo {
     name_with_owner: String,
     issue: Option<IssueNode>,
@@ -1024,7 +836,7 @@ struct IssueRepo {
 #[serde(rename_all = "camelCase")]
 struct IssueNode {
     #[serde(flatten)]
-    row: IssueRow,
+    row: ItemRow,
     #[serde(rename = "bodyHTML")]
     body_html: String,
     #[serde(flatten)]
@@ -1033,25 +845,17 @@ struct IssueNode {
     details: DetailsNode,
     #[serde(default)]
     is_pinned: bool,
-    parent: Option<OtherIssue>,
-    duplicate_of: Option<OtherIssue>,
-    sub_issues: Option<Nodes<OtherIssue>>,
+    parent: Option<OtherItem>,
+    duplicate_of: Option<OtherItem>,
+    sub_issues: Option<Nodes<OtherItem>>,
     assignees: Nodes<Login>,
-    closed_by_pull_requests_references: Option<Nodes<LinkNode>>,
-    timeline_items: Timeline,
-}
-
-#[derive(Deserialize)]
-struct LinkNode {
-    number: u32,
-    title: String,
-    url: String,
+    closed_by_pull_requests_references: Option<Nodes<OtherItem>>,
+    timeline_items: Nodes<Entry>,
 }
 
 /// `None` when the repository has no issue of that number.
 pub(super) fn issue(data: Value) -> anyhow::Result<Option<GithubIssue>> {
-    let IssueData { repository: repo } = read(data)?;
-    let repo = repository(repo)?;
+    let repo: IssueRepo = repository(data)?;
     let Some(node) = repo.issue else {
         return Ok(None);
     };
@@ -1062,8 +866,11 @@ pub(super) fn issue(data: Value) -> anyhow::Result<Option<GithubIssue>> {
     let timeline = timeline(node.timeline_items.nodes, &item, HashMap::new());
     let (markdown, around) = node.around.of_an_item();
     let closed_as = closed_as(&node.row.state, node.row.state_reason.as_deref());
-    let sub_issues = node.sub_issues.map(|page| page.all().map(Into::into));
-    let summary = node.row.summary();
+    let links = |page: Option<Nodes<OtherItem>>, link: fn(OtherItem) -> GithubLink| {
+        page.map(|page| page.all().map(link).collect())
+            .unwrap_or_default()
+    };
+    let summary = node.row.summary(GithubKind::Issue);
     Ok(Some(GithubIssue {
         body_html: node.body_html,
         markdown,
@@ -1074,36 +881,15 @@ pub(super) fn issue(data: Value) -> anyhow::Result<Option<GithubIssue>> {
         details: node.details.into(),
         pinned: node.is_pinned,
         closed_as,
-        duplicate_of: node.duplicate_of.map(Into::into),
-        parent: node.parent.map(Into::into),
-        sub_issues: sub_issues.map(Iterator::collect).unwrap_or_default(),
+        duplicate_of: node.duplicate_of.map(OtherItem::issue),
+        parent: node.parent.map(OtherItem::issue),
+        sub_issues: links(node.sub_issues, OtherItem::issue),
         summary,
         assignees: node.assignees.all().map(|user| user.login).collect(),
         timeline,
         more_on_github: node.timeline_items.page_info.has_next_page,
-        linked: node
-            .closed_by_pull_requests_references
-            .map(|links| {
-                links
-                    .all()
-                    .map(|link| GithubLink {
-                        kind: GithubKind::Pull,
-                        number: link.number,
-                        title: link.title,
-                        url: link.url,
-                        state: None,
-                        head: None,
-                    })
-                    .collect()
-            })
-            .unwrap_or_default(),
+        linked: links(node.closed_by_pull_requests_references, |it| it.pull(None)),
     }))
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct PullData {
-    repository: Option<PullRepo>,
 }
 
 #[derive(Deserialize)]
@@ -1117,7 +903,7 @@ struct PullRepo {
 #[serde(rename_all = "camelCase")]
 struct PullNode {
     #[serde(flatten)]
-    row: PullRow,
+    row: ItemRow,
     #[serde(rename = "bodyHTML")]
     body_html: String,
     #[serde(flatten)]
@@ -1132,22 +918,10 @@ struct PullNode {
     additions: u32,
     deletions: u32,
     changed_files: u32,
-    all_commits: CommitPage,
-    last_commit: Nodes<CheckCommit>,
-    review_threads: ThreadPage,
-    timeline_items: Timeline,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct CommitPage {
-    page_info: PageInfo,
-    nodes: Vec<Option<CommitHolder>>,
-}
-
-#[derive(Deserialize)]
-struct CommitHolder {
-    commit: CommitNode,
+    all_commits: Nodes<Commit<CommitNode>>,
+    last_commit: Nodes<Commit<Checked<ContextPage>>>,
+    review_threads: Nodes<Thread>,
+    timeline_items: Nodes<Entry>,
 }
 
 #[derive(Deserialize)]
@@ -1163,22 +937,6 @@ struct CommitNode {
 struct GitActor {
     name: Option<String>,
     user: Option<Login>,
-}
-
-#[derive(Deserialize)]
-struct CheckCommit {
-    commit: CheckHolder,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct CheckHolder {
-    status_check_rollup: Option<CheckRollup>,
-}
-
-#[derive(Deserialize)]
-struct CheckRollup {
-    contexts: ContextPage,
 }
 
 #[derive(Deserialize)]
@@ -1281,22 +1039,8 @@ impl CheckContext {
 }
 
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ThreadPage {
-    page_info: PageInfo,
-    nodes: Vec<Option<Thread>>,
-}
-
-#[derive(Deserialize)]
 struct Thread {
-    comments: ThreadComments,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ThreadComments {
-    page_info: PageInfo,
-    nodes: Vec<Option<ThreadComment>>,
+    comments: Nodes<ThreadComment>,
 }
 
 #[derive(Deserialize)]
@@ -1340,7 +1084,7 @@ impl From<ThreadComment> for GithubReviewComment {
 /// Each thread under the review its first comment belongs to, replies included: GitHub keeps a
 /// reply in a review of its own and leaves that review out of the timeline. `true` when a
 /// thread or a thread's comments were cut short.
-fn threads(page: ThreadPage) -> (HashMap<String, Vec<GithubReviewComment>>, bool) {
+fn threads(page: Nodes<Thread>) -> (HashMap<String, Vec<GithubReviewComment>>, bool) {
     let mut by_review: HashMap<String, Vec<GithubReviewComment>> = HashMap::new();
     let mut cut = page.page_info.has_next_page;
     for thread in page.nodes.into_iter().flatten() {
@@ -1359,11 +1103,6 @@ fn threads(page: ThreadPage) -> (HashMap<String, Vec<GithubReviewComment>>, bool
     (by_review, cut)
 }
 
-fn contexts(last_commit: Nodes<CheckCommit>) -> Option<ContextPage> {
-    let commit = last_commit.all().next()?.commit;
-    Some(commit.status_check_rollup?.contexts)
-}
-
 fn checks(nodes: Vec<Option<CheckContext>>) -> Vec<GithubCheck> {
     nodes
         .into_iter()
@@ -1374,26 +1113,19 @@ fn checks(nodes: Vec<Option<CheckContext>>) -> Vec<GithubCheck> {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct ChecksData {
-    repository: Option<ChecksRepo>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ChecksRepo {
-    pull_request: Option<ChecksNode>,
+struct OnePull<T> {
+    pull_request: Option<T>,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ChecksNode {
-    last_commit: Nodes<CheckCommit>,
+    last_commit: Nodes<Commit<Checked<ContextPage>>>,
 }
 
 /// `None` when the repository has no pull request of that number.
 pub(super) fn pull_checks(data: Value) -> anyhow::Result<Option<GithubPullChecks>> {
-    let ChecksData { repository: repo } = read(data)?;
-    let Some(node) = repository(repo)?.pull_request else {
+    let Some(node) = repository::<OnePull<ChecksNode>>(data)?.pull_request else {
         return Ok(None);
     };
     Ok(Some(match contexts(node.last_commit) {
@@ -1410,8 +1142,7 @@ pub(super) fn pull_checks(data: Value) -> anyhow::Result<Option<GithubPullChecks
 
 /// `None` when the repository has no pull request of that number.
 pub(super) fn pull(data: Value) -> anyhow::Result<Option<GithubPull>> {
-    let PullData { repository: repo } = read(data)?;
-    let repo = repository(repo)?;
+    let repo: PullRepo = repository(data)?;
     let Some(node) = repo.pull_request else {
         return Ok(None);
     };
@@ -1431,7 +1162,7 @@ pub(super) fn pull(data: Value) -> anyhow::Result<Option<GithubPull>> {
         || checks_cut
         || threads_cut;
     let (markdown, around) = node.around.of_an_item();
-    let summary = node.row.summary();
+    let summary = node.row.summary(GithubKind::Pull);
     Ok(Some(GithubPull {
         body_html: node.body_html,
         markdown,
@@ -1455,9 +1186,7 @@ pub(super) fn pull(data: Value) -> anyhow::Result<Option<GithubPull>> {
         changed_files: node.changed_files,
         commits: node
             .all_commits
-            .nodes
-            .into_iter()
-            .flatten()
+            .all()
             .map(|holder| {
                 let commit = holder.commit;
                 let author = commit
@@ -1579,17 +1308,6 @@ fn parse_time(text: &str) -> Option<i64> {
 }
 
 #[derive(Deserialize)]
-struct HeadData {
-    repository: Option<HeadRepo>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct HeadRepo {
-    pull_request: Option<HeadNode>,
-}
-
-#[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct HeadNode {
     base_ref_name: String,
@@ -1599,33 +1317,32 @@ struct HeadNode {
 
 /// `None` when the repository has no pull request of that number.
 pub(super) fn head(data: Value) -> anyhow::Result<Option<PullHead>> {
-    let HeadData { repository: repo } = read(data)?;
-    Ok(repository(repo)?.pull_request.map(|node| PullHead {
+    let repo: OnePull<HeadNode> = repository(data)?;
+    Ok(repo.pull_request.map(|node| PullHead {
         branch: node.head_ref_name,
         base: node.base_ref_name,
         cross_repo: node.is_cross_repository,
     }))
 }
 
-#[derive(Deserialize)]
-struct PreviewData {
-    repository: Option<PreviewRepo>,
-}
-
+/// The default branch, and the pull requests from branches of one name.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct PreviewRepo {
+struct BranchRepo {
     default_branch_ref: Option<BranchName>,
-    pull_requests: Nodes<PreviewPull>,
+    pull_requests: Nodes<OtherItem>,
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct PreviewPull {
-    number: u32,
-    title: String,
-    url: String,
-    is_cross_repository: bool,
+impl BranchRepo {
+    /// The default branch and the pull requests from this repository's own branch; one from a
+    /// fork's branch of the same name is not this branch's.
+    fn own(self) -> (Option<String>, impl Iterator<Item = OtherItem>) {
+        let own = self
+            .pull_requests
+            .all()
+            .filter(|it| !it.is_cross_repository);
+        (self.default_branch_ref.map(|branch| branch.name), own)
+    }
 }
 
 pub(super) struct Preview {
@@ -1633,51 +1350,14 @@ pub(super) struct Preview {
     pub existing: Option<GithubLink>,
 }
 
-/// The default branch, and the open pull request from a branch of this name in this
-/// repository; one from a fork's branch of the same name is not this branch's.
+/// The default branch, and the open pull request from the branch asked about.
 pub(super) fn preview(data: Value) -> anyhow::Result<Preview> {
-    let PreviewData { repository: repo } = read(data)?;
-    let repo = repository(repo)?;
+    let (default, mut pulls) = repository::<BranchRepo>(data)?.own();
+    let existing = pulls.next().map(|pull| pull.pull(Some(GithubState::Open)));
     Ok(Preview {
-        base: repo
-            .default_branch_ref
-            .map(|branch| branch.name)
-            .unwrap_or_default(),
-        existing: repo
-            .pull_requests
-            .all()
-            .find(|pull| !pull.is_cross_repository)
-            .map(|pull| GithubLink {
-                kind: GithubKind::Pull,
-                number: pull.number,
-                title: pull.title,
-                url: pull.url,
-                state: Some(GithubState::Open),
-                head: None,
-            }),
+        base: default.unwrap_or_default(),
+        existing,
     })
-}
-
-#[derive(Deserialize)]
-struct BranchPullsData {
-    repository: Option<BranchPullsRepo>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct BranchPullsRepo {
-    default_branch_ref: Option<BranchName>,
-    pull_requests: Nodes<BranchPull>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct BranchPull {
-    number: u32,
-    title: String,
-    url: String,
-    state: String,
-    is_cross_repository: bool,
 }
 
 pub(super) struct BranchPulls {
@@ -1689,27 +1369,20 @@ pub(super) struct BranchPulls {
 
 /// Reads GitHub's pull requests from `branch`, which it answers newest first.
 pub(super) fn branch_pulls(data: Value, branch: &str) -> anyhow::Result<BranchPulls> {
-    let BranchPullsData { repository: repo } = read(data)?;
-    let repo = repository(repo)?;
-    let default_branch = repo.default_branch_ref.map(|default| default.name);
+    let (default_branch, pulls) = repository::<BranchRepo>(data)?.own();
     if default_branch.as_deref() == Some(branch) {
         return Ok(BranchPulls {
             default_branch,
             pull: None,
         });
     }
-    let (open, other): (Vec<_>, Vec<_>) = repo
-        .pull_requests
-        .all()
-        .filter(|pull| !pull.is_cross_repository)
-        .partition(|pull| pull.state == "OPEN");
-    let pull = open.into_iter().chain(other).next().map(|pull| GithubLink {
-        kind: GithubKind::Pull,
-        number: pull.number,
-        title: pull.title,
-        url: pull.url,
-        state: Some(pull_state(&pull.state)),
-        head: Some(branch.to_owned()),
+    let (open, other): (Vec<_>, Vec<_>) = pulls.partition(|pull| pull.state == "OPEN");
+    let pull = open.into_iter().chain(other).next().map(|pull| {
+        let state = pull_state(&pull.state);
+        GithubLink {
+            head: Some(branch.to_owned()),
+            ..pull.pull(Some(state))
+        }
     });
     Ok(BranchPulls {
         default_branch,

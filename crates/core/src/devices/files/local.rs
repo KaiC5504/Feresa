@@ -12,14 +12,14 @@ use feresa_protocol::{
 };
 
 use super::take::is_inside;
-use super::{Compare, MOST, are_same, last_same, no_answer};
+use super::{Compare, MOST, are_same, keep_same, last_same, no_answer};
 use crate::Core;
-use crate::moves::wire::{Answer, Ask, one_line};
+use crate::moves::wire::{Answer, Ask, Reply, one_line};
 use crate::moves::{
     Hashes, find_project, history_bytes, ignored, is_waiting, link_on_the_way, marks, never_sent,
     suggested_folder,
 };
-use crate::router::{conflict, internal, not_found};
+use crate::router::{blocking, conflict, internal, not_found};
 use crate::store::projects;
 use crate::{git, moves, worktrees};
 
@@ -49,9 +49,8 @@ async fn local(folder: &Path) -> anyhow::Result<Local> {
         "--exclude-standard",
         "-z",
     ];
-    let said = git::output_within(folder, &args, LIST_TIMEOUT).await?;
-    git::succeeded(folder, &args, said.status, &said.stderr)?;
-    let listed = String::from_utf8_lossy(&said.stdout).into_owned();
+    let listed = git::run_within(folder, &args, LIST_TIMEOUT).await?;
+    let listed = String::from_utf8_lossy(&listed).into_owned();
     paths.extend(listed.split_terminator('\0').map(str::to_owned));
 
     let (folder, mut left_out) = (folder.to_owned(), picked.left_out);
@@ -179,9 +178,9 @@ pub(crate) async fn compare(
     };
     let hashing = {
         let (core, folder, files) = (core.clone(), folder.clone(), files.clone());
-        tokio::task::spawn_blocking(move || hashes(&core, &folder, files.into_keys()))
+        blocking(move || hashes(&core, &folder, files.into_keys()))
     };
-    let here = hashing.await.map_err(|err| internal(err.into()))?;
+    let here = hashing.await?;
     let asked = Compare {
         called: device.name.clone(),
         project: marks,
@@ -204,13 +203,7 @@ pub(crate) async fn compare(
                 Err(err) => unread(err),
             };
         }
-        Ok(Answer::Refused(why)) => return because(why),
-        Ok(_) => {
-            return because(format!(
-                "{} gave an answer that makes no sense.",
-                device.name
-            ));
-        }
+        Ok(other) => return because(Reply::Answer(other).refusal(&device.name)),
         Err(err) => {
             tracing::warn!("a comparison of files got no answer: {err}");
             return because(no_answer(&device.name, &err));
@@ -299,12 +292,7 @@ pub(crate) async fn answer(core: &Arc<Core>, from: DeviceId, asked: Compare) -> 
     let same = same
         .filter(|(path, hash)| sent.get(path) == Some(hash))
         .collect();
-    let noted = core
-        .store
-        .call(move |db| are_same(db, &from, &project.id, same));
-    if let Err(err) = noted.await {
-        tracing::error!("cannot note which files are the same: {err:#}");
-    }
+    keep_same(core, from, project.id, same).await;
     Answer::Compared(there)
 }
 

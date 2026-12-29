@@ -1,40 +1,21 @@
 use feresa_protocol::{
-    RpcError, SkillApproveParams, SkillFileParams, SkillFileShown, SkillIdParams, SkillProposal,
-    SkillProposeParams,
+    SkillApprove, SkillFileGet, SkillGet, SkillPropose, SkillReject, SkillReviewAgain,
 };
 
-use crate::router::Ctx;
+use crate::router::Router;
 use crate::skills;
 
-pub(super) async fn propose(
-    ctx: Ctx,
-    params: SkillProposeParams,
-) -> Result<SkillProposal, RpcError> {
-    skills::propose(&ctx.core, params).await
-}
-
-pub(super) async fn get(ctx: Ctx, params: SkillIdParams) -> Result<SkillProposal, RpcError> {
-    skills::get(&ctx.core, &params.skill_id).await
-}
-
-pub(super) async fn file(ctx: Ctx, params: SkillFileParams) -> Result<SkillFileShown, RpcError> {
-    skills::file(&ctx.core, &params.skill_id, &params.path).await
-}
-
-pub(super) async fn review_again(
-    ctx: Ctx,
-    params: SkillIdParams,
-) -> Result<SkillProposal, RpcError> {
-    skills::review_again(&ctx.core, &params.skill_id).await
-}
-
-pub(super) async fn approve(
-    ctx: Ctx,
-    params: SkillApproveParams,
-) -> Result<SkillProposal, RpcError> {
-    skills::approve(&ctx.core, params).await
-}
-
-pub(super) async fn reject(ctx: Ctx, params: SkillIdParams) -> Result<SkillProposal, RpcError> {
-    skills::reject(&ctx.core, &params.skill_id).await
+pub(super) fn register(router: &mut Router) {
+    router.on::<SkillPropose, _, _>(async |ctx, params| skills::propose(&ctx.core, params).await);
+    router.on::<SkillGet, _, _>(async |ctx, params| skills::get(&ctx.core, &params.skill_id).await);
+    router.on::<SkillFileGet, _, _>(async |ctx, params| {
+        skills::file(&ctx.core, &params.skill_id, &params.path).await
+    });
+    router.on::<SkillReviewAgain, _, _>(async |ctx, params| {
+        skills::review_again(&ctx.core, &params.skill_id).await
+    });
+    router.on::<SkillApprove, _, _>(async |ctx, params| skills::approve(&ctx.core, params).await);
+    router.on::<SkillReject, _, _>(async |ctx, params| {
+        skills::reject(&ctx.core, &params.skill_id).await
+    });
 }

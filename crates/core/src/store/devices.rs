@@ -1,9 +1,9 @@
 use std::net::SocketAddr;
 
 use feresa_protocol::{DeviceId, DeviceKind};
-use rusqlite::{Connection, OptionalExtension, Row, params};
+use rusqlite::{Connection, Row, params};
 
-use super::{from_sql_json, from_sql_name, sql_name};
+use super::{from_sql_json, from_sql_name, row, rows, sql_name};
 
 const SELECT: &str = "SELECT id, name, addresses_json, last_seen_ms, paired_ms, kind FROM devices";
 
@@ -20,16 +20,12 @@ pub struct PairedDevice {
 
 /// In the order they were paired.
 pub fn list(db: &Connection) -> anyhow::Result<Vec<PairedDevice>> {
-    let mut statement = db.prepare_cached(&format!("{SELECT} ORDER BY paired_ms, id"))?;
-    let devices = statement
-        .query_map([], from_row)?
-        .collect::<Result<_, _>>()?;
-    Ok(devices)
+    let sql = format!("{SELECT} ORDER BY paired_ms, id");
+    rows(db, &sql, [], from_row)
 }
 
 pub fn get(db: &Connection, id: &DeviceId) -> anyhow::Result<Option<PairedDevice>> {
-    let mut statement = db.prepare_cached(&format!("{SELECT} WHERE id = ?1"))?;
-    Ok(statement.query_row([&id.0], from_row).optional()?)
+    row(db, &format!("{SELECT} WHERE id = ?1"), [&id.0], from_row)
 }
 
 /// Pairs the device, or pairs it again as if it were new, under the name it gives itself.
@@ -74,11 +70,9 @@ pub fn seen(
     addresses: &[SocketAddr],
     at_ms: i64,
 ) -> anyhow::Result<bool> {
-    let addresses = if addresses.is_empty() {
-        None
-    } else {
-        Some(serde_json::to_string(addresses)?)
-    };
+    let addresses = (!addresses.is_empty())
+        .then(|| serde_json::to_string(addresses))
+        .transpose()?;
     let changed = db.execute(
         "UPDATE devices SET addresses_json = coalesce(?2, addresses_json), last_seen_ms = ?3
          WHERE id = ?1",

@@ -27,7 +27,7 @@ mod turn_back;
 mod waits;
 
 use std::future::Future;
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
 
 use anyhow::Context;
@@ -46,11 +46,11 @@ use tokio::sync::{mpsc, watch};
 use tokio::task::{AbortHandle, JoinSet};
 use tokio_tungstenite::tungstenite::Message;
 
-use crate::Core;
 use crate::awake::StayAwake;
 use crate::events::Conn;
 use crate::router::{Ctx, Router, internal, unavailable};
 use crate::store::{now_ms, phones as store};
+use crate::{Core, lock};
 pub(crate) use everywhere::Told;
 use home::Home;
 pub(crate) use log::read as read_log;
@@ -93,6 +93,7 @@ pub enum PhoneNet {
     Internet,
 }
 
+#[derive(Default)]
 pub(crate) struct Phones {
     net: PhoneNet,
     code_life: Duration,
@@ -181,24 +182,9 @@ impl Phones {
         Phones {
             net,
             code_life,
-            router: OnceLock::new(),
-            secrets: OnceLock::new(),
-            state: Mutex::default(),
-            running: tokio::sync::Mutex::default(),
-            keeping: tokio::sync::Mutex::default(),
             tasks: Mutex::new(Some(JoinSet::new())),
-            awake: StayAwake::default(),
-            home: watch::Sender::new(None),
-            push_to: watch::Sender::default(),
-            doing: once::Doing::default(),
-            making: tokio::sync::RwLock::default(),
-            telling: tell::Telling::default(),
-            logs: log::Logs::default(),
             apple_base,
-            apple: OnceLock::new(),
-            pulls: pulls::Pulls::default(),
-            files: files::Files::default(),
-            everywhere: everywhere::Everywhere::default(),
+            ..Phones::default()
         }
     }
 
@@ -635,11 +621,7 @@ impl Phones {
     /// Drops a token Apple says is gone; the phone sends a new one when it is next opened.
     pub(crate) async fn drop_token(&self, core: &Arc<Core>, phone: &str, token: &str) {
         self.change_phone(core, phone, |phone| {
-            let push = &mut phone.push;
-            for kept in [&mut push.device_token, &mut push.start_token] {
-                kept.take_if(|kept| kept == token);
-            }
-            push.card.take_if(|card| card.token == token);
+            cards::drop_token(&mut phone.push, token)
         })
         .await;
     }
@@ -823,9 +805,4 @@ impl Heard {
             .inspect_err(|err| tracing::error!("cannot read a {event} event: {err}"))
             .ok()
     }
-}
-
-/// The guarded values stay consistent even if a holder panicked.
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }

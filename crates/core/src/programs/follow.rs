@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::io;
 use std::ops::RangeInclusive;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError, Weak};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, Weak};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
@@ -20,6 +20,7 @@ use super::port::{self, Hears};
 use super::{behind, words};
 use crate::commands::Shell;
 use crate::load::{Family, Key, Process, Tree, as_ms, clock, cpu_time};
+use crate::lock;
 
 /// The ones that ended which are kept to be asked about.
 const ENDED_KEPT: usize = 60;
@@ -140,6 +141,7 @@ struct Seen {
     of: Option<Arc<Label>>,
 }
 
+#[derive(Default)]
 struct Label {
     name: String,
     command: Option<String>,
@@ -379,9 +381,7 @@ impl State {
         shell.then(|| {
             Arc::new(Label {
                 name: words::unwrapped(line).unwrap_or_else(|| "A PowerShell command".into()),
-                command: None,
-                item: None,
-                asked: None,
+                ..Label::default()
             })
         })
     }
@@ -420,9 +420,7 @@ impl Follower {
     pub fn of_all(id: u32, folder: &str, command: &str) -> Option<Arc<Follower>> {
         let label = Label {
             name: words::one_line(command),
-            command: None,
-            item: None,
-            asked: None,
+            ..Label::default()
         };
         Follower::new(id, folder, Some(Arc::new(label)), &[], None)
     }
@@ -611,9 +609,7 @@ impl Follower {
             None => {
                 let label = Label {
                     name: words::short(&line),
-                    command: None,
-                    item: None,
-                    asked: None,
+                    ..Label::default()
                 };
                 (Vec::new(), Some(Arc::new(label)), true)
             }
@@ -816,7 +812,7 @@ impl Follower {
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
-        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+        lock(&self.state)
     }
 }
 
@@ -831,7 +827,7 @@ fn wait_for_line(process: &Process) {
     }
 }
 
-fn ticks(it: Duration) -> u64 {
+pub(super) fn ticks(it: Duration) -> u64 {
     it.as_nanos() as u64 / 100
 }
 

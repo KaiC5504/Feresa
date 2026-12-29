@@ -16,9 +16,10 @@ use std::time::Duration;
 use feresa_protocol::{
     FileDiff, GhState, GithubCounts, GithubIssue, GithubItemParams, GithubKind, GithubLink,
     GithubListParams, GithubMeta, GithubPage, GithubPull, GithubPullChecks, GithubRepo,
-    GithubStatus, GithubSummary, GithubSummaryParams, PRIORITIES, Project, ProjectId, RpcError,
-    Session,
+    GithubStatus, GithubSummary, PRIORITIES, ProjectId, RpcError, Session,
 };
+use serde::Serialize;
+use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 pub(crate) use self::changes::{change, relink, retitle, unchanged_since};
@@ -37,7 +38,7 @@ pub use self::writes::{comment, create_issue, create_pr, pr_preview, set_state};
 use crate::Core;
 use crate::local_issues::{self, is_local};
 use crate::router::{conflict, github_unavailable, internal, not_found, unavailable};
-use crate::store::{projects, sessions};
+use crate::store::sessions;
 
 const GH_LIMIT: Duration = Duration::from_secs(30);
 const MISSING: &str = "gh is not installed. Install it with winget install GitHub.cli.";
@@ -117,30 +118,10 @@ fn unreadable(err: anyhow::Error) -> RpcError {
     internal(err.context("reading GitHub's answer"))
 }
 
-pub(crate) async fn project_of(core: &Core, id: &ProjectId) -> Result<Project, RpcError> {
-    let id = id.clone();
-    let project = core.store.call(move |db| projects::get(db, &id)).await;
-    project
-        .map_err(internal)?
-        .ok_or_else(|| not_found("That project is not in Feresa."))
-}
-
-/// Whether Feresa keeps the project's issues itself, as it is not on GitHub.
-async fn keeps_own(core: &Core, id: &ProjectId) -> Result<bool, RpcError> {
-    Ok(project_of(core, id).await?.github.is_none())
-}
-
-/// The project and the GitHub repository its `origin` points at.
-pub(crate) async fn repo_of(
-    core: &Core,
-    project_id: &ProjectId,
-) -> Result<(Project, GithubRepo), RpcError> {
-    let project = project_of(core, project_id).await?;
-    let repo = project
-        .github
-        .clone()
-        .ok_or_else(|| github_unavailable(NO_REMOTE))?;
-    Ok((project, repo))
+/// The GitHub repository the project's `origin` points at.
+async fn repo_of(core: &Core, id: &ProjectId) -> Result<GithubRepo, RpcError> {
+    let repo = core.project(id).await?.github;
+    repo.ok_or_else(|| github_unavailable(NO_REMOTE))
 }
 
 /// Runs a GraphQL query and returns its `data`. Text variables go as raw fields (`-f`), so a
@@ -249,19 +230,17 @@ pub async fn status(core: &Core) -> Result<GithubStatus, RpcError> {
 
 pub async fn counts(core: &Core, project_id: &ProjectId) -> Result<GithubCounts, RpcError> {
     local_issues::look_for_remote(core, project_id).await?;
-    if keeps_own(core, project_id).await? {
+    let Some(repo) = core.project(project_id).await?.github else {
         return local_issues::counts(core, project_id).await;
-    }
-    let (_, repo) = repo_of(core, project_id).await?;
+    };
     let data = gql(core, queries::COUNTS, repo_vars(&repo)).await?;
     parse::counts(data).map_err(unreadable)
 }
 
 pub async fn meta(core: &Core, project_id: &ProjectId) -> Result<GithubMeta, RpcError> {
-    if keeps_own(core, project_id).await? {
+    let Some(repo) = core.project(project_id).await?.github else {
         return local_issues::meta(core, project_id).await;
-    }
-    let (_, repo) = repo_of(core, project_id).await?;
+    };
     let data = gql(core, queries::META, repo_vars(&repo)).await?;
     parse::meta(data).map_err(unreadable)
 }
@@ -287,7 +266,7 @@ fn search(repo: &GithubRepo, kind: GithubKind, closed: bool, query: &str) -> Str
 }
 
 /// The kept copy when `cached` asks for it, or `None` to ask GitHub.
-async fn kept<T: serde::de::DeserializeOwned + Send + 'static>(
+async fn kept<T: DeserializeOwned + Send + 'static>(
     core: &Core,
     cached: Option<bool>,
     key: Option<Key<'_>>,
@@ -305,15 +284,14 @@ async fn kept<T: serde::de::DeserializeOwned + Send + 'static>(
 }
 
 pub async fn list(core: &Core, params: &GithubListParams) -> Result<GithubPage, RpcError> {
-    if keeps_own(core, &params.project_id).await? {
+    let Some(repo) = core.project(&params.project_id).await?.github else {
         return local_issues::list(core, params).await;
-    }
-    let (project, repo) = repo_of(core, &params.project_id).await?;
+    };
     let by_priority = params.priority_first == Some(true);
     let first_page = params.cursor.is_none() && params.query.trim().is_empty() && !by_priority;
     let key = || {
         first_page.then_some(Key::List {
-            project: &project.id,
+            project: &params.project_id,
             kind: params.kind,
             closed: params.closed,
         })
@@ -335,7 +313,7 @@ pub async fn list(core: &Core, params: &GithubListParams) -> Result<GithubPage, 
         }
     };
     // Sessions are the core's own, so a kept copy is marked as freshly as a new one.
-    mark_sessions(core, &project.id, &mut page.items).await?;
+    mark_sessions(core, &params.project_id, &mut page.items).await?;
     Ok(page)
 }
 
@@ -348,7 +326,7 @@ pub(crate) async fn candidates(
     core: &Core,
     project_id: &ProjectId,
 ) -> Result<Vec<GithubSummary>, RpcError> {
-    let (_, repo) = repo_of(core, project_id).await?;
+    let repo = repo_of(core, project_id).await?;
     let mut issues = Vec::new();
     let mut after = None;
     for _ in 0..CANDIDATE_PAGES {
@@ -396,63 +374,61 @@ pub(crate) async fn known_titles(core: &Core, project_id: &ProjectId) -> Vec<(u3
 }
 
 pub async fn issue(core: &Core, params: &GithubItemParams) -> Result<GithubIssue, RpcError> {
-    let (project_id, number) = (&params.project_id, params.number);
-    if keeps_own(core, project_id).await? {
+    let Some(repo) = core.project(&params.project_id).await?.github else {
         return local_issues::issue(core, params).await;
-    }
-    let (_, repo) = repo_of(core, project_id).await?;
-    let key = || Key::Item {
-        project: project_id,
-        kind: GithubKind::Issue,
-        number,
     };
-    let mut issue: GithubIssue = match kept(core, params.cached, Some(key())).await? {
-        Some(issue) => issue,
-        None => {
-            let data = gql(core, queries::ISSUE, item_vars(&repo, number)).await?;
-            let issue = parse::issue(data)
-                .map_err(unreadable)?
-                .ok_or_else(|| missing_item(GithubKind::Issue, number))?;
-            remembered::write(core, key(), &issue).await;
-            issue
-        }
+    let ask = async {
+        let data = gql(core, queries::ISSUE, item_vars(&repo, params.number)).await?;
+        parse::issue(data).map_err(unreadable)
     };
-    mark_sessions(core, project_id, std::slice::from_mut(&mut issue.summary)).await?;
+    let mut issue: GithubIssue = item(core, params, GithubKind::Issue, ask).await?;
+    let only = std::slice::from_mut(&mut issue.summary);
+    mark_sessions(core, &params.project_id, only).await?;
     Ok(issue)
 }
 
 pub async fn pull(core: &Core, params: &GithubItemParams) -> Result<GithubPull, RpcError> {
-    let (project_id, number) = (&params.project_id, params.number);
-    let (_, repo) = repo_of(core, project_id).await?;
+    let vars = item_vars(&repo_of(core, &params.project_id).await?, params.number);
+    let ask = async {
+        let (data, commits) = tokio::try_join!(
+            gql(core, queries::PULL, vars.clone()),
+            gql(core, queries::PULL_COMMITS, vars),
+        )?;
+        parse::pull(with_commits(data, commits)).map_err(unreadable)
+    };
+    let mut pull: GithubPull = item(core, params, GithubKind::Pull, ask).await?;
+    let only = std::slice::from_mut(&mut pull.summary);
+    mark_sessions(core, &params.project_id, only).await?;
+    Ok(pull)
+}
+
+/// The kept copy of an issue or a pull request when `params` ask for it, else what `ask` gets from
+/// GitHub, which is kept.
+async fn item<T: Serialize + DeserializeOwned + Send + 'static>(
+    core: &Core,
+    params: &GithubItemParams,
+    kind: GithubKind,
+    ask: impl Future<Output = Result<Option<T>, RpcError>>,
+) -> Result<T, RpcError> {
+    let number = params.number;
     let key = || Key::Item {
-        project: project_id,
-        kind: GithubKind::Pull,
+        project: &params.project_id,
+        kind,
         number,
     };
-    let mut pull: GithubPull = match kept(core, params.cached, Some(key())).await? {
-        Some(pull) => pull,
-        None => {
-            let vars = item_vars(&repo, number);
-            let (data, commits) = tokio::try_join!(
-                gql(core, queries::PULL, vars.clone()),
-                gql(core, queries::PULL_COMMITS, vars),
-            )?;
-            let pull = parse::pull(with_commits(data, commits))
-                .map_err(unreadable)?
-                .ok_or_else(|| missing_item(GithubKind::Pull, number))?;
-            remembered::write(core, key(), &pull).await;
-            pull
-        }
-    };
-    mark_sessions(core, project_id, std::slice::from_mut(&mut pull.summary)).await?;
-    Ok(pull)
+    if let Some(item) = kept(core, params.cached, Some(key())).await? {
+        return Ok(item);
+    }
+    let item = ask.await?.ok_or_else(|| missing_item(kind, number))?;
+    remembered::write(core, key(), &item).await;
+    Ok(item)
 }
 
 pub async fn pull_checks(
     core: &Core,
     params: &GithubItemParams,
 ) -> Result<GithubPullChecks, RpcError> {
-    let (_, repo) = repo_of(core, &params.project_id).await?;
+    let repo = repo_of(core, &params.project_id).await?;
     let data = gql(core, queries::PULL_CHECKS, item_vars(&repo, params.number)).await?;
     parse::pull_checks(data)
         .map_err(unreadable)?
@@ -483,7 +459,7 @@ pub async fn pull_files(core: &Core, params: &GithubItemParams) -> Result<Vec<Fi
         project: project_id,
         number,
     };
-    let (_, repo) = repo_of(core, project_id).await?;
+    let repo = repo_of(core, project_id).await?;
     if let Some(files) = kept(core, params.cached, Some(key())).await? {
         return Ok(files);
     }
@@ -559,15 +535,9 @@ pub async fn summary(
     kind: GithubKind,
     number: u32,
 ) -> Result<GithubSummary, RpcError> {
-    if kind == GithubKind::Issue && keeps_own(core, project_id).await? {
-        let params = GithubSummaryParams {
-            project_id: project_id.clone(),
-            kind,
-            number,
-        };
-        return local_issues::summary(core, &params).await;
-    }
-    let (_, repo) = repo_of(core, project_id).await?;
+    let Some(repo) = core.project(project_id).await?.github else {
+        return local_issues::summary(core, project_id, kind, number).await;
+    };
     let data = gql(core, queries::SUMMARY, item_vars(&repo, number)).await?;
     let mut summary = parse::summary(data)
         .map_err(unreadable)?
@@ -585,11 +555,7 @@ pub(crate) async fn mark_sessions(
     items: &mut [GithubSummary],
 ) -> Result<(), RpcError> {
     let id = project_id.clone();
-    let sessions = core
-        .store
-        .call(move |db| sessions::list(db, Some(&id)))
-        .await
-        .map_err(internal)?;
+    let sessions = core.db(move |db| sessions::list(db, Some(&id))).await?;
     for item in items {
         item.session_id = sessions
             .iter()

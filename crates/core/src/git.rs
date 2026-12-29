@@ -22,16 +22,8 @@ pub(crate) fn is_repo(folder: &Path) -> bool {
 
 /// The GitHub repository `origin` points at; `None` when git fails or `origin` is elsewhere.
 pub(crate) async fn github_origin(folder: &Path) -> Option<GithubRepo> {
-    match output(folder, &["remote", "get-url", "origin"]).await {
-        Ok(output) if output.status.success() => {
-            parse_github_url(String::from_utf8_lossy(&output.stdout).trim())
-        }
-        Ok(_) => None,
-        Err(err) => {
-            tracing::warn!("{err:#}");
-            None
-        }
-    }
+    let address = answer(output(folder, &["remote", "get-url", "origin"]).await)?;
+    parse_github_url(&address)
 }
 
 /// The branch checked out in `folder`, or the short commit id when HEAD is detached; `None`
@@ -227,9 +219,38 @@ fn subcommand<'a>(args: &[&'a str]) -> &'a str {
 
 /// What git printed; fails when git does.
 pub(crate) async fn run(folder: &Path, args: &[&str]) -> anyhow::Result<Vec<u8>> {
-    let output = output(folder, args).await?;
+    run_within(folder, args, usual_limit()).await
+}
+
+/// `run` for what is text, without the line end.
+pub(crate) async fn text(folder: &Path, args: &[&str]) -> anyhow::Result<String> {
+    let printed = run(folder, args).await?;
+    Ok(String::from_utf8_lossy(&printed).trim().to_owned())
+}
+
+/// `run` with its own time limit.
+pub(crate) async fn run_within(
+    folder: &Path,
+    args: &[&str],
+    limit: Duration,
+) -> anyhow::Result<Vec<u8>> {
+    let output = output_within(folder, args, limit).await?;
     succeeded(folder, args, output.status, &output.stderr)?;
     Ok(output.stdout)
+}
+
+/// `run`, with `None` when git ends with the code `no`, by which it says that there is nothing.
+pub(crate) async fn run_unless(
+    folder: &Path,
+    args: &[&str],
+    no: i32,
+) -> anyhow::Result<Option<Vec<u8>>> {
+    let output = output(folder, args).await?;
+    if output.status.code() == Some(no) {
+        return Ok(None);
+    }
+    succeeded(folder, args, output.status, &output.stderr)?;
+    Ok(Some(output.stdout))
 }
 
 /// The first `max` bytes of what git printed, and whether there was more. Git is ended as soon

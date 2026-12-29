@@ -1,9 +1,9 @@
 use feresa_protocol::{
     DraftCreateParams, DraftState, DraftUpdateParams, GithubLink, IssueDraft, ProjectId, SessionId,
 };
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, params};
 
-use super::{ID_ALPHABET, now_ms, random_id};
+use super::{ID_ALPHABET, json, jsons, now_ms, random_id, row};
 
 /// Why a draft was not changed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -22,15 +22,9 @@ const ELSEWHERE: &str = "EXISTS (SELECT 1 FROM threads t JOIN sessions s ON s.id
 
 /// A draft in the project of the thread's session. `None` when there is no such thread.
 pub fn create(db: &Connection, new: DraftCreateParams) -> anyhow::Result<Option<IssueDraft>> {
-    let project: Option<String> = db
-        .query_row(
-            "SELECT s.project_id FROM threads t JOIN sessions s ON s.id = t.session_id
-             WHERE t.id = ?1",
-            [&new.thread_id.0],
-            |row| row.get(0),
-        )
-        .optional()?;
-    let Some(project) = project else {
+    let sql = "SELECT s.project_id FROM threads t JOIN sessions s ON s.id = t.session_id
+         WHERE t.id = ?1";
+    let Some(project) = row(db, sql, [&new.thread_id.0], |row| row.get(0))? else {
         return Ok(None);
     };
     let now = now_ms();
@@ -50,19 +44,7 @@ pub fn create(db: &Connection, new: DraftCreateParams) -> anyhow::Result<Option<
     // Six characters keep the id easy for Claude to repeat back, at the cost of the odd collision.
     for _ in 0..8 {
         draft.id = new_id()?;
-        let inserted = db.execute(
-            "INSERT INTO drafts (id, project_id, thread_id, json, created_ms, updated_ms)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6) ON CONFLICT (id) DO NOTHING",
-            params![
-                draft.id,
-                draft.project_id.0,
-                draft.thread_id.as_ref().map(|id| &id.0),
-                serde_json::to_string(&draft)?,
-                now,
-                now
-            ],
-        )?;
-        if inserted == 1 {
+        if add(db, &draft, "ON CONFLICT (id) DO NOTHING")? {
             return Ok(Some(draft));
         }
     }
@@ -70,28 +52,18 @@ pub fn create(db: &Connection, new: DraftCreateParams) -> anyhow::Result<Option<
 }
 
 pub fn get(db: &Connection, id: &str) -> anyhow::Result<Option<IssueDraft>> {
-    let json: Option<String> = db
-        .query_row("SELECT json FROM drafts WHERE id = ?1", [id], |row| {
-            row.get(0)
-        })
-        .optional()?;
-    Ok(json.as_deref().map(serde_json::from_str).transpose()?)
+    json(db, "SELECT json FROM drafts WHERE id = ?1", [id])
 }
 
 /// The project's drafts still in state `draft`, oldest first, without those of sessions
 /// another device owns.
 pub fn list(db: &Connection, project_id: &ProjectId) -> anyhow::Result<Vec<IssueDraft>> {
-    let mut statement = db.prepare_cached(&format!(
+    let sql = format!(
         "SELECT json FROM drafts
          WHERE project_id = ?1 AND json_extract(json, '$.state') = 'draft' AND NOT {ELSEWHERE}
          ORDER BY created_ms, rowid"
-    ))?;
-    let rows = statement
-        .query_map([&project_id.0], |row| row.get::<_, String>(0))?
-        .collect::<Result<Vec<_>, _>>()?;
-    rows.iter()
-        .map(|json| Ok(serde_json::from_str(json)?))
-        .collect()
+    );
+    jsons(db, &sql, [&project_id.0])
 }
 
 /// The draft while it is still in state `draft` and no other device owns its session.
@@ -126,17 +98,10 @@ pub(super) fn remove_elsewhere(db: &Connection, session: &SessionId) -> anyhow::
 
 /// Every draft of the session's chats, posted and discarded ones included.
 pub(crate) fn of_session(db: &Connection, session: &SessionId) -> anyhow::Result<Vec<IssueDraft>> {
-    let mut statement = db.prepare_cached(
-        "SELECT json FROM drafts
+    let sql = "SELECT json FROM drafts
          WHERE thread_id IN (SELECT id FROM threads WHERE session_id = ?1)
-         ORDER BY created_ms, rowid",
-    )?;
-    let rows = statement
-        .query_map([&session.0], |row| row.get::<_, String>(0))?
-        .collect::<Result<Vec<_>, _>>()?;
-    rows.iter()
-        .map(|json| Ok(serde_json::from_str(json)?))
-        .collect()
+         ORDER BY created_ms, rowid";
+    jsons(db, sql, [&session.0])
 }
 
 /// Removes every draft of the session's chats.
@@ -151,9 +116,16 @@ pub(crate) fn remove_of_session(db: &Connection, session: &SessionId) -> anyhow:
 
 /// Adds a draft that has its id already.
 pub(crate) fn insert(db: &Connection, draft: &IssueDraft) -> anyhow::Result<()> {
-    db.execute(
-        "INSERT INTO drafts (id, project_id, thread_id, json, created_ms, updated_ms)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+    add(db, draft, "").map(drop)
+}
+
+/// `false` when its id is taken and `conflict` lets that pass.
+fn add(db: &Connection, draft: &IssueDraft, conflict: &str) -> anyhow::Result<bool> {
+    let added = db.execute(
+        &format!(
+            "INSERT INTO drafts (id, project_id, thread_id, json, created_ms, updated_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6) {conflict}"
+        ),
         params![
             draft.id,
             draft.project_id.0,
@@ -163,7 +135,7 @@ pub(crate) fn insert(db: &Connection, draft: &IssueDraft) -> anyhow::Result<()> 
             draft.updated_ms
         ],
     )?;
-    Ok(())
+    Ok(added == 1)
 }
 
 /// Changes the fields that are `Some`.
@@ -207,16 +179,9 @@ pub(crate) fn posted_in(
     db: &Connection,
     project_id: &ProjectId,
 ) -> anyhow::Result<Vec<IssueDraft>> {
-    let mut statement = db.prepare_cached(
-        "SELECT json FROM drafts
-         WHERE project_id = ?1 AND json_extract(json, '$.state') = 'posted'",
-    )?;
-    let rows = statement
-        .query_map([&project_id.0], |row| row.get::<_, String>(0))?
-        .collect::<Result<Vec<_>, _>>()?;
-    rows.iter()
-        .map(|json| Ok(serde_json::from_str(json)?))
-        .collect()
+    let sql = "SELECT json FROM drafts
+         WHERE project_id = ?1 AND json_extract(json, '$.state') = 'posted'";
+    jsons(db, sql, [&project_id.0])
 }
 
 /// Leads a posted draft to where its issue is now.
@@ -226,6 +191,10 @@ pub(crate) fn posted_as(
     issue: GithubLink,
 ) -> anyhow::Result<IssueDraft> {
     draft.posted = Some(issue);
+    write(db, draft)
+}
+
+fn write(db: &Connection, mut draft: IssueDraft) -> anyhow::Result<IssueDraft> {
     draft.updated_ms = now_ms();
     db.execute(
         "UPDATE drafts SET json = ?2, updated_ms = ?3 WHERE id = ?1",
@@ -244,12 +213,7 @@ fn change(
         Err(refused) => return Ok(Err(refused)),
     };
     f(&mut draft);
-    draft.updated_ms = now_ms();
-    db.execute(
-        "UPDATE drafts SET json = ?2, updated_ms = ?3 WHERE id = ?1",
-        params![id, serde_json::to_string(&draft)?, draft.updated_ms],
-    )?;
-    Ok(Ok(draft))
+    write(db, draft).map(Ok)
 }
 
 pub(crate) fn is_id(id: &str) -> bool {

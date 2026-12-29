@@ -21,7 +21,7 @@ use std::ffi::OsStr;
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use feresa_protocol::{DeviceId, Move, MoveId, MovePhase, OnMoveChanged};
@@ -41,9 +41,9 @@ pub(crate) use self::send::{
     call_off, cancel, forget_work, is_as_sent, origin_of, start, turn_ended,
 };
 use self::wire::{Answer, Ask};
-use crate::Core;
 use crate::events::Outbox;
 use crate::store::moves as store;
+use crate::{Core, lock};
 
 /// At most one `move.changed` per move this often while its parts are on their way.
 const TELL_EVERY: Duration = Duration::from_millis(250);
@@ -179,8 +179,10 @@ impl Moving {
     /// Held while a move changes the branches of the project: a landing fails when one it looked
     /// at is moved by another session that arrives at the same time.
     pub(crate) fn repo(&self, path: &Path) -> Arc<tokio::sync::Mutex<()>> {
-        let mut repos = lock(&self.repos);
-        repos.entry(path.to_owned()).or_default().clone()
+        lock(&self.repos)
+            .entry(path.to_owned())
+            .or_default()
+            .clone()
     }
 
     /// Counts the bytes of the move from now on.
@@ -217,10 +219,6 @@ impl Moving {
         // With `all` held, so it cannot follow what a later phase says.
         core.events.publish(out);
     }
-}
-
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Why a move ended before the session was handed over: one plain sentence for the owner.

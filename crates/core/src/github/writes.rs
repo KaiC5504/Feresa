@@ -14,8 +14,8 @@ use serde_json::json;
 
 use super::changes::{close_as_duplicate, one_at_a_time, retitled, title_and_labels};
 use super::{
-    GH_LIMIT, GhError, NO_REMOTE, gql, item_vars, keeps_own, missing_item, parse, queries, repo_of,
-    rest, unreadable,
+    GH_LIMIT, GhError, NO_REMOTE, gql, item_vars, missing_item, parse, queries, repo_of, rest,
+    unreadable,
 };
 use crate::issue_rules::{follows, is_priority, matching, untitled, with_priority};
 use crate::local_issues::{self, is_local};
@@ -129,10 +129,9 @@ pub async fn comment(core: &Core, params: &GithubCommentParams) -> Result<Github
     if params.body.trim().is_empty() {
         return Err(bad_request("A comment cannot be empty."));
     }
-    if keeps_own(core, &params.project_id).await? {
+    let Some(repo) = core.project(&params.project_id).await?.github else {
         return local_issues::comment(core, params.clone()).await;
-    }
-    let (_, repo) = repo_of(core, &params.project_id).await?;
+    };
     let created = rest(
         core,
         "POST",
@@ -155,10 +154,9 @@ pub async fn set_state(
     core: &Core,
     params: &GithubSetStateParams,
 ) -> Result<GithubSummary, RpcError> {
-    if params.kind == GithubKind::Issue && keeps_own(core, &params.project_id).await? {
+    let Some(repo) = core.project(&params.project_id).await?.github else {
         return local_issues::set_state(core, params).await;
-    }
-    let (_, repo) = repo_of(core, &params.project_id).await?;
+    };
     let collection = match params.kind {
         GithubKind::Issue => "issues",
         GithubKind::Pull => "pulls",
@@ -284,7 +282,7 @@ pub(crate) async fn uncommitted(folder: &Path) -> Result<u32, RpcError> {
 
 pub async fn pr_preview(core: &Core, session_id: &SessionId) -> Result<PrPreview, RpcError> {
     let session = core.session_here(session_id).await?;
-    let (_, repo) = repo_of(core, &session.project_id).await?;
+    let repo = repo_of(core, &session.project_id).await?;
     let folder = Path::new(session.folder());
     let branch = branch_of(folder).await?;
     let vars = json!({ "owner": repo.owner, "name": repo.repo, "branch": branch });
@@ -333,7 +331,7 @@ pub async fn create_pr(core: &Core, params: &GithubCreatePrParams) -> Result<Git
         return Err(bad_request("A title cannot be empty."));
     }
     let (session, _working) = core.work_in(&params.session_id).await?;
-    let (_, repo) = repo_of(core, &session.project_id).await?;
+    let repo = repo_of(core, &session.project_id).await?;
     let folder = Path::new(session.folder());
     let branch = branch_of(folder).await?;
     if ahead(folder, &params.base).await? == Some(0) {
@@ -374,7 +372,7 @@ pub async fn create_pr(core: &Core, params: &GithubCreatePrParams) -> Result<Git
     };
     let id = params.session_id.clone();
     let pull = link.clone();
-    core.commit(move |db, out| {
+    core.change(move |db, out| {
         let Some(current) = sessions::get(db, &id)? else {
             return Ok(());
         };
@@ -383,7 +381,6 @@ pub async fn create_pr(core: &Core, params: &GithubCreatePrParams) -> Result<Git
         }
         Ok(())
     })
-    .await
-    .map_err(internal)?;
+    .await?;
     Ok(link)
 }

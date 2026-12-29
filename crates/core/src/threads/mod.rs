@@ -12,7 +12,7 @@ mod store;
 use std::collections::HashMap;
 use std::future::Future;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use feresa_agents::AgentDriver;
@@ -28,6 +28,7 @@ use tokio::time::Instant;
 
 use crate::Core;
 use crate::events::{Conn, ConnId};
+use crate::lock;
 use crate::rewind::ForkPoint;
 use crate::router::internal;
 use crate::store::threads;
@@ -143,63 +144,20 @@ pub(crate) enum Command {
     },
     /// The owner has seen everything said until now.
     ReadSoFar,
-    Prewarm {
-        reply: Reply<Empty>,
-    },
-    Retry {
+    Act {
+        act: Act,
         reply: Reply<Empty>,
     },
     RewindCheck {
         item_id: ItemId,
         reply: Reply<RewindCheck>,
     },
-    /// Takes the chat back to before the message, and its files when `files`; `losing` are the
-    /// owner's own changes they agreed to lose.
-    Rewind {
-        item_id: ItemId,
-        files: bool,
-        losing: Vec<String>,
-        reply: Reply<Empty>,
-    },
-    RewindUndo {
-        reply: Reply<Empty>,
-    },
     ForkPoint {
         item_id: ItemId,
         reply: Reply<ForkPoint>,
     },
-    Stop {
-        reply: Reply<Empty>,
-    },
-    Queue {
-        item_id: ItemId,
-        change: Change,
-        reply: Reply<Empty>,
-    },
-    StopTask {
-        task_id: String,
-        reply: Reply<Empty>,
-    },
-    SetModel {
-        model: String,
-        effort: Option<String>,
-        reply: Reply<Empty>,
-    },
-    SetMode {
-        mode: String,
-        reply: Reply<Empty>,
-    },
-    RemoteControl {
-        enabled: bool,
-        reply: Reply<Empty>,
-    },
     Context {
         reply: Reply<ContextReport>,
-    },
-    Answer {
-        item_id: ItemId,
-        answer: Answer,
-        reply: Reply<Empty>,
     },
     /// From the reaper: let the agent go if it has been idle since `since`.
     DropAgent {
@@ -240,38 +198,13 @@ pub(crate) enum Command {
 impl Command {
     /// Whether it would start the agent, reach it, or change what the chat does next.
     fn works(&self) -> bool {
-        match self {
+        matches!(
+            self,
             Command::Send { .. }
-            | Command::Prewarm { .. }
-            | Command::Retry { .. }
-            | Command::RewindCheck { .. }
-            | Command::Rewind { .. }
-            | Command::RewindUndo { .. }
-            | Command::ForkPoint { .. }
-            | Command::Stop { .. }
-            | Command::Queue { .. }
-            | Command::StopTask { .. }
-            | Command::SetModel { .. }
-            | Command::SetMode { .. }
-            | Command::RemoteControl { .. }
-            | Command::Answer { .. } => true,
-            Command::Open { .. }
-            | Command::Watch { .. }
-            | Command::Unsubscribe { .. }
-            | Command::Disconnected { .. }
-            | Command::Items { .. }
-            | Command::Cards { .. }
-            | Command::ReadSoFar
-            | Command::Context { .. }
-            | Command::DropAgent { .. }
-            | Command::ProgramChanged
-            | Command::Forget { .. }
-            | Command::Shutdown { .. }
-            | Command::Handover { .. }
-            | Command::Doing { .. }
-            | Command::Freeze { .. }
-            | Command::Say { .. } => false,
-        }
+                | Command::Act { .. }
+                | Command::RewindCheck { .. }
+                | Command::ForkPoint { .. }
+        )
     }
 
     /// Answers with `err`; a command nobody waits for on success is only acknowledged.
@@ -284,18 +217,7 @@ impl Command {
             Command::Context { reply } => drop(reply.send(Err(err))),
             Command::RewindCheck { reply, .. } => drop(reply.send(Err(err))),
             Command::ForkPoint { reply, .. } => drop(reply.send(Err(err))),
-            Command::Prewarm { reply }
-            | Command::Retry { reply }
-            | Command::Rewind { reply, .. }
-            | Command::RewindUndo { reply }
-            | Command::Stop { reply }
-            | Command::Queue { reply, .. }
-            | Command::StopTask { reply, .. }
-            | Command::SetModel { reply, .. }
-            | Command::SetMode { reply, .. }
-            | Command::RemoteControl { reply, .. }
-            | Command::Answer { reply, .. }
-            | Command::Say { reply, .. } => drop(reply.send(Err(err))),
+            Command::Act { reply, .. } | Command::Say { reply, .. } => drop(reply.send(Err(err))),
             Command::Shutdown { done }
             | Command::Forget { done, .. }
             | Command::Handover { done } => drop(done.send(())),
@@ -308,6 +230,30 @@ impl Command {
             | Command::ProgramChanged => {}
         }
     }
+}
+
+/// What the owner does in a chat that only answers once it is done.
+pub(crate) enum Act {
+    Prewarm,
+    Retry,
+    /// Takes the chat back to before the message, and its files when `files`; `losing` are the
+    /// owner's own changes they agreed to lose.
+    Rewind {
+        item_id: ItemId,
+        files: bool,
+        losing: Vec<String>,
+    },
+    RewindUndo,
+    Stop,
+    Queue(ItemId, Change),
+    StopTask(String),
+    SetModel {
+        model: String,
+        effort: Option<String>,
+    },
+    SetMode(String),
+    RemoteControl(bool),
+    Answer(ItemId, Answer),
 }
 
 /// What the owner does with a message that is still queued.
@@ -363,11 +309,10 @@ pub(crate) enum Scope {
 /// after the first goes to a fresh task, which loads the thread from the database. A command a
 /// task took is never offered again.
 const ATTEMPTS: usize = 5;
-const SHUTDOWN_GRACE: Duration = Duration::from_secs(10);
+const SAVE_GRACE: Duration = Duration::from_secs(10);
 /// Longer than `Policy::earlier_timeout`, or a chat still waiting for its earlier agent could start
 /// another in a folder that is being deleted.
 const FORGET_GRACE: Duration = Duration::from_secs(25);
-const HANDOVER_GRACE: Duration = Duration::from_secs(10);
 /// The loaded threads.
 pub struct Threads {
     registry: Arc<Registry>,
@@ -478,26 +423,23 @@ impl Threads {
     ) -> impl Future<Output = Result<T, RpcError>> + Send + use<T, C>
     where
         T: Send + 'static,
-        C: Fn(Reply<T>) -> Command + Send + 'static,
+        C: FnOnce(Reply<T>) -> Command,
     {
         let (reply, answer) = oneshot::channel();
-        let mut queued = self.send(core, id, command(reply)).then_some(answer);
+        let mut refused = Some(command(reply));
         // A task that is ending as the command is sent no longer takes it; the next one does.
-        for _ in 1..ATTEMPTS {
-            if queued.is_some() {
-                break;
-            }
-            let (reply, answer) = oneshot::channel();
-            queued = self.send(core, id, command(reply)).then_some(answer);
+        for _ in 0..ATTEMPTS {
+            refused = refused.and_then(|command| self.send(core, id, command));
         }
+        let taken = refused.is_none();
         let id = id.clone();
         async move {
-            let Some(answer) = queued else {
+            if !taken {
                 return Err(internal(anyhow::anyhow!(
                     "the task of thread {} would not take a command",
                     id.0
                 )));
-            };
+            }
             // A task answers every command it takes, unless it panicked; running the command
             // again could do its work twice.
             answer.await.unwrap_or_else(|_| {
@@ -553,20 +495,7 @@ impl Threads {
 
     /// Saves every loaded thread and lets every agent go.
     pub(crate) async fn shutdown(&self) {
-        self.stop_loading().await;
-        let entries: Vec<Entry> = lock(&self.registry.loaded)
-            .drain()
-            .map(|(_, e)| e)
-            .collect();
-        let mut waits = Vec::new();
-        for entry in entries {
-            let (done, finished) = oneshot::channel();
-            if entry.commands.send(Command::Shutdown { done }).is_ok() {
-                waits.push(finished);
-            }
-        }
-        let all = futures_util::future::join_all(waits);
-        if tokio::time::timeout(SHUTDOWN_GRACE, all).await.is_err() {
+        if !self.end_all(|done| Command::Shutdown { done }).await {
             tracing::warn!("some chats did not finish saving in time");
         }
     }
@@ -574,25 +503,13 @@ impl Threads {
     /// Saves every loaded thread and leaves every agent running in the host, for the next core
     /// to take over.
     pub async fn handover(&self) {
-        self.stop_loading().await;
-        let entries: Vec<Entry> = lock(&self.registry.loaded)
-            .drain()
-            .map(|(_, e)| e)
-            .collect();
-        let mut waits = Vec::new();
-        for entry in entries {
-            let (done, finished) = oneshot::channel();
-            if entry.commands.send(Command::Handover { done }).is_ok() {
-                waits.push(finished);
-            }
-        }
-        let all = futures_util::future::join_all(waits);
-        if tokio::time::timeout(HANDOVER_GRACE, all).await.is_err() {
+        if !self.end_all(|done| Command::Handover { done }).await {
             tracing::warn!("some chats did not hand over in time");
         }
     }
 
-    async fn stop_loading(&self) {
+    /// Whether every loaded thread was done with the command in time.
+    async fn end_all(&self, command: fn(oneshot::Sender<()>) -> Command) -> bool {
         if let Some(reaper) = lock(&self.registry.reaper).take() {
             reaper.abort();
         }
@@ -602,11 +519,19 @@ impl Threads {
             recovery.abort();
             let _ = recovery.await;
         }
+        let entries = std::mem::take(&mut *lock(&self.registry.loaded));
+        let waits = entries.into_values().filter_map(|entry| {
+            let (done, finished) = oneshot::channel();
+            let sent = entry.commands.send(command(done));
+            sent.is_ok().then_some(finished)
+        });
+        let all = futures_util::future::join_all(waits);
+        tokio::time::timeout(SAVE_GRACE, all).await.is_ok()
     }
 
     /// Every command is sent with the registry held, so a task that finds its queue empty
-    /// while holding it can end without losing one.
-    fn send(&self, core: &Arc<Core>, id: &ThreadId, command: Command) -> bool {
+    /// while holding it can end without losing one. Gives back one that was not taken.
+    fn send(&self, core: &Arc<Core>, id: &ThreadId, command: Command) -> Option<Command> {
         let mut loaded = lock(&self.registry.loaded);
         if loaded
             .get(id)
@@ -626,7 +551,8 @@ impl Threads {
             );
             tokio::spawn(runtime::run(core.clone(), id.clone(), generation, receiver));
         }
-        loaded[id].commands.send(command).is_ok()
+        let sent = loaded[id].commands.send(command);
+        sent.err().map(|refused| refused.0)
     }
 
     /// Takes an unused task out; `false` when a command is waiting for it after all.
@@ -636,33 +562,32 @@ impl Threads {
         generation: u64,
         commands: &mpsc::UnboundedReceiver<Command>,
     ) -> bool {
-        {
-            let mut loaded = lock(&self.registry.loaded);
-            if !commands.is_empty() {
-                return false;
-            }
-            if loaded
-                .get(id)
-                .is_some_and(|entry| entry.generation == generation)
-            {
-                loaded.remove(id);
-            }
+        let loaded = lock(&self.registry.loaded);
+        if !commands.is_empty() {
+            return false;
         }
-        self.set_idle(id, None);
+        self.take_out(loaded, id, generation);
         true
     }
 
     /// A task that is ending takes itself out, unless a newer task already took its place.
     fn unloaded(&self, id: &ThreadId, generation: u64) {
+        self.take_out(lock(&self.registry.loaded), id, generation);
+    }
+
+    fn take_out(
+        &self,
+        mut loaded: MutexGuard<'_, HashMap<ThreadId, Entry>>,
+        id: &ThreadId,
+        generation: u64,
+    ) {
+        if loaded
+            .get(id)
+            .is_some_and(|entry| entry.generation == generation)
         {
-            let mut loaded = lock(&self.registry.loaded);
-            if loaded
-                .get(id)
-                .is_some_and(|entry| entry.generation == generation)
-            {
-                loaded.remove(id);
-            }
+            loaded.remove(id);
         }
+        drop(loaded);
         self.set_idle(id, None);
     }
 
@@ -703,9 +628,4 @@ async fn reap(registry: Arc<Registry>, policy: Policy) {
             () = due => {}
         }
     }
-}
-
-/// The guarded maps stay consistent even if a holder panicked.
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }

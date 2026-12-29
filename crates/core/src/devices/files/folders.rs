@@ -7,7 +7,7 @@ use feresa_protocol::{DeviceFolders, DeviceFoldersParams, DevicePlace, DevicePla
 
 use super::no_answer;
 use crate::Core;
-use crate::moves::wire::{Answer, Ask};
+use crate::moves::wire::{Answer, Ask, Reply};
 use crate::paths;
 use crate::router::{bad_request, unavailable};
 
@@ -21,10 +21,10 @@ pub(crate) async fn ask(
     match asked.await {
         Ok(Answer::Folders(folders)) => Ok(folders),
         Ok(Answer::Refused(why)) => Err(bad_request(why)),
-        Ok(_) => Err(unavailable(format!(
-            "{} gave an answer that makes no sense.",
-            core.devices.name_of(&params.device_id)
-        ))),
+        Ok(other) => {
+            let name = core.devices.name_of(&params.device_id);
+            Err(unavailable(Reply::Answer(other).refusal(&name)))
+        }
         Err(err) => {
             tracing::warn!("the folders of a device got no answer: {err}");
             let name = core.devices.name_of(&params.device_id);

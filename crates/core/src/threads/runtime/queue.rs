@@ -59,7 +59,7 @@ impl ThreadTask {
             if let Err(err) = self.pass(input) {
                 tracing::warn!(thread = %self.id.0, "the agent did not take a message sent again: {}", err.message);
                 self.kill_agent().await;
-                self.fail(notices::not_taken(self.kind), false).await;
+                self.fail(notices::not_taken(self.name()), false).await;
                 break;
             }
         }
@@ -148,7 +148,8 @@ impl ThreadTask {
                     return Err(conflict("This chat has stopped. Retry sends the message."));
                 }
                 self.editing.take_if(of_this);
-                self.put_first(&item_id).await;
+                self.put_before(&item_id, self.ungiven().into_iter().next())
+                    .await;
                 if self.busy() || !self.unread.is_empty() {
                     self.give(&item_id).await?;
                     self.make_way_for(item_id);
@@ -183,8 +184,7 @@ impl ThreadTask {
             } => {
                 let refs = images::store(&self.core.config.data_dir, &self.id, &images).await?;
                 self.editing.take_if(of_this);
-                let item = self.state.items.iter().rfind(|item| item.id == item_id);
-                if let Some(mut item) = item.cloned() {
+                if let Some(mut item) = self.item(&item_id).cloned() {
                     item.body = ItemBody::UserMessage {
                         text,
                         images: refs,
@@ -238,15 +238,11 @@ impl ThreadTask {
         self.set_idle(true);
     }
 
-    /// Ahead of the queued messages the agent does not have.
-    async fn put_first(&mut self, id: &ItemId) {
-        let first = self.ungiven().into_iter().next();
-        if let Some(first) = first.filter(|first| first != id) {
-            self.emit(ThreadEvent::Moved {
-                item_id: id.clone(),
-                before: Some(first),
-            })
-            .await;
+    pub(super) async fn put_before(&mut self, id: &ItemId, other: Option<ItemId>) {
+        let before = other.filter(|other| other != id);
+        if before.is_some() {
+            let item_id = id.clone();
+            self.emit(ThreadEvent::Moved { item_id, before }).await;
         }
     }
 
@@ -264,7 +260,7 @@ impl ThreadTask {
                 return;
             }
             self.set_waiting(&id, true, false).await;
-            return self.fail(notices::not_answered(self.kind), false).await;
+            return self.fail(notices::not_answered(self.name()), false).await;
         }
         self.work = Work::None;
         self.pass_waiting().await;
@@ -280,13 +276,9 @@ impl ThreadTask {
         self.keep_before(id);
         self.note_read(id).await;
         // A message the agent took in ahead of others goes above them.
-        let first = self.queued().into_iter().next();
-        if let Some(first) = first.filter(|first| first != id && self.queued().contains(id)) {
-            self.emit(ThreadEvent::Moved {
-                item_id: id.clone(),
-                before: Some(first),
-            })
-            .await;
+        let queued = self.queued();
+        if queued.contains(id) {
+            self.put_before(id, queued.into_iter().next()).await;
         }
         self.unqueue(Some(id)).await;
         if self.turn.is_some() {
@@ -364,7 +356,7 @@ impl ThreadTask {
         if let Work::Asked(id) = work
             && !self.unread.contains(&id)
         {
-            return self.fail(notices::not_taken(self.kind), false).await;
+            return self.fail(notices::not_taken(self.name()), false).await;
         }
         for id in self.unread.clone() {
             self.set_waiting(&id, false, false).await;
@@ -398,7 +390,7 @@ impl ThreadTask {
     pub(super) async fn taken_over(&mut self, given: Vec<ItemId>) {
         self.unread = given
             .into_iter()
-            .filter(|id| self.state.items.iter().any(|item| item.id == *id))
+            .filter(|id| self.item(id).is_some())
             .collect();
         let status = self.state.status;
         let first = self.unread.first();
@@ -441,7 +433,7 @@ impl ThreadTask {
         let again = self.passed_over == first && self.unread.first() == first.as_ref();
         self.passed_over = first;
         if again {
-            return self.fail(notices::not_taken(self.kind), false).await;
+            return self.fail(notices::not_taken(self.name()), false).await;
         }
         self.agent_ended(Cut::PassedOver, false).await;
     }
@@ -559,13 +551,7 @@ impl ThreadTask {
     /// Whether the message waits for the agent, and whether that is for a session that does not
     /// run here.
     pub(super) async fn set_waiting(&mut self, id: &ItemId, queue: bool, hold: bool) {
-        let Some(mut item) = self
-            .state
-            .items
-            .iter()
-            .rfind(|item| item.id == *id)
-            .cloned()
-        else {
+        let Some(mut item) = self.item(id).cloned() else {
             return;
         };
         if let ItemBody::UserMessage {

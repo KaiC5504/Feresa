@@ -2,7 +2,7 @@
 //! the apps in its tabs: each task goes to the window that has them, and its answer back to the chat's MCP server that waits for it.
 
 use std::collections::HashMap;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
 use feresa_protocol::{
@@ -13,23 +13,10 @@ use feresa_protocol::{
 };
 use tokio::sync::{Notify, oneshot};
 
-use crate::Core;
 use crate::events::{Conn, ConnId};
-use crate::router::{internal, not_found, unavailable};
-use crate::store::threads;
+use crate::router::unavailable;
+use crate::{Core, lock};
 
-const NO_WINDOW: &str = "Feresa's window is closed, and its browser with it.";
-const NO_WINDOW_SIMULATOR: &str = "Feresa's window is closed, and its simulator tab with it.";
-const WINDOW_LEFT: &str =
-    "Feresa's window closed before it answered. Read the page before going on.";
-const WINDOW_LEFT_SIMULATOR: &str =
-    "Feresa's window closed before it answered. Look at the simulator before going on.";
-const NO_WINDOW_SCREEN: &str = "Feresa's window is closed, and its screen tab with it.";
-const WINDOW_LEFT_SCREEN: &str =
-    "Feresa's window closed before it answered. Look at the screen before going on.";
-const NO_WINDOW_APP: &str = "Feresa's window is closed, and its app tab with it.";
-const WINDOW_LEFT_APP: &str =
-    "Feresa's window closed before it answered. Look at the app before going on.";
 const CLOSED_SIMULATOR: &str = "Feresa closed Simulator.app on the Mac, where nothing may show on the screen. A command of this chat may have opened it: if one did, take that step out of its script. The simulator runs without it: use simulator_open, then simulator_look and simulator_act.";
 const CLOSED_EMULATOR: &str = "Feresa closed an Android emulator on the Mac, where they never run. A command of this chat may have started it: if one did, take that step out of its script, and use an emulator on this PC.";
 /// An update puts the next interface or window in place within this time.
@@ -56,7 +43,7 @@ struct State {
 
 impl BrowserUse {
     fn state(&self) -> MutexGuard<'_, State> {
-        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+        lock(&self.state)
     }
 
     pub(crate) fn has_window(&self) -> bool {
@@ -158,21 +145,16 @@ impl BrowserUse {
 
 pub(crate) async fn run(core: &Core, params: BrowserUseParams) -> Result<PageAnswer, RpcError> {
     let BrowserUseParams { thread_id, task } = params;
-    let words = [NO_WINDOW, WINDOW_LEFT, "The page did not answer in time."];
-    ask(
-        core,
-        thread_id,
-        words,
-        |window, id, thread_id, session_id| {
-            window.send::<OnBrowserAsked>(&BrowserAsked {
-                id,
-                thread_id,
-                session_id,
-                task,
-            });
-        },
-    )
-    .await
+    let words = ["browser", "Read the page", "page"];
+    let send = |window: &Conn, id, thread_id, session_id| {
+        window.send::<OnBrowserAsked>(&BrowserAsked {
+            id,
+            thread_id,
+            session_id,
+            task,
+        });
+    };
+    ask(core, thread_id, words, send).await
 }
 
 pub(crate) async fn run_simulator(
@@ -180,22 +162,16 @@ pub(crate) async fn run_simulator(
     params: SimulatorUseParams,
 ) -> Result<PageAnswer, RpcError> {
     let SimulatorUseParams { thread_id, task } = params;
-    let late = "The simulator did not answer in time.";
-    let words = [NO_WINDOW_SIMULATOR, WINDOW_LEFT_SIMULATOR, late];
-    ask(
-        core,
-        thread_id,
-        words,
-        |window, id, thread_id, session_id| {
-            window.send::<OnSimulatorAsked>(&SimulatorAsked {
-                id,
-                thread_id,
-                session_id,
-                task,
-            });
-        },
-    )
-    .await
+    let words = ["simulator tab", "Look at the simulator", "simulator"];
+    let send = |window: &Conn, id, thread_id, session_id| {
+        window.send::<OnSimulatorAsked>(&SimulatorAsked {
+            id,
+            thread_id,
+            session_id,
+            task,
+        });
+    };
+    ask(core, thread_id, words, send).await
 }
 
 pub(crate) async fn run_screen(
@@ -203,63 +179,47 @@ pub(crate) async fn run_screen(
     params: ScreenUseParams,
 ) -> Result<PageAnswer, RpcError> {
     let ScreenUseParams { thread_id, task } = params;
-    let late = "The screen did not answer in time.";
-    let words = [NO_WINDOW_SCREEN, WINDOW_LEFT_SCREEN, late];
-    ask(
-        core,
-        thread_id,
-        words,
-        |window, id, thread_id, session_id| {
-            window.send::<OnScreenAsked>(&ScreenAsked {
-                id,
-                thread_id,
-                session_id,
-                task,
-            });
-        },
-    )
-    .await
+    let words = ["screen tab", "Look at the screen", "screen"];
+    let send = |window: &Conn, id, thread_id, session_id| {
+        window.send::<OnScreenAsked>(&ScreenAsked {
+            id,
+            thread_id,
+            session_id,
+            task,
+        });
+    };
+    ask(core, thread_id, words, send).await
 }
 
 pub(crate) async fn run_app(core: &Core, params: AppUseParams) -> Result<PageAnswer, RpcError> {
     let AppUseParams { thread_id, task } = params;
-    let late = "The app did not answer in time.";
-    let words = [NO_WINDOW_APP, WINDOW_LEFT_APP, late];
-    ask(
-        core,
-        thread_id,
-        words,
-        |window, id, thread_id, session_id| {
-            window.send::<OnAppAsked>(&AppAsked {
-                id,
-                thread_id,
-                session_id,
-                task,
-            });
-        },
-    )
-    .await
+    let words = ["app tab", "Look at the app", "app"];
+    let send = |window: &Conn, id, thread_id, session_id| {
+        window.send::<OnAppAsked>(&AppAsked {
+            id,
+            thread_id,
+            session_id,
+            task,
+        });
+    };
+    ask(core, thread_id, words, send).await
 }
 
-/// `words` are for no window, one that left and one that is late.
+/// The words say what closes with the window, what to do once it did, and what is late.
 async fn ask(
     core: &Core,
     thread_id: ThreadId,
-    [none, left, late]: [&'static str; 3],
+    [tab, look, late]: [&str; 3],
     send: impl FnOnce(&Conn, u64, ThreadId, SessionId),
 ) -> Result<PageAnswer, RpcError> {
-    let of = thread_id.clone();
-    let thread = core
-        .store
-        .call(move |db| threads::get(db, &of))
-        .await
-        .map_err(internal)?
-        .ok_or_else(|| not_found("That chat does not exist."))?;
+    let thread = core.chat(&thread_id).await?;
     core.browser.comes_back().await;
     let (id, answered) = {
         let mut state = core.browser.state();
         let Some(window) = state.windows.last().cloned() else {
-            return Err(unavailable(none));
+            return Err(unavailable(format!(
+                "Feresa's window is closed, and its {tab} with it."
+            )));
         };
         state.next_id += 1;
         let id = state.next_id;
@@ -270,10 +230,12 @@ async fn ask(
     };
     match tokio::time::timeout(WINDOW_ANSWERS_WITHIN, answered).await {
         Ok(Ok(answer)) => Ok(answer),
-        Ok(Err(_)) => Err(unavailable(left)),
+        Ok(Err(_)) => Err(unavailable(format!(
+            "Feresa's window closed before it answered. {look} before going on."
+        ))),
         Err(_) => {
             core.browser.state().waiting.remove(&id);
-            Err(unavailable(late))
+            Err(unavailable(format!("The {late} did not answer in time.")))
         }
     }
 }

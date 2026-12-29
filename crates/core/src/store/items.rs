@@ -4,7 +4,9 @@ use std::thread;
 use anyhow::Context;
 use feresa_agents::claude::Position;
 use feresa_protocol::{Item, ItemId, SessionId, ThreadId, ThreadMeta};
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, Params, params};
+
+use super::{row, rows};
 
 /// What is kept of a thread between runs.
 pub struct Stored {
@@ -24,58 +26,34 @@ pub struct Row {
 
 /// A thread that has never been saved has seq 0 and no items.
 pub fn load(db: &Connection, thread_id: &ThreadId) -> anyhow::Result<Stored> {
-    type StateRow = (i64, String, Option<String>, i64, i64, i64);
-    let state: Option<StateRow> = db
-        .prepare_cached(
-            "SELECT seq, meta_json, agent_key, tape_seq, tape_out, tape_writes
-             FROM thread_state WHERE thread_id = ?1",
-        )?
-        .query_row([&thread_id.0], |row| {
-            Ok((
-                row.get(0)?,
-                row.get(1)?,
-                row.get(2)?,
-                row.get(3)?,
-                row.get(4)?,
-                row.get(5)?,
-            ))
-        })
-        .optional()?;
-    let (seq, meta, agent) = match state {
-        Some((seq, meta, key, tape_seq, tape_out, tape_writes)) => {
-            let agent = match key {
-                Some(key) => Some((
-                    key,
-                    Position {
-                        seq: u64::try_from(tape_seq).context("a stored tape seq is negative")?,
-                        out_bytes: u64::try_from(tape_out)
-                            .context("a stored tape offset is negative")?,
-                        writes: u64::try_from(tape_writes)
-                            .context("a stored write count is negative")?,
-                    },
-                )),
-                None => None,
-            };
-            (
-                u64::try_from(seq).context("a stored seq is negative")?,
-                serde_json::from_str(&meta).context("reading a thread's meta")?,
-                agent,
-            )
-        }
-        None => (0, ThreadMeta::default(), None),
+    type StateRow = (i64, String, Option<String>, [i64; 3]);
+    let sql = "SELECT seq, meta_json, agent_key, tape_seq, tape_out, tape_writes
+         FROM thread_state WHERE thread_id = ?1";
+    let state: Option<StateRow> = row(db, sql, [&thread_id.0], |row| {
+        let tape = [row.get(3)?, row.get(4)?, row.get(5)?];
+        Ok((row.get(0)?, row.get(1)?, row.get(2)?, tape))
+    })?;
+    let mut stored = Stored {
+        seq: 0,
+        meta: ThreadMeta::default(),
+        items: Vec::new(),
+        agent: None,
     };
-    let mut statement =
-        db.prepare_cached("SELECT json FROM items WHERE thread_id = ?1 ORDER BY pos")?;
-    let rows = statement
-        .query_map([&thread_id.0], |row| row.get::<_, String>(0))?
-        .collect::<Result<Vec<_>, _>>()?;
-    let items = parse(&rows)?;
-    Ok(Stored {
-        seq,
-        meta,
-        items,
-        agent,
-    })
+    if let Some((seq, meta, key, [tape_seq, tape_out, tape_writes])) = state {
+        if let Some(key) = key {
+            let position = Position {
+                seq: u64::try_from(tape_seq).context("a stored tape seq is negative")?,
+                out_bytes: u64::try_from(tape_out).context("a stored tape offset is negative")?,
+                writes: u64::try_from(tape_writes).context("a stored write count is negative")?,
+            };
+            stored.agent = Some((key, position));
+        }
+        stored.seq = u64::try_from(seq).context("a stored seq is negative")?;
+        stored.meta = serde_json::from_str(&meta).context("reading a thread's meta")?;
+    }
+    let sql = "SELECT json FROM items WHERE thread_id = ?1 ORDER BY pos";
+    stored.items = parse(&rows(db, sql, [&thread_id.0], |row| row.get(0))?)?;
+    Ok(stored)
 }
 
 /// Fewer rows than this are read sooner than another thread has started.
@@ -110,23 +88,16 @@ fn parse(rows: &[String]) -> anyhow::Result<Vec<Item>> {
 
 /// 0 for a thread that is not here, too.
 pub fn seq(db: &Connection, thread_id: &ThreadId) -> anyhow::Result<u64> {
-    let seq: Option<i64> = db
-        .prepare_cached("SELECT seq FROM thread_state WHERE thread_id = ?1")?
-        .query_row([&thread_id.0], |row| row.get(0))
-        .optional()?;
+    let sql = "SELECT seq FROM thread_state WHERE thread_id = ?1";
+    let seq: Option<i64> = row(db, sql, [&thread_id.0], |row| row.get(0))?;
     u64::try_from(seq.unwrap_or(0)).context("a stored seq is negative")
 }
 
 /// The session's threads with messages that wait for it to run here.
 pub fn holding(db: &Connection, session_id: &SessionId) -> anyhow::Result<Vec<ThreadId>> {
-    let mut statement = db.prepare_cached(
-        r#"SELECT DISTINCT t.id FROM threads t JOIN items i ON i.thread_id = t.id
-         WHERE t.session_id = ?1 AND i.json LIKE '%"held_back":true%'"#,
-    )?;
-    let ids = statement
-        .query_map([&session_id.0], |row| Ok(ThreadId(row.get(0)?)))?
-        .collect::<Result<_, _>>()?;
-    Ok(ids)
+    let sql = r#"SELECT DISTINCT t.id FROM threads t JOIN items i ON i.thread_id = t.id
+         WHERE t.session_id = ?1 AND i.json LIKE '%"held_back":true%'"#;
+    rows(db, sql, [&session_id.0], |row| row.get(0).map(ThreadId))
 }
 
 pub fn has(db: &Connection, thread_id: &ThreadId, item_id: &ItemId) -> anyhow::Result<bool> {
@@ -140,39 +111,36 @@ pub fn get(
     thread_id: &ThreadId,
     item_id: &ItemId,
 ) -> anyhow::Result<Option<Item>> {
-    let json: Option<String> = db
-        .prepare_cached("SELECT json FROM items WHERE thread_id = ?1 AND item_id = ?2")?
-        .query_row([&thread_id.0, &item_id.0], |row| row.get(0))
-        .optional()?;
-    json.map(|json| serde_json::from_str(&json).context("reading a stored item"))
+    let sql = "SELECT json FROM items WHERE thread_id = ?1 AND item_id = ?2";
+    one(db, sql, [&thread_id.0, &item_id.0], "reading a stored item")
+}
+
+fn one(
+    db: &Connection,
+    sql: &str,
+    params: impl Params,
+    doing: &'static str,
+) -> anyhow::Result<Option<Item>> {
+    row(db, sql, params, |row| row.get::<_, String>(0))?
+        .map(|json| serde_json::from_str(&json).context(doing))
         .transpose()
 }
 
 /// The chat's last `count` stored items, in order.
 pub fn last(db: &Connection, thread_id: &ThreadId, count: u32) -> anyhow::Result<Vec<Item>> {
-    let mut statement = db
-        .prepare_cached("SELECT json FROM items WHERE thread_id = ?1 ORDER BY pos DESC LIMIT ?2")?;
-    let mut items = statement
-        .query_map(params![thread_id.0, count], |row| row.get::<_, String>(0))?
-        .map(|json| serde_json::from_str(&json?).context("reading a stored item"))
-        .collect::<anyhow::Result<Vec<Item>>>()?;
-    items.reverse();
-    Ok(items)
+    let sql = "SELECT json FROM items WHERE thread_id = ?1 ORDER BY pos DESC LIMIT ?2";
+    let mut rows = rows(db, sql, params![thread_id.0, count], |row| row.get(0))?;
+    rows.reverse();
+    parse(&rows)
 }
 
 /// The main agent's latest list of steps.
 pub fn last_plan(db: &Connection, thread_id: &ThreadId) -> anyhow::Result<Option<Item>> {
-    let json: Option<String> = db
-        .prepare_cached(
-            "SELECT json FROM items WHERE thread_id = ?1
-             AND json_extract(json, '$.body.type') = 'todo'
-             AND json_extract(json, '$.parent_id') IS NULL
-             ORDER BY pos DESC LIMIT 1",
-        )?
-        .query_row([&thread_id.0], |row| row.get(0))
-        .optional()?;
-    json.map(|json| serde_json::from_str(&json).context("reading a stored plan"))
-        .transpose()
+    let sql = "SELECT json FROM items WHERE thread_id = ?1
+         AND json_extract(json, '$.body.type') = 'todo'
+         AND json_extract(json, '$.parent_id') IS NULL
+         ORDER BY pos DESC LIMIT 1";
+    one(db, sql, [&thread_id.0], "reading a stored plan")
 }
 
 /// Writes the changed items, deletes the `gone` ones, and writes the seq they are current at and

@@ -6,11 +6,11 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
-use std::fs::{self, File};
-use std::io::{self, ErrorKind, Write};
+use std::fs;
+use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
 
 use feresa_link::{Incoming, LINK_VERSION, Link, LinkEvent, PeerId, Stream};
@@ -24,13 +24,14 @@ use tokio::task::JoinSet;
 use tokio::time::timeout;
 use windows_sys::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
 
+use crate::moves::exchange::write_through;
 use crate::moves::wire::{self, Answer, Ask, Hello, NotSent, Opening, Part, Reply};
 use crate::router::{Router, bad_request, conflict, internal, not_found};
-use crate::runs::{self, Run};
+use crate::runs;
 use crate::store::devices::{self as store, PairedDevice};
 use crate::store::moves;
 use crate::store::{now_ms, prefs};
-use crate::{Core, moves as moving, updates};
+use crate::{Core, lock, moves as moving, updates};
 
 pub(crate) mod files;
 mod pairing;
@@ -232,7 +233,7 @@ impl Devices {
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
-        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+        lock(&self.state)
     }
 
     pub(crate) fn list(&self) -> DeviceList {
@@ -347,7 +348,7 @@ impl Devices {
             Ok(None) => Ok(()),
             Ok(Some(why)) => anyhow::bail!(why),
             Err(err) => {
-                let name = self.state().named(to).to_owned();
+                let name = self.name_of(to);
                 tracing::warn!("sending {} to {name} failed: {err}", part.name);
                 anyhow::bail!("{name} stopped answering.")
             }
@@ -364,11 +365,6 @@ impl Devices {
             Ok(stream)
         })
         .await?
-    }
-
-    /// A stream for one command that the device is to run.
-    pub(crate) async fn open_run(&self, to: &DeviceId, run: Run) -> io::Result<Stream> {
-        self.open(to, &Opening::Run(run)).await
     }
 
     pub(crate) fn screens_shown(&self) -> u32 {
@@ -412,18 +408,17 @@ impl Devices {
         from: &DeviceId,
         within: Duration,
     ) -> io::Result<Reply> {
-        let name = self.state().named(from).to_owned();
+        let name = self.name_of(from);
         timeout(within, wire::read_reply(stream, &name)).await?
     }
 
     fn hello(&self) -> Hello {
-        let built_ms = self.own_version();
         let state = self.state();
         Hello {
             version: LINK_VERSION,
             name: state.name.clone(),
             kind: self.kind,
-            built_ms,
+            built_ms: state.versions.own,
             addresses: state
                 .link
                 .as_ref()
@@ -590,10 +585,7 @@ fn device_key(data_dir: &Path, make: bool) -> anyhow::Result<Option<[u8; 32]>> {
     getrandom::fill(&mut key).map_err(io::Error::other)?;
     // Renamed into place, so a crash leaves no half of a key.
     let unfinished = data_dir.join(format!("{KEY_FILE}.tmp"));
-    let mut file = File::create(&unfinished)?;
-    file.write_all(&key)?;
-    file.sync_all()?;
-    drop(file);
+    write_through(&unfinished, &key)?;
     fs::rename(&unfinished, &path)?;
     Ok(Some(key))
 }

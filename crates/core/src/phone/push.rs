@@ -2,7 +2,7 @@
 
 use std::fmt;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use base64::Engine;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
@@ -20,6 +20,7 @@ use serde_json::{Value, json};
 
 use super::cards::TOKEN_WAIT_MS;
 use super::secrets::AppleKey;
+use crate::store::now_ms;
 
 /// Apple's limit on a push's body, in bytes.
 pub const MAX_BODY: usize = 4096;
@@ -36,6 +37,8 @@ const EXPIRED: &str = "ExpiredProviderToken";
 const NOTE_CHARS: usize = 500;
 const NOTE_LINES: usize = 12;
 const NOTE_TITLE_CHARS: usize = 60;
+/// What shows when the phone cannot read the scrambled text.
+const NEEDS_YOU: (&str, &str) = ("Feresa needs you", "Open Feresa to read it");
 
 /// Apple's push service, over one connection that is kept.
 pub struct Apple {
@@ -170,10 +173,10 @@ impl Apple {
         if token.is_empty() || !token.bytes().all(|byte| byte.is_ascii_hexdigit()) {
             return Err(PushError::Gone);
         }
-        let mut signed = self.signed(key, &app.team_id, now_s(), None)?;
+        let mut signed = self.signed(key, &app.team_id, now_ms() / 1000, None)?;
         let mut reply = self.post(app, token, push, &signed).await?;
         if reply.reason == EXPIRED {
-            signed = self.signed(key, &app.team_id, now_s(), Some(&signed))?;
+            signed = self.signed(key, &app.team_id, now_ms() / 1000, Some(&signed))?;
             reply = self.post(app, token, push, &signed).await?;
         }
         judge(reply, app.apple, push.body.len())
@@ -263,12 +266,6 @@ fn tls() -> rustls::ClientConfig {
     .with_no_client_auth();
     config.alpn_protocols = vec![b"h2".to_vec()];
     config
-}
-
-fn now_s() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |since| since.as_secs() as i64)
 }
 
 fn sign(key: &AppleKey, team_id: &str, now_s: i64) -> Result<String, PushError> {
@@ -430,14 +427,8 @@ impl Push {
             body: visible(&card::cut(&asked, NOTE_CHARS, NOTE_LINES).0),
             device: from.name.clone(),
         };
-        let mut aps = json!({
-            "alert": { "title": "Feresa needs you", "body": "Open Feresa to read it" },
-            "category": category,
-            "mutable-content": 1,
-        });
-        if alert == Alert::BannerAndSound {
-            aps["sound"] = "default".into();
-        }
+        let mut aps = banner(NEEDS_YOU, alert == Alert::BannerAndSound);
+        aps["category"] = category.into();
         let body = json!({
             "aps": aps,
             "thread": ask.thread_id,
@@ -457,12 +448,7 @@ impl Push {
             device: None,
         };
         let body = json!({
-            "aps": {
-                "alert": { "title": "Feresa", "body": "Notifications arrive" },
-                "category": NOTE_OPEN,
-                "mutable-content": 1,
-                "sound": "default",
-            },
+            "aps": banner(("Feresa", "Notifications arrive"), true),
             "sealed": seal_json(key, &note),
         });
         Push::for_banner("test".to_owned(), &body)
@@ -479,16 +465,8 @@ impl Push {
             body: format!("Open Feresa to get {them}."),
             device: None,
         };
-        let mut aps = json!({
-            "alert": { "title": "Files wait for you", "body": "Open Feresa to get them" },
-            "category": NOTE_OPEN,
-            "mutable-content": 1,
-        });
-        if sound {
-            aps["sound"] = "default".into();
-        }
         let body = json!({
-            "aps": aps,
+            "aps": banner(("Files wait for you", "Open Feresa to get them"), sound),
             "files": true,
             "device": from.id,
             "sealed": seal_json(key, &note),
@@ -554,8 +532,20 @@ fn card_body(event: &str, card: &Card, key: &[u8; 32], now_ms: i64) -> Value {
     })
 }
 
+fn banner((title, body): (&str, &str), sound: bool) -> Value {
+    let mut aps = json!({
+        "alert": { "title": title, "body": body },
+        "category": NOTE_OPEN,
+        "mutable-content": 1,
+    });
+    if sound {
+        aps["sound"] = "default".into();
+    }
+    aps
+}
+
 fn card_alert(alert: Alert) -> Value {
-    let mut value = json!({ "title": "Feresa needs you", "body": "Open Feresa to read it" });
+    let mut value = json!({ "title": NEEDS_YOU.0, "body": NEEDS_YOU.1 });
     if alert == Alert::BannerAndSound {
         value["sound"] = "default".into();
     }

@@ -7,7 +7,7 @@ use std::collections::{HashMap, VecDeque};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::Mutex;
 use std::time::Duration;
 
 use base64::Engine;
@@ -30,6 +30,7 @@ use crate::github;
 use crate::issue_rules::{
     CATEGORIES, is_set_by_feresa, issue_rules, matching, reasoned, says_category, titled,
 };
+use crate::lock;
 use crate::prefs;
 use crate::router::{agent_missing, bad_request, blocking, conflict, internal, unavailable};
 use crate::store::random_id;
@@ -276,10 +277,6 @@ impl Drop for Run<'_> {
     }
 }
 
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
 /// The owner's files for one run, deleted when it is over.
 struct Files {
     folder: PathBuf,
@@ -363,7 +360,7 @@ pub(crate) async fn write(
     }
     // Begun before any await, so a stop that comes while the project is looked up finds it.
     let (_run, mut stopped) = core.issue_runs.begin(&params.project_id, &params.run);
-    let project = github::project_of(core, &params.project_id).await?;
+    let project = core.project(&params.project_id).await?;
     let labels: Vec<String> = match github::meta(core, &project.id).await {
         Ok(meta) => meta.labels.into_iter().map(|label| label.name).collect(),
         Err(err) => {
@@ -371,11 +368,7 @@ pub(crate) async fn write(
             Vec::new()
         }
     };
-    let picks = core
-        .store
-        .call(|db| prefs::picks(db))
-        .await
-        .map_err(internal)?;
+    let picks = core.db(|db| prefs::picks(db)).await?;
     let files = if params.files.is_empty() {
         None
     } else {

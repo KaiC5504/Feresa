@@ -8,7 +8,7 @@ use feresa_protocol::{
 };
 
 use super::remove::{contents, holds, inside, is_link, read};
-use super::{Listed, entry, git_dir, list, present, size};
+use super::{Listed, entry, git_dir, list, present};
 use crate::router::{conflict, internal, not_found};
 use crate::store::{made, projects, refused, sessions};
 use crate::worktrees::{self, Agreed, Losses, Survey, path_key};
@@ -80,29 +80,27 @@ async fn look(core: &Core, session: &Session, path: &Path) -> anyhow::Result<Opt
 
     // A session in a project's own folder is met with the project.
     let mut in_worktrees = sessions.iter().filter(|one| one.worktree.is_some());
-    let user = in_worktrees.find(|one| meets(&path_key(Path::new(&one.workdir))));
-    if let Some(user) = user {
-        folder.holds = someones(if user.id == session.id {
-            "this session works in it".into()
-        } else {
-            format!("another session works in it: \"{}\"", user.title)
-        });
-        return Ok(Some(folder));
-    }
-    if own.iter().any(|own| meets(own)) {
-        folder.holds = someones("this session made it, and finish_session removes it".into());
-        return Ok(Some(folder));
-    }
-    if made.iter().any(|made| meets(&path_key(made))) {
-        folder.holds = someones("another session made it".into());
-        return Ok(Some(folder));
-    }
-    let around = projects.iter().find(|project| {
+    let mut inner = projects.iter().filter(|project| {
         let project = path_key(Path::new(&project.path));
         project != key && holds(&key, &project)
     });
-    if let Some(project) = around {
-        folder.holds = someones(format!("the project {} is in it", project.name));
+    let user = in_worktrees.find(|one| meets(&path_key(Path::new(&one.workdir))));
+    let why = if let Some(user) = user {
+        Some(if user.id == session.id {
+            "this session works in it".into()
+        } else {
+            format!("another session works in it: \"{}\"", user.title)
+        })
+    } else if own.iter().any(|own| meets(own)) {
+        Some("this session made it, and finish_session removes it".into())
+    } else if made.iter().any(|made| meets(&path_key(made))) {
+        Some("another session made it".into())
+    } else {
+        let project = inner.next();
+        project.map(|project| format!("the project {} is in it", project.name))
+    };
+    if let Some(why) = why {
+        folder.holds = someones(why);
         return Ok(Some(folder));
     }
 
@@ -296,10 +294,6 @@ pub(crate) async fn check(
         checks.push(check);
     }
     Ok((checks, losses))
-}
-
-pub(crate) async fn folder_size(core: &Core, folder: &Path) -> Option<u64> {
-    size(folder, core.config.size_timeout).await
 }
 
 async fn is_asked(core: &Core, session: &Session, path: &Path) -> anyhow::Result<bool> {

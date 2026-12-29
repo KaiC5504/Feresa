@@ -143,20 +143,12 @@ pub(crate) async fn between(
         String::from_utf8_lossy(&out.stderr).trim()
     );
     let found = parse::parse(&String::from_utf8_lossy(&out.stdout), LIMIT);
-    let empty = FileDiff {
-        path: String::new(),
-        old_path: None,
-        change: FileChange::Modified,
-        added: 0,
-        removed: 0,
-        hunks: Vec::new(),
-        truncated: false,
-    };
+    let same = || parse::empty(FileChange::Modified);
     Ok(FileDiff {
         path: name.to_owned(),
         old_path: None,
         change: FileChange::Modified,
-        ..found.into_iter().next().unwrap_or(empty)
+        ..found.into_iter().next().unwrap_or_else(same)
     })
 }
 
@@ -695,12 +687,7 @@ fn measure(path: &Path) -> io::Result<(u32, bool)> {
 fn untracked_diff(path: &Path, name: String) -> io::Result<FileDiff> {
     let mut diff = FileDiff {
         path: name,
-        old_path: None,
-        change: FileChange::Added,
-        added: 0,
-        removed: 0,
-        hunks: Vec::new(),
-        truncated: false,
+        ..parse::empty(FileChange::Added)
     };
     let mut reader = BufReader::new(content(path)?.1);
     if reader

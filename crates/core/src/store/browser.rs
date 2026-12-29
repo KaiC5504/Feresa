@@ -1,7 +1,7 @@
 use feresa_protocol::{Bookmark, DownloadRecord, PageSuggestion, PageVisit};
 use rusqlite::{Connection, params};
 
-use super::{from_sql_name, now_ms, sql_name};
+use super::{from_sql_name, now_ms, rows, sql_name};
 
 const KEPT_MS: i64 = 90 * 24 * 60 * 60 * 1000;
 /// A page picks its own address and title, and these rows share the backups with the chats.
@@ -93,19 +93,14 @@ pub fn forget(db: &mut Connection, url: Option<&str>) -> anyhow::Result<()> {
 
 /// Oldest first.
 pub fn bookmarks(db: &Connection) -> anyhow::Result<Vec<Bookmark>> {
-    let mut statement = db.prepare_cached(
-        "SELECT url, title, created_ms FROM bookmarks ORDER BY created_ms, rowid",
-    )?;
-    let bookmarks = statement
-        .query_map([], |row| {
-            Ok(Bookmark {
-                url: row.get(0)?,
-                title: row.get(1)?,
-                created_ms: row.get(2)?,
-            })
-        })?
-        .collect::<Result<_, _>>()?;
-    Ok(bookmarks)
+    let sql = "SELECT url, title, created_ms FROM bookmarks ORDER BY created_ms, rowid";
+    rows(db, sql, [], |row| {
+        Ok(Bookmark {
+            url: row.get(0)?,
+            title: row.get(1)?,
+            created_ms: row.get(2)?,
+        })
+    })
 }
 
 /// A page bookmarked already only takes the new title.
@@ -129,22 +124,17 @@ pub fn remove_bookmark(db: &Connection, url: &str) -> anyhow::Result<()> {
 /// Newest first.
 pub fn downloads(db: &Connection) -> anyhow::Result<Vec<DownloadRecord>> {
     drop_old(db)?;
-    let mut statement = db.prepare_cached(
-        "SELECT id, url, path, started_ms, state FROM downloads
-         ORDER BY started_ms DESC, rowid DESC",
-    )?;
-    let downloads = statement
-        .query_map([], |row| {
-            Ok(DownloadRecord {
-                id: row.get(0)?,
-                url: row.get(1)?,
-                path: row.get(2)?,
-                started_ms: row.get(3)?,
-                state: from_sql_name(4, &row.get::<_, String>(4)?)?,
-            })
-        })?
-        .collect::<Result<_, _>>()?;
-    Ok(downloads)
+    let sql = "SELECT id, url, path, started_ms, state FROM downloads
+         ORDER BY started_ms DESC, rowid DESC";
+    rows(db, sql, [], |row| {
+        Ok(DownloadRecord {
+            id: row.get(0)?,
+            url: row.get(1)?,
+            path: row.get(2)?,
+            started_ms: row.get(3)?,
+            state: from_sql_name(4, &row.get::<_, String>(4)?)?,
+        })
+    })
 }
 
 /// Always kept, but an address that is too long or holds the file itself is cut to its scheme.

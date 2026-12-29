@@ -11,7 +11,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use anyhow::Context;
 use feresa_protocol::{
@@ -24,11 +24,10 @@ use tokio::sync::oneshot::{Receiver, Sender, channel};
 use self::files::SkillFileData;
 pub use self::lock::{NoSkillLock, Pin, SkillLock, SystemSkillLock};
 pub use self::reviewer::{ClaudeSkillReviewer, NoSkillReviewer, SkillAsk, SkillReviewer};
-use crate::Core;
-use crate::changes;
 use crate::router::{bad_request, blocking, conflict, internal, not_found, unavailable};
-use crate::session_work::{Working, not_here};
-use crate::store::{now_ms, random_id, sessions, threads};
+use crate::session_work::Working;
+use crate::store::{now_ms, random_id, threads};
+use crate::{Core, changes, lock};
 
 const FOLDER: &str = "skills";
 const RECORD: &str = "proposal.json";
@@ -68,7 +67,7 @@ struct State {
 
 impl Skills {
     fn state(&self) -> MutexGuard<'_, State> {
-        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+        lock(&self.state)
     }
 
     /// `None` once the core is stopping.
@@ -480,24 +479,7 @@ fn ensure_lock(core: &Core) -> Result<(), RpcError> {
 
 /// The chat's session while it may work here, and the claim that keeps it here meanwhile.
 async fn session_of(core: &Core, thread: &ThreadId) -> Result<(Session, Working), RpcError> {
-    let (thread, work) = (thread.clone(), core.session_work.clone());
-    core.store
-        .call(move |db| {
-            let session = match threads::get(db, &thread)? {
-                Some(thread) => sessions::get(db, &thread.session_id)?,
-                None => None,
-            };
-            let Some(session) = session else {
-                return Ok(Err(not_found("That chat does not exist.")));
-            };
-            if let Some(refused) = not_here(&session.place) {
-                return Ok(Err(refused));
-            }
-            let working = work.begin(&session.id);
-            Ok(Ok((session, working)))
-        })
-        .await
-        .map_err(internal)?
+    core.work_in(&core.chat(thread).await?.session_id).await
 }
 
 fn folder(core: &Core, id: &str) -> PathBuf {
@@ -667,12 +649,11 @@ async fn save(core: &Core, proposal: &mut SkillProposal) -> Result<(), RpcError>
     .await?
     .map_err(|err| internal(err.into()))?;
     let told = proposal.clone();
-    core.commit(move |_, out| {
+    core.change(move |_, out| {
         out.broadcast::<OnSkillChanged>(&told);
         Ok(())
     })
     .await
-    .map_err(internal)
 }
 
 fn load(path: &Path) -> anyhow::Result<SkillProposal> {

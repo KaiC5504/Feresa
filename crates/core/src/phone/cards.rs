@@ -177,14 +177,7 @@ impl Plan {
     /// another way, and drops the phone's token if it leads nowhere.
     pub fn not_sent(&mut self, out: &Outgoing, error: &PushError, phone: &mut PushSetup) {
         if *error == PushError::Gone {
-            let gone = Some(&out.token);
-            if phone.device_token.as_ref() == gone {
-                phone.device_token = None;
-            }
-            if phone.start_token.as_ref() == gone {
-                phone.start_token = None;
-            }
-            phone.card.take_if(|card| card.token == out.token);
+            drop_token(phone, &out.token);
         }
         for item in &out.tells {
             self.told.remove(item);
@@ -401,6 +394,13 @@ impl Plan {
         card.sent_ms = now_ms;
         card.refused_ms = None;
     }
+}
+
+pub(super) fn drop_token(phone: &mut PushSetup, token: &str) {
+    for kept in [&mut phone.device_token, &mut phone.start_token] {
+        kept.take_if(|kept| kept == token);
+    }
+    phone.card.take_if(|card| card.token == token);
 }
 
 fn items(asks: &[&Ask]) -> Vec<String> {

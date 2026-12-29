@@ -45,6 +45,7 @@ const ARRIVING: &str = "files-from-phones";
 /// So much of a file at a time is surely on the disk, also when the power goes.
 const SURE: u64 = 64 * FILE_PART as u64;
 
+#[derive(Default)]
 pub(super) struct Files {
     /// By phone.
     offers: Mutex<HashMap<String, Offer>>,
@@ -53,17 +54,6 @@ pub(super) struct Files {
     arriving: Mutex<HashMap<String, Arc<Arriving>>>,
     /// What the last batch of each phone came to, for one that did not hear it.
     placed: Mutex<HashMap<String, Ended>>,
-}
-
-impl Default for Files {
-    fn default() -> Files {
-        Files {
-            offers: Mutex::default(),
-            offers_changed: watch::Sender::new(()),
-            arriving: Mutex::default(),
-            placed: Mutex::default(),
-        }
-    }
 }
 
 /// The last files the owner sent to a phone.
@@ -386,16 +376,16 @@ pub(crate) async fn stop(core: &Arc<Core>, phone: &str) -> PhoneStatus {
     core.phones.status()
 }
 
-/// Does what a phone asks about files; `None` for a request that is not one of these. Parts are
+/// Does what a phone asks about files; a request that is not one of these comes back. Parts are
 /// taken in the order they were sent, each once `before` is over.
 pub(super) fn ask(
     core: &Arc<Core>,
     phone: &str,
     request: Request,
     before: &mut Option<oneshot::Receiver<()>>,
-) -> Option<BoxFuture<'static, Reply>> {
+) -> Result<BoxFuture<'static, Reply>, Request> {
     let (core, phone) = (core.clone(), phone.to_owned());
-    Some(match request {
+    Ok(match request {
         Request::Folders { path } => folders(path).boxed(),
         Request::BringFiles {
             batch_id,
@@ -445,7 +435,7 @@ pub(super) fn ask(
         Request::FilesFetched { batch_id, files } => {
             async move { fetched(&core, &phone, &batch_id, files).await }.boxed()
         }
-        _ => return None,
+        other => return Err(other),
     })
 }
 
