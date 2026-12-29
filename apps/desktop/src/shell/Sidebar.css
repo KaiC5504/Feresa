@@ -184,7 +184,6 @@
 }
 
 .sidebar-count {
-  height: 19px;
   padding: 0 7px;
   border-radius: var(--r-pill);
   background: var(--raised);
@@ -343,7 +342,6 @@
   grid-template-columns: auto minmax(0, 1fr) auto;
   align-items: center;
   column-gap: 10px;
-  width: 100%;
   min-height: var(--row-h);
   padding: 7px 10px;
   border-radius: var(--r-row);
@@ -449,7 +447,6 @@
 }
 
 .sidebar-row-project {
-  flex: 0 1 auto;
   max-width: 55%;
   overflow: hidden;
   color: var(--text-2);

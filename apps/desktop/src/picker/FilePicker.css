@@ -233,10 +233,6 @@
   color: var(--text-2);
 }
 
-.disk-column.disk-name {
-  flex: 1;
-}
-
 .disk-modified {
   flex: none;
   width: 112px;
