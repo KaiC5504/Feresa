@@ -164,6 +164,7 @@ struct ToolUse {
     todo: bool,
 }
 
+#[derive(Default)]
 pub struct Mapper {
     prefix: String,
     /// Counted per kind, so that a kind added later leaves the others' ids as they were.
@@ -227,8 +228,8 @@ pub fn modes() -> Vec<Choice> {
     ]
 }
 
+#[derive(Default)]
 struct Todo {
-    id: ItemId,
     entries: Vec<(String, TodoEntry)>,
     /// The turn it was set in with Feresa's own tool, which tells Claude that a turn that ends on
     /// the last step finishes it. `None` once a later message began other work.
@@ -270,56 +271,19 @@ fn hook_ask(id: &str, point: HookPoint, input: Value) -> serde_json::Result<Hook
 impl Mapper {
     /// `prefix` makes the ids this mapper invents unique in the thread; a new one per process.
     pub fn new(spec: &ThreadStart, prefix: &str) -> Mapper {
-        let mode = spec.mode.clone().unwrap_or_else(|| DEFAULT_MODE.into());
-        let mode_before_plan = if mode == PLAN_MODE {
-            ASK_MODE.to_string()
-        } else {
-            mode.clone()
-        };
-        let meta = ThreadMeta {
-            model: spec.model.clone(),
-            effort: spec.effort.clone(),
-            mode: Some(mode),
-            modes: modes(),
-            ..ThreadMeta::default()
-        };
-        Mapper {
+        let mut mapper = Mapper {
             prefix: prefix.to_string(),
-            serials: BTreeMap::new(),
-            asked: VecDeque::new(),
-            waiting: Vec::new(),
-            doubted: Vec::new(),
-            tells: false,
-            turn: None,
-            turns: 0,
-            status: ThreadStatus::Idle,
-            session: None,
-            meta,
-            sent_meta: None,
-            account: None,
-            key_source: None,
-            efforts_by_model: HashMap::new(),
-            resolved_models: Vec::new(),
-            mode_before_plan,
-            in_context: None,
-            items: Vec::new(),
-            index: HashMap::new(),
-            tools: HashMap::new(),
-            open_calls: Vec::new(),
-            pending: Vec::new(),
-            hooks: Vec::new(),
-            background: BTreeMap::new(),
-            tasks: Tasks::default(),
-            stream_message: HashMap::new(),
-            open_block: HashMap::new(),
-            blocks_seen: BTreeMap::new(),
-            todo: Todo {
-                id: ItemId(format!("{prefix}-todo")),
-                entries: Vec::new(),
-                set_in: None,
-                shown: None,
+            meta: ThreadMeta {
+                model: spec.model.clone(),
+                effort: spec.effort.clone(),
+                modes: modes(),
+                ..ThreadMeta::default()
             },
-        }
+            mode_before_plan: ASK_MODE.to_string(),
+            ..Mapper::default()
+        };
+        mapper.set_mode(spec.mode.clone().unwrap_or_else(|| DEFAULT_MODE.into()));
+        mapper
     }
 
     /// One line from the CLI's stdout. A line that cannot be read is logged and gives nothing.
@@ -1116,7 +1080,7 @@ impl Mapper {
         let turn_id = self.turn.as_ref().map(|t| t.id.clone());
         let (turn_id, at_ms) = self.todo.shown.get_or_insert((turn_id, at_ms)).clone();
         let item = Item {
-            id: self.todo.id.clone(),
+            id: ItemId(format!("{}-todo", self.prefix)),
             turn_id,
             parent_id: None,
             at_ms,

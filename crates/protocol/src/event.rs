@@ -66,7 +66,7 @@ pub enum TurnOutcome {
     Failed,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, TS)]
 pub struct ThreadState {
     pub seq: u64,
     pub items: Vec<Item>,
@@ -95,12 +95,7 @@ impl std::error::Error for ApplyError {}
 
 impl ThreadState {
     pub fn new() -> Self {
-        Self {
-            seq: 0,
-            items: Vec::new(),
-            status: ThreadStatus::Idle,
-            meta: ThreadMeta::default(),
-        }
+        Self::default()
     }
 
     /// `seq` must be `self.seq + 1`. On `Gap` the state is unchanged and the caller must load a fresh snapshot.
@@ -176,12 +171,6 @@ impl ThreadState {
 
     fn item_mut(&mut self, id: &ItemId) -> Option<&mut Item> {
         self.position(id).map(|at| &mut self.items[at])
-    }
-}
-
-impl Default for ThreadState {
-    fn default() -> Self {
-        Self::new()
     }
 }
 

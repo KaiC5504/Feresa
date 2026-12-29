@@ -250,9 +250,10 @@ pub struct ReadMark {
     pub after: Vec<ItemId>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
 pub enum ThreadStatus {
+    #[default]
     Idle,
     Starting,
     Running,
