@@ -95,6 +95,8 @@ pub struct State {
     /// When the last connection was made.
     pub linked_ms: i64,
     pub link: Option<Arc<Link>>,
+    /// The PC speaks a newer version than this phone.
+    pc_is_newer: bool,
     pub news: News,
     pub unsaved: Unsaved,
     pub over: bool,
@@ -276,6 +278,7 @@ impl State {
             pairing: saved.pairing,
             epoch: 0,
             link: None,
+            pc_is_newer: false,
             news: News::default(),
             unsaved: Unsaved::default(),
             over: false,
@@ -452,8 +455,6 @@ impl State {
 
     pub fn home_view(&self) -> HomeView {
         HomeView {
-            on: HashMap::new(),
-            devices: Vec::new(),
             sessions: self.home.clone(),
             link: self.link_state,
             pc_name: self
@@ -464,6 +465,7 @@ impl State {
             seen_ms: self.seen(),
             current: self.is_current(),
             waiting: self.all_waiting(),
+            ..HomeView::default()
         }
     }
 
@@ -555,6 +557,7 @@ impl State {
             chat.due = Due::Now;
         }
         self.link = Some(link);
+        self.pc_is_newer = false;
         self.log.link_up();
         self.home_told = false;
         self.drop_old_answers(now_ms);
@@ -903,9 +906,7 @@ impl State {
                     ..
                 },
             ) => {
-                if let Some(link) = &self.link {
-                    link.set_version(version);
-                }
+                self.pc_is_newer = version > VERSION;
                 if let Some(pairing) = &mut self.pairing
                     && (&pairing.name, pairing.laptop) != (&pc_name, laptop)
                 {
@@ -1064,10 +1065,8 @@ impl State {
     fn failure(&self, code: Failure, message: &str) -> PhoneError {
         match code {
             Failure::NotFound => PhoneError::NotFound,
-            Failure::Unsupported => match &self.link {
-                Some(link) if link.version() > VERSION => PhoneError::UpdatePhone,
-                _ => self.too_old(),
-            },
+            Failure::Unsupported if self.pc_is_newer => PhoneError::UpdatePhone,
+            Failure::Unsupported => self.too_old(),
             Failure::Unavailable | Failure::Other => failed(message),
         }
     }

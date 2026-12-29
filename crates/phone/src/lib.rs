@@ -119,16 +119,7 @@ impl Phone {
     }
 
     pub fn home(&self) -> HomeView {
-        safely(|| self.all.home()).unwrap_or(HomeView {
-            sessions: Vec::new(),
-            on: Default::default(),
-            devices: Vec::new(),
-            link: LinkState::Connecting,
-            pc_name: String::new(),
-            seen_ms: None,
-            current: false,
-            waiting: Vec::new(),
-        })
+        safely(|| self.all.home()).unwrap_or_default()
     }
 
     /// What the Live card of each device shows for the Home held now.

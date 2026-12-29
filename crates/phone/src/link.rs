@@ -3,10 +3,9 @@
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv6Addr, UdpSocket};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
-use feresa_phone_protocol::{Reply, Request, RequestFrame, VERSION, encode};
+use feresa_phone_protocol::{Reply, Request, RequestFrame, encode};
 use iroh::TransportAddr;
 use iroh::endpoint::{Connection, Path};
 use tokio::sync::{mpsc, oneshot, watch};
@@ -79,7 +78,6 @@ pub struct Link {
     far: watch::Receiver<bool>,
     out: mpsc::UnboundedSender<Vec<u8>>,
     since: Instant,
-    version: AtomicU32,
     asked: Mutex<Asked>,
 }
 
@@ -109,7 +107,6 @@ impl Link {
             far,
             out,
             since: Instant::now(),
-            version: AtomicU32::new(VERSION),
             asked: Mutex::default(),
         }
     }
@@ -176,15 +173,6 @@ impl Link {
             true => Some((LinkPath::Internet, addr)),
             false => Some((path, addr)),
         }
-    }
-
-    /// The version both sides speak is the lower one; this is the PC's.
-    pub fn version(&self) -> u32 {
-        self.version.load(Ordering::Relaxed)
-    }
-
-    pub fn set_version(&self, version: u32) {
-        self.version.store(version, Ordering::Relaxed);
     }
 }
 

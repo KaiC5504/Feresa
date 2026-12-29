@@ -190,29 +190,23 @@ impl All {
     }
 
     pub fn home(&self) -> HomeView {
-        let mut views: Vec<HomeView> = self
-            .shown()
-            .iter()
-            .map(|device| device.shared.lock().home_view())
-            .collect();
+        let shown = self.shown().into_iter();
+        let views = shown.map(|device| device.shared.lock().home_view());
+        let mut views: Vec<HomeView> = views.collect();
         let devices = self.devices();
         let mut all = views.remove(0);
         if !views.is_empty() {
             all.link = self.link();
-            all.current |= views.iter().any(|view| view.current);
-            all.seen_ms = all
-                .seen_ms
-                .max(views.iter().filter_map(|it| it.seen_ms).max());
-            all.waiting.extend(
-                views
-                    .iter_mut()
-                    .flat_map(|it| std::mem::take(&mut it.waiting)),
-            );
+            let mut homes = vec![std::mem::take(&mut all.sessions)];
+            for view in views {
+                all.current |= view.current;
+                all.seen_ms = all.seen_ms.max(view.seen_ms);
+                all.waiting.extend(view.waiting);
+                homes.push(view.sessions);
+            }
             all.waiting.sort_by_key(|message| message.at_ms);
-            let first = std::mem::take(&mut all.sessions);
-            let rest = views.into_iter().map(|view| view.sessions);
             let ids = devices.iter().map(|device| device.id.as_str());
-            (all.sessions, all.on) = as_one(ids.zip([first].into_iter().chain(rest)));
+            (all.sessions, all.on) = as_one(ids.zip(homes));
         }
         all.devices = devices;
         all

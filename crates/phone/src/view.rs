@@ -149,7 +149,7 @@ pub struct DeviceToken {
 }
 
 /// What every device says, as one.
-#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+#[derive(Debug, Default, Clone, PartialEq, uniffi::Record)]
 pub struct HomeView {
     /// By group; in the first the one that has waited longest leads, in the others the newest.
     pub sessions: Vec<HomeSession>,
@@ -169,9 +169,10 @@ pub struct HomeView {
     pub waiting: Vec<WaitingMessage>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum LinkState {
     Unpaired,
+    #[default]
     Connecting,
     Connected {
         path: LinkPath,
