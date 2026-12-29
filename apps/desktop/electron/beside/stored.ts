@@ -1,12 +1,11 @@
-import { session, type WebContents } from "electron";
-import { inPage } from "../moved";
+import { BrowserWindow, type Session, session, type WebContents } from "electron";
 
 type Store = { name: string; keyPath: string | string[] | null; all: [IDBValidKey, unknown][] };
 /** All that the interface keeps in the browser. */
 export type Stored = { settings: [string, string][]; databases: { name: string; version: number; stores: Store[] }[] };
 
-/** Runs in the interface of the older window. */
-async function readAll(): Promise<Stored> {
+/** Runs in the interface of an older window. */
+export async function readAll(): Promise<Stored> {
   const answer = <T>(request: IDBRequest<T>) =>
     new Promise<T>((resolve, reject) => {
       request.onsuccess = () => resolve(request.result);
@@ -53,6 +52,17 @@ async function writeAll({ settings, databases }: Stored) {
         work.oncomplete = over;
       };
     });
+  }
+}
+
+/** The answer of `work` in an empty page of `address`. */
+export async function inPage<T>(of: Session, address: string, work: string): Promise<T> {
+  const window = new BrowserWindow({ show: false, webPreferences: { session: of, sandbox: true, contextIsolation: true } });
+  try {
+    await window.loadURL(address);
+    return (await window.webContents.executeJavaScript(work)) as T;
+  } finally {
+    window.destroy();
   }
 }
 
