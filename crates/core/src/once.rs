@@ -2,15 +2,15 @@
 //! another core did it: an agent asks again when it lost the core before the answer.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex};
 
 use feresa_protocol::{MAYBE_DONE, RpcError, UPDATING};
 use serde_json::Value;
 use tokio::sync::watch;
 
-use crate::Core;
 use crate::router::{internal, unavailable};
 use crate::store::once::{Before, answered, begin, forget};
+use crate::{Core, lock};
 
 type Reply = Result<Value, RpcError>;
 
@@ -23,12 +23,6 @@ pub(crate) struct Once {
     running: Mutex<HashMap<String, watch::Receiver<Option<Reply>>>>,
 }
 
-impl Once {
-    fn running(&self) -> MutexGuard<'_, HashMap<String, watch::Receiver<Option<Reply>>>> {
-        self.running.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-}
-
 /// Takes the request off the list, also when its work is dropped.
 struct Running<'a> {
     once: &'a Once,
@@ -37,7 +31,7 @@ struct Running<'a> {
 
 impl Drop for Running<'_> {
     fn drop(&mut self) {
-        self.once.running().remove(self.id);
+        lock(&self.once.running).remove(self.id);
     }
 }
 
@@ -48,7 +42,7 @@ pub(crate) async fn once<F: Future<Output = Reply>>(
 ) -> Reply {
     let (tell, told) = watch::channel(None);
     let other = {
-        let mut running = core.once.running();
+        let mut running = lock(&core.once.running);
         let other = running.get(id).cloned();
         if other.is_none() {
             running.insert(id.to_owned(), told);
