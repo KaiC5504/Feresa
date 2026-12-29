@@ -31,6 +31,7 @@ use crate::issue_rules::{
     CATEGORIES, is_set_by_feresa, issue_rules, matching, reasoned, says_category, titled,
 };
 use crate::lock;
+use crate::moves::exchange::gone;
 use crate::prefs;
 use crate::router::{agent_missing, bad_request, blocking, conflict, internal, unavailable};
 use crate::store::random_id;
@@ -341,11 +342,8 @@ fn copy_name(number: usize, name: &str) -> String {
 /// Deletes what a core that did not end by itself left of the owner's files.
 pub(crate) fn delete_left_files(data_dir: &Path) {
     let folder = data_dir.join(FILES_DIR);
-    match fs::remove_dir_all(&folder) {
-        Err(err) if err.kind() != io::ErrorKind::NotFound => {
-            tracing::warn!("cannot delete {}: {err}", folder.display());
-        }
-        _ => {}
+    if let Err(err) = gone(fs::remove_dir_all(&folder)) {
+        tracing::warn!("cannot delete {}: {err}", folder.display());
     }
 }
 

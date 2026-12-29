@@ -115,7 +115,7 @@ fn usual_limit() -> Duration {
 /// Runs git in `folder` with a time limit and no console window. Fails when git cannot start
 /// or runs too long; whether git itself succeeded is in the output's status.
 pub(crate) async fn output(folder: &Path, args: &[&str]) -> anyhow::Result<Output> {
-    output_within(folder, args, usual_limit()).await
+    output_with(folder, args, &Extra::default()).await
 }
 
 /// `output` with its own time limit, for git that talks to a remote.
@@ -124,11 +124,7 @@ pub(crate) async fn output_within(
     args: &[&str],
     limit: Duration,
 ) -> anyhow::Result<Output> {
-    let extra = Extra {
-        limit,
-        ..Extra::default()
-    };
-    output_with(folder, args, &extra).await
+    with_limit(limit, output(folder, args)).await
 }
 
 /// What a git command can be given besides its arguments.
@@ -219,7 +215,9 @@ fn subcommand<'a>(args: &[&'a str]) -> &'a str {
 
 /// What git printed; fails when git does.
 pub(crate) async fn run(folder: &Path, args: &[&str]) -> anyhow::Result<Vec<u8>> {
-    run_within(folder, args, usual_limit()).await
+    let output = output(folder, args).await?;
+    succeeded(folder, args, output.status, &output.stderr)?;
+    Ok(output.stdout)
 }
 
 /// `run` for what is text, without the line end.
@@ -234,9 +232,7 @@ pub(crate) async fn run_within(
     args: &[&str],
     limit: Duration,
 ) -> anyhow::Result<Vec<u8>> {
-    let output = output_within(folder, args, limit).await?;
-    succeeded(folder, args, output.status, &output.stderr)?;
-    Ok(output.stdout)
+    with_limit(limit, run(folder, args)).await
 }
 
 /// `run`, with `None` when git ends with the code `no`, by which it says that there is nothing.

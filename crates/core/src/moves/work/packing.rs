@@ -52,23 +52,22 @@ pub(super) struct Notes {
 /// The commits a repository has, so a bundle for it can leave them out. None for a shallow or
 /// partial clone, which lacks things behind the commits it has.
 pub async fn tips(repo: &Path) -> anyhow::Result<Vec<String>> {
-    git::with_limit(LONG, tips_of(repo)).await
-}
-
-async fn tips_of(repo: &Path) -> anyhow::Result<Vec<String>> {
-    if is_shallow(&common_dir(repo)?)? || is_partial(repo).await? {
-        return Ok(Vec::new());
-    }
-    let format = "--format=%(objecttype) %(objectname)%0a%(*objecttype) %(*objectname)";
-    let listed = git::run(repo, &["for-each-ref", format]).await?;
-    let mut tips: Vec<_> = String::from_utf8_lossy(&listed)
-        .lines()
-        .filter_map(|line| line.strip_prefix("commit "))
-        .map(str::to_owned)
-        .collect();
-    tips.sort_unstable();
-    tips.dedup();
-    Ok(tips)
+    git::with_limit(LONG, async {
+        if is_shallow(&common_dir(repo)?)? || is_partial(repo).await? {
+            return Ok(Vec::new());
+        }
+        let format = "--format=%(objecttype) %(objectname)%0a%(*objecttype) %(*objectname)";
+        let listed = git::run(repo, &["for-each-ref", format]).await?;
+        let mut tips: Vec<_> = String::from_utf8_lossy(&listed)
+            .lines()
+            .filter_map(|line| line.strip_prefix("commit "))
+            .map(str::to_owned)
+            .collect();
+        tips.sort_unstable();
+        tips.dedup();
+        Ok(tips)
+    })
+    .await
 }
 
 /// Bundles the folder's work into `out`, without what the commits in `known` bring along. With
@@ -81,7 +80,50 @@ pub async fn pack(
     whole: bool,
     out: &Path,
 ) -> anyhow::Result<Work> {
-    git::with_limit(LONG, pack_up(folder, session, known, whole, out)).await
+    git::with_limit(LONG, async {
+        let looked = look(folder).await?.map_err(anyhow::Error::msg)?;
+        let (branch, head) = (looked.branch, looked.head);
+        let (trees, mut notes) = looked.bench.trees_and_notes(&looked.tracked).await?;
+        let base = looked.tips.base.clone();
+        notes.upstream = upstream_of(folder, looked.tips).await?;
+        let lineage = lineage::of(&looked.settings, &branch)?;
+        notes.name = lineage.name;
+        let staged = commit(folder, &trees.staged, &[&head], "What was staged").await?;
+        let message = format!(
+            "Every file as it was on the disk\n\n{}",
+            serde_json::to_string(&notes)?
+        );
+        // The remote branch can have commits the session's does not, and as a parent it brings them.
+        let mut parents = vec![staged.as_str()];
+        parents.extend(notes.upstream.iter().filter_map(|it| it.tip.as_deref()));
+        let work = commit(folder, &trees.work, &parents, &message).await?;
+        let reference = format!("{MOVE_REFS}{}", session.0);
+        git::run(folder, &["update-ref", &reference, &work]).await?;
+
+        let out = std::path::absolute(out)?;
+        let mut args = vec!["bundle", "create", "-q", text(&out)?];
+        if whole {
+            args.extend(WHOLE);
+        } else {
+            // The other device can know commits that are not here. With `whole` this would also leave
+            // out a branch whose commit is lost, without a word.
+            args.push("--ignore-missing");
+        }
+        args.push(&reference);
+        args.push("--stdin");
+        let known = known.iter().filter(|id| is_object_id(id));
+        let not: String = known.map(|id| format!("^{id}\n")).collect();
+        run(folder, &args, not.as_bytes(), &[]).await?;
+        Ok(Work {
+            branch,
+            line: lineage.line,
+            head,
+            staged,
+            work,
+            base,
+        })
+    })
+    .await
 }
 
 /// Bundles a project's commits into `out`: all branches, tags and what is known of `origin`.
@@ -118,56 +160,6 @@ pub async fn pack_whole(folder: &Path, out: &Path) -> anyhow::Result<()> {
 
 /// What a bundle of a whole project holds.
 const WHOLE: &[&str] = &["--branches", "--tags", "--remotes=origin"];
-
-async fn pack_up(
-    folder: &Path,
-    session: &SessionId,
-    known: &[String],
-    whole: bool,
-    out: &Path,
-) -> anyhow::Result<Work> {
-    let looked = look(folder).await?.map_err(anyhow::Error::msg)?;
-    let (branch, head) = (looked.branch, looked.head);
-    let (trees, mut notes) = looked.bench.trees_and_notes(&looked.tracked).await?;
-    let base = looked.tips.base.clone();
-    notes.upstream = upstream_of(folder, looked.tips).await?;
-    let lineage = lineage::of(&looked.settings, &branch)?;
-    notes.name = lineage.name;
-    let staged = commit(folder, &trees.staged, &[&head], "What was staged").await?;
-    let message = format!(
-        "Every file as it was on the disk\n\n{}",
-        serde_json::to_string(&notes)?
-    );
-    // The remote branch can have commits the session's does not, and as a parent it brings them.
-    let mut parents = vec![staged.as_str()];
-    parents.extend(notes.upstream.iter().filter_map(|it| it.tip.as_deref()));
-    let work = commit(folder, &trees.work, &parents, &message).await?;
-    let reference = format!("{MOVE_REFS}{}", session.0);
-    git::run(folder, &["update-ref", &reference, &work]).await?;
-
-    let out = std::path::absolute(out)?;
-    let mut args = vec!["bundle", "create", "-q", text(&out)?];
-    if whole {
-        args.extend(WHOLE);
-    } else {
-        // The other device can know commits that are not here. With `whole` this would also leave
-        // out a branch whose commit is lost, without a word.
-        args.push("--ignore-missing");
-    }
-    args.push(&reference);
-    args.push("--stdin");
-    let known = known.iter().filter(|id| is_object_id(id));
-    let not: String = known.map(|id| format!("^{id}\n")).collect();
-    run(folder, &args, not.as_bytes(), &[]).await?;
-    Ok(Work {
-        branch,
-        line: lineage.line,
-        head,
-        staged,
-        work,
-        base,
-    })
-}
 
 pub(super) async fn commit(
     folder: &Path,

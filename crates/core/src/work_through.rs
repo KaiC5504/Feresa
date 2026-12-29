@@ -409,12 +409,7 @@ async fn ended(
     let (messages, on_error) = read.await?;
     let owners = chat.stopped || messages > chat.sent;
     let text = if on_error {
-        let full = if owners {
-            None
-        } else {
-            plan_is_full(core).await?
-        };
-        if let Some(why) = full {
+        if !owners && let Some(why) = plan_is_full(core).await? {
             chat.limited = true;
             return Ok(Seen::new(Working, Some(&why)));
         }

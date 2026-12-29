@@ -212,22 +212,17 @@ impl Points {
             .cloned()
             .partition(|change| change.to.is_none());
         let mut done = Vec::new();
-        let mut result = Ok(());
-        for change in gone {
-            result = self.delete(&change.path).await;
-            if result.is_err() {
-                break;
+        let put = async {
+            for change in gone {
+                self.delete(&change.path).await?;
+                done.push(change.back());
             }
-            done.push(change.back());
-        }
-        if result.is_ok() {
-            result = self.way_is_free(&written).await;
-        }
-        if result.is_ok() {
-            result = self.write(&written).await;
+            self.way_is_free(&written).await?;
+            let result = self.write(&written).await;
             done.extend(written.into_iter().map(Change::back));
-        }
-        let Err(err) = result else { return Ok(()) };
+            result
+        };
+        let Err(err) = put.await else { return Ok(()) };
         for change in done.iter().filter(|change| change.to.is_none()) {
             self.delete(&change.path).await?;
         }
@@ -300,20 +295,17 @@ impl Points {
     }
 
     async fn write_as(&self, changes: &[&Change], settings: &[&str]) -> anyhow::Result<()> {
-        let mut entries = Vec::new();
-        for change in changes {
-            if let Some(blob) = &change.to {
-                entries
-                    .extend(format!("{} {}\t{}\0", blob.mode, blob.id, change.path).into_bytes());
-            }
-        }
+        let entries = changes.iter().filter_map(|change| {
+            let blob = change.to.as_ref()?;
+            Some(format!("{} {}\t{}\0", blob.mode, blob.id, change.path))
+        });
+        let entries: String = entries.collect();
         if entries.is_empty() {
             return Ok(());
         }
         let bench = self.bench(PUT_LIMIT).await?;
-        bench
-            .run(&["update-index", "-z", "--index-info"], &entries)
-            .await?;
+        let index = ["update-index", "-z", "--index-info"];
+        bench.run(&index, entries.as_bytes()).await?;
         let args = [settings, &["checkout-index", "-a", "-f", "-q"]].concat();
         bench.run(&args, &[]).await?;
         Ok(())

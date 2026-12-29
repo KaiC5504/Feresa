@@ -13,13 +13,11 @@ use windows_sys::Win32::NetworkManagement::IpHelper::{
 };
 use windows_sys::Win32::Networking::WinSock::{AF_INET, AF_INET6};
 
-use super::follow;
+use super::{LOOKS_AGAIN, follow};
 use crate::Core;
 
 /// While one has not connected yet.
 const CONNECTS: Duration = Duration::from_millis(250);
-/// Windows can say that a program ended before it counts as ended.
-const LOOKS_AGAIN: Duration = Duration::from_secs(2);
 
 pub(crate) async fn keep_telling(core: Arc<Core>) {
     let mut changes = follow::changes();
@@ -47,18 +45,12 @@ pub(crate) async fn keep_telling(core: Arc<Core>) {
             })
             .collect();
         let again = match (open.len(), commands.len()) {
-            (0, _) => None,
-            (open, connected) if open > connected => Some(CONNECTS),
-            _ => Some(LOOKS_AGAIN),
+            (0, _) => Duration::MAX,
+            (open, connected) if open > connected => CONNECTS,
+            _ => LOOKS_AGAIN,
         };
         core.browser.tell_mac(MacCommands { commands });
-        let changed = match again {
-            Some(again) => tokio::time::timeout(again, changes.changed()).await,
-            None => Ok(changes.changed().await),
-        };
-        if matches!(changed, Ok(Err(_))) {
-            return;
-        }
+        let _ = tokio::time::timeout(again, changes.changed()).await;
     }
 }
 

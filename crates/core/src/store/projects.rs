@@ -66,12 +66,9 @@ pub fn set_github(
     id: &ProjectId,
     repo: &GithubRepo,
 ) -> anyhow::Result<Option<Project>> {
-    let changed = db.execute(
-        "UPDATE projects SET is_git = 1, github_owner = ?2, github_repo = ?3
-         WHERE id = ?1 AND github_owner IS NULL",
-        params![id.0, repo.owner, repo.repo],
-    )?;
-    if changed == 0 {
+    let sql = "UPDATE projects SET is_git = 1, github_owner = ?2, github_repo = ?3
+         WHERE id = ?1 AND github_owner IS NULL";
+    if db.execute(sql, params![id.0, repo.owner, repo.repo])? == 0 {
         return Ok(None);
     }
     get(db, id)
@@ -83,11 +80,8 @@ pub fn set_collapsed(
     id: &ProjectId,
     collapsed: bool,
 ) -> anyhow::Result<Option<Project>> {
-    let changed = db.execute(
-        "UPDATE projects SET collapsed = ?2 WHERE id = ?1",
-        params![id.0, collapsed],
-    )?;
-    if changed == 0 {
+    let sql = "UPDATE projects SET collapsed = ?2 WHERE id = ?1";
+    if db.execute(sql, params![id.0, collapsed])? == 0 {
         return Ok(None);
     }
     get(db, id)

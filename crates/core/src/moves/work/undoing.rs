@@ -27,22 +27,21 @@ pub struct Undone {
 /// Puts the repository back as it was before the landing. Doing it again, or after a landing
 /// that never began, changes nothing. The landing itself must have ended.
 pub async fn undo(undo: &WorkUndo) -> anyhow::Result<Undone> {
-    git::with_limit(LONG, take_out(undo)).await
-}
-
-async fn take_out(undo: &WorkUndo) -> anyhow::Result<Undone> {
-    let mut undone = Undone::default();
-    match &undo.place {
-        None => undo_worktree(undo, &mut undone).await?,
-        Some(place) => undo_place(undo, place, &mut undone).await?,
-    }
-    if !undone.left.is_empty() {
-        tracing::warn!("undoing a landing left {}", undone.left.join(", "));
-    }
-    if !undone.kept.is_empty() {
-        tracing::warn!("undoing a landing kept {}", undone.kept.join(", "));
-    }
-    Ok(undone)
+    git::with_limit(LONG, async {
+        let mut undone = Undone::default();
+        match &undo.place {
+            None => undo_worktree(undo, &mut undone).await?,
+            Some(place) => undo_place(undo, place, &mut undone).await?,
+        }
+        if !undone.left.is_empty() {
+            tracing::warn!("undoing a landing left {}", undone.left.join(", "));
+        }
+        if !undone.kept.is_empty() {
+            tracing::warn!("undoing a landing kept {}", undone.kept.join(", "));
+        }
+        Ok(undone)
+    })
+    .await
 }
 
 pub(super) fn the_folder(folder: &Path) -> String {

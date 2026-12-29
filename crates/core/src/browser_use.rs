@@ -6,10 +6,10 @@ use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
 use feresa_protocol::{
-    AppAsked, AppPrograms, AppUseParams, BrowserAsked, BrowserUseParams, FileAsked, MacClosed,
-    MacCommands, MacProgram, OnAppAsked, OnAppPrograms, OnBrowserAsked, OnFileAsked, OnMacCommands,
-    OnScreenAsked, OnSimulatorAsked, PageAnswer, RpcError, ScreenAsked, ScreenUseParams, SessionId,
-    SimulatorAsked, SimulatorUseParams, ThreadId,
+    AppAsked, AppPrograms, AppUseParams, BrowserAsked, BrowserUseParams, EventKind, FileAsked,
+    MacClosed, MacCommands, MacProgram, OnAppAsked, OnAppPrograms, OnBrowserAsked, OnFileAsked,
+    OnMacCommands, OnScreenAsked, OnSimulatorAsked, PageAnswer, RpcError, ScreenAsked,
+    ScreenUseParams, SessionId, SimulatorAsked, SimulatorUseParams, ThreadId,
 };
 use tokio::sync::{Notify, oneshot};
 
@@ -146,15 +146,13 @@ impl BrowserUse {
 pub(crate) async fn run(core: &Core, params: BrowserUseParams) -> Result<PageAnswer, RpcError> {
     let BrowserUseParams { thread_id, task } = params;
     let words = ["browser", "Read the page", "page"];
-    let send = |window: &Conn, id, thread_id, session_id| {
-        window.send::<OnBrowserAsked>(&BrowserAsked {
-            id,
-            thread_id,
-            session_id,
-            task,
-        });
+    let asked = |id, thread_id, session_id| BrowserAsked {
+        id,
+        thread_id,
+        session_id,
+        task,
     };
-    ask(core, thread_id, words, send).await
+    ask::<OnBrowserAsked>(core, thread_id, words, asked).await
 }
 
 pub(crate) async fn run_simulator(
@@ -163,15 +161,13 @@ pub(crate) async fn run_simulator(
 ) -> Result<PageAnswer, RpcError> {
     let SimulatorUseParams { thread_id, task } = params;
     let words = ["simulator tab", "Look at the simulator", "simulator"];
-    let send = |window: &Conn, id, thread_id, session_id| {
-        window.send::<OnSimulatorAsked>(&SimulatorAsked {
-            id,
-            thread_id,
-            session_id,
-            task,
-        });
+    let asked = |id, thread_id, session_id| SimulatorAsked {
+        id,
+        thread_id,
+        session_id,
+        task,
     };
-    ask(core, thread_id, words, send).await
+    ask::<OnSimulatorAsked>(core, thread_id, words, asked).await
 }
 
 pub(crate) async fn run_screen(
@@ -180,37 +176,33 @@ pub(crate) async fn run_screen(
 ) -> Result<PageAnswer, RpcError> {
     let ScreenUseParams { thread_id, task } = params;
     let words = ["screen tab", "Look at the screen", "screen"];
-    let send = |window: &Conn, id, thread_id, session_id| {
-        window.send::<OnScreenAsked>(&ScreenAsked {
-            id,
-            thread_id,
-            session_id,
-            task,
-        });
+    let asked = |id, thread_id, session_id| ScreenAsked {
+        id,
+        thread_id,
+        session_id,
+        task,
     };
-    ask(core, thread_id, words, send).await
+    ask::<OnScreenAsked>(core, thread_id, words, asked).await
 }
 
 pub(crate) async fn run_app(core: &Core, params: AppUseParams) -> Result<PageAnswer, RpcError> {
     let AppUseParams { thread_id, task } = params;
     let words = ["app tab", "Look at the app", "app"];
-    let send = |window: &Conn, id, thread_id, session_id| {
-        window.send::<OnAppAsked>(&AppAsked {
-            id,
-            thread_id,
-            session_id,
-            task,
-        });
+    let asked = |id, thread_id, session_id| AppAsked {
+        id,
+        thread_id,
+        session_id,
+        task,
     };
-    ask(core, thread_id, words, send).await
+    ask::<OnAppAsked>(core, thread_id, words, asked).await
 }
 
 /// The words say what closes with the window, what to do once it did, and what is late.
-async fn ask(
+async fn ask<E: EventKind>(
     core: &Core,
     thread_id: ThreadId,
     [tab, look, late]: [&str; 3],
-    send: impl FnOnce(&Conn, u64, ThreadId, SessionId),
+    asked: impl FnOnce(u64, ThreadId, SessionId) -> E::Data,
 ) -> Result<PageAnswer, RpcError> {
     let thread = core.chat(&thread_id).await?;
     core.browser.comes_back().await;
@@ -225,7 +217,7 @@ async fn ask(
         let id = state.next_id;
         let (waits, answered) = oneshot::channel();
         state.waiting.insert(id, (window.id(), waits));
-        send(&window, id, thread_id, thread.session_id);
+        window.send::<E>(&asked(id, thread_id, thread.session_id));
         (id, answered)
     };
     match tokio::time::timeout(WINDOW_ANSWERS_WITHIN, answered).await {

@@ -58,7 +58,7 @@ pub(crate) struct Skills {
 
 #[derive(Default)]
 struct State {
-    /// The reviews under way, by proposal.
+    /// The reviews under way, by proposal. One ends once its sender is dropped.
     reviews: HashMap<String, Sender<()>>,
     /// The proposal the Windows prompt is out for.
     approving: Option<String>,
@@ -82,18 +82,14 @@ impl Skills {
     }
 
     fn stop_review(&self, id: &str) {
-        if let Some(stop) = self.state().reviews.remove(id) {
-            let _ = stop.send(());
-        }
+        self.state().reviews.remove(id);
     }
 
     /// Ends every review; the next start marks them as not done.
     pub(crate) fn close(&self) {
         let mut state = self.state();
         state.closed = true;
-        for (_, stop) in state.reviews.drain() {
-            let _ = stop.send(());
-        }
+        state.reviews.clear();
     }
 }
 
@@ -109,7 +105,9 @@ pub(crate) async fn propose(
     core: &Arc<Core>,
     params: SkillProposeParams,
 ) -> Result<SkillProposal, RpcError> {
-    ensure_lock(core)?;
+    if !core.config.skill_lock.is_here() {
+        return Err(conflict(NO_LOCK));
+    }
     let name = params.name.trim().to_owned();
     if !is_name(&name) {
         return Err(bad_request(
@@ -140,7 +138,17 @@ pub(crate) async fn propose(
 
     let _changing = core.skills.changing.lock().await;
     let fingerprint = files::fingerprint(&data);
-    for old in open_ones(core, &params.thread_id, &name).await? {
+    let mut all = all(core).await?;
+    all.retain(|it| it.name == name);
+    // The verdict these files got before, on any card.
+    let known = all
+        .iter()
+        .find(|it| it.fingerprint == fingerprint && matches!(it.review, SkillReview::Done { .. }));
+    let known = known.map(|it| it.review.clone());
+    for old in all {
+        if old.state != SkillState::Open || old.thread_id != params.thread_id {
+            continue;
+        }
         if old.fingerprint == fingerprint {
             return Ok(old);
         }
@@ -177,7 +185,6 @@ pub(crate) async fn propose(
             },
         );
     }
-    let known = review_of(core, &name, &fingerprint).await?;
     let to_review = known.is_none();
     let id = random_id(ID).map_err(internal)?;
     let mut proposal = SkillProposal {
@@ -216,8 +223,10 @@ pub(crate) async fn get(core: &Core, id: &str) -> Result<SkillProposal, RpcError
     let path = folder(core, id).join(RECORD);
     match blocking(move || load(&path)).await? {
         Ok(proposal) => Ok(proposal),
-        Err(err) if is_missing(&err) => Err(gone()),
-        Err(err) => Err(internal(err)),
+        Err(err) => match err.downcast_ref::<io::Error>() {
+            Some(err) if err.kind() == io::ErrorKind::NotFound => Err(gone()),
+            _ => Err(internal(err)),
+        },
     }
 }
 
@@ -299,7 +308,9 @@ pub(crate) async fn approve(
     core: &Core,
     params: SkillApproveParams,
 ) -> Result<SkillProposal, RpcError> {
-    ensure_lock(core)?;
+    if !core.config.skill_lock.is_here() {
+        return Err(conflict(NO_LOCK));
+    }
     let id = params.skill_id;
     let changing = core.skills.changing.lock().await;
     let mut proposal = open(core, &id).await?;
@@ -469,14 +480,6 @@ fn why_none(err: &io::Error) -> String {
     }
 }
 
-fn ensure_lock(core: &Core) -> Result<(), RpcError> {
-    if core.config.skill_lock.is_here() {
-        Ok(())
-    } else {
-        Err(conflict(NO_LOCK))
-    }
-}
-
 /// The chat's session while it may work here, and the claim that keeps it here meanwhile.
 async fn session_of(core: &Core, thread: &ThreadId) -> Result<(Session, Working), RpcError> {
     core.work_in(&core.chat(thread).await?.session_id).await
@@ -596,30 +599,6 @@ async fn all(core: &Core) -> Result<Vec<SkillProposal>, RpcError> {
     .map_err(internal)
 }
 
-async fn open_ones(
-    core: &Core,
-    thread: &ThreadId,
-    name: &str,
-) -> Result<Vec<SkillProposal>, RpcError> {
-    let mut all = all(core).await?;
-    all.retain(|it| it.state == SkillState::Open && it.thread_id == *thread && it.name == name);
-    Ok(all)
-}
-
-/// The verdict these files got before, on any card.
-async fn review_of(
-    core: &Core,
-    name: &str,
-    fingerprint: &str,
-) -> Result<Option<SkillReview>, RpcError> {
-    let same = all(core).await?.into_iter().find(|it| {
-        it.name == name
-            && it.fingerprint == fingerprint
-            && matches!(it.review, SkillReview::Done { .. })
-    });
-    Ok(same.map(|it| it.review))
-}
-
 /// Ends an open proposal. Its files go; the card needs only the record.
 async fn close(
     core: &Core,
@@ -659,11 +638,6 @@ async fn save(core: &Core, proposal: &mut SkillProposal) -> Result<(), RpcError>
 fn load(path: &Path) -> anyhow::Result<SkillProposal> {
     let json = fs::read(path).with_context(|| format!("reading {}", path.display()))?;
     Ok(serde_json::from_slice(&json)?)
-}
-
-fn is_missing(err: &anyhow::Error) -> bool {
-    err.downcast_ref::<io::Error>()
-        .is_some_and(|err| err.kind() == io::ErrorKind::NotFound)
 }
 
 fn gone() -> RpcError {

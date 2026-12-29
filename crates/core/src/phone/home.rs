@@ -7,8 +7,8 @@ use std::time::Duration;
 
 use feresa_phone_protocol::{Ask, AskState, Group, HomeSession, Mark};
 use feresa_protocol::{
-    Item, ItemId, Project, ProjectId, RpcError, Session, SessionId, SessionPlace, SessionStatus,
-    Thread, ThreadEvent, ThreadEventData, ThreadId, ThreadStatus,
+    AlertKind, Item, ItemId, Project, ProjectId, RpcError, Session, SessionId, SessionPlace,
+    SessionStatus, Thread, ThreadEvent, ThreadEventData, ThreadId, ThreadStatus,
 };
 use futures_util::StreamExt;
 use futures_util::future::BoxFuture;
@@ -272,22 +272,25 @@ impl Model {
                 self.projects.insert(project.id.clone(), project);
                 Some(Vec::new())
             }
-            Heard::SessionGone(id) => {
-                self.sessions.remove(&id);
+            Heard::SessionGone(gone) => {
+                self.sessions.remove(&gone.session_id);
                 self.drop_strays();
                 Some(Vec::new())
             }
-            Heard::ProjectGone(id) => {
-                self.sessions.retain(|_, session| session.project_id != id);
-                self.projects.remove(&id);
+            Heard::ProjectGone(gone) => {
+                self.sessions
+                    .retain(|_, session| session.project_id != gone.project_id);
+                self.projects.remove(&gone.project_id);
                 self.drop_strays();
                 Some(Vec::new())
             }
-            Heard::Draft(_) => None,
-            Heard::Ended { thread_id, text } => {
-                self.endings.insert(thread_id, text);
+            Heard::Alert(alert)
+                if matches!(alert.kind, AlertKind::Finished | AlertKind::Failed) =>
+            {
+                self.endings.insert(alert.thread_id, alert.text);
                 Some(Vec::new())
             }
+            Heard::Draft(_) | Heard::Alert(_) => None,
         }
     }
 
@@ -477,39 +480,33 @@ impl Watched {
     }
 
     fn take(&mut self, item: Item) -> bool {
-        let doing = doing(&item);
-        let at = self.doing.iter().position(|(id, _)| *id == item.id);
-        let mut changed = match (at, doing) {
-            (Some(at), Some(doing)) => {
-                std::mem::replace(&mut self.doing[at].1, doing.clone()) != doing
-            }
-            (Some(at), None) => {
-                self.doing.remove(at);
-                true
-            }
-            (None, Some(doing)) => {
-                self.doing.push((item.id.clone(), doing));
-                true
-            }
-            (None, None) => false,
-        };
-        let at = self.waiting.iter().position(|asked| asked.id == item.id);
-        match (at, rows::ask_state(&item.body)) {
-            (Some(at), Some(AskState::Pending)) => {
-                changed |= self.waiting[at] != item;
-                self.waiting[at] = item;
-            }
-            (None, Some(AskState::Pending)) => {
-                self.waiting.push(item);
-                changed = true;
-            }
-            (Some(at), _) => {
-                self.waiting.remove(at);
-                changed = true;
-            }
-            (None, _) => {}
+        let id = item.id.clone();
+        let doing = doing(&item).map(|doing| (id.clone(), doing));
+        let waits = rows::ask_state(&item.body) == Some(AskState::Pending);
+        let does_other = put(&mut self.doing, |(of, _)| *of == id, doing);
+        let asks_other = put(&mut self.waiting, |it| it.id == id, waits.then_some(item));
+        does_other || asks_other
+    }
+}
+
+/// Puts `new` in the place of the one that `is_it`, or at the end; `None` takes that one out.
+/// Whether this changed anything.
+fn put<T: PartialEq>(all: &mut Vec<T>, is_it: impl Fn(&T) -> bool, new: Option<T>) -> bool {
+    match (all.iter().position(is_it), new) {
+        (Some(at), Some(new)) => {
+            let changed = all[at] != new;
+            all[at] = new;
+            changed
         }
-        changed
+        (Some(at), None) => {
+            all.remove(at);
+            true
+        }
+        (None, Some(new)) => {
+            all.push(new);
+            true
+        }
+        (None, None) => false,
     }
 }
 
@@ -522,21 +519,10 @@ pub(super) fn difference(
     told: &[HomeSession],
     now: &[HomeSession],
 ) -> (Vec<HomeSession>, Vec<String>) {
-    let known: HashMap<&str, &HomeSession> =
-        told.iter().map(|s| (s.session_id.as_str(), s)).collect();
-    let stays: std::collections::HashSet<&str> = now
+    let changed = now.iter().filter(|session| !told.contains(session));
+    let left = told
         .iter()
-        .map(|session| session.session_id.as_str())
-        .collect();
-    let changed = now
-        .iter()
-        .filter(|session| known.get(session.session_id.as_str()) != Some(session))
-        .cloned()
-        .collect();
-    let removed = told
-        .iter()
-        .filter(|session| !stays.contains(session.session_id.as_str()))
-        .map(|session| session.session_id.clone())
-        .collect();
-    (changed, removed)
+        .map(|session| &session.session_id)
+        .filter(|id| now.iter().all(|session| session.session_id != **id));
+    (changed.cloned().collect(), left.cloned().collect())
 }

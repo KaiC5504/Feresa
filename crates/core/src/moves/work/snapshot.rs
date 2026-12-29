@@ -32,72 +32,67 @@ pub async fn snapshot(
     have: Option<&str>,
     out: &Path,
 ) -> anyhow::Result<Result<Snapshot, String>> {
-    git::with_limit(LONG, take(folder, have, out)).await
-}
+    git::with_limit(LONG, async {
+        let git_dir = git_dir_of(folder)?;
+        let common = shared_by(&git_dir)?;
+        let Ok(head) = worktrees::rev(folder, "HEAD").await else {
+            return Ok(Err("This project has no commits yet.".into()));
+        };
+        let bench = Bench::new(folder, git_dir, &head)?;
+        bench.copy_index()?;
+        let listed = ["ls-files", "-v", "-s", "-z"];
+        let tracked = entries(&bench.raw(Bench::COPY, &listed, &[]).await?);
+        if let Some(entry) = tracked.iter().find(|entry| entry.mode == "160000") {
+            return Ok(Err(format!(
+                "This project has a submodule at {}, and projects with submodules cannot run elsewhere.",
+                entry.path
+            )));
+        }
+        let untracked = paths(&settled(folder, &["ls-files", "-o", "--exclude-standard", "-z"]).await?);
+        if uses_lfs(folder, &common, &tracked, &untracked).await? {
+            return Ok(Err(
+                "This project uses Git LFS, and projects with Git LFS cannot run elsewhere.".into(),
+            ));
+        }
+        let look = {
+            let folder = folder.to_path_buf();
+            let tracked: Vec<_> = tracked.into_iter().map(|entry| entry.path).collect();
+            move || trouble_on_disk(&folder, &tracked, &untracked)
+        };
+        if let Some(reason) = tokio::task::spawn_blocking(look).await? {
+            return Ok(Err(reason.replace("then move.", "then run it again.")));
+        }
 
-async fn take(
-    folder: &Path,
-    have: Option<&str>,
-    out: &Path,
-) -> anyhow::Result<Result<Snapshot, String>> {
-    let git_dir = git_dir_of(folder)?;
-    let common = shared_by(&git_dir)?;
-    let Ok(head) = worktrees::rev(folder, "HEAD").await else {
-        return Ok(Err("This project has no commits yet.".into()));
-    };
-    let bench = Bench::new(folder, git_dir, &head)?;
-    bench.copy_index()?;
-    let listed = ["ls-files", "-v", "-s", "-z"];
-    let tracked = entries(&bench.raw(Bench::COPY, &listed, &[]).await?);
-    if let Some(entry) = tracked.iter().find(|entry| entry.mode == "160000") {
-        return Ok(Err(format!(
-            "This project has a submodule at {}, and projects with submodules cannot run elsewhere.",
-            entry.path
-        )));
-    }
-    let untracked = paths(&settled(folder, &["ls-files", "-o", "--exclude-standard", "-z"]).await?);
-    if uses_lfs(folder, &common, &tracked, &untracked).await? {
-        return Ok(Err(
-            "This project uses Git LFS, and projects with Git LFS cannot run elsewhere.".into(),
-        ));
-    }
-    let look = {
-        let folder = folder.to_path_buf();
-        let tracked: Vec<_> = tracked.into_iter().map(|entry| entry.path).collect();
-        move || trouble_on_disk(&folder, &tracked, &untracked)
-    };
-    if let Some(reason) = tokio::task::spawn_blocking(look).await? {
-        return Ok(Err(reason.replace("then move.", "then run it again.")));
-    }
-
-    // By the owner's own line-end rules, so that unchanged files need not be read again.
-    let add = ["-c", "core.safecrlf=false", "add", "-A", "--", "."];
-    bench.own_in(folder, Bench::COPY, &add, &[]).await?;
-    let left_out = drop_keys(folder, &bench).await?;
-    let tree = bench.write_tree(Bench::COPY).await?;
-    let id = Uuid::now_v7();
-    // Git here may have cleaned away the commit the other device still has. As its child, the new
-    // one brings along only what is new.
-    let mut have = have.filter(|id| is_object_id(id));
-    if let Some(id) = have
-        && !worktrees::commit_exists(folder, id).await?
-    {
-        have = None;
-    }
-    let commit = commit(
-        folder,
-        &tree,
-        have.as_slice(),
-        &format!("The files at run {id}"),
-    )
-    .await?;
-    let reference = format!("refs/feresa/run/{id}");
-    bundle(&common, &commit, &reference, have, out).await?;
-    Ok(Ok(Snapshot {
-        commit,
-        reference,
-        left_out,
-    }))
+        // By the owner's own line-end rules, so that unchanged files need not be read again.
+        let add = ["-c", "core.safecrlf=false", "add", "-A", "--", "."];
+        bench.own_in(folder, Bench::COPY, &add, &[]).await?;
+        let left_out = drop_keys(folder, &bench).await?;
+        let tree = bench.write_tree(Bench::COPY).await?;
+        let id = Uuid::now_v7();
+        // Git here may have cleaned away the commit the other device still has. As its child, the new
+        // one brings along only what is new.
+        let mut have = have.filter(|id| is_object_id(id));
+        if let Some(id) = have
+            && !worktrees::commit_exists(folder, id).await?
+        {
+            have = None;
+        }
+        let commit = commit(
+            folder,
+            &tree,
+            have.as_slice(),
+            &format!("The files at run {id}"),
+        )
+        .await?;
+        let reference = format!("refs/feresa/run/{id}");
+        bundle(&common, &commit, &reference, have, out).await?;
+        Ok(Ok(Snapshot {
+            commit,
+            reference,
+            left_out,
+        }))
+    })
+    .await
 }
 
 /// Git bundles only what has a name. It gets one in a repository beside `out` that borrows the
@@ -167,31 +162,31 @@ pub async fn unpack(
     snapshot: &str,
     reference: &str,
 ) -> anyhow::Result<()> {
-    git::with_limit(LONG, put(folder, bundle, snapshot, reference)).await
-}
-
-async fn put(folder: &Path, bundle: &Path, snapshot: &str, reference: &str) -> anyhow::Result<()> {
-    anyhow::ensure!(is_object_id(snapshot), "{snapshot} is no commit");
-    if !git::is_repo(folder) {
-        std::fs::create_dir_all(folder).with_context(|| format!("making {}", folder.display()))?;
-        settled(folder, &["init", "-q", object_format(snapshot)]).await?;
-        for (name, value) in [
-            ("core.longpaths", "true"),
-            ("core.logAllRefUpdates", "false"),
-            ("gc.auto", "0"),
-        ] {
-            settled(folder, &["config", name, value]).await?;
+    git::with_limit(LONG, async {
+        anyhow::ensure!(is_object_id(snapshot), "{snapshot} is no commit");
+        if !git::is_repo(folder) {
+            std::fs::create_dir_all(folder)
+                .with_context(|| format!("making {}", folder.display()))?;
+            settled(folder, &["init", "-q", object_format(snapshot)]).await?;
+            for (name, value) in [
+                ("core.longpaths", "true"),
+                ("core.logAllRefUpdates", "false"),
+                ("gc.auto", "0"),
+            ] {
+                settled(folder, &["config", name, value]).await?;
+            }
         }
-    }
-    let from = format!("+{reference}:refs/feresa/run");
-    let fetch = [super::FETCH, &[text(bundle)?, &from]].concat();
-    settled(folder, &fetch).await?;
-    settled(folder, &["reset", "-q", "--hard", snapshot]).await?;
-    settled(folder, &["clean", "-ffdq"]).await?;
-    if packs(folder) > MOST_PACKS {
-        settled(folder, &["gc", "-q", "--prune=now"]).await?;
-    }
-    Ok(())
+        let from = format!("+{reference}:refs/feresa/run");
+        let fetch = [super::FETCH, &[text(bundle)?, &from]].concat();
+        settled(folder, &fetch).await?;
+        settled(folder, &["reset", "-q", "--hard", snapshot]).await?;
+        settled(folder, &["clean", "-ffdq"]).await?;
+        if packs(folder) > MOST_PACKS {
+            settled(folder, &["gc", "-q", "--prune=now"]).await?;
+        }
+        Ok(())
+    })
+    .await
 }
 
 /// Each run brings one, and most of what the older ones hold is not used any more.

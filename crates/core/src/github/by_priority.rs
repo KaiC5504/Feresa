@@ -35,11 +35,8 @@ pub(super) async fn page(
         cursor: None,
     };
     for (at, group) in GROUPS.iter().enumerate() {
-        let mut found = data[*group].take();
-        if at < from {
-            found["nodes"] = json!([]);
-        }
-        let found = parse::page(json!({ "search": found })).map_err(unreadable)?;
+        let found = json!({ "search": data[*group].take() });
+        let found = parse::page(found).map_err(unreadable)?;
         all.total += found.total;
         if at >= from && all.cursor.is_none() {
             all.items.extend(found.items);

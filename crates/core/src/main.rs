@@ -29,25 +29,6 @@ const USAGE: &str = "usage: feresa-core [--dev] [--data-dir <path>] [--next] [--
 
 type Mode = fn() -> ExitCode;
 
-enum Run {
-    Core(Args),
-    /// Feresa's MCP server for one chat, started by its Claude.
-    Mcp {
-        data_dir: PathBuf,
-        thread: String,
-    },
-    /// One command for another of the owner's devices, started by a session's Claude.
-    Elsewhere {
-        device: String,
-        data_dir: Option<PathBuf>,
-        words: Vec<String>,
-    },
-    /// The service with this device's screen (`feresa_screen`).
-    Screen(Mode),
-    /// Puts that service in for the devices with these ids, as an administrator.
-    ScreenInstall(Vec<String>),
-}
-
 struct Args {
     dev: bool,
     /// Waits beside the running core for its turn.
@@ -57,8 +38,10 @@ struct Args {
     version: bool,
 }
 
-fn parse_args() -> Result<Run, String> {
+/// Runs what the arguments ask for, or says what is wrong with them.
+fn run_as_asked() -> Result<ExitCode, String> {
     let mut given = std::env::args_os().skip(1).peekable();
+    // Feresa's MCP server for one chat, started by its Claude.
     if given.next_if(|arg| arg == "mcp").is_some() {
         let (mut data_dir, mut thread) = (None, None);
         while let Some(arg) = given.next() {
@@ -73,11 +56,19 @@ fn parse_args() -> Result<Run, String> {
                 _ => return Err(format!("unknown argument {}", arg.to_string_lossy())),
             }
         }
-        return Ok(Run::Mcp {
-            data_dir: data_dir.ok_or("mcp needs --data-dir")?,
-            thread: thread.ok_or("mcp needs --thread")?,
+        let data_dir = data_dir.ok_or("mcp needs --data-dir")?;
+        let thread = ThreadId(thread.ok_or("mcp needs --thread")?);
+        // Its stdout is the MCP channel, so it logs nothing; a failure shows in Claude Code's
+        // own log of the server's stderr.
+        return Ok(match mcp::serve(data_dir, thread) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("feresa mcp: {err}");
+                ExitCode::FAILURE
+            }
         });
     }
+    // One command for another of the owner's devices, started by a session's Claude.
     if given.next_if(|arg| arg == "on").is_some() {
         let text = |arg: std::ffi::OsString| arg.into_string().map_err(|_| "not text");
         let device = text(given.next().ok_or("on needs a device's name")?)?;
@@ -92,12 +83,9 @@ fn parse_args() -> Result<Run, String> {
         if words.is_empty() {
             return Err("there is no command behind --".into());
         }
-        return Ok(Run::Elsewhere {
-            device,
-            data_dir,
-            words,
-        });
+        std::process::exit(runs::cli::run(device, data_dir, &words));
     }
+    // The service with this device's screen (`feresa_screen`).
     let screen: [(&str, Mode); 3] = [
         ("screen-service", feresa_screen::service),
         ("screen-agent", feresa_screen::agent),
@@ -105,12 +93,13 @@ fn parse_args() -> Result<Run, String> {
     ];
     for (name, run) in screen {
         if given.next_if(|arg| arg == name).is_some() {
-            return Ok(Run::Screen(run));
+            return Ok(run());
         }
     }
+    // Puts that service in for the devices with these ids, as an administrator.
     if given.next_if(|arg| arg == "screen-install").is_some() {
         let ids = given.map(|id| id.into_string().map_err(|_| "an id is not text"));
-        return Ok(Run::ScreenInstall(ids.collect::<Result<_, _>>()?));
+        return Ok(feresa_screen::install(&ids.collect::<Result<Vec<_>, _>>()?));
     }
     let mut args = Args {
         dev: cfg!(debug_assertions),
@@ -131,33 +120,14 @@ fn parse_args() -> Result<Run, String> {
             _ => return Err(format!("unknown argument {}", arg.to_string_lossy())),
         }
     }
-    Ok(Run::Core(args))
+    Ok(run(args))
 }
 
 fn main() -> ExitCode {
-    match parse_args() {
-        Ok(Run::Core(args)) => run(args),
-        // Its stdout is the MCP channel, so it logs nothing; a failure shows in Claude Code's
-        // own log of the server's stderr.
-        Ok(Run::Mcp { data_dir, thread }) => match mcp::serve(data_dir, ThreadId(thread)) {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(err) => {
-                eprintln!("feresa mcp: {err}");
-                ExitCode::FAILURE
-            }
-        },
-        Ok(Run::Elsewhere {
-            device,
-            data_dir,
-            words,
-        }) => std::process::exit(runs::cli::run(device, data_dir, &words)),
-        Ok(Run::Screen(run)) => run(),
-        Ok(Run::ScreenInstall(ids)) => feresa_screen::install(&ids),
-        Err(err) => {
-            eprintln!("{err}\n{USAGE}");
-            ExitCode::from(2)
-        }
-    }
+    run_as_asked().unwrap_or_else(|err| {
+        eprintln!("{err}\n{USAGE}");
+        ExitCode::from(2)
+    })
 }
 
 #[tokio::main]

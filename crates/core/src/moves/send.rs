@@ -19,7 +19,7 @@ use super::wire::{Announced, Answer, Ask, Found, Note, Part, Prepare, Reply};
 use super::{Stopped, broke, conversations, delete_folder, ignored, records, stopped, work};
 use crate::Core;
 use crate::git;
-use crate::router::{bad_request, conflict, internal, not_found};
+use crate::router::{bad_request, conflict, internal, not_found, refuse};
 use crate::store::moves::{self as store, MoveState};
 use crate::store::{devices, new_id, projects, sessions, threads};
 use crate::worktrees;
@@ -54,7 +54,7 @@ pub(crate) async fn start(core: &Arc<Core>, params: SessionMoveParams) -> Result
     )
     .await?;
     settled(&looked, &params)?;
-    let leaving = Kept {
+    let mut leaving = Kept {
         id: MoveId(new_id()),
         session_id: params.session_id,
         device_id: params.device_id,
@@ -73,17 +73,16 @@ pub(crate) async fn start(core: &Arc<Core>, params: SessionMoveParams) -> Result
     let held_up = held_up(core, &looked.session, &leaving.plan)
         .await
         .map_err(internal)?;
-    if held_up {
-        let leaving = begin(core, leaving, MoveState::Waiting).await?;
-        let shown = leaving.shown();
-        core.moving.spawn(wait(core.clone(), leaving));
-        return Ok(shown);
+    if !held_up {
+        leaving.state = MoveState::Closing;
     }
-    let cut = stopped_by_it(&looked.running);
-    let leaving = begin(core, leaving, MoveState::Closing).await?;
+    let leaving = begin(core, leaving).await?;
     let shown = leaving.shown();
-    let going = go(core.clone(), leaving, looked, cut);
-    core.moving.spawn(going);
+    if held_up {
+        core.moving.spawn(wait(core.clone(), leaving));
+    } else {
+        core.moving.spawn(go(core.clone(), leaving, looked));
+    }
     Ok(shown)
 }
 
@@ -135,7 +134,7 @@ fn settled(looked: &Looked, params: &SessionMoveParams) -> Result<(), RpcError> 
     if let Some(refused) = refused {
         return Err(bad_request(refused));
     }
-    if let Some(missing) = looked.missing()
+    if let Some(missing) = looked.ready.as_ref().and_then(Ready::missing)
         && params.project_folder.is_none()
     {
         return Err(bad_request(format!(
@@ -172,20 +171,15 @@ fn stopped_by_it(running: &[RunningThing]) -> Vec<String> {
 }
 
 /// Saves a new move, with the session locked for it unless it has to wait.
-async fn begin(
-    core: &Arc<Core>,
-    mut leaving: Leaving,
-    state: MoveState,
-) -> Result<Leaving, RpcError> {
-    leaving.state = state;
-    core.commit(move |db, out| {
+async fn begin(core: &Arc<Core>, mut leaving: Leaving) -> Result<Leaving, RpcError> {
+    core.change(move |db, out| {
         const MOVING: &str = "That session is already moving or has moved.";
         let tx = db.transaction()?;
         if devices::get(&tx, &leaving.device_id)?.is_none() {
-            return Ok(Err(not_found("That device is not paired.")));
+            return Err(refuse(not_found("That device is not paired.")));
         }
         let Some((place, epoch)) = sessions::place(&tx, &leaving.session_id)? else {
-            return Ok(Err(not_found("That session does not exist.")));
+            return Err(refuse(not_found("That session does not exist.")));
         };
         let under_way = store::unfinished(&tx)?;
         if !place.is_here()
@@ -193,17 +187,16 @@ async fn begin(
                 .iter()
                 .any(|it| it.session_id == leaving.session_id)
         {
-            return Ok(Err(conflict(MOVING)));
+            return Err(refuse(conflict(MOVING)));
         }
         leaving.save(&tx, out)?;
-        if state != MoveState::Waiting {
+        if leaving.state != MoveState::Waiting {
             lock(&tx, out, &leaving, epoch)?;
         }
         tx.commit()?;
-        Ok(Ok(leaving))
+        Ok(leaving)
     })
     .await
-    .map_err(internal)?
 }
 
 fn lock(
@@ -317,9 +310,8 @@ async fn wait(core: Arc<Core>, leaving: Leaving) {
         Ok(looked) => return fail(&core, leaving, looked.problem.unwrap_or_default()).await,
         Err(err) => return fail(&core, leaving, err.message).await,
     };
-    let cut = stopped_by_it(&looked.running);
     match closing(&core, leaving.clone()).await {
-        Ok(Some(leaving)) => go(core, leaving, looked, cut).await,
+        Ok(Some(leaving)) => go(core, leaving, looked).await,
         Ok(None) => {}
         Err(err) => {
             tracing::error!("cannot lock a session for its move: {err:#}");
@@ -350,9 +342,9 @@ async fn closing(core: &Arc<Core>, mut leaving: Leaving) -> anyhow::Result<Optio
 }
 
 /// The move from the moment its session is locked.
-async fn go(core: Arc<Core>, mut leaving: Leaving, looked: Looked, cut: Vec<String>) {
+async fn go(core: Arc<Core>, mut leaving: Leaving, looked: Looked) {
     let staging = outgoing_dir(&core.config.data_dir, &leaving.id);
-    let carried = carry(&core, &mut leaving, looked, cut, &staging).await;
+    let carried = carry(&core, &mut leaving, &looked, &staging).await;
     // They hold copies of files such as `.env`, and the other device has them now or never will.
     delete_folder(&staging).await;
     match carried {
@@ -369,11 +361,10 @@ fn outgoing_dir(data_dir: &Path, id: &MoveId) -> PathBuf {
 async fn carry(
     core: &Arc<Core>,
     leaving: &mut Leaving,
-    looked: Looked,
-    cut: Vec<String>,
+    looked: &Looked,
     staging: &Path,
 ) -> Result<(), Stopped> {
-    let Some(ready) = looked.ready else {
+    let Some(ready) = &looked.ready else {
         return stopped("Feresa could not tell whether the session can move.");
     };
     let frozen = core.threads.freeze(core, &leaving.session_id).await;
@@ -382,7 +373,7 @@ async fn carry(
     leaving.state = MoveState::Sending;
     save(core, leaving).await?;
     let name = leaving.plan.device.clone();
-    let (prepare, parts) = pack(core, leaving, &looked.session, &ready, cut, staging).await?;
+    let (prepare, parts) = pack(core, leaving, looked, ready, staging).await?;
     leaving.bytes = (0, parts.iter().map(|it| it.bytes).sum());
     leaving.plan.announced = true;
     save(core, leaving).await?;
@@ -443,16 +434,15 @@ const NOT_PACKED: &str = "The session's work could not be packed.";
 async fn pack(
     core: &Arc<Core>,
     leaving: &mut Leaving,
-    looked: &Session,
+    looked: &Looked,
     ready: &Ready,
-    stopped: Vec<String>,
     staging: &Path,
 ) -> Result<(Prepare, Vec<Part>), Stopped> {
     let not_packed = || broke(NOT_PACKED);
     let making = staging.to_owned();
     let made = blocking(move || Ok(std::fs::create_dir_all(making)?)).await;
     made.map_err(not_packed())?;
-    let folder = PathBuf::from(&looked.workdir);
+    let folder = PathBuf::from(&looked.session.workdir);
     let (tips, whole) = match &ready.found {
         Found::Here { tips } => (&tips[..], false),
         Found::Missing { .. } => (&[][..], true),
@@ -489,11 +479,9 @@ async fn pack(
     let folders = picked.folders.clone();
     let (session, ignored, parts) = blocking(move || {
         let ignored = ignored::pack(&from, &picked, &into)?;
-        let chats: Vec<_> = records.threads.iter().map(|it| &it.thread).collect();
-        let ids: Vec<_> = chats
-            .iter()
-            .filter_map(|it| it.agent_session_id.clone())
-            .collect();
+        let chats = records.threads.iter();
+        let chats = chats.filter_map(|it| it.thread.agent_session_id.clone());
+        let ids: Vec<_> = chats.collect();
         conversations::pack(&projects_dir, &ids, &into)?;
         records::pack(&records, &data_dir, &into)?;
         let parts = PARTS
@@ -532,7 +520,7 @@ async fn pack(
         note: Note {
             thread_id: leaving.plan.thread_id.clone(),
             old_folder: session.workdir,
-            stopped,
+            stopped: stopped_by_it(&looked.running),
             left_out: ignored.left_out,
             folders,
             continue_with: leaving.plan.continue_with.clone(),
@@ -664,13 +652,8 @@ pub(super) async fn unlock(core: &Arc<Core>, mut leaving: Leaving, why: &str) ->
         tx.commit()?;
         Ok(saving)
     });
-    match saved.await {
-        Ok(leaving) => Some(leaving),
-        Err(err) => {
-            tracing::error!("cannot end a move that failed: {err:#}");
-            None
-        }
-    }
+    let failed = |err| tracing::error!("cannot end a move that failed: {err:#}");
+    saved.await.map_err(failed).ok()
 }
 
 /// Goes on here after a move that failed, and has the other device undo its part.
@@ -686,17 +669,26 @@ pub(super) async fn failed(core: &Arc<Core>, leaving: Leaving, why: &str) {
 }
 
 async fn tell_and_wake(core: &Arc<Core>, leaving: &Leaving, text: String) {
-    let id = leaving.session_id.clone();
-    let chats = core.store.call(move |db| threads::list(db, &id)).await;
-    let chats = chats.unwrap_or_else(|err| {
+    let (session, asked) = (leaving.session_id.clone(), leaving.plan.thread_id.as_ref());
+    if let Err(err) = say(core, session, asked, NoticeKind::Error, text).await {
         tracing::error!("cannot read the chats of a move that failed: {err:#}");
-        Vec::new()
-    });
-    if let Some(chat) = goes_on(&chats, leaving.plan.thread_id.as_ref()) {
-        let kind = NoticeKind::Error;
-        core.threads.say(core, &chat, kind, text).await;
     }
     core.threads.wake(core, &leaving.session_id).await;
+}
+
+/// Says `text` in the chat that asked for the move, or in the one used last.
+pub(super) async fn say(
+    core: &Arc<Core>,
+    session: SessionId,
+    asked: Option<&ThreadId>,
+    kind: NoticeKind,
+    text: String,
+) -> anyhow::Result<()> {
+    let chats = core.store.call(move |db| threads::list(db, &session));
+    if let Some(chat) = goes_on(&chats.await?, asked) {
+        core.threads.say(core, &chat, kind, text).await;
+    }
+    Ok(())
 }
 
 /// The chat that asked for the move, or the one used last.
@@ -768,10 +760,7 @@ pub(super) fn last_sent(
     db: &rusqlite::Connection,
     session: &SessionId,
 ) -> anyhow::Result<Option<Leaving>> {
-    match store::last_handed_over(db, session)? {
-        Some(row) => Leaving::read(row),
-        None => Ok(None),
-    }
+    store::last_handed_over(db, session)?.map_or(Ok(None), Leaving::read)
 }
 
 #[cfg(test)]

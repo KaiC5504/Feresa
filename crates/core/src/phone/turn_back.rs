@@ -16,7 +16,7 @@ use super::acts::{pass, replied};
 use super::answers::failed;
 use crate::Core;
 use crate::events::Conn;
-use crate::router::{bad_request, internal, not_found};
+use crate::router::{bad_request, not_found};
 use crate::store::items;
 
 /// More of them say nothing to the owner, and would not fit one frame.
@@ -35,11 +35,8 @@ pub(super) fn ask(core: &Arc<Core>, conn: &Conn, request: Request) -> BoxFuture<
             let core = core.clone();
             replied(async move {
                 let check = check.await?;
-                let message = core
-                    .store
-                    .call(move |db| items::get(db, &thread_id, &item_id));
-                let Some(ItemBody::UserMessage { text, .. }) =
-                    message.await.map_err(internal)?.map(|item| item.body)
+                let message = core.db(move |db| items::get(db, &thread_id, &item_id));
+                let Some(ItemBody::UserMessage { text, .. }) = message.await?.map(|item| item.body)
                 else {
                     return Err(not_found("That message is not in the chat any more."));
                 };

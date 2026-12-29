@@ -14,6 +14,7 @@ mod words;
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
 
 use feresa_agents::driver::HookAsk;
 use feresa_protocol::{
@@ -26,7 +27,7 @@ use crate::commands::Shell;
 use crate::events::{Conn, ConnId};
 use crate::live::Owner;
 use crate::load::{Family, Lent};
-use crate::router::{blocking, conflict, internal, not_found, unavailable};
+use crate::router::{blocking, conflict, not_found, unavailable};
 use crate::runs::By;
 use crate::store::threads;
 use crate::{Core, lock};
@@ -34,6 +35,9 @@ pub(crate) use apps::app_of;
 pub(crate) use follow::{Earlier, Follower, MAC, OnEnd, Ran};
 pub(crate) use quick::Quick;
 pub(crate) use words::past_ssh_to;
+
+/// Windows can say that a program ended before it counts as ended.
+const LOOKS_AGAIN: Duration = Duration::from_secs(2);
 
 /// Tells the window what of the chats' commands it has a part in.
 pub(crate) async fn keep_telling(core: Arc<Core>) {
@@ -166,39 +170,41 @@ impl Programs {
     /// The commands' connections to the Mac: the process of each, its chat and session, and what its
     /// command is for.
     fn to_mac(&self) -> Vec<(u32, ThreadId, SessionId, String)> {
-        let chats = self.chats();
-        let followed = chats
-            .iter()
-            .filter_map(|(id, chat)| Some((id, &chat.session, chat.follower.as_ref()?)));
-        followed
-            .flat_map(|(id, session, follower)| {
-                let to_mac = follower.to_mac().into_iter();
-                to_mac.map(|(pid, what)| (pid, id.clone(), session.clone(), what))
-            })
-            .collect()
+        self.of_each(Follower::to_mac, |id, session, (pid, what)| {
+            (pid, id, session, what)
+        })
     }
 
     /// The apps with a tab that the commands run.
     fn apps(&self) -> Vec<AppProgram> {
-        let chats = self.chats();
-        let followed = chats
-            .iter()
-            .filter_map(|(id, chat)| Some((id, &chat.session, chat.follower.as_ref()?)));
-        let apps = followed.flat_map(|(thread_id, session_id, follower)| {
-            let apps = follower.apps().into_iter();
-            apps.map(|(pid, app, program, what)| AppProgram {
-                thread_id: thread_id.clone(),
-                session_id: session_id.clone(),
+        let mut apps = self.of_each(
+            Follower::apps,
+            |thread_id, session_id, (pid, app, program, what)| AppProgram {
+                thread_id,
+                session_id,
                 app,
                 pid,
                 program,
                 what,
-            })
-        });
-        let mut apps: Vec<AppProgram> = apps.collect();
+            },
+        );
         // The window is only told again when they are others.
         apps.sort_by_key(|it| it.pid);
         apps
+    }
+
+    /// What `of` finds in each chat that is followed, with its chat and session.
+    fn of_each<F, T>(
+        &self,
+        of: fn(&Follower) -> Vec<F>,
+        with: fn(ThreadId, SessionId, F) -> T,
+    ) -> Vec<T> {
+        let mut all = Vec::new();
+        for (id, Chat { session, follower }) in self.chats().iter() {
+            let found = follower.iter().flat_map(|it| of(it));
+            all.extend(found.map(|it| with(id.clone(), session.clone(), it)));
+        }
+        all
     }
 
     /// Those of the session's chats, and whether one of them cannot be followed.
@@ -244,17 +250,9 @@ async fn list(followers: Vec<Arc<Follower>>) -> Listed {
         })
 }
 
-async fn session_of(core: &Core, chat: &ThreadId) -> Result<SessionId, RpcError> {
-    let chat = chat.clone();
-    let thread = core.store.call(move |db| threads::get(db, &chat)).await;
-    let thread = thread.map_err(internal)?;
-    let thread = thread.ok_or_else(|| not_found("That chat does not exist."))?;
-    Ok(thread.session_id)
-}
-
 /// Everything of the chat's session, here and on other devices.
 pub(crate) async fn of_session(core: &Core, chat: &ThreadId) -> Result<Listed, RpcError> {
-    let session = session_of(core, chat).await?;
+    let session = core.chat(chat).await?.session_id;
     let (followers, some_missing) = core.programs.of_session(&session);
     let there = core.runs.tasks.programs(&session);
     let (mut all, there) = tokio::join!(list(followers), there);
@@ -273,8 +271,7 @@ pub(crate) async fn of_session(core: &Core, chat: &ThreadId) -> Result<Listed, R
 /// Whether a chat of the session still runs from before this core started, not followed yet.
 async fn being_taken_back(core: &Core, session: &SessionId) -> Result<bool, RpcError> {
     let session = session.clone();
-    let chats = core.store.call(move |db| threads::list(db, &session)).await;
-    let chats = chats.map_err(internal)?;
+    let chats = core.db(move |db| threads::list(db, &session)).await?;
     let left = |it: &Thread| core.left_running(&Owner::Chat(it.id.clone()));
     Ok(chats.iter().any(left))
 }
@@ -286,7 +283,7 @@ pub(crate) async fn stop(
     program: ProgramId,
     by: By,
 ) -> Result<ProgramStopped, RpcError> {
-    let session = session_of(core, chat).await?;
+    let session = core.chat(chat).await?.session_id;
     if let Some(stopped) = core
         .runs
         .tasks
