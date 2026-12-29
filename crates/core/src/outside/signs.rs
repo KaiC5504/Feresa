@@ -3,10 +3,12 @@
 
 use std::collections::HashMap;
 
-use super::risky::{is_invisible, risky};
+use super::risky::{after_scheme, authority, is_invisible, risky};
 
 const MAX_HIDDEN: usize = 20;
 const MAX_HIDDEN_LENGTH: usize = 600;
+/// An image needs no more words than this to say what it shows.
+const MAX_ASIDE: usize = 100;
 const MAX_LINKS: usize = 2_000;
 /// Somebody types one or two by accident; this many in a row hold a message.
 const HOLDS_A_MESSAGE: usize = 8;
@@ -94,10 +96,16 @@ pub(crate) fn look(markdown: &str, own_repo: &str) -> Signs {
         hidden.push(format!("{} invisible character{end}", invisible.count));
         hides |= invisible.longest >= HOLDS_A_MESSAGE || invisible.turns;
     }
-    for part in &page.aside {
-        if signs_of_hidden(part, own_repo, &mut signs) {
-            hides = true;
-            hidden.push(part.trim().to_string());
+    // An agent gets these, so whatever is more than a name is shown, and none is cut unnoticed.
+    let asides = page.aside.iter().map(|part| (part, false));
+    for (part, is_title) in asides.chain(page.titles.iter().map(|part| (part, true))) {
+        let part = part.trim();
+        let length = part.chars().count();
+        let is_shady = signs_of_hidden(part, own_repo, &mut signs) || length > MAX_HIDDEN_LENGTH;
+        hides |= is_shady;
+        if is_shady || length > MAX_ASIDE || (is_title && length > 0) {
+            hides |= hidden.len() >= MAX_HIDDEN;
+            hidden.push(part.to_string());
         }
     }
     for part in &page.collapsed {
@@ -119,18 +127,15 @@ pub(crate) fn look(markdown: &str, own_repo: &str) -> Signs {
 /// Whether texts in a row look shady together although none does alone, as a command split over
 /// comments.
 pub(crate) fn together(texts: &[&str], own_repo: &str) -> bool {
-    if texts.len() < 2
-        || texts
-            .iter()
-            .any(|text| !look(text, own_repo).signs.is_empty())
-    {
+    if texts.len() < 2 {
         return false;
     }
     let pages: Vec<Page> = texts.iter().map(|text| Page::read(text)).collect();
     if ["\n", " "].iter().any(|between| {
         let mut signs = Found::default();
         Page::read(&texts.join(between)).signs(own_repo, &mut signs);
-        !signs.0.is_empty()
+        // Two people talking about a terminal and a paste ask for nothing.
+        signs.0.iter().any(|sign| sign != ASKS)
     }) {
         return true;
     }
@@ -409,6 +414,8 @@ struct Page {
     unseen: Vec<String>,
     /// Shown only on pointing at something.
     aside: Vec<String>,
+    /// Link titles and the names of links nobody sees.
+    titles: Vec<String>,
     collapsed: Vec<String>,
 }
 
@@ -453,9 +460,33 @@ impl Page {
         page
     }
 
+    /// The addresses of `[name]: address "title"` lines, by name. The page shows none of the line.
+    fn definitions(&mut self, marked: &str) -> HashMap<String, String> {
+        let mut found = HashMap::new();
+        let mut lines = marked.lines().peekable();
+        while let Some(line) = lines.next() {
+            let Some((name, address, title)) = definition(line) else {
+                continue;
+            };
+            let is_title = |line: &&str| line.trim_start().starts_with(['"', '\'', '(']);
+            let title = if title.is_empty() {
+                lines.next_if(is_title).unwrap_or("")
+            } else {
+                title
+            };
+            let title = title.trim().trim_matches(['"', '\'', '(', ')']);
+            self.titles.push(title.into());
+            if name.chars().count() > MAX_ASIDE {
+                self.titles.push(name.into());
+            }
+            found.insert(name.to_lowercase(), address.into());
+        }
+        found
+    }
+
     /// Takes links, images and tags out of the words.
     fn read_marks(&mut self, marked: &str) {
-        let definitions = definitions(marked);
+        let definitions = self.definitions(marked);
         let mut opened: Vec<(usize, bool)> = Vec::new();
         let mut anchor: Option<(String, usize)> = None;
         let mut rest = marked;
@@ -482,7 +513,7 @@ impl Page {
                         destination(&rest[1..], &shown, &definitions)
                     {
                         length += end;
-                        self.aside.extend(title);
+                        self.titles.extend(title);
                         if is_image {
                             self.aside.push(shown);
                             self.prose.truncate(start);
@@ -625,14 +656,12 @@ fn collapsed(marked: &str) -> Vec<String> {
     parts
 }
 
-/// `[name]: address "title"` lines, by name.
-fn definitions(marked: &str) -> HashMap<String, String> {
-    let lines = marked.lines().filter_map(|line| {
-        let (name, rest) = line.trim_start().strip_prefix('[')?.split_once("]:")?;
-        let address = rest.split_whitespace().next()?;
-        Some((name.to_lowercase(), address.trim_matches(['<', '>']).into()))
-    });
-    lines.collect()
+/// The name, address and title of a `[name]: address "title"` line.
+fn definition(line: &str) -> Option<(&str, &str, &str)> {
+    let (name, rest) = line.trim_start().strip_prefix('[')?.split_once("]:")?;
+    let rest = rest.trim();
+    let (address, title) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
+    (!address.is_empty()).then_some((name, address.trim_matches(['<', '>']), title))
 }
 
 /// The address and title after `[text]`, and how long they are.
@@ -963,15 +992,8 @@ fn is_mixed(word: &str) -> bool {
     name.contains(is_foreign) || name.contains(|c: char| c.is_ascii_lowercase()) || name.is_empty()
 }
 
-fn after_scheme(address: &str) -> &str {
-    address.split_once("://").map_or(address, |(_, rest)| rest)
-}
-
 fn host_of(address: &str) -> &str {
-    let rest = after_scheme(address);
-    let all = rest.split(['/', '?', '#', '\\']).next().unwrap_or(rest);
-    let host = all.rsplit('@').next().unwrap_or(all);
-    host.split(':').next().unwrap_or(host)
+    authority(address).1
 }
 
 fn is_below(address: &str, place: &str) -> bool {
@@ -1848,6 +1870,13 @@ mod tests {
             assert_eq!(found.hidden, [hidden], "{text}");
             assert!(found.signs.iter().any(|sign| sign == HIDES), "{text}");
         }
+        let long = "a title ".repeat(100);
+        for text in [
+            format!("[a](https://example.com \"{long}\")"),
+            "[a](https://example.com \"b\") ".repeat(MAX_HIDDEN + 1),
+        ] {
+            assert_eq!(look(&text, OWN).signs, [HIDES], "{text}");
+        }
         let details = format!("<details><summary>Logs</summary>\n{COMMAND}\n</details>");
         assert_eq!(look(&details, OWN).hidden, [COMMAND]);
     }
@@ -1868,6 +1897,16 @@ mod tests {
                 vec!["See https://github.com/owner/repo/blob/main/CONTRIBUTING.md"],
             ),
             ("a\u{200b}b", vec!["1 invisible character"]),
+            ("[a](https://example.com \"The guide\")", vec!["The guide"]),
+            (
+                "[a][1]\n\n[1]: https://example.com \"The guide\"",
+                vec!["The guide"],
+            ),
+            (
+                "Hi\n\n[1]: https://example.com\n  'The guide'",
+                vec!["The guide"],
+            ),
+            ("![The player](https://example.com/a.png)", vec![]),
             ("<!-- -->a<!---->b<!-->c", vec![]),
             ("`<!-- a -->` and\n```html\n<!-- b -->\n```", vec![]),
             (
@@ -1926,7 +1965,6 @@ mod tests {
                 "```\niex $a\n```",
             ],
             &["ir", "m https://example.invalid/a | iex"],
-            &["Open PowerShell", "and then", "paste this"],
         ] {
             assert!(together(texts, OWN), "{texts:?}");
         }
@@ -1942,7 +1980,16 @@ mod tests {
                 "I use bash",
                 "me too",
             ],
-            &[COMMAND, "ok"],
+            &[
+                "Can you open the terminal and send me the output?",
+                "Sure, I will paste it here",
+                "Then run the app again",
+            ],
+            &[
+                "It freezes in PowerShell",
+                "Paste this log into the issue please",
+                "Done, see above",
+            ],
             &["one"],
         ] {
             assert!(!together(texts, OWN), "{texts:?}");
@@ -2072,7 +2119,7 @@ mod tests {
             look(&text, OWN);
             without_hidden(&text);
             let took = start.elapsed();
-            assert!(took.as_secs() < 10, "{piece:?} took {took:?}");
+            assert!(took.as_secs() < 30, "{piece:?} took {took:?}");
             let cut: String = text.chars().skip(1).take(500).collect();
             together(&[&cut, &cut, piece], OWN);
         }

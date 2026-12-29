@@ -123,6 +123,8 @@ fn github_has(by: &str, body: &str, comments: &[Value]) {
     let page = json!({"hasNextPage": false, "endCursor": null});
     let list = json!({"data": {"search": {"issueCount": 1, "pageInfo": page, "nodes": [issue]}}});
     gh().reply("query List(", list.to_string());
+    let row = json!({"data": {"repository": {"issueOrPullRequest": issue}}});
+    gh().reply("query Summary(", row.to_string());
 }
 
 struct Desk {
@@ -338,7 +340,7 @@ async fn what_changed_since_the_owner_saw_it_is_not_allowed() {
 async fn no_session_starts_from_a_strangers_issue_before_it_is_allowed() {
     let mut desk = Desk::new().await;
     github_has("Mika", "It stops at pear.", &[]);
-    desk.row().await;
+    // Feresa has not read it yet the first time.
     for more in [&[][..], &[7]] {
         let refused = desk.start(more).await.unwrap_err();
         assert_eq!(refused.code, ErrorCode::Conflict);

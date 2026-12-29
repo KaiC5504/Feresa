@@ -523,6 +523,9 @@ async fn begin(core: &Arc<Core>, project: &ProjectId, issue: &WorkIssue) -> Resu
     let found = match github::summary(core, project, GithubKind::Issue, number).await {
         Ok(now) if now.state != GithubState::Open => Err("Closed before its turn"),
         Ok(now) if now.session_id.is_some() => Err("Already in another session"),
+        Ok(now) if now.outside.as_ref().is_some_and(|it| it.description) => {
+            Err("Waits for you to let agents read it")
+        }
         Ok(now) => Ok(now.title),
         Err(err) if err.code == ErrorCode::NotFound => Err("Not on GitHub any more"),
         Err(err) => return Err(err),

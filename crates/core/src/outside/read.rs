@@ -144,10 +144,13 @@ fn whole_text(whole: &Whole, said: &mut Said) {
                 }
             }
         }
-        Whole::Pull(pull) => said.line(format!(
-            "From {} into {}, {} files changed (+{} -{})",
-            pull.head, pull.base, pull.changed_files, pull.additions, pull.deletions
-        )),
+        Whole::Pull(pull) => {
+            let head = if waits { "a branch" } else { &pull.head };
+            said.line(format!(
+                "From {head} into {}, {} files changed (+{} -{})",
+                pull.base, pull.changed_files, pull.additions, pull.deletions
+            ));
+        }
     }
     said.text("Description", &summary.author, description, around);
     for entry in whole.timeline() {
@@ -168,7 +171,10 @@ fn whole_text(whole: &Whole, said: &mut Said) {
                 );
                 for line in &it.comments {
                     let markdown = line.markdown.as_deref().unwrap_or_default();
+                    let outside = line.around.outside.as_ref();
+                    let waits = outside.is_some_and(|it| it.state == OutsideState::Waiting);
                     let place = match line.line {
+                        _ if waits => "On a changed line".to_owned(),
                         Some(at) => format!("On {}:{at}", line.path),
                         None => format!("On {} (outdated)", line.path),
                     };

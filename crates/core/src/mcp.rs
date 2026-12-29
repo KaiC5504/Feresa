@@ -316,6 +316,7 @@ impl Server {
             .map(|priority| format!("priority: {priority}"));
         let given: Vec<String> = priority.iter().cloned().collect();
         let given = reasoned(given, args.why_low.as_deref(), args.why_rare.as_deref())?;
+        let is_renamed = args.title.is_some();
         let changed = self.call::<GithubChangeIssue>(GithubChangeIssueParams {
             thread_id: self.thread_id.clone(),
             issue: args.issue,
@@ -323,12 +324,13 @@ impl Server {
             rare: priority.is_some().then(|| is_rare(&given)),
             priority,
         })?;
-        Ok(format!(
-            "#{} is now \"{}\", labelled {}.",
-            args.issue,
-            changed.title,
-            changed.labels.join(", ")
-        ))
+        // A title it did not write can be a stranger's.
+        let title = match is_renamed {
+            true => format!("\"{}\", ", changed.title),
+            false => String::new(),
+        };
+        let labels = changed.labels.join(", ");
+        Ok(format!("#{} is now {title}labelled {labels}.", args.issue))
     }
 
     fn update_issue(&self, arguments: Value) -> Result<String, String> {

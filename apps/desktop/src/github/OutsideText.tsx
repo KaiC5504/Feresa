@@ -96,7 +96,10 @@ function Allow(props: { text: OutsideText }) {
             label="What agents may read"
             entries={[
               { label: "Only this text", detail: "If it is edited, it waits again", onSelect: () => props.text.allow("text") },
-              { label: `Everything by ${props.text.text().author}`, detail: `In ${props.text.tools.repo()}. Shady text still waits`, onSelect: () => props.text.allow("person") },
+              // GitHub gives the texts of every deleted account to this one name.
+              ...(props.text.text().author === "ghost"
+                ? []
+                : [{ label: `Everything by ${props.text.text().author}`, detail: `In ${props.text.tools.repo()}. Shady text still waits`, onSelect: () => props.text.allow("person") }]),
             ]}
             onClose={() => setAt()}
           />

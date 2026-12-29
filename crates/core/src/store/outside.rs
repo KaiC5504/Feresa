@@ -25,9 +25,10 @@ pub fn of(db: &Connection, repo: &str) -> anyhow::Result<Kept> {
     let opinions = rows(db, opinions, [repo], |row| {
         Ok((row.get(0)?, row.get(1)?, row.get::<_, String>(2)?))
     })?;
+    // One a later version wrote may not be readable here, and only advises.
     let opinions = opinions
         .into_iter()
-        .map(|(id, print, json)| Ok((id, (print, serde_json::from_str(&json)?))));
+        .filter_map(|(id, print, json)| Some((id, (print, serde_json::from_str(&json).ok()?))));
     Ok(Kept {
         texts: rows(db, texts, [repo], |row| Ok((row.get(0)?, row.get(1)?)))?
             .into_iter()
@@ -35,7 +36,7 @@ pub fn of(db: &Connection, repo: &str) -> anyhow::Result<Kept> {
         people: rows(db, people, [repo], |row| row.get(0))?
             .into_iter()
             .collect(),
-        opinions: opinions.collect::<anyhow::Result<_>>()?,
+        opinions: opinions.collect(),
     })
 }
 

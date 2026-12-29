@@ -187,9 +187,8 @@ export function GithubList(props: {
   const selectAll = () =>
     setTicked([...ticked(), ...rows().filter((s) => !tickedNumbers().has(s.number) && tickable(s))]);
   // An issue that gets a session while ticked, from anywhere else, leaves the ticks, as does one an
-  // outsider edits. A start from
-  // here settles its own once it ends, so the bar holds still while it runs. The list's copy is
-  // asked, as the core marks it when the list comes again.
+  // outsider edits. A start from here settles its own once it ends, so the bar holds still while it
+  // runs. The list's copy is asked, as the core marks it when the list comes again.
   createEffect(() => {
     if (starting()) return;
     const now = ticked();
