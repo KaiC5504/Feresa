@@ -1067,7 +1067,8 @@ impl Conn {
     async fn hand_over(&self) -> Option<String> {
         self.shared.state().leaving = true;
         self.shared.outbox.send(ToHelper::HandOver);
-        finish(&self.reader, HAND_OVER_WAIT).await;
+        let reader = lock(&self.reader).take();
+        finish(reader, HAND_OVER_WAIT).await;
         self.shared.lost();
         lock(&self.shared.not_handed_over).take()
     }
@@ -1256,7 +1257,8 @@ impl Conn {
             let _ = frames.send(farewell.to_frame());
         }
         self.finish_writer().await;
-        finish(&self.reader, Duration::ZERO).await;
+        let reader = lock(&self.reader).take();
+        finish(reader, Duration::ZERO).await;
         self.shared.lost();
     }
 
@@ -1271,6 +1273,8 @@ impl Conn {
         }
         self.finish_writer().await;
         let mut wait = SHUTDOWN_PER_TREE * trees as u32 + SHUTDOWN_SLACK;
+        // Taken before the wait for the process: whoever leaves meanwhile finds neither and goes on.
+        let reader = lock(&self.reader).take();
         let process = lock(&self.shared.server).process.take();
         if let Some(process) = &process {
             if !exited_within(process, wait).await {
@@ -1285,20 +1289,21 @@ impl Conn {
             wait = Duration::ZERO;
         }
         // A helper in this process is gone once it closes the pipe.
-        finish(&self.reader, wait).await;
+        finish(reader, wait).await;
         self.shared.lost();
     }
 
     async fn finish_writer(&self) {
-        if !finish(&self.shared.writer, LEAVE_WAIT).await {
+        let writer = lock(&self.shared.writer).take();
+        if !finish(writer, LEAVE_WAIT).await {
             tracing::warn!("Feresa's helper stopped reading what the core sends");
         }
     }
 }
 
 /// Gives the task `wait` to end by itself, then stops it. False when it had to.
-async fn finish(task: &Mutex<Option<JoinHandle<()>>>, wait: Duration) -> bool {
-    let Some(mut task) = lock(task).take() else {
+async fn finish(task: Option<JoinHandle<()>>, wait: Duration) -> bool {
+    let Some(mut task) = task else {
         return true;
     };
     if !wait.is_zero() && tokio::time::timeout(wait, &mut task).await.is_ok() {
