@@ -372,9 +372,9 @@ export function createAppState(
       if (mine !== reloads) return;
       batch(() => {
         const touched = journal.since(mark);
-        projects.set(keepAheadAll("projects", projects.list(), projectList, touched));
+        projects.set(keepAheadAll(projects.list(), projectList, touched));
         const standing = sessions.list().filter((s) => standInSessions.has(s.id));
-        sessions.set([...keepAheadAll("sessions", sessions.list(), sessionList, touched), ...standing]);
+        sessions.set([...keepAheadAll(sessions.list(), sessionList, touched), ...standing]);
         threads.stale();
         setLists({ state: "ready" });
       });
@@ -538,40 +538,31 @@ export function createAppState(
 
   type Fields = Record<string, unknown>;
   /**
-   * The sidebar fields shown ahead of the core, per id: the newest call that changed each one, and
-   * the core's last word on it, which a refused call puts back; `heard` once the core itself said
-   * it while that call or an earlier one to the field was on its way, so an earlier call's answer
-   * never puts its own guess over it.
+   * The sidebar fields shown ahead of the core: the newest call that changed each one, and the core's
+   * last word on it, which a refused call puts back; `heard` once the core itself said it while that
+   * call or an earlier one to the field was on its way, so an earlier call's answer never puts its own
+   * guess over it.
    */
-  type Ahead = { call: number; core: unknown; heard: boolean };
-  const shownAhead = {
-    projects: new Map<string, Map<string, Ahead>>(),
-    sessions: new Map<string, Map<string, Ahead>>(),
-  };
+  let shownAhead: { id: string; field: string; call: number; core: unknown; heard: boolean }[] = [];
   let sidebarCalls = 0;
 
   /** What the core says of an item, with the fields a call still on its way keeps as shown. */
-  function keepAhead<T extends { id: string }>(kind: "projects" | "sessions", shown: T | undefined, item: T): T {
-    const fields = shownAhead[kind].get(item.id);
-    if (fields === undefined || shown === undefined) return item;
+  function keepAhead<T extends { id: string }>(shown: T | undefined, item: T): T {
+    const ahead = shownAhead.filter(({ id }) => id === item.id);
+    if (ahead.length === 0 || shown === undefined) return item;
     const kept: Fields = { ...item };
-    for (const [field, entry] of fields) {
-      entry.core = (item as Fields)[field];
+    for (const entry of ahead) {
+      entry.core = kept[entry.field];
       entry.heard = true;
-      kept[field] = (shown as Fields)[field];
+      kept[entry.field] = (shown as Fields)[entry.field];
     }
     return kept as T;
   }
   /** As `keepAhead` for a list reply; ids an event touched stay this window's own copy, not the core's word. */
-  function keepAheadAll<T extends { id: string }>(
-    kind: "projects" | "sessions",
-    shown: T[],
-    reply: T[],
-    touched: (id: string) => boolean,
-  ): T[] {
-    const byId = new Map(shown.map((item) => [item.id, item]));
-    return mergeReply(shown, reply, touched).map((item) => (touched(item.id) ? item : keepAhead(kind, byId.get(item.id), item)));
-  }
+  const keepAheadAll = <T extends { id: string }>(shown: T[], reply: T[], touched: (id: string) => boolean): T[] =>
+    mergeReply(shown, reply, touched).map((item) =>
+      touched(item.id) ? item : keepAhead(shown.find(({ id }) => id === item.id), item),
+    );
 
   /**
    * Shows a change to the sidebar at once and sends it. Until it is answered, events keep the
@@ -580,30 +571,24 @@ export function createAppState(
    * on its way for stays as shown.
    */
   async function rightAway<T extends { id: string }>(
-    kind: "projects" | "sessions",
-    store: { list: Accessor<T[]>; set(list: T[]): void },
+    store: { get(id: string): T | undefined; list: Accessor<T[]>; set(list: T[]): void },
     next: T[],
     send: () => Promise<unknown>,
   ): Promise<void> {
-    const before = new Map(store.list().map((item) => [item.id, item as Fields]));
-    const changes = new Map<string, Fields>();
-    for (const item of next) {
-      const old = before.get(item.id);
-      if (old === undefined || old === item) continue;
-      const fields: Fields = {};
-      for (const field of new Set([...Object.keys(old), ...Object.keys(item)]))
-        if ((item as Fields)[field] !== old[field]) fields[field] = (item as Fields)[field];
-      if (Object.keys(fields).length > 0) changes.set(item.id, fields);
-    }
-    if (changes.size === 0) return;
+    const changes = next.flatMap((item) =>
+      ["position", "pinned_position", "collapsed"].flatMap((field) => {
+        const [core, value] = [store.get(item.id), item].map((one) => (one as Fields)[field]);
+        return core === value ? [] : [{ id: item.id, field, core, value }];
+      }),
+    );
+    if (changes.length === 0) return;
     const call = ++sidebarCalls;
-    for (const [id, fields] of changes) {
-      const held = shownAhead[kind].get(id) ?? new Map();
-      shownAhead[kind].set(id, held);
-      for (const field of Object.keys(fields)) {
-        const older = held.get(field);
-        held.set(field, { call, core: older?.core ?? before.get(id)?.[field], heard: older?.heard ?? false });
-      }
+    const aheadIn = ({ id, field }: { id: string; field: string }) => shownAhead.find((one) => one.id === id && one.field === field);
+    for (const change of changes) {
+      const { id, field, core } = change;
+      const older = aheadIn(change);
+      if (older === undefined) shownAhead.push({ id, field, call, core, heard: false });
+      else Object.assign(older, { call, core: older.core ?? core });
     }
     store.set(next);
     let refused = false;
@@ -614,18 +599,13 @@ export function createAppState(
       throw error;
     } finally {
       const back = new Map<string, Fields>();
-      for (const [id, fields] of changes) {
-        const held = shownAhead[kind].get(id);
-        for (const [field, value] of Object.entries(fields)) {
-          const entry = held?.get(field);
-          if (entry === undefined) continue;
-          if (entry.call === call) {
-            held!.delete(field);
-            // The core may have placed rows otherwise than this window guessed; its word wins.
-            if (refused || entry.heard) back.set(id, { ...back.get(id), [field]: entry.core });
-          } else if (!refused && !entry.heard) entry.core = value;
-        }
-        if (held?.size === 0) shownAhead[kind].delete(id);
+      for (const change of changes) {
+        const entry = aheadIn(change);
+        if (entry?.call === call) {
+          shownAhead = shownAhead.filter((one) => one !== entry);
+          // The core may have placed rows otherwise than this window guessed; its word wins.
+          if (refused || entry.heard) back.set(change.id, { ...back.get(change.id), [change.field]: entry.core });
+        } else if (entry !== undefined && !refused && !entry.heard) entry.core = change.value;
       }
       if (back.size > 0)
         store.set(store.list().map((item) => (back.has(item.id) ? { ...item, ...back.get(item.id) } : item)));
@@ -634,7 +614,7 @@ export function createAppState(
 
   function upsertSession(reported: Session) {
     const shown = sessions.get(reported.id);
-    const session = keepAhead("sessions", shown, reported);
+    const session = keepAhead(shown, reported);
     batch(() => {
       // It came back with what was written on the other device.
       if (isArriving(shown) && !isArriving(session)) threads.stale(session.id);
@@ -744,7 +724,7 @@ export function createAppState(
 
   onEvent(conn, "project.changed", (project) => {
     journal.touch(project.id);
-    projects.upsert(keepAhead("projects", projects.get(project.id), project));
+    projects.upsert(keepAhead(projects.get(project.id), project));
   });
   onEvent(conn, "project.removed", ({ project_id }) => forgetProject(project_id));
   onEvent(conn, "session.changed", (session) => {
@@ -1121,13 +1101,13 @@ export function createAppState(
     /** Puts one list's sessions (a project's, or the pinned) in this order, at once and in the core. */
     reorderSessions(all: string[]) {
       const sessionIds = all.filter((id) => sessions.has(id) && !standInSessions.has(id));
-      return rightAway("sessions", sessions, reorder(sessions.list(), sessionIds), () =>
+      return rightAway(sessions, reorder(sessions.list(), sessionIds), () =>
         conn.request("session.reorder", { session_ids: sessionIds }),
       );
     },
 
     reorderProjects(projectIds: string[]) {
-      return rightAway("projects", projects, reorder(projects.list(), projectIds), () =>
+      return rightAway(projects, reorder(projects.list(), projectIds), () =>
         conn.request("project.reorder", { project_ids: projectIds }),
       );
     },
@@ -1136,7 +1116,7 @@ export function createAppState(
     async collapseProject(projectId: string, collapsed: boolean) {
       if (isComingProject(projectId)) return;
       const next = projects.list().map((p) => (p.id === projectId && p.collapsed !== collapsed ? { ...p, collapsed } : p));
-      return rightAway("projects", projects, next, () =>
+      return rightAway(projects, next, () =>
         conn.request("project.update", { project_id: projectId, collapsed }),
       );
     },
