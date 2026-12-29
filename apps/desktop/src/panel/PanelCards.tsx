@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createSignal, For, Index, type JSX, onCleanup, Show } from "solid-js";
+import { type Accessor, createMemo, createSignal, For, Index, type JSX, Show } from "solid-js";
 import type { BackgroundTask } from "../protocol/BackgroundTask";
 import type { ItemBody } from "../protocol/ItemBody";
 import type { Program } from "../protocol/Program";
@@ -12,6 +12,9 @@ import type { ThreadStore } from "../chat/threadStore";
 import { RpcFailure, useConnection } from "../client/connection";
 import { shownSize } from "../picker/listing";
 import { createAsk } from "../state/ask";
+import { useSeconds } from "../state/clock";
+import { Each, idOf } from "../ui/Each";
+import { IconButton } from "../ui/IconButton";
 import { STAR } from "../ui/PlanMark";
 import { Pulsar } from "../ui/Pulsar";
 import { createPrograms } from "./programsStore";
@@ -149,7 +152,8 @@ function RunningCard(props: {
   const conn = useConnection();
   const threadId = () => props.store.thread()?.id;
   const programs = createPrograms(conn, threadId);
-  const [now, setNow] = createSignal(Date.now());
+  // Set again the moment the card comes back.
+  const now = useSeconds(() => shown());
   /** What a stop did not end, by its process id. */
   const [left, setLeft] = createSignal<ReadonlyMap<number, ProgramLeft>>(new Map());
   /** Tasks whose programs are being ended, which still run whatever the agent says of the task. */
@@ -174,17 +178,7 @@ function RunningCard(props: {
   const liveHelpers = () => helpers().filter((program) => program.ended === undefined);
   const others = createMemo(() => background().filter((program) => helperName(program) === undefined));
   const unsure = () => programs()?.unsure ?? [];
-  const shown = createMemo(() => listed().length > 0 || background().length > 0 || unsure().length > 0);
-  // The clock ticks only while the card is up; it is set again the moment the card comes back.
-  createEffect(() => {
-    if (!shown()) return;
-    setNow(Date.now());
-    const timer = setInterval(() => setNow(Date.now()), 1000);
-    onCleanup(() => clearInterval(timer));
-  });
-  // Rows are keyed by id, not by the task objects each report replaces, so a fading row lives on.
-  const byId = createMemo(() => new Map(listed().map((task) => [task.id, task])));
-  const backgroundById = createMemo(() => new Map(others().map((program) => [program.id, program])));
+  const shown: Accessor<boolean> = createMemo(() => listed().length > 0 || background().length > 0 || unsure().length > 0);
   const running = () => [...listed(), ...others()].filter((row) => row.ended === undefined).length;
   // Leftovers alone are no work under way, so then there is no count.
   const count = () => (running() === 0 && liveHelpers().length > 0 ? undefined : running());
@@ -275,47 +269,39 @@ function RunningCard(props: {
     <Show when={shown()}>
       <PanelCard title="Running" count={count()}>
         <ul class="panel-tasks ui-stack ui-list">
-          <For each={listed().map((task) => task.id)}>
-            {(id) => (
-              <Show when={byId().get(id)}>
-                {(task) => (
-                  <RunRow
-                    icon={taskIcons[task().kind]}
-                    name={codeOf(task()) === undefined ? task().name : NO_NAME}
-                    hint={codeOf(task())}
-                    started_ms={task().started_ms}
-                    ended={task().ended}
-                    now={now()}
-                    uses={usesOf(programOf(task()))}
-                    runs={runs}
-                    onOpen={openOf(task())}
-                    shown={task().item_id !== undefined && task().item_id === props.shownAgent}
-                    stop={() => stopTask(task())}
-                  />
-                )}
-              </Show>
+          <Each of={listed()} key={idOf}>
+            {(task) => (
+              <RunRow
+                icon={taskIcons[task().kind]}
+                name={codeOf(task()) === undefined ? task().name : NO_NAME}
+                hint={codeOf(task())}
+                started_ms={task().started_ms}
+                ended={task().ended}
+                now={now()}
+                uses={usesOf(programOf(task()))}
+                runs={runs}
+                onOpen={openOf(task())}
+                shown={task().item_id !== undefined && task().item_id === props.shownAgent}
+                stop={() => stopTask(task())}
+              />
             )}
-          </For>
-          <For each={others().map((program) => program.id)}>
-            {(id) => (
-              <Show when={backgroundById().get(id)}>
-                {(program) => (
-                  <RunRow
-                    icon="terminal"
-                    name={programName(program())}
-                    hint={hintOf(program())}
-                    started_ms={program().started_ms}
-                    ended={endOf(program())}
-                    now={now()}
-                    uses={usesOf(program())}
-                    left={leftOf(program())}
-                    runs={runs}
-                    stop={() => stopProgram(id)}
-                  />
-                )}
-              </Show>
+          </Each>
+          <Each of={others()} key={idOf}>
+            {(program) => (
+              <RunRow
+                icon="terminal"
+                name={programName(program())}
+                hint={hintOf(program())}
+                started_ms={program().started_ms}
+                ended={endOf(program())}
+                now={now()}
+                uses={usesOf(program())}
+                left={leftOf(program())}
+                runs={runs}
+                stop={() => stopProgram(program().id)}
+              />
             )}
-          </For>
+          </Each>
           <Show when={helpers().length > 0}>
             <RunRow
               icon="archive"
@@ -426,9 +412,9 @@ function RunRow(props: {
       </Show>
       {/* Beside the row, not in it: a row can itself be a button. */}
       <Show when={ended() === undefined}>
-        <button type="button" class="icon-button panel-task-stop" aria-label={`Stop ${props.name}`} disabled={stopping()} onClick={stop}>
+        <IconButton class="panel-task-stop" label={`Stop ${props.name}`} unhinted disabled={stopping()} onClick={stop}>
           <ChatIcon name="square" />
-        </button>
+        </IconButton>
       </Show>
       <Show when={inside().length > 0}>
         <div class="panel-inside" classList={{ "panel-inside-open": open() }} inert={!open()}>

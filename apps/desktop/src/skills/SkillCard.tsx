@@ -1,4 +1,4 @@
-import { createEffect, createSignal, For, onCleanup, type Setter, type Accessor, Show } from "solid-js";
+import { type Accessor, For, type Setter, Show } from "solid-js";
 import { ChatIcon, type ChatIconName } from "../chat/icons";
 import { elapsed } from "../chat/items/ToolStep";
 import { useConnection } from "../client/connection";
@@ -8,6 +8,7 @@ import type { SkillProposal } from "../protocol/SkillProposal";
 import type { SkillReview } from "../protocol/SkillReview";
 import type { StepStatus } from "../protocol/StepStatus";
 import { messageOf } from "../state/app";
+import { useSeconds } from "../state/clock";
 import { Button } from "../ui/Button";
 import { countWords, signsOf, verdictWord } from "./findings";
 import { SkillFiles, type Spot } from "./SkillFiles";
@@ -68,13 +69,7 @@ function Closed(props: { skill: SkillProposal }) {
 }
 
 function Verdict(props: { review: SkillReview }) {
-  const [now, setNow] = createSignal(Date.now());
-  createEffect(() => {
-    if (props.review.type !== "running") return;
-    setNow(Date.now());
-    const timer = setInterval(() => setNow(Date.now()), 1000);
-    onCleanup(() => clearInterval(timer));
-  });
+  const now = useSeconds(() => props.review.type === "running");
   const look = (): { icon: ChatIconName; tone: string; words: string; why: string } => {
     const review = props.review;
     if (review.type === "running") {

@@ -1,3 +1,4 @@
+import { clock } from "../chat/clock";
 import type { BackgroundTask } from "../protocol/BackgroundTask";
 import type { Program } from "../protocol/Program";
 import type { TaskKind } from "../protocol/TaskKind";
@@ -66,10 +67,4 @@ export function backgroundPrograms(programs: Program[] | undefined, seen: Readon
   );
 }
 
-export function elapsed(ms: number): string {
-  const s = Math.max(0, Math.floor(ms / 1000));
-  if (s < 60) return `${s}s`;
-  const m = Math.floor(s / 60);
-  if (m < 60) return `${m}m ${s % 60}s`;
-  return `${Math.floor(m / 60)}h ${m % 60}m`;
-}
+export const elapsed = (ms: number) => clock(Math.max(0, ms));

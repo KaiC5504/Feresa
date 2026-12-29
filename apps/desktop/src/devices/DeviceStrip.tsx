@@ -9,6 +9,7 @@ import type { SessionId } from "../protocol/SessionId";
 import type { TaskProgress } from "../protocol/TaskProgress";
 import { createAsk } from "../state/ask";
 import { Icon } from "../ui/Icon";
+import { IconButton } from "../ui/IconButton";
 import { Pulsar } from "../ui/Pulsar";
 import { type DeviceTasksEnv, useDeviceTasks } from "./tasksStore";
 import "../panel/panel.css";
@@ -69,6 +70,12 @@ function foremost(devices: BusyDevice[]): { task: DeviceTask; device: BusyDevice
   );
 }
 
+const Bar = (props: { progress: TaskProgress }) => (
+  <span class="strip-bar">
+    <i style={{ width: `${share(props.progress)}%` }} />
+  </span>
+);
+
 function TinyRing(props: { name: string; percent: number | undefined; value: string | undefined; high?: boolean }) {
   return (
     <span classList={{ "strip-high": props.high }}>
@@ -124,13 +131,7 @@ function TaskRow(props: { task: DeviceTask; from: string | undefined; env: Devic
             {timeOrEnd(props.task, props.env.now())}
           </span>
         </span>
-        <Show when={props.task.progress}>
-          {(progress) => (
-            <span class="strip-bar">
-              <i style={{ width: `${share(progress())}%` }} />
-            </span>
-          )}
-        </Show>
+        <Show when={props.task.progress}>{(progress) => <Bar progress={progress()} />}</Show>
         <span class="strip-sub">
           <span class="strip-last ui-cut" data-truncate title={lastWord(props.task)}>
             {lastWord(props.task)}
@@ -149,15 +150,15 @@ function TaskRow(props: { task: DeviceTask; from: string | undefined; env: Devic
       </button>
       {/* Beside the row, not in it: the row is itself a button. */}
       <Show when={live(props.task)}>
-        <button
-          type="button"
-          class="icon-button panel-task-stop"
-          aria-label={`Stop ${props.task.command}`}
+        <IconButton
+          class="panel-task-stop"
+          label={`Stop ${props.task.command}`}
+          unhinted
           disabled={stopping()}
           onClick={() => void run(() => props.env.stop(props.task.id))}
         >
           <ChatIcon name="square" />
-        </button>
+        </IconButton>
       </Show>
       <Show when={live(props.task) && problem()}>{(text) => <p class="strip-problem">{text()}</p>}</Show>
       <Show when={open()}>
@@ -246,9 +247,7 @@ function Strip(props: { env: DeviceTasksEnv; session: SessionId | undefined }) {
                     <Show when={task().progress}>
                       {(progress) => (
                         <>
-                          <span class="strip-bar">
-                            <i style={{ width: `${share(progress())}%` }} />
-                          </span>
+                          <Bar progress={progress()} />
                           <span class="strip-count">{counted(progress())}</span>
                         </>
                       )}

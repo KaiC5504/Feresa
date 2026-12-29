@@ -1,4 +1,4 @@
-import { createMemo, For, type JSX, Show, splitProps } from "solid-js";
+import { For, type JSX, Show, splitProps } from "solid-js";
 import type { GithubKind } from "../protocol/GithubKind";
 import type { GithubLabel } from "../protocol/GithubLabel";
 import { IconButton } from "../ui/IconButton";
@@ -83,20 +83,6 @@ export function Crumb(props: { kind: GithubKind; project: string; onBack(): void
       <span>{props.project}</span>
     </div>
   );
-}
-
-/** A list whose rows stay the same elements, by `key`, when what they show changes: the focus in one survives a fresh answer. */
-export function Each<T>(props: { of: T[]; key(item: T): string; children(item: () => T): JSX.Element }) {
-  const byKey = createMemo(() => {
-    const all = new Map<string, T>();
-    for (const item of props.of) {
-      let key = props.key(item);
-      while (all.has(key)) key += "+";
-      all.set(key, item);
-    }
-    return all;
-  });
-  return <For each={[...byKey().keys()]}>{(key) => <Show when={byKey().get(key)}>{(item) => props.children(item as () => T)}</Show>}</For>;
 }
 
 export function SkeletonRows(props: { count: number }) {

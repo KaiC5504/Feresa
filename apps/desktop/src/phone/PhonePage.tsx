@@ -1,10 +1,11 @@
-import { createMemo, createSignal, For, onCleanup, Show } from "solid-js";
+import { createSignal, onCleanup, Show } from "solid-js";
 import { ConfirmDialog } from "../flows/Dialog";
 import { ago } from "../github/format";
 import type { PairedPhone } from "../protocol/PairedPhone";
 import type { PhoneLink } from "../protocol/PhoneLink";
 import { useNow } from "../state/clock";
 import { Button } from "../ui/Button";
+import { Each, idOf } from "../ui/Each";
 import { Icon } from "../ui/Icon";
 import { Skeleton } from "../ui/Skeleton";
 import { AddPhone } from "./AddPhone";
@@ -20,16 +21,12 @@ const LINKS: Record<Exclude<PhoneLink, "away">, string> = {
   relay: "Connected now, through a relay",
 };
 
-const sameIds = (a: readonly string[], b: readonly string[]) => a.length === b.length && a.every((id, i) => id === b[i]);
-
 /** Where an iPhone is paired with this PC, and the key that lets the PC notify it. */
 export function PhonePage(props: { store: PhoneStore; onBack(): void }) {
   const store = props.store;
   const now = useNow();
   const [removing, setRemoving] = createSignal<PairedPhone>();
   const phones = () => store.status()?.phones ?? [];
-  // By id, so a phone that comes or goes changes its line and not its row.
-  const ids = createMemo(() => phones().map((p) => p.id), [], { equals: sameIds });
   let heading!: HTMLHeadingElement;
 
   store.open();
@@ -76,28 +73,25 @@ export function PhonePage(props: { store: PhoneStore; onBack(): void }) {
               <Show when={store.status()} fallback={unknown()}>
                 <Show when={phones().length > 0} fallback={<p class="phone-none">None yet.</p>}>
                   <ul class="ui-list">
-                    <For each={ids()}>
-                      {(id) => {
-                        const phone = createMemo<PairedPhone>((last) => phones().find((p) => p.id === id) ?? last!);
-                        return (
-                          <li class="phone-row ui-row">
-                            <Icon name="phone" />
-                            <div class="phone-row-text ui-grow">
-                              <span class="phone-name">{phone().name}</span>
-                              <small>{linkOf(phone())}</small>
-                            </div>
-                            <Button
-                              kind="ghost"
-                              label={`Remove ${phone().name}`}
-                              disabled={store.away()}
-                              onClick={() => setRemoving(phone())}
-                            >
-                              Remove
-                            </Button>
-                          </li>
-                        );
-                      }}
-                    </For>
+                    <Each of={phones()} key={idOf}>
+                      {(phone) => (
+                        <li class="phone-row ui-row">
+                          <Icon name="phone" />
+                          <div class="phone-row-text ui-grow">
+                            <span class="phone-name">{phone().name}</span>
+                            <small>{linkOf(phone())}</small>
+                          </div>
+                          <Button
+                            kind="ghost"
+                            label={`Remove ${phone().name}`}
+                            disabled={store.away()}
+                            onClick={() => setRemoving(phone())}
+                          >
+                            Remove
+                          </Button>
+                        </li>
+                      )}
+                    </Each>
                   </ul>
                 </Show>
               </Show>

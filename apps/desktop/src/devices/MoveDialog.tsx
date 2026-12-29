@@ -21,6 +21,7 @@ import { messageOf } from "../state/app";
 import { createAsk } from "../state/ask";
 import { Alert } from "../ui/Alert";
 import { Button } from "../ui/Button";
+import { Each, idOf } from "../ui/Each";
 import { Icon } from "../ui/Icon";
 import { DevicePoint } from "./DevicePoint";
 import { megabytes, runningLines, stopWords, waitWords } from "./words";
@@ -155,29 +156,25 @@ export function MoveDialog(props: {
     >
       <div class="move-part">
         <div ref={options} class="move-options" role="group" aria-label="Move to">
-          {/* By id: the whole list comes anew each time, and a rebuilt button would drop the focus. */}
-          <For each={props.devices.map((d) => d.id)}>
-            {(id) => {
-              const option = createMemo<Device>((last) => props.devices.find((d) => d.id === id) ?? last!);
-              return (
-                <button
-                  type="button"
-                  class="ask-option"
-                  aria-pressed={id === picked()}
-                  disabled={!option().online || busy()}
-                  onClick={() => setPicked(id)}
-                >
-                  <span class="ask-option-label">
-                    <Icon name={option().kind} />
-                    {option().name}
-                  </span>
-                  <span class="ask-option-desc">
-                    <DevicePoint on={option().online} />
-                  </span>
-                </button>
-              );
-            }}
-          </For>
+          <Each of={props.devices} key={idOf}>
+            {(option) => (
+              <button
+                type="button"
+                class="ask-option"
+                aria-pressed={option().id === picked()}
+                disabled={!option().online || busy()}
+                onClick={() => setPicked(option().id)}
+              >
+                <span class="ask-option-label">
+                  <Icon name={option().kind} />
+                  {option().name}
+                </span>
+                <span class="ask-option-desc">
+                  <DevicePoint on={option().online} />
+                </span>
+              </button>
+            )}
+          </Each>
         </div>
         <Switch>
           <Match when={picked() !== undefined && check() === undefined && unanswered() === undefined}>

@@ -5,12 +5,13 @@ import type { GithubIssue } from "../protocol/GithubIssue";
 import type { GithubLink } from "../protocol/GithubLink";
 import { createAsk } from "../state/ask";
 import { Alert } from "../ui/Alert";
+import { Each } from "../ui/Each";
 import { stateMark } from "./format";
 import { GhIcon } from "./icons";
 import { IssuePicker } from "./IssuePicker";
 import type { ItemTools } from "./itemTools";
 import { refIn, sameRepository } from "./links";
-import { Each, GhIconButton } from "./parts";
+import { GhIconButton } from "./parts";
 import type { GithubStore } from "./store";
 
 /** Opens an issue another one names: here, or on github.com when it is in another repository. */
