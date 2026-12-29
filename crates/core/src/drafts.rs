@@ -3,7 +3,7 @@
 
 use std::collections::BTreeSet;
 use std::future::Future;
-use std::sync::{Mutex, MutexGuard};
+use std::sync::Mutex;
 
 use feresa_protocol::{
     DraftCreateParams, DraftState, DraftUpdateParams, GithubLink, IssueDraft, OnDraftChanged,
@@ -115,7 +115,7 @@ where
         .db(move |db| {
             let (draft, session) = open(db, &id)?;
             let project = project(db, &draft)?;
-            if !posting().insert(id) {
+            if !lock(&POSTING).insert(id) {
                 return Err(refuse(conflict(BEING_POSTED)));
             }
             let working = session.map(|session| work.begin(&session));
@@ -169,11 +169,8 @@ fn project(db: &Connection, draft: &IssueDraft) -> anyhow::Result<Project> {
 /// The chat's session, or why its drafts cannot be changed on this device. A draft outlives its
 /// chat, and then has no session to ask about.
 fn session_of(db: &Connection, thread: Option<&ThreadId>) -> anyhow::Result<Option<SessionId>> {
-    let thread = match thread {
-        Some(id) => threads::get(db, id)?,
-        None => None,
-    };
-    let Some(thread) = thread else {
+    let thread = thread.map(|id| threads::get(db, id)).transpose()?;
+    let Some(thread) = thread.flatten() else {
         return Ok(None);
     };
     let session = sessions::get(db, &thread.session_id)?;
@@ -187,16 +184,12 @@ struct Claim(String);
 
 impl Drop for Claim {
     fn drop(&mut self) {
-        posting().remove(&self.0);
+        lock(&POSTING).remove(&self.0);
     }
 }
 
-fn posting() -> MutexGuard<'static, BTreeSet<String>> {
-    lock(&POSTING)
-}
-
 fn ensure_not_posting(id: &str) -> anyhow::Result<()> {
-    if posting().contains(id) {
+    if lock(&POSTING).contains(id) {
         return Err(refuse(conflict(BEING_POSTED)));
     }
     Ok(())

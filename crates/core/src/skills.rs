@@ -105,7 +105,9 @@ pub(crate) async fn propose(
     core: &Arc<Core>,
     params: SkillProposeParams,
 ) -> Result<SkillProposal, RpcError> {
-    ensure_lock(core)?;
+    if !core.config.skill_lock.is_here() {
+        return Err(conflict(NO_LOCK));
+    }
     let name = params.name.trim().to_owned();
     if !is_name(&name) {
         return Err(bad_request(
@@ -306,7 +308,9 @@ pub(crate) async fn approve(
     core: &Core,
     params: SkillApproveParams,
 ) -> Result<SkillProposal, RpcError> {
-    ensure_lock(core)?;
+    if !core.config.skill_lock.is_here() {
+        return Err(conflict(NO_LOCK));
+    }
     let id = params.skill_id;
     let changing = core.skills.changing.lock().await;
     let mut proposal = open(core, &id).await?;
@@ -473,14 +477,6 @@ fn why_none(err: &io::Error) -> String {
             let said = said.trim_end_matches('.');
             format!("The reviewer gave no verdict: {said}.")
         }
-    }
-}
-
-fn ensure_lock(core: &Core) -> Result<(), RpcError> {
-    if core.config.skill_lock.is_here() {
-        Ok(())
-    } else {
-        Err(conflict(NO_LOCK))
     }
 }
 

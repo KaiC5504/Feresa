@@ -258,11 +258,7 @@ impl<'a> Splitter<'a> {
     /// A variable, or a command whose output is meant, which is always written as `$(…)`.
     fn dollar(&mut self, c: char) {
         let command = if c == '`' {
-            let mut inner = String::new();
-            for c in self.chars.by_ref().take_while(|c| *c != '`') {
-                inner.push(c);
-            }
-            Some(inner)
+            Some(self.chars.by_ref().take_while(|c| *c != '`').collect())
         } else if self.chars.next_if_eq(&'(').is_some() {
             Some(self.until_closed('(', ')'))
         } else {

@@ -726,11 +726,8 @@ impl Term {
         // The shell before, if any, is saved through its exit, so the host forgets it.
         let term = self.clone();
         blocking(move || term.save()).await?;
-        let exists = {
-            let workdir = workdir.clone();
-            blocking(move || workdir.is_dir()).await?
-        };
-        if !exists {
+        let folder = workdir.clone();
+        if !blocking(move || folder.is_dir()).await? {
             return Err(not_found("The session's folder is gone."));
         }
 

@@ -170,13 +170,10 @@ async fn look(
         }
     }
     let repos = scratch.repos.clone();
-    let agreed = match scratch.given_up(given_up, &temp) {
-        Ok(agreed) => agreed,
-        Err(told) => {
-            left.push(told);
-            Agreed::Nothing
-        }
-    };
+    let agreed = scratch.given_up(given_up, &temp).unwrap_or_else(|told| {
+        left.push(told);
+        Agreed::Nothing
+    });
     if !left.is_empty() {
         return Ok(not_safe(left, Vec::new()));
     }

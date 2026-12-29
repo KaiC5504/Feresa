@@ -2,6 +2,7 @@
 
 mod text;
 
+use std::collections::HashSet;
 use std::fs;
 use std::io;
 use std::path::{Component, Path, PathBuf};
@@ -119,7 +120,7 @@ pub(crate) fn folder(root: &Path, folder: &str) -> Result<FolderListing, RpcErro
     let (_, dir) = place(root, folder)?;
     // What is listed has its path from this one, and is looked up by it.
     let dir = fs::canonicalize(dir).map_err(unreadable)?;
-    let kept: Vec<_> = WalkBuilder::new(&dir)
+    let kept: HashSet<_> = WalkBuilder::new(&dir)
         .max_depth(Some(1))
         .hidden(false)
         .ignore(false)
@@ -127,7 +128,6 @@ pub(crate) fn folder(root: &Path, folder: &str) -> Result<FolderListing, RpcErro
         .flatten()
         .map(|entry| entry.file_name().to_owned())
         .collect();
-    let kept: std::collections::HashSet<_> = kept.into_iter().collect();
     let mut entries: Vec<FolderEntry> = fs::read_dir(&dir)
         .map_err(unreadable)?
         .flatten()
