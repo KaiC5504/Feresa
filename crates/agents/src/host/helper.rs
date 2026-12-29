@@ -37,8 +37,8 @@ use windows_sys::Win32::System::Threading::{
 
 use super::delivery::{Delivery, Event, HELPER_STOPPED};
 use super::{
-    BoxFuture, Child, ChildKey, ChildShared, HostKind, Outbox, ProcessHost, RecordBody, SpawnSpec,
-    adopt, new_tape, remove_tape, spawn_message, started,
+    BoxFuture, Child, ChildKey, HostKind, Outbox, ProcessHost, RecordBody, SpawnSpec, adopt,
+    new_tape, remove_tape, spawn_message, started,
 };
 use crate::alone::spawn_alone_std;
 
@@ -609,7 +609,6 @@ struct Pending {
 struct Route {
     key: String,
     delivery: Delivery,
-    shared: Arc<ChildShared>,
     last_seq: u64,
 }
 
@@ -884,15 +883,10 @@ impl ConnShared {
                 }
                 let shared = child.and_then(|child| {
                     let state = self.state();
-                    state.routes.get(&child).map(|route| route.shared.clone())
+                    state.routes.get(&child).map(|route| route.delivery.child())
                 });
                 if let Some(shared) = shared {
-                    let mut state = shared.state();
-                    match code.as_str() {
-                        codes::STDIN_QUEUE_FULL => state.queue_full = true,
-                        codes::STDIN_CLOSED | codes::NO_SUCH_CHILD => state.gone = true,
-                        _ => {}
-                    }
+                    shared.refused(&code);
                 }
             }
             FromHelper::Replaced => {
@@ -922,20 +916,16 @@ impl ConnShared {
             self.outbox.send(ToHelper::Kill { child });
             return;
         }
-        let (shared, delivery, made) =
-            started(child, pid, pending.key, pending.tape, self.outbox.clone());
-        state.routes.insert(
-            child,
-            Route {
-                key,
-                delivery,
-                shared: shared.clone(),
-                last_seq: 0,
-            },
-        );
+        let (delivery, made) = started(child, pid, pending.key, pending.tape, self.outbox.clone());
+        let route = Route {
+            key,
+            delivery,
+            last_seq: 0,
+        };
+        state.routes.insert(child, route);
         drop(state);
-        if pending.answer.send(Ok(made)).is_err() {
-            shared.send(ToHelper::Kill { child });
+        if let Err(Ok(made)) = pending.answer.send(Ok(made)) {
+            made.control.kill();
         }
     }
 
@@ -1182,7 +1172,7 @@ impl Conn {
     fn attach(&self, key: ChildKey, from_seq: u64, tapes: &Path) -> io::Result<Child> {
         let info = Conn::unattached(&self.shared.state(), &key)?;
         // Outside the lock, which every other child's records wait for: this reads the tape through.
-        let (shared, delivery, made) = adopt(
+        let (delivery, made) = adopt(
             &info,
             key,
             from_seq,
@@ -1197,15 +1187,11 @@ impl Conn {
         let route = Route {
             key: made.key.0.clone(),
             delivery,
-            shared: shared.clone(),
             last_seq: from_seq.saturating_sub(1),
         };
         state.routes.insert(info.child, route);
         drop(state);
-        shared.send(ToHelper::Replay {
-            child: info.child,
-            from_seq,
-        });
+        made.control.replay(from_seq);
         Ok(made)
     }
 
