@@ -124,19 +124,13 @@ function Ready(props: {
     if (startIssues === undefined || picked.length === 0 || busy()) return;
     setPressed(true);
     setProblem();
-    startIssues(props.projectId, picked.map(linkOf), together).then(
-      (failed) => {
-        setPressed(false);
-        if (failed.length > 0) {
-          const numbers = failed.map((f) => `#${f.link.number}`).join(", ");
-          setProblem(`${numbers} did not start: ${failed[0]!.message}`);
-        }
-      },
-      (error: unknown) => {
-        setPressed(false);
-        setProblem(messageOf(error));
-      },
-    );
+    startIssues(props.projectId, picked.map(linkOf), together)
+      .then((failed) => {
+        const numbers = failed.map((f) => `#${f.link.number}`).join(", ");
+        if (failed.length > 0) setProblem(`${numbers} did not start: ${failed[0]!.message}`);
+      })
+      .catch((error: unknown) => setProblem(messageOf(error)))
+      .finally(() => setPressed(false));
   }
 
   return (
