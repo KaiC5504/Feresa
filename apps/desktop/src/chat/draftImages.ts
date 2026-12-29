@@ -1,4 +1,5 @@
 import type { ImageInput } from "../protocol/ImageInput";
+import { keptDatabase } from "./database";
 
 export type DraftImage = ImageInput & { name: string };
 
@@ -11,58 +12,10 @@ export type DraftFile = {
   thumb?: string;
 };
 
-// localStorage holds a few MB in all, too little for images, so they go to IndexedDB.
-const DATABASE = "feresa-drafts";
 const IMAGES = "images";
 const FILES = "files";
-
-let opening: Promise<IDBDatabase | undefined> | undefined;
-/** Run once a blocked open goes through late, to save what the window kept meanwhile. */
-const afterBlock: (() => void)[] = [];
-
-function database(): Promise<IDBDatabase | undefined> {
-  if (opening !== undefined) return opening;
-  const mine: Promise<IDBDatabase | undefined> = new Promise((resolve) => {
-    if (typeof indexedDB === "undefined") return resolve(undefined);
-    try {
-      const request = indexedDB.open(DATABASE, 2);
-      let givenUp = false;
-      request.onupgradeneeded = () => {
-        for (const name of [IMAGES, FILES]) {
-          if (!request.result.objectStoreNames.contains(name)) request.result.createObjectStore(name);
-        }
-      };
-      // Another window holding an older version open would keep every save and load waiting; this
-      // window keeps its own copy instead.
-      request.onblocked = () => {
-        givenUp = true;
-        resolve(undefined);
-      };
-      request.onsuccess = () => {
-        const db = request.result;
-        /** The next save opens it again. */
-        const close = () => {
-          db.close();
-          if (opening === mine) opening = undefined;
-        };
-        if (givenUp) {
-          // The block has passed, so there is no staying on the window's copy.
-          close();
-          for (const save of afterBlock) save();
-          return;
-        }
-        // A newer window upgrading the database must not be blocked by this one.
-        db.onversionchange = close;
-        resolve(db);
-      };
-      request.onerror = () => resolve(undefined);
-    } catch {
-      resolve(undefined);
-    }
-  });
-  opening = mine;
-  return mine;
-}
+// localStorage holds a few MB in all, too little for images, so they go to IndexedDB.
+const database = keptDatabase("feresa-drafts", 2, [IMAGES, FILES]);
 
 /**
  * One kind of attachment of each draft, by draft key, and the window's own copy of them. A switch
@@ -74,21 +27,13 @@ function keptLists<T>(storeName: string, stored: (item: T) => T, sameItem: (a: T
   // Kept while the database could not be opened: the window showed them without what it had stored.
   const unsaved = new Set<string>();
   const change = (keys: string[], work: (store: IDBObjectStore) => void) =>
-    void database().then((db) => {
-      if (db === undefined) {
-        for (const key of keys) unsaved.add(key);
-        return;
-      }
-      try {
-        work(db.transaction(storeName, "readwrite").objectStore(storeName));
-      } catch {
-        // A full or blocked database keeps the window's copy only.
-      }
+    void database.change(storeName, work).then((wasOpen) => {
+      if (!wasOpen) for (const key of keys) unsaved.add(key);
     });
   const put = (store: IDBObjectStore, key: string, list: T[]) =>
     list.length === 0 ? store.delete(key) : store.put(list.map(stored), key);
   const listIn = ({ result }: IDBRequest) => (Array.isArray(result) ? (result as T[]) : []);
-  afterBlock.push(() => {
+  database.afterBlock.push(() => {
     const keys = [...unsaved];
     unsaved.clear();
     if (keys.length === 0) return;
@@ -112,19 +57,10 @@ function keptLists<T>(storeName: string, stored: (item: T) => T, sameItem: (a: T
     async load(draftKey: string): Promise<T[]> {
       const known = held.get(draftKey);
       if (known !== undefined) return known;
-      const db = await database();
-      const found = await new Promise<T[] | undefined>((resolve) => {
-        if (db === undefined) return resolve(undefined);
-        try {
-          const request = db.transaction(storeName).objectStore(storeName).get(draftKey);
-          request.onsuccess = () => resolve(listIn(request));
-          request.onerror = () => resolve(undefined);
-        } catch {
-          resolve(undefined);
-        }
-      });
+      const request = await database.read(storeName, (store) => store.get(draftKey));
       // A failed read is not held: once the database opens, the next load finds what it kept.
-      if (found === undefined) return held.get(draftKey) ?? [];
+      if (request === undefined) return held.get(draftKey) ?? [];
+      const found = listIn(request);
       if (!held.has(draftKey)) held.set(draftKey, found);
       return found;
     },
