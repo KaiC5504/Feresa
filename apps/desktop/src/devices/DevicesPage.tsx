@@ -342,7 +342,7 @@ const NEARBY: Partial<Record<PairedPhone["link"], string>> = {
 /** What a device is called, over what it says of itself. */
 const Who = (props: { name?: string; sub: JSX.Element; children?: JSX.Element }) => (
   <div class="device-who ui-stack ui-grow">
-    <Show when={props.name}>
+    <Show when={props.name !== undefined}>
       <span class="device-name ui-cut" data-truncate>
         {props.name}
       </span>

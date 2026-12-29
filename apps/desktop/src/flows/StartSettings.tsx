@@ -66,7 +66,7 @@ export function StartSettingsDialog(props: {
         </Button>
       </div>
       <ul class="start-settings-files ui-list" aria-labelledby={filesId}>
-        <For each={files()} fallback={<li class="start-settings-none">Nothing is copied</li>}>
+        <For each={files()} fallback={<li class="start-settings-none ui-row">Nothing is copied</li>}>
           {(file) => (
             <li class="ui-row">
               <Show when={file.endsWith("/")} fallback={<KindIcon path={file} />}>
