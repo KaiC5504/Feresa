@@ -261,6 +261,8 @@ export function RemoveProjectDialog(props: {
  */
 export function DeleteSessionDialog(props: {
   session: Session;
+  /** It belongs to no project, so its folder is its own. */
+  chat?: boolean;
   /** The other device it runs on. */
   device?: string;
   /** Something of it is left here too, from before it moved there. */
@@ -367,6 +369,8 @@ export function DeleteSessionDialog(props: {
           <p>
             {ownWorktree()
               ? "Its chats and its worktree folder are removed."
+              : props.chat
+              ? "Its chats and its own folder are removed."
               : `Its chats are removed from Feresa. ${KEPT}`}
           </p>
         }
@@ -393,7 +397,7 @@ export function DeleteSessionDialog(props: {
       <ul class="dialog-made">
         <MadeRow name="Temp files" size={tempSize()} made={temp()} />
         <For each={made().filter((one) => one.kind !== "temp")}>
-          {(one) => <MadeRow name={nameOf(one.path)} size={sizeOf(one.path)} made={one} />}
+          {(one) => <MadeRow name={one.kind === "chat" ? "This chat's files" : nameOf(one.path)} size={sizeOf(one.path)} made={one} />}
         </For>
       </ul>
       <Show when={!unknown() && branch() !== ""}>

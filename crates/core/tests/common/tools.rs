@@ -23,16 +23,25 @@ pub struct Server {
 
 impl Server {
     pub fn start(data_dir: &Path, thread: &ThreadId) -> Server {
-        Self::start_with_lock(data_dir, thread, Path::new(""))
+        Self::start_with(data_dir, thread, &[])
+    }
+
+    pub fn start_with(data_dir: &Path, thread: &ThreadId, more: &[&str]) -> Server {
+        Self::start_as(data_dir, thread, Path::new(""), more)
     }
 
     /// On a PC whose skill lock is in the folder `lock`.
     pub fn start_with_lock(data_dir: &Path, thread: &ThreadId, lock: &Path) -> Server {
+        Self::start_as(data_dir, thread, lock, &[])
+    }
+
+    fn start_as(data_dir: &Path, thread: &ThreadId, lock: &Path, more: &[&str]) -> Server {
         let mut child = Command::new(env!("CARGO_BIN_EXE_feresa-core"))
             .arg("mcp")
             .arg("--data-dir")
             .arg(data_dir)
             .args(["--thread", &thread.0])
+            .args(more)
             .env("FERESA_SKILL_LOCK", lock)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

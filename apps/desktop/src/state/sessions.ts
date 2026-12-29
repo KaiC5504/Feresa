@@ -25,7 +25,7 @@ export const NOWHERE: Elsewhere = { partOf: () => undefined, onlyOn: () => undef
 /**
  * The sidebar's order: the pinned first, as the owner set them, then each project's that are here, then
  * each other device's, both by group and by place within it; archived left out. `isUnread` is what the
- * sidebar shows, when that is not the core's word.
+ * sidebar shows, when that is not the core's word. The chats without a project are left out while there are none.
  */
 export function groupSessions(
   projects: Project[],
@@ -49,7 +49,8 @@ export function groupSessions(
     projects: projects
       .filter((project) => elsewhere.onlyOn(project.id) === undefined)
       .sort(byPosition)
-      .map((project) => ({ project, sessions: here.filter((s) => s.project_id === project.id) })),
+      .map((project) => ({ project, sessions: here.filter((s) => s.project_id === project.id) }))
+      .filter(({ project, sessions }) => project.chats !== true || sessions.length > 0),
     devices: [...devices].map(([id, sessions]) => ({ id, sessions })),
   };
 }

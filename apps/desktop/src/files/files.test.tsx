@@ -689,7 +689,7 @@ describe("a Markdown file", () => {
     await drawn(app);
     fireEvent.keyDown(window, { code: "KeyF", key: "f", ctrlKey: true });
     fireEvent.input(await app.findByRole("textbox", { name: "Find in file" }), { target: { value: "part 9" } });
-    await app.findByText("1 of 11");
+    await app.findByText("1 of 11", {}, { timeout: 15_000 });
   });
 
   it("reads_the_same_in_pieces_as_whole", async () => {

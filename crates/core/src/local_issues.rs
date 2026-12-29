@@ -779,9 +779,20 @@ fn being_posted() -> RpcError {
 pub(crate) async fn home(core: &Core, chat: ThreadId) -> Result<(Session, Project), RpcError> {
     let thread = core.chat(&chat).await?;
     let session = core.session_here(&thread.session_id).await?;
+    ensure_has_issues(core, &session.project_id).await?;
     look_for_remote(core, &session.project_id).await?;
     let project = core.project(&session.project_id).await?;
     Ok((session, project))
+}
+
+/// Refuses for the chats without a project.
+pub(crate) async fn ensure_has_issues(core: &Core, id: &ProjectId) -> Result<(), RpcError> {
+    if core.project(id).await?.chats {
+        return Err(conflict(
+            "This chat has no project, so there is nowhere to keep an issue.",
+        ));
+    }
+    Ok(())
 }
 
 fn holds(session: &Session, number: u32) -> Option<&GithubLink> {

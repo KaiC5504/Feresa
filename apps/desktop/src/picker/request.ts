@@ -1,7 +1,7 @@
 import { type Accessor, createSignal } from "solid-js";
 import type { PickerShell, PickKind } from "../shell/host";
 
-/** Asks for a single file instead of what to attach, under a title and a button of its own. */
+/** Asks for a single file or folder, for something other than the usual, under a title and a button of its own. */
 export interface OneFile {
   title: string;
   action: string;

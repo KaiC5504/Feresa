@@ -53,6 +53,7 @@ agent_calls! {
     GithubChangeIssue: |_| true;
     GithubRead: |_| false;
     SkillPropose: |_| true;
+    ProjectPropose: |_| true;
     SessionFinish: |_| true;
     FolderAsk: |_| true;
     FileAsk: |_| true;

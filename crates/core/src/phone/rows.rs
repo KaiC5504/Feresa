@@ -283,6 +283,11 @@ fn pc_card(body: &ItemBody, place: &Place) -> Option<PcCard> {
             note: format!("Read its review and decide on {pc}"),
             ..bare(PcCardKind::Skill, "Skill")
         },
+        ItemBody::ProjectCard { name, .. } => PcCard {
+            title: name.clone(),
+            note: format!("Create the project on {pc}"),
+            ..bare(PcCardKind::Other, "New project")
+        },
         _ => return None,
     };
     Some(PcCard {

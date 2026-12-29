@@ -20,13 +20,12 @@ use crate::router::{
 };
 use crate::session_work::on_the_move;
 use crate::store::sessions::{self as store, Place};
-use crate::store::{new_id, now_ms};
-use crate::store::{projects, threads};
+use crate::store::{made as made_store, new_id, now_ms, projects, threads};
 use crate::threads::Scope;
 use crate::worktrees::{Agreed, FetchFailed, Losses, Made, Removed, Survey};
 use crate::{
-    Core, copied, finish, git, github, leftovers, lock, made, moves, outside, start_settings,
-    works_in, worktrees,
+    Core, chats, copied, finish, git, github, leftovers, lock, made, moves, outside,
+    start_settings, works_in, worktrees,
 };
 
 pub(super) fn register(router: &mut Router) {
@@ -132,6 +131,14 @@ async fn make_from(
     let title = params.title.as_deref().map(title).transpose()?;
     check_more_issues(params.from.as_ref(), &params.more_issues)?;
     let project = core.project(&params.project_id).await?;
+    if project.chats {
+        if params.worktree || params.from.is_some() {
+            return Err(bad_request(
+                "A chat without a project has no worktree and no issue.",
+            ));
+        }
+        return make_chat(core, id, &project, title).await;
+    }
     let starts_from = params.from.iter().chain(&params.more_issues);
     outside::may_start(core, &project, starts_from).await?;
     let in_folder = !project.is_git && params.from.as_ref().is_some_and(is_local);
@@ -173,6 +180,38 @@ async fn make_from(
     })
     .await?
     .ok_or_else(no_such_project)
+}
+
+/// A chat without a project, in a folder of its own.
+async fn make_chat(
+    core: &Core,
+    id: SessionId,
+    project: &Project,
+    title: Option<String>,
+) -> Result<Session, RpcError> {
+    let folder = chats::new_folder(project, &id).await?;
+    let (project, own) = (project.id.clone(), folder.clone());
+    let made = core.change(move |db, out| {
+        let tx = db.transaction()?;
+        let place = Place::Chat {
+            workdir: own.to_string_lossy().into_owned(),
+        };
+        let session = store::create_as(&tx, id, &project, title, place)?;
+        if let Some(session) = &session {
+            made_store::add(&tx, &session.id, &own, made::Kind::Chat)?;
+        }
+        tx.commit()?;
+        if let Some(session) = &session {
+            out.broadcast::<OnSessionChanged>(session);
+        }
+        Ok(session)
+    });
+    let made = made.await;
+    if !matches!(made, Ok(Some(_))) {
+        // Goes only while it is empty.
+        let _ = std::fs::remove_dir(&folder);
+    }
+    made?.ok_or_else(no_such_project)
 }
 
 async fn worktree_for(

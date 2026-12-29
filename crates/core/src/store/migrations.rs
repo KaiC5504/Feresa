@@ -313,6 +313,19 @@ pub const MIGRATIONS: &[&str] = &[
         session_id TEXT PRIMARY KEY REFERENCES sessions (id) ON DELETE CASCADE
     );
     ",
+    // 23: the project that holds the chats without one, what such a chat became, and what its
+    // Claude proposed
+    "
+    ALTER TABLE projects ADD COLUMN chats INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE sessions ADD COLUMN became TEXT;
+    ALTER TABLE sessions ADD COLUMN became_ms INTEGER;
+    ALTER TABLE sessions ADD COLUMN became_path TEXT;
+    CREATE TABLE project_proposals (
+        id TEXT PRIMARY KEY,
+        thread_id TEXT NOT NULL,
+        json TEXT NOT NULL
+    );
+    ",
 ];
 
 /// The steps after this many only add, so a core that knows at least these can go on with the
@@ -398,7 +411,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_older_database_moves_up_with_every_session_here() {
-        for schema in [9, 11, 12, 13, 16, 18, 20] {
+        for schema in [9, 11, 12, 13, 16, 18, 20, 21, 22] {
             moves_up_from(schema).await;
         }
     }

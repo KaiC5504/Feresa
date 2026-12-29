@@ -32,6 +32,7 @@ pub(super) async fn options(core: &Arc<Core>) -> Result<Reply, RpcError> {
     if let Some(newest) = newest {
         meta.model = Some(newest.to_owned());
     }
+    let with_folder = projects.into_iter().filter(|project| !project.chats);
     let project = |project: feresa_protocol::Project| StartProject {
         id: project.id.0,
         name: project.name,
@@ -39,7 +40,7 @@ pub(super) async fn options(core: &Arc<Core>) -> Result<Reply, RpcError> {
         has_issues: true,
     };
     Ok(Reply::StartOptions(StartOptions {
-        projects: projects.into_iter().map(project).collect(),
+        projects: with_folder.map(project).collect(),
         models: about::models(&meta),
         modes: about::choices(&meta.modes),
         model: meta.model,

@@ -1054,7 +1054,7 @@ pub async fn discard(project: &Project, made: &Made, temps: &Path) {
     let repo = Path::new(&project.path);
     let gone = async {
         if let Some(left) = clear(Some(repo), &made.path).await? {
-            delete_leftover(&left, temps).await?;
+            delete_leftover(&left, &[temps]).await?;
         }
         if made.made_branch {
             delete_branch_of(repo, &made.branch).await?;
@@ -1322,10 +1322,10 @@ async fn delete_once(folder: &Path) -> anyhow::Result<std::io::Result<()>> {
 }
 
 /// Deletes a folder `remove` had to leave; `false` when it is still held. A folder that is a
-/// worktree again, or a clone, is someone's new one, and stays. `temps` holds the sessions' temp
-/// folders.
-pub async fn delete_leftover(folder: &Path, temps: &Path) -> anyhow::Result<bool> {
-    if is_set_aside(folder) || folder.parent() == Some(temps) {
+/// worktree again, or a clone, is someone's new one, and stays. `ours` hold the sessions' temp
+/// folders and those of the chats without a project.
+pub async fn delete_leftover(folder: &Path, ours: &[&Path]) -> anyhow::Result<bool> {
+    if is_set_aside(folder) || folder.parent().is_some_and(|it| ours.contains(&it)) {
         return Ok(delete_once(folder).await?.is_ok());
     }
     if project_of(folder).is_none() {
@@ -1493,6 +1493,7 @@ mod tests {
             github: None,
             position: 0,
             collapsed: false,
+            chats: false,
             created_ms: 0,
         }
     }
@@ -1524,6 +1525,7 @@ mod tests {
             more_issues: Vec::new(),
             pull: None,
             place: feresa_protocol::SessionPlace::Here,
+            became: None,
             created_ms: 0,
             updated_ms: 0,
         }
@@ -2109,20 +2111,20 @@ mod tests {
         let project = project_in(folders.path());
         let session = worktree_session(&project).await;
         let workdir = Path::new(&session.workdir);
-        assert!(delete_leftover(workdir, Path::new("")).await.unwrap());
+        assert!(delete_leftover(workdir, &[]).await.unwrap());
         assert!(workdir.join(".git").exists());
 
         // Without git's record of it, it is what the delete left.
         std::fs::write(workdir.join(".git"), "gitdir: nowhere").unwrap();
         let root = Path::new(&project.path).join(".git").join("worktrees");
         std::fs::remove_dir_all(root).unwrap();
-        assert!(delete_leftover(workdir, Path::new("")).await.unwrap());
+        assert!(delete_leftover(workdir, &[]).await.unwrap());
         assert!(!workdir.exists());
 
         std::fs::create_dir_all(workdir).unwrap();
         git_in(workdir, &["init", "-q"]);
         std::fs::write(workdir.join("work.txt"), "mine").unwrap();
-        assert!(delete_leftover(workdir, Path::new("")).await.unwrap());
+        assert!(delete_leftover(workdir, &[]).await.unwrap());
         assert!(workdir.join("work.txt").exists());
     }
 
@@ -2205,11 +2207,11 @@ mod tests {
         assert_eq!(removed.branch_stays, None);
         assert!(!listed(repo, &workdir).await.unwrap());
         assert!(!branch_exists(&branch));
-        assert!(!delete_leftover(&workdir, Path::new("")).await.unwrap());
+        assert!(!delete_leftover(&workdir, &[]).await.unwrap());
         assert!(workdir.exists());
         sitter.kill().unwrap();
         sitter.wait().unwrap();
-        assert!(delete_leftover(&workdir, Path::new("")).await.unwrap());
+        assert!(delete_leftover(&workdir, &[]).await.unwrap());
         assert!(!workdir.exists());
 
         // Let go during the delete: the folder is set aside once the process has ended.
@@ -2260,10 +2262,10 @@ mod tests {
         );
         let second = remove(&session, true, false).await.unwrap().left.unwrap();
         assert_ne!(second, left);
-        assert!(delete_leftover(&left, Path::new("")).await.unwrap());
+        assert!(delete_leftover(&left, &[]).await.unwrap());
         assert!(!left.exists());
         assert!(second.exists());
-        assert!(delete_leftover(&second, Path::new("")).await.unwrap());
+        assert!(delete_leftover(&second, &[]).await.unwrap());
         assert!(!second.exists());
     }
 

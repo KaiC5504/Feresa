@@ -10,4 +10,9 @@ position: number,
 /**
  * Whether the sidebar folds its sessions away under its folder row.
  */
-collapsed: boolean, created_ms: number, };
+collapsed: boolean, 
+/**
+ * Holds the chats without a project, each in a folder of its own inside this one's. There is
+ * one at most.
+ */
+chats?: boolean, created_ms: number, };

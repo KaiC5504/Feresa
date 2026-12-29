@@ -4,7 +4,7 @@ use anyhow::Context;
 use feresa_protocol::{GithubRepo, Project, ProjectId};
 use rusqlite::{Connection, Row, params};
 
-use super::{Ordered, first_position, made, new_id, now_ms, row, rows};
+use super::{Ordered, exec, first_position, made, new_id, now_ms, row, rows};
 
 pub struct NewProject {
     pub name: String,
@@ -14,9 +14,11 @@ pub struct NewProject {
     pub github: Option<GithubRepo>,
 }
 
+const CHATS: &str = "Chats";
+
 const SELECT: &str =
     "SELECT id, name, path, is_git, github_owner, github_repo, created_ms, position,
-    collapsed FROM projects";
+    collapsed, chats FROM projects";
 
 /// In the sidebar's order.
 pub fn list(db: &Connection) -> anyhow::Result<Vec<Project>> {
@@ -32,6 +34,26 @@ pub fn path(db: &Connection, id: &ProjectId) -> anyhow::Result<Option<String>> {
     row(db, sql, [&id.0], |row| row.get(0))
 }
 
+/// The project that holds the chats without one.
+pub fn chats(db: &Connection) -> anyhow::Result<Option<Project>> {
+    row(db, &format!("{SELECT} WHERE chats"), [], from_row)
+}
+
+/// Adds the project that holds the chats without one, first in the list.
+pub fn insert_chats(db: &Connection, path: &str, path_key: &str) -> anyhow::Result<Project> {
+    let new = NewProject {
+        name: CHATS.into(),
+        path: path.into(),
+        path_key: path_key.into(),
+        is_git: false,
+        github: None,
+    };
+    let sql = "UPDATE projects SET chats = 1, name = ?2, is_git = 0 WHERE path_key = ?1";
+    insert(db, new)?;
+    exec(db, sql, [path_key, CHATS])?;
+    chats(db)?.context("the chats' project vanished")
+}
+
 /// Puts the new project first. `None` when a project with the same `path_key` is already stored.
 pub fn insert(db: &Connection, new: NewProject) -> anyhow::Result<Option<Project>> {
     made::forget(db, Path::new(&new.path))?;
@@ -43,6 +65,7 @@ pub fn insert(db: &Connection, new: NewProject) -> anyhow::Result<Option<Project
         github: new.github,
         position: first_position(db, Ordered::Projects)?,
         collapsed: false,
+        chats: false,
         created_ms: now_ms(),
     };
     let (owner, repo) = match &project.github {
@@ -118,5 +141,6 @@ fn from_row(row: &Row) -> rusqlite::Result<Project> {
         created_ms: row.get(6)?,
         position: row.get(7)?,
         collapsed: row.get(8)?,
+        chats: row.get(9)?,
     })
 }

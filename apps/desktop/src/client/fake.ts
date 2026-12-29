@@ -46,6 +46,7 @@ import type { PairedPhone } from "../protocol/PairedPhone";
 import type { PhoneStatus } from "../protocol/PhoneStatus";
 import type { PrPreview } from "../protocol/PrPreview";
 import type { ProjectCheck } from "../protocol/ProjectCheck";
+import type { ProjectProposal } from "../protocol/ProjectProposal";
 import type { ProgramLeft } from "../protocol/ProgramLeft";
 import type { Programs } from "../protocol/Programs";
 import type { Project } from "../protocol/Project";
@@ -206,6 +207,8 @@ export function createFakeConnection(seed: {
   localIssues?: Record<string, GithubIssue[]>;
   drafts?: IssueDraft[];
   skills?: SkillProposal[];
+  /** The projects Claude proposed in the chats without one. */
+  proposals?: ProjectProposal[];
   /** What `skill.file` answers per path. */
   skillFiles?: Record<string, SkillFileShown>;
   /** What the core kept of the browser's pages; `visits` counts as one unless given. */
@@ -256,6 +259,7 @@ export function createFakeConnection(seed: {
   };
   let drafts = [...(seed.drafts ?? [])];
   let skills = [...(seed.skills ?? [])];
+  let proposals = [...(seed.proposals ?? [])];
   let works = [...(seed.workThroughs ?? [])];
   let localFiles = { ...seed.localFiles };
   let devices: Devices = seed.devices ?? {
@@ -589,6 +593,20 @@ export function createFakeConnection(seed: {
     return changed("skill.changed", saved);
   };
 
+  const proposalNamed = (id: string) => {
+    const found = proposals.find((p) => p.id === id);
+    if (found === undefined) throw new RpcFailure("not_found", "This project's card is no longer kept here.");
+    return found;
+  };
+
+  const closeProposal = (id: string, change: Partial<ProjectProposal>) => {
+    const proposal = proposalNamed(id);
+    if (proposal.state !== "open") throw new RpcFailure("conflict", "That card was decided already.");
+    const saved = { ...proposal, ...change, files: [], revision: proposal.revision + 1 };
+    proposals = proposals.map((p) => (p.id === id ? saved : p));
+    return changed("project.proposal_changed", saved);
+  };
+
   /** Whether the draft's session is on another device, which then has the draft. */
   const elsewhere = (draft: IssueDraft) => {
     const sessionId = threads.find((t) => t.id === draft.thread_id)?.session_id;
@@ -706,6 +724,63 @@ export function createFakeConnection(seed: {
       projects.push(created);
       return changed("project.changed", created);
     },
+    "project.chats": () => {
+      const there = projects.find((p) => p.chats);
+      if (there !== undefined) return there;
+      const created: Project = {
+        id: `fake-project-${nextId++}`,
+        name: "Chats",
+        path: "C:\\Users\\kai\\AppData\\Local\\Feresa\\chats",
+        is_git: false,
+        chats: true,
+        position: firstPosition(projects),
+        collapsed: false,
+        created_ms: Date.now(),
+      };
+      projects.push(created);
+      return changed("project.changed", created);
+    },
+    "project.propose": ({ thread_id, name, prompt }) => {
+      for (const { id } of proposals.filter((p) => p.thread_id === thread_id && p.state === "open"))
+        closeProposal(id, { state: "replaced" });
+      const proposal: ProjectProposal = {
+        id: `fake-proposal-${nextId++}`,
+        revision: 1,
+        thread_id,
+        name,
+        prompt,
+        state: "open",
+        parent: "D:\\Repos\\Apps",
+        files: ["plan.md", "sketches/"],
+      };
+      proposals.push(proposal);
+      const body = { type: "project_card" as const, proposal_id: proposal.id, name, status: "done" as const };
+      happens(thread_id, { type: "upsert", item: { id: `fake-item-${nextId++}`, at_ms: Date.now(), body } });
+      return proposal;
+    },
+    "project.proposal": ({ proposal_id }) => proposalNamed(proposal_id),
+    "project.dismiss": ({ proposal_id }) => closeProposal(proposal_id, { state: "dismissed" }),
+    "project.create": ({ proposal_id, name, parent, git }) => {
+      const { thread_id } = proposalNamed(proposal_id);
+      const path = `${parent.replace(/[\\/]+$/, "")}\\${name}`;
+      if (projects.some((p) => p.path.toLowerCase() === path.toLowerCase()))
+        throw new RpcFailure("conflict", `There is already a folder ${path}. Pick another name.`);
+      const created: Project = {
+        id: `fake-project-${nextId++}`,
+        name,
+        path,
+        is_git: git,
+        position: firstPosition(projects),
+        collapsed: false,
+        created_ms: Date.now(),
+      };
+      projects.push(created);
+      emit("project.changed", created);
+      const session = { ...sessionNamed(threads.find((t) => t.id === thread_id)!.session_id), became: name, safe_to_remove: true };
+      sessions = sessions.map((s) => (s.id === session.id ? session : s));
+      emit("session.changed", withUnread(session));
+      return closeProposal(proposal_id, { state: "created", name, project_id: created.id, path });
+    },
     "project.remove_check": ({ project_id }) => ({
       id: `check-${project_id}`,
       made: seed.projectTemps?.[project_id],
@@ -767,7 +842,7 @@ export function createFakeConnection(seed: {
         id,
         project_id,
         title: title ?? "New session",
-        workdir: worktree ? `${project.path}-worktrees\\${id}` : project.path,
+        workdir: worktree ? `${project.path}-worktrees\\${id}` : project.chats ? `${project.path}\\${id}` : project.path,
         ...(worktree ? { worktree: { branch, base: "main", made_by_feresa: true }, branch } : {}),
         ...(from?.kind === "issue" ? { issue: from } : from?.kind === "pull" ? { pull: from } : {}),
         ...(more_issues.length > 0 ? { more_issues } : {}),
@@ -979,6 +1054,7 @@ export function createFakeConnection(seed: {
     "thread.cards": ({ thread_id }) =>
       (snapshots[thread_id]?.items ?? []).filter(({ body }) => {
         if (body.type === "issue_draft") return drafts.some((d) => d.id === body.draft_id && d.state === "draft" && !elsewhere(d));
+        if (body.type === "project_card") return proposals.some((p) => p.id === body.proposal_id && p.state === "open");
         return body.type === "skill_card" && skills.some((s) => s.id === body.skill_id && s.state === "open");
       }),
     "thread.send": ({ thread_id }) => {

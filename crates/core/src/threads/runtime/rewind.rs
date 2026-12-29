@@ -248,6 +248,11 @@ impl ThreadTask {
         });
         let (session, kept, others) = read.await?;
         let session = session.ok_or_else(|| not_found("That session does not exist."))?;
+        if self.core.project(&session.project_id).await?.chats {
+            return Ok(Err(
+                "This chat has no project, and its files stay as they are.",
+            ));
+        }
         if session.worktree.is_none() {
             return Ok(Err(
                 "This session works in the project's own folder, where others may have changed files too, so its files stay as they are.",

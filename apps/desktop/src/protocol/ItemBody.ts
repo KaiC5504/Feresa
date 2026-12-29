@@ -59,4 +59,4 @@ facts: Array<string>,
 /**
  * Folders Claude was stopped from deleting that are still there.
  */
-still_here?: Array<string>, completed?: Array<Completed>, how_to_test?: Array<string>, status: StepStatus, } | { "type": "delete_ask", folders: Array<string>, status: StepStatus, } | { "type": "skill_card", skill_id?: string, name: string, status: StepStatus, } | { "type": "other", label: string, raw: JsonValue, };
+still_here?: Array<string>, completed?: Array<Completed>, how_to_test?: Array<string>, status: StepStatus, } | { "type": "delete_ask", folders: Array<string>, status: StepStatus, } | { "type": "skill_card", skill_id?: string, name: string, status: StepStatus, } | { "type": "project_card", proposal_id?: string, name: string, status: StepStatus, } | { "type": "other", label: string, raw: JsonValue, };

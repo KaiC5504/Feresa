@@ -5,6 +5,7 @@ pub mod backup;
 mod browser_use;
 mod build_files;
 mod changes;
+mod chats;
 pub mod claude_home;
 pub mod claude_update;
 mod commands;

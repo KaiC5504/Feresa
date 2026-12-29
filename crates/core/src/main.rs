@@ -24,7 +24,7 @@ use feresa_link::net::{Bind, IrohLinks};
 use feresa_protocol::{AgentKind, PROTOCOL_VERSION, ThreadId};
 
 const USAGE: &str = "usage: feresa-core [--dev] [--data-dir <path>] [--next] [--backup] [--version]
-       feresa-core mcp --data-dir <path> --thread <id>
+       feresa-core mcp --data-dir <path> --thread <id> [--no-project]
        feresa-core on <device> [--data-dir <path>] -- <command>
        feresa-core screen-remove";
 
@@ -44,9 +44,10 @@ fn run_as_asked() -> Result<ExitCode, String> {
     let mut given = std::env::args_os().skip(1).peekable();
     // Feresa's MCP server for one chat, started by its Claude.
     if given.next_if(|arg| arg == "mcp").is_some() {
-        let (mut data_dir, mut thread) = (None, None);
+        let (mut data_dir, mut thread, mut no_project) = (None, None, false);
         while let Some(arg) = given.next() {
             match arg.to_str() {
+                Some(mcp::NO_PROJECT) => no_project = true,
                 Some("--data-dir") => {
                     data_dir = Some(given.next().ok_or("--data-dir needs a path")?.into())
                 }
@@ -61,7 +62,7 @@ fn run_as_asked() -> Result<ExitCode, String> {
         let thread = ThreadId(thread.ok_or("mcp needs --thread")?);
         // Its stdout is the MCP channel, so it logs nothing; a failure shows in Claude Code's
         // own log of the server's stderr.
-        return Ok(match mcp::serve(data_dir, thread) {
+        return Ok(match mcp::serve(data_dir, thread, no_project) {
             Ok(()) => ExitCode::SUCCESS,
             Err(err) => {
                 eprintln!("feresa mcp: {err}");

@@ -26,7 +26,8 @@ use crate::{
     PageVisit, PhoneLogPage, PhoneLogParams, PhoneRemoveParams, PhoneSendFilesParams,
     PhoneSetPushKeyParams, PhoneStatus, PhoneStopFilesParams, PrPreview, ProgramStopParams,
     ProgramStopped, Programs, ProgramsListParams, ProgramsWatchParams, Project, ProjectCheck,
-    ProjectId, ReadMark, ScreenAsked, ScreenUseParams, Session, SessionId, SessionMoveCancelParams,
+    ProjectCreateParams, ProjectId, ProjectProposal, ProjectProposalParams, ProjectProposeParams,
+    ReadMark, ScreenAsked, ScreenUseParams, Session, SessionId, SessionMoveCancelParams,
     SessionMoveCheckParams, SessionMoveParams, SessionTakeParams, SimulatorAsked,
     SimulatorUseParams, SkillApproveParams, SkillFileParams, SkillFileShown, SkillIdParams,
     SkillProposal, SkillProposeParams, SlashCommand, SshFile, SshFolder, SshFolderParams,
@@ -892,6 +893,16 @@ methods! {
     ProjectUntracked = "project.untracked": UntrackedParams => Vec<UntrackedEntry>;
     /// `bad_request` for a project that is not a git repository.
     ProjectOwnWork = "project.own_work": OwnWorkParams => OwnWork;
+    /// The project that holds the chats without one, made the first time.
+    ProjectChats = "project.chats": Empty => Project;
+    /// Only from a chat without a project, once its folder has a PLAN.md. Takes the place of the
+    /// chat's proposal before it.
+    ProjectPropose = "project.propose": ProjectProposeParams => ProjectProposal;
+    ProjectProposalGet = "project.proposal": ProjectProposalParams => ProjectProposal;
+    ProjectDismiss = "project.dismiss": ProjectProposalParams => ProjectProposal;
+    /// Makes the project's folder with a copy of the chat's files, and adds it. A folder that is
+    /// there already answers `conflict`; when anything fails nothing is left of the new one.
+    ProjectCreate = "project.create": ProjectCreateParams => ProjectProposal;
     SessionList = "session.list": SessionListParams => Vec<Session>;
     SessionCreate = "session.create": SessionCreateParams => Session;
     /// In a new worktree that starts from the project folder's own branch as it is here, the
@@ -1275,6 +1286,7 @@ events! {
     /// To the last connection that sent `browser.serve`.
     OnFileAsked = "files.asked": FileAsked;
     OnSkillChanged = "skill.changed": SkillProposal;
+    OnProjectProposalChanged = "project.proposal_changed": ProjectProposal;
     OnWorkThroughChanged = "work_through.changed": WorkThroughChanged;
     OnDevicesChanged = "devices.changed": Devices;
     /// Only to the connection whose `device.run` it belongs to.

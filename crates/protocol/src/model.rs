@@ -26,6 +26,11 @@ pub struct Project {
     /// Whether the sidebar folds its sessions away under its folder row.
     #[serde(default)]
     pub collapsed: bool,
+    /// Holds the chats without a project, each in a folder of its own inside this one's. There is
+    /// one at most.
+    #[serde(default, skip_serializing_if = "is_false")]
+    #[ts(as = "Option<bool>", optional)]
+    pub chats: bool,
     pub created_ms: i64,
 }
 
@@ -87,6 +92,10 @@ pub struct Session {
     pub pull: Option<GithubLink>,
     #[serde(default, skip_serializing_if = "SessionPlace::is_here")]
     pub place: SessionPlace,
+    /// The name of the project this chat without one became.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub became: Option<String>,
     pub created_ms: i64,
     pub updated_ms: i64,
 }
@@ -136,6 +145,8 @@ pub enum MadeKind {
     Temp,
     /// A worktree one of its commands added, or a repository in its temp folder.
     Worktree,
+    /// The folder of a chat without a project.
+    Chat,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]

@@ -59,6 +59,7 @@ const CARDS = new Set<ItemBody["type"]>([
   "issue_draft",
   "issue_batch",
   "skill_card",
+  "project_card",
   "safe_to_remove",
   "delete_ask",
 ]);

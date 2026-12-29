@@ -8,8 +8,8 @@ use std::io;
 use feresa_protocol::{
     APP_LOOK_TOOL, ASK_DELETE_TOOL, BATCH_TOOL, DRAFT_TOOL, FINISH_TOOL, GUIDE_TOOL, MCP_SERVER,
     OPEN_FILE_TOOL, PAGE_LOG_TOOL, PAGE_LOOK_TOOL, PAGE_OPEN_TOOL, PAGE_READ_TOOL, PHONE_LOG_TOOL,
-    PROGRAMS_TOOL, PROGRESS_TOOL, READ_ISSUE_TOOL, READ_LOCAL_ISSUES_TOOL, SCREEN_LOOK_TOOL,
-    SIMULATOR_LOOK_TOOL, SIMULATOR_OPEN_TOOL, SKILL_TOOL, STOP_PROGRAM_TOOL,
+    PROGRAMS_TOOL, PROGRESS_TOOL, PROJECT_TOOL, READ_ISSUE_TOOL, READ_LOCAL_ISSUES_TOOL,
+    SCREEN_LOOK_TOOL, SIMULATOR_LOOK_TOOL, SIMULATOR_OPEN_TOOL, SKILL_TOOL, STOP_PROGRAM_TOOL,
     UPDATE_LOCAL_ISSUE_TOOL, UPDATE_TOOL,
 };
 use serde_json::json;
@@ -84,6 +84,7 @@ pub fn args(spec: &ThreadStart) -> io::Result<Vec<OsString>> {
             FINISH_TOOL,
             ASK_DELETE_TOOL,
             SKILL_TOOL,
+            PROJECT_TOOL,
             GUIDE_TOOL,
             OPEN_FILE_TOOL,
             PROGRESS_TOOL,
@@ -209,6 +210,7 @@ mod tests {
                 "mcp__feresa__finish_session",
                 "mcp__feresa__ask_to_delete",
                 "mcp__feresa__propose_skill",
+                "mcp__feresa__propose_project",
                 "mcp__feresa__guide",
                 "mcp__feresa__open_file",
                 "mcp__feresa__set_progress",
@@ -229,7 +231,7 @@ mod tests {
 
         let plain = strings(&ThreadStart::default());
         assert_eq!(args[..plain.len()], plain[..]);
-        assert_eq!(args.len(), plain.len() + 26);
+        assert_eq!(args.len(), plain.len() + 27);
     }
 
     #[test]

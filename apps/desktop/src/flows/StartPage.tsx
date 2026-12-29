@@ -224,10 +224,12 @@ export function StartPage(props: {
     setMode: async (mode) => void setMeta((now) => ({ ...now, mode })),
   };
 
+  const title = () => (props.project.chats ? "New chat" : "New session");
+
   return (
     <section
       class="start-page ui-stack"
-      aria-label="New session"
+      aria-label={title()}
       data-drop-zone
       onKeyDown={(event) => {
         if (event.key !== "Escape" || event.defaultPrevented) return;
@@ -243,10 +245,12 @@ export function StartPage(props: {
           points={[[20, 56], [52, 24], [96, 38], [104, 78], [318, 20], [360, 46], [402, 30], [380, 82]]}
           links={[[0, 1], [1, 2], [2, 3], [4, 5], [5, 6], [5, 7]]}
         />
-        <h1 class="start-title">New session</h1>
+        <h1 class="start-title">{title()}</h1>
         <p class="start-project ui-inline">
-          <ChatIcon name="folder" />
-          {props.project.name}
+          <Show when={props.project.chats} fallback={<ChatIcon name="folder" />}>
+            <Icon name="telescope" />
+          </Show>
+          {props.project.chats ? "No project" : props.project.name}
         </p>
         <Show when={from}>
           {(link) => (
@@ -261,7 +265,7 @@ export function StartPage(props: {
         store={store}
         draftKey={draftKey}
         redraft={redraft()}
-        placeholder="Type / for commands"
+        placeholder={props.project.chats ? "Ask anything, or talk an idea through" : "Type / for commands"}
         busy={waits()}
         afar={device()?.name}
         where={

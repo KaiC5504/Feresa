@@ -71,6 +71,23 @@ async fn a_refused_move_stops_nothing() {
 }
 
 #[tokio::test]
+async fn a_chat_without_a_project_stays_on_its_device() {
+    let mut lab = Lab::new(WORKTREE).await;
+    let client = &mut lab.pc.client;
+    let chats = client.call::<ProjectChats>(Empty {}).await.unwrap();
+    let new = SessionCreateParams {
+        project_id: chats.id,
+        title: None,
+        worktree: false,
+        from: None,
+        more_issues: Vec::new(),
+    };
+    let chat = client.call::<SessionCreate>(new).await.unwrap();
+    let why = refused(&mut lab, |params| params.session_id = chat.id).await;
+    assert_eq!(why, "A chat without a project stays on its device.");
+}
+
+#[tokio::test]
 async fn a_prepare_that_does_not_fit_is_refused() {
     let mut lab = Lab::new(WORKTREE).await;
     let chat = lab.thread.clone();

@@ -10,6 +10,7 @@ pub mod once;
 pub mod outside;
 pub mod phones;
 pub mod prefs;
+pub mod project_proposals;
 pub mod projects;
 pub mod refused;
 pub mod sessions;
