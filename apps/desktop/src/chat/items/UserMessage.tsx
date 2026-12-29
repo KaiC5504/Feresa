@@ -31,7 +31,7 @@ function UserImage(props: { image: ImageRef; store: ThreadStore; onOpen(): void 
 
 export function UserMessage(props: ItemProps) {
   return (
-    <div class="user">
+    <div class="user in-stack">
       <UserBubble item={props.item} store={props.store} />
     </div>
   );

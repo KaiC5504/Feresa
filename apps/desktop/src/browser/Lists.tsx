@@ -36,7 +36,7 @@ function ListCard(
   const search = () => `Search ${props.title.toLowerCase()}`;
   return (
     <Popup label={props.title} class="page-pop-wide" anchor={props.anchor} browsing={props.browsing}>
-      <div class="page-pop-head">
+      <div class="page-pop-head in-row">
         <h2 class="page-pop-title">{props.title}</h2>
         <Show when={props.clear}>
           <Button size="sm" onClick={() => props.browsing.ask({ kind: "forget" })}>

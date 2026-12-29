@@ -1,12 +1,14 @@
 use std::fs::{self, File};
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, PoisonError};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use serde::Serialize;
+
+use crate::lock;
 
 /// The composer's cap on the images of one message, in file bytes: what still fits a request to
 /// the core once written as base64 (`MAX_IMAGES` in `chat/Composer.tsx`).
@@ -21,7 +23,7 @@ pub struct Dropped(Mutex<Vec<(PathBuf, Instant)>>);
 
 impl Dropped {
     pub fn remember(&self, paths: &[PathBuf], now: Instant) {
-        let mut recent = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut recent = lock(&self.0);
         recent.retain(|(_, at)| now.duration_since(*at) < READ_WITHIN);
         recent.extend(paths.iter().map(|path| (path.clone(), now)));
     }
@@ -45,7 +47,7 @@ impl Dropped {
 
     /// True once for each time `path` was dropped, while the drop is recent.
     fn take(&self, path: &Path, now: Instant) -> bool {
-        let mut recent = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut recent = lock(&self.0);
         recent.retain(|(_, at)| now.duration_since(*at) < READ_WITHIN);
         match recent.iter().position(|(dropped, _)| dropped == path) {
             Some(index) => {

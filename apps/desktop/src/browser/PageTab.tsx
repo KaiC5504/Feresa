@@ -1,4 +1,4 @@
-import { createEffect, createSignal, For, type JSX, Match, onCleanup, onMount, Show, Switch } from "solid-js";
+import { createSignal, For, type JSX, onCleanup, onMount, Show } from "solid-js";
 import { EmptyState } from "../flows/EmptyState";
 import type { Attempt } from "../flows/Notice";
 import { Button } from "../ui/Button";
@@ -9,6 +9,7 @@ import { Cards, WorkLogo } from "./Cards";
 import type { ClaudePages } from "./claude";
 import type { Homecoming } from "./home";
 import { IconButton, type IconButtonProps } from "./IconButton";
+import { keepMeasured } from "./keepMeasured";
 import { BookmarkList, DownloadList, HistoryList } from "./Lists";
 import { NewPage } from "./NewPage";
 import { Item, PageMenu } from "./PageMenu";
@@ -29,6 +30,11 @@ const DEVICES: { device?: Device; icon: IconName; label: string; note?: string }
   { device: "phone", icon: "phone", label: "Phone", note: "390 × 844" },
   { device: "tablet", icon: "tablet", label: "Tablet", note: "820 × 1180" },
 ];
+const LISTS: Partial<Record<Popups, typeof HistoryList>> = {
+  history: HistoryList,
+  bookmarks: BookmarkList,
+  downloads: DownloadList,
+};
 
 /** Puts the keyboard in the address of the page in front, with what stands there selected. */
 export function editAddress(pages: Pages) {
@@ -76,7 +82,9 @@ export function PageTab(props: {
   const mine = tools.of(props.id);
   const errors = () => mine.console.errors().length;
 
-  const measure = () => {
+  keepMeasured(() => area, () => props.moving, () => {
+    // The tools and the screen change where the page lies without a new size of the row.
+    const [isOpen, side] = [mine.open(), tools.side()];
     const { x, y, width, height } = area.getBoundingClientRect();
     const screen = tools.screenOf(props.id);
     if (screen !== undefined && page() !== undefined) {
@@ -91,35 +99,24 @@ export function PageTab(props: {
     }
     setPhone();
     const radius = Number.parseFloat(getComputedStyle(area).borderBottomLeftRadius) || 0;
-    const joined = mine.open() && tools.side() === "right" ? { joined: true as const } : {};
+    const joined = isOpen && side === "right" ? { joined: true as const } : {};
     props.pages.setArea({ x, y, width, height, radius, ...joined });
-  };
-  createEffect(() => {
-    // The tools and the screen change where the page lies without a new size of the row.
-    mine.open();
-    tools.side();
-    measure();
-    if (!props.moving) return;
-    let frame = requestAnimationFrame(function follow() {
-      measure();
-      frame = requestAnimationFrame(follow);
-    });
-    onCleanup(() => cancelAnimationFrame(frame));
   });
   onMount(() => {
-    const observer = new ResizeObserver(measure);
-    observer.observe(area);
-    onCleanup(() => {
-      observer.disconnect();
-      props.pages.setArea(undefined);
-    });
+    onCleanup(() => props.pages.setArea(undefined));
     if (page() === undefined && (box.value === "" || props.pages.typed(props.id) !== undefined)) box.focus();
     void props.browsing.records.loadBookmarks();
   });
 
+  const broken = () => {
+    const problem = props.pages.problem(props.id);
+    if (problem) return { title: "This page could not be opened", text: problem };
+    return page()?.gone && { title: "This page stopped working", text: "Reload opens it again at its address." };
+  };
+
   return (
     <section class="page-tab fills" aria-label="Browser page">
-      <div class="page-row">
+      <div class="page-row in-row">
         <IconButton icon="back" label="Back" keys="Alt+ArrowLeft" disabled={!page()?.can_go_back} onClick={() => act("back")} />
         <IconButton
           icon="forward"
@@ -208,20 +205,13 @@ export function PageTab(props: {
         <IconButton icon="fit" label="Full screen" keys="F11" disabled={!props.pages.canFill()} onClick={() => props.pages.toggleFull()} />
         <Opener icon="more" label="Browser menu" opens={["menu", "history", "bookmarks", "downloads"]} browsing={props.browsing}>
           {(anchor) => (
-            <Switch>
-              <Match when={props.browsing.popup() === "menu"}>
-                <PageMenu id={props.id} pages={props.pages} browsing={props.browsing} anchor={anchor} act={act} onSound={setSound} />
-              </Match>
-              <Match when={props.browsing.popup() === "history"}>
-                <HistoryList browsing={props.browsing} anchor={anchor} />
-              </Match>
-              <Match when={props.browsing.popup() === "bookmarks"}>
-                <BookmarkList browsing={props.browsing} anchor={anchor} />
-              </Match>
-              <Match when={props.browsing.popup() === "downloads"}>
-                <DownloadList browsing={props.browsing} anchor={anchor} />
-              </Match>
-            </Switch>
+            <Show
+              when={LISTS[props.browsing.popup()!]}
+              keyed
+              fallback={<PageMenu id={props.id} pages={props.pages} browsing={props.browsing} anchor={anchor} act={act} onSound={setSound} />}
+            >
+              {(List) => <List browsing={props.browsing} anchor={anchor} />}
+            </Show>
           )}
         </Opener>
       </div>
@@ -239,23 +229,22 @@ export function PageTab(props: {
           <LeaveFull pages={props.pages} />
         </Show>
         <Cards page={props.id} browsing={props.browsing} claude={props.claude} homecoming={props.homecoming} attempt={props.attempt} />
-        <Switch>
-          <Match when={props.pages.problem(props.id)}>
-            {(problem) => (
-              <EmptyState title="This page could not be opened" text={problem()}>
-                <ReloadPage onClick={() => act("reload")} />
-              </EmptyState>
-            )}
-          </Match>
-          <Match when={page()?.gone}>
-            <EmptyState title="This page stopped working" text="Reload opens it again at its address.">
-              <ReloadPage onClick={() => act("reload")} />
+        <Show
+          when={broken()}
+          fallback={
+            <Show when={props.pages.isNew(props.id)}>
+              <NewPage browsing={props.browsing} />
+            </Show>
+          }
+        >
+          {(it) => (
+            <EmptyState title={it().title} text={it().text}>
+              <Button kind="primary" onClick={() => act("reload")}>
+                Reload
+              </Button>
             </EmptyState>
-          </Match>
-          <Match when={props.pages.isNew(props.id)}>
-            <NewPage browsing={props.browsing} />
-          </Match>
-        </Switch>
+          )}
+        </Show>
       </div>
       <Show when={mine.open()}>
         <ToolsPanel page={props.id} tools={tools} onEdge={() => act("devtools")} onReload={() => act("reload")} />
@@ -292,7 +281,7 @@ function LeaveFull(props: { pages: Pages }) {
     >
       <button
         type="button"
-        class="popover"
+        class="popover calm"
         classList={{ "is-shown": isShown() }}
         tabindex="-1"
         aria-keyshortcuts="F11"
@@ -330,14 +319,6 @@ export function PagePicture(props: { pages: Pages }) {
 
 function cornersOf({ radius, joined, screen }: Area): string {
   return screen ? `${radius}px` : `0 0 ${joined ? 0 : radius}px ${radius}px`;
-}
-
-function ReloadPage(props: { onClick(): void }) {
-  return (
-    <Button kind="primary" onClick={() => props.onClick()}>
-      Reload
-    </Button>
-  );
 }
 
 /** A button in the row with the cards it can open: a press opens the first of them, and closes it. */

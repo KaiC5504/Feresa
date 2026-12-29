@@ -39,7 +39,7 @@ export function DraftList(props: { projectId: string; onOpenIssue(link: GithubLi
     <>
       <Show when={drafts.listProblem(props.projectId)}>
         {(problem) => (
-          <div class="draft-list-problem" role="status">
+          <div class="draft-list-problem in-row" role="status">
             <span>{problem()}</span>
             <Button size="sm" onClick={() => drafts.reloadList(props.projectId)}>
               Retry
@@ -48,8 +48,8 @@ export function DraftList(props: { projectId: string; onOpenIssue(link: GithubLi
         )}
       </Show>
       <Show when={ids().length > 0}>
-        <section class="draft-list" aria-label="Drafts">
-          <h2 class="draft-list-head">Drafts</h2>
+        <section class="draft-list in-stack" aria-label="Drafts">
+          <h2 class="draft-list-head caps">Drafts</h2>
           <For each={ids()}>
             {(id) => <DraftCard draftId={id} title={titleOf(id)} status="done" onOpenIssue={props.onOpenIssue} />}
           </For>

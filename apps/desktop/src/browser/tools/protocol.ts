@@ -12,7 +12,6 @@ export type Preview = {
 export type RemoteObject = {
   type: string;
   subtype?: string;
-  className?: string;
   value?: unknown;
   unserializableValue?: string;
   description?: string;
@@ -25,7 +24,6 @@ type CallFrame = { url: string; lineNumber: number; columnNumber: number };
 export type ConsoleCall = {
   type: string;
   args: RemoteObject[];
-  timestamp: number;
   stackTrace?: { callFrames: CallFrame[] };
 };
 
@@ -38,7 +36,7 @@ export type ExceptionDetails = {
   stackTrace?: { callFrames: CallFrame[] };
 };
 
-export type LogEntry = { source: string; level: string; text: string; url?: string; lineNumber?: number };
+export type LogEntry = { level: string; text: string; url?: string; lineNumber?: number };
 
 export type DomNode = {
   nodeId: number;
@@ -55,7 +53,6 @@ export type DomNode = {
   contentDocument?: DomNode;
   shadowRoots?: DomNode[];
   shadowRootType?: string;
-  publicId?: string;
 };
 
 type Range = { startLine: number; startColumn: number; endLine: number; endColumn: number };
@@ -72,7 +69,7 @@ export type CssProperty = {
   range?: Range;
 };
 
-export type CssStyle = { styleSheetId?: string; cssProperties: CssProperty[]; cssText?: string; range?: Range };
+export type CssStyle = { styleSheetId?: string; cssProperties: CssProperty[]; range?: Range };
 
 export type MatchedStyles = {
   inlineStyle?: CssStyle;
@@ -92,4 +89,4 @@ export type RequestSent = {
   redirectResponse?: Response;
 };
 
-export type Response = { url: string; status: number; statusText: string; headers: Headers; mimeType: string };
+export type Response = { status: number; statusText: string; headers: Headers; mimeType: string };

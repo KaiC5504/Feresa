@@ -106,7 +106,7 @@ export function createStandInStore(
     // Its folder may still be on its way: a worktree is made with the session.
     searchFiles: async () => [],
     hasOlder: () => false,
-    loadOlder: async () => 0,
+    loadOlder: async () => {},
     reach: async () => false,
     reopen: async () => {},
     ...calls,

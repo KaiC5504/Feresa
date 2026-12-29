@@ -6,10 +6,11 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{RecvTimeoutError, Sender, channel};
-use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use feresa_shell::app_window::{self, Deed};
+use feresa_shell::lock;
 use feresa_shell::page_window::Hole;
 use napi::Result;
 use napi::bindgen_prelude::Buffer;
@@ -34,7 +35,7 @@ const ENDS_WITHIN: Duration = Duration::from_secs(1);
 const PARKS_WITHIN: Duration = Duration::from_millis(50);
 
 fn turns() -> MutexGuard<'static, HashMap<i64, Turns>> {
-    TURNS.lock().unwrap_or_else(PoisonError::into_inner)
+    lock(&TURNS)
 }
 
 fn turns_of(window: i64) -> Turns {

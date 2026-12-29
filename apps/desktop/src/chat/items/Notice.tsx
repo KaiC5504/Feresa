@@ -43,7 +43,7 @@ function TextNotice(props: ItemProps) {
 
   return (
     <>
-      <p class="notice" classList={{ "notice-error": body().kind === "error" }}>
+      <p class="notice in-row" classList={{ "notice-error": body().kind === "error" }}>
         <ChatIcon name="info" />
         <span>
           <For each={body().text.split(LINK)}>
@@ -66,7 +66,7 @@ function TextNotice(props: ItemProps) {
         </span>
       </p>
       <Show when={offersRetry()}>
-        <div class="notice-retry">
+        <div class="notice-retry in-row">
           <Button size="sm" disabled={busy()} onClick={() => void run(() => props.store.retry())}>
             Retry
           </Button>

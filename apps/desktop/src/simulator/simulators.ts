@@ -1,7 +1,7 @@
 import { batch, createEffect, createSignal, onCleanup } from "solid-js";
-import { keep, readKept } from "../browser/storage";
 import { carry } from "../shell/carry";
 import { type AppState, messageOf } from "../state/app";
+import { readStored, writeStored } from "../state/stored";
 import { createScreen } from "./screen";
 import type { Simulator, SimulatorShell, SimulatorState } from "./shell";
 
@@ -14,7 +14,7 @@ const UPRIGHT = 1;
 const TURNED_LEFT = 3;
 
 function readUsed(): UsedSimulator[] {
-  const saved = readKept(USED_KEY);
+  const saved = readStored<unknown>(USED_KEY, []);
   return Array.isArray(saved) ? saved.filter((one) => typeof one?.udid === "string" && typeof one.name === "string") : [];
 }
 
@@ -37,7 +37,7 @@ export function createSimulators(shell: SimulatorShell, state: AppState) {
   const [turned, setTurned] = createSignal(kept?.turned ?? {});
   const [used, setUsed] = createSignal(readUsed());
 
-  const remember = (change: (all: UsedSimulator[]) => UsedSimulator[]) => keep(USED_KEY, JSON.stringify(setUsed(change)));
+  const remember = (change: (all: UsedSimulator[]) => UsedSimulator[]) => writeStored(USED_KEY, JSON.stringify(setUsed(change)));
 
   const sessionsWith = (udid: string) => Object.keys(chosen()).filter((id) => chosen()[id]?.udid === udid);
 
@@ -118,7 +118,8 @@ export function createSimulators(shell: SimulatorShell, state: AppState) {
         },
       };
     },
-    isOwn,    endedOf: (sessionId: string) => ended()[sessionId],
+    isOwn,
+    endedOf: (sessionId: string) => ended()[sessionId],
     /** The project's own and the last used first. */
     cards(project: string | undefined): UsedSimulator[] {
       const own = (one: { name: string }) => isOwn(project, one);

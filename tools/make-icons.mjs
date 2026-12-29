@@ -6,12 +6,12 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { crc32, deflateSync } from "node:zlib";
 import { logoPath } from "../apps/desktop/src/shell/logo.ts";
 
-const root = join(dirname(fileURLToPath(import.meta.url)), "..");
+const root = join(import.meta.dirname, "..");
 const masters = join(root, "docs", "icon");
 const out = join(root, "apps", "desktop", "icons");
 /** The tray and window icons. */
@@ -60,15 +60,9 @@ for (const size of ICO_SIZES) job(`ico-${size}`, size, svg(size, "black"));
 job("phone", PHONE, phoneSvg());
 
 function browser() {
-  const found = [
-    process.env.CHROME,
-    `${process.env.ProgramFiles}/Google/Chrome/Application/chrome.exe`,
-    `${process.env["ProgramFiles(x86)"]}/Google/Chrome/Application/chrome.exe`,
-    `${process.env.LOCALAPPDATA}/Google/Chrome/Application/chrome.exe`,
-    `${process.env.ProgramFiles}/Microsoft/Edge/Application/msedge.exe`,
-    `${process.env["ProgramFiles(x86)"]}/Microsoft/Edge/Application/msedge.exe`,
-    `${process.env.LOCALAPPDATA}/Microsoft/Edge/Application/msedge.exe`,
-  ].find((path) => path && existsSync(path));
+  const roots = [process.env.ProgramFiles, process.env["ProgramFiles(x86)"], process.env.LOCALAPPDATA];
+  const programs = ["Google/Chrome/Application/chrome.exe", "Microsoft/Edge/Application/msedge.exe"];
+  const found = [process.env.CHROME, ...programs.flatMap((program) => roots.map((root) => `${root}/${program}`))].find((path) => path && existsSync(path));
   if (!found) throw new Error("needs Chrome or Edge; set CHROME to its path");
   return found;
 }

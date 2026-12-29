@@ -18,7 +18,7 @@ export function Suggestions(props: {
           {(item, index) => (
             <button
               type="button"
-              class="popover-item"
+              class="popover-item in-row"
               role="option"
               tabIndex={-1}
               aria-selected={index() === props.active}
@@ -28,7 +28,7 @@ export function Suggestions(props: {
             >
               <span class="popover-item-label">{item.label}</span>
               <Show when={item.detail}>
-                <span class="popover-item-detail" data-truncate>
+                <span class="popover-item-detail one-line" data-truncate>
                   {item.detail}
                 </span>
               </Show>

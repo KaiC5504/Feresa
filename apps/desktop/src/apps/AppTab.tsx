@@ -1,7 +1,8 @@
-import { createEffect, createResource, createSignal, For, on, onCleanup, onMount, Show } from "solid-js";
+import { createEffect, createResource, createSignal, For, onCleanup, Show } from "solid-js";
 import type { Browsing } from "../browser/browsing";
 import { Busy } from "../browser/Busy";
 import { createCover } from "../browser/cover";
+import { keepMeasured } from "../browser/keepMeasured";
 import { Notes } from "../browser/Notes";
 import type { Hole, Rect } from "../browser/shell";
 import { EmptyState } from "../flows/EmptyState";
@@ -37,26 +38,11 @@ export function AppTab(props: Props) {
   let room!: HTMLDivElement;
   const ratio = createPixelRatio();
   const [area, setArea] = createSignal<Rect & { radius: number }>();
-  const measure = () => {
+  keepMeasured(() => room, () => props.moving, () => {
     const { x, y, width, height } = room.getBoundingClientRect();
     const radius = Number.parseFloat(getComputedStyle(room).borderBottomLeftRadius) || 0;
     setArea({ x, y, width, height, radius });
     props.apps.setRoom({ width: Math.round(width * ratio()), height: Math.round(height * ratio()) });
-  };
-  onMount(() => {
-    measure();
-    const observer = new ResizeObserver(measure);
-    observer.observe(room);
-    onCleanup(() => observer.disconnect());
-  });
-  createEffect(on(ratio, measure, { defer: true }));
-  createEffect(() => {
-    if (!props.moving) return;
-    let frame = requestAnimationFrame(function follow() {
-      measure();
-      frame = requestAnimationFrame(follow);
-    });
-    onCleanup(() => cancelAnimationFrame(frame));
   });
   const one = () => props.apps.inFront(props.sessionId);
   const id = () => one()?.id;
@@ -139,7 +125,7 @@ function Hangs(props: Props & { one: AppWindow }) {
     setStopping(false);
   };
   return (
-    <div class="app-start">
+    <div class="app-start in-stack">
       <EmptyState
         title={`${kind().label(props.one.title)} does not answer`}
         text={`It may only be busy, and comes back by itself.${kind().isEditor(props.one.title) ? " Stopping it loses what is not saved." : ""}`}
@@ -197,7 +183,7 @@ function Start(props: Props) {
       }
     >
       <Show when={!projects.loading}>
-        <div class="app-start">
+        <div class="app-start in-stack">
           <EmptyState
             title={(projects() ?? []).length === 0 ? `No ${kind().name} project here` : end() === undefined ? kind().name : `${kind().name} closed`}
             text={
@@ -210,7 +196,7 @@ function Start(props: Props) {
           >
             <For each={projects()}>
               {(project) => (
-                <div class="app-project">
+                <div class="app-project in-row">
                   <Show when={projects()!.length > 1}>
                     <span class="app-project-name one-line" title={project.folder}>
                       {project.name}

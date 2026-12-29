@@ -34,6 +34,7 @@
   opacity: 0.5;
 }
 
+/* Kept still, the light rests on the branch's end. */
 .issue-mark-light {
   animation: issue-mark-travel 1.9s linear infinite;
   stroke: #eaf6ff;
@@ -47,13 +48,6 @@
   }
   to {
     stroke-dashoffset: -10;
-  }
-}
-
-/* The light rests on the branch's end. */
-@media (prefers-reduced-motion: reduce) {
-  .issue-mark-light {
-    animation: none;
   }
 }
 
@@ -91,12 +85,9 @@
 }
 
 .draft-chevron {
-  display: grid;
-  place-items: center;
   width: var(--chip-h);
   height: var(--chip-h);
   margin-right: -7px;
-  border-radius: var(--r-pill);
   color: var(--text-3);
 }
 
@@ -152,8 +143,6 @@
 }
 
 .draft-foot {
-  display: flex;
-  align-items: center;
   justify-content: flex-end;
   gap: 8px;
   padding: 10px 12px;
@@ -168,8 +157,6 @@
 }
 
 .draft-edit {
-  display: flex;
-  flex-direction: column;
   gap: 10px;
   padding: 12px 16px;
 }
@@ -202,31 +189,21 @@
 }
 
 .draft-list {
-  display: flex;
-  flex-direction: column;
   gap: 10px;
 }
 
 .draft-list-head {
   padding: 6px 4px 0;
   color: var(--text-2);
-  font-size: 11.5px;
-  font-weight: 650;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
 }
 
 .draft-list-problem {
-  display: flex;
-  align-items: center;
   gap: 10px;
   color: var(--text-3);
   font-size: 12.5px;
 }
 
 .batch-rows {
-  display: flex;
-  flex-direction: column;
   padding: 4px 6px 6px;
   border-top: 1px solid var(--line);
 }
@@ -247,9 +224,7 @@
 }
 
 .batch-row {
-  display: flex;
   flex: 1;
-  align-items: center;
   gap: 10px;
   min-width: 0;
   height: 34px;
@@ -264,10 +239,6 @@
 
 .batch-title {
   flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .batch-off .batch-title {
@@ -340,7 +311,6 @@
 
 .safe-issue > .icon {
   margin-right: 4px;
-  color: var(--done-gh);
   align-self: center;
 }
 

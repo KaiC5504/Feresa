@@ -6,16 +6,43 @@
   min-height: 0;
 }
 
+.in-row {
+  display: flex;
+  align-items: center;
+}
+
+.in-stack {
+  display: flex;
+  flex-direction: column;
+}
+
 .one-line {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
+/* A small heading in capitals. */
+.caps {
+  color: var(--text-3);
+  font-size: 11.5px;
+  font-weight: 650;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
 .round {
   display: grid;
   place-items: center;
   border-radius: var(--r-pill);
+}
+
+/* Moves only for its looks: still where the owner asked for less motion, whatever its own rule says. */
+@media (prefers-reduced-motion: reduce) {
+  .calm {
+    animation: none !important;
+    transition: none !important;
+  }
 }
 
 /* The box around it shows where it is. */

@@ -24,7 +24,7 @@ export function PageMenu(props: {
   return (
     <Popup label="Browser menu" menu anchor={props.anchor} browsing={props.browsing}>
       <Item icon="find" label="Find" keys="Control+F" disabled={none()} onClick={() => props.browsing.find.open()} />
-      <div class="page-menu-item page-menu-zoom" role="group" aria-label="Zoom">
+      <div class="page-menu-item in-row page-menu-zoom" role="group" aria-label="Zoom">
         <Icon name="zoom" />
         <span class="page-menu-label">Zoom</span>
         <ZoomButton label="Zoom out" disabled={none()} onClick={() => props.act("zoom_out")}>
@@ -81,7 +81,7 @@ export function Item(props: { icon: IconName; label: string; keys?: string; note
   return (
     <button
       type="button"
-      class="page-menu-item"
+      class="page-menu-item in-row"
       role={props.checked === undefined ? "menuitem" : "menuitemradio"}
       aria-checked={props.checked}
       tabindex="-1"

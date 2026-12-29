@@ -284,10 +284,6 @@ export class OpenPage implements PagePlain {
     this.pages.act(this, action);
   }
 
-  reload() {
-    this.act("reload");
-  }
-
   /** Whether the owner's own click or key can be what the page acts on. */
   byOwner() {
     return Date.now() - Math.max(this.press?.at ?? 0, this.keyAt) < CLICK_COUNTS_FOR;
@@ -296,18 +292,6 @@ export class OpenPage implements PagePlain {
   /** The same, or Claude's: a pop-up may come of either. */
   wasPressed() {
     return this.byOwner() || Date.now() - this.claudeAt < CLICK_COUNTS_FOR;
-  }
-
-  pressedByClaude() {
-    this.claudeAt = Date.now();
-  }
-
-  pressed(button: string, ctrl: boolean, shift: boolean) {
-    this.press = { button, ctrl, shift, at: Date.now() };
-  }
-
-  keyPressed() {
-    this.keyAt = Date.now();
   }
 
   /** Whether the click just now was one that opens its page behind this one. */
@@ -358,7 +342,7 @@ export class OpenPage implements PagePlain {
     if (this.answers !== undefined || this.gone || this.claude) return;
     const timer = this.life.after(HANGS_AFTER, () => {
       this.answers = undefined;
-      if (this.alive && !this.gone && !this.claude && !this.prints && !hasQuestion() && !this.contents.isDevToolsOpened()) this.hangs();
+      if (this.alive && !this.gone && !this.claude && !this.prints && !hasQuestion() && !this.contents.isDevToolsOpened()) this.failedToRun(true);
     });
     this.answers = timer;
     const over = () => {
@@ -373,10 +357,6 @@ export class OpenPage implements PagePlain {
   private stopWaiting() {
     this.answers?.();
     this.answers = undefined;
-  }
-
-  hangs() {
-    this.failedToRun(true);
   }
 
   failedToRun(hung: boolean) {

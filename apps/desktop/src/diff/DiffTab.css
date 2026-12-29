@@ -1,24 +1,11 @@
 .diff-tab {
-  display: flex;
-  flex: 1;
   flex-direction: column;
-  min-width: 0;
-  min-height: 0;
 }
 
 .diff-tab-head {
-  display: flex;
   flex: none;
-  align-items: center;
   gap: 12px;
   padding: 8px 28px 12px;
-}
-
-.diff-tab-path {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .diff-tab-switch {
@@ -45,11 +32,8 @@
 }
 
 .diff-tab-body {
-  display: flex;
   flex: 1;
-  flex-direction: column;
   gap: 12px;
-  min-height: 0;
   overflow: auto;
   padding: 0 28px 24px;
 }

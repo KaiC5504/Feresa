@@ -31,7 +31,7 @@ export function RewindTool(props: { store: ThreadStore; threadId: string; itemId
   const [asking, setAsking] = createSignal(false);
   return (
     <>
-      <button type="button" class="message-tool" onClick={() => setAsking(true)}>
+      <button type="button" class="message-tool calm" onClick={() => setAsking(true)}>
         <ChatIcon name="back" />
         Rewind
       </button>
@@ -173,7 +173,7 @@ export function RewoundStrip(props: { store: ThreadStore; threadId: string }) {
     <Show when={props.store.phase() === "ready" && props.store.meta().rewound}>
       {(rewound) => (
         <div class="rewound-place">
-          <div class="rewound" role="status">
+          <div class="rewound in-row" role="status">
             <span class="rewound-says">{says(rewound().messages, rewound().files)}</span>
             <Show when={problem()}>{(text) => <span class="notice-error">{text()}</span>}</Show>
             <Button size="sm" disabled={busy()} onClick={undo}>

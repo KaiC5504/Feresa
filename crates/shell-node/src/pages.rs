@@ -1,7 +1,7 @@
 //! What pages may open and ask for, and what is remembered of them.
 
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex};
 
 use feresa_shell::browser::address;
 use feresa_shell::browser::ads::Ads;
@@ -12,6 +12,7 @@ use feresa_shell::browser::permissions::Decided;
 use feresa_shell::browser::trips::Trips;
 use feresa_shell::browser::watch;
 use feresa_shell::browser::zoom::{self, Zooms};
+use feresa_shell::lock;
 use napi::Result;
 use napi_derive::napi;
 use serde::Deserialize;
@@ -86,10 +87,6 @@ pub fn watch_script() -> &'static str {
     watch::LOOK
 }
 
-fn locked<T>(of: &Mutex<T>) -> MutexGuard<'_, T> {
-    of.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
-}
-
 /// The files the local page in one tab was made from.
 #[napi]
 pub struct PageFiles {
@@ -108,7 +105,7 @@ impl PageFiles {
 
     #[napi]
     pub fn keep(&self) -> Result<Value> {
-        value(&*locked(&self.files))
+        value(&*lock(&self.files))
     }
 
     /// Whether the page may read the file, which is then watched. `servers`: those whose path the
@@ -131,7 +128,7 @@ impl PageFiles {
                 return false;
             };
             let stamp = changes::stamp(&path);
-            locked(&files).read(path, stamp);
+            lock(&files).read(path, stamp);
             true
         })
         .await
@@ -139,22 +136,22 @@ impl PageFiles {
 
     #[napi]
     pub fn leave(&self) {
-        locked(&self.files).leave();
+        lock(&self.files).leave();
     }
 
     #[napi]
     pub fn arrive(&self) {
-        locked(&self.files).arrive();
+        lock(&self.files).arrive();
     }
 
     #[napi]
     pub fn stay(&self) {
-        locked(&self.files).stay();
+        lock(&self.files).stay();
     }
 
     #[napi(getter)]
     pub fn is_empty(&self) -> bool {
-        locked(&self.files).is_empty()
+        lock(&self.files).is_empty()
     }
 
     /// Whether one changed and stood still between two looks.
@@ -162,11 +159,10 @@ impl PageFiles {
     pub async fn have_changed(&self) -> Result<bool> {
         let files = self.files.clone();
         aside(move || {
-            let paths = locked(&files).paths();
-            let look = |path: PathBuf| (changes::stamp(&path), path);
-            let found: Vec<_> = paths.into_iter().map(look).collect();
-            let found: Vec<_> = found.into_iter().map(|(at, path)| (path, at)).collect();
-            locked(&files).have_changed(&found)
+            let paths = lock(&files).paths();
+            let stamps = paths.iter().map(|path| changes::stamp(path));
+            let found: Vec<_> = paths.iter().cloned().zip(stamps).collect();
+            lock(&files).have_changed(&found)
         })
         .await
     }
@@ -174,7 +170,7 @@ impl PageFiles {
     /// The page is about to show them. False when it did already.
     #[napi]
     pub fn take_changes(&self) -> bool {
-        locked(&self.files).take_changes()
+        lock(&self.files).take_changes()
     }
 }
 
@@ -394,7 +390,7 @@ impl Waits for Ticket {
 impl Drop for Ticket {
     fn drop(&mut self) {
         let answer = json!({ "ticket": self.number, "allow": self.allow });
-        locked(&self.answers).push(answer);
+        lock(&self.answers).push(answer);
     }
 }
 
@@ -473,6 +469,6 @@ impl PageAsks {
 
     #[napi]
     pub fn take_answers(&mut self) -> Vec<Value> {
-        std::mem::take(&mut *locked(&self.answers))
+        std::mem::take(&mut *lock(&self.answers))
     }
 }

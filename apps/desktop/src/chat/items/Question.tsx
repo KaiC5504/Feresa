@@ -22,7 +22,7 @@ export function Question(props: ItemProps) {
   return (
     <Show when={!closed()} fallback={<p class="question-closed">You closed the questions without answering.</p>}>
       <div class="question">
-        <p class="question-title">
+        <p class="question-title in-row">
           <Show when={answered()}>
             <ChatIcon name="check" />
           </Show>

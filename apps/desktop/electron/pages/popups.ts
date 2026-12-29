@@ -58,33 +58,22 @@ export class Popups {
       told = told.filter(({ at }) => Date.now() - at < TOLD_JUST_BEFORE);
       const at = told.findIndex(({ url }) => url === asked.url || url === "");
       const [script] = at < 0 ? [] : told.splice(at, 1);
-      return this.open(page, asked, script);
+      return this.open(page, asked, script) ?? { action: "deny" };
     });
   }
 
-  private open(page: OpenPage, asked: HandlerDetails, script: Told | undefined): WindowOpenHandlerResponse {
+  /** Nothing where Chromium is not to open it itself. */
+  private open(page: OpenPage, asked: HandlerDetails, script: Told | undefined): WindowOpenHandlerResponse | void {
     const { url, disposition, frameName, referrer, postBody } = asked;
     // Dropped on the page, or a link of a local one: no other page gets this far with a file, and a drop has no click.
-    if (script === undefined && url.startsWith("file:")) {
-      this.openTab(page, url, page.opensBehind());
-      return { action: "deny" };
-    }
-    if (!(script?.userGesture ?? page.wasPressed())) {
-      this.refused(page);
-      return { action: "deny" };
-    }
-    if (!rust.showsInAWindow(url)) {
-      this.pages.asking.program(page, url, page.contents.getURL());
-      return { action: "deny" };
-    }
+    if (script === undefined && url.startsWith("file:")) return this.openTab(page, url, page.opensBehind());
+    if (!(script?.userGesture ?? page.wasPressed())) return this.refused(page);
+    if (!rust.showsInAWindow(url)) return this.pages.asking.program(page, url, page.contents.getURL());
     const behind = disposition === "background-tab" || page.opensBehind();
     // A link keeps its page only when it names the window; to `_blank` it does not.
     const cuts = script?.windowFeatures.some((feature) => /^no(opener|referrer)/.test(feature)) ?? (frameName === "" || frameName === "_blank");
     // What a form sends goes out only from Chromium's own window: sent by Feresa it would have the owner's cookies along.
-    if (!postBody && (cuts || (behind && script === undefined))) {
-      this.openTab(page, url, behind, referrer);
-      return { action: "deny" };
-    }
+    if (!postBody && (cuts || (behind && script === undefined))) return this.openTab(page, url, behind, referrer);
     return {
       action: "allow",
       outlivesOpener: true,

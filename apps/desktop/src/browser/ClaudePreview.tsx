@@ -70,7 +70,7 @@ function Preview(props: {
   });
   return (
     <section class="panel-card claude-preview" aria-label={props.label}>
-      <div class="claude-preview-line">
+      <div class="claude-preview-line in-row">
         <ClaudeMark size={16} />
         <span class="claude-preview-what one-line" title={props.work.what}>
           {props.work.what}

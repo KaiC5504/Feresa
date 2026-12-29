@@ -41,8 +41,6 @@
   position: absolute;
   inset: 0;
   z-index: 3;
-  display: flex;
-  align-items: center;
   justify-content: center;
   gap: 8px;
   border-radius: calc(var(--r-composer) - 1px);
@@ -186,12 +184,9 @@ button.composer-quiet:hover,
 }
 
 .composer-attach {
-  display: grid;
   flex: none;
-  place-items: center;
   width: 28px;
   height: 28px;
-  border-radius: var(--r-pill);
   color: var(--text-2);
 }
 
@@ -226,23 +221,17 @@ button.composer-quiet:hover,
 }
 
 .composer-actions {
-  display: flex;
-  align-items: center;
   gap: 6px;
   margin-left: auto;
 }
 
 .composer-round {
   position: relative;
-  display: grid;
-  place-items: center;
   isolation: isolate;
   width: 36px;
   height: 36px;
-  border-radius: var(--r-pill);
   background: var(--btn-dark);
   box-shadow: inset 0 0 0 1px var(--line-2);
-  color: var(--text);
 }
 
 .composer-round:hover:enabled {
@@ -297,8 +286,6 @@ button.composer-quiet:hover,
 }
 
 .composer-meta {
-  display: flex;
-  align-items: center;
   justify-content: center;
   gap: 14px;
   height: 30px;
@@ -343,11 +330,7 @@ button.composer-quiet:hover,
 
 .popover-header {
   padding: 6px 10px 4px;
-  color: var(--text-3);
   font-size: 0.82em;
-  font-weight: 650;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
 }
 
 .picker-group + .picker-group {
@@ -357,9 +340,7 @@ button.composer-quiet:hover,
 }
 
 .popover-item {
-  display: flex;
   flex: none;
-  align-items: center;
   gap: 12px;
   width: 100%;
   min-height: var(--btn-h);
@@ -385,11 +366,7 @@ button.composer-quiet:hover,
 }
 
 .popover-item-detail {
-  min-width: 0;
-  overflow: hidden;
   color: var(--text-3);
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 :is(.popover-item:hover, .popover-item[aria-selected="true"]) .popover-item-detail {

@@ -137,11 +137,7 @@ export function TerminalView(props: {
       if (event.code === "KeyC" && !event.shiftKey && term?.hasSelection()) {
         void navigator.clipboard?.writeText(term.getSelection()).catch(() => {});
         term.clearSelection();
-        event.preventDefault();
-        return false;
-      }
-      if (event.code === "KeyV" && !event.shiftKey) {
-        event.preventDefault();
+      } else if (event.code === "KeyV" && !event.shiftKey) {
         navigator.clipboard
           ?.readText()
           .then((text) => {
@@ -149,14 +145,10 @@ export function TerminalView(props: {
             if (text !== "") term?.paste(text);
           })
           .catch(() => {});
-        return false;
-      }
-      if (event.code === "KeyF" && event.shiftKey) {
-        event.preventDefault();
-        setFinding(true);
-        return false;
-      }
-      return true;
+      } else if (event.code === "KeyF" && event.shiftKey) setFinding(true);
+      else return true;
+      event.preventDefault();
+      return false;
     });
 
     let lastSent = 0;

@@ -1,4 +1,5 @@
 import { createEffect, createMemo, createSignal, on, onCleanup } from "solid-js";
+import { readFile } from "../chat/attachments";
 import type { Connection } from "../client/connection";
 import type { Attempt } from "../flows/Notice";
 import type { BrowserAsked } from "../protocol/BrowserAsked";
@@ -8,6 +9,7 @@ import type { PageTask } from "../protocol/PageTask";
 import { carry } from "../shell/carry";
 import type { AppState } from "../state/app";
 import { tabKey } from "../state/tabs";
+import { listen } from "../ui/listen";
 import { doing } from "./asked";
 import type { Pages } from "./pages";
 import { createPreviewed, createWatch } from "./previews";
@@ -56,13 +58,7 @@ async function fitted({ data, width, height }: PagePicture): Promise<ImageInput>
   paint.drawImage(image, 0, 0, width, height);
   image.close();
   const small = await canvas.convertToBlob({ type: "image/jpeg", quality: 0.8 });
-  const url = await new Promise<string>((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(reader.result as string);
-    reader.onerror = () => reject(reader.error);
-    reader.readAsDataURL(small);
-  });
-  return { media_type: "image/jpeg", data_base64: url.slice(url.indexOf(",") + 1) };
+  return { ...own, data_base64: (await readFile(new File([small], ""))).data_base64 };
 }
 
 /** Does in the pages what the chats' Claude asks for through the core. Call inside a reactive root. */
@@ -130,9 +126,7 @@ export function createClaudePages(shell: BrowserShell, conn: Connection, state: 
 
   const { isWatched, watch } = createWatch();
   const [inView, setInView] = createSignal(!document.hidden);
-  const onVisibility = () => setInView(!document.hidden);
-  document.addEventListener("visibilitychange", onVisibility);
-  onCleanup(() => document.removeEventListener("visibilitychange", onVisibility));
+  listen(document, "visibilitychange", () => setInView(!document.hidden));
   /** The page the preview shows: the one Claude used last in the session in view. */
   const previewed = createPreviewed(state, (session) => works.works().findLast((work) => work.session === session && !work.over));
   const pictured = createMemo(() => (isWatched() && inView() ? previewed()?.place : undefined));

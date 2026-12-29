@@ -6,7 +6,7 @@ mod answers;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use feresa_phone_protocol::{
@@ -24,7 +24,7 @@ use crate::link::{Link, What};
 use crate::log::{Log, Unwritten};
 use crate::messages::Outgoing;
 use crate::saved::{self, Pairing, Saved, SavedAnswer, SavedHome, SavedPush, Unsaved};
-use crate::{HomeView, LinkPath, LinkState, PhoneError, home};
+use crate::{HomeView, LinkPath, LinkState, PhoneError, failed, home, lock};
 
 /// An answer older than this no longer says what the owner wants now.
 pub const KEPT_FOR_MS: i64 = 24 * 60 * 60 * 1000;
@@ -70,7 +70,7 @@ struct Push {
 }
 
 /// What the listener has not been told yet.
-#[derive(Default)]
+#[derive(Default, PartialEq)]
 pub struct News {
     pub link: bool,
     pub home: bool,
@@ -158,7 +158,7 @@ impl Shared {
     }
 
     pub fn lock(&self) -> MutexGuard<'_, State> {
-        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+        lock(&self.state)
     }
 
     /// Changes the state and wakes whoever waits for what changed.
@@ -173,7 +173,7 @@ impl Shared {
     /// What the last pairing left goes at once: the saver would do it later, and take what is sent
     /// first under this one along.
     pub fn pair(&self, pairing: Pairing) {
-        let _disk = self.disk.lock().unwrap_or_else(PoisonError::into_inner);
+        let _disk = lock(&self.disk);
         saved::erase(&self.dir);
         self.with(|state| {
             state.pair(pairing);
@@ -184,7 +184,7 @@ impl Shared {
     /// Ends the pairing begun as `epoch`. Its files go first: once the app hears of this it may
     /// open the same folder anew.
     pub fn forget(&self, epoch: u64) {
-        let _disk = self.disk.lock().unwrap_or_else(PoisonError::into_inner);
+        let _disk = lock(&self.disk);
         if self.lock().epoch != epoch {
             return;
         }
@@ -432,30 +432,19 @@ impl State {
         }
     }
 
-    /// That device no longer tells of this one; `false` once none does.
-    pub fn told_no_more(&mut self, by: &str) -> bool {
+    /// Forgets those that told of this device but the ones to `keep`; `false` when that leaves
+    /// none, and its code was not read here.
+    pub fn keep_tellers(&mut self, keep: impl Fn(&String) -> bool) -> bool {
         let Some(via) = self.pairing.as_mut().and_then(|it| it.via.as_mut()) else {
             return true;
         };
         let before = via.len();
-        via.retain(|it| it != by);
+        via.retain(keep);
         self.unsaved.pairing |= via.len() != before;
         !via.is_empty()
     }
 
-    /// Forgets those that told of this device and are not `paired` any more; `false` when that
-    /// leaves none.
-    pub fn keep_tellers(&mut self, paired: &[String]) -> bool {
-        let Some(via) = self.pairing.as_mut().and_then(|it| it.via.as_mut()) else {
-            return true;
-        };
-        let before = via.len();
-        via.retain(|it| paired.contains(it));
-        self.unsaved.pairing |= via.len() != before;
-        !via.is_empty()
-    }
-
-    pub fn home_view(&self, now_ms: i64) -> HomeView {
+    pub fn home_view(&self) -> HomeView {
         HomeView {
             on: HashMap::new(),
             devices: Vec::new(),
@@ -466,7 +455,7 @@ impl State {
                 .as_ref()
                 .map(|pairing| pairing.name.clone())
                 .unwrap_or_default(),
-            seen_ms: self.seen(now_ms),
+            seen_ms: self.seen(),
             current: self.is_current(),
             waiting: self.all_waiting(),
         }
@@ -476,9 +465,9 @@ impl State {
         self.home_told && matches!(self.link_state, LinkState::Connected { .. })
     }
 
-    pub fn seen(&self, now_ms: i64) -> Option<i64> {
+    pub fn seen(&self) -> Option<i64> {
         match self.is_current() {
-            true => Some(now_ms),
+            true => Some(self.now_ms()),
             false => self.seen_ms,
         }
     }
@@ -548,7 +537,8 @@ impl State {
     }
 
     /// A new connection, whose `Hello` is on its way: everything the PC must have or tell again.
-    pub fn link_up(&mut self, link: Arc<Link>, now_ms: i64) {
+    pub fn link_up(&mut self, link: Arc<Link>) {
+        let now_ms = self.now_ms();
         for kept in &mut self.outbox {
             kept.due = Due::Now;
         }
@@ -739,7 +729,7 @@ impl State {
         chat.close();
         self.drop_shown_messages(thread_id);
         self.note(LogLevel::Info, "chat", &format!("close {thread_id}"));
-        self.unsaved.chat(thread_id);
+        add_chat(&mut self.unsaved.chats, thread_id);
         self.unsaved.urgent = true;
         let request = Request::CloseChat {
             thread_id: thread_id.to_owned(),
@@ -794,7 +784,7 @@ impl State {
             tell(chat.waiters, &Err(PhoneError::NotFound));
         }
         self.note(LogLevel::Info, "chat", &format!("gone {thread_id}"));
-        self.unsaved.chat(thread_id);
+        add_chat(&mut self.unsaved.chats, thread_id);
         self.news.gone.push(thread_id.to_owned());
     }
 
@@ -804,8 +794,8 @@ impl State {
             return;
         };
         if change(chat) {
-            self.news.chat(thread_id);
-            self.unsaved.chat(thread_id);
+            add_chat(&mut self.news.chats, thread_id);
+            add_chat(&mut self.unsaved.chats, thread_id);
         } else if chat.due == Due::Done {
             chat.due = Due::Now;
             let text = format!("out of step, asked again {thread_id}");
@@ -950,8 +940,8 @@ impl State {
                         chat.due = Due::Done;
                     }
                     tell(std::mem::take(&mut chat.waiters), &Ok(()));
-                    self.news.chat(&thread_id);
-                    self.unsaved.chat(&thread_id);
+                    add_chat(&mut self.news.chats, &thread_id);
+                    add_chat(&mut self.unsaved.chats, &thread_id);
                     self.drop_taken_messages(&thread_id);
                     self.drop_settled_answers();
                 }
@@ -1062,36 +1052,26 @@ impl State {
     pub fn odd(&self) -> PhoneError {
         let device = self.called();
         let device = device.as_deref().unwrap_or("Your PC");
-        PhoneError::Failed {
-            message: format!("{device} answered something else than was asked."),
-        }
+        failed(format!("{device} answered something else than was asked."))
     }
 
     fn failure(&self, code: Failure, message: &str) -> PhoneError {
         match code {
             Failure::NotFound => PhoneError::NotFound,
-            Failure::Unsupported => {
-                match self
-                    .link
-                    .as_ref()
-                    .is_some_and(|link| link.version() > VERSION)
-                {
-                    true => PhoneError::UpdatePhone,
-                    false => self.too_old(),
-                }
-            }
-            Failure::Unavailable | Failure::Other => PhoneError::Failed {
-                message: message.to_owned(),
+            Failure::Unsupported => match &self.link {
+                Some(link) if link.version() > VERSION => PhoneError::UpdatePhone,
+                _ => self.too_old(),
             },
+            Failure::Unavailable | Failure::Other => failed(message),
         }
     }
 
     // What the saver writes
 
-    pub fn home_to_save(&self, now_ms: i64) -> SavedHome {
+    pub fn home_to_save(&self) -> SavedHome {
         SavedHome {
             sessions: self.home.clone(),
-            seen_ms: self.seen(now_ms),
+            seen_ms: self.seen(),
         }
     }
 
@@ -1122,21 +1102,14 @@ impl State {
 
 impl News {
     pub fn any(&self) -> bool {
-        self.link
-            || self.home
-            || !self.chats.is_empty()
-            || !self.gone.is_empty()
-            || !self.refused.is_empty()
-            || !self.unsent.is_empty()
-            || self.files
-            || !self.left.is_empty()
-            || self.others.is_some()
+        *self != Self::default()
     }
+}
 
-    pub fn chat(&mut self, thread_id: &str) {
-        if !self.chats.iter().any(|id| id == thread_id) {
-            self.chats.push(thread_id.to_owned());
-        }
+/// Adds a chat to those there is news of, or that are to be saved, once.
+pub fn add_chat(chats: &mut Vec<String>, thread_id: &str) {
+    if !chats.iter().any(|id| id == thread_id) {
+        chats.push(thread_id.to_owned());
     }
 }
 

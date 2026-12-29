@@ -97,7 +97,7 @@ export class Hand {
       if (task.tool === "act" && task.action === "reload") await this.revive();
     } else if (task.tool === "act" && task.action === "reload" && !this.page.prints && !(await this.isAnswering())) {
       this.check();
-      this.page.hangs();
+      this.page.failedToRun(true);
       await this.revive();
     }
     if (task.tool === "act" && task.action === "close") {
@@ -121,7 +121,7 @@ export class Hand {
 
   /** A page without a process, or whose process hangs, answers nothing until it has a new one. */
   private async revive() {
-    this.page.reload();
+    this.page.act("reload");
     for (let waited = 0; this.page.state().gone && waited < ANSWERS_WITHIN; waited += 50) await sleep(50);
   }
 

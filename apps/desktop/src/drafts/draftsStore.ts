@@ -171,5 +171,3 @@ function createDraftsStore(conn: Connection) {
     setEditing: (id: string, on: boolean) => setEdited((now) => [...now.filter((other) => other !== id), ...(on ? [id] : [])]),
   };
 }
-
-export type DraftsStore = ReturnType<typeof createDraftsStore>;

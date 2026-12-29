@@ -11,8 +11,6 @@
 }
 
 .site-permission {
-  display: flex;
-  align-items: center;
   gap: 4px;
   min-height: 38px;
   padding: 0 0 0 10px;

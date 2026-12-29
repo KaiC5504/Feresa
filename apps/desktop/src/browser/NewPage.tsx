@@ -33,11 +33,11 @@ export function NewPage(props: { browsing: Browsing }) {
         <div class="new-page-column">
           <Show when={local().length > 0}>
             <section aria-label="On this PC">
-              <h2 class="entry-section">On this PC</h2>
+              <h2 class="entry-section caps">On this PC</h2>
               <div class="picture-cards">
                 <For each={local()}>
                   {(page) => (
-                    <button type="button" class="picture-card" title={shownAddress(page.url)} onClick={() => go(page.url)}>
+                    <button type="button" class="picture-card in-stack" title={shownAddress(page.url)} onClick={() => go(page.url)}>
                       <span class="page-card-picture">
                         <Show
                           when={props.browsing.pictures.stills.of(pageOf(page.url))}
@@ -46,7 +46,7 @@ export function NewPage(props: { browsing: Browsing }) {
                           {(still) => <img src={still()} alt="" />}
                         </Show>
                       </span>
-                      <span class="page-card-name">
+                      <span class="page-card-name in-row">
                         <SiteIcon page={page} browsing={props.browsing} />
                         <Title page={page} />
                       </span>

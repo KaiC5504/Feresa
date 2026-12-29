@@ -17,8 +17,9 @@ mod signins;
 mod updates;
 mod window;
 
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 
+use feresa_shell::lock;
 use napi::bindgen_prelude::{spawn_blocking, start_async_runtime};
 use napi::threadsafe_function::{
     ThreadsafeFunction, ThreadsafeFunctionCallMode, UnknownReturnValue,
@@ -39,21 +40,17 @@ static LISTENER: Mutex<Option<Arc<Listener>>> = Mutex::new(None);
 pub fn listen(listener: Listener) {
     // An update that failed closed this copy, and is tried again.
     start_async_runtime();
-    let mut heard = LISTENER.lock().unwrap_or_else(PoisonError::into_inner);
-    *heard = Some(Arc::new(listener));
+    *lock(&LISTENER) = Some(Arc::new(listener));
 }
 
 /// Whoever heard them would otherwise stay in memory with all that they hold.
 fn unheard() {
-    LISTENER
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .take();
+    lock(&LISTENER).take();
 }
 
 /// From any thread.
 fn emit(event: &str, payload: impl Serialize) {
-    let listener = LISTENER.lock().unwrap_or_else(PoisonError::into_inner);
+    let listener = lock(&LISTENER);
     let Some(listener) = listener.clone() else {
         return;
     };

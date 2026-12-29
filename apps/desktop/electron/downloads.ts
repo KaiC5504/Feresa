@@ -57,11 +57,11 @@ export class Downloads {
     return { items: this.items, rust: this.rust, isOpen: this.isOpen };
   }
 
-  isWith(native: DownloadsNative) {
+  isWith(native: unknown) {
     return this.rust === native;
   }
 
-  /** The list goes over by its file, so only one module may have it at a time. */
+  /** From the program before, once nothing is under way there: the list goes over by its file, so only one module may have it at a time. */
   takeOver() {
     if (this.rust === own || this.rust.downloadsAtWork()) return;
     if (this.isOpen) this.rust.downloadsEnd();

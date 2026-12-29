@@ -1,8 +1,6 @@
 .screen-tab {
   position: relative;
   flex: 1;
-  min-width: 0;
-  min-height: 0;
   overflow: hidden;
   border-radius: inherit;
   background: #0c0c0c;
@@ -40,8 +38,6 @@
 }
 
 .screen-says {
-  display: flex;
-  flex-direction: column;
   align-items: center;
   gap: 8px;
   max-width: 380px;
@@ -73,8 +69,6 @@
   position: absolute;
   left: 50%;
   z-index: 3;
-  display: flex;
-  align-items: center;
   border: 1px solid var(--line-2);
   border-radius: var(--r-pill);
   background: var(--pop);
@@ -87,6 +81,9 @@
   opacity: 0;
   pointer-events: none;
   translate: -50% 10px;
+  transition:
+    opacity 180ms,
+    translate 420ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .screen-pill.is-up,
@@ -134,13 +131,5 @@
   6%,
   90% {
     opacity: 1;
-  }
-}
-
-@media (prefers-reduced-motion: no-preference) {
-  .screen-pill {
-    transition:
-      opacity 180ms,
-      translate 420ms cubic-bezier(0.22, 1, 0.36, 1);
   }
 }

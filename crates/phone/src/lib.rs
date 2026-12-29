@@ -22,7 +22,7 @@ mod view;
 use std::future::Future;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime};
 
 use feresa_phone_protocol::{
@@ -39,7 +39,7 @@ use tokio::time::sleep;
 use all::All;
 use device::{Device, Own};
 use door::Door;
-use state::Clock;
+use state::{Clock, State};
 
 pub use compacting::*;
 pub use demo::{Demo, demo};
@@ -148,7 +148,7 @@ impl Phone {
 
     /// The chat as last seen, for the time until its device has sent it.
     pub fn saved_chat(&self, thread_id: String) -> Option<ChatPage> {
-        safely(|| self.all.with_page(&thread_id).saved_chat(&thread_id)).flatten()
+        safely(|| self.all.with_page(&thread_id).shared.saved_chat(&thread_id)).flatten()
     }
 
     /// Pairs with the PC whose code was read; answers its name. The other devices that PC is
@@ -182,10 +182,9 @@ impl Phone {
     /// what a chat says, a command, a key or a token. `at_ms` is for something that happened
     /// earlier.
     pub fn log(&self, level: LogLevel, part: String, text: String, at_ms: Option<i64>) {
-        safely(|| {
-            for device in self.all.every() {
-                device.log(level, &part, &text, at_ms);
-            }
+        self.change_all(|state| {
+            state.log.add(at_ms, level, &part, &text);
+            state.log_to_disk();
         });
     }
 
@@ -212,11 +211,7 @@ impl Phone {
     }
 
     pub fn close_chat(&self, thread_id: String) {
-        safely(|| {
-            for device in self.all.every() {
-                device.close_chat(&thread_id);
-            }
-        });
+        self.change_all(|state| state.close_chat(&thread_id));
     }
 
     /// Connects if need be. `OutOfReach` after `within_ms`: the answer is then kept, and goes
@@ -234,7 +229,7 @@ impl Phone {
 
     /// Answers no device has confirmed, the ones on their way included.
     pub fn unsent(&self) -> Vec<UnsentAnswer> {
-        self.of_every(|device| device.unsent())
+        self.of_every(|state| state.unsent())
     }
 
     /// Returns once the chat's device has the message, or with `OutOfReach` after `within_ms`: it
@@ -296,14 +291,13 @@ impl Phone {
 
     /// The chat's messages its page does not show yet, oldest first.
     pub fn waiting_messages(&self, thread_id: String) -> Vec<WaitingMessage> {
-        self.of_every(|device| device.waiting_messages(&thread_id))
+        self.of_every(|state| state.waiting_messages(&thread_id))
     }
 
     /// Takes a message that `can_change` out of the chat, to be written anew.
     pub fn take_back(&self, send_id: String) -> Option<TakenBack> {
-        let every = || self.all.every();
-        let back = || every().iter().find_map(|device| device.take_back(&send_id));
-        safely(back).flatten()
+        let back = |device: Arc<Device>| device.shared.with(|state| state.take_back(&send_id));
+        safely(|| self.all.every().into_iter().find_map(back)).flatten()
     }
 
     /// Ends the agent's turn.
@@ -437,20 +431,12 @@ impl Phone {
 
     /// Calls it off if it is not over, and takes it off the list. What has come stays.
     pub fn drop_transfer(&self, id: String) {
-        safely(|| {
-            for device in self.all.every() {
-                device.drop_transfer(&id);
-            }
-        });
+        self.change_all(|state| state.drop_transfer(&id));
     }
 
     /// The app has done with what came all it wanted to.
     pub fn took_in(&self, id: String) {
-        safely(|| {
-            for device in self.all.every() {
-                device.took_in(&id);
-            }
-        });
+        self.change_all(|state| state.took_in(&id));
     }
 
     /// While on, files go on moving with the app off the screen.
@@ -482,19 +468,18 @@ impl Phone {
         app: AppInfo,
         listener: Arc<dyn Listener>,
     ) -> Result<Arc<Self>, PhoneError> {
-        let failed = |message: String| PhoneError::Failed { message };
         let key: [u8; 32] = key
             .try_into()
-            .map_err(|_| failed("The phone's key is not 32 bytes.".into()))?;
+            .map_err(|_| failed("The phone's key is not 32 bytes."))?;
         if push_key.len() != 32 {
-            return Err(failed("The push key is not 32 bytes.".into()));
+            return Err(failed("The push key is not 32 bytes."));
         }
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .thread_name("feresa-phone")
             .enable_all()
             .build()
-            .map_err(|err| failed(err.to_string()))?;
+            .map_err(failed)?;
         let door = Door::new(SecretKey::from_bytes(&key), surroundings.local);
         let own = Own {
             push_key,
@@ -508,7 +493,7 @@ impl Phone {
             several: Arc::default(),
         };
         let stirred = own.stir.subscribe();
-        let all = All::new(PathBuf::from(dir), own).map_err(|err| failed(err.to_string()))?;
+        let all = All::new(PathBuf::from(dir), own).map_err(failed)?;
         let all = Arc::new(all);
         runtime.spawn(for_ever({
             let all = all.clone();
@@ -520,10 +505,17 @@ impl Phone {
         }))
     }
 
-    fn of_every<T>(&self, list: impl Fn(&Device) -> Vec<T>) -> Vec<T> {
-        let every = || self.all.every();
-        let all = || every().iter().flat_map(|device| list(device)).collect();
-        safely(all).unwrap_or_default()
+    fn of_every<T>(&self, list: impl Fn(&State) -> Vec<T>) -> Vec<T> {
+        let of_one = |device: Arc<Device>| list(&device.shared.lock());
+        safely(|| self.all.every().into_iter().flat_map(of_one).collect()).unwrap_or_default()
+    }
+
+    fn change_all(&self, change: impl Fn(&mut State)) {
+        safely(|| {
+            for device in self.all.every() {
+                device.shared.with(&change);
+            }
+        });
     }
 }
 
@@ -542,10 +534,19 @@ fn safely<T>(work: impl FnOnce() -> T) -> Option<T> {
     catch_unwind(AssertUnwindSafe(work)).ok()
 }
 
-fn broken() -> PhoneError {
+fn failed(why: impl ToString) -> PhoneError {
     PhoneError::Failed {
-        message: "Something went wrong in Feresa. Try again.".into(),
+        message: why.to_string(),
     }
+}
+
+fn broken() -> PhoneError {
+    failed("Something went wrong in Feresa. Try again.")
+}
+
+/// A panic in one call must not take every later one with it.
+fn lock<T>(of: &Mutex<T>) -> MutexGuard<'_, T> {
+    of.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 async fn for_ever<F: Future<Output = ()>>(work: impl Fn() -> F) {

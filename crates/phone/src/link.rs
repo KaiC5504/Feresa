@@ -2,8 +2,8 @@
 
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv6Addr, UdpSocket};
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use feresa_phone_protocol::{Reply, Request, RequestFrame, VERSION, encode};
@@ -12,7 +12,7 @@ use iroh::endpoint::{Connection, Path};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::Instant;
 
-use crate::{LinkPath, PhoneError};
+use crate::{LinkPath, PhoneError, lock};
 
 /// How long the PC may send nothing at all, not even an acknowledgement, after it was asked
 /// something. iOS can take an app's sockets without a word, and a connection's own limit is far
@@ -114,13 +114,9 @@ impl Link {
         }
     }
 
-    fn asked(&self) -> MutexGuard<'_, Asked> {
-        self.asked.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
     pub fn ask(&self, request: Request, what: What) {
         let received = self.received();
-        let mut asked = self.asked();
+        let mut asked = lock(&self.asked);
         if asked.ended {
             return;
         }
@@ -145,12 +141,12 @@ impl Link {
     }
 
     pub fn answered(&self, id: u64) -> Option<What> {
-        self.asked().waiting.remove(&id)
+        lock(&self.asked).waiting.remove(&id)
     }
 
     /// Lets go of everything that still waits; whoever asked finds out by that.
     pub fn end(&self) {
-        let mut asked = self.asked();
+        let mut asked = lock(&self.asked);
         asked.ended = true;
         asked.waiting.clear();
     }
@@ -164,7 +160,7 @@ impl Link {
         loop {
             tokio::time::sleep(Duration::from_millis(250)).await;
             let received = self.received();
-            let mut asked = self.asked();
+            let mut asked = lock(&self.asked);
             match &asked.unheard {
                 Some(unheard) if received > unheard.received => asked.unheard = None,
                 Some(unheard) if Instant::now() > unheard.give_up => return,

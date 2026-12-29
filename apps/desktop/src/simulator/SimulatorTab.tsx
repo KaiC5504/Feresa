@@ -83,11 +83,11 @@ function PickSimulator(props: Props & { onPick(one: Omit<UsedSimulator, "used_ms
         </Show>
         <Show when={cards().length > 0}>
           <section aria-label="Your simulators">
-            <h2 class="entry-section">Your simulators</h2>
+            <h2 class="entry-section caps">Your simulators</h2>
             <div class="picture-cards">
               <For each={cards()}>
                 {(one) => (
-                  <button type="button" class="picture-card" onClick={() => props.onPick(one)}>
+                  <button type="button" class="picture-card in-stack" onClick={() => props.onPick(one)}>
                     <span class="sim-card-picture">
                       <Show when={one.picture} fallback={<Icon name={one.pad ? "tablet" : "phone"} />}>
                         {(picture) => <img src={picture()} alt="" />}
@@ -104,7 +104,7 @@ function PickSimulator(props: Props & { onPick(one: Omit<UsedSimulator, "used_ms
           </section>
         </Show>
         <section aria-label="On the Mac">
-          <h2 class="entry-section">On the Mac</h2>
+          <h2 class="entry-section caps">On the Mac</h2>
           <Show
             when={simulators.problem()}
             fallback={
@@ -118,7 +118,7 @@ function PickSimulator(props: Props & { onPick(one: Omit<UsedSimulator, "used_ms
               >
                 <For each={others()} fallback={<p class="sim-none">No others.</p>}>
                   {(one) => (
-                    <button type="button" class="sim-line" onClick={() => props.onPick(one)}>
+                    <button type="button" class="sim-line in-row" onClick={() => props.onPick(one)}>
                       <Icon name={one.pad ? "tablet" : "phone"} />
                       <span class="sim-line-name one-line">{one.name}</span>
                       <span class="sim-line-system">{one.system}</span>
@@ -132,7 +132,7 @@ function PickSimulator(props: Props & { onPick(one: Omit<UsedSimulator, "used_ms
             }
           >
             {(problem) => (
-              <div class="sim-problem">
+              <div class="sim-problem in-row">
                 <p>{problem()}</p>
                 <Button onClick={() => void simulators.look()}>Try again</Button>
               </div>
@@ -175,9 +175,10 @@ function Phone(props: Props & { one: UsedSimulator; onAnother(): void }) {
     pressed.clear();
   }
 
+  let screen!: ReturnType<Simulators["view"]>;
   onMount(() => {
     let size: { width: number; height: number } | undefined;
-    const screen = props.simulators.view(udid, canvas, {
+    screen = props.simulators.view(udid, canvas, {
       first: () => setDrawn(true),
       size(now) {
         size = now;
@@ -185,7 +186,6 @@ function Phone(props: Props & { one: UsedSimulator; onAnother(): void }) {
       },
     });
     void props.attempt("The simulator did not start.", screen.show);
-    pictureOf = () => screen.picture(turned());
     onCleanup(() => {
       letGo();
       const picture = screen.picture(turned(), CARD_PICTURE_W);
@@ -193,12 +193,11 @@ function Phone(props: Props & { one: UsedSimulator; onAnother(): void }) {
       screen.close();
     });
   });
-  let pictureOf: () => string | undefined = () => undefined;
   createEffect(on(running, (now) => now && phone.focus({ preventScroll: true })));
 
   const saving = createSaving(props.attempt, () => shell.save(udid, name));
   const sendPicture = () =>
-    props.browsing.sending.offer(key, "simulator", name, pictureOf(), `The picture shows the screen of the iOS simulator “${name}” (${system}).`);
+    props.browsing.sending.offer(key, "simulator", name, screen.picture(turned()), `The picture shows the screen of the iOS simulator “${name}” (${system}).`);
 
   const place = (event: MouseEvent) => placeOn(canvas.getBoundingClientRect(), turned(), event.clientX, event.clientY);
   function onKey(event: KeyboardEvent, down: boolean) {
@@ -214,11 +213,11 @@ function Phone(props: Props & { one: UsedSimulator; onAnother(): void }) {
 
   return (
     <div class="sim-stage">
-      <div class="sim-row" classList={{ "is-turned": turned() }} style={{ "--a": aspect(), "--round": roundOf(aspect()) }}>
+      <div class="sim-row in-row" classList={{ "is-turned": turned() }} style={{ "--a": aspect(), "--round": roundOf(aspect()) }}>
         <div class="sim-room">
           <div
             ref={phone}
-            class="sim-phone"
+            class="sim-phone calm"
             role="application"
             aria-label={`${name}, its screen`}
             tabindex="0"
@@ -251,7 +250,7 @@ function Phone(props: Props & { one: UsedSimulator; onAnother(): void }) {
             </Show>
           </div>
         </div>
-        <div class="sim-rail" role="toolbar" aria-label="Simulator" aria-orientation="vertical">
+        <div class="sim-rail in-stack" role="toolbar" aria-label="Simulator" aria-orientation="vertical">
           <WorkLogo apart work={at()?.work} browsing={props.browsing} />
           <IconButton icon={pad ? "tablet" : "phone"} label="Another simulator" onClick={props.onAnother} />
           <hr />

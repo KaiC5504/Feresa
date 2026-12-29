@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { createServer, type Server } from "node:net";
 import { setTimeout as sleep } from "node:timers/promises";
 import { app, type BrowserWindow, type Event, type Input, webContents } from "electron";
-import type { Area, Hole, Rect } from "../../src/browser/shell";
+import type { Hole, Rect } from "../../src/browser/shell";
 import type { Cursor } from "../../src/shell/inPlace";
 import { nativeAs } from "../native";
 import type { Pages } from "../pages";
@@ -230,7 +230,8 @@ export class PagesHost {
     // The interface here ends only now that nobody sees it any more.
     await this.inside("feresaInterface.leavePages()");
     for (const page of this.pages.all()) if (page.alive) this.shell.emit("feresa://browser/state", page.state());
-    this.pages.asksAgain();
+    // The new window may not have heard what the pages ask the owner.
+    this.pages.asking.tellAgain();
     for (const key of this.held ?? []) this.line?.tell("typed", key);
     this.isLeft = true;
     if (isInFront) this.line?.tell("focused", { is: isInPage });

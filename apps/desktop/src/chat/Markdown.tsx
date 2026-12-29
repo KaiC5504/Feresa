@@ -88,8 +88,8 @@ function growParts(block: Block & { kind: "html" }, token: Token, links: TokensL
   while (same < now.length && now[same] === parts.tokens[same]) same++;
   const fresh = now.slice(same);
   if (same === 0 || fresh.length === 0 || holdsHtml(fresh)) return false;
-  const made = elementOf({ ...token, [token.type === "list" ? "items" : "rows"]: fresh } as Token, links);
-  const from = holderOf({ ...token, [token.type === "list" ? "items" : "rows"]: fresh } as Token, made);
+  const added = { ...token, [token.type === "list" ? "items" : "rows"]: fresh } as Token;
+  const from = holderOf(added, elementOf(added, links));
   if (from === undefined) return false;
   const last = parts.holder.children[same - 1]!;
   while (last.nextSibling !== null) last.nextSibling.remove();

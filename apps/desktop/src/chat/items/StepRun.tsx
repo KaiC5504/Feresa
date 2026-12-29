@@ -23,9 +23,9 @@ export function StepRun(props: { ids: Accessor<string[]>; store: ThreadStore }) 
   const summary = createMemo(() => summarise(props.ids().map((id) => props.store.item(id)())));
   return (
     <div class="run" classList={{ "run-open": open() }}>
-      <button type="button" class="run-line" aria-expanded={open()} onClick={() => setOpen((now) => !now)}>
+      <button type="button" class="run-line in-row" aria-expanded={open()} onClick={() => setOpen((now) => !now)}>
         <ChatIcon name={summary().icon} />
-        <span class="run-text">
+        <span class="run-text one-line">
           <Show when={summary().text !== ""}>
             <span class="run-counts">{summary().text}</span>
           </Show>

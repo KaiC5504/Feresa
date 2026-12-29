@@ -4,9 +4,9 @@ use feresa_phone_protocol::{Answer, Answered, AskState, Group, LogLevel, Mark};
 use tokio::sync::oneshot;
 use uuid::Uuid;
 
-use super::{Due, KEPT_FOR_MS, Kept, State, tell};
+use super::{Due, KEPT_FOR_MS, Kept, State, add_chat, tell};
 use crate::saved::SavedAnswer;
-use crate::{PhoneError, UnsentAnswer, home};
+use crate::{PhoneError, UnsentAnswer, failed, home};
 
 impl State {
     /// Keeps the answer until the PC confirms it. The same answer to the same item again waits
@@ -16,7 +16,6 @@ impl State {
         thread_id: String,
         item_id: String,
         answer: Answer,
-        now_ms: i64,
     ) -> oneshot::Receiver<Result<Answered, PhoneError>> {
         let (tx, rx) = oneshot::channel();
         let of_item = item_id.clone();
@@ -30,10 +29,8 @@ impl State {
             }
             place => {
                 if let Some(at) = place {
-                    let replaced = Err(PhoneError::Failed {
-                        message: "You gave another answer after this one.".into(),
-                    });
-                    tell(self.outbox.remove(at).waiters, &replaced);
+                    let replaced = failed("You gave another answer after this one.");
+                    tell(self.outbox.remove(at).waiters, &Err(replaced));
                 }
                 self.outbox.push(Kept {
                     saved: SavedAnswer {
@@ -41,7 +38,7 @@ impl State {
                         thread_id,
                         item_id,
                         answer,
-                        at_ms: now_ms,
+                        at_ms: self.now_ms(),
                     },
                     due: Due::Now,
                     sent: false,
@@ -163,8 +160,8 @@ impl State {
         home::sort(&mut self.home);
         for (thread_id, chat) in &mut self.chats {
             if chat.set_ask_state(item_id, state) {
-                self.news.chat(thread_id);
-                self.unsaved.chat(thread_id);
+                add_chat(&mut self.news.chats, thread_id);
+                add_chat(&mut self.unsaved.chats, thread_id);
             }
         }
     }

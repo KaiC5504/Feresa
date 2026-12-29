@@ -9,7 +9,6 @@ import { basename, join } from "node:path";
 import { chromium, Core, freePort, portOfWindow, processesNaming, ps, repo, sleep, until } from "../e2e-lib.mjs";
 import { packWindow } from "./pack.mjs";
 
-const desktop = join(repo, "apps", "desktop");
 export const target = join(repo, "target", "trial");
 /** Where the core, the helper and the fake claude are; another checkout's do as well. */
 export const release = process.env.FERESA_PROGRAMS || join(target, "release");

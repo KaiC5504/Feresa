@@ -105,7 +105,7 @@ export class Boxes {
         page.unfail = undefined;
         if (given === undefined) return;
         if (!given.accept && from.refused !== undefined) this.trusted.add(from.refused);
-        return page.reload();
+        return page.act("reload");
     }
   }
 

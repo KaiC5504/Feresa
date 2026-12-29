@@ -22,16 +22,11 @@
 }
 
 .app-start {
-  display: flex;
   flex: 1;
-  flex-direction: column;
-  min-width: 0;
   overflow-y: auto;
 }
 
 .app-project {
-  display: flex;
-  align-items: center;
   gap: 8px;
 }
 

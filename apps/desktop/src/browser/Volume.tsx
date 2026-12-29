@@ -21,7 +21,7 @@ export function Volume(props: { sound: PageSound; inMenu?: boolean; disabled?: b
     set(props.sound.volume + by);
   };
   return (
-    <div class="volume" classList={{ "volume-silent": isSilent(props.sound) }} role="group" aria-label="Sound" onKeyDown={onKeyDown}>
+    <div class="volume in-row" classList={{ "volume-silent": isSilent(props.sound) }} role="group" aria-label="Sound" onKeyDown={onKeyDown}>
       <button
         type="button"
         class="volume-speaker round"

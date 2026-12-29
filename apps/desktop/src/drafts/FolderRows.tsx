@@ -91,7 +91,7 @@ export function FolderRows(props: { folders: string[]; threadId: string }) {
         </For>
       </ul>
       <Show when={checks.state === "errored"}>
-        <div class="draft-foot">
+        <div class="draft-foot in-row">
           <span class="draft-hint">{messageOf(checks.error)}</span>
           <Button size="sm" onClick={() => void refetch()}>
             Check again

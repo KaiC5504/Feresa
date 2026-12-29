@@ -74,7 +74,7 @@ export function AddressBox(props: {
 
   return (
     <form
-      class="page-address-form"
+      class="page-address-form in-row"
       onSubmit={(event) => {
         event.preventDefault();
         go(suggested()[active()]?.url ?? box.value.trim());
@@ -142,7 +142,7 @@ export function AddressBox(props: {
           <For each={suggested()}>
             {(page, at) => (
               <div
-                class="page-suggestion"
+                class="page-suggestion in-row"
                 id={`${LIST_ID}-${at()}`}
                 role="option"
                 aria-selected={at() === active()}

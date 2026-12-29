@@ -69,9 +69,9 @@ export function DiffTab(props: { sessionId: string; path: string; workdir?: stri
   const cutAll = () => props.path === "*" && budgets().some((b) => b <= 0);
 
   return (
-    <section class="diff-tab" aria-label="Diff">
-      <header class="diff-tab-head">
-        <code class="diff-tab-path" data-truncate>
+    <section class="diff-tab fills" aria-label="Diff">
+      <header class="diff-tab-head in-row">
+        <code class="diff-tab-path one-line" data-truncate>
           {props.path === "*" ? "All changes" : props.path}
         </code>
         <Counts added={totals().added} removed={totals().removed} />
@@ -84,7 +84,7 @@ export function DiffTab(props: { sessionId: string; path: string; workdir?: stri
           </button>
         </div>
       </header>
-      <div class="diff-tab-body">
+      <div class="diff-tab-body in-stack">
         <Show when={changes.problem()}>{(text) => <p class="diff-tab-note">{text()}</p>}</Show>
         <Show when={changes.changes()}>
           {(list) => (
@@ -106,13 +106,10 @@ export function DiffTab(props: { sessionId: string; path: string; workdir?: stri
                           </code>
                           : Binary file
                         </p>
-                      ) : file.state === "loading" ? (
+                      ) : file.state !== "ready" ? (
                         <p class="diff-tab-note">
                           <code>{file.path}</code>
-                        </p>
-                      ) : file.state === "failed" ? (
-                        <p class="diff-tab-note">
-                          <code>{file.path}</code>: {file.message}
+                          {file.state === "failed" && `: ${file.message}`}
                         </p>
                       ) : (
                         <DiffView

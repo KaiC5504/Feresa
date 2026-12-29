@@ -60,11 +60,11 @@ export function SitePermissions(props: { page: string; site: string; browsing: B
 
   return (
     <Popup label="Site permissions" class="page-pop-site" anchor={props.anchor} browsing={props.browsing}>
-      <h2 class="page-pop-head page-pop-title">
+      <h2 class="page-pop-head in-row page-pop-title">
         {shownOrigin(props.site)}
       </h2>
       <Show when={blocksAds() !== null}>
-        <Choices class="site-permission" label="Block ads" all={ON} chosen={blocksAds()} onChoose={changeAds}>
+        <Choices class="site-permission in-row" label="Block ads" all={ON} chosen={blocksAds()} onChoose={changeAds}>
           <span>Block ads</span>
         </Choices>
       </Show>
@@ -77,7 +77,7 @@ export function SitePermissions(props: { page: string; site: string; browsing: B
       <For each={answers()?.map((answer) => answer.permission)}>
         {(permission) => (
           <Choices
-            class="site-permission"
+            class="site-permission in-row"
             label={NAMES[permission]}
             all={ANSWERS}
             chosen={answers()?.find((answer) => answer.permission === permission)?.allowed}

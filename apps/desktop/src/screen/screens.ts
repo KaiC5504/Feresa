@@ -1,7 +1,7 @@
 import { createEffect, createMemo, createSignal, on, onCleanup } from "solid-js";
-import { keep, readKept } from "../browser/storage";
 import type { AppState } from "../state/app";
 import type { DevicesState } from "../state/devices";
+import { readStored, writeStored } from "../state/stored";
 import { createDeviceScreen, type DeviceScreen } from "./device";
 import type { ScreenShell } from "./shell";
 
@@ -12,12 +12,14 @@ type Wish = { ownScreen?: boolean; real?: boolean };
 /** The screens of other devices that the sessions' tabs show. Call inside a reactive root. */
 export function createScreens(shell: ScreenShell, state: AppState, devices: DevicesState) {
   const held = new Map<string, DeviceScreen>();
-  const [wishes, setWishes] = createSignal((readKept(WISHES_KEY) ?? {}) as Record<string, Wish>);
+  const [wishes, setWishes] = createSignal(readStored<Record<string, Wish>>(WISHES_KEY, {}));
   const [seen, setSeen] = createSignal(false);
   onCleanup(shell.onSeen(setSeen));
 
-  const wish = (deviceId: string, change: Wish) =>
-    keep(WISHES_KEY, JSON.stringify(setWishes((all) => ({ ...all, [deviceId]: { ...all[deviceId], ...change } }))));
+  function wish(deviceId: string, change: Wish) {
+    const now = setWishes((all) => ({ ...all, [deviceId]: { ...all[deviceId], ...change } }));
+    writeStored(WISHES_KEY, JSON.stringify(now));
+  }
 
   const nameOf = (deviceId: string) => devices.device(deviceId)?.name ?? "The other computer";
   const ownScreen = (deviceId: string) => wishes()[deviceId]?.ownScreen === true;

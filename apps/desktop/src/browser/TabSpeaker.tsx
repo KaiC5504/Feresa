@@ -1,6 +1,7 @@
 import { createSignal, onCleanup, onMount, Show } from "solid-js";
 import { Portal } from "solid-js/web";
 import { Icon } from "../ui/Icon";
+import { listen } from "../ui/listen";
 import { createPassPages } from "./passPages";
 import type { PageSound } from "./shell";
 import { isSilent, toggled, Volume } from "./Volume";
@@ -97,19 +98,12 @@ function Card(props: { under: HTMLElement; sound: PageSound; onChange(sound: Pag
     card.style.left = `${Math.max(EDGE, Math.min(at.left + at.width / 2 - width / 2, innerWidth - width - EDGE))}px`;
     card.style.top = `${at.bottom + GAP}px`;
     passPages(true);
-    document.addEventListener("pointermove", onMove, true);
-    document.addEventListener("pointerdown", outside, true);
-    document.addEventListener("keydown", onKeyDown, true);
-    window.addEventListener("pointerup", dropped, true);
+    listen(document, "pointermove", onMove, true);
+    listen(document, "pointerdown", outside, true);
+    listen(document, "keydown", onKeyDown, true);
+    listen(window, "pointerup", dropped, true);
     // A press in a page or another program is not heard here.
-    window.addEventListener("blur", props.onClose);
-  });
-  onCleanup(() => {
-    document.removeEventListener("pointermove", onMove, true);
-    document.removeEventListener("pointerdown", outside, true);
-    document.removeEventListener("keydown", onKeyDown, true);
-    window.removeEventListener("pointerup", dropped, true);
-    window.removeEventListener("blur", props.onClose);
+    listen(window, "blur", props.onClose);
   });
   return (
     <div
