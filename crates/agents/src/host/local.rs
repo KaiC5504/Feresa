@@ -279,15 +279,7 @@ impl Session {
         answer: oneshot::Sender<io::Result<Child>>,
     ) {
         let started_child = match tokio::task::spawn_blocking(move || engine.spawn(spawn)).await {
-            Ok(Ok(started)) => Ok(started),
-            Ok(Err(err)) => Err(io::Error::new(
-                if err.not_found {
-                    io::ErrorKind::NotFound
-                } else {
-                    io::ErrorKind::Other
-                },
-                err.message,
-            )),
+            Ok(started) => started.map_err(io::Error::from),
             Err(err) => Err(io::Error::other(format!("the start failed: {err}"))),
         };
         let (child, pid) = match started_child {

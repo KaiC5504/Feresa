@@ -6,11 +6,10 @@
 //! cannot keeps them until they end, beside a second helper that gets every new child.
 
 use std::collections::HashMap;
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsStr;
 use std::fs::{self, OpenOptions, TryLockError};
 use std::io;
-use std::os::windows::ffi::OsStringExt;
-use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+use std::os::windows::io::{AsRawHandle, OwnedHandle};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -18,6 +17,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
+use feresa_helper::engine::{SpawnError, check, owned};
+use feresa_helper::server::image_path;
 use feresa_helper_protocol::{
     ChildInfo, Frame, FromHelper, Hello, HelperFile, MAGIC, MAX_SPAWN, MAX_SPAWN_TAG, PROTOCOL,
     SPARE_SECS, Slot, TapeWriter, ToHelper, Welcome, codes, is_program, kind, read_frame_async,
@@ -31,8 +32,8 @@ use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_PIPE_BUSY, WAIT_
 use windows_sys::Win32::System::Pipes::GetNamedPipeServerProcessId;
 use windows_sys::Win32::System::Threading::{
     CREATE_BREAKAWAY_FROM_JOB, CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW, OpenProcess,
-    PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
-    QueryFullProcessImageNameW, TerminateProcess, WaitForSingleObject,
+    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, TerminateProcess,
+    WaitForSingleObject,
 };
 
 use super::delivery::{Delivery, Event, HELPER_STOPPED};
@@ -384,9 +385,7 @@ fn end_process(opts: &HelperOptions, slot: Slot) -> io::Result<u32> {
         ));
     }
     // SAFETY: the handle is open and carries PROCESS_TERMINATE.
-    if unsafe { TerminateProcess(process.as_raw_handle(), 1) } == 0 {
-        return Err(io::Error::last_os_error());
-    }
+    check(unsafe { TerminateProcess(process.as_raw_handle(), 1) })?;
     Ok(pid)
 }
 
@@ -408,6 +407,12 @@ impl HelperHost {
     /// An older helper that still has children of its own.
     fn older(&self) -> Option<Arc<Conn>> {
         lock(&self.retiring).clone()
+    }
+
+    /// Every connection there is, for a core that makes no other from here on.
+    fn leaving(&self) -> impl Iterator<Item = Arc<Conn>> {
+        self.left.store(true, Ordering::SeqCst);
+        self.older().into_iter().chain([self.current()])
     }
 
     /// Whether every child `older` was said to have ended has.
@@ -520,8 +525,7 @@ impl ProcessHost for HelperHost {
 
     fn detach(&self) -> BoxFuture<'_, ()> {
         Box::pin(async move {
-            self.left.store(true, Ordering::SeqCst);
-            for conn in self.older().into_iter().chain([self.current()]) {
+            for conn in self.leaving() {
                 conn.leave(Some(ToHelper::Detach)).await;
             }
         })
@@ -529,8 +533,7 @@ impl ProcessHost for HelperHost {
 
     fn leave(&self) -> BoxFuture<'_, ()> {
         Box::pin(async move {
-            self.left.store(true, Ordering::SeqCst);
-            for conn in self.older().into_iter().chain([self.current()]) {
+            for conn in self.leaving() {
                 conn.leave(None).await;
             }
         })
@@ -538,8 +541,7 @@ impl ProcessHost for HelperHost {
 
     fn shutdown(&self) -> BoxFuture<'_, ()> {
         Box::pin(async move {
-            self.left.store(true, Ordering::SeqCst);
-            for conn in self.older().into_iter().chain([self.current()]) {
+            for conn in self.leaving() {
                 conn.shutdown().await;
             }
         })
@@ -576,6 +578,7 @@ struct Server {
     process: Option<OwnedHandle>,
 }
 
+#[derive(Default)]
 struct ConnState {
     alive: bool,
     /// The core is leaving on purpose, so the pipe closing is no loss.
@@ -794,16 +797,11 @@ impl ConnShared {
             ending_changed: watch::Sender::new(()),
             state: Mutex::new(ConnState {
                 alive: true,
-                leaving: false,
-                replaced: false,
                 unattached: children
                     .iter()
                     .map(|child| (child.key.clone(), child.clone()))
                     .collect(),
-                pending: HashMap::new(),
-                routes: HashMap::new(),
-                orphans: Vec::new(),
-                ending: HashMap::new(),
+                ..ConnState::default()
             }),
         })
     }
@@ -857,12 +855,8 @@ impl ConnShared {
                 if let Some((_, tape)) = &pending.tape {
                     remove_tape(tape);
                 }
-                let kind = if not_found {
-                    io::ErrorKind::NotFound
-                } else {
-                    io::ErrorKind::Other
-                };
-                let _ = pending.answer.send(Err(io::Error::new(kind, message)));
+                let failed = SpawnError { message, not_found };
+                let _ = pending.answer.send(Err(failed.into()));
             }
             FromHelper::Error {
                 child,
@@ -1010,10 +1004,9 @@ impl ConnShared {
             read,
             write,
             welcome,
-            process,
+            server,
         } = greeted;
-        let pid = welcome.pid;
-        *lock(&self.server) = Server { pid, process };
+        *lock(&self.server) = server;
         *lock(&self.writer) = Some(tokio::spawn(send_all(self.weak.upgrade()?, queued, write)));
 
         let mut gone = Vec::new();
@@ -1082,15 +1075,7 @@ impl Conn {
     async fn hand_over(&self) -> Option<String> {
         self.shared.state().leaving = true;
         self.shared.outbox.send(ToHelper::HandOver);
-        let reader = lock(&self.reader).take();
-        if let Some(mut reader) = reader
-            && tokio::time::timeout(HAND_OVER_WAIT, &mut reader)
-                .await
-                .is_err()
-        {
-            reader.abort();
-            let _ = reader.await;
-        }
+        finish(&self.reader, HAND_OVER_WAIT).await;
         self.shared.lost();
         lock(&self.shared.not_handed_over).take()
     }
@@ -1280,11 +1265,7 @@ impl Conn {
             let _ = frames.send(farewell.to_frame());
         }
         self.finish_writer().await;
-        let reader = lock(&self.reader).take();
-        if let Some(reader) = reader {
-            reader.abort();
-            let _ = reader.await;
-        }
+        finish(&self.reader, Duration::ZERO).await;
         self.shared.lost();
     }
 
@@ -1298,8 +1279,7 @@ impl Conn {
             let _ = frames.send(ToHelper::Shutdown.to_frame());
         }
         self.finish_writer().await;
-        let wait = SHUTDOWN_PER_TREE * trees as u32 + SHUTDOWN_SLACK;
-        let reader = lock(&self.reader).take();
+        let mut wait = SHUTDOWN_PER_TREE * trees as u32 + SHUTDOWN_SLACK;
         let process = lock(&self.shared.server).process.take();
         if let Some(process) = &process {
             if !exited_within(process, wait).await {
@@ -1311,30 +1291,31 @@ impl Conn {
                 unsafe { TerminateProcess(process.as_raw_handle(), 1) };
                 exited_within(process, SHUTDOWN_SLACK).await;
             }
-            if let Some(reader) = reader {
-                reader.abort();
-                let _ = reader.await;
-            }
-        } else if let Some(mut reader) = reader
-            // A helper in this process is gone once it closes the pipe.
-            && tokio::time::timeout(wait, &mut reader).await.is_err()
-        {
-            reader.abort();
-            let _ = reader.await;
+            wait = Duration::ZERO;
         }
+        // A helper in this process is gone once it closes the pipe.
+        finish(&self.reader, wait).await;
         self.shared.lost();
     }
 
     async fn finish_writer(&self) {
-        let writer = lock(&self.shared.writer).take();
-        if let Some(mut writer) = writer
-            && tokio::time::timeout(LEAVE_WAIT, &mut writer).await.is_err()
-        {
+        if !finish(&self.shared.writer, LEAVE_WAIT).await {
             tracing::warn!("Feresa's helper stopped reading what the core sends");
-            writer.abort();
-            let _ = writer.await;
         }
     }
+}
+
+/// Gives the task `wait` to end by itself, then stops it. False when it had to.
+async fn finish(task: &Mutex<Option<JoinHandle<()>>>, wait: Duration) -> bool {
+    let Some(mut task) = lock(task).take() else {
+        return true;
+    };
+    if !wait.is_zero() && tokio::time::timeout(wait, &mut task).await.is_ok() {
+        return true;
+    }
+    task.abort();
+    let _ = task.await;
+    false
 }
 
 impl Drop for Conn {
@@ -1512,7 +1493,7 @@ struct Greeted {
     read: PipeReader,
     write: WriteHalf<NamedPipeClient>,
     welcome: Welcome,
-    process: Option<OwnedHandle>,
+    server: Server,
 }
 
 /// Hello, then Welcome.
@@ -1570,11 +1551,12 @@ async fn say_hello(opts: &HelperOptions, link: Link) -> io::Result<Greeted> {
             ),
         ));
     }
+    let pid = file.pid;
     Ok(Greeted {
         read,
         write,
         welcome,
-        process,
+        server: Server { pid, process },
     })
 }
 
@@ -1584,17 +1566,10 @@ async fn greet(opts: &HelperOptions, link: Link, slot: Slot) -> io::Result<Arc<C
         read,
         write,
         welcome,
-        process,
+        server,
     } = say_hello(opts, link).await?;
     let (frames, queued) = mpsc::unbounded_channel();
-    let pid = welcome.pid;
-    let shared = ConnShared::new(
-        opts.clone(),
-        slot,
-        Server { pid, process },
-        frames,
-        &welcome.children,
-    );
+    let shared = ConnShared::new(opts.clone(), slot, server, frames, &welcome.children);
     *lock(&shared.writer) = Some(tokio::spawn(send_all(shared.clone(), queued, write)));
     let reader = tokio::spawn(receive_all(shared.clone(), read));
     Ok(Arc::new(Conn {
@@ -1666,40 +1641,14 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 fn server_pid(pipe: &NamedPipeClient) -> io::Result<u32> {
     let mut pid = 0;
     // SAFETY: the pipe handle is open for as long as `pipe` lives.
-    if unsafe { GetNamedPipeServerProcessId(pipe.as_raw_handle(), &mut pid) } == 0 {
-        return Err(io::Error::last_os_error());
-    }
+    check(unsafe { GetNamedPipeServerProcessId(pipe.as_raw_handle(), &mut pid) })?;
     Ok(pid)
 }
 
 fn open_process(pid: u32) -> io::Result<OwnedHandle> {
     let rights = PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE;
-    // SAFETY: plain call; the result is checked for null before it is owned.
-    let raw = unsafe { OpenProcess(rights, 0, pid) };
-    if raw.is_null() {
-        return Err(io::Error::last_os_error());
-    }
-    // SAFETY: a fresh handle that nothing else owns.
-    Ok(unsafe { OwnedHandle::from_raw_handle(raw) })
-}
-
-fn image_path(process: &OwnedHandle) -> io::Result<PathBuf> {
-    let mut name = vec![0u16; 32 * 1024];
-    let mut len = name.len() as u32;
-    // SAFETY: the handle is open with PROCESS_QUERY_LIMITED_INFORMATION, and `len` is the
-    // buffer's length in characters.
-    let named = unsafe {
-        QueryFullProcessImageNameW(
-            process.as_raw_handle(),
-            PROCESS_NAME_WIN32,
-            name.as_mut_ptr(),
-            &mut len,
-        )
-    };
-    if named == 0 {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(PathBuf::from(OsString::from_wide(&name[..len as usize])))
+    // SAFETY: plain call; the result is a fresh handle or null, which `owned` checks.
+    unsafe { owned(OpenProcess(rights, 0, pid)) }
 }
 
 async fn exited_within(process: &OwnedHandle, wait: Duration) -> bool {

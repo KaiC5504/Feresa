@@ -22,6 +22,7 @@ use tokio::sync::Notify;
 use tokio::task::{AbortHandle, JoinSet};
 use tokio::time::{sleep_until, timeout};
 
+pub use self::auth::image_path;
 pub use self::core_watch::RestartRule;
 use self::core_watch::{CoreWatch, start_core};
 use self::files::Log;

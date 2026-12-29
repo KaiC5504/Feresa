@@ -15,7 +15,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::error::Error;
 use std::fmt;
 use std::fs::File;
-use std::io::Write as _;
+use std::io::{self, Write as _};
 use std::os::windows::io::{AsRawHandle, OwnedHandle};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -84,6 +84,16 @@ impl fmt::Display for SpawnError {
 }
 
 impl Error for SpawnError {}
+
+impl From<SpawnError> for io::Error {
+    fn from(err: SpawnError) -> io::Error {
+        let kind = match err.not_found {
+            true => io::ErrorKind::NotFound,
+            false => io::ErrorKind::Other,
+        };
+        io::Error::new(kind, err.message)
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EngineError {

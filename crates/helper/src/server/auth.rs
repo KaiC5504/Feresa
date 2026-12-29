@@ -9,7 +9,7 @@ use std::ptr;
 
 use feresa_helper_protocol::hex;
 use tokio::net::windows::named_pipe::{NamedPipeServer, ServerOptions};
-use windows_sys::Win32::Foundation::{HANDLE, HLOCAL, LocalFree};
+use windows_sys::Win32::Foundation::{HLOCAL, LocalFree};
 use windows_sys::Win32::Security::Authorization::{
     ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
 };
@@ -24,7 +24,7 @@ use windows_sys::Win32::System::Threading::{
 };
 
 use super::Trust;
-use crate::engine::spawn::check;
+use crate::engine::{check, owned};
 
 /// The helper holds every instance the pipe allows for its whole life. A core checks the
 /// server's pid, and Windows reports whoever made the first instance on every instance, so an
@@ -159,21 +159,17 @@ pub(super) fn refuse_caller(
             ]
         }
     };
-    match image_path(pid) {
+    // SAFETY: a plain open by pid; the result is a fresh handle or null, which `owned` checks.
+    let process = unsafe { owned(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid)) };
+    match process.and_then(|process| image_path(&process)) {
         Ok(image) if allowed.iter().any(|exe| same_file(exe, &image)) => None,
         Ok(image) => Some(format!("pid {pid} runs {}", image.display())),
         Err(err) => Some(format!("no program path for pid {pid}: {err}")),
     }
 }
 
-fn image_path(pid: u32) -> io::Result<PathBuf> {
-    // SAFETY: a plain open by pid; the result is checked before use.
-    let raw: HANDLE = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
-    if raw.is_null() {
-        return Err(io::Error::last_os_error());
-    }
-    // SAFETY: OpenProcess succeeded, so `raw` is open and ours alone.
-    let process = unsafe { OwnedHandle::from_raw_handle(raw) };
+/// The program a process runs. The handle has to allow limited queries.
+pub fn image_path(process: &OwnedHandle) -> io::Result<PathBuf> {
     let mut buffer = vec![0u16; 32 * 1024];
     let mut len = buffer.len() as u32;
     // SAFETY: the buffer holds `len` UTF-16 units.
