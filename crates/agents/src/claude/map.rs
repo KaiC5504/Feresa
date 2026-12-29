@@ -646,8 +646,7 @@ impl Mapper {
             }
             None => {
                 let body = text_body(thinking, text, true);
-                let item = self.item(id, parent.as_deref(), at_ms, body);
-                self.upsert(item, out);
+                self.add(id, parent.as_deref(), at_ms, body, out);
             }
         }
     }
@@ -729,13 +728,8 @@ impl Mapper {
                 }
             });
         } else if !text.is_empty() {
-            let item = self.item(
-                id,
-                parent.as_deref(),
-                at_ms,
-                text_body(thinking, text, false),
-            );
-            self.upsert(item, out);
+            let body = text_body(thinking, text, false);
+            self.add(id, parent.as_deref(), at_ms, body, out);
         }
     }
 
@@ -775,8 +769,7 @@ impl Mapper {
             self.show_todo(at_ms, out);
         } else if !todo && !asks {
             let body = call_body(&name, &input);
-            let item = self.item(id.clone(), parent.as_deref(), at_ms, body);
-            self.upsert(item, out);
+            self.add(id.clone(), parent.as_deref(), at_ms, body, out);
         }
         self.tools.insert(id, ToolUse { name, input, todo });
     }
@@ -1176,16 +1169,7 @@ impl Mapper {
         agents.extend(
             self.items
                 .iter()
-                .filter(|item| {
-                    matches!(
-                        item.body,
-                        ItemBody::Subagent {
-                            status: StepStatus::Running,
-                            background: true,
-                            ..
-                        }
-                    )
-                })
+                .filter(|item| works_in_background(item))
                 .map(|item| item.id.0.as_str()),
         );
         let ids: Vec<(ItemId, bool)> = self
@@ -1358,8 +1342,7 @@ impl Mapper {
                     text,
                     compacted,
                 };
-                let item = self.item(id, None, at_ms, body);
-                self.upsert(item, out);
+                self.add(id, None, at_ms, body, out);
             }
             System::ApiRetry(raw) => {
                 let number = |name: &str| raw.get(name).and_then(Value::as_u64);
@@ -1495,8 +1478,7 @@ impl Mapper {
         );
         // Never under a subagent, even for its tool: a subagent's fold starts closed and the
         // user must see what waits for them. `tool_item_id` keeps the link to the step.
-        let item = self.item(id.clone(), None, at_ms, body);
-        self.upsert(item, out);
+        self.add(id.clone(), None, at_ms, body, out);
         if kind == PendingKind::Tool
             && let Some(tool_use_id) = &ask.tool_use_id
         {
@@ -1819,30 +1801,16 @@ impl Mapper {
     /// past an earlier one. Claude Code's own live set counts once it has sent one: it also has
     /// the agents resumed by a message, and drops one that ended without a word.
     fn in_background(&self) -> u32 {
-        if self.tasks.seen() {
-            let agents = self
-                .meta
-                .background_tasks
-                .iter()
-                .filter(|t| {
-                    t.ended.is_none() && matches!(t.kind, TaskKind::Agent | TaskKind::Workflow)
-                })
-                .count();
-            return u32::try_from(agents).unwrap_or(u32::MAX);
-        }
-        let working = |item: &&Item| {
-            matches!(
-                item.body,
-                ItemBody::Subagent {
-                    status: StepStatus::Running,
-                    background: true,
-                    ..
-                }
-            )
+        let agents = if self.tasks.seen {
+            let live = self.meta.background_tasks.iter();
+            let live = live.filter(|t| t.ended.is_none());
+            live.filter(|t| matches!(t.kind, TaskKind::Agent | TaskKind::Workflow))
+                .count()
+        } else {
+            let known = self.items.iter().chain(self.background.values());
+            known.filter(|item| works_in_background(item)).count()
         };
-        let here = self.items.iter().filter(working).count();
-        let carried = self.background.values().filter(working).count();
-        u32::try_from(here + carried).unwrap_or(u32::MAX)
+        u32::try_from(agents).unwrap_or(u32::MAX)
     }
 
     fn notice(&mut self, kind: NoticeKind, text: String, at_ms: i64, out: &mut Vec<Effect>) {
@@ -1852,8 +1820,7 @@ impl Mapper {
             text,
             compacted: None,
         };
-        let item = self.item(id, None, at_ms, body);
-        self.upsert(item, out);
+        self.add(id, None, at_ms, body, out);
     }
 
     /// The main agent's tokens in context after its latest request. An aborted request can
@@ -1866,17 +1833,22 @@ impl Mapper {
         }
     }
 
-    fn item(&self, id: String, parent: Option<&str>, at_ms: i64, body: ItemBody) -> Item {
-        Item {
+    /// Shows an item of the running turn, in place of the one with its id when there is one.
+    fn add(
+        &mut self,
+        id: String,
+        parent: Option<&str>,
+        at_ms: i64,
+        body: ItemBody,
+        out: &mut Vec<Effect>,
+    ) {
+        let item = Item {
             id: ItemId(id),
             turn_id: self.turn.as_ref().map(|t| t.id.clone()),
             parent_id: parent.map(|p| ItemId(p.into())),
             at_ms,
             body,
-        }
-    }
-
-    fn upsert(&mut self, item: Item, out: &mut Vec<Effect>) {
+        };
         out.push(Effect::Event(ThreadEvent::Upsert { item: item.clone() }));
         match self.index.get(&item.id.0) {
             Some(&at) => self.items[at] = item,
@@ -1960,6 +1932,17 @@ fn issue_numbers(input: &Value) -> Vec<u64> {
         .filter_map(number_given)
         .filter(|n| *n > 0 && seen.insert(*n))
         .collect()
+}
+
+fn works_in_background(item: &Item) -> bool {
+    matches!(
+        item.body,
+        ItemBody::Subagent {
+            status: StepStatus::Running,
+            background: true,
+            ..
+        }
+    )
 }
 
 fn is_open(status: StepStatus) -> bool {
