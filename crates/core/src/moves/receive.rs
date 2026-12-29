@@ -112,16 +112,14 @@ pub(super) async fn prepare(core: &Arc<Core>, from: DeviceId, prepare: Prepare) 
 
 async fn make_ready(core: &Arc<Core>, from: DeviceId, prepare: Prepare) -> Result<(), NotReady> {
     let you = prepare.called.clone();
-    let expected = |name: &String| PARTS.contains(&name.as_str());
-    let mut names: Vec<_> = prepare.parts.iter().map(|part| part.name.clone()).collect();
+    let mut names: Vec<_> = prepare.parts.iter().map(|part| &*part.name).collect();
+    let mut expected = PARTS;
     names.sort_unstable();
-    names.dedup();
+    expected.sort_unstable();
     if !is_id(&prepare.move_id.0)
         || !is_id(&prepare.session_id.0)
         || prepare.epoch == 0
-        || names.len() != PARTS.len()
-        || prepare.parts.len() != PARTS.len()
-        || !names.iter().all(expected)
+        || names != expected
     {
         return Err(NotReady::Because(
             "What was announced makes no sense. Update Feresa on both devices.".into(),
@@ -252,28 +250,22 @@ pub(super) async fn install(core: &Arc<Core>, from: &DeviceId, id: &MoveId) -> A
         _ => return unknown(),
     };
     match coming.state {
-        MoveState::Receiving => {}
-        MoveState::Ready => {
-            return Answer::Installed {
-                left_out: coming.plan.stayed,
-                latest: coming.plan.latest,
-            };
+        MoveState::Receiving => {
+            core.moving.untrack(id);
+            if let Err(Stopped(why)) = land(core, &mut coming, &arriving).await {
+                if let Err(err) = undo(core, coming).await {
+                    tracing::error!("cannot undo a move that failed yet: {err:#}");
+                    keep_undoing(core, id);
+                }
+                return refused(why);
+            }
         }
+        MoveState::Ready => {}
         _ => return unknown(),
     }
-    core.moving.untrack(id);
-    match land(core, &mut coming, &arriving).await {
-        Ok(()) => Answer::Installed {
-            left_out: coming.plan.stayed,
-            latest: coming.plan.latest,
-        },
-        Err(Stopped(why)) => {
-            if let Err(err) = undo(core, coming).await {
-                tracing::error!("cannot undo a move that failed yet: {err:#}");
-                keep_undoing(core, id);
-            }
-            refused(why)
-        }
+    Answer::Installed {
+        left_out: coming.plan.stayed,
+        latest: coming.plan.latest,
     }
 }
 
