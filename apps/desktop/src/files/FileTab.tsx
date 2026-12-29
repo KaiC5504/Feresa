@@ -4,6 +4,7 @@ import { shownSize } from "../picker/listing";
 import type { FileNote } from "../state/tabs";
 import { Button } from "../ui/Button";
 import { Icon } from "../ui/Icon";
+import { listen } from "../ui/listen";
 import { isMarkdown, isProgram } from "./names";
 import type { OpenFile } from "./openFiles";
 import "./FileTab.css";
@@ -60,23 +61,18 @@ export function FileTab(props: {
     void file.check();
     const look = () => document.visibilityState === "visible" && void file.check();
     const timer = setInterval(look, LOOK_MS);
-    window.addEventListener("focus", look);
-    onCleanup(() => {
-      clearInterval(timer);
-      window.removeEventListener("focus", look);
-    });
+    onCleanup(() => clearInterval(timer));
+    listen(window, "focus", look);
   });
   // From anywhere in the window: the keyboard may still be on the tab or in the tree.
-  const onKeyDown = (event: KeyboardEvent) => {
+  listen(window, "keydown", (event) => {
     if (!event.ctrlKey || event.altKey || event.shiftKey || event.metaKey || file.shown().state !== "text") return;
     if (document.querySelector('[role="dialog"]') !== null) return;
     if (event.code === "KeyS") void file.save();
     else if (event.code === "KeyF" && !event.defaultPrevented) setFinding((times) => times + 1);
     else return;
     event.preventDefault();
-  };
-  window.addEventListener("keydown", onKeyDown);
-  onCleanup(() => window.removeEventListener("keydown", onKeyDown));
+  });
 
   createEffect(on(file.theirs, (theirs) => theirs?.text === undefined && setComparing(false)));
 
