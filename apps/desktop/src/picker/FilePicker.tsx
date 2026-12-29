@@ -9,6 +9,7 @@ import { messageOf } from "../state/app";
 import { Alert } from "../ui/Alert";
 import { Button } from "../ui/Button";
 import { Icon } from "../ui/Icon";
+import { IconButton } from "../ui/IconButton";
 import { crumbs, firstSort, keptEntries, matched, parentOf, samePath, shownDate, shownSize, type Sort, type SortBy, sorted } from "./listing";
 import type { PickRequest } from "./request";
 import "./FilePicker.css";
@@ -156,6 +157,10 @@ export function FilePicker(props: { disk: PickerShell; request: PickRequest; pro
   /** Whatever listing is on its way no longer counts. */
   function stopWaiting() {
     turn += 1;
+    answered();
+  }
+
+  function answered() {
     pending = false;
     clearTimeout(slow);
     setWaiting();
@@ -181,11 +186,7 @@ export function FilePicker(props: { disk: PickerShell; request: PickRequest; pro
       }
       return false;
     } finally {
-      if (mine === turn) {
-        pending = false;
-        clearTimeout(slow);
-        setWaiting();
-      }
+      if (mine === turn) answered();
     }
   }
 
@@ -388,9 +389,7 @@ export function FilePicker(props: { disk: PickerShell; request: PickRequest; pro
           <h2 id={titleId} class="dialog-title">
             {title}
           </h2>
-          <button type="button" class="icon-button disk-icon-button" aria-label="Close" disabled={busy()} onClick={cancel}>
-            <Icon name="close" />
-          </button>
+          <IconButton unhinted class="disk-icon-button" icon="close" label="Close" disabled={busy()} onClick={cancel} />
         </div>
         <div class="disk-body">
           <Show when={within === undefined}>
@@ -423,16 +422,16 @@ export function FilePicker(props: { disk: PickerShell; request: PickRequest; pro
           </Show>
           <div class="ui-stack ui-grow">
             <div class="disk-bar ui-row">
-              <button
-                type="button"
-                class="icon-button disk-icon-button"
-                aria-label="Up one folder"
+              <IconButton
+                unhinted
+                class="disk-icon-button"
+                label="Up one folder"
                 aria-keyshortcuts="Alt+ArrowUp"
                 disabled={above() === undefined}
                 onClick={up}
               >
                 <ChatIcon name="up" />
-              </button>
+              </IconButton>
               <div
                 class="disk-path ui-row ui-grow"
                 // The field is shorter than its box: a press beside it must not take its focus and close it.

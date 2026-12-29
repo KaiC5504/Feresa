@@ -61,7 +61,7 @@ export function SessionMarks(props: {
             aria-disabled={issue.elsewhere() !== undefined || undefined}
             onClick={() => issue.elsewhere() === undefined && props.onOpen(issue.link())}
           >
-            <IssueMark state={issue.state() ?? "open"} muted={issue.state() === undefined} />
+            <Mark issue={issue} />
             {`#${issue.link().number}`}
           </button>
         )}
@@ -86,6 +86,11 @@ export function SessionMarks(props: {
   );
 }
 
+/** Muted until the issue's state is known. */
+const Mark = (props: { issue: LinkSummary; label?: string }) => (
+  <IssueMark state={props.issue.state() ?? "open"} muted={props.issue.state() === undefined} label={props.label} />
+);
+
 function IssuesMark(props: {
   issues: LinkSummary[];
   onOpen(link: GithubLink): void;
@@ -106,13 +111,7 @@ function IssuesMark(props: {
           props.issues.map((issue) => ({
             label: issue.title(),
             detail: [`#${issue.link().number}`, issue.elsewhere()].filter((word) => word !== undefined).join(" · "),
-            icon: () => (
-              <IssueMark
-                state={issue.state() ?? "open"}
-                muted={issue.state() === undefined}
-                label={issue.state() && stateWord(issue.state()!)}
-              />
-            ),
+            icon: () => <Mark issue={issue} label={issue.state() && stateWord(issue.state()!)} />,
             onSelect: () => {
               if (issue.elsewhere() === undefined) props.onOpen(issue.link());
             },
@@ -120,7 +119,7 @@ function IssuesMark(props: {
         )
       }
     >
-      <IssueMark state={lead().state() ?? "open"} muted={lead().state() === undefined} />
+      <Mark issue={lead()} />
       {props.issues.length}
     </button>
   );
