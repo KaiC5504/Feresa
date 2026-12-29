@@ -1,5 +1,6 @@
 //! The side that has the files.
 
+use std::fs::Metadata;
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -9,18 +10,21 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use feresa_link::Stream;
 use feresa_protocol::{
     Device, DeviceId, DeviceSendFilesParams, FileToSend, FilesGoTo, FilesSent, FilesSentState,
-    ProjectId, RpcError,
+    RpcError,
 };
 use tokio::sync::Notify;
 use tokio::time::sleep;
 
 use super::take::is_inside;
-use super::{Batch, Coming, Goal, MOST, Place, Placed, Sum, keep_same, lock, no_answer};
+use super::{
+    Batch, Coming, Goal, MOST, Place, Placed, Sum, keep_same, lock, no_answer, project_with,
+    reachable,
+};
 use crate::devices::{Unreachable, note};
 use crate::moves::wire::{self, Answer, NotSent, Opening, Reply, STANDSTILL, one_line};
 use crate::moves::{Hashes, link_on_the_way, marks, never_sent};
-use crate::router::{bad_request, blocking, conflict, internal, not_found};
-use crate::store::{now_ms, projects};
+use crate::router::{bad_request, blocking, conflict, internal};
+use crate::store::now_ms;
 use crate::{Core, awake};
 
 /// How often the windows hear how much is sent.
@@ -34,19 +38,9 @@ pub(super) struct Source {
     pub(super) modified: Option<SystemTime>,
 }
 
-pub(super) struct Ready {
-    pub(super) batch: Batch,
-    pub(super) sources: Vec<Source>,
-    /// The name of where they go.
-    pub(super) to: String,
-    pub(super) project: Option<ProjectId>,
-}
-
-impl Ready {
-    pub(super) fn about_to_go(&self) -> FilesSentState {
-        let total = self.batch.files.iter().map(|it| it.bytes).sum();
-        FilesSentState::Sending { sent: 0, total }
-    }
+pub(super) fn so_far(batch: &Batch, sent: u64) -> FilesSentState {
+    let total = batch.files.iter().map(|it| it.bytes).sum();
+    FilesSentState::Sending { sent, total }
 }
 
 pub(super) enum End {
@@ -60,61 +54,67 @@ pub(super) fn failed<T>(why: impl Into<String>) -> Result<T, End> {
 
 /// Answers once the files are on their way.
 pub(crate) async fn send(core: &Arc<Core>, params: DeviceSendFilesParams) -> Result<(), RpcError> {
-    let device = core.devices.paired(&params.device_id)?;
-    if !device.online {
-        return Err(conflict(format!("{} is off.", device.name)));
+    let DeviceSendFilesParams {
+        device_id,
+        to,
+        files,
+    } = params;
+    let device = reachable(core, &device_id)?;
+    if files.is_empty() {
+        return Err(bad_request("Pick a file to send."));
     }
-    let ready = ready(core, &device, params).await?;
-    let way = OnItsWay::begin(core, &device)?;
-    let shown = FilesSent {
-        count: ready.sources.len() as u32,
-        to: ready.to.clone(),
-        whole_project: false,
-        state: ready.about_to_go(),
+    if files.len() > MOST {
+        return Err(bad_request(format!(
+            "That is {} files, and {MOST} can go at once.",
+            files.len()
+        )));
+    }
+    let (goal, to, project) = match to {
+        FilesGoTo::Project { project_id } => {
+            let project = project_with(core, project_id).await?;
+            let marks = marks(&project).await.map_err(internal)?;
+            (Goal::Project(marks), project.name.clone(), Some(project))
+        }
+        FilesGoTo::Folder { path } => {
+            let named = path.rsplit(['/', '\\']).find(|part| !part.is_empty());
+            let name = named.unwrap_or(&path).to_owned();
+            (Goal::Folder(path), name, None)
+        }
     };
-    show(core, &device.id, shown.clone()).await;
+    let root = project.as_ref().map(|it| PathBuf::from(&it.path));
+    let looking = move || {
+        let looked = files.into_iter().map(|file| look(file, root.as_deref()));
+        looked.collect::<Result<Vec<_>, String>>()
+    };
+    let looked = blocking(looking).await?.map_err(bad_request)?;
+    let (files, sources): (_, Vec<_>) = looked.into_iter().unzip();
+    let batch = Batch {
+        called: device.name.clone(),
+        to: goal,
+        files,
+    };
+    let mut way = OnItsWay::begin(core, device, sources.len(), false)?;
+    way.to = to;
+    way.show(so_far(&batch, 0)).await;
     let sending = core.clone();
     core.devices.state().mind(async move {
-        let core = &sending;
-        let _counted = core.devices.files.count();
+        let _counted = sending.devices.files.count();
         let _awake = awake::ask("Feresa is sending files to another of your devices.");
-        let went = match go(core, &device, &ready, &shown, &way).await {
+        let went = match way.go(&batch, &sources).await {
             Ok((said, hashes)) => {
-                if let Some(project) = ready.project {
+                if let Some(project) = project {
                     let same = said.placed.iter();
                     let same = same.filter_map(|path| hashes.get_key_value(path));
                     let same = same.map(|(path, hash)| (path.clone(), hash.clone()));
-                    keep_same(core, device.id.clone(), project, same.collect()).await;
+                    keep_same(&sending, device_id, project.id, same.collect()).await;
                 }
-                Ok((said.placed.len() as u32, notes(&device.name, &said)))
+                Ok((said.placed.len() as u32, notes(&way.device.name, &said)))
             }
             Err(end) => Err(end),
         };
-        over(core, &device.id, shown, way, went).await;
+        way.over(went).await;
     });
     Ok(())
-}
-
-/// Tells how it `went`: how many files are in place, with sentences about some of them.
-pub(super) async fn over(
-    core: &Arc<Core>,
-    to: &DeviceId,
-    shown: FilesSent,
-    way: OnItsWay,
-    went: Result<(u32, Vec<String>), End>,
-) {
-    let state = match went {
-        Ok((placed, notes)) => FilesSentState::Done {
-            ended_ms: now_ms(),
-            placed,
-            notes,
-        },
-        Err(End::Stopped) => FilesSentState::Stopped,
-        Err(End::Failed(why)) => FilesSentState::Failed { why },
-    };
-    // Before the owner hears that it is over, so the next batch can start at once.
-    drop(way);
-    show(core, to, FilesSent { state, ..shown }).await;
 }
 
 /// Leaves the other device as it was.
@@ -141,109 +141,194 @@ pub(super) struct Leaving {
 
 /// The one batch on its way to a device, until this is dropped.
 pub(super) struct OnItsWay {
-    core: Arc<Core>,
-    to: DeviceId,
+    pub(super) core: Arc<Core>,
+    pub(super) device: Device,
+    count: usize,
+    /// The name of where they go.
+    pub(super) to: String,
+    whole_project: bool,
     pub(super) stopped: Arc<Notify>,
 }
 
 impl OnItsWay {
-    pub(super) fn begin(core: &Arc<Core>, to: &Device) -> Result<OnItsWay, RpcError> {
+    pub(super) fn begin(
+        core: &Arc<Core>,
+        device: Device,
+        count: usize,
+        whole_project: bool,
+    ) -> Result<OnItsWay, RpcError> {
         let mut leaving = lock(&core.devices.files.leaving);
-        if leaving.contains_key(&to.id) {
-            let why = format!("Files are on their way to {} already.", to.name);
+        if leaving.contains_key(&device.id) {
+            let why = format!("Files are on their way to {} already.", device.name);
             return Err(conflict(why));
         }
         let new = Leaving::default();
         let stopped = new.wake.clone();
-        leaving.insert(to.id.clone(), new);
+        leaving.insert(device.id.clone(), new);
         Ok(OnItsWay {
             core: core.clone(),
-            to: to.id.clone(),
+            device,
+            count,
+            to: String::new(),
+            whole_project,
             stopped,
         })
+    }
+
+    /// Tells the windows how far it is, also once this is dropped.
+    pub(super) fn show(&self, state: FilesSentState) -> impl Future<Output = ()> + use<> {
+        let files = FilesSent {
+            count: self.count as u32,
+            to: self.to.clone(),
+            whole_project: self.whole_project,
+            state,
+        };
+        let (core, to) = (self.core.clone(), self.device.id.clone());
+        async move {
+            note(&core, move |_, state| {
+                if state.paired.iter().any(|it| it.id == to) {
+                    state.files.insert(to, files);
+                }
+                Ok(())
+            })
+            .await;
+        }
+    }
+
+    /// Tells how it `went`: how many files are in place, with sentences about some of them.
+    pub(super) async fn over(self, went: Result<(u32, Vec<String>), End>) {
+        let showing = self.show(match went {
+            Ok((placed, notes)) => FilesSentState::Done {
+                ended_ms: now_ms(),
+                placed,
+                notes,
+            },
+            Err(End::Stopped) => FilesSentState::Stopped,
+            Err(End::Failed(why)) => FilesSentState::Failed { why },
+        });
+        // Before the owner hears that it is over, so the next batch can start at once.
+        drop(self);
+        showing.await;
     }
 
     /// From here on nothing stops it; `false` when it was stopped before.
     fn place(&self) -> bool {
         let mut leaving = lock(&self.core.devices.files.leaving);
-        let Some(way) = leaving.get_mut(&self.to) else {
+        let Some(way) = leaving.get_mut(&self.device.id) else {
             return false;
         };
         way.placing = !way.stopping;
         way.placing
     }
+
+    /// What the other device made of them, and the hashes of what was sent.
+    pub(super) async fn go(
+        &self,
+        batch: &Batch,
+        sources: &[Source],
+    ) -> Result<(Placed, Hashes), End> {
+        let (mut stream, hashes) = tokio::select! {
+            sent = self.send_all(batch, sources) => sent?,
+            () = self.stopped.notified() => return Err(End::Stopped),
+        };
+        if !self.place() {
+            return Err(End::Stopped);
+        }
+        self.show(FilesSentState::Placing).await;
+        let name = &self.device.name;
+        let placed = async {
+            wire::write(&mut stream, &Place {}).await?;
+            self.answer(&mut stream).await
+        };
+        match placed.await {
+            Ok(Reply::Answer(Answer::Placed(placed))) => Ok((placed, hashes)),
+            Ok(other) => failed(other.refusal(name)),
+            Err(err) => {
+                tracing::warn!("a device did not say whether it has put files in place: {err}");
+                let doing = match self.whole_project {
+                    true => "set the project up, so it may be there",
+                    false => "put them in place, so some may be there",
+                };
+                failed(format!("{name} stopped answering while it {doing}."))
+            }
+        }
+    }
+
+    async fn answer(&self, stream: &mut Stream) -> io::Result<Reply> {
+        let devices = &self.core.devices;
+        devices.reply(stream, &self.device.id, STANDSTILL).await
+    }
+
+    /// Returns once the device has all of them, with none of them in place.
+    async fn send_all(&self, batch: &Batch, sources: &[Source]) -> Result<(Stream, Hashes), End> {
+        let name = &self.device.name;
+        let gone = |err: io::Error| {
+            tracing::warn!("files did not reach another device: {err}");
+            End::Failed(format!("{name} stopped answering."))
+        };
+        let opening = Opening::Files(Box::new(batch.clone()));
+        let opened = self.core.devices.open(&self.device.id, &opening).await;
+        let mut stream = opened.map_err(gone)?;
+        let ready_there = self.answer(&mut stream).await;
+        let ready_there = ready_there.map_err(|err| match self.whole_project {
+            true => End::Failed(no_answer(name, &Unreachable(err))),
+            false => gone(err),
+        });
+        match ready_there? {
+            Reply::Answer(Answer::SendThem) => {}
+            other => return failed(other.refusal(name)),
+        }
+
+        let sent = AtomicU64::new(0);
+        let telling = async {
+            loop {
+                sleep(TOLD_EVERY).await;
+                self.show(so_far(batch, sent.load(Ordering::Relaxed))).await;
+            }
+        };
+        let sending = async {
+            let mut hashes = Hashes::new();
+            let mut before = 0;
+            for (coming, source) in batch.files.iter().zip(sources) {
+                let path = &coming.path;
+                let progress = |bytes| sent.store(before + bytes, Ordering::Relaxed);
+                let hash = match send_one(&mut stream, coming, source, progress).await {
+                    Ok(hash) => hash,
+                    Err(NotSent::Unread(err)) if err.kind() == ErrorKind::InvalidData => {
+                        return failed(format!(
+                            "{path} changed while it was being sent. Try again."
+                        ));
+                    }
+                    Err(NotSent::Unread(err)) => {
+                        tracing::warn!("cannot read a file to send: {err}");
+                        return failed(format!("{path} could not be read."));
+                    }
+                    // One that gives up says why before it stops reading.
+                    Err(NotSent::Stopped(err)) => match self.answer(&mut stream).await {
+                        Ok(Reply::Answer(Answer::Refused(why))) => return failed(why),
+                        _ => return Err(gone(err)),
+                    },
+                };
+                hashes.insert(path.clone(), hash);
+                before += coming.bytes;
+            }
+            match self.answer(&mut stream).await.map_err(gone)? {
+                Reply::Received => Ok(hashes),
+                other => failed(other.refusal(name)),
+            }
+        };
+        let hashes = tokio::select! {
+            done = sending => done?,
+            () = telling => unreachable!("it goes on until all is sent"),
+        };
+        Ok((stream, hashes))
+    }
 }
 
 impl Drop for OnItsWay {
     fn drop(&mut self) {
-        lock(&self.core.devices.files.leaving).remove(&self.to);
+        lock(&self.core.devices.files.leaving).remove(&self.device.id);
     }
-}
-
-pub(super) async fn show(core: &Arc<Core>, to: &DeviceId, files: FilesSent) {
-    let to = to.clone();
-    note(core, move |_, state| {
-        if state.paired.iter().any(|it| it.id == to) {
-            state.files.insert(to, files);
-        }
-        Ok(())
-    })
-    .await;
-}
-
-async fn ready(
-    core: &Arc<Core>,
-    device: &Device,
-    params: DeviceSendFilesParams,
-) -> Result<Ready, RpcError> {
-    let DeviceSendFilesParams { to, files, .. } = params;
-    if files.is_empty() {
-        return Err(bad_request("Pick a file to send."));
-    }
-    if files.len() > MOST {
-        return Err(bad_request(format!(
-            "That is {} files, and {MOST} can go at once.",
-            files.len()
-        )));
-    }
-    let (goal, to, root, project) = match to {
-        FilesGoTo::Project { project_id } => {
-            let id = project_id.clone();
-            let project = core.store.call(move |db| projects::get(db, &id)).await;
-            let project = project
-                .map_err(internal)?
-                .ok_or_else(|| not_found("That project is not in Feresa any more."))?;
-            let marks = marks(&project).await.map_err(internal)?;
-            let root = PathBuf::from(project.path);
-            (
-                Goal::Project(marks),
-                project.name,
-                Some(root),
-                Some(project_id),
-            )
-        }
-        FilesGoTo::Folder { path } => {
-            let named = path.rsplit(['/', '\\']).find(|part| !part.is_empty());
-            let name = named.unwrap_or(&path).to_owned();
-            (Goal::Folder(path), name, None, None)
-        }
-    };
-    let looking = move || {
-        let looked = files.into_iter().map(|file| look(file, root.as_deref()));
-        looked.collect::<Result<Vec<_>, String>>()
-    };
-    let looked = blocking(looking).await?.map_err(bad_request)?;
-    let (files, sources) = looked.into_iter().unzip();
-    Ok(Ready {
-        batch: Batch {
-            called: device.name.clone(),
-            to: goal,
-            files,
-        },
-        sources,
-        to,
-        project,
-    })
 }
 
 /// A file by its full path. The error is a sentence for the owner.
@@ -294,150 +379,19 @@ fn look(asked: FileToSend, root: Option<&Path>) -> Result<(Coming, Source), Stri
     if !about.is_file() {
         return Err(format!("{path} is not a file."));
     }
-    let modified = about.modified().ok();
-    let since = modified.and_then(|at| at.duration_since(UNIX_EPOCH).ok());
     let coming = Coming {
         path,
         bytes: about.len(),
-        modified_ms: since.and_then(|it| it.as_millis().try_into().ok()),
+        modified_ms: modified_ms(&about),
         replaces,
     };
+    let modified = about.modified().ok();
     Ok((coming, Source { file, modified }))
 }
 
-/// What the other device made of them, and the hashes of what was sent.
-pub(super) async fn go(
-    core: &Arc<Core>,
-    device: &Device,
-    ready: &Ready,
-    shown: &FilesSent,
-    way: &OnItsWay,
-) -> Result<(Placed, Hashes), End> {
-    let (mut stream, hashes) = tokio::select! {
-        sent = send_all(core, device, ready, shown) => sent?,
-        () = way.stopped.notified() => return Err(End::Stopped),
-    };
-    if !way.place() {
-        return Err(End::Stopped);
-    }
-    let placing = FilesSent {
-        state: FilesSentState::Placing,
-        ..shown.clone()
-    };
-    show(core, &device.id, placing).await;
-    let placed = async {
-        wire::write(&mut stream, &Place {}).await?;
-        answer(core, device, &mut stream).await
-    };
-    match placed.await {
-        Ok(Reply::Answer(Answer::Placed(placed))) => Ok((placed, hashes)),
-        Ok(other) => failed(other.refusal(&device.name)),
-        Err(err) => {
-            tracing::warn!("a device did not say whether it has put files in place: {err}");
-            let name = &device.name;
-            failed(if shown.whole_project {
-                format!("{name} stopped answering while it set the project up, so it may be there.")
-            } else {
-                format!(
-                    "{name} stopped answering while it put them in place, so some may be there."
-                )
-            })
-        }
-    }
-}
-
-/// The next thing the device says that is not that it is still working.
-async fn answer(core: &Core, device: &Device, stream: &mut Stream) -> io::Result<Reply> {
-    loop {
-        match core.devices.reply(stream, &device.id, STANDSTILL).await? {
-            Reply::Working => {}
-            reply => return Ok(reply),
-        }
-    }
-}
-
-/// Returns once the device has all of them, with none of them in place.
-async fn send_all(
-    core: &Arc<Core>,
-    device: &Device,
-    ready: &Ready,
-    shown: &FilesSent,
-) -> Result<(Stream, Hashes), End> {
-    let gone = |err: io::Error| {
-        tracing::warn!("files did not reach another device: {err}");
-        End::Failed(format!("{} stopped answering.", device.name))
-    };
-    let opening = Opening::Files(Box::new(ready.batch.clone()));
-    let mut stream = core
-        .devices
-        .open(&device.id, &opening)
-        .await
-        .map_err(gone)?;
-    let ready_there = answer(core, device, &mut stream).await;
-    let ready_there = ready_there.map_err(|err| match shown.whole_project {
-        true => End::Failed(no_answer(&device.name, &Unreachable(err))),
-        false => gone(err),
-    });
-    match ready_there? {
-        Reply::Answer(Answer::SendThem) => {}
-        other => return failed(other.refusal(&device.name)),
-    }
-
-    let total = ready.batch.files.iter().map(|it| it.bytes).sum();
-    let sent = AtomicU64::new(0);
-    let telling = async {
-        loop {
-            sleep(TOLD_EVERY).await;
-            let sent = sent.load(Ordering::Relaxed);
-            let state = FilesSentState::Sending { sent, total };
-            show(
-                core,
-                &device.id,
-                FilesSent {
-                    state,
-                    ..shown.clone()
-                },
-            )
-            .await;
-        }
-    };
-    let sending = async {
-        let mut hashes = Hashes::new();
-        let mut before = 0;
-        for (coming, source) in ready.batch.files.iter().zip(&ready.sources) {
-            let progress = |bytes| sent.store(before + bytes, Ordering::Relaxed);
-            let one = send_one(&mut stream, coming, source, progress).await;
-            let hash = match one {
-                Ok(hash) => hash,
-                Err(NotSent::Unread(err)) if err.kind() == ErrorKind::InvalidData => {
-                    let path = &coming.path;
-                    return failed(format!(
-                        "{path} changed while it was being sent. Try again."
-                    ));
-                }
-                Err(NotSent::Unread(err)) => {
-                    tracing::warn!("cannot read a file to send: {err}");
-                    return failed(format!("{} could not be read.", coming.path));
-                }
-                // One that gives up says why before it stops reading.
-                Err(NotSent::Stopped(err)) => match answer(core, device, &mut stream).await {
-                    Ok(Reply::Answer(Answer::Refused(why))) => return failed(why),
-                    _ => return Err(gone(err)),
-                },
-            };
-            hashes.insert(coming.path.clone(), hash);
-            before += coming.bytes;
-        }
-        match answer(core, device, &mut stream).await.map_err(gone)? {
-            Reply::Received => Ok(hashes),
-            other => failed(other.refusal(&device.name)),
-        }
-    };
-    let hashes = tokio::select! {
-        done = sending => done?,
-        () = telling => unreachable!("it goes on until all is sent"),
-    };
-    Ok((stream, hashes))
+pub(crate) fn modified_ms(about: &Metadata) -> Option<u64> {
+    let since = about.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;
+    since.as_millis().try_into().ok()
 }
 
 /// `Unread` with `InvalidData` is a file that is not as it was announced any more.

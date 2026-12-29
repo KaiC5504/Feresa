@@ -18,20 +18,21 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::SystemTime;
 
-use feresa_protocol::{DeviceId, ProjectId};
+use feresa_protocol::{Device, DeviceId, Project, ProjectId, RpcError};
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 
 pub(crate) use folders::{ask as folders, of_this_device as folders_here};
 pub(crate) use local::{answer, compare};
 pub(crate) use project::send as send_project;
-pub(crate) use send::{look_at, notes, send, stop};
+pub(crate) use send::{look_at, modified_ms, notes, send, stop};
 pub(crate) use take::{Landing, Staging, landing, place_all, remove_unfinished, take};
 
 use super::Unreachable;
 use crate::moves::Hashes;
 use crate::moves::wire::{ProjectMarks, hash_of};
-use crate::store::prefs;
+use crate::router::{conflict, not_found};
+use crate::store::{prefs, projects};
 use crate::{Core, lock};
 
 /// The most files of one batch, and of one project's list.
@@ -172,16 +173,21 @@ impl Files {
     }
 }
 
+/// The device with `id`, which has to be on.
+fn reachable(core: &Core, id: &DeviceId) -> Result<Device, RpcError> {
+    let device = core.devices.paired(id)?;
+    if !device.online {
+        return Err(conflict(format!("{} is off.", device.name)));
+    }
+    Ok(device)
+}
+
+async fn project_with(core: &Core, id: ProjectId) -> Result<Project, RpcError> {
+    let project = core.db(move |db| projects::get(db, &id)).await?;
+    project.ok_or_else(|| not_found("That project is not in Feresa any more."))
+}
+
 const SAME: &str = "files.same.";
-
-fn key(device: &DeviceId, project: &ProjectId) -> String {
-    format!("{SAME}{}.{}", device.0, project.0)
-}
-
-/// The hashes of a project's files as this device and that one last both had them.
-fn last_same(db: &Connection, device: &DeviceId, project: &ProjectId) -> anyhow::Result<Hashes> {
-    Ok(prefs::get(db, &key(device, project))?.unwrap_or_default())
-}
 
 /// Notes files that are now the same on both, or logs why it cannot.
 async fn keep_same(core: &Core, device: DeviceId, project: ProjectId, same: Hashes) {
@@ -193,19 +199,21 @@ async fn keep_same(core: &Core, device: DeviceId, project: ProjectId, same: Hash
     }
 }
 
+/// The answer is the hashes of the project's files as both last had them before.
 fn are_same(
     db: &Connection,
     device: &DeviceId,
     project: &ProjectId,
     files: Hashes,
-) -> anyhow::Result<()> {
-    let before = last_same(db, device, project)?;
+) -> anyhow::Result<Hashes> {
+    let key = format!("{SAME}{}.{}", device.0, project.0);
+    let before: Hashes = prefs::get(db, &key)?.unwrap_or_default();
     let mut now = before.clone();
     now.extend(files);
     if now != before {
-        prefs::set(db, &key(device, project), &now)?;
+        prefs::set(db, &key, &now)?;
     }
-    Ok(())
+    Ok(before)
 }
 
 pub(super) fn forget(db: &Connection, device: &DeviceId) -> anyhow::Result<()> {

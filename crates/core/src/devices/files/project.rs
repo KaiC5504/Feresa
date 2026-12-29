@@ -5,14 +5,12 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::Context;
-use feresa_protocol::{
-    Device, DeviceSendProjectParams, FilesSent, FilesSentState, OnProjectChanged, RpcError,
-};
+use feresa_protocol::{DeviceSendProjectParams, FilesSentState, OnProjectChanged, RpcError};
 
-use super::send::{End, OnItsWay, Ready, Source, failed, go, over, show};
-use super::{Batch, Coming, Goal, NewProject, Staging};
+use super::send::{End, OnItsWay, Source, failed, so_far};
+use super::{Batch, Coming, Goal, NewProject, Staging, project_with, reachable};
 use crate::moves::{find_project, marks, new_project, origin_of, usable_new_folder, work};
-use crate::router::{bad_request, conflict, internal, not_found};
+use crate::router::{bad_request, internal};
 use crate::store::projects;
 use crate::{Core, awake, git};
 
@@ -29,16 +27,9 @@ pub(crate) async fn send(
         project_id,
         folder: to,
     } = params;
-    let device = core.devices.paired(&device_id)?;
-    if !device.online {
-        return Err(conflict(format!("{} is off.", device.name)));
-    }
-    let way = OnItsWay::begin(core, &device)?;
-    let project = core.store.call(move |db| projects::get(db, &project_id));
-    let project = project
-        .await
-        .map_err(internal)?
-        .ok_or_else(|| not_found("That project is not in Feresa any more."))?;
+    let device = reachable(core, &device_id)?;
+    let mut way = OnItsWay::begin(core, device, 1, true)?;
+    let project = project_with(core, project_id).await?;
     let folder = PathBuf::from(&project.path);
     if let Some(why) = work::refuse_whole(&folder).await.map_err(internal)? {
         return Err(bad_request(why));
@@ -51,33 +42,20 @@ pub(crate) async fn send(
         origin_head,
         branch: git::branch(&folder).await,
     };
-    let shown = FilesSent {
-        count: 1,
-        to: project.name,
-        whole_project: true,
-        state: FilesSentState::Packing,
-    };
-    show(core, &device.id, shown.clone()).await;
+    way.to = project.name;
+    way.show(FilesSentState::Packing).await;
     let sending = core.clone();
     core.devices.state().mind(async move {
-        let core = &sending;
-        let _counted = core.devices.files.count();
+        let _counted = sending.devices.files.count();
         let _awake = awake::ask("Feresa is sending a project to another of your devices.");
-        let went = pack_and_go(core, &device, &folder, new, &shown, &way).await;
-        over(core, &device.id, shown, way, went.map(|()| (1, Vec::new()))).await;
+        let went = pack_and_go(&way, &folder, new).await;
+        way.over(went.map(|()| (1, Vec::new()))).await;
     });
     Ok(())
 }
 
-async fn pack_and_go(
-    core: &Arc<Core>,
-    device: &Device,
-    folder: &Path,
-    new: NewProject,
-    shown: &FilesSent,
-    way: &OnItsWay,
-) -> Result<(), End> {
-    let staging = match Staging::make(core).await {
+async fn pack_and_go(way: &OnItsWay, folder: &Path, new: NewProject) -> Result<(), End> {
+    let staging = match Staging::make(&way.core).await {
         Ok(staging) => staging,
         Err(err) => return not_packed(&err.into()),
     };
@@ -98,30 +76,22 @@ async fn pack_and_go(
             Ok(about) => about,
             Err(err) => return not_packed(&err),
         };
-        let ready = Ready {
-            batch: Batch {
-                called: device.name.clone(),
-                to: Goal::NewProject(Box::new(new)),
-                files: vec![Coming {
-                    path: BUNDLE.into(),
-                    bytes: about.len(),
-                    modified_ms: None,
-                    replaces: None,
-                }],
-            },
-            sources: vec![Source {
-                file: bundle.clone(),
-                modified: about.modified().ok(),
+        let batch = Batch {
+            called: way.device.name.clone(),
+            to: Goal::NewProject(Box::new(new)),
+            files: vec![Coming {
+                path: BUNDLE.into(),
+                bytes: about.len(),
+                modified_ms: None,
+                replaces: None,
             }],
-            to: shown.to.clone(),
-            project: None,
         };
-        let going = FilesSent {
-            state: ready.about_to_go(),
-            ..shown.clone()
+        let source = Source {
+            file: bundle.clone(),
+            modified: about.modified().ok(),
         };
-        show(core, &device.id, going.clone()).await;
-        go(core, device, &ready, &going, way).await.map(|_| ())
+        way.show(so_far(&batch, 0)).await;
+        way.go(&batch, &[source]).await.map(drop)
     };
     let sent = sent.await;
     staging.delete().await;
