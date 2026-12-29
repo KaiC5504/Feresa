@@ -160,7 +160,7 @@ async fn hear(from: &mut (impl AsyncRead + Unpin), shown: &Shown) -> std::io::Re
             }
         };
         match said {
-            Said::Busy(load) => shown.load(*load),
+            Said::Busy(load) => shown.load(Some(*load)),
             said => return Ok(said),
         }
     }
@@ -207,7 +207,7 @@ async fn send(
     };
     shown.state(DeviceTaskState::Sending);
     // It says nothing until it has the files.
-    shown.no_load();
+    shown.load(None);
 
     let dir = std::env::temp_dir().join(format!("feresa-run-{}", uuid::Uuid::now_v7()));
     std::fs::create_dir(&dir).map_err(|err| internal(err.into()))?;
