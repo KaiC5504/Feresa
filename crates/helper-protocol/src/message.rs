@@ -448,13 +448,10 @@ impl ChunkJoiner {
     /// The whole write once its `last` chunk arrives.
     pub fn push(&mut self, bytes: Vec<u8>, last: bool) -> Option<Vec<u8>> {
         if self.pending.is_empty() {
-            if last {
-                return Some(bytes);
-            }
             self.pending = bytes;
-            return None;
+        } else {
+            self.pending.extend_from_slice(&bytes);
         }
-        self.pending.extend_from_slice(&bytes);
         last.then(|| std::mem::take(&mut self.pending))
     }
 }
