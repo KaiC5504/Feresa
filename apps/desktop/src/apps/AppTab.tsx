@@ -125,7 +125,7 @@ function Hangs(props: Props & { one: AppWindow }) {
     setStopping(false);
   };
   return (
-    <div class="app-start">
+    <div class="app-start in-stack">
       <EmptyState
         title={`${kind().label(props.one.title)} does not answer`}
         text={`It may only be busy, and comes back by itself.${kind().isEditor(props.one.title) ? " Stopping it loses what is not saved." : ""}`}
@@ -183,7 +183,7 @@ function Start(props: Props) {
       }
     >
       <Show when={!projects.loading}>
-        <div class="app-start">
+        <div class="app-start in-stack">
           <EmptyState
             title={(projects() ?? []).length === 0 ? `No ${kind().name} project here` : end() === undefined ? kind().name : `${kind().name} closed`}
             text={
@@ -196,7 +196,7 @@ function Start(props: Props) {
           >
             <For each={projects()}>
               {(project) => (
-                <div class="app-project">
+                <div class="app-project in-row">
                   <Show when={projects()!.length > 1}>
                     <span class="app-project-name one-line" title={project.folder}>
                       {project.name}

@@ -38,7 +38,7 @@ function AskCard(
   };
   return (
     <Card>
-      <div class="ask">
+      <div class="ask in-stack">
         {props.children}
         <Show
           when={settled()}

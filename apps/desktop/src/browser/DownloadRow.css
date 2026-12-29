@@ -1,8 +1,6 @@
 .download {
-  display: flex;
   flex: 1;
   flex-wrap: wrap;
-  align-items: center;
   gap: 6px 10px;
   min-width: 0;
 }
@@ -14,9 +12,7 @@
 
 /* A basis of nothing: the buttons keep their width, and the name takes what they leave. */
 .download-what {
-  display: flex;
   flex: 1 1 0;
-  align-items: center;
   gap: 0 10px;
   min-width: 0;
 }

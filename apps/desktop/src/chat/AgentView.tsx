@@ -108,7 +108,7 @@ export function AgentView(props: { store: ThreadStore; id: string; goTo?: GoTo }
             <Show
               when={!runs()}
               fallback={
-                <p class="agent-live">
+                <p class="agent-live in-row">
                   <Pulsar />
                   <span class="one-line" data-truncate>{it().latest_step ?? "Working"}</span>
                 </p>
@@ -135,7 +135,7 @@ export function AgentView(props: { store: ThreadStore; id: string; goTo?: GoTo }
     <section class="agent-view" aria-label="Agent" ref={scroller} onScroll={onScroll}>
       <div class="agent-column" ref={column}>
         <Show when={found().state === "looking"}>
-          <div class="agent-loading" aria-label="Loading the agent">
+          <div class="agent-loading in-stack" aria-label="Loading the agent">
             <Skeleton width="90%" />
             <Skeleton width="40%" />
             <Skeleton width="75%" />

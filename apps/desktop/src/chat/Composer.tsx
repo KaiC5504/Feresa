@@ -468,7 +468,7 @@ export function Composer(props: {
         }}
       >
         <Show when={dropping()}>
-          <div class="composer-drop" aria-hidden="true">
+          <div class="composer-drop in-row" aria-hidden="true">
             <ChatIcon name="clip" />
             Drop to add to your message
           </div>
@@ -539,7 +539,7 @@ export function Composer(props: {
               picker.value = "";
             }}
           />
-          <div class="composer-actions">
+          <div class="composer-actions in-row">
             <ModelPicker
               meta={meta()}
               agent={props.agent ?? store.thread()?.agent ?? "claude"}
@@ -587,7 +587,7 @@ export function Composer(props: {
       </div>
       <Show when={accountWarning()}>
         {(warning) => (
-          <p class="composer-meta">
+          <p class="composer-meta in-row">
             <span class="composer-warn">{warning()}</span>
           </p>
         )}

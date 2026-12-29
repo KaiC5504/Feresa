@@ -32,9 +32,9 @@ export function DownloadRow(props: { download: ListedDownload; browsing: Browsin
   }
 
   return (
-    <div class="download" role="group" aria-label={name()}>
+    <div class="download in-row" role="group" aria-label={name()}>
       <Icon name={goesOn(props.download) ? "download" : "file"} />
-      <div class="download-what">
+      <div class="download-what in-row">
         <span class="download-name" title={name()}>
           <Middle text={name()} />
         </span>

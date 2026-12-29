@@ -200,7 +200,7 @@ export function QuestionCard(props: { store: ThreadStore; id: string }) {
             {step() + 1} of {prompts().length}
           </span>
         </Show>
-        <div class="question-controls">
+        <div class="question-controls in-row">
           <Show when={many() && !folded()}>
             {control("Previous question", "left", () => go(step() - 1), step() === 0)}
             {control("Next question", "chevron", () => go(step() + 1), last())}
@@ -222,9 +222,9 @@ export function QuestionCard(props: { store: ThreadStore; id: string }) {
         <div class="question-body" ref={wrap}>
           <For each={[step()]}>
             {(at) => (
-              <div class="question-in">
+              <div class="question-in in-stack">
                 <div
-                  class="question-options"
+                  class="question-options in-stack"
                   role={prompt().multi_select ? "group" : "radiogroup"}
                   aria-label={prompt().question}
                 >
@@ -286,7 +286,7 @@ export function QuestionCard(props: { store: ThreadStore; id: string }) {
                     {NOT_SENT}
                   </p>
                 </Show>
-                <div class="question-foot">
+                <div class="question-foot in-row">
                   <Show when={many()}>
                     <Button kind="ghost" disabled={at === 0} onClick={() => go(at - 1)}>
                       Back

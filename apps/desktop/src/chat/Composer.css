@@ -41,8 +41,6 @@
   position: absolute;
   inset: 0;
   z-index: 3;
-  display: flex;
-  align-items: center;
   justify-content: center;
   gap: 8px;
   border-radius: calc(var(--r-composer) - 1px);
@@ -223,8 +221,6 @@ button.composer-quiet:hover,
 }
 
 .composer-actions {
-  display: flex;
-  align-items: center;
   gap: 6px;
   margin-left: auto;
 }
@@ -290,8 +286,6 @@ button.composer-quiet:hover,
 }
 
 .composer-meta {
-  display: flex;
-  align-items: center;
   justify-content: center;
   gap: 14px;
   height: 30px;
@@ -346,9 +340,7 @@ button.composer-quiet:hover,
 }
 
 .popover-item {
-  display: flex;
   flex: none;
-  align-items: center;
   gap: 12px;
   width: 100%;
   min-height: var(--btn-h);

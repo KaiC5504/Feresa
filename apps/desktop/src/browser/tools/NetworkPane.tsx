@@ -46,8 +46,8 @@ export function NetworkPane(props: { network: Network; onReload(): void }) {
   });
   const open = () => props.network.requests().find((request) => request.key === picked());
   return (
-    <div class="tools-pane">
-      <div class="tools-bar">
+    <div class="tools-pane in-stack">
+      <div class="tools-bar in-row">
         <IconButton icon="clear" label="Clear the requests" onClick={() => props.network.clear()} />
         <SearchBox class="tools-filter" label="Filter requests" placeholder="Filter" value={filter()} onInput={setFilter} />
         <Choices class="tools-levels" one="tools-level" label="Requests shown" all={TYPE_NAMES} chosen={type()} onChoose={setType} />
@@ -106,8 +106,8 @@ function Details(props: { request: Request; network: Network; onClose(): void })
     async () => (await props.network.body(props.request)) ?? null,
   );
   return (
-    <div class="net-details">
-      <div class="tools-bar">
+    <div class="net-details in-stack">
+      <div class="tools-bar in-row">
         <Choices class="tools-levels" one="tools-level" label="Request" all={PARTS} chosen={part()} onChoose={setPart} />
         <span class="tools-room" />
         <IconButton icon="close" label="Close the request" onClick={() => props.onClose()} />

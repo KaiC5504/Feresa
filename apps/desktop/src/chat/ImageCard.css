@@ -1,8 +1,6 @@
 /* As wide as its picture, and wide enough for the remove button on a tall, thin one. */
 .composer-image {
   position: relative;
-  display: flex;
-  flex-direction: column;
   gap: 4px;
   min-width: 48px;
   max-width: 192px;

@@ -1,7 +1,5 @@
 /* The line of stars runs down the free strip on the right. */
 .queue {
-  display: flex;
-  flex-direction: column;
   gap: 10px;
   padding-right: 30px;
 }
@@ -10,8 +8,6 @@
   /* The middle of the bubble: half the row, less half of the 32 px of tools under it. */
   --mid: calc(50% - 16px);
   position: relative;
-  display: flex;
-  flex-direction: column;
   align-items: flex-end;
   gap: 4px;
   min-width: 0;
@@ -66,8 +62,6 @@
 }
 
 .queue-tools {
-  display: flex;
-  align-items: center;
   gap: 2px;
   min-height: 28px;
   color: var(--text-3);

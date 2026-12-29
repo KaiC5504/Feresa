@@ -42,7 +42,7 @@ export function Fold(props: {
         fallback={
           <button
             type="button"
-            class="fold-line"
+            class="fold-line in-row"
             title={props.title}
             aria-expanded={expanded()}
             disabled={props.disabled}
@@ -52,7 +52,7 @@ export function Fold(props: {
           </button>
         }
       >
-        <div class="fold-line" title={props.title}>
+        <div class="fold-line in-row" title={props.title}>
           <button
             type="button"
             class="fold-button"

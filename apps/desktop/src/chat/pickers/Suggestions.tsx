@@ -18,7 +18,7 @@ export function Suggestions(props: {
           {(item, index) => (
             <button
               type="button"
-              class="popover-item"
+              class="popover-item in-row"
               role="option"
               tabIndex={-1}
               aria-selected={index() === props.active}

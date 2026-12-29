@@ -70,7 +70,7 @@ export function DiffTab(props: { sessionId: string; path: string; workdir?: stri
 
   return (
     <section class="diff-tab fills" aria-label="Diff">
-      <header class="diff-tab-head">
+      <header class="diff-tab-head in-row">
         <code class="diff-tab-path one-line" data-truncate>
           {props.path === "*" ? "All changes" : props.path}
         </code>
@@ -84,7 +84,7 @@ export function DiffTab(props: { sessionId: string; path: string; workdir?: stri
           </button>
         </div>
       </header>
-      <div class="diff-tab-body">
+      <div class="diff-tab-body in-stack">
         <Show when={changes.problem()}>{(text) => <p class="diff-tab-note">{text()}</p>}</Show>
         <Show when={changes.changes()}>
           {(list) => (

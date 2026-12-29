@@ -49,7 +49,7 @@ export function Meters(props: { store: Pick<ThreadStore, "thread" | "meta">; lim
   return (
     <Show when={context() !== undefined || limits().length > 0}>
       <div
-        class="meters"
+        class="meters in-row"
         ref={root}
         onKeyDown={(event) => {
           if (event.key !== "Escape" || open() === undefined) return;

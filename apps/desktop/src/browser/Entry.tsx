@@ -112,7 +112,7 @@ export function Entry(props: {
     <div class="entry" classList={{ "entry-removable": props.remove !== undefined }}>
       <button
         type="button"
-        class="entry-page"
+        class="entry-page in-row"
         title={shownAddress(props.page.url)}
         onClick={() => props.onPick()}
       >

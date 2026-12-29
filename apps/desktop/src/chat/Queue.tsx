@@ -140,7 +140,7 @@ export function Queue(props: {
   };
 
   return (
-    <div class="queue" ref={root}>
+    <div class="queue in-stack" ref={root}>
       <For each={shown()}>
         {(id, i) => {
           const [given] = givenOf(store, id);
@@ -159,9 +159,9 @@ export function Queue(props: {
             </button>
           );
           return (
-            <div class="queue-item" data-queued-id={id} data-editing={editing() ? "" : undefined}>
+            <div class="queue-item in-stack" data-queued-id={id} data-editing={editing() ? "" : undefined}>
               <UserBubble item={store.item(id)} store={store} />
-              <div class="queue-tools">
+              <div class="queue-tools in-row">
                 <Show
                   when={here() && !editing() && !given()}
                   fallback={

@@ -37,7 +37,7 @@ export function NewPage(props: { browsing: Browsing }) {
               <div class="picture-cards">
                 <For each={local()}>
                   {(page) => (
-                    <button type="button" class="picture-card" title={shownAddress(page.url)} onClick={() => go(page.url)}>
+                    <button type="button" class="picture-card in-stack" title={shownAddress(page.url)} onClick={() => go(page.url)}>
                       <span class="page-card-picture">
                         <Show
                           when={props.browsing.pictures.stills.of(pageOf(page.url))}
@@ -46,7 +46,7 @@ export function NewPage(props: { browsing: Browsing }) {
                           {(still) => <img src={still()} alt="" />}
                         </Show>
                       </span>
-                      <span class="page-card-name">
+                      <span class="page-card-name in-row">
                         <SiteIcon page={page} browsing={props.browsing} />
                         <Title page={page} />
                       </span>

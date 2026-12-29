@@ -1,7 +1,5 @@
 .answer-line {
   position: relative;
-  display: flex;
-  align-items: center;
   min-height: 26px;
   margin-bottom: 14px;
   color: var(--text-3);

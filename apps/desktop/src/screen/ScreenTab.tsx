@@ -123,7 +123,7 @@ export function ScreenTab(props: Props) {
     >
       {/* Before the screen, which keeps the Tab key for itself. */}
       <div
-        class="screen-pill calm"
+        class="screen-pill in-row calm"
         classList={{ "is-up": pill.isUp() }}
         style={{ bottom: `${pillBottom()}px` }}
         role="toolbar"
@@ -182,7 +182,7 @@ export function ScreenTab(props: Props) {
         <Over state={screen.state()} name={name()} hasPicture={screen.changes() > 0} onSetUp={() => void screen.setUp()} onAgain={screen.open} />
       </Show>
       <Show when={live() && screen.guarded()}>
-        <div class="screen-guarded" role="status">
+        <div class="screen-guarded in-row" role="status">
           <Icon name="lock" />
           <span>Lock screen or admin prompt</span>
         </div>
@@ -298,7 +298,7 @@ function Over(props: { state: ScreenState; name: string; hasPicture: boolean; on
         </Match>
         <Match when={props.state.is === "not_set_up" && props.state}>
           {(state) => (
-            <div class="screen-says">
+            <div class="screen-says in-stack">
               <Icon name="laptop" />
               <h2>Set up {props.name} once</h2>
               <p>Feresa puts in the part that shows its screen here. Windows on {props.name} asks once for permission.</p>
@@ -311,7 +311,7 @@ function Over(props: { state: ScreenState; name: string; hasPicture: boolean; on
         </Match>
         <Match when={failed()}>
           {(state) => (
-            <div class="screen-says">
+            <div class="screen-says in-stack">
               <Icon name="laptop" />
               <h2>{state().is === "ended" ? `${props.name} ended this` : state().is === "update" ? "One of the two needs an update" : `${props.name} is out of reach`}</h2>
               <p role="status">{state().why}</p>

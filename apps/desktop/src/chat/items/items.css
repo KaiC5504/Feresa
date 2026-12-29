@@ -1,6 +1,4 @@
 .fold-line {
-  display: flex;
-  align-items: center;
   gap: 10px;
   width: 100%;
   padding: 7px 0;
@@ -152,8 +150,6 @@ div.fold-line {
 }
 
 .user {
-  display: flex;
-  flex-direction: column;
   align-items: flex-end;
   gap: 6px;
 }
@@ -211,8 +207,6 @@ div.fold-line {
 }
 
 .notice {
-  display: flex;
-  align-items: center;
   gap: 8px;
   color: var(--text-3);
   font-size: 0.93em;
@@ -228,9 +222,7 @@ div.fold-line {
 
 /* Lined up with the notice's text, past its icon. */
 .notice-retry {
-  display: flex;
   flex-wrap: wrap;
-  align-items: center;
   gap: 8px;
   margin-top: 8px;
   padding-left: calc(1.15em + 8px);
@@ -238,16 +230,12 @@ div.fold-line {
 }
 
 .todo {
-  display: flex;
-  flex-direction: column;
   gap: 4px;
   padding: 0;
   list-style: none;
 }
 
 .todo-entry {
-  display: flex;
-  align-items: center;
   gap: 10px;
   color: var(--text-2);
 }
@@ -289,9 +277,7 @@ div.fold-line {
 }
 
 .question-title {
-  display: flex;
   gap: 8px;
-  align-items: center;
   margin-bottom: 6px;
   color: var(--text-2);
   font-size: 13px;
@@ -352,8 +338,6 @@ div.fold-line {
 }
 
 .ask {
-  display: flex;
-  flex-direction: column;
   gap: 12px;
 }
 
@@ -429,8 +413,6 @@ div.fold-line {
 }
 
 .run-line {
-  display: flex;
-  align-items: center;
   gap: 8px;
   width: 100%;
   min-height: 28px;

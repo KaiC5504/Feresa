@@ -197,7 +197,7 @@ function Ready(props: { draft: IssueDraft; open?: Open; onOpenIssue(link: Github
                       <Markdown text={shown().body} />
                     </Show>
                   </div>
-                  <div class="draft-foot">
+                  <div class="draft-foot in-row">
                     <Show
                       when={posted()}
                       fallback={
@@ -235,7 +235,7 @@ function Ready(props: { draft: IssueDraft; open?: Open; onOpenIssue(link: Github
                 </>
               }
             >
-              <div class="draft-edit">
+              <div class="draft-edit in-stack">
                 <input
                   class="draft-field"
                   aria-label="Title"
@@ -249,7 +249,7 @@ function Ready(props: { draft: IssueDraft; open?: Open; onOpenIssue(link: Github
                   onInput={(event) => setBody(event.currentTarget.value)}
                 />
               </div>
-              <div class="draft-foot">
+              <div class="draft-foot in-row">
                 <Button kind="ghost" size="sm" onClick={() => setEditing(false)}>
                   Cancel
                 </Button>

@@ -116,7 +116,7 @@ export function PageTab(props: {
 
   return (
     <section class="page-tab fills" aria-label="Browser page">
-      <div class="page-row">
+      <div class="page-row in-row">
         <IconButton icon="back" label="Back" keys="Alt+ArrowLeft" disabled={!page()?.can_go_back} onClick={() => act("back")} />
         <IconButton
           icon="forward"

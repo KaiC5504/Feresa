@@ -132,7 +132,7 @@ export function Cards(props: { page: string; browsing: Browsing; claude: ClaudeP
   let column!: HTMLDivElement;
   const hold = createHolds(() => column);
   return (
-    <div class="page-notes" ref={column}>
+    <div class="page-notes in-stack" ref={column}>
       <Show when={!covered() && props.homecoming?.isOverdue()}>
         <ReloadCard hold={hold} onReload={() => void props.attempt?.("The page was not reloaded.", props.homecoming!.reload)} />
       </Show>
@@ -346,7 +346,7 @@ export function SendCard(props: { thing: Thing; page: string; hold: Hold; browsi
         event.stopPropagation();
       }}
     >
-      <div class="page-send-thing">
+      <div class="page-send-thing in-row">
         <Show when={props.thing.picture} fallback={<Icon name={props.thing.icon} />}>
           {(picture) => <img src={`data:image/jpeg;base64,${picture()}`} alt="" />}
         </Show>

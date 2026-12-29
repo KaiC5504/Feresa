@@ -477,7 +477,7 @@ export function MessageList(props: {
     <>
       <div class="chat-scroll" ref={scroller} onScroll={onScroll} onWheel={onWheel}>
         <Show when={store.phase() === "loading"}>
-          <div class="chat-loading" aria-label="Loading the chat">
+          <div class="chat-loading in-stack" aria-label="Loading the chat">
             <Skeleton width="40%" />
             <Skeleton width="90%" />
             <Skeleton width="75%" />
@@ -553,7 +553,7 @@ export function MessageList(props: {
                         </Show>
                         <ItemView id={id} store={store} />
                         <Show when={branches() && store.kindOf(id) === "user_message"}>
-                          <div class="message-tools" data-mine>
+                          <div class="message-tools in-row" data-mine>
                             <Show when={here() && !store.running()}>
                               <RewindTool store={store} threadId={props.threadId} itemId={id} />
                             </Show>
@@ -561,7 +561,7 @@ export function MessageList(props: {
                         </Show>
                         <Show when={branches() && here() && rows().replies.has(id) && props.onFork}>
                           {(fork) => (
-                            <div class="message-tools">
+                            <div class="message-tools in-row">
                               <ForkTool store={store} itemId={id} onFork={fork()} />
                             </div>
                           )}

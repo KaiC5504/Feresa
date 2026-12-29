@@ -17,8 +17,6 @@
   --room-w: calc(100cqw - var(--rail-w) - var(--gap) - 60px);
   --w: min(var(--room-w), var(--room-h) * var(--a));
   --h: calc(var(--w) / var(--a));
-  display: flex;
-  align-items: center;
   justify-content: center;
   gap: var(--gap);
   height: 100%;
@@ -90,9 +88,7 @@
 
 .sim-rail {
   position: relative;
-  display: flex;
   flex: none;
-  flex-direction: column;
   gap: 2px;
   width: var(--rail-w);
   padding: 4px;
@@ -161,8 +157,6 @@
 }
 
 .sim-line {
-  display: flex;
-  align-items: center;
   gap: 12px;
   width: 100%;
   min-height: 38px;
@@ -200,8 +194,6 @@
 }
 
 .sim-problem {
-  display: flex;
-  align-items: center;
   justify-content: space-between;
   gap: 16px;
   color: var(--text-2);

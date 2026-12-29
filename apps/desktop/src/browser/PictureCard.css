@@ -5,8 +5,6 @@
 }
 
 .picture-card {
-  display: flex;
-  flex-direction: column;
   overflow: hidden;
   border: 1px solid var(--line);
   border-radius: 14px;

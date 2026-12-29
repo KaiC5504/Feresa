@@ -6,6 +6,16 @@
   min-height: 0;
 }
 
+.in-row {
+  display: flex;
+  align-items: center;
+}
+
+.in-stack {
+  display: flex;
+  flex-direction: column;
+}
+
 .one-line {
   overflow: hidden;
   text-overflow: ellipsis;

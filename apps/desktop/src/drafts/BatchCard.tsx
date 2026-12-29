@@ -171,7 +171,7 @@ function Ready(props: {
         <span class="draft-meta">{props.isAfar ? `Starts on this PC. ${props.reason}` : props.reason}</span>
       </div>
       <Show when={problem()}>{(text) => <p class="draft-problem">{text()}</p>}</Show>
-      <ul class="batch-rows">
+      <ul class="batch-rows in-stack">
         <For each={props.issues}>
           {(number) => {
             const summary = () => summaries.of(number);
@@ -202,7 +202,7 @@ function Ready(props: {
                 </button>
                 <button
                   type="button"
-                  class="batch-row"
+                  class="batch-row in-row"
                   title={summaries.problem(number)?.message ?? summary()?.title}
                   onClick={() => openRow(number)}
                 >

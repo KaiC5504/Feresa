@@ -4,9 +4,7 @@
 }
 
 .entry-page {
-  display: flex;
   flex: 1;
-  align-items: center;
   gap: 10px;
   min-width: 0;
   min-height: 38px;

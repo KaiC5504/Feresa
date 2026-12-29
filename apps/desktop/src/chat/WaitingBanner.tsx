@@ -59,7 +59,7 @@ export function WaitingBanner(props: { cards: WaitingCard[]; onGoTo(itemId: stri
           <section class="waits" classList={{ "waits-open": open() }} aria-label="Waits for you">
             <button
               type="button"
-              class="waits-top"
+              class="waits-top in-row"
               aria-expanded={open()}
               onClick={() => setOpen((now) => !now)}
             >

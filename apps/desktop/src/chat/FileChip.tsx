@@ -55,7 +55,7 @@ export function FileChip(props: { path: string; folder?: boolean; thumb?: string
           {(thumb) => <img src={thumb()} alt="" />}
         </Show>
       </span>
-      <span class="file-chip-text">
+      <span class="file-chip-text in-stack">
         <span class="file-chip-name one-line">{middleTruncate(name())}</span>
         <span class="file-chip-kind">{kindLabel(props.path, props.folder)}</span>
       </span>

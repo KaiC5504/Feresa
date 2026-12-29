@@ -72,10 +72,6 @@
   white-space: nowrap;
 }
 
-.question-controls {
-  display: flex;
-  align-items: center;
-}
 
 .question-fold .icon {
   transition: transform 0.26s cubic-bezier(0.22, 1, 0.36, 1);
@@ -91,8 +87,6 @@
 
 /* A long question scrolls inside the card, so its head and the end of the chat stay in view. */
 .question-in {
-  display: flex;
-  flex-direction: column;
   gap: 6px;
   max-height: 70cqh;
   padding: 10px;
@@ -100,8 +94,6 @@
 }
 
 .question-options {
-  display: flex;
-  flex-direction: column;
   gap: 6px;
 }
 
@@ -248,9 +240,7 @@
 }
 
 .question-foot {
-  display: flex;
   gap: 6px;
-  align-items: center;
   padding-top: 4px;
 }
 

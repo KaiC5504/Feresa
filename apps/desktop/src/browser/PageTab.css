@@ -4,9 +4,7 @@
 
 .page-row {
   position: relative;
-  display: flex;
   flex: none;
-  align-items: center;
   gap: 2px;
   padding: 0 10px 8px;
 }

@@ -322,7 +322,7 @@ function OneChat(
       <Show
         when={store.phase() !== "failed"}
         fallback={
-          <div class="chat-failed">
+          <div class="chat-failed in-stack">
             <p>This chat could not be opened.</p>
             <Button onClick={() => void store.reopen()}>Try again</Button>
           </div>

@@ -87,7 +87,7 @@ function PickSimulator(props: Props & { onPick(one: Omit<UsedSimulator, "used_ms
             <div class="picture-cards">
               <For each={cards()}>
                 {(one) => (
-                  <button type="button" class="picture-card" onClick={() => props.onPick(one)}>
+                  <button type="button" class="picture-card in-stack" onClick={() => props.onPick(one)}>
                     <span class="sim-card-picture">
                       <Show when={one.picture} fallback={<Icon name={one.pad ? "tablet" : "phone"} />}>
                         {(picture) => <img src={picture()} alt="" />}
@@ -118,7 +118,7 @@ function PickSimulator(props: Props & { onPick(one: Omit<UsedSimulator, "used_ms
               >
                 <For each={others()} fallback={<p class="sim-none">No others.</p>}>
                   {(one) => (
-                    <button type="button" class="sim-line" onClick={() => props.onPick(one)}>
+                    <button type="button" class="sim-line in-row" onClick={() => props.onPick(one)}>
                       <Icon name={one.pad ? "tablet" : "phone"} />
                       <span class="sim-line-name one-line">{one.name}</span>
                       <span class="sim-line-system">{one.system}</span>
@@ -132,7 +132,7 @@ function PickSimulator(props: Props & { onPick(one: Omit<UsedSimulator, "used_ms
             }
           >
             {(problem) => (
-              <div class="sim-problem">
+              <div class="sim-problem in-row">
                 <p>{problem()}</p>
                 <Button onClick={() => void simulators.look()}>Try again</Button>
               </div>
@@ -213,7 +213,7 @@ function Phone(props: Props & { one: UsedSimulator; onAnother(): void }) {
 
   return (
     <div class="sim-stage">
-      <div class="sim-row" classList={{ "is-turned": turned() }} style={{ "--a": aspect(), "--round": roundOf(aspect()) }}>
+      <div class="sim-row in-row" classList={{ "is-turned": turned() }} style={{ "--a": aspect(), "--round": roundOf(aspect()) }}>
         <div class="sim-room">
           <div
             ref={phone}
@@ -250,7 +250,7 @@ function Phone(props: Props & { one: UsedSimulator; onAnother(): void }) {
             </Show>
           </div>
         </div>
-        <div class="sim-rail" role="toolbar" aria-label="Simulator" aria-orientation="vertical">
+        <div class="sim-rail in-stack" role="toolbar" aria-label="Simulator" aria-orientation="vertical">
           <WorkLogo apart work={at()?.work} browsing={props.browsing} />
           <IconButton icon={pad ? "tablet" : "phone"} label="Another simulator" onClick={props.onAnother} />
           <hr />

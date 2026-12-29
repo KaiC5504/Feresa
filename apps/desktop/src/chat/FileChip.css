@@ -33,8 +33,6 @@
 }
 
 .file-chip-text {
-  display: flex;
-  flex-direction: column;
   min-width: 0;
   line-height: 1.3;
 }

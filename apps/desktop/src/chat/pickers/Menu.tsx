@@ -135,7 +135,7 @@ export function Menu(props: {
   ) => (
     <button
       type="button"
-      class="popover-item"
+      class="popover-item in-row"
       role="menuitemradio"
       aria-checked={choice.id === list().current}
       disabled={list().disabled?.includes(choice.id)}

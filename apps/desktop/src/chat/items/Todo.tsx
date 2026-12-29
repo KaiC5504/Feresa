@@ -8,10 +8,10 @@ const labels: Record<TodoStatus, string> = { pending: "To do", in_progress: "In 
 export function Todo(props: ItemProps) {
   const body = bodyOf(props.item, "todo");
   return (
-    <ul class="todo" aria-label="Tasks">
+    <ul class="todo in-stack" aria-label="Tasks">
       <Index each={body().entries}>
         {(entry) => (
-          <li class="todo-entry" data-status={entry().status}>
+          <li class="todo-entry in-row" data-status={entry().status}>
             <PlanMark status={entry().status} />
             <span class="sr-only">{labels[entry().status]}: </span>
             <span class="todo-text">{entry().text}</span>

@@ -10,7 +10,7 @@ const arrived = new Set<string>();
 /** The thin line above something the agent said, with its time, and the New pill in it. */
 export function AnswerLine(props: { id: string; at: number; state?: NewState; present: () => boolean }) {
   return (
-    <div class="answer-line" data-new={props.state}>
+    <div class="answer-line in-row" data-new={props.state}>
       <Show when={props.state}>{(state) => <NewPill id={props.id} going={state() === "going"} present={props.present} />}</Show>
       <span class="answer-rule" />
       <AnswerTime at={props.at} />
