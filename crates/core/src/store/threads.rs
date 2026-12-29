@@ -279,18 +279,12 @@ pub fn restore_background(
 
 fn write_background(db: &Connection, id: &ThreadId, agents: u32) -> anyhow::Result<()> {
     if agents == 0 {
-        db.execute(
-            "DELETE FROM temp.thread_background WHERE thread_id = ?1",
-            [&id.0],
-        )?;
-    } else {
-        db.execute(
-            "INSERT INTO temp.thread_background (thread_id, agents) VALUES (?1, ?2)
-             ON CONFLICT (thread_id) DO UPDATE SET agents = ?2",
-            params![id.0, agents],
-        )?;
+        let sql = "DELETE FROM temp.thread_background WHERE thread_id = ?1";
+        return exec(db, sql, [&id.0]);
     }
-    Ok(())
+    let sql = "INSERT INTO temp.thread_background (thread_id, agents) VALUES (?1, ?2)
+             ON CONFLICT (thread_id) DO UPDATE SET agents = ?2";
+    exec(db, sql, params![id.0, agents])
 }
 
 /// `None` when the thread already was so, or there is no such thread.
