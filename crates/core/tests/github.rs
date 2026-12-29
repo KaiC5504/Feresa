@@ -602,6 +602,7 @@ async fn list_issues_maps_rows() {
             checks: None,
             review: None,
             session_id: None,
+            outside: None,
         }
     );
 

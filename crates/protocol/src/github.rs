@@ -102,6 +102,9 @@ pub struct GithubSummary {
     /// The Feresa session started from it or holding it, if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_id: Option<SessionId>,
+    /// Absent when nothing of it waits for the owner.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outside: Option<OutsideRow>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -184,6 +187,67 @@ pub struct GithubAround {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub url: Option<String>,
+    /// Only on a text by somebody other than the owner.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub outside: Option<Outside>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum OutsideState {
+    /// No agent is given it.
+    Waiting,
+    Allowed,
+}
+
+/// Whether agents may read a text by somebody other than the owner, and what is odd about it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct Outside {
+    pub state: OutsideState,
+    /// The owner allowed everything by this writer in the repository. Shady text waits all the same.
+    #[serde(default)]
+    pub by_person: bool,
+    /// Another one once the text is edited.
+    pub print: String,
+    /// Why it looks shady, each in a few words; empty when nothing does.
+    #[serde(default)]
+    pub signs: Vec<String>,
+    /// What the text says that GitHub's page does not show.
+    #[serde(default)]
+    pub hidden: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub opinion: Option<OutsideOpinion>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum OutsideVerdict {
+    LooksFine,
+    NotSure,
+    DontAllow,
+}
+
+/// What Claude said when the owner asked it about a text. Advice only: it allows nothing.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct OutsideOpinion {
+    pub verdict: OutsideVerdict,
+    pub why: String,
+    /// What a command or link in the text would do; empty when it has none.
+    #[serde(default)]
+    pub does: String,
+}
+
+/// What agents are not given of an item in a list.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct OutsideRow {
+    /// The description waits, so no session starts from it.
+    pub description: bool,
+    /// How many comments wait.
+    pub comments: u32,
+    /// One of them looks shady.
+    pub shady: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -718,4 +782,50 @@ pub struct GithubImageParams {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 pub struct WebImageParams {
     pub url: String,
+}
+
+/// A text by somebody other than the owner, as the owner saw it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct OutsideTextParams {
+    pub project_id: ProjectId,
+    pub kind: GithubKind,
+    pub number: u32,
+    /// The comment's; `body` for the description.
+    pub id: String,
+    /// Refused when the text has another one by now.
+    pub print: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum OutsideChoice {
+    /// This text, until it is edited.
+    Text,
+    /// Everything by its writer in this repository that does not look shady.
+    Person,
+    /// Neither any more.
+    Nothing,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct OutsideAllowParams {
+    pub text: OutsideTextParams,
+    pub choice: OutsideChoice,
+}
+
+/// From Feresa's MCP server, on Claude's `read_issue`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct GithubReadParams {
+    /// The chat whose project it is of.
+    pub thread_id: ThreadId,
+    pub kind: GithubKind,
+    pub number: u32,
+    /// The line to go on from.
+    #[serde(default)]
+    pub from: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct GithubText {
+    pub text: String,
 }

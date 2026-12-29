@@ -171,6 +171,7 @@ fn around(node: Node) -> Result<GithubAround> {
         can_edit: node.asked("viewerCanUpdate")?,
         can_delete: node.asked("viewerCanDelete")?,
         url: node.get("url")?,
+        outside: None,
     })
 }
 
@@ -262,6 +263,7 @@ fn row(node: Node, kind: GithubKind) -> Result<GithubSummary> {
         checks: in_short(rollup.flatten())?,
         review: known(node.get("reviewDecision")?),
         session_id: None,
+        outside: None,
     })
 }
 

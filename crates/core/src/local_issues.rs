@@ -112,6 +112,7 @@ fn summary_of(issue: &LocalIssue) -> GithubSummary {
         checks: None,
         review: None,
         session_id: None,
+        outside: None,
     }
 }
 
