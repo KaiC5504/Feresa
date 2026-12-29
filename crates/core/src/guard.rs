@@ -112,6 +112,19 @@ struct Protected {
 }
 
 impl Protected {
+    fn own(&self) -> impl Iterator<Item = Vec<String>> {
+        self.own.iter().map(|own| parts(own))
+    }
+
+    /// Nothing but what the variables for temporary files are.
+    fn nothing(temp: Option<PathBuf>) -> Protected {
+        Protected {
+            temp,
+            tmp: std::env::temp_dir(),
+            ..Protected::default()
+        }
+    }
+
     async fn read(core: &Core, id: &SessionId) -> anyhow::Result<Protected> {
         let session = core.session(id).await.map_err(|err| anyhow!(err.message))?;
         let own = id.clone();
@@ -151,13 +164,13 @@ impl Protected {
 
         let mut folders = Vec::new();
         for project in &projects {
+            let path = Path::new(&project.path);
             let is_its = project.id == session.project_id;
-            let whose = if is_its && path_key(Path::new(&project.path)) != path_key(&workdir) {
-                Whose::Project
-            } else {
-                Whose::AProject
+            let whose = match is_its && path_key(path) != path_key(&workdir) {
+                true => Whose::Project,
+                false => Whose::AProject,
             };
-            folders.push(Folder::new(Path::new(&project.path), whose));
+            folders.push(Folder::new(path, whose));
         }
         let theirs = sessions
             .iter()
@@ -255,23 +268,13 @@ pub(crate) fn worktrees_added(
     if !command.contains("worktree") {
         return Vec::new();
     }
-    let nothing = Protected {
-        temp,
-        tmp: std::env::temp_dir(),
-        ..Protected::default()
-    };
-    Reader::new(shell, cwd, &nothing).adds(&split(command, shell))
+    Reader::new(shell, cwd, &Protected::nothing(temp)).adds(&split(command, shell))
 }
 
 /// The folders the command's parts run in, in order, as `path_key` spells them and as far as the
 /// text tells.
 pub(crate) fn folders_run_in(command: &str, shell: Shell, cwd: &str, temp: PathBuf) -> Vec<String> {
-    let nothing = Protected {
-        temp: Some(temp),
-        tmp: std::env::temp_dir(),
-        ..Protected::default()
-    };
-    Reader::new(shell, cwd, &nothing).folders(&split(command, shell))
+    Reader::new(shell, cwd, &Protected::nothing(Some(temp))).folders(&split(command, shell))
 }
 
 /// Why the command must not run, for Claude to read.

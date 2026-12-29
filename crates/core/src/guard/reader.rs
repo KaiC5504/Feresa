@@ -163,10 +163,8 @@ impl<'a> Reader<'a> {
         self.unfed = lists.flat_map(|c| self.listed(&c.words)).collect();
         self.functions.extend(commands.iter().filter_map(defined));
         // All are read, for every folder they would delete.
-        let refusals: Vec<_> = (0..commands.len())
-            .filter_map(|at| self.step(commands, at))
-            .collect();
-        refusals.into_iter().next()
+        let refusals = (0..commands.len()).filter_map(|at| self.step(commands, at));
+        refusals.reduce(|first, _| first)
     }
 
     pub(super) fn step(&mut self, commands: &[Command], at: usize) -> Option<String> {
@@ -283,13 +281,13 @@ impl<'a> Reader<'a> {
         let (first, rest) = words.split_first()?;
         let program = program(first);
         let program = program.as_str();
+        let or_fed = |targets: Vec<String>| match targets.is_empty() {
+            true => fed.to_vec(),
+            false => targets,
+        };
         match program {
             _ if REMOVE.contains(&program) => {
-                let mut targets = self.paths(program, rest, fed);
-                if targets.is_empty() {
-                    targets = fed.to_vec();
-                }
-                self.any(&targets, Reach::Itself)
+                self.any(&or_fed(self.paths(program, rest, fed)), Reach::Itself)
             }
             _ if MOVE.contains(&program) => {
                 let mut targets = self.paths(program, rest, fed);
@@ -299,10 +297,7 @@ impl<'a> Reader<'a> {
                 if targets.len() > 1 && !names_target {
                     targets.pop();
                 }
-                if targets.is_empty() {
-                    targets = fed.to_vec();
-                }
-                self.moved(&targets)
+                self.moved(&or_fed(targets))
             }
             "robocopy" => {
                 let has = |names: &[&str]| {
@@ -421,12 +416,10 @@ impl<'a> Reader<'a> {
     }
 
     fn go(&mut self, to: &str) {
-        let from = self.cwd().to_owned();
         let to = self.rooted(to);
         if let Some(cwd) = self.cwds.last_mut() {
-            *cwd = to;
+            self.before = std::mem::replace(cwd, to);
         }
-        self.before = from;
     }
 
     /// PowerShell's `$name = …`: the name, and what it is set to.
@@ -509,13 +502,11 @@ impl<'a> Reader<'a> {
             self.vars.insert(name.to_lowercase(), values);
             return true;
         }
-        let mut all = true;
         for word in words {
             let set = word.text.split_once('=');
             let set = set.filter(|(name, _)| is_name(name) && self.shell == Shell::Bash);
             let Some((name, value)) = set else {
-                all = false;
-                break;
+                return false;
             };
             let value = Word {
                 text: value.to_owned(),
@@ -524,7 +515,7 @@ impl<'a> Reader<'a> {
             let values = self.values(&[value], &[]);
             self.vars.insert(name.to_lowercase(), values);
         }
-        all
+        true
     }
 
     pub(super) fn without_prefix<'w>(&self, words: &'w [Word]) -> Vec<Word> {
@@ -728,15 +719,11 @@ impl<'a> Reader<'a> {
         if let Some(values) = self.vars.get(&name) {
             return values.clone();
         }
-        let value = match name.as_str() {
-            "tmp" => Some(self.protected.tmp.to_string_lossy().into_owned()),
-            "temp" | "claude_code_tmpdir" if self.protected.temp.is_some() => self
-                .protected
-                .temp
-                .as_ref()
-                .map(|temp| temp.to_string_lossy().into_owned()),
-            "pwd" => Some(self.cwd().to_owned()),
-            "home" => home(),
+        let value = match (name.as_str(), &self.protected.temp) {
+            ("tmp", _) => Some(self.protected.tmp.to_string_lossy().into_owned()),
+            ("temp" | "claude_code_tmpdir", Some(temp)) => Some(temp.to_string_lossy().into()),
+            ("pwd", _) => Some(self.cwd().to_owned()),
+            ("home", _) => home(),
             _ => std::env::var(&name).ok(),
         };
         vec![value.unwrap_or_else(|| UNKNOWN.into())]
@@ -930,10 +917,7 @@ impl<'a> Reader<'a> {
                 let deletes = short("d") > 0 || long(&["--delete"]);
                 let mut names = named();
                 let own_folder = match self.place(&at_folder) {
-                    Place::At(at) => {
-                        let mut own = self.protected.own.iter().map(|own| parts(own));
-                        own.any(|own| at.starts_with(&own))
-                    }
+                    Place::At(at) => self.protected.own().any(|own| at.starts_with(&own)),
                     Place::Somewhere(_) | Place::InTmp(_) => false,
                 };
                 let all = long(&["--all", "--mirror", "--branches"]);
@@ -978,11 +962,9 @@ impl<'a> Reader<'a> {
             },
             _ => false,
         };
-        if work_goes {
-            self.check(&at_folder, Reach::Inside)
-        } else {
-            None
-        }
+        work_goes
+            .then(|| self.check(&at_folder, Reach::Inside))
+            .flatten()
     }
 
     fn branches(&self, names: &[String]) -> Option<String> {
@@ -1007,11 +989,9 @@ impl<'a> Reader<'a> {
     }
 
     fn any(&self, paths: &[String], reach: Reach) -> Option<String> {
-        let refusals: Vec<_> = paths
-            .iter()
-            .filter_map(|path| self.check(path, reach))
-            .collect();
-        refusals.into_iter().next()
+        // All are checked, for what `check` keeps of each.
+        let refusals = paths.iter().filter_map(|path| self.check(path, reach));
+        refusals.reduce(|first, _| first)
     }
 
     /// As `any`, for folders the command wants elsewhere and not gone.
@@ -1080,16 +1060,14 @@ impl<'a> Reader<'a> {
 
     /// Whether the target is in a folder of the session's own that is inside the protected one.
     fn in_own(&self, target: &[String], folder: &Folder) -> bool {
-        self.protected.own.iter().any(|own| {
-            let own = parts(own);
-            own.starts_with(&folder.parts) && target.starts_with(&own)
-        })
+        let mut own = self.protected.own();
+        own.any(|own| own.starts_with(&folder.parts) && target.starts_with(&own))
     }
 
     /// For a path in a folder nobody can tell: its first name can still be another session's.
     fn check_name(&self, name: &str) -> Option<String> {
         let ends = |parts: &[String]| parts.last().is_some_and(|last| last == name);
-        if self.protected.own.iter().any(|own| ends(&parts(own))) {
+        if self.protected.own().any(|own| ends(&own)) {
             return None;
         }
         let mut theirs = self.protected.folders.iter();
@@ -1101,13 +1079,7 @@ impl<'a> Reader<'a> {
     /// Git takes a worktree by the last parts of its path, from any folder.
     fn check_tail(&self, path: &str, moves: bool) -> Option<String> {
         let tail = parts(&slashes(path).to_lowercase());
-        if tail.is_empty()
-            || self
-                .protected
-                .own
-                .iter()
-                .any(|own| parts(own).ends_with(&tail))
-        {
+        if tail.is_empty() || self.protected.own().any(|own| own.ends_with(&tail)) {
             return None;
         }
         let named = |folder: &&Folder| {
