@@ -32,7 +32,8 @@ impl<'a> Node<'a> {
     }
 
     fn get<T: Deserialize<'a>>(self, field: &str) -> Result<T> {
-        Node(&self.0[field]).read()
+        let read = T::deserialize(&self.0[field]);
+        read.with_context(|| format!("{ODD}, in `{field}`"))
     }
 
     /// A field that not every query asks for.
@@ -45,17 +46,24 @@ impl<'a> Node<'a> {
         self.0.get(field).filter(|it| !it.is_null()).map(Node)
     }
 
+    fn needed(self, field: &str) -> Result<Node<'a>> {
+        self.node(field)
+            .with_context(|| format!("{ODD}, in `{field}`"))
+    }
+
     fn one<T>(self, field: &str, read: impl Fn(Node<'a>) -> Result<T>) -> Result<Option<T>> {
         self.node(field).map(read).transpose()
     }
 
     /// What `page` lists, with a null for each GitHub keeps from this account.
     fn listed(self, page: &str) -> Result<Vec<Node<'a>>> {
-        let page = self.0[page].as_object().context(ODD)?;
+        let odd = || format!("{ODD}, in `{page}`");
+        let page = self.0[page].as_object().with_context(odd)?;
         let Some(nodes) = page.get("nodes") else {
             return Ok(Vec::new());
         };
-        Ok(nodes.as_array().context(ODD)?.iter().map(Node).collect())
+        let nodes = nodes.as_array().with_context(odd)?;
+        Ok(nodes.iter().map(Node).collect())
     }
 
     fn nodes(self, page: &str) -> Result<Vec<Node<'a>>> {
@@ -263,7 +271,7 @@ fn last_checks<'a>(node: Node<'a>, page: &str) -> Result<Option<Node<'a>>> {
     let Some(last) = commits.first() else {
         return Ok(None);
     };
-    let commit = last.node("commit").context(ODD)?;
+    let commit = last.needed("commit")?;
     Ok(commit.node("statusCheckRollup"))
 }
 
@@ -589,7 +597,7 @@ pub(super) fn issue(data: Value) -> Result<Option<GithubIssue>> {
 }
 
 fn commit(node: Node) -> Result<GithubCommit> {
-    let commit = node.node("commit").context(ODD)?;
+    let commit = node.needed("commit")?;
     let author = &commit.0["author"];
     let author = author["user"]["login"].as_str().or(author["name"].as_str());
     Ok(GithubCommit {
