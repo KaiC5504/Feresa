@@ -108,7 +108,7 @@ pub struct Whole {
 pub enum Trouble {
     /// The server turned the connection down.
     Refused,
-    /// No answer, or none that can be followed.
+    /// No answer, none that can be followed, or one that broke off.
     Lost,
     /// Another version of the file, or no parts of it.
     Changed,

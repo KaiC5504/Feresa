@@ -337,7 +337,8 @@ pub fn hide_new(pids: &[u32], classes: &[String], tabs: &[isize]) {
         pids.is_empty() && kept.is_empty()
     };
     if is_idle {
-        stop_hiding(std::mem::take(&mut held(&WATCH).thread));
+        let thread = std::mem::take(&mut held(&WATCH).thread);
+        stop_hiding(thread);
     } else if thread != 0 {
         // SAFETY: a plain call; the thread has its queue before its number is known.
         unsafe { PostThreadMessageW(thread, LOOK, 0, 0) };
