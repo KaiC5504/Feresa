@@ -391,6 +391,19 @@ impl Downloads {
             return;
         };
         entry.run += 1;
+        if matches!(entry.engine, Engine::Over) && entry.state == Shown::Done {
+            self.next.push(Next::Remove(entry.path.clone()));
+        } else if !self.drop_started(id) {
+            return;
+        }
+        self.fail(id, why);
+    }
+
+    /// Stops whoever has the download, and has what is there of it removed. False when nobody has it.
+    fn drop_started(&mut self, id: &str) -> bool {
+        let Some(entry) = self.all.get(id) else {
+            return false;
+        };
         match &entry.engine {
             Engine::Browser(own, _) => {
                 own.cancel();
@@ -402,12 +415,9 @@ impl Downloads {
                 self.next.push(Next::AwaitGone(fast.target()));
             }
             Engine::Left => self.next.push(Next::RemoveLeft(entry.path.clone())),
-            Engine::Over if entry.state == Shown::Done => {
-                self.next.push(Next::Remove(entry.path.clone()));
-            }
-            Engine::Starting | Engine::Moving(_) | Engine::Over => return,
+            Engine::Starting | Engine::Moving(_) | Engine::Over => return false,
         }
-        self.fail(id, why);
+        true
     }
 
     /// Leaves the download with the browser. Whatever else comes from the fast one is old.
@@ -635,27 +645,22 @@ impl Downloads {
         let Some(entry) = self.all.get(id).filter(|it| it.is_unfinished()) else {
             return Ok(());
         };
-        match &entry.engine {
-            Engine::Browser(own, _) => {
-                own.cancel();
-                self.next.push(Next::Clear(entry.work.clone()));
-                self.end_trial(id);
-            }
-            Engine::Fast(fast) => {
-                fast.cancel();
-                self.next.push(Next::AwaitGone(fast.target()));
-            }
-            Engine::Left => self.next.push(Next::RemoveLeft(entry.path.clone())),
-            Engine::Moving(_) => return Err("It is whole and is getting its name.".into()),
-            Engine::Starting | Engine::Over => return Ok(()),
+        if let Engine::Moving(_) = entry.engine {
+            return Err("It is whole and is getting its name.".into());
         }
+        if self.drop_started(id) {
+            self.end(id, Shown::Cancelled);
+        }
+        Ok(())
+    }
+
+    fn end(&mut self, id: &str, state: Shown) {
         if let Some(entry) = self.all.get_mut(id) {
             entry.engine = Engine::Over;
-            entry.state = Shown::Cancelled;
+            entry.state = state;
+            self.next.push(Next::Record(Change::Forget(id.into())));
+            self.tell(id);
         }
-        self.next.push(Next::Record(Change::Forget(id.into())));
-        self.tell(id);
-        Ok(())
     }
 
     fn finish(&mut self, id: &str, path: PathBuf) {
@@ -671,13 +676,7 @@ impl Downloads {
     }
 
     fn fail(&mut self, id: &str, why: &str) {
-        let Some(entry) = self.all.get_mut(id) else {
-            return;
-        };
-        entry.engine = Engine::Over;
-        entry.state = Shown::Failed;
-        self.next.push(Next::Record(Change::Forget(id.into())));
-        self.tell(id);
+        self.end(id, Shown::Failed);
         self.say(id, why);
     }
 
