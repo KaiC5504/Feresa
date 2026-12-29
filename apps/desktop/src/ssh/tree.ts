@@ -1,7 +1,9 @@
 import { batch, createSignal } from "solid-js";
 import type { Connection } from "../client/connection";
 import type { SshEntry } from "../protocol/SshEntry";
+import type { SshFolder } from "../protocol/SshFolder";
 import { messageOf } from "../state/app";
+import { withMember } from "../state/collections";
 import { between, isWithin, parentOf, shellWord } from "./paths";
 
 export type HostFolder = {
@@ -11,6 +13,11 @@ export type HostFolder = {
   /** Why the last read failed. */
   failed?: string;
 };
+
+const shownOf = ({ entries, left_out }: SshFolder): HostFolder => ({
+  entries: new Map(entries.map((entry) => [entry.name, entry])),
+  leftOut: left_out,
+});
 
 /** A shell says its folder before each prompt, several times over while old output is drawn again. */
 const SETTLE_MS = 150;
@@ -36,8 +43,7 @@ export function createHostTree(conn: Connection, host: string) {
     rounds.set(path, round);
     let next: HostFolder;
     try {
-      const folder = await conn.request("ssh.folder", { host, path });
-      next = { entries: new Map(folder.entries.map((entry) => [entry.name, entry])), leftOut: folder.left_out };
+      next = shownOf(await conn.request("ssh.folder", { host, path }));
     } catch (error) {
       next = { leftOut: 0, failed: messageOf(error) };
     }
@@ -49,10 +55,9 @@ export function createHostTree(conn: Connection, host: string) {
     starting ??= conn
       .request("ssh.folder", { host })
       .then((folder) => {
-        const entries = new Map(folder.entries.map((entry) => [entry.name, entry]));
         batch(() => {
           setStartFailed(undefined);
-          setFolders((all) => ({ ...all, [folder.path]: { entries, leftOut: folder.left_out } }));
+          setFolders((all) => ({ ...all, [folder.path]: shownOf(folder) }));
           setHome(folder.path);
           setRoot(folder.path);
         });
@@ -92,19 +97,15 @@ export function createHostTree(conn: Connection, host: string) {
     root,
     startFailed,
     cwd,
-    prompt,
     shown,
     show,
     start,
     folder: (path: string): HostFolder | undefined => folders()[path],
     isOpen: (path: string) => open().has(path),
     toggle(path: string) {
-      if (!open().has(path)) {
-        setOpen((now) => new Set([...now, path]));
-        void read(path);
-      } else {
-        setOpen((now) => new Set([...now].filter((other) => other !== path)));
-      }
+      const opens = !open().has(path);
+      setOpen((now) => withMember(now, path, opens));
+      if (opens) void read(path);
     },
     /** Reads one folder again, if the tree has it. */
     refresh(path: string) {

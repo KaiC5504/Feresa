@@ -4,6 +4,8 @@ import { createChangesStore } from "../panel/changesStore";
 import type { FileChange } from "../protocol/FileChange";
 import type { FolderListing } from "../protocol/FolderListing";
 import { messageOf } from "../state/app";
+import { withMember } from "../state/collections";
+import { readStored, writeStored } from "../state/stored";
 import { Icon } from "../ui/Icon";
 import { isProgram } from "./names";
 import "./FileTree.css";
@@ -30,21 +32,13 @@ type Row =
   | { kind: "more"; path: string; name: string; depth: number };
 
 function openFolders(): [string, string[]][] {
-  try {
-    const kept: unknown = JSON.parse(localStorage.getItem(OPEN_KEY) ?? "[]");
-    return Array.isArray(kept) ? kept.filter((one) => Array.isArray(one) && Array.isArray(one[1])) : [];
-  } catch {
-    return [];
-  }
+  const kept = readStored<unknown>(OPEN_KEY, []);
+  return Array.isArray(kept) ? kept.filter((one) => Array.isArray(one) && Array.isArray(one[1])) : [];
 }
 
 function keepOpen(sessionId: string, open: string[]) {
   const others = openFolders().filter(([id]) => id !== sessionId);
-  try {
-    localStorage.setItem(OPEN_KEY, JSON.stringify([[sessionId, open], ...others].slice(0, SESSIONS_KEPT)));
-  } catch {
-    // A full or blocked storage only forgets which folders were open.
-  }
+  writeStored(OPEN_KEY, JSON.stringify([[sessionId, open], ...others].slice(0, SESSIONS_KEPT)));
 }
 
 const parentOf = (path: string) => path.slice(0, Math.max(0, path.lastIndexOf("/")));
@@ -97,9 +91,7 @@ export function FileTree(props: {
 
   function toggle(folder: string, to = !open().has(folder)) {
     if (open().has(folder) === to) return;
-    const next = new Set(open());
-    if (to) next.add(folder);
-    else next.delete(folder);
+    const next = withMember(open(), folder, to);
     setOpen(next);
     keepOpen(props.sessionId, [...next]);
     if (to) void list(folder);
