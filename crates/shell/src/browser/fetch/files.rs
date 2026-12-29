@@ -148,11 +148,7 @@ impl Files {
             if files.target.exists() || files.side().exists() {
                 continue;
             }
-            match OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(files.part())
-            {
+            match File::create_new(files.part()) {
                 Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {}
                 Err(err) => return Err(err),
                 Ok(_) => return Ok(files),
@@ -181,20 +177,12 @@ impl Files {
     /// Opens the data and keeps every other Feresa, and `left_in`, away from it until this closes;
     /// `WouldBlock` when another has it.
     pub fn claim(&self) -> io::Result<File> {
-        patiently(SHORT_PATIENCE, || {
-            let file = self.open()?;
-            claim(&file)?;
-            Ok(file)
-        })
+        patiently(SHORT_PATIENCE, || claimed(self.open()?))
     }
 
     /// The same without a way to write, so that the file can be scanned and moved meanwhile.
     pub fn claim_unwritten(&self) -> io::Result<File> {
-        patiently(SHORT_PATIENCE, || {
-            let file = self.open_unwritten()?;
-            claim(&file)?;
-            Ok(file)
-        })
+        patiently(SHORT_PATIENCE, || claimed(self.open_unwritten()?))
     }
 
     fn open_unwritten(&self) -> io::Result<File> {
@@ -206,7 +194,7 @@ impl Files {
 
     fn in_use(&self) -> bool {
         self.open_unwritten()
-            .is_ok_and(|file| claim(&file).is_err())
+            .is_ok_and(|file| claimed(file).is_err())
     }
 
     /// Moves in whole, so a power cut leaves the last one or this one. Fails at once when someone
@@ -298,7 +286,7 @@ pub fn move_into_place(file: &Path, target: &Path) -> io::Result<PathBuf> {
 
 /// Locks one byte that no file reaches, which holds up nobody who reads or writes the data. Windows
 /// lets go of it with the handle, also when Feresa is killed.
-fn claim(file: &File) -> io::Result<()> {
+fn claimed(file: File) -> io::Result<File> {
     let mut place = OVERLAPPED::default();
     place.Anonymous.Anonymous.Offset = u32::MAX - 1;
     place.Anonymous.Anonymous.OffsetHigh = i32::MAX as u32;
@@ -315,7 +303,7 @@ fn claim(file: &File) -> io::Result<()> {
         )
     };
     if locked != 0 {
-        return Ok(());
+        return Ok(file);
     }
     let err = io::Error::last_os_error();
     Err(match err.raw_os_error().unwrap_or_default() as u32 {
