@@ -65,6 +65,8 @@ import { PhonePage } from "./phone/PhonePage";
 import { createPhoneStore } from "./phone/store";
 import { FilePicker } from "./picker/FilePicker";
 import { pick, pickRequest } from "./picker/request";
+import { NewProjectsContext, type NewProjectsEnv } from "./projects/context";
+import { proposalsOf } from "./projects/proposalsStore";
 import { pickUntracked } from "./picker/untracked";
 import type { Device } from "./protocol/Device";
 import type { GithubLink } from "./protocol/GithubLink";
@@ -104,7 +106,8 @@ import { createAppState, type DeleteOptions, holdSends, type Loading, messageOf,
 import { createDevices, underWay } from "./state/devices";
 import { createActivity, quiet } from "./state/idle";
 import { createNotifier } from "./state/notify";
-import { countWorking, isArriving, movesUnderWay } from "./state/sessions";
+import { withoutChats } from "./state/projects";
+import { countWorking, firstSession, isArriving, movesUnderWay } from "./state/sessions";
 import { writeStored } from "./state/stored";
 import { createNothingStopped, createUpdater, takeHandover, type Updater } from "./state/update";
 import { parseTabKey, tabKey } from "./state/tabs";
@@ -196,6 +199,9 @@ export function App(props: {
     elsewhere: hub,
   });
   const projectNamed = (id: string | undefined) => state.projects().find((p) => p.id === id);
+  /** The projects that are one: all but the place of the chats without a project. */
+  const realProjects = () => withoutChats(state.projects());
+  const isLoose = (session: Session | undefined) => projectNamed(session?.project_id)?.chats === true;
   const sessionNamed = (id: string | undefined) => state.sessions().find((s) => s.id === id);
   /** What an update or a quit of Feresa here would touch. */
   const sessionsHere = () => state.sessions().filter((s) => hub.deviceOf(s.id) === undefined);
@@ -316,10 +322,18 @@ export function App(props: {
     state.setStartFrom();
     setStartOn();
     if (target === undefined) return;
+    // Those of another device are its own; a new one starts here.
+    if (projectNamed(target)?.chats && hub.onlyOn(target) !== undefined) return void newLooseChat();
     batch(() => {
       state.showPhone(false);
       setPage({ startIn: target });
     });
+  };
+  /** The start page of a chat without a project. */
+  const newLooseChat = () => {
+    const known = state.projects().find((p) => p.chats && hub.onlyOn(p.id) === undefined);
+    if (known !== undefined) return openStart(known.id);
+    return notice.attempt("Could not start a new chat.", async () => openStart((await state.chatsProject()).id));
   };
   /** The project's start page, starting from an issue or pull request; nothing is made until the owner sends. */
   const startFromGithub = (projectId: string, from: GithubLink) =>
@@ -348,8 +362,7 @@ export function App(props: {
   const openGithubLink = (link: GithubLink, projectId?: string) => {
     const owner =
       projectId ??
-      state
-        .projects()
+      realProjects()
         .find((p) => p.github !== undefined && link.url.toLowerCase().includes(`github.com/${repoOf(p.id)?.toLowerCase()}/`))
         ?.id;
     if (owner === undefined) {
@@ -477,6 +490,7 @@ export function App(props: {
     ask((onClose) => (
       <DeleteSessionDialog
         session={session}
+        chat={isLoose(session)}
         device={hub.deviceOf(session.id)?.name}
         leftHere={hub.movedTo(session.id) !== undefined}
         check={() => conn.request("session.delete_check", { session_id: session.id })}
@@ -492,6 +506,51 @@ export function App(props: {
     if (session !== undefined) askToDelete(session);
   };
   const showSession = (sessionId: string) => leavePageFor(() => state.selectSession(sessionId));
+  const newProjects: NewProjectsEnv = {
+    pickParent:
+      props.disk && (async () => (await pick("folder", { title: "Where the project goes", action: "Use this folder" }))[0]),
+    made({ project_id, prompt, thread_id }) {
+      if (project_id === undefined) return;
+      writeStored(startDraftKey(project_id), prompt);
+      // The owner may have gone on to something else while it was made.
+      if (shownChat() === thread_id && page() === undefined && !tabsCovered()) openStart(project_id);
+    },
+    has: (projectId) => projectNamed(projectId) !== undefined,
+    open(projectId) {
+      const newest = firstSession(state.groups(), projectId);
+      if (newest === undefined) openStart(projectId);
+      else showSession(newest.id);
+    },
+  };
+  /** The chat in front that could become a project. */
+  const couldBeProject = () => {
+    const session = state.selectedSession();
+    const front = state.frontTab();
+    if (session === undefined || front?.kind !== "chat" || state.standIn(front.id) || !isLoose(session)) return undefined;
+    if (session.became !== undefined || session.place !== undefined || hub.deviceOf(session.id)?.away !== undefined) return undefined;
+    return front.id;
+  };
+  const [cardAsked, setCardAsked] = createSignal<{ itemId: string }>();
+  const [askingCard, setAskingCard] = createSignal(false);
+  /** Shows the chat's open project card, or has Claude make one. */
+  async function makeProject(threadId: string) {
+    const store = chatStore();
+    if (store !== undefined && store.thread()?.id === threadId) {
+      const proposals = proposalsOf(hub.connectionTo(afarInView()?.id ?? "") ?? chatConnection);
+      const card = store.ids().findLast((id) => {
+        const { body } = store.item(id)();
+        if (body.type !== "project_card" || body.proposal_id === undefined) return false;
+        const entry = proposals.entry(body.proposal_id);
+        return entry.state === "ready" && entry.value.state === "open";
+      });
+      if (card !== undefined) return void setCardAsked({ itemId: card });
+    }
+    setAskingCard(true);
+    await notice.attempt("That did not send.", async () => {
+      await chatConnection.request("thread.send", { thread_id: threadId, text: "Make this a project.", images: [], mentions: [] });
+    });
+    setAskingCard(false);
+  }
   const draftsEnv: DraftsEnv = {
     repoOf,
     keepsIssues,
@@ -591,8 +650,9 @@ export function App(props: {
         batch(() => {
           returnDraft(startDraftKey(projectId, from), { ...back, problem: messageOf(error) });
           if (!onItsPage && (failed?.shown === false || covered)) {
-            const name = projectNamed(projectId)?.name ?? "the project";
-            notice.tell(`The new session in ${name} could not be made: ${messageOf(error)} Its message is back on the start page.`);
+            const project = projectNamed(projectId);
+            const what = project?.chats ? "The new chat" : `The new session in ${project?.name ?? "the project"}`;
+            notice.tell(`${what} could not be made: ${messageOf(error)} Its message is back on the start page.`);
             return;
           }
           openStart(projectId);
@@ -1027,7 +1087,7 @@ export function App(props: {
         { line: true },
       ];
     const moving = move !== undefined && underWay(move);
-    if (session.place !== undefined || moving || !devices.devices()?.devices.length) return [];
+    if (session.place !== undefined || moving || isLoose(session) || !devices.devices()?.devices.length) return [];
     const me = devices.devices()?.id;
     if (hub.deviceOf(session.id) !== undefined)
       return me === undefined
@@ -1188,7 +1248,7 @@ export function App(props: {
   const othersAfar = () => (devices.devices()?.devices ?? []).flatMap((it) => hub.device(it.id) ?? []);
 
   function deviceMenu(deviceId: string, at: Point) {
-    const there = state.projects().filter((p) => hub.projectOn(deviceId, p.id) !== undefined);
+    const there = realProjects().filter((p) => hub.projectOn(deviceId, p.id) !== undefined);
     setMenu({
       at,
       label: `New session on ${hub.device(deviceId)?.name}`,
@@ -1294,6 +1354,7 @@ export function App(props: {
             unread={state.unreadSessions()}
             toggle={<PanelToggle panel="sidebar" hidden={sidebarHidden()} onToggle={toggleSidebar} ref={sidebarButton} />}
             github={{ selected: state.github() !== undefined && page() === undefined, onOpen: showGithub }}
+            chats={{ selected: startProject()?.chats === true, onOpen: () => void newLooseChat() }}
             devices={{ selected: page() === "devices" || state.phone(), onOpen: toggleDevices }}
             deviceKind={devices.kindOf}
             deviceOf={hub.deviceOf}
@@ -1327,6 +1388,7 @@ export function App(props: {
         <LinksContext.Provider value={openUrl}>
         <LocalPagesContext.Provider value={findLocalPages}>
         <DraftsContext.Provider value={draftsEnv}>
+        <NewProjectsContext.Provider value={newProjects}>
         <MovesContext.Provider value={movesEnv}>
         <DeviceTasksContext.Provider value={deviceTasks}>
         <PresenceContext.Provider value={state.isReading}>
@@ -1357,6 +1419,17 @@ export function App(props: {
                 {(sessionId) => (
                   <Show when={sessionNamed(sessionId)}>
                     {(session) => (
+                      <>
+                      <Show when={couldBeProject()}>
+                        {(threadId) => (
+                          <span class="make-project">
+                            <Button size="sm" disabled={askingCard()} onClick={() => void makeProject(threadId())}>
+                              <Icon name="folder-plus" />
+                              Make it a project
+                            </Button>
+                          </span>
+                        )}
+                      </Show>
                       <OnDevice hub={hub} sessionId={sessionId}>
                       <SessionMarks
                         session={session()}
@@ -1367,6 +1440,7 @@ export function App(props: {
                         onMenu={(at, entries) => setMenu({ at, label: "Issues", entries })}
                       />
                       </OnDevice>
+                      </>
                     )}
                   </Show>
                 )}
@@ -1450,7 +1524,7 @@ export function App(props: {
                       <DevicesPage
                         state={devices}
                         devices={list()}
-                        projects={state.projects().filter((it) => hub.onlyOn(it.id) === undefined)}
+                        projects={realProjects().filter((it) => hub.onlyOn(it.id) === undefined)}
                         phone={phoneStore}
                         canPick={props.disk !== undefined}
                         onPhone={showPhone}
@@ -1465,13 +1539,17 @@ export function App(props: {
                       project={project}
                       from={from}
                       settingsSaved={settingsSaved()}
-                      devices={{
-                        kind: devices.devices()?.kind ?? "desktop",
-                        others: othersAfar(),
-                        only: hub.onlyOn(project.id)?.id,
-                        first: on?.device,
-                        look: (deviceId) => lookAtBoth(hub, local, project, deviceId),
-                      }}
+                      devices={
+                        project.chats
+                          ? undefined
+                          : {
+                              kind: devices.devices()?.kind ?? "desktop",
+                              others: othersAfar(),
+                              only: hub.onlyOn(project.id)?.id,
+                              first: on?.device,
+                              look: (deviceId) => lookAtBoth(hub, local, project, deviceId),
+                            }
+                      }
                       onStart={(picked) => start(project.id, picked)}
                       onLeave={() => leavePage()}
                     />
@@ -1480,7 +1558,7 @@ export function App(props: {
                 <Match when={state.github()}>
                   {(view) => (
                     <GithubPage
-                      projects={state.projects()}
+                      projects={realProjects()}
                       sessions={state.sessions()}
                       view={view()}
                       onView={state.showGithub}
@@ -1499,7 +1577,7 @@ export function App(props: {
                     />
                   )}
                 </Match>
-                <Match when={state.projects().length === 0 && state.selectedSession() === undefined}>
+                <Match when={realProjects().length === 0 && state.selectedSession() === undefined}>
                   <EmptyState
                     title="Add a project to start"
                     text="A project is a folder on this PC. Sessions and their chats with agents work inside it."
@@ -1538,7 +1616,9 @@ export function App(props: {
                           storeOf={state.standInStore}
                           workdir={sessionOfThread(threadId())?.workdir}
                           branch={sessionOfThread(threadId())?.branch}
-                          project={projectNamed(sessionOfThread(threadId())?.project_id)?.name}
+                          project={isLoose(sessionOfThread(threadId())) ? undefined : projectNamed(sessionOfThread(threadId())?.project_id)?.name}
+                          loose={isLoose(sessionOfThread(threadId()))}
+                          goTo={cardAsked()}
                         />
                       )}
                     </Match>
@@ -1734,6 +1814,7 @@ export function App(props: {
         </PresenceContext.Provider>
         </DeviceTasksContext.Provider>
         </MovesContext.Provider>
+        </NewProjectsContext.Provider>
         </DraftsContext.Provider>
         </LocalPagesContext.Provider>
         </LinksContext.Provider>
@@ -1749,7 +1830,7 @@ export function App(props: {
         }
       </Show>
       <Show when={(pickRequest()?.within?.disk ?? props.disk) !== undefined && pickRequest()} keyed>
-        {(asked) => <FilePicker disk={asked.within?.disk ?? props.disk!} request={asked} projects={state.projects()} />}
+        {(asked) => <FilePicker disk={asked.within?.disk ?? props.disk!} request={asked} projects={realProjects()} />}
       </Show>
       <BrowserQuestions browsing={browsing} />
       <Show when={asking()} keyed>

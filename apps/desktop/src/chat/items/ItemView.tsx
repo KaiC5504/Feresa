@@ -10,6 +10,7 @@ import { IssueBatch } from "./IssueBatch";
 import { IssueDraft } from "./IssueDraft";
 import { Notice } from "./Notice";
 import { Other } from "./Other";
+import { ProjectProposed } from "./ProjectProposed";
 import { Question } from "./Question";
 import { SafeToRemove } from "./SafeToRemove";
 import type { ItemProps } from "./shared";
@@ -34,6 +35,7 @@ const views: Record<ItemBody["type"], Component<ItemProps>> = {
   issue_draft: IssueDraft,
   issue_batch: IssueBatch,
   skill_card: SkillProposed,
+  project_card: ProjectProposed,
   safe_to_remove: SafeToRemove,
   delete_ask: DeleteAsk,
   other: Other,

@@ -11,9 +11,10 @@ import { PullMark, stateWord } from "../drafts/icons";
 import { GithubMark } from "../github/icons";
 import { refOf } from "../github/links";
 import { groupOf, type SessionGroup } from "../state/order";
+import { withoutChats } from "../state/projects";
 import { type Elsewhere, groupSessions, isComingProject, statusHere } from "../state/sessions";
 import { Each, idOf } from "../ui/Each";
-import { Icon } from "../ui/Icon";
+import { Icon, type IconName } from "../ui/Icon";
 import { IconButton } from "../ui/IconButton";
 import { createPixelRatio } from "../ui/pixelRatio";
 import { StatusMark } from "../ui/StatusMark";
@@ -60,6 +61,8 @@ type SidebarProps = {
   toggle?: JSX.Element;
   /** An icon button after GitHub's, under the brand. */
   action?: JSX.Element;
+  /** The icon button that starts a chat without a project; `selected` while its start page shows. */
+  chats?: { selected: boolean; onOpen(): void };
   /** GitHub's icon button under the brand; `selected` while the GitHub page shows. */
   github?: { selected: boolean; onOpen(): void };
   /** The devices' icon button at the foot; `selected` while the Devices page shows, or the Phone page behind it. */
@@ -79,7 +82,12 @@ type SidebarProps = {
 };
 
 /** What every section and row has of the sidebar it stands in. */
-type Within = { sidebar: SidebarProps; onMoveKeys(event: KeyboardEvent): void };
+type Within = {
+  sidebar: SidebarProps;
+  onMoveKeys(event: KeyboardEvent): void;
+  /** Whether the session is a chat without a project. */
+  isChat(session: Session): boolean;
+};
 
 export function Sidebar(props: SidebarProps) {
   const action = children(() => props.action);
@@ -91,7 +99,7 @@ export function Sidebar(props: SidebarProps) {
   const afarSessions = createMemo(() => new Map(groups().devices.map((d) => [d.id, d.sessions])));
   /** Those with something this device's folders do not show. */
   const afar = createMemo(() => {
-    const withProjects = new Set(props.projects.map((p) => props.afar?.elsewhere.onlyOn(p.id)?.id));
+    const withProjects = new Set(withoutChats(props.projects).map((p) => props.afar?.elsewhere.onlyOn(p.id)?.id));
     return (props.afar?.list ?? []).filter(({ id }) => afarSessions().has(id) || withProjects.has(id));
   });
   const [said, setSaid] = createSignal("");
@@ -161,7 +169,8 @@ export function Sidebar(props: SidebarProps) {
     if (finished) setShots((n) => n + 1);
   });
 
-  const within: Within = { sidebar: props, onMoveKeys: moveKeys };
+  const chatsIds = createMemo(() => new Set(props.projects.filter((p) => p.chats).map((p) => p.id)));
+  const within: Within = { sidebar: props, onMoveKeys: moveKeys, isChat: (session) => chatsIds().has(session.project_id) };
   return (
     <nav class="sidebar ui-stack ui-grow" aria-label="Sessions">
       <SidebarSky shots={shots()} />
@@ -170,7 +179,7 @@ export function Sidebar(props: SidebarProps) {
         Feresa
         {props.toggle}
       </div>
-      <Show when={props.github !== undefined || action() !== undefined}>
+      <Show when={props.github !== undefined || props.chats !== undefined || action() !== undefined}>
         <div class="sidebar-strip motion-piece">
           <Show when={props.github}>
             {(github) => (
@@ -180,6 +189,16 @@ export function Sidebar(props: SidebarProps) {
             )}
           </Show>
           {action()}
+          <Show when={props.chats}>
+            {(chats) => (
+              <IconButton
+                icon="telescope"
+                label="New chat"
+                aria-current={chats().selected ? "page" : undefined}
+                onClick={() => chats().onOpen()}
+              />
+            )}
+          </Show>
         </div>
       </Show>
       <div ref={list} class="sidebar-list motion-pieces ui-stack" data-sort-list="projects">
@@ -195,6 +214,7 @@ export function Sidebar(props: SidebarProps) {
                 label={group().project.name}
                 folder={{
                   id,
+                  icon: group().project.chats ? "telescope" : undefined,
                   collapsed: group().project.collapsed,
                   movable: props.onReorderProjects !== undefined && !isComingProject(id),
                   onToggle: () => props.onCollapse?.(id, !group().project.collapsed),
@@ -206,12 +226,12 @@ export function Sidebar(props: SidebarProps) {
                   isComingProject(id)
                     ? undefined
                     : {
-                        label: `New session in ${group().project.name}`,
+                        label: group().project.chats ? "New chat" : `New session in ${group().project.name}`,
                         onClick: () => props.onNewSession(id),
                       }
                 }
                 more={
-                  props.onProjectMenu === undefined || isComingProject(id)
+                  props.onProjectMenu === undefined || isComingProject(id) || group().project.chats
                     ? undefined
                     : {
                         label: `More for ${group().project.name}`,
@@ -314,7 +334,7 @@ function createFold(collapsed: () => boolean) {
 function Section(props: Within & {
   label: string;
   /** A project's own section, or another `device`'s: its first row folds the others away, and a project's moves whole. */
-  folder?: { id: string; device?: DeviceKind; collapsed: boolean; movable: boolean; onToggle(): void };
+  folder?: { id: string; device?: DeviceKind; icon?: IconName; collapsed: boolean; movable: boolean; onToggle(): void };
   sessions: Session[];
   movable: boolean;
   /** Its rows are sorted by status: the list a row is held in now, and whether the owner is moving one. */
@@ -378,7 +398,7 @@ function Section(props: Within & {
       <Show when={props.folder}>
         {(folder) => (
           <span class="sidebar-folder">
-            <Icon name={folder().device ?? (folder().collapsed ? "folder" : "folder-open")} />
+            <Icon name={folder().device ?? folder().icon ?? (folder().collapsed ? "folder" : "folder-open")} />
           </span>
         )}
       </Show>
@@ -472,6 +492,7 @@ function Section(props: Within & {
                   <Row
                     sidebar={props.sidebar}
                     onMoveKeys={props.onMoveKeys}
+                    isChat={props.isChat}
                     session={session()}
                     index={index()}
                     unread={isUnread(id)}
@@ -515,6 +536,10 @@ function Row(props: Within & {
     if (place?.type === "moving") return `Moving to ${place.device}`;
     if (place?.type === "moved") return `Moved to ${place.device}`;
     if (place?.type === "arriving") return `Arriving from ${place.device}`;
+    if (props.isChat(props.session)) {
+      if (props.session.became !== undefined) return `Became ${props.session.became}`;
+      return props.project === undefined ? "No project" : undefined;
+    }
     return props.session.branch ?? nameOf(props.session.workdir);
   };
   // The spaces between the parts are not drawn (grid items) but keep the row's spoken name readable.

@@ -5,6 +5,7 @@ import { type Connection, ConnectionContext } from "./client/connection";
 import { createFakeConnection } from "./client/fake";
 import { createWsConnection, type WsConnection } from "./client/ws";
 import { besideAfar, createFakeAfar } from "./dev/afar";
+import { withChats } from "./dev/chats";
 import { createFakeDisk } from "./dev/fakeDisk";
 import { createFakeScreens } from "./dev/fakeScreens";
 import { createFakeUpdates } from "./dev/fakeUpdates";
@@ -57,8 +58,10 @@ async function show(ends: (() => void)[]) {
   let connection: Connection;
   let dial: Dial | undefined;
   if (host === undefined) {
-    const afar = new URLSearchParams(location.search).has("afar");
-    const fake = createFakeConnection({ ...fixtures, ...startPicks, ...(afar ? besideAfar : {}) });
+    const asked = new URLSearchParams(location.search);
+    const afar = asked.has("afar");
+    const seed = { ...fixtures, ...startPicks, ...(afar ? besideAfar : {}) };
+    const fake = createFakeConnection(asked.has("chats") ? withChats(seed) : seed);
     // The measured checks change what the fakes hold from the page, without mouse or keyboard.
     Object.assign(window, { feresaFake: fake, feresaPick: pick, feresaBrowser: browser, feresaUpdates: updates, feresaScreens: screens });
     connection = fake;

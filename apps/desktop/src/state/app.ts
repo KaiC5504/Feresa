@@ -28,7 +28,7 @@ import { createOwned, withEntry, withMember } from "./collections";
 import { type Activity, createActivity } from "./idle";
 import { createJournal, mergeReply } from "./journal";
 import { firstPosition, reorder } from "./order";
-import { createProjects } from "./projects";
+import { createProjects, withoutChats } from "./projects";
 import {
   comingRows,
   createSessions,
@@ -242,7 +242,7 @@ export function createAppState(
   const github = createMemo((): GithubView | undefined => {
     const want = githubWanted();
     if (want === undefined) return undefined;
-    const all = projects.list();
+    const all = withoutChats(projects.list());
     const projectId =
       (all.some((p) => p.id === want.projectId) ? want.projectId : undefined) ??
       all.find((p) => p.id === lastGithub.projectId)?.id ??
@@ -333,8 +333,11 @@ export function createAppState(
     const hit = shownSessions().find((s) => s.id === want.sessionId && !s.archived);
     if (hit !== undefined && listedProjects().some((p) => p.id === hit.project_id))
       return { projectId: hit.project_id, sessionId: hit.id };
-    if (want.projectId !== undefined && projects.has(want.projectId))
-      return { projectId: want.projectId, sessionId: firstSession(groups(), want.projectId)?.id };
+    if (want.projectId !== undefined && projects.has(want.projectId)) {
+      const sessionId = firstSession(groups(), want.projectId)?.id;
+      // Without a chat left, their place is not in the sidebar either.
+      if (sessionId !== undefined || projects.get(want.projectId)?.chats !== true) return { projectId: want.projectId, sessionId };
+    }
     const first = firstSession(groups());
     if (first !== undefined) return { projectId: first.project_id, sessionId: first.id };
     return { projectId: groups().projects.find((g) => !isComingProject(g.project.id))?.project.id };
@@ -902,6 +905,9 @@ export function createAppState(
       });
       show({ projectId: project.id });
     },
+
+    /** The project of the chats without one, which the core makes the first time. */
+    chatsProject: () => change(() => conn.request("project.chats", {}), projects.upsert),
 
     /** `agreed` names the check whose losses the owner agreed to. */
     async removeProject(projectId: string, agreed?: string) {

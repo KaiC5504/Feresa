@@ -16,6 +16,7 @@ import { holdSends, messageOf } from "../state/app";
 import { getOrMake, withItem, withMember } from "../state/collections";
 import { createJournal, mergeReply } from "../state/journal";
 import { byPosition } from "../state/order";
+import { withoutChats } from "../state/projects";
 import { readStored, writeStored } from "../state/stored";
 
 /** A connection to another device's core, which comes over the link of this one's. */
@@ -71,12 +72,15 @@ const PASSED: (keyof Events)[] = [
   "programs.changed",
   "draft.changed",
   "skill.changed",
+  "project.proposal_changed",
 ];
 
 const repoOf = ({ github }: Project) => github && `${github.owner}/${github.repo}`.toLowerCase();
 
 /** The project among `all` that is the same one on another device. */
-function sameProject(all: Project[], project: Project): Project | undefined {
+function sameProject(shown: Project[], project: Project): Project | undefined {
+  if (project.chats) return shown.find((p) => p.chats);
+  const all = withoutChats(shown);
   const repo = repoOf(project);
   const name = project.name.toLowerCase();
   return (
