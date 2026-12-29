@@ -160,9 +160,8 @@ impl PageFiles {
         let files = self.files.clone();
         aside(move || {
             let paths = lock(&files).paths();
-            let look = |path: PathBuf| (changes::stamp(&path), path);
-            let found: Vec<_> = paths.into_iter().map(look).collect();
-            let found: Vec<_> = found.into_iter().map(|(at, path)| (path, at)).collect();
+            let stamps = paths.iter().map(|path| changes::stamp(path));
+            let found: Vec<_> = paths.iter().cloned().zip(stamps).collect();
             lock(&files).have_changed(&found)
         })
         .await
