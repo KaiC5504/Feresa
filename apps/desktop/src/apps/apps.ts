@@ -1,8 +1,8 @@
 import { createEffect, createSignal, onCleanup } from "solid-js";
-import { keep, readKept } from "../browser/storage";
 import type { AppKind } from "../protocol/AppKind";
 import { carry } from "../shell/carry";
 import type { AppState } from "../state/app";
+import { readStored, writeStored } from "../state/stored";
 import { APPS } from "./kinds";
 import type { AppEnd, AppsShell, AppWindow } from "./shell";
 
@@ -16,7 +16,7 @@ export type Starting = { run: number; editor: boolean; before: readonly string[]
 /** Other apps' windows in the sessions' tabs. Call inside a reactive root. */
 export function createApps(shell: AppsShell, state: AppState) {
   const [windows, setWindows] = createSignal<AppWindow[]>(carry("app windows", (): AppWindow[] => windows()) ?? []);
-  const [programs, setPrograms] = createSignal<Partial<Record<AppKind, string>>>(readKept(PROGRAMS_KEY) ?? {});
+  const [programs, setPrograms] = createSignal<Partial<Record<AppKind, string>>>(readStored(PROGRAMS_KEY, {}));
   const [chosen, setChosen] = createSignal<Record<string, string | undefined>>(carry("apps chosen", (): Record<string, string | undefined> => chosen()) ?? {});
   const [starting, setStarting] = createSignal<Record<string, Starting | undefined>>(carry("apps being started", (): Record<string, Starting | undefined> => starting()) ?? {});
   /** The sessions whose tab goes once their editor has closed. */
@@ -46,7 +46,7 @@ export function createApps(shell: AppsShell, state: AppState) {
   function remember(app: AppKind, program: string | undefined) {
     const quiet = program && APPS[app].quiet(program);
     if (programs()[app] === quiet) return;
-    keep(PROGRAMS_KEY, JSON.stringify(setPrograms((all) => ({ ...all, [app]: quiet }))));
+    writeStored(PROGRAMS_KEY, JSON.stringify(setPrograms((all) => ({ ...all, [app]: quiet }))));
   }
 
   /** Where its program is, as long as it is still there: a new version often has a new name. */

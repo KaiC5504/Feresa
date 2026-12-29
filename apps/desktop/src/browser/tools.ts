@@ -2,10 +2,10 @@ import { batch, createEffect, createRoot, createSignal, getOwner, on, onCleanup,
 import { createStore } from "solid-js/store";
 import { carry } from "../shell/carry";
 import type { AppState } from "../state/app";
+import { writeStored } from "../state/stored";
 import type { Pages } from "./pages";
 import type { BrowserShell, Screen, ToolLevel } from "./shell";
 import { isLocal, siteOf } from "./site";
-import { keep } from "./storage";
 import { type Ask, createConsole } from "./tools/console";
 import { createElements, HIGHLIGHT } from "./tools/elements";
 import { createNetwork } from "./tools/network";
@@ -188,7 +188,7 @@ export function createTools(shell: BrowserShell, state: AppState, pages: Pages) 
     move() {
       const next = side() === "right" ? "bottom" : "right";
       setSide(next);
-      keep(SIDE_KEY, next);
+      writeStored(SIDE_KEY, next);
     },
     toggle(id: string) {
       const tools = of(id);
