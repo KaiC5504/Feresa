@@ -25,48 +25,47 @@ pub async fn refuse_reason(folder: &Path) -> anyhow::Result<Option<String>> {
 
 /// Why a project's commits cannot be sent whole, as a sentence for the owner.
 pub async fn refuse_whole(folder: &Path) -> anyhow::Result<Option<String>> {
-    git::with_limit(LONG, whole(folder)).await
-}
-
-async fn whole(folder: &Path) -> anyhow::Result<Option<String>> {
-    let refused = |why: &str| Ok(Some(why.to_owned()));
-    if !git::is_repo(folder) {
-        return refused("Git does not track this project, so it cannot be sent.");
-    }
-    let git_dir = git_dir_of(folder)?;
-    let common = shared_by(&git_dir)?;
-    let on = head_of(&git_dir).await;
-    let on = on.with_context(|| format!("git cannot say what {} is on", folder.display()))?;
-    // Only branches go along, and commits made there may be on none.
-    if !on.starts_with(HEADS) {
-        return refused(
-            "This project is not on a branch (git calls it a detached HEAD). Switch to a branch, then send it.",
-        );
-    }
-    if !has_commit(folder, "HEAD").await? {
-        return refused("This project has no commits yet. Make the first one, then send it.");
-    }
-    if is_shallow(&common)? {
-        return refused(
-            "This project is a shallow clone, without its whole history. Run `git fetch --unshallow`, then send it.",
-        );
-    }
-    if is_partial(folder).await? {
-        return refused(
-            "This project is a partial clone, without all of its files' history, so it cannot be sent.",
-        );
-    }
-    let tracked = entries(&settled(folder, &["ls-files", "-v", "-s", "-z"]).await?);
-    if let Some(entry) = tracked.iter().find(|entry| entry.mode == "160000") {
-        return Ok(Some(format!(
-            "This project has a submodule at {}, and projects with submodules cannot be sent.",
-            entry.path
-        )));
-    }
-    if uses_lfs(folder, &common, &tracked, &[]).await? {
-        return refused("This project uses Git LFS, and projects with Git LFS cannot be sent.");
-    }
-    Ok(None)
+    git::with_limit(LONG, async {
+        let refused = |why: &str| Ok(Some(why.to_owned()));
+        if !git::is_repo(folder) {
+            return refused("Git does not track this project, so it cannot be sent.");
+        }
+        let git_dir = git_dir_of(folder)?;
+        let common = shared_by(&git_dir)?;
+        let on = head_of(&git_dir).await;
+        let on = on.with_context(|| format!("git cannot say what {} is on", folder.display()))?;
+        // Only branches go along, and commits made there may be on none.
+        if !on.starts_with(HEADS) {
+            return refused(
+                "This project is not on a branch (git calls it a detached HEAD). Switch to a branch, then send it.",
+            );
+        }
+        if !has_commit(folder, "HEAD").await? {
+            return refused("This project has no commits yet. Make the first one, then send it.");
+        }
+        if is_shallow(&common)? {
+            return refused(
+                "This project is a shallow clone, without its whole history. Run `git fetch --unshallow`, then send it.",
+            );
+        }
+        if is_partial(folder).await? {
+            return refused(
+                "This project is a partial clone, without all of its files' history, so it cannot be sent.",
+            );
+        }
+        let tracked = entries(&settled(folder, &["ls-files", "-v", "-s", "-z"]).await?);
+        if let Some(entry) = tracked.iter().find(|entry| entry.mode == "160000") {
+            return Ok(Some(format!(
+                "This project has a submodule at {}, and projects with submodules cannot be sent.",
+                entry.path
+            )));
+        }
+        if uses_lfs(folder, &common, &tracked, &[]).await? {
+            return refused("This project uses Git LFS, and projects with Git LFS cannot be sent.");
+        }
+        Ok(None)
+    })
+    .await
 }
 
 /// A folder whose work can be moved, with all that finding this out has told of it.

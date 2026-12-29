@@ -33,11 +33,10 @@ use std::time::Duration;
 use anyhow::Context;
 use feresa_phone_protocol::{AppInfo, CLOSE_NOT_PAIRED, PushSetup};
 use feresa_protocol::{
-    AlertKind, EventKind, IssueDraft, Method, OnDraftChanged, OnPhoneChanged, OnProjectChanged,
+    EventKind, IssueDraft, Method, OnDraftChanged, OnPhoneChanged, OnProjectChanged,
     OnProjectRemoved, OnSessionChanged, OnSessionRemoved, OnThreadAlert, OnThreadChanged,
-    OnThreadEvent, PairedPhone, PhoneLink, PhoneStatus, Project, ProjectId, ProjectRemoved,
-    PushKey, RpcError, ServerFrame, Session, SessionId, SessionRemoved, Thread, ThreadAlert,
-    ThreadEventData, ThreadId,
+    OnThreadEvent, PairedPhone, PhoneLink, PhoneStatus, Project, ProjectRemoved, PushKey, RpcError,
+    ServerFrame, Session, SessionRemoved, Thread, ThreadAlert, ThreadEventData,
 };
 use futures_util::future::BoxFuture;
 use iroh::Endpoint;
@@ -524,24 +523,18 @@ impl Phones {
     }
 
     async fn disconnected(&self, core: &Arc<Core>, id: &str, conn: &Connection) {
-        let still_paired = match self.lock().paired(id) {
-            Some(known) => {
-                known
-                    .conns
-                    .retain(|open| open.stable_id() != conn.stable_id());
-                true
-            }
-            None => false,
-        };
-        {
-            let state = self.lock();
+        let others = |open: &Connection| open.stable_id() != conn.stable_id();
+        let paired = {
+            let mut state = self.lock();
+            let paired = state.paired(id).map(|known| known.conns.retain(others));
             let here = state.phones.iter().any(|known| !known.conns.is_empty());
             self.pulls.phones_are_here(here);
-        }
+            paired
+        };
         if !self.is_connected(id) {
             self.files.left(id);
         }
-        if still_paired {
+        if paired.is_some() {
             self.change_phone(core, id, |phone| phone.last_seen_ms = Some(now_ms()))
                 .await;
         } else {
@@ -762,13 +755,9 @@ enum Heard {
     Session(Session),
     Project(Project),
     Draft(IssueDraft),
-    SessionGone(SessionId),
-    ProjectGone(ProjectId),
-    /// A chat finished or failed, in a few words.
-    Ended {
-        thread_id: ThreadId,
-        text: String,
-    },
+    SessionGone(SessionRemoved),
+    ProjectGone(ProjectRemoved),
+    Alert(ThreadAlert),
 }
 
 impl Heard {
@@ -785,20 +774,9 @@ impl Heard {
             OnSessionChanged::NAME => serde_json::from_value(data).map(Heard::Session),
             OnDraftChanged::NAME => serde_json::from_value(data).map(Heard::Draft),
             OnProjectChanged::NAME => serde_json::from_value(data).map(Heard::Project),
-            OnSessionRemoved::NAME => serde_json::from_value(data)
-                .map(|gone: SessionRemoved| Heard::SessionGone(gone.session_id)),
-            OnProjectRemoved::NAME => serde_json::from_value(data)
-                .map(|gone: ProjectRemoved| Heard::ProjectGone(gone.project_id)),
-            OnThreadAlert::NAME => {
-                let alert: ThreadAlert = serde_json::from_value(data).ok()?;
-                if !matches!(alert.kind, AlertKind::Finished | AlertKind::Failed) {
-                    return None;
-                }
-                Ok(Heard::Ended {
-                    thread_id: alert.thread_id,
-                    text: alert.text,
-                })
-            }
+            OnSessionRemoved::NAME => serde_json::from_value(data).map(Heard::SessionGone),
+            OnProjectRemoved::NAME => serde_json::from_value(data).map(Heard::ProjectGone),
+            OnThreadAlert::NAME => serde_json::from_value(data).map(Heard::Alert),
             _ => return None,
         };
         heard

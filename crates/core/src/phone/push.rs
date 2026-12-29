@@ -15,7 +15,6 @@ use ring::rand::{SecureRandom, SystemRandom};
 use ring::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair};
 use rustls::pki_types::PrivatePkcs8KeyDer;
 use rustls::pki_types::pem::PemObject;
-use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::cards::TOKEN_WAIT_MS;
@@ -296,11 +295,8 @@ fn sign(key: &AppleKey, team_id: &str, now_s: i64) -> Result<String, PushError> 
 }
 
 fn reason(body: &[u8]) -> String {
-    #[derive(Deserialize)]
-    struct Body {
-        reason: String,
-    }
-    serde_json::from_slice::<Body>(body).map_or_else(|_| String::new(), |body| body.reason)
+    let body: Value = serde_json::from_slice(body).unwrap_or_default();
+    body["reason"].as_str().unwrap_or_default().to_owned()
 }
 
 /// The error's own text holds the phone's token, so it goes no further.

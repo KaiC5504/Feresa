@@ -11,10 +11,7 @@ use super::disk::{
     no_link_on_the_way, numbered, patiently, state,
 };
 use super::waiting::{clear_leftovers, close, is_waiting};
-use super::{
-    BEGUN, Entry, FilesUndo, FilesUndone, LINKS, MovedOut, OUTCOME, PLACING, Placed, TAKEN_OUT,
-    step,
-};
+use super::{BEGUN, FilesUndo, FilesUndone, LINKS, MovedOut, OUTCOME, PLACING, TAKEN_OUT, step};
 use crate::moves::exchange::{patiently_blocking, put, there, write_through};
 
 impl FilesUndo {
@@ -95,17 +92,6 @@ impl FilesUndo {
 
     pub(super) fn older(&self, at: usize) -> PathBuf {
         self.aside.join(at.to_string())
-    }
-
-    pub(super) fn lands_as(&self, under: &str, entry: &Entry, placed: &Placed) -> bool {
-        match under {
-            "" => placed.path == entry.path,
-            under => placed
-                .path
-                .strip_prefix(under)
-                .and_then(|path| path.strip_prefix('/'))
-                .is_some_and(|path| path == entry.path),
-        }
     }
 
     /// Whether neither the folder nor one above it below the root is a link by now.
