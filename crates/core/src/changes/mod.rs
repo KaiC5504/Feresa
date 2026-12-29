@@ -45,7 +45,10 @@ pub(crate) async fn list(session: &Session) -> Result<Changes, RpcError> {
 
 pub(crate) async fn diff(session: &Session, path: &str) -> Result<FileDiff, RpcError> {
     let dir = PathBuf::from(session.folder());
-    let scan = scan(session).await?.ok_or_else(not_listed)?;
+    if !git::is_repo(&dir) {
+        return Err(not_listed());
+    }
+    let scan = scan(session).await?;
     if scan.untracked.iter().any(|untracked| untracked == path) {
         let (file, path) = (in_folder(&dir, path), path.to_owned());
         return blocking(move || untracked_diff(&file, path))
@@ -177,7 +180,7 @@ pub(crate) async fn discard(session: &Session, path: &str) -> Result<(), RpcErro
             "That file has no changes that are not committed.",
         ));
     }
-    if entry.untracked {
+    if entry.uncommitted.is_empty() {
         return to_recycle_bin(&dir, path).await;
     }
     let (mut restore, mut remove) = (Vec::new(), Vec::new());
@@ -333,8 +336,8 @@ struct Scan {
 
 struct Entry {
     file: ChangedFile,
-    untracked: bool,
-    /// Every path whose uncommitted changes make up this one, which discarding it puts back.
+    /// Every path whose uncommitted changes make up this one, which discarding it puts back. An
+    /// untracked file has none.
     uncommitted: Vec<String>,
 }
 
@@ -391,10 +394,10 @@ impl Status {
 /// Every changed file, by path; `None` when the folder is not a repository.
 async fn listed(session: &Session) -> Result<Option<(Base, Vec<Entry>, Status)>, RpcError> {
     let dir = PathBuf::from(session.folder());
-    let (scan, status) = tokio::try_join!(scan(session), status(&dir))?;
-    let Some(scan) = scan else {
+    if !git::is_repo(&dir) {
         return Ok(None);
-    };
+    }
+    let (scan, status) = tokio::try_join!(scan(session), status(&dir))?;
     let committed = if status.gone.is_empty() || !scan.base.behind_head {
         HashMap::new()
     } else {
@@ -407,11 +410,7 @@ async fn listed(session: &Session) -> Result<Option<(Base, Vec<Entry>, Status)>,
         .map(|mut file| {
             let uncommitted = status.behind(&file, &committed, &listed);
             file.uncommitted = !uncommitted.is_empty();
-            Entry {
-                file,
-                untracked: false,
-                uncommitted,
-            }
+            Entry { file, uncommitted }
         })
         .collect();
     let untracked = scan.untracked;
@@ -424,18 +423,14 @@ async fn listed(session: &Session) -> Result<Option<(Base, Vec<Entry>, Status)>,
     .await?;
     entries.extend(untracked.into_iter().map(|file| Entry {
         file,
-        untracked: true,
         uncommitted: Vec::new(),
     }));
     entries.sort_by(|a, b| a.file.path.cmp(&b.file.path));
     Ok(Some((scan.base, entries, status)))
 }
 
-async fn scan(session: &Session) -> Result<Option<Scan>, RpcError> {
+async fn scan(session: &Session) -> Result<Scan, RpcError> {
     let dir = Path::new(session.folder());
-    if !git::is_repo(dir) {
-        return Ok(None);
-    }
     let base = base(session).await.map_err(internal)?;
     let diff = [
         "diff",
@@ -452,7 +447,7 @@ async fn scan(session: &Session) -> Result<Option<Scan>, RpcError> {
         git::run(dir, &["ls-files", "--others", "--exclude-standard", "-z"]),
     )
     .map_err(internal)?;
-    Ok(Some(Scan {
+    Ok(Scan {
         base,
         tracked: tracked_files(&String::from_utf8_lossy(&tracked)),
         untracked: String::from_utf8_lossy(&untracked)
@@ -461,7 +456,7 @@ async fn scan(session: &Session) -> Result<Option<Scan>, RpcError> {
             .filter(|path| !path.is_empty() && !path.ends_with('/'))
             .map(str::to_owned)
             .collect(),
-    }))
+    })
 }
 
 async fn base(session: &Session) -> anyhow::Result<Base> {
@@ -501,9 +496,6 @@ async fn base(session: &Session) -> anyhow::Result<Base> {
 }
 
 async fn status(dir: &Path) -> Result<Status, RpcError> {
-    if !git::is_repo(dir) {
-        return Ok(Status::default());
-    }
     let out = git::run(
         dir,
         &[
@@ -594,7 +586,6 @@ fn tracked_files(out: &str) -> Vec<ChangedFile> {
                 Some(b'A' | b'C') => FileChange::Added,
                 Some(b'D') => FileChange::Deleted,
                 Some(b'R') => FileChange::Renamed,
-                Some(b'C') => FileChange::Added,
                 _ => FileChange::Modified,
             };
             at.insert(path.clone(), files.len());
