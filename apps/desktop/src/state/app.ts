@@ -274,9 +274,9 @@ export function createAppState(
   // Starts under way, each shown as a stand-in session and chat from the frame Send is pressed. The
   // session the core makes stays out of the lists until it takes its stand-in's place: while it is
   // being made, any new session in the project is held back; once named, only it.
-  type StandIn = { sessionId: string; threadId: string; on?: string; open(): ThreadStore };
-  const standInSessions = new Map<string, StandIn>();
-  const standInChats = new Map<string, StandIn>();
+  /** Each by its session's id and by its chat's. */
+  const standIns = new Map<string, { on?: string; open(): ThreadStore }>();
+  let started = 0;
   // Another start in the same project may finish first; what it made is no longer anyone's to hold.
   // Only changed together with `held`, which the lists follow.
   const handedOver = new Set<string>();
@@ -317,13 +317,13 @@ export function createAppState(
         !holds.some((h) =>
           "made" in h
             ? h.made === s.id
-            : h.projectId === s.project_id && !h.known.has(s.id) && !standInSessions.has(s.id) && !handedOver.has(s.id),
+            : h.projectId === s.project_id && !h.known.has(s.id) && !standIns.has(s.id) && !handedOver.has(s.id),
         ),
     );
   }
 
   const { partOf, onlyOn } = afar.elsewhere ?? NOWHERE;
-  const elsewhere: Elsewhere = { partOf: (session) => standInSessions.get(session.id)?.on ?? partOf(session), onlyOn };
+  const elsewhere: Elsewhere = { partOf: (session) => standIns.get(session.id)?.on ?? partOf(session), onlyOn };
   const groups = createMemo(() => groupSessions(listedProjects(), shownSessions(), undefined, elsewhere));
 
   // What is shown: the wanted session while it exists, else the first one of its project, else the first of all.
@@ -373,7 +373,7 @@ export function createAppState(
       batch(() => {
         const touched = journal.since(mark);
         projects.set(keepAheadAll(projects.list(), projectList, touched));
-        const standing = sessions.list().filter((s) => standInSessions.has(s.id));
+        const standing = sessions.list().filter((s) => standIns.has(s.id));
         sessions.set([...keepAheadAll(sessions.list(), sessionList, touched), ...standing]);
         threads.stale();
         setLists({ state: "ready" });
@@ -403,7 +403,7 @@ export function createAppState(
   async function openSession(sessionId: string) {
     // Its chats are on their way too: they are read once it is here.
     if (isArriving(shownSession(sessionId))) return;
-    if (standInSessions.has(sessionId)) return threads.setStatus(sessionId, { state: "ready" });
+    if (standIns.has(sessionId)) return threads.setStatus(sessionId, { state: "ready" });
     const status = threads.status(sessionId)?.state;
     if (status === "loading" || status === "ready") return;
     threads.setStatus(sessionId, { state: "loading" });
@@ -490,7 +490,6 @@ export function createAppState(
       .sort((a, b) => b.updated_ms - a.updated_ms);
   };
   /** The session a tab belongs to; a diff's or file's is the selected one. */
-  let standIns = 0;
   const sessionOfTab = (tab: TabRef) => {
     if (tab.kind === "chat") return threads.find(tab.id)?.session_id;
     if (tab.kind === "terminal") return terminals.get(tab.id)?.session_id;
@@ -531,7 +530,7 @@ export function createAppState(
 
   /** Opens the one tab a session has of a kind; `behind` leaves the front as it is. */
   function openOwn(sessionId: string, kind: "simulator" | "screen" | "app", what: true | string, how?: { behind?: boolean }) {
-    if (standInSessions.has(sessionId)) return;
+    if (standIns.has(sessionId)) return;
     tabMemory.add(sessionId, { [kind]: what });
     if (how?.behind !== true) tabMemory.show(sessionId, { kind, id: sessionId });
   }
@@ -625,7 +624,7 @@ export function createAppState(
 
   // A stand-in has nothing in the core to change yet; the sidebar offers it no menu.
   async function updateSession(params: Methods["session.update"]["params"]) {
-    if (standInSessions.has(params.session_id)) return;
+    if (standIns.has(params.session_id)) return;
     await change(() => conn.request("session.update", params), upsertSession);
   }
 
@@ -706,7 +705,7 @@ export function createAppState(
   }
 
   async function newChat(sessionId: string, agent: AgentKind) {
-    if (standInSessions.has(sessionId)) return;
+    if (standIns.has(sessionId)) return;
     const thread = await createChat(conn, sessionId, agent);
     tabMemory.show(sessionId, { kind: "chat", id: thread.id });
   }
@@ -819,7 +818,7 @@ export function createAppState(
   createEffect(
     on(openedSessionId, (id) => {
       if (id === undefined) return;
-      if (!standInSessions.has(id)) writeStored(SESSION_KEY, id);
+      if (!standIns.has(id)) writeStored(SESSION_KEY, id);
       void openSession(id);
     }),
   );
@@ -917,7 +916,7 @@ export function createAppState(
      */
     startSession(projectId: string, start: SessionStart) {
       const now = Date.now();
-      const sessionId = `starting-${now.toString(36)}-${++standIns}`;
+      const sessionId = `starting-${now.toString(36)}-${++started}`;
       const threadId = `${sessionId}-chat`;
       const message = { text: start.text, images: start.images, mentions: start.mentions, attachments: start.attachments };
       const title = firstTitle(message);
@@ -982,9 +981,7 @@ export function createAppState(
           }),
         onUnsent: (message) => unsent.push(message),
       });
-      const standIn: StandIn = {
-        sessionId,
-        threadId,
+      const standIn = {
         on: start.on?.id,
         open() {
           views += 1;
@@ -994,15 +991,15 @@ export function createAppState(
       const known = new Set(sessions.list().map((s) => s.id));
       const before = wanted();
       const drop = () => {
-        standInSessions.delete(sessionId);
-        standInChats.delete(threadId);
+        standIns.delete(sessionId);
+        standIns.delete(threadId);
         sessions.drop(sessionId);
         dropSessionTabs(sessionId);
         hold(sessionId);
       };
       batch(() => {
-        standInSessions.set(sessionId, standIn);
-        standInChats.set(threadId, standIn);
+        standIns.set(sessionId, standIn);
+        standIns.set(threadId, standIn);
         hold(sessionId, { projectId, known });
         sessions.upsert(session);
         threads.upsert(thread);
@@ -1057,9 +1054,9 @@ export function createAppState(
     },
 
     /** Whether the session or chat is a stand-in for one the core is still making. */
-    standIn: (id: string) => standInSessions.has(id) || standInChats.has(id),
+    standIn: (id: string) => standIns.has(id),
     /** The store of a stand-in chat. */
-    standInStore: (threadId: string) => standInChats.get(threadId)?.open(),
+    standInStore: (threadId: string) => standIns.get(threadId)?.open(),
 
     /** A session a start made but not its first chat; starting its issues again uses or replaces it. */
     leftover,
@@ -1100,7 +1097,7 @@ export function createAppState(
 
     /** Puts one list's sessions (a project's, or the pinned) in this order, at once and in the core. */
     reorderSessions(all: string[]) {
-      const sessionIds = all.filter((id) => sessions.has(id) && !standInSessions.has(id));
+      const sessionIds = all.filter((id) => sessions.has(id) && !standIns.has(id));
       return rightAway(sessions, reorder(sessions.list(), sessionIds), () =>
         conn.request("session.reorder", { session_ids: sessionIds }),
       );
@@ -1126,7 +1123,7 @@ export function createAppState(
      * core would not. Answers why the branch that was to go is still there, if it is.
      */
     async deleteSession(sessionId: string, options?: DeleteOptions) {
-      if (standInSessions.has(sessionId)) return;
+      if (standIns.has(sessionId)) return;
       const { deleteBranch, force, agreed } = options ?? {};
       const answer = conn.request("session.delete", { session_id: sessionId, delete_branch: deleteBranch || undefined, force: force || undefined, agreed });
       batch(() => {
@@ -1156,7 +1153,7 @@ export function createAppState(
     forkChat,
 
     async renameChat(threadId: string, title: string) {
-      if (standInChats.has(threadId)) return;
+      if (standIns.has(threadId)) return;
       await change(() => conn.request("thread.rename", { thread_id: threadId, title }), threads.upsert);
     },
 
@@ -1180,7 +1177,7 @@ export function createAppState(
 
     /** On an SSH host when one is named, which has a tab from the start. */
     async openTerminal(sessionId: string, host?: string) {
-      if (standInSessions.has(sessionId)) return;
+      if (standIns.has(sessionId)) return;
       if (host !== undefined) return openOnHost(sessionId, host);
       const terminal = await conn.request("terminal.create", { session_id: sessionId });
       terminals.upsert(terminal);
@@ -1189,7 +1186,7 @@ export function createAppState(
 
     /** Runs a file of the session's folder in a terminal of its own; false where the core is too old to. */
     async runFile(sessionId: string, path: string) {
-      if (standInSessions.has(sessionId)) return true;
+      if (standIns.has(sessionId)) return true;
       const terminal = await conn.request("terminal.create", { session_id: sessionId, run: path });
       // A core that does not know `run` opens a plain terminal. One that does names it after the
       // file, which is another name than in `path` where that is a link.
@@ -1223,7 +1220,7 @@ export function createAppState(
     },
     /** `path` is from the session's folder; `behind` leaves the front as it is. */
     openFile(sessionId: string, path: string, { note, behind = false }: { note?: FileNote; behind?: boolean } = {}) {
-      if (standInSessions.has(sessionId)) return;
+      if (standIns.has(sessionId)) return;
       tabMemory.addFile(sessionId, path, note, !behind);
     },
 
@@ -1266,7 +1263,7 @@ export function createAppState(
       address = "",
       { id = crypto.randomUUID(), behind = false, after }: { id?: string; behind?: boolean; after?: string } = {},
     ) {
-      if (standInSessions.has(sessionId) || isArriving(shownSession(sessionId))) return id;
+      if (standIns.has(sessionId) || isArriving(shownSession(sessionId))) return id;
       const last = tabsOf(sessionId).at(-1);
       const behindTab = after ?? (last === undefined ? undefined : tabKey(last));
       const page = { id, url: address, title: "", ...(behindTab === undefined ? {} : { after: behindTab }) };
@@ -1305,7 +1302,7 @@ export function createAppState(
      */
     closeTab(tab: TabRef, of?: string) {
       const sessionId = of ?? sessionOfTab(tab);
-      if (sessionId === undefined || standInSessions.has(sessionId)) return;
+      if (sessionId === undefined || standIns.has(sessionId)) return;
       const tabs = tabsOf(sessionId);
       const front = frontOf(sessionId);
       const after =

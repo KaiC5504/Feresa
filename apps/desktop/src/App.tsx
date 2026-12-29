@@ -78,6 +78,7 @@ import { FilesToggle } from "./shell/FilesToggle";
 import { Frame } from "./shell/Frame";
 import { type AppShell, detectHost, type PickerShell, type UpdateReady, type UpdateShell } from "./shell/host";
 import { Island } from "./shell/Island";
+import { under } from "./shell/menuPoint";
 import { createPanelMotion, prefersReducedMotion, ToggleSlot } from "./shell/panelMotion";
 import { PanelToggle } from "./shell/PanelToggle";
 import { createPanelSize, RightPanel } from "./shell/RightPanel";
@@ -126,6 +127,8 @@ function threadTabStatus(thread: Thread): TabStatus | undefined {
   if (thread.status === "idle" && (thread.background_agents ?? 0) > 0) return "running";
   return tabStatus[thread.status];
 }
+
+const TAB_ICONS: Partial<Record<TabRef["kind"], IconName>> = { simulator: "phone", screen: "laptop", app: "gamepad", file: "file", agent: "agents", host: "server" };
 
 /** A page over the chats: the start page of a project, or the devices. */
 type Page = { startIn: string } | "devices";
@@ -223,6 +226,9 @@ export function App(props: {
   const claudeScreens = screens && createClaudeScreens(conn, state, screens, notice.attempt);
   const apps = props.apps && createApps(props.apps, state);
   const claudeApps = apps && createClaudeApps(conn, state, apps, notice.attempt);
+  /** Claude at work in what a session has one tab of, by the tab's kind. */
+  const claudeIn: Partial<Record<TabRef["kind"], { busy(): boolean; atWork(session: string): { work: { over: boolean } } | undefined }>> =
+    { simulator: claudeSimulators, screen: claudeScreens, app: claudeApps };
   const restored = createRestoredNotice(() => hello?.());
   const newChat = createNewChat(state, notice.attempt);
   const newTerminal = createNewTerminal(state, notice.attempt);
@@ -631,7 +637,7 @@ export function App(props: {
           pages: {
             front: () => pages.front() !== undefined,
             holding: () => [...unkept(), ...pages.holding(), ...(simulators?.holding() ?? []), ...(apps?.holding() ?? [])],
-            busy: () => claudePages?.busy() === true || claudeSimulators?.busy() === true || claudeScreens?.busy() === true || claudeApps?.busy() === true,
+            busy: () => [claudePages, ...Object.values(claudeIn)].some((one) => one?.busy() === true),
             async settle(stays) {
               await openFiles.flush();
               return stays ? [] : pages.settle();
@@ -802,15 +808,9 @@ export function App(props: {
     // Two files of one name are told apart by their folders.
     return tab.kind === "file" && state.tabs().some(sameName) ? parts.slice(-2).join("/") : parts.at(-1)!;
   };
-  const tabIcon = (tab: TabRef): IconName | undefined => {
-    if (tab.kind === "simulator") return "phone";
-    if (tab.kind === "screen") return "laptop";
-    if (tab.kind === "app") return "gamepad";
-    if (tab.kind === "file") return "file";
-    if (tab.kind === "agent") return "agents";
-    const onHost = tab.kind === "host" || (tab.kind === "terminal" && state.terminal(tab.id)?.host !== undefined);
-    return onHost ? "server" : undefined;
-  };
+  const tabIcon = (tab: TabRef) => TAB_ICONS[tab.kind === "terminal" && state.terminal(tab.id)?.host !== undefined ? "host" : tab.kind];
+  const workIn = (tab: TabRef) =>
+    tab.kind === "page" ? claudePages?.workIn(tab.id) : "id" in tab ? claudeIn[tab.kind]?.atWork(tab.id)?.work : undefined;
   // Only chat tabs carry a status and an unread mark, and a file's one that a chat waits on.
   const tabItems = () => {
     const place = state.selectedSession()?.place;
@@ -824,7 +824,7 @@ export function App(props: {
         label: tabLabel(tab),
         status: thread === undefined ? (waits ? ("needs_you" as const) : undefined) : threadTabStatus(thread),
         unread: thread !== undefined && state.unreadChat(thread.id),
-        claude: thread?.agent === "claude" || (tab.kind === "page" && claudePages?.workIn(tab.id)?.over === false) || (tab.kind === "simulator" && claudeSimulators?.atWork(tab.id)?.work.over === false) || (tab.kind === "screen" && claudeScreens?.atWork(tab.id)?.work.over === false) || (tab.kind === "app" && claudeApps?.atWork(tab.id)?.work.over === false),
+        claude: thread?.agent === "claude" || workIn(tab)?.over === false,
         ...(thread === undefined ? {} : { device }),
         page: tab.kind === "page" ? { icon: pages.of(tab.id)?.icon, sound: pages.soundOf(tab.id), heard: pages.of(tab.id)?.audible === true || isSilent(pages.soundOf(tab.id)) } : undefined,
         icon: tabIcon(tab),
@@ -984,19 +984,19 @@ export function App(props: {
   // A session or chat still being made has nothing to add to, rename or close yet.
   function addTab(button: HTMLElement) {
     if (state.standIn(state.selectedSession()?.id ?? "")) return;
-    const box = button.getBoundingClientRect();
+    const isHere = !afarInView();
     setMenu({
-      at: { x: box.left, y: box.bottom + 4 },
+      at: under(button),
       label: "New tab",
       ...newTabMenu(state, {
         newChat: () => void newChat(),
         newTerminal: () => void newTerminal(),
-        newPage: props.browser && !afarInView() ? () => newPage() : undefined,
-        openGodot: apps && !afarInView() ? () => state.openApp(state.selectedSession()!.id, "godot") : undefined,
-        openSimulator: simulators && !afarInView() ? () => state.openSimulator(state.selectedSession()!.id) : undefined,
-        screens: screens && !afarInView() ? screens.offered() : [],
+        newPage: props.browser && isHere ? () => newPage() : undefined,
+        openGodot: apps && isHere ? () => state.openApp(state.selectedSession()!.id, "godot") : undefined,
+        openSimulator: simulators && isHere ? () => state.openSimulator(state.selectedSession()!.id) : undefined,
+        screens: screens && isHere ? screens.offered() : [],
         openScreen: (device) => state.openScreen(state.selectedSession()!.id, device),
-        hosts: afarInView() ? [] : hosts.names(),
+        hosts: isHere ? hosts.names() : [],
         openHost: (host) => void openHost(state.selectedSession()!.id, host),
         reached: afarInView()?.away === undefined,
       }),
