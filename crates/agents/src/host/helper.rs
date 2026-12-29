@@ -110,12 +110,9 @@ pub async fn connect_or_start(opts: HelperOptions) -> io::Result<Arc<HelperHost>
 async fn connect(opts: HelperOptions) -> Result<Arc<HelperHost>, (Slot, io::Error)> {
     let build = helper_build(&opts.helper_exe).ok();
     let (conn, retiring) = newest(&opts, build.as_deref()).await?;
-    let mut first_children = Vec::new();
-    for conn in retiring.iter().chain([&conn]) {
-        first_children.extend(conn.children.iter().cloned());
-    }
+    let conns = retiring.iter().chain([&conn]);
     let host = Arc::new(HelperHost {
-        first_children,
+        first_children: conns.flat_map(|conn| conn.children.clone()).collect(),
         opts,
         build,
         conn: Mutex::new(conn),
@@ -361,12 +358,7 @@ fn end_process(opts: &HelperOptions, slot: Slot) -> io::Result<u32> {
     let pid = match HelperFile::read_in(&opts.data_dir, slot) {
         Ok(file) => file.pid,
         // Whoever serves the pipe is asked nothing, and is checked below.
-        Err(err)
-            if matches!(
-                err.kind(),
-                io::ErrorKind::NotFound | io::ErrorKind::InvalidData
-            ) =>
-        {
+        Err(err) if says_nothing(&err) => {
             server_pid(&ClientOptions::new().open(slot.pipe(&opts.data_dir))?)?
         }
         // Held open by another program for a moment, say: no sign that the helper is lost.
@@ -387,6 +379,14 @@ fn end_process(opts: &HelperOptions, slot: Slot) -> io::Result<u32> {
     // SAFETY: the handle is open and carries PROCESS_TERMINATE.
     check(unsafe { TerminateProcess(process.as_raw_handle(), 1) })?;
     Ok(pid)
+}
+
+/// Whether a slot's file could not be read because it is missing, damaged or not all written.
+fn says_nothing(err: &io::Error) -> bool {
+    matches!(
+        err.kind(),
+        io::ErrorKind::NotFound | io::ErrorKind::InvalidData
+    )
 }
 
 /// The build a helper file reports as its own.
@@ -423,10 +423,7 @@ impl HelperHost {
             };
             let orphans = {
                 let state = conn.shared.state();
-                match state.alive {
-                    true => None,
-                    false => Some(state.orphans.clone()),
-                }
+                (!state.alive).then(|| state.orphans.clone())
             };
             if let Some(orphans) = orphans {
                 if orphans.is_empty() {
@@ -714,18 +711,13 @@ impl PipeOutbox {
     /// A record of the child has come: what it shows to have arrived is not sent again, and once
     /// its records are through, what is left is.
     fn recorded(&self, child: u64, seq: u64, body: &RecordBody) {
-        match body {
-            RecordBody::In { .. } => {
-                self.arrived(|after, frame| {
-                    seq > after && frame.child == child && frame.kind == kind::WRITE
-                });
-            }
-            RecordBody::StdinClosed => {
-                self.arrived(|after, frame| {
-                    seq > after && frame.child == child && frame.kind == kind::CLOSE_STDIN
-                });
-            }
-            RecordBody::Out { .. } | RecordBody::Exit { .. } => {}
+        let of = match body {
+            RecordBody::In { .. } => Some(kind::WRITE),
+            RecordBody::StdinClosed => Some(kind::CLOSE_STDIN),
+            RecordBody::Out { .. } | RecordBody::Exit { .. } => None,
+        };
+        if let Some(of) = of {
+            self.arrived(|after, sent| seq > after && sent.child == child && sent.kind == of);
         }
         let mut queue = lock(&self.queue);
         if matches!(body, RecordBody::Exit { .. }) {
@@ -1104,7 +1096,6 @@ impl Conn {
     }
 
     async fn spawn(&self, spec: SpawnSpec, tapes: &Path) -> io::Result<Child> {
-        let key = spec.key.0.clone();
         let spawn = ToHelper::Spawn(spawn_message(&spec)?).to_frame();
         if spawn.body.len() > MAX_SPAWN || spec.tag.len() > MAX_SPAWN_TAG {
             return Err(io::Error::new(
@@ -1118,40 +1109,40 @@ impl Conn {
             None
         };
         let tape_file = tape.as_ref().map(|(_, path)| path.clone());
-        let forget_tape = || {
+        let (answer, answered) = oneshot::channel();
+        let pending = Pending {
+            key: spec.key,
+            tape,
+            answer,
+        };
+        if let Err(err) = self.ask_for(pending, spawn) {
             if let Some(path) = &tape_file {
                 remove_tape(path);
             }
-        };
-        let (answer, answered) = oneshot::channel();
-        {
-            let mut state = self.shared.state();
-            if !state.alive {
-                drop(state);
-                forget_tape();
-                return Err(stopped());
-            }
-            if state.pending.contains_key(&key) {
-                drop(state);
-                forget_tape();
-                return Err(io::Error::new(
-                    io::ErrorKind::AlreadyExists,
-                    format!("a child {key} is already starting"),
-                ));
-            }
-            let pending = Pending {
-                key: spec.key,
-                tape,
-                answer,
-            };
-            state.pending.insert(key.clone(), pending);
-        }
-        if !self.shared.outbox.push(spawn) {
-            self.shared.state().pending.remove(&key);
-            forget_tape();
-            return Err(stopped());
+            return Err(err);
         }
         answered.await.unwrap_or_else(|_| Err(stopped()))
+    }
+
+    fn ask_for(&self, pending: Pending, spawn: Frame) -> io::Result<()> {
+        let key = pending.key.0.clone();
+        let mut state = self.shared.state();
+        if !state.alive {
+            return Err(stopped());
+        }
+        if state.pending.contains_key(&key) {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                format!("a child {key} is already starting"),
+            ));
+        }
+        state.pending.insert(key.clone(), pending);
+        drop(state);
+        if !self.shared.outbox.push(spawn) {
+            self.shared.state().pending.remove(&key);
+            return Err(stopped());
+        }
+        Ok(())
     }
 
     fn attach(&self, key: ChildKey, from_seq: u64, tapes: &Path) -> io::Result<Child> {
@@ -1363,14 +1354,7 @@ async fn find(opts: &HelperOptions, slot: Slot) -> io::Result<Option<Link>> {
         // Read again each time: a helper that is starting has its pipe before its file.
         let file = match HelperFile::read_in(&opts.data_dir, slot) {
             Ok(file) => file,
-            Err(err)
-                if matches!(
-                    err.kind(),
-                    io::ErrorKind::NotFound | io::ErrorKind::InvalidData
-                ) =>
-            {
-                return Ok(None);
-            }
+            Err(err) if says_nothing(&err) => return Ok(None),
             Err(err) => return Err(err),
         };
         match ClientOptions::new().open(&name) {
