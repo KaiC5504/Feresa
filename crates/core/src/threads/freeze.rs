@@ -75,7 +75,7 @@ impl Threads {
             self.end_agents(core, &threads, deadline),
             core.terminals.end_session(core, id, deadline)
         );
-        if self.registry.stopping.load(Ordering::SeqCst) {
+        if self.stopping.load(Ordering::SeqCst) {
             // A stopping core lets go of its chats, and may leave their agents to the next one.
             return Err(still_running("Feresa is stopping."));
         }
@@ -145,7 +145,7 @@ impl Threads {
         }
         for thread in threads {
             let ended = async {
-                self.registry.agents.end(&thread.id).await;
+                self.agents.end(&thread.id).await;
                 core.end_left(&Owner::Chat(thread.id.clone())).await
             };
             if !tokio::time::timeout_at(deadline, ended)
@@ -165,14 +165,14 @@ impl Threads {
     /// others have nothing at work.
     fn ask_if_working(&self, core: &Arc<Core>, id: &ThreadId, command: Command) -> bool {
         // Read before the loaded ones, which a chat joins before it takes its agent back.
-        let working = core.left_running(&Owner::Chat(id.clone()))
-            || lock(&self.registry.loaded).contains_key(id);
+        let working =
+            core.left_running(&Owner::Chat(id.clone())) || lock(&self.loaded).contains_key(id);
         working && self.send(core, id, command).is_none()
     }
 
     /// From then on no session is frozen, since its agents may be left to the next core.
     pub(crate) fn refuse_freezes(&self) {
-        self.registry.stopping.store(true, Ordering::SeqCst);
+        self.stopping.store(true, Ordering::SeqCst);
     }
 
     /// What the session's chats are doing: turns, unanswered questions, and work in the
@@ -199,7 +199,7 @@ impl Threads {
             // An agent its chat does not hold is at work all the same: the chat does not load,
             // or could not end what an earlier core left.
             let unheld = core.left_running(&Owner::Chat(thread.id.clone()))
-                || (matches!(answer, Ok(Err(_))) && self.registry.agents.any(&thread.id));
+                || (matches!(answer, Ok(Err(_))) && self.agents.any(&thread.id));
             let mut doing = match answer {
                 Ok(doing) => doing.unwrap_or_default(),
                 Err(_) => Doing {
@@ -235,19 +235,19 @@ impl Threads {
 
     /// Lists an agent that has started until it has exited.
     pub(super) fn started(&self, id: &ThreadId, link: Option<&ChildLink>) -> Option<Listed> {
-        self.registry.agents.list(id, link)
+        self.agents.list(id, link)
     }
 
     /// How the chat came to run here, when a lock cut it off while this core ran. Asking forgets
     /// it.
     pub(super) fn lifted(&self, id: &ThreadId) -> Option<Lifted> {
-        lock(&self.registry.lifted).remove(id)
+        lock(&self.lifted).remove(id)
     }
 
     /// These chats are about to move here.
     pub(crate) fn arriving(&self, ids: &[ThreadId]) {
         let arrived = ids.iter().map(|id| (id.clone(), Lifted::Arrived));
-        lock(&self.registry.lifted).extend(arrived);
+        lock(&self.lifted).extend(arrived);
     }
 
     /// A session that did not run here does now: loads each chat that was cut off or holds
@@ -258,15 +258,14 @@ impl Threads {
         let read = core
             .store
             .call(move |db| Ok((threads::list(db, &session)?, items::holding(db, &session)?)));
-        let (all, holding) = match read.await {
+        let (mut all, holding) = match read.await {
             Ok(read) => read,
             Err(err) => {
                 return tracing::error!("cannot read the chats of a session to wake: {err:#}");
             }
         };
         let to_wake = {
-            let loaded = lock(&self.registry.loaded);
-            let mut all = all;
+            let loaded = lock(&self.loaded);
             all.retain(|thread| {
                 threads::UNDER_WAY.contains(&thread.status)
                     || holding.contains(&thread.id)

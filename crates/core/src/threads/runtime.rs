@@ -1595,7 +1595,7 @@ impl ThreadTask {
             sets_progress: self.kind == AgentKind::Claude,
         };
         if !self.earlier_agents_ended().await {
-            if self.core.threads.registry.stopping.load(Ordering::SeqCst) {
+            if self.core.threads.stopping.load(Ordering::SeqCst) {
                 return Err(NotStarted::Stopping(unavailable("Feresa is stopping.")));
             }
             return Err(NotStarted::Failed(unavailable(
@@ -1623,7 +1623,7 @@ impl ThreadTask {
     /// once; false when one is still there after the wait.
     async fn earlier_agents_ended(&self) -> bool {
         let ended = async {
-            self.core.threads.registry.agents.end(&self.id).await;
+            self.core.threads.agents.end(&self.id).await;
             self.core.end_left(&Owner::Chat(self.id.clone())).await
         };
         let mut ended = std::pin::pin!(ended);
@@ -1634,7 +1634,7 @@ impl ThreadTask {
                 return ended;
             }
             // A stopping core waits for its chats only for so long.
-            let stopping = self.core.threads.registry.stopping.load(Ordering::SeqCst);
+            let stopping = self.core.threads.stopping.load(Ordering::SeqCst);
             if stopping || look_again == until {
                 return false;
             }

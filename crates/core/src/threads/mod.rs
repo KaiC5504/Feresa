@@ -43,13 +43,8 @@ pub type Finder =
 /// The agent drivers the core can run, one per kind of agent. A kind that has none is looked
 /// for again whenever a chat needs it: the core outlives the window that started it, so
 /// restarting the app does not restart the core.
-#[derive(Clone, Default)]
-pub struct Drivers {
-    shared: Arc<SharedDrivers>,
-}
-
 #[derive(Default)]
-struct SharedDrivers {
+pub struct Drivers {
     known: Mutex<Vec<Arc<dyn AgentDriver>>>,
     finder: Mutex<Option<Finder>>,
     /// One search at a time, so chats that need a driver together start one program check.
@@ -59,7 +54,7 @@ struct SharedDrivers {
 impl Drivers {
     /// Replaces any driver already registered for the same kind.
     pub fn register(&self, driver: Arc<dyn AgentDriver>) {
-        let mut known = lock(&self.shared.known);
+        let mut known = lock(&self.known);
         known.retain(|known| known.kind() != driver.kind());
         known.push(driver);
     }
@@ -71,11 +66,11 @@ impl Drivers {
         + Sync
         + 'static,
     ) {
-        *lock(&self.shared.finder) = Some(Arc::new(finder));
+        *lock(&self.finder) = Some(Arc::new(finder));
     }
 
     pub fn get(&self, kind: AgentKind) -> Option<Arc<dyn AgentDriver>> {
-        lock(&self.shared.known)
+        lock(&self.known)
             .iter()
             .find(|driver| driver.kind() == kind)
             .cloned()
@@ -86,8 +81,8 @@ impl Drivers {
         if let Some(driver) = self.get(kind) {
             return Some(driver);
         }
-        let finder = lock(&self.shared.finder).clone()?;
-        let _searching = self.shared.search.lock().await;
+        let finder = lock(&self.finder).clone()?;
+        let _searching = self.search.lock().await;
         if let Some(driver) = self.get(kind) {
             return Some(driver);
         }
@@ -98,7 +93,7 @@ impl Drivers {
 
     /// Lets go of a driver whose program is gone, so the next chat that needs one looks again.
     pub(crate) fn lost(&self, driver: &Arc<dyn AgentDriver>) {
-        lock(&self.shared.known).retain(|known| !Arc::ptr_eq(known, driver));
+        lock(&self.known).retain(|known| !Arc::ptr_eq(known, driver));
     }
 }
 
@@ -302,13 +297,10 @@ const SAVE_GRACE: Duration = Duration::from_secs(10);
 /// Longer than `Policy::earlier_timeout`, or a chat still waiting for its earlier agent could start
 /// another in a folder that is being deleted.
 const FORGET_GRACE: Duration = Duration::from_secs(25);
-/// The loaded threads.
-pub struct Threads {
-    registry: Arc<Registry>,
-}
 
+/// The loaded threads.
 #[derive(Default)]
-struct Registry {
+pub struct Threads {
     loaded: Mutex<HashMap<ThreadId, Entry>>,
     next_generation: AtomicU64,
     /// Threads whose agent is running with nothing to do, and since when.
@@ -337,22 +329,16 @@ struct Entry {
 }
 
 impl Threads {
-    pub(crate) fn new() -> Threads {
-        Threads {
-            registry: Arc::default(),
-        }
-    }
-
     /// Unsubscribes dropped connections everywhere and starts letting idle agents go.
-    pub(crate) fn start(&self, core: &Core) {
-        let registry = self.registry.clone();
+    pub(crate) fn start(self: &Arc<Self>, core: &Core) {
+        let threads = self.clone();
         core.events.on_disconnect(move |conn| {
-            for entry in lock(&registry.loaded).values() {
+            for entry in lock(&threads.loaded).values() {
                 let _ = entry.commands.send(Command::Disconnected { conn });
             }
         });
-        let reaper = tokio::spawn(reap(self.registry.clone(), core.config.policy.clone()));
-        *lock(&self.registry.reaper) = Some(reaper);
+        let reaper = tokio::spawn(reap(self.clone(), core.config.policy.clone()));
+        *lock(&self.reaper) = Some(reaper);
     }
 
     /// Loads, in the background, every thread whose turn the last stop cut off and every
@@ -381,7 +367,7 @@ impl Threads {
             core.threads.load_all(&core, ids).await;
             core.done_taking_back();
         });
-        *lock(&self.registry.recovery) = Some(recovery);
+        *lock(&self.recovery) = Some(recovery);
     }
 
     async fn load_all(&self, core: &Arc<Core>, ids: Vec<ThreadId>) {
@@ -442,7 +428,7 @@ impl Threads {
 
     /// Sends a command only if the thread is loaded.
     pub(crate) fn tell(&self, id: &ThreadId, command: Command) {
-        if let Some(entry) = lock(&self.registry.loaded).get(id) {
+        if let Some(entry) = lock(&self.loaded).get(id) {
             let _ = entry.commands.send(command);
         }
     }
@@ -455,7 +441,7 @@ impl Threads {
     }
 
     pub(crate) fn program_changed(&self) {
-        for entry in lock(&self.registry.loaded).values() {
+        for entry in lock(&self.loaded).values() {
             let _ = entry.commands.send(Command::ProgramChanged);
         }
     }
@@ -464,7 +450,7 @@ impl Threads {
     /// started, has exited: deleting a session removes its folder next, which a process still
     /// working in it would keep.
     pub(crate) async fn forget(&self, scope: Scope) {
-        let waits: Vec<oneshot::Receiver<()>> = lock(&self.registry.loaded)
+        let waits: Vec<oneshot::Receiver<()>> = lock(&self.loaded)
             .values()
             .filter_map(|entry| {
                 let (done, ended) = oneshot::channel();
@@ -499,16 +485,16 @@ impl Threads {
 
     /// Whether every loaded thread was done with the command in time.
     async fn end_all(&self, command: fn(oneshot::Sender<()>) -> Command) -> bool {
-        if let Some(reaper) = lock(&self.registry.reaper).take() {
+        if let Some(reaper) = lock(&self.reaper).take() {
             reaper.abort();
         }
         // Waited for, so it cannot load a thread after the loaded ones were told to stop.
-        let recovery = lock(&self.registry.recovery).take();
+        let recovery = lock(&self.recovery).take();
         if let Some(recovery) = recovery {
             recovery.abort();
             let _ = recovery.await;
         }
-        let entries = std::mem::take(&mut *lock(&self.registry.loaded));
+        let entries = std::mem::take(&mut *lock(&self.loaded));
         let waits = entries.into_values().filter_map(|entry| {
             let (done, finished) = oneshot::channel();
             let sent = entry.commands.send(command(done));
@@ -518,18 +504,15 @@ impl Threads {
         tokio::time::timeout(SAVE_GRACE, all).await.is_ok()
     }
 
-    /// Every command is sent with the registry held, so a task that finds its queue empty
+    /// Every command is sent with `loaded` held, so a task that finds its queue empty
     /// while holding it can end without losing one. Gives back one that was not taken.
     fn send(&self, core: &Arc<Core>, id: &ThreadId, command: Command) -> Option<Command> {
-        let mut loaded = lock(&self.registry.loaded);
+        let mut loaded = lock(&self.loaded);
         if loaded
             .get(id)
             .is_none_or(|entry| entry.commands.is_closed())
         {
-            let generation = self
-                .registry
-                .next_generation
-                .fetch_add(1, Ordering::Relaxed);
+            let generation = self.next_generation.fetch_add(1, Ordering::Relaxed);
             let (commands, receiver) = mpsc::unbounded_channel();
             loaded.insert(
                 id.clone(),
@@ -551,7 +534,7 @@ impl Threads {
         generation: u64,
         commands: &mpsc::UnboundedReceiver<Command>,
     ) -> bool {
-        let loaded = lock(&self.registry.loaded);
+        let loaded = lock(&self.loaded);
         if !commands.is_empty() {
             return false;
         }
@@ -561,7 +544,7 @@ impl Threads {
 
     /// A task that is ending takes itself out, unless a newer task already took its place.
     fn unloaded(&self, id: &ThreadId, generation: u64) {
-        self.take_out(lock(&self.registry.loaded), id, generation);
+        self.take_out(lock(&self.loaded), id, generation);
     }
 
     fn take_out(
@@ -581,26 +564,26 @@ impl Threads {
     }
 
     fn set_idle(&self, id: &ThreadId, since: Option<policy::Idle>) {
-        let mut idle = lock(&self.registry.idle);
+        let mut idle = lock(&self.idle);
         let changed = match since {
             Some(since) => idle.insert(id.clone(), since) != Some(since),
             None => idle.remove(id).is_some(),
         };
         if changed {
-            self.registry.idle_changed.notify_one();
+            self.idle_changed.notify_one();
         }
     }
 }
 
 /// Lets idle agents go when the policy says so, waking when the idle set changes or the
 /// next one is due.
-async fn reap(registry: Arc<Registry>, policy: Policy) {
+async fn reap(threads: Arc<Threads>, policy: Policy) {
     loop {
         let next = {
-            let mut idle = lock(&registry.idle);
+            let mut idle = lock(&threads.idle);
             for (id, since) in policy::to_drop(&idle, Instant::now(), &policy) {
                 idle.remove(&id);
-                if let Some(entry) = lock(&registry.loaded).get(&id) {
+                if let Some(entry) = lock(&threads.loaded).get(&id) {
                     let _ = entry.commands.send(Command::DropAgent { since });
                 }
             }
@@ -613,7 +596,7 @@ async fn reap(registry: Arc<Registry>, policy: Policy) {
             }
         };
         tokio::select! {
-            () = registry.idle_changed.notified() => {}
+            () = threads.idle_changed.notified() => {}
             () = due => {}
         }
     }

@@ -230,7 +230,7 @@ impl ThreadTask {
         self.clogged = None;
         self.asleep = true;
         self.clock_off(now_ms(), None).await;
-        lock(&self.core.threads.registry.lifted).insert(self.id.clone(), Lifted::Unlocked);
+        lock(&self.core.threads.lifted).insert(self.id.clone(), Lifted::Unlocked);
         self.set_status(ThreadStatus::Running).await;
         self.save().await;
     }
