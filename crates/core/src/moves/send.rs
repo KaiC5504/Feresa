@@ -54,7 +54,7 @@ pub(crate) async fn start(core: &Arc<Core>, params: SessionMoveParams) -> Result
     )
     .await?;
     settled(&looked, &params)?;
-    let leaving = Kept {
+    let mut leaving = Kept {
         id: MoveId(new_id()),
         session_id: params.session_id,
         device_id: params.device_id,
@@ -73,17 +73,17 @@ pub(crate) async fn start(core: &Arc<Core>, params: SessionMoveParams) -> Result
     let held_up = held_up(core, &looked.session, &leaving.plan)
         .await
         .map_err(internal)?;
-    if held_up {
-        let leaving = begin(core, leaving, MoveState::Waiting).await?;
-        let shown = leaving.shown();
-        core.moving.spawn(wait(core.clone(), leaving));
-        return Ok(shown);
+    if !held_up {
+        leaving.state = MoveState::Closing;
     }
-    let cut = stopped_by_it(&looked.running);
-    let leaving = begin(core, leaving, MoveState::Closing).await?;
+    let leaving = begin(core, leaving).await?;
     let shown = leaving.shown();
-    let going = go(core.clone(), leaving, looked, cut);
-    core.moving.spawn(going);
+    if held_up {
+        core.moving.spawn(wait(core.clone(), leaving));
+    } else {
+        let cut = stopped_by_it(&looked.running);
+        core.moving.spawn(go(core.clone(), leaving, looked, cut));
+    }
     Ok(shown)
 }
 
@@ -172,12 +172,7 @@ fn stopped_by_it(running: &[RunningThing]) -> Vec<String> {
 }
 
 /// Saves a new move, with the session locked for it unless it has to wait.
-async fn begin(
-    core: &Arc<Core>,
-    mut leaving: Leaving,
-    state: MoveState,
-) -> Result<Leaving, RpcError> {
-    leaving.state = state;
+async fn begin(core: &Arc<Core>, mut leaving: Leaving) -> Result<Leaving, RpcError> {
     core.commit(move |db, out| {
         const MOVING: &str = "That session is already moving or has moved.";
         let tx = db.transaction()?;
@@ -196,7 +191,7 @@ async fn begin(
             return Ok(Err(conflict(MOVING)));
         }
         leaving.save(&tx, out)?;
-        if state != MoveState::Waiting {
+        if leaving.state != MoveState::Waiting {
             lock(&tx, out, &leaving, epoch)?;
         }
         tx.commit()?;
@@ -664,13 +659,8 @@ pub(super) async fn unlock(core: &Arc<Core>, mut leaving: Leaving, why: &str) ->
         tx.commit()?;
         Ok(saving)
     });
-    match saved.await {
-        Ok(leaving) => Some(leaving),
-        Err(err) => {
-            tracing::error!("cannot end a move that failed: {err:#}");
-            None
-        }
-    }
+    let failed = |err| tracing::error!("cannot end a move that failed: {err:#}");
+    saved.await.map_err(failed).ok()
 }
 
 /// Goes on here after a move that failed, and has the other device undo its part.
@@ -768,10 +758,7 @@ pub(super) fn last_sent(
     db: &rusqlite::Connection,
     session: &SessionId,
 ) -> anyhow::Result<Option<Leaving>> {
-    match store::last_handed_over(db, session)? {
-        Some(row) => Leaving::read(row),
-        None => Ok(None),
-    }
+    store::last_handed_over(db, session)?.map_or(Ok(None), Leaving::read)
 }
 
 #[cfg(test)]
