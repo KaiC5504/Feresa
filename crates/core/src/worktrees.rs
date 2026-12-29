@@ -366,8 +366,11 @@ pub(crate) fn free_folder(root: &Path, branch: &str) -> PathBuf {
 }
 
 pub(crate) async fn checked_out(repo: &Path, branch: &str) -> anyhow::Result<bool> {
-    for used in worktrees_of(repo).await?.iter().flat_map(|it| &it.branch) {
-        if same_name(repo, used, branch).await? {
+    let list = git::run(repo, &["worktree", "list", "--porcelain"]).await?;
+    for line in String::from_utf8_lossy(&list).lines() {
+        if let Some(used) = line.trim_end().strip_prefix("branch refs/heads/")
+            && same_name(repo, used, branch).await?
+        {
             return Ok(true);
         }
     }
@@ -1087,7 +1090,7 @@ async fn delete_branch_of(repo: &Path, branch: &str) -> anyhow::Result<()> {
 /// that is left to delete. Deleting the files of a big worktree takes many seconds and renaming it
 /// takes none, so only a folder a program holds is deleted here. Git goes first then, from the main
 /// repository, as Windows cannot delete the folder git is working in; what git refuses or does not
-/// finish is deleted without it.
+/// finish is deleted without it. Only a worktree folder under `.feresa-worktrees` is ever renamed.
 async fn clear(repo: Option<&Path>, folder: &Path) -> anyhow::Result<Option<PathBuf>> {
     if project_of(folder).is_some()
         && let Some(aside) = move_aside(folder).await

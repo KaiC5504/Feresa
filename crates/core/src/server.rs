@@ -153,7 +153,8 @@ pub(crate) async fn talk<E: std::fmt::Display>(
     tracing::debug!(conn = conn.id().0, "connection closed");
 }
 
-/// Returns the frame the core closes the connection with, or `None` when the client went away.
+/// Returns the frame the core closes the connection with, or `None` when the client went away or
+/// the socket failed.
 async fn read_frames<E: std::fmt::Display>(
     stream: &mut (impl Stream<Item = Result<Message, E>> + Unpin),
     conn: &Conn,

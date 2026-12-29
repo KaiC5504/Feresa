@@ -231,6 +231,8 @@ impl Command {
 pub(crate) enum Act {
     Prewarm,
     Retry,
+    /// Takes the chat back to before the message, and its files when `files`; `losing` are the
+    /// owner's own changes they agreed to lose.
     Rewind(RewindParams),
     RewindUndo,
     Stop,
