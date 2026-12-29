@@ -17,13 +17,11 @@ use serde::{Deserialize, Serialize};
 use windows_sys::Win32::Foundation::{
     CloseHandle, HWND, INVALID_HANDLE_VALUE, LPARAM, LRESULT, POINT, RECT, WAIT_OBJECT_0, WPARAM,
 };
-use windows_sys::Win32::Graphics::Dwm::{
-    DWMWA_CLOAK, DWMWA_CLOAKED, DwmGetWindowAttribute, DwmSetWindowAttribute,
-};
+use windows_sys::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
 use windows_sys::Win32::Graphics::Gdi::{
-    BI_RGB, BITMAPINFO, BITMAPINFOHEADER, ClientToScreen, CombineRgn, CreateCompatibleBitmap,
-    CreateCompatibleDC, CreateRoundRectRgn, DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC,
-    GetDIBits, RGN_DIFF, ReleaseDC, SelectObject, SetWindowRgn,
+    BI_RGB, BITMAPINFO, BITMAPINFOHEADER, ClientToScreen, CreateCompatibleBitmap,
+    CreateCompatibleDC, DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC, GetDIBits, ReleaseDC,
+    SelectObject, SetWindowRgn,
 };
 use windows_sys::Win32::Storage::Xps::{PW_CLIENTONLY, PrintWindow};
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
@@ -31,9 +29,8 @@ use windows_sys::Win32::System::Diagnostics::ToolHelp::{
 };
 use windows_sys::Win32::System::SystemInformation::GetTickCount;
 use windows_sys::Win32::System::Threading::{
-    AttachThreadInput, GetCurrentThreadId, OpenProcess, PROCESS_NAME_WIN32,
-    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
-    QueryFullProcessImageNameW, TerminateProcess, WaitForSingleObject,
+    AttachThreadInput, GetCurrentThreadId, OpenProcess, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
+    TerminateProcess, WaitForSingleObject,
 };
 use windows_sys::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
@@ -59,8 +56,9 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
 };
 
+use crate::core_link::image_of;
 use crate::lock as held;
-use crate::page_window::Hole;
+use crate::page_window::{Hole, cloak, rounded, shape};
 use crate::taskbar;
 
 /// Not in the bindings.
@@ -73,7 +71,7 @@ const PRESS: Duration = Duration::from_millis(60);
 const DRAG_STEPS: i32 = 12;
 const NOTCH: i32 = 120;
 
-fn hwnd(raw: isize) -> HWND {
+pub(crate) fn hwnd(raw: isize) -> HWND {
     raw as HWND
 }
 
@@ -100,14 +98,14 @@ pub struct Found {
 
 const FRAME: u32 = WS_CAPTION | WS_THICKFRAME;
 
-unsafe fn corner_of(window: HWND) -> POINT {
+pub(crate) unsafe fn corner_of(window: HWND) -> POINT {
     let mut corner = POINT { x: 0, y: 0 };
     // SAFETY: Windows checks the handle.
     unsafe { ClientToScreen(window, &mut corner) };
     corner
 }
 
-unsafe fn rect_of(window: HWND) -> RECT {
+pub(crate) unsafe fn rect_of(window: HWND) -> RECT {
     // SAFETY: a struct of plain data that Windows fills in.
     unsafe {
         let mut at: RECT = std::mem::zeroed();
@@ -128,7 +126,7 @@ fn text(read: impl FnOnce(*mut u16, i32) -> i32) -> String {
 }
 
 /// Every process with the one that started it.
-fn parents() -> Vec<(u32, u32)> {
+pub(crate) fn parents() -> Vec<(u32, u32)> {
     let mut all = Vec::new();
     // SAFETY: the entry says its own size, and the snapshot is closed once.
     unsafe {
@@ -149,22 +147,8 @@ fn parents() -> Vec<(u32, u32)> {
 }
 
 fn program_of(pid: u32) -> String {
-    // SAFETY: the handle is closed once, and the length is that of the buffer.
-    unsafe {
-        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
-        if process.is_null() {
-            return String::new();
-        }
-        let mut path = [0u16; 1024];
-        let mut long = path.len() as u32;
-        let read =
-            QueryFullProcessImageNameW(process, PROCESS_NAME_WIN32, path.as_mut_ptr(), &mut long);
-        CloseHandle(process);
-        match read {
-            0 => String::new(),
-            _ => String::from_utf16_lossy(&path[..long as usize]),
-        }
-    }
+    let program = image_of(pid).unwrap_or_default();
+    program.to_string_lossy().into_owned()
 }
 
 /// The one of `pids` that `pid` is or comes from.
@@ -563,8 +547,7 @@ fn keep_taken(window: isize, hides: bool) {
         return;
     }
     if !its.is_hidden {
-        // SAFETY: a plain call.
-        unsafe { cloak(hwnd(its.keeper), true) };
+        cloak(its.keeper, true);
         belong(window, its.keeper);
         its.is_hidden = true;
     }
@@ -608,7 +591,7 @@ fn new_keeper(is_hidden: bool) -> Option<isize> {
         if keeper.is_null() {
             return None;
         }
-        cloak(keeper, is_hidden);
+        cloak(keeper as isize, is_hidden);
         Some(keeper as isize)
     }
 }
@@ -645,14 +628,6 @@ fn leave_front(window: HWND) {
     }
 }
 
-/// Whether Windows draws it, and what it owns.
-unsafe fn cloak(window: HWND, is_on: bool) {
-    let is_on = i32::from(is_on);
-    let long = size_of::<i32>() as u32;
-    // SAFETY: the value is as long as it says.
-    unsafe { DwmSetWindowAttribute(window, DWMWA_CLOAK as u32, (&raw const is_on).cast(), long) };
-}
-
 /// Lets go of a window, drawn again and nobody's.
 fn show_again(it: &Kept) {
     let (at, keeper) = (hwnd(it.window), hwnd(it.keeper));
@@ -660,7 +635,7 @@ fn show_again(it: &Kept) {
     unsafe {
         // It is only drawn again with the window that owns it.
         SetWindowLongPtrW(at, GWLP_HWNDPARENT, it.keeper);
-        cloak(keeper, false);
+        cloak(it.keeper, false);
         SetWindowLongPtrW(at, GWLP_HWNDPARENT, 0);
         PostMessageW(keeper, WM_CLOSE, 0, 0);
     }
@@ -677,18 +652,18 @@ fn kept(window: isize) -> Option<Kept> {
     all.iter().find(|it| it.window == window).copied()
 }
 
+/// A window, the one that owns it, and so on.
+fn with_owners(window: HWND) -> impl Iterator<Item = isize> {
+    let is_there = |it: &HWND| !it.is_null();
+    // SAFETY: a plain call.
+    let owner = move |of: &HWND| Some(unsafe { GetWindow(*of, GW_OWNER) }).filter(is_there);
+    std::iter::successors(Some(window).filter(is_there), owner).map(|it| it as isize)
+}
+
 /// Whether it is hidden, or one that its app opened over a hidden one.
 fn is_unseen(window: HWND) -> bool {
     let all = held(&KEPT);
-    let mut at = window;
-    while !at.is_null() {
-        if all.iter().any(|it| it.is_hidden && hwnd(it.window) == at) {
-            return true;
-        }
-        // SAFETY: a plain call.
-        at = unsafe { GetWindow(at, GW_OWNER) };
-    }
-    false
+    with_owners(window).any(|at| all.iter().any(|it| it.is_hidden && it.window == at))
 }
 
 /// Has a tab's window kept, and drawn nowhere if `hides`, also once it places itself. Not waited for: its app.
@@ -740,8 +715,7 @@ fn uncover(window: isize, over: Option<isize>) -> Option<Kept> {
         return None;
     }
     if its.is_hidden {
-        // SAFETY: a plain call.
-        unsafe { cloak(hwnd(its.keeper), false) };
+        cloak(its.keeper, false);
         belong(window, its.keeper);
         its.is_hidden = false;
         taskbar::ask(window, true);
@@ -777,22 +751,9 @@ fn above(window: HWND) -> Option<HWND> {
     None
 }
 
-/// Whether it is the laid window, or one that its app opened over it.
-fn is_of(laid: &Laid, window: HWND) -> bool {
-    is_from(window, laid.keeper)
-}
-
 /// Whether it is the window of this keeper, or one that its app opened over it.
 fn is_from(window: HWND, keeper: isize) -> bool {
-    let mut at = window;
-    while !at.is_null() {
-        if at == hwnd(keeper) {
-            return true;
-        }
-        // SAFETY: a plain call.
-        at = unsafe { GetWindow(at, GW_OWNER) };
-    }
-    false
+    with_owners(window).any(|at| at == keeper)
 }
 
 /// Places `window` right under `under`, or on top. Asked for and not waited for.
@@ -803,7 +764,7 @@ fn stack(window: isize, under: HWND) -> bool {
 }
 
 fn is_over(laid: &Laid, next: Option<HWND>) -> bool {
-    is_always_on_top(hwnd(laid.window)) || next.is_some_and(|it| is_of(laid, it))
+    is_always_on_top(hwnd(laid.window)) || next.is_some_and(|it| is_from(it, laid.keeper))
 }
 
 /// Puts the laid window right above Feresa's.
@@ -851,7 +812,7 @@ pub fn mend() {
 /// Takes Feresa's window along when the owner goes to the app laid over it.
 fn follow(front: HWND) {
     let laid = held(&TAB).laid;
-    let Some(laid) = laid.filter(|it| is_of(it, front)) else {
+    let Some(laid) = laid.filter(|it| is_from(front, it.keeper)) else {
         return;
     };
     if !is_over(&laid, above(hwnd(laid.over))) {
@@ -910,7 +871,7 @@ fn is_in_front(laid: &Laid) -> bool {
     let Some(mut at) = above(hwnd(laid.over)) else {
         return false;
     };
-    while is_of(laid, at) {
+    while is_from(at, laid.keeper) {
         match above(at) {
             Some(next) => at = next,
             None => return true,
@@ -1027,30 +988,14 @@ pub fn lay(window: isize, owner: isize, area: Hole, holes: &[Hole]) {
         over: owner,
     };
     let window = hwnd(window);
-    // SAFETY: the regions are made here; Windows owns the one it takes, and the others are deleted.
+    // SAFETY: plain calls; the region is made here.
     unsafe {
         let corner = corner_of(hwnd(owner));
-        let round = |hole: &Hole| {
-            let (x, y, across) = (hole.x - area.x, hole.y - area.y, 2 * hole.radius);
-            // Its right and bottom edges are left out of a round one.
-            CreateRoundRectRgn(
-                x,
-                y,
-                x + hole.width + 1,
-                y + hole.height + 1,
-                across,
-                across,
-            )
+        let from = POINT {
+            x: -area.x,
+            y: -area.y,
         };
-        let shows = round(&area);
-        for hole in holes {
-            let one = round(hole);
-            CombineRgn(shows, shows, one, RGN_DIFF);
-            DeleteObject(one);
-        }
-        if SetWindowRgn(window, shows, 1) == 0 {
-            DeleteObject(shows);
-        }
+        shape(window, rounded(from, &area), from, holes, true);
         let at = Hole {
             x: corner.x + area.x,
             y: corner.y + area.y,

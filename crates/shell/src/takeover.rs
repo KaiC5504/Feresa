@@ -8,19 +8,21 @@ use std::path::Path;
 use std::thread;
 use std::time::Duration;
 
-use windows_sys::Win32::Foundation::{HWND, RECT, WAIT_OBJECT_0};
-use windows_sys::Win32::Graphics::Dwm::{DWMWA_TRANSITIONS_FORCEDISABLED, DwmSetWindowAttribute};
+use windows_sys::Win32::Foundation::{HWND, WAIT_OBJECT_0};
+use windows_sys::Win32::Graphics::Dwm::DWMWA_TRANSITIONS_FORCEDISABLED;
 use windows_sys::Win32::System::Threading::{
     CreateEventW, EVENT_MODIFY_STATE, GetCurrentProcess, OpenEventW, SetEvent, TerminateProcess,
     WaitForMultipleObjects,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AllowSetForegroundWindow, GWL_STYLE, GetForegroundWindow, GetWindowLongW, GetWindowPlacement,
-    GetWindowRect, IsIconic, IsWindowVisible, IsZoomed, SET_WINDOW_POS_FLAGS, SW_HIDE,
-    SW_SHOWMINNOACTIVE, SWP_FRAMECHANGED, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_SHOWWINDOW,
-    SetWindowLongW, SetWindowPlacement, SetWindowPos, WINDOWPLACEMENT, WS_MAXIMIZE,
+    IsIconic, IsWindowVisible, IsZoomed, SET_WINDOW_POS_FLAGS, SW_HIDE, SW_SHOWMINNOACTIVE,
+    SWP_FRAMECHANGED, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_SHOWWINDOW, SetWindowLongW,
+    SetWindowPlacement, SetWindowPos, WINDOWPLACEMENT, WS_MAXIMIZE,
 };
 
+use crate::app_window::{hwnd, rect_of};
+use crate::page_window::dress;
 use crate::quiet::{self, Started};
 use crate::update::DESKTOP_EXE;
 use crate::wide;
@@ -212,10 +214,6 @@ pub fn state_of(window: isize) -> Shown {
     }
 }
 
-fn hwnd(raw: isize) -> HWND {
-    raw as HWND
-}
-
 fn placement(window: HWND) -> Option<WINDOWPLACEMENT> {
     // SAFETY: the struct is plain data sized for the call.
     unsafe {
@@ -226,17 +224,12 @@ fn placement(window: HWND) -> Option<WINDOWPLACEMENT> {
 }
 
 /// Whether Windows may let the window grow in and fade out, through which the screen behind it shows.
-fn moves_softly(window: HWND, may: bool) {
-    let never = i32::from(!may);
-    // SAFETY: the value is of the size the attribute has and outlives the call.
-    unsafe {
-        DwmSetWindowAttribute(
-            window,
-            DWMWA_TRANSITIONS_FORCEDISABLED as u32,
-            (&raw const never).cast(),
-            std::mem::size_of::<i32>() as u32,
-        );
-    }
+fn moves_softly(window: isize, may: bool) {
+    dress(
+        hwnd(window),
+        DWMWA_TRANSITIONS_FORCEDISABLED,
+        i32::from(!may),
+    );
 }
 
 /// Gives the hidden new window the old one's place and size, so its page lays out at the size it
@@ -244,7 +237,7 @@ fn moves_softly(window: HWND, may: bool) {
 /// so a second call lands on the size asked for.
 pub fn copy_place(new: isize, old: isize) -> Option<WINDOWPLACEMENT> {
     let mut place = placement(hwnd(old))?;
-    moves_softly(hwnd(new), false);
+    moves_softly(new, false);
     let restore = place.showCmd;
     place.showCmd = SW_HIDE as u32;
     // SAFETY: plain calls on a window this process owns, with a filled struct.
@@ -280,8 +273,7 @@ unsafe fn mark_maximized(new: HWND, old: HWND, how: SET_WINDOW_POS_FLAGS) {
 unsafe fn lay_behind(new: HWND, old: HWND, how: SET_WINDOW_POS_FLAGS) {
     // SAFETY: plain calls, with a struct of plain data, and Windows checks the old handle.
     unsafe {
-        let mut rect: RECT = std::mem::zeroed();
-        GetWindowRect(old, &mut rect);
+        let rect = rect_of(old);
         SetWindowPos(
             new,
             old,
@@ -321,7 +313,7 @@ pub fn show_in_place(new: isize, old: isize) {
 
 /// The new window is drawn. True when it is to come forward, as the old one is in front.
 pub fn is_drawn(new: isize, old: isize) -> bool {
-    moves_softly(hwnd(new), true);
+    moves_softly(new, true);
     state_of(old) == Shown::Front
 }
 

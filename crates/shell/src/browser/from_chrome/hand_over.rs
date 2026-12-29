@@ -7,17 +7,15 @@ use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::{env, process, ptr};
 
-use windows_sys::Win32::Foundation::{ERROR_PIPE_BUSY, INVALID_HANDLE_VALUE};
+use windows_sys::Win32::Foundation::ERROR_PIPE_BUSY;
 use windows_sys::Win32::Storage::FileSystem::SECURITY_IDENTIFICATION;
-use windows_sys::Win32::System::Diagnostics::ToolHelp::{
-    CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
-};
 use windows_sys::Win32::System::Pipes::WaitNamedPipeW;
 use windows_sys::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RegGetValueW,
 };
 
 use super::{EXTENSION, Reply, is_same_file, pipe_name, read_message, write_message};
+use crate::app_window::parents;
 use crate::browser::cookies;
 use crate::core_link::image_of;
 use crate::places;
@@ -132,29 +130,6 @@ fn installed_chrome(root: HKEY) -> Option<PathBuf> {
 }
 
 fn parent_of(pid: u32) -> Option<u32> {
-    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
-
-    // SAFETY: a plain call; the result is checked, then owned.
-    let snapshot = unsafe {
-        let raw = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-        if raw == INVALID_HANDLE_VALUE {
-            return None;
-        }
-        OwnedHandle::from_raw_handle(raw)
-    };
-    let mut entry = PROCESSENTRY32W {
-        dwSize: size_of::<PROCESSENTRY32W>() as u32,
-        // SAFETY: a plain struct of numbers, for which all zeros is a value.
-        ..unsafe { std::mem::zeroed() }
-    };
-    // SAFETY: the snapshot is open, and the entry says its own size.
-    let mut more = unsafe { Process32FirstW(snapshot.as_raw_handle(), &mut entry) };
-    while more != 0 {
-        if entry.th32ProcessID == pid {
-            return Some(entry.th32ParentProcessID);
-        }
-        // SAFETY: as above.
-        more = unsafe { Process32NextW(snapshot.as_raw_handle(), &mut entry) };
-    }
-    None
+    let started = parents().into_iter().find(|(it, _)| *it == pid);
+    started.map(|(_, by)| by)
 }
