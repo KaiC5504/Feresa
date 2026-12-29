@@ -172,7 +172,7 @@ export function QuestionCard(props: { store: ThreadStore; id: string }) {
   });
 
   const control = (label: string, icon: ChatIconName, onClick: () => void, disabled = false) => (
-    <button type="button" class="question-control" aria-label={label} disabled={disabled} onClick={onClick}>
+    <button type="button" class="chat-tool" aria-label={label} disabled={disabled} onClick={onClick}>
       <ChatIcon name={icon} />
     </button>
   );
@@ -207,7 +207,7 @@ export function QuestionCard(props: { store: ThreadStore; id: string }) {
           </Show>
           <button
             type="button"
-            class="question-control question-fold"
+            class="chat-tool question-fold"
             aria-label={folded() ? "Open" : "Fold away"}
             aria-expanded={!folded()}
             title={folded() ? undefined : "Esc"}
@@ -239,7 +239,7 @@ export function QuestionCard(props: { store: ThreadStore; id: string }) {
                           aria-checked={isPicked(option().label)}
                           onClick={() => pick(i)}
                         >
-                          <span class="question-badge">
+                          <span class="question-badge round">
                             <Show
                               when={isPicked(option().label)}
                               fallback={prompts()[at]!.multi_select ? undefined : <span>{i + 1}</span>}

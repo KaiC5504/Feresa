@@ -83,7 +83,7 @@ function PickSimulator(props: Props & { onPick(one: Omit<UsedSimulator, "used_ms
         </Show>
         <Show when={cards().length > 0}>
           <section aria-label="Your simulators">
-            <h2 class="entry-section">Your simulators</h2>
+            <h2 class="entry-section caps">Your simulators</h2>
             <div class="picture-cards">
               <For each={cards()}>
                 {(one) => (
@@ -104,7 +104,7 @@ function PickSimulator(props: Props & { onPick(one: Omit<UsedSimulator, "used_ms
           </section>
         </Show>
         <section aria-label="On the Mac">
-          <h2 class="entry-section">On the Mac</h2>
+          <h2 class="entry-section caps">On the Mac</h2>
           <Show
             when={simulators.problem()}
             fallback={

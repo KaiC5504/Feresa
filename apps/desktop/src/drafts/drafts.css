@@ -91,12 +91,9 @@
 }
 
 .draft-chevron {
-  display: grid;
-  place-items: center;
   width: var(--chip-h);
   height: var(--chip-h);
   margin-right: -7px;
-  border-radius: var(--r-pill);
   color: var(--text-3);
 }
 
@@ -210,10 +207,6 @@
 .draft-list-head {
   padding: 6px 4px 0;
   color: var(--text-2);
-  font-size: 11.5px;
-  font-weight: 650;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
 }
 
 .draft-list-problem {
@@ -264,10 +257,6 @@
 
 .batch-title {
   flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .batch-off .batch-title {
@@ -340,7 +329,6 @@
 
 .safe-issue > .icon {
   margin-right: 4px;
-  color: var(--done-gh);
   align-self: center;
 }
 

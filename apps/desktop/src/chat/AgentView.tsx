@@ -110,7 +110,7 @@ export function AgentView(props: { store: ThreadStore; id: string; goTo?: GoTo }
               fallback={
                 <p class="agent-live">
                   <Pulsar />
-                  <span data-truncate>{it().latest_step ?? "Working"}</span>
+                  <span class="one-line" data-truncate>{it().latest_step ?? "Working"}</span>
                 </p>
               }
             >

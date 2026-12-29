@@ -312,7 +312,7 @@ function OneChat(
   );
   return (
     <section
-      class="chat-view"
+      class="chat-view fills"
       classList={{ "chat-coming": props.place === "coming", "chat-going": props.place === "going", "chat-behind": behind() }}
       ref={view}
       aria-label="Chat"

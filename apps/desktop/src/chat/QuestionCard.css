@@ -77,25 +77,6 @@
   align-items: center;
 }
 
-.question-control {
-  display: grid;
-  flex: none;
-  place-items: center;
-  width: 28px;
-  height: 28px;
-  border-radius: 8px;
-  color: var(--text-2);
-}
-
-.question-control:hover:enabled {
-  background: var(--tone);
-  color: var(--text);
-}
-
-.question-control:disabled {
-  opacity: 0.35;
-}
-
 .question-fold .icon {
   transition: transform 0.26s cubic-bezier(0.22, 1, 0.36, 1);
 }
@@ -129,11 +110,9 @@
   grid-template-columns: 22px minmax(0, 1fr) auto;
   gap: 0 12px;
   align-items: center;
-  width: 100%;
   padding: 9px 12px;
   border-radius: var(--r-row);
   background: var(--tone);
-  color: var(--text);
   text-align: left;
   overflow-wrap: anywhere;
   transition:
@@ -168,11 +147,8 @@
 }
 
 .question-badge {
-  display: grid;
-  place-items: center;
   width: 22px;
   height: 22px;
-  border-radius: var(--r-pill);
   background: rgb(255 255 255 / 0.1);
   font-size: 12px;
   font-weight: 600;
@@ -222,7 +198,6 @@
 }
 
 .question-preview > span {
-  min-height: 0;
   overflow: hidden;
 }
 

@@ -158,7 +158,7 @@ function Ready(props: { draft: IssueDraft; open?: Open; onOpenIssue(link: Github
             </Show>
             <button
               type="button"
-              class="draft-chevron"
+              class="draft-chevron round"
               aria-expanded={open()}
               aria-label={open() ? "Hide draft" : "Show draft"}
               onClick={() => setOpen((now) => !now)}

@@ -132,7 +132,7 @@ export function PlanProposal(props: ItemProps) {
       }
       choices={planChoices}
     >
-      <p class="ask-header">Plan</p>
+      <p class="ask-header caps">Plan</p>
       <Markdown text={body().markdown} done />
     </AskCard>
   );

@@ -49,7 +49,7 @@ export function DraftList(props: { projectId: string; onOpenIssue(link: GithubLi
       </Show>
       <Show when={ids().length > 0}>
         <section class="draft-list" aria-label="Drafts">
-          <h2 class="draft-list-head">Drafts</h2>
+          <h2 class="draft-list-head caps">Drafts</h2>
           <For each={ids()}>
             {(id) => <DraftCard draftId={id} title={titleOf(id)} status="done" onOpenIssue={props.onOpenIssue} />}
           </For>

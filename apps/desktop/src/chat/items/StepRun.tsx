@@ -25,7 +25,7 @@ export function StepRun(props: { ids: Accessor<string[]>; store: ThreadStore }) 
     <div class="run" classList={{ "run-open": open() }}>
       <button type="button" class="run-line" aria-expanded={open()} onClick={() => setOpen((now) => !now)}>
         <ChatIcon name={summary().icon} />
-        <span class="run-text">
+        <span class="run-text one-line">
           <Show when={summary().text !== ""}>
             <span class="run-counts">{summary().text}</span>
           </Show>

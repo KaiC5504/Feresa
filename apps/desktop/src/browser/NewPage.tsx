@@ -33,7 +33,7 @@ export function NewPage(props: { browsing: Browsing }) {
         <div class="new-page-column">
           <Show when={local().length > 0}>
             <section aria-label="On this PC">
-              <h2 class="entry-section">On this PC</h2>
+              <h2 class="entry-section caps">On this PC</h2>
               <div class="picture-cards">
                 <For each={local()}>
                   {(page) => (

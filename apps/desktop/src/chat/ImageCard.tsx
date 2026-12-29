@@ -8,12 +8,12 @@ export function ImageCard(props: { image: DraftImage; onRemove?: () => void }) {
   return (
     <span class="composer-image">
       <img src={`data:${props.image.media_type};base64,${props.image.data_base64}`} alt="" />
-      <span class="composer-image-name" data-truncate>
+      <span class="composer-image-name one-line" data-truncate>
         {props.image.name}
       </span>
       <Show when={props.onRemove}>
         {(remove) => (
-          <button type="button" class="composer-image-remove" aria-label={`Remove ${props.image.name}`} onClick={() => remove()()}>
+          <button type="button" class="composer-image-remove round" aria-label={`Remove ${props.image.name}`} onClick={() => remove()()}>
             <ChatIcon name="close" />
           </button>
         )}

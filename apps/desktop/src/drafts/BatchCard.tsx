@@ -207,7 +207,9 @@ function Ready(props: {
                   onClick={() => openRow(number)}
                 >
                   <IssueMark state={state() ?? "open"} muted={state() === undefined} label={state() && stateWord(state()!)} />
-                  <span class="batch-title">{summary()?.title ?? named(number)?.title ?? `Issue ${shown()}`}</span>
+                  <span class="batch-title one-line">
+                    {summary()?.title ?? named(number)?.title ?? `Issue ${shown()}`}
+                  </span>
                   <Show when={why()}>{(text) => <span class="batch-why">{text()}</span>}</Show>
                   <span class="batch-number">{shown()}</span>
                 </button>

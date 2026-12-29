@@ -56,12 +56,17 @@ export function FileChip(props: { path: string; folder?: boolean; thumb?: string
         </Show>
       </span>
       <span class="file-chip-text">
-        <span class="file-chip-name">{middleTruncate(name())}</span>
+        <span class="file-chip-name one-line">{middleTruncate(name())}</span>
         <span class="file-chip-kind">{kindLabel(props.path, props.folder)}</span>
       </span>
       <Show when={props.onRemove}>
         {(remove) => (
-          <button type="button" class="file-chip-remove" aria-label={`Remove ${name()}`} onClick={() => remove()()}>
+          <button
+            type="button"
+            class="file-chip-remove round"
+            aria-label={`Remove ${name()}`}
+            onClick={() => remove()()}
+          >
             <ChatIcon name="close" />
           </button>
         )}

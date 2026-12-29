@@ -24,7 +24,7 @@ export function Fold(props: {
   const line = () => (
     <>
       {props.icon}
-      <span id={labelId} class="fold-label" data-truncate>
+      <span id={labelId} class="fold-label one-line" data-truncate>
         {props.label}
       </span>
       <Show when={props.end}>

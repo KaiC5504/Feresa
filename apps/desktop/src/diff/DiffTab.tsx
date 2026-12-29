@@ -69,9 +69,9 @@ export function DiffTab(props: { sessionId: string; path: string; workdir?: stri
   const cutAll = () => props.path === "*" && budgets().some((b) => b <= 0);
 
   return (
-    <section class="diff-tab" aria-label="Diff">
+    <section class="diff-tab fills" aria-label="Diff">
       <header class="diff-tab-head">
-        <code class="diff-tab-path" data-truncate>
+        <code class="diff-tab-path one-line" data-truncate>
           {props.path === "*" ? "All changes" : props.path}
         </code>
         <Counts added={totals().added} removed={totals().removed} />

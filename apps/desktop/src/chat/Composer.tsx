@@ -525,7 +525,7 @@ export function Composer(props: {
           onBlur={save}
         />
         <div class="composer-bar">
-          <button type="button" class="composer-attach" aria-label="Attach" onClick={pickAttachments}>
+          <button type="button" class="composer-attach round" aria-label="Attach" onClick={pickAttachments}>
             <ChatIcon name="clip" />
           </button>
           <input
@@ -547,7 +547,12 @@ export function Composer(props: {
               onModel={(model, effort) => void store.setModel(model, effort)}
             />
             <Show when={store.running() && canSend() && props.edit === undefined}>
-              <button type="button" class="composer-round composer-queue" aria-label="Queue message" onClick={send}>
+              <button
+                type="button"
+                class="composer-round round composer-queue"
+                aria-label="Queue message"
+                onClick={send}
+              >
                 <ChatIcon name="up" />
               </button>
             </Show>
@@ -556,7 +561,7 @@ export function Composer(props: {
               fallback={
                 <button
                   type="button"
-                  class="composer-round composer-send"
+                  class="composer-round round composer-send"
                   aria-label={props.edit === undefined ? "Send" : "Save"}
                   disabled={!canSend() || props.busy}
                   onClick={send}
@@ -565,7 +570,7 @@ export function Composer(props: {
                 </button>
               }
             >
-              <button type="button" class="composer-round" aria-label="Stop" onClick={() => void store.stop()}>
+              <button type="button" class="composer-round round" aria-label="Stop" onClick={() => void store.stop()}>
                 <ChatIcon name="stop" class="composer-stop" />
               </button>
             </Show>

@@ -79,7 +79,7 @@
   white-space: nowrap;
 }
 
-.queue-tool {
+.chat-tool {
   display: grid;
   flex: none;
   place-items: center;
@@ -89,13 +89,13 @@
   color: var(--text-2);
 }
 
-.queue-tool:hover:enabled,
+.chat-tool:hover:enabled,
 .queue-more:hover {
   background: var(--tone);
   color: var(--text);
 }
 
-.queue-tool:disabled {
+.chat-tool:disabled {
   opacity: 0.35;
 }
 

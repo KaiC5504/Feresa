@@ -41,11 +41,8 @@
 
 /* Cut in the middle by the script; the ellipsis here only catches a name of wide letters. */
 .file-chip-name {
-  overflow: hidden;
   color: var(--text);
   font-size: 13px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .file-chip-kind {
@@ -59,12 +56,9 @@
 }
 
 .file-chip-remove {
-  display: grid;
   flex: none;
-  place-items: center;
   width: 24px;
   height: 24px;
-  border-radius: var(--r-pill);
   color: var(--text-3);
 }
 

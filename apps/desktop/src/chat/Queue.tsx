@@ -149,7 +149,7 @@ export function Queue(props: {
           const tool = (label: string, icon: ChatIconName, onClick: () => void, disabled = false, move = false) => (
             <button
               type="button"
-              class="queue-tool"
+              class="chat-tool"
               classList={{ "queue-move": move }}
               aria-label={label}
               disabled={disabled}

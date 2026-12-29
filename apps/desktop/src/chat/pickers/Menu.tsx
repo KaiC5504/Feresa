@@ -190,7 +190,7 @@ export function Menu(props: {
             {(group) => (
               <div class="picker-group" role="group" aria-label={group.label}>
                 <Show when={group.label}>
-                  <p class="popover-header">{group.label}</p>
+                  <p class="popover-header caps">{group.label}</p>
                 </Show>
                 <For each={group.choices}>
                   {(choice) => {
@@ -248,7 +248,7 @@ export function Menu(props: {
               style={{ left: `${place().left}px`, top: `${place().top}px`, right: "auto", bottom: "auto" }}
               onKeyDown={onSideKeyDown}
             >
-              <p class="popover-header">{sub().name}</p>
+              <p class="popover-header caps">{sub().name}</p>
               <For each={sub().choices}>{(choice) => item(choice, sub)}</For>
             </div>
           )}

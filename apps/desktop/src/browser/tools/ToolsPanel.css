@@ -86,7 +86,6 @@
 
 .tools-levels {
   display: flex;
-  min-width: 0;
   overflow: hidden;
 }
 
@@ -143,8 +142,6 @@
 
 .tools-list {
   flex: 1;
-  min-width: 0;
-  min-height: 0;
   overflow: auto;
   border-top: 1px solid var(--line);
   font-family: var(--font-code);

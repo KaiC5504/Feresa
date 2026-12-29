@@ -283,7 +283,7 @@ function Viewer(props: ViewerOptions & { first: Picture; onGone(): void }) {
     (
       <button
         type="button"
-        class={`viewer-arrow ${place}`}
+        class={`viewer-arrow round ${place}`}
         aria-label={label}
         hidden={shown().index === end}
         onClick={(event) => {
@@ -323,7 +323,7 @@ function Viewer(props: ViewerOptions & { first: Picture; onGone(): void }) {
         )}
       </Show>
       <div ref={controls} class="viewer-controls">
-        <button ref={closer} type="button" class="viewer-close" aria-label="Close" onClick={close}>
+        <button ref={closer} type="button" class="viewer-close round" aria-label="Close" onClick={close}>
           <ChatIcon name="close" />
         </button>
         <Show when={count > 1}>

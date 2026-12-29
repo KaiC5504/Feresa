@@ -110,7 +110,12 @@ export function Entry(props: {
   const title = () => shownTitle(props.page);
   return (
     <div class="entry" classList={{ "entry-removable": props.remove !== undefined }}>
-      <button type="button" class="entry-page" title={shownAddress(props.page.url)} onClick={() => props.onPick()}>
+      <button
+        type="button"
+        class="entry-page"
+        title={shownAddress(props.page.url)}
+        onClick={() => props.onPick()}
+      >
         <SiteIcon page={props.page} browsing={props.browsing} />
         <Title page={props.page} />
         <Address page={props.page} />
@@ -138,7 +143,7 @@ export function Entry(props: {
 export function Section(props: { title: string; empty: string; none: boolean; children: JSX.Element }) {
   return (
     <section aria-label={props.title}>
-      <h2 class="entry-section">{props.title}</h2>
+      <h2 class="entry-section caps">{props.title}</h2>
       <Show when={!props.none} fallback={<p class="entry-none">{props.empty}</p>}>
         {props.children}
       </Show>

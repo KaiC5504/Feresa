@@ -57,7 +57,12 @@ export function WaitingBanner(props: { cards: WaitingCard[]; onGoTo(itemId: stri
       <div class="waits-fold" classList={{ "waits-gone": going(), "waits-rises": rises() }} inert={going()}>
         <div>
           <section class="waits" classList={{ "waits-open": open() }} aria-label="Waits for you">
-            <button type="button" class="waits-top" aria-expanded={open()} onClick={() => setOpen((now) => !now)}>
+            <button
+              type="button"
+              class="waits-top"
+              aria-expanded={open()}
+              onClick={() => setOpen((now) => !now)}
+            >
               <StatusMark status="needs_you" />
               <span>{wordsFor(shown())}</span>
               <ChatIcon name="chev-d" />
@@ -89,7 +94,7 @@ function Row(props: { card: WaitingCard; onGoTo(): void }) {
       <Show when={props.card.kind === "draft"} fallback={<ChatIcon name="skill" />}>
         <DraftMark />
       </Show>
-      <button type="button" class="waits-name" title={props.card.title} onClick={() => props.onGoTo()}>
+      <button type="button" class="waits-name one-line" title={props.card.title} onClick={() => props.onGoTo()}>
         {props.card.title}
       </button>
       <Show
