@@ -9,10 +9,13 @@ use std::os::windows::io::{
 use std::path::Path;
 use std::{io, mem, ptr};
 
-use windows_sys::Win32::Foundation::{HANDLE_FLAG_INHERIT, SetHandleInformation};
+use windows_sys::Win32::Foundation::{
+    ERROR_ACCESS_DENIED, HANDLE_FLAG_INHERIT, SetHandleInformation,
+};
 use windows_sys::Win32::System::Threading::{
-    CreateProcessW, GetExitCodeProcess, INFINITE, PROCESS_INFORMATION, STARTF_FORCEOFFFEEDBACK,
-    STARTF_USESTDHANDLES, STARTUPINFOW, TerminateProcess, WaitForSingleObject,
+    CREATE_BREAKAWAY_FROM_JOB, CreateProcessW, GetExitCodeProcess, INFINITE, PROCESS_INFORMATION,
+    STARTF_FORCEOFFFEEDBACK, STARTF_USESTDHANDLES, STARTUPINFOW, TerminateProcess,
+    WaitForSingleObject,
 };
 
 use crate::wide;
@@ -50,6 +53,15 @@ impl Started {
 impl AsRawHandle for Started {
     fn as_raw_handle(&self) -> RawHandle {
         self.process.as_raw_handle()
+    }
+}
+
+/// Has `start` make a program outside this one's job by the flag it is given, so that it outlives this one.
+pub(crate) fn outside_job<T>(mut start: impl FnMut(u32) -> io::Result<T>) -> io::Result<T> {
+    match start(CREATE_BREAKAWAY_FROM_JOB) {
+        // A job that forbids breaking away refuses the whole start; the program then shares the job.
+        Err(err) if err.raw_os_error() == Some(ERROR_ACCESS_DENIED as i32) => start(0),
+        other => other,
     }
 }
 

@@ -14,7 +14,7 @@ use sha2::{Digest, Sha256};
 
 use crate::next_core::NextCore;
 use crate::takeover::LEAVES_PAGES;
-use crate::window_files;
+use crate::{quiet, window_files};
 
 pub const DESKTOP_EXE: &str = "feresa.exe";
 pub const CORE_EXE: &str = "feresa-core.exe";
@@ -713,15 +713,9 @@ pub fn relaunch(install_dir: &Path, pid: u32) -> io::Result<()> {
     use std::os::windows::process::CommandExt;
     use std::process::Command;
 
-    const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
     let mut command = Command::new(install_dir.join(DESKTOP_EXE));
     command.arg(AFTER_UPDATE).arg(pid.to_string());
-    match command.creation_flags(CREATE_BREAKAWAY_FROM_JOB).spawn() {
-        Err(err) if err.raw_os_error() == Some(ERROR_ACCESS_DENIED) => {
-            command.creation_flags(0).spawn().map(drop)
-        }
-        other => other.map(drop),
-    }
+    quiet::outside_job(|job| command.creation_flags(job).spawn()).map(drop)
 }
 
 /// The pid after `--after-update`, if this window replaces another.

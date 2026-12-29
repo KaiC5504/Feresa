@@ -1,5 +1,4 @@
 use std::fs;
-use std::io;
 use std::net::{Ipv4Addr, SocketAddr, TcpStream};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -12,7 +11,8 @@ use feresa_helper_protocol::is_program;
 use serde::{Deserialize, Serialize};
 
 use crate::places::DEV;
-use crate::{lock, update};
+use crate::update::{self, CREATE_NO_WINDOW};
+use crate::{lock, quiet};
 
 const INSTANCE_FILE: &str = "core.json";
 const START_WAIT: Duration = Duration::from_secs(10);
@@ -22,9 +22,6 @@ const CONNECT_WAIT: Duration = Duration::from_millis(250);
 const CHANGE_OVER_WAIT: Duration = Duration::from_secs(4);
 
 const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
-const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-const ERROR_ACCESS_DENIED: i32 = 5;
 /// feresa-core's exit code when another core holds the data folder's lock.
 const ALREADY_RUNNING: i32 = 3;
 
@@ -349,17 +346,7 @@ pub(crate) fn start(
         command.arg("--next");
     }
     let flags = CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP;
-    let spawned = match command
-        .creation_flags(flags | CREATE_BREAKAWAY_FROM_JOB)
-        .spawn()
-    {
-        // A job that forbids breaking away refuses the whole start; the core then shares the job.
-        Err(err) if err.raw_os_error() == Some(ERROR_ACCESS_DENIED) => {
-            command.creation_flags(flags).spawn()
-        }
-        other => other,
-    };
-    spawned.map_err(|err: io::Error| {
+    quiet::outside_job(|job| command.creation_flags(flags | job).spawn()).map_err(|err| {
         format!(
             "Cannot start the Feresa core ({}): {err}",
             core_exe.display()

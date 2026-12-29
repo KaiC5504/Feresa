@@ -134,8 +134,6 @@ impl Handoff {
     /// Starts the new window outside this one's job, so it outlives this window's exit, and lets it
     /// take the foreground this window may hold. `pages` is the pipe for the pages that stay here.
     pub fn start(install_dir: &Path, hwnd: isize, pages: Option<&str>) -> io::Result<Handoff> {
-        const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
-        const ERROR_ACCESS_DENIED: i32 = 5;
         let pid = std::process::id();
         let ready = ReadyEvent::mine()?;
         let exe = install_dir.join(DESKTOP_EXE);
@@ -147,12 +145,7 @@ impl Handoff {
         if let Some(pipe) = pages {
             args.extend([LEAVES_PAGES.into(), pipe.into()]);
         }
-        let child = match quiet::start(&exe, &args, CREATE_BREAKAWAY_FROM_JOB) {
-            Err(err) if err.raw_os_error() == Some(ERROR_ACCESS_DENIED) => {
-                quiet::start(&exe, &args, 0)?
-            }
-            other => other?,
-        };
+        let child = quiet::outside_job(|job| quiet::start(&exe, &args, job))?;
         // SAFETY: a plain call with a pid.
         unsafe { AllowSetForegroundWindow(child.id()) };
         Ok(Handoff { ready, child })
