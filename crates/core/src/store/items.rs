@@ -164,8 +164,7 @@ pub fn save(
         }
     }
     save_in(&tx, thread_id, seq, meta_json, rows, agent)?;
-    tx.commit()?;
-    Ok(())
+    Ok(tx.commit()?)
 }
 
 /// `save` as part of a caller's transaction.
@@ -177,25 +176,24 @@ pub fn save_in(
     rows: &[Row],
     agent: Option<(&str, Position)>,
 ) -> anyhow::Result<()> {
-    if self::seq(db, thread_id)? > seq {
-        let mut add = db.prepare_cached(
-            "INSERT INTO items (thread_id, item_id, pos, json) VALUES (?1, ?2, ?3, ?4)
-             ON CONFLICT (thread_id, item_id) DO NOTHING",
-        )?;
-        for row in rows {
-            add.execute(params![thread_id.0, row.item_id, row.pos, row.json])?;
-        }
+    let went_on = self::seq(db, thread_id)? > seq;
+    let known = if went_on {
+        "NOTHING"
+    } else {
+        "UPDATE SET pos = excluded.pos, json = excluded.json"
+    };
+    let mut add = db.prepare_cached(&format!(
+        "INSERT INTO items (thread_id, item_id, pos, json) VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT (thread_id, item_id) DO {known}"
+    ))?;
+    for row in rows {
+        add.execute(params![thread_id.0, row.item_id, row.pos, row.json])?;
+    }
+    if went_on {
         return Ok(());
     }
     let (key, position) = agent.unzip();
     let position = position.unwrap_or_default();
-    let mut upsert = db.prepare_cached(
-        "INSERT INTO items (thread_id, item_id, pos, json) VALUES (?1, ?2, ?3, ?4)
-         ON CONFLICT (thread_id, item_id) DO UPDATE SET pos = excluded.pos, json = excluded.json",
-    )?;
-    for row in rows {
-        upsert.execute(params![thread_id.0, row.item_id, row.pos, row.json])?;
-    }
     db.execute(
         "INSERT INTO thread_state
             (thread_id, seq, meta_json, agent_key, tape_seq, tape_out, tape_writes)

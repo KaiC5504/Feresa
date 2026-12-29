@@ -438,6 +438,14 @@ pub(crate) fn clean(text: &str, max: usize) -> String {
     cut.trim_end().to_owned()
 }
 
+/// What `work` came to; a time-out is one more way for it to fail.
+pub(crate) async fn within<T>(
+    limit: Duration,
+    work: impl Future<Output = io::Result<T>>,
+) -> io::Result<T> {
+    timeout(limit, work).await?
+}
+
 /// Runs `work` to its end, saying on `stream` now and then that it is still going on.
 pub(crate) async fn while_working<T>(stream: &mut Stream, work: impl Future<Output = T>) -> T {
     let mut work = pin!(work);
@@ -501,10 +509,7 @@ pub(crate) async fn send_file(
 }
 
 async fn in_time<T>(step: impl Future<Output = io::Result<T>>) -> Result<T, NotSent> {
-    let done = timeout(STANDSTILL, step).await;
-    done.map_err(io::Error::from)
-        .flatten()
-        .map_err(NotSent::Stopped)
+    within(STANDSTILL, step).await.map_err(NotSent::Stopped)
 }
 
 /// Takes in the bytes that follow `part` and keeps them in `staging` under its name, once they

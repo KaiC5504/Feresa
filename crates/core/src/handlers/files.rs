@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::iter;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, PoisonError, mpsc};
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use feresa_protocol::{
@@ -12,7 +12,7 @@ use feresa_protocol::{
 use ignore::{DirEntry, WalkBuilder, WalkState};
 
 use crate::router::{Ctx, Router, blocking, not_found, unavailable};
-use crate::session_files;
+use crate::{lock, session_files};
 
 const MAX_RESULTS: u32 = 1000;
 /// Enough for very large repositories; past it a search answers with what it has seen.
@@ -159,7 +159,7 @@ impl Listed {
 impl FilesListed {
     fn paths(&self, root: &Path, with_ignored: bool) -> Arc<Vec<String>> {
         let folder = {
-            let mut folders = self.folders.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut folders = lock(&self.folders);
             // One that is locked is being walked.
             folders.retain(|_, folder| {
                 folder
@@ -172,7 +172,7 @@ impl FilesListed {
                 .clone()
         };
         // Held through the walk: the next key waits for this one's rather than making its own.
-        let mut listed = folder.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut listed = lock(&folder);
         if let Some(known) = listed.as_ref().filter(|known| known.is_fresh()) {
             return known.paths.clone();
         }

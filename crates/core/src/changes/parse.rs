@@ -125,20 +125,11 @@ impl Open {
                 return false;
             }
         };
-        match kind {
-            LineKind::Add => {
-                self.diff.added += 1;
-                self.new_left = self.new_left.saturating_sub(1);
-            }
-            LineKind::Del => {
-                self.diff.removed += 1;
-                self.old_left = self.old_left.saturating_sub(1);
-            }
-            LineKind::Context => {
-                self.old_left = self.old_left.saturating_sub(1);
-                self.new_left = self.new_left.saturating_sub(1);
-            }
-        }
+        let (added, removed) = (kind == LineKind::Add, kind == LineKind::Del);
+        self.diff.added += u32::from(added);
+        self.diff.removed += u32::from(removed);
+        self.old_left = self.old_left.saturating_sub(u32::from(!added));
+        self.new_left = self.new_left.saturating_sub(u32::from(!removed));
         if self.diff.truncated
             || self.kept >= limit.lines
             || self.kept_bytes + text.len() > limit.bytes

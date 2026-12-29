@@ -4,7 +4,7 @@ use feresa_protocol::{ProjectId, RateLimit, SessionId, ThreadId, WorkThrough};
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 
-use super::{json, jsons, row};
+use super::{exec, json, jsons, row};
 
 /// A project's run through its issues, with what only the core needs of it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -55,17 +55,17 @@ pub fn set(db: &Connection, kept: &Kept) -> anyhow::Result<bool> {
 }
 
 pub fn remove(db: &Connection, project: &ProjectId) -> anyhow::Result<()> {
-    db.execute(
-        "DELETE FROM work_throughs WHERE project_id = ?1",
-        [&project.0],
-    )?;
-    Ok(())
+    let sql = "DELETE FROM work_throughs WHERE project_id = ?1";
+    exec(db, sql, [&project.0])
 }
 
 /// Marks the session as one Claude works in by itself, which it stays.
 pub fn mark_session(db: &Connection, id: &SessionId) -> anyhow::Result<()> {
-    db.execute("UPDATE sessions SET by_itself = 1 WHERE id = ?1", [&id.0])?;
-    Ok(())
+    exec(
+        db,
+        "UPDATE sessions SET by_itself = 1 WHERE id = ?1",
+        [&id.0],
+    )
 }
 
 pub fn is_by_itself(db: &Connection, id: &SessionId) -> anyhow::Result<bool> {

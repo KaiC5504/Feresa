@@ -148,7 +148,7 @@ impl ThreadTask {
             return;
         };
         if agent.input.try_send(Input::Kill).is_err()
-            && let Some(link) = &agent.link
+            && let Some(link) = &self.link
         {
             link.control.kill();
         }
@@ -164,7 +164,6 @@ impl ThreadTask {
                 Err(_) => break,
             }
         }
-        self.unmarked = false;
         self.answer_context_waiting();
         if exited {
             self.agent = None;
@@ -231,7 +230,7 @@ impl ThreadTask {
         self.clogged = None;
         self.asleep = true;
         self.clock_off(now_ms(), None).await;
-        lock(&self.core.threads.registry.lifted).insert(self.id.clone(), Lifted::Unlocked);
+        lock(&self.core.threads.lifted).insert(self.id.clone(), Lifted::Unlocked);
         self.set_status(ThreadStatus::Running).await;
         self.save().await;
     }
@@ -252,12 +251,9 @@ impl ThreadTask {
         } else {
             None
         };
-        let background = meta
-            .background_tasks
-            .iter()
-            .filter(|task| task.ended.is_none())
-            .cloned()
-            .collect();
-        Doing { turn, background }
+        Doing {
+            turn,
+            background: self.tasks_running().cloned().collect(),
+        }
     }
 }

@@ -88,10 +88,7 @@ pub(crate) async fn reach(
 
 /// Tells a window why it ends.
 pub(super) async fn close(window: &mut Ws, code: u16, reason: &str) {
-    let mut end = reason.len().min(MAX_REASON);
-    while !reason.is_char_boundary(end) {
-        end -= 1;
-    }
+    let end = reason.floor_char_boundary(MAX_REASON);
     let close = CloseFrame {
         code: CloseCode::from(code),
         reason: reason[..end].into(),

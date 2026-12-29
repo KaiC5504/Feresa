@@ -151,7 +151,10 @@ pub(crate) async fn remove_alone(
     let mut outcomes = Vec::new();
     for store::Row { path, kind } in rows {
         let done = match kind {
-            Kind::Temp => remove_temp(core, id, scope, &path, &outcomes).await?,
+            Kind::Temp => match objection(core, id, kind, &path).await? {
+                Some(why) => vec![outcome(&path, kind, Err(why))],
+                None => clear_temp(core, scope, &path, &outcomes).await?,
+            },
             Kind::Worktree => {
                 let removed = remove_worktree(core, id, scope, &path).await?;
                 vec![outcome(&path, kind, removed)]
@@ -291,21 +294,6 @@ pub(crate) fn kept_by(agreed: &Agreed, holds: Result<Survey, Why>) -> Option<Why
     }
 }
 
-/// Empties the temp folder, or takes it whole when the session goes, apart from the repositories
-/// and worktrees in it that have to stay. `before` tells what became of the session's worktrees.
-async fn remove_temp(
-    core: &Core,
-    id: &SessionId,
-    scope: &Scope,
-    path: &Path,
-    before: &[Outcome],
-) -> anyhow::Result<Vec<Outcome>> {
-    if let Some(why) = objection(core, id, Kind::Temp, path).await? {
-        return Ok(vec![outcome(path, Kind::Temp, Err(why))]);
-    }
-    clear_temp(core, scope, path, before).await
-}
-
 fn outcome(path: &Path, kind: Kind, went: Result<Option<u64>, Why>) -> Outcome {
     let (freed, kept) = match went {
         Ok(freed) => (freed, None),
@@ -364,6 +352,8 @@ async fn in_temp_folder(repo: PathBuf) -> Found {
     }
 }
 
+/// Empties the temp folder, or takes it whole when the session goes, apart from the repositories
+/// and worktrees in it that have to stay. `before` tells what became of the session's worktrees.
 async fn clear_temp(
     core: &Core,
     scope: &Scope,
@@ -383,12 +373,19 @@ async fn clear_temp(
             worktrees.push((main, repo.clone()));
         }
     }
+    // Those whose unsaved work was agreed to go.
     let mut given_up = Vec::new();
-    for (repo, why) in those_that_stay(scope, repos, &mut given_up).await {
-        let key = path_key(&repo);
-        if !staying.contains(&key) {
-            staying.push(key);
-            outcomes.push(outcome(&repo, Kind::Temp, Err(why)));
+    for repo in repos {
+        let survey = worktrees::survey_repo(&repo).await;
+        let unsaved = survey.as_ref().is_ok_and(|it| !it.losses.is_empty());
+        if let Some(why) = kept_by(scope.agreed(), read(&repo, survey)) {
+            let key = path_key(&repo);
+            if !staying.contains(&key) {
+                staying.push(key);
+                outcomes.push(outcome(&repo, Kind::Temp, Err(why)));
+            }
+        } else if unsaved {
+            given_up.push(repo);
         }
     }
     let within = path_key(path);
@@ -458,25 +455,6 @@ pub(crate) fn is_apart(temp: &Path, folder: &Path) -> bool {
 
 fn is_worktree(folder: &Path) -> bool {
     git_dir(folder).is_some_and(|git| git.join("gitdir").is_file())
-}
-
-/// `given_up` gets those whose unsaved work was agreed to go.
-async fn those_that_stay(
-    scope: &Scope,
-    repos: Vec<PathBuf>,
-    given_up: &mut Vec<PathBuf>,
-) -> Vec<(PathBuf, Why)> {
-    let mut staying = Vec::new();
-    for repo in repos {
-        let survey = worktrees::survey_repo(&repo).await;
-        let unsaved = survey.as_ref().is_ok_and(|it| !it.losses.is_empty());
-        if let Some(why) = kept_by(scope.agreed(), read(&repo, survey)) {
-            staying.push((repo, why));
-        } else if unsaved {
-            given_up.push(repo);
-        }
-    }
-    staying
 }
 
 pub(super) struct Contents {

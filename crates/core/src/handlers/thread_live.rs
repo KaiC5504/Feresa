@@ -5,11 +5,11 @@
 use std::future::{Future, ready};
 
 use feresa_protocol::{
-    ApprovalAnswer, Decision, Empty, ItemBody, PlanAnswer, QuestionAnswer, QueueEdit,
-    QueueEditParams, QueueHold, QueueMove, QueueRemove, RewindCheckGet, RpcError, ThreadCards,
-    ThreadClose, ThreadContext, ThreadId, ThreadItems, ThreadOpen, ThreadPrewarm,
-    ThreadRemoteControl, ThreadRetry, ThreadRewind, ThreadRewindUndo, ThreadSend, ThreadSendNow,
-    ThreadSendParams, ThreadSetMode, ThreadSetModel, ThreadStop, ThreadStopTask,
+    ApprovalAnswer, Decision, Empty, ItemBody, PlanAnswer, QuestionAnswer, QueueEdit, QueueHold,
+    QueueMove, QueueRemove, RewindCheckGet, RpcError, ThreadCards, ThreadClose, ThreadContext,
+    ThreadId, ThreadItems, ThreadOpen, ThreadPrewarm, ThreadRemoteControl, ThreadRetry,
+    ThreadRewind, ThreadRewindUndo, ThreadSend, ThreadSendNow, ThreadSendParams, ThreadSetMode,
+    ThreadSetModel, ThreadStop, ThreadStopTask,
 };
 use futures_util::future::Either;
 
@@ -111,21 +111,8 @@ pub(super) fn register(router: &mut Router) {
         act(&ctx, &params.thread_id, Act::Queue(params.item_id, change))
     });
     router.on::<QueueEdit, _, _>(|ctx, params| {
-        let QueueEditParams {
-            thread_id,
-            item_id,
-            text,
-            images,
-            mentions,
-            attachments,
-        } = params;
-        let change = Change::Edit {
-            text,
-            images,
-            mentions,
-            attachments,
-        };
-        act(&ctx, &thread_id, Act::Queue(item_id, change))
+        let (thread, item) = (params.thread_id.clone(), params.item_id.clone());
+        act(&ctx, &thread, Act::Queue(item, Change::Edit(params)))
     });
     router.on::<ThreadStop, _, _>(|ctx, params| act(&ctx, &params.thread_id, Act::Stop));
     router.on::<ThreadStopTask, _, _>(|ctx, params| {
@@ -172,12 +159,7 @@ pub(super) fn register(router: &mut Router) {
         })
     });
     router.on::<ThreadRewind, _, _>(|ctx, params| {
-        let rewind = Act::Rewind {
-            item_id: params.item_id,
-            files: params.files,
-            losing: params.losing,
-        };
-        act(&ctx, &params.thread_id, rewind)
+        act(&ctx, &params.thread_id.clone(), Act::Rewind(params))
     });
     router
         .on::<ThreadRewindUndo, _, _>(|ctx, params| act(&ctx, &params.thread_id, Act::RewindUndo));

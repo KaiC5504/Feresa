@@ -25,27 +25,21 @@ use crate::threads::{Command, Wanted};
 /// How long the change that made an answer too late may still be on its way here.
 const LATE_WAIT: Duration = Duration::from_secs(1);
 
-pub(super) struct Given {
-    pub answer_id: String,
-    pub thread_id: String,
-    pub item_id: String,
-    pub answer: Answer,
-}
-
 /// Gives the answer, or finds out what the same one came to before. It is given even when the
 /// phone goes away meanwhile, so it can ask again, as it does when the agent takes its time.
 pub(super) fn give(
     core: &Arc<Core>,
     phone: &str,
-    given: Given,
+    answer_id: String,
+    thread_id: ThreadId,
+    item_id: ItemId,
+    answer: Answer,
 ) -> impl Future<Output = Reply> + Send + use<> {
-    let key = format!("{phone}/{}", given.answer_id);
+    let key = format!("{phone}/{answer_id}");
     let (giving, mine) = (core.clone(), key.clone());
-    let replied = once(
-        core,
-        key,
-        async move { decide(&giving, &mine, given).await },
-    );
+    let replied = once(core, key, async move {
+        decide(&giving, &mine, &thread_id, &item_id, &answer).await
+    });
     let wait = core.config.phone_waits.answer;
     async move {
         let replied = tokio::time::timeout(wait, replied).await;
@@ -54,7 +48,13 @@ pub(super) fn give(
 }
 
 /// What the answer comes to, however long the agent leaves it.
-async fn decide(core: &Arc<Core>, key: &str, given: Given) -> Reply {
+async fn decide(
+    core: &Arc<Core>,
+    key: &str,
+    thread_id: &ThreadId,
+    item_id: &ItemId,
+    answer: &Answer,
+) -> Reply {
     let id = key.to_owned();
     let earlier = match core
         .store
@@ -74,29 +74,27 @@ async fn decide(core: &Arc<Core>, key: &str, given: Given) -> Reply {
         return Reply::Answered(done.clone());
     }
 
-    let thread_id = ThreadId(given.thread_id.clone());
-    let item_id = ItemId(given.item_id.clone());
     let (frames, mut queue) = mpsc::channel(OUTBOUND_QUEUE);
     let client = Client::open(core, frames);
     let wait = core.config.phone_waits.answer;
     // Given only while the phone waits for it: later the owner may have changed their mind.
-    let found = tokio::time::timeout(wait, find(core, &client, &thread_id, &item_id)).await;
+    let found = tokio::time::timeout(wait, find(core, &client, thread_id, item_id)).await;
     let item = match found {
         Ok(Ok(item)) => item,
         Ok(Err(err)) => return refused(err),
         Err(_) => return not_taken(),
     };
-    if !fits(&given.answer, &item.body) {
+    if !fits(answer, &item.body) {
         return failed(Failure::Other, "That cannot be answered this way.");
     }
     let state = state_of(&item);
     if state != AskState::Pending {
         // Decided before this came, unless it came once already and was passed on.
-        let yours = earlier.is_some() && is_from(&given.answer, &item.body);
+        let yours = earlier.is_some() && is_from(answer, &item.body);
         return keep(core, key, Answered { state, yours }).await;
     }
 
-    let passed_on = match pass_on(core, &client, &thread_id, &item_id, &given.answer).await {
+    let passed_on = match pass_on(core, &client, thread_id, item_id, answer).await {
         Ok(()) => true,
         Err(err) if err.code == ErrorCode::Conflict => false,
         Err(err) => return refused(err),
@@ -108,25 +106,25 @@ async fn decide(core: &Arc<Core>, key: &str, given: Given) -> Reply {
         };
         keep(core, key, pending).await;
         loop {
-            if let Some(item) = decided(&mut queue, &item_id, wait).await {
+            if let Some(item) = decided(&mut queue, item_id, wait).await {
                 break item;
             }
             // A chat that was deleted says nothing more.
-            match find(core, &client, &thread_id, &item_id).await {
+            match find(core, &client, thread_id, item_id).await {
                 Ok(item) if state_of(&item) == AskState::Pending => {}
                 Ok(item) => break item,
                 Err(err) => return refused(err),
             }
         }
     } else {
-        match decided(&mut queue, &item_id, LATE_WAIT).await {
+        match decided(&mut queue, item_id, LATE_WAIT).await {
             Some(item) => item,
             None => return not_taken(),
         }
     };
     let answered = Answered {
         state: state_of(&item),
-        yours: passed_on && is_from(&given.answer, &item.body),
+        yours: passed_on && is_from(answer, &item.body),
     };
     keep(core, key, answered).await
 }

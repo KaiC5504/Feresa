@@ -9,7 +9,7 @@ use feresa_protocol::{
 };
 use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
-use serde_json::Value;
+use serde_json::{Value, json};
 use tokio::net::TcpStream;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
@@ -121,12 +121,7 @@ impl Asker {
             ws: connect(data_dir).await?,
             asked: 0,
         };
-        let hello = HelloParams {
-            protocol_version: speaks,
-            client: HELLO_CLIENT.into(),
-        };
-        let hello = serde_json::to_value(hello).map_err(|err| err.to_string())?;
-        asker.ask(Hello::NAME, hello).await?;
+        asker.ask(Hello::NAME, hello(speaks)).await?;
         Ok(asker)
     }
 
@@ -145,6 +140,13 @@ impl Asker {
     }
 }
 
+fn hello(protocol_version: u32) -> Value {
+    json!(HelloParams {
+        protocol_version,
+        client: HELLO_CLIENT.into(),
+    })
+}
+
 async fn try_once(
     data_dir: &Path,
     request: &ClientFrame,
@@ -158,11 +160,7 @@ async fn try_once(
         id: 1,
         once: None,
         method: Hello::NAME.into(),
-        params: serde_json::to_value(HelloParams {
-            protocol_version: PROTOCOL_VERSION,
-            client: HELLO_CLIENT.into(),
-        })
-        .unwrap_or_default(),
+        params: hello(PROTOCOL_VERSION),
     };
     match ask(&mut ws, &hello, hear).await {
         Some(Ok(_)) => {}

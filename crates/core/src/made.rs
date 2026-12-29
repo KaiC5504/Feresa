@@ -331,8 +331,7 @@ fn the_unnamed(ended: &Running, mut new: Vec<Listed>, running: &mut [Running]) -
             other.others.extend(new.iter().map(|one| one.key.clone()));
         }
     }
-    let only = new.pop().filter(|_| new.is_empty() && !unsure)?;
-    Some(only)
+    new.pop().filter(|_| new.is_empty() && !unsure)
 }
 
 fn said_fatal(output: &Value) -> bool {

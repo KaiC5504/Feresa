@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use super::owners;
 use super::points::{Change, Point};
-use crate::store::{now_ms, row, rows};
+use crate::store::{exec, now_ms, row, rows};
 
 /// What is kept of one of the owner's messages.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -44,12 +44,9 @@ pub(crate) fn given(
     item: &ItemId,
     uuid: &str,
 ) -> anyhow::Result<()> {
-    db.execute(
-        "INSERT INTO points (thread_id, item_id, uuid, at_ms) VALUES (?1, ?2, ?3, ?4)
-         ON CONFLICT (thread_id, item_id) DO UPDATE SET uuid = excluded.uuid",
-        params![thread.0, item.0, uuid, now_ms()],
-    )?;
-    Ok(())
+    let sql = "INSERT INTO points (thread_id, item_id, uuid, at_ms) VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT (thread_id, item_id) DO UPDATE SET uuid = excluded.uuid";
+    exec(db, sql, params![thread.0, item.0, uuid, now_ms()])
 }
 
 pub(crate) fn set_before(
@@ -58,16 +55,17 @@ pub(crate) fn set_before(
     item: &ItemId,
     point: &Point,
 ) -> anyhow::Result<()> {
-    db.execute(
-        "INSERT INTO points (thread_id, item_id, before_tree, before_head, at_ms)
+    let sql = "INSERT INTO points (thread_id, item_id, before_tree, before_head, at_ms)
          VALUES (?1, ?2, ?3, ?4, ?5)
          ON CONFLICT (thread_id, item_id) DO UPDATE SET
             before_tree = coalesce(before_tree, excluded.before_tree),
             before_head = CASE WHEN before_tree IS NULL THEN excluded.before_head ELSE before_head END,
-            at_ms = excluded.at_ms",
+            at_ms = excluded.at_ms";
+    exec(
+        db,
+        sql,
         params![thread.0, item.0, point.tree, point.head, now_ms()],
-    )?;
-    Ok(())
+    )
 }
 
 pub(crate) fn set_after(
@@ -76,24 +74,22 @@ pub(crate) fn set_after(
     item: &ItemId,
     point: &Point,
 ) -> anyhow::Result<()> {
-    db.execute(
-        "UPDATE points SET after_tree = ?3, after_head = ?4, at_ms = ?5
-         WHERE thread_id = ?1 AND item_id = ?2",
+    let sql = "UPDATE points SET after_tree = ?3, after_head = ?4, at_ms = ?5
+         WHERE thread_id = ?1 AND item_id = ?2";
+    exec(
+        db,
+        sql,
         params![thread.0, item.0, point.tree, point.head, now_ms()],
-    )?;
-    Ok(())
+    )
 }
 
 /// The ids of the messages a fork takes along, at no time: the files are the first chat's.
 pub(crate) fn copy_ids(db: &Connection, from: &ThreadId, to: &ThreadId) -> anyhow::Result<()> {
-    db.execute(
-        "INSERT INTO points (thread_id, item_id, uuid, at_ms)
+    let sql = "INSERT INTO points (thread_id, item_id, uuid, at_ms)
          SELECT ?2, p.item_id, p.uuid, 0 FROM points p
          JOIN items i ON i.thread_id = ?2 AND i.item_id = p.item_id
-         WHERE p.thread_id = ?1",
-        params![from.0, to.0],
-    )?;
-    Ok(())
+         WHERE p.thread_id = ?1";
+    exec(db, sql, params![from.0, to.0])
 }
 
 /// The way back from a rewind.
@@ -163,15 +159,11 @@ pub(crate) fn undo(db: &Connection, thread: &ThreadId) -> anyhow::Result<Option<
 }
 
 pub(crate) fn set_undo(db: &Connection, thread: &ThreadId, undo: &Undo) -> anyhow::Result<()> {
-    db.execute(
-        "INSERT INTO rewinds (thread_id, json) VALUES (?1, ?2)
-         ON CONFLICT (thread_id) DO UPDATE SET json = excluded.json",
-        params![thread.0, serde_json::to_string(undo)?],
-    )?;
-    Ok(())
+    let sql = "INSERT INTO rewinds (thread_id, json) VALUES (?1, ?2)
+         ON CONFLICT (thread_id) DO UPDATE SET json = excluded.json";
+    exec(db, sql, params![thread.0, serde_json::to_string(undo)?])
 }
 
 pub(crate) fn forget_undo(db: &Connection, thread: &ThreadId) -> anyhow::Result<()> {
-    db.execute("DELETE FROM rewinds WHERE thread_id = ?1", [&thread.0])?;
-    Ok(())
+    exec(db, "DELETE FROM rewinds WHERE thread_id = ?1", [&thread.0])
 }

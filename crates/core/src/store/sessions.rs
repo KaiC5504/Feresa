@@ -9,8 +9,8 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    Ordered, drafts, first_position, from_sql_json, from_sql_name, made, new_id, now_ms, projects,
-    refused, row, rows,
+    Ordered, drafts, exec, first_position, from_sql_json, from_sql_name, made, new_id, now_ms,
+    projects, refused, row, rows,
 };
 
 pub const DEFAULT_TITLE: &str = "New session";
@@ -28,19 +28,11 @@ const SELECT: &str =
 
 /// A folder session's branch is git's to know, so it lives only as long as the connection: every
 /// session the store hands out, including the ones other changes broadcast, carries the branch
-/// last read from git.
-pub(super) fn create_branch_table(db: &Connection) -> rusqlite::Result<()> {
-    db.execute_batch(
-        "CREATE TEMP TABLE session_branches (session_id TEXT PRIMARY KEY, branch TEXT NOT NULL)",
-    )
-}
-
-/// Where each session stood when it last stopped being active, for [`BETWEEN_TURNS_MS`].
-pub(super) fn create_left_active_table(db: &Connection) -> rusqlite::Result<()> {
-    db.execute_batch(
-        "CREATE TEMP TABLE left_active (session_id TEXT PRIMARY KEY, position INTEGER NOT NULL, at_ms INTEGER NOT NULL)",
-    )
-}
+/// last read from git. Then where each session stood when it last stopped being active, for
+/// [`BETWEEN_TURNS_MS`].
+pub(super) const OWN_TABLES: &str = "
+    CREATE TEMP TABLE session_branches (session_id TEXT PRIMARY KEY, branch TEXT NOT NULL);
+    CREATE TEMP TABLE left_active (session_id TEXT PRIMARY KEY, position INTEGER NOT NULL, at_ms INTEGER NOT NULL)";
 
 /// Records the branch git reported for a folder session; `false` when it is what was known.
 pub fn set_branch(db: &Connection, id: &SessionId, branch: Option<&str>) -> anyhow::Result<bool> {
@@ -312,11 +304,8 @@ pub fn pull_and_left(
 
 pub fn set_left(db: &Connection, id: &SessionId, left: &Left) -> anyhow::Result<()> {
     let json = json_unless(*left == Left::default(), left)?;
-    db.execute(
-        "UPDATE sessions SET left_json = ?2 WHERE id = ?1",
-        params![id.0, json],
-    )?;
-    Ok(())
+    let sql = "UPDATE sessions SET left_json = ?2 WHERE id = ?1";
+    exec(db, sql, params![id.0, json])
 }
 
 fn work_at(
@@ -625,20 +614,15 @@ pub(super) fn lift_if_regrouped(
         None
     };
     if was == Group::Active {
-        db.execute(
-            "INSERT OR REPLACE INTO temp.left_active (session_id, position, at_ms) VALUES (?1, ?2, ?3)",
-            params![before.id.0, before.position, now],
-        )?;
+        let sql = "INSERT OR REPLACE INTO temp.left_active (session_id, position, at_ms) VALUES (?1, ?2, ?3)";
+        exec(db, sql, params![before.id.0, before.position, now])?;
     }
     after.position = match kept {
         Some(position) => position,
         None => first_position(db, Ordered::Sessions)?,
     };
-    db.execute(
-        "UPDATE sessions SET position = ?2 WHERE id = ?1",
-        params![after.id.0, after.position],
-    )?;
-    Ok(())
+    let sql = "UPDATE sessions SET position = ?2 WHERE id = ?1";
+    exec(db, sql, params![after.id.0, after.position])
 }
 
 /// `false` when there is no such session. Its threads go with it.
@@ -656,15 +640,6 @@ pub fn delete(db: &mut Connection, id: &SessionId) -> anyhow::Result<bool> {
 pub fn derive_status(threads: impl IntoIterator<Item = (ThreadStatus, u32)>) -> SessionStatus {
     let (mut running, mut failed) = (false, false);
     for (status, background) in threads {
-        if background > 0
-            && !matches!(
-                status,
-                ThreadStatus::NeedsApproval | ThreadStatus::NeedsAnswer
-            )
-        {
-            running = true;
-            continue;
-        }
         match status {
             ThreadStatus::NeedsApproval | ThreadStatus::NeedsAnswer => {
                 return SessionStatus::NeedsYou;
@@ -672,16 +647,15 @@ pub fn derive_status(threads: impl IntoIterator<Item = (ThreadStatus, u32)>) -> 
             ThreadStatus::Starting | ThreadStatus::Running | ThreadStatus::Resuming => {
                 running = true
             }
+            _ if background > 0 => running = true,
             ThreadStatus::Failed => failed = true,
             ThreadStatus::Idle => {}
         }
     }
-    if running {
-        SessionStatus::Running
-    } else if failed {
-        SessionStatus::Failed
-    } else {
-        SessionStatus::Idle
+    match (running, failed) {
+        (true, _) => SessionStatus::Running,
+        (_, true) => SessionStatus::Failed,
+        _ => SessionStatus::Idle,
     }
 }
 

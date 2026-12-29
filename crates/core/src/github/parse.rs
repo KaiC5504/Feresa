@@ -2,13 +2,13 @@
 
 use std::collections::HashMap;
 
-use anyhow::Context;
+use anyhow::{Context, Result};
 use feresa_protocol::{
     CheckState, ChecksSummary, FileChange, FileDiff, GithubAround, GithubCheck, GithubClosedAs,
     GithubComment, GithubCommit, GithubCounts, GithubDetails, GithubEvent, GithubEventKind,
     GithubIssue, GithubKind, GithubLabel, GithubLink, GithubMeta, GithubMilestone, GithubPage,
-    GithubPull, GithubPullChecks, GithubReaction, GithubReactionKind, GithubReview,
-    GithubReviewComment, GithubState, GithubSummary, ReviewDecision, ReviewState, TimelineEntry,
+    GithubPull, GithubPullChecks, GithubReaction, GithubReview, GithubReviewComment, GithubState,
+    GithubSummary, ReviewState, TimelineEntry,
 };
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -20,6 +20,121 @@ use crate::worktrees::PullHead;
 
 /// What GitHub calls an account that no longer exists.
 const GHOST: &str = "ghost";
+const ODD: &str = "GitHub answered in a shape Feresa does not know";
+
+/// One object of an answer, read a field at a time.
+#[derive(Clone, Copy)]
+struct Node<'a>(&'a Value);
+
+impl<'a> Node<'a> {
+    fn read<T: Deserialize<'a>>(self) -> Result<T> {
+        T::deserialize(self.0).context(ODD)
+    }
+
+    fn get<T: Deserialize<'a>>(self, field: &str) -> Result<T> {
+        let read = T::deserialize(&self.0[field]);
+        read.with_context(|| format!("{ODD}, in `{field}`"))
+    }
+
+    /// A field that not every query asks for.
+    fn asked<T: Deserialize<'a> + Default>(self, field: &str) -> Result<T> {
+        let found = self.0.get(field);
+        found.map_or_else(|| Ok(T::default()), |found| Node(found).read())
+    }
+
+    fn node(self, field: &str) -> Option<Node<'a>> {
+        self.0.get(field).filter(|it| !it.is_null()).map(Node)
+    }
+
+    fn needed(self, field: &str) -> Result<Node<'a>> {
+        self.node(field)
+            .with_context(|| format!("{ODD}, in `{field}`"))
+    }
+
+    fn one<T>(self, field: &str, read: impl Fn(Node<'a>) -> Result<T>) -> Result<Option<T>> {
+        self.node(field).map(read).transpose()
+    }
+
+    /// What `page` lists, with a null for each GitHub keeps from this account.
+    fn listed(self, page: &str) -> Result<Vec<Node<'a>>> {
+        let odd = || format!("{ODD}, in `{page}`");
+        let page = self.0[page].as_object().with_context(odd)?;
+        let Some(nodes) = page.get("nodes") else {
+            return Ok(Vec::new());
+        };
+        let nodes = nodes.as_array().with_context(odd)?;
+        Ok(nodes.iter().map(Node).collect())
+    }
+
+    fn nodes(self, page: &str) -> Result<Vec<Node<'a>>> {
+        let mut nodes = self.listed(page)?;
+        nodes.retain(|node| !node.0.is_null());
+        Ok(nodes)
+    }
+
+    fn all<T>(self, page: &str, read: impl Fn(Node<'a>) -> Result<T>) -> Result<Vec<T>> {
+        self.nodes(page)?.into_iter().map(read).collect()
+    }
+
+    /// The same of a page that not every query asks for.
+    fn any<T>(self, page: &str, read: impl Fn(Node<'a>) -> Result<T>) -> Result<Vec<T>> {
+        let asked = self.node(page).map(|_| self.all(page, read));
+        asked.unwrap_or_else(|| Ok(Vec::new()))
+    }
+
+    fn count(self, page: &str) -> Result<u32> {
+        Node(&self.0[page]).get("totalCount")
+    }
+
+    fn page_info(self, page: &str) -> Result<PageInfo> {
+        Node(&self.0[page]).asked("pageInfo")
+    }
+
+    /// Whether `page` leaves some out.
+    fn is_cut(self, page: &str) -> Result<bool> {
+        Ok(self.page_info(page)?.has_next_page)
+    }
+
+    fn logins(self, page: &str) -> Result<Vec<String>> {
+        self.all(page, |user| user.get("login"))
+    }
+
+    fn time(self, field: &str) -> Result<i64> {
+        Ok(time_ms(self.get(field)?))
+    }
+
+    fn time_if_any(self, field: &str) -> Result<Option<i64>> {
+        Ok(self.get::<Option<&str>>(field)?.map(time_ms))
+    }
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct PageInfo {
+    has_next_page: bool,
+    end_cursor: Option<String>,
+}
+
+impl PageInfo {
+    /// Where the next page starts, when there is one.
+    fn next(self) -> Option<String> {
+        self.end_cursor.filter(|_| self.has_next_page)
+    }
+}
+
+/// What GitHub answered about the repository asked for.
+fn repository(data: &Value) -> Result<Node<'_>> {
+    data.as_object().context(ODD)?;
+    // Missing when GitHub answered for no repository, which `gh` reports as a failure first.
+    let repository = Node(data).node("repository");
+    repository.context("GitHub answered without the repository")
+}
+
+/// The protocol's word for one of GitHub's, which are the same in capitals; `None` for one the
+/// protocol does not have.
+fn known<T: DeserializeOwned>(word: Option<&str>) -> Option<T> {
+    serde_json::from_value(word?.to_lowercase().into()).ok()
+}
 
 #[derive(Deserialize)]
 struct Login {
@@ -37,150 +152,73 @@ fn person(actor: Option<Login>) -> (String, Option<String>) {
     )
 }
 
-fn login(actor: Option<Login>) -> String {
-    person(actor).0
-}
-
-/// What stands beside a text, and the text itself as written.
-#[derive(Default, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
-struct AroundNode {
-    body: Option<String>,
-    url: Option<String>,
-    last_edited_at: Option<String>,
-    viewer_did_author: bool,
-    viewer_can_update: bool,
-    viewer_can_delete: bool,
-    viewer_can_react: bool,
-    reaction_groups: Option<Vec<ReactionGroup>>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ReactionGroup {
-    content: String,
-    viewer_has_reacted: bool,
-    reactors: Count,
-}
-
-impl ReactionGroup {
-    fn reaction(self) -> Option<GithubReaction> {
-        use GithubReactionKind as Kind;
-        let kind = match self.content.as_str() {
-            "THUMBS_UP" => Kind::ThumbsUp,
-            "THUMBS_DOWN" => Kind::ThumbsDown,
-            "LAUGH" => Kind::Laugh,
-            "HOORAY" => Kind::Hooray,
-            "CONFUSED" => Kind::Confused,
-            "HEART" => Kind::Heart,
-            "ROCKET" => Kind::Rocket,
-            "EYES" => Kind::Eyes,
-            _ => return None,
-        };
-        (self.reactors.total_count > 0).then_some(GithubReaction {
-            kind,
-            count: self.reactors.total_count,
-            mine: self.viewer_has_reacted,
-        })
-    }
-}
-
-impl AroundNode {
-    /// GitHub lets a repository's owner rewrite what others said there; the window offers it only
-    /// for the account's own words.
-    fn of_a_comment(self) -> (Option<String>, GithubAround) {
-        let own = self.viewer_did_author;
-        let (body, around) = self.of_an_item();
-        let can_edit = around.can_edit && own;
-        (body, GithubAround { can_edit, ..around })
-    }
-
-    fn of_an_item(self) -> (Option<String>, GithubAround) {
-        let groups = self.reaction_groups.unwrap_or_default().into_iter();
-        let around = GithubAround {
-            reactions: groups.filter_map(ReactionGroup::reaction).collect(),
-            edited: self.last_edited_at.is_some(),
-            can_react: self.viewer_can_react,
-            can_edit: self.viewer_can_update,
-            can_delete: self.viewer_can_delete,
-            url: self.url,
-        };
-        (self.body, around)
-    }
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct MilestoneNode {
-    number: u32,
-    title: String,
-    #[serde(default)]
-    progress_percentage: f64,
-}
-
-impl From<MilestoneNode> for GithubMilestone {
-    fn from(milestone: MilestoneNode) -> Self {
-        GithubMilestone {
-            number: milestone.number,
-            title: milestone.title,
-            done_percent: milestone.progress_percentage.clamp(0.0, 100.0) as u32,
+/// What stands beside a text.
+fn around(node: Node) -> Result<GithubAround> {
+    let mut reactions = Vec::new();
+    for group in node.0["reactionGroups"].as_array().into_iter().flatten() {
+        let (group, count) = (Node(group), Node(group).count("reactors")?);
+        if let Some(kind) = known(group.get("content")?)
+            && count > 0
+        {
+            let mine = group.get("viewerHasReacted")?;
+            reactions.push(GithubReaction { kind, count, mine });
         }
     }
+    Ok(GithubAround {
+        reactions,
+        edited: node.node("lastEditedAt").is_some(),
+        can_react: node.asked("viewerCanReact")?,
+        can_edit: node.asked("viewerCanUpdate")?,
+        can_delete: node.asked("viewerCanDelete")?,
+        url: node.get("url")?,
+    })
 }
 
-#[derive(Default, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
-struct DetailsNode {
-    milestone: Option<MilestoneNode>,
-    locked: bool,
-    viewer_subscription: Option<String>,
-    viewer_can_label: bool,
+/// GitHub lets a repository's owner rewrite what others said there; the window offers it only
+/// for the account's own words.
+fn around_a_comment(node: Node) -> Result<GithubAround> {
+    let around = around(node)?;
+    let can_edit = around.can_edit && node.asked("viewerDidAuthor")?;
+    Ok(GithubAround { can_edit, ..around })
 }
 
-impl From<DetailsNode> for GithubDetails {
-    fn from(node: DetailsNode) -> Self {
-        GithubDetails {
-            milestone: node.milestone.map(Into::into),
-            locked: node.locked,
-            subscribed: node.viewer_subscription.as_deref() == Some("SUBSCRIBED"),
-            can_manage: node.viewer_can_label,
-        }
-    }
+fn milestone(node: Node) -> Result<GithubMilestone> {
+    let done: f64 = node.asked("progressPercentage")?;
+    Ok(GithubMilestone {
+        number: node.get("number")?,
+        title: node.get("title")?,
+        done_percent: done.clamp(0.0, 100.0) as u32,
+    })
 }
 
-/// Another issue or pull request, named with how it stands where that is asked for.
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct OtherItem {
-    number: u32,
-    title: String,
-    url: String,
-    #[serde(default)]
-    state: String,
-    state_reason: Option<String>,
-    #[serde(default)]
-    is_cross_repository: bool,
+fn details(node: Node) -> Result<GithubDetails> {
+    Ok(GithubDetails {
+        milestone: node.one("milestone", milestone)?,
+        locked: node.asked("locked")?,
+        subscribed: node.0["viewerSubscription"] == "SUBSCRIBED",
+        can_manage: node.asked("viewerCanLabel")?,
+    })
 }
 
-impl OtherItem {
-    fn issue(self) -> GithubLink {
-        let state = issue_state(&self.state, self.state_reason.as_deref());
-        GithubLink {
-            kind: GithubKind::Issue,
-            ..self.pull(Some(state))
-        }
-    }
+/// Another issue or pull request, whose address REST and GraphQL name differently.
+fn link(node: Node, url: &str, kind: GithubKind, state: Option<GithubState>) -> Result<GithubLink> {
+    Ok(GithubLink {
+        kind,
+        number: node.get("number")?,
+        title: node.get("title")?,
+        url: node.get(url)?,
+        state,
+        head: None,
+    })
+}
 
-    fn pull(self, state: Option<GithubState>) -> GithubLink {
-        GithubLink {
-            kind: GithubKind::Pull,
-            number: self.number,
-            title: self.title,
-            url: self.url,
-            state,
-            head: None,
-        }
-    }
+fn issue_link(node: Node) -> Result<GithubLink> {
+    let state = issue_state(node.asked("state")?, node.get("stateReason")?);
+    link(node, "url", GithubKind::Issue, Some(state))
+}
+
+fn pull_link(node: Node, state: Option<GithubState>) -> Result<GithubLink> {
+    link(node, "url", GithubKind::Pull, state)
 }
 
 fn issue_state(state: &str, reason: Option<&str>) -> GithubState {
@@ -192,121 +230,54 @@ fn issue_state(state: &str, reason: Option<&str>) -> GithubState {
     }
 }
 
+fn pull_state(state: &str) -> GithubState {
+    known(Some(state)).unwrap_or(GithubState::Closed)
+}
+
 fn closed_as(state: &str, reason: Option<&str>) -> Option<GithubClosedAs> {
-    match (state, reason) {
-        ("OPEN", _) => None,
-        (_, Some("NOT_PLANNED")) => Some(GithubClosedAs::NotPlanned),
-        (_, Some("DUPLICATE")) => Some(GithubClosedAs::Duplicate),
-        _ => Some(GithubClosedAs::Completed),
-    }
-}
-
-/// A member of a union GitHub answers with a login, or a team with a name.
-#[derive(Deserialize)]
-struct Someone {
-    login: Option<String>,
-    name: Option<String>,
-}
-
-impl Someone {
-    fn name(self) -> Option<String> {
-        self.login.or(self.name)
-    }
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Nodes<T> {
-    #[serde(default)]
-    page_info: PageInfo,
-    #[serde(default = "Vec::new")]
-    nodes: Vec<Option<T>>,
-}
-
-impl<T> Nodes<T> {
-    fn all(self) -> impl Iterator<Item = T> {
-        self.nodes.into_iter().flatten()
-    }
-}
-
-#[derive(Default, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct PageInfo {
-    #[serde(default)]
-    has_next_page: bool,
-    end_cursor: Option<String>,
-}
-
-impl PageInfo {
-    /// Where the next page starts, when there is one.
-    fn next(self) -> Option<String> {
-        self.end_cursor.filter(|_| self.has_next_page)
-    }
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Count {
-    total_count: u32,
-}
-
-#[derive(Deserialize)]
-struct LabelNode {
-    name: String,
-    color: String,
-}
-
-impl From<LabelNode> for GithubLabel {
-    fn from(label: LabelNode) -> Self {
-        GithubLabel {
-            name: label.name,
-            color: label.color,
-        }
-    }
+    (state != "OPEN").then(|| known(reason).unwrap_or(GithubClosedAs::Completed))
 }
 
 /// An issue or a pull request in a list.
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ItemRow {
-    number: u32,
-    title: String,
-    url: String,
-    state: String,
-    created_at: String,
-    updated_at: String,
-    author: Option<Login>,
-    comments: Count,
-    labels: Nodes<LabelNode>,
-    /// Only an issue's.
-    state_reason: Option<String>,
-    /// Only a pull request's, as the rest.
-    #[serde(default)]
-    is_draft: bool,
-    review_decision: Option<String>,
-    commits: Option<Nodes<Commit<Checked<RollupCounts>>>>,
+fn row(node: Node, kind: GithubKind) -> Result<GithubSummary> {
+    let state = node.get("state")?;
+    let (author, avatar_url) = person(node.get("author")?);
+    let rollup = node.one("commits", |_| last_checks(node, "commits"))?;
+    Ok(GithubSummary {
+        kind,
+        number: node.get("number")?,
+        title: node.get("title")?,
+        state: match kind {
+            GithubKind::Issue => issue_state(state, node.get("stateReason")?),
+            GithubKind::Pull => pull_state(state),
+        },
+        draft: node.asked("isDraft")?,
+        author,
+        avatar_url,
+        created_ms: node.time("createdAt")?,
+        updated_ms: node.time("updatedAt")?,
+        comments: node.count("comments")?,
+        labels: node.all("labels", Node::read)?,
+        url: node.get("url")?,
+        checks: in_short(rollup.flatten())?,
+        review: known(node.get("reviewDecision")?),
+        session_id: None,
+    })
 }
 
-#[derive(Deserialize)]
-struct Commit<T> {
-    commit: T,
+/// What holds the checks of the only commit in `page`, the last.
+fn last_checks<'a>(node: Node<'a>, page: &str) -> Result<Option<Node<'a>>> {
+    let commits = node.nodes(page)?;
+    let Some(last) = commits.first() else {
+        return Ok(None);
+    };
+    let commit = last.needed("commit")?;
+    Ok(commit.node("statusCheckRollup"))
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Checked<T> {
-    status_check_rollup: Option<Rollup<T>>,
-}
-
-#[derive(Deserialize)]
-struct Rollup<T> {
-    contexts: T,
-}
-
-/// The checks of a page of one commit, the last.
-fn contexts<T>(last_commit: Nodes<Commit<Checked<T>>>) -> Option<T> {
-    let commit = last_commit.all().next()?.commit;
-    Some(commit.status_check_rollup?.contexts)
+fn in_short(rollup: Option<Node>) -> Result<Option<ChecksSummary>> {
+    let counts = rollup.map(|rollup| rollup.get("contexts")).transpose()?;
+    Ok(counts.and_then(checks_summary))
 }
 
 #[derive(Deserialize)]
@@ -324,77 +295,39 @@ struct StateCount {
     count: u32,
 }
 
-fn pull_state(state: &str) -> GithubState {
-    match state {
-        "OPEN" => GithubState::Open,
-        "MERGED" => GithubState::Merged,
-        _ => GithubState::Closed,
-    }
-}
-
-impl ItemRow {
-    fn summary(self, kind: GithubKind) -> GithubSummary {
-        let state = match kind {
-            GithubKind::Issue => issue_state(&self.state, self.state_reason.as_deref()),
-            GithubKind::Pull => pull_state(&self.state),
-        };
-        let review = match self.review_decision.as_deref() {
-            Some("APPROVED") => Some(ReviewDecision::Approved),
-            Some("CHANGES_REQUESTED") => Some(ReviewDecision::ChangesRequested),
-            Some("REVIEW_REQUIRED") => Some(ReviewDecision::ReviewRequired),
-            _ => None,
-        };
-        let (author, avatar_url) = person(self.author);
-        GithubSummary {
-            kind,
-            number: self.number,
-            title: self.title,
-            state,
-            draft: self.is_draft,
-            author,
-            avatar_url,
-            created_ms: time_ms(&self.created_at),
-            updated_ms: time_ms(&self.updated_at),
-            comments: self.comments.total_count,
-            labels: self.labels.all().map(Into::into).collect(),
-            url: self.url,
-            checks: self.commits.and_then(contexts).and_then(checks_summary),
-            review,
-            session_id: None,
-        }
-    }
-}
-
 /// Skipped, neutral and stale checks count as neither passed nor failed, as on GitHub.
+fn check_state(word: &str) -> CheckState {
+    match word {
+        "SUCCESS" => CheckState::Success,
+        "FAILURE" | "ERROR" | "TIMED_OUT" | "CANCELLED" | "STARTUP_FAILURE" | "ACTION_REQUIRED" => {
+            CheckState::Failure
+        }
+        "PENDING" | "QUEUED" | "IN_PROGRESS" | "WAITING" | "REQUESTED" | "EXPECTED" => {
+            CheckState::Pending
+        }
+        _ => CheckState::Neutral,
+    }
+}
+
 fn checks_summary(counts: RollupCounts) -> Option<ChecksSummary> {
-    let (mut passed, mut failed, mut pending, mut other) = (0, 0, 0, 0);
-    let all = counts
-        .check_run_counts_by_state
-        .iter()
-        .chain(&counts.status_context_counts_by_state);
-    for StateCount { state, count } in all {
-        let bucket = match state.as_str() {
-            "SUCCESS" => &mut passed,
-            "FAILURE" | "ERROR" | "TIMED_OUT" | "CANCELLED" | "STARTUP_FAILURE"
-            | "ACTION_REQUIRED" => &mut failed,
-            "PENDING" | "QUEUED" | "IN_PROGRESS" | "WAITING" | "REQUESTED" | "EXPECTED" => {
-                &mut pending
-            }
-            _ => &mut other,
-        };
-        *bucket += count;
-    }
-    if passed + failed + pending + other == 0 {
-        return None;
-    }
+    let runs = counts.check_run_counts_by_state.iter();
+    let all = runs.chain(&counts.status_context_counts_by_state);
+    let count = |state| {
+        let those = all.clone().filter(|it| check_state(&it.state) == state);
+        those.map(|it| it.count).sum()
+    };
+    let (failed, pending) = (count(CheckState::Failure), count(CheckState::Pending));
+    let passed = count(CheckState::Success);
     let state = if failed > 0 {
         CheckState::Failure
     } else if pending > 0 {
         CheckState::Pending
     } else if passed > 0 {
         CheckState::Success
-    } else {
+    } else if count(CheckState::Neutral) > 0 {
         CheckState::Neutral
+    } else {
+        return None;
     };
     Some(ChecksSummary {
         state,
@@ -404,391 +337,178 @@ fn checks_summary(counts: RollupCounts) -> Option<ChecksSummary> {
     })
 }
 
-#[derive(Deserialize)]
-#[serde(tag = "__typename")]
-enum Row {
-    Issue(ItemRow),
-    PullRequest(ItemRow),
-    #[serde(other)]
-    Other,
+/// `None` for what is neither an issue nor a pull request.
+fn item(node: Node) -> Result<Option<GithubSummary>> {
+    let kind = match node.get("__typename")? {
+        "Issue" => GithubKind::Issue,
+        "PullRequest" => GithubKind::Pull,
+        _ => return Ok(None),
+    };
+    row(node, kind).map(Some)
 }
 
-impl Row {
-    fn summary(self) -> Option<GithubSummary> {
-        match self {
-            Row::Issue(row) => Some(row.summary(GithubKind::Issue)),
-            Row::PullRequest(row) => Some(row.summary(GithubKind::Pull)),
-            Row::Other => None,
-        }
-    }
-}
-
-fn read<T: DeserializeOwned>(data: Value) -> anyhow::Result<T> {
-    serde_json::from_value(data).context("GitHub answered in a shape Feresa does not know")
-}
-
-#[derive(Deserialize)]
-struct Answer<T> {
-    /// Missing when GitHub answered for no repository, which `gh` reports as a failure first.
-    repository: Option<T>,
-}
-
-/// What GitHub answered about the repository asked for.
-fn repository<T: DeserializeOwned>(data: Value) -> anyhow::Result<T> {
-    let Answer { repository } = read(data)?;
-    repository.context("GitHub answered without the repository")
-}
-
-#[derive(Deserialize)]
-struct ListData {
-    search: Search,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Search {
-    issue_count: u32,
-    page_info: PageInfo,
-    nodes: Vec<Option<Row>>,
-}
-
-pub(super) fn page(data: Value) -> anyhow::Result<GithubPage> {
-    let ListData { search } = read(data)?;
-    let rows = search.nodes.into_iter().flatten();
+pub(super) fn page(data: Value) -> Result<GithubPage> {
+    let data = Node(&data);
     Ok(GithubPage {
-        items: rows.filter_map(Row::summary).collect(),
-        total: search.issue_count,
-        cursor: search.page_info.next(),
+        total: Node(&data.0["search"]).get("issueCount")?,
+        items: data.all("search", item)?.into_iter().flatten().collect(),
+        cursor: data.page_info("search")?.next(),
     })
 }
 
-#[derive(Deserialize)]
-struct CandidatesRepo {
-    issues: Nodes<Candidate>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Candidate {
-    #[serde(flatten)]
-    row: ItemRow,
-    viewer_did_author: bool,
-    by: Option<Author>,
-}
-
-#[derive(Deserialize)]
-struct Author {
-    #[serde(rename = "__typename")]
-    kind: String,
-    login: String,
-}
-
-impl Candidate {
-    /// Written by the signed-in account, or by the repository's own workflows. Claude does what an
-    /// issue says without the owner looking on, so a stranger's is never one.
-    fn is_trusted(&self) -> bool {
-        self.viewer_did_author
-            || self
-                .by
-                .as_ref()
-                .is_some_and(|by| by.kind == "Bot" && by.login == "github-actions")
-    }
+/// Whether the signed-in account wrote it, or the repository's own workflows. Claude does what an
+/// issue says without the owner looking on, so a stranger's is never one.
+fn is_trusted(issue: Node) -> Result<bool> {
+    let by = &issue.0["by"];
+    let by_workflow = by["__typename"] == "Bot" && by["login"] == "github-actions";
+    Ok(issue.get("viewerDidAuthor")? || by_workflow)
 }
 
 /// The issues Claude may take by itself, and where the next page starts.
-pub(super) fn candidates(data: Value) -> anyhow::Result<(Vec<GithubSummary>, Option<String>)> {
-    let Nodes { page_info, nodes } = repository::<CandidatesRepo>(data)?.issues;
-    let nodes: Option<Vec<Candidate>> = nodes.into_iter().collect();
-    let nodes = nodes.context("GitHub answered in a shape Feresa does not know")?;
-    let trusted = nodes.into_iter().filter(Candidate::is_trusted);
-    let issues = trusted.map(|one| one.row.summary(GithubKind::Issue));
-    Ok((issues.collect(), page_info.next()))
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct SummaryRepo {
-    issue_or_pull_request: Option<Row>,
+pub(super) fn candidates(data: Value) -> Result<(Vec<GithubSummary>, Option<String>)> {
+    let repo = repository(&data)?;
+    let mut issues = Vec::new();
+    for issue in repo.listed("issues")? {
+        if is_trusted(issue)? {
+            issues.push(row(issue, GithubKind::Issue)?);
+        }
+    }
+    Ok((issues, repo.page_info("issues")?.next()))
 }
 
 /// `None` when the repository has no issue or pull request of that number.
-pub(super) fn summary(data: Value) -> anyhow::Result<Option<GithubSummary>> {
-    let repo: SummaryRepo = repository(data)?;
-    Ok(repo.issue_or_pull_request.and_then(Row::summary))
+pub(super) fn summary(data: Value) -> Result<Option<GithubSummary>> {
+    let found = repository(&data)?.one("issueOrPullRequest", item)?;
+    Ok(found.flatten())
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct CountsRepo {
-    issues: Count,
-    pull_requests: Count,
-}
-
-pub(super) fn counts(data: Value) -> anyhow::Result<GithubCounts> {
-    let repo: CountsRepo = repository(data)?;
+pub(super) fn counts(data: Value) -> Result<GithubCounts> {
+    let repo = repository(&data)?;
     Ok(GithubCounts {
-        issues: repo.issues.total_count,
-        pulls: repo.pull_requests.total_count,
+        issues: repo.count("issues")?,
+        pulls: repo.count("pullRequests")?,
     })
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct MetaRepo {
-    default_branch_ref: Option<BranchName>,
-    labels: Nodes<LabelNode>,
-    assignable_users: Nodes<Login>,
-    milestones: Option<Nodes<MilestoneNode>>,
+/// `None` for an empty repository.
+fn default_branch(repo: Node) -> Result<Option<String>> {
+    repo.one("defaultBranchRef", |branch| branch.get("name"))
 }
 
-#[derive(Deserialize)]
-struct BranchName {
-    name: String,
-}
-
-pub(super) fn meta(data: Value) -> anyhow::Result<GithubMeta> {
-    let viewer: Login = read(data["viewer"].clone())?;
-    let repo: MetaRepo = repository(data)?;
+pub(super) fn meta(data: Value) -> Result<GithubMeta> {
+    let viewer: Login = Node(&data).get("viewer")?;
+    let repo = repository(&data)?;
     Ok(GithubMeta {
-        labels: repo.labels.all().map(Into::into).collect(),
-        milestones: repo
-            .milestones
-            .map(|page| page.all().map(Into::into).collect())
-            .unwrap_or_default(),
-        assignees: repo.assignable_users.all().map(|user| user.login).collect(),
-        // An empty repository has no default branch yet.
-        default_branch: repo
-            .default_branch_ref
-            .map(|branch| branch.name)
-            .unwrap_or_default(),
+        labels: repo.all("labels", Node::read)?,
+        milestones: repo.any("milestones", milestone)?,
+        assignees: repo.logins("assignableUsers")?,
+        default_branch: default_branch(repo)?.unwrap_or_default(),
         viewer: viewer.login,
         viewer_avatar_url: viewer.avatar_url,
     })
 }
 
-#[derive(Deserialize)]
-#[serde(tag = "__typename")]
-enum Entry {
-    IssueComment(CommentNode),
-    LabeledEvent(EventNode),
-    UnlabeledEvent(EventNode),
-    AssignedEvent(EventNode),
-    UnassignedEvent(EventNode),
-    ClosedEvent(EventNode),
-    ReopenedEvent(EventNode),
-    CrossReferencedEvent(EventNode),
-    ConnectedEvent(EventNode),
-    MergedEvent(EventNode),
-    ReviewRequestedEvent(EventNode),
-    RenamedTitleEvent(EventNode),
-    MilestonedEvent(EventNode),
-    DemilestonedEvent(EventNode),
-    LockedEvent(EventNode),
-    UnlockedEvent(EventNode),
-    PinnedEvent(EventNode),
-    UnpinnedEvent(EventNode),
-    SubIssueAddedEvent(EventNode),
-    SubIssueRemovedEvent(EventNode),
-    PullRequestReview(ReviewNode),
-    #[serde(other)]
-    Other,
+/// `#n title`, with the repository in front when it is another one than `repo`.
+fn subject(other: Option<Node>, repo: &str) -> Result<Option<String>> {
+    let Some(other) = other else {
+        return Ok(None);
+    };
+    let Some(number) = other.get::<Option<u32>>("number")? else {
+        return Ok(None);
+    };
+    let title: Option<&str> = other.get("title")?;
+    let there = other.one("repository", |it| it.get::<&str>("nameWithOwner"))?;
+    let there = there.filter(|there| !there.eq_ignore_ascii_case(repo));
+    Ok(Some(format!(
+        "{}#{number} {}",
+        there.unwrap_or_default(),
+        title.unwrap_or_default()
+    )))
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct CommentNode {
-    id: String,
-    author: Option<Login>,
-    author_association: Option<String>,
-    created_at: String,
-    #[serde(rename = "bodyHTML")]
-    body_html: String,
-    #[serde(flatten)]
-    around: AroundNode,
-}
-
-/// Who did what and when. What it was about each kind says in a field of its own.
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct EventNode {
-    actor: Option<Login>,
-    created_at: String,
-    label: Option<LabelNode>,
-    assignee: Option<Someone>,
-    requested_reviewer: Option<Someone>,
-    state_reason: Option<String>,
-    duplicate_of: Option<Referrer>,
-    source: Option<Referrer>,
-    subject: Option<Referrer>,
-    sub_issue: Option<Referrer>,
-    current_title: Option<String>,
-    milestone_title: Option<String>,
-    commit: Option<ShortCommit>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ShortCommit {
-    abbreviated_oid: String,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Referrer {
-    number: Option<u32>,
-    title: Option<String>,
-    repository: Option<RepoName>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct RepoName {
-    name_with_owner: String,
-}
-
-impl Referrer {
-    /// `#n title`, with the repository in front when it is another one.
-    fn subject(self, repo: &str) -> Option<String> {
-        let number = self.number?;
-        let title = self.title.unwrap_or_default();
-        Some(match self.repository {
-            Some(other) if !other.name_with_owner.eq_ignore_ascii_case(repo) => {
-                format!("{}#{number} {title}", other.name_with_owner)
-            }
-            _ => format!("#{number} {title}"),
-        })
-    }
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ReviewNode {
-    id: String,
-    author: Option<Login>,
-    state: String,
-    submitted_at: Option<String>,
-    created_at: String,
-    #[serde(rename = "bodyHTML")]
-    body_html: String,
-    #[serde(flatten)]
-    around: AroundNode,
-}
-
-/// Where an entry sits: the repository it belongs to and its own number, which tell the item
-/// a reference points to apart from the item itself.
-struct Item<'a> {
-    repo: &'a str,
-    number: u32,
-}
-
-impl EventNode {
-    fn entry(self, kind: GithubEventKind, item: &Item) -> TimelineEntry {
-        use GithubEventKind as Kind;
-        let named = |other: Option<Referrer>| other.and_then(|it| it.subject(item.repo));
-        let (label, color) = self.label.map(|label| (label.name, label.color)).unzip();
-        let subject = match kind {
+/// What happened to issue or pull request `number` of `repo`, who did it and when.
+fn event(node: Node, kind: GithubEventKind, repo: &str, number: u32) -> Result<TimelineEntry> {
+    use GithubEventKind as Kind;
+    let named = |field| subject(node.node(field), repo);
+    // A user has a login, a team a name.
+    let someone = |field: &str| {
+        let someone = &node.0[field];
+        let name = someone["login"].as_str().or(someone["name"].as_str());
+        name.map(str::to_owned)
+    };
+    let label = node.node("label").map(Node::read::<GithubLabel>);
+    let (label, color) = label.transpose()?.map(|it| (it.name, it.color)).unzip();
+    let actor: Option<Login> = node.get("actor")?;
+    let (actor, avatar_url) = actor.map(|it| (it.login, it.avatar_url)).unzip();
+    Ok(TimelineEntry::Event(GithubEvent {
+        kind,
+        actor,
+        avatar_url: avatar_url.flatten(),
+        at_ms: node.time("createdAt")?,
+        subject: match kind {
             Kind::Labeled | Kind::Unlabeled => label,
-            Kind::Assigned | Kind::Unassigned => self.assignee.and_then(Someone::name),
-            Kind::ReviewRequested => self.requested_reviewer.and_then(Someone::name),
-            Kind::Closed => closed_as("CLOSED", self.state_reason.as_deref())
-                .and_then(|it| closed_words(it, named(self.duplicate_of))),
-            Kind::Referenced => named(self.source),
+            Kind::Assigned | Kind::Unassigned => someone("assignee"),
+            Kind::ReviewRequested => someone("requestedReviewer"),
+            Kind::Closed => {
+                let of = named("duplicateOf")?;
+                closed_as("CLOSED", node.get("stateReason")?).and_then(|it| closed_words(it, of))
+            }
+            Kind::Referenced => named("source")?,
             // Either end may be this item; the subject is the other one.
-            Kind::Connected => named(match self.source {
-                Some(source) if source.number != Some(item.number) => Some(source),
-                _ => self.subject,
-            }),
-            Kind::SubIssueAdded | Kind::SubIssueRemoved => named(self.sub_issue),
-            Kind::Renamed => self.current_title,
-            Kind::Milestoned | Kind::Demilestoned => self.milestone_title,
-            Kind::Merged => self.commit.map(|commit| commit.abbreviated_oid),
+            Kind::Connected => {
+                let source = node.node("source");
+                let source = source.filter(|source| source.0["number"] != number);
+                subject(source.or(node.node("subject")), repo)?
+            }
+            Kind::SubIssueAdded | Kind::SubIssueRemoved => named("subIssue")?,
+            Kind::Renamed => node.get("currentTitle")?,
+            Kind::Milestoned | Kind::Demilestoned => node.get("milestoneTitle")?,
+            Kind::Merged => node.one("commit", |commit| commit.get("abbreviatedOid"))?,
             Kind::Reopened | Kind::Locked | Kind::Unlocked | Kind::Pinned | Kind::Unpinned => None,
-        };
-        let actor = self.actor.map(|actor| (actor.login, actor.avatar_url));
-        let (actor, avatar_url) = actor.unzip();
-        TimelineEntry::Event(GithubEvent {
-            kind,
-            actor,
-            avatar_url: avatar_url.flatten(),
-            at_ms: time_ms(&self.created_at),
-            subject,
-            color,
-        })
-    }
+        },
+        color,
+    }))
 }
 
-impl Entry {
-    fn into_entry(
-        self,
-        item: &Item,
-        threads: &mut HashMap<String, Vec<GithubReviewComment>>,
-    ) -> Option<TimelineEntry> {
-        use GithubEventKind as Kind;
-        Some(match self {
-            Entry::IssueComment(node) => {
-                let (author, avatar_url) = person(node.author);
-                let (markdown, around) = node.around.of_a_comment();
-                TimelineEntry::Comment(GithubComment {
-                    id: node.id,
-                    author,
-                    avatar_url,
-                    association: node.author_association,
-                    created_ms: time_ms(&node.created_at),
-                    body_html: node.body_html,
-                    markdown,
-                    around,
-                })
-            }
-            Entry::LabeledEvent(node) => node.entry(Kind::Labeled, item),
-            Entry::UnlabeledEvent(node) => node.entry(Kind::Unlabeled, item),
-            Entry::AssignedEvent(node) => node.entry(Kind::Assigned, item),
-            Entry::UnassignedEvent(node) => node.entry(Kind::Unassigned, item),
-            Entry::ClosedEvent(node) => node.entry(Kind::Closed, item),
-            Entry::ReopenedEvent(node) => node.entry(Kind::Reopened, item),
-            Entry::CrossReferencedEvent(node) => node.entry(Kind::Referenced, item),
-            Entry::ConnectedEvent(node) => node.entry(Kind::Connected, item),
-            Entry::MergedEvent(node) => node.entry(Kind::Merged, item),
-            Entry::ReviewRequestedEvent(node) => node.entry(Kind::ReviewRequested, item),
-            Entry::RenamedTitleEvent(node) => node.entry(Kind::Renamed, item),
-            Entry::MilestonedEvent(node) => node.entry(Kind::Milestoned, item),
-            Entry::DemilestonedEvent(node) => node.entry(Kind::Demilestoned, item),
-            Entry::LockedEvent(node) => node.entry(Kind::Locked, item),
-            Entry::UnlockedEvent(node) => node.entry(Kind::Unlocked, item),
-            Entry::PinnedEvent(node) => node.entry(Kind::Pinned, item),
-            Entry::UnpinnedEvent(node) => node.entry(Kind::Unpinned, item),
-            Entry::SubIssueAddedEvent(node) => node.entry(Kind::SubIssueAdded, item),
-            Entry::SubIssueRemovedEvent(node) => node.entry(Kind::SubIssueRemoved, item),
-            Entry::PullRequestReview(node) => {
-                let state = match node.state.as_str() {
-                    "APPROVED" => ReviewState::Approved,
-                    "CHANGES_REQUESTED" => ReviewState::ChangesRequested,
-                    "DISMISSED" => ReviewState::Dismissed,
-                    "COMMENTED" => ReviewState::Commented,
-                    // A review still being written is the viewer's own and not sent yet.
-                    _ => return None,
-                };
-                let (author, avatar_url) = person(node.author);
-                let (markdown, around) = node.around.of_a_comment();
-                let around = GithubAround {
-                    // GitHub keeps a review once it was sent.
-                    can_delete: false,
-                    ..around
-                };
-                TimelineEntry::Review(GithubReview {
-                    comments: threads.remove(&node.id).unwrap_or_default(),
-                    id: node.id,
-                    author,
-                    avatar_url,
-                    state,
-                    submitted_ms: time_ms(node.submitted_at.as_deref().unwrap_or(&node.created_at)),
-                    body_html: node.body_html,
-                    markdown,
-                    around,
-                })
-            }
-            Entry::Other => return None,
-        })
-    }
+/// The comments of review threads, by the review each belongs to.
+type Threads<'a> = HashMap<&'a str, Vec<GithubReviewComment>>;
+
+/// `None` for a review still being written, which is the viewer's own and not sent yet.
+fn review(node: Node, threads: &mut Threads) -> Result<Option<TimelineEntry>> {
+    let Some(state) = known::<ReviewState>(node.get("state")?) else {
+        return Ok(None);
+    };
+    let (author, avatar_url) = person(node.get("author")?);
+    let submitted: Option<&str> = node.get("submittedAt")?;
+    Ok(Some(TimelineEntry::Review(GithubReview {
+        id: node.get("id")?,
+        author,
+        avatar_url,
+        state,
+        submitted_ms: time_ms(submitted.map_or_else(|| node.get("createdAt"), Ok)?),
+        body_html: node.get("bodyHTML")?,
+        markdown: node.get("body")?,
+        around: GithubAround {
+            // GitHub keeps a review once it was sent.
+            can_delete: false,
+            ..around_a_comment(node)?
+        },
+        comments: threads.remove(node.get::<&str>("id")?).unwrap_or_default(),
+    })))
+}
+
+fn comment(node: Node) -> Result<TimelineEntry> {
+    let (author, avatar_url) = person(node.get("author")?);
+    Ok(TimelineEntry::Comment(GithubComment {
+        id: node.get("id")?,
+        author,
+        avatar_url,
+        association: node.get("authorAssociation")?,
+        created_ms: node.time("createdAt")?,
+        body_html: node.get("bodyHTML")?,
+        markdown: node.get("body")?,
+        around: around_a_comment(node)?,
+    }))
 }
 
 /// How an event says why an issue was closed; nothing for one that is simply done. `of` is the issue
@@ -810,398 +530,201 @@ fn entry_ms(entry: &TimelineEntry) -> i64 {
     }
 }
 
-fn timeline(
-    nodes: Vec<Option<Entry>>,
-    item: &Item,
-    mut threads: HashMap<String, Vec<GithubReviewComment>>,
-) -> Vec<TimelineEntry> {
-    let mut entries: Vec<TimelineEntry> = nodes
-        .into_iter()
-        .flatten()
-        .filter_map(|entry| entry.into_entry(item, &mut threads))
-        .collect();
+/// What happened to `item`, an issue or a pull request of `repo`.
+fn timeline(repo: Node, item: Node, mut threads: Threads) -> Result<Vec<TimelineEntry>> {
+    use GithubEventKind as Kind;
+    let (repo, number) = (repo.get("nameWithOwner")?, item.get("number")?);
+    let mut entries = Vec::new();
+    for node in item.nodes("timelineItems")? {
+        let kind = match node.get("__typename")? {
+            "IssueComment" => {
+                entries.push(comment(node)?);
+                continue;
+            }
+            "PullRequestReview" => {
+                entries.extend(review(node, &mut threads)?);
+                continue;
+            }
+            "LabeledEvent" => Kind::Labeled,
+            "UnlabeledEvent" => Kind::Unlabeled,
+            "AssignedEvent" => Kind::Assigned,
+            "UnassignedEvent" => Kind::Unassigned,
+            "ClosedEvent" => Kind::Closed,
+            "ReopenedEvent" => Kind::Reopened,
+            "CrossReferencedEvent" => Kind::Referenced,
+            "ConnectedEvent" => Kind::Connected,
+            "MergedEvent" => Kind::Merged,
+            "ReviewRequestedEvent" => Kind::ReviewRequested,
+            "RenamedTitleEvent" => Kind::Renamed,
+            "MilestonedEvent" => Kind::Milestoned,
+            "DemilestonedEvent" => Kind::Demilestoned,
+            "LockedEvent" => Kind::Locked,
+            "UnlockedEvent" => Kind::Unlocked,
+            "PinnedEvent" => Kind::Pinned,
+            "UnpinnedEvent" => Kind::Unpinned,
+            "SubIssueAddedEvent" => Kind::SubIssueAdded,
+            "SubIssueRemovedEvent" => Kind::SubIssueRemoved,
+            _ => continue,
+        };
+        entries.push(event(node, kind, repo, number)?);
+    }
     // Stable, so entries of the same second keep GitHub's order.
     entries.sort_by_key(entry_ms);
-    entries
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct IssueRepo {
-    name_with_owner: String,
-    issue: Option<IssueNode>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct IssueNode {
-    #[serde(flatten)]
-    row: ItemRow,
-    #[serde(rename = "bodyHTML")]
-    body_html: String,
-    #[serde(flatten)]
-    around: AroundNode,
-    #[serde(flatten)]
-    details: DetailsNode,
-    #[serde(default)]
-    is_pinned: bool,
-    parent: Option<OtherItem>,
-    duplicate_of: Option<OtherItem>,
-    sub_issues: Option<Nodes<OtherItem>>,
-    assignees: Nodes<Login>,
-    closed_by_pull_requests_references: Option<Nodes<OtherItem>>,
-    timeline_items: Nodes<Entry>,
+    Ok(entries)
 }
 
 /// `None` when the repository has no issue of that number.
-pub(super) fn issue(data: Value) -> anyhow::Result<Option<GithubIssue>> {
-    let repo: IssueRepo = repository(data)?;
-    let Some(node) = repo.issue else {
-        return Ok(None);
-    };
-    let item = Item {
-        repo: &repo.name_with_owner,
-        number: node.row.number,
-    };
-    let timeline = timeline(node.timeline_items.nodes, &item, HashMap::new());
-    let (markdown, around) = node.around.of_an_item();
-    let closed_as = closed_as(&node.row.state, node.row.state_reason.as_deref());
-    let links = |page: Option<Nodes<OtherItem>>, link: fn(OtherItem) -> GithubLink| {
-        page.map(|page| page.all().map(link).collect())
-            .unwrap_or_default()
-    };
-    let summary = node.row.summary(GithubKind::Issue);
-    Ok(Some(GithubIssue {
-        body_html: node.body_html,
-        markdown,
-        around: GithubAround {
-            url: Some(summary.url.clone()),
-            ..around
+pub(super) fn issue(data: Value) -> Result<Option<GithubIssue>> {
+    let repo = repository(&data)?;
+    repo.one("issue", |node| {
+        Ok(GithubIssue {
+            summary: row(node, GithubKind::Issue)?,
+            body_html: node.get("bodyHTML")?,
+            markdown: node.get("body")?,
+            around: around(node)?,
+            details: details(node)?,
+            pinned: node.asked("isPinned")?,
+            closed_as: closed_as(node.get("state")?, node.get("stateReason")?),
+            duplicate_of: node.one("duplicateOf", issue_link)?,
+            parent: node.one("parent", issue_link)?,
+            sub_issues: node.any("subIssues", issue_link)?,
+            assignees: node.logins("assignees")?,
+            timeline: timeline(repo, node, Threads::new())?,
+            more_on_github: node.is_cut("timelineItems")?,
+            linked: node.any("closedByPullRequestsReferences", |it| pull_link(it, None))?,
+        })
+    })
+}
+
+fn commit(node: Node) -> Result<GithubCommit> {
+    let commit = node.needed("commit")?;
+    let author = &commit.0["author"];
+    let author = author["user"]["login"].as_str().or(author["name"].as_str());
+    Ok(GithubCommit {
+        sha: commit.get("oid")?,
+        headline: commit.get("messageHeadline")?,
+        author: author.unwrap_or(GHOST).to_owned(),
+        committed_ms: commit.time("committedDate")?,
+    })
+}
+
+fn check(node: Node) -> Result<Option<GithubCheck>> {
+    Ok(Some(match node.get("__typename")? {
+        "CheckRun" => {
+            let name: &str = node.get("name")?;
+            let workflow = &node.0["checkSuite"]["workflowRun"]["workflow"]["name"];
+            let conclusion: Option<&str> = node.get("conclusion")?;
+            GithubCheck {
+                // GitHub shows a workflow's job under the workflow's name.
+                name: match workflow.as_str() {
+                    Some(workflow) => format!("{workflow} / {name}"),
+                    None => name.to_owned(),
+                },
+                state: match node.get("status")? {
+                    "COMPLETED" => check_state(conclusion.unwrap_or_default()),
+                    _ => CheckState::Pending,
+                },
+                started_ms: node.time_if_any("startedAt")?,
+                completed_ms: node.time_if_any("completedAt")?,
+                url: node.get("detailsUrl")?,
+            }
+        }
+        "StatusContext" => GithubCheck {
+            name: node.get("context")?,
+            state: check_state(node.get("state")?),
+            started_ms: node.time_if_any("createdAt")?,
+            completed_ms: None,
+            url: node.get("targetUrl")?,
         },
-        details: node.details.into(),
-        pinned: node.is_pinned,
-        closed_as,
-        duplicate_of: node.duplicate_of.map(OtherItem::issue),
-        parent: node.parent.map(OtherItem::issue),
-        sub_issues: links(node.sub_issues, OtherItem::issue),
-        summary,
-        assignees: node.assignees.all().map(|user| user.login).collect(),
-        timeline,
-        more_on_github: node.timeline_items.page_info.has_next_page,
-        linked: links(node.closed_by_pull_requests_references, |it| it.pull(None)),
+        _ => return Ok(None),
     }))
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct PullRepo {
-    name_with_owner: String,
-    pull_request: Option<PullNode>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct PullNode {
-    #[serde(flatten)]
-    row: ItemRow,
-    #[serde(rename = "bodyHTML")]
-    body_html: String,
-    #[serde(flatten)]
-    around: AroundNode,
-    #[serde(flatten)]
-    details: DetailsNode,
-    assignees: Nodes<Login>,
-    base_ref_name: String,
-    head_ref_name: String,
-    is_cross_repository: bool,
-    head_repository_owner: Option<Login>,
-    additions: u32,
-    deletions: u32,
-    changed_files: u32,
-    all_commits: Nodes<Commit<CommitNode>>,
-    last_commit: Nodes<Commit<Checked<ContextPage>>>,
-    review_threads: Nodes<Thread>,
-    timeline_items: Nodes<Entry>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct CommitNode {
-    oid: String,
-    message_headline: String,
-    committed_date: String,
-    author: Option<GitActor>,
-}
-
-#[derive(Deserialize)]
-struct GitActor {
-    name: Option<String>,
-    user: Option<Login>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ContextPage {
-    #[serde(flatten)]
-    counts: RollupCounts,
-    page_info: PageInfo,
-    nodes: Vec<Option<CheckContext>>,
-}
-
-#[derive(Deserialize)]
-#[serde(tag = "__typename")]
-enum CheckContext {
-    CheckRun(CheckRunNode),
-    StatusContext(StatusNode),
-    #[serde(other)]
-    Other,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct CheckRunNode {
-    name: String,
-    status: String,
-    conclusion: Option<String>,
-    started_at: Option<String>,
-    completed_at: Option<String>,
-    details_url: Option<String>,
-    check_suite: Option<Suite>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Suite {
-    workflow_run: Option<WorkflowRun>,
-}
-
-#[derive(Deserialize)]
-struct WorkflowRun {
-    workflow: BranchName,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct StatusNode {
-    context: String,
-    state: String,
-    created_at: Option<String>,
-    target_url: Option<String>,
-}
-
-impl CheckContext {
-    fn check(self) -> Option<GithubCheck> {
-        Some(match self {
-            CheckContext::CheckRun(run) => {
-                let state = match (run.status.as_str(), run.conclusion.as_deref()) {
-                    ("COMPLETED", Some("SUCCESS")) => CheckState::Success,
-                    (
-                        "COMPLETED",
-                        Some(
-                            "FAILURE" | "TIMED_OUT" | "CANCELLED" | "STARTUP_FAILURE"
-                            | "ACTION_REQUIRED",
-                        ),
-                    ) => CheckState::Failure,
-                    ("COMPLETED", _) => CheckState::Neutral,
-                    _ => CheckState::Pending,
-                };
-                let workflow = run
-                    .check_suite
-                    .and_then(|suite| suite.workflow_run)
-                    .map(|run| run.workflow.name);
-                GithubCheck {
-                    // GitHub shows a workflow's job under the workflow's name.
-                    name: match workflow {
-                        Some(workflow) => format!("{workflow} / {}", run.name),
-                        None => run.name,
-                    },
-                    state,
-                    started_ms: run.started_at.as_deref().map(time_ms),
-                    completed_ms: run.completed_at.as_deref().map(time_ms),
-                    url: run.details_url,
-                }
-            }
-            CheckContext::StatusContext(status) => GithubCheck {
-                name: status.context,
-                state: match status.state.as_str() {
-                    "SUCCESS" => CheckState::Success,
-                    "FAILURE" | "ERROR" => CheckState::Failure,
-                    "PENDING" | "EXPECTED" => CheckState::Pending,
-                    _ => CheckState::Neutral,
-                },
-                started_ms: status.created_at.as_deref().map(time_ms),
-                completed_ms: None,
-                url: status.target_url,
-            },
-            CheckContext::Other => return None,
-        })
-    }
-}
-
-#[derive(Deserialize)]
-struct Thread {
-    comments: Nodes<ThreadComment>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ThreadComment {
-    id: String,
-    author: Option<Login>,
-    path: String,
-    line: Option<u32>,
-    diff_hunk: String,
-    #[serde(rename = "bodyHTML")]
-    body_html: String,
-    created_at: String,
-    #[serde(flatten)]
-    around: AroundNode,
-    pull_request_review: Option<ReviewId>,
-}
-
-#[derive(Deserialize)]
-struct ReviewId {
-    id: String,
-}
-
-impl From<ThreadComment> for GithubReviewComment {
-    fn from(comment: ThreadComment) -> Self {
-        let (markdown, around) = comment.around.of_a_comment();
-        GithubReviewComment {
-            markdown,
-            around,
-            id: comment.id,
-            author: login(comment.author),
-            path: comment.path,
-            line: comment.line,
-            diff_hunk: comment.diff_hunk,
-            body_html: comment.body_html,
-            created_ms: time_ms(&comment.created_at),
-        }
-    }
+fn review_comment(node: Node) -> Result<GithubReviewComment> {
+    Ok(GithubReviewComment {
+        id: node.get("id")?,
+        author: person(node.get("author")?).0,
+        path: node.get("path")?,
+        line: node.get("line")?,
+        diff_hunk: node.get("diffHunk")?,
+        body_html: node.get("bodyHTML")?,
+        markdown: node.get("body")?,
+        around: around_a_comment(node)?,
+        created_ms: node.time("createdAt")?,
+    })
 }
 
 /// Each thread under the review its first comment belongs to, replies included: GitHub keeps a
 /// reply in a review of its own and leaves that review out of the timeline. `true` when a
 /// thread or a thread's comments were cut short.
-fn threads(page: Nodes<Thread>) -> (HashMap<String, Vec<GithubReviewComment>>, bool) {
-    let mut by_review: HashMap<String, Vec<GithubReviewComment>> = HashMap::new();
-    let mut cut = page.page_info.has_next_page;
-    for thread in page.nodes.into_iter().flatten() {
-        cut |= thread.comments.page_info.has_next_page;
-        let mut comments = thread.comments.nodes.into_iter().flatten();
-        let Some(first) = comments.next() else {
+fn threads(pull: Node) -> Result<(Threads, bool)> {
+    let mut by_review = Threads::new();
+    let mut cut = pull.is_cut("reviewThreads")?;
+    for thread in pull.nodes("reviewThreads")? {
+        cut |= thread.is_cut("comments")?;
+        let comments = thread.nodes("comments")?;
+        let first = comments
+            .first()
+            .and_then(|first| first.node("pullRequestReview"));
+        let Some(review) = first else {
             continue;
         };
-        let Some(review) = first.pull_request_review.as_ref().map(|r| r.id.clone()) else {
-            continue;
-        };
-        let list = by_review.entry(review).or_default();
-        list.push(first.into());
-        list.extend(comments.map(Into::into));
+        let list = by_review.entry(review.get("id")?).or_default();
+        for comment in comments {
+            list.push(review_comment(comment)?);
+        }
     }
-    (by_review, cut)
+    Ok((by_review, cut))
 }
 
-fn checks(nodes: Vec<Option<CheckContext>>) -> Vec<GithubCheck> {
-    nodes
-        .into_iter()
-        .flatten()
-        .filter_map(CheckContext::check)
-        .collect()
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct OnePull<T> {
-    pull_request: Option<T>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ChecksNode {
-    last_commit: Nodes<Commit<Checked<ContextPage>>>,
+fn checks(rollup: Option<Node>) -> Result<Vec<GithubCheck>> {
+    let checks = rollup.map(|rollup| rollup.all("contexts", check));
+    let checks = checks.transpose()?.unwrap_or_default();
+    Ok(checks.into_iter().flatten().collect())
 }
 
 /// `None` when the repository has no pull request of that number.
-pub(super) fn pull_checks(data: Value) -> anyhow::Result<Option<GithubPullChecks>> {
-    let Some(node) = repository::<OnePull<ChecksNode>>(data)?.pull_request else {
-        return Ok(None);
-    };
-    Ok(Some(match contexts(node.last_commit) {
-        Some(page) => GithubPullChecks {
-            summary: checks_summary(page.counts),
-            checks: checks(page.nodes),
-        },
-        None => GithubPullChecks {
-            summary: None,
-            checks: Vec::new(),
-        },
-    }))
+pub(super) fn pull_checks(data: Value) -> Result<Option<GithubPullChecks>> {
+    repository(&data)?.one("pullRequest", |node| {
+        let rollup = last_checks(node, "lastCommit")?;
+        Ok(GithubPullChecks {
+            summary: in_short(rollup)?,
+            checks: checks(rollup)?,
+        })
+    })
 }
 
 /// `None` when the repository has no pull request of that number.
-pub(super) fn pull(data: Value) -> anyhow::Result<Option<GithubPull>> {
-    let repo: PullRepo = repository(data)?;
-    let Some(node) = repo.pull_request else {
-        return Ok(None);
-    };
-    let item = Item {
-        repo: &repo.name_with_owner,
-        number: node.row.number,
-    };
-    let (threads, threads_cut) = threads(node.review_threads);
-    let timeline = timeline(node.timeline_items.nodes, &item, threads);
-    let contexts = contexts(node.last_commit);
-    let checks_cut = contexts
-        .as_ref()
-        .is_some_and(|contexts| contexts.page_info.has_next_page);
-    let checks = contexts.map(|page| checks(page.nodes)).unwrap_or_default();
-    let more_on_github = node.timeline_items.page_info.has_next_page
-        || node.all_commits.page_info.has_next_page
-        || checks_cut
-        || threads_cut;
-    let (markdown, around) = node.around.of_an_item();
-    let summary = node.row.summary(GithubKind::Pull);
-    Ok(Some(GithubPull {
-        body_html: node.body_html,
-        markdown,
-        around: GithubAround {
-            url: Some(summary.url.clone()),
-            ..around
-        },
-        details: node.details.into(),
-        summary,
-        assignees: node.assignees.all().map(|user| user.login).collect(),
-        timeline,
-        more_on_github,
-        base: node.base_ref_name,
-        head: node.head_ref_name,
-        head_owner: node
-            .is_cross_repository
-            .then(|| node.head_repository_owner.map(|owner| owner.login))
-            .flatten(),
-        additions: node.additions,
-        deletions: node.deletions,
-        changed_files: node.changed_files,
-        commits: node
-            .all_commits
-            .all()
-            .map(|holder| {
-                let commit = holder.commit;
-                let author = commit
-                    .author
-                    .and_then(|author| author.user.map(|user| user.login).or(author.name));
-                GithubCommit {
-                    sha: commit.oid,
-                    headline: commit.message_headline,
-                    author: author.unwrap_or_else(|| GHOST.to_owned()),
-                    committed_ms: time_ms(&commit.committed_date),
-                }
-            })
-            .collect(),
-        checks,
-    }))
+pub(super) fn pull(data: Value) -> Result<Option<GithubPull>> {
+    let repo = repository(&data)?;
+    repo.one("pullRequest", |node| {
+        let rollup = last_checks(node, "lastCommit")?;
+        let (threads, mut cut) = threads(node)?;
+        cut |= node.is_cut("timelineItems")? || node.is_cut("allCommits")?;
+        if let Some(rollup) = rollup {
+            cut |= rollup.is_cut("contexts")?;
+        }
+        let from_fork: bool = node.get("isCrossRepository")?;
+        let owner: Option<Login> = node.get("headRepositoryOwner")?;
+        Ok(GithubPull {
+            summary: row(node, GithubKind::Pull)?,
+            body_html: node.get("bodyHTML")?,
+            markdown: node.get("body")?,
+            around: around(node)?,
+            details: details(node)?,
+            assignees: node.logins("assignees")?,
+            timeline: timeline(repo, node, threads)?,
+            more_on_github: cut,
+            base: node.get("baseRefName")?,
+            head: node.get("headRefName")?,
+            head_owner: owner.filter(|_| from_fork).map(|owner| owner.login),
+            additions: node.get("additions")?,
+            deletions: node.get("deletions")?,
+            changed_files: node.get("changedFiles")?,
+            commits: node.all("allCommits", commit)?,
+            checks: checks(rollup)?,
+        })
+    })
 }
 
 #[derive(Deserialize)]
@@ -1215,7 +738,7 @@ struct RestFile {
 }
 
 /// Reads what `gh api --paginate` printed for a pull request's files: one array per page.
-pub(super) fn files(stdout: &[u8]) -> anyhow::Result<Vec<FileDiff>> {
+pub(super) fn files(stdout: &[u8]) -> Result<Vec<FileDiff>> {
     let mut files = Vec::new();
     for page in serde_json::Deserializer::from_slice(stdout).into_iter::<Vec<RestFile>>() {
         files.extend(page.context("GitHub's list of changed files could not be read")?);
@@ -1285,15 +808,13 @@ pub(super) fn time_ms(text: &str) -> i64 {
 
 fn parse_time(text: &str) -> Option<i64> {
     let (date, clock) = text.strip_suffix('Z')?.split_once('T')?;
-    let mut date = date.splitn(3, '-').map(str::parse::<i64>);
-    let (year, month, day) = (date.next()?.ok()?, date.next()?.ok()?, date.next()?.ok()?);
     let (clock, fraction) = clock.split_once('.').unwrap_or((clock, ""));
-    let mut clock = clock.splitn(3, ':').map(str::parse::<i64>);
-    let (hour, minute, second) = (
-        clock.next()?.ok()?,
-        clock.next()?.ok()?,
-        clock.next()?.ok()?,
-    );
+    let three = |text: &str, between: char| -> Option<[i64; 3]> {
+        let parts = text.splitn(3, between).map(|part| part.parse().ok());
+        parts.collect::<Option<Vec<i64>>>()?.try_into().ok()
+    };
+    let [year, month, day] = three(date, '-')?;
+    let [hour, minute, second] = three(clock, ':')?;
     if !(1..=12).contains(&month)
         || !(1..=31).contains(&day)
         || hour > 23
@@ -1307,42 +828,23 @@ fn parse_time(text: &str) -> Option<i64> {
     Some(seconds * 1000 + millis)
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct HeadNode {
-    base_ref_name: String,
-    head_ref_name: String,
-    is_cross_repository: bool,
-}
-
 /// `None` when the repository has no pull request of that number.
-pub(super) fn head(data: Value) -> anyhow::Result<Option<PullHead>> {
-    let repo: OnePull<HeadNode> = repository(data)?;
-    Ok(repo.pull_request.map(|node| PullHead {
-        branch: node.head_ref_name,
-        base: node.base_ref_name,
-        cross_repo: node.is_cross_repository,
-    }))
+pub(super) fn head(data: Value) -> Result<Option<PullHead>> {
+    repository(&data)?.one("pullRequest", |node| {
+        Ok(PullHead {
+            branch: node.get("headRefName")?,
+            base: node.get("baseRefName")?,
+            cross_repo: node.get("isCrossRepository")?,
+        })
+    })
 }
 
-/// The default branch, and the pull requests from branches of one name.
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct BranchRepo {
-    default_branch_ref: Option<BranchName>,
-    pull_requests: Nodes<OtherItem>,
-}
-
-impl BranchRepo {
-    /// The default branch and the pull requests from this repository's own branch; one from a
-    /// fork's branch of the same name is not this branch's.
-    fn own(self) -> (Option<String>, impl Iterator<Item = OtherItem>) {
-        let own = self
-            .pull_requests
-            .all()
-            .filter(|it| !it.is_cross_repository);
-        (self.default_branch_ref.map(|branch| branch.name), own)
-    }
+/// The pull requests from this repository's own branch; one from a fork's branch of the same name
+/// is not this branch's.
+fn own_pulls(repo: Node<'_>) -> Result<Vec<Node<'_>>> {
+    let mut pulls = repo.nodes("pullRequests")?;
+    pulls.retain(|pull| pull.0["isCrossRepository"] != true);
+    Ok(pulls)
 }
 
 pub(super) struct Preview {
@@ -1351,12 +853,13 @@ pub(super) struct Preview {
 }
 
 /// The default branch, and the open pull request from the branch asked about.
-pub(super) fn preview(data: Value) -> anyhow::Result<Preview> {
-    let (default, mut pulls) = repository::<BranchRepo>(data)?.own();
-    let existing = pulls.next().map(|pull| pull.pull(Some(GithubState::Open)));
+pub(super) fn preview(data: Value) -> Result<Preview> {
+    let repo = repository(&data)?;
+    let existing = own_pulls(repo)?.into_iter().next();
+    let existing = existing.map(|pull| pull_link(pull, Some(GithubState::Open)));
     Ok(Preview {
-        base: default.unwrap_or_default(),
-        existing,
+        base: default_branch(repo)?.unwrap_or_default(),
+        existing: existing.transpose()?,
     })
 }
 
@@ -1368,78 +871,50 @@ pub(super) struct BranchPulls {
 }
 
 /// Reads GitHub's pull requests from `branch`, which it answers newest first.
-pub(super) fn branch_pulls(data: Value, branch: &str) -> anyhow::Result<BranchPulls> {
-    let (default_branch, pulls) = repository::<BranchRepo>(data)?.own();
+pub(super) fn branch_pulls(data: Value, branch: &str) -> Result<BranchPulls> {
+    let repo = repository(&data)?;
+    let default_branch = default_branch(repo)?;
+    let mut pulls = own_pulls(repo)?;
     if default_branch.as_deref() == Some(branch) {
-        return Ok(BranchPulls {
-            default_branch,
-            pull: None,
-        });
+        pulls.clear();
     }
-    let (open, other): (Vec<_>, Vec<_>) = pulls.partition(|pull| pull.state == "OPEN");
-    let pull = open.into_iter().chain(other).next().map(|pull| {
-        let state = pull_state(&pull.state);
-        GithubLink {
-            head: Some(branch.to_owned()),
-            ..pull.pull(Some(state))
-        }
-    });
+    let open = pulls.iter().find(|pull| pull.0["state"] == "OPEN");
+    let mut pull = None;
+    if let Some(&found) = open.or(pulls.first()) {
+        let state = pull_state(found.asked("state")?);
+        let head = Some(branch.to_owned());
+        let link = pull_link(found, Some(state))?;
+        pull = Some(GithubLink { head, ..link });
+    }
     Ok(BranchPulls {
         default_branch,
         pull,
     })
 }
 
-#[derive(Deserialize)]
-struct RestItem {
-    number: u32,
-    title: String,
-    html_url: String,
-}
-
 /// An issue or pull request as GitHub's REST API answers for one it made.
-pub(super) fn rest_link(kind: GithubKind, value: Value) -> anyhow::Result<GithubLink> {
-    let item: RestItem = read(value)?;
-    Ok(GithubLink {
-        kind,
-        number: item.number,
-        title: item.title,
-        url: item.html_url,
-        state: None,
-        head: None,
-    })
-}
-
-#[derive(Deserialize)]
-struct RestComment {
-    node_id: String,
-    user: Option<Login>,
-    author_association: Option<String>,
-    created_at: String,
-    #[serde(default)]
-    body_html: String,
-    body: Option<String>,
-    html_url: Option<String>,
+pub(super) fn rest_link(kind: GithubKind, value: Value) -> Result<GithubLink> {
+    link(Node(&value), "html_url", kind, None)
 }
 
 /// A comment the signed-in account just made.
-pub(super) fn rest_comment(value: Value) -> anyhow::Result<GithubComment> {
-    let comment: RestComment = read(value)?;
-    let (author, avatar_url) = person(comment.user);
+pub(super) fn rest_comment(value: Value) -> Result<GithubComment> {
+    let comment = Node(&value);
+    let (author, avatar_url) = person(comment.get("user")?);
     Ok(GithubComment {
         // The node id, as the timeline's comments carry.
-        id: comment.node_id,
+        id: comment.get("node_id")?,
         author,
         avatar_url,
-        association: comment.author_association,
-        created_ms: time_ms(&comment.created_at),
-        body_html: comment.body_html,
-        markdown: comment.body,
+        association: comment.get("author_association")?,
+        created_ms: comment.time("created_at")?,
+        body_html: comment.asked("body_html")?,
+        markdown: comment.get("body")?,
         around: GithubAround {
             can_react: true,
             can_edit: true,
             can_delete: true,
-            url: comment.html_url,
+            url: comment.get("html_url")?,
             ..GithubAround::default()
         },
     })

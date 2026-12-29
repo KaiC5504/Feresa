@@ -12,15 +12,14 @@ use feresa_protocol::{
 };
 
 use super::take::is_inside;
-use super::{Compare, MOST, are_same, keep_same, last_same, no_answer};
+use super::{Compare, MOST, are_same, keep_same, no_answer, project_with, reachable};
 use crate::Core;
 use crate::moves::wire::{Answer, Ask, Reply, one_line};
 use crate::moves::{
     Hashes, find_project, history_bytes, ignored, is_waiting, link_on_the_way, marks, never_sent,
     suggested_folder,
 };
-use crate::router::{blocking, conflict, internal, not_found};
-use crate::store::projects;
+use crate::router::blocking;
 use crate::{git, moves, worktrees};
 
 const LIST_TIMEOUT: Duration = Duration::from_secs(60);
@@ -120,15 +119,8 @@ pub(crate) async fn compare(
         device_id,
         project_id,
     } = params;
-    let device = core.devices.paired(&device_id)?;
-    if !device.online {
-        return Err(conflict(format!("{} is off.", device.name)));
-    }
-    let of = project_id.clone();
-    let project = core.store.call(move |db| projects::get(db, &of)).await;
-    let project = project
-        .map_err(internal)?
-        .ok_or_else(|| not_found("That project is not in Feresa any more."))?;
+    let device = reachable(core, &device_id)?;
+    let project = project_with(core, project_id.clone()).await?;
     let because = |why: String| {
         Ok(LocalFiles {
             problem: Some(why),
@@ -151,12 +143,7 @@ pub(crate) async fn compare(
         Ok(local) => local,
         Err(err) => return unread(err),
     };
-    // Whether the project is there at all is asked with none of them.
-    let too_many = (files.len() > MOST).then_some(files.len());
-    let files = match too_many {
-        Some(_) => BTreeMap::new(),
-        None => files,
-    };
+    let too_many = files.len() > MOST;
     let nothing = LocalFiles {
         folders,
         left_out,
@@ -177,8 +164,11 @@ pub(crate) async fn compare(
         Err(err) => return unread(err),
     };
     let hashing = {
-        let (core, folder, files) = (core.clone(), folder.clone(), files.clone());
-        blocking(move || hashes(&core, &folder, files.into_keys()))
+        let (core, folder) = (core.clone(), folder.clone());
+        // Whether the project is there at all is asked with none of them.
+        let compared = if too_many { 0 } else { files.len() };
+        let paths: Vec<_> = files.keys().take(compared).cloned().collect();
+        blocking(move || hashes(&core, &folder, paths.into_iter()))
     };
     let here = hashing.await?;
     let asked = Compare {
@@ -188,7 +178,8 @@ pub(crate) async fn compare(
         knows_not_there: true,
     };
     let there = match core.devices.ask(&device_id, Ask::Compare(asked)).await {
-        Ok(Answer::Compared(_)) if let Some(count) = too_many => {
+        Ok(Answer::Compared(_)) if too_many => {
+            let count = files.len();
             return because(format!(
                 "Git leaves out {count} files here, too many to compare. Send them with Other files."
             ));
@@ -213,12 +204,8 @@ pub(crate) async fn compare(
     let same: Hashes = same
         .filter(|(path, hash)| there.get(path) == Some(hash))
         .collect();
-    let last = core.store.call(move |db| {
-        let last = last_same(db, &device_id, &project_id)?;
-        are_same(db, &device_id, &project_id, same)?;
-        Ok(last)
-    });
-    let last = last.await.map_err(internal)?;
+    let last = core.db(move |db| are_same(db, &device_id, &project_id, same));
+    let last = last.await?;
     let differs = here.iter().filter_map(|(path, hash)| {
         Some(LocalFile {
             state: state(hash, there.get(path), last.get(path))?,
