@@ -5,7 +5,9 @@
 use std::fs;
 use std::io::{self, Read};
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use feresa_helper_protocol::{HelperFile, is_program, negotiate};
@@ -125,9 +127,6 @@ pub fn parse_version_line(line: &str) -> Option<VersionLine> {
 
 /// What a core program says of itself through `--version`.
 pub fn core_version(core_exe: &Path) -> Option<VersionLine> {
-    use std::os::windows::process::CommandExt;
-    use std::process::{Command, Stdio};
-
     let out = Command::new(core_exe)
         .arg("--version")
         .stdin(Stdio::null())
@@ -360,9 +359,6 @@ pub fn check(
 /// snapshot the database, so a backup from just before the running core stops always exists.
 /// A data folder without its database stops the update: the running core may hold the only copy.
 pub fn back_up(core_exe: &Path, data_dir: &Path) -> Result<(), String> {
-    use std::os::windows::process::CommandExt;
-    use std::process::{Command, Stdio};
-
     if !data_dir.join(DB_FILE).is_file() {
         return Err(format!(
             "Feresa's data is missing from {}, so the update was stopped. Nothing was changed.",
@@ -481,15 +477,11 @@ pub fn swap(update_dir: &Path, install_dir: &Path, ready: &Ready) -> Result<Swap
             Ok(false) => swap.added.push(target),
             Err(err) => {
                 discard_incoming();
-                let undone = rollback(swap);
-                return Err(match (lost, undone) {
-                    (None, Ok(())) => format!("Cannot replace {name}: {err}. Nothing was changed."),
-                    (Some(lost), Ok(())) => format!("Cannot replace {name}: {err}. {lost}"),
-                    (None, Err(undo)) => format!("Cannot replace {name}: {err}. {undo}"),
-                    (Some(lost), Err(undo)) => {
-                        format!("Cannot replace {name}: {err}. {lost} {undo}")
-                    }
-                });
+                let mut told: Vec<String> = lost.into_iter().chain(rollback(swap).err()).collect();
+                if told.is_empty() {
+                    told.push("Nothing was changed.".into());
+                }
+                return Err(format!("Cannot replace {name}: {err}. {}", told.join(" ")));
             }
         }
     }
@@ -710,9 +702,6 @@ pub const AFTER_UPDATE: &str = "--after-update";
 
 /// Starts the new window outside this one's job, so it outlives this window's exit.
 pub fn relaunch(install_dir: &Path, pid: u32) -> io::Result<()> {
-    use std::os::windows::process::CommandExt;
-    use std::process::Command;
-
     let mut command = Command::new(install_dir.join(DESKTOP_EXE));
     command.arg(AFTER_UPDATE).arg(pid.to_string());
     quiet::outside_job(|job| command.creation_flags(job).spawn()).map(drop)
