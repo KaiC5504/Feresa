@@ -522,21 +522,18 @@ impl<'a> Reader<'a> {
         let mut words: &'w [Word] = words;
         while let Some((first, rest)) = words.split_first() {
             let name = program(first);
+            let is_set = |(name, _): (&str, &str)| {
+                let mut letters = name.chars();
+                letters.all(|c| c.is_ascii_alphanumeric() || c == '_')
+            };
+            let sets = self.shell == Shell::Bash && first.text.split_once('=').is_some_and(is_set);
             let valued = match name.as_str() {
-                _ if BEFORE.contains(&name.as_str()) => {
-                    words = rest;
-                    continue;
-                }
                 "sudo" => "ugpC",
                 "env" => "uC",
                 "nice" => "n",
                 "timeout" => "sk",
                 "xargs" => "nIPLdsEa",
-                _ if self.shell == Shell::Bash
-                    && first.text.split_once('=').is_some_and(|(name, _)| {
-                        name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-                    }) =>
-                {
+                name if sets || BEFORE.contains(&name) => {
                     words = rest;
                     continue;
                 }
@@ -1271,24 +1268,17 @@ fn as_on_disk(target: Vec<String>) -> Vec<String> {
 }
 
 fn fits(pattern: &str, text: &str) -> bool {
-    let (pattern, text): (Vec<char>, Vec<char>) =
-        (pattern.chars().collect(), text.chars().collect());
-    let (mut p, mut t) = (0, 0);
-    let mut star = None;
-    while t < text.len() {
-        if pattern.get(p) == Some(&'*') {
-            star = Some((p, t));
-            p += 1;
-        } else if pattern.get(p).is_some_and(|c| *c == '?' || *c == text[t]) {
-            p += 1;
-            t += 1;
-        } else if let Some((at, from)) = star {
-            star = Some((at, from + 1));
-            p = at + 1;
-            t = from + 1;
+    let text: Vec<char> = text.chars().collect();
+    // How much of the text the pattern so far can stand for.
+    let mut fitted = vec![0];
+    for sign in pattern.chars() {
+        if sign == '*' {
+            let Some(least) = fitted.first() else { break };
+            fitted = (*least..=text.len()).collect();
         } else {
-            return false;
+            fitted.retain(|at| text.get(*at).is_some_and(|c| sign == '?' || sign == *c));
+            fitted.iter_mut().for_each(|at| *at += 1);
         }
     }
-    pattern[p..].iter().all(|c| *c == '*')
+    fitted.contains(&text.len())
 }

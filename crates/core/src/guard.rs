@@ -204,11 +204,9 @@ impl Protected {
             folders,
             own,
             branches,
-            temp,
-            tmp: std::env::temp_dir(),
-            wanted: RefCell::default(),
             instead,
             merges,
+            ..Protected::nothing(temp)
         })
     }
 }
