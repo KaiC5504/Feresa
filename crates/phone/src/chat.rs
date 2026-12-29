@@ -120,15 +120,16 @@ impl Chat {
         true
     }
 
+    fn row(&mut self, id: &str) -> Option<&mut RowBody> {
+        let rows = self.page.iter_mut().flat_map(|page| &mut page.rows);
+        rows.rev().find(|row| row.id == id).map(|row| &mut row.body)
+    }
+
     /// `false` when the page has no such message.
     #[must_use]
     pub fn set_worked(&mut self, row_id: &str, now: Worked) -> bool {
-        let rows = self.page.iter_mut().flat_map(|page| &mut page.rows);
-        match rows.rev().find(|row| row.id == row_id) {
-            Some(Row {
-                body: RowBody::You { worked, .. },
-                ..
-            }) => {
+        match self.row(row_id) {
+            Some(RowBody::You { worked, .. }) => {
                 *worked = Some(now);
                 true
             }
@@ -152,12 +153,8 @@ impl Chat {
     /// `false` when the page has no such reply.
     #[must_use]
     pub fn append(&mut self, row_id: &str, more: &str) -> bool {
-        let rows = self.page.iter_mut().flat_map(|page| &mut page.rows);
-        match rows.rev().find(|row| row.id == row_id) {
-            Some(Row {
-                body: RowBody::Reply { text, .. },
-                ..
-            }) => {
+        match self.row(row_id) {
+            Some(RowBody::Reply { text, .. }) => {
                 text.push_str(more);
                 true
             }

@@ -8,8 +8,8 @@ use std::time::{Duration, SystemTime};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use feresa_phone_protocol::{
-    AppInfo, CLOSE_NOT_PAIRED, LogLevel, PAIR_ALPN, PHONE_ALPN, PairCode, PairReply, PairRequest,
-    PcFrame, Request, VERSION, body_length, decode, decode_pc, encode,
+    CLOSE_NOT_PAIRED, LogLevel, PAIR_ALPN, PHONE_ALPN, PairCode, PairReply, PairRequest, PcFrame,
+    Request, VERSION, body_length, decode, decode_pc, encode,
 };
 use futures_util::StreamExt;
 use iroh::endpoint::{
@@ -17,14 +17,14 @@ use iroh::endpoint::{
     TransportErrorCode, VarInt,
 };
 use iroh::{Endpoint, EndpointAddr, RelayUrl, TransportAddr};
-use tokio::sync::{mpsc, watch};
+use tokio::sync::mpsc;
 use tokio::time::{sleep, sleep_until, timeout};
 
-use crate::door::Door;
+use crate::device::Own;
 use crate::link::{Link, What};
 use crate::saved::Pairing;
 use crate::state::{Due, Shared, ms};
-use crate::{LinkPath, LinkState, PhoneError};
+use crate::{LinkPath, LinkState, PhoneError, failed};
 
 /// How long one try may take, up to the PC's `Welcome`.
 const DIAL: Duration = Duration::from_secs(12);
@@ -43,11 +43,7 @@ pub const ADDRS: usize = 8;
 
 pub struct Driver {
     pub shared: Arc<Shared>,
-    pub push_key: Vec<u8>,
-    pub app: AppInfo,
-    /// Makes a PC next to this phone count as far, for tests.
-    pub far: watch::Receiver<bool>,
-    pub door: Arc<Door>,
+    pub own: Own,
     /// This device's at the door.
     pub place: u64,
 }
@@ -78,11 +74,8 @@ impl Driver {
             let nudges = shared.lock().nudges;
             let end = self.connection(epoch, &pairing).await;
             match end {
-                End::Unwanted => {}
-                End::Paused(_) => {}
-                End::NotPaired => {
-                    shared.forget(epoch);
-                }
+                End::Unwanted | End::Paused(_) => {}
+                End::NotPaired => shared.forget(epoch),
                 End::Lost { lasted: true } => shared.with(|state| state.failures = 0),
                 End::Failed | End::Lost { lasted: false } => {
                     self.wait_after_failure(epoch, nudges).await;
@@ -101,7 +94,7 @@ impl Driver {
             });
             // iOS may pause the app before it is next wanted, which its sockets do not survive.
             if !wanted {
-                self.door.leave(self.place).await;
+                self.own.door.leave(self.place).await;
             }
         }
     }
@@ -119,9 +112,9 @@ impl Driver {
             state.failures
         });
         if failures.is_multiple_of(TRIES) {
-            self.door.suspect().await;
+            self.own.door.suspect().await;
         }
-        let made = self.door.made().await;
+        let made = self.own.door.made().await;
         let wait = Duration::from_secs(1 << (failures - 1).min(5)).min(LONGEST_WAIT);
         let asked_for = self
             .shared
@@ -129,19 +122,19 @@ impl Driver {
         tokio::select! {
             () = sleep(wait) => {}
             () = asked_for => {}
-            _ = self.paused() => self.door.dead(made).await,
+            _ = self.paused() => self.own.door.dead(made).await,
         }
     }
 
     async fn connection(&self, epoch: u64, pairing: &Pairing) -> End {
-        let Some((endpoint, made)) = self.door.open(self.place).await else {
+        let Some((endpoint, made)) = self.own.door.open(self.place).await else {
             self.note(LogLevel::Warn, "could not connect: no endpoint");
             return End::Failed;
         };
         let end = self.connection_over(&endpoint, epoch, pairing).await;
-        self.door.connected(self.place, false).await;
+        self.own.door.connected(self.place, false).await;
         if let End::Paused(_) = end {
-            self.door.dead(made).await;
+            self.own.door.dead(made).await;
         }
         end
     }
@@ -159,7 +152,7 @@ impl Driver {
         };
         let (conn, tx, rx) = match dialled {
             Ok(Ok(dialled)) => {
-                self.door.connected(self.place, true).await;
+                self.own.door.connected(self.place, true).await;
                 dialled
             }
             Ok(Err(Some(reason))) if not_paired(&reason) => return End::NotPaired,
@@ -175,18 +168,17 @@ impl Driver {
         };
 
         let (out, outgoing) = mpsc::unbounded_channel();
-        let link = Arc::new(Link::new(conn.clone(), out, self.far.clone()));
+        let link = Arc::new(Link::new(conn.clone(), out, self.own.far.clone()));
         let hello = Request::Hello {
             version: VERSION,
-            app: self.app.clone(),
+            app: self.own.app.clone(),
         };
         link.ask(hello, What::Hello);
         let began = tokio::time::Instant::now();
-        let now_ms = self.shared.now_ms();
         let wanted = self.shared.with(|state| {
             let wanted = state.wants(epoch);
             if wanted {
-                state.link_up(link.clone(), now_ms);
+                state.link_up(link.clone());
             }
             wanted
         });
@@ -273,7 +265,7 @@ impl Driver {
     /// sends there again what was lost on the old one.
     async fn follow_path(&self, link: &Link, epoch: u64) {
         let mut paths = link.conn.paths_stream();
-        let mut far = self.far.clone();
+        let mut far = self.own.far.clone();
         loop {
             tokio::select! {
                 more = paths.next() => if more.is_none() { break },
@@ -339,7 +331,7 @@ impl Driver {
             });
         let relay = relay.and_then(|url| url.parse::<RelayUrl>().ok());
         Some(match relay {
-            Some(url) if !self.door.local => addrs.with_relay_url(url),
+            Some(url) if !self.own.door.local => addrs.with_relay_url(url),
             _ => addrs,
         })
     }
@@ -353,8 +345,8 @@ impl Driver {
             version: VERSION,
             secret: code.secret,
             name,
-            push_key: BASE64.encode(&self.push_key),
-            app: self.app.clone(),
+            push_key: BASE64.encode(&self.own.push_key),
+            app: self.own.app.clone(),
         };
         let reply = timeout(PAIR, self.ask_to_pair(addr, &request))
             .await
@@ -381,7 +373,7 @@ impl Driver {
         };
         self.note(LogLevel::Info, &format!("pairing: {how}"));
         if !self.shared.with(|state| state.wants(state.epoch)) {
-            self.door.leave(self.place).await;
+            self.own.door.leave(self.place).await;
         }
         result
     }
@@ -391,8 +383,8 @@ impl Driver {
         addr: EndpointAddr,
         request: &PairRequest,
     ) -> Result<PairReply, PhoneError> {
-        let bytes = encode(request).map_err(|err| failed(&err))?;
-        let opened = self.door.open(self.place).await;
+        let bytes = encode(request).map_err(failed)?;
+        let opened = self.own.door.open(self.place).await;
         let (endpoint, _) = opened.ok_or(UNREACHED)?;
         let conn = match endpoint.connect(addr, PAIR_ALPN).await {
             Ok(conn) => conn,
@@ -405,7 +397,7 @@ impl Driver {
             next_frame(&mut rx).await
         };
         let reply = match exchange.await {
-            Some(body) => decode(&body).map_err(|err| failed(&err)),
+            Some(body) => decode(&body).map_err(failed),
             None => Err(conn.close_reason().map_or(UNREACHED, refused)),
         };
         conn.close(VarInt::from_u32(0), b"");
@@ -423,12 +415,6 @@ fn remember(addrs: &mut Vec<String>, addr: SocketAddr) -> bool {
     addrs.insert(0, addr);
     addrs.truncate(ADDRS);
     true
-}
-
-fn failed(err: &dyn std::fmt::Display) -> PhoneError {
-    PhoneError::Failed {
-        message: err.to_string(),
-    }
 }
 
 fn closed_by(err: ConnectError) -> Option<ConnectionError> {

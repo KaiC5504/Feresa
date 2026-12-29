@@ -19,8 +19,8 @@ use windows_sys::Win32::Foundation::{FILETIME, SYSTEMTIME};
 use windows_sys::Win32::Networking::WinHttp::WinHttpTimeToSystemTime;
 use windows_sys::Win32::System::Time::SystemTimeToFileTime;
 
-use super::files::wide;
 use super::{Cookies, Pace, Request, proxy};
+use crate::wide;
 
 const MAX_REDIRECTS: usize = 10;
 

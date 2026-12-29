@@ -1,10 +1,9 @@
 //! The folder the browser writes a download in, and what a Feresa that ended left there. Each has a
 //! note beside it: one without is no longer wanted.
 
-use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 use std::{fs, io, process};
 
@@ -13,6 +12,7 @@ use windows_sys::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_HIDDEN, SetFileAttr
 
 use super::names;
 use crate::browser::fetch::{self, Mark, Marked, PATIENCE, patiently};
+use crate::{lock, wide};
 
 /// The browser writes straight into the file's name, so what is not whole yet stays in here.
 const WORK: &str = ".feresa-downloads";
@@ -45,9 +45,8 @@ pub fn make(folder: &Path, note: &Note) -> io::Result<PathBuf> {
     static NEXT: AtomicU32 = AtomicU32::new(0);
     let all = folder.join(WORK);
     fs::create_dir_all(&all)?;
-    let path: Vec<u16> = all.as_os_str().encode_wide().chain([0]).collect();
     // SAFETY: the path ends with a zero and outlives the call.
-    unsafe { SetFileAttributesW(path.as_ptr(), FILE_ATTRIBUTE_HIDDEN) };
+    unsafe { SetFileAttributesW(wide(&all).as_ptr(), FILE_ATTRIBUTE_HIDDEN) };
     loop {
         let number = NEXT.fetch_add(1, Ordering::Relaxed);
         let own = all.join(format!("{}-{number}", process::id()));
@@ -95,7 +94,7 @@ fn read(own: &Path) -> io::Result<Note> {
 }
 
 fn change(own: &Path, change: impl FnOnce(&mut Note)) -> io::Result<()> {
-    let _one = NOTES.lock().unwrap_or_else(PoisonError::into_inner);
+    let _one = lock(&NOTES);
     let mut note = read(own)?;
     change(&mut note);
     write(own, &note)
@@ -114,7 +113,7 @@ pub fn remove(own: &Path) {
     };
     // First, so that a Feresa that ends in here does not bring the file back.
     let note_is_gone = {
-        let _one = NOTES.lock().unwrap_or_else(PoisonError::into_inner);
+        let _one = lock(&NOTES);
         patiently(PATIENCE, || gone(fs::remove_file(note_of(own))))
     };
     if note_is_gone.is_err() {

@@ -5,7 +5,7 @@ use std::collections::VecDeque;
 use std::fs::{self, File};
 use std::io::{self, ErrorKind, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, MutexGuard, PoisonError};
+use std::sync::Arc;
 use std::time::{Duration, UNIX_EPOCH};
 
 use base64::Engine;
@@ -22,7 +22,7 @@ use crate::device::Device;
 use crate::link::{Link, What};
 use crate::saved;
 use crate::state::{Shared, State};
-use crate::{LinkPath, LinkState, NewFile, PhoneError, Transfer, TransferState, broken};
+use crate::{LinkPath, LinkState, NewFile, PhoneError, Transfer, TransferState, failed, lock};
 
 /// What is over stays listed until there are more than these.
 const LISTED: usize = 50;
@@ -34,7 +34,7 @@ const SOON: Duration = Duration::from_secs(1);
 const LONGEST_NAME: usize = 200;
 const UNREADABLE: &str = "They could not be read on your iPhone any more.";
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Kept {
     pub id: String,
     pub incoming: bool,
@@ -77,15 +77,7 @@ impl Kept {
             incoming,
             infos,
             at_ms,
-            folder: None,
-            over: None,
-            told: false,
-            files: Vec::new(),
-            notes: Vec::new(),
-            fresh: false,
-            moved: 0,
-            moving: false,
-            whole: false,
+            ..Kept::default()
         }
     }
 
@@ -128,7 +120,7 @@ impl Kept {
     }
 }
 
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Default, Clone, Serialize, Deserialize)]
 pub struct SavedFiles {
     /// Oldest first.
     pub kept: Vec<Kept>,
@@ -170,10 +162,7 @@ impl Files {
     }
 
     pub fn to_save(&self) -> SavedFiles {
-        SavedFiles {
-            kept: self.saved.kept.clone(),
-            dropped: self.saved.dropped.clone(),
-        }
+        self.saved.clone()
     }
 
     pub fn views(&self, device: &str) -> Vec<Transfer> {
@@ -337,7 +326,13 @@ impl State {
         self.files_changed();
     }
 
-    fn drop_transfer(&mut self, id: &str) {
+    pub fn took_in(&mut self, id: &str) {
+        if self.change_transfer(id, |kept| kept.fresh = false) {
+            self.files_changed();
+        }
+    }
+
+    pub fn drop_transfer(&mut self, id: &str) {
         let kept = &mut self.files.saved.kept;
         let Some(at) = kept.iter().position(|kept| kept.id == id) else {
             return;
@@ -383,13 +378,9 @@ impl State {
 
     fn end_transfer(&mut self, id: &str, over: Over, change: impl FnOnce(&mut Kept)) {
         let now_ms = self.now_ms();
-        let level = match over {
-            Over::Done => LogLevel::Info,
-            Over::Failed(_) => LogLevel::Warn,
-        };
-        let how = match over {
-            Over::Done => "done",
-            Over::Failed(_) => "failed",
+        let (level, how) = match over {
+            Over::Done => (LogLevel::Info, "done"),
+            Over::Failed(_) => (LogLevel::Warn, "failed"),
         };
         let ended = self.change_transfer(id, |kept| {
             kept.moving = false;
@@ -599,7 +590,7 @@ impl Moving<'_> {
     async fn fetch_all(&self) -> Step<()> {
         {
             // What is saved meanwhile may not name this folder yet, and would delete it.
-            let _disk = self.disk();
+            let _disk = lock(&self.shared.disk);
             let folder = folder_of(&self.shared.dir, self.id);
             fs::create_dir_all(folder).map_err(unwritten)?;
         }
@@ -658,14 +649,9 @@ impl Moving<'_> {
         Ok(())
     }
 
-    fn disk(&self) -> MutexGuard<'_, ()> {
-        let disk = self.shared.disk.lock();
-        disk.unwrap_or_else(PoisonError::into_inner)
-    }
-
     fn land(&self) -> Step<()> {
         // Held so that an unpairing does not delete them halfway.
-        let _disk = self.disk();
+        let _disk = lock(&self.shared.disk);
         let kept = self.kept()?;
         let into = self.shared.lock().files.into.clone().ok_or(Stop::Soon)?;
         let parts = folder_of(&self.shared.dir, self.id);
@@ -844,10 +830,9 @@ fn take_in(
     folder: Option<String>,
     id: Option<String>,
 ) -> Result<String, PhoneError> {
-    let failed = |message: String| PhoneError::Failed { message };
     let id = match id.as_deref().map(Uuid::parse_str) {
         Some(Ok(id)) => id,
-        Some(Err(err)) => return Err(failed(err.to_string())),
+        Some(Err(err)) => return Err(failed(err)),
         None => Uuid::now_v7(),
     };
     let id = id.to_string();
@@ -857,7 +842,7 @@ fn take_in(
             "That is {count} files, and 1 to {MOST_FILES} can go at once."
         )));
     }
-    let _disk = shared.disk.lock().unwrap_or_else(PoisonError::into_inner);
+    let _disk = lock(&shared.disk);
     {
         let state = shared.lock();
         if state.pairing.is_none() {
@@ -903,7 +888,7 @@ fn take_in(
             state.files_changed();
         });
         let _ = fs::remove_dir_all(&own);
-        return Err(failed("Your iPhone could not save them.".into()));
+        return Err(failed("Your iPhone could not save them."));
     }
     Ok(id)
 }
@@ -926,22 +911,8 @@ impl Device {
         folder: Option<String>,
         id: Option<String>,
     ) -> Result<String, PhoneError> {
-        let shared = self.shared.clone();
-        self.run(async move { take_in(&shared, files, folder, id) })
+        self.attempt(|shared| async move { take_in(&shared, files, folder, id) })
             .await
-            .unwrap_or_else(|| Err(broken()))
-    }
-
-    pub fn drop_transfer(&self, id: &str) {
-        self.shared.with(|state| state.drop_transfer(id));
-    }
-
-    pub fn took_in(&self, id: &str) {
-        self.shared.with(|state| {
-            if state.change_transfer(id, |kept| kept.fresh = false) {
-                state.files_changed();
-            }
-        });
     }
 }
 

@@ -4,6 +4,7 @@
 import { createServer } from "node:http";
 import { freePort, sleep, until } from "../e2e-lib.mjs";
 import { fail } from "./app.mjs";
+import { inspect } from "./inspector.mjs";
 
 export const SECRET = "0123456789abcdef01";
 
@@ -75,15 +76,9 @@ export async function begin(app, flags) {
 
 /** Runs an expression in the window's own program, which was started with `--inspect=port`. */
 export async function inProgram(port, expression) {
-  const [{ webSocketDebuggerUrl }] = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
-  const line = new WebSocket(webSocketDebuggerUrl);
-  await new Promise((done, failed) => Object.assign(line, { onopen: done, onerror: failed }));
-  const answer = new Promise((done) => (line.onmessage = ({ data }) => done(JSON.parse(data))));
-  line.send(JSON.stringify({ id: 1, method: "Runtime.evaluate", params: { expression, awaitPromise: true, returnByValue: true } }));
-  const { result } = await answer;
-  line.close();
-  if (result.exceptionDetails) fail(result.exceptionDetails.exception?.description ?? "the program failed");
-  return result.result.value;
+  const [program] = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
+  const line = await inspect(program);
+  return line.run(expression).finally(line.close);
 }
 
 export class WebPage {

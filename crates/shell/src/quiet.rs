@@ -9,11 +9,16 @@ use std::os::windows::io::{
 use std::path::Path;
 use std::{io, mem, ptr};
 
-use windows_sys::Win32::Foundation::{HANDLE_FLAG_INHERIT, SetHandleInformation};
-use windows_sys::Win32::System::Threading::{
-    CreateProcessW, GetExitCodeProcess, INFINITE, PROCESS_INFORMATION, STARTF_FORCEOFFFEEDBACK,
-    STARTF_USESTDHANDLES, STARTUPINFOW, TerminateProcess, WaitForSingleObject,
+use windows_sys::Win32::Foundation::{
+    ERROR_ACCESS_DENIED, HANDLE_FLAG_INHERIT, SetHandleInformation,
 };
+use windows_sys::Win32::System::Threading::{
+    CREATE_BREAKAWAY_FROM_JOB, CreateProcessW, GetExitCodeProcess, INFINITE, PROCESS_INFORMATION,
+    STARTF_FORCEOFFFEEDBACK, STARTF_USESTDHANDLES, STARTUPINFOW, TerminateProcess,
+    WaitForSingleObject,
+};
+
+use crate::wide;
 
 /// A program that goes on when this is dropped.
 pub struct Started {
@@ -51,6 +56,15 @@ impl AsRawHandle for Started {
     }
 }
 
+/// Has `start` make a program outside this one's job by the flag it is given, so that it outlives this one.
+pub(crate) fn outside_job<T>(mut start: impl FnMut(u32) -> io::Result<T>) -> io::Result<T> {
+    match start(CREATE_BREAKAWAY_FROM_JOB) {
+        // A job that forbids breaking away refuses the whole start; the program then shares the job.
+        Err(err) if err.raw_os_error() == Some(ERROR_ACCESS_DENIED as i32) => start(0),
+        other => other,
+    }
+}
+
 pub fn start(exe: &Path, args: &[OsString], flags: u32) -> io::Result<Started> {
     let mut line = quoted(exe.as_os_str());
     for arg in args {
@@ -58,7 +72,7 @@ pub fn start(exe: &Path, args: &[OsString], flags: u32) -> io::Result<Started> {
         line.extend(quoted(arg));
     }
     line.push(0);
-    let program: Vec<u16> = exe.as_os_str().encode_wide().chain(Some(0)).collect();
+    let program = wide(exe);
     let says = [
         inherited(io::stdout().as_handle()),
         inherited(io::stderr().as_handle()),

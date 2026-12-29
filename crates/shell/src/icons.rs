@@ -8,6 +8,8 @@ use std::thread;
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
 
+use crate::wide;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Ink {
     Black,
@@ -273,10 +275,6 @@ fn read_dword(key: &str, value: &str) -> Option<u32> {
         )
     };
     (status == 0).then_some(data)
-}
-
-fn wide(text: &str) -> Vec<u16> {
-    text.encode_utf16().chain(Some(0)).collect()
 }
 
 #[cfg(test)]

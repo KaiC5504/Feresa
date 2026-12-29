@@ -8,21 +8,24 @@ use std::path::Path;
 use std::thread;
 use std::time::Duration;
 
-use windows_sys::Win32::Foundation::{HWND, RECT, WAIT_OBJECT_0};
-use windows_sys::Win32::Graphics::Dwm::{DWMWA_TRANSITIONS_FORCEDISABLED, DwmSetWindowAttribute};
+use windows_sys::Win32::Foundation::{HWND, WAIT_OBJECT_0};
+use windows_sys::Win32::Graphics::Dwm::DWMWA_TRANSITIONS_FORCEDISABLED;
 use windows_sys::Win32::System::Threading::{
     CreateEventW, EVENT_MODIFY_STATE, GetCurrentProcess, OpenEventW, SetEvent, TerminateProcess,
     WaitForMultipleObjects,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AllowSetForegroundWindow, GWL_STYLE, GetForegroundWindow, GetWindowLongW, GetWindowPlacement,
-    GetWindowRect, IsIconic, IsWindowVisible, IsZoomed, SET_WINDOW_POS_FLAGS, SW_HIDE,
-    SW_SHOWMINNOACTIVE, SWP_FRAMECHANGED, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_SHOWWINDOW,
-    SetWindowLongW, SetWindowPlacement, SetWindowPos, WINDOWPLACEMENT, WS_MAXIMIZE,
+    IsIconic, IsWindowVisible, IsZoomed, SET_WINDOW_POS_FLAGS, SW_HIDE, SW_SHOWMINNOACTIVE,
+    SWP_FRAMECHANGED, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_SHOWWINDOW, SetWindowLongW,
+    SetWindowPlacement, SetWindowPos, WINDOWPLACEMENT, WS_MAXIMIZE,
 };
 
+use crate::app_window::{hwnd, rect_of};
+use crate::page_window::dress;
 use crate::quiet::{self, Started};
 use crate::update::DESKTOP_EXE;
+use crate::wide;
 
 /// Ends this program after `at_most`, should it still be here: the next window waits for it to go.
 pub fn end_within(at_most: Duration) {
@@ -55,14 +58,10 @@ pub struct Predecessor {
 
 pub fn predecessor(args: impl IntoIterator<Item = String>) -> Option<Predecessor> {
     let mut args = args.into_iter();
-    while let Some(arg) = args.next() {
-        if arg == TAKE_OVER {
-            let pid = args.next()?.parse().ok()?;
-            let hwnd = args.next()?.parse().ok()?;
-            return Some(Predecessor { pid, hwnd });
-        }
-    }
-    None
+    args.find(|arg| arg == TAKE_OVER)?;
+    let pid = args.next()?.parse().ok()?;
+    let hwnd = args.next()?.parse().ok()?;
+    Some(Predecessor { pid, hwnd })
 }
 
 /// How long a window that comes beside the older one may take. That one can be used all the while.
@@ -72,10 +71,7 @@ pub const SHOWS_BESIDE_WITHIN: Duration = Duration::from_secs(90);
 pub const TOO_LATE: u32 = 2;
 
 fn ready_event(pid: u32) -> Vec<u16> {
-    format!("Local\\feresa-window-ready-{pid}")
-        .encode_utf16()
-        .chain(Some(0))
-        .collect()
+    wide(format!("Local\\feresa-window-ready-{pid}"))
 }
 
 /// What a window that takes over from this program sets once it shows. It has to be there before
@@ -86,29 +82,29 @@ impl ReadyEvent {
     /// The one that `pid` waits for.
     pub fn of(pid: u32) -> io::Result<Self> {
         const SYNCHRONIZE: u32 = 0x0010_0000;
+        Self::open(pid, SYNCHRONIZE)
+    }
+
+    fn open(pid: u32, may: u32) -> io::Result<Self> {
         let name = ready_event(pid);
-        // SAFETY: the name is NUL-terminated and outlives the call; a null handle is checked, and the fresh one is
-        // owned here.
-        unsafe {
-            let raw = OpenEventW(SYNCHRONIZE, 0, name.as_ptr());
-            if raw.is_null() {
-                return Err(io::Error::last_os_error());
-            }
-            Ok(Self(OwnedHandle::from_raw_handle(raw)))
-        }
+        // SAFETY: the name is NUL-terminated and outlives the call, whose fresh handle nobody else has.
+        unsafe { Self::owned(OpenEventW(may, 0, name.as_ptr())) }
     }
 
     pub fn mine() -> io::Result<Self> {
         let name = ready_event(std::process::id());
-        // SAFETY: the name is NUL-terminated and outlives the call; a null handle is checked, and
-        // the fresh one is owned here.
-        unsafe {
-            let raw = CreateEventW(std::ptr::null(), 1, 0, name.as_ptr());
-            if raw.is_null() {
-                return Err(io::Error::last_os_error());
-            }
-            Ok(Self(OwnedHandle::from_raw_handle(raw)))
+        // SAFETY: as above.
+        unsafe { Self::owned(CreateEventW(std::ptr::null(), 1, 0, name.as_ptr())) }
+    }
+
+    /// # Safety
+    /// `raw` is what Windows has just answered, null or a handle nobody else has.
+    unsafe fn owned(raw: RawHandle) -> io::Result<Self> {
+        if raw.is_null() {
+            return Err(io::Error::last_os_error());
         }
+        // SAFETY: the caller's promise.
+        Ok(Self(unsafe { OwnedHandle::from_raw_handle(raw) }))
     }
 }
 
@@ -134,8 +130,6 @@ impl Handoff {
     /// Starts the new window outside this one's job, so it outlives this window's exit, and lets it
     /// take the foreground this window may hold. `pages` is the pipe for the pages that stay here.
     pub fn start(install_dir: &Path, hwnd: isize, pages: Option<&str>) -> io::Result<Handoff> {
-        const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
-        const ERROR_ACCESS_DENIED: i32 = 5;
         let pid = std::process::id();
         let ready = ReadyEvent::mine()?;
         let exe = install_dir.join(DESKTOP_EXE);
@@ -147,12 +141,7 @@ impl Handoff {
         if let Some(pipe) = pages {
             args.extend([LEAVES_PAGES.into(), pipe.into()]);
         }
-        let child = match quiet::start(&exe, &args, CREATE_BREAKAWAY_FROM_JOB) {
-            Err(err) if err.raw_os_error() == Some(ERROR_ACCESS_DENIED) => {
-                quiet::start(&exe, &args, 0)?
-            }
-            other => other?,
-        };
+        let child = quiet::outside_job(|job| quiet::start(&exe, &args, job))?;
         // SAFETY: a plain call with a pid.
         unsafe { AllowSetForegroundWindow(child.id()) };
         Ok(Handoff { ready, child })
@@ -186,15 +175,9 @@ pub fn wait_for(ready: &ReadyEvent, child: &Started, at_most: Duration) -> Outco
 
 /// The new window's end: it is on screen in the old one's place.
 pub fn signal_ready(pid: u32) {
-    let name = ready_event(pid);
-    // SAFETY: the name is NUL-terminated; a null handle is checked and the owned one closes it.
-    unsafe {
-        let raw = OpenEventW(EVENT_MODIFY_STATE, 0, name.as_ptr());
-        if raw.is_null() {
-            return;
-        }
-        let event = OwnedHandle::from_raw_handle(raw);
-        SetEvent(event.as_raw_handle());
+    if let Ok(event) = ReadyEvent::open(pid, EVENT_MODIFY_STATE) {
+        // SAFETY: the handle is open.
+        unsafe { SetEvent(event.as_raw_handle()) };
     }
 }
 
@@ -231,10 +214,6 @@ pub fn state_of(window: isize) -> Shown {
     }
 }
 
-fn hwnd(raw: isize) -> HWND {
-    raw as HWND
-}
-
 fn placement(window: HWND) -> Option<WINDOWPLACEMENT> {
     // SAFETY: the struct is plain data sized for the call.
     unsafe {
@@ -245,17 +224,12 @@ fn placement(window: HWND) -> Option<WINDOWPLACEMENT> {
 }
 
 /// Whether Windows may let the window grow in and fade out, through which the screen behind it shows.
-fn moves_softly(window: HWND, may: bool) {
-    let never = i32::from(!may);
-    // SAFETY: the value is of the size the attribute has and outlives the call.
-    unsafe {
-        DwmSetWindowAttribute(
-            window,
-            DWMWA_TRANSITIONS_FORCEDISABLED as u32,
-            (&raw const never).cast(),
-            std::mem::size_of::<i32>() as u32,
-        );
-    }
+fn moves_softly(window: isize, may: bool) {
+    dress(
+        hwnd(window),
+        DWMWA_TRANSITIONS_FORCEDISABLED,
+        i32::from(!may),
+    );
 }
 
 /// Gives the hidden new window the old one's place and size, so its page lays out at the size it
@@ -263,7 +237,7 @@ fn moves_softly(window: HWND, may: bool) {
 /// so a second call lands on the size asked for.
 pub fn copy_place(new: isize, old: isize) -> Option<WINDOWPLACEMENT> {
     let mut place = placement(hwnd(old))?;
-    moves_softly(hwnd(new), false);
+    moves_softly(new, false);
     let restore = place.showCmd;
     place.showCmd = SW_HIDE as u32;
     // SAFETY: plain calls on a window this process owns, with a filled struct.
@@ -299,8 +273,7 @@ unsafe fn mark_maximized(new: HWND, old: HWND, how: SET_WINDOW_POS_FLAGS) {
 unsafe fn lay_behind(new: HWND, old: HWND, how: SET_WINDOW_POS_FLAGS) {
     // SAFETY: plain calls, with a struct of plain data, and Windows checks the old handle.
     unsafe {
-        let mut rect: RECT = std::mem::zeroed();
-        GetWindowRect(old, &mut rect);
+        let rect = rect_of(old);
         SetWindowPos(
             new,
             old,
@@ -340,7 +313,7 @@ pub fn show_in_place(new: isize, old: isize) {
 
 /// The new window is drawn. True when it is to come forward, as the old one is in front.
 pub fn is_drawn(new: isize, old: isize) -> bool {
-    moves_softly(hwnd(new), true);
+    moves_softly(new, true);
     state_of(old) == Shown::Front
 }
 
