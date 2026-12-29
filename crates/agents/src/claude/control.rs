@@ -5,7 +5,7 @@
 use feresa_protocol::{ContextCategory, ContextReport, Decision, ImageInput, ItemId};
 use serde_json::{Map, Value, json};
 
-use super::map::{Effect, HostRequest, Mapper, PendingKind, Waiting};
+use super::map::{Effect, HostRequest, Mapper, PendingKind, Waiting, each};
 use crate::driver::{HookAnswer, HookPoint, Input};
 
 /// A deny's message reaches the model as the tool's result, so without the user's own words it
@@ -78,10 +78,7 @@ pub fn hook_output(point: HookPoint, answer: &HookAnswer) -> Value {
 
 /// The answer `hook_output` made a response from.
 pub fn hook_answer(output: &Value) -> HookAnswer {
-    let text = |name: &str| {
-        let text = output.get("hookSpecificOutput")?.get(name)?.as_str()?;
-        Some(text.to_string())
-    };
+    let text = |name: &str| Some(output["hookSpecificOutput"][name].as_str()?.to_string());
     text("permissionDecisionReason")
         .map(HookAnswer::Refuse)
         .or_else(|| text("additionalContext").map(HookAnswer::Tell))
@@ -180,20 +177,20 @@ pub fn user_message(uuid: &str, text: &str, images: &[ImageInput]) -> String {
 /// The uuid, text and images of a line `user_message` wrote.
 pub fn parse_user_message(line: &[u8]) -> Option<(String, String, Vec<ImageInput>)> {
     let line: Value = serde_json::from_slice(line).ok()?;
-    if line.get("type")?.as_str()? != "user" {
+    if line["type"] != "user" {
         return None;
     }
-    let uuid = line.get("uuid")?.as_str()?.to_string();
+    let uuid = line["uuid"].as_str()?.to_string();
     let mut text = String::new();
     let mut images = Vec::new();
-    for block in line.pointer("/message/content")?.as_array()? {
-        match block.get("type")?.as_str()? {
-            "text" => text.push_str(block.get("text")?.as_str()?),
+    for block in line["message"]["content"].as_array()? {
+        match block["type"].as_str()? {
+            "text" => text.push_str(block["text"].as_str()?),
             "image" => {
-                let source = block.get("source")?;
+                let source = &block["source"];
                 images.push(ImageInput {
-                    media_type: source.get("media_type")?.as_str()?.to_string(),
-                    data_base64: source.get("data")?.as_str()?.to_string(),
+                    media_type: source["media_type"].as_str()?.to_string(),
+                    data_base64: source["data"].as_str()?.to_string(),
                 });
             }
             _ => return None,
@@ -210,23 +207,17 @@ pub fn context_usage() -> Value {
 /// Reads Claude Code's context report. Only categories that sit in the context count: deferred
 /// tools, the autocompact buffer and free space do not.
 pub fn context_report(payload: &Value) -> ContextReport {
-    let number = |value: &Value, name: &str| value.get(name).and_then(Value::as_u64);
-    let mut categories: Vec<ContextCategory> = payload
-        .get("categories")
-        .and_then(Value::as_array)
-        .map(Vec::as_slice)
-        .unwrap_or_default()
-        .iter()
-        .filter(|c| c.get("kind").and_then(Value::as_str) == Some("used"))
-        .filter_map(|c| {
-            Some(ContextCategory {
-                name: c.get("name")?.as_str()?.to_string(),
-                tokens: number(c, "tokens")?,
-            })
+    let category = |name: &str, tokens: &Value| {
+        Some(ContextCategory {
+            name: name.to_string(),
+            tokens: tokens.as_u64()?,
         })
+    };
+    let mut categories: Vec<ContextCategory> = each(&payload["categories"])
+        .filter(|c| c["kind"] == "used")
+        .filter_map(|c| category(c["name"].as_str()?, &c["tokens"]))
         .collect();
     categories.sort_by_key(|c| std::cmp::Reverse(c.tokens));
-    let messages = payload.get("messageBreakdown").unwrap_or(&Value::Null);
     let breakdown = [
         ("Tool calls", "toolCallTokens"),
         ("Tool results", "toolResultTokens"),
@@ -235,20 +226,16 @@ pub fn context_report(payload: &Value) -> ContextReport {
         ("User", "userMessageTokens"),
     ]
     .into_iter()
-    .filter_map(|(name, field)| {
-        Some(ContextCategory {
-            name: name.to_string(),
-            tokens: number(messages, field)?,
-        })
-    })
+    .filter_map(|(name, field)| category(name, &payload["messageBreakdown"][field]))
     .collect();
-    let auto_compact = payload.get("isAutoCompactEnabled").and_then(Value::as_bool) != Some(false);
+    let window = payload["maxTokens"].as_u64();
     ContextReport {
-        used: number(payload, "totalTokens")
+        used: payload["totalTokens"]
+            .as_u64()
             .unwrap_or_else(|| categories.iter().map(|c| c.tokens).sum()),
         // The window `/context` shows; Claude Code compacts a fixed buffer short of it.
-        compact_at: number(payload, "maxTokens").filter(|_| auto_compact),
-        window: number(payload, "maxTokens"),
+        compact_at: window.filter(|_| payload["isAutoCompactEnabled"] != false),
+        window,
         categories,
         breakdown,
     }
@@ -285,13 +272,8 @@ pub fn session_rules(suggestions: &[Value]) -> Vec<Value> {
 /// chosen labels, several labels joined by ", ".
 pub fn with_answers(input: &Value, answers: &[Vec<String>]) -> Value {
     let mut by_question = Map::new();
-    let questions = input
-        .get("questions")
-        .and_then(Value::as_array)
-        .map(Vec::as_slice)
-        .unwrap_or_default();
-    for (question, chosen) in questions.iter().zip(answers) {
-        if let Some(text) = question.get("question").and_then(Value::as_str) {
+    for (question, chosen) in each(&input["questions"]).zip(answers) {
+        if let Some(text) = question["question"].as_str() {
             by_question.insert(text.to_string(), chosen.join(", ").into());
         }
     }

@@ -1862,7 +1862,7 @@ fn number_given(issue: &Value) -> Option<u64> {
 }
 
 /// What a list holds; nothing for a value that is none.
-fn each(list: &Value) -> impl Iterator<Item = &Value> {
+pub(super) fn each(list: &Value) -> impl Iterator<Item = &Value> {
     list.as_array().into_iter().flatten()
 }
 
