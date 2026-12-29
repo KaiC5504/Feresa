@@ -78,13 +78,16 @@ pub(crate) fn with_title_of_now(
 /// the same (`github/links.ts`).
 pub(crate) const HOW_TO_READ: &str = "It is kept only in Feresa: read it with read_local_issues.";
 
+fn color_of(name: &str) -> Option<&'static str> {
+    let mut known = LABELS.iter();
+    let known = known.find(|(known, _)| known.eq_ignore_ascii_case(name));
+    known.map(|(_, color)| *color)
+}
+
 fn label(name: &str) -> GithubLabel {
-    let known = LABELS
-        .iter()
-        .find(|(known, _)| known.eq_ignore_ascii_case(name));
     GithubLabel {
         name: name.to_owned(),
-        color: known.map_or(OTHER_LABEL, |(_, color)| color).to_owned(),
+        color: color_of(name).unwrap_or(OTHER_LABEL).to_owned(),
     }
 }
 
@@ -120,6 +123,13 @@ fn link_of(issue: &LocalIssue) -> GithubLink {
         url: String::new(),
         state: None,
         head: None,
+    }
+}
+
+fn no_pulls(kind: GithubKind) -> Result<(), RpcError> {
+    match kind {
+        GithubKind::Issue => Ok(()),
+        GithubKind::Pull => Err(github_unavailable(github::NO_REMOTE)),
     }
 }
 
@@ -183,10 +193,7 @@ pub(crate) async fn meta(core: &Core, id: &ProjectId) -> Result<GithubMeta, RpcE
     let used = all(core, id).await?.into_iter().flat_map(|it| it.labels);
     let mut others = BTreeMap::new();
     for name in used {
-        if !LABELS
-            .iter()
-            .any(|(known, _)| known.eq_ignore_ascii_case(&name))
-        {
+        if color_of(&name).is_none() {
             others.entry(name.to_lowercase()).or_insert(name);
         }
     }
@@ -258,9 +265,7 @@ impl Search {
 }
 
 pub(crate) async fn list(core: &Core, params: &GithubListParams) -> Result<GithubPage, RpcError> {
-    if params.kind == GithubKind::Pull {
-        return Err(github_unavailable(github::NO_REMOTE));
-    }
+    no_pulls(params.kind)?;
     let search = Search::read(&params.query);
     let issues = all(core, &params.project_id).await?;
     let found = issues
@@ -294,6 +299,12 @@ pub(crate) async fn issue(core: &Core, params: &GithubItemParams) -> Result<Gith
     let mut summary = summary_of(&issue);
     let only = std::slice::from_mut(&mut summary);
     github::mark_sessions(core, &params.project_id, only).await?;
+    let mut timeline = issue.timeline;
+    for entry in &mut timeline {
+        if let TimelineEntry::Comment(comment) = entry {
+            offer(comment);
+        }
+    }
     Ok(GithubIssue {
         summary,
         body_html: String::new(),
@@ -313,27 +324,16 @@ pub(crate) async fn issue(core: &Core, params: &GithubItemParams) -> Result<Gith
         parent: None,
         sub_issues: Vec::new(),
         assignees: issue.assignees,
-        timeline: issue.timeline.into_iter().map(shown).collect(),
+        timeline,
         more_on_github: false,
         linked: Vec::new(),
     })
 }
 
-/// A comment with what the owner may do with it. Claude's own words are not the owner's to change.
-fn shown(entry: TimelineEntry) -> TimelineEntry {
-    match entry {
-        TimelineEntry::Comment(comment) => TimelineEntry::Comment(offered(comment)),
-        other => other,
-    }
-}
-
-fn offered(comment: GithubComment) -> GithubComment {
-    let around = GithubAround {
-        can_edit: comment.author == OWNER,
-        can_delete: true,
-        ..comment.around
-    };
-    GithubComment { around, ..comment }
+/// Says what the owner may do with a comment. Claude's own words are not the owner's to change.
+fn offer(comment: &mut GithubComment) {
+    comment.around.can_edit = comment.author == OWNER;
+    comment.around.can_delete = true;
 }
 
 pub(crate) async fn summary(
@@ -342,9 +342,7 @@ pub(crate) async fn summary(
     kind: GithubKind,
     number: u32,
 ) -> Result<GithubSummary, RpcError> {
-    if kind == GithubKind::Pull {
-        return Err(github_unavailable(github::NO_REMOTE));
-    }
+    no_pulls(kind)?;
     let mut summary = summary_of(&one(core, project, number).await?);
     github::mark_sessions(core, project, std::slice::from_mut(&mut summary)).await?;
     Ok(summary)
@@ -446,18 +444,9 @@ fn changed(project: &ProjectId, number: u32) -> LocalIssueChanged {
     }
 }
 
-async fn change<T: Send + 'static>(
-    core: &Core,
-    project: &ProjectId,
-    number: u32,
-    f: impl FnOnce(&mut LocalIssue) -> T + Send + 'static,
-) -> Result<T, RpcError> {
-    try_change(core, project, number, |_, _, issue| Ok(f(issue))).await
-}
-
 /// Changes an issue and tells the window, unless `f` refuses. One being posted stays as GitHub is
 /// getting it.
-async fn try_change<T: Send + 'static>(
+async fn change<T: Send + 'static>(
     core: &Core,
     project: &ProjectId,
     number: u32,
@@ -549,6 +538,11 @@ fn relabel(issue: &mut LocalIssue, labels: Vec<String>) {
     issue.labels = labels;
 }
 
+/// By the title too, as a session moved here can hold another device's issue of that number.
+fn is_it(link: &GithubLink, issue: &LocalIssue) -> bool {
+    is_local(link) && link.number == issue.number && issue.goes_by(&link.title)
+}
+
 /// Sessions and draft cards name an issue by its title too, so theirs changes with it.
 fn rename(
     db: &Connection,
@@ -560,10 +554,7 @@ fn rename(
     if title == issue.title {
         return Ok(());
     }
-    let is_it = |link: &GithubLink| {
-        is_local(link) && link.number == issue.number && issue.goes_by(&link.title)
-    };
-    github::retitle(db, out, project, is_it, &title)?;
+    github::retitle(db, out, project, |link| is_it(link, issue), &title)?;
     let old = std::mem::replace(&mut issue.title, title.clone());
     issue.old_titles.retain(|it| *it != old && *it != title);
     issue.old_titles.push(old);
@@ -576,11 +567,9 @@ pub(crate) async fn change_item(
     core: &Core,
     params: GithubChangeParams,
 ) -> Result<Empty, RpcError> {
-    if params.kind == GithubKind::Pull {
-        return Err(github_unavailable(github::NO_REMOTE));
-    }
+    no_pulls(params.kind)?;
     let id = params.project_id.clone();
-    try_change(core, &id, params.number, move |db, out, issue| {
+    change(core, &id, params.number, move |db, out, issue| {
         make_change(db, out, &params.project_id, issue, params.change)
     })
     .await?;
@@ -666,9 +655,11 @@ pub(crate) async fn comment(
     if params.body.trim().is_empty() {
         return Err(bad_request("A comment cannot be empty."));
     }
-    let body = params.body;
-    change(core, &params.project_id, params.number, move |issue| {
-        offered(add_comment(issue, OWNER, &body))
+    let (project, number, body) = (&params.project_id, params.number, params.body);
+    change(core, project, number, move |_, _, issue| {
+        let mut comment = add_comment(issue, OWNER, &body);
+        offer(&mut comment);
+        Ok(comment)
     })
     .await
 }
@@ -677,13 +668,11 @@ pub(crate) async fn set_state(
     core: &Core,
     params: &GithubSetStateParams,
 ) -> Result<GithubSummary, RpcError> {
-    if params.kind == GithubKind::Pull {
-        return Err(github_unavailable(github::NO_REMOTE));
-    }
+    no_pulls(params.kind)?;
     let (open, id) = (params.open, params.project_id.clone());
     let closed_as = params.closed_as.unwrap_or(GithubClosedAs::Completed);
     let of = params.duplicate_of;
-    try_change(
+    change(
         core,
         &params.project_id,
         params.number,
@@ -771,26 +760,14 @@ pub(crate) async fn post(
         };
         // By the folder, as the project may have been removed while GitHub answered.
         store::save(db, &folder, &posted)?;
-        lead_to_github(db, out, &project, &posted, &there)?;
+        github::relink(db, out, &project.id, |link| {
+            is_it(link, &posted).then(|| there.clone())
+        })?;
         out.broadcast::<OnLocalIssueChanged>(&changed(&project.id, number));
         Ok(())
     })
     .await?;
     Ok(link)
-}
-
-fn lead_to_github(
-    db: &Connection,
-    out: &mut Outbox,
-    project: &Project,
-    posted: &LocalIssue,
-    there: &GithubLink,
-) -> anyhow::Result<()> {
-    // The title too, as a session moved here can hold another device's issue of that number.
-    let is_it = |link: &GithubLink| {
-        is_local(link) && link.number == posted.number && posted.goes_by(&link.title)
-    };
-    github::relink(db, out, &project.id, is_it, |_| there.clone())
 }
 
 struct Claim((String, u32));
@@ -937,7 +914,7 @@ pub(crate) async fn update(
     {
         return Err(conflict(format!("Nothing was changed. {left}")));
     }
-    let did = change(core, &project.id, number, move |issue| {
+    let did = change(core, &project.id, number, move |_, _, issue| {
         let mut did = Vec::new();
         if let Some(said) = said {
             add_comment(issue, CLAUDE, &said);
@@ -948,7 +925,7 @@ pub(crate) async fn update(
             let state = if open { "open" } else { "closed" };
             did.push(format!("#{number} is {state}."));
         }
-        did.join(" ")
+        Ok(did.join(" "))
     })
     .await?;
     Ok(LocalIssueText { text: did })

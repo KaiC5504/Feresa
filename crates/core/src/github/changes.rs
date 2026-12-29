@@ -293,32 +293,28 @@ pub(crate) fn retitle(
     is_it: impl Fn(&GithubLink) -> bool,
     title: &str,
 ) -> anyhow::Result<()> {
-    relink(db, out, project, is_it, |link| GithubLink {
-        title: title.to_owned(),
-        ..link.clone()
+    relink(db, out, project, |link| {
+        is_it(link).then(|| GithubLink {
+            title: title.to_owned(),
+            ..link.clone()
+        })
     })
 }
 
-/// Puts another link in the place of each that `is_it` picks, in sessions and draft cards.
+/// Puts another link in the place of each that has a `new` one, in sessions and draft cards.
 pub(crate) fn relink(
     db: &Connection,
     out: &mut Outbox,
     project: &ProjectId,
-    is_it: impl Fn(&GithubLink) -> bool,
-    new: impl Fn(&GithubLink) -> GithubLink,
+    new: impl Fn(&GithubLink) -> Option<GithubLink>,
 ) -> anyhow::Result<()> {
-    let led = |link: &GithubLink| if is_it(link) { new(link) } else { link.clone() };
+    let led = |link: &GithubLink| new(link).unwrap_or_else(|| link.clone());
     for session in sessions::list(db, Some(project))? {
-        let held: Vec<GithubLink> = session
-            .issue
-            .iter()
-            .chain(&session.more_issues)
-            .cloned()
-            .collect();
-        let links: Vec<GithubLink> = held.iter().map(led).collect();
+        let held = || session.issue.iter().chain(&session.more_issues);
+        let links: Vec<GithubLink> = held().map(led).collect();
         let pull = session.pull.as_ref().map(led);
         let mut changed = None;
-        if links != held {
+        if !held().eq(&links) {
             changed = sessions::set_issues(db, &session.id, &links)?;
         }
         if pull != session.pull {
@@ -329,8 +325,8 @@ pub(crate) fn relink(
         }
     }
     for draft in drafts::posted_in(db, project)? {
-        if let Some(link) = draft.posted.clone().filter(|link| is_it(link)) {
-            let draft = drafts::posted_as(db, draft, new(&link))?;
+        if let Some(link) = draft.posted.as_ref().and_then(&new) {
+            let draft = drafts::posted_as(db, draft, link)?;
             out.broadcast::<OnDraftChanged>(&draft);
         }
     }
