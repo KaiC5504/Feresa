@@ -16,7 +16,7 @@ const LONGEST_FOLDER: usize = 247;
 const LAST_WORDS: usize = 3;
 const RETRY: &str = "Retry sends your message again.";
 
-fn agent_name(kind: AgentKind) -> &'static str {
+pub(super) fn agent_name(kind: AgentKind) -> &'static str {
     match kind {
         AgentKind::Claude => "Claude Code",
         AgentKind::Codex => "Codex",
@@ -112,74 +112,56 @@ pub(super) fn is_conversation_gone(exit: Option<&Exit>) -> bool {
     exit.is_some_and(|exit| claude::is_conversation_gone(&exit.stderr_tail))
 }
 
-pub(super) fn conversation_gone(kind: AgentKind) -> String {
-    let name = agent_name(kind);
+pub(super) fn conversation_gone(name: &str) -> String {
     format!(
         "{name} no longer has the earlier part of this chat (it deletes conversations it has not used for a while), so it cannot carry it on. Your next message starts a new {name} conversation that does not know what was said above; if you had just sent one, send it again."
     )
 }
 
-pub(super) fn signed_out(kind: AgentKind) -> String {
-    format!(
-        "{} is signed out. Open a terminal, run \"claude\" and sign in. {RETRY}",
-        agent_name(kind)
-    )
+pub(super) fn signed_out(name: &str) -> String {
+    format!("{name} is signed out. Open a terminal, run \"claude\" and sign in. {RETRY}")
 }
 
-pub(super) fn died_before_session(kind: AgentKind, exit: Option<&Exit>) -> String {
+pub(super) fn died_before_session(name: &str, exit: Option<&Exit>) -> String {
     format!(
-        "{} stopped before this chat could start ({}). {RETRY}",
-        agent_name(kind),
+        "{name} stopped before this chat could start ({}). {RETRY}",
         cause(exit)
     )
 }
 
-pub(super) fn resuming_after_move(kind: AgentKind) -> String {
-    let name = agent_name(kind);
+pub(super) fn resuming_after_move(name: &str) -> String {
     format!("This chat moved here in the middle of an answer. Starting {name} again to carry on.")
 }
 
-pub(super) fn closed_before_session(kind: AgentKind) -> String {
-    format!(
-        "Feresa was closed before {} could start this chat. {RETRY}",
-        agent_name(kind)
-    )
+pub(super) fn closed_before_session(name: &str) -> String {
+    format!("Feresa was closed before {name} could start this chat. {RETRY}")
 }
 
-pub(super) fn resuming(kind: AgentKind, exit: Option<&Exit>) -> String {
+pub(super) fn resuming(name: &str, exit: Option<&Exit>) -> String {
     format!(
-        "{} stopped in the middle of its answer ({}). Starting it again to carry on.",
-        agent_name(kind),
+        "{name} stopped in the middle of its answer ({}). Starting it again to carry on.",
         cause(exit)
     )
 }
 
-pub(super) fn died_unstarted(kind: AgentKind, exit: Option<&Exit>) -> String {
+pub(super) fn died_unstarted(name: &str, exit: Option<&Exit>) -> String {
     format!(
-        "{} stopped before it started on your message ({}). Starting it again.",
-        agent_name(kind),
+        "{name} stopped before it started on your message ({}). Starting it again.",
         cause(exit)
     )
 }
 
-pub(super) fn closed_unstarted(kind: AgentKind) -> String {
-    let name = agent_name(kind);
+pub(super) fn closed_unstarted(name: &str) -> String {
     format!("Feresa was closed before {name} started on your message. Starting {name} again.")
 }
 
 /// The agent never started on a message it was given, and was ended for it.
-pub(super) fn passed_over(kind: AgentKind) -> String {
-    format!(
-        "{} did not start on your message. Starting it again.",
-        agent_name(kind)
-    )
+pub(super) fn passed_over(name: &str) -> String {
+    format!("{name} did not start on your message. Starting it again.")
 }
 
-pub(super) fn resuming_after_restart(kind: AgentKind) -> String {
-    format!(
-        "Feresa was closed in the middle of an answer. Starting {} again to carry on.",
-        agent_name(kind)
-    )
+pub(super) fn resuming_after_restart(name: &str) -> String {
+    format!("Feresa was closed in the middle of an answer. Starting {name} again to carry on.")
 }
 
 /// One let go of earlier, or that would not end when it was told to.
@@ -188,11 +170,8 @@ pub(super) fn earlier_agent_alive() -> String {
 }
 
 /// The session was locked, so its agent was ended, and it stayed on this device after all.
-pub(super) fn resuming_after_lock(kind: AgentKind) -> String {
-    format!(
-        "This chat was stopped in the middle of an answer. Starting {} again to carry on.",
-        agent_name(kind)
-    )
+pub(super) fn resuming_after_lock(name: &str) -> String {
+    format!("This chat was stopped in the middle of an answer. Starting {name} again to carry on.")
 }
 
 /// The agent a core update left running could not be taken over, so it was ended.
@@ -217,43 +196,32 @@ pub(super) fn claude_update_failed(reason: &str) -> String {
     }
 }
 
-pub(super) fn retrying(kind: AgentKind) -> String {
-    format!(
-        "Starting {} again to carry on from where it stopped.",
-        agent_name(kind)
-    )
+pub(super) fn retrying(name: &str) -> String {
+    format!("Starting {name} again to carry on from where it stopped.")
 }
 
-pub(super) fn not_taken(kind: AgentKind) -> String {
-    format!(
-        "{} started but did not take your message. {RETRY}",
-        agent_name(kind)
-    )
+pub(super) fn not_taken(name: &str) -> String {
+    format!("{name} started but did not take your message. {RETRY}")
 }
 
-pub(super) fn not_answered(kind: AgentKind) -> String {
-    format!(
-        "{} stopped before it answered your message, and may have done part of it. {RETRY}",
-        agent_name(kind)
-    )
+pub(super) fn not_answered(name: &str) -> String {
+    format!("{name} stopped before it answered your message, and may have done part of it. {RETRY}")
 }
 
 pub(super) fn image_missing() -> String {
     "An image from this message is missing; sent the text without it.".to_owned()
 }
 
-pub(super) fn gave_up(kind: AgentKind, times: u32, exit: Option<&Exit>) -> String {
+pub(super) fn gave_up(name: &str, times: u32, exit: Option<&Exit>) -> String {
     format!(
-        "{} stopped in the middle of its answer {times} times in a row ({}). Press Retry to carry on from where it stopped.",
-        agent_name(kind),
+        "{name} stopped in the middle of its answer {times} times in a row ({}). Press Retry to carry on from where it stopped.",
         cause(exit)
     )
 }
 
-pub(super) fn gave_up_unstarted(kind: AgentKind, times: u32, exit: Option<&Exit>) -> String {
+pub(super) fn gave_up_unstarted(name: &str, times: u32, exit: Option<&Exit>) -> String {
     format!(
-        "{} stopped {times} times in a row before it started on your message ({}). {RETRY}",
-        agent_name(kind),
+        "{name} stopped {times} times in a row before it started on your message ({}). {RETRY}",
         cause(exit)
     )
 }

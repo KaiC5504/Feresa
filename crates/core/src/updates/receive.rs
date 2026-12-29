@@ -2,7 +2,7 @@
 
 use std::collections::HashSet;
 use std::fs;
-use std::io::{self, ErrorKind};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -19,7 +19,7 @@ use super::build::{
 use super::wire::{Entry, Offer, Said, system};
 use crate::Core;
 use crate::devices::SILENCE;
-use crate::moves::exchange::patiently_blocking;
+use crate::moves::exchange::{gone, patiently_blocking};
 use crate::moves::wire::{self, hash_of, is_plain_name};
 use crate::store::migrations::MIGRATIONS;
 
@@ -140,9 +140,7 @@ struct Incoming(PathBuf);
 
 impl Drop for Incoming {
     fn drop(&mut self) {
-        if let Err(err) = fs::remove_dir_all(&self.0)
-            && err.kind() != ErrorKind::NotFound
-        {
+        if let Err(err) = gone(fs::remove_dir_all(&self.0)) {
             tracing::warn!("cannot delete {}: {err}", self.0.display());
         }
     }

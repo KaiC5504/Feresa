@@ -10,6 +10,7 @@ use feresa_protocol::{DeviceId, MoveId, NoticeKind, OnSessionChanged, ThreadId};
 use serde::{Deserialize, Serialize};
 use tokio::time::sleep;
 
+use super::exchange::write_through;
 use super::plan::Coming;
 use super::receive::{coming, refused, wake};
 use super::send::goes_on;
@@ -76,16 +77,12 @@ impl Record {
 
     /// On the disk once this returns. Renamed into place, so a crash leaves the one before.
     pub(super) fn keep(&self, change: impl FnOnce(&mut WayBack)) -> anyhow::Result<()> {
-        use std::io::Write;
         let mut way_back = self.way_back.lock();
         let way_back = way_back.as_deref_mut();
         let way_back = way_back.map_err(|_| anyhow::anyhow!("the way back broke"))?;
         change(way_back);
         let unfinished = self.file.with_extension("tmp");
-        let mut file = std::fs::File::create(&unfinished)?;
-        file.write_all(&serde_json::to_vec(way_back)?)?;
-        file.sync_all()?;
-        drop(file);
+        write_through(&unfinished, &serde_json::to_vec(way_back)?)?;
         std::fs::rename(&unfinished, &self.file)?;
         Ok(())
     }

@@ -1,9 +1,9 @@
 use anyhow::{Context, bail, ensure};
 use feresa_protocol::{DeviceId, MoveId, Session, SessionId, SessionPlace};
-use rusqlite::{Connection, OptionalExtension, Row, params};
+use rusqlite::{Connection, Row, params, params_from_iter};
 use serde::{Deserialize, Serialize};
 
-use super::{from_sql_json, from_sql_name, now_ms, sessions, sql_name};
+use super::{from_sql_json, from_sql_name, now_ms, row, rows, sessions, sql_name};
 
 const COLUMNS: &str = "id, session_id, outgoing, device_id, state, json";
 
@@ -91,50 +91,41 @@ pub fn save(db: &Connection, row: &MoveRow) -> anyhow::Result<()> {
 }
 
 pub fn get(db: &Connection, id: &MoveId) -> anyhow::Result<Option<MoveRow>> {
-    let mut statement = db.prepare_cached(&format!("SELECT {COLUMNS} FROM moves WHERE id = ?1"))?;
-    Ok(statement.query_row([&id.0], from_row).optional()?)
+    let sql = format!("SELECT {COLUMNS} FROM moves WHERE id = ?1");
+    row(db, &sql, [&id.0], from_row)
 }
 
 /// Every attempt that has not come to an end, oldest first.
 pub fn unfinished(db: &Connection) -> anyhow::Result<Vec<MoveRow>> {
-    let mut statement = db.prepare_cached(&format!(
+    let sql = format!(
         "SELECT {COLUMNS} FROM moves WHERE state NOT IN (?1, ?2, ?3, ?4)
          ORDER BY created_ms, rowid"
-    ))?;
-    let rows = statement
-        .query_map(rusqlite::params_from_iter(names(&ENDS)?), from_row)?
-        .collect::<Result<_, _>>()?;
-    Ok(rows)
+    );
+    rows(db, &sql, params_from_iter(names(&ENDS)?), from_row)
 }
 
 /// Those of the outgoing attempts that did not hand the session over, oldest first.
 pub fn cancelled(db: &Connection) -> anyhow::Result<Vec<MoveRow>> {
-    let mut statement = db.prepare_cached(&format!(
+    let sql = format!(
         "SELECT {COLUMNS} FROM moves WHERE outgoing AND state = ?1 ORDER BY created_ms, rowid"
-    ))?;
-    let rows = statement
-        .query_map([sql_name(&MoveState::Cancelled)?], from_row)?
-        .collect::<Result<_, _>>()?;
-    Ok(rows)
+    );
+    rows(db, &sql, [sql_name(&MoveState::Cancelled)?], from_row)
 }
 
 /// The attempt that last gave the session away.
 pub fn last_handed_over(db: &Connection, session: &SessionId) -> anyhow::Result<Option<MoveRow>> {
-    let mut statement = db.prepare_cached(&format!(
+    let sql = format!(
         "SELECT {COLUMNS} FROM moves WHERE session_id = ?1 AND outgoing AND state IN (?2, ?3)
          ORDER BY created_ms DESC, rowid DESC LIMIT 1"
-    ))?;
-    let [moved, done] = [MoveState::Moved, MoveState::Done];
-    let states = (sql_name(&moved)?, sql_name(&done)?);
-    Ok(statement
-        .query_row(params![session.0, states.0, states.1], from_row)
-        .optional()?)
+    );
+    let (moved, done) = (sql_name(&MoveState::Moved)?, sql_name(&MoveState::Done)?);
+    row(db, &sql, params![session.0, moved, done], from_row)
 }
 
 /// The newest attempt of each session that exists or is arriving, oldest first. One that was to
 /// bring back a session that is here in an older copy and was undone does not count.
 pub fn latest(db: &Connection) -> anyhow::Result<Vec<MoveRow>> {
-    let mut statement = db.prepare_cached(&format!(
+    let sql = format!(
         "SELECT {COLUMNS} FROM (
              SELECT *, rowid AS added, row_number() OVER (
                  PARTITION BY session_id ORDER BY created_ms DESC, rowid DESC
@@ -143,13 +134,10 @@ pub fn latest(db: &Connection) -> anyhow::Result<Vec<MoveRow>> {
          )
          WHERE age = 1 AND (state IN (?1, ?2) OR session_id IN (SELECT id FROM sessions))
          ORDER BY created_ms, added"
-    ))?;
+    );
     let [receiving, ready] = ARRIVING;
     let states = names(&[receiving, ready, MoveState::Undone])?;
-    let rows = statement
-        .query_map(rusqlite::params_from_iter(states), from_row)?
-        .collect::<Result<_, _>>()?;
-    Ok(rows)
+    rows(db, &sql, params_from_iter(states), from_row)
 }
 
 /// Gives the session to the other device. This one write decides which device owns it: before it

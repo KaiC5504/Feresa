@@ -6,16 +6,12 @@ use anyhow::Context;
 use feresa_protocol::SessionId;
 use rusqlite::{Connection, params};
 
+use super::{folders, forget_folder};
 use crate::worktrees::path_key;
 
 pub fn of(db: &Connection, id: &SessionId) -> anyhow::Result<Vec<PathBuf>> {
-    let mut statement =
-        db.prepare_cached("SELECT path FROM session_refused WHERE session_id = ?1 ORDER BY path")?;
-    let paths = statement
-        .query_map([&id.0], |row| row.get::<_, String>(0))?
-        .map(|path| path.map(PathBuf::from))
-        .collect::<Result<_, _>>()?;
-    Ok(paths)
+    let sql = "SELECT path FROM session_refused WHERE session_id = ?1 ORDER BY path";
+    folders(db, sql, [&id.0])
 }
 
 pub fn has(db: &Connection, id: &SessionId, path: &Path) -> anyhow::Result<bool> {
@@ -37,13 +33,5 @@ pub fn add(db: &Connection, id: &SessionId, path: &Path) -> anyhow::Result<()> {
 
 /// Takes the folder from every session, so that one made there later is not taken for it.
 pub fn forget(db: &Connection, path: &Path) -> anyhow::Result<()> {
-    let key = path_key(path);
-    let mut statement = db.prepare_cached("SELECT DISTINCT path FROM session_refused")?;
-    let paths: Vec<String> = statement
-        .query_map([], |row| row.get(0))?
-        .collect::<Result<_, _>>()?;
-    for path in paths.iter().filter(|path| path_key(Path::new(path)) == key) {
-        db.execute("DELETE FROM session_refused WHERE path = ?1", [path])?;
-    }
-    Ok(())
+    forget_folder(db, "session_refused", path)
 }

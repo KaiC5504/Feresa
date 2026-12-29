@@ -19,16 +19,17 @@ pub mod work_through;
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::Context;
 use rusqlite::types::Type;
-use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, Params, Row, params};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-use crate::backup;
+use crate::worktrees::path_key;
+use crate::{backup, lock};
 
 /// The SQLite database, `feresa.db` in the data folder.
 pub struct Store {
@@ -50,12 +51,9 @@ const UNSAVED: u64 = u64::MAX;
 impl Backups {
     /// `None` when nothing changed since the last snapshot.
     fn make(&self, db: &Mutex<Connection>) -> anyhow::Result<Option<PathBuf>> {
-        let source = self.source.lock().unwrap_or_else(PoisonError::into_inner);
+        let source = lock(&self.source);
         // Counted before the copy: what changes meanwhile may not be in it.
-        let changes = db
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .total_changes();
+        let changes = lock(db).total_changes();
         if self.saved_at.load(Ordering::Relaxed) == changes {
             return Ok(None);
         }
@@ -182,8 +180,7 @@ impl Store {
         tokio::task::spawn_blocking(move || {
             // A closure that panicked mid-transaction rolled it back as it unwound, so the
             // connection behind a poisoned lock is still sound.
-            let mut db = db.lock().unwrap_or_else(PoisonError::into_inner);
-            f(&mut db)
+            f(&mut lock(&db))
         })
         .await
         .context("the database task failed")?
@@ -195,6 +192,67 @@ pub(crate) fn create_own_tables(db: &Connection) -> rusqlite::Result<()> {
     sessions::create_branch_table(db)?;
     sessions::create_left_active_table(db)?;
     threads::create_background_table(db)
+}
+
+/// All that a query finds.
+pub(crate) fn rows<T>(
+    db: &Connection,
+    sql: &str,
+    params: impl Params,
+    read: impl FnMut(&Row) -> rusqlite::Result<T>,
+) -> anyhow::Result<Vec<T>> {
+    let mut statement = db.prepare_cached(sql)?;
+    let rows = statement.query_map(params, read)?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
+/// The first row a query finds.
+pub(crate) fn row<T>(
+    db: &Connection,
+    sql: &str,
+    params: impl Params,
+    read: impl FnOnce(&Row) -> rusqlite::Result<T>,
+) -> anyhow::Result<Option<T>> {
+    let mut statement = db.prepare_cached(sql)?;
+    Ok(statement.query_row(params, read).optional()?)
+}
+
+/// `rows` where each is one folder.
+fn folders(db: &Connection, sql: &str, params: impl Params) -> anyhow::Result<Vec<PathBuf>> {
+    rows(db, sql, params, |row| Ok(row.get::<_, String>(0)?.into()))
+}
+
+/// Takes a folder out of a table that has it under one spelling or another.
+fn forget_folder(db: &Connection, table: &str, folder: &Path) -> anyhow::Result<()> {
+    let key = path_key(folder);
+    let sql = format!("SELECT DISTINCT path FROM {table}");
+    let paths: Vec<String> = rows(db, &sql, [], |row| row.get(0))?;
+    for path in paths.iter().filter(|path| path_key(Path::new(path)) == key) {
+        db.execute(&format!("DELETE FROM {table} WHERE path = ?1"), [path])?;
+    }
+    Ok(())
+}
+
+/// `rows` of one column with JSON.
+fn jsons<T: DeserializeOwned>(
+    db: &Connection,
+    sql: &str,
+    params: impl Params,
+) -> anyhow::Result<Vec<T>> {
+    let rows = rows(db, sql, params, |row| row.get::<_, String>(0))?;
+    rows.iter()
+        .map(|json| Ok(serde_json::from_str(json)?))
+        .collect()
+}
+
+/// `row` of one column with JSON.
+fn json<T: DeserializeOwned>(
+    db: &Connection,
+    sql: &str,
+    params: impl Params,
+) -> anyhow::Result<Option<T>> {
+    let json = row(db, sql, params, |row| row.get::<_, String>(0))?;
+    Ok(json.map(|json| serde_json::from_str(&json)).transpose()?)
 }
 
 pub(crate) fn new_id() -> String {

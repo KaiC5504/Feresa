@@ -5,7 +5,7 @@ pub use feresa_protocol::MadeKind as Kind;
 use feresa_protocol::SessionId;
 use rusqlite::{Connection, params};
 
-use super::{from_sql_name, now_ms, projects, sessions, sql_name};
+use super::{folders, forget_folder, from_sql_name, now_ms, projects, rows, sessions, sql_name};
 use crate::worktrees::path_key;
 
 /// A folder a session made.
@@ -16,29 +16,19 @@ pub struct Row {
 }
 
 pub fn of(db: &Connection, id: &SessionId) -> anyhow::Result<Vec<Row>> {
-    let mut statement = db.prepare_cached(
-        "SELECT path, kind FROM session_made WHERE session_id = ?1 ORDER BY kind, path",
-    )?;
-    let rows = statement
-        .query_map([&id.0], |row| {
-            Ok(Row {
-                path: PathBuf::from(row.get::<_, String>(0)?),
-                kind: from_sql_name(1, &row.get::<_, String>(1)?)?,
-            })
-        })?
-        .collect::<Result<_, _>>()?;
-    Ok(rows)
+    let sql = "SELECT path, kind FROM session_made WHERE session_id = ?1 ORDER BY kind, path";
+    rows(db, sql, [&id.0], |row| {
+        Ok(Row {
+            path: PathBuf::from(row.get::<_, String>(0)?),
+            kind: from_sql_name(1, &row.get::<_, String>(1)?)?,
+        })
+    })
 }
 
 /// What the other sessions made.
 pub fn of_others(db: &Connection, id: &SessionId) -> anyhow::Result<Vec<PathBuf>> {
-    let mut statement =
-        db.prepare_cached("SELECT DISTINCT path FROM session_made WHERE session_id != ?1")?;
-    let paths = statement
-        .query_map([&id.0], |row| row.get::<_, String>(0))?
-        .map(|path| path.map(PathBuf::from))
-        .collect::<Result<_, _>>()?;
-    Ok(paths)
+    let sql = "SELECT DISTINCT path FROM session_made WHERE session_id != ?1";
+    folders(db, sql, [&id.0])
 }
 
 pub fn is_recorded(db: &Connection, path: &str) -> anyhow::Result<bool> {
@@ -86,15 +76,7 @@ pub fn add(db: &Connection, id: &SessionId, path: &Path, kind: Kind) -> anyhow::
 
 /// Takes the folder from every session that recorded it.
 pub fn forget(db: &Connection, path: &Path) -> anyhow::Result<()> {
-    let key = path_key(path);
-    let mut statement = db.prepare_cached("SELECT DISTINCT path FROM session_made")?;
-    let paths: Vec<String> = statement
-        .query_map([], |row| row.get(0))?
-        .collect::<Result<_, _>>()?;
-    for path in paths.iter().filter(|path| path_key(Path::new(path)) == key) {
-        db.execute("DELETE FROM session_made WHERE path = ?1", [path])?;
-    }
-    Ok(())
+    forget_folder(db, "session_made", path)
 }
 
 #[cfg(test)]

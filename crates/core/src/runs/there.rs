@@ -25,7 +25,7 @@ use crate::events::Conn;
 use crate::git;
 use crate::made;
 use crate::moves::ignored;
-use crate::moves::wire::{STANDSTILL, one_line};
+use crate::moves::wire::{Opening, STANDSTILL, one_line};
 use crate::moves::work::{Snapshot, snapshot};
 use crate::router::{bad_request, conflict, internal, unavailable};
 use crate::store::sessions;
@@ -186,7 +186,9 @@ async fn send(
         ))
     };
     let run = Run { project };
-    let mut stream = core.devices.open_run(&device.id, run).await.map_err(lost)?;
+    let opening = Opening::Run(run);
+    let stream = core.devices.open(&device.id, &opening).await;
+    let mut stream = stream.map_err(lost)?;
     let note = |text: String| tell(conn, true, format!("feresa: {text}\n").as_bytes());
     let mut waiting = false;
     let have = loop {
@@ -231,14 +233,12 @@ async fn send(
     if !left_out.is_empty() {
         note(format!("not sent: {}", left_out.join(", ")));
     }
-    let mut file = tokio::fs::File::open(&bundle)
-        .await
-        .map_err(|err| internal(err.into()))?;
-    let bytes = file
-        .metadata()
-        .await
-        .map_err(|err| internal(err.into()))?
-        .len();
+    let opening = async {
+        let file = tokio::fs::File::open(&bundle).await?;
+        let bytes = file.metadata().await?.len();
+        anyhow::Ok((file, bytes))
+    };
+    let (mut file, bytes) = opening.await.map_err(internal)?;
     let load = Load {
         command,
         folder,

@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 use std::io;
-use std::sync::{Mutex, PoisonError};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use feresa_protocol::ThreadId;
@@ -16,6 +16,7 @@ use windows_sys::Win32::System::WindowsProgramming::DRIVE_FIXED;
 
 use super::tree::{Key, Tree, clock, ticks};
 use super::{LoadSource, Sample, Space, Use, Working, at_pc};
+use crate::lock;
 
 /// The CPU is measured between two readings; an older one says nothing about now.
 const STALE: Duration = Duration::from_secs(10);
@@ -70,7 +71,7 @@ impl LoadSource for SystemLoad {
     }
 
     fn uses(&self, chats: &[Working]) -> io::Result<HashMap<ThreadId, Use>> {
-        let mut last = self.seen.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut last = lock(&self.seen);
         let before = match last.take() {
             Some(seen) if seen.at.at.elapsed() < STALE => seen,
             _ => {
@@ -148,7 +149,7 @@ fn see(chats: &[Working]) -> io::Result<(Seen, Vec<Held>)> {
 
 impl SystemLoad {
     fn cpu(&self) -> io::Result<u8> {
-        let mut last = self.last.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut last = lock(&self.last);
         let before = match *last {
             Some(times) if times.at.elapsed() < STALE => times,
             _ => {

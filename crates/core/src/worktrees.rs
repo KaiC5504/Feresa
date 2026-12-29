@@ -32,6 +32,7 @@ const SET_ASIDE: &str = ".deleting-";
 const BRANCH_PREFIX: &str = "feresa/";
 const SLUG_CHARS: usize = 40;
 
+#[derive(Clone)]
 pub struct Made {
     pub path: PathBuf,
     pub branch: String,
@@ -61,45 +62,39 @@ pub async fn create_at(project: &Project, now_ms: i64, commit: &str) -> anyhow::
 }
 
 async fn add_dated(repo: &Path, now_ms: i64, base: String, start: &str) -> anyhow::Result<Made> {
-    let name = repo.file_name().context("the project folder has no name")?;
-    let root = repo
-        .parent()
-        .context("the project folder has no parent folder")?
-        .join(WORKTREES)
-        .join(name);
+    let root = worktrees_root(repo)?;
     let dated = format!("{BRANCH_PREFIX}{}", local_stamp(now_ms)?);
-    for n in 1.. {
-        let branch = numbered(&dated, n);
+    for branch in numbered(&dated) {
         let path = root.join(branch.replace('/', "-"));
         if path.exists() || branch_exists(repo, &branch).await? {
             continue;
         }
-        let folder = path
-            .to_str()
-            .context("the worktree folder is not valid text")?;
-        // Without `--no-track` a base on a remote becomes the branch's upstream, which would
-        // count the branch as pushed and point a plain `git push` at the base.
-        git::run(
-            repo,
-            &[
-                "worktree",
-                "add",
-                "--no-track",
-                "-b",
-                &branch,
-                folder,
-                start,
-            ],
-        )
-        .await?;
-        return Ok(Made {
-            path,
-            branch,
-            base,
-            made_branch: true,
-        });
+        return add_new(repo, NO_TRACK, (branch, path), start, base).await;
     }
     unreachable!("the numbered names never run out")
+}
+
+/// Without it a base on a remote becomes the branch's upstream, which would count the branch as
+/// pushed and point a plain `git push` at the base.
+const NO_TRACK: &str = "--no-track";
+
+/// Adds a worktree on a new branch that begins at `start`.
+async fn add_new(
+    repo: &Path,
+    track: &str,
+    (branch, path): (String, PathBuf),
+    start: &str,
+    base: String,
+) -> anyhow::Result<Made> {
+    let folder = path_text(&path)?;
+    let args = ["worktree", "add", track, "-b", &branch, folder, start];
+    git::run(repo, &args).await?;
+    Ok(Made {
+        path,
+        branch,
+        base,
+        made_branch: true,
+    })
 }
 
 /// Where a pull request's head lives, as GitHub tells it.
@@ -145,14 +140,14 @@ pub async fn create_for(
         (GithubKind::Pull, None) => anyhow::bail!("pull request #{n} came without its head"),
     };
     let base = format!("origin/{}", head.base);
-    let base_spec = format!("+refs/heads/{0}:refs/remotes/origin/{0}", head.base);
+    // Explicit destinations, so a clone that fetches only one branch still gets these.
+    let spec = |branch| format!("+refs/heads/{branch}:refs/remotes/origin/{branch}");
+    let base_spec = spec(&head.base);
     if head.cross_repo {
         return from_pull_ref(repo, &root, n, base_spec, base).await;
     }
     let remote = format!("origin/{}", head.branch);
-    // Explicit destinations, so a clone that fetches only one branch still gets these.
-    let head_spec = format!("+refs/heads/{0}:refs/remotes/origin/{0}", head.branch);
-    if let Some(said) = try_fetch(repo, &[head_spec, base_spec.clone()]).await? {
+    if let Some(said) = try_fetch(repo, &[spec(&head.branch), base_spec.clone()]).await? {
         // A merged pull request's branch is usually deleted; GitHub keeps its head under
         // `refs/pull`. Any other refusal is passed on, so an open pull request's session never
         // ends up on a `pr-<n>` whose pushes miss the pull request.
@@ -162,27 +157,8 @@ pub async fn create_for(
         return from_pull_ref(repo, &root, n, base_spec, base).await;
     }
     if !branch_exists(repo, &head.branch).await? {
-        let path = free_folder(&root, &head.branch);
-        let folder = path_text(&path)?;
-        git::run(
-            repo,
-            &[
-                "worktree",
-                "add",
-                "--track",
-                "-b",
-                &head.branch,
-                folder,
-                &remote,
-            ],
-        )
-        .await?;
-        return Ok(Made {
-            path,
-            branch: head.branch.clone(),
-            base,
-            made_branch: true,
-        });
+        let new = (head.branch.clone(), free_folder(&root, &head.branch));
+        return add_new(repo, "--track", new, &remote, base).await;
     }
     if !checked_out(repo, &head.branch).await? && catch_up(repo, &head.branch).await? {
         let path = free_folder(&root, &head.branch);
@@ -194,19 +170,8 @@ pub async fn create_for(
             made_branch: false,
         });
     }
-    let (branch, path) = free_branch(repo, &root, &format!("pr-{n}")).await?;
-    let folder = path_text(&path)?;
-    git::run(
-        repo,
-        &["worktree", "add", "--track", "-b", &branch, folder, &remote],
-    )
-    .await?;
-    Ok(Made {
-        path,
-        branch,
-        base,
-        made_branch: true,
-    })
+    let new = free_branch(repo, &root, &format!("pr-{n}")).await?;
+    add_new(repo, "--track", new, &remote, base).await
 }
 
 /// Issues a branch name lists before the rest are only counted, since the name is also the
@@ -240,27 +205,8 @@ pub async fn create_for_issues(project: &Project, numbers: &[u32]) -> anyhow::Re
 /// A worktree on a new branch `name`, or `name-2` and on, from the default branch.
 async fn from_default_branch(repo: &Path, root: &Path, name: &str) -> anyhow::Result<Made> {
     let base = base(repo).await?;
-    let (branch, path) = free_branch(repo, root, name).await?;
-    let folder = path_text(&path)?;
-    git::run(
-        repo,
-        &[
-            "worktree",
-            "add",
-            "--no-track",
-            "-b",
-            &branch,
-            folder,
-            &base,
-        ],
-    )
-    .await?;
-    Ok(Made {
-        path,
-        branch,
-        base,
-        made_branch: true,
-    })
+    let new = free_branch(repo, root, name).await?;
+    add_new(repo, NO_TRACK, new, &base.clone(), base).await
 }
 
 /// A new `pr-<n>` at the pull request's head as GitHub keeps it, `refs/pull/<n>/head`.
@@ -320,8 +266,7 @@ pub(crate) async fn is_ancestor(repo: &Path, ancestor: &str, of: &str) -> anyhow
 }
 
 pub(crate) async fn rev(repo: &Path, name: &str) -> anyhow::Result<String> {
-    let out = git::run(repo, &["rev-parse", "--verify", name]).await?;
-    Ok(String::from_utf8_lossy(&out).trim().to_owned())
+    git::text(repo, &["rev-parse", "--verify", name]).await
 }
 
 pub(crate) fn worktrees_root(repo: &Path) -> anyhow::Result<PathBuf> {
@@ -350,8 +295,7 @@ pub(crate) async fn free_branch(
 /// `free_branch` where these are all the branches there are.
 pub(crate) fn free_among(branches: &[String], root: &Path, name: &str) -> (String, PathBuf) {
     let name = outside_others(branches, name);
-    (1..)
-        .map(|n| numbered(&name, n))
+    numbered(&name)
         .map(|branch| (root.join(branch.replace('/', "-")), branch))
         .find(|(path, branch)| !path.exists() && !taken(branches, branch))
         .map(|(path, branch)| (branch, path))
@@ -364,8 +308,7 @@ pub(crate) fn free_name(branches: &[String], name: &str, besides: Option<&str>) 
     let mut others = branches.to_vec();
     others.retain(|branch| Some(branch.as_str()) != besides);
     let name = outside_others(&others, name);
-    (1..)
-        .map(|n| numbered(&name, n))
+    numbered(&name)
         .find(|branch| !taken(&others, branch))
         .expect("the numbered names never run out")
 }
@@ -412,21 +355,15 @@ pub(crate) async fn same_name(repo: &Path, a: &str, b: &str) -> anyhow::Result<b
 }
 
 pub(crate) async fn branches(repo: &Path) -> anyhow::Result<Vec<String>> {
-    let names = git::run(
-        repo,
-        &["for-each-ref", "--format=%(refname:lstrip=2)", "refs/heads"],
-    )
-    .await?;
-    Ok(String::from_utf8_lossy(&names)
-        .lines()
-        .map(str::to_owned)
-        .collect())
+    let args = ["for-each-ref", "--format=%(refname:lstrip=2)", "refs/heads"];
+    let names = String::from_utf8_lossy(&git::run(repo, &args).await?).into_owned();
+    Ok(names.lines().map(str::to_owned).collect())
 }
 
 pub(crate) fn free_folder(root: &Path, branch: &str) -> PathBuf {
     let name = branch.replace('/', "-");
-    (1..)
-        .map(|n| root.join(numbered(&name, n)))
+    numbered(&name)
+        .map(|name| root.join(name))
         .find(|path| !path.exists())
         .expect("the numbered names never run out")
 }
@@ -530,15 +467,13 @@ pub(crate) async fn own_work(repo: &Path) -> anyhow::Result<OwnWork> {
     let has_remote = !remotes.trim_ascii().is_empty();
     let commits = if has_remote {
         let args = ["rev-list", "--count", "HEAD", "--not", "--remotes"];
-        let count = git::run(repo, &args).await?;
-        String::from_utf8_lossy(&count).trim().parse()?
+        git::text(repo, &args).await?.parse()?
     } else {
         0
     };
     let args = ["status", "--porcelain", "-z", "--no-renames"];
-    let status = git::output_within(repo, &args, STATUS_TIMEOUT).await?;
-    git::succeeded(repo, &args, status.status, &status.stderr)?;
-    let files = status.stdout.iter().filter(|byte| **byte == 0).count();
+    let status = git::run_within(repo, &args, STATUS_TIMEOUT).await?;
+    let files = status.iter().filter(|byte| **byte == 0).count();
     Ok(OwnWork {
         has_remote,
         commits,
@@ -578,12 +513,9 @@ fn local_stamp(now_ms: i64) -> anyhow::Result<String> {
     )?)
 }
 
-fn numbered(name: &str, n: u32) -> String {
-    if n == 1 {
-        name.to_owned()
-    } else {
-        format!("{name}-{n}")
-    }
+/// `name`, `name-2`, `name-3` and on.
+fn numbered(name: &str) -> impl Iterator<Item = String> {
+    std::iter::once(name.to_owned()).chain((2..).map(move |n| format!("{name}-{n}")))
 }
 
 async fn branch_exists(repo: &Path, branch: &str) -> anyhow::Result<bool> {
@@ -709,14 +641,14 @@ async fn look(session: &Session, sent: bool) -> anyhow::Result<Option<Survey>> {
     };
     let worktrees = worktrees_of(&repo).await?;
     let key = path_key(folder);
-    let (mut files, mut loose) = (HashSet::new(), HashSet::new());
+    let mut losses = Losses::default();
     if listed {
-        (files, loose) = held_only_by(folder, sent, &worktrees).await?;
+        losses = held_only_by(folder, sent, &worktrees).await?;
     } else if let Some(gone) = worktrees.iter().find(|other| other.key == key)
         && commit_exists(&repo, &gone.head).await?
     {
         // The folder went without git, whose record still keeps what a detached HEAD made.
-        loose = commits(&repo, &[&[gone.head.as_str()][..], &ELSEWHERE].concat()).await?;
+        losses.loose = commits(&repo, &[&[gone.head.as_str()][..], &ELSEWHERE].concat()).await?;
     }
     // Git never deletes a branch another worktree is on.
     let reference = format!("refs/heads/{}", worktree.branch);
@@ -724,44 +656,27 @@ async fn look(session: &Session, sent: bool) -> anyhow::Result<Option<Survey>> {
         && !worktrees
             .iter()
             .any(|other| other.key != key && other.branch.as_ref() == Some(&reference));
-    if !there && files.is_empty() && loose.is_empty() {
+    if !there && losses.is_empty() {
         return Ok(None);
     }
-    let (unpushed, merged) = if there && !sent {
-        branch_state(&repo, worktree).await?
-    } else {
-        (HashSet::new(), true)
-    };
-    let check = WorktreeCheck {
-        path: session.workdir.clone(),
-        branch: if there {
-            worktree.branch.clone()
-        } else {
-            String::new()
-        },
-        uncommitted: many(&files),
-        unbranched: many(&loose),
-        unpushed: many(&unpushed),
-        merged,
-        branch_kept: false,
-    };
-    let losses = Losses {
-        files,
-        loose,
-        branch: unpushed,
-        unmerged: !merged,
-    };
-    Ok(Some(Survey { check, losses }))
+    let mut branch = String::new();
+    if there {
+        branch.clone_from(&worktree.branch);
+        if !sent {
+            let (unpushed, merged) = branch_state(&repo, worktree).await?;
+            losses.branch = unpushed;
+            losses.unmerged = !merged;
+        }
+    }
+    let mut survey = folder_survey(folder, branch, losses);
+    survey.check.branch_kept = false;
+    Ok(Some(survey))
 }
 
 /// The files and commits that would go with a worktree's folder. With `sent`, its own are on
 /// another device too.
-async fn held_only_by(
-    folder: &Path,
-    sent: bool,
-    worktrees: &[Entry],
-) -> anyhow::Result<(HashSet<String>, HashSet<String>)> {
-    let (mut files, mut loose) = (HashSet::new(), HashSet::new());
+async fn held_only_by(folder: &Path, sent: bool, worktrees: &[Entry]) -> anyhow::Result<Losses> {
+    let mut losses = Losses::default();
     // Agents make worktrees of their own inside the session's, which go with it, and which
     // `git status` does not show where they are ignored.
     let inside = format!("{}/", path_key(folder));
@@ -770,10 +685,10 @@ async fn held_only_by(
         .filter(|other| other.key.starts_with(&inside) && other.path.join(".git").exists());
     let own = (!sent).then_some(folder);
     for folder in own.into_iter().chain(nested.map(|other| &*other.path)) {
-        uncommitted_in(folder, &mut files, &mut loose).await?;
-        loose.extend(unbranched_in(folder).await?);
+        uncommitted_in(folder, &mut losses).await?;
+        losses.loose.extend(unbranched_in(folder).await?);
     }
-    Ok((files, loose))
+    Ok(losses)
 }
 
 /// What removing a worktree a session made besides its own would lose. Its branch stays.
@@ -782,22 +697,22 @@ pub(crate) async fn survey_folder(folder: &Path) -> anyhow::Result<Survey> {
     let key = path_key(folder);
     let entry = worktrees.iter().find(|entry| entry.key == key);
     let entry = entry.context("git does not know the worktree")?;
-    let (files, loose) = held_only_by(folder, false, &worktrees).await?;
+    let losses = held_only_by(folder, false, &worktrees).await?;
     let branch = entry.branch.as_deref().unwrap_or_default();
     let branch = branch.trim_start_matches("refs/heads/").to_owned();
-    Ok(folder_survey(folder, branch, files, loose))
+    Ok(folder_survey(folder, branch, losses))
 }
 
 /// What deleting a repository or worktree found in a session's temp folder would lose.
 pub(crate) async fn survey_repo(folder: &Path) -> anyhow::Result<Survey> {
-    let (mut files, mut loose) = (HashSet::new(), HashSet::new());
-    uncommitted_in(folder, &mut files, &mut loose).await?;
-    if folder.join(".git").is_dir() {
-        loose.extend(commits_of_clone(folder).await?);
+    let mut losses = Losses::default();
+    uncommitted_in(folder, &mut losses).await?;
+    losses.loose.extend(if folder.join(".git").is_dir() {
+        commits_of_clone(folder).await?
     } else {
-        loose.extend(unbranched_in(folder).await?);
-    }
-    Ok(folder_survey(folder, String::new(), files, loose))
+        unbranched_in(folder).await?
+    });
+    Ok(folder_survey(folder, String::new(), losses))
 }
 
 /// Whether the repository is in `folder` with every remote it has, and theirs, so that nothing in
@@ -847,30 +762,21 @@ async fn remotes_of(repo: &Path) -> Option<Vec<String>> {
 }
 
 pub(crate) fn nothing_in(folder: &Path) -> Survey {
-    folder_survey(folder, String::new(), HashSet::new(), HashSet::new())
+    folder_survey(folder, String::new(), Losses::default())
 }
 
-fn folder_survey(
-    folder: &Path,
-    branch: String,
-    files: HashSet<String>,
-    loose: HashSet<String>,
-) -> Survey {
+fn folder_survey(folder: &Path, branch: String, losses: Losses) -> Survey {
     Survey {
         check: WorktreeCheck {
             path: folder.to_string_lossy().into_owned(),
             branch,
-            uncommitted: many(&files),
-            unbranched: many(&loose),
-            unpushed: 0,
-            merged: true,
+            uncommitted: many(&losses.files),
+            unbranched: many(&losses.loose),
+            unpushed: many(&losses.branch),
+            merged: !losses.unmerged,
             branch_kept: true,
         },
-        losses: Losses {
-            files,
-            loose,
-            ..Losses::default()
-        },
+        losses,
     }
 }
 
@@ -881,11 +787,7 @@ fn many(items: &HashSet<String>) -> u32 {
 /// Adds the files not committed in `folder`, and what the repositories inside it hold: git's
 /// status has one line for a changed submodule or a clone, whatever is in it. Copies Feresa put
 /// there that nobody changed are left out.
-async fn uncommitted_in(
-    folder: &Path,
-    files: &mut HashSet<String>,
-    loose: &mut HashSet<String>,
-) -> anyhow::Result<()> {
+async fn uncommitted_in(folder: &Path, losses: &mut Losses) -> anyhow::Result<()> {
     let args = [
         "status",
         "--porcelain",
@@ -909,10 +811,10 @@ async fn uncommitted_in(
                 continue;
             }
             let path = folder.join(path);
-            files.insert(spelled(&path));
+            losses.files.insert(spelled(&path));
             let git = path.join(".git");
             if git.is_dir() {
-                loose.extend(commits_of_clone(&path).await?);
+                losses.loose.extend(commits_of_clone(&path).await?);
             }
             // A submodule has a `.git` file; its commits are counted with the worktree's.
             if git.exists() {
@@ -998,11 +900,8 @@ async fn submodule_commits(folder: &Path) -> anyhow::Result<HashSet<String>> {
 async fn commits(folder: &Path, revisions: &[&str]) -> anyhow::Result<HashSet<String>> {
     // The closing `--` keeps git from taking a branch for the file or folder of the same name.
     let args = [&["rev-list"][..], revisions, &["--"]].concat();
-    let printed = git::run(folder, &args).await?;
-    Ok(String::from_utf8_lossy(&printed)
-        .lines()
-        .map(str::to_owned)
-        .collect())
+    let printed = git::text(folder, &args).await?;
+    Ok(printed.lines().map(str::to_owned).collect())
 }
 
 /// The commits of the session's branch that are on neither its base nor a remote, and whether
@@ -1100,15 +999,13 @@ pub async fn ensure_nothing_lost(
     delete_branch: bool,
     agreed: &Agreed,
 ) -> Result<(), RpcError> {
-    let agreed = match agreed {
-        Agreed::Anything => return Ok(()),
-        Agreed::Losses(agreed) => Some(agreed),
-        Agreed::Nothing => None,
-    };
+    if matches!(agreed, Agreed::Anything) {
+        return Ok(());
+    }
     let Some(Survey { check, losses }) = survey(session, sent).await? else {
         return Ok(());
     };
-    let Some(agreed) = agreed else {
+    let Agreed::Losses(agreed) = agreed else {
         if check.uncommitted > 0 {
             return Err(conflict(
                 "This worktree has changes that are not committed.",
@@ -1283,8 +1180,8 @@ pub(crate) async fn move_aside(folder: &Path) -> Option<PathBuf> {
 /// A free `SET_ASIDE` name beside the folder.
 pub(crate) fn aside_of(folder: &Path) -> Option<PathBuf> {
     let name = format!("{SET_ASIDE}{}", folder.file_name()?.to_str()?);
-    (1..)
-        .map(|n| folder.with_file_name(numbered(&name, n)))
+    numbered(&name)
+        .map(|name| folder.with_file_name(name))
         .find(|aside| !aside.exists())
 }
 
@@ -1311,13 +1208,8 @@ pub(crate) async fn forget_worktree(repo: &Path, folder: &Path) -> bool {
 }
 
 pub(crate) async fn main_repo(worktree: &Path) -> anyhow::Result<PathBuf> {
-    let common = git::run(
-        worktree,
-        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
-    )
-    .await?;
-    let common = PathBuf::from(String::from_utf8_lossy(&common).trim());
-    common
+    let args = ["rev-parse", "--path-format=absolute", "--git-common-dir"];
+    Path::new(&git::text(worktree, &args).await?)
         .parent()
         .map(Path::to_path_buf)
         .context("the worktree's repository has no folder")
@@ -1540,12 +1432,8 @@ pub async fn follow_title(session: &Session, title: &str) -> anyhow::Result<Opti
     // Pushed means an upstream of the same name; an upstream of another name is where the
     // branch started from, not where it went.
     let reference = format!("refs/heads/{}", worktree.branch);
-    let upstream = git::run(
-        folder,
-        &["for-each-ref", "--format=%(upstream:lstrip=3)", &reference],
-    )
-    .await?;
-    if String::from_utf8_lossy(&upstream).trim() == worktree.branch {
+    let args = ["for-each-ref", "--format=%(upstream:lstrip=3)", &reference];
+    if git::text(folder, &args).await? == worktree.branch {
         return Ok(None);
     }
     let slug = slug(title);
@@ -1553,8 +1441,7 @@ pub async fn follow_title(session: &Session, title: &str) -> anyhow::Result<Opti
         return Ok(None);
     }
     let wanted = format!("{BRANCH_PREFIX}{slug}");
-    for n in 1.. {
-        let branch = numbered(&wanted, n);
+    for branch in numbered(&wanted) {
         if branch_exists(folder, &branch).await? {
             continue;
         }
@@ -1566,19 +1453,15 @@ pub async fn follow_title(session: &Session, title: &str) -> anyhow::Result<Opti
 
 /// `feresa/<yyyymmdd-hhmm>`, with or without a `-<n>` suffix.
 fn is_dated(branch: &str) -> bool {
-    let Some(rest) = branch.strip_prefix(BRANCH_PREFIX) else {
+    let dated = branch.strip_prefix(BRANCH_PREFIX);
+    let Some((stamp, suffix)) = dated.and_then(|rest| rest.split_at_checked(13)) else {
         return false;
     };
-    let (stamp, suffix) = match rest.get(13..) {
-        Some(suffix) => (&rest[..13], suffix),
-        None => return false,
-    };
     let digits = |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
-    let stamp_ok = stamp.len() == 13
-        && digits(&stamp[..8])
-        && stamp.as_bytes()[8] == b'-'
-        && digits(&stamp[9..]);
-    stamp_ok && (suffix.is_empty() || suffix.strip_prefix('-').is_some_and(digits))
+    stamp
+        .split_once('-')
+        .is_some_and(|(day, time)| day.len() == 8 && digits(day) && digits(time))
+        && (suffix.is_empty() || suffix.strip_prefix('-').is_some_and(digits))
 }
 
 fn slug(title: &str) -> String {

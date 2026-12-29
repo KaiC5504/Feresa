@@ -167,7 +167,7 @@ impl Threads {
         // Read before the loaded ones, which a chat joins before it takes its agent back.
         let working = core.left_running(&Owner::Chat(id.clone()))
             || lock(&self.registry.loaded).contains_key(id);
-        working && self.send(core, id, command)
+        working && self.send(core, id, command).is_none()
     }
 
     /// From then on no session is frozen, since its agents may be left to the next core.
@@ -299,11 +299,7 @@ impl Threads {
         kind: NoticeKind,
         text: String,
     ) {
-        let said = self.ask(core, id, move |reply| Command::Say {
-            kind,
-            text: text.clone(),
-            reply,
-        });
+        let said = self.ask(core, id, |reply| Command::Say { kind, text, reply });
         if let Err(err) = said.await {
             tracing::warn!(thread = %id.0, "a chat could not be told something: {}", err.message);
         }

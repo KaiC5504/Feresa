@@ -3,9 +3,11 @@
 
 use anyhow::Context;
 use feresa_phone_protocol::{AppInfo, PushSetup};
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, params};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
+
+use super::row;
 
 const KEEP_SENDS_MS: i64 = 30 * 24 * 60 * 60 * 1000;
 
@@ -78,11 +80,8 @@ pub fn remove(db: &mut Connection, id: &str) -> anyhow::Result<()> {
 
 /// What a phone has been told, as `keep_plan` was given it.
 pub fn plan(db: &Connection, id: &str) -> anyhow::Result<Option<String>> {
-    let kept = db
-        .prepare_cached("SELECT told_json FROM phones WHERE id = ?1")?
-        .query_row([id], |row| row.get(0))
-        .optional()?;
-    Ok(kept.flatten())
+    let sql = "SELECT told_json FROM phones WHERE id = ?1";
+    Ok(row(db, sql, [id], |row| row.get(0))?.flatten())
 }
 
 /// A phone removed meanwhile stays removed.
@@ -96,11 +95,9 @@ pub fn keep_plan(db: &Connection, id: &str, json: &str) -> anyhow::Result<()> {
 
 /// What was kept under `id`: a phone's id and the one of what it sent, with `/` between.
 pub fn sent<T: DeserializeOwned>(db: &Connection, id: &str) -> anyhow::Result<Option<T>> {
-    let json: Option<String> = db
-        .prepare_cached("SELECT result_json FROM phone_sends WHERE id = ?1")?
-        .query_row([id], |row| row.get(0))
-        .optional()?;
-    json.map(|json| serde_json::from_str(&json).context("reading a kept result"))
+    let sql = "SELECT result_json FROM phone_sends WHERE id = ?1";
+    row(db, sql, [id], |row| row.get::<_, String>(0))?
+        .map(|json| serde_json::from_str(&json).context("reading a kept result"))
         .transpose()
 }
 

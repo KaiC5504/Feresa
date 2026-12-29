@@ -9,11 +9,11 @@ use feresa_protocol::{
     Device, DeviceSendProjectParams, FilesSent, FilesSentState, OnProjectChanged, RpcError,
 };
 
-use super::send::{End, OnItsWay, Ready, Source, failed, go, show};
+use super::send::{End, OnItsWay, Ready, Source, failed, go, over, show};
 use super::{Batch, Coming, Goal, NewProject, Staging};
 use crate::moves::{find_project, marks, new_project, origin_of, usable_new_folder, work};
 use crate::router::{bad_request, conflict, internal, not_found};
-use crate::store::{now_ms, projects};
+use crate::store::projects;
 use crate::{Core, awake, git};
 
 /// The name of the bundle, which no one sees.
@@ -63,18 +63,8 @@ pub(crate) async fn send(
         let core = &sending;
         let _counted = core.devices.files.count();
         let _awake = awake::ask("Feresa is sending a project to another of your devices.");
-        let state = match pack_and_go(core, &device, &folder, new, &shown, &way).await {
-            Ok(()) => FilesSentState::Done {
-                ended_ms: now_ms(),
-                placed: 1,
-                notes: Vec::new(),
-            },
-            Err(End::Stopped) => FilesSentState::Stopped,
-            Err(End::Failed(why)) => FilesSentState::Failed { why },
-        };
-        // Before the owner hears that it is over, so the next batch can start at once.
-        drop(way);
-        show(core, &device.id, FilesSent { state, ..shown }).await;
+        let went = pack_and_go(core, &device, &folder, new, &shown, &way).await;
+        over(core, &device.id, shown, way, went.map(|()| (1, Vec::new()))).await;
     });
     Ok(())
 }

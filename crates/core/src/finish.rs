@@ -12,7 +12,7 @@ use sha2::{Digest, Sha256};
 
 use crate::handlers::sessions::{shares_worktree, with_its_branch};
 use crate::made::{self, Agreed, Kind, Outcome, Scope, Why};
-use crate::router::{internal, not_found};
+use crate::router::internal;
 use crate::store::{sessions, threads, work_through};
 use crate::worktrees::{Losses, path_key};
 use crate::{Core, git, github, works_in, worktrees};
@@ -25,23 +25,13 @@ pub(crate) async fn finish(
         thread_id: chat,
         scratch_repositories,
     } = params;
-    let id = chat.clone();
-    let thread = core
-        .store
-        .call(move |db| threads::get(db, &id))
-        .await
-        .map_err(internal)?
-        .ok_or_else(|| not_found("That chat does not exist."))?;
+    let thread = core.chat(&chat).await?;
     // Held to the end: a move must not pack what this removes.
     let (session, _working) = core.work_in(&thread.session_id).await?;
     let session = with_its_branch(core, session).await;
     let id = session.id.clone();
-    let by_itself = core
-        .store
-        .call(move |db| work_through::is_by_itself(db, &id))
-        .await
-        .map_err(internal)?;
-    let merged = if by_itself {
+    let by_itself = core.db(move |db| work_through::is_by_itself(db, &id));
+    let merged = if by_itself.await? {
         merged(core, &session).await?
     } else {
         Ok(None)
@@ -63,14 +53,13 @@ pub(crate) async fn finish(
     }
     // One that was safe before is not any more once something is left, or nobody can tell.
     let safe = report.as_ref().is_ok_and(|report| report.safe);
-    core.commit(move |db, out| {
+    core.change(move |db, out| {
         if let Some(session) = sessions::set_safe_to_remove(db, &session.id, safe)? {
             out.broadcast::<OnSessionChanged>(&session);
         }
         Ok(())
     })
-    .await
-    .map_err(internal)?;
+    .await?;
     report
 }
 
@@ -228,9 +217,7 @@ async fn look(
     facts.push("Nothing is still running".into());
     Ok(FinishReport {
         safe: true,
-        left: Vec::new(),
-        facts,
-        still_here: Vec::new(),
+        ..not_safe(left, facts)
     })
 }
 
@@ -284,11 +271,7 @@ async fn still_working(
     asks: &ThreadId,
 ) -> Result<Vec<String>, RpcError> {
     let id = session.id.clone();
-    let chats = core
-        .store
-        .call(move |db| threads::list(db, &id))
-        .await
-        .map_err(internal)?;
+    let chats = core.db(move |db| threads::list(db, &id)).await?;
     let mut left = Vec::new();
     for chat in chats {
         let doing = core.threads.doing(&chat.id).await;
@@ -322,11 +305,7 @@ async fn own_place(
         return Ok(Ok("Its folder stays with everything in it".into()));
     }
     let id = session.id.clone();
-    let branch_kept = core
-        .store
-        .call(move |db| sessions::reuses_branch(db, &id))
-        .await
-        .map_err(internal)?;
+    let branch_kept = core.db(move |db| sessions::reuses_branch(db, &id)).await?;
     let check = match worktrees::survey(session, false).await {
         Ok(survey) => survey.map(|survey| survey.check),
         Err(err) => return Ok(Err(vec![err.message])),

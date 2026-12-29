@@ -1,20 +1,18 @@
-use feresa_protocol::{
-    Changes, ChangesDiffParams, ChangesDiscardParams, ChangesListParams, Empty, FileDiff, RpcError,
-};
+use feresa_protocol::{ChangesDiff, ChangesDiscard, ChangesList, Empty};
 
 use crate::changes;
-use crate::router::Ctx;
+use crate::router::Router;
 
-pub(super) async fn list(ctx: Ctx, params: ChangesListParams) -> Result<Changes, RpcError> {
-    changes::list(&ctx.core.session(&params.session_id).await?).await
-}
-
-pub(super) async fn diff(ctx: Ctx, params: ChangesDiffParams) -> Result<FileDiff, RpcError> {
-    changes::diff(&ctx.core.session(&params.session_id).await?, &params.path).await
-}
-
-pub(super) async fn discard(ctx: Ctx, params: ChangesDiscardParams) -> Result<Empty, RpcError> {
-    let (session, _working) = ctx.core.work_in(&params.session_id).await?;
-    changes::discard(&session, &params.path).await?;
-    Ok(Empty {})
+pub(super) fn register(router: &mut Router) {
+    router.on::<ChangesList, _, _>(async |ctx, params| {
+        changes::list(&ctx.core.session(&params.session_id).await?).await
+    });
+    router.on::<ChangesDiff, _, _>(async |ctx, params| {
+        changes::diff(&ctx.core.session(&params.session_id).await?, &params.path).await
+    });
+    router.on::<ChangesDiscard, _, _>(async |ctx, params| {
+        let (session, _working) = ctx.core.work_in(&params.session_id).await?;
+        changes::discard(&session, &params.path).await?;
+        Ok(Empty {})
+    });
 }

@@ -8,6 +8,7 @@ use futures_util::FutureExt;
 use futures_util::future::{BoxFuture, Shared};
 use tokio::sync::oneshot;
 
+use super::answers::failed;
 use super::lock;
 use crate::Core;
 
@@ -33,10 +34,9 @@ pub(super) fn once(
         let _ = reply.send(result);
     });
     let replied = async move {
-        replied.await.unwrap_or_else(|_| Reply::Failed {
-            code: Failure::Unavailable,
-            message: "Feresa is stopping.".into(),
-        })
+        replied
+            .await
+            .unwrap_or_else(|_| failed(Failure::Unavailable, "Feresa is stopping."))
     };
     let replied = replied.boxed().shared();
     if started.is_some() {

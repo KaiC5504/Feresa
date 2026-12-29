@@ -8,12 +8,12 @@ use rusqlite::Connection;
 use serde_json::{Value, json};
 use tokio::sync::{Mutex, MutexGuard};
 
-use super::{gql, gql_saying, keeps_own, missing_item, queries, repo_of, rest, unreadable};
+use super::{gql, gql_saying, missing_item, queries, rest, unreadable};
 use crate::Core;
 use crate::events::Outbox;
 use crate::issue_rules::{matching, ticked};
 use crate::local_issues::{self, is_local};
-use crate::router::{bad_request, conflict, internal, not_found};
+use crate::router::{bad_request, conflict, not_found};
 use crate::store::{drafts, sessions};
 
 const CHANGED_MEANWHILE: &str = "The text was changed meanwhile, so yours was not saved.";
@@ -38,10 +38,10 @@ pub(crate) fn unchanged_since(was: &str, now: &str) -> Result<(), RpcError> {
 }
 
 pub(crate) async fn change(core: &Core, params: GithubChangeParams) -> Result<Empty, RpcError> {
-    if params.kind == GithubKind::Issue && keeps_own(core, &params.project_id).await? {
+    let Some(repo) = core.project(&params.project_id).await?.github else {
         return local_issues::change_item(core, params).await;
-    }
-    let (project, repo) = repo_of(core, &params.project_id).await?;
+    };
+    let project = &params.project_id;
     let item = Item {
         core,
         repo,
@@ -49,8 +49,8 @@ pub(crate) async fn change(core: &Core, params: GithubChangeParams) -> Result<Em
         number: params.number,
     };
     match params.change {
-        GithubChange::Title { was, title } => item.set_title(&project.id, &was, &title).await?,
-        GithubChange::Label { name, on } => item.set_label(&project.id, &name, on).await?,
+        GithubChange::Title { was, title } => item.set_title(project, &was, &title).await?,
+        GithubChange::Label { name, on } => item.set_label(project, &name, on).await?,
         GithubChange::Body { was, body } => {
             let now = item.read().await?;
             unchanged_since(&was, now["body"].as_str().unwrap_or_default())?;
@@ -222,13 +222,12 @@ pub(super) async fn retitled(
     title: &str,
 ) -> Result<(), RpcError> {
     let (project, title) = (project.clone(), title.to_owned());
-    core.commit(move |db, out| {
+    core.change(move |db, out| {
         let is_it =
             |link: &GithubLink| link.kind == kind && link.number == number && !is_local(link);
         retitle(db, out, &project, is_it, &title)
     })
     .await
-    .map_err(internal)
 }
 
 pub(super) fn title_and_labels(item: &Value) -> Result<(String, Vec<String>), RpcError> {

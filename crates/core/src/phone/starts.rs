@@ -11,7 +11,7 @@ use feresa_protocol::{
 };
 
 use super::acts::put_message;
-use super::answers::refused;
+use super::answers::failed;
 use super::once::once;
 use super::{about, store};
 use crate::events::Conn;
@@ -19,7 +19,7 @@ use crate::handlers::{sessions as make_session, threads as make_chat};
 use crate::local_issues::HOW_TO_READ;
 use crate::router::{bad_request, internal};
 use crate::store::{is_id, items, now_ms, projects, sessions, threads};
-use crate::threads::Command;
+use crate::threads::{Act, Command};
 use crate::{Core, github, prefs, start_settings};
 
 pub(super) async fn options(core: &Arc<Core>) -> Result<Reply, RpcError> {
@@ -112,18 +112,9 @@ pub(super) fn start(
     once(core, key, async move {
         match begin(&working, &conn, mine, starting).await {
             Ok(()) => Reply::Sent {},
-            Err(err) if working.handing_over() => Reply::Failed {
-                code: Failure::Unavailable,
-                message: err.message,
-            },
+            Err(err) if working.handing_over() => failed(Failure::Unavailable, &err.message),
             // The phone would try what may work later again by itself, making a worktree each time.
-            Err(err) => match refused(err) {
-                Reply::Failed { message, .. } => Reply::Failed {
-                    code: Failure::Other,
-                    message,
-                },
-                other => other,
-            },
+            Err(err) => failed(Failure::Other, &err.message),
         }
     })
 }
@@ -223,18 +214,17 @@ async fn fill(
     }
     if let Some(model) = session.model {
         let effort = session.effort;
-        let set = core.threads.ask(core, &id, move |reply| Command::SetModel {
-            model: model.clone(),
-            effort: effort.clone(),
-            reply,
-        });
+        let act = Act::SetModel { model, effort };
+        let set = core
+            .threads
+            .ask(core, &id, |reply| Command::Act { act, reply });
         let Empty {} = set.await?;
     }
     if let Some(mode) = session.mode {
-        let set = core.threads.ask(core, &id, move |reply| Command::SetMode {
-            mode: mode.clone(),
-            reply,
-        });
+        let act = Act::SetMode(mode);
+        let set = core
+            .threads
+            .ask(core, &id, |reply| Command::Act { act, reply });
         let Empty {} = set.await?;
     }
     put_message(core, id, send_id, text, images).await

@@ -2,7 +2,7 @@
 //! file away from them.
 
 use std::fs::File;
-use std::io::ErrorKind;
+use std::io::{ErrorKind, Write};
 use std::path::Path;
 use std::time::Duration;
 
@@ -26,6 +26,21 @@ pub(super) async fn patiently(
         reached(Moment::Retry).await;
     }
     unreachable!("the last attempt is always done")
+}
+
+/// Something that was not there to remove is as good as removed.
+pub(crate) fn gone(removed: std::io::Result<()>) -> std::io::Result<()> {
+    match removed {
+        Err(err) if err.kind() == ErrorKind::NotFound => Ok(()),
+        removed => removed,
+    }
+}
+
+/// The file is on the disk once this returns.
+pub(crate) fn write_through(file: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let mut file = File::create(file)?;
+    file.write_all(bytes)?;
+    file.sync_all()
 }
 
 /// `patiently` for a thread that may block.

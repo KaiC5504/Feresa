@@ -2,12 +2,12 @@ use std::collections::{HashMap, HashSet};
 
 use anyhow::Context;
 use feresa_protocol::{Item, ItemId, Rewound, ThreadId};
-use rusqlite::{Connection, OptionalExtension, Row, params};
+use rusqlite::{Connection, Row, params};
 use serde::{Deserialize, Serialize};
 
 use super::owners;
 use super::points::{Change, Point};
-use crate::store::now_ms;
+use crate::store::{now_ms, row, rows};
 
 /// What is kept of one of the owner's messages.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -32,14 +32,9 @@ fn from_row(row: &Row) -> rusqlite::Result<(ItemId, Kept)> {
 }
 
 pub(crate) fn of(db: &Connection, thread: &ThreadId) -> anyhow::Result<HashMap<ItemId, Kept>> {
-    let mut statement = db.prepare_cached(
-        "SELECT item_id, uuid, before_tree, before_head, after_tree, after_head, at_ms
-         FROM points WHERE thread_id = ?1",
-    )?;
-    let kept = statement
-        .query_map([&thread.0], from_row)?
-        .collect::<Result<_, _>>()?;
-    Ok(kept)
+    let sql = "SELECT item_id, uuid, before_tree, before_head, after_tree, after_head, at_ms
+         FROM points WHERE thread_id = ?1";
+    Ok(rows(db, sql, [&thread.0], from_row)?.into_iter().collect())
 }
 
 /// The message was given to the agent, again when it had been given before.
@@ -161,11 +156,9 @@ impl Undo {
 }
 
 pub(crate) fn undo(db: &Connection, thread: &ThreadId) -> anyhow::Result<Option<Undo>> {
-    let json: Option<String> = db
-        .prepare_cached("SELECT json FROM rewinds WHERE thread_id = ?1")?
-        .query_row([&thread.0], |row| row.get(0))
-        .optional()?;
-    json.map(|json| serde_json::from_str(&json).context("reading the way back from a rewind"))
+    let sql = "SELECT json FROM rewinds WHERE thread_id = ?1";
+    row(db, sql, [&thread.0], |row| row.get::<_, String>(0))?
+        .map(|json| serde_json::from_str(&json).context("reading the way back from a rewind"))
         .transpose()
 }
 

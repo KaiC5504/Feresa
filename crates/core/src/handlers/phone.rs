@@ -2,83 +2,64 @@ use std::io::Read;
 use std::path::Path;
 
 use feresa_protocol::{
-    Empty, PhoneLogPage, PhoneLogParams, PhoneRemoveParams, PhoneSendFilesParams,
-    PhoneSetPushKeyParams, PhoneStatus, PhoneStopFilesParams, RpcError,
+    PhoneLogRead, PhonePairStart, PhonePairStop, PhoneRemove, PhoneSendFiles, PhoneSetPushKey,
+    PhoneSetPushKeyParams, PhoneStatusGet, PhoneStopFiles, PhoneTestPush, RpcError,
 };
 
 use crate::phone::{self, AppleKey, is_apple_key};
-use crate::router::{Ctx, bad_request, blocking, internal, not_found, unavailable};
+use crate::router::{Router, bad_request, blocking, internal, not_found, unavailable};
 
 /// Far more than Apple's file holds.
 const KEY_FILE_BYTES: u64 = 16 * 1024;
 const KEY_ID_CHARS: usize = 10;
 
-pub(super) async fn status(ctx: Ctx, _: Empty) -> Result<PhoneStatus, RpcError> {
-    Ok(ctx.core.phones.status())
-}
-
-pub(super) async fn pair_start(ctx: Ctx, _: Empty) -> Result<PhoneStatus, RpcError> {
-    ctx.core.phones.pair_start(&ctx.core, &ctx.conn).await
-}
-
-pub(super) async fn pair_stop(ctx: Ctx, _: Empty) -> Result<PhoneStatus, RpcError> {
-    Ok(ctx.core.phones.pair_stop(&ctx.core).await)
-}
-
-pub(super) async fn remove(ctx: Ctx, params: PhoneRemoveParams) -> Result<PhoneStatus, RpcError> {
-    let removed = ctx.core.phones.remove(&ctx.core, &params.phone_id).await;
-    if !removed.map_err(internal)? {
-        return Err(not_found("That iPhone is not paired any more."));
-    }
-    Ok(ctx.core.phones.status())
-}
-
-pub(super) async fn send_files(
-    ctx: Ctx,
-    params: PhoneSendFilesParams,
-) -> Result<PhoneStatus, RpcError> {
-    phone::files::send(&ctx.core, &params.phone_id, params.files).await
-}
-
-pub(super) async fn stop_files(
-    ctx: Ctx,
-    params: PhoneStopFilesParams,
-) -> Result<PhoneStatus, RpcError> {
-    Ok(phone::files::stop(&ctx.core, &params.phone_id).await)
-}
-
-pub(super) async fn set_push_key(
-    ctx: Ctx,
-    params: PhoneSetPushKeyParams,
-) -> Result<PhoneStatus, RpcError> {
-    let key = blocking(move || read_key(&params)).await??;
-    let set = ctx.core.phones.set_apple_key(&ctx.core, key).await;
-    set.map_err(internal)
-}
-
-pub(super) async fn test_push(ctx: Ctx, _: Empty) -> Result<Empty, RpcError> {
-    if !ctx.core.phones.can_push() {
-        return Err(unavailable("Set a push key and pair a phone first."));
-    }
-    phone::push_test(&ctx.core).await
-}
-
-pub(super) async fn log(ctx: Ctx, params: PhoneLogParams) -> Result<PhoneLogPage, RpcError> {
-    let paired = ctx.core.phones.status().phones;
-    let phones: Vec<(String, String)> = paired
-        .into_iter()
-        .filter(|phone| match &params.phone {
-            Some(asked) => phone.id == *asked || phone.name.eq_ignore_ascii_case(asked),
-            None => true,
-        })
-        .map(|phone| (phone.id, phone.name))
-        .collect();
-    if phones.is_empty() {
-        return Err(not_found("No iPhone of that name is paired."));
-    }
-    let data_dir = ctx.core.config.data_dir.clone();
-    let read = blocking(move || phone::read_log(&data_dir, &phones, &params)).await?;
-    read.map_err(|err| internal(err.into()))
+pub(super) fn register(router: &mut Router) {
+    router.on::<PhoneStatusGet, _, _>(async |ctx, _| Ok(ctx.core.phones.status()));
+    router.on::<PhonePairStart, _, _>(async |ctx, _| {
+        ctx.core.phones.pair_start(&ctx.core, &ctx.conn).await
+    });
+    router.on::<PhonePairStop, _, _>(async |ctx, _| Ok(ctx.core.phones.pair_stop(&ctx.core).await));
+    router.on::<PhoneRemove, _, _>(async |ctx, params| {
+        let removed = ctx.core.phones.remove(&ctx.core, &params.phone_id).await;
+        if !removed.map_err(internal)? {
+            return Err(not_found("That iPhone is not paired any more."));
+        }
+        Ok(ctx.core.phones.status())
+    });
+    router.on::<PhoneSendFiles, _, _>(async |ctx, params| {
+        phone::files::send(&ctx.core, &params.phone_id, params.files).await
+    });
+    router.on::<PhoneStopFiles, _, _>(async |ctx, params| {
+        Ok(phone::files::stop(&ctx.core, &params.phone_id).await)
+    });
+    router.on::<PhoneSetPushKey, _, _>(async |ctx, params| {
+        let key = blocking(move || read_key(&params)).await??;
+        let set = ctx.core.phones.set_apple_key(&ctx.core, key).await;
+        set.map_err(internal)
+    });
+    router.on::<PhoneTestPush, _, _>(async |ctx, _| {
+        if !ctx.core.phones.can_push() {
+            return Err(unavailable("Set a push key and pair a phone first."));
+        }
+        phone::push_test(&ctx.core).await
+    });
+    router.on::<PhoneLogRead, _, _>(async |ctx, params| {
+        let paired = ctx.core.phones.status().phones;
+        let phones: Vec<(String, String)> = paired
+            .into_iter()
+            .filter(|phone| match &params.phone {
+                Some(asked) => phone.id == *asked || phone.name.eq_ignore_ascii_case(asked),
+                None => true,
+            })
+            .map(|phone| (phone.id, phone.name))
+            .collect();
+        if phones.is_empty() {
+            return Err(not_found("No iPhone of that name is paired."));
+        }
+        let data_dir = ctx.core.config.data_dir.clone();
+        let read = blocking(move || phone::read_log(&data_dir, &phones, &params)).await?;
+        read.map_err(|err| internal(err.into()))
+    });
 }
 
 fn read_key(params: &PhoneSetPushKeyParams) -> Result<AppleKey, RpcError> {

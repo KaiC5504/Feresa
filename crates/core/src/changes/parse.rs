@@ -52,6 +52,18 @@ pub(super) fn parse(text: &str, limit: Limit) -> Vec<FileDiff> {
     files
 }
 
+pub(super) fn empty(change: FileChange) -> FileDiff {
+    FileDiff {
+        path: String::new(),
+        old_path: None,
+        change,
+        added: 0,
+        removed: 0,
+        hunks: Vec::new(),
+        truncated: false,
+    }
+}
+
 struct Open {
     diff: FileDiff,
     old: Option<String>,
@@ -65,15 +77,7 @@ struct Open {
 impl Open {
     fn new(old: Option<String>, new: Option<String>) -> Self {
         Open {
-            diff: FileDiff {
-                path: String::new(),
-                old_path: None,
-                change: FileChange::Modified,
-                added: 0,
-                removed: 0,
-                hunks: Vec::new(),
-                truncated: false,
-            },
+            diff: empty(FileChange::Modified),
             old,
             new,
             kept: 0,

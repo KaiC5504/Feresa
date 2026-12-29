@@ -1,8 +1,10 @@
 use std::collections::HashMap;
 
 use feresa_protocol::{ProjectId, RateLimit, SessionId, ThreadId, WorkThrough};
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
+
+use super::{json, jsons, row};
 
 /// A project's run through its issues, with what only the core needs of it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -33,19 +35,12 @@ pub struct Chat {
 }
 
 pub fn get(db: &Connection, project: &ProjectId) -> anyhow::Result<Option<Kept>> {
-    let json: Option<String> = db
-        .prepare_cached("SELECT json FROM work_throughs WHERE project_id = ?1")?
-        .query_row([&project.0], |row| row.get(0))
-        .optional()?;
-    json.map(|json| serde_json::from_str(&json))
-        .transpose()
-        .map_err(Into::into)
+    let sql = "SELECT json FROM work_throughs WHERE project_id = ?1";
+    json(db, sql, [&project.0])
 }
 
 pub fn list(db: &Connection) -> anyhow::Result<Vec<Kept>> {
-    let mut statement = db.prepare_cached("SELECT json FROM work_throughs ORDER BY project_id")?;
-    let rows = statement.query_map([], |row| row.get::<_, String>(0))?;
-    rows.map(|json| Ok(serde_json::from_str(&json?)?)).collect()
+    jsons(db, "SELECT json FROM work_throughs ORDER BY project_id", [])
 }
 
 /// `false` when the project is not in Feresa any more.
@@ -74,11 +69,8 @@ pub fn mark_session(db: &Connection, id: &SessionId) -> anyhow::Result<()> {
 }
 
 pub fn is_by_itself(db: &Connection, id: &SessionId) -> anyhow::Result<bool> {
-    let marked = db
-        .prepare_cached("SELECT by_itself FROM sessions WHERE id = ?1")?
-        .query_row([&id.0], |row| row.get(0))
-        .optional()?;
-    Ok(marked.unwrap_or(false))
+    let sql = "SELECT by_itself FROM sessions WHERE id = ?1";
+    Ok(row(db, sql, [&id.0], |row| row.get(0))?.unwrap_or(false))
 }
 
 /// How many messages were sent in the chat, the owner's and Feresa's.
@@ -93,30 +85,20 @@ pub fn messages(db: &Connection, chat: &ThreadId) -> anyhow::Result<u32> {
 
 /// Whether the chat's last turn ended on an error, which is said last in it.
 pub fn ended_on_error(db: &Connection, chat: &ThreadId) -> anyhow::Result<bool> {
-    let kind: Option<Option<String>> = db
-        .prepare_cached(
-            "SELECT json_extract(json, '$.body.kind') FROM items
-             WHERE thread_id = ?1
-               AND (json_extract(json, '$.body.type') != 'notice'
-                    OR json_extract(json, '$.body.kind') = 'error')
-             ORDER BY pos DESC LIMIT 1",
-        )?
-        .query_row([&chat.0], |row| row.get(0))
-        .optional()?;
+    let sql = "SELECT json_extract(json, '$.body.kind') FROM items
+         WHERE thread_id = ?1
+           AND (json_extract(json, '$.body.type') != 'notice'
+                OR json_extract(json, '$.body.kind') = 'error')
+         ORDER BY pos DESC LIMIT 1";
+    let kind = row(db, sql, [&chat.0], |row| row.get::<_, Option<String>>(0))?;
     Ok(kind.flatten().as_deref() == Some("error"))
 }
 
 /// The plan's limits, as the chat that worked last heard them.
 pub fn last_limits(db: &Connection) -> anyhow::Result<Vec<RateLimit>> {
-    let json: Option<String> = db
-        .prepare_cached(
-            "SELECT json_extract(s.meta_json, '$.rate_limits')
-             FROM thread_state s JOIN threads t ON t.id = s.thread_id
-             WHERE json_array_length(s.meta_json, '$.rate_limits') > 0
-             ORDER BY t.updated_ms DESC LIMIT 1",
-        )?
-        .query_row([], |row| row.get(0))
-        .optional()?;
-    let limits = json.map(|json| serde_json::from_str(&json)).transpose()?;
-    Ok(limits.unwrap_or_default())
+    let sql = "SELECT json_extract(s.meta_json, '$.rate_limits')
+         FROM thread_state s JOIN threads t ON t.id = s.thread_id
+         WHERE json_array_length(s.meta_json, '$.rate_limits') > 0
+         ORDER BY t.updated_ms DESC LIMIT 1";
+    Ok(json(db, sql, [])?.unwrap_or_default())
 }

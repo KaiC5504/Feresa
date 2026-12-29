@@ -6,14 +6,12 @@ use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::time::{Duration, Instant};
 
 use feresa_protocol::{
-    FileAskParams, FileAsked, FileRead, FileReadParams, FileSearchParams, FileWriteParams,
-    FileWritten, FilesExistParams, FilesFolderParams, FilesNamedParams, FolderListing, RpcError,
-    SessionId,
+    FileAsk, FileAsked, FileReadGet, FileSearch, FileWrite, FileWritten, FilesExist, FilesFolder,
+    FilesNamed, RpcError, SessionId,
 };
 use ignore::{DirEntry, WalkBuilder, WalkState};
 
-use super::folders::session_of;
-use crate::router::{Ctx, blocking, not_found, unavailable};
+use crate::router::{Ctx, Router, blocking, not_found, unavailable};
 use crate::session_files;
 
 const MAX_RESULTS: u32 = 1000;
@@ -22,96 +20,78 @@ const MAX_WALKED: usize = 200_000;
 /// Long enough for the next keys of a word, too short to miss a file made meanwhile for long.
 const LISTED_FOR: Duration = Duration::from_secs(2);
 
-pub(super) async fn search(ctx: Ctx, params: FileSearchParams) -> Result<Vec<String>, RpcError> {
-    let session = ctx.core.session(&params.session_id).await?;
-    let workdir = if params.works_in {
-        session.folder().to_owned()
-    } else {
-        session.workdir
-    };
-    let limit = params.limit.min(MAX_RESULTS) as usize;
-    let core = ctx.core;
-    blocking(move || {
-        let root = Path::new(&workdir);
-        find(
-            &core.files_listed,
-            root,
-            &params.query,
-            limit,
-            params.works_in,
-        )
-    })
-    .await?
-}
-
-pub(super) async fn exist(ctx: Ctx, params: FilesExistParams) -> Result<Vec<bool>, RpcError> {
-    let workdir = ctx.core.session(&params.session_id).await?.workdir;
-    blocking(move || {
-        let root = Path::new(&workdir);
-        params
-            .paths
-            .iter()
-            .map(|path| session_files::exists(root, path))
-            .collect()
-    })
-    .await
+pub(super) fn register(router: &mut Router) {
+    router.on::<FileSearch, _, _>(async |ctx, params| {
+        let session = ctx.core.session(&params.session_id).await?;
+        let workdir = if params.works_in {
+            session.folder().to_owned()
+        } else {
+            session.workdir
+        };
+        let limit = params.limit.min(MAX_RESULTS) as usize;
+        blocking(move || {
+            let (listed, root) = (&ctx.core.files_listed, Path::new(&workdir));
+            find(listed, root, &params.query, limit, params.works_in)
+        })
+        .await?
+    });
+    router.on::<FilesExist, _, _>(async |ctx, params| {
+        let workdir = ctx.core.session(&params.session_id).await?.workdir;
+        blocking(move || {
+            let root = Path::new(&workdir);
+            let paths = params.paths.iter();
+            paths
+                .map(|path| session_files::exists(root, path))
+                .collect()
+        })
+        .await
+    });
+    router.on::<FilesFolder, _, _>(async |ctx, params| {
+        let root = folder_of(&ctx, &params.session_id).await?;
+        blocking(move || session_files::folder(&root, &params.folder)).await?
+    });
+    router.on::<FilesNamed, _, _>(async |ctx, params| {
+        let root = folder_of(&ctx, &params.session_id).await?;
+        let find = move |path: &String| session_files::named(&root, path).ok();
+        blocking(move || params.paths.iter().map(find).collect()).await
+    });
+    router.on::<FileReadGet, _, _>(async |ctx, params| {
+        let root = folder_of(&ctx, &params.session_id).await?;
+        blocking(move || session_files::read(&root, &params.path, params.known.as_deref())).await?
+    });
+    router.on::<FileWrite, _, _>(async |ctx, params| {
+        let (session, _working) = ctx.core.work_in(&params.session_id).await?;
+        let root = PathBuf::from(session.folder());
+        let version = blocking(move || {
+            session_files::write(&root, &params.path, &params.text, params.version.as_deref())
+        });
+        Ok(FileWritten {
+            version: version.await??,
+        })
+    });
+    router.on::<FileAsk, _, _>(async |ctx, params| {
+        let id = ctx.core.chat(&params.thread_id).await?.session_id;
+        let (session, _working) = ctx.core.work_in(&id).await?;
+        let root = PathBuf::from(session.folder());
+        let path = blocking(move || session_files::named(&root, &params.path)).await??;
+        let asked = FileAsked {
+            session_id: id,
+            thread_id: params.thread_id,
+            path,
+            line: params.line,
+            message: params.message,
+        };
+        if !ctx.core.browser.open_file(&asked) {
+            return Err(unavailable(
+                "Feresa's window is closed, so nothing was opened. Tell the owner in your answer which file and line, and what to do there.",
+            ));
+        }
+        Ok(asked)
+    });
 }
 
 async fn folder_of(ctx: &Ctx, id: &SessionId) -> Result<PathBuf, RpcError> {
     Ok(PathBuf::from(ctx.core.session_here(id).await?.folder()))
-}
-
-pub(super) async fn folder(ctx: Ctx, params: FilesFolderParams) -> Result<FolderListing, RpcError> {
-    let root = folder_of(&ctx, &params.session_id).await?;
-    blocking(move || session_files::folder(&root, &params.folder)).await?
-}
-
-pub(super) async fn named(
-    ctx: Ctx,
-    params: FilesNamedParams,
-) -> Result<Vec<Option<String>>, RpcError> {
-    let root = folder_of(&ctx, &params.session_id).await?;
-    let find = move |path: &String| session_files::named(&root, path).ok();
-    blocking(move || params.paths.iter().map(find).collect()).await
-}
-
-pub(super) async fn read(ctx: Ctx, params: FileReadParams) -> Result<FileRead, RpcError> {
-    let root = folder_of(&ctx, &params.session_id).await?;
-    blocking(move || session_files::read(&root, &params.path, params.known.as_deref())).await?
-}
-
-pub(super) async fn write(ctx: Ctx, params: FileWriteParams) -> Result<FileWritten, RpcError> {
-    let (session, _working) = ctx.core.work_in(&params.session_id).await?;
-    let root = PathBuf::from(session.folder());
-    let FileWriteParams {
-        path,
-        text,
-        version,
-        ..
-    } = params;
-    let version =
-        blocking(move || session_files::write(&root, &path, &text, version.as_deref())).await??;
-    Ok(FileWritten { version })
-}
-
-pub(super) async fn ask(ctx: Ctx, params: FileAskParams) -> Result<FileAsked, RpcError> {
-    let id = session_of(&ctx.core, params.thread_id.clone()).await?;
-    let (session, _working) = ctx.core.work_in(&id).await?;
-    let root = PathBuf::from(session.folder());
-    let path = blocking(move || session_files::named(&root, &params.path)).await??;
-    let asked = FileAsked {
-        session_id: id,
-        thread_id: params.thread_id,
-        path,
-        line: params.line,
-        message: params.message,
-    };
-    if !ctx.core.browser.open_file(&asked) {
-        return Err(unavailable(
-            "Feresa's window is closed, so nothing was opened. Tell the owner in your answer which file and line, and what to do there.",
-        ));
-    }
-    Ok(asked)
 }
 
 /// Files under `root` whose path, with `/` between folders, holds the query's characters in

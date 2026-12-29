@@ -12,7 +12,7 @@ pub(crate) mod warn;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io;
 use std::path::{Component, Path, Prefix};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use feresa_protocol::{Drive, Load, OnLoad, SessionId, ThreadId};
@@ -22,7 +22,7 @@ use tokio::time::Instant;
 
 use crate::events::{Conn, ConnId};
 use crate::threads::Policy;
-use crate::{Core, made};
+use crate::{Core, lock, made};
 use at_pc::Threads;
 pub use family::Family;
 pub use limits::{High, Limits};
@@ -467,7 +467,7 @@ impl LoadMonitor {
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
-        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+        lock(&self.state)
     }
 }
 

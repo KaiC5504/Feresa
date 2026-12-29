@@ -4,13 +4,13 @@ use anyhow::Context;
 use feresa_protocol::{
     GithubLink, ProjectId, Session, SessionId, SessionPlace, SessionStatus, ThreadStatus, Worktree,
 };
-use rusqlite::{Connection, OptionalExtension, Row, params};
+use rusqlite::{Connection, OptionalExtension, Params, Row, params};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use super::{
     Ordered, drafts, first_position, from_sql_json, from_sql_name, made, new_id, now_ms, projects,
-    refused,
+    refused, row, rows,
 };
 
 pub const DEFAULT_TITLE: &str = "New session";
@@ -60,18 +60,25 @@ pub fn set_branch(db: &Connection, id: &SessionId, branch: Option<&str>) -> anyh
 
 /// In the sidebar's order; every project's when `project_id` is `None`.
 pub fn list(db: &Connection, project_id: Option<&ProjectId>) -> anyhow::Result<Vec<Session>> {
-    let mut statement = db.prepare_cached(&format!(
-        "{SELECT} WHERE ?1 IS NULL OR s.project_id = ?1 ORDER BY s.position, s.id"
-    ))?;
-    let sessions = statement
-        .query_map([project_id.map(|id| &id.0)], from_row)?
-        .collect::<Result<_, _>>()?;
-    Ok(sessions)
+    let sql = format!("{SELECT} WHERE ?1 IS NULL OR s.project_id = ?1 ORDER BY s.position, s.id");
+    rows(db, &sql, [project_id.map(|id| &id.0)], from_row)
 }
 
 pub fn get(db: &Connection, id: &SessionId) -> anyhow::Result<Option<Session>> {
-    let mut statement = db.prepare_cached(&format!("{SELECT} WHERE s.id = ?1"))?;
-    Ok(statement.query_row([&id.0], from_row).optional()?)
+    row(db, &format!("{SELECT} WHERE s.id = ?1"), [&id.0], from_row)
+}
+
+/// The session as an update left it; `None` when that met no row.
+fn write(
+    db: &Connection,
+    id: &SessionId,
+    sql: &str,
+    params: impl Params,
+) -> anyhow::Result<Option<Session>> {
+    if db.execute(sql, params)? == 0 {
+        return Ok(None);
+    }
+    get(db, id)
 }
 
 /// Where a new session works.
@@ -150,57 +157,14 @@ pub fn create_as(
         created_ms: now,
         updated_ms: now,
     };
-    let worktree = session.worktree.as_ref();
-    db.execute(
-        "INSERT INTO sessions (id, project_id, title, workdir, wt_branch, wt_base, wt_made_by_feresa,
-             created_ms, updated_ms, position, wt_branch_reused)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
-        params![
-            session.id.0,
-            session.project_id.0,
-            session.title,
-            session.workdir,
-            worktree.map(|w| &w.branch),
-            worktree.map(|w| &w.base),
-            worktree.is_some(),
-            now,
-            now,
-            session.position,
-            reused
-        ],
-    )?;
-    if worktree.is_none() {
+    insert(db, &session, reused)?;
+    if session.worktree.is_none() {
         set_branch(db, &session.id, session.branch.as_deref())?;
     }
     Ok(Some(session))
 }
 
-/// Adds a session that has its id already, to run on this device, in place of the older copy of
-/// it here, whose chats and terminals go. It keeps the older copy's place in the lists; a first
-/// arrival comes first, and what the older copy made on this device stays the session's. The
-/// session's own drafts must be gone before.
-pub(crate) fn replace(
-    db: &Connection,
-    session: &Session,
-    branch_reused: bool,
-    epoch: u64,
-) -> anyhow::Result<Session> {
-    let older = get(db, &session.id)?;
-    let (position, pinned_position) = older.map_or((None, None), |older| {
-        (Some(older.position), older.pinned_position)
-    });
-    let position = match position {
-        Some(position) => position,
-        None => first_position(db, Ordered::Sessions)?,
-    };
-    let pinned_position = match (session.pinned, pinned_position) {
-        (true, None) => Some(first_position(db, Ordered::Pinned)?),
-        (true, was) => was,
-        (false, _) => None,
-    };
-    let made = made::of(db, &session.id)?;
-    let refused = refused::of(db, &session.id)?;
-    db.execute("DELETE FROM sessions WHERE id = ?1", [&session.id.0])?;
+fn insert(db: &Connection, session: &Session, branch_reused: bool) -> anyhow::Result<()> {
     let worktree = session.worktree.as_ref();
     db.execute(
         "INSERT INTO sessions (id, project_id, title, workdir, wt_branch, wt_base,
@@ -220,23 +184,56 @@ pub(crate) fn replace(
             session.archived,
             session.created_ms,
             session.updated_ms,
-            position,
-            pinned_position
+            session.position,
+            session.pinned_position
         ],
     )?;
+    Ok(())
+}
+
+/// Adds a session that has its id already, to run on this device, in place of the older copy of
+/// it here, whose chats and terminals go. It keeps the older copy's place in the lists; a first
+/// arrival comes first, and what the older copy made on this device stays the session's. The
+/// session's own drafts must be gone before.
+pub(crate) fn replace(
+    db: &Connection,
+    session: &Session,
+    branch_reused: bool,
+    epoch: u64,
+) -> anyhow::Result<Session> {
+    let older = get(db, &session.id)?;
+    let position = match &older {
+        Some(older) => older.position,
+        None => first_position(db, Ordered::Sessions)?,
+    };
+    let pinned_position = match (
+        session.pinned,
+        older.and_then(|older| older.pinned_position),
+    ) {
+        (true, None) => Some(first_position(db, Ordered::Pinned)?),
+        (true, was) => was,
+        (false, _) => None,
+    };
+    let made = made::of(db, &session.id)?;
+    let refused = refused::of(db, &session.id)?;
+    db.execute("DELETE FROM sessions WHERE id = ?1", [&session.id.0])?;
+    let session = &Session {
+        position,
+        pinned_position,
+        ..session.clone()
+    };
+    insert(db, session, branch_reused)?;
     for folder in made {
         made::add(db, &session.id, &folder.path, folder.kind)?;
     }
     for folder in refused {
         refused::add(db, &session.id, &folder)?;
     }
-    if worktree.is_some() {
+    let mut branch = session.branch.as_deref();
+    if session.worktree.is_some() {
         made::forget(db, Path::new(&session.workdir))?;
+        branch = None;
     }
-    let branch = match worktree {
-        Some(_) => None,
-        None => session.branch.as_deref(),
-    };
     set_branch(db, &session.id, branch)?;
     set_links(
         db,
@@ -262,14 +259,8 @@ pub fn has_workdir(
 /// Whether the session's worktree is on a branch the owner had before the session, which is
 /// theirs to keep: deleting the session removes the worktree but never that branch.
 pub fn reuses_branch(db: &Connection, id: &SessionId) -> anyhow::Result<bool> {
-    Ok(db
-        .query_row(
-            "SELECT wt_branch_reused FROM sessions WHERE id = ?1",
-            [&id.0],
-            |row| row.get(0),
-        )
-        .optional()?
-        .unwrap_or(false))
+    let sql = "SELECT wt_branch_reused FROM sessions WHERE id = ?1";
+    Ok(row(db, sql, [&id.0], |row| row.get(0))?.unwrap_or(false))
 }
 
 /// Renames a worktree session's branch from `from` to `to`; `None` when it is no longer on `from`.
@@ -279,14 +270,8 @@ pub fn rename_worktree_branch(
     from: &str,
     to: &str,
 ) -> anyhow::Result<Option<Session>> {
-    let changed = db.execute(
-        "UPDATE sessions SET wt_branch = ?2 WHERE id = ?1 AND wt_branch = ?3",
-        params![id.0, to, from],
-    )?;
-    if changed == 0 {
-        return Ok(None);
-    }
-    get(db, id)
+    let sql = "UPDATE sessions SET wt_branch = ?2 WHERE id = ?1 AND wt_branch = ?3";
+    write(db, id, sql, params![id.0, to, from])
 }
 
 /// What stays with a session of the worktrees it left.
@@ -326,9 +311,7 @@ pub fn pull_and_left(
 }
 
 pub fn set_left(db: &Connection, id: &SessionId, left: &Left) -> anyhow::Result<()> {
-    let json = (*left != Left::default())
-        .then(|| serde_json::to_string(left))
-        .transpose()?;
+    let json = json_unless(*left == Left::default(), left)?;
     db.execute(
         "UPDATE sessions SET left_json = ?2 WHERE id = ?1",
         params![id.0, json],
@@ -410,18 +393,16 @@ pub fn set_links(
             set_left(db, id, &left)?;
         }
     }
-    let changed = db.execute(
+    write(
+        db,
+        id,
         "UPDATE sessions SET issue_json = ?2, pull_json = ?3 WHERE id = ?1",
         params![
             id.0,
             issue.map(serde_json::to_string).transpose()?,
             pull.map(serde_json::to_string).transpose()?
         ],
-    )?;
-    if changed == 0 {
-        return Ok(None);
-    }
-    get(db, id)
+    )
 }
 
 /// `None` when it was so already, or there is no such session.
@@ -430,14 +411,8 @@ pub fn set_safe_to_remove(
     id: &SessionId,
     safe: bool,
 ) -> anyhow::Result<Option<Session>> {
-    let changed = db.execute(
-        "UPDATE sessions SET safe_to_remove = ?2 WHERE id = ?1 AND safe_to_remove != ?2",
-        params![id.0, safe],
-    )?;
-    if changed == 0 {
-        return Ok(None);
-    }
-    get(db, id)
+    let sql = "UPDATE sessions SET safe_to_remove = ?2 WHERE id = ?1 AND safe_to_remove != ?2";
+    write(db, id, sql, params![id.0, safe])
 }
 
 /// Puts these, the first one first, in the place of the issues it was started from.
@@ -461,36 +436,22 @@ pub fn set_more_issues(
     id: &SessionId,
     issues: &[GithubLink],
 ) -> anyhow::Result<Option<Session>> {
-    let json = if issues.is_empty() {
-        None
-    } else {
-        Some(serde_json::to_string(issues)?)
-    };
-    let changed = db.execute(
-        "UPDATE sessions SET more_issues_json = ?2 WHERE id = ?1",
-        params![id.0, json],
-    )?;
-    if changed == 0 {
-        return Ok(None);
-    }
-    get(db, id)
+    let json = json_unless(issues.is_empty(), issues)?;
+    let sql = "UPDATE sessions SET more_issues_json = ?2 WHERE id = ?1";
+    write(db, id, sql, params![id.0, json])
 }
 
 /// Which device the session runs on, and its epoch: the number that goes up each time that
 /// changes hands, so of two devices that both claim it the higher one keeps it.
 pub fn place(db: &Connection, id: &SessionId) -> anyhow::Result<Option<(SessionPlace, u64)>> {
-    let mut statement =
-        db.prepare_cached("SELECT place_json, epoch FROM sessions WHERE id = ?1")?;
-    let stored = statement
-        .query_row([&id.0], |row| {
-            Ok((from_json(row, 0)?, row.get::<_, i64>(1)?))
-        })
-        .optional()?;
+    let sql = "SELECT place_json, epoch FROM sessions WHERE id = ?1";
+    let stored = row(db, sql, [&id.0], |row| {
+        Ok((from_json(row, 0)?, row.get(1)?))
+    })?;
     let Some((place, epoch)) = stored else {
         return Ok(None);
     };
-    let epoch = u64::try_from(epoch).context("a stored epoch is negative")?;
-    Ok(Some((place.unwrap_or_default(), epoch)))
+    Ok(Some((place.unwrap_or_default(), as_epoch(epoch)?)))
 }
 
 /// Whether it is safe to remove was found of the work as it was here, so that is taken back.
@@ -502,11 +463,7 @@ pub fn set_place(
     epoch: u64,
 ) -> anyhow::Result<Option<Session>> {
     // Here is always stored as null, which queries for the sessions that run here rely on.
-    let json = if place.is_here() {
-        None
-    } else {
-        Some(serde_json::to_string(place)?)
-    };
+    let json = json_unless(place.is_here(), place)?;
     let Some(before) = get(db, id)? else {
         return Ok(None);
     };
@@ -521,19 +478,15 @@ pub fn set_place(
 
 /// Every session that runs on this device, with its epoch.
 pub fn running_here(db: &Connection) -> anyhow::Result<Vec<(SessionId, u64)>> {
-    let mut statement =
-        db.prepare_cached("SELECT id, epoch FROM sessions WHERE place_json IS NULL")?;
-    let rows = statement.query_map([], |row| {
-        Ok((SessionId(row.get(0)?), row.get::<_, i64>(1)?))
-    })?;
-    rows.map(|row| {
-        let (id, epoch) = row?;
-        Ok((
-            id,
-            u64::try_from(epoch).context("a stored epoch is negative")?,
-        ))
-    })
-    .collect()
+    let sql = "SELECT id, epoch FROM sessions WHERE place_json IS NULL";
+    let rows = rows(db, sql, [], |row| Ok((SessionId(row.get(0)?), row.get(1)?)))?;
+    rows.into_iter()
+        .map(|(id, epoch)| Ok((id, as_epoch(epoch)?)))
+        .collect()
+}
+
+fn as_epoch(stored: i64) -> anyhow::Result<u64> {
+    u64::try_from(stored).context("a stored epoch is negative")
 }
 
 /// Whether the session may run on this device; `false` when there is no such session.
@@ -553,18 +506,16 @@ pub fn update(
         Some(true) => Some(first_position(db, Ordered::Pinned)?),
         _ => None,
     };
-    let changed = db.execute(
+    write(
+        db,
+        id,
         "UPDATE sessions
          SET title = coalesce(?2, title), pinned = coalesce(?3, pinned), archived = coalesce(?4, archived),
              updated_ms = ?5,
              pinned_position = CASE WHEN ?3 IS NULL OR ?3 = pinned THEN pinned_position ELSE ?6 END
          WHERE id = ?1",
         params![id.0, title, pinned, archived, now_ms(), first_pinned],
-    )?;
-    if changed == 0 {
-        return Ok(None);
-    }
-    get(db, id)
+    )
 }
 
 /// Names a session still called `New session`; `None` when it has another name.
@@ -583,14 +534,8 @@ pub fn retitle_if(
     expected: &str,
     title: &str,
 ) -> anyhow::Result<Option<Session>> {
-    let changed = db.execute(
-        "UPDATE sessions SET title = ?2, updated_ms = ?3 WHERE id = ?1 AND title = ?4",
-        params![id.0, title, now_ms(), expected],
-    )?;
-    if changed == 0 {
-        return Ok(None);
-    }
-    get(db, id)
+    let sql = "UPDATE sessions SET title = ?2, updated_ms = ?3 WHERE id = ?1 AND title = ?4";
+    write(db, id, sql, params![id.0, title, now_ms(), expected])
 }
 
 /// Puts the sessions in this order in the places they held: in the Pinned list when they are all
@@ -673,12 +618,9 @@ pub(super) fn lift_if_regrouped(
     }
     let now = now_ms();
     let kept: Option<i64> = if is == Group::Active {
-        db.query_row(
-            "SELECT position FROM temp.left_active WHERE session_id = ?1 AND at_ms > ?2",
-            params![after.id.0, now - BETWEEN_TURNS_MS],
-            |row| row.get(0),
-        )
-        .optional()?
+        let sql = "SELECT position FROM temp.left_active WHERE session_id = ?1 AND at_ms > ?2";
+        let since = params![after.id.0, now - BETWEEN_TURNS_MS];
+        row(db, sql, since, |row| row.get(0))?
     } else {
         None
     };
@@ -791,6 +733,11 @@ fn from_row(row: &Row) -> rusqlite::Result<Session> {
         created_ms: row.get(9)?,
         updated_ms: row.get(10)?,
     })
+}
+
+/// What is stored for `value`, which is null for the usual one.
+fn json_unless<T: Serialize + ?Sized>(usual: bool, value: &T) -> anyhow::Result<Option<String>> {
+    Ok((!usual).then(|| serde_json::to_string(value)).transpose()?)
 }
 
 fn from_json<T: DeserializeOwned>(row: &Row, index: usize) -> rusqlite::Result<Option<T>> {

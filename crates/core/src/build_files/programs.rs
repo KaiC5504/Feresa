@@ -5,16 +5,13 @@ use std::io;
 use std::os::windows::ffi::OsStringExt;
 use std::os::windows::io::{AsRawHandle, OwnedHandle};
 use std::path::{Path, PathBuf};
-use std::ptr;
 
-use windows_sys::Wdk::System::Threading::{NtQueryInformationProcess, ProcessBasicInformation};
+use windows_sys::Wdk::System::Threading::ProcessBasicInformation;
 use windows_sys::Win32::System::Diagnostics::Debug::ReadProcessMemory;
 use windows_sys::Win32::System::ProcessStatus::EnumProcesses;
-use windows_sys::Win32::System::Threading::{
-    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_VM_READ, QueryFullProcessImageNameW,
-};
+use windows_sys::Win32::System::Threading::{PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_VM_READ};
 
-use crate::load::open_process;
+use crate::load::{open_process, tree};
 use crate::worktrees::path_key;
 
 /// These run for as long as a build or test does, also between two test programs.
@@ -27,7 +24,7 @@ pub fn any_of(worktree: &Path, target: &Path) -> io::Result<bool> {
         let Some(process) = open_process(id, PROCESS_QUERY_LIMITED_INFORMATION) else {
             return false;
         };
-        let Some(program) = program(&process) else {
+        let Ok(program) = tree::file(&process) else {
             return false;
         };
         if is_in(&as_key(&program.to_string_lossy()), &target) {
@@ -73,16 +70,6 @@ fn ids() -> io::Result<Vec<u32>> {
     }
 }
 
-fn program(process: &OwnedHandle) -> Option<PathBuf> {
-    let mut name = vec![0u16; 32768];
-    let mut length = name.len() as u32;
-    // SAFETY: the handle is open with the right this needs, and `name` holds `length` characters.
-    let ok = unsafe {
-        QueryFullProcessImageNameW(process.as_raw_handle(), 0, name.as_mut_ptr(), &mut length)
-    };
-    (ok != 0).then(|| OsString::from_wide(&name[..length as usize]).into())
-}
-
 /// The folder a program works in and its command line. Windows has no call for either, so they are
 /// read where every 64-bit program keeps them.
 fn started_with(id: u32) -> Option<(PathBuf, String)> {
@@ -92,17 +79,8 @@ fn started_with(id: u32) -> Option<(PathBuf, String)> {
     let process = open_process(id, PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_VM_READ)?;
     // PROCESS_BASIC_INFORMATION: six fields as wide as a pointer, the second the block's address.
     let mut basic = [0usize; 6];
-    // SAFETY: the handle is open, and `basic` is as large as this class fills.
-    let status = unsafe {
-        NtQueryInformationProcess(
-            process.as_raw_handle(),
-            ProcessBasicInformation,
-            basic.as_mut_ptr().cast(),
-            size_of_val(&basic) as u32,
-            ptr::null_mut(),
-        )
-    };
-    if status < 0 || basic[1] == 0 {
+    tree::ask(&process, ProcessBasicInformation, &mut basic)?;
+    if basic[1] == 0 {
         return None;
     }
     let mut parameters = [0usize];

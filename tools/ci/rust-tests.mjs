@@ -23,7 +23,7 @@ const SHARDS = {
   terminals: { claims: ["feresa-core:terminals"], threads: 8 },
   server: { claims: ["feresa-core:server", "feresa-core:mcp", "feresa-core:drafts", "feresa-core:order", "feresa-core:save_point", "feresa-core:runs"], threads: 8 },
   reattach: { claims: ["feresa-core:reattach", "feresa-core:backups", "feresa-core:changes", "feresa-core:made"], fakeClaude: true, threads: 8 },
-  moves: { claims: ["feresa-core:moves", "feresa-core:locked", "feresa-core:carry_rest"], fakeClaude: true, threads: 8 },
+  moves: { claims: ["feresa-core:moves", "feresa-core:locked", "feresa-core:carry_rest", "feresa-core:kept_rules"], fakeClaude: true, threads: 8 },
   "carry-1": { claims: ["feresa-core:carry_work"], part: "1/3", threads: 8 },
   "carry-2": { claims: ["feresa-core:carry_work"], part: "2/3", threads: 8 },
   "carry-3": { claims: ["feresa-core:carry_work"], part: "3/3", threads: 8 },

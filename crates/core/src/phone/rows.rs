@@ -158,7 +158,15 @@ fn pc_card(body: &ItemBody, place: &Place) -> Option<PcCard> {
     let is_open = |status: &StepStatus| matches!(status, StepStatus::Pending | StepStatus::Running);
     let pc = called(place.device.as_deref());
     let numbered = |link: &GithubLink| format!("Posted as #{}", link.number);
-    let (kind, label, title, text, lines, note) = match body {
+    let bare = |kind, label: &str| PcCard {
+        kind,
+        label: label.into(),
+        title: String::new(),
+        text: String::new(),
+        lines: Vec::new(),
+        note: String::new(),
+    };
+    let card = match body {
         ItemBody::IssueDraft {
             draft_id,
             title,
@@ -176,17 +184,13 @@ fn pc_card(body: &ItemBody, place: &Place) -> Option<PcCard> {
                 None if is_open(status) => "Being drafted".into(),
                 None => "This draft is gone".into(),
             };
-            let title = draft.map_or(title, |draft| &draft.title).clone();
-            let text = draft.map(|draft| draft.body.clone()).unwrap_or_default();
-            let lines = draft.map(|draft| draft.labels.clone()).unwrap_or_default();
-            (
-                PcCardKind::DraftIssue,
-                "Draft issue",
-                title,
-                text,
-                lines,
+            PcCard {
+                title: draft.map_or(title, |draft| &draft.title).clone(),
+                text: draft.map(|draft| draft.body.clone()).unwrap_or_default(),
+                lines: draft.map(|draft| draft.labels.clone()).unwrap_or_default(),
                 note,
-            )
+                ..bare(PcCardKind::DraftIssue, "Draft issue")
+            }
         }
         ItemBody::IssueBatch {
             issues,
@@ -195,8 +199,6 @@ fn pc_card(body: &ItemBody, place: &Place) -> Option<PcCard> {
             ..
         } => {
             let numbers: Vec<String> = issues.iter().map(|n| format!("#{n}")).collect();
-            let note = format!("Start it on {pc}");
-            let title = numbers.join(", ");
             let called = |n: &u64| match kept {
                 Some(kept) => kept
                     .iter()
@@ -212,15 +214,13 @@ fn pc_card(body: &ItemBody, place: &Place) -> Option<PcCard> {
                 Some(title) => format!("#{n} {title}"),
                 None => format!("#{n}"),
             });
-            let kind = PcCardKind::IssueBatch;
-            (
-                kind,
-                "Issues for one session",
-                title,
-                reason.clone(),
-                lines.collect(),
-                note,
-            )
+            PcCard {
+                title: numbers.join(", "),
+                text: reason.clone(),
+                lines: lines.collect(),
+                note: format!("Start it on {pc}"),
+                ..bare(PcCardKind::IssueBatch, "Issues for one session")
+            }
         }
         ItemBody::SafeToRemove {
             summary,
@@ -254,8 +254,12 @@ fn pc_card(body: &ItemBody, place: &Place) -> Option<PcCard> {
             });
             let test = how_to_test.iter().map(|step| format!("To test: {step}"));
             let facts = facts.iter().cloned();
-            let lines = done.chain(test).chain(facts).chain(still).collect();
-            (kind, label, String::new(), summary.clone(), lines, note)
+            PcCard {
+                text: summary.clone(),
+                lines: done.chain(test).chain(facts).chain(still).collect(),
+                note,
+                ..bare(kind, label)
+            }
         }
         ItemBody::DeleteAsk { folders, status } => {
             let label = match (status, folders.len()) {
@@ -268,36 +272,23 @@ fn pc_card(body: &ItemBody, place: &Place) -> Option<PcCard> {
                 true => String::new(),
                 false => format!("Only {pc} deletes them"),
             };
-            let folders = folders.clone();
-            (
-                PcCardKind::Folders,
-                label,
-                String::new(),
-                String::new(),
-                folders,
+            PcCard {
+                lines: folders.clone(),
                 note,
-            )
+                ..bare(PcCardKind::Folders, label)
+            }
         }
-        ItemBody::SkillCard { name, .. } => {
-            let note = format!("Read its review and decide on {pc}");
-            (
-                PcCardKind::Skill,
-                "Skill",
-                name.clone(),
-                String::new(),
-                Vec::new(),
-                note,
-            )
-        }
+        ItemBody::SkillCard { name, .. } => PcCard {
+            title: name.clone(),
+            note: format!("Read its review and decide on {pc}"),
+            ..bare(PcCardKind::Skill, "Skill")
+        },
         _ => return None,
     };
     Some(PcCard {
-        kind,
-        label: label.into(),
-        title: cut(&title, TITLE_CHARS),
-        text: cut(&text, TEXT_CHARS),
-        lines,
-        note,
+        title: cut(&card.title, TITLE_CHARS),
+        text: cut(&card.text, TEXT_CHARS),
+        ..card
     })
 }
 

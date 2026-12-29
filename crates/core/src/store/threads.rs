@@ -3,9 +3,9 @@ use feresa_protocol::{
     AgentKind, OnSessionChanged, OnThreadChanged, ProjectId, ReadMark, Session, SessionId, Thread,
     ThreadId, ThreadStatus,
 };
-use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
+use rusqlite::{Connection, Row, Transaction, params};
 
-use super::{from_sql_name, new_id, now_ms, sessions, sql_name};
+use super::{from_sql_json, from_sql_name, new_id, now_ms, row, rows, sessions, sql_name};
 use crate::events::Outbox;
 
 pub const DEFAULT_TITLE: &str = "New chat";
@@ -41,33 +41,23 @@ pub struct ThreadChange {
 
 /// Oldest first.
 pub fn list(db: &Connection, session_id: &SessionId) -> anyhow::Result<Vec<Thread>> {
-    let mut statement = db.prepare_cached(&format!(
-        "{SELECT} WHERE session_id = ?1 ORDER BY created_ms, id"
-    ))?;
-    let threads = statement
-        .query_map([&session_id.0], from_row)?
-        .collect::<Result<_, _>>()?;
-    Ok(threads)
+    let sql = format!("{SELECT} WHERE session_id = ?1 ORDER BY created_ms, id");
+    rows(db, &sql, [&session_id.0], from_row)
 }
 
 /// Every session's.
 pub fn all(db: &Connection) -> anyhow::Result<Vec<Thread>> {
-    let mut statement = db.prepare_cached(SELECT)?;
-    let threads = statement
-        .query_map([], from_row)?
-        .collect::<Result<_, _>>()?;
-    Ok(threads)
+    rows(db, SELECT, [], from_row)
 }
 
 pub fn in_project(db: &Connection, project_id: &ProjectId) -> anyhow::Result<Vec<ThreadId>> {
-    let mut statement = db.prepare_cached(
+    rows(
+        db,
         "SELECT threads.id FROM threads JOIN sessions ON threads.session_id = sessions.id
          WHERE sessions.project_id = ?1",
-    )?;
-    let ids = statement
-        .query_map([&project_id.0], |row| Ok(ThreadId(row.get(0)?)))?
-        .collect::<Result<_, _>>()?;
-    Ok(ids)
+        [&project_id.0],
+        id_from_row,
+    )
 }
 
 /// Threads whose status is one of [`UNDER_WAY`], in sessions that run on this device, longest
@@ -77,33 +67,24 @@ pub fn under_way(db: &Connection) -> anyhow::Result<Vec<ThreadId>> {
         .iter()
         .map(sql_name)
         .collect::<anyhow::Result<Vec<_>>>()?;
-    let mut statement = db.prepare_cached(
+    rows(
+        db,
         "SELECT t.id FROM threads t JOIN sessions s ON s.id = t.session_id
          WHERE t.status IN (?1, ?2, ?3, ?4, ?5) AND s.place_json IS NULL
          ORDER BY t.updated_ms, t.id",
-    )?;
-    let ids = statement
-        .query_map(rusqlite::params_from_iter(names), |row| {
-            Ok(ThreadId(row.get(0)?))
-        })?
-        .collect::<Result<_, _>>()?;
-    Ok(ids)
+        rusqlite::params_from_iter(names),
+        id_from_row,
+    )
 }
 
 pub fn get(db: &Connection, id: &ThreadId) -> anyhow::Result<Option<Thread>> {
-    let mut statement = db.prepare_cached(&format!("{SELECT} WHERE id = ?1"))?;
-    Ok(statement.query_row([&id.0], from_row).optional()?)
+    row(db, &format!("{SELECT} WHERE id = ?1"), [&id.0], from_row)
 }
 
 /// The session's first chat, which shares its name.
 fn first(db: &Connection, session_id: &SessionId) -> anyhow::Result<Option<ThreadId>> {
-    let mut statement = db.prepare_cached(
-        "SELECT id FROM threads WHERE session_id = ?1 ORDER BY created_ms, id LIMIT 1",
-    )?;
-    let id = statement
-        .query_row([&session_id.0], |row| Ok(ThreadId(row.get(0)?)))
-        .optional()?;
-    Ok(id)
+    let sql = "SELECT id FROM threads WHERE session_id = ?1 ORDER BY created_ms, id LIMIT 1";
+    row(db, sql, [&session_id.0], id_from_row)
 }
 
 /// An idle thread; a session's first one takes the name the session was given before it.
@@ -150,20 +131,7 @@ pub fn create_as(
         created_ms: now,
         updated_ms: now,
     };
-    tx.execute(
-        "INSERT INTO threads (id, session_id, agent, title, status, unread, created_ms, updated_ms, read_ms)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8)",
-        params![
-            thread.id.0,
-            thread.session_id.0,
-            sql_name(&thread.agent)?,
-            thread.title,
-            sql_name(&thread.status)?,
-            thread.unread,
-            now,
-            now
-        ],
-    )?;
+    insert(&tx, &thread, false)?;
     finish(tx, thread, &before, false).map(Some)
 }
 
@@ -201,19 +169,38 @@ pub fn rename(
     id: &ThreadId,
     title: &str,
 ) -> anyhow::Result<Option<ThreadChange>> {
+    change(
+        db,
+        id,
+        |_| true,
+        |tx, thread| {
+            set_title(tx, id, title)?;
+            let shared = first(tx, &thread.session_id)?.as_ref() == Some(id);
+            if shared {
+                sessions::update(tx, &thread.session_id, Some(title), None, None)?;
+            }
+            Ok(shared)
+        },
+    )
+}
+
+/// Changes a thread that `differs` from what it is to be; `write` tells whether that touched its
+/// session as well. `None` when it does not differ, or there is no such thread.
+fn change(
+    db: &mut Connection,
+    id: &ThreadId,
+    differs: impl FnOnce(&Thread) -> bool,
+    write: impl FnOnce(&Connection, &Thread) -> anyhow::Result<bool>,
+) -> anyhow::Result<Option<ThreadChange>> {
     let tx = db.transaction()?;
-    let Some(thread) = get(&tx, id)? else {
+    let Some(thread) = get(&tx, id)?.filter(differs) else {
         return Ok(None);
     };
     let before =
         sessions::get(&tx, &thread.session_id)?.context("a thread outlived its session")?;
-    set_title(&tx, id, title)?;
-    let shared = first(&tx, &thread.session_id)?.as_ref() == Some(id);
-    if shared {
-        sessions::update(&tx, &thread.session_id, Some(title), None, None)?;
-    }
-    let thread = get(&tx, id)?.context("a renamed thread vanished")?;
-    finish(tx, thread, &before, shared).map(Some)
+    let touched = write(&tx, &thread)?;
+    let thread = get(&tx, id)?.context("a thread vanished while it changed")?;
+    finish(tx, thread, &before, touched).map(Some)
 }
 
 /// Gives the session's first chat the name the session was given; `None` when it has no chat.
@@ -243,27 +230,27 @@ pub fn set_status(
     id: &ThreadId,
     status: ThreadStatus,
 ) -> anyhow::Result<Option<ThreadChange>> {
-    let tx = db.transaction()?;
-    let Some(thread) = get(&tx, id)? else {
-        return Ok(None);
-    };
-    let before =
-        sessions::get(&tx, &thread.session_id)?.context("a thread outlived its session")?;
-    let now = now_ms();
-    tx.execute(
-        "UPDATE threads SET status = ?2, updated_ms = ?3 WHERE id = ?1",
-        params![id.0, sql_name(&status)?, now],
-    )?;
-    // A turn starting or ending is activity in the session, whose age the sidebar shows.
-    let turn_moved = UNDER_WAY.contains(&thread.status) != UNDER_WAY.contains(&status);
-    if turn_moved {
-        tx.execute(
-            "UPDATE sessions SET updated_ms = ?2 WHERE id = ?1",
-            params![thread.session_id.0, now],
-        )?;
-    }
-    let thread = get(&tx, id)?.context("a thread vanished while its status changed")?;
-    finish(tx, thread, &before, turn_moved).map(Some)
+    change(
+        db,
+        id,
+        |_| true,
+        |tx, thread| {
+            let now = now_ms();
+            tx.execute(
+                "UPDATE threads SET status = ?2, updated_ms = ?3 WHERE id = ?1",
+                params![id.0, sql_name(&status)?, now],
+            )?;
+            // A turn starting or ending is activity in the session, whose age the sidebar shows.
+            let turn_moved = UNDER_WAY.contains(&thread.status) != UNDER_WAY.contains(&status);
+            if turn_moved {
+                tx.execute(
+                    "UPDATE sessions SET updated_ms = ?2 WHERE id = ?1",
+                    params![thread.session_id.0, now],
+                )?;
+            }
+            Ok(turn_moved)
+        },
+    )
 }
 
 /// `None` when the thread already had that many, or there is no such thread.
@@ -272,18 +259,11 @@ pub fn set_background(
     id: &ThreadId,
     agents: u32,
 ) -> anyhow::Result<Option<ThreadChange>> {
-    let tx = db.transaction()?;
-    let Some(thread) = get(&tx, id)? else {
-        return Ok(None);
-    };
-    if thread.background_agents == agents {
-        return Ok(None);
-    }
-    let before =
-        sessions::get(&tx, &thread.session_id)?.context("a thread outlived its session")?;
-    write_background(&tx, id, agents)?;
-    let thread = get(&tx, id)?.context("a thread vanished while its background agents changed")?;
-    finish(tx, thread, &before, false).map(Some)
+    let differs = |thread: &Thread| thread.background_agents != agents;
+    change(db, id, differs, |tx, _| {
+        write_background(tx, id, agents)?;
+        Ok(false)
+    })
 }
 
 /// Tells this connection of the background agents a chat kept across a core update. They never
@@ -325,21 +305,14 @@ pub fn set_unread(
     id: &ThreadId,
     unread: bool,
 ) -> anyhow::Result<Option<ThreadChange>> {
-    let tx = db.transaction()?;
-    let Some(thread) = get(&tx, id)? else {
-        return Ok(None);
-    };
-    if thread.unread == unread {
-        return Ok(None);
-    }
-    let before =
-        sessions::get(&tx, &thread.session_id)?.context("a thread outlived its session")?;
-    tx.execute(
-        "UPDATE threads SET unread = ?2, updated_ms = ?3 WHERE id = ?1",
-        params![id.0, unread, now_ms()],
-    )?;
-    let thread = get(&tx, id)?.context("a thread vanished while its unread mark changed")?;
-    finish(tx, thread, &before, false).map(Some)
+    let differs = |thread: &Thread| thread.unread != unread;
+    change(db, id, differs, |tx, _| {
+        tx.execute(
+            "UPDATE threads SET unread = ?2, updated_ms = ?3 WHERE id = ?1",
+            params![id.0, unread, now_ms()],
+        )?;
+        Ok(false)
+    })
 }
 
 /// Adds to what is read of the thread. `None` when that was read already, or there is no such thread.
@@ -384,11 +357,8 @@ pub(crate) fn of_conversation(
     db: &Connection,
     agent_session_id: &str,
 ) -> anyhow::Result<Vec<Thread>> {
-    let mut statement = db.prepare_cached(&format!("{SELECT} WHERE agent_session_id = ?1"))?;
-    let threads = statement
-        .query_map([agent_session_id], from_row)?
-        .collect::<Result<_, _>>()?;
-    Ok(threads)
+    let sql = format!("{SELECT} WHERE agent_session_id = ?1");
+    rows(db, &sql, [agent_session_id], from_row)
 }
 
 pub fn set_agent_session(
@@ -406,9 +376,8 @@ pub fn set_agent_session(
 /// Whether the turn the thread last gave up on can be carried on. Only a failed thread's
 /// answer means anything.
 pub fn resumable(db: &Connection, id: &ThreadId) -> anyhow::Result<bool> {
-    let mut statement = db.prepare_cached("SELECT resumable FROM threads WHERE id = ?1")?;
-    let resumable = statement.query_row([&id.0], |row| row.get(0)).optional()?;
-    Ok(resumable.unwrap_or(false))
+    let sql = "SELECT resumable FROM threads WHERE id = ?1";
+    Ok(row(db, sql, [&id.0], |row| row.get(0))?.unwrap_or(false))
 }
 
 pub fn set_resumable(db: &Connection, id: &ThreadId, resumable: bool) -> anyhow::Result<()> {
@@ -472,13 +441,14 @@ fn finish(
     Ok(ThreadChange { thread, session })
 }
 
+fn id_from_row(row: &Row) -> rusqlite::Result<ThreadId> {
+    row.get(0).map(ThreadId)
+}
+
 fn from_row(row: &Row) -> rusqlite::Result<Thread> {
     let agent: String = row.get(2)?;
     let status: String = row.get(4)?;
     let after: String = row.get(11)?;
-    let after = serde_json::from_str(&after).map_err(|err| {
-        rusqlite::Error::FromSqlConversionFailure(11, rusqlite::types::Type::Text, Box::new(err))
-    })?;
     Ok(Thread {
         id: ThreadId(row.get(0)?),
         session_id: SessionId(row.get(1)?),
@@ -490,7 +460,7 @@ fn from_row(row: &Row) -> rusqlite::Result<Thread> {
         background_agents: row.get(9)?,
         read: Some(ReadMark {
             to_ms: row.get(10)?,
-            after,
+            after: from_sql_json(11, &after)?,
         }),
         created_ms: row.get(7)?,
         updated_ms: row.get(8)?,

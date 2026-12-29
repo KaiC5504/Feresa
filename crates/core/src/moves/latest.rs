@@ -64,14 +64,12 @@ pub(super) async fn bring_up(repo: &Path, own: Option<&str>) -> Latest {
 }
 
 async fn update(repo: &Path, own: Option<&str>, latest: &mut Latest) -> anyhow::Result<()> {
-    let args = ["remote", "get-url", "origin"];
-    let origin = git::output(repo, &args).await?;
     // Exits 2 when there is none.
-    if origin.status.code() == Some(2) {
+    let origin = git::run_unless(repo, &["remote", "get-url", "origin"], 2).await?;
+    if origin.is_none() {
         latest.state = State::Alone;
         return Ok(());
     }
-    git::succeeded(repo, &args, origin.status, &origin.stderr)?;
     let known = worktrees::origin_head(repo).await?;
     let known = known.and_then(|head| Some(head.strip_prefix("origin/")?.to_owned()));
     let branch = match known {
@@ -165,9 +163,8 @@ async fn forward(
     };
     let shown = dunce::simplified(&folder).display();
     let args = ["status", "--porcelain", "--untracked-files=no"];
-    let status = git::output_within(&folder, &args, LOOKING).await?;
-    git::succeeded(&folder, &args, status.status, &status.stderr)?;
-    if !status.stdout.is_empty() {
+    let changed = git::run_within(&folder, &args, LOOKING).await?;
+    if !changed.is_empty() {
         return Ok(Some(format!("{shown} has uncommitted changes")));
     }
     // By default a merge writes over files that git ignores, such as a `.env`.

@@ -3,13 +3,11 @@
 //! carries the seq of the last record it holds, so a core that takes over a running shell asks
 //! the host for the records after it.
 
-mod children;
-
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::future::Future;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use std::{env, fs, io, mem};
 
@@ -25,13 +23,16 @@ use tokio::sync::{Notify, mpsc, watch};
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
-use crate::Core;
 use crate::events::{Conn, ConnId, event_frame};
 use crate::live::{Owner, terminal_tag};
+use crate::load::Tree;
+use crate::moves::exchange::gone;
+use crate::moves::wire::hex;
 use crate::paths::{loses_an_end, plain};
 use crate::programs::Quick;
 use crate::router::{bad_request, blocking, internal, not_found, unavailable};
 use crate::store::{sessions, terminals as store};
+use crate::{Core, lock};
 
 const TITLE: &str = "Terminal";
 /// Windows refuses to start a program in a folder with a longer path.
@@ -90,14 +91,11 @@ impl Terminals {
             })
             .await?;
         for (here, terminal) in stored {
-            let child = core
-                .live
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
+            let child = lock(&core.live)
                 .as_ref()
                 .and_then(|live| live.terminals.get(&terminal.id).cloned());
             let term = Term::new(terminal, &self.dir, true);
-            lock(&self.registry).insert(term.id.clone(), term.clone());
+            lock(&self.registry).insert(term.stored.id.clone(), term.clone());
             if let Some(info) = child {
                 term.take_back(core, info).await;
                 if !here {
@@ -110,11 +108,8 @@ impl Terminals {
     }
 
     pub fn list(&self, session_id: &SessionId) -> Vec<Terminal> {
-        let mut terminals: Vec<Terminal> = lock(&self.registry)
-            .values()
-            .filter(|term| &term.session_id == session_id)
-            .map(|term| term.record())
-            .collect();
+        let terms = self.in_session(session_id);
+        let mut terminals: Vec<_> = terms.iter().map(|term| term.record()).collect();
         terminals.sort_by(|a, b| (a.created_ms, &a.id.0).cmp(&(b.created_ms, &b.id.0)));
         terminals
     }
@@ -144,10 +139,10 @@ impl Terminals {
             .map_err(internal)?
             .ok_or_else(|| not_found("That session does not exist."))?;
         let term = Term::new(terminal, &self.dir, false);
-        lock(&self.registry).insert(term.id.clone(), term.clone());
+        lock(&self.registry).insert(term.stored.id.clone(), term.clone());
         if let Err(err) = term.start(core, run.as_deref()).await {
             // Whatever goes wrong in here is logged where it happens.
-            let _ = self.close(core, &term.id).await;
+            let _ = self.close(core, &term.stored.id).await;
             return Err(err);
         }
         Ok(term.record())
@@ -162,7 +157,7 @@ impl Terminals {
         conn: Conn,
     ) -> Result<TerminalAttach, RpcError> {
         let term = self.get(id)?;
-        core.session_here(&term.session_id).await?;
+        core.session_here(&term.stored.session_id).await?;
         term.load_scrollback().await?;
         if term.restored() {
             term.start(core, None).await?;
@@ -222,7 +217,7 @@ impl Terminals {
 
     pub async fn close_session(&self, core: &Arc<Core>, id: &SessionId) -> Result<(), RpcError> {
         let terms: Vec<Arc<Term>> = lock(&self.registry)
-            .extract_if(|_, term| &term.session_id == id)
+            .extract_if(|_, term| &term.stored.session_id == id)
             .map(|(_, term)| term)
             .collect();
         // Each one is out of the registry already, so all are removed even after a failure.
@@ -236,7 +231,7 @@ impl Terminals {
     }
 
     pub(crate) fn session_of(&self, id: &TerminalId) -> Result<SessionId, RpcError> {
-        Ok(self.get(id)?.session_id.clone())
+        Ok(self.get(id)?.stored.session_id.clone())
     }
 
     /// The session's terminals whose shell is running a program.
@@ -252,17 +247,13 @@ impl Terminals {
         if shells.is_empty() {
             return Vec::new();
         }
-        let parents = children::parents();
-        if let Err(err) = &parents {
+        let tree = Tree::read();
+        if let Err(err) = &tree {
             tracing::error!("cannot tell which shells are busy, so all count as it: {err}");
         }
         shells
             .into_iter()
-            .filter(|(_, pid)| {
-                parents
-                    .as_ref()
-                    .map_or(true, |parents| parents.contains(pid))
-            })
+            .filter(|(_, pid)| tree.as_ref().map_or(true, |tree| tree.has_children(*pid)))
             .map(|(term, _)| term.record())
             .collect()
     }
@@ -295,7 +286,7 @@ impl Terminals {
     fn in_session(&self, id: &SessionId) -> Vec<Arc<Term>> {
         lock(&self.registry)
             .values()
-            .filter(|term| &term.session_id == id)
+            .filter(|term| &term.stored.session_id == id)
             .cloned()
             .collect()
     }
@@ -303,13 +294,9 @@ impl Terminals {
     /// Forgets the terminals of a session that is not here, whose stored copies are about to be
     /// written anew. Their shells have ended.
     pub(crate) fn let_go(&self, id: &SessionId) {
-        lock(&self.registry).retain(|_, term| {
-            let stays = &term.session_id != id;
-            if !stays {
-                term.stop();
-            }
-            stays
-        });
+        for (_, term) in lock(&self.registry).extract_if(|_, term| &term.stored.session_id == id) {
+            term.stop();
+        }
     }
 
     /// Takes in the stored terminals of a session after `let_go`.
@@ -319,7 +306,7 @@ impl Terminals {
             for terminal in store::of_session(db, &session)? {
                 let term = Term::new(terminal, &dir, true);
                 out.broadcast::<OnTerminalChanged>(&term.record());
-                lock(&registry).insert(term.id.clone(), term);
+                lock(&registry).insert(term.stored.id.clone(), term);
             }
             Ok(())
         })
@@ -454,15 +441,16 @@ async fn remove(core: &Core, term: Arc<Term>) -> Result<(), RpcError> {
     let ended = async {
         // Fails only when the sender is gone, and `term` holds it.
         let _ = term.live.subscribe().wait_for(|live| *live == 0).await;
-        core.end_left(&Owner::Terminal(term.id.clone())).await
+        core.end_left(&Owner::Terminal(term.stored.id.clone()))
+            .await
     };
     if !tokio::time::timeout(SHELL_END, ended)
         .await
         .unwrap_or(false)
     {
-        tracing::warn!(terminal = %term.id.0, "the shell did not end in time");
+        tracing::warn!(terminal = %term.stored.id.0, "the shell did not end in time");
     }
-    let id = term.id.clone();
+    let id = term.stored.id.clone();
     core.commit(move |db, out| {
         store::delete(db, &id)?;
         out.broadcast::<OnTerminalRemoved>(&TerminalRemoved { terminal_id: id });
@@ -490,12 +478,8 @@ async fn announce(core: &Core, term: Arc<Term>) {
 }
 
 struct Term {
-    id: TerminalId,
-    session_id: SessionId,
-    title: String,
-    shell: String,
-    host: Option<String>,
-    created_ms: i64,
+    /// As it is stored. How its shell is doing is in `run`.
+    stored: Terminal,
     log: PathBuf,
     run: Mutex<Run>,
     out: Mutex<Out>,
@@ -560,12 +544,7 @@ impl Term {
     fn new(terminal: Terminal, dir: &Path, restored: bool) -> Arc<Term> {
         Arc::new(Term {
             log: dir.join(format!("{}.log", terminal.id.0)),
-            id: terminal.id,
-            session_id: terminal.session_id,
-            title: terminal.title,
-            shell: terminal.shell,
-            host: terminal.host,
-            created_ms: terminal.created_ms,
+            stored: terminal,
             run: Mutex::new(Run {
                 status: TerminalStatus::Exited,
                 exit_code: None,
@@ -601,14 +580,9 @@ impl Term {
     fn record(&self) -> Terminal {
         let run = lock(&self.run);
         Terminal {
-            id: self.id.clone(),
-            session_id: self.session_id.clone(),
-            title: self.title.clone(),
-            shell: self.shell.clone(),
-            host: self.host.clone(),
             status: run.status,
             exit_code: run.exit_code,
-            created_ms: self.created_ms,
+            ..self.stored.clone()
         }
     }
 
@@ -635,7 +609,7 @@ impl Term {
         match written {
             Ok(()) => {}
             Err(WriteError::Gone) => run.waiting.push_str(data),
-            Err(err) => tracing::warn!(terminal = %self.id.0, "typing was lost: {err}"),
+            Err(err) => tracing::warn!(terminal = %self.stored.id.0, "typing was lost: {err}"),
         }
     }
 
@@ -665,7 +639,7 @@ impl Term {
             Ok(bytes) => parse_log(&bytes),
             Err(err) => {
                 if err.kind() != io::ErrorKind::NotFound {
-                    tracing::warn!(terminal = %self.id.0, "cannot read the scrollback: {err}");
+                    tracing::warn!(terminal = %self.stored.id.0, "cannot read the scrollback: {err}");
                 }
                 Log {
                     saved: None,
@@ -708,7 +682,7 @@ impl Term {
         let child = match core.host.attach(&key, from).await {
             Ok(child) => child,
             Err(err) => {
-                tracing::warn!(terminal = %self.id.0, %err, "cannot take back the shell");
+                tracing::warn!(terminal = %self.stored.id.0, %err, "cannot take back the shell");
                 if err.kind() == io::ErrorKind::NotFound {
                     core.no_longer_left(&info.key);
                 }
@@ -763,7 +737,7 @@ impl Term {
             run.size
         };
         // Asked while `starting` is held, which ending the session's shells takes next.
-        let workdir = match core.session_here(&self.session_id).await {
+        let workdir = match core.session_here(&self.stored.session_id).await {
             Ok(session) => match file.and_then(Path::parent) {
                 Some(own) => own.to_owned(),
                 None => PathBuf::from(session.workdir),
@@ -786,7 +760,7 @@ impl Term {
             return Err(not_found("The session's folder is gone."));
         }
 
-        let (exe, args) = match &self.host {
+        let (exe, args) = match &self.stored.host {
             Some(host) => core.ssh.sign_in(host).await?,
             None => {
                 let mut args = vec![OsString::from("-NoLogo")];
@@ -794,7 +768,7 @@ impl Term {
                     args.extend(["-NoExit", "-Command"].map(OsString::from));
                     args.push(run_line(file, &workdir).into());
                 }
-                (PathBuf::from(&self.shell), args)
+                (PathBuf::from(&self.stored.shell), args)
             }
         };
 
@@ -819,12 +793,12 @@ impl Term {
             // The shell gets exactly what the core has.
             env: env::vars_os().collect(),
             initial_input: answer.into_bytes(),
-            tag: terminal_tag(&self.id),
+            tag: terminal_tag(&self.stored.id),
             tape: false,
         };
         let child = core.host.spawn(spec).await.map_err(|err| {
-            tracing::error!(terminal = %self.id.0, %err, "cannot start the shell");
-            internal(anyhow::anyhow!("starting {}: {err}", self.shell))
+            tracing::error!(terminal = %self.stored.id.0, %err, "cannot start the shell");
+            internal(anyhow::anyhow!("starting {}: {err}", self.stored.shell))
         })?;
         lock(&self.out).control = Some(child.control.clone());
         let quick = Quick::of(child.pid);
@@ -844,7 +818,7 @@ impl Term {
                 if !waiting.is_empty()
                     && let Err(err) = child.control.write(0, "", waiting.as_bytes())
                 {
-                    tracing::warn!(terminal = %self.id.0, "typing was lost: {err}");
+                    tracing::warn!(terminal = %self.stored.id.0, "typing was lost: {err}");
                 }
                 false
             }
@@ -889,7 +863,7 @@ impl Term {
         if lock(&self.out).scrollback.text.is_empty() {
             "\x1b[1;1R".to_owned()
         } else {
-            self.push_output("\r\n");
+            self.push_output(|out| out.pending.push_str("\r\n"));
             format!("\x1b[{rows};1R")
         }
     }
@@ -905,13 +879,14 @@ impl Term {
             }
             // Fails only when the sender is gone, and `self` holds it.
             let _ = self.live.subscribe().wait_for(|live| *live == 0).await;
-            core.end_left(&Owner::Terminal(self.id.clone())).await
+            core.end_left(&Owner::Terminal(self.stored.id.clone()))
+                .await
         };
         let ended = tokio::time::timeout_at(deadline, ended)
             .await
             .unwrap_or(false);
         if !ended {
-            tracing::warn!(terminal = %self.id.0, "the shell did not end in time");
+            tracing::warn!(terminal = %self.stored.id.0, "the shell did not end in time");
         }
         ended
     }
@@ -931,8 +906,7 @@ impl Term {
 
     /// Takes in one record of output: its text, and its seq for the next save.
     fn take_output(&self, seq: u64, offset: u64, bytes: &[u8]) {
-        let full = {
-            let mut out = lock(&self.out);
+        self.push_output(|out| {
             let bytes = match offset {
                 0 => bytes.strip_prefix(CURSOR_QUESTION).unwrap_or(bytes),
                 _ => bytes,
@@ -941,12 +915,7 @@ impl Term {
             out.pending.push_str(&text);
             out.seq = seq;
             out.dirty = true;
-            out.pending.len() >= FLUSH_BYTES
-        };
-        if full {
-            self.flush();
-        }
-        self.wake.notify_one();
+        });
     }
 
     fn take_seq(&self, seq: u64) {
@@ -955,10 +924,10 @@ impl Term {
         out.dirty = true;
     }
 
-    fn push_output(&self, text: &str) {
+    fn push_output(&self, push: impl FnOnce(&mut Out)) {
         let full = {
             let mut out = lock(&self.out);
-            out.pending.push_str(text);
+            push(&mut out);
             out.pending.len() >= FLUSH_BYTES
         };
         if full {
@@ -979,7 +948,7 @@ impl Term {
             return;
         }
         let output = TerminalOutput {
-            terminal_id: self.id.clone(),
+            terminal_id: self.stored.id.clone(),
             data: mem::take(&mut out.pending),
         };
         if !out.attached.is_empty()
@@ -1020,7 +989,7 @@ impl Term {
                 }
             }
             Err(err) => {
-                tracing::warn!(terminal = %self.id.0, "cannot write the scrollback: {err}");
+                tracing::warn!(terminal = %self.stored.id.0, "cannot write the scrollback: {err}");
                 lock(&self.out).dirty = true;
             }
         }
@@ -1030,20 +999,15 @@ impl Term {
     fn remove_log(&self) {
         let mut removed = lock(&self.log_removed);
         *removed = true;
-        match fs::remove_file(&self.log) {
-            Ok(()) => {}
-            Err(err) if err.kind() == io::ErrorKind::NotFound => {}
-            Err(err) => {
-                tracing::warn!(terminal = %self.id.0, "cannot delete the scrollback: {err}")
-            }
+        if let Err(err) = gone(fs::remove_file(&self.log)) {
+            tracing::warn!(terminal = %self.stored.id.0, "cannot delete the scrollback: {err}")
         }
     }
 }
 
 fn encode_log(key: Option<&ChildKey>, seq: u64, partial: &[u8], text: &str) -> Vec<u8> {
     let key = key.map_or("-", |key| key.0.as_str());
-    let hex: String = partial.iter().map(|byte| format!("{byte:02x}")).collect();
-    let mut log = format!("{LOG_HEADER}{key} {seq} {hex}\n").into_bytes();
+    let mut log = format!("{LOG_HEADER}{key} {seq} {}\n", hex(partial)).into_bytes();
     log.extend_from_slice(text.as_bytes());
     log
 }
@@ -1253,12 +1217,6 @@ impl Scrollback {
         }
         self.text[cut..].find('\n').map_or(cut, |at| cut + at + 1)
     }
-}
-
-/// The guarded state stays consistent even if a holder panicked, so a poisoned lock is still
-/// usable.
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 #[cfg(test)]

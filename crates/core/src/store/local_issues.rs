@@ -2,8 +2,10 @@
 //! there again when a project that was removed from Feresa is added once more.
 
 use feresa_protocol::{GithubClosedAs, GithubLink, ProjectId, TimelineEntry};
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
+
+use super::{json, jsons, row};
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct LocalIssue {
@@ -50,27 +52,15 @@ impl LocalIssue {
 /// What a project's issues are kept by.
 pub fn folder(db: &Connection, project: &ProjectId) -> anyhow::Result<Option<String>> {
     let sql = "SELECT path_key FROM projects WHERE id = ?1";
-    Ok(db
-        .query_row(sql, [&project.0], |row| row.get(0))
-        .optional()?)
+    row(db, sql, [&project.0], |row| row.get(0))
 }
 
 /// Those not posted to GitHub, newest first.
 pub fn list(db: &Connection, project: &ProjectId) -> anyhow::Result<Vec<LocalIssue>> {
-    let mut statement = db.prepare_cached(
-        "SELECT i.json FROM local_issues i JOIN projects p ON p.path_key = i.path_key
-         WHERE p.id = ?1 ORDER BY i.number DESC",
-    )?;
-    let rows = statement
-        .query_map([&project.0], |row| row.get::<_, String>(0))?
-        .collect::<Result<Vec<_>, _>>()?;
-    let mut issues = Vec::with_capacity(rows.len());
-    for json in &rows {
-        let issue: LocalIssue = serde_json::from_str(json)?;
-        if issue.posted.is_none() {
-            issues.push(issue);
-        }
-    }
+    let sql = "SELECT i.json FROM local_issues i JOIN projects p ON p.path_key = i.path_key
+         WHERE p.id = ?1 ORDER BY i.number DESC";
+    let mut issues: Vec<LocalIssue> = jsons(db, sql, [&project.0])?;
+    issues.retain(|issue| issue.posted.is_none());
     Ok(issues)
 }
 
@@ -80,15 +70,9 @@ pub fn get(
     project: &ProjectId,
     number: u32,
 ) -> anyhow::Result<Option<LocalIssue>> {
-    let json: Option<String> = db
-        .query_row(
-            "SELECT i.json FROM local_issues i JOIN projects p ON p.path_key = i.path_key
-             WHERE p.id = ?1 AND i.number = ?2",
-            params![project.0, number],
-            |row| row.get(0),
-        )
-        .optional()?;
-    Ok(json.as_deref().map(serde_json::from_str).transpose()?)
+    let sql = "SELECT i.json FROM local_issues i JOIN projects p ON p.path_key = i.path_key
+         WHERE p.id = ?1 AND i.number = ?2";
+    json(db, sql, params![project.0, number])
 }
 
 /// Keeps it under the folder's next number. `None` when there is no such project.

@@ -154,16 +154,7 @@ pub(crate) async fn remove_alone(
             Kind::Temp => remove_temp(core, id, scope, &path, &outcomes).await?,
             Kind::Worktree => {
                 let removed = remove_worktree(core, id, scope, &path).await?;
-                let (freed, kept) = match removed {
-                    Ok(freed) => (freed, None),
-                    Err(why) => (Some(0), Some(why)),
-                };
-                vec![Outcome {
-                    path,
-                    kind,
-                    freed,
-                    kept,
-                }]
+                vec![outcome(&path, kind, removed)]
             }
         };
         for Outcome {
@@ -215,11 +206,7 @@ pub(crate) async fn found(core: &Core, id: &SessionId) -> anyhow::Result<Vec<Fou
         for repo in repos {
             let key = path_key(&repo);
             if !found.iter().any(|known| path_key(&known.path) == key) {
-                found.push(Found {
-                    holds: read(&repo, worktrees::survey_repo(&repo).await),
-                    path: repo,
-                    kind: Kind::Worktree,
-                });
+                found.push(in_temp_folder(repo).await);
             }
         }
         if any_file {
@@ -304,11 +291,6 @@ pub(crate) fn kept_by(agreed: &Agreed, holds: Result<Survey, Why>) -> Option<Why
     }
 }
 
-/// Why what is in a folder keeps it, given what the owner agreed to lose.
-fn holding(scope: &Scope, path: &Path, survey: anyhow::Result<Survey>) -> Option<Why> {
-    kept_by(scope.agreed(), read(path, survey))
-}
-
 /// Empties the temp folder, or takes it whole when the session goes, apart from the repositories
 /// and worktrees in it that have to stay. `before` tells what became of the session's worktrees.
 async fn remove_temp(
@@ -319,15 +301,19 @@ async fn remove_temp(
     before: &[Outcome],
 ) -> anyhow::Result<Vec<Outcome>> {
     if let Some(why) = objection(core, id, Kind::Temp, path).await? {
-        return Ok(vec![temp_outcome(path, Some(0), Some(why))]);
+        return Ok(vec![outcome(path, Kind::Temp, Err(why))]);
     }
     clear_temp(core, scope, path, before).await
 }
 
-fn temp_outcome(path: &Path, freed: Option<u64>, kept: Option<Why>) -> Outcome {
+fn outcome(path: &Path, kind: Kind, went: Result<Option<u64>, Why>) -> Outcome {
+    let (freed, kept) = match went {
+        Ok(freed) => (freed, None),
+        Err(why) => (Some(0), Some(why)),
+    };
     Outcome {
         path: path.to_path_buf(),
-        kind: Kind::Temp,
+        kind,
         freed,
         kept,
     }
@@ -364,14 +350,18 @@ pub(crate) async fn in_temp(core: &Core, id: &SessionId) -> anyhow::Result<Vec<F
             continue;
         }
         for repo in contents(&path).await?.repos {
-            found.push(Found {
-                holds: read(&repo, worktrees::survey_repo(&repo).await),
-                path: repo,
-                kind: Kind::Worktree,
-            });
+            found.push(in_temp_folder(repo).await);
         }
     }
     Ok(found)
+}
+
+async fn in_temp_folder(repo: PathBuf) -> Found {
+    Found {
+        holds: read(&repo, worktrees::survey_repo(&repo).await),
+        path: repo,
+        kind: Kind::Worktree,
+    }
 }
 
 async fn clear_temp(
@@ -398,7 +388,7 @@ async fn clear_temp(
         let key = path_key(&repo);
         if !staying.contains(&key) {
             staying.push(key);
-            outcomes.push(temp_outcome(&repo, Some(0), Some(why)));
+            outcomes.push(outcome(&repo, Kind::Temp, Err(why)));
         }
     }
     let within = path_key(path);
@@ -437,7 +427,7 @@ async fn clear_temp(
             }
             Why::InUse
         };
-        outcomes.push(temp_outcome(repo, Some(0), Some(why)));
+        outcomes.push(outcome(repo, Kind::Temp, Err(why)));
     }
     let mut freed = Some(0);
     for aside in going {
@@ -451,7 +441,7 @@ async fn clear_temp(
             worktrees::forget_worktree(&main, &worktree).await;
         }
     }
-    outcomes.push(temp_outcome(path, freed, None));
+    outcomes.push(outcome(path, Kind::Temp, Ok(freed)));
     Ok(outcomes)
 }
 
@@ -480,7 +470,7 @@ async fn those_that_stay(
     for repo in repos {
         let survey = worktrees::survey_repo(&repo).await;
         let unsaved = survey.as_ref().is_ok_and(|it| !it.losses.is_empty());
-        if let Some(why) = holding(scope, &repo, survey) {
+        if let Some(why) = kept_by(scope.agreed(), read(&repo, survey)) {
             staying.push((repo, why));
         } else if unsaved {
             given_up.push(repo);
@@ -558,7 +548,7 @@ async fn remove_worktree(
         return Ok(Err(Why::Around));
     }
     let survey = worktrees::survey_folder(path).await;
-    if let Some(why) = holding(scope, path, survey) {
+    if let Some(why) = kept_by(scope.agreed(), read(path, survey)) {
         return Ok(Err(why));
     }
     if is_locked(path) {

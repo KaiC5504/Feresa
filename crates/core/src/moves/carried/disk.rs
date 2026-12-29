@@ -9,7 +9,9 @@ use anyhow::Context;
 use sha2::{Digest, Sha256};
 
 use super::step;
+pub(super) use crate::moves::exchange::gone;
 use crate::moves::exchange::{hold, patiently_blocking};
+use crate::moves::wire::hex;
 
 pub(super) enum There {
     Nothing,
@@ -148,23 +150,12 @@ pub(super) fn copy(from: &mut dyn Read, to: &mut dyn Write) -> Result<(u64, Stri
         hash.update(&buffer[..read]);
         bytes += read as u64;
     }
-    let hash = hash.finalize();
-    Ok((
-        bytes,
-        hash.iter().map(|byte| format!("{byte:02x}")).collect(),
-    ))
+    Ok((bytes, hex(&hash.finalize())))
 }
 
 pub(super) fn mark(file: &Path) -> anyhow::Result<()> {
     File::create(file)?.sync_all()?;
     Ok(())
-}
-
-pub(super) fn gone(removed: io::Result<()>) -> io::Result<()> {
-    match removed {
-        Err(err) if err.kind() == ErrorKind::NotFound => Ok(()),
-        removed => removed,
-    }
 }
 
 pub(super) fn patiently(attempt: impl FnMut() -> io::Result<()>) -> anyhow::Result<()> {

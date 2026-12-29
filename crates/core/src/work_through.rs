@@ -3,7 +3,7 @@
 //! every few seconds, so a restart carries on where it was.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use feresa_protocol::{
@@ -16,12 +16,12 @@ use tokio::sync::Notify;
 use tokio::time::Instant;
 
 use crate::handlers::{sessions as make_session, threads as make_thread};
-use crate::router::{bad_request, conflict, internal, not_found};
+use crate::router::{bad_request, conflict, internal, no_such_project, refuse};
 use crate::session_work::not_here;
 use crate::store::work_through::{self as store, Chat, Kept};
 use crate::store::{now_ms, sessions};
 use crate::threads::Command;
-use crate::{Core, github, start_settings};
+use crate::{Core, github, lock, start_settings};
 
 const MOST_AT_ONCE: u8 = 3;
 /// No issue starts above this much of a limit of the plan.
@@ -71,8 +71,7 @@ impl WorkThroughs {
 }
 
 pub(crate) async fn list(core: &Core) -> Result<Vec<WorkThrough>, RpcError> {
-    let kept = core.store.call(|db| store::list(db)).await;
-    let kept = kept.map_err(internal)?;
+    let kept = core.db(|db| store::list(db)).await?;
     Ok(kept.into_iter().map(|kept| kept.shown).collect())
 }
 
@@ -108,21 +107,20 @@ pub(crate) async fn start(
         chats: HashMap::new(),
     };
     let shown = kept.shown.clone();
-    core.commit(move |db, out| {
+    core.change(move |db, out| {
         let before = store::get(db, &params.project_id)?;
         if before.is_some_and(|before| before.shown.state != WorkState::Ended) {
-            return Ok(Err(conflict(
+            return Err(refuse(conflict(
                 "Claude is already working through this project's issues.",
             )));
         }
         if !store::set(db, &kept)? {
-            return Ok(Err(not_found("That project is not in Feresa.")));
+            return Err(refuse(no_such_project()));
         }
         out.broadcast::<OnWorkThroughChanged>(&said(&kept));
-        Ok(Ok(()))
+        Ok(())
     })
-    .await
-    .map_err(internal)??;
+    .await?;
     lock(&core.work_throughs.retry_at).remove(&shown.project_id);
     core.work_throughs.changed.notify_one();
     Ok(shown)
@@ -166,12 +164,12 @@ pub(crate) async fn stop(core: &Core, project: ProjectId) -> Result<Empty, RpcEr
 }
 
 pub(crate) async fn clear(core: &Core, project: ProjectId) -> Result<Empty, RpcError> {
-    core.commit(move |db, out| {
+    core.change(move |db, out| {
         let Some(kept) = store::get(db, &project)? else {
-            return Ok(Ok(Empty {}));
+            return Ok(Empty {});
         };
         if kept.shown.state != WorkState::Ended {
-            return Ok(Err(conflict(
+            return Err(refuse(conflict(
                 "Claude is still working through these issues.",
             )));
         }
@@ -180,10 +178,9 @@ pub(crate) async fn clear(core: &Core, project: ProjectId) -> Result<Empty, RpcE
             project_id: project,
             now: None,
         });
-        Ok(Ok(Empty {}))
+        Ok(Empty {})
     })
     .await
-    .map_err(internal)?
 }
 
 /// Changes what is kept for the project, and tells the clients when they would see it.
@@ -528,29 +525,24 @@ async fn plan_is_full(core: &Core) -> anyhow::Result<Option<String>> {
 /// Gives the issue its session and sends the first message.
 async fn begin(core: &Arc<Core>, project: &ProjectId, issue: &WorkIssue) -> Result<(), RpcError> {
     let number = issue.link.number;
-    let leave = |note: &str| {
-        let seen = Seen::new(WorkIssueState::Left, Some(note));
-        change(core, project, move |kept| seen.write(kept, number))
-    };
-    let now = match github::summary(core, project, GithubKind::Issue, number).await {
-        Ok(now) => now,
-        Err(err) if err.code == ErrorCode::NotFound => {
-            leave("Not on GitHub any more").await.map_err(internal)?;
-            return Ok(());
-        }
+    let found = match github::summary(core, project, GithubKind::Issue, number).await {
+        Ok(now) if now.state != GithubState::Open => Err("Closed before its turn"),
+        Ok(now) if now.session_id.is_some() => Err("Already in another session"),
+        Ok(now) => Ok(now.title),
+        Err(err) if err.code == ErrorCode::NotFound => Err("Not on GitHub any more"),
         Err(err) => return Err(err),
     };
-    if now.state != GithubState::Open {
-        leave("Closed before its turn").await.map_err(internal)?;
-        return Ok(());
-    }
-    if now.session_id.is_some() {
-        let left = leave("Already in another session").await;
-        left.map_err(internal)?;
-        return Ok(());
-    }
+    let title = match found {
+        Ok(title) => title,
+        Err(note) => {
+            let seen = Seen::new(WorkIssueState::Left, Some(note));
+            let left = change(core, project, move |kept| seen.write(kept, number));
+            left.await.map_err(internal)?;
+            return Ok(());
+        }
+    };
     let link = GithubLink {
-        title: now.title,
+        title,
         ..issue.link.clone()
     };
     let session = make_session::make(
@@ -593,8 +585,7 @@ async fn in_session(
     session: &Session,
 ) -> Result<(), RpcError> {
     let id = session.id.clone();
-    let marked = core.store.call(move |db| store::mark_session(db, &id));
-    marked.await.map_err(internal)?;
+    core.db(move |db| store::mark_session(db, &id)).await?;
     let text = first_message(core, project, link).await.map_err(internal)?;
     let chat = make_thread::make(
         core,
@@ -621,18 +612,15 @@ async fn in_session(
 }
 
 async fn send(core: &Arc<Core>, chat: &ThreadId, text: String) -> Result<(), RpcError> {
-    let sent = core
-        .threads
-        .ask(core, chat, move |reply| Command::Send {
-            id: None,
-            text: text.clone(),
-            images: Vec::new(),
-            mentions: Vec::new(),
-            attachments: Vec::new(),
-            reply,
-        })
-        .await;
-    sent.map(drop)
+    let sent = core.threads.ask(core, chat, |reply| Command::Send {
+        id: None,
+        text,
+        images: Vec::new(),
+        mentions: Vec::new(),
+        attachments: Vec::new(),
+        reply,
+    });
+    sent.await.map(drop)
 }
 
 /// It is the owner's go-ahead for the merge, which Claude Code's own checks look for in the chat.
@@ -658,9 +646,4 @@ I started this with \"Let Claude work through the issues\" in Feresa, so I am no
     let of = project.clone();
     let skilled = move |db: &mut _| start_settings::with_skill(db, &of, &text);
     core.store.call(skilled).await
-}
-
-/// The guarded maps stay whole even if a holder panicked.
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }

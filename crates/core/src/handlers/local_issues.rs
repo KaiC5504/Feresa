@@ -1,79 +1,48 @@
 use feresa_protocol::{
-    Empty, GithubChangeParams, GithubComment, GithubCommentParams, GithubCounts, GithubIssue,
-    GithubItemParams, GithubLink, GithubListParams, GithubMeta, GithubPage, GithubProjectParams,
-    GithubSetStateParams, GithubSummary, GithubSummaryParams, LocalIssueFollowParams,
-    LocalIssuePostParams, LocalIssueText, LocalIssueUpdateParams, LocalIssuesReadParams, RpcError,
+    LocalIssueChange, LocalIssueComment, LocalIssueFollow, LocalIssueGet, LocalIssuePost,
+    LocalIssueSetState, LocalIssueSummary, LocalIssueUpdate, LocalIssuesCounts, LocalIssuesList,
+    LocalIssuesMeta, LocalIssuesRead,
 };
 
 use crate::local_issues;
-use crate::router::Ctx;
+use crate::router::Router;
 
-pub(super) async fn counts(
-    ctx: Ctx,
-    params: GithubProjectParams,
-) -> Result<GithubCounts, RpcError> {
-    local_issues::look_for_remote(&ctx.core, &params.project_id).await?;
-    local_issues::counts(&ctx.core, &params.project_id).await
-}
-
-pub(super) async fn meta(ctx: Ctx, params: GithubProjectParams) -> Result<GithubMeta, RpcError> {
-    local_issues::meta(&ctx.core, &params.project_id).await
-}
-
-pub(super) async fn list(ctx: Ctx, params: GithubListParams) -> Result<GithubPage, RpcError> {
-    local_issues::list(&ctx.core, &params).await
-}
-
-pub(super) async fn issue(ctx: Ctx, params: GithubItemParams) -> Result<GithubIssue, RpcError> {
-    local_issues::issue(&ctx.core, &params).await
-}
-
-pub(super) async fn summary(
-    ctx: Ctx,
-    params: GithubSummaryParams,
-) -> Result<GithubSummary, RpcError> {
-    local_issues::summary(&ctx.core, &params).await
-}
-
-pub(super) async fn follow(
-    ctx: Ctx,
-    params: LocalIssueFollowParams,
-) -> Result<GithubSummary, RpcError> {
-    local_issues::follow(&ctx.core, params).await
-}
-
-pub(super) async fn comment(
-    ctx: Ctx,
-    params: GithubCommentParams,
-) -> Result<GithubComment, RpcError> {
-    local_issues::comment(&ctx.core, params).await
-}
-
-pub(super) async fn set_state(
-    ctx: Ctx,
-    params: GithubSetStateParams,
-) -> Result<GithubSummary, RpcError> {
-    local_issues::set_state(&ctx.core, &params).await
-}
-
-pub(super) async fn change(ctx: Ctx, params: GithubChangeParams) -> Result<Empty, RpcError> {
-    local_issues::change_item(&ctx.core, params).await
-}
-
-pub(super) async fn post(ctx: Ctx, params: LocalIssuePostParams) -> Result<GithubLink, RpcError> {
-    local_issues::post(&ctx.core, &params).await
-}
-
-pub(super) async fn read(
-    ctx: Ctx,
-    params: LocalIssuesReadParams,
-) -> Result<LocalIssueText, RpcError> {
-    local_issues::read(&ctx.core, params).await
-}
-
-pub(super) async fn update(
-    ctx: Ctx,
-    params: LocalIssueUpdateParams,
-) -> Result<LocalIssueText, RpcError> {
-    local_issues::update(&ctx.core, params).await
+pub(super) fn register(router: &mut Router) {
+    router.on::<LocalIssuesCounts, _, _>(async |ctx, params| {
+        local_issues::look_for_remote(&ctx.core, &params.project_id).await?;
+        local_issues::counts(&ctx.core, &params.project_id).await
+    });
+    router.on::<LocalIssuesMeta, _, _>(async |ctx, params| {
+        local_issues::meta(&ctx.core, &params.project_id).await
+    });
+    router.on::<LocalIssuesList, _, _>(async |ctx, params| {
+        local_issues::list(&ctx.core, &params).await
+    });
+    router.on::<LocalIssueGet, _, _>(async |ctx, params| {
+        local_issues::issue(&ctx.core, &params).await
+    });
+    router.on::<LocalIssueSummary, _, _>(async |ctx, params| {
+        local_issues::summary(&ctx.core, &params.project_id, params.kind, params.number).await
+    });
+    router.on::<LocalIssueFollow, _, _>(async |ctx, params| {
+        local_issues::follow(&ctx.core, params).await
+    });
+    router.on::<LocalIssueComment, _, _>(async |ctx, params| {
+        local_issues::comment(&ctx.core, params).await
+    });
+    router.on::<LocalIssueSetState, _, _>(async |ctx, params| {
+        local_issues::set_state(&ctx.core, &params).await
+    });
+    router.on::<LocalIssueChange, _, _>(async |ctx, params| {
+        local_issues::change_item(&ctx.core, params).await
+    });
+    router.on::<LocalIssuePost, _, _>(async |ctx, params| {
+        local_issues::post(&ctx.core, &params).await
+    });
+    router.on::<LocalIssuesRead, _, _>(async |ctx, params| {
+        local_issues::read(&ctx.core, params).await
+    });
+    router.on::<LocalIssueUpdate, _, _>(async |ctx, params| {
+        local_issues::update(&ctx.core, params).await
+    });
 }

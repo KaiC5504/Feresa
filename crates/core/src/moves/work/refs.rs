@@ -106,12 +106,7 @@ pub(super) async fn value_of(repo: &Path, reference: &str) -> anyhow::Result<Opt
 pub(super) async fn has_commit(repo: &Path, name: &str) -> anyhow::Result<bool> {
     let commit = format!("{name}^{{commit}}");
     let args = ["rev-parse", "--verify", "--quiet", &commit];
-    let said = git::output(repo, &args).await?;
-    if said.status.code() == Some(1) {
-        return Ok(false);
-    }
-    git::succeeded(repo, &args, said.status, &said.stderr)?;
-    Ok(true)
+    Ok(git::run_unless(repo, &args, 1).await?.is_some())
 }
 
 /// Fails when there is another branch called `to`.
