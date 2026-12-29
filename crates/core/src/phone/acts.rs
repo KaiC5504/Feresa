@@ -12,9 +12,9 @@ use feresa_phone_protocol::{
 };
 use feresa_protocol::{
     ChangesDiff, ChangesDiffParams, ChangesList, ChangesListParams, Empty, FileChange, FileDiff,
-    ImageInput, ItemId, LineKind, Method, RpcError, SessionId, ThreadId, ThreadRetry,
-    ThreadRetryParams, ThreadSendNow, ThreadSendNowParams, ThreadSetMode, ThreadSetModeParams,
-    ThreadSetModel, ThreadSetModelParams, ThreadStop, ThreadStopParams,
+    ImageInput, ItemId, LineKind, Method, RpcError, ThreadId, ThreadRetry, ThreadRetryParams,
+    ThreadSendNow, ThreadSendNowParams, ThreadSetMode, ThreadSetModeParams, ThreadSetModel,
+    ThreadSetModelParams, ThreadStop, ThreadStopParams,
 };
 use futures_util::FutureExt;
 use futures_util::future::{BoxFuture, ready};
@@ -24,8 +24,8 @@ use super::starts;
 use crate::Core;
 use crate::events::Conn;
 use crate::handlers::images;
-use crate::router::{bad_request, internal, not_found};
-use crate::store::{is_id, threads};
+use crate::router::bad_request;
+use crate::store::is_id;
 use crate::threads::Command;
 
 const MOST_FILES: usize = 5_000;
@@ -178,7 +178,7 @@ pub(super) fn act(
         Request::Changes { thread_id } => {
             let (core, conn) = (core.clone(), conn.clone());
             replied(async move {
-                let session_id = session_of(&core, ThreadId(thread_id)).await?;
+                let session_id = core.chat(&ThreadId(thread_id)).await?.session_id;
                 let params = ChangesListParams { session_id };
                 let changes = core.phones.call::<ChangesList>(&core, &conn, params);
                 let mut files = changes.await?.files;
@@ -199,7 +199,7 @@ pub(super) fn act(
         Request::Diff { thread_id, path } => {
             let (core, conn) = (core.clone(), conn.clone());
             replied(async move {
-                let session_id = session_of(&core, ThreadId(thread_id)).await?;
+                let session_id = core.chat(&ThreadId(thread_id)).await?.session_id;
                 let params = ChangesDiffParams { session_id, path };
                 let diff = core.phones.call::<ChangesDiff>(&core, &conn, params);
                 let diff = cut(diff.await?);
@@ -245,13 +245,6 @@ pub(super) fn replied(
     work: impl Future<Output = Result<Reply, RpcError>> + Send + 'static,
 ) -> BoxFuture<'static, Reply> {
     work.map(|result| result.unwrap_or_else(refused)).boxed()
-}
-
-async fn session_of(core: &Arc<Core>, thread_id: ThreadId) -> Result<SessionId, RpcError> {
-    let thread = core.store.call(move |db| threads::get(db, &thread_id));
-    let thread = thread.await.map_err(internal)?;
-    let thread = thread.ok_or_else(|| not_found("That chat does not exist."))?;
-    Ok(thread.session_id)
 }
 
 fn change(change: FileChange) -> phone::FileChange {
