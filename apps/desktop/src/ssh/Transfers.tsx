@@ -1,6 +1,7 @@
 import { For, Show } from "solid-js";
 import type { SshTransfer } from "../protocol/SshTransfer";
 import { Icon } from "../ui/Icon";
+import { IconButton } from "../ui/IconButton";
 import type { Hosts } from "./hosts";
 import { shortPath } from "./paths";
 import "./Transfers.css";
@@ -33,15 +34,14 @@ export function Transfers(props: { hosts: Hosts; host: string; home?: string }) 
                     </span>
                   </div>
                   <Show when={one().state !== "done"}>
-                    <button
-                      type="button"
-                      class="icon-button host-button"
-                      aria-label={one().state === "running" ? `Stop ${one().name}` : "Dismiss"}
+                    <IconButton
+                      class="host-button"
+                      label={one().state === "running" ? `Stop ${one().name}` : "Dismiss"}
                       title={one().state === "running" ? "Stop" : "Dismiss"}
                       onClick={() => (one().state === "running" ? props.hosts.stop(id) : props.hosts.dismiss(id))}
                     >
                       <Icon name="close" small />
-                    </button>
+                    </IconButton>
                   </Show>
                   <Show when={one().state === "running"}>
                     <span class="transfer-bar" style={{ scale: `${part(one())} 1` }} />

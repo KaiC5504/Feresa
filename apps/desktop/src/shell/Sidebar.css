@@ -76,17 +76,8 @@
 }
 
 .sidebar-strip button {
-  display: grid;
-  place-items: center;
   width: 32px;
   height: 32px;
-  border-radius: var(--r-pill);
-  color: var(--text-2);
-}
-
-.sidebar-strip button:hover:enabled {
-  background: var(--tone);
-  color: var(--text);
 }
 
 .sidebar-strip button[aria-current="page"] {

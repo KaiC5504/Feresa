@@ -167,19 +167,12 @@
   right: -4px;
   width: 24px;
   height: 24px;
-  border-radius: var(--r-pill);
-  color: var(--text-2);
   opacity: 0;
 }
 
 .panel-task-stop .icon {
   fill: currentColor;
   stroke: none;
-}
-
-.panel-task-stop:hover {
-  background: var(--tone);
-  color: var(--text);
 }
 
 .panel-task-stop:disabled {

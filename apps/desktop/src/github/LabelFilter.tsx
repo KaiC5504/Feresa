@@ -33,7 +33,7 @@ export function LabelFilter(props: { store: GithubStore; projectId: string; kind
               <span class="ui-cut" data-truncate>{name}</span>
               <button
                 type="button"
-                class="ui-center"
+                class="icon-button"
                 aria-label={`Clear ${name}`}
                 title="Clear"
                 onClick={() => {

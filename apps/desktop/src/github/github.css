@@ -226,10 +226,8 @@
 }
 
 .gh-filter-label button {
-  flex: none;
   width: 20px;
   height: 20px;
-  border-radius: var(--r-pill);
   color: var(--text-3);
 }
 
@@ -253,7 +251,6 @@
   color: var(--text);
 }
 
-.gh-filter-label button:hover,
 .gh-filter-button:hover:enabled,
 .gh-filter-button[aria-expanded="true"],
 .gh-icon-button:hover,
@@ -295,10 +292,8 @@
 }
 
 .gh-icon-button {
-  flex: none;
   width: var(--chip-h);
   height: var(--chip-h);
-  border-radius: var(--r-pill);
   color: var(--text-3);
 }
 

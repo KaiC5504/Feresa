@@ -4,6 +4,7 @@ import { shownSize } from "../picker/listing";
 import type { FileNote } from "../state/tabs";
 import { Button } from "../ui/Button";
 import { Icon } from "../ui/Icon";
+import { IconButton } from "../ui/IconButton";
 import { listen } from "../ui/listen";
 import { isMarkdown, isProgram } from "./names";
 import type { OpenFile } from "./openFiles";
@@ -129,20 +130,10 @@ export function FileTab(props: {
           </Show>
         </span>
         <Show when={isMarkdown(file.path) && file.shown().state === "text"}>
-          <button type="button" class="icon-button file-tab-view" aria-label={turnTo()} title={turnTo()} onClick={turn}>
-            <Icon name={previewing() ? "pencil" : "eye"} />
-          </button>
+          <IconButton class="file-tab-view" icon={previewing() ? "pencil" : "eye"} label={turnTo()} onClick={turn} />
         </Show>
         <Show when={isProgram(file.path) && file.shown().state === "text"}>
-          <button
-            type="button"
-            class="icon-button file-tab-view"
-            aria-label="Run"
-            title="Run"
-            onClick={(event) => event.detail < 2 && props.onRun()}
-          >
-            <Icon name="play" />
-          </button>
+          <IconButton class="file-tab-view" icon="play" label="Run" onClick={(event) => event.detail < 2 && props.onRun()} />
         </Show>
       </header>
       <Show when={file.theirs()}>

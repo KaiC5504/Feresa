@@ -6,6 +6,7 @@ import type { SshFile } from "../protocol/SshFile";
 import { messageOf } from "../state/app";
 import { Button } from "../ui/Button";
 import { Icon } from "../ui/Icon";
+import { IconButton } from "../ui/IconButton";
 import { Skeleton } from "../ui/Skeleton";
 import { lastName, parentOf, shortPath } from "./paths";
 import "./FileLook.css";
@@ -56,9 +57,7 @@ export function FileLook(props: { host: string; path: string; home?: string; onS
         <Button size="sm" onClick={props.onSave}>
           Save to Downloads
         </Button>
-        <button type="button" class="icon-button host-button" aria-label="Close the file" title="Close" onClick={() => props.onClose()}>
-          <Icon name="close" />
-        </button>
+        <IconButton class="host-button" icon="close" label="Close the file" title="Close" onClick={() => props.onClose()} />
       </header>
       <Switch
         fallback={

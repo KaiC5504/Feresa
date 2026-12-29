@@ -272,16 +272,8 @@
 }
 
 .banner-close {
-  flex: none;
   width: 24px;
   height: 24px;
-  border-radius: var(--r-pill);
-  color: var(--text-2);
-}
-
-.banner-close:hover {
-  background: var(--tone);
-  color: var(--text);
 }
 
 .empty {

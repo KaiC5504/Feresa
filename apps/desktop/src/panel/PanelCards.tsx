@@ -426,7 +426,7 @@ function RunRow(props: {
       </Show>
       {/* Beside the row, not in it: a row can itself be a button. */}
       <Show when={ended() === undefined}>
-        <button type="button" class="panel-task-stop ui-center" aria-label={`Stop ${props.name}`} disabled={stopping()} onClick={stop}>
+        <button type="button" class="icon-button panel-task-stop" aria-label={`Stop ${props.name}`} disabled={stopping()} onClick={stop}>
           <ChatIcon name="square" />
         </button>
       </Show>

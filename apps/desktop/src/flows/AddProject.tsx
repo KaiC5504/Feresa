@@ -48,7 +48,7 @@ export function AddProject(props: {
           </Button>
         }
       >
-        <button type="button" aria-label={label()} title={label()} disabled={busy()} onClick={() => void add()}>
+        <button type="button" class="icon-button" aria-label={label()} title={label()} disabled={busy()} onClick={() => void add()}>
           <Icon name="folder-plus" />
         </button>
       </Show>

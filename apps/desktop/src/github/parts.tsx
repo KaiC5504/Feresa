@@ -1,6 +1,7 @@
-import { createMemo, For, type JSX, Show } from "solid-js";
+import { createMemo, For, type JSX, Show, splitProps } from "solid-js";
 import type { GithubKind } from "../protocol/GithubKind";
 import type { GithubLabel } from "../protocol/GithubLabel";
+import { IconButton } from "../ui/IconButton";
 import { Skeleton } from "../ui/Skeleton";
 import { kindWords } from "./format";
 import { GhIcon, type GhIconName } from "./icons";
@@ -58,20 +59,16 @@ export function GhIconButton(props: {
   open?: boolean;
   onClick: JSX.EventHandler<HTMLButtonElement, MouseEvent>;
 }) {
+  const [own, rest] = splitProps(props, ["icon", "class", "open"]);
   return (
-    <button
-      ref={props.ref as (button: HTMLButtonElement) => void}
-      type="button"
-      class={`gh-icon-button ui-center ${props.class ?? ""}`}
-      aria-label={props.label}
-      title={props.title ?? props.label}
-      aria-haspopup={props.open === undefined ? undefined : "menu"}
-      aria-expanded={props.open}
-      disabled={props.disabled}
-      onClick={(event) => props.onClick(event)}
+    <IconButton
+      class={`gh-icon-button ${own.class ?? ""}`}
+      aria-haspopup={own.open === undefined ? undefined : "menu"}
+      aria-expanded={own.open}
+      {...rest}
     >
-      <GhIcon name={props.icon} />
-    </button>
+      <GhIcon name={own.icon} />
+    </IconButton>
   );
 }
 

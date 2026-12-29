@@ -151,7 +151,7 @@ function TaskRow(props: { task: DeviceTask; from: string | undefined; env: Devic
       <Show when={live(props.task)}>
         <button
           type="button"
-          class="panel-task-stop ui-center"
+          class="icon-button panel-task-stop"
           aria-label={`Stop ${props.task.command}`}
           disabled={stopping()}
           onClick={() => void run(() => props.env.stop(props.task.id))}

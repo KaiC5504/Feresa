@@ -181,6 +181,7 @@ export function Sidebar(props: SidebarProps) {
             {(github) => (
               <button
                 type="button"
+                class="icon-button"
                 aria-label="GitHub"
                 title="GitHub"
                 aria-current={github().selected ? "page" : undefined}
@@ -272,6 +273,7 @@ export function Sidebar(props: SidebarProps) {
           <div class="sidebar-strip sidebar-foot motion-piece">
             <button
               type="button"
+              class="icon-button"
               aria-label="Devices"
               title="Devices"
               aria-current={devices().selected ? "page" : undefined}
