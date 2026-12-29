@@ -1,5 +1,6 @@
-import { type JSX, onCleanup, onMount } from "solid-js";
+import { type JSX, onMount } from "solid-js";
 import { moveFocus } from "../flows/Menu";
+import { listen } from "../ui/listen";
 import type { Browsing } from "./browsing";
 import "./basics.css";
 import "./Popup.css";
@@ -24,9 +25,8 @@ export function Popup(props: {
 
   onMount(() => {
     (items().find((item) => item.ariaChecked === "true") ?? items()[0] ?? card).focus();
-    document.addEventListener("pointerdown", outside, true);
+    listen(document, "pointerdown", outside, true);
   });
-  onCleanup(() => document.removeEventListener("pointerdown", outside, true));
 
   function onKeyDown(event: KeyboardEvent) {
     if (event.isComposing) return;

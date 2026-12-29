@@ -2,6 +2,7 @@ import { createEffect, createSignal, For, type JSX, onCleanup, onMount, Show } f
 import { ClaudeMark } from "../chat/ClaudeMark";
 import { Button } from "../ui/Button";
 import { Icon, type IconName } from "../ui/Icon";
+import { listen } from "../ui/listen";
 import type { Attempt } from "../flows/Notice";
 import type { Browsing } from "./browsing";
 import type { ClaudePages } from "./claude";
@@ -88,20 +89,16 @@ export function createHolds(column: () => HTMLElement): Hold {
       event.preventDefault();
       event.stopPropagation();
     };
-    card.addEventListener("pointerdown", onPress, true);
-    card.addEventListener("keydown", onPress, true);
-    card.addEventListener("click", onClick, true);
+    listen(card, "pointerdown", onPress, true);
+    listen(card, "keydown", onPress, true);
+    listen(card, "click", onClick, true);
     onMount(() => {
       looks.add(lookHere);
       look();
-      document.addEventListener("pointerdown", elsewhere, true);
-      document.addEventListener("keydown", elsewhere, true);
+      listen(document, "pointerdown", elsewhere, true);
+      listen(document, "keydown", elsewhere, true);
     });
-    onCleanup(() => {
-      looks.delete(lookHere);
-      document.removeEventListener("pointerdown", elsewhere, true);
-      document.removeEventListener("keydown", elsewhere, true);
-    });
+    onCleanup(() => looks.delete(lookHere));
   };
 }
 
@@ -331,14 +328,7 @@ export function SendCard(props: { thing: Thing; page: string; hold: Hold; browsi
   let box!: HTMLTextAreaElement;
   const sending = () => props.browsing.sending;
   const chat = () => sending().chatOf(props.page);
-  const grow = () => {
-    box.style.height = "auto";
-    box.style.height = `${Math.min(box.scrollHeight, 120)}px`;
-  };
-  onMount(() => {
-    grow();
-    box.focus();
-  });
+  onMount(() => box.focus());
   return (
     <div
       ref={(card) => props.hold(card)}
@@ -375,10 +365,7 @@ export function SendCard(props: { thing: Thing; page: string; hold: Hold; browsi
           placeholder="What should Claude do with it?"
           readOnly={sending().sending()}
           value={sending().words(props.page)}
-          onInput={() => {
-            sending().setWords(props.page, box.value);
-            grow();
-          }}
+          onInput={() => sending().setWords(props.page, box.value)}
         />
         <Button
           size="sm"
