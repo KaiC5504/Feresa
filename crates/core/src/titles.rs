@@ -54,6 +54,7 @@ impl Titler for ClaudeTitler {
             tools: Vec::new(),
             cwd: self.cwd.clone(),
             folders: Vec::new(),
+            childless: false,
             timeout: TIMEOUT,
         };
         Box::pin(async move { oneshot::ask(&install, &text, &opts).await })

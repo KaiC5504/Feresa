@@ -89,6 +89,7 @@ fn options(cwd: PathBuf) -> OneShot {
         tools: Vec::new(),
         cwd,
         folders: Vec::new(),
+        childless: true,
         timeout: TIMEOUT,
     }
 }
@@ -211,6 +212,12 @@ mod tests {
             hidden: vec!["see http://a.example.invalid/x".into()],
             signs: Vec::new(),
         }
+    }
+
+    #[test]
+    fn the_run_has_no_tool_and_starts_no_program() {
+        let opts = options(PathBuf::new());
+        assert!(opts.tools.is_empty() && opts.folders.is_empty() && opts.childless);
     }
 
     #[test]

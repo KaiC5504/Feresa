@@ -108,6 +108,26 @@ fn main() -> ExitCode {
                     init("ANTHROPIC_API_KEY");
                     std::thread::sleep(AN_HOUR);
                 }
+                "use a tool" => {
+                    init("none");
+                    let call = json!({"type": "tool_use", "name": "Bash", "input": {}});
+                    println!(
+                        "{}",
+                        json!({"type": "assistant", "message": {"content": [call]}})
+                    );
+                    std::thread::sleep(AN_HOUR);
+                }
+                "start a program" => {
+                    init("none");
+                    let own = std::env::current_exe().expect("own path");
+                    let started = Command::new(own).arg("version").output();
+                    let said = format!("started: {}", started.is_ok_and(|it| it.status.success()));
+                    println!(
+                        "{}",
+                        json!({"type": "result", "subtype": "success", "result": said})
+                    );
+                    return ExitCode::SUCCESS;
+                }
                 _ => {}
             }
             init("none");
