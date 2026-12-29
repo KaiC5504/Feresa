@@ -347,12 +347,9 @@ pub(crate) async fn same_name(repo: &Path, a: &str, b: &str) -> anyhow::Result<b
         return Ok(a == b);
     }
     let args = ["config", "--type=bool", "core.ignorecase"];
-    let said = git::output(repo, &args).await?;
     // Exits 1 when it is not set.
-    if said.status.code() != Some(1) {
-        git::succeeded(repo, &args, said.status, &said.stderr)?;
-    }
-    Ok(said.stdout.trim_ascii() == b"true")
+    let said = git::run_unless(repo, &args, 1).await?;
+    Ok(said.is_some_and(|said| said.trim_ascii() == b"true"))
 }
 
 pub(crate) async fn branches(repo: &Path) -> anyhow::Result<Vec<String>> {
