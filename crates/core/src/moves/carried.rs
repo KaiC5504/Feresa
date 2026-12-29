@@ -117,6 +117,16 @@ pub(super) struct Install<'a> {
     pub keeps_unless_continued: bool,
 }
 
+impl Install<'_> {
+    /// Where a file goes under the root.
+    fn path_of(&self, entry: &Entry) -> String {
+        match self.under {
+            "" => entry.path.clone(),
+            under => format!("{under}/{}", entry.path),
+        }
+    }
+}
+
 /// Which files that are here already an install may replace.
 pub(super) enum Replaces<'a> {
     Anything,
@@ -323,10 +333,7 @@ fn plan(
         keeps_unless_continued: install.keeps_unless_continued,
     };
     for entry in entries {
-        let path = match install.under {
-            "" => entry.path.clone(),
-            under => format!("{under}/{}", entry.path),
-        };
+        let path = install.path_of(entry);
         let file = undo.root.join(&path);
         let in_the_way = link_on_the_way(&undo.root, &path)?;
         let there = match in_the_way {
@@ -396,7 +403,7 @@ fn place(install: &Install<'_>, entries: &[Entry], undo: &FilesUndo) -> anyhow::
     for entry in entries {
         let mut bytes = data.by_ref().take(entry.bytes);
         // The others are there already, with the same bytes.
-        let next = files.next_if(|(_, file)| undo.lands_as(install.under, entry, file));
+        let next = files.next_if(|(_, file)| file.path == install.path_of(entry));
         let written = match next {
             Some((at, _)) => {
                 let mut file = File::create_new(waiting.join(at.to_string()))?;
