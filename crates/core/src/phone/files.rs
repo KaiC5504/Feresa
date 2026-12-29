@@ -7,7 +7,7 @@ use std::io::{self, ErrorKind, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, UNIX_EPOCH};
+use std::time::Duration;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
@@ -23,6 +23,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::{oneshot, watch};
 use tokio::time::Instant;
 
+use super::acts::replied;
 use super::answers::refused;
 use super::once::once;
 use super::{lock, tell};
@@ -58,12 +59,35 @@ pub(super) struct Files {
 
 /// The last files the owner sent to a phone.
 struct Offer {
-    batch_id: String,
-    /// `None` once it is over.
-    open: Option<Offered>,
-    count: u32,
+    batch: Offered,
     state: FilesSentState,
     told: Instant,
+}
+
+impl Offer {
+    fn waiting(batch: Offered) -> Offer {
+        Offer {
+            batch,
+            state: FilesSentState::Waiting,
+            told: Instant::now(),
+        }
+    }
+
+    fn is_open(&self) -> bool {
+        use FilesSentState::{Sending, Waiting};
+        matches!(self.state, Waiting | Sending { .. })
+    }
+}
+
+/// What the phone is still to fetch, or only the batch with that id.
+fn open<'a>(
+    offers: &'a mut HashMap<String, Offer>,
+    phone: &str,
+    batch_id: Option<&str>,
+) -> Option<&'a mut Offer> {
+    let offer = offers.get_mut(phone).filter(|offer| offer.is_open())?;
+    let is_it = batch_id.is_none_or(|id| offer.batch.batch_id == id);
+    is_it.then_some(offer)
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -114,7 +138,7 @@ impl Files {
         let offers = lock(&self.offers);
         let offer = offers.get(phone)?;
         Some(FilesSent {
-            count: offer.count,
+            count: offer.batch.files.len() as u32,
             to: "the Feresa folder".into(),
             whole_project: false,
             state: offer.state.clone(),
@@ -123,15 +147,15 @@ impl Files {
 
     /// What the phone is to fetch.
     pub fn offered(&self, phone: &str) -> Option<OfferedFiles> {
-        let offers = lock(&self.offers);
-        let open = offers.get(phone)?.open.as_ref()?;
-        let files = open.files.iter().map(|file| FileInfo {
+        let mut offers = lock(&self.offers);
+        let batch = &open(&mut offers, phone, None)?.batch;
+        let files = batch.files.iter().map(|file| FileInfo {
             name: file.name.clone(),
             bytes: file.bytes,
             modified_ms: file.modified_ms,
         });
         Some(OfferedFiles {
-            batch_id: open.batch_id.clone(),
+            batch_id: batch.batch_id.clone(),
             files: files.collect(),
         })
     }
@@ -142,25 +166,15 @@ impl Files {
 
     /// The phone's last connection went.
     pub fn left(&self, phone: &str) {
-        if let Some(offer) = lock(&self.offers).get_mut(phone)
-            && offer.open.is_some()
-        {
+        if let Some(offer) = open(&mut lock(&self.offers), phone, None) {
             offer.state = FilesSentState::Waiting;
         }
     }
 
     /// Ends the phone's offer, if it still is this one.
     fn end(&self, phone: &str, batch_id: Option<&str>, state: FilesSentState) -> bool {
-        let mut offers = lock(&self.offers);
-        let Some(offer) = offers.get_mut(phone) else {
-            return false;
-        };
-        let is_it = |open: &mut Offered| batch_id.is_none_or(|id| open.batch_id == id);
-        if offer.open.take_if(is_it).is_none() {
-            return false;
-        }
-        offer.state = state;
-        true
+        let ended = open(&mut lock(&self.offers), phone, batch_id).map(|it| it.state = state);
+        ended.is_some()
     }
 
     fn arriving(&self, phone: &str, batch_id: &str) -> Option<Arc<Arriving>> {
@@ -233,14 +247,7 @@ pub(super) async fn load(core: &Arc<Core>, phones: Vec<String>) -> anyhow::Resul
     let kept = core.store.call(read).await?;
     let mut offers = lock(&core.phones.files.offers);
     for (phone, offered) in kept {
-        let offer = Offer {
-            batch_id: offered.batch_id.clone(),
-            count: offered.files.len() as u32,
-            open: Some(offered),
-            state: FilesSentState::Waiting,
-            told: Instant::now(),
-        };
-        offers.insert(phone, offer);
+        offers.insert(phone, Offer::waiting(offered));
     }
     Ok(())
 }
@@ -252,9 +259,8 @@ async fn changed(core: &Arc<Core>, phone: &str) -> PhoneStatus {
     let kept = core.store.call(move |db| {
         // As it is by now, as another change may have got here first.
         let key = format!("{KEPT}{id}");
-        let offers = lock(&asked.phones.files.offers);
-        match offers.get(&id).and_then(|offer| offer.open.as_ref()) {
-            Some(open) => prefs::set(db, &key, open),
+        match open(&mut lock(&asked.phones.files.offers), &id, None) {
+            Some(offer) => prefs::set(db, &key, &offer.batch),
             None => prefs::remove(db, &key),
         }
     });
@@ -305,41 +311,30 @@ pub(crate) async fn send(
     let new = blocking(looking).await?.map_err(bad_request)?;
     let batch_id = {
         let mut offers = lock(&core.phones.files.offers);
-        let before = offers.get(phone).and_then(|offer| {
-            let is_moving = matches!(offer.state, FilesSentState::Sending { .. });
-            Some((offer.open.clone()?, is_moving))
-        });
-        let mut open = match before {
-            Some((_, true)) => {
+        let mut batch = match open(&mut offers, phone, None) {
+            Some(offer) if offer.state != FilesSentState::Waiting => {
                 let why = format!("Files are on their way to {name} already.");
                 return Err(conflict(why));
             }
-            Some((open, false)) => open,
+            Some(offer) => offer.batch.clone(),
             None => Offered {
                 batch_id: uuid::Uuid::now_v7().to_string(),
                 files: Vec::new(),
             },
         };
         for file in new {
-            if open.files.iter().all(|have| have.path != file.path) {
-                open.files.push(file);
+            if batch.files.iter().all(|have| have.path != file.path) {
+                batch.files.push(file);
             }
         }
-        if open.files.len() > MOST_FILES {
+        if batch.files.len() > MOST_FILES {
             return Err(bad_request(format!(
                 "That is {} files, and {MOST_FILES} can go at once.",
-                open.files.len()
+                batch.files.len()
             )));
         }
-        let batch_id = open.batch_id.clone();
-        let offer = Offer {
-            batch_id: batch_id.clone(),
-            count: open.files.len() as u32,
-            open: Some(open),
-            state: FilesSentState::Waiting,
-            told: Instant::now(),
-        };
-        offers.insert(phone.to_owned(), offer);
+        let batch_id = batch.batch_id.clone();
+        offers.insert(phone.to_owned(), Offer::waiting(batch));
         batch_id
     };
     let status = changed(core, phone).await;
@@ -353,11 +348,10 @@ pub(crate) async fn send(
 async fn say_they_wait(core: &Arc<Core>, phone: &str, batch_id: &str) {
     let files = &core.phones.files;
     let waiting = || {
-        let offers = lock(&files.offers);
-        let offer = offers.get(phone)?;
-        let open = offer.open.as_ref()?;
-        let waits = open.batch_id == batch_id && offer.state == FilesSentState::Waiting;
-        waits.then_some(offer.count)
+        let mut offers = lock(&files.offers);
+        let offer = open(&mut offers, phone, Some(batch_id))?;
+        let waits = offer.state == FilesSentState::Waiting;
+        waits.then_some(offer.batch.files.len() as u32)
     };
     if core.phones.is_connected(phone) {
         let mut changes = files.changes();
@@ -391,7 +385,7 @@ pub(super) fn ask(
             batch_id,
             folder,
             files,
-        } => async move { bring(&core, phone, batch_id, folder, files).await }.boxed(),
+        } => replied(async move { bring(&core, phone, batch_id, folder, files).await }),
         Request::FilePart {
             batch_id,
             file,
@@ -471,9 +465,9 @@ async fn bring(
     batch_id: String,
     folder: Option<String>,
     files: Vec<FileInfo>,
-) -> Reply {
+) -> Result<Reply, RpcError> {
     if !is_id(&batch_id) {
-        return refused(bad_request("Those files have no id."));
+        return Err(bad_request("Those files have no id."));
     }
     let coming = files.into_iter().map(|file| Coming {
         path: file.name,
@@ -485,10 +479,10 @@ async fn bring(
     if let Some(ended) = lock(&core.phones.files.placed).get(&phone)
         && ended.batch_id == batch_id
     {
-        return Reply::Held {
+        return Ok(Reply::Held {
             folder: ended.folder.clone(),
             bytes: coming.iter().map(|file| file.bytes).collect(),
-        };
+        });
     }
     let held = |batch: &Arriving| Reply::Held {
         folder: batch.folder(),
@@ -496,11 +490,11 @@ async fn bring(
     };
     let known = core.phones.files.arriving(&phone, &batch_id);
     if let Some(batch) = known.filter(|known| known.batch.files == coming) {
-        return held(&batch);
+        return Ok(held(&batch));
     }
     let downloads = || paths::place(DevicePlaceKind::Downloads);
     let Some(folder) = folder.or_else(|| downloads()?.to_str().map(Into::into)) else {
-        return refused(bad_request("Pick a folder for them."));
+        return Err(bad_request("Pick a folder for them."));
     };
     let batch = Batch {
         called: core.devices.own_name(),
@@ -509,41 +503,37 @@ async fn bring(
     };
     let from = arriving_from(core, &phone);
     let (own, files) = (from.join(&batch_id), batch.files.clone());
-    let has = match blocking(move || held_in(&own, &files)).await {
-        Ok(has) => has,
-        Err(err) => return refused(err),
-    };
-    let landing = match batches::landing(core, &batch, has.iter().sum()).await {
-        Ok(landing) => landing,
-        Err(why) => return refused(bad_request(why)),
-    };
+    let has = blocking(move || held_in(&own, &files)).await?;
+    let landing = batches::landing(core, &batch, has.iter().sum()).await;
+    let landing = landing.map_err(bad_request)?;
     let before = lock(&core.phones.files.arriving).get(&phone).cloned();
     let placing = before.filter(|before| before.placing.load(Ordering::Relaxed));
     let placing = placing.map(|before| before.batch_id.clone());
     let id = batch_id.clone();
-    let staging = blocking(move || {
+    let staging = on_disk(move || {
         // Whatever it was sending before is let go of, and with it what had arrived.
         clear(&from, |other| {
             other == id || Some(other) == placing.as_deref()
         });
         Staging::kept(from.join(&id))
     });
-    let staging = match staging.await {
-        Ok(Ok(made)) => made,
-        Ok(Err(err)) => return refused(internal(err.into())),
-        Err(err) => return refused(err),
-    };
     let batch = Arc::new(Arriving {
         batch_id,
         held: Mutex::new(has),
         batch,
         landing,
-        staging: staging.into(),
+        staging: staging.await?.into(),
         placing: AtomicBool::new(false),
     });
     let reply = held(&batch);
     lock(&core.phones.files.arriving).insert(phone, batch);
-    reply
+    Ok(reply)
+}
+
+async fn on_disk<T: Send + 'static>(
+    work: impl FnOnce() -> io::Result<T> + Send + 'static,
+) -> Result<T, RpcError> {
+    blocking(work).await?.map_err(|err| internal(err.into()))
 }
 
 async fn take_part(
@@ -568,7 +558,7 @@ async fn take_part(
         return Err(unavailable("A part of a file is missing."));
     }
     let writing = batch.clone();
-    let written = blocking(move || {
+    let written = on_disk(move || {
         let path = writing.staging.file(file);
         let mut to = File::options()
             .create(true)
@@ -582,8 +572,7 @@ async fn take_part(
         }
         Ok(())
     });
-    let written: io::Result<()> = written.await?;
-    written.map_err(|err| internal(err.into()))?;
+    written.await?;
     let mut held = lock(&batch.held);
     held[file] = held[file].max(end);
     Ok(())
@@ -604,7 +593,7 @@ pub(super) async fn place(core: &Arc<Core>, phone: &str, batch_id: String) -> Re
         return refused(unavailable("A part of a file is missing."));
     }
     let reading = arriving.clone();
-    let hashes = blocking(move || {
+    let hashes = on_disk(move || {
         let hashes = reading.batch.files.iter().enumerate().map(|(at, file)| {
             let staged = reading.staging.file(at);
             if file.bytes == 0 {
@@ -615,8 +604,7 @@ pub(super) async fn place(core: &Arc<Core>, phone: &str, batch_id: String) -> Re
         hashes.collect::<io::Result<Vec<String>>>()
     });
     let hashes = match hashes.await {
-        Ok(Ok(hashes)) => hashes,
-        Ok(Err(err)) => return refused(internal(err.into())),
+        Ok(hashes) => hashes,
         Err(err) => return refused(err),
     };
     reached(Moment::Placing).await;
@@ -663,14 +651,12 @@ async fn give_part(core: &Arc<Core>, phone: &str, batch_id: &str, file: usize, a
     let files = &core.phones.files;
     let gone = || refused(not_found("Those files are not for this iPhone any more."));
     let asked = {
-        let offers = lock(&files.offers);
-        let open = offers.get(phone).and_then(|offer| offer.open.as_ref());
-        open.filter(|open| open.batch_id == batch_id)
-            .and_then(|open| Some((open.files.get(file)?.clone(), open)))
-            .map(|(asked, open)| {
-                let before: u64 = open.files[..file].iter().map(|file| file.bytes).sum();
-                (asked, before, open.total())
-            })
+        let mut offers = lock(&files.offers);
+        open(&mut offers, phone, Some(batch_id)).and_then(|offer| {
+            let files = &offer.batch.files;
+            let before: u64 = files.iter().take(file).map(|file| file.bytes).sum();
+            Some((files.get(file)?.clone(), before, offer.batch.total()))
+        })
     };
     let Some((asked, before, total)) = asked else {
         return gone();
@@ -700,27 +686,20 @@ async fn give_part(core: &Arc<Core>, phone: &str, batch_id: &str, file: usize, a
     let now = before + at + part.len() as u64;
     let tell = {
         let mut offers = lock(&files.offers);
-        match offers.get_mut(phone) {
-            Some(offer)
-                if offer
-                    .open
-                    .as_ref()
-                    .is_some_and(|it| it.batch_id == batch_id) =>
-            {
-                let (sent, begins) = match offer.state {
-                    FilesSentState::Sending { sent, .. } => (sent.max(now), false),
-                    _ => (now, true),
-                };
-                offer.state = FilesSentState::Sending { sent, total };
-                let tell = begins || offer.told.elapsed() >= TOLD_EVERY;
-                if tell {
-                    offer.told = Instant::now();
-                }
-                begins.then(|| files.offers_changed.send_replace(()));
-                tell
-            }
-            _ => return gone(),
+        let Some(offer) = open(&mut offers, phone, Some(batch_id)) else {
+            return gone();
+        };
+        let (sent, begins) = match offer.state {
+            FilesSentState::Sending { sent, .. } => (sent.max(now), false),
+            _ => (now, true),
+        };
+        offer.state = FilesSentState::Sending { sent, total };
+        let tell = begins || offer.told.elapsed() >= TOLD_EVERY;
+        if tell {
+            offer.told = Instant::now();
         }
+        begins.then(|| files.offers_changed.send_replace(()));
+        tell
     };
     if tell {
         core.phones.announce(core).await;
@@ -734,9 +713,7 @@ async fn give_part(core: &Arc<Core>, phone: &str, batch_id: &str, file: usize, a
 fn read_part(asked: &OfferedFile, at: u64) -> io::Result<Vec<u8>> {
     let mut file = File::open(Path::new(&asked.path))?;
     let about = file.metadata()?;
-    let modified = about.modified().ok();
-    let since = modified.and_then(|at| at.duration_since(UNIX_EPOCH).ok());
-    let modified_ms = since.and_then(|it| u64::try_from(it.as_millis()).ok());
+    let modified_ms = batches::modified_ms(&about);
     if about.len() != asked.bytes || modified_ms != asked.modified_ms || at > asked.bytes {
         return Err(ErrorKind::InvalidData.into());
     }
@@ -750,19 +727,22 @@ async fn fetched(core: &Arc<Core>, phone: &str, batch_id: &str, count: u32) -> R
     {
         let mut offers = lock(&core.phones.files.offers);
         // One an earlier core knew: it is over, and was not called off as far as is known.
-        let Some(offer) = offers.get_mut(phone).filter(|it| it.batch_id == batch_id) else {
+        let Some(offer) = offers
+            .get_mut(phone)
+            .filter(|it| it.batch.batch_id == batch_id)
+        else {
             return Reply::Done {};
         };
-        match &offer.open {
-            Some(open) if open.files.len() != count as usize => {
-                // It does not know yet that more have joined them.
-                return refused(unavailable("There are more files now."));
-            }
-            Some(_) => {}
-            None if matches!(offer.state, FilesSentState::Done { .. }) => return Reply::Done {},
-            None => return refused(not_found("Those files were called off.")),
+        if matches!(offer.state, FilesSentState::Done { .. }) {
+            return Reply::Done {};
         }
-        offer.open = None;
+        if !offer.is_open() {
+            return refused(not_found("Those files were called off."));
+        }
+        if offer.batch.files.len() != count as usize {
+            // It does not know yet that more have joined them.
+            return refused(unavailable("There are more files now."));
+        }
         offer.state = FilesSentState::Done {
             ended_ms: now_ms(),
             placed: count,
