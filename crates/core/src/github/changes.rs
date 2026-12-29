@@ -1,8 +1,8 @@
 //! What the owner changes on the page of an issue or a pull request, one thing at a time.
 
 use feresa_protocol::{
-    Empty, GithubChange, GithubChangeParams, GithubKind, GithubLink, GithubReactionKind,
-    GithubRepo, OnDraftChanged, OnSessionChanged, ProjectId, RpcError,
+    Empty, GithubChange, GithubChangeParams, GithubKind, GithubLink, GithubRepo, OnDraftChanged,
+    OnSessionChanged, ProjectId, RpcError,
 };
 use rusqlite::Connection;
 use serde_json::{Value, json};
@@ -77,7 +77,9 @@ pub(crate) async fn change(core: &Core, params: GithubChangeParams) -> Result<Em
                 field,
                 "subjectId: $id, content: $content",
             );
-            let vars = json!({ "id": id, "content": content(kind) });
+            // GitHub's names are the protocol's in capitals.
+            let content = json!(kind).as_str().map(str::to_uppercase);
+            let vars = json!({ "id": id, "content": content });
             gql(core, &query, vars).await?;
         }
         GithubChange::Pinned { on } => {
@@ -238,19 +240,6 @@ pub(super) fn title_and_labels(item: &Value) -> Result<(String, Vec<String>), Rp
     };
     let labels = labels.iter().filter_map(|label| label["name"].as_str());
     Ok((title.to_owned(), labels.map(str::to_owned).collect()))
-}
-
-fn content(kind: GithubReactionKind) -> &'static str {
-    match kind {
-        GithubReactionKind::ThumbsUp => "THUMBS_UP",
-        GithubReactionKind::ThumbsDown => "THUMBS_DOWN",
-        GithubReactionKind::Laugh => "LAUGH",
-        GithubReactionKind::Hooray => "HOORAY",
-        GithubReactionKind::Confused => "CONFUSED",
-        GithubReactionKind::Heart => "HEART",
-        GithubReactionKind::Rocket => "ROCKET",
-        GithubReactionKind::Eyes => "EYES",
-    }
 }
 
 /// What kind of comment it is, by GitHub's name for it, and what it says now.
