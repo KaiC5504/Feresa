@@ -1,14 +1,13 @@
 //! The helper's files in the data folder: `helper.lock`, the build it reports, and
 //! `logs/helper.log`. `helper.json` itself is `HelperFile` in the protocol crate.
 
-use std::fmt::{Display, Write as _};
+use std::fmt::Display;
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, anyhow};
-use feresa_helper_protocol::Slot;
-use sha2::{Digest, Sha256};
+use feresa_helper_protocol::{Slot, short_hash};
 use windows_sys::Win32::Foundation::SYSTEMTIME;
 use windows_sys::Win32::System::SystemInformation::GetLocalTime;
 
@@ -34,16 +33,11 @@ pub(super) fn lock(data_dir: &Path, slot: Slot) -> anyhow::Result<File> {
     }
 }
 
-/// The first 16 hex digits of the SHA-256 of the running program.
+/// The `short_hash` of the running program.
 pub(super) fn own_build() -> anyhow::Result<String> {
     let exe = std::env::current_exe().context("finding the helper's own file")?;
     let bytes = fs::read(&exe).with_context(|| format!("reading {}", exe.display()))?;
-    Ok(Sha256::digest(bytes)[..8]
-        .iter()
-        .fold(String::with_capacity(16), |mut hex, byte| {
-            let _ = write!(hex, "{byte:02x}");
-            hex
-        }))
+    Ok(short_hash(&bytes))
 }
 
 /// Why the helper did what it did: starts, refusals, cores leaving and started again. Never

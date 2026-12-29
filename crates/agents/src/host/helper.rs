@@ -21,9 +21,8 @@ use std::time::{Duration, Instant};
 use feresa_helper_protocol::{
     ChildInfo, Frame, FromHelper, Hello, HelperFile, MAGIC, MAX_SPAWN, MAX_SPAWN_TAG, PROTOCOL,
     SPARE_SECS, Slot, TapeWriter, ToHelper, Welcome, codes, is_program, kind, read_frame_async,
-    write_frame_async,
+    short_hash, write_frame_async,
 };
-use sha2::{Digest, Sha256};
 use tokio::io::{AsyncWriteExt, BufReader, BufWriter, ReadHalf, WriteHalf};
 use tokio::net::windows::named_pipe::{ClientOptions, NamedPipeClient};
 use tokio::sync::{mpsc, oneshot, watch};
@@ -391,13 +390,9 @@ fn end_process(opts: &HelperOptions, slot: Slot) -> io::Result<u32> {
     Ok(pid)
 }
 
-/// The first 16 hex digits of the SHA-256 of a helper file.
+/// The build a helper file reports as its own.
 pub fn helper_build(exe: &Path) -> io::Result<String> {
-    let digest = Sha256::digest(fs::read(exe)?);
-    Ok(digest[..8]
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect())
+    Ok(short_hash(&fs::read(exe)?))
 }
 
 impl HelperHost {
