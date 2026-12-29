@@ -154,6 +154,7 @@ struct State {
     given_away: bool,
 }
 
+#[derive(Default)]
 struct ChildState {
     key: String,
     pid: u32,
@@ -168,6 +169,7 @@ struct ChildState {
     unsaved: usize,
     /// The open outlet sends this child's records.
     attached: bool,
+    /// The seq to go on from; 0 for the first.
     next_send: u64,
     in_flight: VecDeque<(u64, usize)>,
     in_flight_bytes: usize,
@@ -232,47 +234,29 @@ impl Engine {
         if self.inner.lock().ending {
             return Err(ending());
         }
-        let started = spawn::start(&spawn)?;
-        let pid = started.pid;
+        let (pid, handles) = spawn::start(&spawn)?;
         let mut state = self.inner.lock();
-        // Dropping `started` ends the child through its job.
+        // Dropping `handles` ends the child through its job.
         if state.ending {
             return Err(ending());
         }
         state.last_child += 1;
         let id = state.last_child;
-        let attached = state.outlet.is_some();
-        let (stdin, stdout, stderr) = match started.io {
-            spawn::Io::Piped {
-                stdin,
-                stdout,
-                stderr,
-            } => (stdin, stdout, Some(Arc::new(stderr))),
-            spawn::Io::Console { input, output } => (input, output, None),
-        };
         let size = match spawn.mode {
             Mode::Console { cols, rows } => Some([cols, rows]),
             Mode::Piped => None,
         };
         let child = ChildState {
-            attached,
+            key: spawn.key,
+            pid,
+            tag: spawn.tag,
             size,
-            stderr_done: stderr.is_none(),
+            stderr_done: handles.stderr.is_none(),
+            handles: Some(handles),
+            attached: state.outlet.is_some(),
             stdin_queued: spawn.input.len(),
             stdin: VecDeque::from_iter((!spawn.input.is_empty()).then_some(spawn.input)),
-            ..ChildState::new(
-                spawn.key,
-                pid,
-                spawn.tag,
-                Some(Handles {
-                    stdin: Some(Arc::new(stdin)),
-                    stdout: Arc::new(stdout),
-                    stderr,
-                    process: Arc::new(started.process),
-                    pty: started.pty,
-                    job: started.job,
-                }),
-            )
+            ..ChildState::default()
         };
         state.children.insert(id, child);
         state.pass_new(id);
@@ -679,38 +663,6 @@ impl State {
 }
 
 impl ChildState {
-    fn new(key: String, pid: u32, tag: String, handles: Option<Handles>) -> ChildState {
-        ChildState {
-            key,
-            pid,
-            tag,
-            size: None,
-            handles,
-            last_seq: 0,
-            out_offset: 0,
-            kept: VecDeque::new(),
-            unsaved: 0,
-            attached: false,
-            next_send: 1,
-            in_flight: VecDeque::new(),
-            in_flight_bytes: 0,
-            stdin: VecDeque::new(),
-            stdin_at: 0,
-            stdin_queued: 0,
-            close_stdin: false,
-            stdin_done: false,
-            writing: false,
-            held_back: false,
-            readers: Default::default(),
-            recorded: None,
-            stdout_done: false,
-            stderr_done: false,
-            stderr: child::Tail::default(),
-            tree_ended: false,
-            exited: false,
-        }
-    }
-
     fn terminate(&self) {
         if let Some(handles) = &self.handles {
             handles.job.terminate();

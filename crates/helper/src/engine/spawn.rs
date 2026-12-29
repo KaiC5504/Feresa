@@ -26,13 +26,13 @@ use windows_sys::Win32::System::Threading::{
     CREATE_UNICODE_ENVIRONMENT, CreateProcessW, DeleteProcThreadAttributeList,
     EXTENDED_STARTUPINFO_PRESENT, InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST,
     PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE, PROCESS_INFORMATION,
-    ResumeThread, STARTF_USESTDHANDLES, STARTUPINFOEXW, TerminateProcess,
+    ResumeThread, STARTF_USESTDHANDLES, STARTUPINFOEXW, STARTUPINFOW, TerminateProcess,
     UpdateProcThreadAttribute,
 };
 
-use super::SpawnError;
 use super::console::Pty;
 use super::job::Job;
+use super::{Handles, SpawnError};
 
 const PIPE_BUFFER: u32 = 64 << 10;
 
@@ -49,120 +49,69 @@ pub fn start_alone<T>(start: impl FnOnce() -> T) -> T {
     start()
 }
 
-/// A child running inside its job.
-pub(super) struct Started {
-    pub pid: u32,
-    pub process: OwnedHandle,
-    // Before `pty`: a console closed while nobody reads its output may wait forever, and a
-    // closed reading end lets it finish.
-    pub io: Io,
-    pub pty: Option<Arc<Pty>>,
-    pub job: Job,
+/// What could not be done for a child, and why.
+struct Failed(&'static str, io::Error);
+
+impl From<io::Error> for Failed {
+    fn from(err: io::Error) -> Failed {
+        Failed("cannot start", err)
+    }
 }
 
-/// The helper's ends of the child's streams.
-pub(super) enum Io {
-    Piped {
-        stdin: File,
-        stdout: File,
-        stderr: File,
-    },
-    Console {
-        input: File,
-        output: File,
-    },
-}
-
-pub(super) fn start(spawn: &Spawn) -> Result<Started, SpawnError> {
-    let failed = |what: &str, err: io::Error| SpawnError {
+/// The pid of a child running inside its job, and the helper's ends of it.
+pub(super) fn start(spawn: &Spawn) -> Result<(u32, Handles), SpawnError> {
+    try_start(spawn).map_err(|Failed(what, err)| SpawnError {
         not_found: matches!(
             err.raw_os_error().map(|code| code as u32),
             Some(ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND)
         ),
         message: format!("{what} {}: {err}", spawn.exe),
-    };
-    let mut command_line =
-        command_line(&spawn.exe, &spawn.args).map_err(|err| failed("cannot start", err))?;
-    let env = env_block(&spawn.env).map_err(|err| failed("cannot start", err))?;
+    })
+}
+
+fn try_start(spawn: &Spawn) -> Result<(u32, Handles), Failed> {
+    let mut line = command_line(&spawn.exe, &spawn.args)?;
+    let env = env_block(&spawn.env)?;
     let cwd = (!spawn.cwd.is_empty())
         .then(|| wide(&spawn.cwd))
-        .transpose()
-        .map_err(|err| failed("cannot start", err))?;
-    let job = Job::new().map_err(|err| failed("no job for", err))?;
-    let mut info = STARTUPINFOEXW::default();
-    info.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
-    info.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
-
-    let mut create = |info: &mut STARTUPINFOEXW, inherit: bool, flags: u32| {
-        let mut process = PROCESS_INFORMATION::default();
-        // SAFETY: every pointer is valid for the call: the command line is mutable and
-        // NUL-terminated, the environment is a double-NUL-terminated UTF-16 block, the
-        // directory is NUL-terminated or null, and `info` carries an initialized attribute
-        // list whose values outlive the call.
-        check(unsafe {
-            CreateProcessW(
-                ptr::null(),
-                command_line.as_mut_ptr(),
-                ptr::null(),
-                ptr::null(),
-                inherit.into(),
-                EXTENDED_STARTUPINFO_PRESENT
-                    | CREATE_SUSPENDED
-                    | CREATE_UNICODE_ENVIRONMENT
-                    | flags,
-                env.as_ptr().cast(),
-                cwd.as_ref().map_or(ptr::null(), |cwd| cwd.as_ptr()),
+        .transpose()?;
+    let job = Job::new().map_err(|err| Failed("no job for", err))?;
+    let mut create = |info: &STARTUPINFOEXW, inherit, flags| {
+        let flags =
+            flags | EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT;
+        // SAFETY: each `info` carries an attribute list whose values outlive the call.
+        unsafe {
+            create(
+                &mut line,
+                inherit,
+                flags,
+                Some(&env),
+                cwd.as_deref(),
                 &info.StartupInfo,
-                &mut process,
             )
-        })
-        .map(|()| process)
+        }
     };
 
-    let (process, io, pty) = match spawn.mode {
+    // On an early return the pipes close before the console, as in `Handles`: the last to be
+    // named is the first to go.
+    let (pty, stdin, stdout, stderr, child) = match spawn.mode {
         Mode::Piped => {
             // Taken before the pipes, so on an early return they close before it is let go.
             let _inheritable = INHERITABLE.read().unwrap_or_else(PoisonError::into_inner);
-            let pipes = (|| Ok::<_, io::Error>((pipe()?, pipe()?, pipe()?)))()
-                .map_err(|err| failed("no pipes for", err))?;
-            let (
-                (stdin_read, stdin_write),
-                (stdout_read, stdout_write),
-                (stderr_read, stderr_write),
-            ) = pipes;
+            let pipes = || Ok((pipe()?, pipe()?, pipe()?));
+            let ((its_stdin, stdin), (stdout, its_stdout), (stderr, its_stderr)) =
+                pipes().map_err(|err| Failed("no pipes for", err))?;
             let inherited = [
-                stdin_read.as_raw_handle(),
-                stdout_write.as_raw_handle(),
-                stderr_write.as_raw_handle(),
+                its_stdin.as_raw_handle(),
+                its_stdout.as_raw_handle(),
+                its_stderr.as_raw_handle(),
             ];
-            let mut attributes = Attributes::new().map_err(|err| failed("cannot start", err))?;
-            // SAFETY: the list holds a pointer to `inherited`, which outlives `create`, the
-            // list's only use.
-            unsafe {
-                attributes.set(
-                    PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
-                    inherited.as_ptr().cast(),
-                    size_of_val(&inherited),
-                )
-            }
-            .map_err(|err| failed("cannot start", err))?;
-            // The handle list only takes inheritable handles. They are ours alone and closed
-            // right after the child has its copies.
-            for handle in inherited {
-                set_inheritable(handle).map_err(|err| failed("cannot start", err))?;
-            }
-            info.StartupInfo.hStdInput = inherited[0];
-            info.StartupInfo.hStdOutput = inherited[1];
-            info.StartupInfo.hStdError = inherited[2];
-            info.lpAttributeList = attributes.list();
-            let process = create(&mut info, true, CREATE_NO_WINDOW);
-            drop((stdin_read, stdout_write, stderr_write));
-            let io = Io::Piped {
-                stdin: File::from(stdin_write),
-                stdout: File::from(stdout_read),
-                stderr: File::from(stderr_read),
-            };
-            (process, io, None)
+            // SAFETY: `inherited` outlives `create`, the list's only use.
+            let mut attributes = unsafe { Attributes::inheriting(&inherited) }?;
+            let child = create(&startup(inherited, &mut attributes), true, CREATE_NO_WINDOW);
+            drop((its_stdin, its_stdout, its_stderr));
+            let stderr = Some(Arc::new(File::from(stderr)));
+            (None, stdin.into(), stdout.into(), stderr, child)
         }
         Mode::Console { cols, rows } => {
             let made = {
@@ -171,69 +120,50 @@ pub(super) fn start(spawn: &Spawn) -> Result<Started, SpawnError> {
                 let _inheritable = INHERITABLE.read().unwrap_or_else(PoisonError::into_inner);
                 Pty::new(cols, rows)
             };
-            let (pty, input, output) = made.map_err(|err| failed("no console for", err))?;
-            let mut attributes = Attributes::new().map_err(|err| failed("cannot start", err))?;
+            let (pty, input, output) = made.map_err(|err| Failed("no console for", err))?;
             // SAFETY: for this attribute the value is the console handle itself, which `pty`
             // keeps open past `create`.
-            unsafe {
-                attributes.set(
+            let mut attributes = unsafe {
+                Attributes::new(
                     PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE,
                     pty.raw() as *const c_void,
                     size_of::<HPCON>(),
                 )
-            }
-            .map_err(|err| failed("cannot start", err))?;
+            }?;
             // Left unset, a child whose parent has its own stdio redirected writes there
             // instead of to the console.
-            info.StartupInfo.hStdInput = INVALID_HANDLE_VALUE;
-            info.StartupInfo.hStdOutput = INVALID_HANDLE_VALUE;
-            info.StartupInfo.hStdError = INVALID_HANDLE_VALUE;
-            info.lpAttributeList = attributes.list();
+            let info = startup([INVALID_HANDLE_VALUE; 3], &mut attributes);
             // A child takes on whether its parent ignores Ctrl+C, and a process started in a
             // new process group, as the helper and the core are, ignores it; a shell must
             // stop what it runs when Ctrl+C is typed into its console.
             // SAFETY: with no handler this only clears this process's ignore flag.
             unsafe { SetConsoleCtrlHandler(None, 0) };
-            let process = create(&mut info, false, 0);
-            (process, Io::Console { input, output }, Some(Arc::new(pty)))
+            let child = create(&info, false, 0);
+            (Some(Arc::new(pty)), input, output, None, child)
         }
     };
-    let process = match process {
-        Ok(process) => process,
-        Err(err) => {
-            drop(io);
-            drop(pty);
-            return Err(failed("cannot start", err));
-        }
-    };
-    // SAFETY: CreateProcessW succeeded, so both handles are open and ours alone.
-    let (process_handle, thread) = unsafe {
-        (
-            OwnedHandle::from_raw_handle(process.hProcess),
-            OwnedHandle::from_raw_handle(process.hThread),
-        )
-    };
-    let ran = job.assign(process.hProcess).and_then(|()| {
-        // SAFETY: `thread` is the open handle of the child's suspended first thread.
-        match unsafe { ResumeThread(thread.as_raw_handle()) } {
+    let child = child?;
+    let ran = job.assign(child.process.as_raw_handle()).and_then(|()| {
+        // SAFETY: the open handle of the child's suspended first thread.
+        match unsafe { ResumeThread(child.thread.as_raw_handle()) } {
             u32::MAX => Err(io::Error::last_os_error()),
             _ => Ok(()),
         }
     });
     if let Err(err) = ran {
-        // SAFETY: `process_handle` is open; the child never ran.
-        unsafe { TerminateProcess(process_handle.as_raw_handle(), 1) };
-        drop(io);
-        drop(pty);
-        return Err(failed("cannot start", err));
+        // SAFETY: the handle is open; the child never ran.
+        unsafe { TerminateProcess(child.process.as_raw_handle(), 1) };
+        return Err(err.into());
     }
-    Ok(Started {
-        pid: process.dwProcessId,
-        process: process_handle,
-        io,
+    let handles = Handles {
+        stdin: Some(Arc::new(stdin)),
+        stdout: Arc::new(stdout),
+        stderr,
+        process: Arc::new(child.process),
         pty,
         job,
-    })
+    };
+    Ok((child.pid, handles))
 }
 
 /// `exe` started outside every job it may leave, with one end of each of two pipes as its stdin
@@ -248,61 +178,100 @@ pub(super) fn start_beside(
     let (its_input, to) = pipe()?;
     let (from, its_output) = pipe()?;
     let inherited = [its_input.as_raw_handle(), its_output.as_raw_handle()];
-    let mut attributes = Attributes::new()?;
-    // SAFETY: the list holds a pointer to `inherited`, which outlives the list's only use.
-    unsafe {
-        attributes.set(
-            PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
-            inherited.as_ptr().cast(),
-            size_of_val(&inherited),
+    // SAFETY: `inherited` outlives the list's only use.
+    let mut attributes = unsafe { Attributes::inheriting(&inherited) }?;
+    let [input, output] = inherited;
+    let info = startup([input, output, INVALID_HANDLE_VALUE], &mut attributes);
+    // SAFETY: as above.
+    let child = unsafe {
+        create_apart(
+            &mut line,
+            true,
+            EXTENDED_STARTUPINFO_PRESENT,
+            &info.StartupInfo,
         )
     }?;
-    for handle in inherited {
-        set_inheritable(handle)?;
+    Ok((child.process, child.pid, to.into(), from.into()))
+}
+
+/// A process Windows has just made.
+pub(crate) struct Created {
+    pub pid: u32,
+    pub process: OwnedHandle,
+    thread: OwnedHandle,
+}
+
+/// Without `env` or `cwd` it gets those of this process.
+///
+/// # Safety
+/// An attribute list `info` carries must be initialized, and its values must outlive the call.
+unsafe fn create(
+    line: &mut [u16],
+    inherit: bool,
+    flags: u32,
+    env: Option<&[u16]>,
+    cwd: Option<&[u16]>,
+    info: &STARTUPINFOW,
+) -> io::Result<Created> {
+    let mut made = PROCESS_INFORMATION::default();
+    // SAFETY: every pointer is valid for the call: the command line is mutable and
+    // NUL-terminated, the environment is a double-NUL-terminated UTF-16 block or null, the
+    // directory is NUL-terminated or null, and the caller vouches for `info`.
+    check(unsafe {
+        CreateProcessW(
+            ptr::null(),
+            line.as_mut_ptr(),
+            ptr::null(),
+            ptr::null(),
+            inherit.into(),
+            flags,
+            env.map_or(ptr::null(), |env| env.as_ptr().cast()),
+            cwd.map_or(ptr::null(), <[u16]>::as_ptr),
+            info,
+            &mut made,
+        )
+    })?;
+    // SAFETY: CreateProcessW succeeded, so both handles are open and ours alone.
+    Ok(unsafe {
+        Created {
+            pid: made.dwProcessId,
+            process: OwnedHandle::from_raw_handle(made.hProcess),
+            thread: OwnedHandle::from_raw_handle(made.hThread),
+        }
+    })
+}
+
+/// `create` for a program that is to outlive this one: with its own hidden console, and outside
+/// every job it may leave.
+///
+/// # Safety
+/// As for `create`.
+pub(crate) unsafe fn create_apart(
+    line: &mut [u16],
+    inherit: bool,
+    flags: u32,
+    info: &STARTUPINFOW,
+) -> io::Result<Created> {
+    // SAFETY: the caller's promise.
+    let mut create = |flags| unsafe { create(line, inherit, flags, None, None, info) };
+    let flags = flags | CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP;
+    match create(flags | CREATE_BREAKAWAY_FROM_JOB) {
+        Err(err) if err.raw_os_error() == Some(ERROR_ACCESS_DENIED as i32) => create(flags),
+        other => other,
     }
+}
+
+fn startup(stdio: [HANDLE; 3], attributes: &mut Attributes) -> STARTUPINFOEXW {
     let mut info = STARTUPINFOEXW::default();
     info.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
     info.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
-    info.StartupInfo.hStdInput = inherited[0];
-    info.StartupInfo.hStdOutput = inherited[1];
-    info.StartupInfo.hStdError = INVALID_HANDLE_VALUE;
+    [
+        info.StartupInfo.hStdInput,
+        info.StartupInfo.hStdOutput,
+        info.StartupInfo.hStdError,
+    ] = stdio;
     info.lpAttributeList = attributes.list();
-    let mut create = |flags| {
-        let mut process = PROCESS_INFORMATION::default();
-        // SAFETY: the command line is mutable and NUL-terminated, `info` carries an initialized
-        // attribute list, and the null pointers ask for this process's environment and folder.
-        check(unsafe {
-            CreateProcessW(
-                ptr::null(),
-                line.as_mut_ptr(),
-                ptr::null(),
-                ptr::null(),
-                1,
-                EXTENDED_STARTUPINFO_PRESENT | flags,
-                ptr::null(),
-                ptr::null(),
-                &info.StartupInfo,
-                &mut process,
-            )
-        })
-        .map(|()| process)
-    };
-    let flags = CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP;
-    let process = match create(flags | CREATE_BREAKAWAY_FROM_JOB) {
-        Err(err) if err.raw_os_error() == Some(ERROR_ACCESS_DENIED as i32) => create(flags),
-        other => other,
-    }?;
-    // SAFETY: CreateProcessW succeeded, so both handles are open and ours alone.
-    let handle = unsafe {
-        drop(OwnedHandle::from_raw_handle(process.hThread));
-        OwnedHandle::from_raw_handle(process.hProcess)
-    };
-    Ok((
-        handle,
-        process.dwProcessId,
-        File::from(to),
-        File::from(from),
-    ))
+    info
 }
 
 /// An anonymous pipe, both ends not inheritable: `(read, write)`.
@@ -319,38 +288,26 @@ pub(super) fn pipe() -> io::Result<(OwnedHandle, OwnedHandle)> {
     })
 }
 
-fn set_inheritable(handle: HANDLE) -> io::Result<()> {
-    // SAFETY: `handle` is open for the call.
-    check(unsafe { SetHandleInformation(handle, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT) })
-}
-
 /// A one-attribute list for `STARTUPINFOEXW`.
 struct Attributes(Vec<usize>);
 
 impl Attributes {
-    fn new() -> io::Result<Attributes> {
-        let mut size = 0;
-        // SAFETY: a null list asks for the size only; that call reports failure by design.
-        unsafe { InitializeProcThreadAttributeList(ptr::null_mut(), 1, 0, &mut size) };
-        let mut buffer = vec![0usize; size.div_ceil(size_of::<usize>())];
-        // SAFETY: the buffer is `size` bytes, aligned for the pointers the list holds.
-        check(unsafe {
-            InitializeProcThreadAttributeList(buffer.as_mut_ptr().cast(), 1, 0, &mut size)
-        })?;
-        Ok(Attributes(buffer))
-    }
-
-    fn list(&mut self) -> LPPROC_THREAD_ATTRIBUTE_LIST {
-        self.0.as_mut_ptr().cast()
-    }
-
     /// # Safety
     /// What `value` points to must stay valid for as long as the list is used.
-    unsafe fn set(&mut self, attribute: u32, value: *const c_void, size: usize) -> io::Result<()> {
+    unsafe fn new(attribute: u32, value: *const c_void, size: usize) -> io::Result<Attributes> {
+        let mut len = 0;
+        // SAFETY: a null list asks for the size only; that call reports failure by design.
+        unsafe { InitializeProcThreadAttributeList(ptr::null_mut(), 1, 0, &mut len) };
+        let mut buffer = vec![0usize; len.div_ceil(size_of::<usize>())];
+        // SAFETY: the buffer is `len` bytes, aligned for the pointers the list holds.
+        check(unsafe {
+            InitializeProcThreadAttributeList(buffer.as_mut_ptr().cast(), 1, 0, &mut len)
+        })?;
+        let mut attributes = Attributes(buffer);
         // SAFETY: the list is initialized; the caller vouches for `value`.
         check(unsafe {
             UpdateProcThreadAttribute(
-                self.list(),
+                attributes.list(),
                 0,
                 attribute as usize,
                 value,
@@ -358,7 +315,35 @@ impl Attributes {
                 ptr::null_mut(),
                 ptr::null(),
             )
-        })
+        })?;
+        Ok(attributes)
+    }
+
+    /// Makes `handles` the only ones a child inherits. They become inheritable, so they are to be
+    /// closed right after the child has its copies.
+    ///
+    /// # Safety
+    /// The list points into `handles`, which must stay there for as long as it is used.
+    unsafe fn inheriting(handles: &[HANDLE]) -> io::Result<Attributes> {
+        // SAFETY: the caller's promise.
+        let attributes = unsafe {
+            Attributes::new(
+                PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+                handles.as_ptr().cast(),
+                size_of_val(handles),
+            )
+        }?;
+        for &handle in handles {
+            // SAFETY: plain call; a handle that is not open makes it fail.
+            check(unsafe {
+                SetHandleInformation(handle, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT)
+            })?;
+        }
+        Ok(attributes)
+    }
+
+    fn list(&mut self) -> LPPROC_THREAD_ATTRIBUTE_LIST {
+        self.0.as_mut_ptr().cast()
     }
 }
 

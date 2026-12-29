@@ -221,7 +221,13 @@ impl State {
                     // SAFETY: the other helper made these copies for this process, named once.
                     .map(|handles| unsafe { Handles::passed(handles) })
                     .transpose()?;
-                let child = ChildState::new(passed.key, passed.pid, passed.tag, handles);
+                let child = ChildState {
+                    key: passed.key,
+                    pid: passed.pid,
+                    tag: passed.tag,
+                    handles,
+                    ..ChildState::default()
+                };
                 self.children.insert(id, child);
                 self.last_child = self.last_child.max(id);
                 if standing_by {
