@@ -120,28 +120,15 @@ impl Threads {
             })
             .collect();
         for (thread, frozen) in asked {
-            match tokio::time::timeout_at(deadline, frozen).await {
-                Ok(Ok(true)) => {}
+            let went = match tokio::time::timeout_at(deadline, frozen).await {
+                Ok(Ok(true)) => continue,
                 // It did not load, or broke: what its agent did last may not be saved.
-                Ok(Err(_)) => {
-                    return Err(still_running(format!(
-                        "The chat \"{}\" could not be opened.",
-                        thread.title
-                    )));
-                }
-                Ok(Ok(false)) => {
-                    return Err(still_running(format!(
-                        "The chat \"{}\" could not be saved.",
-                        thread.title
-                    )));
-                }
-                Err(_) => {
-                    return Err(still_running(format!(
-                        "The chat \"{}\" did not close in time.",
-                        thread.title
-                    )));
-                }
-            }
+                Ok(Err(_)) => "could not be opened",
+                Ok(Ok(false)) => "could not be saved",
+                Err(_) => "did not close in time",
+            };
+            let title = &thread.title;
+            return Err(still_running(format!("The chat \"{title}\" {went}.")));
         }
         for thread in threads {
             let ended = async {
