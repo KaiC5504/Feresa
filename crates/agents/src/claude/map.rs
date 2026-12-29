@@ -208,8 +208,7 @@ pub struct Mapper {
     background: BTreeMap<String, Item>,
     tasks: Tasks,
     /// Per stream (main agent or a subagent): the API message being streamed and its open block.
-    stream_message: HashMap<Option<String>, String>,
-    open_block: HashMap<Option<String>, (String, usize)>,
+    streams: HashMap<Option<String>, (String, Option<usize>)>,
     blocks_seen: BTreeMap<String, usize>,
     todo: Todo,
     /// When the line under way came.
@@ -574,32 +573,30 @@ impl Mapper {
 
     fn stream(&mut self, line: wire::StreamEventLine) {
         let parent = line.parent_tool_use_id;
+        let usage = match &line.event {
+            StreamEvent::MessageStart { message } => message.usage,
+            StreamEvent::MessageDelta { usage } => *usage,
+            _ => None,
+        };
+        // An aborted request can report all zero, which no real request does: it always has input.
+        if let Some(usage) = usage.filter(|usage| usage.in_context() > usage.output_tokens)
+            && parent.is_none()
+        {
+            self.in_context = Some(usage.in_context());
+        }
         match line.event {
             StreamEvent::MessageStart { message } => {
-                if parent.is_none()
-                    && let Some(usage) = message.usage
-                {
-                    self.note_context(&usage);
-                }
-                self.stream_message.insert(parent, message.id);
-            }
-            StreamEvent::MessageDelta { usage } => {
-                if parent.is_none()
-                    && let Some(usage) = usage
-                {
-                    self.note_context(&usage);
-                }
+                self.streams.insert(parent, (message.id, None));
             }
             StreamEvent::ContentBlockStart {
                 index,
                 content_block,
             } => {
-                let Some(message) = self.stream_message.get(&parent).cloned() else {
+                let Some((message, open)) = self.streams.get_mut(&parent) else {
                     return;
                 };
-                self.open_block
-                    .insert(parent.clone(), (message.clone(), index));
-                let id = block_id(&message, index);
+                *open = Some(index);
+                let id = block_id(message, index);
                 match content_block {
                     Block::Text { text } => self.grow(id, text, false, &parent),
                     Block::Thinking { thinking } => self.grow(id, thinking, true, &parent),
@@ -607,7 +604,7 @@ impl Mapper {
                 }
             }
             StreamEvent::ContentBlockDelta { index, delta } => {
-                let Some(message) = self.stream_message.get(&parent) else {
+                let Some((message, _)) = self.streams.get(&parent) else {
                     return;
                 };
                 let id = block_id(message, index);
@@ -618,15 +615,14 @@ impl Mapper {
                 }
             }
             StreamEvent::ContentBlockStop { index } => {
-                let Some(message) = self.stream_message.get(&parent).cloned() else {
+                let Some((message, open)) = self.streams.get_mut(&parent) else {
                     return;
                 };
-                if self.open_block.get(&parent) == Some(&(message.clone(), index)) {
-                    self.open_block.remove(&parent);
-                }
-                self.update(&block_id(&message, index), close_text);
+                open.take_if(|open| *open == index);
+                let id = block_id(message, index);
+                self.update(&id, close_text);
             }
-            StreamEvent::Other => {}
+            StreamEvent::MessageDelta { .. } | StreamEvent::Other => {}
         }
     }
 
@@ -699,8 +695,8 @@ impl Mapper {
     /// message per block when the block is complete, before its `content_block_stop`.
     fn block_index(&mut self, parent: &Option<String>, message: &str) -> usize {
         let seen = self.blocks_seen.entry(message.to_string()).or_insert(0);
-        let index = match self.open_block.get(parent) {
-            Some((open, index)) if open == message => *index,
+        let index = match self.streams.get(parent) {
+            Some((streamed, Some(open))) if streamed == message => *open,
             _ => *seen,
         };
         *seen = (*seen).max(index + 1);
@@ -1166,8 +1162,7 @@ impl Mapper {
         self.index.clear();
         self.tools.retain(|id, _| self.background.contains_key(id));
         self.open_calls.clear();
-        self.stream_message.clear();
-        self.open_block.clear();
+        self.streams.clear();
         self.blocks_seen.clear();
     }
 
@@ -1709,16 +1704,6 @@ impl Mapper {
             compacted: None,
         };
         self.add(id, None, body);
-    }
-
-    /// The main agent's tokens in context after its latest request. An aborted request can
-    /// report all zero, which no real request does: it always has input.
-    fn note_context(&mut self, usage: &wire::ApiUsage) {
-        let input =
-            usage.input_tokens + usage.cache_read_input_tokens + usage.cache_creation_input_tokens;
-        if input > 0 {
-            self.in_context = Some(usage.in_context());
-        }
     }
 
     /// Shows an item of the running turn, in place of the one with its id when there is one.
