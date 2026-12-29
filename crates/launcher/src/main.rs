@@ -7,8 +7,7 @@
 
 mod curtain;
 
-use std::ffi::{OsStr, OsString};
-use std::os::windows::ffi::OsStrExt;
+use std::ffi::OsString;
 use std::os::windows::io::AsRawHandle;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -148,7 +147,7 @@ fn take_over(install: &Path, old: Predecessor) -> Result<(), String> {
 }
 
 fn wide(text: &str) -> Vec<u16> {
-    OsStr::new(text).encode_wide().chain(Some(0)).collect()
+    text.encode_utf16().chain(Some(0)).collect()
 }
 
 fn say(text: &str) {

@@ -51,7 +51,7 @@ impl Curtain {
             let (width, height) = (at.right - at.left, at.bottom - at.top);
             let state = takeover::state_of(old);
 
-            let class: Vec<u16> = "FeresaUpdating\0".encode_utf16().collect();
+            let class = crate::wide("FeresaUpdating");
             let program = GetModuleHandleW(ptr::null());
             RegisterClassW(&WNDCLASSW {
                 lpfnWndProc: Some(answer),
@@ -61,10 +61,7 @@ impl Curtain {
                 lpszClassName: class.as_ptr(),
                 ..mem::zeroed()
             });
-            let title: Vec<u16> = feresa_shell::places::app_name()
-                .encode_utf16()
-                .chain(Some(0))
-                .collect();
+            let title = crate::wide(feresa_shell::places::app_name());
             let window = CreateWindowExW(
                 WS_EX_APPWINDOW | WS_EX_LAYERED,
                 class.as_ptr(),
