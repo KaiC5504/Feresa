@@ -21,7 +21,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SetWindowLongPtrW, SetWindowPos, ShowWindow,
 };
 
-use crate::app_window::{corner_of, hwnd, part_input, rect_of};
+use crate::app_window::{all_above, corner_of, hwnd, part_input, rect_of};
 
 /// In the screen's pixels, counted from the corner of what the window's program draws.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -120,13 +120,7 @@ pub fn cloak(window: isize, is_cloaked: bool) -> bool {
 }
 
 fn is_above(window: HWND, under: HWND) -> bool {
-    // The windows can change places meanwhile, and this would then go round and round.
-    const AT_MOST: usize = 10_000;
-    // SAFETY: a plain call; one that is gone has none above it.
-    let above = |it: &HWND| Some(unsafe { GetWindow(*it, GW_HWNDPREV) }).filter(|it| !it.is_null());
-    std::iter::successors(above(&under), above)
-        .take(AT_MOST)
-        .any(|it| it == window)
+    all_above(under).any(|it| it == window)
 }
 
 /// Puts `window` straight above `under` if it is below, and changes no other window's place. Windows keeps a window

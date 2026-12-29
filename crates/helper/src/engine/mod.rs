@@ -21,8 +21,8 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use feresa_helper_protocol::{
-    ALL_UNSAVED, CHILD_UNSAVED, ChildInfo, MAX_OUT, MAX_SPAWN_TAG, Mode, Pass, Record, RecordBody,
-    STDERR_TAIL, STDIN_QUEUE, Spawn, ToHelper, WINDOW, codes,
+    ALL_UNSAVED, CHILD_UNSAVED, ChildInfo, FromHelper, MAX_OUT, MAX_SPAWN_TAG, Mode, Pass, Record,
+    RecordBody, STDERR_TAIL, STDIN_QUEUE, Spawn, ToHelper, WINDOW, codes,
 };
 use tokio::sync::Notify;
 use windows_sys::Win32::Foundation::WAIT_TIMEOUT;
@@ -285,6 +285,26 @@ impl Engine {
         Ok((id, pid))
     }
 
+    /// `spawn`, away from the async threads, with the answer the core gets.
+    pub async fn start(self: &Arc<Engine>, spawn: Spawn) -> FromHelper {
+        let key = spawn.key.clone();
+        let engine = self.clone();
+        let started = tokio::task::spawn_blocking(move || engine.spawn(spawn)).await;
+        let failed = match started {
+            Ok(Ok((child, pid))) => return FromHelper::Spawned { key, child, pid },
+            Ok(Err(err)) => err,
+            Err(err) => SpawnError {
+                message: format!("the start failed: {err}"),
+                not_found: false,
+            },
+        };
+        FromHelper::SpawnFailed {
+            key,
+            message: failed.message,
+            not_found: failed.not_found,
+        }
+    }
+
     /// Echoes the write as an In record at once, then queues its bytes for stdin. Empty bytes
     /// are a note that only goes on the record.
     pub fn write(
@@ -384,27 +404,28 @@ impl Engine {
         outlet: &mut Outlet,
         command: ToHelper,
     ) -> Result<(), (u64, EngineError)> {
-        let (child, done) = match command {
+        let child = command.child();
+        let done = match command {
             ToHelper::Write {
-                child,
                 after,
                 tag,
                 last,
                 bytes,
-            } => (child, self.write(child, after, tag, last, bytes)),
-            ToHelper::CloseStdin { child } => (child, self.close_stdin(child)),
-            ToHelper::Resize { child, cols, rows } => (child, self.resize(child, cols, rows)),
-            ToHelper::Kill { child } => (child, self.kill(child)),
-            ToHelper::Replay { child, from_seq } => (child, outlet.replay(child, from_seq)),
+                ..
+            } => self.write(child, after, tag, last, bytes),
+            ToHelper::CloseStdin { .. } => self.close_stdin(child),
+            ToHelper::Resize { cols, rows, .. } => self.resize(child, cols, rows),
+            ToHelper::Kill { .. } => self.kill(child),
+            ToHelper::Replay { from_seq, .. } => outlet.replay(child, from_seq),
             // A child already forgotten needs no flow control and has nothing left to save.
-            ToHelper::Consumed { child, seq } => (child, self.consumed(child, seq).or(Ok(()))),
-            ToHelper::Saved { child, seq } => (child, self.saved(child, seq).or(Ok(()))),
+            ToHelper::Consumed { seq, .. } => self.consumed(child, seq).or(Ok(())),
+            ToHelper::Saved { seq, .. } => self.saved(child, seq).or(Ok(())),
             ToHelper::Hello(_)
             | ToHelper::Spawn(_)
             | ToHelper::Detach
             | ToHelper::Shutdown
             | ToHelper::HandOver
-            | ToHelper::TakeMainName => return Ok(()),
+            | ToHelper::TakeMainName => Ok(()),
         };
         done.map_err(|err| (child, err))
     }

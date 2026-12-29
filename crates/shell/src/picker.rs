@@ -36,9 +36,9 @@ pub struct Picker(Mutex<Shown>);
 #[derive(Default)]
 struct Shown {
     id: u64,
-    open: bool,
     kind: PickKind,
-    folders: HashMap<PathBuf, HashSet<PathBuf>>,
+    /// What each held; `None` once the picker is closed.
+    folders: Option<HashMap<PathBuf, HashSet<PathBuf>>>,
     spellings: Spellings,
 }
 
@@ -84,8 +84,8 @@ impl Picker {
         let mut shown = lock(&self.0);
         *shown = Shown {
             id: shown.id + 1,
-            open: true,
             kind,
+            folders: Some(HashMap::new()),
             ..Shown::default()
         };
         shown.id
@@ -94,15 +94,17 @@ impl Picker {
     /// The spellings of the picker `id`, while it is open.
     fn spellings(&self, id: u64) -> Option<Spellings> {
         let shown = lock(&self.0);
-        (shown.open && shown.id == id).then(|| shown.spellings.clone())
+        (shown.folders.is_some() && shown.id == id).then(|| shown.spellings.clone())
     }
 
     /// Adds to what a folder showed before: a file ticked then may be missing now, and still holds.
     /// Nothing is kept for a listing that arrives after its picker closed.
     fn remember(&self, id: u64, listing: &Listing) {
         let mut shown = lock(&self.0);
-        if shown.open && shown.id == id {
-            let entries = shown.folders.entry(listing.path.clone()).or_default();
+        if shown.id == id
+            && let Some(folders) = &mut shown.folders
+        {
+            let entries = folders.entry(listing.path.clone()).or_default();
             entries.extend(listing.entries.iter().map(|e| e.path.clone()));
         }
     }
@@ -110,31 +112,27 @@ impl Picker {
     /// Closes the picker when every path is one it showed; a refused pick leaves it open.
     fn finish(&self, id: u64, paths: &[PathBuf]) -> Result<PickKind, String> {
         let mut shown = lock(&self.0);
-        if !shown.open || shown.id != id {
-            return Err(CLOSED.to_string());
-        }
+        let folders = shown.folders.as_ref().filter(|_| shown.id == id);
+        let folders = folders.ok_or(CLOSED)?;
         let allowed = match shown.kind {
-            PickKind::Folder => paths.len() == 1 && shown.folders.contains_key(&paths[0]),
+            PickKind::Folder => paths.len() == 1 && folders.contains_key(&paths[0]),
             PickKind::Files => paths.iter().all(|path| {
                 path.parent()
-                    .and_then(|folder| shown.folders.get(folder))
+                    .and_then(|folder| folders.get(folder))
                     .is_some_and(|entries| entries.contains(path))
             }),
         };
         if !allowed {
             return Err("Feresa takes only what its picker showed.".to_string());
         }
-        let kind = shown.kind;
-        shown.open = false;
-        shown.folders.clear();
-        Ok(kind)
+        shown.folders = None;
+        Ok(shown.kind)
     }
 
     pub fn close(&self, id: u64) {
         let mut shown = lock(&self.0);
         if shown.id == id {
-            shown.open = false;
-            shown.folders.clear();
+            shown.folders = None;
         }
     }
 }

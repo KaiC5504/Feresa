@@ -4,7 +4,6 @@
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use feresa_phone_protocol::{Answer, ChatPage, HomeSession, PushSetup, StartOptions};
@@ -234,7 +233,7 @@ impl Unsaved {
 }
 
 /// Runs on a thread of its own until the phone is dropped, and writes what is left first.
-pub fn keep_saving(shared: Arc<Shared>, dir: PathBuf) {
+pub fn keep_saving(shared: &Shared) {
     loop {
         {
             let state = shared.lock();
@@ -248,11 +247,11 @@ pub fn keep_saving(shared: Arc<Shared>, dir: PathBuf) {
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
         }
         let disk = lock(&shared.disk);
-        let (work, over) = {
+        let (saves, over) = {
             let mut state = shared.lock();
-            (Work::take(&mut state), state.over)
+            (to_save(&mut state), state.over)
         };
-        work.write(&dir);
+        saves.into_iter().for_each(|save| save(&shared.dir));
         drop(disk);
         shared.lock().drop_closed_chats();
         if over {
@@ -261,77 +260,62 @@ pub fn keep_saving(shared: Arc<Shared>, dir: PathBuf) {
     }
 }
 
-struct Work {
-    forget: bool,
-    pairing: Option<Option<Pairing>>,
-    home: Option<SavedHome>,
-    outbox: Option<Vec<SavedAnswer>>,
-    push: Option<Option<SavedPush>>,
-    messages: Option<Vec<SavedMessage>>,
-    log: Option<Unwritten>,
-    files: Option<SavedFiles>,
-    chats: Vec<(String, Option<ChatPage>)>,
-}
+type Save = Box<dyn FnOnce(&Path)>;
 
-impl Work {
-    fn take(state: &mut State) -> Self {
-        let unsaved = std::mem::take(&mut state.unsaved);
-        Self {
-            forget: unsaved.forget,
-            pairing: unsaved.pairing.then(|| state.pairing.clone()),
-            home: unsaved.home.then(|| state.home_to_save()),
-            outbox: unsaved.outbox.then(|| state.outbox_to_save()),
-            push: unsaved.push.then(|| state.push_to_save()),
-            messages: unsaved.messages.then(|| state.messages_to_save()),
-            log: unsaved.log.then(|| state.log_unwritten()),
-            files: unsaved.files.then(|| state.files.to_save()),
-            chats: unsaved
-                .chats
-                .into_iter()
-                .map(|id| {
-                    let page = state.chat_to_save(&id);
-                    (id, page)
-                })
-                .collect(),
-        }
+/// What has changed as it is now, each to be saved in its turn with the state free again.
+fn to_save(state: &mut State) -> Vec<Save> {
+    fn whole<T: Serialize + 'static>(file: &'static str, value: Option<T>) -> Save {
+        Box::new(move |dir| put(&dir.join(file), value.as_ref()))
     }
-
-    fn write(self, dir: &Path) {
-        if self.forget {
-            erase(dir);
-        }
-        if let Some(pairing) = &self.pairing {
-            put(&dir.join(PAIRING), pairing.as_ref());
-        }
-        if let Some(home) = &self.home {
-            put(&dir.join(HOME), Some(home));
-        }
-        if let Some(outbox) = &self.outbox {
-            put(&dir.join(OUTBOX), Some(outbox));
-        }
-        if let Some(push) = &self.push {
-            put(&dir.join(PUSH), push.as_ref());
-        }
-        if let Some(messages) = &self.messages {
-            put(&dir.join(MESSAGES), Some(messages));
-            drop_sent_pictures(dir, messages);
-        }
-        if let Some(log) = &self.log {
-            write_log(&dir.join(LOG), log);
-        }
-        if let Some(files) = &self.files {
+    let unsaved = std::mem::take(&mut state.unsaved);
+    let mut saves: Vec<Save> = Vec::new();
+    if unsaved.forget {
+        saves.push(Box::new(erase));
+    }
+    if unsaved.pairing {
+        saves.push(whole(PAIRING, state.pairing.clone()));
+    }
+    if unsaved.home {
+        saves.push(whole(HOME, Some(state.home_to_save())));
+    }
+    if unsaved.outbox {
+        saves.push(whole(OUTBOX, Some(state.outbox_to_save())));
+    }
+    if unsaved.push {
+        saves.push(whole(PUSH, state.push_to_save()));
+    }
+    if unsaved.messages {
+        let messages = state.messages_to_save();
+        saves.push(Box::new(move |dir| {
+            put(&dir.join(MESSAGES), Some(&messages));
+            drop_sent_pictures(dir, &messages);
+        }));
+    }
+    if unsaved.log {
+        let log = state.log.unwritten();
+        saves.push(Box::new(move |dir| write_log(&dir.join(LOG), &log)));
+    }
+    if unsaved.files {
+        let files = state.files.to_save();
+        saves.push(Box::new(move |dir| {
             // The list on disk may still name what this one no longer does.
-            if put_files(dir, files) {
-                files::drop_left(dir, files);
+            if put_files(dir, &files) {
+                files::drop_left(dir, &files);
             }
-        }
-        for (id, page) in &self.chats {
-            put(&chat_path(dir, id), page.as_ref());
-        }
-        if !self.chats.is_empty() {
-            keep_the_newest(&dir.join(CHATS), SAVED_CHATS);
-        }
+        }));
     }
+    if !unsaved.chats.is_empty() {
+        for id in unsaved.chats {
+            let page = state.chat_to_save(&id);
+            saves.push(Box::new(move |dir| {
+                put(&chat_path(dir, &id), page.as_ref());
+            }));
+        }
+        saves.push(Box::new(|dir| {
+            keep_the_newest(&dir.join(CHATS), SAVED_CHATS)
+        }));
+    }
+    saves
 }
 
 /// A failed write leaves the last whole file in place; the next change writes it again.
@@ -376,12 +360,17 @@ fn drop_sent_pictures(dir: &Path, messages: &[SavedMessage]) {
         .flat_map(|message| &message.pictures)
         .map(|picture| outgoing_path(dir, &picture.picture_id))
         .collect();
-    let Ok(files) = fs::read_dir(dir.join(OUTGOING)) else {
-        return;
-    };
-    for file in files.flatten().map(|file| file.path()) {
-        if !kept.contains(&file) {
-            let _ = fs::remove_file(file);
+    drop_all_but(&kept, &dir.join(OUTGOING), |file| fs::remove_file(file));
+}
+
+pub fn drop_all_but(
+    kept: &[PathBuf],
+    folder: &Path,
+    remove: impl Fn(&Path) -> std::io::Result<()>,
+) {
+    for there in fs::read_dir(folder).into_iter().flatten().flatten() {
+        if !kept.contains(&there.path()) {
+            let _ = remove(&there.path());
         }
     }
 }

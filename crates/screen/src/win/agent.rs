@@ -24,7 +24,7 @@ use windows::Win32::UI::HiDpi::{
 use super::desk::Desk;
 use super::display::Size;
 use super::video::Way;
-use super::{desk, input, sound, video};
+use super::{desk, input, read_frame, sound, video};
 use crate::seal::Said;
 
 const MAX_ASK: usize = 16 << 20;
@@ -76,6 +76,8 @@ pub(super) struct Shared {
     pub own_screen: AtomicBool,
     pub key_frame: AtomicBool,
     pub done: AtomicBool,
+    /// Where on the desktop the picture is.
+    pub place: Mutex<RECT>,
 }
 
 impl Shared {
@@ -89,21 +91,9 @@ impl Shared {
     }
 }
 
-/// `None` once the service hung up.
-fn read(from: &mut impl Read) -> io::Result<Option<ScreenAsk>> {
-    let mut len = [0; 4];
-    match from.read_exact(&mut len) {
-        Err(err) if err.kind() == io::ErrorKind::UnexpectedEof => return Ok(None),
-        read => read?,
-    }
-    let len = u32::from_le_bytes(len) as usize;
-    if len > MAX_ASK {
-        return Err(io::ErrorKind::InvalidData.into());
-    }
-    let mut bytes = vec![0; len];
-    from.read_exact(&mut bytes)?;
-    match Said::from_bytes(&bytes)? {
-        Said::Text(text) => Ok(Some(serde_json::from_str(&text)?)),
+fn read(from: &mut impl Read) -> io::Result<ScreenAsk> {
+    match Said::from_bytes(&read_frame(from, MAX_ASK)?)? {
+        Said::Text(text) => Ok(serde_json::from_str(&text)?),
         Said::Bytes(_) => Err(io::ErrorKind::InvalidData.into()),
     }
 }
@@ -128,7 +118,7 @@ fn write(said: &std::sync::mpsc::Receiver<Said>, sound: &AtomicUsize) {
 
 /// Does what is asked until the service hangs up.
 fn listen(from: &mut impl Read, shared: &Shared, press: &Sender<ScreenAsk>) {
-    while let Ok(Some(ask)) = read(from) {
+    while let Ok(ask) = read(from) {
         match ask {
             ScreenAsk::Start { .. } => {}
             ScreenAsk::OwnScreen { on } => {
@@ -166,13 +156,13 @@ pub fn run() -> ExitCode {
         move || write(&said, &sound)
     });
     let mut from = BufReader::new(io::stdin());
-    let Ok(Some(ScreenAsk::Start {
+    let Ok(ScreenAsk::Start {
         width,
         height,
         hz,
         own_screen,
         from: name,
-    })) = read(&mut from)
+    }) = read(&mut from)
     else {
         return ExitCode::from(2);
     };
@@ -182,7 +172,8 @@ pub fn run() -> ExitCode {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
         let _ = MFStartup(MF_VERSION, MFSTARTUP_FULL);
     }
-    let shared = Arc::new(Shared {
+    // For as long as the process runs, as the threads below do.
+    let shared: &'static Shared = Box::leak(Box::new(Shared {
         out: Out { said: say, sound },
         desk: Desk::default(),
         way: Mutex::default(),
@@ -192,25 +183,14 @@ pub fn run() -> ExitCode {
         own_screen: AtomicBool::new(own_screen),
         key_frame: AtomicBool::new(true),
         done: AtomicBool::new(false),
-    });
-    let place = Arc::new(Mutex::new(RECT::default()));
+        place: Mutex::default(),
+    }));
     let (press, presses) = channel();
-    let pressing = spawn({
-        let (place, shared) = (place.clone(), shared.clone());
-        move || input::run(&presses, &place, &shared)
-    });
-    spawn({
-        let shared = shared.clone();
-        move || desk::run(shared, &name)
-    });
-    spawn({
-        let shared = shared.clone();
-        move || sound::run(&shared)
-    });
-    spawn({
-        let (shared, press) = (shared.clone(), press.clone());
-        move || listen(&mut from, &shared, &press)
-    });
+    let pressing = spawn(move || input::run(&presses, shared));
+    spawn(move || desk::run(shared, &name));
+    spawn(move || sound::run(shared));
+    let asked = press.clone();
+    spawn(move || listen(&mut from, shared, &asked));
     let size = Size {
         width: width.clamp(640, 7680) & !1,
         height: height.clamp(480, 4320) & !1,
@@ -218,7 +198,7 @@ pub fn run() -> ExitCode {
     };
     // SAFETY: a plain call; it counts for as long as this thread runs.
     unsafe { SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED) };
-    let done = video::run(&shared, &place, size);
+    let done = video::run(shared, size);
     // No key stays down when the process ends.
     shared.done.store(true, Relaxed);
     let _ = press.send(ScreenAsk::LetGo);

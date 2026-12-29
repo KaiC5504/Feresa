@@ -8,7 +8,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
 #[cfg(test)]
 use std::sync::atomic::Ordering::SeqCst;
-use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -92,13 +92,13 @@ pub fn begin(
     report: impl Fn(Progress) + Send + 'static,
 ) -> Fetch {
     let (sender, events) = channel();
-    let target = match &job {
-        Job::New { target, .. } => target.clone(),
-        Job::Left { files, .. } => files.target.clone(),
+    let (side, files, is_ours) = match job {
+        Job::New { side, target } => (side, Files::of(target), false),
+        Job::Left { side, files } => (side, files, true),
     };
     let standing = Arc::new(Mutex::new(Standing {
         stage: Stage::Running,
-        target: target.clone(),
+        target: files.target.clone(),
         cancelled: false,
     }));
     let fetch = Fetch {
@@ -106,14 +106,10 @@ pub fn begin(
         standing: standing.clone(),
     };
     thread::spawn(move || {
-        let (side, files) = match job {
-            Job::New { side, .. } => (side, None),
-            Job::Left { side, files } => (side, Some(files)),
-        };
         let mut run = Run {
             side,
-            target,
             files,
+            is_ours,
             cookies,
             pace,
             events,
@@ -137,9 +133,9 @@ fn guarded<T>(work: impl FnOnce() -> Result<T, Stop>) -> Result<T, Stop> {
 
 struct Run {
     side: Side,
-    target: PathBuf,
-    /// Known once their name is taken.
-    files: Option<Files>,
+    files: Files,
+    /// Whether their name is taken, and by this download.
+    is_ours: bool,
     cookies: Arc<dyn Cookies>,
     pace: Pace,
     events: Receiver<Event>,
@@ -181,29 +177,30 @@ impl Run {
 
     fn whole(&mut self) -> Result<PathBuf, Stop> {
         self.report(self.side.received(), 0, State::Running);
-        match self.files.clone() {
-            Some(files) => self.go_on(&files),
-            None => self.start(),
+        if self.is_ours {
+            self.go_on()
+        } else {
+            self.start()
         }
     }
 
     fn start(&mut self) -> Result<PathBuf, Stop> {
-        if !Files::fit(&self.target) {
+        if !Files::fit(&self.files.target) {
             return Err(Stop::fail(TOO_LONG));
         }
-        if !Files::have_room_for(&self.target, self.side.size) {
+        if !Files::have_room_for(&self.files.target, self.side.size) {
             return Err(Stop::fail(NO_SPACE));
         }
-        let files = Files::reserve(&self.target).map_err(|err| Stop::disk(&err))?;
-        self.files = Some(files.clone());
-        lock(&self.standing).target = files.target.clone();
-        let laid_out = files.claim().and_then(|part| {
-            files::patiently(files::PATIENCE, || files.save(&self.side))?;
+        self.files = Files::reserve(&self.files.target).map_err(|err| Stop::disk(&err))?;
+        self.is_ours = true;
+        lock(&self.standing).target = self.files.target.clone();
+        let laid_out = self.files.claim().and_then(|part| {
+            files::patiently(files::PATIENCE, || self.files.save(&self.side))?;
             files::lay_out(&part, self.side.size)?;
             Ok(part)
         });
         match laid_out {
-            Ok(part) => self.fetch(&files, part, true),
+            Ok(part) => self.fetch(part, true),
             Err(err) => match Stop::disk(&err) {
                 Stop::Fail(reason) => Err(Stop::Refuse(reason)),
                 other => Err(other),
@@ -211,7 +208,8 @@ impl Run {
         }
     }
 
-    fn go_on(&mut self, files: &Files) -> Result<PathBuf, Stop> {
+    fn go_on(&mut self) -> Result<PathBuf, Stop> {
+        let files = &self.files;
         let part = files.claim().or_else(|err| match err.kind() {
             // Its data is gone, and the side file alone is enough to start over.
             io::ErrorKind::NotFound if files.side().exists() => {
@@ -230,7 +228,7 @@ impl Run {
             _ => return Err(Stop::Gone),
         };
         if self.side.left.is_empty() {
-            return self.finish(files, part);
+            return self.finish(part);
         }
         let url = self.request()?.url;
         if self.aside(move || proxy::applies(&url))? {
@@ -239,25 +237,25 @@ impl Run {
             ));
         }
         let known = self.side.check.as_ref().is_some_and(Check::lasts);
-        self.fetch(files, part, known)
+        self.fetch(part, known)
     }
 
     /// With `known`, the server's version of the file is the one in the side file.
-    fn fetch(&mut self, files: &Files, part: File, mut known: bool) -> Result<PathBuf, Stop> {
+    fn fetch(&mut self, part: File, mut known: bool) -> Result<PathBuf, Stop> {
         let mut rounds = 0;
         while rounds < MOST_ROUNDS {
             let had = self.side.received();
-            if known && self.connect(files)? {
-                return self.finish(files, part);
+            if known && self.connect()? {
+                return self.finish(part);
             }
-            known = self.start_over(files, &part)?;
+            known = self.start_over(&part)?;
             // A round that got further with the same version costs nothing.
             if self.side.received() <= had {
                 rounds += 1;
             }
         }
-        self.fetch_whole(files, &part)?;
-        self.finish(files, part)
+        self.fetch_whole(&part)?;
+        self.finish(part)
     }
 
     fn request(&self) -> Result<Request, Stop> {
@@ -271,7 +269,7 @@ impl Run {
 
     /// Asks the server for the file as it is now, and drops what was received of another version.
     /// False when its answers do not agree with each other.
-    fn start_over(&mut self, files: &Files, part: &File) -> Result<bool, Stop> {
+    fn start_over(&mut self, part: &File) -> Result<bool, Stop> {
         let Some(found) = self.insist(Instant::now(), ask::look)? else {
             return Ok(false);
         };
@@ -279,11 +277,10 @@ impl Run {
         if !self.side.check.as_ref().is_some_and(same) || found.size != self.side.size {
             self.can_be_the_file(found.size, &found.kind)?;
             let mut side = self.side.clone();
-            side.size = found.size;
-            side.void();
+            side.void(found.size);
             side.check = Some(found.check);
             side.kind = side.kind.or(found.kind);
-            self.empty(files, part, side)?;
+            self.empty(part, side)?;
         }
         Ok(true)
     }
@@ -301,7 +298,7 @@ impl Run {
     /// For servers whose answers never agree, such as several that name the same file differently.
     /// Whatever they say, one answer is one version. The side file says that nothing was received,
     /// since no other answer can go on with it.
-    fn fetch_whole(&mut self, files: &Files, part: &File) -> Result<(), Stop> {
+    fn fetch_whole(&mut self, part: &File) -> Result<(), Stop> {
         let mut pulse = Pulse::new(0);
         let (mut best, mut got_further, mut in_vain) = (0, Instant::now(), 0);
         loop {
@@ -311,11 +308,10 @@ impl Run {
             let size = whole.size;
             self.can_be_the_file(size, &whole.kind)?;
             let mut side = self.side.clone();
-            side.size = size;
-            side.void();
+            side.void(size);
             side.comes_from(&whole.source);
-            self.empty(files, part, side)?;
-            let received = self.receive_whole(files, whole, &mut pulse)?;
+            self.empty(part, side)?;
+            let received = self.receive_whole(whole, &mut pulse)?;
             if received == size {
                 return Ok(());
             }
@@ -332,17 +328,12 @@ impl Run {
     }
 
     /// How much came before the answer ended.
-    fn receive_whole(
-        &mut self,
-        files: &Files,
-        whole: ask::Whole,
-        pulse: &mut Pulse,
-    ) -> Result<u64, Stop> {
+    fn receive_whole(&mut self, whole: ask::Whole, pulse: &mut Pulse) -> Result<u64, Stop> {
         let worker = self.next_worker;
         self.next_worker += 1;
         let mut plan = Plan::even(whole.size, 1);
         plan.take(worker);
-        let round = self.round(files, whole.check, plan)?;
+        let round = self.round(whole.check, plan)?;
         let (receiving, events) = (round.clone(), self.sender.clone());
         thread::spawn(move || {
             let body = whole.body.into_body().into_reader();
@@ -352,14 +343,12 @@ impl Run {
         pulse.start_again();
         let end = guarded(|| {
             loop {
-                match self.events.recv_timeout(pulse.next(&self.pace)) {
-                    Ok(Event::Pause) => return Err(Stop::Pause(None)),
-                    Ok(Event::Cancel) => return Err(Stop::Cancel),
-                    Ok(Event::Ended(ended, outcome)) if ended == worker => {
-                        return match outcome {
-                            Outcome::Disk(err) => Err(Stop::disk(&err)),
-                            _ => Ok(round.received()),
-                        };
+                match self.heard(pulse.next(&self.pace))? {
+                    Some(Event::Ended(ended, Outcome::Disk(err))) if ended == worker => {
+                        return Err(Stop::disk(&err));
+                    }
+                    Some(Event::Ended(ended, _)) if ended == worker => {
+                        return Ok(round.received());
                     }
                     _ => {}
                 }
@@ -415,12 +404,12 @@ impl Run {
     }
 
     /// Makes the files those of a download that has received nothing.
-    fn empty(&mut self, files: &Files, part: &File, side: Side) -> Result<(), Stop> {
+    fn empty(&mut self, part: &File, side: Side) -> Result<(), Stop> {
         // Saved first: a side file must never describe the old data as the new version's.
-        self.save(files, &side, false)?;
+        self.save(&side, false)?;
         self.side = side;
         part.set_len(0).map_err(|err| Stop::disk(&err))?;
-        if !Files::have_room_for(&files.target, self.side.size) {
+        if !Files::have_room_for(&self.files.target, self.side.size) {
             return Err(Stop::fail(NO_SPACE));
         }
         files::lay_out(part, self.side.size).map_err(|err| Stop::disk(&err))?;
@@ -429,10 +418,10 @@ impl Run {
     }
 
     /// Waits for whoever holds the side file. A pause ends that, unless every byte is there.
-    fn save(&mut self, files: &Files, side: &Side, finishing: bool) -> Result<(), Stop> {
+    fn save(&mut self, side: &Side, finishing: bool) -> Result<(), Stop> {
         let begun = Instant::now();
         while begun.elapsed() < files::PATIENCE {
-            match files.save(side) {
+            match self.files.save(side) {
                 Err(err) if files::held(&err) => match self.wait(files::TRY_EVERY) {
                     Err(Stop::Pause(_)) if finishing => {}
                     waited => waited?,
@@ -440,7 +429,7 @@ impl Run {
                 saved => return saved.map_err(|err| Stop::disk(&err)),
             }
         }
-        files.save(side).map_err(|err| Stop::disk(&err))
+        self.files.save(side).map_err(|err| Stop::disk(&err))
     }
 
     /// Runs something slow on another thread, so that Pause and Cancel do not wait for it.
@@ -455,22 +444,25 @@ impl Run {
         working.join().map_err(|_| Stop::fail(UNEXPECTED))
     }
 
+    /// What a connection to the version before says is passed over.
     fn wait(&mut self, time: Duration) -> Result<(), Stop> {
         let until = Instant::now() + time;
-        loop {
-            let left = until.saturating_duration_since(Instant::now());
-            match self.events.recv_timeout(left) {
-                Ok(Event::Pause) => return Err(Stop::Pause(None)),
-                Ok(Event::Cancel) => return Err(Stop::Cancel),
-                // From a connection to the version before.
-                Ok(Event::Opened(..) | Event::Ended(..)) => {}
-                Err(_) => return Ok(()),
-            }
+        let left = || until.saturating_duration_since(Instant::now());
+        while self.heard(left())?.is_some() {}
+        Ok(())
+    }
+
+    /// What a connection says within this time.
+    fn heard(&self, within: Duration) -> Result<Option<Event>, Stop> {
+        match self.events.recv_timeout(within) {
+            Ok(Event::Pause) => Err(Stop::Pause(None)),
+            Ok(Event::Cancel) => Err(Stop::Cancel),
+            heard => Ok(heard.ok()),
         }
     }
 
     /// Fetches everything that is left; false when the server has another version of the file.
-    fn connect(&mut self, files: &Files) -> Result<bool, Stop> {
+    fn connect(&mut self) -> Result<bool, Stop> {
         let Some(check) = self.side.check.clone() else {
             return Ok(false);
         };
@@ -479,7 +471,7 @@ impl Run {
             Some(plan) if self.side.received() > 0 => plan,
             _ => Plan::even(self.side.size, self.pace.start),
         };
-        let round = self.round(files, check, plan)?;
+        let round = self.round(check, plan)?;
         let mut crew = Crew::new(self.pace.start, self.pace.more, self.pace.most);
         let mut saving = None;
         // The connections have to stop before anything else is done, also after a panic.
@@ -494,13 +486,13 @@ impl Run {
         end
     }
 
-    fn round(&self, files: &Files, check: Check, plan: Plan) -> Result<Arc<Round>, Stop> {
+    fn round(&self, check: Check, plan: Plan) -> Result<Arc<Round>, Stop> {
         Ok(Arc::new(Round::new(
             self.request()?,
             self.cookies.clone(),
             check,
-            files.clone(),
-            files.open().map_err(|err| Stop::disk(&err))?,
+            self.files.clone(),
+            self.files.open().map_err(|err| Stop::disk(&err))?,
             plan,
             self.side.sources.clone(),
         )))
@@ -531,54 +523,52 @@ impl Run {
                 let (round, events) = (round.clone(), self.sender.clone());
                 thread::spawn(move || {
                     let working = AssertUnwindSafe(|| round.work(worker, place, &agent, &events));
-                    let outcome = catch_unwind(working).unwrap_or(Outcome::Lost);
+                    let outcome = catch_unwind(working).unwrap_or(Outcome::Not(Trouble::Lost));
                     lock(&round.sheet).plan.release(worker);
                     let _ = events.send(Event::Ended(worker, outcome));
                 });
             }
 
-            match self.events.recv_timeout(pulse.next(&self.pace)) {
-                Ok(Event::Pause) => return Err(Stop::Pause(None)),
-                Ok(Event::Cancel) => return Err(Stop::Cancel),
-                Ok(Event::Opened(worker, open)) => {
+            match self.heard(pulse.next(&self.pace))? {
+                Some(Event::Opened(worker, open)) => {
                     self.busy = false;
                     #[cfg(test)]
                     self.pace.peak.fetch_max(open, SeqCst);
                     crew.opened(worker, open);
                 }
-                Ok(Event::Ended(worker, outcome)) => {
+                Some(Event::Ended(worker, outcome)) => {
                     if crew.workers.remove(&worker).is_none() {
                         continue;
                     }
                     let others = lock(&round.sheet).open;
                     match outcome {
                         Outcome::Finished | Outcome::Moved => {}
-                        Outcome::Changed => return Ok(false),
-                        Outcome::NoPart => {
+                        Outcome::Disk(err) => return Err(Stop::disk(&err)),
+                        Outcome::Not(Trouble::Changed) => return Ok(false),
+                        Outcome::Not(Trouble::NoPart) => {
                             self.turned_away(false);
                             if crew.sent_no_part() {
                                 return Ok(false);
                             }
                         }
-                        Outcome::Disk(err) => return Err(Stop::disk(&err)),
-                        Outcome::Busy(wait) => {
+                        Outcome::Not(Trouble::Busy(wait)) => {
                             self.turned_away(true);
                             crew.refused(wait);
                         }
-                        Outcome::Refused if others > 0 => {
+                        Outcome::Not(Trouble::Refused) if others > 0 => {
                             self.turned_away(false);
                             crew.refused(None);
                         }
-                        Outcome::Refused | Outcome::Lost => crew.lost(),
-                        Outcome::Error(status) => {
+                        Outcome::Not(Trouble::Answered(status)) => {
                             self.turned_away(false);
                             if crew.answered_with_error(status) {
                                 return Err(Stop::answered(status));
                             }
                         }
+                        Outcome::Not(_) => crew.lost(),
                     }
                 }
-                Err(RecvTimeoutError::Timeout | RecvTimeoutError::Disconnected) => {}
+                _ => {}
             }
 
             let received = round.received();
@@ -606,12 +596,13 @@ impl Run {
         }
     }
 
-    fn finish(&mut self, files: &Files, part: File) -> Result<PathBuf, Stop> {
+    fn finish(&mut self, part: File) -> Result<PathBuf, Stop> {
         part.sync_all().map_err(|err| Stop::disk(&err))?;
         self.side.left.clear();
-        self.save(files, &self.side.clone(), true)?;
+        self.save(&self.side.clone(), true)?;
         files::set_sparse(&part, false);
         drop(part);
+        let files = &self.files;
         let watching = files.claim_unwritten().map_err(|err| Stop::disk(&err))?;
         let name = files.target.file_name().unwrap_or_default();
         let sources = &self.side.sources;
@@ -650,19 +641,20 @@ impl Run {
             Err(Stop::Fail(reason)) => (true, State::Failed(reason)),
             Err(Stop::Refuse(reason)) => (false, State::Failed(reason)),
             Err(Stop::Gone) => {
-                self.files = None;
+                self.is_ours = false;
                 let reason = "This download is no longer there.";
                 (true, State::Failed(reason.to_string()))
             }
         };
         let mut standing = lock(&self.standing);
-        let unwanted = !keep || standing.cancelled;
-        let kept = self.files.take();
-        let (removed, left) = if unwanted { (kept, None) } else { (None, kept) };
-        standing.stage = left.map_or(Stage::Over, Stage::Left);
+        let stays = keep && !standing.cancelled;
+        standing.stage = match self.is_ours && stays {
+            true => Stage::Left(self.files.clone()),
+            false => Stage::Over,
+        };
         drop(standing);
-        if let Some(files) = removed {
-            clear(files, &self.standing);
+        if self.is_ours && !stays {
+            clear(self.files.clone(), &self.standing);
         }
         self.report(received, 0, state);
     }
@@ -670,76 +662,58 @@ impl Run {
 
 /// The regular look at how much has arrived.
 struct Pulse {
-    ticked: Instant,
     /// When bytes last came.
     arrived: Instant,
-    received: u64,
-    speed: Speed,
+    /// How much there was at each look of the last few seconds, for the speed the owner reads.
+    looks: VecDeque<(Instant, u64)>,
 }
 
 impl Pulse {
     fn new(received: u64) -> Pulse {
         let now = Instant::now();
         Pulse {
-            ticked: now,
             arrived: now,
-            received,
-            speed: Speed::new(now, received),
+            looks: VecDeque::from([(now, received)]),
         }
     }
 
     /// For the next answer from the first byte. The time between the two was no sleep, and counts
     /// as time without bytes.
     fn start_again(&mut self) {
-        *self = Pulse {
-            arrived: self.arrived,
-            ..Pulse::new(0)
-        };
+        self.looks = Pulse::new(0).looks;
+    }
+
+    fn last(&self) -> (Instant, u64) {
+        self.looks[self.looks.len() - 1]
     }
 
     fn next(&self, pace: &Pace) -> Duration {
-        (self.ticked + pace.tick).saturating_duration_since(Instant::now())
+        (self.last().0 + pace.tick).saturating_duration_since(Instant::now())
     }
 
     /// The speed, when it is time for a report. Pauses when nothing has come for too long.
     fn tick(&mut self, pace: &Pace, received: u64, why: &'static str) -> Result<Option<u64>, Stop> {
         let now = Instant::now();
-        if now < self.ticked + pace.tick {
+        let (ticked, before) = self.last();
+        if now < ticked + pace.tick {
             return Ok(None);
         }
-        if now - self.ticked > ASLEEP {
-            self.arrived += now - self.ticked;
+        if now - ticked > ASLEEP {
+            self.arrived += now - ticked;
         }
-        self.ticked = now;
-        if received > self.received {
-            self.received = received;
+        if received > before {
             self.arrived = now;
         } else if now - self.arrived >= pace.lost {
             return Err(Stop::Pause(Some(why)));
         }
-        Ok(Some(self.speed.at(now, received)))
-    }
-}
-
-/// The speed over the last few seconds, for the owner to read.
-struct Speed {
-    seen: VecDeque<(Instant, u64)>,
-}
-
-impl Speed {
-    fn new(now: Instant, received: u64) -> Speed {
-        Speed {
-            seen: VecDeque::from([(now, received)]),
+        self.looks.push_back((now, received));
+        while self.looks.len() > 2 && now - self.looks[1].0 >= SPEED_OVER {
+            self.looks.pop_front();
         }
-    }
-
-    fn at(&mut self, now: Instant, received: u64) -> u64 {
-        self.seen.push_back((now, received));
-        while self.seen.len() > 2 && now - self.seen[1].0 >= SPEED_OVER {
-            self.seen.pop_front();
-        }
-        let (since, before) = self.seen[0];
+        let (since, before) = self.looks[0];
         let seconds = (now - since).as_secs_f64().max(0.001);
-        (received.saturating_sub(before) as f64 / seconds) as u64
+        Ok(Some(
+            (received.saturating_sub(before) as f64 / seconds) as u64,
+        ))
     }
 }

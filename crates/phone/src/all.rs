@@ -27,11 +27,6 @@ pub struct All {
 struct Held {
     /// The first is always there, paired or not.
     devices: Vec<Arc<Device>>,
-    /// The app is on screen.
-    front: bool,
-    log: Option<(bool, String)>,
-    into: Option<String>,
-    keeps_moving: bool,
     /// The device each chat is on, as notifications said.
     said: HashMap<String, String>,
     /// There is one more device, or one less.
@@ -156,34 +151,10 @@ impl All {
         self.held().said.insert(thread_id, device);
     }
 
-    pub fn set_front(&self, front: bool) -> Vec<Arc<Device>> {
-        let mut held = self.held();
-        held.front = front;
-        held.devices.clone()
-    }
-
-    pub fn set_log(&self, on: bool, version: &str) {
-        let mut held = self.held();
-        held.log = Some((on, version.to_owned()));
-        for device in &held.devices {
-            device.keep_log(on, version.to_owned());
-        }
-    }
-
-    pub fn receive_into(&self, folder: &str) {
-        let mut held = self.held();
-        held.into = Some(folder.to_owned());
-        for device in &held.devices {
-            device.receive_into(folder.to_owned());
-        }
-    }
-
-    pub fn keep_moving(&self, on: bool) {
-        let mut held = self.held();
-        held.keeps_moving = on;
-        for device in &held.devices {
-            device.keep_moving(on);
-        }
+    /// Changes them all with the list locked: a device that is met meanwhile takes after the first.
+    pub fn each(&self, change: impl Fn(&Device)) {
+        let held = self.held();
+        held.devices.iter().for_each(|device| change(device));
     }
 
     // What the listener is told
@@ -219,29 +190,23 @@ impl All {
     }
 
     pub fn home(&self) -> HomeView {
-        let mut views: Vec<HomeView> = self
-            .shown()
-            .iter()
-            .map(|device| device.shared.lock().home_view())
-            .collect();
+        let shown = self.shown().into_iter();
+        let views = shown.map(|device| device.shared.lock().home_view());
+        let mut views: Vec<HomeView> = views.collect();
         let devices = self.devices();
         let mut all = views.remove(0);
         if !views.is_empty() {
             all.link = self.link();
-            all.current |= views.iter().any(|view| view.current);
-            all.seen_ms = all
-                .seen_ms
-                .max(views.iter().filter_map(|it| it.seen_ms).max());
-            all.waiting.extend(
-                views
-                    .iter_mut()
-                    .flat_map(|it| std::mem::take(&mut it.waiting)),
-            );
+            let mut homes = vec![std::mem::take(&mut all.sessions)];
+            for view in views {
+                all.current |= view.current;
+                all.seen_ms = all.seen_ms.max(view.seen_ms);
+                all.waiting.extend(view.waiting);
+                homes.push(view.sessions);
+            }
             all.waiting.sort_by_key(|message| message.at_ms);
-            let first = std::mem::take(&mut all.sessions);
-            let rest = views.into_iter().map(|view| view.sessions);
             let ids = devices.iter().map(|device| device.id.as_str());
-            (all.sessions, all.on) = as_one(ids.zip([first].into_iter().chain(rest)));
+            (all.sessions, all.on) = as_one(ids.zip(homes));
         }
         all.devices = devices;
         all
@@ -306,18 +271,7 @@ impl All {
             drop(device.shared.with(|state| state.set_push(push)));
         }
         let mut held = self.held();
-        if let Some((on, version)) = &held.log {
-            device.keep_log(*on, version.clone());
-        }
-        if let Some(into) = &held.into {
-            device.receive_into(into.clone());
-        }
-        if held.keeps_moving {
-            device.keep_moving(true);
-        }
-        if held.front {
-            device.to_front();
-        }
+        device.take_after(&held.devices[0]);
         held.devices.push(device);
         held.changed = true;
         drop(held);

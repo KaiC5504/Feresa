@@ -13,8 +13,10 @@ use crate::browser::address::told;
 
 const SPEED_OVER: Duration = Duration::from_secs(3);
 
+#[derive(Default)]
 pub enum Engine {
     /// It has no name yet.
+    #[default]
     Starting,
     Browser(Box<dyn Browsers>, Option<Trial>),
     Fast(Box<dyn Fast>),
@@ -26,6 +28,7 @@ pub enum Engine {
     Over,
 }
 
+#[derive(Default)]
 pub struct Entry {
     pub page: String,
     /// The page whose window the browser downloads it for.
@@ -60,25 +63,11 @@ pub struct Entry {
 impl Entry {
     pub fn new(url: String, path: PathBuf, engine: Engine, state: Shown) -> Self {
         Self {
-            page: String::new(),
-            host: String::new(),
             url,
-            addresses: Vec::new(),
-            from: None,
             path,
-            work: PathBuf::new(),
             engine,
-            run: 0,
             state,
-            received: 0,
-            total: None,
-            had: 0,
-            fast: 0,
-            seen: VecDeque::new(),
-            told: None,
-            first: None,
-            tried: false,
-            is_top: false,
+            ..Self::default()
         }
     }
 

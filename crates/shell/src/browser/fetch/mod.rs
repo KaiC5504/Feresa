@@ -29,6 +29,7 @@ pub use files::{
 };
 use run::{Event, Job};
 
+use super::downloads::Fast;
 use crate::lock;
 
 /// Smaller files are over before more connections help.
@@ -189,22 +190,22 @@ enum Stage {
     Over,
 }
 
-impl Fetch {
+impl Fast for Fetch {
     /// Where the file will be: another number than asked for when the name was taken. Settled
     /// before the first byte is reported.
-    pub fn target(&self) -> PathBuf {
+    fn target(&self) -> PathBuf {
         lock(&self.standing).target.clone()
     }
 
     /// `Paused` is reported once nothing touches the files any more. A download that has every byte
     /// finishes instead.
-    pub fn pause(&self) {
+    fn pause(&self) {
         let _ = self.events.send(Event::Pause);
     }
 
     /// Stops it and removes its files, also after a pause or a failure. A finished file stays. The
     /// files go on another thread, so this never waits.
-    pub fn cancel(&self) {
+    fn cancel(&self) {
         let mut standing = lock(&self.standing);
         standing.cancelled = true;
         match mem::replace(&mut standing.stage, Stage::Over) {

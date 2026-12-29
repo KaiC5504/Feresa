@@ -17,13 +17,13 @@ use tokio::sync::{oneshot, watch};
 use tokio::time::Instant;
 
 use crate::chat::{Chat, ITEMS};
-use crate::device::Knows;
+use crate::device::{Knows, Own};
 use crate::drive::ADDRS;
 use crate::files::Files;
 use crate::link::{Link, What};
-use crate::log::{Log, Unwritten};
+use crate::log::Log;
 use crate::messages::Outgoing;
-use crate::saved::{self, Pairing, Saved, SavedAnswer, SavedHome, SavedPush, Unsaved};
+use crate::saved::{self, Pairing, SavedAnswer, SavedHome, SavedPush, Unsaved};
 use crate::{HomeView, LinkPath, LinkState, PhoneError, failed, home, lock};
 
 /// An answer older than this no longer says what the owner wants now.
@@ -95,6 +95,8 @@ pub struct State {
     /// When the last connection was made.
     pub linked_ms: i64,
     pub link: Option<Arc<Link>>,
+    /// The PC speaks a newer version than this phone.
+    pc_is_newer: bool,
     pub news: News,
     pub unsaved: Unsaved,
     pub over: bool,
@@ -131,28 +133,17 @@ pub struct Shared {
     stir: watch::Sender<()>,
     /// Held while the files change; taken before `state`.
     pub disk: Mutex<()>,
-    pub clock: Clock,
     pub dir: PathBuf,
 }
 
 impl Shared {
-    pub fn new(
-        dir: PathBuf,
-        clock: Clock,
-        version: String,
-        stir: watch::Sender<()>,
-        several: Arc<AtomicBool>,
-    ) -> Self {
-        let saved = saved::load(&dir);
-        let log = Log::new(&saved.log, version, clock.clone());
-        let state = State::new(saved, log, clock.clone(), &dir, several);
+    pub fn new(dir: PathBuf, own: &Own) -> Self {
         Self {
-            state: Mutex::new(state),
+            state: Mutex::new(State::new(&dir, own)),
             unsaved: Condvar::new(),
             changed: watch::Sender::new(()),
-            stir,
+            stir: own.stir.clone(),
             disk: Mutex::new(()),
-            clock,
             dir,
         }
     }
@@ -212,10 +203,6 @@ impl Shared {
         }
     }
 
-    pub fn now_ms(&self) -> i64 {
-        ms((self.clock)())
-    }
-
     /// Keeps the connection wanted until dropped, and has it tried for at once.
     pub fn need(self: &Arc<Self>) -> Need {
         self.with(|state| {
@@ -264,8 +251,9 @@ pub fn ms(at: SystemTime) -> i64 {
 }
 
 impl State {
-    fn new(saved: Saved, log: Log, clock: Clock, dir: &Path, several: Arc<AtomicBool>) -> Self {
-        let now_ms = ms(clock());
+    fn new(dir: &Path, own: &Own) -> Self {
+        let saved = saved::load(dir);
+        let now_ms = ms((own.clock)());
         let paired = saved.pairing.is_some();
         let mut state = Self {
             linked_ms: now_ms,
@@ -276,6 +264,7 @@ impl State {
             pairing: saved.pairing,
             epoch: 0,
             link: None,
+            pc_is_newer: false,
             news: News::default(),
             unsaved: Unsaved::default(),
             over: false,
@@ -296,10 +285,10 @@ impl State {
                 waiters: Vec::new(),
             }),
             pushes: 0,
-            log,
+            log: Log::new(&saved.log, own.app.version.clone(), own.clock.clone()),
             files: Files::default(),
-            clock,
-            several,
+            clock: own.clock.clone(),
+            several: own.several.clone(),
         };
         // Without its PC, what a pairing left behind belongs to nobody.
         if paired {
@@ -347,6 +336,12 @@ impl State {
     /// Writes a line to the log. Never what a chat says, a command, a key or a token.
     pub fn note(&mut self, level: LogLevel, part: &str, text: &str) {
         self.log.add(None, level, part, text);
+        self.log_to_disk();
+    }
+
+    /// Off also forgets what waits. `version` goes with every line from here on.
+    pub fn keep_log(&mut self, on: bool, version: String) {
+        self.log.set(on, version);
         self.log_to_disk();
     }
 
@@ -446,8 +441,6 @@ impl State {
 
     pub fn home_view(&self) -> HomeView {
         HomeView {
-            on: HashMap::new(),
-            devices: Vec::new(),
             sessions: self.home.clone(),
             link: self.link_state,
             pc_name: self
@@ -458,6 +451,7 @@ impl State {
             seen_ms: self.seen(),
             current: self.is_current(),
             waiting: self.all_waiting(),
+            ..HomeView::default()
         }
     }
 
@@ -549,6 +543,7 @@ impl State {
             chat.due = Due::Now;
         }
         self.link = Some(link);
+        self.pc_is_newer = false;
         self.log.link_up();
         self.home_told = false;
         self.drop_old_answers(now_ms);
@@ -897,9 +892,7 @@ impl State {
                     ..
                 },
             ) => {
-                if let Some(link) = &self.link {
-                    link.set_version(version);
-                }
+                self.pc_is_newer = version > VERSION;
                 if let Some(pairing) = &mut self.pairing
                     && (&pairing.name, pairing.laptop) != (&pc_name, laptop)
                 {
@@ -1058,10 +1051,8 @@ impl State {
     fn failure(&self, code: Failure, message: &str) -> PhoneError {
         match code {
             Failure::NotFound => PhoneError::NotFound,
-            Failure::Unsupported => match &self.link {
-                Some(link) if link.version() > VERSION => PhoneError::UpdatePhone,
-                _ => self.too_old(),
-            },
+            Failure::Unsupported if self.pc_is_newer => PhoneError::UpdatePhone,
+            Failure::Unsupported => self.too_old(),
             Failure::Unavailable | Failure::Other => failed(message),
         }
     }
@@ -1081,10 +1072,6 @@ impl State {
 
     pub fn push_to_save(&self) -> Option<SavedPush> {
         self.push.as_ref().map(|push| push.saved.clone())
-    }
-
-    pub fn log_unwritten(&mut self) -> Unwritten {
-        self.log.unwritten()
     }
 
     /// `None` when the chat is gone from the PC.

@@ -101,10 +101,11 @@ impl Side {
         self.size - left
     }
 
-    /// Nothing received so far can be used.
-    pub fn void(&mut self) {
+    /// Nothing received so far can be used, of a file that has this size now.
+    pub fn void(&mut self, size: u64) {
+        self.size = size;
         self.check = None;
-        self.left = vec![(0, self.size)];
+        self.left = vec![(0, size)];
         self.sources.clear();
     }
 }
@@ -217,7 +218,7 @@ impl Files {
         let named = side.left.is_empty() && data.is_none();
         let possible = Plan::from_left(&side.left, side.size).is_some();
         if !named && (data != Some(side.size) || !possible) {
-            side.void();
+            side.void(side.size);
         }
         Ok(side)
     }

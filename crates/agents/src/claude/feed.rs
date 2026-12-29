@@ -339,8 +339,8 @@ impl Feed {
 
     /// A Send now on the tape of a build that interrupted the turn for it.
     pub(super) fn send_now_by_interrupt(&mut self, tagged: TaggedInput) -> (Vec<Effect>, Outgoing) {
-        let mut effects = Vec::new();
-        self.mapper.interrupt(&mut effects);
+        self.mapper.interrupt();
+        let effects = std::mem::take(&mut self.mapper.out);
         self.written(tagged, effects)
     }
 

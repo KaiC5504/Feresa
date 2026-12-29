@@ -78,22 +78,16 @@ impl State {
             Ok(Answered { state, yours }) => {
                 let text = format!("settled {item}: {state:?}, ours: {yours}");
                 self.note(LogLevel::Info, "answer", &text);
+                self.set_ask_state(item, *state);
             }
             Err(error) => {
                 let text = format!("refused {item}: {}", error.name());
                 self.note(LogLevel::Warn, "answer", &text);
+                if kept.waiters.iter().all(oneshot::Sender::is_closed) {
+                    let refused = (kept.saved.thread_id, item.clone(), error.clone());
+                    self.news.refused.push(refused);
+                }
             }
-        }
-        if let Ok(answered) = &result {
-            self.set_ask_state(&kept.saved.item_id, answered.state);
-        }
-        if let Err(error) = &result
-            && kept.waiters.iter().all(oneshot::Sender::is_closed)
-        {
-            let SavedAnswer {
-                thread_id, item_id, ..
-            } = kept.saved;
-            self.news.refused.push((thread_id, item_id, error.clone()));
         }
         tell(kept.waiters, &result);
     }

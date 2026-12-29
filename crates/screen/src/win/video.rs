@@ -2,7 +2,6 @@
 
 use std::collections::VecDeque;
 use std::io::Cursor;
-use std::sync::Arc;
 use std::sync::atomic::Ordering::Relaxed;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
@@ -35,7 +34,7 @@ use windows::core::{Error, HRESULT, Interface, Result};
 use super::agent::Shared;
 use super::display::{Size, Virtual};
 use super::encode::Encoder;
-use super::input::{Desktop, Place, stir};
+use super::input::{Desktop, stir};
 use super::text_of;
 
 /// Bits for each point of each picture: enough for text to be sharp the moment it stands still.
@@ -134,7 +133,7 @@ struct Source {
 }
 
 /// Begins to take the pictures of the display called `name`, or else of the main one.
-fn open(name: Option<&str>, place: &Place, had: Option<&Encoder>) -> Result<Source> {
+fn open(name: Option<&str>, shared: &Shared, had: Option<&Encoder>) -> Result<Source> {
     // SAFETY: plain calls on objects that are kept.
     unsafe {
         let factory: IDXGIFactory6 = CreateDXGIFactory1()?;
@@ -155,15 +154,15 @@ fn open(name: Option<&str>, place: &Place, had: Option<&Encoder>) -> Result<Sour
                 }
                 let about = card.GetDesc1()?;
                 // A new device would need a new encoder, and that a second.
-                let kept = had.filter(|it| of_card(it.device()) == Some(about.AdapterLuid));
+                let kept = had.filter(|it| of_card(&it.device) == Some(about.AdapterLuid));
                 let (device, context) = match kept {
-                    Some(had) => (had.device().clone(), had.context().clone()),
+                    Some(had) => (had.device.clone(), had.context.clone()),
                     None => device_on(&card)?,
                 };
                 let copy = output.cast::<IDXGIOutput1>()?.DuplicateOutput(&device)?;
                 let mode = copy.GetDesc().ModeDesc;
                 let rate = mode.RefreshRate;
-                *place.lock().unwrap() = r;
+                *shared.place.lock().unwrap() = r;
                 return Ok(Source {
                     copy,
                     device,
@@ -219,14 +218,14 @@ fn device_on(card: &IDXGIAdapter1) -> Result<(ID3D11Device, ID3D11DeviceContext)
 }
 
 /// Shows the screen until nobody asks for it any more. An error is the end of it, in words for the owner.
-pub(super) fn run(
-    shared: &Arc<Shared>,
-    place: &Place,
-    size: Size,
-) -> std::result::Result<(), String> {
+pub(super) fn run(shared: &'static Shared, size: Size) -> std::result::Result<(), String> {
     let mut encoder: Option<Encoder> = None;
-    let mut looks = Looks::default();
-    let mut desktop = Desktop::new();
+    let mut looks = Looks {
+        desktop: Desktop::new(),
+        pointer: None,
+        guarded: None,
+        looked: Instant::now(),
+    };
     while !shared.done.load(Relaxed) {
         let own_screen = shared.own_screen.load(Relaxed);
         let display = if own_screen {
@@ -240,21 +239,13 @@ pub(super) fn run(
         };
         let mut tries = 0;
         while !shared.done.load(Relaxed) && shared.own_screen.load(Relaxed) == own_screen {
-            desktop.follow();
-            looks.guard(shared, &desktop);
+            looks.desktop.follow();
+            looks.guard(shared);
             let before = shared.sent();
             let name = display.as_ref().map(Virtual::name).transpose();
-            let source = name.and_then(|name| open(name.as_deref(), place, encoder.as_ref()));
-            let shown = source.and_then(|source| {
-                show(
-                    shared,
-                    source,
-                    own_screen,
-                    &mut encoder,
-                    &mut desktop,
-                    &mut looks,
-                )
-            });
+            let source = name.and_then(|name| open(name.as_deref(), shared, encoder.as_ref()));
+            let shown = source
+                .and_then(|source| show(shared, source, own_screen, &mut encoder, &mut looks));
             if let Err(err) = shown {
                 // Windows takes the picture away whenever the desktop or the display changes. After anything else the
                 // encoder, or the graphics card's driver under it, may be of no more use.
@@ -281,21 +272,19 @@ pub(super) fn run(
 }
 
 fn show(
-    shared: &Arc<Shared>,
+    shared: &'static Shared,
     source: Source,
     own_screen: bool,
     encoder: &mut Option<Encoder>,
-    desktop: &mut Desktop,
     looks: &mut Looks,
 ) -> Result<()> {
     let size = source.size;
     let most = bits_for(size);
     if encoder
         .as_ref()
-        .is_none_or(|it| it.size() != size || it.device() != &source.device)
+        .is_none_or(|it| it.size != size || it.device != source.device)
     {
         *encoder = None;
-        let out = shared.clone();
         *encoder = Some(Encoder::new(
             &source.device,
             &source.context,
@@ -303,8 +292,8 @@ fn show(
             size,
             most,
             move |done| {
-                out.way.lock().unwrap().went(done.data.len());
-                out.out.picture(done.key, done.seq, &done.data);
+                shared.way.lock().unwrap().went(done.data.len());
+                shared.out.picture(done.key, done.seq, &done.data);
             },
         )?);
         shared.bits.store(most, Relaxed);
@@ -325,13 +314,13 @@ fn show(
         if shared.done.load(Relaxed) || shared.own_screen.load(Relaxed) != own_screen {
             return Ok(());
         }
-        if desktop.keep_up() {
+        if looks.desktop.keep_up() {
             return Err(Error::new(
                 OTHER_DESKTOP,
                 "another desktop came to the front",
             ));
         }
-        looks.tell(shared, desktop);
+        looks.tell(shared);
         let wait = if fresh { Duration::ZERO } else { frame };
         if take(&source, encoder, wait, !seen)? {
             if fresh {
@@ -422,25 +411,16 @@ fn take(source: &Source, encoder: &Encoder, wait: Duration, first: bool) -> Resu
 
 /// What is told of the desktop besides its picture.
 struct Looks {
+    desktop: Desktop,
     pointer: Option<HCURSOR>,
     guarded: Option<bool>,
     looked: Instant,
 }
 
-impl Default for Looks {
-    fn default() -> Self {
-        Looks {
-            pointer: None,
-            guarded: None,
-            looked: Instant::now(),
-        }
-    }
-}
-
 const LOOK_EVERY: Duration = Duration::from_millis(100);
 
 impl Looks {
-    fn tell(&mut self, shared: &Shared, desktop: &Desktop) {
+    fn tell(&mut self, shared: &Shared) {
         let mut info = CURSORINFO {
             cbSize: size_of::<CURSORINFO>() as u32,
             ..Default::default()
@@ -460,13 +440,13 @@ impl Looks {
             }
         }
         if self.looked.elapsed() >= LOOK_EVERY {
-            self.guard(shared, desktop);
+            self.guard(shared);
         }
     }
 
-    fn guard(&mut self, shared: &Shared, desktop: &Desktop) {
+    fn guard(&mut self, shared: &Shared) {
         self.looked = Instant::now();
-        let on = desktop.is_guarded();
+        let on = self.desktop.is_guarded();
         if self.guarded != Some(on) {
             self.guarded = Some(on);
             shared.out.told(&ScreenTold::Guarded { on });

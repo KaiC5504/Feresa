@@ -5,7 +5,7 @@
 
 use std::ffi::c_void;
 use std::fs::{File, OpenOptions};
-use std::io::{self, ErrorKind, Read, Write};
+use std::io::{self, ErrorKind, Write};
 use std::os::windows::io::{AsRawHandle, FromRawHandle, IntoRawHandle, OwnedHandle};
 use std::pin::pin;
 use std::process::ExitCode;
@@ -55,7 +55,7 @@ use windows::Win32::System::Threading::{
 use windows::core::{HSTRING, PCWSTR, PWSTR, w};
 
 use super::install::{forget, home, trusted};
-use super::{PIPE, SERVICE, wide};
+use super::{PIPE, SERVICE, read_frame, wide};
 use crate::seal::{self, Met, Opener, Said, Sealer};
 
 /// What a client needs of the pipe: to read and to write, but not to make another instance of it, which would let it
@@ -460,7 +460,7 @@ impl Agent {
         let (tell, told) = mpsc::channel(8);
         std::thread::spawn(move || {
             let mut from = File::from(from_it);
-            while let Ok(bytes) = read(&mut from) {
+            while let Ok(bytes) = read_frame(&mut from, MAX_FRAME) {
                 if tell.blocking_send(bytes).is_err() {
                     return;
                 }
@@ -478,18 +478,6 @@ impl Agent {
             _job: job,
         })
     }
-}
-
-fn read(from: &mut impl Read) -> io::Result<Vec<u8>> {
-    let mut len = [0; 4];
-    from.read_exact(&mut len)?;
-    let len = u32::from_le_bytes(len) as usize;
-    if len > MAX_FRAME {
-        return Err(ErrorKind::InvalidData.into());
-    }
-    let mut bytes = vec![0; len];
-    from.read_exact(&mut bytes)?;
-    Ok(bytes)
 }
 
 /// The way to the service on this device; `None` where there is none.

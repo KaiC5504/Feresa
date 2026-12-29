@@ -346,18 +346,14 @@ fn drivers() -> Vec<String> {
     let Ok(all) = fs::read_dir(Path::new(&windows).join("INF")) else {
         return Vec::new();
     };
-    let names = all
-        .flatten()
-        .filter_map(|it| it.file_name().into_string().ok());
-    names
-        .filter(|name| {
-            let name = name.to_ascii_lowercase();
-            name.starts_with("oem") && name.ends_with(".inf")
+    all.flatten()
+        .filter(|it| {
+            let name = it.file_name().to_string_lossy().to_ascii_lowercase();
+            name.starts_with("oem")
+                && name.ends_with(".inf")
+                && fs::read(it.path()).is_ok_and(|text| is_ours(&text))
         })
-        .filter(|name| {
-            let path = Path::new(&windows).join("INF").join(name);
-            fs::read(path).is_ok_and(|text| is_ours(&text))
-        })
+        .filter_map(|it| it.file_name().into_string().ok())
         .collect()
 }
 

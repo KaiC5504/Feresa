@@ -222,7 +222,7 @@ impl Driver {
         conn.close(VarInt::from_u32(0), b"");
         let last_ms = match end {
             End::Paused(last) => ms(last),
-            _ => self.shared.now_ms(),
+            _ => self.shared.lock().now_ms(),
         };
         self.shared.with(|state| state.link_down(last_ms));
         end
@@ -311,10 +311,10 @@ impl Driver {
     /// Returns when iOS turns out to have paused the app, with the time it last ran before.
     /// Its sockets are then gone, whatever the connection still says of itself.
     async fn paused(&self) -> SystemTime {
-        let mut last = (self.shared.clock)();
+        let mut last = (self.own.clock)();
         loop {
             sleep(LOOK).await;
-            let now = (self.shared.clock)();
+            let now = (self.own.clock)();
             if now.duration_since(last).unwrap_or_default() > PAUSE {
                 return last;
             }

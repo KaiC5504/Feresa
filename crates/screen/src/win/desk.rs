@@ -2,9 +2,9 @@
 //! looking while the device's own screen is on.
 
 use std::cell::RefCell;
+use std::sync::Mutex;
 use std::sync::atomic::AtomicIsize;
 use std::sync::atomic::Ordering::Relaxed;
-use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use feresa_protocol::ScreenTold;
@@ -71,7 +71,7 @@ impl Desk {
 }
 
 struct Own {
-    shared: Arc<Shared>,
+    shared: &'static Shared,
     /// The text that came from the other device or went there last.
     last: Option<String>,
     sign: String,
@@ -82,8 +82,7 @@ thread_local! {
 }
 
 /// Keeps the windows, for as long as the process runs.
-pub(super) fn run(shared: Arc<Shared>, from: &str) -> Result<()> {
-    let all = shared.clone();
+pub(super) fn run(shared: &'static Shared, from: &str) -> Result<()> {
     OWN.set(Some(Own {
         shared,
         last: None,
@@ -119,8 +118,8 @@ pub(super) fn run(shared: Arc<Shared>, from: &str) -> Result<()> {
         SetLayeredWindowAttributes(window, COLORREF(0), 235, LWA_ALPHA)?;
         let _ = SetWindowDisplayAffinity(window, WDA_EXCLUDEFROMCAPTURE);
         AddClipboardFormatListener(window)?;
-        all.desk.window.store(window.0 as isize, Relaxed);
-        all.desk.show_sign(all.own_screen.load(Relaxed));
+        shared.desk.window.store(window.0 as isize, Relaxed);
+        shared.desk.show_sign(shared.own_screen.load(Relaxed));
         let mut message = MSG::default();
         while GetMessageW(&mut message, None, 0, 0).as_bool() {
             DispatchMessageW(&message);

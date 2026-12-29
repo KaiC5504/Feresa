@@ -29,16 +29,10 @@ const LAST_PATIENCE: Duration = Duration::from_secs(2);
 pub enum Outcome {
     /// Its part is whole, or another connection took it.
     Finished,
-    Lost,
-    Refused,
-    Busy(Option<Duration>),
-    Error(u16),
     /// An address the server sent on to no longer answers; the first one has to be asked again.
     Moved,
-    Changed,
-    /// The whole file in place of its part.
-    NoPart,
     Disk(io::Error),
+    Not(Trouble),
 }
 
 /// One version of the file on its way, shared by its connections.
@@ -126,17 +120,7 @@ impl Round {
         });
         let (reached, response) = match right {
             Ok(right) => right,
-            Err(Trouble::Refused) => return Outcome::Refused,
-            Err(Trouble::Busy(wait)) => return Outcome::Busy(wait),
-            Err(Trouble::NoCookies) => return Outcome::Lost,
-            Err(Trouble::Lost | Trouble::Unusable) => {
-                return self.not_from(&address, Outcome::Lost);
-            }
-            Err(Trouble::NoPart) => return Outcome::NoPart,
-            Err(Trouble::Changed) => return self.not_from(&address, Outcome::Changed),
-            Err(Trouble::Answered(status)) => {
-                return self.not_from(&address, Outcome::Error(status));
-            }
+            Err(trouble) => return self.not_from(&address, trouble),
         };
         let open = {
             let mut sheet = lock(&self.sheet);
@@ -152,9 +136,11 @@ impl Round {
     }
 
     /// A signed address runs out while the one that led to it still works.
-    fn not_from(&self, asked: &Url, outcome: Outcome) -> Outcome {
-        if *asked == self.request.url {
-            return outcome;
+    fn not_from(&self, asked: &Url, trouble: Trouble) -> Outcome {
+        use Trouble::{Busy, NoCookies, NoPart, Refused};
+        let is_for_any = matches!(trouble, Refused | Busy(_) | NoCookies | NoPart);
+        if is_for_any || *asked == self.request.url {
+            return Outcome::Not(trouble);
         }
         let mut address = lock(&self.address);
         if *address == *asked {
@@ -171,7 +157,7 @@ impl Round {
             };
             let most = room.min(BUFFER as u64) as usize;
             let read = match body.read(&mut buffer[..most]) {
-                Ok(0) | Err(_) => return Ok(Outcome::Lost),
+                Ok(0) | Err(_) => return Ok(Outcome::Not(Trouble::Lost)),
                 Ok(read) => read,
             };
             let data = self.data.read().unwrap_or_else(PoisonError::into_inner);

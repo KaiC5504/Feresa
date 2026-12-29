@@ -108,7 +108,7 @@ pub struct Whole {
 pub enum Trouble {
     /// The server turned the connection down.
     Refused,
-    /// No answer, or none that can be followed.
+    /// No answer, none that can be followed, or one that broke off.
     Lost,
     /// Another version of the file, or no parts of it.
     Changed,
@@ -127,19 +127,9 @@ pub enum Trouble {
 /// Asks for the first byte and then for the last, which proves the size and that parts are sent.
 pub fn look(request: &Request, cookies: &dyn Cookies, pace: &Pace) -> Result<Found, Trouble> {
     let agent = agent(pace);
-    let direct = |url: &Url| !proxy::applies(url);
-    let (url, first) = follow(
-        &agent,
-        request,
-        cookies,
-        &request.url,
-        Some("bytes=0-0"),
-        None,
-        &direct,
-    )?;
-    if let Some(trouble) = turned_away(&first) {
-        return Err(trouble);
-    }
+    let part_of = Some(("bytes=0-0", None));
+    let (url, first) = follow(&agent, request, cookies, &request.url, part_of, false)?;
+    turned_away(&first)?;
     if first.status() == StatusCode::OK {
         return Err(Trouble::Changed);
     }
@@ -156,15 +146,8 @@ pub fn look(request: &Request, cookies: &dyn Cookies, pace: &Pace) -> Result<Fou
     }
     let last = size - 1;
     let range = format!("bytes={last}-");
-    let (_, second) = follow(
-        &agent,
-        request,
-        cookies,
-        &url,
-        Some(&range),
-        check.strong(),
-        &direct,
-    )?;
+    let part_of = Some((range.as_str(), check.strong()));
+    let (_, second) = follow(&agent, request, cookies, &url, part_of, false)?;
     judge(&second, last, size, &check)?;
     let check = Check::of(second.headers()).unwrap_or(check);
     let kind = kind(second.headers());
@@ -174,11 +157,8 @@ pub fn look(request: &Request, cookies: &dyn Cookies, pace: &Pace) -> Result<Fou
 /// Asks for the file without naming a part: one answer is one version, whatever other answers say.
 pub fn whole(request: &Request, cookies: &dyn Cookies, pace: &Pace) -> Result<Whole, Trouble> {
     let agent = agent(pace);
-    let direct = |url: &Url| !proxy::applies(url);
-    let (source, body) = follow(&agent, request, cookies, &request.url, None, None, &direct)?;
-    if let Some(trouble) = turned_away(&body) {
-        return Err(trouble);
-    }
+    let (source, body) = follow(&agent, request, cookies, &request.url, None, false)?;
+    turned_away(&body)?;
     let headers = body.headers();
     let size = text(headers, CONTENT_LENGTH).and_then(|length| length.parse().ok());
     // The file had a version until now; a page about it mostly has none.
@@ -209,41 +189,35 @@ pub fn from(
     check: &Check,
 ) -> Result<(Url, Response<Body>), Trouble> {
     let range = format!("bytes={place}-");
-    follow(
-        agent,
-        request,
-        cookies,
-        url,
-        Some(&range),
-        check.strong(),
-        &|_| true,
-    )
+    let part_of = Some((range.as_str(), check.strong()));
+    follow(agent, request, cookies, url, part_of, true)
 }
 
+/// Asks for the range of the version in `part_of`, or for the whole file. An address that Windows sends through a proxy
+/// is only asked with `proxied`.
 fn follow(
     agent: &Agent,
     request: &Request,
     cookies: &dyn Cookies,
     url: &Url,
-    range: Option<&str>,
-    if_range: Option<&str>,
-    allowed: &dyn Fn(&Url) -> bool,
+    part_of: Option<(&str, Option<&str>)>,
+    proxied: bool,
 ) -> Result<(Url, Response<Body>), Trouble> {
     let mut url = url.clone();
     for _ in 0..=MAX_REDIRECTS {
         // A password in the address would end up in the side file.
         let named = !url.username().is_empty() || url.password().is_some();
-        if !matches!(url.scheme(), "http" | "https") || named || !allowed(&url) {
+        if !matches!(url.scheme(), "http" | "https") || named || !proxied && proxy::applies(&url) {
             return Err(Trouble::Unusable);
         }
         let mut asked = agent
             .get(url.as_str())
             .header(USER_AGENT, &request.user_agent);
-        if let Some(range) = range {
+        if let Some((range, version)) = part_of {
             asked = asked.header(RANGE, range);
-        }
-        if let Some(version) = if_range {
-            asked = asked.header(IF_RANGE, version);
+            if let Some(version) = version {
+                asked = asked.header(IF_RANGE, version);
+            }
         }
         if let Some(referer) = request
             .referer
@@ -331,9 +305,7 @@ pub fn judge<B>(
     size: u64,
     check: &Check,
 ) -> Result<(), Trouble> {
-    if let Some(trouble) = turned_away(response) {
-        return Err(trouble);
-    }
+    turned_away(response)?;
     let headers = response.headers();
     let same = Check::of(headers).is_some_and(|now| check.agrees(&now));
     let whole = response.status() == StatusCode::OK
@@ -349,17 +321,16 @@ pub fn judge<B>(
     }
 }
 
-/// Any answer that says nothing about the file.
-fn turned_away<B>(response: &Response<B>) -> Option<Trouble> {
+/// Fails for any answer that says nothing about the file.
+fn turned_away<B>(response: &Response<B>) -> Result<(), Trouble> {
     match response.status() {
-        StatusCode::OK | StatusCode::PARTIAL_CONTENT | StatusCode::RANGE_NOT_SATISFIABLE => None,
+        StatusCode::OK | StatusCode::PARTIAL_CONTENT | StatusCode::RANGE_NOT_SATISFIABLE => Ok(()),
         StatusCode::TOO_MANY_REQUESTS | StatusCode::SERVICE_UNAVAILABLE => {
             let wait = text(response.headers(), RETRY_AFTER);
-            Some(Trouble::Busy(
-                wait.and_then(|wait| retry_after(wait, SystemTime::now())),
-            ))
+            let wait = wait.and_then(|wait| retry_after(wait, SystemTime::now()));
+            Err(Trouble::Busy(wait))
         }
-        other => Some(Trouble::Answered(other.as_u16())),
+        other => Err(Trouble::Answered(other.as_u16())),
     }
 }
 
