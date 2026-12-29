@@ -17,13 +17,13 @@ use tokio::sync::{oneshot, watch};
 use tokio::time::Instant;
 
 use crate::chat::{Chat, ITEMS};
-use crate::device::Knows;
+use crate::device::{Knows, Own};
 use crate::drive::ADDRS;
 use crate::files::Files;
 use crate::link::{Link, What};
 use crate::log::Log;
 use crate::messages::Outgoing;
-use crate::saved::{self, Pairing, Saved, SavedAnswer, SavedHome, SavedPush, Unsaved};
+use crate::saved::{self, Pairing, SavedAnswer, SavedHome, SavedPush, Unsaved};
 use crate::{HomeView, LinkPath, LinkState, PhoneError, failed, home, lock};
 
 /// An answer older than this no longer says what the owner wants now.
@@ -133,28 +133,17 @@ pub struct Shared {
     stir: watch::Sender<()>,
     /// Held while the files change; taken before `state`.
     pub disk: Mutex<()>,
-    pub clock: Clock,
     pub dir: PathBuf,
 }
 
 impl Shared {
-    pub fn new(
-        dir: PathBuf,
-        clock: Clock,
-        version: String,
-        stir: watch::Sender<()>,
-        several: Arc<AtomicBool>,
-    ) -> Self {
-        let saved = saved::load(&dir);
-        let log = Log::new(&saved.log, version, clock.clone());
-        let state = State::new(saved, log, clock.clone(), &dir, several);
+    pub fn new(dir: PathBuf, own: &Own) -> Self {
         Self {
-            state: Mutex::new(state),
+            state: Mutex::new(State::new(&dir, own)),
             unsaved: Condvar::new(),
             changed: watch::Sender::new(()),
-            stir,
+            stir: own.stir.clone(),
             disk: Mutex::new(()),
-            clock,
             dir,
         }
     }
@@ -214,10 +203,6 @@ impl Shared {
         }
     }
 
-    pub fn now_ms(&self) -> i64 {
-        ms((self.clock)())
-    }
-
     /// Keeps the connection wanted until dropped, and has it tried for at once.
     pub fn need(self: &Arc<Self>) -> Need {
         self.with(|state| {
@@ -266,8 +251,9 @@ pub fn ms(at: SystemTime) -> i64 {
 }
 
 impl State {
-    fn new(saved: Saved, log: Log, clock: Clock, dir: &Path, several: Arc<AtomicBool>) -> Self {
-        let now_ms = ms(clock());
+    fn new(dir: &Path, own: &Own) -> Self {
+        let saved = saved::load(dir);
+        let now_ms = ms((own.clock)());
         let paired = saved.pairing.is_some();
         let mut state = Self {
             linked_ms: now_ms,
@@ -299,10 +285,10 @@ impl State {
                 waiters: Vec::new(),
             }),
             pushes: 0,
-            log,
+            log: Log::new(&saved.log, own.app.version.clone(), own.clock.clone()),
             files: Files::default(),
-            clock,
-            several,
+            clock: own.clock.clone(),
+            several: own.several.clone(),
         };
         // Without its PC, what a pairing left behind belongs to nobody.
         if paired {

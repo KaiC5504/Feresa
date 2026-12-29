@@ -4,7 +4,6 @@
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use feresa_phone_protocol::{Answer, ChatPage, HomeSession, PushSetup, StartOptions};
@@ -234,7 +233,7 @@ impl Unsaved {
 }
 
 /// Runs on a thread of its own until the phone is dropped, and writes what is left first.
-pub fn keep_saving(shared: Arc<Shared>, dir: PathBuf) {
+pub fn keep_saving(shared: &Shared) {
     loop {
         {
             let state = shared.lock();
@@ -252,7 +251,7 @@ pub fn keep_saving(shared: Arc<Shared>, dir: PathBuf) {
             let mut state = shared.lock();
             (to_save(&mut state), state.over)
         };
-        saves.into_iter().for_each(|save| save(&dir));
+        saves.into_iter().for_each(|save| save(&shared.dir));
         drop(disk);
         shared.lock().drop_closed_chats();
         if over {

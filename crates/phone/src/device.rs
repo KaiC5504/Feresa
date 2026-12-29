@@ -80,17 +80,11 @@ impl Device {
     /// Reads what is saved in `dir`.
     pub fn new(dir: PathBuf, own: &Own) -> std::io::Result<Arc<Self>> {
         std::fs::create_dir_all(&dir)?;
-        let shared = Arc::new(Shared::new(
-            dir.clone(),
-            own.clock.clone(),
-            own.app.version.clone(),
-            own.stir.clone(),
-            own.several.clone(),
-        ));
+        let shared = Arc::new(Shared::new(dir, own));
         let saving = shared.clone();
         let saver = std::thread::Builder::new()
             .name("feresa-save".into())
-            .spawn(move || saved::keep_saving(saving, dir))?;
+            .spawn(move || saved::keep_saving(&saving))?;
         let driver = Arc::new(Driver {
             shared: shared.clone(),
             own: own.clone(),

@@ -232,7 +232,7 @@ fn keep_message(
         thread_id,
         text,
         pictures: sent,
-        at_ms: shared.now_ms(),
+        at_ms: shared.lock().now_ms(),
         title,
         project,
         tried_ms: None,
