@@ -1,43 +1,13 @@
 import { type Accessor, batch, createEffect, createMemo, createSignal, on, onCleanup, untrack } from "solid-js";
 import type { Connection } from "../client/connection";
-import type { PairedPhone } from "../protocol/PairedPhone";
-import type { PhoneCode } from "../protocol/PhoneCode";
+import { onEvent } from "../client/watch";
 import type { PhoneStatus } from "../protocol/PhoneStatus";
 import { messageOf } from "../state/app";
 
-export interface PhoneStore {
-  /** What the core last said; kept while the core is away. */
-  status: Accessor<PhoneStatus | undefined>;
-  /** The core is not answering, so what `status` says may be old and no code works. */
-  away: Accessor<boolean>;
-  /** Why the core could not say which phones it has. */
-  problem: Accessor<string | undefined>;
-  /** A code belongs on screen: no phone is paired yet, or another is being added. */
-  pairing: Accessor<boolean>;
-  code: Accessor<PhoneCode | undefined>;
-  codeProblem: Accessor<string | undefined>;
-  /** How long the code still works. */
-  secondsLeft: Accessor<number>;
-  /** The phone that was paired while its code was on screen. */
-  joined: Accessor<PairedPhone | undefined>;
-  /** Something on screen names the paired phones, so the core is asked for them. */
-  list(): void;
-  /** The page is on screen; the core is asked for no code before. */
-  open(): void;
-  close(): void;
-  addAnother(): void;
-  cancelAdding(): void;
-  retry(): void;
-  remove(phoneId: string): Promise<void>;
-  /** They wait on this PC until the app is open. */
-  sendFiles(phoneId: string, files: string[]): Promise<void>;
-  stopFiles(phoneId: string): Promise<void>;
-  setPushKey(path: string, keyId?: string): Promise<void>;
-  testPush(): Promise<void>;
-}
+export type PhoneStore = ReturnType<typeof createPhoneStore>;
 
 /** Call inside a reactive root that outlives the page, so the page shows what is known at once. */
-export function createPhoneStore(conn: Connection, here: Accessor<boolean> = () => true): PhoneStore {
+export function createPhoneStore(conn: Connection, here: Accessor<boolean> = () => true) {
   const [status, setStatus] = createSignal<PhoneStatus>();
   // Until this connection has said how things are, what is known is from the one before it.
   const [fresh, setFresh] = createSignal(false);
@@ -113,12 +83,10 @@ export function createPhoneStore(conn: Connection, here: Accessor<boolean> = () 
     apply(next);
   }
 
-  onCleanup(
-    conn.on("phone.changed", (next) => {
-      news += 1;
-      apply(next);
-    }),
-  );
+  onEvent(conn, "phone.changed", (next) => {
+    news += 1;
+    apply(next);
+  });
 
   createEffect(
     on([conn.state, () => opened() || listed()], ([state, shown]) => {
@@ -165,17 +133,29 @@ export function createPhoneStore(conn: Connection, here: Accessor<boolean> = () 
     onCleanup(() => clearTimeout(timer));
   });
 
+  const applied = async (asked: Promise<PhoneStatus>) => apply(await asked);
+
   return {
+    /** What the core last said; kept while the core is away. */
     status,
-    // A window that starts shows nothing about a core it may reach in a moment.
+    /**
+     * The core is not answering, so what `status` says may be old and no code works. A window that starts shows
+     * nothing about a core it may reach in a moment.
+     */
     away: () => conn.state() !== "open" && (lost() || status() !== undefined),
+    /** Why the core could not say which phones it has. */
     problem,
+    /** A code belongs on screen: no phone is paired yet, or another is being added. */
     pairing,
     code,
     codeProblem,
+    /** How long the code still works. */
     secondsLeft: () => Math.max(0, Math.ceil(((code()?.expires_ms ?? 0) - now()) / 1000)),
+    /** The phone that was paired while its code was on screen. */
     joined: () => status()?.phones.find((p) => p.id === joinedId()),
+    /** Something on screen names the paired phones, so the core is asked for them. */
     list: () => void setListed(true),
+    /** The page is on screen; the core is asked for no code before. */
     open() {
       wanted = true;
       seen = true;
@@ -205,26 +185,20 @@ export function createPhoneStore(conn: Connection, here: Accessor<boolean> = () 
       });
       if (reload) void load();
     },
-    async remove(phoneId) {
+    async remove(phone_id: string) {
       // With the last phone gone the page is for pairing again, which the core's news may say first.
       wanted = true;
       try {
-        apply(await conn.request("phone.remove", { phone_id: phoneId }));
+        apply(await conn.request("phone.remove", { phone_id }));
       } finally {
         wanted = false;
       }
     },
-    async sendFiles(phoneId, files) {
-      apply(await conn.request("phone.send_files", { phone_id: phoneId, files }));
-    },
-    async stopFiles(phoneId) {
-      apply(await conn.request("phone.stop_files", { phone_id: phoneId }));
-    },
-    async setPushKey(path, keyId) {
-      apply(await conn.request("phone.set_push_key", keyId === undefined ? { path } : { path, key_id: keyId }));
-    },
-    async testPush() {
-      await conn.request("phone.test_push", {});
-    },
+    /** They wait on this PC until the app is open. */
+    sendFiles: (phone_id: string, files: string[]) => applied(conn.request("phone.send_files", { phone_id, files })),
+    stopFiles: (phone_id: string) => applied(conn.request("phone.stop_files", { phone_id })),
+    setPushKey: (path: string, key_id?: string) =>
+      applied(conn.request("phone.set_push_key", key_id === undefined ? { path } : { path, key_id })),
+    testPush: () => conn.request("phone.test_push", {}),
   };
 }
