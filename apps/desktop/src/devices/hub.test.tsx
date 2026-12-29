@@ -63,6 +63,31 @@ describe("the sessions of another device", () => {
     expect([...document.querySelectorAll(".sidebar-project .sidebar-section-name")].at(-1)?.textContent).toBe("Laptop");
   });
 
+  it("with no project stand there as chats, and a new one starts only here", async () => {
+    const laptop = createFakeAfar();
+    const chats = await laptop.request("project.chats", {});
+    await laptop.request("session.create", { project_id: chats.id, title: "Names for a boat" });
+    const { conn, view } = await withLaptop(laptop);
+    expect(inPart("Laptop")).toContain("Names for a boat");
+    expect(row("Names for a boat")?.querySelector(".sidebar-row-place")?.textContent?.trim()).toBe("Chats");
+    expect(screen.queryByRole("button", { name: /^Chats/ })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "New session on Laptop" }));
+    expect(screen.getAllByRole("menuitem").map((it) => it.textContent)).toEqual(["New session in Feresa", "New session in Trip notes"]);
+    fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+
+    fireEvent.click(row("Names for a boat")!);
+    await settle();
+    fireEvent.keyDown(window, { code: "KeyN", key: "n", ctrlKey: true });
+    await settle();
+    await settle();
+    expect(called(conn, "project.chats")).toHaveLength(1);
+    const page = within(view.getByRole("region", { name: "New chat" }));
+    expect(page.queryByRole("button", { name: /^Device/ })).toBeNull();
+    // Both devices' chats are one place now, and the laptop's still stand in its own part.
+    expect(inPart("Laptop")).toContain("Names for a boat");
+    expect(screen.queryByRole("button", { name: /^Chats/ })).toBeNull();
+  });
+
   it("fold away together, also after a restart", async () => {
     await withLaptop();
     const heading = () => screen.getByRole("button", { name: /^Laptop/ });

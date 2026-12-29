@@ -38,6 +38,10 @@ type ChatProps = {
   /** The project's name and the session's branch, for the line under the message box. */
   project?: string;
   branch?: string;
+  /** It belongs to no project. */
+  loose?: boolean;
+  /** A card of the chat to bring into view, anew with each object. */
+  goTo?: GoTo;
   /** The chat's status as the session list last saw it, so Send or Stop is right from the first frame. */
   status?: ThreadStatus;
   /** The account's usage windows as last reported by any chat, since they are not per chat. */
@@ -212,6 +216,7 @@ function OneChat(
       // The connection went while older messages loaded, which its own banner says.
     }
   }
+  createEffect(on(() => props.goTo, (to) => to && props.asked && void goToCard(to.itemId), { defer: true }));
   createEffect(on(agent, (id) => id === undefined && setGoTo(undefined), { defer: true }));
   const ready = () => store.phase() === "ready";
   const asked = createMemo(() =>
@@ -279,6 +284,9 @@ function OneChat(
       </Show>
       <Show when={props.project}>
         {(name) => <Told title={workdir()} icon={<ChatIcon name="folder" />} name={name()} />}
+      </Show>
+      <Show when={props.loose}>
+        <Told title={workdir()} icon={<Icon name="telescope" />} name="No project" />
       </Show>
       <Show when={props.project && props.branch}>
         <span class="composer-where-sep" />

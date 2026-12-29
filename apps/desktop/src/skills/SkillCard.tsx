@@ -130,7 +130,7 @@ function Open(props: { skill: SkillProposal; keep: Keep }) {
   const live = () => moves.placeOf(props.skill.thread_id) === undefined;
   const ready = () => typed() === props.skill.name && !reviewing() && busy() === undefined;
 
-  function act(kind: "approve" | "reject" | "review", call: () => Promise<void>) {
+  function act(kind: "approve" | "reject" | "review", call: () => Promise<unknown>) {
     setBusy(kind);
     setProblem();
     call().then(

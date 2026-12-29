@@ -1,3 +1,5 @@
+import type { MadeKind } from "../protocol/MadeKind";
+
 export const count = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
 export const nameOf = (path: string) => path.split(/[\\/]/).filter(Boolean).pop() ?? path;
@@ -11,11 +13,14 @@ export function ignoredIn(names: readonly string[]) {
   return `Git ignores ${shown}${more > 0 ? ` and ${more} more` : ""}: deleted too`;
 }
 
-type Unsaved = { uncommitted: number; unbranched: number };
+type Unsaved = { uncommitted: number; unbranched: number; kind?: MadeKind };
 
 /** The unsaved work that goes with a folder, by kind. */
-export const lossesOf = ({ uncommitted, unbranched }: Unsaved) => [
-  uncommitted > 0 && count(uncommitted, "file not committed", "files not committed"),
+export const lossesOf = ({ uncommitted, unbranched, kind }: Unsaved) => [
+  uncommitted > 0 &&
+    (kind === "chat"
+      ? count(uncommitted, "file kept nowhere else", "files kept nowhere else")
+      : count(uncommitted, "file not committed", "files not committed")),
   unbranched > 0 && count(unbranched, "commit found nowhere else", "commits found nowhere else"),
 ];
 
