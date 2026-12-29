@@ -246,9 +246,8 @@ impl Device {
     /// Pairs with the PC whose code was read; answers its name.
     pub async fn pair(&self, code: String, name: String) -> Result<String, PhoneError> {
         let driver = self.driver.clone();
-        self.run(async move { driver.pair(&code, name).await })
+        self.attempt(|_| async move { driver.pair(&code, name).await })
             .await
-            .unwrap_or_else(|| Err(broken()))
     }
 
     /// The app came to the front: connect, and keep trying until `rest`. Returns at once.
@@ -311,8 +310,7 @@ impl Device {
     /// The chat's last rows; it then stays up to date through `chat_changed` until `close_chat`,
     /// also when this fails because the PC is out of reach.
     pub async fn open_chat(&self, thread_id: String) -> Result<ChatPage, PhoneError> {
-        let shared = self.shared.clone();
-        self.run(async move {
+        self.attempt(|shared| async move {
             let _need = shared.need();
             let saved = shared.saved_chat(&thread_id);
             let page = shared.with(|state| state.open_chat(&thread_id, saved));
@@ -321,13 +319,11 @@ impl Device {
             page.ok_or(PhoneError::NotFound)
         })
         .await
-        .unwrap_or_else(|| Err(broken()))
     }
 
     /// The whole page of an open chat, with earlier rows added in front.
     pub async fn older(&self, thread_id: String) -> Result<ChatPage, PhoneError> {
-        let shared = self.shared.clone();
-        self.run(async move {
+        self.attempt(|shared| async move {
             if let Some(rows) = shared.with(|state| state.older(&thread_id))? {
                 within(&shared, PATIENCE, rows).await?;
             }
@@ -335,7 +331,6 @@ impl Device {
             page.ok_or(PhoneError::NotFound)
         })
         .await
-        .unwrap_or_else(|| Err(broken()))
     }
 
     pub fn close_chat(&self, thread_id: &str) {
@@ -351,8 +346,7 @@ impl Device {
         answer: Answer,
         within_ms: u64,
     ) -> Result<Answered, PhoneError> {
-        let shared = self.shared.clone();
-        self.run(async move {
+        self.attempt(|shared| async move {
             let _need = shared.need();
             let now_ms = shared.now_ms();
             let answered = shared.with(|state| {
@@ -364,7 +358,6 @@ impl Device {
             within(&shared, Duration::from_millis(within_ms), answered).await
         })
         .await
-        .unwrap_or_else(|| Err(broken()))
     }
 
     /// Answers the PC has not confirmed, the ones on their way included.
@@ -381,15 +374,13 @@ impl Device {
         pictures: Vec<NewPicture>,
         within_ms: u64,
     ) -> Result<(), PhoneError> {
-        let shared = self.shared.clone();
-        self.run(async move {
+        self.attempt(|shared| async move {
             fits(&text, &pictures)?;
             let _need = shared.need();
             let sent = keep_message(&shared, To::Chat(thread_id), text, pictures)?;
             within(&shared, Duration::from_millis(within_ms), sent).await
         })
         .await
-        .unwrap_or_else(|| Err(broken()))
     }
 
     /// Keeps a new session with its first message, and returns its chat at once. The PC makes the
@@ -400,8 +391,7 @@ impl Device {
         text: String,
         pictures: Vec<NewPicture>,
     ) -> Result<String, PhoneError> {
-        let shared = self.shared.clone();
-        self.run(async move {
+        self.attempt(|shared| async move {
             fits(&text, &pictures)?;
             let thread_id = Uuid::now_v7().to_string();
             let to = To::New(thread_id.clone(), Box::new(picks));
@@ -410,7 +400,6 @@ impl Device {
             Ok(thread_id)
         })
         .await
-        .unwrap_or_else(|| Err(broken()))
     }
 
     /// Connects if a message waits, and returns once none does; `false` when one still waits
@@ -464,8 +453,7 @@ impl Device {
         thread_id: String,
         picture_id: String,
     ) -> Result<Vec<u8>, PhoneError> {
-        let shared = self.shared.clone();
-        self.run(async move {
+        self.attempt(|shared| async move {
             if let Some(kept) = saved::load_picture(&shared.dir, &picture_id) {
                 return Ok(kept);
             }
@@ -497,14 +485,12 @@ impl Device {
             Ok(picture)
         })
         .await
-        .unwrap_or_else(|| Err(broken()))
     }
 
     /// Connects if need be. Kept, and sent again on each connection until the PC has it; also
     /// when there is no PC yet.
     pub async fn set_push(&self, push: PushSetup) -> Result<(), PhoneError> {
-        let shared = self.shared.clone();
-        self.run(async move {
+        self.attempt(|shared| async move {
             let _need = shared.need();
             let done = shared.with(|state| {
                 let done = state.set_push(push);
@@ -513,7 +499,6 @@ impl Device {
             within(&shared, PATIENCE, done.ok_or(PhoneError::NotPaired)?).await
         })
         .await
-        .unwrap_or_else(|| Err(broken()))
     }
 
     /// Tells the PC if it can be reached within 3 seconds, then forgets everything. `false` when
@@ -556,14 +541,22 @@ impl Device {
     }
 
     pub async fn call(&self, request: Request) -> Result<Reply, PhoneError> {
-        let shared = self.shared.clone();
-        self.run(async move { call(&shared, request).await })
+        self.attempt(|shared| async move { call(&shared, request).await })
             .await
-            .unwrap_or_else(|| Err(broken()))
     }
 
     pub async fn act(&self, request: Request) -> Result<(), PhoneError> {
         self.call(request).await.map(|_| ())
+    }
+
+    /// As `run`, for work that can fail by itself too.
+    pub async fn attempt<T, F>(&self, work: impl FnOnce(Arc<Shared>) -> F) -> Result<T, PhoneError>
+    where
+        T: Send + 'static,
+        F: Future<Output = Result<T, PhoneError>> + Send + 'static,
+    {
+        let done = self.run(work(self.shared.clone())).await;
+        done.unwrap_or_else(|| Err(broken()))
     }
 
     /// Runs on the phone's own threads, whichever thread asks. `None` if it panicked.

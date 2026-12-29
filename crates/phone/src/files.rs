@@ -22,7 +22,7 @@ use crate::device::Device;
 use crate::link::{Link, What};
 use crate::saved;
 use crate::state::{Shared, State};
-use crate::{LinkPath, LinkState, NewFile, PhoneError, Transfer, TransferState, broken, lock};
+use crate::{LinkPath, LinkState, NewFile, PhoneError, Transfer, TransferState, lock};
 
 /// What is over stays listed until there are more than these.
 const LISTED: usize = 50;
@@ -921,10 +921,8 @@ impl Device {
         folder: Option<String>,
         id: Option<String>,
     ) -> Result<String, PhoneError> {
-        let shared = self.shared.clone();
-        self.run(async move { take_in(&shared, files, folder, id) })
+        self.attempt(|shared| async move { take_in(&shared, files, folder, id) })
             .await
-            .unwrap_or_else(|| Err(broken()))
     }
 
     pub fn drop_transfer(&self, id: &str) {
