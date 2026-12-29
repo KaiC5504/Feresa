@@ -20,7 +20,7 @@ use std::cell::{Cell, RefCell};
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 use std::ptr;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::{HWND, LPARAM, POINT};
@@ -110,14 +110,7 @@ struct Shared {
     from_tabs: u32,
 }
 
-static SHARED: Mutex<Shared> = Mutex::new(Shared {
-    chats: Vec::new(),
-    running: false,
-    #[cfg(test)]
-    hears: false,
-    #[cfg(test)]
-    from_tabs: 0,
-});
+static SHARED: LazyLock<Mutex<Shared>> = LazyLock::new(Mutex::default);
 
 fn shared() -> MutexGuard<'static, Shared> {
     SHARED.lock().unwrap_or_else(PoisonError::into_inner)
@@ -183,6 +176,16 @@ struct Window {
 }
 
 impl Window {
+    fn of_owner(window: HWND) -> Window {
+        Window {
+            process: process_of(window),
+            is_console: false,
+            since: Instant::now(),
+            free: true,
+            minimised: None,
+        }
+    }
+
     fn kept(&self) -> bool {
         !self.free && self.since.elapsed() < KEPT_FOR
     }
@@ -244,17 +247,10 @@ impl Guard {
     fn new() -> Guard {
         // SAFETY: takes nothing.
         let front = unsafe { GetForegroundWindow() };
-        let old = |process| Window {
-            process,
-            is_console: false,
-            since: Instant::now(),
-            free: true,
-            minimised: None,
-        };
         Guard {
             windows: all_shown()
                 .into_iter()
-                .map(|it| (it, old(process_of(it))))
+                .map(|it| (it, Window::of_owner(it)))
                 .collect(),
             unclear: HashMap::new(),
             risen: None,
@@ -303,10 +299,9 @@ impl Guard {
                 Window {
                     process,
                     is_console: class == TERMINAL || class == CLASSIC_CONSOLE,
-                    since: Instant::now(),
                     // All of Terminal's windows are of one process, the owner's too.
                     free: class != TERMINAL && process == process_of(self.home),
-                    minimised: None,
+                    ..Window::of_owner(window)
                 },
             );
         }
@@ -539,16 +534,7 @@ impl Guard {
 
     /// One of the owner's, also once nothing runs in it any more.
     fn set_free(&mut self, window: HWND) {
-        self.windows.insert(
-            window,
-            Window {
-                process: process_of(window),
-                is_console: true,
-                since: Instant::now(),
-                free: true,
-                minimised: None,
-            },
-        );
+        self.windows.insert(window, Window::of_owner(window));
     }
 
     fn tidy(&mut self) {
