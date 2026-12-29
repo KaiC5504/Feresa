@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
+use crate::rpc::is_false;
 use crate::{Compacted, GithubLink, ItemId, ProjectId, SessionId, SessionPlace, ThreadId};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -342,10 +343,6 @@ impl ThreadMeta {
 
 fn is_zero(value: &u32) -> bool {
     *value == 0
-}
-
-fn is_false(value: &bool) -> bool {
-    !*value
 }
 
 /// A sub-agent, shell command, monitor or workflow the agent runs in the background.
