@@ -24,9 +24,9 @@ export function drawBox(parent: HTMLElement, box: PageBox | null, answer: (answe
   parent.querySelector(".page-box-over")?.remove();
   if (box === null) return;
   const over = made("div", `page-box-over is-${box.kind}`);
-  const form = made("form", "page-box");
+  const form = made("form", "dialog page-box");
   form.setAttribute("role", "alertdialog");
-  const title = made("h2", "page-box-title", box.title);
+  const title = made("h2", "dialog-title page-box-title", box.title);
   title.id = `page-box-${box.id}`;
   form.setAttribute("aria-labelledby", title.id);
   form.append(title);
@@ -46,7 +46,7 @@ export function drawBox(parent: HTMLElement, box: PageBox | null, answer: (answe
     text.value = box.value ?? "";
     text.placeholder = "";
   }
-  const actions = made("div", "page-box-actions");
+  const actions = made("div", "dialog-actions");
   if (box.no !== undefined) {
     const no = made("button", "btn btn-tone btn-md", box.no);
     no.type = "button";
