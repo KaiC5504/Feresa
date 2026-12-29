@@ -188,7 +188,7 @@ pub struct Mapper {
     /// The `initialize` reply's account, cut down to the fields that say how it pays.
     account: Option<Value>,
     key_source: Option<String>,
-    efforts_by_model: HashMap<String, Vec<String>>,
+    efforts_by_model: HashMap<String, Vec<Choice>>,
     /// The full model name each choice stands for, by the choice's id.
     resolved_models: Vec<(String, String)>,
     /// The mode to go back to when a plan is approved.
@@ -1646,7 +1646,12 @@ impl Mapper {
         self.efforts_by_model.clear();
         for model in &models {
             let efforts = each(&model["supportedEffortLevels"]).filter_map(Value::as_str);
-            let efforts: Vec<String> = efforts.map(String::from).collect();
+            let efforts: Vec<Choice> = efforts
+                .map(|effort| Choice {
+                    id: effort.into(),
+                    label: capitalised(effort),
+                })
+                .collect();
             for key in ["value", "resolvedModel"] {
                 if let Some(name) = text_field(model, key) {
                     self.efforts_by_model
@@ -1712,34 +1717,15 @@ impl Mapper {
     }
 
     fn refresh_efforts(&mut self) {
-        let choices = |efforts: &[String]| -> Vec<Choice> {
-            efforts
-                .iter()
-                .map(|e| Choice {
-                    id: e.clone(),
-                    label: capitalised(e),
-                })
-                .collect()
-        };
-        self.meta.model_efforts = self
-            .meta
-            .models
-            .iter()
-            .filter_map(|model| {
-                let efforts = self.efforts_by_model.get(&model.id)?;
-                (!efforts.is_empty()).then(|| ModelEfforts {
-                    model: model.id.clone(),
-                    efforts: choices(efforts),
-                })
-            })
-            .collect();
-        if let Some(efforts) = self
-            .meta
-            .model
-            .as_ref()
-            .and_then(|model| self.efforts_by_model.get(model))
-        {
-            self.meta.efforts = choices(efforts);
+        let of_model = |model: &String| self.efforts_by_model.get(model).cloned();
+        let models = self.meta.models.iter().filter_map(|model| {
+            let efforts = of_model(&model.id).filter(|efforts| !efforts.is_empty())?;
+            let model = model.id.clone();
+            Some(ModelEfforts { model, efforts })
+        });
+        self.meta.model_efforts = models.collect();
+        if let Some(efforts) = self.meta.model.as_ref().and_then(of_model) {
+            self.meta.efforts = efforts;
         }
     }
 
