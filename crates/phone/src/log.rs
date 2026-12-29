@@ -28,11 +28,11 @@ const FAR: Duration = Duration::from_secs(5);
 const LATER: Duration = Duration::from_secs(30);
 
 pub struct Log {
-    on: bool,
+    pub on: bool,
     clock: Clock,
     run: String,
     next: u64,
-    version: String,
+    pub version: String,
     /// What the PC has not confirmed, oldest first.
     lines: VecDeque<LogLine>,
     bytes: usize,

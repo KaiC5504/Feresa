@@ -27,11 +27,6 @@ pub struct All {
 struct Held {
     /// The first is always there, paired or not.
     devices: Vec<Arc<Device>>,
-    /// The app is on screen.
-    front: bool,
-    log: Option<(bool, String)>,
-    into: Option<String>,
-    keeps_moving: bool,
     /// The device each chat is on, as notifications said.
     said: HashMap<String, String>,
     /// There is one more device, or one less.
@@ -156,34 +151,10 @@ impl All {
         self.held().said.insert(thread_id, device);
     }
 
-    pub fn set_front(&self, front: bool) -> Vec<Arc<Device>> {
-        let mut held = self.held();
-        held.front = front;
-        held.devices.clone()
-    }
-
-    pub fn set_log(&self, on: bool, version: &str) {
-        let mut held = self.held();
-        held.log = Some((on, version.to_owned()));
-        for device in &held.devices {
-            device.keep_log(on, version.to_owned());
-        }
-    }
-
-    pub fn receive_into(&self, folder: &str) {
-        let mut held = self.held();
-        held.into = Some(folder.to_owned());
-        for device in &held.devices {
-            device.receive_into(folder.to_owned());
-        }
-    }
-
-    pub fn keep_moving(&self, on: bool) {
-        let mut held = self.held();
-        held.keeps_moving = on;
-        for device in &held.devices {
-            device.keep_moving(on);
-        }
+    /// Changes them all with the list locked: a device that is met meanwhile takes after the first.
+    pub fn each(&self, change: impl Fn(&Device)) {
+        let held = self.held();
+        held.devices.iter().for_each(|device| change(device));
     }
 
     // What the listener is told
@@ -306,18 +277,7 @@ impl All {
             drop(device.shared.with(|state| state.set_push(push)));
         }
         let mut held = self.held();
-        if let Some((on, version)) = &held.log {
-            device.keep_log(*on, version.clone());
-        }
-        if let Some(into) = &held.into {
-            device.receive_into(into.clone());
-        }
-        if held.keeps_moving {
-            device.keep_moving(true);
-        }
-        if held.front {
-            device.to_front();
-        }
+        device.take_after(&held.devices[0]);
         held.devices.push(device);
         held.changed = true;
         drop(held);

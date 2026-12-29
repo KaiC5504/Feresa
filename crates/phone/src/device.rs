@@ -189,6 +189,23 @@ impl Device {
         self.shared.forget(epoch);
     }
 
+    /// What the app told every device holds for one that comes later too.
+    pub fn take_after(&self, first: &Device) {
+        let state = first.shared.lock();
+        let (front, on) = (state.front, state.log.on);
+        let (version, into) = (state.log.version.clone(), state.files.into.clone());
+        drop(state);
+        self.shared.with(|state| {
+            state.keep_log(on, version);
+            state.files.into = into;
+        });
+        let moves = lock(&first.moving).is_some();
+        self.keep_moving(moves);
+        if front {
+            self.to_front();
+        }
+    }
+
     pub fn keep_moving(&self, on: bool) {
         let need = on.then(|| self.shared.need());
         let before = std::mem::replace(&mut *lock(&self.moving), need);
@@ -237,14 +254,6 @@ impl Device {
             state.leave_chats();
             state.unsaved.home |= state.pairing.is_some();
             state.unsaved.urgent = true;
-        });
-    }
-
-    /// Off also forgets what waits. `version` goes with every line from here on.
-    pub fn keep_log(&self, on: bool, version: String) {
-        self.shared.with(|state| {
-            state.log.set(on, version);
-            state.log_to_disk();
         });
     }
 

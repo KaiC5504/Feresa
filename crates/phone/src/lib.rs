@@ -161,21 +161,13 @@ impl Phone {
 
     /// The app came to the front: connect, and keep trying until `rest`. Returns at once.
     pub async fn connect(&self) {
-        safely(|| {
-            for device in self.all.set_front(true) {
-                device.to_front();
-            }
-        });
+        self.each(Device::to_front);
     }
 
     /// The app left the front: each connection goes once no answer is on its way, nor the log to
     /// a device that is near.
     pub fn rest(&self) {
-        safely(|| {
-            for device in self.all.set_front(false) {
-                device.rest();
-            }
-        });
+        self.each(Device::rest);
     }
 
     /// Writes a line to the log that goes to every device. Ids, sizes, times and states, never
@@ -190,7 +182,7 @@ impl Phone {
 
     /// Off also forgets what waits. `version` goes with every line from here on.
     pub fn keep_log(&self, on: bool, version: String) {
-        safely(|| self.all.set_log(on, &version));
+        self.change_all(|state| state.keep_log(on, version.clone()));
     }
 
     /// Returns when nothing of the log can go to a device any more, within 2 seconds.
@@ -343,7 +335,7 @@ impl Phone {
 
     /// Where files from any device go. None are fetched before this is called.
     pub fn receive_into(&self, folder: String) {
-        safely(|| self.all.receive_into(&folder));
+        self.change_all(|state| state.files.into = Some(PathBuf::from(&folder)));
     }
 
     /// Calls it off if it is not over, and takes it off the list. What has come stays.
@@ -358,7 +350,7 @@ impl Phone {
 
     /// While on, files go on moving with the app off the screen.
     pub fn keep_moving(&self, on: bool) {
-        safely(|| self.all.keep_moving(on));
+        self.each(|device| device.keep_moving(on));
     }
 
     /// The folders in one of the device's, or in its Downloads.
@@ -427,12 +419,12 @@ impl Phone {
         safely(|| self.all.every().into_iter().flat_map(of_one).collect()).unwrap_or_default()
     }
 
+    fn each(&self, change: impl Fn(&Device)) {
+        safely(|| self.all.each(change));
+    }
+
     fn change_all(&self, change: impl Fn(&mut State)) {
-        safely(|| {
-            for device in self.all.every() {
-                device.shared.with(&change);
-            }
-        });
+        self.each(|device| device.shared.with(&change));
     }
 }
 

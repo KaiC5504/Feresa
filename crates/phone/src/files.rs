@@ -135,7 +135,7 @@ pub struct SavedFiles {
 pub struct Files {
     saved: SavedFiles,
     /// Where what comes from the PC goes.
-    into: Option<PathBuf>,
+    pub into: Option<PathBuf>,
     /// The batch the PC has for this phone, as told on this connection.
     offered: Option<String>,
     /// Whether it was told on this connection.
@@ -900,11 +900,6 @@ impl Device {
     pub fn transfers(&self) -> Vec<Transfer> {
         let state = self.shared.lock();
         state.files.views(&state.device_id())
-    }
-
-    pub fn receive_into(&self, folder: String) {
-        self.shared
-            .with(|state| state.files.into = Some(folder.into()));
     }
 }
 

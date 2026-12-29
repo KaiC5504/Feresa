@@ -350,6 +350,12 @@ impl State {
         self.log_to_disk();
     }
 
+    /// Off also forgets what waits. `version` goes with every line from here on.
+    pub fn keep_log(&mut self, on: bool, version: String) {
+        self.log.set(on, version);
+        self.log_to_disk();
+    }
+
     /// At once: the last lines before a crash are the ones that tell of it.
     pub fn log_to_disk(&mut self) {
         self.unsaved.log = true;
