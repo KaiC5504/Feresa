@@ -231,7 +231,7 @@ mod tests {
 
         let plain = strings(&ThreadStart::default());
         assert_eq!(args[..plain.len()], plain[..]);
-        assert_eq!(args.len(), plain.len() + 26);
+        assert_eq!(args.len(), plain.len() + 27);
     }
 
     #[test]
