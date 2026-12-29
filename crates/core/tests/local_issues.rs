@@ -510,6 +510,7 @@ async fn a_proposed_batch_keeps_meaning_its_issues_once_there_is_a_remote() {
     assert_eq!(another.code, ErrorCode::NotFound);
 
     let there = include_str!("fixtures/github/summary-issue-14053.json");
+    let there = there.replace("\"author\":", "\"viewerDidAuthor\":true,\"author\":");
     gh().reply("query Summary(", there);
     let posted = follow(kept(1, "Crash on save")).await.unwrap();
     assert_eq!(posted.number, 14053);

@@ -17,22 +17,24 @@ use crate::{
     GithubComment, GithubCommentParams, GithubCounts, GithubCreateIssueParams,
     GithubCreatePrParams, GithubImageParams, GithubIssue, GithubItemParams, GithubLink,
     GithubListParams, GithubMeta, GithubPage, GithubPrPreviewParams, GithubProjectParams,
-    GithubPull, GithubPullChecks, GithubSetStateParams, GithubStatus, GithubSummary,
-    GithubSummaryParams, GithubWriteIssueParams, GithubWriteIssueStopParams, IssueDraft,
-    IssueSoFar, Item, ItemId, Load, LocalFiles, LocalIssueChanged, LocalIssueFollowParams,
-    LocalIssuePostParams, LocalIssueText, LocalIssueUpdateParams, LocalIssuesReadParams, MacClosed,
-    MacCommands, MadeSize, Move, MoveCheck, PageAnswer, PageSuggestion, PageVisit, PhoneLogPage,
-    PhoneLogParams, PhoneRemoveParams, PhoneSendFilesParams, PhoneSetPushKeyParams, PhoneStatus,
-    PhoneStopFilesParams, PrPreview, ProgramStopParams, ProgramStopped, Programs,
-    ProgramsListParams, ProgramsWatchParams, Project, ProjectCheck, ProjectCreateParams, ProjectId,
-    ProjectProposal, ProjectProposalParams, ProjectProposeParams, ReadMark, ScreenAsked,
-    ScreenUseParams, Session, SessionId, SessionMoveCancelParams, SessionMoveCheckParams,
-    SessionMoveParams, SessionTakeParams, SimulatorAsked, SimulatorUseParams, SkillApproveParams,
-    SkillFileParams, SkillFileShown, SkillIdParams, SkillProposal, SkillProposeParams,
-    SlashCommand, SshFile, SshFolder, SshFolderParams, SshPathParams, SshSendParams, SshSent,
-    SshTransfer, SshTransferParams, Terminal, TerminalAttach, TerminalId, TerminalOutput,
-    TerminalRemoved, Thread, ThreadAlert, ThreadEvent, ThreadId, ThreadMeta, WebImageParams,
-    WorkThrough, WorkThroughChanged, WorkThroughParams, WorkThroughStartParams, WrittenIssue,
+    GithubPull, GithubPullChecks, GithubReadParams, GithubSetStateParams, GithubStatus,
+    GithubSummary, GithubSummaryParams, GithubText, GithubWriteIssueParams,
+    GithubWriteIssueStopParams, IssueDraft, IssueSoFar, Item, ItemId, Load, LocalFiles,
+    LocalIssueChanged, LocalIssueFollowParams, LocalIssuePostParams, LocalIssueText,
+    LocalIssueUpdateParams, LocalIssuesReadParams, MacClosed, MacCommands, MadeSize, Move,
+    MoveCheck, OutsideAllowParams, OutsideOpinion, OutsideTextParams, PageAnswer, PageSuggestion,
+    PageVisit, PhoneLogPage, PhoneLogParams, PhoneRemoveParams, PhoneSendFilesParams,
+    PhoneSetPushKeyParams, PhoneStatus, PhoneStopFilesParams, PrPreview, ProgramStopParams,
+    ProgramStopped, Programs, ProgramsListParams, ProgramsWatchParams, Project, ProjectCheck,
+    ProjectCreateParams, ProjectId, ProjectProposal, ProjectProposalParams, ProjectProposeParams,
+    ReadMark, ScreenAsked, ScreenUseParams, Session, SessionId, SessionMoveCancelParams,
+    SessionMoveCheckParams, SessionMoveParams, SessionTakeParams, SimulatorAsked,
+    SimulatorUseParams, SkillApproveParams, SkillFileParams, SkillFileShown, SkillIdParams,
+    SkillProposal, SkillProposeParams, SlashCommand, SshFile, SshFolder, SshFolderParams,
+    SshPathParams, SshSendParams, SshSent, SshTransfer, SshTransferParams, Terminal,
+    TerminalAttach, TerminalId, TerminalOutput, TerminalRemoved, Thread, ThreadAlert, ThreadEvent,
+    ThreadId, ThreadMeta, WebImageParams, WorkThrough, WorkThroughChanged, WorkThroughParams,
+    WorkThroughStartParams, WrittenIssue,
 };
 
 pub trait Method {
@@ -1081,6 +1083,12 @@ methods! {
     GithubSetState = "github.set_state": GithubSetStateParams => GithubSummary;
     /// Read the item again for what became of it.
     GithubChangeItem = "github.change": GithubChangeParams => Empty;
+    /// Lets agents read a text by somebody other than the owner, or no longer.
+    OutsideAllow = "github.outside_allow": OutsideAllowParams => Empty;
+    /// Has a Claude without any tools judge such a text, with the whole item beside it.
+    OutsideAsk = "github.outside_ask": OutsideTextParams => OutsideOpinion;
+    /// An issue or a pull request for an agent, without the texts the owner has not allowed.
+    GithubRead = "github.read": GithubReadParams => GithubText;
     GithubPrPreview = "github.pr_preview": GithubPrPreviewParams => PrPreview;
     /// Pushes the session's branch first, then links the new pull request to the session.
     GithubCreatePr = "github.create_pr": GithubCreatePrParams => GithubLink;

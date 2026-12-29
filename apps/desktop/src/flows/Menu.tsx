@@ -125,6 +125,8 @@ export function Menu(props: {
   entries: MenuEntry[];
   many?: boolean;
   wide?: boolean;
+  /** Puts each entry's detail on a line of its own. */
+  stacked?: boolean;
   search?: MenuSearch;
   /** Said under the entries: why there are none, or what they wait for. */
   note?: string;
@@ -190,7 +192,7 @@ export function Menu(props: {
     <div
       ref={list}
       class="menu ui-stack"
-      classList={{ "menu-many": props.many === true || props.search !== undefined, "menu-wide": props.wide === true }}
+      classList={{ "menu-many": props.many === true || props.search !== undefined, "menu-wide": props.wide === true, "menu-stacked": props.stacked === true }}
       role="menu"
       tabIndex={-1}
       aria-label={props.label}

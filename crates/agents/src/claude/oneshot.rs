@@ -29,6 +29,8 @@ pub struct OneShot {
     pub cwd: PathBuf,
     /// Folders the tools may reach besides `cwd`.
     pub folders: Vec<PathBuf>,
+    /// Windows lets it start no other program, whatever Claude Code would allow.
+    pub childless: bool,
     pub timeout: Duration,
 }
 
@@ -103,8 +105,10 @@ async fn run_checked(
         }
         if message["type"] == "system" && message["subtype"] == "init" {
             said_account = true;
+            only_these_tools(&message, &opts.tools)?;
             return on_the_subscription(&message);
         }
+        no_other_tool_called(&message, &opts.tools)?;
         // A failed run is left to say why itself, which tells the owner more.
         let answered = message["subtype"] == "success" && message["is_error"] != true;
         if message["type"] == "result" && answered && !said_account {
@@ -189,6 +193,39 @@ fn on_the_subscription(init: &Value) -> io::Result<()> {
     }
 }
 
+/// The tool Claude Code gives a run to answer in JSON with.
+const ANSWERS_WITH: &str = "StructuredOutput";
+
+/// Ends a run that has another tool than it was given, such as after a change in Claude Code, before
+/// the model is asked anything.
+fn only_these_tools(init: &Value, given: &[String]) -> io::Result<()> {
+    let has = init["tools"].as_array().into_iter().flatten();
+    let more = has
+        .filter_map(Value::as_str)
+        .find(|tool| *tool != ANSWERS_WITH && !given.iter().any(|it| it == tool));
+    more.map_or(Ok(()), |tool| Err(must_not_have(tool)))
+}
+
+/// Ends a run at the first call of a tool it was not given.
+fn no_other_tool_called(message: &Value, given: &[String]) -> io::Result<()> {
+    let block = &message["event"]["content_block"];
+    let content = message["message"]["content"].as_array();
+    let called = content.into_iter().flatten().chain([block]).find_map(|it| {
+        let kind = it["type"].as_str()?;
+        let tool = it["name"].as_str().unwrap_or("without a name");
+        let is_given = tool == ANSWERS_WITH || given.iter().any(|it| it == tool);
+        (kind.ends_with("tool_use") && !is_given).then_some(tool)
+    });
+    called.map_or(Ok(()), |tool| Err(must_not_have(tool)))
+}
+
+fn must_not_have(tool: &str) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::PermissionDenied,
+        format!("Claude Code gave it the tool {tool}, which it must not have"),
+    )
+}
+
 fn not_on_the_subscription(said: &str) -> io::Error {
     io::Error::new(io::ErrorKind::PermissionDenied, said)
 }
@@ -202,7 +239,12 @@ async fn run(
     mut check: impl FnMut(&str) -> io::Result<()>,
     stop: impl Future<Output = ()>,
 ) -> io::Result<(String, Exit)> {
-    let mut process = AgentProcess::spawn(Spawn {
+    let spawn = if opts.childless {
+        AgentProcess::spawn_childless
+    } else {
+        AgentProcess::spawn
+    };
+    let mut process = spawn(Spawn {
         exe: install.exe.clone(),
         args,
         cwd: opts.cwd.clone(),
@@ -360,6 +402,7 @@ mod tests {
             tools: Vec::new(),
             cwd: PathBuf::from(r"C:\scratch"),
             folders: Vec::new(),
+            childless: false,
             timeout: Duration::from_secs(30),
         }
     }

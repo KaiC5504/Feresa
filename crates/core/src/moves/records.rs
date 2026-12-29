@@ -21,7 +21,7 @@ use crate::TERMINALS_DIR;
 use crate::git::is_ref_name;
 use crate::handlers::images::{self, IMAGES_DIR};
 use crate::local_issues::with_title_of_now;
-use crate::store::{drafts, is_id, items, projects, sessions, terminals, threads};
+use crate::store::{drafts, is_id, items, outside, projects, sessions, terminals, threads};
 use crate::worktrees::path_key;
 
 const NAME: &str = "files";
@@ -40,6 +40,9 @@ pub struct Records {
     pub threads: Vec<ThreadRecord>,
     pub terminals: Vec<TerminalRecord>,
     pub drafts: Vec<IssueDraft>,
+    /// Its agents have read what a stranger wrote on GitHub.
+    #[serde(default)]
+    pub read_outside: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -120,6 +123,7 @@ pub fn read(db: &Connection, id: &SessionId) -> anyhow::Result<Records> {
         threads,
         terminals,
         drafts,
+        read_outside: outside::is_reader(db, id)?,
         session,
     })
 }
@@ -235,6 +239,9 @@ pub fn write(
         branch_reused && !in_project,
         epoch,
     )?;
+    if records.read_outside {
+        outside::has_read(tx, &sent.id)?;
+    }
     for record in &records.threads {
         write_thread(tx, record)?;
     }

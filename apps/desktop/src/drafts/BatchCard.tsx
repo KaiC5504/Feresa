@@ -1,6 +1,7 @@
 import { type Accessor, createMemo, createSignal, For, onCleanup, type Setter, Show, untrack } from "solid-js";
 import { RpcFailure, useConnection } from "../client/connection";
 import { onEvent } from "../client/watch";
+import { ALLOW_FIRST, BY_OUTSIDER } from "../github/format";
 import { issuesOf, linkOf, sameItem } from "../github/links";
 import { summariesFor } from "../panel/summaries";
 import type { GithubLink } from "../protocol/GithubLink";
@@ -101,7 +102,7 @@ function Ready(props: {
   // Only an issue whose summary came can start, so a wrong number or a pull request's never starts.
   const free = (number: number) => {
     const summary = summaries.of(number);
-    if (summary?.kind !== "issue" || summary.state !== "open") return false;
+    if (summary?.kind !== "issue" || summary.state !== "open" || summary.outside?.description) return false;
     const id = holder(number);
     return id === undefined || env.leftover(id);
   };
@@ -183,8 +184,10 @@ function Ready(props: {
               const problem = summaries.problem(number);
               if (problem !== undefined) return problem.missing ? "Not found" : undefined;
               const now = state();
-              return now !== undefined && now !== "open" ? stateWord(now) : undefined;
+              if (now !== undefined && now !== "open") return stateWord(now);
+              return summary()?.outside?.description ? BY_OUTSIDER : undefined;
             };
+            const locked = () => (held() !== undefined ? "Already in a session" : why() === BY_OUTSIDER ? ALLOW_FIRST : why());
             const on = () => free(number) && !unticked().includes(number);
             return (
               <li classList={{ "batch-off": !on() }}>
@@ -194,7 +197,7 @@ function Ready(props: {
                   class="tick batch-tick"
                   aria-checked={on()}
                   aria-label={`Include ${shown()}`}
-                  title={held() !== undefined ? "Already in a session" : why()}
+                  title={locked()}
                   disabled={!free(number) || busy()}
                   onClick={() => toggle(number)}
                 >

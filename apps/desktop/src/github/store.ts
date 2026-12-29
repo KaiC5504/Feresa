@@ -16,12 +16,14 @@ import type { GithubPull } from "../protocol/GithubPull";
 import type { GithubStatus } from "../protocol/GithubStatus";
 import type { GithubSummary } from "../protocol/GithubSummary";
 import type { IssueFile } from "../protocol/IssueFile";
+import type { OutsideTextParams } from "../protocol/OutsideTextParams";
 import type { PrPreview } from "../protocol/PrPreview";
 import { messageOf, type StartFailure } from "../state/app";
 import { withMember } from "../state/collections";
 import { applied, type GithubItem, type Known, NEW_LABEL } from "./applied";
 import { linkOf, numbersWords } from "./links";
 import { createLists } from "./lists";
+import { createOutside } from "./outside";
 import { keepSame } from "./same";
 import { createWritten } from "./written";
 
@@ -74,6 +76,8 @@ function cache<T>() {
     pending: (key: string) => pending.has(key),
     /** Whether a fresh answer for `key` came within `ms`. */
     freshWithin: (key: string, ms: number) => Date.now() - (fetched.get(key) ?? -Infinity) < ms,
+    /** Every value is asked for again when it is opened next. */
+    expire: () => fetched.clear(),
     /** Changes the value kept for `key`, if there is one. */
     update(key: string, change: (value: T) => T) {
       const now = all()[key];
@@ -262,7 +266,8 @@ export function createGithubStore(conn: Connection) {
   function asksOf<T>(from: Cache<T>, method: "github.issue" | "github.pull" | "github.pull_files", projectId: string, number: number) {
     const key = itemKey(projectId, number);
     const ask = (cached?: boolean) => conn.request(method, { project_id: projectId, number, cached }) as Promise<T>;
-    return { key, load: () => from.load(key, () => ask()), showKept: () => from.showKept(key, () => ask(true)) };
+    const kept = () => ask(true);
+    return { key, kept, load: () => from.load(key, () => ask()), showKept: () => from.showKept(key, kept) };
   }
   const itemAsks = (kind: GithubKind, projectId: string, number: number) =>
     asksOf(itemCache(kind), kind === "issue" ? "github.issue" : "github.pull", projectId, number);
@@ -284,6 +289,38 @@ export function createGithubStore(conn: Connection) {
   }
   const openItem = (kind: GithubKind, projectId: string, number: number) =>
     open(itemCache(kind), itemAsks(kind, projectId, number), () => loadItem(kind, projectId, number));
+
+  /**
+   * Shows which texts by outsiders agents may read by now. The core works that out on every read, so its
+   * kept copy says it without asking GitHub.
+   */
+  async function readMarks({ project_id: projectId, kind, number }: OutsideTextParams, wide: boolean) {
+    if (wide) {
+      issues.expire();
+      pulls.expire();
+      for (const each of ["issue", "pull"] as const) if (lists.list(projectId, each) !== undefined) lists.refresh(projectId, each);
+    }
+    const { key, kept } = itemAsks(kind, projectId, number);
+    // It is read again after the last of its changes, which the kept copy may lack.
+    const isChanging = () => going.has(pairKey(key, kind));
+    if (isChanging()) return;
+    try {
+      const item = await kept();
+      if (isChanging()) return;
+      batch(() => {
+        itemCache(kind).update(key, (now) => keepSame(now, item));
+        lists.change(projectId, kind, number, ({ outside: _, ...summary }) =>
+          item.summary.outside === undefined ? summary : { ...summary, outside: item.summary.outside },
+        );
+      });
+    } catch {
+      await readBack(kind, projectId, number);
+    }
+  }
+  const outside = createOutside(conn, {
+    marks: readMarks,
+    again: ({ project_id, kind, number }) => void readBack(kind, project_id, number),
+  });
 
   function pumpAhead() {
     while (aheadRunning < AHEAD_AT_ONCE && ahead.length > 0) {
@@ -411,6 +448,7 @@ export function createGithubStore(conn: Connection) {
     },
 
     written,
+    outside,
 
     everyOpen: lists.everyOpen,
     every: lists.every,

@@ -3,6 +3,7 @@ import type { ChecksSummary } from "./ChecksSummary";
 import type { GithubKind } from "./GithubKind";
 import type { GithubLabel } from "./GithubLabel";
 import type { GithubState } from "./GithubState";
+import type { OutsideRow } from "./OutsideRow";
 import type { ReviewDecision } from "./ReviewDecision";
 import type { SessionId } from "./SessionId";
 
@@ -25,4 +26,8 @@ url: string, checks?: ChecksSummary, review?: ReviewDecision,
 /**
  * The Feresa session started from it or holding it, if any.
  */
-session_id?: SessionId, };
+session_id?: SessionId, 
+/**
+ * Absent when nothing of it waits for the owner.
+ */
+outside?: OutsideRow, };

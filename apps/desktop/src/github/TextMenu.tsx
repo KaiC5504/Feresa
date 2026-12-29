@@ -36,7 +36,8 @@ export function TextMenu(props: {
     const icon = (name: "quote" | "link" | "pencil" | "bin") => () => <GhIcon name={name} />;
     const own = !tools.frozen();
     return [
-      ...(own && markdown !== undefined && markdown.trim() !== "" ? [{ label: "Quote in a reply", icon: icon("quote"), onSelect: () => tools.quote(markdown) }] : []),
+      // The owner's own comments go to agents, so a text that waits must not get into one.
+      ...(own && around.outside?.state !== "waiting" && markdown !== undefined && markdown.trim() !== "" ? [{ label: "Quote in a reply", icon: icon("quote"), onSelect: () => tools.quote(markdown) }] : []),
       ...(around.url ? [{ label: "Copy link", icon: icon("link"), onSelect: () => void copy(around.url!) }] : []),
       ...(own && around.can_edit && markdown !== undefined ? [{ label: "Edit", icon: icon("pencil"), onSelect: () => tools.beginEdit(id, markdown) }] : []),
       ...(own && around.can_delete

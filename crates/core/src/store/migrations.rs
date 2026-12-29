@@ -288,7 +288,32 @@ pub const MIGRATIONS: &[&str] = &[
         PRIMARY KEY (path_key, number)
     );
     ",
-    // 22: the project that holds the chats without one, what such a chat became, and what its
+    // 22: what agents may read of others' texts on GitHub, by the repository and the text as it
+    // was, what Claude said of one, and the sessions that read one
+    "
+    CREATE TABLE outside_texts (
+        repo TEXT NOT NULL,
+        text_id TEXT NOT NULL,
+        print TEXT NOT NULL,
+        PRIMARY KEY (repo, text_id)
+    );
+    CREATE TABLE outside_people (
+        repo TEXT NOT NULL,
+        login TEXT NOT NULL,
+        PRIMARY KEY (repo, login)
+    );
+    CREATE TABLE outside_opinions (
+        repo TEXT NOT NULL,
+        text_id TEXT NOT NULL,
+        print TEXT NOT NULL,
+        json TEXT NOT NULL,
+        PRIMARY KEY (repo, text_id)
+    );
+    CREATE TABLE outside_readers (
+        session_id TEXT PRIMARY KEY REFERENCES sessions (id) ON DELETE CASCADE
+    );
+    ",
+    // 23: the project that holds the chats without one, what such a chat became, and what its
     // Claude proposed
     "
     ALTER TABLE projects ADD COLUMN chats INTEGER NOT NULL DEFAULT 0;
@@ -350,7 +375,8 @@ mod tests {
     #[test]
     fn a_migration_only_adds_so_the_core_before_can_go_on() {
         for script in &MIGRATIONS[ONLY_ADDED_SINCE..] {
-            let script = script.to_uppercase();
+            // What goes with its session takes nothing an earlier core knows.
+            let script = script.to_uppercase().replace("ON DELETE CASCADE", "");
             for word in [
                 "DROP ",
                 "RENAME ",
@@ -385,7 +411,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_older_database_moves_up_with_every_session_here() {
-        for schema in [9, 11, 12, 13, 16, 18, 20, 21] {
+        for schema in [9, 11, 12, 13, 16, 18, 20, 21, 22] {
             moves_up_from(schema).await;
         }
     }

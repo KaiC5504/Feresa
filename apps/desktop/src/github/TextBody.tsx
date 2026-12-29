@@ -1,4 +1,4 @@
-import { Show } from "solid-js";
+import { For, Show } from "solid-js";
 import { Markdown } from "../chat/Markdown";
 import type { GithubAround } from "../protocol/GithubAround";
 import { Alert } from "../ui/Alert";
@@ -83,6 +83,12 @@ export function TextBody(props: {
           >
             <GithubHtml html={props.text.body_html} projectId={props.projectId} />
           </Show>
+        </Show>
+        <Show when={props.text.around.outside?.hidden.length}>
+          <div class="gh-hidden-part">
+            <b>Hidden on GitHub's page</b>
+            <For each={props.text.around.outside?.hidden}>{(part) => <p>{part}</p>}</For>
+          </div>
         </Show>
       </Show>
       <Show when={edit() === undefined && (!isEmpty() || props.empty !== undefined || props.text.around.reactions.length > 0)}>

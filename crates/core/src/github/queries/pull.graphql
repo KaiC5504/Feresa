@@ -27,7 +27,7 @@ query Pull($owner: String!, $name: String!, $number: Int!) {
             pageInfo { hasNextPage }
             nodes {
               id
-              author { login }
+              author { login __typename }
               path
               line
               diffHunk
@@ -73,7 +73,7 @@ query Pull($owner: String!, $name: String!, $number: Int!) {
           }
           ... on PullRequestReview {
             id
-            author { login avatarUrl(size: 64) }
+            author { login avatarUrl(size: 64) __typename }
             state
             submittedAt
             createdAt

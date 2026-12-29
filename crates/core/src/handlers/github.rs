@@ -1,13 +1,14 @@
 use feresa_protocol::{
     Empty, GithubChangeIssue, GithubChangeItem, GithubCommentAdd, GithubCountsGet,
     GithubCreateIssue, GithubCreatePr, GithubImage, GithubIssueGet, GithubList, GithubMetaGet,
-    GithubPrPreview, GithubPullChecksGet, GithubPullFiles, GithubPullGet, GithubSetState,
-    GithubStatusGet, GithubSummaryGet, GithubWriteIssue, GithubWriteIssueStop, WebImage,
+    GithubPrPreview, GithubPullChecksGet, GithubPullFiles, GithubPullGet, GithubRead,
+    GithubSetState, GithubStatusGet, GithubSummaryGet, GithubWriteIssue, GithubWriteIssueStop,
+    OutsideAllow, OutsideAsk, WebImage,
 };
 
 use crate::local_issues::{self, NewIssue};
 use crate::router::Router;
-use crate::{github, issue_writer};
+use crate::{github, issue_writer, outside};
 
 pub(super) fn register(router: &mut Router) {
     router.on::<GithubStatusGet, _, _>(async |ctx, _| github::status(&ctx.core).await);
@@ -61,6 +62,9 @@ pub(super) fn register(router: &mut Router) {
     router.on::<GithubCommentAdd, _, _>(async |ctx, params| {
         github::comment(&ctx.core, &params).await
     });
+    router.on::<OutsideAllow, _, _>(async |ctx, params| outside::allow(&ctx.core, params).await);
+    router.on::<OutsideAsk, _, _>(async |ctx, params| outside::ask(&ctx.core, params).await);
+    router.on::<GithubRead, _, _>(async |ctx, params| outside::read(&ctx.core, params).await);
     router.on::<GithubSetState, _, _>(async |ctx, params| {
         github::set_state(&ctx.core, &params).await
     });

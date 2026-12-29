@@ -19,7 +19,7 @@ use feresa_core::moves::records::{self, Cleared, Records};
 use feresa_core::moves::work::{self, Landed, Landing, LandingPlace, Work};
 use feresa_core::moves::{FilesUndo, FilesUndone, Hashes, conversations, ignored};
 use feresa_core::store::sessions::Place;
-use feresa_core::store::{Store, drafts, items, projects, sessions, terminals, threads};
+use feresa_core::store::{Store, drafts, items, outside, projects, sessions, terminals, threads};
 use feresa_protocol::{
     AgentKind, DeviceId, DraftCreateParams, GithubKind, GithubLink, ImageRef, Item, ItemBody,
     ItemId, MoveId, ProjectId, Session, SessionId, SessionPlace, StepStatus, TerminalId, ThreadId,
@@ -995,6 +995,11 @@ async fn records_round_trip() {
     let (laptop, project) = devices.store("laptop").await;
     let chats = full_session(&pc, &pc_project, &pc_data).await;
     let mut sent = read_records(&pc, &chats.session).await;
+    assert!(!sent.read_outside);
+    let reader = chats.session.clone();
+    let mark = move |db: &mut rusqlite::Connection| outside::has_read(db, &reader);
+    pc.call(mark).await.unwrap();
+    sent.read_outside = read_records(&pc, &chats.session).await.read_outside;
     assert_eq!(sent.threads.len(), 2);
     assert!(sent.threads.iter().all(|thread| thread.cut_off));
     assert_eq!(sent.drafts.len(), 2);
@@ -1041,6 +1046,7 @@ async fn records_round_trip() {
     assert_eq!(there.session, session);
     assert_eq!(there.threads, sent.threads);
     assert_eq!(there.terminals, sent.terminals);
+    assert!(there.read_outside, "it read a stranger's text before");
     for draft in &mut there.drafts {
         assert_eq!(draft.project_id, project);
         draft.project_id = pc_project.clone();

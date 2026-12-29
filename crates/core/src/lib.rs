@@ -34,6 +34,7 @@ pub mod meanwhile;
 pub mod moves;
 pub mod next;
 mod once;
+pub mod outside;
 pub mod paths;
 mod phone;
 mod prefs;
@@ -95,6 +96,7 @@ use crate::load::{LoadMonitor, LoadSource};
 use crate::moves::Moving;
 use crate::next::{Process, Spare, Turn};
 use crate::once::Once;
+use crate::outside::{NoOutsideAdvisor, OutsideAdvisor};
 use crate::phone::Phones;
 use crate::router::{Router, internal, not_found};
 pub use crate::runs::RunLimits;
@@ -137,6 +139,8 @@ pub struct CoreConfig {
     pub issue_writer: Arc<dyn IssueWriter>,
     /// Reviews a skill Claude proposes, before the owner approves it.
     pub skill_reviewer: Arc<dyn SkillReviewer>,
+    /// Asked about a stranger's text on GitHub.
+    pub outside_advisor: Arc<dyn OutsideAdvisor>,
     /// Where an approval of a skill is kept.
     pub skill_lock: Arc<dyn SkillLock>,
     /// Claude Code's own folder, `~/.claude`: where the skills for all projects are.
@@ -230,6 +234,7 @@ impl CoreConfig {
             titler: Arc::new(NoTitler),
             issue_writer: Arc::new(NoIssueWriter),
             skill_reviewer: Arc::new(NoSkillReviewer),
+            outside_advisor: Arc::new(NoOutsideAdvisor),
             skill_lock: Arc::new(NoSkillLock),
             claude_dir,
             host: None,
@@ -294,6 +299,7 @@ pub struct Core {
     pub threads: Arc<Threads>,
     title_calls: Arc<tokio::sync::Semaphore>,
     pub(crate) issue_runs: issue_writer::Runs,
+    pub(crate) outside_asking: outside::Asking,
     pub(crate) skills: Skills,
     pub(crate) session_work: SessionWork,
     pub terminals: Terminals,
@@ -444,6 +450,7 @@ impl RunningCore {
         work_throughs.abort();
         let _ = work_throughs.await;
         core.issue_runs.close();
+        core.outside_asking.close();
         core.skills.close();
         core.threads.refuse_freezes();
         // Before the chats are let go, which would otherwise look like the end of their turns.
@@ -679,6 +686,7 @@ pub async fn start(mut config: CoreConfig, router: Router) -> Result<RunningCore
         threads: Arc::default(),
         title_calls: Arc::new(tokio::sync::Semaphore::new(titles::MAX_CALLS)),
         issue_runs: issue_writer::Runs::default(),
+        outside_asking: outside::Asking::default(),
         skills: Skills::default(),
         session_work: SessionWork::default(),
         terminals,

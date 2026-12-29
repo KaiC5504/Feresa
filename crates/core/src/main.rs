@@ -13,6 +13,7 @@ use feresa_core::devices::SystemScreen;
 use feresa_core::issue_writer::ClaudeIssueWriter;
 use feresa_core::load::SystemLoad;
 use feresa_core::next::{Next, Turn};
+use feresa_core::outside::ClaudeOutsideAdvisor;
 use feresa_core::skills::{ClaudeSkillReviewer, SystemSkillLock};
 use feresa_core::titles::ClaudeTitler;
 use feresa_core::{
@@ -319,7 +320,13 @@ async fn begin(
             install: install.clone(),
         });
         match make_scratch(data_dir) {
-            Ok(cwd) => config.titler = Arc::new(ClaudeTitler { install, cwd }),
+            Ok(cwd) => {
+                config.outside_advisor = Arc::new(ClaudeOutsideAdvisor {
+                    install: install.clone(),
+                    cwd: cwd.clone(),
+                });
+                config.titler = Arc::new(ClaudeTitler { install, cwd });
+            }
             Err(err) => tracing::warn!("chats keep their cut titles: {err:#}"),
         }
     }

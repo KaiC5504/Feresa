@@ -1,5 +1,5 @@
 query Summary($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) {
-    issueOrPullRequest(number: $number) { __typename ...IssueRow ...PullRow }
+    issueOrPullRequest(number: $number) { __typename ...IssueRow ...PullRow ...IssueTexts ...PullTexts }
   }
 }

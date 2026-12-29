@@ -18,12 +18,13 @@ use feresa_protocol::{
     ItemId, LineKind, MOVE_TOOL, McpServer, ModelEfforts, NoticeKind, OPEN_FILE_TOOL,
     PAGE_ACT_TOOL, PAGE_LOG_TOOL, PAGE_LOOK_TOOL, PAGE_OPEN_TOOL, PAGE_READ_TOOL, PAGE_RUN_TOOL,
     PHONE_LOG_TOOL, POST_TOOL, PROGRAMS_TOOL, PROGRESS_TOOL, PROJECT_TOOL, Question,
-    QuestionOption, QuestionPrompt, READ_LOCAL_ISSUES_TOOL, RateLimit, RemoteControl,
-    SCREEN_ACT_TOOL, SCREEN_LOOK_TOOL, SCREEN_OPEN_TOOL, SIMULATOR_ACT_TOOL, SIMULATOR_LOOK_TOOL,
-    SIMULATOR_OPEN_TOOL, SKILL_TOOL, STOP_PROGRAM_TOOL, SlashCommand, StepStatus, TaskKind,
-    ThreadEvent, ThreadMeta, ThreadStatus, TodoEntry, TodoStatus, ToolKind, ToolResult, ToolStep,
-    TurnId, TurnOutcome, UPDATE_LOCAL_ISSUE_TOOL, UPDATE_TOOL, Usage, asked_folders_in,
-    draft_id_in, finish_facts_in, finish_still_here_in, project_proposal_id_in, skill_id_in,
+    QuestionOption, QuestionPrompt, READ_ISSUE_TOOL, READ_LOCAL_ISSUES_TOOL, RateLimit,
+    RemoteControl, SCREEN_ACT_TOOL, SCREEN_LOOK_TOOL, SCREEN_OPEN_TOOL, SIMULATOR_ACT_TOOL,
+    SIMULATOR_LOOK_TOOL, SIMULATOR_OPEN_TOOL, SKILL_TOOL, STOP_PROGRAM_TOOL, SlashCommand,
+    StepStatus, TaskKind, ThreadEvent, ThreadMeta, ThreadStatus, TodoEntry, TodoStatus, ToolKind,
+    ToolResult, ToolStep, TurnId, TurnOutcome, UPDATE_LOCAL_ISSUE_TOOL, UPDATE_TOOL, Usage,
+    asked_folders_in, draft_id_in, finish_facts_in, finish_still_here_in, project_proposal_id_in,
+    skill_id_in,
 };
 use serde_json::{Map, Value};
 
@@ -171,6 +172,8 @@ pub struct Mapper {
     serials: BTreeMap<&'static str, u64>,
     /// Requests this side sent that the CLI has not answered, oldest first.
     asked: VecDeque<(String, HostRequest)>,
+    /// Calls the host left to the owner, each with why, until Claude Code asks about them.
+    pub(super) held: Vec<(String, String)>,
     /// Oldest first. A message written during a turn waits for the turn's next tool call to end, or
     /// for the turn to end.
     pub(super) waiting: Vec<Waiting>,
@@ -239,6 +242,9 @@ struct Todo {
     set_in: Option<TurnId>,
     shown: Option<(Option<TurnId>, i64)>,
 }
+
+/// The title of a question about a call the host held.
+const HELD: &str = "Feresa held this command. Run it?";
 
 fn hook_ask(id: &str, point: HookPoint, input: Value) -> serde_json::Result<HookAsk> {
     if point == HookPoint::AgentStart {
@@ -1347,8 +1353,11 @@ impl Mapper {
         };
         let step = ask.tool_use_id.clone();
         let step = step.filter(|id| self.index.contains_key(id));
-        let can_allow_for_session =
-            !ask.permission_suggestions.is_empty() && !ask.suppress_always_allow_rule;
+        let its = |(call, _): &mut (String, String)| ask.tool_use_id.as_ref() == Some(call);
+        let held = self.held.extract_if(.., its).next().map(|(_, why)| why);
+        let can_allow_for_session = held.is_none()
+            && !ask.permission_suggestions.is_empty()
+            && !ask.suppress_always_allow_rule;
         let mut called_by = |kind| {
             let id = ask.tool_use_id.clone();
             id.unwrap_or_else(|| self.next_id(kind))
@@ -1393,6 +1402,13 @@ impl Mapper {
                             None => Some(title),
                         };
                         (own, detail)
+                    }
+                    None => (title, detail),
+                };
+                let (title, detail) = match held {
+                    Some(why) => {
+                        let what = detail.unwrap_or(title);
+                        (HELD.to_owned(), Some(format!("{why}\n\n{what}")))
                     }
                     None => (title, detail),
                 };
@@ -1453,6 +1469,7 @@ impl Mapper {
                 let answer = match point {
                     HookPoint::BeforeShell => HookAnswer::Refuse(UNREADABLE_COMMAND.into()),
                     HookPoint::BeforeWork
+                    | HookPoint::BeforeWeb
                     | HookPoint::AfterTool
                     | HookPoint::AfterFailure
                     | HookPoint::AgentStart => HookAnswer::Nothing,
@@ -1994,6 +2011,10 @@ fn describe(name: &str, input: &Value) -> (ToolKind, String, Option<String>) {
         UPDATE_TOOL => mcp("Changed a draft", None),
         POST_TOOL => mcp("Posted issue", None),
         READ_LOCAL_ISSUES_TOOL => mcp("Read the issues", issue()),
+        READ_ISSUE_TOOL => mcp(
+            "Read an issue",
+            input["number"].as_u64().map(|number| format!("#{number}")),
+        ),
         UPDATE_LOCAL_ISSUE_TOOL => mcp("Updated an issue", issue()),
         MOVE_TOOL => mcp("Move this session", field("device")),
         GUIDE_TOOL => mcp("Read Feresa's guide", field("topic")),

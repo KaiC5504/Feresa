@@ -241,6 +241,11 @@ fn a_hooks_answer_is_read_back_from_what_was_written() {
             "PreToolUse",
             HookAnswer::Refuse("no ".repeat(4000)),
         ),
+        (
+            "before-shell",
+            "PreToolUse",
+            HookAnswer::Ask("Look first.".into()),
+        ),
     ] {
         let mut mapper = mapper();
         mapper.line(&hook_line("h1", callback, event), 1);
@@ -279,6 +284,7 @@ fn edits_and_subagents_are_asked_about_before_they_start() {
         assert_eq!(asks(tool), Some(json!("before-work")), "{tool}");
     }
     assert_eq!(asks("Bash"), Some(json!("before-shell")));
+    assert_eq!(asks("WebFetch"), Some(json!("before-web")));
     assert_eq!(asks("Read"), None);
 }
 
@@ -338,6 +344,10 @@ impl Setup {
     }
 
     async fn counting(&self) -> (Running, ChildKey) {
+        self.told("count to 11 slowly").await
+    }
+
+    async fn told(&self, text: &str) -> (Running, ChildKey) {
         let spec = ThreadStart {
             cwd: self.folder.path().to_path_buf(),
             ..ThreadStart::default()
@@ -348,7 +358,7 @@ impl Setup {
             .send(Input::Send {
                 item_id: ItemId("user-1".into()),
                 uuid: "00000000-0000-7000-8000-000000000001".into(),
-                text: "count to 11 slowly".into(),
+                text: text.into(),
                 images: Vec::new(),
             })
             .await
@@ -479,6 +489,47 @@ async fn a_refused_command_fails_with_the_reason() {
     let (status, output) = seen.steps.last().unwrap();
     assert_eq!(*status, StepStatus::Failed);
     assert!(output.contains("Not yours."), "{output}");
+}
+
+#[tokio::test]
+async fn a_held_command_waits_for_the_owner_who_sees_why() {
+    for decision in [Decision::Denied, Decision::Allowed] {
+        let s = Setup::new().await;
+        let made = s.folder.path().join("made.txt");
+        let (mut running, _) = s.told("start echo held>made.txt").await;
+        loop {
+            match next(&mut running.output).await.expect("claude runs on") {
+                Output::Hook(ask) if ask.point == HookPoint::BeforeShell => {
+                    reply(&running, &ask, HookAnswer::Ask("Look first.".into())).await;
+                }
+                Output::Event(ThreadEvent::Upsert { item }) => {
+                    let ItemBody::Approval(approval) = item.body else {
+                        continue;
+                    };
+                    if approval.state != Decision::Pending {
+                        continue;
+                    }
+                    assert_eq!(approval.title, "Feresa held this command. Run it?");
+                    let detail = approval.detail.unwrap();
+                    assert_eq!(detail, "Look first.\n\necho held>made.txt");
+                    assert!(!approval.can_allow_for_session);
+                    assert!(!made.exists(), "it ran before the answer");
+                    let input = Input::Approval {
+                        item_id: item.id,
+                        decision,
+                    };
+                    running.input.send(input).await.unwrap();
+                }
+                Output::Event(ThreadEvent::TurnEnded { .. }) => break,
+                _ => {}
+            }
+        }
+        if decision == Decision::Allowed {
+            feresa_testing::until("the command ran", || made.exists()).await;
+        } else {
+            assert!(!made.exists());
+        }
+    }
 }
 
 /// Saved with the request already seen, and saved before it came.

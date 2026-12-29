@@ -390,6 +390,9 @@ impl<'a> Reader<'a> {
                 })?;
                 self.nested(&rest.get(at + 1)?.text, Shell::Bash)
             }
+            "curl" | "wget" | "iwr" | "irm" | "invoke-webrequest" | "invoke-restmethod" => self
+                .fetches(rest, fed)
+                .or_else(|| self.runs_app(first, rest)),
             "eval" | "iex" | "invoke-expression" => self.nested(&joined(rest), self.shell),
             _ => self.runs_app(first, rest),
         }

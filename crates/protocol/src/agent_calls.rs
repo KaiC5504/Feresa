@@ -51,6 +51,7 @@ agent_calls! {
     LocalIssuesRead: |_| false;
     LocalIssueUpdate: |_| true;
     GithubChangeIssue: |_| true;
+    GithubRead: |_| false;
     SkillPropose: |_| true;
     ProjectPropose: |_| true;
     SessionFinish: |_| true;
