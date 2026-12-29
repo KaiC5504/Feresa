@@ -310,15 +310,7 @@ impl Mapper {
         self.close_turn(outcome, None, &mut out);
         self.waiting.clear();
         // Background agents end with the process.
-        let carried: Vec<ItemId> = self
-            .background
-            .keys()
-            .map(|id| ItemId(id.clone()))
-            .collect();
-        for id in &carried {
-            self.update(id, &mut out, close_open);
-        }
-        self.background.clear();
+        self.end_carried(|_| true, &mut out);
         self.meta.stop_background(at_ms);
         self.flush_meta(&mut out);
         out
@@ -334,8 +326,7 @@ impl Mapper {
     }
 
     pub(super) fn take_hook(&mut self, id: &str) -> Option<HookAsk> {
-        let at = self.hooks.iter().position(|ask| ask.id == id)?;
-        Some(self.hooks.remove(at))
+        self.hooks.extract_if(.., |ask| ask.id == id).next()
     }
 
     /// The line that asks the CLI for `asked`, whose reply is told by its id.
@@ -358,9 +349,8 @@ impl Mapper {
     }
 
     pub(super) fn take_pending(&mut self, item_id: &ItemId, kind: PendingKind) -> Option<Pending> {
-        let asked = |(id, p): &(ItemId, Pending)| id == item_id && p.kind == kind;
-        let at = self.pending.iter().position(asked)?;
-        Some(self.pending.remove(at).1)
+        let asked = |(id, p): &mut (ItemId, Pending)| id == item_id && p.kind == kind;
+        Some(self.pending.extract_if(.., asked).next()?.1)
     }
 
     /// Shows what became of a request of the CLI's, on its item and on the step it is about.
@@ -877,18 +867,19 @@ impl Mapper {
             }
         });
         if agent && ended.is_some() {
-            let steps: Vec<ItemId> = self
-                .background
-                .values()
-                .filter(|item| item.parent_id.as_ref().is_some_and(|p| p.0 == tool_use_id))
-                .map(|item| item.id.clone())
-                .collect();
-            for id in &steps {
-                self.update(id, out, close_open);
-            }
-            self.background.retain(|id, item| {
-                id != tool_use_id && item.parent_id.as_ref().is_none_or(|p| p.0 != tool_use_id)
-            });
+            self.background.remove(tool_use_id);
+            let own = |item: &Item| item.parent_id.as_ref().is_some_and(|p| p.0 == tool_use_id);
+            self.end_carried(own, out);
+        }
+    }
+
+    /// Closes and lets go of `which` of the items kept past their turn.
+    fn end_carried(&mut self, which: impl Fn(&Item) -> bool, out: &mut Vec<Effect>) {
+        let ended = self.background.values().filter(|item| which(item));
+        let ended: Vec<ItemId> = ended.map(|item| item.id.clone()).collect();
+        for id in &ended {
+            self.update(id, out, close_open);
+            self.background.remove(&id.0);
         }
     }
 
@@ -1521,15 +1512,11 @@ impl Mapper {
         if self.take_hook(request_id).is_some() {
             return;
         }
-        let Some(at) = self
-            .pending
-            .iter()
-            .position(|(_, p)| p.request_id == request_id)
-        else {
-            return;
-        };
-        let (item_id, pending) = self.pending.remove(at);
-        self.settle(&item_id, pending.tool_use_id, Decision::Expired, None, out);
+        let withdrawn = |(_, p): &mut (ItemId, Pending)| p.request_id == request_id;
+        let withdrawn = self.pending.extract_if(.., withdrawn).next();
+        if let Some((item_id, pending)) = withdrawn {
+            self.settle(&item_id, pending.tool_use_id, Decision::Expired, None, out);
+        }
     }
 
     fn reply(&mut self, reply: wire::ControlResponse, at_ms: i64, out: &mut Vec<Effect>) {
@@ -1712,8 +1699,7 @@ impl Mapper {
             .find(|id| Some(**id) == current)
             .or_else(|| stands_for.iter().find(|id| **id != "default"))
             .or(stands_for.first())
-            .map(|id| id.to_string())
-            .unwrap_or(name)
+            .map_or(name, |id| id.to_string())
     }
 
     fn refresh_efforts(&mut self) {
@@ -1900,9 +1886,6 @@ fn is_open(status: StepStatus) -> bool {
 /// Closes what is still open in an item whose turn, or process, has ended.
 fn close_open(body: &mut ItemBody) {
     match body {
-        ItemBody::AssistantText { streaming, .. } | ItemBody::Thinking { streaming, .. } => {
-            *streaming = false
-        }
         ItemBody::ToolStep(ToolStep { status, .. })
         | ItemBody::Subagent { status, .. }
         | ItemBody::IssueDraft { status, .. }
@@ -1921,7 +1904,7 @@ fn close_open(body: &mut ItemBody) {
         {
             *state = Decision::Expired
         }
-        _ => {}
+        _ => close_text(body),
     }
 }
 
@@ -1944,10 +1927,7 @@ const MODEL_FAMILIES: [&str; 4] = ["opus", "sonnet", "fable", "haiku"];
 /// the alias when the account's own pick names it that way.
 fn newest_under_alias(models: &mut [Value]) {
     for family in MODEL_FAMILIES {
-        if models
-            .iter()
-            .any(|m| text_field(m, "value").as_deref() == Some(family))
-        {
+        if models.iter().any(|m| m["value"] == family) {
             continue;
         }
         let version = |m: &Value| model_version(&text_field(m, "resolvedModel")?, family);
@@ -2055,14 +2035,9 @@ fn describe(name: &str, input: &Value) -> (ToolKind, String, Option<String>) {
     match name {
         "Bash" | "PowerShell" => {
             let command = field("command");
-            let title = field("description")
-                .or_else(|| {
-                    command
-                        .as_deref()
-                        .and_then(|c| c.lines().next())
-                        .map(String::from)
-                })
-                .unwrap_or_else(|| name.to_string());
+            let first_line = || Some(command.as_ref()?.lines().next()?.to_string());
+            let title = field("description").or_else(first_line);
+            let title = title.unwrap_or_else(|| name.to_string());
             (ToolKind::Command, title, command)
         }
         "Read" => file(ToolKind::Read, "file_path"),
