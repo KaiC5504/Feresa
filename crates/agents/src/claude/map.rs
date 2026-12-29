@@ -2226,31 +2226,18 @@ fn text_result(text: String) -> ToolResult {
 }
 
 fn capped(mut text: String) -> (String, bool) {
-    let end = prefix(&text, MAX_RESULT).len();
+    let end = text.floor_char_boundary(MAX_RESULT);
     let cut = end < text.len();
     text.truncate(end);
     (text, cut)
 }
 
-/// The longest start of `text` that fits in `max` bytes without splitting a character.
-fn prefix(text: &str, max: usize) -> &str {
-    if text.len() <= max {
-        return text;
-    }
-    let mut end = max;
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    &text[..end]
-}
-
 /// `text` cut to about `max` bytes, saying how much was left out.
 fn shortened(text: &str, max: usize) -> String {
-    let kept = prefix(text, max);
-    if kept.len() == text.len() {
-        return text.to_string();
+    match text.split_at(text.floor_char_boundary(max)) {
+        (_, "") => text.to_string(),
+        (kept, left) => format!("{kept}… [{} more bytes]", left.len()),
     }
-    format!("{kept}… [{} more bytes]", text.len() - kept.len())
 }
 
 /// A copy of `value` fit to keep in an item: long strings are cut, and a value still too big
