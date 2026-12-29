@@ -53,6 +53,7 @@ pub trait Waits {
     fn is(self, allow: bool);
 }
 
+#[derive(Serialize, Deserialize)]
 pub struct Asks<W> {
     last: u64,
     open: Vec<(PageAsk, Vec<W>)>,
@@ -69,13 +70,8 @@ impl<W> Default for Asks<W> {
     }
 }
 
-/// All of it, for the code an update puts in the place of this. `T` stands for who waits.
-#[derive(Serialize, Deserialize)]
-pub struct Kept<T> {
-    last: u64,
-    open: Vec<(PageAsk, Vec<T>)>,
-    refused: Vec<Refused>,
-}
+/// For the code an update puts in the place of this. `T` stands for who waits.
+pub type Kept<T> = Asks<T>;
 
 /// The owner's no, for every page of the site.
 #[derive(Clone, Serialize, Deserialize)]
@@ -97,7 +93,7 @@ impl Refused {
 impl<W: Waits> Asks<W> {
     pub fn keep<T>(&self, of: impl Fn(&W) -> T) -> Kept<T> {
         let open = self.open.iter();
-        Kept {
+        Asks {
             last: self.last,
             open: open
                 .map(|(ask, all)| (ask.clone(), all.iter().map(&of).collect()))
