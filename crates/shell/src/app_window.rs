@@ -291,8 +291,6 @@ const LOOK: u32 = WM_APP;
 const KEEP: u32 = WM_APP + 1;
 /// The windows to keep, whether to hide them, and who waits for it.
 static ASKED: Mutex<Vec<(isize, bool, Sender<()>)>> = Mutex::new(Vec::new());
-/// More than a desktop has.
-const MOST_WINDOWS: usize = 10_000;
 /// Windows does not tell of every program that takes the front again. In milliseconds, shorter than between two keys.
 const LOOKS_EVERY: u32 = 15;
 /// The key or button that asks for something is let go of only after that.
@@ -339,15 +337,14 @@ pub fn hide_new(pids: &[u32], classes: &[String], tabs: &[isize]) {
         pids.is_empty() && kept.is_empty()
     };
     if is_idle {
-        stop_hiding();
+        stop_hiding(std::mem::take(&mut held(&WATCH).thread));
     } else if thread != 0 {
         // SAFETY: a plain call; the thread has its queue before its number is known.
         unsafe { PostThreadMessageW(thread, LOOK, 0, 0) };
     }
 }
 
-fn stop_hiding() {
-    let thread = std::mem::take(&mut held(&WATCH).thread);
+fn stop_hiding(thread: u32) {
     if thread != 0 {
         // SAFETY: a plain call.
         unsafe { PostThreadMessageW(thread, WM_QUIT, 0, 0) };
@@ -379,10 +376,7 @@ pub fn rest() {
     // Nothing is kept from here on, as a keeper would end with its thread and take its window along.
     let thread = std::mem::take(&mut held(&WATCH).thread);
     held(&KEPT).drain(..).for_each(|it| show_again(&it));
-    if thread != 0 {
-        // SAFETY: a plain call.
-        unsafe { PostThreadMessageW(thread, WM_QUIT, 0, 0) };
-    }
+    stop_hiding(thread);
 }
 
 fn keep_hiding(begun: impl FnOnce(u32)) {
@@ -520,25 +514,22 @@ fn keep_taken(window: isize, hides: bool) {
     if !is_mine(&held(&WATCH)) {
         return;
     }
-    let at = all.iter().position(|it| it.window == window);
-    let at = match at {
-        Some(at) => at,
-        None => {
-            let Some(keeper) = new_keeper(hides) else {
-                return;
-            };
-            belong(window, keeper);
-            all.push(Kept {
-                window,
-                keeper,
-                is_hidden: hides,
-                is_taken: true,
-                over: None,
-            });
-            all.len() - 1
-        }
+    if !all.iter().any(|it| it.window == window) {
+        let Some(keeper) = new_keeper(hides) else {
+            return;
+        };
+        belong(window, keeper);
+        all.push(Kept {
+            window,
+            keeper,
+            is_hidden: hides,
+            is_taken: true,
+            over: None,
+        });
+    }
+    let Some(its) = all.iter_mut().find(|it| it.window == window) else {
+        return;
     };
-    let its = &mut all[at];
     its.is_taken = true;
     if !is_its(its) {
         belong(window, its.keeper);
@@ -729,26 +720,33 @@ fn is_always_on_top(window: HWND) -> bool {
     unsafe { GetWindowLongPtrW(window, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST != 0 }
 }
 
-/// The nearest window above this one that is drawn, if any that is not always on top.
-fn above(window: HWND) -> Option<HWND> {
-    let mut at = window;
+/// The windows above this one, the nearest first.
+pub(crate) fn all_above(window: HWND) -> impl Iterator<Item = HWND> {
     // Windows can change places meanwhile, and the walk then go round.
-    for _ in 0..MOST_WINDOWS {
+    const AT_MOST: usize = 10_000;
+    // SAFETY: a plain call; one that is gone has none above it.
+    let next = |it: &HWND| Some(unsafe { GetWindow(*it, GW_HWNDPREV) }).filter(|it| !it.is_null());
+    std::iter::successors(next(&window), next).take(AT_MOST)
+}
+
+/// Those of them that are drawn, up to the first that is always on top.
+fn drawn_above(window: HWND) -> impl Iterator<Item = HWND> {
+    let is_drawn = |it: &HWND| {
+        let mut cloaked = 0u32;
+        let (into, long) = ((&raw mut cloaked).cast(), size_of::<u32>() as u32);
         // SAFETY: plain calls; the value is as long as it says.
         unsafe {
-            at = GetWindow(at, GW_HWNDPREV);
-            if at.is_null() || is_always_on_top(at) {
-                return None;
-            }
-            let mut cloaked = 0u32;
-            let (into, long) = ((&raw mut cloaked).cast(), size_of::<u32>() as u32);
-            DwmGetWindowAttribute(at, DWMWA_CLOAKED as u32, into, long);
-            if IsWindowVisible(at) != 0 && cloaked == 0 {
-                return Some(at);
-            }
+            DwmGetWindowAttribute(*it, DWMWA_CLOAKED as u32, into, long);
+            IsWindowVisible(*it) != 0 && cloaked == 0
         }
-    }
-    None
+    };
+    all_above(window)
+        .take_while(|it| !is_always_on_top(*it))
+        .filter(is_drawn)
+}
+
+fn above(window: HWND) -> Option<HWND> {
+    drawn_above(window).next()
 }
 
 /// Whether it is the window of this keeper, or one that its app opened over it.
@@ -868,16 +866,8 @@ unsafe extern "system" fn stands_by(
 
 /// Whether nothing but the app's own windows stands above Feresa's.
 fn is_in_front(laid: &Laid) -> bool {
-    let Some(mut at) = above(hwnd(laid.over)) else {
-        return false;
-    };
-    while is_from(at, laid.keeper) {
-        match above(at) {
-            Some(next) => at = next,
-            None => return true,
-        }
-    }
-    false
+    let mut all = drawn_above(hwnd(laid.over)).peekable();
+    all.peek().is_some() && all.all(|it| is_from(it, laid.keeper))
 }
 
 /// Windows joins the input of two threads whose windows own one another, and one that hangs would hold up both.
@@ -1223,6 +1213,7 @@ fn held_for(ms: Option<u32>) -> Duration {
 
 /// Does it in the window as if by hand, without the owner's mouse or keyboard and wherever the window is.
 pub fn act(window: isize, deed: &Deed) -> io::Result<()> {
+    let mouse = |message, with, x, y| post(window, message, with, spot(x, y));
     match *deed {
         Deed::Press {
             x,
@@ -1235,16 +1226,16 @@ pub fn act(window: isize, deed: &Deed) -> io::Result<()> {
                 true => (WM_RBUTTONDOWN, WM_RBUTTONUP, HELD_RIGHT),
                 false => (WM_LBUTTONDOWN, WM_LBUTTONUP, HELD_LEFT),
             };
-            post(window, WM_MOUSEMOVE, 0, spot(x, y))?;
+            mouse(WM_MOUSEMOVE, 0, x, y)?;
             sleep(STEP);
-            post(window, down, held, spot(x, y))?;
+            mouse(down, held, x, y)?;
             sleep(held_for(ms));
-            post(window, up, 0, spot(x, y))?;
+            mouse(up, 0, x, y)?;
             if twice {
                 sleep(STEP);
-                post(window, WM_LBUTTONDBLCLK, HELD_LEFT, spot(x, y))?;
+                mouse(WM_LBUTTONDBLCLK, HELD_LEFT, x, y)?;
                 sleep(PRESS);
-                post(window, WM_LBUTTONUP, 0, spot(x, y))?;
+                mouse(WM_LBUTTONUP, 0, x, y)?;
             }
         }
         Deed::Drag {
@@ -1254,26 +1245,21 @@ pub fn act(window: isize, deed: &Deed) -> io::Result<()> {
             to_y,
             ms,
         } => {
-            post(window, WM_MOUSEMOVE, 0, spot(x, y))?;
+            mouse(WM_MOUSEMOVE, 0, x, y)?;
             sleep(STEP);
-            post(window, WM_LBUTTONDOWN, HELD_LEFT, spot(x, y))?;
+            mouse(WM_LBUTTONDOWN, HELD_LEFT, x, y)?;
             let pause = held_for(ms).max(STEP * DRAG_STEPS as u32) / DRAG_STEPS as u32;
             for step in 1..=DRAG_STEPS {
                 sleep(pause);
                 let part = |from: i32, to: i32| from + (to - from) * step / DRAG_STEPS;
-                post(
-                    window,
-                    WM_MOUSEMOVE,
-                    HELD_LEFT,
-                    spot(part(x, to_x), part(y, to_y)),
-                )?;
+                mouse(WM_MOUSEMOVE, HELD_LEFT, part(x, to_x), part(y, to_y))?;
             }
             sleep(PRESS);
-            post(window, WM_LBUTTONUP, 0, spot(to_x, to_y))?;
+            mouse(WM_LBUTTONUP, 0, to_x, to_y)?;
         }
-        Deed::Hover { x, y } => post(window, WM_MOUSEMOVE, 0, spot(x, y))?,
+        Deed::Hover { x, y } => mouse(WM_MOUSEMOVE, 0, x, y)?,
         Deed::Scroll { x, y, notches } => {
-            post(window, WM_MOUSEMOVE, 0, spot(x, y))?;
+            mouse(WM_MOUSEMOVE, 0, x, y)?;
             // SAFETY: a plain call. The wheel's place is counted from the screen's corner.
             let corner = unsafe { corner_of(hwnd(window)) };
             let at = spot(corner.x + x, corner.y + y);
