@@ -156,25 +156,12 @@ pub(super) struct OpenCall {
     pub movable: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Role {
-    Step,
-    Subagent,
-    Question,
-    Plan,
-    Todo,
-    Draft,
-    Batch,
-    Finish,
-    DeleteAsk,
-    Skill,
-}
-
 #[derive(Debug, Clone)]
 struct ToolUse {
     name: String,
     input: Value,
-    role: Role,
+    /// It changes the turn's one list of steps instead of making an item.
+    todo: bool,
 }
 
 pub struct Mapper {
@@ -800,124 +787,34 @@ impl Mapper {
         if self.tools.contains_key(&id) {
             return;
         }
-        let role = match name.as_str() {
-            "AskUserQuestion" => Role::Question,
-            "ExitPlanMode" => Role::Plan,
-            "TaskCreate" | "TaskUpdate" | "TaskGet" | "TaskList" | "TodoWrite" | "TodoRead" => {
-                Role::Todo
-            }
+        let todo = match name.as_str() {
+            "TaskCreate" | "TaskUpdate" | "TaskGet" | "TaskList" | "TodoWrite" | "TodoRead" => true,
             // The owner follows the main agent's; a subagent has the tool too.
-            PROGRESS_TOOL if parent.is_none() => Role::Todo,
-            "Agent" | "Task" => Role::Subagent,
-            DRAFT_TOOL => Role::Draft,
-            BATCH_TOOL => Role::Batch,
-            FINISH_TOOL => Role::Finish,
-            ASK_DELETE_TOOL => Role::DeleteAsk,
-            SKILL_TOOL => Role::Skill,
-            _ => Role::Step,
+            PROGRESS_TOOL => parent.is_none(),
+            _ => false,
         };
-        match role {
-            Role::Step => {
-                let (kind, title, detail) = describe(&name, &input);
-                let step = ToolStep {
-                    kind,
-                    title,
-                    detail: detail.map(|d| shortened(&d, MAX_RESULT)),
-                    status: StepStatus::Running,
-                    input: bounded(&input),
-                    result: None,
-                    duration_ms: None,
-                    elapsed_s: None,
-                };
-                let item = self.item(
-                    id.clone(),
-                    parent.as_deref(),
-                    at_ms,
-                    ItemBody::ToolStep(step),
-                );
-                self.upsert(item, out);
-            }
-            Role::Subagent => {
-                let label = text_field(&input, "description")
-                    .or_else(|| text_field(&input, "subagent_type"))
-                    .unwrap_or_else(|| "Subagent".into());
-                let body = ItemBody::Subagent {
-                    label,
-                    prompt: text_field(&input, "prompt").unwrap_or_default(),
-                    status: StepStatus::Running,
-                    background: false,
-                    latest_step: None,
-                    summary: None,
-                };
-                let item = self.item(id.clone(), parent.as_deref(), at_ms, body);
-                self.upsert(item, out);
-            }
-            Role::Draft => {
-                let body = ItemBody::IssueDraft {
-                    draft_id: None,
-                    title: text_field(&input, "title").unwrap_or_default(),
-                    status: StepStatus::Running,
-                };
-                let item = self.item(id.clone(), parent.as_deref(), at_ms, body);
-                self.upsert(item, out);
-            }
-            Role::Batch => {
-                let body = ItemBody::IssueBatch {
-                    issues: issue_numbers(&input),
-                    kept: None,
-                    reason: text_field(&input, "reason").unwrap_or_default(),
-                    status: StepStatus::Running,
-                };
-                let item = self.item(id.clone(), parent.as_deref(), at_ms, body);
-                self.upsert(item, out);
-            }
-            Role::Finish => {
-                let body = ItemBody::SafeToRemove {
-                    summary: text_field(&input, "summary").unwrap_or_default(),
-                    facts: Vec::new(),
-                    still_here: Vec::new(),
-                    completed: completed_work(&input),
-                    how_to_test: lines_of(&input["how_to_test"]),
-                    status: StepStatus::Running,
-                };
-                let item = self.item(id.clone(), parent.as_deref(), at_ms, body);
-                self.upsert(item, out);
-            }
-            Role::DeleteAsk => {
-                let body = ItemBody::DeleteAsk {
-                    folders: Vec::new(),
-                    status: StepStatus::Running,
-                };
-                let item = self.item(id.clone(), parent.as_deref(), at_ms, body);
-                self.upsert(item, out);
-            }
-            Role::Skill => {
-                let body = ItemBody::SkillCard {
-                    skill_id: None,
-                    name: text_field(&input, "name").unwrap_or_default(),
-                    status: StepStatus::Running,
-                };
-                let item = self.item(id.clone(), parent.as_deref(), at_ms, body);
-                self.upsert(item, out);
-            }
-            Role::Todo if name == "TodoWrite" => {
-                self.todo.entries = input
-                    .get("todos")
-                    .and_then(Value::as_array)
-                    .into_iter()
-                    .flatten()
-                    .enumerate()
-                    .filter_map(|(n, todo)| {
-                        let text = text_field(todo, "content")?;
-                        let status = todo_status(todo.get("status")?.as_str()?)?;
-                        Some((n.to_string(), TodoEntry { text, status }))
-                    })
-                    .collect();
-                self.show_todo(at_ms, out);
-            }
-            _ => {}
+        // Claude Code asks the owner's word on a question or a plan, which makes their items.
+        let asks = matches!(name.as_str(), "AskUserQuestion" | "ExitPlanMode");
+        if name == "TodoWrite" {
+            self.todo.entries = input
+                .get("todos")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .enumerate()
+                .filter_map(|(n, todo)| {
+                    let text = text_field(todo, "content")?;
+                    let status = todo_status(todo.get("status")?.as_str()?)?;
+                    Some((n.to_string(), TodoEntry { text, status }))
+                })
+                .collect();
+            self.show_todo(at_ms, out);
+        } else if !todo && !asks {
+            let body = call_body(&name, &input);
+            let item = self.item(id.clone(), parent.as_deref(), at_ms, body);
+            self.upsert(item, out);
         }
-        self.tools.insert(id, ToolUse { name, input, role });
+        self.tools.insert(id, ToolUse { name, input, todo });
     }
 
     fn user(&mut self, line: wire::MessageLine, at_ms: i64, out: &mut Vec<Effect>) {
@@ -981,18 +878,13 @@ impl Mapper {
     ) {
         // Shell tasks end with the same notice; a sub-agent's foreground command can get it
         // before its result, which must still find the step.
-        let agent = self
-            .tools
-            .get(tool_use_id)
-            .is_some_and(|tool| tool.role == Role::Subagent);
-        if !agent {
-            return;
-        }
+        let mut agent = false;
         self.update(&ItemId(tool_use_id.into()), out, |body| {
             if let ItemBody::Subagent {
                 status, summary, ..
             } = body
             {
+                agent = true;
                 if let Some(ended) = ended {
                     *status = ended;
                 }
@@ -1001,7 +893,7 @@ impl Mapper {
                 }
             }
         });
-        if ended.is_some() {
+        if agent && ended.is_some() {
             let steps: Vec<ItemId> = self
                 .background
                 .values()
@@ -1029,168 +921,100 @@ impl Mapper {
         let Some(tool) = self.tools.get(tool_use_id).cloned() else {
             return;
         };
-        let item_id = ItemId(tool_use_id.into());
-        match tool.role {
-            Role::Step => {
-                let text = content_text(content);
-                let posted = (tool.name == POST_TOOL && !is_error)
-                    .then(|| issue_number(&text))
-                    .flatten();
-                let result = if is_error {
-                    ToolResult::Error {
-                        message: shortened(&text, MAX_RESULT),
-                    }
-                } else {
-                    step_result(&tool.name, &tool.input, text, structured)
-                };
-                self.update(&item_id, out, |body| {
-                    if let ItemBody::ToolStep(step) = body {
-                        if step.status != StepStatus::Denied {
-                            step.status = if is_error {
-                                StepStatus::Failed
-                            } else {
-                                StepStatus::Done
-                            };
-                        }
-                        step.result = Some(result);
-                        if posted.is_some() {
-                            step.detail = posted;
-                        }
-                    }
-                });
+        if tool.todo {
+            if !is_error {
+                self.todo_result(&tool, structured, at_ms, out);
             }
-            Role::Draft => {
-                // A draft the answer does not name cannot be shown, so it counts as not made.
-                let made = if is_error {
-                    None
-                } else {
-                    draft_id_in(&content_text(content)).map(String::from)
-                };
-                self.update(&item_id, out, |body| {
-                    if let ItemBody::IssueDraft {
-                        draft_id, status, ..
-                    } = body
-                    {
-                        *status = if made.is_some() {
-                            StepStatus::Done
-                        } else {
-                            StepStatus::Failed
-                        };
-                        *draft_id = made;
-                    }
-                });
-            }
-            Role::Batch => {
-                self.update(&item_id, out, |body| {
-                    if let ItemBody::IssueBatch { status, .. } = body {
-                        *status = if is_error {
-                            StepStatus::Failed
-                        } else {
-                            StepStatus::Done
-                        };
-                    }
-                });
-            }
-            Role::Finish => {
-                let text = content_text(content);
-                let found = if is_error {
-                    None
-                } else {
-                    finish_facts_in(&text)
-                };
-                self.update(&item_id, out, |body| {
-                    if let ItemBody::SafeToRemove {
-                        facts,
-                        still_here,
-                        status,
-                        ..
-                    } = body
-                    {
-                        if found.is_some() {
-                            *still_here = finish_still_here_in(&text);
-                        }
-                        *status = if found.is_some() {
-                            StepStatus::Done
-                        } else {
-                            StepStatus::Failed
-                        };
-                        *facts = found.unwrap_or_default();
-                    }
-                });
-            }
-            Role::DeleteAsk => {
-                let asked = if is_error {
-                    Vec::new()
-                } else {
-                    asked_folders_in(&content_text(content))
-                };
-                self.update(&item_id, out, |body| {
-                    if let ItemBody::DeleteAsk { folders, status } = body {
-                        *status = if asked.is_empty() {
-                            StepStatus::Failed
-                        } else {
-                            StepStatus::Done
-                        };
-                        *folders = asked;
-                    }
-                });
-            }
-            Role::Skill => {
-                let made = if is_error {
-                    None
-                } else {
-                    skill_id_in(&content_text(content)).map(String::from)
-                };
-                self.update(&item_id, out, |body| {
-                    if let ItemBody::SkillCard {
-                        skill_id, status, ..
-                    } = body
-                    {
-                        *status = if made.is_some() {
-                            StepStatus::Done
-                        } else {
-                            StepStatus::Failed
-                        };
-                        *skill_id = made;
-                    }
-                });
-            }
-            Role::Subagent => {
-                let launched =
-                    !is_error && content_text(content).starts_with("Async agent launched");
-                let ended = structured
-                    .and_then(|s| s.get("status"))
-                    .and_then(Value::as_str)
-                    .and_then(subagent_status);
-                // The chat tells a call Feresa refused from a failed one by the reason.
-                let refused = Some(content_text(content))
-                    .filter(|text| is_error && text.contains(" hook error: Feresa "));
-                self.update(&item_id, out, |body| {
-                    if let ItemBody::Subagent {
-                        status,
-                        background,
-                        summary,
-                        ..
-                    } = body
-                    {
-                        if let Some(why) = refused {
-                            *summary = Some(shortened(&why, MAX_FIELD));
-                        }
-                        if launched {
-                            *background = true;
-                        } else {
-                            *status = if is_error {
-                                StepStatus::Failed
-                            } else {
-                                ended.unwrap_or(StepStatus::Done)
-                            };
-                        }
-                    }
-                });
-            }
-            Role::Todo if !is_error => self.todo_result(&tool, structured, at_ms, out),
-            Role::Todo | Role::Question | Role::Plan => {}
+            return;
         }
+        let done = |ok: bool| {
+            if ok {
+                StepStatus::Done
+            } else {
+                StepStatus::Failed
+            }
+        };
+        let text = content_text(content);
+        self.update(&ItemId(tool_use_id.into()), out, |body| {
+            let answer = (!is_error).then_some(text.as_str());
+            match body {
+                ItemBody::ToolStep(step) => {
+                    if step.status != StepStatus::Denied {
+                        step.status = done(!is_error);
+                    }
+                    if tool.name == POST_TOOL
+                        && let Some(posted) = answer.and_then(issue_number)
+                    {
+                        step.detail = Some(posted);
+                    }
+                    step.result = Some(if is_error {
+                        ToolResult::Error {
+                            message: shortened(&text, MAX_RESULT),
+                        }
+                    } else {
+                        step_result(&tool.name, &tool.input, text, structured)
+                    });
+                }
+                // A draft the answer does not name cannot be shown, so it counts as not made.
+                ItemBody::IssueDraft {
+                    draft_id: made,
+                    status,
+                    ..
+                } => {
+                    *made = answer.and_then(draft_id_in).map(String::from);
+                    *status = done(made.is_some());
+                }
+                ItemBody::SkillCard {
+                    skill_id: made,
+                    status,
+                    ..
+                } => {
+                    *made = answer.and_then(skill_id_in).map(String::from);
+                    *status = done(made.is_some());
+                }
+                ItemBody::IssueBatch { status, .. } => *status = done(!is_error),
+                ItemBody::SafeToRemove {
+                    facts,
+                    still_here,
+                    status,
+                    ..
+                } => {
+                    let found = answer.and_then(finish_facts_in);
+                    *status = done(found.is_some());
+                    if found.is_some() {
+                        *still_here = finish_still_here_in(&text);
+                    }
+                    *facts = found.unwrap_or_default();
+                }
+                ItemBody::DeleteAsk { folders, status } => {
+                    *folders = answer.map(asked_folders_in).unwrap_or_default();
+                    *status = done(!folders.is_empty());
+                }
+                ItemBody::Subagent {
+                    status,
+                    background,
+                    summary,
+                    ..
+                } => match answer {
+                    Some(text) if text.starts_with("Async agent launched") => *background = true,
+                    Some(_) => {
+                        let ended = structured
+                            .and_then(|s| s.get("status"))
+                            .and_then(Value::as_str)
+                            .and_then(subagent_status);
+                        *status = ended.unwrap_or(StepStatus::Done);
+                    }
+                    None => {
+                        *status = StepStatus::Failed;
+                        // The chat tells a call Feresa refused from a failed one by the reason.
+                        if text.contains(" hook error: Feresa ") {
+                            *summary = Some(shortened(&text, MAX_FIELD));
+                        }
+                    }
+                },
+                _ => {}
+            }
+        });
     }
 
     fn todo_result(
@@ -2441,6 +2265,65 @@ fn describe(name: &str, input: &Value) -> (ToolKind, String, Option<String>) {
                 field("command").or_else(|| field("description")),
             ),
         },
+    }
+}
+
+/// A tool call as the chat shows it while it runs.
+fn call_body(name: &str, input: &Value) -> ItemBody {
+    let said = |key: &str| text_field(input, key).unwrap_or_default();
+    let status = StepStatus::Running;
+    match name {
+        "Agent" | "Task" => ItemBody::Subagent {
+            label: text_field(input, "description")
+                .or_else(|| text_field(input, "subagent_type"))
+                .unwrap_or_else(|| "Subagent".into()),
+            prompt: said("prompt"),
+            status,
+            background: false,
+            latest_step: None,
+            summary: None,
+        },
+        DRAFT_TOOL => ItemBody::IssueDraft {
+            draft_id: None,
+            title: said("title"),
+            status,
+        },
+        BATCH_TOOL => ItemBody::IssueBatch {
+            issues: issue_numbers(input),
+            kept: None,
+            reason: said("reason"),
+            status,
+        },
+        FINISH_TOOL => ItemBody::SafeToRemove {
+            summary: said("summary"),
+            facts: Vec::new(),
+            still_here: Vec::new(),
+            completed: completed_work(input),
+            how_to_test: lines_of(&input["how_to_test"]),
+            status,
+        },
+        ASK_DELETE_TOOL => ItemBody::DeleteAsk {
+            folders: Vec::new(),
+            status,
+        },
+        SKILL_TOOL => ItemBody::SkillCard {
+            skill_id: None,
+            name: said("name"),
+            status,
+        },
+        _ => {
+            let (kind, title, detail) = describe(name, input);
+            ItemBody::ToolStep(ToolStep {
+                kind,
+                title,
+                detail: detail.map(|d| shortened(&d, MAX_RESULT)),
+                status,
+                input: bounded(input),
+                result: None,
+                duration_ms: None,
+                elapsed_s: None,
+            })
+        }
     }
 }
 
