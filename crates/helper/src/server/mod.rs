@@ -22,12 +22,11 @@ use tokio::sync::Notify;
 use tokio::task::{AbortHandle, JoinSet};
 use tokio::time::{sleep_until, timeout};
 
+pub use self::auth::image_path;
 pub use self::core_watch::RestartRule;
 use self::core_watch::{CoreWatch, start_core};
 use self::files::Log;
-use crate::engine::{
-    Engine, EngineError, Limits, Outlet, StoodBy, Successor, take_from_predecessor,
-};
+use crate::engine::{Engine, Limits, Outlet, StoodBy, Successor, take_from_predecessor};
 
 const HELLO_WAIT: Duration = Duration::from_secs(5);
 /// How long a last frame gets to be read before the instance is disconnected, which would
@@ -172,7 +171,7 @@ pub async fn succeed(cfg: ServerConfig) -> anyhow::Result<()> {
         log.line(format_args!("cannot take over: {err}"));
         err
     })?;
-    match Names::take_soon(&cfg.data_dir, cfg.slot).await {
+    match soon(|| Names::take(&cfg.data_dir, cfg.slot)).await {
         Ok(names) => run(cfg, log, taken.engine, taken.token, build, names, true).await,
         Err(err) => {
             // The helper before this one goes on with the children once this one has ended.
@@ -206,15 +205,17 @@ impl Names {
             instances,
         })
     }
+}
 
-    async fn take_soon(data_dir: &std::path::Path, slot: Slot) -> anyhow::Result<Names> {
-        let deadline = tokio::time::Instant::now() + NAMES_WAIT;
-        loop {
-            match Names::take(data_dir, slot) {
-                Ok(names) => return Ok(names),
-                Err(err) if tokio::time::Instant::now() >= deadline => return Err(err),
-                Err(_) => tokio::time::sleep(NAMES_AGAIN).await,
+/// Waits out whatever holds what `attempt` needs for a moment.
+async fn soon<T>(attempt: impl Fn() -> anyhow::Result<T>) -> anyhow::Result<T> {
+    let deadline = tokio::time::Instant::now() + NAMES_WAIT;
+    loop {
+        match attempt() {
+            Err(_) if tokio::time::Instant::now() < deadline => {
+                tokio::time::sleep(NAMES_AGAIN).await;
             }
+            done => return done,
         }
     }
 }
@@ -244,7 +245,7 @@ async fn run(
     let mut core_is_due = took_over;
     let mut is_first = true;
     loop {
-        if let Err(err) = shared.announce_soon(names.slot).await {
+        if let Err(err) = soon(|| shared.announce(names.slot)).await {
             if took_over && is_first {
                 // The helper before this one goes on with the children once this one has ended.
                 shared.engine.give_away();
@@ -277,7 +278,7 @@ async fn run(
                 shared
                     .log
                     .line("the new helper is gone; going on with every child");
-                names = Names::take_soon(&cfg.data_dir, shared.slot()).await?;
+                names = soon(|| Names::take(&cfg.data_dir, shared.slot())).await?;
                 core_is_due = true;
             }
         }
@@ -297,23 +298,10 @@ impl Shared {
         .context("writing the helper's file")
     }
 
-    /// `announce`, waiting out whatever holds the file for a moment.
-    async fn announce_soon(&self, slot: Slot) -> anyhow::Result<()> {
-        let deadline = tokio::time::Instant::now() + NAMES_WAIT;
-        loop {
-            match self.announce(slot) {
-                Err(_) if tokio::time::Instant::now() < deadline => {
-                    tokio::time::sleep(NAMES_AGAIN).await;
-                }
-                done => return done,
-            }
-        }
-    }
-
     /// Takes the main name once the helper that had it is gone.
     async fn take_main(&self) -> anyhow::Result<Names> {
-        let names = Names::take_soon(&self.data_dir, Slot::Main).await?;
-        self.announce_soon(Slot::Main).await?;
+        let names = soon(|| Names::take(&self.data_dir, Slot::Main)).await?;
+        soon(|| self.announce(Slot::Main)).await?;
         let _ = HelperFile::remove_in(&self.data_dir, Slot::Second);
         *self.slot.lock().unwrap_or_else(PoisonError::into_inner) = Slot::Main;
         Ok(names)
@@ -338,6 +326,19 @@ fn successor_args(cfg: &ServerConfig, slot: Slot) -> Vec<String> {
     args
 }
 
+/// Has a task wait for a client on each free instance of `names`.
+fn listen_on(
+    names: &mut Names,
+    shared: &Arc<Shared>,
+    tasks: &mut JoinSet<Outcome>,
+) -> Vec<AbortHandle> {
+    let slot = names.slot;
+    let pipes = std::mem::take(&mut names.instances).into_iter();
+    pipes
+        .map(|pipe| tasks.spawn(listen(shared.clone(), Instance { pipe, slot })))
+        .collect()
+}
+
 /// Returns the helper that has every child now, with the names let go; None when this one is to
 /// end.
 async fn serve_cores(
@@ -347,11 +348,7 @@ async fn serve_cores(
     core_is_due: bool,
 ) -> anyhow::Result<Option<Successor>> {
     let mut tasks = JoinSet::new();
-    let mut listening: Vec<AbortHandle> = Vec::new();
-    for pipe in std::mem::take(&mut names.instances) {
-        let slot = names.slot;
-        listening.push(tasks.spawn(listen(shared.clone(), Instance { pipe, slot })));
-    }
+    let mut listening = listen_on(&mut names, shared, &mut tasks);
     let mut watch = CoreWatch::new(cfg.restart, cfg.no_core_exit);
     if core_is_due {
         watch.expected(CORE_BACK);
@@ -405,14 +402,8 @@ async fn serve_cores(
                             }
                             Err(why) => {
                                 shared.log.line(format_args!("cannot hand over: {why}"));
-                                let error = FromHelper::Error {
-                                    child: None,
-                                    code: codes::NOT_HANDED_OVER.to_string(),
-                                    message: why,
-                                };
-                                if send(&mut instance.pipe, &error).await.is_ok() {
-                                    linger(&mut instance.pipe).await;
-                                }
+                                let error = error(None, codes::NOT_HANDED_OVER, why);
+                                send_last(&mut instance.pipe, &error).await;
                                 if current == Some(id) {
                                     current = None;
                                     watch.detached();
@@ -448,13 +439,10 @@ async fn serve_cores(
                 match shared.take_main().await {
                     Ok(main) => {
                         names = main;
-                        for task in listening.drain(..) {
+                        for task in &listening {
                             task.abort();
                         }
-                        for pipe in std::mem::take(&mut names.instances) {
-                            let slot = names.slot;
-                            listening.push(tasks.spawn(listen(shared.clone(), Instance { pipe, slot })));
-                        }
+                        listening = listen_on(&mut names, shared, &mut tasks);
                         shared.log.line("took the main name");
                     }
                     Err(err) => shared.log.line(format_args!("cannot take the main name: {err:#}")),
@@ -503,14 +491,7 @@ async fn listen(shared: Arc<Shared>, mut instance: Instance) -> Outcome {
             } else {
                 "refused".to_string()
             };
-            let error = FromHelper::Error {
-                child: None,
-                code: code.to_string(),
-                message,
-            };
-            if send(pipe, &error).await.is_ok() {
-                linger(pipe).await;
-            }
+            send_last(pipe, &error(None, code, message)).await;
             Outcome::Free(instance)
         }
     }
@@ -548,8 +529,19 @@ async fn send(pipe: &mut NamedPipeServer, message: &FromHelper) -> std::io::Resu
     pipe.flush().await
 }
 
-/// Reads until the client closes, at most `LINGER`.
-async fn linger(pipe: &mut NamedPipeServer) {
+fn error(child: Option<u64>, code: &str, message: String) -> FromHelper {
+    FromHelper::Error {
+        child,
+        code: code.to_string(),
+        message,
+    }
+}
+
+/// Sends the last frame of a connection, then reads until the client closes, at most `LINGER`.
+async fn send_last(pipe: &mut NamedPipeServer, message: &FromHelper) {
+    if send(pipe, message).await.is_err() {
+        return;
+    }
     let mut sink = vec![0; READ_CHUNK];
     let _ = timeout(LINGER, async {
         while matches!(pipe.read(&mut sink).await, Ok(n) if n > 0) {}
@@ -611,9 +603,7 @@ impl Session {
                 }
                 record = self.outlet.recv() => {
                     let Some((child, record)) = record else {
-                        if send(&mut self.pipe, &FromHelper::Replaced).await.is_ok() {
-                            linger(&mut self.pipe).await;
-                        }
+                        send_last(&mut self.pipe, &FromHelper::Replaced).await;
                         return End::Replaced;
                     };
                     if send(&mut self.pipe, &FromHelper::Record { child, record }).await.is_err() {
@@ -628,73 +618,20 @@ impl Session {
     async fn handle(&mut self, frame: Frame) -> Option<End> {
         let engine = &self.shared.engine;
         let child = frame.child;
-        let failed = |err: EngineError| FromHelper::Error {
-            child: Some(child),
-            code: err.code().to_string(),
-            message: err.to_string(),
-        };
         let reply = match ToHelper::from_frame(frame) {
-            Err(err) => Some(FromHelper::Error {
-                child: (child != 0).then_some(child),
-                code: match err {
+            Err(err) => {
+                let code = match err {
                     MessageError::TooLarge(_) => codes::TOO_LARGE,
                     _ => codes::BAD_MESSAGE,
-                }
-                .to_string(),
-                message: err.to_string(),
-            }),
-            Ok(ToHelper::Hello(_)) => Some(FromHelper::Error {
-                child: None,
-                code: codes::BAD_MESSAGE.to_string(),
-                message: "a second Hello".to_string(),
-            }),
-            Ok(ToHelper::Spawn(spawn)) => {
-                let key = spawn.key.clone();
-                let engine = engine.clone();
-                // Awaited before any record goes out, so Spawned comes before the child's first.
-                Some(
-                    match tokio::task::spawn_blocking(move || engine.spawn(spawn)).await {
-                        Ok(Ok((child, pid))) => FromHelper::Spawned { key, child, pid },
-                        Ok(Err(err)) => FromHelper::SpawnFailed {
-                            key,
-                            message: err.message,
-                            not_found: err.not_found,
-                        },
-                        Err(err) => FromHelper::SpawnFailed {
-                            key,
-                            message: format!("the start failed: {err}"),
-                            not_found: false,
-                        },
-                    },
-                )
+                };
+                Some(error((child != 0).then_some(child), code, err.to_string()))
             }
-            Ok(ToHelper::Write {
-                child,
-                after,
-                tag,
-                last,
-                bytes,
-            }) => engine
-                .write(child, after, tag, last, bytes)
-                .err()
-                .map(failed),
-            Ok(ToHelper::CloseStdin { child }) => engine.close_stdin(child).err().map(failed),
-            Ok(ToHelper::Resize { child, cols, rows }) => {
-                engine.resize(child, cols, rows).err().map(failed)
+            Ok(ToHelper::Hello(_)) => {
+                let why = "a second Hello".to_string();
+                Some(error(None, codes::BAD_MESSAGE, why))
             }
-            Ok(ToHelper::Kill { child }) => engine.kill(child).err().map(failed),
-            Ok(ToHelper::Replay { child, from_seq }) => {
-                self.outlet.replay(child, from_seq).err().map(failed)
-            }
-            // A child already forgotten needs no flow control and has nothing left to save.
-            Ok(ToHelper::Consumed { child, seq }) => {
-                let _ = engine.consumed(child, seq);
-                None
-            }
-            Ok(ToHelper::Saved { child, seq }) => {
-                let _ = engine.saved(child, seq);
-                None
-            }
+            // Awaited before any record goes out, so Spawned comes before the child's first.
+            Ok(ToHelper::Spawn(spawn)) => Some(engine.start(spawn).await),
             Ok(ToHelper::Detach) => return Some(End::Detached),
             Ok(ToHelper::HandOver) => return Some(End::HandOver),
             Ok(ToHelper::TakeMainName) => {
@@ -706,6 +643,10 @@ impl Session {
                 engine.shutdown(SHUTDOWN_PER_TREE).await;
                 self.shared.remove_file();
                 return Some(End::Shutdown);
+            }
+            Ok(command) => {
+                let refused = engine.carry_out(&mut self.outlet, command).err();
+                refused.map(|(child, err)| error(Some(child), err.code(), err.to_string()))
             }
         };
         match reply {

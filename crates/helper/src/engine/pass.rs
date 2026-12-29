@@ -221,7 +221,13 @@ impl State {
                     // SAFETY: the other helper made these copies for this process, named once.
                     .map(|handles| unsafe { Handles::passed(handles) })
                     .transpose()?;
-                let child = ChildState::new(passed.key, passed.pid, passed.tag, handles);
+                let child = ChildState {
+                    key: passed.key,
+                    pid: passed.pid,
+                    tag: passed.tag,
+                    handles,
+                    ..ChildState::default()
+                };
                 self.children.insert(id, child);
                 self.last_child = self.last_child.max(id);
                 if standing_by {
@@ -235,17 +241,8 @@ impl State {
                             child.out_offset = offset + bytes.len() as u64;
                             child.recorded = Some(bytes.clone());
                         }
-                        RecordBody::In { bytes, .. } if !bytes.is_empty() => {
-                            child.stdin_queued += bytes.len();
-                            child.stdin.push_back(bytes.clone());
-                        }
-                        RecordBody::In { .. } => {}
-                        RecordBody::StdinClosed => {
-                            child.stdin_done = true;
-                            if let Some(handles) = &mut child.handles {
-                                handles.stdin = None;
-                            }
-                        }
+                        RecordBody::In { bytes, .. } => child.queue(bytes.clone()),
+                        RecordBody::StdinClosed => child.stdin_is_done(),
                         RecordBody::Exit { .. } => {
                             child.stdin.clear();
                             child.stdin_queued = 0;
@@ -256,72 +253,53 @@ impl State {
                 self.keep(id, record);
             }
             Pass::Saved(id, seq) => self.forget(id, seq),
-            other => {
-                let id = match &other {
-                    Pass::Rest(id, _)
-                    | Pass::Stdin(id, _)
-                    | Pass::Stderr(id, _)
-                    | Pass::Free(id)
-                    | Pass::Took(id)
-                    | Pass::Wrote(id, _)
-                    | Pass::CloseStdin(id)
-                    | Pass::TreeEnded(id)
-                    | Pass::Size(id, _) => *id,
-                    _ => return Ok(()),
-                };
+            Pass::Rest(id, rest) => {
                 let Some(child) = self.children.get_mut(&id) else {
                     return Ok(());
                 };
-                match other {
-                    Pass::Rest(_, rest) => {
-                        child.size = rest.size;
-                        child.out_offset = rest.out_offset;
-                        child.close_stdin = rest.close_stdin;
-                        child.stdin_done = rest.stdin_done;
-                        child.tree_ended = rest.tree_ended;
-                        child.held_back = rest.writing;
-                        child.stderr = child::Tail::from_parts(Vec::new(), rest.stderr_cut);
-                        if let Some(handles) = &mut child.handles {
-                            child.stderr_done = handles.stderr.is_none();
-                            if rest.stdin_done {
-                                handles.stdin = None;
-                            }
-                        }
-                        // With everything saved there was no record to come.
-                        if child.last_seq == 0 && child.kept.is_empty() {
-                            child.last_seq = rest.last_seq;
-                        }
-                        if rest.last_seq != child.last_seq {
-                            return Err(io::Error::other(format!(
-                                "child {id} came with records up to {} of {}",
-                                child.last_seq, rest.last_seq
-                            )));
-                        }
-                    }
-                    Pass::Stdin(_, bytes) => {
-                        child.stdin_queued += bytes.len();
-                        child.stdin.push_back(bytes);
-                    }
-                    Pass::Stderr(_, bytes) => child.stderr.push(&bytes, limits.stderr_tail),
-                    Pass::Free(_) => child.held_back = false,
-                    Pass::Took(_) => child.recorded = None,
-                    Pass::Wrote(_, n) => child.wrote(n as usize),
-                    Pass::CloseStdin(_) => child.close_stdin = true,
-                    Pass::Size(_, size) if child.size.is_some() => child.size = Some(size),
-                    Pass::TreeEnded(_) => {
-                        child.tree_ended = true;
-                        child.stdin_done = true;
-                        if let Some(handles) = &mut child.handles {
-                            handles.stdin = None;
-                            // Else the console goes on, and its output never ends.
-                            if let Some(pty) = &handles.pty {
-                                pty.let_go();
-                            }
-                        }
-                    }
-                    _ => {}
+                child.size = rest.size;
+                child.out_offset = rest.out_offset;
+                child.close_stdin = rest.close_stdin;
+                child.tree_ended = rest.tree_ended;
+                child.held_back = rest.writing;
+                child.stderr = child::Tail::from_parts(Vec::new(), rest.stderr_cut);
+                if let Some(handles) = &child.handles {
+                    child.stderr_done = handles.stderr.is_none();
+                }
+                if rest.stdin_done {
+                    child.stdin_is_done();
+                }
+                // With everything saved there was no record to come.
+                if child.last_seq == 0 && child.kept.is_empty() {
+                    child.last_seq = rest.last_seq;
+                }
+                if rest.last_seq != child.last_seq {
+                    return Err(io::Error::other(format!(
+                        "child {id} came with records up to {} of {}",
+                        child.last_seq, rest.last_seq
+                    )));
                 }
             }
+            Pass::Stdin(id, bytes) => self.change(id, |child| child.queue(bytes)),
+            Pass::Stderr(id, bytes) => self.change(id, |child| {
+                child.stderr.push(&bytes, limits.stderr_tail);
+            }),
+            Pass::Free(id) => self.change(id, |child| child.held_back = false),
+            Pass::Took(id) => self.change(id, |child| child.recorded = None),
+            Pass::Wrote(id, n) => self.change(id, |child| child.wrote(n as usize)),
+            Pass::CloseStdin(id) => self.change(id, |child| child.close_stdin = true),
+            Pass::Size(id, size) => {
+                self.change(id, |child| child.size = child.size.and(Some(size)));
+            }
+            Pass::TreeEnded(id) => self.change(id, |child| {
+                child.tree_ended = true;
+                child.stdin_is_done();
+                // Else the console goes on, and its output never ends.
+                if let Some(pty) = child.handles.as_ref().and_then(|it| it.pty.as_ref()) {
+                    pty.let_go();
+                }
+            }),
+            _ => {}
         }
         Ok(())
     }

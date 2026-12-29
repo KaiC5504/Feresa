@@ -6,11 +6,10 @@
 //! cannot keeps them until they end, beside a second helper that gets every new child.
 
 use std::collections::HashMap;
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsStr;
 use std::fs::{self, OpenOptions, TryLockError};
 use std::io;
-use std::os::windows::ffi::OsStringExt;
-use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+use std::os::windows::io::{AsRawHandle, OwnedHandle};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -18,12 +17,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
+use feresa_helper::engine::{SpawnError, check, owned};
+use feresa_helper::server::image_path;
 use feresa_helper_protocol::{
-    ChildInfo, Frame, FromHelper, Hello, HelperFile, MAGIC, MAX_SPAWN, MAX_SPAWN_TAG, PROTOCOL,
-    SPARE_SECS, Slot, TapeWriter, ToHelper, Welcome, codes, is_program, kind, read_frame_async,
-    write_frame_async,
+    ChildInfo, FromHelper, Hello, HelperFile, MAGIC, MAX_SPAWN, MAX_SPAWN_TAG, PROTOCOL,
+    SPARE_SECS, Slot, TapeWriter, ToHelper, Welcome, codes, is_program, read_frame_async,
+    short_hash, write_frame_async,
 };
-use sha2::{Digest, Sha256};
 use tokio::io::{AsyncWriteExt, BufReader, BufWriter, ReadHalf, WriteHalf};
 use tokio::net::windows::named_pipe::{ClientOptions, NamedPipeClient};
 use tokio::sync::{mpsc, oneshot, watch};
@@ -32,14 +32,14 @@ use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_PIPE_BUSY, WAIT_
 use windows_sys::Win32::System::Pipes::GetNamedPipeServerProcessId;
 use windows_sys::Win32::System::Threading::{
     CREATE_BREAKAWAY_FROM_JOB, CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW, OpenProcess,
-    PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
-    QueryFullProcessImageNameW, TerminateProcess, WaitForSingleObject,
+    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, TerminateProcess,
+    WaitForSingleObject,
 };
 
 use super::delivery::{Delivery, Event, HELPER_STOPPED};
 use super::{
-    BoxFuture, Child, ChildKey, ChildShared, HostKind, Outbox, ProcessHost, RecordBody, SpawnSpec,
-    adopt, new_tape, remove_tape, spawn_message, started,
+    BoxFuture, Child, ChildKey, HostKind, ProcessHost, RecordBody, SpawnSpec, adopt, new_tape,
+    remove_tape, spawn_message, started,
 };
 use crate::alone::spawn_alone_std;
 
@@ -110,12 +110,9 @@ pub async fn connect_or_start(opts: HelperOptions) -> io::Result<Arc<HelperHost>
 async fn connect(opts: HelperOptions) -> Result<Arc<HelperHost>, (Slot, io::Error)> {
     let build = helper_build(&opts.helper_exe).ok();
     let (conn, retiring) = newest(&opts, build.as_deref()).await?;
-    let mut first_children = Vec::new();
-    for conn in retiring.iter().chain([&conn]) {
-        first_children.extend(conn.children.iter().cloned());
-    }
+    let conns = retiring.iter().chain([&conn]);
     let host = Arc::new(HelperHost {
-        first_children,
+        first_children: conns.flat_map(|conn| conn.children.clone()).collect(),
         opts,
         build,
         conn: Mutex::new(conn),
@@ -361,12 +358,7 @@ fn end_process(opts: &HelperOptions, slot: Slot) -> io::Result<u32> {
     let pid = match HelperFile::read_in(&opts.data_dir, slot) {
         Ok(file) => file.pid,
         // Whoever serves the pipe is asked nothing, and is checked below.
-        Err(err)
-            if matches!(
-                err.kind(),
-                io::ErrorKind::NotFound | io::ErrorKind::InvalidData
-            ) =>
-        {
+        Err(err) if says_nothing(&err) => {
             server_pid(&ClientOptions::new().open(slot.pipe(&opts.data_dir))?)?
         }
         // Held open by another program for a moment, say: no sign that the helper is lost.
@@ -385,19 +377,21 @@ fn end_process(opts: &HelperOptions, slot: Slot) -> io::Result<u32> {
         ));
     }
     // SAFETY: the handle is open and carries PROCESS_TERMINATE.
-    if unsafe { TerminateProcess(process.as_raw_handle(), 1) } == 0 {
-        return Err(io::Error::last_os_error());
-    }
+    check(unsafe { TerminateProcess(process.as_raw_handle(), 1) })?;
     Ok(pid)
 }
 
-/// The first 16 hex digits of the SHA-256 of a helper file.
+/// Whether a slot's file could not be read because it is missing, damaged or not all written.
+fn says_nothing(err: &io::Error) -> bool {
+    matches!(
+        err.kind(),
+        io::ErrorKind::NotFound | io::ErrorKind::InvalidData
+    )
+}
+
+/// The build a helper file reports as its own.
 pub fn helper_build(exe: &Path) -> io::Result<String> {
-    let digest = Sha256::digest(fs::read(exe)?);
-    Ok(digest[..8]
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect())
+    Ok(short_hash(&fs::read(exe)?))
 }
 
 impl HelperHost {
@@ -415,6 +409,12 @@ impl HelperHost {
         lock(&self.retiring).clone()
     }
 
+    /// Every connection there is, for a core that makes no other from here on.
+    fn leaving(&self) -> impl Iterator<Item = Arc<Conn>> {
+        self.left.store(true, Ordering::SeqCst);
+        self.older().into_iter().chain([self.current()])
+    }
+
     /// Whether every child `older` was said to have ended has.
     async fn older_ended(&self) -> io::Result<()> {
         loop {
@@ -423,10 +423,7 @@ impl HelperHost {
             };
             let orphans = {
                 let state = conn.shared.state();
-                match state.alive {
-                    true => None,
-                    false => Some(state.orphans.clone()),
-                }
+                (!state.alive).then(|| state.orphans.clone())
             };
             if let Some(orphans) = orphans {
                 if orphans.is_empty() {
@@ -487,7 +484,7 @@ impl ProcessHost for HelperHost {
     fn spawn(&self, spec: SpawnSpec) -> BoxFuture<'_, io::Result<Child>> {
         Box::pin(async move {
             let conn = self.connection().await?;
-            conn.spawn(spec, &self.opts.tapes).await
+            conn.spawn(spec, Some(&self.opts.tapes)).await
         })
     }
 
@@ -497,14 +494,14 @@ impl ProcessHost for HelperHost {
             if let Some(older) = self.older()
                 && older.children.iter().any(|info| info.key == key.0)
             {
-                return older.attach(key, from_seq, &self.opts.tapes);
+                return older.attach(key, from_seq, Some(&self.opts.tapes));
             }
             // Without its kind: `NotFound`, for a missing helper file, would say that the child is
             // gone.
             let conn = self.connection().await.map_err(|err| {
                 io::Error::other(format!("Feresa's helper cannot be reached: {err}"))
             })?;
-            conn.attach(key, from_seq, &self.opts.tapes)
+            conn.attach(key, from_seq, Some(&self.opts.tapes))
         })
     }
 
@@ -525,8 +522,7 @@ impl ProcessHost for HelperHost {
 
     fn detach(&self) -> BoxFuture<'_, ()> {
         Box::pin(async move {
-            self.left.store(true, Ordering::SeqCst);
-            for conn in self.older().into_iter().chain([self.current()]) {
+            for conn in self.leaving() {
                 conn.leave(Some(ToHelper::Detach)).await;
             }
         })
@@ -534,8 +530,7 @@ impl ProcessHost for HelperHost {
 
     fn leave(&self) -> BoxFuture<'_, ()> {
         Box::pin(async move {
-            self.left.store(true, Ordering::SeqCst);
-            for conn in self.older().into_iter().chain([self.current()]) {
+            for conn in self.leaving() {
                 conn.leave(None).await;
             }
         })
@@ -543,30 +538,29 @@ impl ProcessHost for HelperHost {
 
     fn shutdown(&self) -> BoxFuture<'_, ()> {
         Box::pin(async move {
-            self.left.store(true, Ordering::SeqCst);
-            for conn in self.older().into_iter().chain([self.current()]) {
+            for conn in self.leaving() {
                 conn.shutdown().await;
             }
         })
     }
 }
 
-/// One connection to one helper.
-struct Conn {
+/// One connection to one helper, or to an engine in this process.
+pub(super) struct Conn {
     version: u32,
     build: String,
     /// As they were when it was greeted.
     children: Vec<ChildInfo>,
-    shared: Arc<ConnShared>,
+    pub(super) shared: Arc<ConnShared>,
     reader: Mutex<Option<JoinHandle<()>>>,
 }
 
-struct ConnShared {
-    weak: Weak<ConnShared>,
-    opts: HelperOptions,
+pub(super) struct ConnShared {
+    /// `None` when an engine in this process is at the other end, which is only ever left.
+    opts: Option<HelperOptions>,
     slot: Mutex<Slot>,
     server: Mutex<Server>,
-    outbox: Arc<PipeOutbox>,
+    outbox: Arc<Outbox>,
     writer: Mutex<Option<JoinHandle<()>>>,
     /// What the helper said against a hand-over.
     not_handed_over: Mutex<Option<String>>,
@@ -581,14 +575,15 @@ struct Server {
     process: Option<OwnedHandle>,
 }
 
-struct ConnState {
-    alive: bool,
+#[derive(Default)]
+pub(super) struct ConnState {
+    pub(super) alive: bool,
     /// The core is leaving on purpose, so the pipe closing is no loss.
     leaving: bool,
     /// Another core took the helper over; this one must not take it back.
     replaced: bool,
     /// Children the helper reported that nobody has attached yet, by key.
-    unattached: HashMap<String, ChildInfo>,
+    pub(super) unattached: HashMap<String, ChildInfo>,
     pending: HashMap<String, Pending>,
     routes: HashMap<u64, Route>,
     /// Keys of the children open or starting when the pipe was lost. The core has ended them,
@@ -614,20 +609,19 @@ struct Pending {
 struct Route {
     key: String,
     delivery: Delivery,
-    shared: Arc<ChildShared>,
     last_seq: u64,
 }
 
 /// The writer task's queue. Taking the sender out closes it, so nothing slips in after a
 /// farewell.
-struct PipeOutbox {
+pub(crate) struct Outbox {
     queue: Mutex<Queue>,
     /// Told when the last child this helper holds is forgotten.
     emptied: watch::Sender<bool>,
 }
 
 struct Queue {
-    frames: Option<mpsc::UnboundedSender<Frame>>,
+    messages: Option<mpsc::UnboundedSender<ToHelper>>,
     /// Every child the helper holds, with the seq of its Exit once that has come.
     held: HashMap<u64, Option<u64>>,
     shelter: Option<Shelter>,
@@ -640,7 +634,7 @@ struct Queue {
 struct Shelter {
     until: Instant,
     /// Each with the seq from which a record can be of it: one from before says nothing about it.
-    sent: Vec<(u64, Frame)>,
+    sent: Vec<(u64, ToHelper)>,
     /// Children whose records are not through yet, up to the seq at which they are; what is sent to
     /// them waits, since a record may still say it had arrived. 0 stands for new children.
     waiting: HashMap<u64, u64>,
@@ -653,15 +647,15 @@ fn reached_at(children: &[ChildInfo]) -> HashMap<u64, u64> {
         .collect()
 }
 
-impl PipeOutbox {
-    fn new(frames: mpsc::UnboundedSender<Frame>, children: &[ChildInfo]) -> PipeOutbox {
+impl Outbox {
+    fn new(messages: mpsc::UnboundedSender<ToHelper>, children: &[ChildInfo]) -> Outbox {
         let held = children
             .iter()
             .map(|info| (info.child, (!info.alive).then_some(info.last_seq)))
             .collect();
-        PipeOutbox {
+        Outbox {
             queue: Mutex::new(Queue {
-                frames: Some(frames),
+                messages: Some(messages),
                 held,
                 shelter: None,
                 reached_at: reached_at(children),
@@ -670,73 +664,68 @@ impl PipeOutbox {
         }
     }
 
-    fn push(&self, frame: Frame) -> bool {
+    /// False once nothing more can be sent.
+    pub(super) fn send(&self, message: ToHelper) -> bool {
         let mut queue = lock(&self.queue);
-        let after = queue.reached_at.get(&frame.child).copied().unwrap_or(0);
+        let child = message.child();
+        let after = queue.reached_at.get(&child).copied().unwrap_or(0);
         if let Some(shelter) = &mut queue.shelter {
             if shelter.waiting.is_empty() && Instant::now() >= shelter.until {
                 queue.shelter = None;
             } else if matches!(
-                frame.kind,
-                kind::SPAWN | kind::WRITE | kind::CLOSE_STDIN | kind::RESIZE | kind::KILL
+                message,
+                ToHelper::Spawn(_)
+                    | ToHelper::Write { .. }
+                    | ToHelper::CloseStdin { .. }
+                    | ToHelper::Resize { .. }
+                    | ToHelper::Kill { .. }
             ) {
-                shelter.sent.push((after, frame.clone()));
-                if shelter.waiting.contains_key(&frame.child) {
-                    return queue.frames.is_some();
+                shelter.sent.push((after, message.clone()));
+                if shelter.waiting.contains_key(&child) {
+                    return queue.messages.is_some();
                 }
             }
         }
-        queue
-            .frames
-            .as_ref()
-            .is_some_and(|frames| frames.send(frame).is_ok())
+        let exit = queue.held.get(&child).copied().flatten();
+        let forgets =
+            matches!(message, ToHelper::Saved { seq, .. } if exit.is_some_and(|exit| seq >= exit));
+        let messages = queue.messages.as_ref();
+        let sent = messages.is_some_and(|messages| messages.send(message).is_ok());
+        drop(queue);
+        if forgets {
+            self.forgotten(child);
+        }
+        sent
     }
 
-    fn close(&self) -> Option<mpsc::UnboundedSender<Frame>> {
-        lock(&self.queue).frames.take()
+    fn close(&self) -> Option<mpsc::UnboundedSender<ToHelper>> {
+        lock(&self.queue).messages.take()
     }
 
     fn sheltered(&self) -> bool {
         let queue = lock(&self.queue);
         let sheltered = |it: &Shelter| Instant::now() < it.until || !it.waiting.is_empty();
-        queue.frames.is_some() && queue.shelter.as_ref().is_some_and(sheltered)
-    }
-
-    /// The first frame like this that was sent has arrived.
-    fn arrived(&self, like: impl Fn(u64, &Frame) -> bool) {
-        if let Some(shelter) = &mut lock(&self.queue).shelter
-            && let Some(at) = shelter
-                .sent
-                .iter()
-                .position(|(after, frame)| like(*after, frame))
-        {
-            shelter.sent.remove(at);
-        }
+        queue.messages.is_some() && queue.shelter.as_ref().is_some_and(sheltered)
     }
 
     /// A record of the child has come: what it shows to have arrived is not sent again, and once
     /// its records are through, what is left is.
     fn recorded(&self, child: u64, seq: u64, body: &RecordBody) {
-        match body {
-            RecordBody::In { .. } => {
-                self.arrived(|after, frame| {
-                    seq > after && frame.child == child && frame.kind == kind::WRITE
-                });
-            }
-            RecordBody::StdinClosed => {
-                self.arrived(|after, frame| {
-                    seq > after && frame.child == child && frame.kind == kind::CLOSE_STDIN
-                });
-            }
-            RecordBody::Out { .. } | RecordBody::Exit { .. } => {}
-        }
         let mut queue = lock(&self.queue);
+        queue.arrived(|after, sent| {
+            let shown = matches!(
+                (body, sent),
+                (RecordBody::In { .. }, ToHelper::Write { .. })
+                    | (RecordBody::StdinClosed, ToHelper::CloseStdin { .. })
+            );
+            shown && seq > after && sent.child() == child
+        });
         if matches!(body, RecordBody::Exit { .. }) {
             if let Some(exit) = queue.held.get_mut(&child) {
                 *exit = Some(seq);
             }
             if let Some(shelter) = &mut queue.shelter {
-                shelter.sent.retain(|(_, frame)| frame.child != child);
+                shelter.sent.retain(|(_, sent)| sent.child() != child);
             }
         }
         queue.through(child, seq);
@@ -751,6 +740,22 @@ impl PipeOutbox {
 }
 
 impl Queue {
+    /// The first message like this that was sent has arrived.
+    fn arrived(&mut self, like: impl Fn(u64, &ToHelper) -> bool) {
+        if let Some(shelter) = &mut self.shelter
+            && let Some(at) = shelter
+                .sent
+                .iter()
+                .position(|(after, sent)| like(*after, sent))
+        {
+            shelter.sent.remove(at);
+        }
+    }
+
+    fn started(&mut self, key: &str) {
+        self.arrived(|_, sent| matches!(sent, ToHelper::Spawn(spawn) if spawn.key == key));
+    }
+
     /// The child's records have come up to `seq`.
     fn through(&mut self, child: u64, seq: u64) {
         let Some(shelter) = &mut self.shelter else {
@@ -760,65 +765,70 @@ impl Queue {
             return;
         }
         shelter.waiting.remove(&child);
-        if let Some(frames) = &self.frames {
-            for (_, frame) in shelter.sent.iter().filter(|(_, it)| it.child == child) {
-                let _ = frames.send(frame.clone());
+        if let Some(messages) = &self.messages {
+            for (_, sent) in shelter.sent.iter().filter(|(_, it)| it.child() == child) {
+                let _ = messages.send(sent.clone());
             }
         }
-    }
-}
-
-impl Outbox for PipeOutbox {
-    fn send(&self, message: ToHelper) -> bool {
-        let sent = self.push(message.to_frame());
-        if let ToHelper::Saved { child, seq } = message {
-            let exit = lock(&self.queue).held.get(&child).copied().flatten();
-            if exit.is_some_and(|exit| seq >= exit) {
-                self.forgotten(child);
-            }
-        }
-        sent
     }
 }
 
 impl ConnShared {
     fn new(
-        opts: HelperOptions,
+        opts: impl Into<Option<HelperOptions>>,
         slot: Slot,
         server: Server,
-        frames: mpsc::UnboundedSender<Frame>,
+        messages: mpsc::UnboundedSender<ToHelper>,
         children: &[ChildInfo],
     ) -> Arc<ConnShared> {
-        Arc::new_cyclic(|weak| ConnShared {
-            weak: weak.clone(),
-            opts,
+        let opts = opts.into();
+        Arc::new(ConnShared {
             slot: Mutex::new(slot),
             server: Mutex::new(server),
-            outbox: Arc::new(PipeOutbox::new(frames, children)),
+            outbox: Arc::new(Outbox::new(messages, children)),
             writer: Mutex::new(None),
             not_handed_over: Mutex::new(None),
             ending_changed: watch::Sender::new(()),
             state: Mutex::new(ConnState {
                 alive: true,
-                leaving: false,
-                replaced: false,
+                leaving: opts.is_none(),
                 unattached: children
                     .iter()
                     .map(|child| (child.key.clone(), child.clone()))
                     .collect(),
-                pending: HashMap::new(),
-                routes: HashMap::new(),
-                orphans: Vec::new(),
-                ending: HashMap::new(),
+                ..ConnState::default()
             }),
+            opts,
         })
     }
 
-    fn state(&self) -> MutexGuard<'_, ConnState> {
+    pub(super) fn state(&self) -> MutexGuard<'_, ConnState> {
         lock(&self.state)
     }
 
-    fn dispatch(&self, message: FromHelper) {
+    /// Why nothing more can be started or attached here.
+    fn gone(&self) -> io::Error {
+        match self.opts {
+            Some(_) => io::Error::new(io::ErrorKind::BrokenPipe, HELPER_STOPPED),
+            None => io::Error::new(
+                io::ErrorKind::NotConnected,
+                "the core has left its in-process host",
+            ),
+        }
+    }
+
+    pub(super) fn refused(&self, child: u64, code: &str) {
+        let held = self
+            .state()
+            .routes
+            .get(&child)
+            .map(|it| it.delivery.child());
+        if let Some(held) = held {
+            held.refused(code);
+        }
+    }
+
+    pub(super) fn dispatch(&self, message: FromHelper) {
         match message {
             FromHelper::Record { child, record } => {
                 let last = matches!(record.body, RecordBody::Exit { .. });
@@ -856,19 +866,15 @@ impl ConnShared {
                 message,
                 not_found,
             } => {
-                self.outbox.arrived(|_, frame| spawns(frame, &key));
+                lock(&self.outbox.queue).started(&key);
                 let Some(pending) = self.state().pending.remove(&key) else {
                     return;
                 };
                 if let Some((_, tape)) = &pending.tape {
                     remove_tape(tape);
                 }
-                let kind = if not_found {
-                    io::ErrorKind::NotFound
-                } else {
-                    io::ErrorKind::Other
-                };
-                let _ = pending.answer.send(Err(io::Error::new(kind, message)));
+                let failed = SpawnError { message, not_found };
+                let _ = pending.answer.send(Err(failed.into()));
             }
             FromHelper::Error {
                 child,
@@ -880,25 +886,14 @@ impl ConnShared {
                     *lock(&self.not_handed_over) = Some(message);
                     return;
                 }
-                if let Some(child) = child
-                    && code == codes::NO_SUCH_CHILD
-                    && self.state().ending.remove(&child).is_some()
-                {
+                let Some(child) = child else {
+                    return;
+                };
+                if code == codes::NO_SUCH_CHILD && self.state().ending.remove(&child).is_some() {
                     self.ending_changed.send_replace(());
                     return;
                 }
-                let shared = child.and_then(|child| {
-                    let state = self.state();
-                    state.routes.get(&child).map(|route| route.shared.clone())
-                });
-                if let Some(shared) = shared {
-                    let mut state = shared.state();
-                    match code.as_str() {
-                        codes::STDIN_QUEUE_FULL => state.queue_full = true,
-                        codes::STDIN_CLOSED | codes::NO_SUCH_CHILD => state.gone = true,
-                        _ => {}
-                    }
-                }
+                self.refused(child, &code);
             }
             FromHelper::Replaced => {
                 tracing::warn!("another core took over the helper");
@@ -911,8 +906,10 @@ impl ConnShared {
     }
 
     fn spawned(&self, key: String, child: u64, pid: u32) {
-        self.outbox.arrived(|_, frame| spawns(frame, &key));
-        lock(&self.outbox.queue).held.insert(child, None);
+        let mut queue = lock(&self.outbox.queue);
+        queue.started(&key);
+        queue.held.insert(child, None);
+        drop(queue);
         let mut state = self.state();
         let Some(pending) = state.pending.remove(&key) else {
             return;
@@ -927,26 +924,22 @@ impl ConnShared {
             self.outbox.send(ToHelper::Kill { child });
             return;
         }
-        let (shared, delivery, made) =
-            started(child, pid, pending.key, pending.tape, self.outbox.clone());
-        state.routes.insert(
-            child,
-            Route {
-                key,
-                delivery,
-                shared: shared.clone(),
-                last_seq: 0,
-            },
-        );
+        let (delivery, made) = started(child, pid, pending.key, pending.tape, self.outbox.clone());
+        let route = Route {
+            key,
+            delivery,
+            last_seq: 0,
+        };
+        state.routes.insert(child, route);
         drop(state);
-        if pending.answer.send(Ok(made)).is_err() {
-            shared.send(ToHelper::Kill { child });
+        if let Err(Ok(made)) = pending.answer.send(Ok(made)) {
+            made.control.kill();
         }
     }
 
     /// The pipe is closed. Each open child ends with a made-up Exit, unless the core left on
     /// purpose.
-    fn lost(&self) {
+    pub(super) fn lost(&self) {
         let (routes, pending, leaving) = {
             let mut state = self.state();
             if !state.alive {
@@ -976,7 +969,7 @@ impl ConnShared {
             if let Some((_, tape)) = &pending.tape {
                 remove_tape(tape);
             }
-            let _ = pending.answer.send(Err(stopped()));
+            let _ = pending.answer.send(Err(self.gone()));
         }
         for route in routes.into_values() {
             route
@@ -989,18 +982,19 @@ impl ConnShared {
 impl ConnShared {
     /// Goes on with the helper that took its children back when the one it had handed them to
     /// died. Nobody who holds a child notices. None when there is no such helper.
-    async fn revive(&self) -> Option<PipeReader> {
+    async fn revive(self: &Arc<ConnShared>) -> Option<PipeReader> {
+        let opts = self.opts.as_ref()?;
         if self.state().leaving {
             return None;
         }
         tracing::warn!("the new helper is gone; going back to the one before it");
-        let (frames, queued) = mpsc::unbounded_channel();
+        let (messages, queued) = mpsc::unbounded_channel();
         let children: Vec<u64> = self.state().routes.keys().copied().collect();
         {
             let mut queue = lock(&self.outbox.queue);
             // Closed means the core is leaving.
-            queue.frames.as_ref()?;
-            queue.frames = Some(frames.clone());
+            queue.messages.as_ref()?;
+            queue.messages = Some(messages.clone());
             let shelter = queue.shelter.as_mut()?;
             shelter.waiting = children
                 .into_iter()
@@ -1011,8 +1005,8 @@ impl ConnShared {
         let slot = *lock(&self.slot);
         let deadline = Instant::now() + NAMED_AGAIN;
         let greeted = loop {
-            if let Ok(Some(link)) = find(&self.opts, slot).await
-                && let Ok(greeted) = say_hello(&self.opts, link).await
+            if let Ok(Some(link)) = find(opts, slot).await
+                && let Ok(greeted) = say_hello(opts, link).await
             {
                 break greeted;
             }
@@ -1025,11 +1019,10 @@ impl ConnShared {
             read,
             write,
             welcome,
-            process,
+            server,
         } = greeted;
-        let pid = welcome.pid;
-        *lock(&self.server) = Server { pid, process };
-        *lock(&self.writer) = Some(tokio::spawn(send_all(self.weak.upgrade()?, queued, write)));
+        *lock(&self.server) = server;
+        *lock(&self.writer) = Some(tokio::spawn(send_all(self.clone(), queued, write)));
 
         let mut gone = Vec::new();
         lock(&self.outbox.queue).reached_at = reached_at(&welcome.children);
@@ -1041,7 +1034,7 @@ impl ConnShared {
                 return false;
             };
             let from_seq = route.last_seq + 1;
-            let _ = frames.send(ToHelper::Replay { child, from_seq }.to_frame());
+            let _ = messages.send(ToHelper::Replay { child, from_seq });
             let mut queue = lock(&self.outbox.queue);
             if let Some(shelter) = &mut queue.shelter {
                 shelter.waiting.insert(child, info.last_seq);
@@ -1065,19 +1058,34 @@ impl ConnShared {
             self.spawned(info.key, info.child, info.pid);
             let from_seq = 1;
             let child = info.child;
-            let _ = frames.send(ToHelper::Replay { child, from_seq }.to_frame());
+            let _ = messages.send(ToHelper::Replay { child, from_seq });
         }
         lock(&self.outbox.queue).through(0, u64::MAX);
         Some(read)
     }
 }
 
-fn spawns(frame: &Frame, key: &str) -> bool {
-    frame.kind == kind::SPAWN
-        && matches!(ToHelper::from_frame(frame.clone()), Ok(ToHelper::Spawn(spawn)) if spawn.key == key)
-}
-
 impl Conn {
+    /// `serve` is the other end: it takes every message in order, until there are no more.
+    pub(super) fn here<F: Future<Output = ()> + Send + 'static>(
+        serve: impl FnOnce(Arc<ConnShared>, mpsc::UnboundedReceiver<ToHelper>) -> F,
+    ) -> Arc<Conn> {
+        let server = Server {
+            pid: std::process::id(),
+            process: None,
+        };
+        let (messages, queued) = mpsc::unbounded_channel();
+        let shared = ConnShared::new(None::<HelperOptions>, Slot::Main, server, messages, &[]);
+        *lock(&shared.writer) = Some(tokio::spawn(serve(shared.clone(), queued)));
+        Arc::new(Conn {
+            version: PROTOCOL[1],
+            build: String::new(),
+            children: Vec::new(),
+            shared,
+            reader: Mutex::new(None),
+        })
+    }
+
     fn pid(&self) -> u32 {
         lock(&self.shared.server).pid
     }
@@ -1098,14 +1106,7 @@ impl Conn {
         self.shared.state().leaving = true;
         self.shared.outbox.send(ToHelper::HandOver);
         let reader = lock(&self.reader).take();
-        if let Some(mut reader) = reader
-            && tokio::time::timeout(HAND_OVER_WAIT, &mut reader)
-                .await
-                .is_err()
-        {
-            reader.abort();
-            let _ = reader.await;
-        }
+        finish(reader, HAND_OVER_WAIT).await;
         self.shared.lost();
         lock(&self.shared.not_handed_over).take()
     }
@@ -1133,90 +1134,85 @@ impl Conn {
         let _ = emptied.wait_for(|emptied| *emptied).await;
     }
 
-    async fn spawn(&self, spec: SpawnSpec, tapes: &Path) -> io::Result<Child> {
-        let key = spec.key.0.clone();
-        let spawn = ToHelper::Spawn(spawn_message(&spec)?).to_frame();
-        if spawn.body.len() > MAX_SPAWN || spec.tag.len() > MAX_SPAWN_TAG {
+    pub(super) async fn spawn(&self, spec: SpawnSpec, tapes: Option<&Path>) -> io::Result<Child> {
+        let spawn = ToHelper::Spawn(spawn_message(&spec)?);
+        if self.shared.opts.is_some()
+            && (spawn.to_frame().body.len() > MAX_SPAWN || spec.tag.len() > MAX_SPAWN_TAG)
+        {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "the start of this child is too large for the helper",
             ));
         }
-        let tape = if spec.tape {
-            Some(new_tape(tapes, &spec)?)
-        } else {
-            None
+        let tape = match tapes {
+            Some(tapes) if spec.tape => Some(new_tape(tapes, &spec)?),
+            _ => None,
         };
         let tape_file = tape.as_ref().map(|(_, path)| path.clone());
-        let forget_tape = || {
+        let (answer, answered) = oneshot::channel();
+        let pending = Pending {
+            key: spec.key,
+            tape,
+            answer,
+        };
+        if let Err(err) = self.ask_for(pending, spawn) {
             if let Some(path) = &tape_file {
                 remove_tape(path);
             }
-        };
-        let (answer, answered) = oneshot::channel();
-        {
-            let mut state = self.shared.state();
-            if !state.alive {
-                drop(state);
-                forget_tape();
-                return Err(stopped());
-            }
-            if state.pending.contains_key(&key) {
-                drop(state);
-                forget_tape();
-                return Err(io::Error::new(
-                    io::ErrorKind::AlreadyExists,
-                    format!("a child {key} is already starting"),
-                ));
-            }
-            let pending = Pending {
-                key: spec.key,
-                tape,
-                answer,
-            };
-            state.pending.insert(key.clone(), pending);
+            return Err(err);
         }
-        if !self.shared.outbox.push(spawn) {
-            self.shared.state().pending.remove(&key);
-            forget_tape();
-            return Err(stopped());
-        }
-        answered.await.unwrap_or_else(|_| Err(stopped()))
+        answered.await.unwrap_or_else(|_| Err(self.shared.gone()))
     }
 
-    fn attach(&self, key: ChildKey, from_seq: u64, tapes: &Path) -> io::Result<Child> {
-        let info = Conn::unattached(&self.shared.state(), &key)?;
+    fn ask_for(&self, pending: Pending, spawn: ToHelper) -> io::Result<()> {
+        let key = pending.key.0.clone();
+        let mut state = self.shared.state();
+        if !state.alive {
+            return Err(self.shared.gone());
+        }
+        if state.pending.contains_key(&key) {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                format!("a child {key} is already starting"),
+            ));
+        }
+        state.pending.insert(key.clone(), pending);
+        drop(state);
+        if !self.shared.outbox.send(spawn) {
+            self.shared.state().pending.remove(&key);
+            return Err(self.shared.gone());
+        }
+        Ok(())
+    }
+
+    pub(super) fn attach(
+        &self,
+        key: ChildKey,
+        from_seq: u64,
+        tapes: Option<&Path>,
+    ) -> io::Result<Child> {
+        let info = self.unattached(&self.shared.state(), &key)?;
         // Outside the lock, which every other child's records wait for: this reads the tape through.
-        let (shared, delivery, made) = adopt(
-            &info,
-            key,
-            from_seq,
-            Some(tapes),
-            self.shared.outbox.clone(),
-        );
+        let (delivery, made) = adopt(&info, key, from_seq, tapes, self.shared.outbox.clone());
         // Checked again and put in at once: a child taken from a pipe lost since would never hear
         // of it, and the next connection would not end it.
         let mut state = self.shared.state();
-        Conn::unattached(&state, &made.key)?;
+        self.unattached(&state, &made.key)?;
         state.unattached.remove(&made.key.0);
         let route = Route {
             key: made.key.0.clone(),
             delivery,
-            shared: shared.clone(),
             last_seq: from_seq.saturating_sub(1),
         };
         state.routes.insert(info.child, route);
         drop(state);
-        shared.send(ToHelper::Replay {
-            child: info.child,
-            from_seq,
-        });
+        made.control.replay(from_seq);
         Ok(made)
     }
 
-    fn unattached(state: &ConnState, key: &ChildKey) -> io::Result<ChildInfo> {
+    fn unattached(&self, state: &ConnState, key: &ChildKey) -> io::Result<ChildInfo> {
         if !state.alive {
-            return Err(stopped());
+            return Err(self.shared.gone());
         }
         if state.routes.values().any(|route| route.key == key.0) {
             return Err(io::Error::new(
@@ -1291,19 +1287,16 @@ impl Conn {
 
     /// Sends `farewell` after everything already queued, waits until the writer has put it
     /// all on the pipe, then closes it.
-    async fn leave(&self, farewell: Option<ToHelper>) {
+    pub(super) async fn leave(&self, farewell: Option<ToHelper>) {
         self.shared.state().leaving = true;
-        if let Some(frames) = self.shared.outbox.close()
+        if let Some(messages) = self.shared.outbox.close()
             && let Some(farewell) = farewell
         {
-            let _ = frames.send(farewell.to_frame());
+            let _ = messages.send(farewell);
         }
         self.finish_writer().await;
         let reader = lock(&self.reader).take();
-        if let Some(reader) = reader {
-            reader.abort();
-            let _ = reader.await;
-        }
+        finish(reader, Duration::ZERO).await;
         self.shared.lost();
     }
 
@@ -1313,11 +1306,12 @@ impl Conn {
             state.leaving = true;
             state.routes.len() + state.unattached.len()
         };
-        if let Some(frames) = self.shared.outbox.close() {
-            let _ = frames.send(ToHelper::Shutdown.to_frame());
+        if let Some(messages) = self.shared.outbox.close() {
+            let _ = messages.send(ToHelper::Shutdown);
         }
         self.finish_writer().await;
-        let wait = SHUTDOWN_PER_TREE * trees as u32 + SHUTDOWN_SLACK;
+        let mut wait = SHUTDOWN_PER_TREE * trees as u32 + SHUTDOWN_SLACK;
+        // Taken before the wait for the process: whoever leaves meanwhile finds neither and goes on.
         let reader = lock(&self.reader).take();
         let process = lock(&self.shared.server).process.take();
         if let Some(process) = &process {
@@ -1330,30 +1324,37 @@ impl Conn {
                 unsafe { TerminateProcess(process.as_raw_handle(), 1) };
                 exited_within(process, SHUTDOWN_SLACK).await;
             }
-            if let Some(reader) = reader {
-                reader.abort();
-                let _ = reader.await;
-            }
-        } else if let Some(mut reader) = reader
-            // A helper in this process is gone once it closes the pipe.
-            && tokio::time::timeout(wait, &mut reader).await.is_err()
-        {
-            reader.abort();
-            let _ = reader.await;
+            wait = Duration::ZERO;
         }
+        // A helper in this process is gone once it closes the pipe.
+        finish(reader, wait).await;
         self.shared.lost();
     }
 
     async fn finish_writer(&self) {
         let writer = lock(&self.shared.writer).take();
-        if let Some(mut writer) = writer
-            && tokio::time::timeout(LEAVE_WAIT, &mut writer).await.is_err()
-        {
+        if self.shared.opts.is_none() {
+            // It starts the processes itself here, and what asked for a slow one still waits.
+            if let Some(task) = writer {
+                let _ = task.await;
+            }
+        } else if !finish(writer, LEAVE_WAIT).await {
             tracing::warn!("Feresa's helper stopped reading what the core sends");
-            writer.abort();
-            let _ = writer.await;
         }
     }
+}
+
+/// Gives the task `wait` to end by itself, then stops it. False when it had to.
+async fn finish(task: Option<JoinHandle<()>>, wait: Duration) -> bool {
+    let Some(mut task) = task else {
+        return true;
+    };
+    if !wait.is_zero() && tokio::time::timeout(wait, &mut task).await.is_ok() {
+        return true;
+    }
+    task.abort();
+    let _ = task.await;
+    false
 }
 
 impl Drop for Conn {
@@ -1401,14 +1402,7 @@ async fn find(opts: &HelperOptions, slot: Slot) -> io::Result<Option<Link>> {
         // Read again each time: a helper that is starting has its pipe before its file.
         let file = match HelperFile::read_in(&opts.data_dir, slot) {
             Ok(file) => file,
-            Err(err)
-                if matches!(
-                    err.kind(),
-                    io::ErrorKind::NotFound | io::ErrorKind::InvalidData
-                ) =>
-            {
-                return Ok(None);
-            }
+            Err(err) if says_nothing(&err) => return Ok(None),
             Err(err) => return Err(err),
         };
         match ClientOptions::new().open(&name) {
@@ -1531,7 +1525,7 @@ struct Greeted {
     read: PipeReader,
     write: WriteHalf<NamedPipeClient>,
     welcome: Welcome,
-    process: Option<OwnedHandle>,
+    server: Server,
 }
 
 /// Hello, then Welcome.
@@ -1589,11 +1583,12 @@ async fn say_hello(opts: &HelperOptions, link: Link) -> io::Result<Greeted> {
             ),
         ));
     }
+    let pid = file.pid;
     Ok(Greeted {
         read,
         write,
         welcome,
-        process,
+        server: Server { pid, process },
     })
 }
 
@@ -1603,17 +1598,10 @@ async fn greet(opts: &HelperOptions, link: Link, slot: Slot) -> io::Result<Arc<C
         read,
         write,
         welcome,
-        process,
+        server,
     } = say_hello(opts, link).await?;
-    let (frames, queued) = mpsc::unbounded_channel();
-    let pid = welcome.pid;
-    let shared = ConnShared::new(
-        opts.clone(),
-        slot,
-        Server { pid, process },
-        frames,
-        &welcome.children,
-    );
+    let (messages, queued) = mpsc::unbounded_channel();
+    let shared = ConnShared::new(opts.clone(), slot, server, messages, &welcome.children);
     *lock(&shared.writer) = Some(tokio::spawn(send_all(shared.clone(), queued, write)));
     let reader = tokio::spawn(receive_all(shared.clone(), read));
     Ok(Arc::new(Conn {
@@ -1625,20 +1613,20 @@ async fn greet(opts: &HelperOptions, link: Link, slot: Slot) -> io::Result<Arc<C
     }))
 }
 
-/// Writes every queued frame in order, flushing whenever the queue runs dry, until the queue is
+/// Writes every queued message in order, flushing whenever the queue runs dry, until the queue is
 /// closed and empty.
 async fn send_all(
     shared: Arc<ConnShared>,
-    mut queued: mpsc::UnboundedReceiver<Frame>,
+    mut queued: mpsc::UnboundedReceiver<ToHelper>,
     pipe: WriteHalf<NamedPipeClient>,
 ) {
     let mut pipe = BufWriter::new(pipe);
-    while let Some(frame) = queued.recv().await {
-        let mut written = write_frame_async(&mut pipe, &frame).await;
+    while let Some(message) = queued.recv().await {
+        let mut written = write_frame_async(&mut pipe, &message.to_frame()).await;
         while written.is_ok()
-            && let Ok(frame) = queued.try_recv()
+            && let Ok(message) = queued.try_recv()
         {
-            written = write_frame_async(&mut pipe, &frame).await;
+            written = write_frame_async(&mut pipe, &message.to_frame()).await;
         }
         if let Err(err) = written.and(pipe.flush().await) {
             tracing::warn!(%err, "could not write to Feresa's helper");
@@ -1674,51 +1662,21 @@ async fn receive_all(shared: Arc<ConnShared>, mut pipe: PipeReader) {
     shared.lost();
 }
 
-fn stopped() -> io::Error {
-    io::Error::new(io::ErrorKind::BrokenPipe, HELPER_STOPPED)
-}
-
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+pub(super) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 fn server_pid(pipe: &NamedPipeClient) -> io::Result<u32> {
     let mut pid = 0;
     // SAFETY: the pipe handle is open for as long as `pipe` lives.
-    if unsafe { GetNamedPipeServerProcessId(pipe.as_raw_handle(), &mut pid) } == 0 {
-        return Err(io::Error::last_os_error());
-    }
+    check(unsafe { GetNamedPipeServerProcessId(pipe.as_raw_handle(), &mut pid) })?;
     Ok(pid)
 }
 
 fn open_process(pid: u32) -> io::Result<OwnedHandle> {
     let rights = PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE;
-    // SAFETY: plain call; the result is checked for null before it is owned.
-    let raw = unsafe { OpenProcess(rights, 0, pid) };
-    if raw.is_null() {
-        return Err(io::Error::last_os_error());
-    }
-    // SAFETY: a fresh handle that nothing else owns.
-    Ok(unsafe { OwnedHandle::from_raw_handle(raw) })
-}
-
-fn image_path(process: &OwnedHandle) -> io::Result<PathBuf> {
-    let mut name = vec![0u16; 32 * 1024];
-    let mut len = name.len() as u32;
-    // SAFETY: the handle is open with PROCESS_QUERY_LIMITED_INFORMATION, and `len` is the
-    // buffer's length in characters.
-    let named = unsafe {
-        QueryFullProcessImageNameW(
-            process.as_raw_handle(),
-            PROCESS_NAME_WIN32,
-            name.as_mut_ptr(),
-            &mut len,
-        )
-    };
-    if named == 0 {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(PathBuf::from(OsString::from_wide(&name[..len as usize])))
+    // SAFETY: plain call; the result is a fresh handle or null, which `owned` checks.
+    unsafe { owned(OpenProcess(rights, 0, pid)) }
 }
 
 async fn exited_within(process: &OwnedHandle, wait: Duration) -> bool {

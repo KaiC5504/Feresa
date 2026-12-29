@@ -11,6 +11,7 @@ use std::ptr;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+use feresa_helper::engine;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command};
 use tokio::sync::Notify;
@@ -21,7 +22,7 @@ use windows_sys::Win32::System::Threading::{CREATE_NO_WINDOW, CREATE_SUSPENDED};
 
 use crate::alone::spawn_alone;
 use crate::job::Job;
-use crate::lines::MAX_LINE;
+use crate::lines::{LineSplitter, MAX_LINE};
 
 const STDERR_TAIL: usize = 64 << 10;
 /// Pause before reading stderr again after a read error, so a lasting error cannot spin.
@@ -280,47 +281,27 @@ async fn keep_tail(mut stderr: ChildStderr, tail: Arc<Mutex<Tail>>, idle: Arc<No
 /// The last `STDERR_TAIL` bytes of stderr.
 #[derive(Default)]
 struct Tail {
-    bytes: VecDeque<u8>,
-    cut: bool,
+    kept: engine::Tail,
     /// All that was ever pushed.
     seen: u64,
 }
 
 impl Tail {
     fn push(&mut self, chunk: &[u8]) {
-        self.bytes.extend(chunk);
+        self.kept.push(chunk, STDERR_TAIL);
         self.seen += chunk.len() as u64;
-        let excess = self.bytes.len().saturating_sub(STDERR_TAIL);
-        if excess > 0 {
-            self.bytes.drain(..excess);
-            self.cut = true;
-        }
     }
 
     fn text(&self) -> String {
-        let bytes: Vec<u8> = self.bytes.iter().copied().collect();
-        // The cut can land inside a UTF-8 character; its leftover continuation bytes would
-        // decode as replacement characters.
-        let skip = if self.cut {
-            bytes
-                .iter()
-                .take(3)
-                .take_while(|b| (**b & 0xC0) == 0x80)
-                .count()
-        } else {
-            0
-        };
-        String::from_utf8_lossy(&bytes[skip..]).into_owned()
+        self.kept.text()
     }
 }
 
 pub(crate) struct Lines<R> {
     reader: R,
-    max: usize,
-    /// The line read so far; it survives a cancelled `next`.
-    pending: Vec<u8>,
-    /// Inside a line already known to be over `max`, reading on to its end.
-    skipping: bool,
+    /// Holds what was read of the next line, which so survives a cancelled `next`.
+    splitter: LineSplitter,
+    read: VecDeque<String>,
     closed: bool,
 }
 
@@ -328,63 +309,30 @@ impl<R: AsyncBufRead + Unpin> Lines<R> {
     pub(crate) fn new(reader: R, max: usize) -> Lines<R> {
         Lines {
             reader,
-            max,
-            pending: Vec::new(),
-            skipping: false,
+            splitter: LineSplitter::with_max(max),
+            read: VecDeque::new(),
             closed: false,
         }
     }
 
     pub(crate) async fn next(&mut self) -> Output {
-        // Room for a line of `max` bytes and a `\r\n` terminator.
-        let limit = self.max + 2;
         loop {
+            if let Some(line) = self.read.pop_front() {
+                return Output::Line(line);
+            }
             if self.closed {
                 return Output::Closed;
             }
-            let room = (limit - self.pending.len()) as u64;
-            // A read error ends stdout just as its end does; both leave `pending` unterminated.
-            let _ = (&mut self.reader)
-                .take(room)
-                .read_until(b'\n', &mut self.pending)
-                .await;
-            let terminated = self.pending.last() == Some(&b'\n');
-            if !terminated {
-                if self.pending.len() < limit {
-                    self.closed = true;
-                } else {
-                    self.skipping = true;
-                    self.pending.clear();
-                    continue;
-                }
+            // A read error ends stdout just as its end does.
+            let bytes = self.reader.fill_buf().await.unwrap_or_default();
+            if bytes.is_empty() {
+                self.closed = true;
+                self.read.extend(self.splitter.finish());
+            } else {
+                let count = bytes.len();
+                self.read.extend(self.splitter.push(bytes));
+                self.reader.consume(count);
             }
-            let mut bytes = std::mem::take(&mut self.pending);
-            if std::mem::take(&mut self.skipping) {
-                tracing::warn!(
-                    max = self.max,
-                    "dropped a stdout line over the length limit"
-                );
-                continue;
-            }
-            if terminated {
-                bytes.pop();
-                if bytes.last() == Some(&b'\r') {
-                    bytes.pop();
-                }
-            } else if bytes.is_empty() {
-                continue;
-            }
-            if bytes.len() > self.max {
-                tracing::warn!(
-                    max = self.max,
-                    "dropped a stdout line over the length limit"
-                );
-                continue;
-            }
-            return Output::Line(
-                String::from_utf8(bytes)
-                    .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned()),
-            );
         }
     }
 }

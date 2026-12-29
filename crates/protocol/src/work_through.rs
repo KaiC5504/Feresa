@@ -27,19 +27,17 @@ pub enum WorkIssueState {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(optional_fields)]
 pub struct WorkIssue {
     pub link: GithubLink,
     pub labels: Vec<GithubLabel>,
     pub state: WorkIssueState,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
     pub session_id: Option<SessionId>,
     /// The pull request it was merged with.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
     pub merged_in: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
     pub note: Option<String>,
 }
 

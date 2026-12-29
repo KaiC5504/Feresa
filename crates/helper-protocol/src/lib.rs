@@ -17,7 +17,9 @@ pub use message::{
     ChildInfo, ChunkJoiner, FromHelper, Hello, MessageError, Mode, Spawn, ToHelper, Welcome, codes,
     kind, write_chunks,
 };
-pub use names::{HELPER_FILE, HELPER_LOCK, HelperFile, Slot, is_program, pipe_name};
+pub use names::{
+    HELPER_FILE, HELPER_LOCK, HelperFile, Slot, hex, is_program, pipe_name, short_hash,
+};
 pub use record::{Record, RecordBody};
 pub use tape::{TAPE_FORMAT, Tape, TapeError, TapeWriter, read_tape};
 

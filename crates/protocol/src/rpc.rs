@@ -266,16 +266,15 @@ pub struct SessionFromOwnParams {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(optional_fields)]
 pub struct UntrackedEntry {
     pub name: String,
     pub folder: bool,
     /// `false` for a folder git tracks that only leads to files it does not.
     pub copyable: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
     pub modified_ms: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
     pub size: Option<u64>,
 }
 
@@ -312,16 +311,14 @@ pub struct SessionCreateParams {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(optional_fields)]
 pub struct SessionUpdateParams {
     pub session_id: SessionId,
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
     pub title: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
     pub pinned: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
     pub archived: Option<bool>,
 }
 
@@ -348,14 +345,13 @@ pub struct SessionDeleteParams {
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(optional_fields)]
 pub struct SessionDeleted {
     /// Tells the owner why the branch that was to go is still there.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
     pub branch_stays: Option<String>,
     /// Tells the owner which folders the session made are still there.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
     pub folders_stay: Option<String>,
 }
 
@@ -774,16 +770,15 @@ pub struct TerminalListParams {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(optional_fields)]
 pub struct TerminalCreateParams {
     pub session_id: SessionId,
     /// Signs in to this host over SSH in place of a shell here.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
     pub host: Option<String>,
     /// Runs this file of the session's folder, from the file's own folder. The shell stays open
     /// after it, and one started later in this terminal does not run it again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
     pub run: Option<String>,
 }
 
