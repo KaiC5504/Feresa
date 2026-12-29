@@ -10,7 +10,8 @@
   padding: 14px 10px;
 }
 
-.sidebar-sky {
+.sidebar-sky,
+.sidebar-shoot {
   position: absolute;
   top: 0;
   left: 0;
@@ -19,10 +20,6 @@
 }
 
 .sidebar-shoot {
-  position: absolute;
-  top: 0;
-  left: 0;
-  z-index: -1;
   width: 90px;
   height: 1.5px;
   border-radius: 2px;
@@ -30,7 +27,6 @@
   opacity: 0;
   rotate: 18deg;
   transform-origin: right center;
-  pointer-events: none;
   animation: sidebar-shoot 1.1s cubic-bezier(0.22, 1, 0.36, 1) forwards;
 }
 
@@ -135,27 +131,11 @@
   --k: 1;
 }
 
+.sidebar-list > * {
+  --k: min(sibling-index() + 1, 6);
+}
+
 .sidebar-foot {
-  --k: 6;
-}
-
-.sidebar-list > :nth-child(1) {
-  --k: 2;
-}
-
-.sidebar-list > :nth-child(2) {
-  --k: 3;
-}
-
-.sidebar-list > :nth-child(3) {
-  --k: 4;
-}
-
-.sidebar-list > :nth-child(4) {
-  --k: 5;
-}
-
-.sidebar-list > :nth-child(n + 5) {
   --k: 6;
 }
 
@@ -204,7 +184,6 @@
 }
 
 .sidebar-count {
-  height: 19px;
   padding: 0 7px;
   border-radius: var(--r-pill);
   background: var(--raised);
@@ -221,6 +200,8 @@
 
 /* A project's header is a row of its own, as in the Island sample: folder icon, name in bold. */
 .sidebar-project .sidebar-section-header {
+  position: relative;
+  isolation: isolate;
   min-height: var(--row-h);
   padding: 0 10px;
 }
@@ -229,7 +210,7 @@
   align-self: stretch;
 }
 
-.sidebar-project .sidebar-section-title {
+.sidebar-project:not(.sidebar-device) .sidebar-section-title {
   color: var(--text);
   font-size: var(--fs);
   font-weight: 700;
@@ -262,11 +243,6 @@
  * The folder row's own pill, as tall as a session row and centred on its text: lit under the
  * pointer, and drawn like a selected row while the session in front is folded away inside it.
  */
-.sidebar-project .sidebar-section-header {
-  position: relative;
-  isolation: isolate;
-}
-
 .sidebar-project .sidebar-section-header::before {
   position: absolute;
   z-index: -1;
@@ -336,14 +312,6 @@
   padding-top: 19px;
 }
 
-.sidebar-device .sidebar-section-title {
-  color: var(--text-3);
-  font-size: 11.5px;
-  font-weight: 650;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-}
-
 .sidebar-device .sidebar-folder-toggle {
   letter-spacing: inherit;
   text-transform: inherit;
@@ -356,11 +324,8 @@
 }
 
 .sidebar-add {
-  display: grid;
-  place-items: center;
   width: 20px;
   height: 20px;
-  border-radius: var(--r-pill);
   color: var(--text-3);
   opacity: 0;
 }
@@ -370,11 +335,6 @@
   opacity: 1;
 }
 
-.sidebar-add:hover {
-  background: var(--tone);
-  color: var(--text);
-}
-
 .sidebar-row {
   position: relative;
   isolation: isolate;
@@ -382,7 +342,6 @@
   grid-template-columns: auto minmax(0, 1fr) auto;
   align-items: center;
   column-gap: 10px;
-  width: 100%;
   min-height: var(--row-h);
   padding: 7px 10px;
   border-radius: var(--r-row);
@@ -391,7 +350,10 @@
 }
 
 .sidebar-row-title {
+  overflow: hidden;
   color: var(--text-2);
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .sidebar-row-selected .sidebar-row-title {
@@ -426,12 +388,6 @@
 .sidebar-row-moved .sidebar-row-title {
   color: var(--text-3);
   font-weight: 500;
-}
-
-.sidebar-row-title {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .sidebar-row-age {
@@ -491,7 +447,6 @@
 }
 
 .sidebar-row-project {
-  flex: 0 1 auto;
   max-width: 55%;
   overflow: hidden;
   color: var(--text-2);
@@ -526,10 +481,6 @@
  * of its own that only fades, so the row's text stays sharp. The rows it passes step aside on
  * the compositor; the held one follows the pointer by transform alone.
  */
-.sidebar-list {
-  --lift-shadow: 0 14px 28px -12px rgb(0 0 0 / 0.85), 0 2px 6px -2px rgb(0 0 0 / 0.5);
-}
-
 .sidebar-row::before,
 .sidebar-project::before {
   position: absolute;
@@ -537,7 +488,10 @@
   inset: 0;
   border-radius: inherit;
   background: var(--raised);
-  box-shadow: inset 0 0 0 1px var(--line-2), var(--lift-shadow);
+  box-shadow:
+    inset 0 0 0 1px var(--line-2),
+    0 14px 28px -12px rgb(0 0 0 / 0.85),
+    0 2px 6px -2px rgb(0 0 0 / 0.5);
   content: "";
   opacity: 0;
   pointer-events: none;
@@ -602,13 +556,4 @@
   .sidebar-project::before {
     transition: none;
   }
-}
-
-.sidebar-announce {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  overflow: hidden;
-  clip-path: inset(50%);
-  white-space: nowrap;
 }

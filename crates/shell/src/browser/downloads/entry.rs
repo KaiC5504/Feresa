@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use url::Url;
 
-use super::kept::Known;
+use super::kept::{Change, Known};
 use super::trial::Trial;
 use super::{Browsers, Download, Fast, Next, Shown};
 use crate::browser::address::told;
@@ -119,9 +119,10 @@ impl Entry {
         name.to_string_lossy().into()
     }
 
-    pub fn known(&self, id: &str, finished: bool) -> Known {
+    /// Has the record know it as it is now.
+    pub fn kept(&self, id: &str, finished: bool) -> Next {
         let is_whole = matches!(self.engine, Engine::Moving(_));
-        Known {
+        Next::Record(Change::Keep(Known {
             id: id.into(),
             page: self.page.clone(),
             path: self.path.clone(),
@@ -130,7 +131,12 @@ impl Entry {
             goes_on: !finished && (is_whole || self.outlives_feresa()),
             finished,
             at: 0,
-        }
+        }))
+    }
+
+    /// The address of the page that started it.
+    pub fn starter(&self) -> Option<Url> {
+        Url::parse(self.from.as_deref()?).ok()
     }
 
     pub fn shown(&self, id: &str, speed: Option<u64>) -> Download {

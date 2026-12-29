@@ -1,5 +1,6 @@
 import { createEffect, createSignal, For, on, Show } from "solid-js";
 import type { Browsing } from "./browsing";
+import { Choices } from "./Choices";
 import { Popup } from "./Popup";
 import type { SitePermission } from "./shell";
 import { shownOrigin } from "./site";
@@ -12,10 +13,14 @@ const NAMES: Record<SitePermission, string> = {
   notifications: "Notifications",
   clipboard: "Read the clipboard",
 };
-const CHOICES = [
-  { label: "Allow", allowed: true },
-  { label: "Block", allowed: false },
-  { label: "Ask", allowed: null },
+const ON = [
+  [true, "On"],
+  [false, "Off"],
+] as const;
+const ANSWERS = [
+  [true, "Allow"],
+  [false, "Block"],
+  [null, "Ask"],
 ] as const;
 
 /** Whether its ads are blocked, what the site may use, as the owner answered it, and a way to change each. */
@@ -59,16 +64,9 @@ export function SitePermissions(props: { page: string; site: string; browsing: B
         {shownOrigin(props.site)}
       </h2>
       <Show when={blocksAds() !== null}>
-        <div class="site-permission" role="group" aria-label="Block ads">
+        <Choices class="site-permission" label="Block ads" all={ON} chosen={blocksAds()} onChoose={changeAds}>
           <span>Block ads</span>
-          <For each={[true, false]}>
-            {(on) => (
-              <button type="button" aria-pressed={blocksAds() === on} onClick={() => changeAds(on)}>
-                {on ? "On" : "Off"}
-              </button>
-            )}
-          </For>
-        </div>
+        </Choices>
       </Show>
       <Show when={answers()?.length === 0}>
         <p class="entry-none">This site has asked for nothing yet.</p>
@@ -78,20 +76,15 @@ export function SitePermissions(props: { page: string; site: string; browsing: B
       </Show>
       <For each={answers()?.map((answer) => answer.permission)}>
         {(permission) => (
-          <div class="site-permission" role="group" aria-label={NAMES[permission]}>
+          <Choices
+            class="site-permission"
+            label={NAMES[permission]}
+            all={ANSWERS}
+            chosen={answers()?.find((answer) => answer.permission === permission)?.allowed}
+            onChoose={(allowed) => void change(permission, allowed)}
+          >
             <span>{NAMES[permission]}</span>
-            <For each={CHOICES}>
-              {(choice) => (
-                <button
-                  type="button"
-                  aria-pressed={answers()?.find((answer) => answer.permission === permission)?.allowed === choice.allowed}
-                  onClick={() => void change(permission, choice.allowed)}
-                >
-                  {choice.label}
-                </button>
-              )}
-            </For>
-          </div>
+          </Choices>
         )}
       </For>
     </Popup>

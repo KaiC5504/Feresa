@@ -1,5 +1,6 @@
 import { type Accessor, createMemo, createSignal, For, onCleanup, type Setter, Show, untrack } from "solid-js";
 import { RpcFailure, useConnection } from "../client/connection";
+import { onEvent } from "../client/watch";
 import { issuesOf, linkOf, sameItem } from "../github/links";
 import { summariesFor } from "../panel/summaries";
 import type { GithubLink } from "../protocol/GithubLink";
@@ -7,10 +8,13 @@ import type { GithubSummary } from "../protocol/GithubSummary";
 import type { KeptIssue } from "../protocol/KeptIssue";
 import type { StepStatus } from "../protocol/StepStatus";
 import { messageOf } from "../state/app";
+import { withEntry } from "../state/collections";
 import { Button } from "../ui/Button";
+import { Drawing } from "../ui/Icon";
 import { useDraftsEnv } from "./context";
 import { IssueMark, stateWord } from "./icons";
 import "./drafts.css";
+import { QuietCard } from "./ProposalCard";
 
 type Kept<T> = [Accessor<T>, Setter<T>];
 
@@ -38,15 +42,9 @@ export function BatchCard(props: {
     <Show
       when={props.status === "done" && props.projectId}
       fallback={
-        <div class="draft-card draft-quiet">
-          <div class="draft-head">
-            <BatchMark />
-            <span class="draft-title">{titleOf(props.issues)}</span>
-            <span class="draft-meta">
-              {working() ? "Proposing…" : props.status === "done" ? props.reason : "Couldn't propose these issues"}
-            </span>
-          </div>
-        </div>
+        <QuietCard mark={<BatchMark />} title={titleOf(props.issues)}>
+          {working() ? "Proposing…" : props.status === "done" ? props.reason : "Couldn't propose these issues"}
+        </QuietCard>
       }
     >
       {(projectId) => <Ready {...props} projectId={projectId()} />}
@@ -199,14 +197,14 @@ function Ready(props: {
                 <button
                   type="button"
                   role="checkbox"
-                  class="batch-tick"
+                  class="tick batch-tick"
                   aria-checked={on()}
                   aria-label={`Include ${shown()}`}
                   title={held() !== undefined ? "Already in a session" : why()}
                   disabled={!free(number) || busy()}
                   onClick={() => toggle(number)}
                 >
-                  <TickMark />
+                  <Drawing path="m6 12.5 4 4 8-9" />
                 </button>
                 <button
                   type="button"
@@ -254,12 +252,7 @@ function useSummaries(projectId: string, numbers: number[], names: KeptIssue[] |
   let live = true;
   onCleanup(() => (live = false));
   const put = <T,>(set: Setter<ReadonlyMap<number, T>>, number: number, value: T | undefined) =>
-    set((now) => {
-      const next = new Map(now);
-      if (value === undefined) next.delete(number);
-      else next.set(number, value);
-      return next;
-    });
+    set((now) => withEntry(now, number, value));
   const request = async (number: number) => {
     if (names === undefined) return conn.request("github.summary", { project_id: projectId, kind: "issue", number });
     const issue = names.find((it) => it.number === number);
@@ -283,11 +276,9 @@ function useSummaries(projectId: string, numbers: number[], names: KeptIssue[] |
     );
   };
   if (names !== undefined)
-    onCleanup(
-      conn.on("local_issues.changed", (changed) => {
-        if (changed.project_id === projectId && names.some((it) => it.number === changed.number)) ask(changed.number);
-      }),
-    );
+    onEvent(conn, "local_issues.changed", (changed) => {
+      if (changed.project_id === projectId && names.some((it) => it.number === changed.number)) ask(changed.number);
+    });
   for (const number of numbers) {
     // What was last seen under a kept issue's number can be another device's, or posted since.
     const known = names === undefined ? kept.get(projectId, "issue", number, local) : undefined;
@@ -307,14 +298,6 @@ function BatchMark() {
     <svg class="icon issue-mark issue-mark-draft" viewBox="0 0 24 24" aria-hidden="true">
       <circle cx="9" cy="12" r="6" />
       <path d="M14.5 6.6a6 6 0 0 1 0 10.8" />
-    </svg>
-  );
-}
-
-function TickMark() {
-  return (
-    <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
-      <path d="m6 12.5 4 4 8-9" />
     </svg>
   );
 }

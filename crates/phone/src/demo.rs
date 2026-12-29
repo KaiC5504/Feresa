@@ -1,6 +1,6 @@
 //! Made-up content, for pictures of every screen without a PC.
 
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::SystemTime;
 
 use feresa_phone_protocol::{
     About, Ask, AskKind, AskState, ChangedFile, ChatLink, ChatPage, Choice, Compacted, Compacting,
@@ -13,7 +13,7 @@ use feresa_phone_protocol::{
 
 use crate::{
     DeviceCard, HomeView, LinkPath, LinkState, PairedDevice, Transfer, TransferState,
-    WaitingMessage, home,
+    WaitingMessage, home, state,
 };
 
 const MINUTE: i64 = 60_000;
@@ -43,9 +43,7 @@ pub struct Demo {
 /// `cards`, `turns`, `thinking`, `compacting` or `rewound`; anything else is as `needs_you`.
 #[uniffi::export]
 pub fn demo(scene: String) -> Demo {
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |since| since.as_millis() as i64);
+    let now = state::ms(SystemTime::now());
     let waiting = match scene.as_str() {
         "working" | "quiet" | "unsent" | "cards" | "turns" | "thinking" | "compacting"
         | "rewound" => None,
@@ -108,7 +106,7 @@ pub fn demo(scene: String) -> Demo {
         (session.session_id.clone(), device)
     });
     let on = on.collect();
-    let chat = match (&waiting, scene.as_str()) {
+    let mut chat = match (&waiting, scene.as_str()) {
         (None, "quiet") => page(Mark::Finished, finished(now)),
         (None, "cards") => page(Mark::Finished, cards(now)),
         (None, "turns") => page(Mark::Finished, turns(now)),
@@ -134,7 +132,6 @@ pub fn demo(scene: String) -> Demo {
         )],
         _ => Vec::new(),
     };
-    let mut chat = chat;
     let mut about = about(now, chat.mark);
     match scene.as_str() {
         "compacting" => {

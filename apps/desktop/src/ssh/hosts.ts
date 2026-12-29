@@ -1,6 +1,10 @@
 import { createEffect, createSignal, on, onCleanup } from "solid-js";
 import type { Connection } from "../client/connection";
+import { onEvent } from "../client/watch";
 import type { SshTransfer } from "../protocol/SshTransfer";
+import { getOrMake, withItem } from "../state/collections";
+import { readStored, writeStored } from "../state/stored";
+import { listen } from "../ui/listen";
 import { createHostTree, type HostTree } from "./tree";
 
 const USED_KEY = "feresa.hosts";
@@ -8,13 +12,8 @@ const USED_KEY = "feresa.hosts";
 const DONE_MS = 6_000;
 
 function readUsed(): Record<string, number> {
-  try {
-    const saved: unknown = JSON.parse(localStorage.getItem(USED_KEY) ?? "{}");
-    if (saved === null || typeof saved !== "object" || Array.isArray(saved)) return {};
-    return Object.fromEntries(Object.entries(saved).filter(([, at]) => typeof at === "number"));
-  } catch {
-    return {};
-  }
+  const saved = readStored<object>(USED_KEY, {});
+  return Array.isArray(saved) ? {} : Object.fromEntries(Object.entries(saved).filter(([, at]) => typeof at === "number"));
 }
 
 /** What the window knows of the SSH hosts, whichever tab is in front. */
@@ -30,11 +29,7 @@ export function createHosts(conn: Connection) {
 
   function take(transfer: SshTransfer) {
     if (transfer.state === "stopped") return void dismiss(transfer.id);
-    setTransfers((all) =>
-      all.some((one) => one.id === transfer.id)
-        ? all.map((one) => (one.id === transfer.id ? transfer : one))
-        : [...all, transfer],
-    );
+    setTransfers((all) => withItem(all, transfer));
     if (transfer.state !== "done") return;
     if (transfer.way === "send") {
       for (const tree of trees.values()) if (tree.host === transfer.host) tree.refresh(transfer.folder);
@@ -46,13 +41,11 @@ export function createHosts(conn: Connection) {
     timers.add(timer);
   }
 
-  onCleanup(conn.on("ssh.transfer", take));
-  onCleanup(
-    conn.on("terminal.removed", ({ terminal_id }) => {
-      trees.get(terminal_id)?.dispose();
-      trees.delete(terminal_id);
-    }),
-  );
+  onEvent(conn, "ssh.transfer", take);
+  onEvent(conn, "terminal.removed", ({ terminal_id }) => {
+    trees.get(terminal_id)?.dispose();
+    trees.delete(terminal_id);
+  });
   onCleanup(() => {
     for (const timer of timers) clearTimeout(timer);
     for (const tree of trees.values()) tree.dispose();
@@ -74,8 +67,7 @@ export function createHosts(conn: Connection) {
     }),
   );
   // Back from the editor that may have changed the settings.
-  window.addEventListener("focus", look);
-  onCleanup(() => window.removeEventListener("focus", look));
+  listen(window, "focus", look);
 
   return {
     /** The ones used last first, then as the settings have them. */
@@ -85,17 +77,9 @@ export function createHosts(conn: Connection) {
     },
     opened(host: string) {
       setUsed((all) => ({ ...all, [host]: Date.now() }));
-      try {
-        localStorage.setItem(USED_KEY, JSON.stringify(used()));
-      } catch {
-        // A full or blocked storage only forgets the order for the next start.
-      }
+      writeStored(USED_KEY, JSON.stringify(used()));
     },
-    treeOf(terminalId: string, host: string): HostTree {
-      let tree = trees.get(terminalId);
-      if (tree === undefined) trees.set(terminalId, (tree = createHostTree(conn, host)));
-      return tree;
-    },
+    treeOf: (terminalId: string, host: string) => getOrMake(trees, terminalId, () => createHostTree(conn, host)),
     transfersOf: (host: string) => transfers().filter((one) => one.host === host),
     dismiss,
     stop(id: string) {

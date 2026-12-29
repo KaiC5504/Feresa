@@ -1,10 +1,11 @@
-import { createEffect, createMemo, createSignal, For, Match, on, Show, Switch } from "solid-js";
+import { createEffect, createMemo, For, Match, on, Show, Switch } from "solid-js";
 import type { DeviceKind } from "../protocol/DeviceKind";
 import type { Move } from "../protocol/Move";
 import type { MovePhase } from "../protocol/MovePhase";
 import { prefersReducedMotion } from "../shell/panelMotion";
-import { messageOf } from "../state/app";
+import { createAsk } from "../state/ask";
 import type { Reach } from "../state/devices";
+import { Alert } from "../ui/Alert";
 import { Button } from "../ui/Button";
 import { Icon } from "../ui/Icon";
 import { PlanMark } from "../ui/PlanMark";
@@ -97,18 +98,7 @@ export function MoveCard(props: {
   /** Nobody can say whether the other device has it, so the owner may take it back. */
   const inDoubt = () => phase() === "handing_over" && props.reach !== "on";
 
-  const [trying, setTrying] = createSignal(false);
-  const [refused, setRefused] = createSignal<string>();
-  async function tryAgain() {
-    setTrying(true);
-    setRefused();
-    try {
-      await props.onTryAgain();
-    } catch (error) {
-      setRefused(messageOf(error));
-    }
-    setTrying(false);
-  }
+  const { busy: trying, problem: refused, run } = createAsk();
 
   let height = 0;
   let growing: Animation | undefined;
@@ -172,15 +162,9 @@ export function MoveCard(props: {
         <b role="status">{said().title}</b>
         <Show when={said().sub}>{(sub) => <p>{sub()}</p>}</Show>
         <For each={said().notes}>{(note) => <p>{note}</p>}</For>
-        <Show when={shown() === "failed" && refused()}>
-          {(why) => (
-            <p class="path-refused" role="alert">
-              {why()}
-            </p>
-          )}
-        </Show>
+        <Alert class="path-refused" text={shown() === "failed" && refused()} />
         <Show when={shown() === "failed"}>
-          <Button size="sm" disabled={trying()} onClick={() => void tryAgain()}>
+          <Button size="sm" disabled={trying()} onClick={() => void run(() => props.onTryAgain())}>
             {trying() ? "Trying again…" : "Try again"}
           </Button>
         </Show>

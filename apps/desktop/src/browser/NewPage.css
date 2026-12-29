@@ -12,35 +12,13 @@
   padding-top: 26px;
 }
 
-.new-page-cards {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 12px;
+.new-page .picture-cards {
   margin-bottom: 26px;
 }
 
-.page-card-local {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-  overflow: hidden;
-  border: 1px solid var(--line);
-  border-radius: 14px;
-  background: var(--surface);
-  text-align: left;
-}
-
-.page-card-local:hover {
-  border-color: var(--line-2);
-}
-
 .page-card-picture {
-  display: grid;
   flex: none;
-  place-items: center;
   height: 92px;
-  overflow: hidden;
-  background: var(--raised);
 }
 
 .page-card-picture > img {

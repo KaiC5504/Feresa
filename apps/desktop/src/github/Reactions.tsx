@@ -2,8 +2,10 @@ import { createSignal, For, onMount, Show } from "solid-js";
 import { createOpenMenu, itemsIn, moveFocus, type Point, pointAt } from "../flows/Menu";
 import type { GithubAround } from "../protocol/GithubAround";
 import type { GithubReactionKind } from "../protocol/GithubReactionKind";
+import { createAsk } from "../state/ask";
+import { Alert } from "../ui/Alert";
 import { GhIcon } from "./icons";
-import { BODY, createAsk, type ItemTools } from "./itemTools";
+import { BODY, type ItemTools } from "./itemTools";
 import { REACTIONS } from "./reactionKinds";
 
 function ReactionMenu(props: { at: Point; mine(kind: GithubReactionKind): boolean; onPick(kind: GithubReactionKind): void; onClose(): void }) {
@@ -94,13 +96,7 @@ export function Reactions(props: { id: string; around: GithubAround; tools: Item
             <GhIcon name="smile" />
           </button>
         </Show>
-        <Show when={ask.problem()}>
-          {(problem) => (
-            <span class="gh-error" role="alert">
-              {problem()}
-            </span>
-          )}
-        </Show>
+        <Alert as="span" class="gh-error" text={ask.problem()} />
       </div>
       <Show when={at()}>{(point) => <ReactionMenu at={point()} mine={mine} onPick={toggle} onClose={() => setAt()} />}</Show>
     </Show>

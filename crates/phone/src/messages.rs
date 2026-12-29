@@ -13,8 +13,8 @@ use tokio::sync::oneshot;
 use tokio::time::Instant;
 
 use crate::link::{Link, What};
-use crate::state::{Due, KEPT_FOR_MS, State, Tell, tell};
-use crate::{NewPicture, PhoneError, SessionPicks, TakenBack, WaitingMessage};
+use crate::state::{Due, KEPT_FOR_MS, State, Tell, add_chat, tell};
+use crate::{NewPicture, PhoneError, SessionPicks, TakenBack, WaitingMessage, failed};
 
 /// How often a PC that says "soon" is asked again.
 const TRIES: u32 = 20;
@@ -298,7 +298,7 @@ impl State {
             let device = device.as_deref().unwrap_or("your PC");
             let why =
                 format!("It was sent more than a day ago, and {device} never said that it has it.");
-            self.refuse_message(&send_id, PhoneError::Failed { message: why });
+            self.refuse_message(&send_id, failed(why));
         }
     }
 
@@ -425,7 +425,7 @@ impl State {
         self.unsaved.messages = true;
         self.unsaved.urgent = true;
         self.news.home = true;
-        self.news.chat(thread_id);
+        add_chat(&mut self.news.chats, thread_id);
     }
 
     /// Those the PC does not have.

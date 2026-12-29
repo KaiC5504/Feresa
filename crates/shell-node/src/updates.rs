@@ -82,14 +82,8 @@ pub async fn updates_undo() -> Result<()> {
 /// reaches the web pages that stay here.
 #[napi]
 pub async fn updates_relaunch(replaced: Option<i64>, pages: Option<String>) -> Result<()> {
-    with(move |updates| {
-        updates.relaunch(
-            replaced.map(|window| window as isize),
-            pages.as_deref(),
-            || {},
-        )
-    })
-    .await
+    with(move |updates| updates.relaunch(replaced.map(|window| window as isize), pages.as_deref()))
+        .await
 }
 
 #[napi]

@@ -46,17 +46,17 @@ export function FileLook(props: { host: string; path: string; home?: string; onS
         props.onClose();
       }}
     >
-      <header class="file-look-head">
+      <header class="host-head file-look-head">
         <Icon name="file" />
-        <strong class="file-look-name" title={props.path}>
+        <strong class="host-title file-look-name" title={props.path}>
           {name()}
         </strong>
-        <span class="file-look-where">{shortPath(parentOf(props.path), props.home)}</span>
+        <span class="host-root file-look-where">{shortPath(parentOf(props.path), props.home)}</span>
         <span class="file-look-size">{size()}</span>
         <Button size="sm" onClick={props.onSave}>
           Save to Downloads
         </Button>
-        <button type="button" class="host-button" aria-label="Close the file" title="Close" onClick={() => props.onClose()}>
+        <button type="button" class="icon-button host-button" aria-label="Close the file" title="Close" onClick={() => props.onClose()}>
           <Icon name="close" />
         </button>
       </header>

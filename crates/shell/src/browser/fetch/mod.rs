@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 #[cfg(test)]
 use std::sync::atomic::AtomicUsize;
 use std::sync::mpsc::Sender;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
@@ -28,6 +28,8 @@ pub use files::{
     Mark, Marked, PATIENCE, held, mark, move_into_place, numbered, patiently, with_ending,
 };
 use run::{Event, Job};
+
+use crate::lock;
 
 /// Smaller files are over before more connections help.
 const LEAST_SIZE: u64 = 4 * 1024 * 1024;
@@ -265,8 +267,4 @@ impl Default for Pace {
             peak: Arc::default(),
         }
     }
-}
-
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }

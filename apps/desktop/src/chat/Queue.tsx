@@ -2,6 +2,7 @@ import { createComputed, createEffect, createMemo, For, on, onMount, Show } from
 import { useIsHere } from "../devices/context";
 import { prefersReducedMotion } from "../shell/panelMotion";
 import { messageOf } from "../state/app";
+import { Alert } from "../ui/Alert";
 import { ChatIcon, type ChatIconName } from "./icons";
 import { UserBubble } from "./items/UserMessage";
 import "./Queue.css";
@@ -203,13 +204,7 @@ export function Queue(props: {
                   </Show>
                 </Show>
               </div>
-              <Show when={problem()}>
-                {(text) => (
-                  <span class="notice-error" role="alert">
-                    {text()}
-                  </span>
-                )}
-              </Show>
+              <Alert as="span" class="notice-error" text={problem()} />
             </div>
           );
         }}

@@ -1,5 +1,6 @@
-import { createSignal, onCleanup } from "solid-js";
+import { createSignal } from "solid-js";
 import { type Connection, RpcFailure } from "../client/connection";
+import { onEvent } from "../client/watch";
 import type { Methods } from "../protocol/methods";
 import { messageOf } from "../state/app";
 import { createGithubStore, type GithubStore } from "./store";
@@ -33,16 +34,14 @@ export function createLocalIssues(conn: Connection, github: GithubStore) {
   const [posting, setPosting] = createSignal<Readonly<Record<string, number>>>({});
   const [problems, setProblems] = createSignal<Readonly<Record<string, string | undefined>>>({});
 
-  onCleanup(
-    conn.on("local_issues.changed", ({ project_id, number }) => {
-      conn.request("local_issues.summary", { project_id, kind: "issue", number }).then(
-        (summary) => store.changedElsewhere(project_id, summary),
-        (error: unknown) => {
-          if (error instanceof RpcFailure && error.code === "not_found") store.forget(project_id, "issue", number);
-        },
-      );
-    }),
-  );
+  onEvent(conn, "local_issues.changed", ({ project_id, number }) => {
+    conn.request("local_issues.summary", { project_id, kind: "issue", number }).then(
+      (summary) => store.changedElsewhere(project_id, summary),
+      (error: unknown) => {
+        if (error instanceof RpcFailure && error.code === "not_found") store.forget(project_id, "issue", number);
+      },
+    );
+  });
 
   return {
     store,

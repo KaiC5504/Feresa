@@ -2,7 +2,7 @@ import { createEffect, createMemo, createSignal, For, on, onCleanup, Show, untra
 import { useConnection } from "../client/connection";
 import { draftsOf } from "../drafts/draftsStore";
 import { DraftMark } from "../drafts/icons";
-import { messageOf } from "../state/app";
+import { createAsk } from "../state/ask";
 import { Button } from "../ui/Button";
 import { StatusMark } from "../ui/StatusMark";
 import { ChatIcon } from "./icons";
@@ -83,20 +83,7 @@ export function WaitingBanner(props: { cards: WaitingCard[]; onGoTo(itemId: stri
 
 function Row(props: { card: WaitingCard; onGoTo(): void }) {
   const drafts = draftsOf(useConnection());
-  const [posting, setPosting] = createSignal(false);
-  const [problem, setProblem] = createSignal<string>();
-
-  async function post() {
-    setPosting(true);
-    setProblem();
-    try {
-      await drafts.post(props.card.id);
-    } catch (error) {
-      setProblem(messageOf(error));
-    } finally {
-      setPosting(false);
-    }
-  }
+  const { busy: posting, problem, run } = createAsk();
 
   return (
     <li class="waits-row">
@@ -118,7 +105,7 @@ function Row(props: { card: WaitingCard; onGoTo(): void }) {
           kind="ghost"
           size="sm"
           disabled={posting() || drafts.editing(props.card.id)}
-          onClick={() => void post()}
+          onClick={() => void run(() => drafts.post(props.card.id))}
         >
           {posting() ? "Posting…" : "Post"}
         </Button>

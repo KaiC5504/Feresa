@@ -19,7 +19,7 @@ import { LocalStrip } from "./LocalStrip";
 import { dropEmptySubIssue, NewIssue, writeSubIssue } from "./NewIssue";
 import { NewPull, PickSession } from "./NewPull";
 import { PullPage } from "./PullPage";
-import { Problem } from "./parts";
+import { GhButton, Problem } from "./parts";
 import { createGithubStore, type GithubStore } from "./store";
 import { WorkStrip } from "./WorkStrip";
 import "./github.css";
@@ -45,9 +45,9 @@ export function GithubPage(props: {
   onGoToSession(sessionId: string): void;
   /** The project's draft issues, shown above its open issues. */
   drafts?: (projectId: string) => JSX.Element;
-  /** The window's store, so what the page read shows at once when it opens again; else one of its own. */
   /** The other device a project is only on. */
   onlyOn?(projectId: string): { name: string } | undefined;
+  /** The window's store, so what the page read shows at once when it opens again; else one of its own. */
   store?: GithubStore;
   local?: LocalIssues;
 }) {
@@ -91,6 +91,7 @@ export function GithubPage(props: {
     }),
   );
 
+  const openIn = (from: GithubStore, kind: GithubKind) => from.counts(props.view.projectId)?.[kind === "issue" ? "issues" : "pulls"];
   const show = (view: Partial<GithubView>) => props.onView({ projectId: props.view.projectId, ...view });
   const listOf = (kind: GithubKind) => show({ kind });
   /** Opens an issue Feresa keeps, which stays that one when the project gets its GitHub remote meanwhile. */
@@ -112,14 +113,10 @@ export function GithubPage(props: {
   );
 
   function Head() {
-    const count = (kind: GithubKind) => {
-      const counts = project() === undefined ? undefined : github.counts(project()!.id);
-      return counts === undefined ? undefined : kind === "issue" ? counts.issues : counts.pulls;
-    };
     const kindButton = (kind: GithubKind) => (
       <button type="button" aria-pressed={props.view.kind === kind} onClick={() => listOf(kind)}>
         <GhIcon name={kind === "issue" ? "issue" : "pr"} />
-        {kindWords[kind].many} <Show when={count(kind)}>{(n) => <span class="gh-count">{n()}</span>}</Show>
+        {kindWords[kind].many} <Show when={openIn(github, kind)}>{(n) => <span class="gh-count">{n()}</span>}</Show>
       </button>
     );
     return (
@@ -169,9 +166,8 @@ export function GithubPage(props: {
             </Show>
             <span class="gh-space" />
             <Show when={ready()}>
-              <button
-                type="button"
-                class="gh-pill gh-primary"
+              <GhButton
+                kind="primary"
                 onClick={() => {
                   if (kind() !== "issue") return show({ form: "new_pull" });
                   dropEmptySubIssue(props.view.projectId);
@@ -180,7 +176,7 @@ export function GithubPage(props: {
               >
                 <Icon name="plus" />
                 New {kindWords[kind()].one}
-              </button>
+              </GhButton>
             </Show>
           </Show>
         </Show>
@@ -228,17 +224,13 @@ export function GithubPage(props: {
                 <Match when={why() === "missing"}>
                   <EmptyState title="GitHub CLI is not installed" text="Feresa reads GitHub through gh. Install it from a terminal:">
                     <code class="gh-command">{INSTALL}</code>
-                    <button type="button" class="gh-pill" onClick={github.loadStatus}>
-                      Try again
-                    </button>
+                    <GhButton onClick={github.loadStatus}>Try again</GhButton>
                   </EmptyState>
                 </Match>
                 <Match when={why() === "signed_out"}>
                   <EmptyState title="Sign in to GitHub" text="Feresa reads GitHub through gh, which is signed out. Sign in from a terminal:">
                     <code class="gh-command">{SIGN_IN}</code>
-                    <button type="button" class="gh-pill" onClick={github.loadStatus}>
-                      Try again
-                    </button>
+                    <GhButton onClick={github.loadStatus}>Try again</GhButton>
                   </EmptyState>
                 </Match>
                 <Match when={why() === "failed"}>
@@ -341,10 +333,7 @@ export function GithubPage(props: {
               }
               leftover={props.leftover}
               onRefresh={() => store().loadCounts(props.view.projectId)}
-              openCount={(() => {
-                const counts = store().counts(props.view.projectId);
-                return counts === undefined ? undefined : kind() === "issue" ? counts.issues : counts.pulls;
-              })()}
+              openCount={openIn(store(), kind())}
             />
           </Show>
         </Match>

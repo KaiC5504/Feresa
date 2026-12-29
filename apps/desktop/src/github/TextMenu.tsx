@@ -1,18 +1,15 @@
 import { createSignal, onCleanup, Show } from "solid-js";
 import { Menu, type MenuEntry, type Point, pointAt } from "../flows/Menu";
-import type { GithubAround } from "../protocol/GithubAround";
 import { GhIcon } from "./icons";
 import type { ItemTools } from "./itemTools";
+import { GhIconButton } from "./parts";
+import type { Written } from "./TextBody";
 
 const SAID_MS = 1200;
 
 /** The quiet dots in a text's head: quote it, copy its link, edit it, delete it. */
 export function TextMenu(props: {
-  id: string;
-  /** Whose text it is, for its spoken name. */
-  author: string;
-  markdown?: string;
-  around: GithubAround;
+  text: Written;
   tools: ItemTools;
   ref?(button: HTMLButtonElement): void;
 }) {
@@ -34,7 +31,8 @@ export function TextMenu(props: {
   }
 
   const entries = (): MenuEntry[] => {
-    const { markdown, around, tools, id } = props;
+    const { tools } = props;
+    const { markdown, around, id } = props.text;
     const icon = (name: "quote" | "link" | "pencil" | "bin") => () => <GhIcon name={name} />;
     const own = !tools.frozen();
     return [
@@ -53,18 +51,15 @@ export function TextMenu(props: {
         {said()}
       </span>
       <Show when={entries().length > 0}>
-        <button
-          ref={(button) => props.ref?.(button)}
-          type="button"
-          class="gh-icon-button gh-dots"
-          aria-label={`More for ${props.author}'s text`}
+        <GhIconButton
+          icon="dots"
+          label={`More for ${props.text.author}'s text`}
           title="More"
-          aria-haspopup="menu"
-          aria-expanded={at() !== undefined}
+          class="gh-dots"
+          ref={(button) => props.ref?.(button)}
+          open={at() !== undefined}
           onClick={(event) => setAt(pointAt(event.currentTarget))}
-        >
-          <GhIcon name="dots" />
-        </button>
+        />
       </Show>
       <Show when={at()}>{(point) => <Menu at={point()} label="Text" entries={entries()} onClose={() => setAt()} />}</Show>
     </span>

@@ -10,8 +10,6 @@ import { PlanMark } from "../ui/PlanMark";
 import { megabytes } from "./words";
 import "./moves.css";
 
-type Step = { status: TodoStatus; text: string; amount?: string };
-
 const HAND_OVER = 2;
 
 /** The step an arriving session is on. Without its move, as after a restart, only the letting go is left. */
@@ -43,10 +41,10 @@ export function ArrivingCard(props: {
     return phase?.type === "sending" ? `${megabytes(phase.sent)} of ${megabytes(all)} MB` : `${megabytes(all)} MB`;
   };
   const status = (at: number): TodoStatus => (at < step() ? "done" : at === step() ? "in_progress" : "pending");
-  const steps = (): Step[] => [
-    { status: status(0), text: step() > 0 ? "The work is here" : "Receiving the work", amount: amount() },
-    { status: status(1), text: step() > 1 ? "Claude can carry on" : "Checking Claude can carry on" },
-    { status: status(HAND_OVER), text: `Waiting for ${props.device} to let go` },
+  const steps = (): { text: string; amount?: string }[] => [
+    { text: step() > 0 ? "The work is here" : "Receiving the work", amount: amount() },
+    { text: step() > 1 ? "Claude can carry on" : "Checking Claude can carry on" },
+    { text: `Waiting for ${props.device} to let go` },
   ];
   const stuck = () => step() === HAND_OVER && props.from !== "on";
   const foot = () => {

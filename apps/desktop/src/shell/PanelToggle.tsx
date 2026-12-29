@@ -1,5 +1,4 @@
 import { Icon } from "../ui/Icon";
-import "./PanelToggle.css";
 
 /** A panel's show-and-hide button: on the panel while it shows, in the tab row while it is hidden. */
 export function PanelToggle(props: {
@@ -8,32 +7,21 @@ export function PanelToggle(props: {
   onToggle(): void;
   ref?: HTMLButtonElement | ((button: HTMLButtonElement) => void);
 }) {
-  const verb = () => (props.hidden ? "Show" : "Hide");
-  return props.panel === "sidebar" ? (
+  const sidebar = () => props.panel === "sidebar";
+  const does = () => `${props.hidden ? "Show" : "Hide"} ${sidebar() ? "sidebar" : "right panel"}`;
+  return (
     <button
       ref={props.ref}
       type="button"
-      class="panel-toggle"
-      aria-label="Sidebar"
-      aria-expanded={!props.hidden}
-      aria-keyshortcuts="Control+B"
-      title={`${verb()} sidebar`}
+      class="icon-button"
+      aria-label={sidebar() ? "Sidebar" : does()}
+      aria-expanded={sidebar() ? !props.hidden : undefined}
+      aria-pressed={sidebar() ? undefined : !props.hidden}
+      aria-keyshortcuts={sidebar() ? "Control+B" : "Control+Shift+B"}
+      title={does()}
       onClick={() => props.onToggle()}
     >
-      <Icon name="sidebar" />
-    </button>
-  ) : (
-    <button
-      ref={props.ref}
-      type="button"
-      class="panel-toggle"
-      aria-label={`${verb()} right panel`}
-      aria-pressed={!props.hidden}
-      aria-keyshortcuts="Control+Shift+B"
-      title={`${verb()} right panel`}
-      onClick={() => props.onToggle()}
-    >
-      <Icon name="panel" />
+      <Icon name={sidebar() ? "sidebar" : "panel"} />
     </button>
   );
 }

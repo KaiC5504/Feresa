@@ -5,7 +5,7 @@ import type { PageAction, PageState } from "../../src/browser/shell";
 import { Cdp } from "../cdp";
 import type { KeptPage, PagePlain } from "../kept";
 import type { Life } from "../life";
-import type { Page } from "../pages";
+import type { Pages } from "../pages";
 import { type Field, fieldsOf, fillFields, fillSession, type Kept } from "./carried";
 import { cutOff, goOnPlaying, mendPlayers, resumeContexts, type Stopped, stopPlaying } from "./media";
 import { type PageFiles, type PageTrips, rust } from "./native";
@@ -18,6 +18,8 @@ const TELL_EVERY = 33;
 const MAX_ICON = 200_000;
 const ICON_WITHIN = 10_000;
 const MAX_TITLE = 1024;
+/** Of words that found no field, as much as a notice can show. */
+const MAX_LOST = 1_000;
 const SLEEPS_AFTER = 10 * 60_000;
 /** A page that has not answered by then may have lost the question. */
 const ANSWERS_WITHIN = 10_000;
@@ -37,18 +39,12 @@ const PLAIN = Object.keys({
   claudeAt: 0, failed: 0, prints: 0, fullScreen: 0, hasShown: 0, icon: 0, iconOnWay: 0, watched: 0, told: 0, toldAt: 0,
 } satisfies Record<keyof PagePlain, 0>) as (keyof PagePlain)[];
 
-/** What a page tells of itself to whoever drives them all. */
-export type Hears = {
-  tell(state: PageState): void;
-  act(page: OpenPage, action: PageAction): void;
-  /** Words that the owner typed in the window before have no field any more. */
-  lost(page: OpenPage, words: string[]): void;
-};
-
-export class OpenPage implements Page, PagePlain {
+export class OpenPage implements PagePlain {
   readonly cdp: Cdp;
+  /** Claude works in it. */
   claude = false;
-  work: Page["work"] = { turn: 0, nextRef: 1 };
+  /** What Claude's tools keep of it. `presses`, `clicks`: the key or the press of the mouse that comes is Claude's. */
+  work: PagePlain["work"] & { release?: () => void; presses?: boolean; clicks?: boolean } = { turn: 0, nextRef: 1 };
   readonly files: PageFiles;
   readonly trips: PageTrips;
   /** Those whose path the owner typed here, the only ones it may load files from. */
@@ -121,7 +117,7 @@ export class OpenPage implements Page, PagePlain {
   constructor(
     readonly id: string,
     readonly contents: WebContents,
-    private readonly hears: Hears,
+    private readonly pages: Pages,
     /** Ends with the page, or before it with this program. */
     readonly life: Life,
     kept?: KeptPage,
@@ -261,7 +257,8 @@ export class OpenPage implements Page, PagePlain {
     }
     this.fields = undefined;
     const words = missing.flatMap(({ value }) => (value ? [value] : []));
-    if (words.length > 0) this.hears.lost(this, words);
+    if (words.length > 0)
+      this.pages.asking.notice(`${rust.addressName(this.contents.getURL())} has no place any more for what you typed there: ${words.join("\n").slice(0, MAX_LOST)}`);
   }
 
   /**
@@ -284,7 +281,7 @@ export class OpenPage implements Page, PagePlain {
   }
 
   act(action: PageAction) {
-    this.hears.act(this, action);
+    this.pages.act(this, action);
   }
 
   reload() {
@@ -528,7 +525,7 @@ export class OpenPage implements Page, PagePlain {
     const text = JSON.stringify(state);
     if (text === this.told) return;
     this.told = text;
-    this.hears.tell(state);
+    this.pages.shell.emit("feresa://browser/state", state);
   }
 
   /** `tell` for what a page can do without end: now, or soon if it was told just before. */

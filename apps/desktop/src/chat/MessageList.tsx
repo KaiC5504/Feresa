@@ -5,6 +5,7 @@ import {
   createMemo,
   createSignal,
   For,
+  type JSX,
   on,
   onCleanup,
   onMount,
@@ -258,31 +259,14 @@ export function MessageList(props: {
     }
   }
 
-  const observer = new ResizeObserver((entries) => {
+  /** Places the list by its rows' new heights; false when none of them changed. */
+  function resize(rows: Iterable<[HTMLElement, number]>) {
     const off = offsets();
     const index = positions();
     let shift = 0;
     let changed = false;
-    for (const entry of entries) {
-      const el = entry.target as HTMLElement;
-      if (el === scroller) {
-        if (scroller.clientHeight > 0) {
-          const { top } = scroller.getBoundingClientRect();
-          setViewport(scroller.clientHeight);
-          // Its content box also shrinks when the composer grows (a pasted image, another line), which
-          // would push the end of a list the reader is following under the composer.
-          if (follows()) stick();
-          else if (top !== scrollerTop) {
-            // What waits on top of the chat came, went or opened: the text being read stays where it is.
-            scroller.scrollTop += top - scrollerTop;
-            setScrollTop(scroller.scrollTop);
-          }
-          scrollerTop = top;
-        }
-        continue;
-      }
+    for (const [el, height] of rows) {
       const id = el.dataset.rowId;
-      const height = entry.borderBoxSize[0]?.blockSize ?? el.offsetHeight;
       // A hidden tab lays nothing out; keeping the old heights stops every item rendering at once.
       if (id === undefined || height === 0) continue;
       const old = heights.get(id) ?? ESTIMATE;
@@ -293,7 +277,31 @@ export function MessageList(props: {
       if (i !== undefined && spaceTop + off[i]! + old <= scroller.scrollTop) shift += height - old;
     }
     if (changed) place(shift);
-  });
+    return changed;
+  }
+
+  /** The rows among what changed size, taking in the scroll area itself in its turn. */
+  function* rowsIn(entries: ResizeObserverEntry[]): Iterable<[HTMLElement, number]> {
+    for (const entry of entries) {
+      const el = entry.target as HTMLElement;
+      if (el !== scroller) yield [el, entry.borderBoxSize[0]?.blockSize ?? el.offsetHeight];
+      else if (scroller.clientHeight > 0) {
+        const { top } = scroller.getBoundingClientRect();
+        setViewport(scroller.clientHeight);
+        // Its content box also shrinks when the composer grows (a pasted image, another line), which
+        // would push the end of a list the reader is following under the composer.
+        if (follows()) stick();
+        else if (top !== scrollerTop) {
+          // What waits on top of the chat came, went or opened: the text being read stays where it is.
+          scroller.scrollTop += top - scrollerTop;
+          setScrollTop(scroller.scrollTop);
+        }
+        scrollerTop = top;
+      }
+    }
+  }
+
+  const observer = new ResizeObserver((entries) => void resize(rowsIn(entries)));
   onCleanup(() => observer.disconnect());
 
   onMount(() => {
@@ -311,23 +319,8 @@ export function MessageList(props: {
    */
   function settle() {
     for (let pass = 0; pass < 8; pass++) {
-      const off = offsets();
-      const index = positions();
-      let changed = false;
-      let shift = 0;
-      for (const el of rowsEl.children as HTMLCollectionOf<HTMLElement>) {
-        const id = el.dataset.rowId;
-        const height = el.getBoundingClientRect().height;
-        if (id === undefined || height === 0) continue;
-        const old = heights.get(id) ?? ESTIMATE;
-        if (Math.abs(height - old) < 0.5) continue;
-        heights.set(id, height);
-        changed = true;
-        const i = index.get(id);
-        if (i !== undefined && spaceTop + off[i]! + old <= scroller.scrollTop) shift += height - old;
-      }
-      if (!changed) return;
-      place(shift);
+      const rows = [...(rowsEl.children as HTMLCollectionOf<HTMLElement>)];
+      if (!resize(rows.map((el) => [el, el.getBoundingClientRect().height]))) return;
     }
   }
 
@@ -507,61 +500,45 @@ export function MessageList(props: {
                   onCleanup(() => observer.unobserve(el));
                 };
                 const run = () => rows().runs.get(id);
-                if (id === WAITING_ROW) {
-                  return (
-                    <div class="chat-row" ref={row} data-row-id={id}>
-                      <Show when={waiting()}>
-                        {(since) => (
-                          <WaitingRow since={since()} agent={store.thread()?.agent === "codex" ? "Codex" : "Claude"} />
-                        )}
-                      </Show>
-                    </div>
+                const plain = (content: JSX.Element) => (
+                  <div class="chat-row" ref={row} data-row-id={id}>
+                    {content}
+                  </div>
+                );
+                if (id === WAITING_ROW)
+                  return plain(
+                    <Show when={waiting()}>
+                      {(since) => <WaitingRow since={since()} agent={store.thread()?.agent === "codex" ? "Codex" : "Claude"} />}
+                    </Show>,
                   );
-                }
-                if (id === QUEUE_ROW) {
-                  return (
-                    <div class="chat-row" ref={row} data-row-id={id}>
-                      <Queue store={store} threadId={props.threadId} settle={settle} />
-                    </div>
+                if (id === QUEUE_ROW) return plain(<Queue store={store} threadId={props.threadId} settle={settle} />);
+                if (id === MOVE_ROW)
+                  return plain(
+                    <Show when={move()}>
+                      {(now) => (
+                        <MoveCard
+                          move={now()}
+                          from={moves.from(props.store.thread()?.id ?? "")}
+                          kind={moves.kindOf(now().device_id)}
+                          reached={moves.reached(now())}
+                          reach={moves.reachOf(now().device_id)}
+                          stillHere={moves.stillHere(now())}
+                          onTryAgain={async () => props.onTryMoveAgain?.()}
+                          onUseHere={() => props.onUseHere?.()}
+                        />
+                      )}
+                    </Show>,
                   );
-                }
-                if (id === MOVE_ROW) {
-                  return (
-                    <div class="chat-row" ref={row} data-row-id={id}>
-                      <Show when={move()}>
-                        {(now) => (
-                          <MoveCard
-                            move={now()}
-                            from={moves.from(props.store.thread()?.id ?? "")}
-                            kind={moves.kindOf(now().device_id)}
-                            reached={moves.reached(now())}
-                            reach={moves.reachOf(now().device_id)}
-                            stillHere={moves.stillHere(now())}
-                            onTryAgain={async () => props.onTryMoveAgain?.()}
-                            onUseHere={() => props.onUseHere?.()}
-                          />
-                        )}
-                      </Show>
-                    </div>
+                if (id === COMPACTING_ROW)
+                  return plain(
+                    <Show when={compacting()}>
+                      {(now) => <CompactCard compacting={now()} onShown={(tokens) => (lastShown = tokens)} />}
+                    </Show>,
                   );
-                }
-                if (id === COMPACTING_ROW) {
-                  return (
-                    <div class="chat-row" ref={row} data-row-id={id}>
-                      <Show when={compacting()}>
-                        {(now) => <CompactCard compacting={now()} onShown={(tokens) => (lastShown = tokens)} />}
-                      </Show>
-                    </div>
-                  );
-                }
                 if (rows().turns.has(id)) {
                   // The last known, for the moment between the turn going and its row.
                   const turn = createMemo<Turn>((before) => rows().turns.get(id) ?? before, rows().turns.get(id)!);
-                  return (
-                    <div class="chat-row" ref={row} data-row-id={id}>
-                      <TurnLine turn={turn()} store={store} here={here()} open={turnOpen(store, id)[0]()} onToggle={() => toggleTurn(id)} />
-                    </div>
-                  );
+                  return plain(<TurnLine turn={turn()} store={store} here={here()} open={turnOpen(store, id)[0]()} onToggle={() => toggleTurn(id)} />);
                 }
                 return (
                   <Show
@@ -596,9 +573,7 @@ export function MessageList(props: {
                       </div>
                     }
                   >
-                    <div class="chat-row" ref={row} data-row-id={id}>
-                      <StepRun ids={() => run() ?? []} store={store} />
-                    </div>
+                    {plain(<StepRun ids={() => run() ?? []} store={store} />)}
                   </Show>
                 );
               }}

@@ -2,13 +2,14 @@
 //! and asks by id.
 
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use std::{fs, io, process};
 
 use serde::{Deserialize, Serialize};
 
 use crate::browser::fetch::patiently;
+use crate::lock;
 
 /// As long as the list itself is kept.
 const KEEP_SECONDS: u64 = 90 * 24 * 60 * 60;
@@ -80,10 +81,6 @@ impl Record {
         let _ = self.save();
         read(&self.file).unwrap_or_default()
     }
-}
-
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// An error is not an empty list: the next write would make it one.

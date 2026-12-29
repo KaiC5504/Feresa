@@ -29,14 +29,6 @@ pub fn name(
     work::make(folder, note)
 }
 
-pub fn no_folder(err: &io::Error) -> String {
-    format!("Your downloads folder could not be used: {err}")
-}
-
-pub fn not_cleared(err: &io::Error) -> String {
-    format!("The list of downloads could not be cleared: {err}")
-}
-
 /// Moves the browser's finished file to its name, after a moment when it is tried `again`.
 pub fn move_to_name(work: &Path, path: &Path, again: bool) -> Result<PathBuf, NotMoved> {
     if again {

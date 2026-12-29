@@ -7,7 +7,6 @@ import {
   type JSX,
   Match,
   on,
-  onCleanup,
   onMount,
   Show,
   Switch,
@@ -26,15 +25,17 @@ import type { Project } from "../protocol/Project";
 import type { PhoneStore } from "../phone/store";
 import { pick } from "../picker/request";
 import { messageOf } from "../state/app";
-import { useNow } from "../state/clock";
+import { createAsk } from "../state/ask";
+import { useNow, useSeconds } from "../state/clock";
 import type { DevicesState } from "../state/devices";
+import { Alert } from "../ui/Alert";
 import { Button } from "../ui/Button";
 import { Card } from "../ui/Card";
 import { Constellation } from "../ui/Constellation";
 import { Icon } from "../ui/Icon";
 import { StatusMark } from "../ui/StatusMark";
 import { DevicePoint } from "./DevicePoint";
-import { FilesLine, SendFiles } from "./SendFiles";
+import { FilesLine, SendFiles, SentBar } from "./SendFiles";
 import { dayAndTime, minutesLeft, onTheWay, updateWords } from "./words";
 import "./devices.css";
 
@@ -53,7 +54,7 @@ export function DevicesPage(props: {
   onPhone(): void;
   onLeave(): void;
 }) {
-  const [problem, setProblem] = createSignal<string>();
+  const { problem, run: act } = createAsk();
   const [help, setHelp] = createSignal(false);
   const [unpairing, setUnpairing] = createSignal<Device>();
   let page!: HTMLElement;
@@ -88,14 +89,6 @@ export function DevicesPage(props: {
     ),
   );
 
-  async function act(run: () => Promise<void>) {
-    setProblem();
-    try {
-      await run();
-    } catch (error) {
-      setProblem(messageOf(error));
-    }
-  }
   const pair = () => {
     setHelp(false);
     return act(props.state.startPairing);
@@ -145,20 +138,11 @@ export function DevicesPage(props: {
     ),
   );
 
-  const Trouble = () => (
-    <Show when={trouble()}>
-      {(text) => (
-        <p class="devices-trouble" role="alert">
-          {text()}
-        </p>
-      )}
-    </Show>
-  );
-  const PairButton = () => (
-    <Button kind="primary" onClick={() => void pair()}>
-      <Icon name="plus" />
-      Pair a device
-    </Button>
+  const End = (end: { children?: JSX.Element }) => (
+    <div class="devices-end">
+      <Alert class="devices-trouble" text={trouble()} />
+      {end.children}
+    </div>
   );
 
   return (
@@ -234,13 +218,15 @@ export function DevicesPage(props: {
               </For>
               <PhoneRows store={props.phone} canPick={props.canPick} onOpen={() => props.onPhone()} />
             </DeviceCard>
-            <div class="devices-end">
-              <Trouble />
-              <PairButton />
+            <End>
+              <Button kind="primary" onClick={() => void pair()}>
+                <Icon name="plus" />
+                Pair a device
+              </Button>
               <Show when={!props.devices.linked}>
                 <p class="devices-quiet">Until you press Pair a device, Feresa opens nothing on your network.</p>
               </Show>
-            </div>
+            </End>
           </Match>
           <Match when={step() === "found" && pairing()}>
             {(now) => (
@@ -251,9 +237,7 @@ export function DevicesPage(props: {
                   onHelp={() => setHelp(true)}
                   onCancel={() => void stop()}
                 />
-                <div class="devices-end">
-                  <Trouble />
-                </div>
+                <End />
               </>
             )}
           </Match>
@@ -261,23 +245,20 @@ export function DevicesPage(props: {
             {(confirm) => (
               <>
                 <CodeCard confirm={confirm()} onAnswer={(same) => void act(() => props.state.confirm(same))} />
-                <div class="devices-end">
-                  <Trouble />
-                </div>
+                <End />
               </>
             )}
           </Match>
           <Match when={step() === "help"}>
             <HelpCard addresses={props.devices.addresses} onConnect={(address) => act(() => props.state.connect(address))} />
-            <div class="devices-end">
-              <Trouble />
+            <End>
               <div class="devices-buttons">
                 <Button onClick={() => void stop()}>Cancel</Button>
                 <Button kind="primary" onClick={() => void pair()}>
                   Look again
                 </Button>
               </div>
-            </div>
+            </End>
           </Match>
         </Switch>
       </div>
@@ -351,18 +332,9 @@ function Reach(props: { device: Device }) {
 
 function UpdateLine(props: { update: DeviceUpdate }) {
   const now = useNow();
-  const part = () => {
-    const { state } = props.update;
-    if (state.type !== "sending") return undefined;
-    return state.total === 0 ? 0 : (state.sent / state.total) * 100;
-  };
   return (
     <div class="device-update" data-failed={props.update.state.type === "failed" ? "" : undefined}>
-      <Show when={part() !== undefined}>
-        <span class="device-update-bar" aria-hidden="true">
-          <i style={{ width: `${part()}%` }} />
-        </span>
-      </Show>
+      <SentBar state={props.update.state} />
       <span>{updateWords(props.update, now())}</span>
     </div>
   );
@@ -373,6 +345,17 @@ const NEARBY: Partial<Record<PairedPhone["link"], string>> = {
   internet: " · over the internet",
   relay: " · through a relay",
 };
+
+/** What a device is called, over what it says of itself. */
+const Who = (props: { name: string; sub: JSX.Element; children?: JSX.Element }) => (
+  <div class="device-who">
+    <span class="device-name" data-truncate>
+      {props.name}
+    </span>
+    <span class="device-sub">{props.sub}</span>
+    {props.children}
+  </div>
+);
 
 /** The iPhones that read and answer this PC's agents, or the way to pair the first. */
 function PhoneRows(props: { store: PhoneStore; canPick: boolean; onOpen(): void }) {
@@ -393,12 +376,7 @@ function PhoneRows(props: { store: PhoneStore; canPick: boolean; onOpen(): void 
   const Row = (row: { name: string; off?: boolean; sub: JSX.Element; action: string; children?: JSX.Element }) => (
     <div class="device-row" data-off={row.off ? "" : undefined}>
       <Icon name="phone" />
-      <div class="device-who">
-        <span class="device-name" data-truncate>
-          {row.name}
-        </span>
-        <span class="device-sub">{row.sub}</span>
-      </div>
+      <Who name={row.name} sub={row.sub} />
       <div class="device-acts">
         {row.children}
         <Button kind="ghost" size="sm" label={`${row.action} ${row.name}`} onClick={() => props.onOpen()}>
@@ -498,47 +476,32 @@ function DeviceRow(props: {
         when={name() !== undefined}
         fallback={
           <>
-            <div class="device-who">
-              <span class="device-name" data-truncate>
-                {props.name}
-              </span>
-              <span class="device-sub">{props.sub}</span>
+            <Who name={props.name} sub={props.sub}>
               <Show when={props.update}>{(update) => <UpdateLine update={update()} />}</Show>
-            </div>
+            </Who>
             <div class="device-acts">
               <Show when={props.sending}>
                 {(sending) => (
-                  <button
-                    type="button"
-                    class="btn btn-ghost btn-sm"
-                    aria-label={sending().open && props.on ? `Close the files for ${props.name}` : `Send files to ${props.name}`}
-                    aria-expanded={sending().open && props.on}
+                  <Button
+                    kind="ghost"
+                    size="sm"
+                    label={sending().open && props.on ? `Close the files for ${props.name}` : `Send files to ${props.name}`}
+                    expanded={sending().open && props.on}
                     disabled={!props.on}
                     onClick={() => sending().onToggle()}
                   >
                     {sending().open && props.on ? "Close" : "Send files"}
-                  </button>
+                  </Button>
                 )}
               </Show>
-              <button
-                ref={renameButton}
-                type="button"
-                class="btn btn-ghost btn-sm"
-                aria-label={`Rename ${props.name}`}
-                onClick={() => setName(props.name)}
-              >
+              <Button ref={renameButton} kind="ghost" size="sm" label={`Rename ${props.name}`} onClick={() => setName(props.name)}>
                 Rename
-              </button>
+              </Button>
               <Show when={props.onUnpair}>
                 {(unpair) => (
-                  <button
-                    type="button"
-                    class="btn btn-ghost btn-sm"
-                    aria-label={`Unpair ${props.name}`}
-                    onClick={() => unpair()()}
-                  >
+                  <Button kind="ghost" size="sm" label={`Unpair ${props.name}`} onClick={() => unpair()()}>
                     Unpair
-                  </button>
+                  </Button>
                 )}
               </Show>
             </div>
@@ -565,13 +528,7 @@ function DeviceRow(props: {
               event.preventDefault();
             }}
           />
-          <Show when={problem()}>
-            {(text) => (
-              <p class="flow-error" role="alert">
-                {text()}
-              </p>
-            )}
-          </Show>
+          <Alert class="flow-error" text={problem()} />
         </div>
         <div class="device-acts">
           <Button kind="ghost" size="sm" disabled={name()?.trim() === ""} onClick={() => void save()}>
@@ -587,9 +544,7 @@ function DeviceRow(props: {
 }
 
 function FoundCard(props: { pairing: Pairing; onPick(deviceId: string): void; onHelp(): void; onCancel(): void }) {
-  const [now, setNow] = createSignal(Date.now());
-  const timer = setInterval(() => setNow(Date.now()), 1000);
-  onCleanup(() => clearInterval(timer));
+  const now = useSeconds(() => true);
   return (
     <DeviceCard>
       {/* By id: the whole list comes anew each time, and a rebuilt row would drop the focus. */}
@@ -599,12 +554,7 @@ function FoundCard(props: { pairing: Pairing; onPick(deviceId: string): void; on
           return (
             <div class="device-row">
               <Icon name="devices" />
-              <div class="device-who">
-                <span class="device-name" data-truncate>
-                  {device().name}
-                </span>
-                <span class="device-sub">Wants to pair</span>
-              </div>
+              <Who name={device().name} sub="Wants to pair" />
               <div class="device-acts device-acts-tone">
                 <Button size="sm" onClick={() => props.onPick(id)}>
                   Pair
@@ -664,14 +614,11 @@ function CodeCard(props: { confirm: PairConfirm; onAnswer(same: boolean): void }
 
 function HelpCard(props: { addresses: string[]; onConnect(address: string): Promise<void> }) {
   const [address, setAddress] = createSignal("");
-  const [busy, setBusy] = createSignal(false);
+  const { busy, run } = createAsk();
   const addressId = createUniqueId();
-  async function connect() {
-    if (address().trim() === "" || busy()) return;
-    setBusy(true);
-    await props.onConnect(address().trim());
-    setBusy(false);
-  }
+  const connect = () => {
+    if (address().trim() !== "" && !busy()) void run(() => props.onConnect(address().trim()));
+  };
   return (
     <Card>
       <div class="pair-help">
@@ -708,9 +655,9 @@ function HelpCard(props: { addresses: string[]; onConnect(address: string): Prom
               spellcheck={false}
               value={address()}
               onInput={(event) => setAddress(event.currentTarget.value)}
-              onKeyDown={(event) => event.key === "Enter" && void connect()}
+              onKeyDown={(event) => event.key === "Enter" && connect()}
             />
-            <Button disabled={busy() || address().trim() === ""} onClick={() => void connect()}>
+            <Button disabled={busy() || address().trim() === ""} onClick={connect}>
               Connect
             </Button>
           </div>

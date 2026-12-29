@@ -2,8 +2,7 @@ import { type DownloadItem, session, type Session, shell as system, type WebCont
 import type { Download } from "../src/browser/shell";
 import type { DownloadsNative, DownloadState as State, KeptPages } from "./kept";
 import { nativeAs } from "./native";
-import type { OpenPage } from "./pages/page";
-import { PARTITION } from "./pages";
+import { PARTITION, type Pages } from "./pages";
 import type { Commands, Shell } from "./shell";
 
 const RESTS_WITHIN = 1_000;
@@ -11,14 +10,6 @@ const RESTS_WITHIN = 1_000;
 const own = nativeAs<DownloadsNative>();
 
 const SAME_SITE = { no_restriction: "None", lax: "Lax", strict: "Strict", unspecified: undefined };
-
-type Knows = {
-  pageOf(contents: WebContents | null): OpenPage | undefined;
-  find(id: string): OpenPage | undefined;
-  toClaude(page: OpenPage, text: string): void;
-  closeItself(page: OpenPage): void;
-  notice(text: string): void;
-};
 
 /** Chromium's own downloads, which the list in `crates/shell` drives, with Feresa's faster downloader beside them. */
 export class Downloads {
@@ -29,8 +20,7 @@ export class Downloads {
 
   constructor(
     private readonly shell: Shell,
-    private readonly folder: string,
-    private readonly knows: Knows,
+    private readonly pages: Pages,
     kept?: KeptPages["downloads"],
   ) {
     this.rust = kept?.rust ?? own;
@@ -38,7 +28,7 @@ export class Downloads {
     for (const [id, item] of kept?.items ?? []) this.listenTo(id, item);
     shell.on<Download>("downloads/told", (download) => {
       shell.emit("feresa://browser/download", download);
-      const page = knows.find(download.page);
+      const page = pages.find(download.page);
       if (page !== undefined) {
         page.downloading = this.rust.downloadHolds(page.id);
         page.changed();
@@ -60,7 +50,7 @@ export class Downloads {
   /** Not before Electron is ready, which the session needs. Only the first call counts. */
   private open() {
     this.isOpen = true;
-    this.rust.downloadsOpen(this.folder, session.fromPartition(PARTITION).getUserAgent());
+    this.rust.downloadsOpen(this.pages.folder, session.fromPartition(PARTITION).getUserAgent());
   }
 
   keep(): KeptPages["downloads"] {
@@ -85,7 +75,7 @@ export class Downloads {
   }
 
   private starting(event: Electron.Event, item: DownloadItem, contents: WebContents) {
-    const page = this.knows.pageOf(contents);
+    const page = this.pages.pageOf(contents);
     if (page === undefined) return event.preventDefault();
     // A link that opens a new page for its file leaves that page empty.
     const isEmpty = page.isForAFile;
@@ -106,24 +96,22 @@ export class Downloads {
         total: item.getTotalBytes(),
         name: item.getFilename(),
       });
-      if (begun !== null) this.knows.toClaude(shows, `It started a download: ${item.getFilename()}, into ${this.shell.program.downloads}.`);
+      if (begun !== null) this.pages.toClaude(shows, `It started a download: ${item.getFilename()}, into ${this.shell.program.downloads}.`);
     } catch (error) {
-      this.knows.notice((error as Error).message);
+      this.pages.asking.noticeNowAndThen((error as Error).message);
     }
     if (begun === null) event.preventDefault();
-    else this.follow(begun.id, item, begun.file);
+    else {
+      item.setSavePath(begun.file);
+      this.listenTo(begun.id, item);
+    }
     if (!isEmpty) return;
-    if (opener !== undefined) this.knows.closeItself(page);
+    if (opener !== undefined) this.pages.closedItself(page);
     else {
       // Its address would download the file again whenever the page is opened again.
       page.asked = undefined;
       page.stayBlank(false);
     }
-  }
-
-  private follow(id: string, item: DownloadItem, file: string) {
-    item.setSavePath(file);
-    this.listenTo(id, item);
   }
 
   private listenTo(id: string, item: DownloadItem) {

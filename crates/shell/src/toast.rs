@@ -4,6 +4,8 @@
 use serde::{Deserialize, Serialize};
 use tauri_winrt_notification::Toast;
 
+use crate::wide;
+
 #[derive(Debug, Clone, Deserialize)]
 pub struct Notification {
     pub title: String,
@@ -29,7 +31,7 @@ pub fn register_app_id(app_id: &str, display_name: &str) {
     use windows_sys::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID;
 
     let id = wide(app_id);
-    let key = wide(&format!(r"Software\Classes\AppUserModelId\{app_id}"));
+    let key = wide(format!(r"Software\Classes\AppUserModelId\{app_id}"));
     let value = wide("DisplayName");
     let name = wide(display_name);
     // SAFETY: every pointer is to a NUL-terminated UTF-16 buffer that outlives the call, and the
@@ -50,10 +52,6 @@ pub fn register_app_id(app_id: &str, display_name: &str) {
             eprintln!("cannot register the app id {app_id}: error {status}");
         }
     }
-}
-
-fn wide(text: &str) -> Vec<u16> {
-    text.encode_utf16().chain(Some(0)).collect()
 }
 
 /// A click on the toast's body arrives without arguments; a button's arrives with its action.

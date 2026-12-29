@@ -1,4 +1,5 @@
 import { createEffect, createMemo, createSignal, on, onCleanup } from "solid-js";
+import { keep, readKept } from "../browser/storage";
 import type { AppState } from "../state/app";
 import type { DevicesState } from "../state/devices";
 import { createDeviceScreen, type DeviceScreen } from "./device";
@@ -8,30 +9,15 @@ const WISHES_KEY = "feresa.screens";
 /** How the owner wants a device's screen. */
 type Wish = { ownScreen?: boolean; real?: boolean };
 
-function readWishes(): Record<string, Wish> {
-  try {
-    const saved: unknown = JSON.parse(localStorage.getItem(WISHES_KEY) ?? "{}");
-    return saved !== null && typeof saved === "object" ? (saved as Record<string, Wish>) : {};
-  } catch {
-    return {};
-  }
-}
-
 /** The screens of other devices that the sessions' tabs show. Call inside a reactive root. */
 export function createScreens(shell: ScreenShell, state: AppState, devices: DevicesState) {
   const held = new Map<string, DeviceScreen>();
-  const [wishes, setWishes] = createSignal(readWishes());
+  const [wishes, setWishes] = createSignal((readKept(WISHES_KEY) ?? {}) as Record<string, Wish>);
   const [seen, setSeen] = createSignal(false);
   onCleanup(shell.onSeen(setSeen));
 
-  function wish(deviceId: string, change: Wish) {
-    const next = setWishes((all) => ({ ...all, [deviceId]: { ...all[deviceId], ...change } }));
-    try {
-      localStorage.setItem(WISHES_KEY, JSON.stringify(next));
-    } catch {
-      // A full or blocked storage only forgets it for the next start.
-    }
-  }
+  const wish = (deviceId: string, change: Wish) =>
+    keep(WISHES_KEY, JSON.stringify(setWishes((all) => ({ ...all, [deviceId]: { ...all[deviceId], ...change } }))));
 
   const nameOf = (deviceId: string) => devices.device(deviceId)?.name ?? "The other computer";
   const ownScreen = (deviceId: string) => wishes()[deviceId]?.ownScreen === true;

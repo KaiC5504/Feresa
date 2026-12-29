@@ -1,5 +1,6 @@
 import { createSignal } from "solid-js";
 import type { Thread } from "../protocol/Thread";
+import { findIn, without, withItem } from "./collections";
 import { mergeReply } from "./journal";
 
 export type Loading = { state: "loading" } | { state: "ready" } | { state: "failed"; message: string };
@@ -8,7 +9,6 @@ export type Loading = { state: "loading" } | { state: "ready" } | { state: "fail
 export function createThreads() {
   const [lists, setLists] = createSignal<Record<string, Thread[]>>({});
   const [status, setStatus] = createSignal<Record<string, Loading>>({});
-  const listOf = (sessionId: string) => lists()[sessionId] ?? [];
 
   return {
     status: (sessionId: string): Loading | undefined => status()[sessionId],
@@ -21,37 +21,17 @@ export function createThreads() {
       setStatus((all) => ({ ...all, [sessionId]: { state: "ready" } }));
     },
     upsert(thread: Thread) {
-      setLists((all) => {
-        const list = all[thread.session_id] ?? [];
-        const next = list.some((t) => t.id === thread.id)
-          ? list.map((t) => (t.id === thread.id ? thread : t))
-          : [...list, thread];
-        return { ...all, [thread.session_id]: next };
-      });
+      setLists((all) => ({ ...all, [thread.session_id]: withItem(all[thread.session_id] ?? [], thread) }));
     },
     /** Marks one session's list as old, or every list, so it is read again when next opened; the tabs stay meanwhile. */
     stale(sessionId?: string) {
-      setStatus((all) => {
-        if (sessionId === undefined) return {};
-        const { [sessionId]: _, ...rest } = all;
-        return rest;
-      });
+      setStatus((all) => (sessionId === undefined ? {} : without(all, sessionId)));
     },
     dropSession(sessionId: string) {
-      const without = <T>(all: Record<string, T>) => {
-        const { [sessionId]: _, ...rest } = all;
-        return rest;
-      };
-      setLists(without);
-      setStatus(without);
+      setLists((all) => without(all, sessionId));
+      setStatus((all) => without(all, sessionId));
     },
-    find(threadId: string): Thread | undefined {
-      for (const list of Object.values(lists())) {
-        const hit = list.find((t) => t.id === threadId);
-        if (hit !== undefined) return hit;
-      }
-      return undefined;
-    },
-    list: listOf,
+    find: (threadId: string) => findIn(lists(), threadId),
+    list: (sessionId: string) => lists()[sessionId] ?? [],
   };
 }

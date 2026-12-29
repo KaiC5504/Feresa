@@ -1,6 +1,8 @@
 import { createComputed, createEffect, createMemo, createSignal, on, onCleanup, Show } from "solid-js";
+import { clock } from "../devices/words";
 import type { PhoneCode } from "../protocol/PhoneCode";
 import { prefersReducedMotion } from "../shell/panelMotion";
+import { Alert } from "../ui/Alert";
 import { Button } from "../ui/Button";
 import { createPixelRatio } from "../ui/pixelRatio";
 import { Skeleton } from "../ui/Skeleton";
@@ -69,13 +71,7 @@ export function AddPhone(props: { store: PhoneStore }) {
         <Show when={waiting()}>
           <Skeleton width="100%" height="100%" radius="var(--r-card)" />
         </Show>
-        <Show when={failed()}>
-          {(message) => (
-            <p class="flow-error phone-failed" role="alert">
-              {message()}
-            </p>
-          )}
-        </Show>
+        <Alert class="flow-error phone-failed" text={failed()} />
         <Show when={!asking() || store.away()}>
           <Stars far={farName()} joined={!asking()} joining={leaving() !== undefined} />
         </Show>
@@ -116,14 +112,12 @@ export function AddPhone(props: { store: PhoneStore }) {
           </Show>
         </Show>
       </div>
-      <div class="phone-said" aria-live="polite">
+      <div class="sr-only phone-said" aria-live="polite">
         <Show when={store.joined()}>{(phone) => `Connected. ${phone().name} is paired with this PC.`}</Show>
       </div>
     </section>
   );
 }
-
-const clock = (seconds: number) => `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
 
 /** Every dark run of modules as one path, so no seam shows between two of them. */
 function modulesPath(code: PhoneCode): string {

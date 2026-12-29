@@ -1,4 +1,5 @@
 import { createSignal } from "solid-js";
+import { readStored, writeStored } from "../state/stored";
 import "./resize.css";
 
 const KEY_STEP = 16;
@@ -20,26 +21,10 @@ export function createResizable(options: {
   const upright = options.edge !== "top";
   const along = (event: PointerEvent) => (upright ? event.clientX : event.clientY);
 
-  function stored() {
-    let value = 0;
-    try {
-      value = Number(localStorage.getItem(options.key));
-    } catch {
-      // A blocked storage starts at the default width.
-    }
-    return value > 0 ? clamp(value) : options.initial;
-  }
-
-  const [width, setWidth] = createSignal(stored());
+  const stored = Number(readStored<unknown>(options.key, 0));
+  const [width, setWidth] = createSignal(stored > 0 ? clamp(stored) : options.initial);
   const [drag, setDrag] = createSignal<{ from: number; fromWidth: number }>();
-
-  function remember() {
-    try {
-      localStorage.setItem(options.key, String(width()));
-    } catch {
-      // A full or blocked storage only forgets the width for the next start.
-    }
-  }
+  const remember = () => writeStored(options.key, String(width()));
 
   function onKeyDown(event: KeyboardEvent) {
     const [back, on] = upright ? ["ArrowLeft", "ArrowRight"] : ["ArrowUp", "ArrowDown"];

@@ -1,8 +1,10 @@
 import { createEffect, createSignal, on, onCleanup, onMount, Show } from "solid-js";
+import { dataUrl } from "../chat/attachments";
 import { linkedFile } from "../chat/links";
 import { useLocalPages, useOpenUrl } from "../chat/linksContext";
 import { followClick, linkTo, markLink } from "../chat/Markdown";
 import { type Connection, useConnection } from "../client/connection";
+import { getOrMake } from "../state/collections";
 import { namedFile } from "./names";
 import type { OpenFile } from "./openFiles";
 import { createDrawing, type Drawing } from "./previewDrawing";
@@ -32,7 +34,7 @@ async function ownPicture(conn: Connection, file: OpenFile, src: string): Promis
   const path = pathFrom(file.path, src);
   if (path === undefined) throw new Error("not in the session's folder");
   const { content } = await conn.request("files.read", { session_id: file.sessionId, path });
-  if (content.type === "image") return `data:${content.media_type};base64,${content.data_base64}`;
+  if (content.type === "image") return dataUrl(content);
   if (content.type === "text" && /\.svg$/i.test(path)) return `data:image/svg+xml,${encodeURIComponent(content.text)}`;
   throw new Error("no picture");
 }
@@ -43,13 +45,11 @@ function pictureOf(conn: Connection, file: OpenFile, src: string): Promise<strin
   if (url === undefined) return ownPicture(conn, file, src);
   const known = fromWeb.get(file) ?? new Map<string, Promise<string>>();
   fromWeb.set(file, known);
-  let asked = known.get(url);
-  if (asked === undefined) {
-    asked = conn.request("web.image", { url }).then((image) => `data:${image.media_type};base64,${image.data_base64}`);
+  return getOrMake(known, url, () => {
+    const asked = conn.request("web.image", { url }).then(dataUrl);
     asked.catch(() => known.delete(url));
-    known.set(url, asked);
-  }
-  return asked;
+    return asked;
+  });
 }
 
 /** What stands in for a picture that cannot be shown: its words, as a link when it is on a site. */

@@ -3,7 +3,7 @@ import type { GithubKind } from "../protocol/GithubKind";
 import type { GithubLabel } from "../protocol/GithubLabel";
 import { Skeleton } from "../ui/Skeleton";
 import { kindWords } from "./format";
-import { GhIcon } from "./icons";
+import { GhIcon, type GhIconName } from "./icons";
 
 /** A label's own colour when GitHub gave a proper one; GitHub keeps it as six hex digits. */
 export const labelColor = (color: string) => (/^[0-9a-f]{6}$/i.test(color) ? `#${color}` : undefined);
@@ -19,6 +19,60 @@ export function Label(props: { label: GithubLabel }) {
 
 export function Labels(props: { labels: GithubLabel[] }) {
   return <For each={props.labels}>{(label) => <Label label={label} />}</For>;
+}
+
+export function GhButton(props: {
+  kind?: "primary" | "ghost";
+  icon?: GhIconName;
+  disabled?: boolean;
+  title?: string;
+  /** Whether what it folds out is shown. */
+  expanded?: boolean;
+  onClick(): void;
+  children: JSX.Element;
+}) {
+  return (
+    <button
+      type="button"
+      class={props.kind === undefined ? "gh-pill" : `gh-pill gh-${props.kind}`}
+      aria-expanded={props.expanded}
+      disabled={props.disabled}
+      title={props.title}
+      onClick={() => props.onClick()}
+    >
+      <Show when={props.icon}>{(name) => <GhIcon name={name()} />}</Show>
+      {props.children}
+    </button>
+  );
+}
+
+export function GhIconButton(props: {
+  icon: GhIconName;
+  label: string;
+  /** The tooltip, where it says less than the spoken name. */
+  title?: string;
+  class?: string;
+  ref?: HTMLButtonElement | ((button: HTMLButtonElement) => void);
+  disabled?: boolean;
+  /** Whether the menu it opens is open; a button without one leaves it out. */
+  open?: boolean;
+  onClick: JSX.EventHandler<HTMLButtonElement, MouseEvent>;
+}) {
+  return (
+    <button
+      ref={props.ref as (button: HTMLButtonElement) => void}
+      type="button"
+      class={props.class === undefined ? "gh-icon-button" : `gh-icon-button ${props.class}`}
+      aria-label={props.label}
+      title={props.title ?? props.label}
+      aria-haspopup={props.open === undefined ? undefined : "menu"}
+      aria-expanded={props.open}
+      disabled={props.disabled}
+      onClick={(event) => props.onClick(event)}
+    >
+      <GhIcon name={props.icon} />
+    </button>
+  );
 }
 
 export function Crumb(props: { kind: GithubKind; project: string; onBack(): void }) {
@@ -67,9 +121,7 @@ export function Problem(props: { message: string; onRetry(): void }) {
   return (
     <div class="gh-problem" role="alert">
       <span>{props.message}</span>
-      <button type="button" class="gh-pill" onClick={() => props.onRetry()}>
-        Retry
-      </button>
+      <GhButton onClick={() => props.onRetry()}>Retry</GhButton>
     </div>
   );
 }

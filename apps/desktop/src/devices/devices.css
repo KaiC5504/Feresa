@@ -60,7 +60,7 @@
   min-height: 58px;
 }
 
-.device-row + .device-row {
+:is(.device-row, .device-send, .device-files) + .device-row {
   border-top: 1px solid var(--line);
 }
 
@@ -75,24 +75,40 @@
   min-width: 0;
 }
 
-.device-name {
+.device-name,
+.send-name,
+.send-path,
+.send-about {
   overflow: hidden;
-  font-weight: 600;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.device-name {
+  font-weight: 600;
 }
 
 .device-row[data-off] .device-name {
   color: var(--text-2);
 }
 
+.device-sub,
+.device-update,
+.device-files,
+.send-other,
+.send-about,
+.send-state,
+.send-size,
+.send-stays {
+  color: var(--text-3);
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+}
+
 .device-sub {
   display: flex;
   align-items: center;
   gap: 7px;
-  color: var(--text-3);
-  font-size: 12.5px;
-  font-variant-numeric: tabular-nums;
 }
 
 .device-row:has(.device-update) {
@@ -101,30 +117,10 @@
 
 .device-update {
   margin-top: 3px;
-  color: var(--text-3);
-  font-size: 12.5px;
-  font-variant-numeric: tabular-nums;
 }
 
-.device-update[data-failed] {
+:is(.device-update, .device-files)[data-failed] {
   color: var(--del);
-}
-
-.device-update-bar {
-  display: block;
-  height: 4px;
-  margin: 5px 0 3px;
-  overflow: hidden;
-  border-radius: var(--r-pill);
-  background: var(--raised);
-}
-
-.device-update-bar i {
-  display: block;
-  height: 100%;
-  border-radius: var(--r-pill);
-  background: var(--accent-text);
-  transition: width 0.8s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 /* No colour: blue only ever means working. */
@@ -151,24 +147,9 @@
   padding-right: 8px;
 }
 
-.device-row:has(+ :is(.device-send, .device-files)) {
-  border-bottom: 0;
-}
-
-:is(.device-send, .device-files) + .device-row {
-  border-top: 1px solid var(--line);
-}
-
 .device-files {
   margin-top: -4px;
   padding: 0 10px 11px 28px;
-  color: var(--text-3);
-  font-size: 12.5px;
-  font-variant-numeric: tabular-nums;
-}
-
-.device-files[data-failed] {
-  color: var(--del);
 }
 
 .device-files-line {
@@ -233,7 +214,6 @@
 }
 
 .send-open > .icon {
-  flex: none;
   color: var(--text-3);
   transition: rotate 160ms ease-out;
 }
@@ -246,26 +226,10 @@
 .send-path {
   flex: 1;
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.send-other,
-.send-about,
-.send-state,
-.send-size,
-.send-stays {
-  color: var(--text-3);
-  font-size: 12.5px;
-  font-variant-numeric: tabular-nums;
 }
 
 .send-about {
   max-width: 68%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .send-files {

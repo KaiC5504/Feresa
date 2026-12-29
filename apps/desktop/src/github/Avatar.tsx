@@ -1,18 +1,15 @@
 import { createEffect, createSignal, on, Show } from "solid-js";
 import { type Connection, useConnection } from "../client/connection";
+import { perConnection } from "../client/watch";
 import "./Avatar.css";
 
 type Picture = { src?: string; asked: Promise<string> };
 
 // Per window, for its whole life: one fetch per person however many comments they wrote.
-const pictures = new WeakMap<Connection, Map<string, Picture>>();
+const pictures = perConnection(() => new Map<string, Picture>());
 
 function picture(conn: Connection, url: string): Picture {
-  let known = pictures.get(conn);
-  if (known === undefined) {
-    known = new Map();
-    pictures.set(conn, known);
-  }
+  const known = pictures(conn);
   const had = known.get(url);
   if (had !== undefined) return had;
   const made: Picture = {

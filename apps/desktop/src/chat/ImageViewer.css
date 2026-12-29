@@ -2,7 +2,6 @@
   position: fixed;
   z-index: 40;
   inset: 0;
-  outline: none;
   cursor: zoom-out;
 }
 

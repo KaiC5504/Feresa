@@ -8,11 +8,12 @@ import { Menu, type Point } from "../flows/Menu";
 import type { GithubLink } from "../protocol/GithubLink";
 import type { Project } from "../protocol/Project";
 import { messageOf } from "../state/app";
+import { Alert } from "../ui/Alert";
 import { GhIcon } from "./icons";
 import { CATEGORY_LABELS, PRIORITIES, RARE } from "./lists";
 import { isKeptHere } from "./localIssues";
 import { MarkdownField } from "./MarkdownField";
-import { Crumb, labelColor } from "./parts";
+import { Crumb, GhButton, GhIconButton, labelColor } from "./parts";
 import type { GithubStore } from "./store";
 
 type Form = { title: string; body: string; labels: string[]; assignees: string[] };
@@ -279,13 +280,10 @@ export function NewIssue(props: { store: GithubStore; project: Project; onBack()
                   : `#${loose().issue.number} is created, but it is not under #${loose().parent.number}: ${loose().problem}`}
               </span>
               <Show when={loose().problem !== undefined}>
-                <button type="button" class="gh-pill" onClick={() => void putUnder(props.project.id, loose().issue, loose().parent)}>
-                  Try again
-                </button>
+                <GhButton onClick={() => void putUnder(props.project.id, loose().issue, loose().parent)}>Try again</GhButton>
               </Show>
-              <button
-                type="button"
-                class="gh-pill gh-ghost"
+              <GhButton
+                kind="ghost"
                 onClick={() => {
                   const { issue } = loose();
                   keep(props.project.id, { loose: undefined });
@@ -293,7 +291,7 @@ export function NewIssue(props: { store: GithubStore; project: Project; onBack()
                 }}
               >
                 Open #{loose().issue.number}
-              </button>
+              </GhButton>
             </div>
           )}
         </Show>
@@ -304,15 +302,7 @@ export function NewIssue(props: { store: GithubStore; project: Project; onBack()
               <span>
                 Goes under #{parent().number} {parent().title}
               </span>
-              <button
-                type="button"
-                class="gh-icon-button"
-                aria-label="Make it an issue of its own"
-                title="Make it an issue of its own"
-                onClick={() => keep(props.project.id, { parent: undefined })}
-              >
-                <GhIcon name="cross" />
-              </button>
+              <GhIconButton icon="cross" label="Make it an issue of its own" onClick={() => keep(props.project.id, { parent: undefined })} />
             </p>
           )}
         </Show>
@@ -402,31 +392,19 @@ export function NewIssue(props: { store: GithubStore; project: Project; onBack()
             </Show>
           </div>
           <div class="gh-foot">
-            <Show when={page().problem}>
-              {(message) => (
-                <span class="gh-error" role="alert">
-                  {message()}
-                </span>
-              )}
-            </Show>
-            <button
-              type="button"
-              class="gh-pill gh-ghost"
+            <Alert as="span" class="gh-error" text={page().problem} />
+            <GhButton
+              kind="ghost"
               onClick={() => {
                 forget(props.project.id);
                 props.onBack();
               }}
             >
               Cancel
-            </button>
-            <button
-              type="button"
-              class="gh-pill gh-primary"
-              disabled={form().title.trim() === "" || creating() || writing()}
-              onClick={() => void create()}
-            >
+            </GhButton>
+            <GhButton kind="primary" disabled={form().title.trim() === "" || creating() || writing()} onClick={() => void create()}>
               {creating() ? "Creating…" : "Create issue"}
-            </button>
+            </GhButton>
           </div>
         </div>
       </div>

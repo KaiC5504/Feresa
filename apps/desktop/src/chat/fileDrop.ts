@@ -1,5 +1,5 @@
 import { pick } from "../picker/request";
-import { detectHost, type DroppedFile, type DroppedImage, type FileDrag } from "../shell/host";
+import { detectHost, type FileDrag, type FileDrops } from "../shell/host";
 import { shownPath } from "./paths";
 
 const handlers = new Set<(drag: FileDrag) => void>();
@@ -18,19 +18,13 @@ export function onFileDrag(handler: (drag: FileDrag) => void): () => void {
   return () => void handlers.delete(handler);
 }
 
-const OUTSIDE = "Dropped files can be read only inside Feresa's window.";
-
-export function readDroppedImage(path: string, maxBytes: number): Promise<DroppedImage> {
+function askHost<T>(ask: (host: FileDrops) => Promise<T>): Promise<T> {
   const host = detectHost();
-  if (host === undefined) return Promise.reject(new Error(OUTSIDE));
-  return host.readDroppedImage(path, maxBytes);
+  return host === undefined ? Promise.reject(new Error("Dropped files can be read only inside Feresa's window.")) : ask(host);
 }
 
-export function describeDropped(path: string): Promise<DroppedFile> {
-  const host = detectHost();
-  if (host === undefined) return Promise.reject(new Error(OUTSIDE));
-  return host.describeDropped(path);
-}
+export const readDroppedImage = (path: string, maxBytes: number) => askHost((host) => host.readDroppedImage(path, maxBytes));
+export const describeDropped = (path: string) => askHost((host) => host.describeDropped(path));
 
 /** Feresa's own file picker; undefined outside its window, where picked files could not be read. */
 export function pickFiles(): Promise<string[]> | undefined {

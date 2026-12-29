@@ -4,7 +4,7 @@
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, PoisonError};
+use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use feresa_phone_protocol::{Answer, ChatPage, HomeSession, PushSetup, StartOptions};
@@ -14,6 +14,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use crate::files::{self, SavedFiles};
+use crate::lock;
 use crate::log::Unwritten;
 use crate::messages::SavedMessage;
 use crate::state::{Shared, State};
@@ -144,12 +145,7 @@ pub fn load_picture(dir: &Path, picture_id: &str) -> Option<Vec<u8>> {
 
 pub fn put_picture(dir: &Path, picture_id: &str, bytes: &[u8]) {
     let pictures = dir.join(PICTURES);
-    let path = named(&pictures, picture_id, "bin");
-    let beside = path.with_extension("tmp");
-    let _ = fs::create_dir_all(&pictures);
-    if fs::write(&beside, bytes).is_ok() {
-        let _ = fs::rename(&beside, path);
-    }
+    put_bytes(&named(&pictures, picture_id, "bin"), bytes);
     keep_the_newest(&pictures, SAVED_PICTURES);
 }
 
@@ -211,7 +207,7 @@ pub fn named(folder: &Path, id: &str, extension: &str) -> PathBuf {
 }
 
 /// What has changed since it was last written.
-#[derive(Default)]
+#[derive(Default, PartialEq)]
 pub struct Unsaved {
     /// Everything on disk belongs to a pairing that is over.
     pub forget: bool,
@@ -229,21 +225,11 @@ pub struct Unsaved {
 
 impl Unsaved {
     fn any(&self) -> bool {
-        self.forget
-            || self.pairing
-            || self.home
-            || self.outbox
-            || self.push
-            || self.messages
-            || self.log
-            || self.files
-            || !self.chats.is_empty()
-    }
-
-    pub fn chat(&mut self, thread_id: &str) {
-        if !self.chats.iter().any(|id| id == thread_id) {
-            self.chats.push(thread_id.to_owned());
-        }
+        let nothing = Self {
+            urgent: self.urgent,
+            ..Self::default()
+        };
+        *self != nothing
     }
 }
 
@@ -261,10 +247,10 @@ pub fn keep_saving(shared: Arc<Shared>, dir: PathBuf) {
                 .wait_timeout_while(state, SOON, |state| !state.over && !state.unsaved.urgent)
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
         }
-        let disk = shared.disk.lock().unwrap_or_else(PoisonError::into_inner);
+        let disk = lock(&shared.disk);
         let (work, over) = {
             let mut state = shared.lock();
-            (Work::take(&mut state, shared.now_ms()), state.over)
+            (Work::take(&mut state), state.over)
         };
         work.write(&dir);
         drop(disk);
@@ -288,12 +274,12 @@ struct Work {
 }
 
 impl Work {
-    fn take(state: &mut State, now_ms: i64) -> Self {
+    fn take(state: &mut State) -> Self {
         let unsaved = std::mem::take(&mut state.unsaved);
         Self {
             forget: unsaved.forget,
             pairing: unsaved.pairing.then(|| state.pairing.clone()),
-            home: unsaved.home.then(|| state.home_to_save(now_ms)),
+            home: unsaved.home.then(|| state.home_to_save()),
             outbox: unsaved.outbox.then(|| state.outbox_to_save()),
             push: unsaved.push.then(|| state.push_to_save()),
             messages: unsaved.messages.then(|| state.messages_to_save()),

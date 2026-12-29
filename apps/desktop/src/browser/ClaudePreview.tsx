@@ -8,6 +8,7 @@ import type { ClaudePages } from "./claude";
 import type { Pages } from "./pages";
 import { shownTitle } from "./site";
 import type { ClaudeWork } from "./works";
+import "./IconButton.css";
 import "./ClaudePreview.css";
 
 /** The page Claude uses, small and live, at the top of the right panel. */
@@ -30,60 +31,25 @@ export function ClaudePreview(props: { claude: ClaudePages; pages: Pages; onOpen
   );
 }
 
-/** The simulator Claude or one of its commands uses, the same way. */
-export function SimulatorPreview(props: { claude: ClaudeSimulators; onOpen(session: string): void }) {
-  return (
-    <Show when={props.claude.previewed()}>
-      {(work) => (
-        <Preview
-          label="Claude's simulator"
-          opens="Open the simulator"
-          phone
-          claude={props.claude}
-          work={work()}
-          where={props.claude.nameOf(work().place)}
-          onOpen={() => props.onOpen(work().session)}
-        />
-      )}
-    </Show>
-  );
-}
-
-/** Another device's screen that Claude uses, the same way. */
-export function ScreenPreview(props: { claude: ClaudeScreens; onOpen(session: string): void }) {
-  return (
-    <Show when={props.claude.previewed()}>
-      {(work) => (
-        <Preview
-          label="Claude's screen"
-          opens="Open the screen"
-          claude={props.claude}
-          work={work()}
-          where={props.claude.nameOf(work().place)}
-          onOpen={() => props.onOpen(work().session)}
-        />
-      )}
-    </Show>
-  );
-}
-
-/** Another app's window that Claude or one of its commands uses, the same way. */
-export function AppPreview(props: { claude: ClaudeApps; onOpen(session: string): void }) {
-  return (
-    <Show when={props.claude.previewed()}>
-      {(work) => (
-        <Preview
-          label="Claude's app"
-          opens="Open the app"
-          claude={props.claude}
-          work={work()}
-          where={props.claude.nameOf(work().session)}
-          onOpen={() => props.onOpen(work().session)}
-        />
-      )}
-    </Show>
-  );
-}
+/** The simulator, the other device's screen or the other app's window that Claude or one of its commands uses, the same way. */
+const previewOf = (what: string) => (props: { claude: ClaudeSimulators | ClaudeScreens | ClaudeApps; onOpen(session: string): void }) => (
+  <Show when={props.claude.previewed()}>
+    {(work) => (
+      <Preview
+        label={`Claude's ${what}`}
+        opens={`Open the ${what}`}
+        phone={what === "simulator"}
+        claude={props.claude}
+        work={work()}
+        where={props.claude.nameOf(work().place)}
+        onOpen={() => props.onOpen(work().session)}
+      />
+    )}
+  </Show>
+);
+export const SimulatorPreview = previewOf("simulator");
+export const ScreenPreview = previewOf("screen");
+export const AppPreview = previewOf("app");
 
 function Preview(props: {
   label: string;
@@ -106,13 +72,13 @@ function Preview(props: {
     <section class="panel-card claude-preview" aria-label={props.label}>
       <div class="claude-preview-line">
         <ClaudeMark size={16} />
-        <span class="claude-preview-what" title={props.work.what}>
+        <span class="claude-preview-what one-line" title={props.work.what}>
           {props.work.what}
         </span>
-        <span class="claude-preview-host" title={props.hint ?? props.where}>
+        <span class="claude-preview-host one-line" title={props.hint ?? props.where}>
           {props.where}
         </span>
-        <button type="button" class="claude-preview-stop" aria-label="Stop" title="Stop" onClick={() => props.claude.stop(props.work)}>
+        <button type="button" class="page-button claude-preview-stop" aria-label="Stop" title="Stop" onClick={() => props.claude.stop(props.work)}>
           <ChatIcon name="stop" />
         </button>
       </div>

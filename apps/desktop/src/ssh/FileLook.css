@@ -8,35 +8,13 @@
   outline: none;
 }
 
-.file-look-head {
-  display: flex;
-  flex: none;
-  align-items: center;
-  gap: 8px;
-  height: 42px;
-  padding: 0 8px 0 14px;
+.host-head.file-look-head {
+  padding-right: 8px;
   border-bottom: 1px solid var(--line);
-}
-
-.file-look-head > .icon {
-  flex: none;
-  color: var(--text-2);
-}
-
-.file-look-name,
-.file-look-where {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.file-look-name {
-  font-weight: 600;
 }
 
 .file-look-where {
   flex: 1 4 0;
-  color: var(--text-3);
 }
 
 .file-look-size {

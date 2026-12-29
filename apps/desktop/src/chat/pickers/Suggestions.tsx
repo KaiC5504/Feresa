@@ -2,7 +2,7 @@ import { For, Show } from "solid-js";
 
 export type Suggestion = { value: string; label: string; detail?: string };
 
-/** The list shared by the mention and slash pickers; the composer's text box keeps focus and drives it. */
+/** The files after an `@` or the commands after a `/`; the composer's text box keeps focus and drives it. */
 export function Suggestions(props: {
   label: string;
   items: Suggestion[];

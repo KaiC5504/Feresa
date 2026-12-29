@@ -1,6 +1,8 @@
 import { createEffect, createMemo, createSignal, on, onCleanup } from "solid-js";
+import { doing, pointIn, scrollOf } from "../browser/asked";
+import { createPreviewed, createWatch } from "../browser/previews";
 import { createUnseen } from "../browser/unseen";
-import { type Ask, type ClaudeWork, createWorks } from "../browser/works";
+import { type Ask, createWorks, wordsFor } from "../browser/works";
 import type { Connection } from "../client/connection";
 import type { Attempt } from "../flows/Notice";
 import type { AppAsked } from "../protocol/AppAsked";
@@ -16,13 +18,6 @@ import { keyOf } from "./keys";
 import { APPS } from "./kinds";
 import type { AppAct, AppPicture, AppWindow } from "./shell";
 
-const WORDS = {
-  taken: "The owner took the app over.",
-  late: "The app took too long.",
-  again: "What you asked for may have been done: look at the app before you do it again.",
-  yours: "You have this app",
-  back: "Has the app back",
-};
 const NONE_OPEN = "No app is open in this session. Open one with app_open.";
 
 /** What Claude sees is at most this long, which its places are given in. */
@@ -36,30 +31,10 @@ const STARTS_WITHIN = 36_000;
 const DRAWN_AFTER_MS = 1_200;
 const ANSWERS_AFTER_MS = 400;
 const LONGEST_HOLD = 10_000;
-const USUAL_NOTCHES = 3;
-const MOST_NOTCHES = 50;
 
-function doing(task: AppTask): string {
+function doingIn(task: AppTask): string {
   if (task.tool === "open") return `Opening ${APPS[task.app].name}`;
-  if (task.tool === "look") return "Looking at the app";
-  switch (task.action) {
-    case "click":
-    case "double_click":
-    case "right_click":
-      return "Clicking";
-    case "drag":
-      return "Dragging";
-    case "hover":
-      return "Pointing";
-    case "scroll":
-      return "Scrolling";
-    case "type":
-      return "Typing";
-    case "press":
-      return `Pressing ${task.text ?? "a key"}`;
-    case "close":
-      return "Closing it";
-  }
+  return task.tool === "look" ? "Looking at the app" : doing(task.action, task.text);
 }
 
 /**
@@ -68,7 +43,7 @@ function doing(task: AppTask): string {
  */
 export function createClaudeApps(conn: Connection, state: AppState, apps: Apps, attempt: Attempt) {
   const { shell } = apps;
-  const works = createWorks("apps", conn, attempt, WORDS, () => {});
+  const works = createWorks("apps", conn, attempt, wordsFor("app"), () => {});
   const [programs, setPrograms] = createSignal<AppProgram[]>([]);
   /** Windows of commands whose tab the owner closed. */
   const closed = new Set<string>(carry("apps closed", (): string[] => [...closed]) ?? []);
@@ -129,11 +104,8 @@ export function createClaudeApps(conn: Connection, state: AppState, apps: Apps, 
   }
 
   function placeIn({ width, height, full }: AppPicture, said: string | undefined, what: string) {
-    const [, x, y] = /^\s*(\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)\s*$/.exec(said ?? "") ?? [];
-    if (x === undefined || Number(x) > width || Number(y) > height) {
-      throw new Error(`Give ${what} as x,y in the picture, which is ${width} by ${height}. Nothing was done.`);
-    }
-    return { x: Math.round((Number(x) / width) * full.width), y: Math.round((Number(y) / height) * full.height) };
+    const { x, y } = pointIn({ width, height }, said, what);
+    return { x: Math.round((x / width) * full.width), y: Math.round((y / height) * full.height) };
   }
 
   function actOf(task: Extract<AppTask, { tool: "act" }>, now: AppPicture): [AppAct, string] {
@@ -153,10 +125,8 @@ export function createClaudeApps(conn: Connection, state: AppState, apps: Apps, 
         return [{ do: "drag", ...at(), to_x: to.x, to_y: to.y, ...ms }, `Dragged from ${task.at} to ${task.to}.`];
       }
       case "scroll": {
-        const [, way, count] = /^\s*(up|down)(?:\s+(\d+))?\s*$/i.exec(task.text ?? "") ?? [];
-        if (way === undefined) throw new Error("Give text as up or down, with how many notches after it, such as down 5. Nothing was done.");
-        const notches = Math.min(Number(count ?? USUAL_NOTCHES), MOST_NOTCHES);
-        return [{ do: "scroll", ...at(), notches: way.toLowerCase() === "up" ? notches : -notches }, `Scrolled ${way.toLowerCase()} ${notches}.`];
+        const { way, notches } = scrollOf(task.text, ["up", "down"]);
+        return [{ do: "scroll", ...at(), notches: way === "up" ? notches : -notches }, `Scrolled ${way} ${notches}.`];
       }
       case "type":
         if (!task.text) throw new Error("Give the text to type. Nothing was done.");
@@ -180,7 +150,7 @@ export function createClaudeApps(conn: Connection, state: AppState, apps: Apps, 
         if (program === undefined) throw new Error(`Feresa does not know yet where ${APPS[task.app].name} is. Give its exe as program; it is remembered.`);
         works.goOn(ask);
         if (!put(session, thread, task.app)) throw new Error("This session can take no app now.");
-        works.use(session, thread, session, doing(task));
+        works.use(session, thread, session, doingIn(task));
         ask.begun = true;
         const last = task.editor ? undefined : games.get(session);
         if (last !== undefined && apps.windows().some(({ id }) => id === last)) await shell.close(last).catch(() => {});
@@ -197,7 +167,7 @@ export function createClaudeApps(conn: Connection, state: AppState, apps: Apps, 
       } else {
         const starting = apps.startingIn(session);
         if (task.tool === "look" && task.window === undefined && starting !== undefined) {
-          works.use(session, thread, session, doing(task));
+          works.use(session, thread, session, doingIn(task));
           await opened(session, starting, ask).catch((error: Error) => {
             // It can be one that asks something before it goes on, which is to be seen.
             if (apps.ofSession(session).length === 0) throw error;
@@ -212,7 +182,7 @@ export function createClaudeApps(conn: Connection, state: AppState, apps: Apps, 
           const starts = apps.startingIn(session) === undefined ? NONE_OPEN : "It is still starting. Call app_look again.";
           throw new Error(end === undefined ? starts : `It ended${end.code === null ? "" : ` with code ${end.code}`}.\n${end.said.trim()}\n${NONE_OPEN}`);
         }
-        works.use(session, thread, session, doing(task));
+        works.use(session, thread, session, doingIn(task));
         apps.choose(session, one.id);
         if (task.tool === "act") {
           if (task.action === "close") {
@@ -259,27 +229,16 @@ export function createClaudeApps(conn: Connection, state: AppState, apps: Apps, 
   );
 
   /** What Claude does in the session's app, itself or by a command. */
-  function atWork(session: string): { work: ClaudeWork; command: boolean } | undefined {
-    const work = works.workIn(session);
-    if (work !== undefined) return { work, command: false };
-    const { command } = commandIn(session) ?? {};
-    return command && { command: true, work: { place: session, thread: command.thread, session, what: command.what, taken: false, over: false } };
-  }
+  const atWork = (session: string) => works.atWork(session, session, commandIn(session)?.command);
   const isUsed = (session: string) => atWork(session) !== undefined || programs().some((one) => one.session_id === session && commandIn(session) !== undefined);
   const unseen = createUnseen("app", conn, state, (session) => state.appOf(session) !== undefined, isUsed, apps.closeTab);
 
-  createEffect(() => {
-    if (state.lists().state === "ready") works.drop((work) => state.appOf(work.session) === undefined);
-  });
+  works.dropWhen(state, (work) => state.appOf(work.session) === undefined);
 
-  const previewed = createMemo(() => {
-    const session = state.selectedSession()?.id;
-    const work = session === undefined ? undefined : atWork(session)?.work;
-    return work?.over === false && apps.inFront(work.session) !== undefined ? work : undefined;
-  });
-  const [previews, setPreviews] = createSignal(0);
+  const previewed = createPreviewed(state, (session) => (apps.inFront(session) === undefined ? undefined : atWork(session)?.work));
+  const { isWatched, watch } = createWatch();
   const [picture, setPicture] = createSignal<string>();
-  const seen = createMemo(() => (previews() > 0 && previewed() !== undefined ? apps.inFront(previewed()!.session)?.id : undefined));
+  const seen = createMemo(() => (isWatched() && previewed() !== undefined ? apps.inFront(previewed()!.session)?.id : undefined));
   createEffect(
     on(seen, (id) => {
       setPicture();
@@ -299,22 +258,15 @@ export function createClaudeApps(conn: Connection, state: AppState, apps: Apps, 
   );
 
   return {
-    busy: works.busy,
+    ...works.forOwner,
     atWork,
     previewed,
     picture,
-    /** Pictures come while a preview is on the screen. Call as it is made. */
-    watch() {
-      setPreviews((count) => count + 1);
-      onCleanup(() => setPreviews((count) => count - 1));
-    },
+    watch,
     nameOf(session: string) {
       const one = apps.inFront(session);
       return one === undefined ? "" : APPS[one.app].label(one.title);
     },
-    takeOver: works.takeOver,
-    giveBack: works.giveBack,
-    stop: works.stop,
   };
 }
 

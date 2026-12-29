@@ -1,3 +1,5 @@
+import { codeOf } from "../screen/keys";
+
 /** Keys by their place on the keyboard, as numbers on a USB keyboard (HID usage page 7). */
 const USAGES: Record<string, number> = {
   Enter: 0x28, Escape: 0x29, Backspace: 0x2a, Tab: 0x2b, Space: 0x2c, Minus: 0x2d, Equal: 0x2e, BracketLeft: 0x2f,
@@ -19,16 +21,13 @@ export function usageOf(code: string): number | undefined {
 
 const SHIFTED = "~!@#$%^&*()_+{}|:\"<>?";
 const PLAIN = "`1234567890-=[]\\;',./";
-const NAMED: Record<string, string> = {
-  "`": "Backquote", "-": "Minus", "=": "Equal", "[": "BracketLeft", "]": "BracketRight", "\\": "Backslash", ";": "Semicolon",
-  "'": "Quote", ",": "Comma", ".": "Period", "/": "Slash", " ": "Space", "\n": "Enter", "\t": "Tab",
-};
+const BLANK: Record<string, string> = { " ": "Space", "\n": "Enter", "\t": "Tab" };
 
 /** The key of a US keyboard that types this character; none for one that is on no key. */
 export function keyOf(character: string): { usage: number; shift: boolean } | undefined {
   const at = SHIFTED.indexOf(character);
   const plain = at < 0 ? character.toLowerCase() : PLAIN[at]!;
-  const code = /^[a-z]$/.test(plain) ? `Key${plain.toUpperCase()}` : /^\d$/.test(plain) ? `Digit${plain}` : NAMED[plain];
+  const code = BLANK[plain] ?? codeOf(plain);
   const usage = code === undefined ? undefined : usageOf(code);
   return usage === undefined ? undefined : { usage, shift: at >= 0 || /^[A-Z]$/.test(character) };
 }

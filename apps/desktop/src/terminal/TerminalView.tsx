@@ -4,10 +4,11 @@ import { WebLinksAddon } from "@xterm/addon-web-links";
 import { WebglAddon } from "@xterm/addon-webgl";
 import { Terminal } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
-import { createEffect, createSignal, on, onCleanup, onMount, Show } from "solid-js";
+import { createSignal, onCleanup, onMount, Show } from "solid-js";
 import { onFileDrag, pointIsOn } from "../chat/fileDrop";
 import { useOpenUrl } from "../chat/linksContext";
 import { useConnection } from "../client/connection";
+import { onReopened } from "../client/watch";
 import { FindBar } from "./FindBar";
 import { keepSliderLength } from "./sliderLength";
 import "./TerminalView.css";
@@ -107,17 +108,10 @@ export function TerminalView(props: {
     };
     attach();
     // A new connection follows no terminal, so the view attaches again and redraws from the scrollback.
-    createEffect(
-      on(
-        conn.state,
-        (state, before) => {
-          if (state !== "open" || before === "open") return;
-          held = [];
-          attach(true);
-        },
-        { defer: true },
-      ),
-    );
+    onReopened(conn, () => {
+      held = [];
+      attach(true);
+    });
 
     if (props.onShell !== undefined) {
       term.parser.registerOscHandler(SHELL_SAYS, (said) => {
@@ -220,7 +214,7 @@ export function TerminalView(props: {
       stopDrops();
       stopSlider();
       observer.disconnect();
-      if (timer !== undefined) clearTimeout(timer);
+      clearTimeout(timer);
       conn.request("terminal.detach", { terminal_id: id }).catch(() => {});
       term?.dispose();
       term = undefined;

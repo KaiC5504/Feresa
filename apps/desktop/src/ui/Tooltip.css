@@ -17,10 +17,6 @@
   animation: tooltip-in 120ms ease-out;
 }
 
-.tooltip[hidden] {
-  display: none;
-}
-
 .tooltip-keys {
   margin-left: 10px;
   color: var(--text-3);

@@ -1,5 +1,6 @@
-import { createEffect, createSignal, For, type JSX, onCleanup, Show } from "solid-js";
+import { createEffect, createSignal, For, type JSX, Show } from "solid-js";
 import type { Choice } from "../../protocol/Choice";
+import { listen } from "../../ui/listen";
 import { ChatIcon } from "../icons";
 import "./Menu.css";
 
@@ -64,21 +65,15 @@ export function Menu(props: {
   const lit = (id: string) => (active() ?? sideFor()) === id;
   const sideRow = () => [...(list?.querySelectorAll<HTMLElement>(".popover-row") ?? [])].find((row) => row.dataset.id === sideFor());
 
-  const onOutside = (event: PointerEvent) => {
-    if (!root.contains(event.target as Node)) close();
-  };
   function close() {
     setOpen(false);
     setActive(undefined);
     setSideFor(undefined);
-    document.removeEventListener("pointerdown", onOutside);
   }
-  function toggle() {
-    if (open()) return close();
-    setOpen(true);
-    document.addEventListener("pointerdown", onOutside);
-  }
-  onCleanup(() => document.removeEventListener("pointerdown", onOutside));
+  const toggle = () => (open() ? close() : setOpen(true));
+  listen(document, "pointerdown", (event) => {
+    if (open() && !root.contains(event.target as Node)) close();
+  });
 
   function openSide(id: string, focus: boolean) {
     focusSide = focus;
@@ -132,6 +127,30 @@ export function Menu(props: {
     event.preventDefault();
     event.stopPropagation();
   }
+
+  const item = (
+    choice: Choice,
+    list: () => Pick<MenuGroup, "current" | "disabled" | "onPick">,
+    onKeyDown?: (event: KeyboardEvent) => void,
+  ) => (
+    <button
+      type="button"
+      class="popover-item"
+      role="menuitemradio"
+      aria-checked={choice.id === list().current}
+      disabled={list().disabled?.includes(choice.id)}
+      onKeyDown={onKeyDown}
+      onClick={() => {
+        list().onPick(choice.id);
+        close();
+      }}
+    >
+      <span class="popover-item-label">{choice.label}</span>
+      <Show when={choice.id === list().current}>
+        <ChatIcon name="check" />
+      </Show>
+    </button>
+  );
 
   return (
     <div
@@ -188,23 +207,7 @@ export function Menu(props: {
                         onPointerEnter={() => hoverRow(choice.id, submenu() !== undefined)}
                         onFocusIn={() => setActive(choice.id)}
                       >
-                        <button
-                          type="button"
-                          class="popover-item"
-                          role="menuitemradio"
-                          aria-checked={choice.id === group.current}
-                          disabled={group.disabled?.includes(choice.id)}
-                          onKeyDown={toSide}
-                          onClick={() => {
-                            group.onPick(choice.id);
-                            close();
-                          }}
-                        >
-                          <span class="popover-item-label">{choice.label}</span>
-                          <Show when={choice.id === group.current}>
-                            <ChatIcon name="check" />
-                          </Show>
-                        </button>
+                        {item(choice, () => group, toSide)}
                         {/* Kept on every row that has a side list, so the menu is as wide whichever row is lit. */}
                         <Show when={submenu()}>
                           {(sub) => (
@@ -246,25 +249,7 @@ export function Menu(props: {
               onKeyDown={onSideKeyDown}
             >
               <p class="popover-header">{sub().name}</p>
-              <For each={sub().choices}>
-                {(choice) => (
-                  <button
-                    type="button"
-                    class="popover-item"
-                    role="menuitemradio"
-                    aria-checked={choice.id === sub().current}
-                    onClick={() => {
-                      sub().onPick(choice.id);
-                      close();
-                    }}
-                  >
-                    <span class="popover-item-label">{choice.label}</span>
-                    <Show when={choice.id === sub().current}>
-                      <ChatIcon name="check" />
-                    </Show>
-                  </button>
-                )}
-              </For>
+              <For each={sub().choices}>{(choice) => item(choice, sub)}</For>
             </div>
           )}
         </Show>

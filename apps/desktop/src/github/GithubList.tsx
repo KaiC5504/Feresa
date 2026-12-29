@@ -10,8 +10,8 @@ import { ago, checksWords, kindWords, stateMark } from "./format";
 import { GhIcon } from "./icons";
 import { LabelFilter } from "./LabelFilter";
 import { issuesOf, sameItem } from "./links";
-import { PRIORITIES } from "./lists";
-import { Labels, Problem, SkeletonRows } from "./parts";
+import { type ListFilter, PRIORITIES } from "./lists";
+import { GhButton, GhIconButton, Labels, Problem, SkeletonRows } from "./parts";
 import type { GithubStore } from "./store";
 
 /** Within this many pixels of the end, the next page is asked for. */
@@ -92,7 +92,7 @@ export function Row(props: {
           <button
             type="button"
             role="checkbox"
-            class="gh-tick"
+            class="tick gh-tick"
             aria-checked={tick().on}
             aria-label={`Select #${props.summary.number}`}
             title={tick().locked ? "Already in a session" : undefined}
@@ -226,7 +226,7 @@ export function GithubList(props: {
     const more = list()?.more;
     return more?.state === "failed" ? more.message : undefined;
   };
-  const search = (query: string) => props.store.setFilter(props.projectId, props.kind, { ...filter(), query });
+  const change = (part: Partial<ListFilter>) => props.store.setFilter(props.projectId, props.kind, { ...filter(), ...part });
   const noPriorities = () => {
     const labels = props.store.meta(props.projectId)?.value?.labels;
     return labels !== undefined && !labels.some((label) => PRIORITIES.includes(label.name));
@@ -240,15 +240,13 @@ export function GithubList(props: {
         props.onOpen(summary);
       }}
       onRest={() => props.store.fetchAhead(props.projectId, summary.kind, summary.number, true)}
-      {...(props.onStartIssues === undefined
-        ? {}
-        : {
-            tick: {
-              on: tickedNumbers().has(summary.number),
-              locked: !tickable(summary),
-              toggle: () => toggle(summary),
-            },
-          })}
+      tick={
+        props.onStartIssues && {
+          on: tickedNumbers().has(summary.number),
+          locked: !tickable(summary),
+          toggle: () => toggle(summary),
+        }
+      }
     />
   );
   const words = () => kindWords[props.kind];
@@ -276,7 +274,7 @@ export function GithubList(props: {
           role="search"
           onSubmit={(event) => {
             event.preventDefault();
-            search(text());
+            change({ query: text() });
           }}
         >
           <GhIcon name="search" />
@@ -288,7 +286,7 @@ export function GithubList(props: {
             spellcheck={false}
             onInput={(event) => {
               setText(event.currentTarget.value);
-              if (event.currentTarget.value === "" && filter().query !== "") search("");
+              if (event.currentTarget.value === "" && filter().query !== "") change({ query: "" });
             }}
           />
         </form>
@@ -300,43 +298,29 @@ export function GithubList(props: {
             aria-pressed={filter().priorityFirst}
             title={noPriorities() ? "This project has no priority labels" : "High, medium, low, then the rest"}
             disabled={noPriorities() && !filter().priorityFirst}
-            onClick={() =>
-              props.store.setFilter(props.projectId, props.kind, { ...filter(), priorityFirst: !filter().priorityFirst })
-            }
+            onClick={() => change({ priorityFirst: !filter().priorityFirst })}
           >
             <GhIcon name="sort" />
             Priority first
           </button>
         </Show>
         <div class="gh-states" role="group" aria-label="State">
-          <button
-            type="button"
-            aria-pressed={!filter().closed}
-            onClick={() => props.store.setFilter(props.projectId, props.kind, { ...filter(), closed: false })}
-          >
+          <button type="button" aria-pressed={!filter().closed} onClick={() => change({ closed: false })}>
             Open
           </button>
-          <button
-            type="button"
-            aria-pressed={filter().closed}
-            onClick={() => props.store.setFilter(props.projectId, props.kind, { ...filter(), closed: true })}
-          >
+          <button type="button" aria-pressed={filter().closed} onClick={() => change({ closed: true })}>
             Closed
           </button>
         </div>
-        <button
-          type="button"
-          class="gh-icon-button"
-          aria-label="Refresh"
-          title="Refresh"
+        <GhIconButton
+          icon="refresh"
+          label="Refresh"
           onClick={() => {
             props.store.loadList(props.projectId, props.kind);
             props.store.loadMeta(props.projectId);
             props.onRefresh?.();
           }}
-        >
-          <GhIcon name="refresh" />
-        </button>
+        />
       </div>
       <div
         ref={scroller}
@@ -406,15 +390,7 @@ export function GithubList(props: {
               <div class="gh-said" classList={{ "gh-said-problem": now().problem }} role={now().problem ? "alert" : "status"}>
                 <span>{now().text}</span>
                 <Show when={now().problem}>
-                  <button
-                    type="button"
-                    class="gh-icon-button"
-                    aria-label="Dismiss"
-                    title="Dismiss"
-                    onClick={() => props.store.hush(props.projectId)}
-                  >
-                    <GhIcon name="cross" />
-                  </button>
+                  <GhIconButton icon="cross" label="Dismiss" onClick={() => props.store.hush(props.projectId)} />
                 </Show>
               </div>
             )}
@@ -422,29 +398,17 @@ export function GithubList(props: {
           <Show when={ticked().length > 0}>
             <div class="gh-startbar" role="toolbar" aria-label="Ticked issues" aria-busy={starting()}>
               <span class="gh-startbar-count">{ticked().length} selected</span>
-              <button type="button" class="gh-pill gh-ghost" onClick={selectAll}>
-                Select all
-              </button>
-              <button type="button" class="gh-pill gh-ghost" onClick={clear}>
-                Clear
-              </button>
+              <GhButton kind="ghost" onClick={selectAll}>Select all</GhButton>
+              <GhButton kind="ghost" onClick={clear}>Clear</GhButton>
               <span class="gh-startbar-line" />
               <Show
                 when={ticked().length > 1}
                 fallback={
-                  <button type="button" class="gh-pill gh-primary" disabled={starting()} onClick={() => start(false)}>
-                    <GhIcon name="play" />
-                    Start session
-                  </button>
+                  <GhButton kind="primary" icon="play" disabled={starting()} onClick={() => start(false)}>Start session</GhButton>
                 }
               >
-                <button type="button" class="gh-pill" disabled={starting()} onClick={() => start(true)}>
-                  One session
-                </button>
-                <button type="button" class="gh-pill gh-primary" disabled={starting()} onClick={() => start(false)}>
-                  <GhIcon name="play" />
-                  {ticked().length} sessions
-                </button>
+                <GhButton disabled={starting()} onClick={() => start(true)}>One session</GhButton>
+                <GhButton kind="primary" icon="play" disabled={starting()} onClick={() => start(false)}>{ticked().length} sessions</GhButton>
               </Show>
             </div>
           </Show>

@@ -8,7 +8,9 @@ import type { PageTask } from "../protocol/PageTask";
 import { carry } from "../shell/carry";
 import type { AppState } from "../state/app";
 import { tabKey } from "../state/tabs";
+import { doing } from "./asked";
 import type { Pages } from "./pages";
+import { createPreviewed, createWatch } from "./previews";
 import type { BrowserShell, PagePicture } from "./shell";
 import { plain, shownTitle } from "./site";
 import { type Ask, createWorks } from "./works";
@@ -24,7 +26,7 @@ const WORDS = {
 /** How Claude names a page, as the shell does. */
 const nameOf = (id: string) => id.slice(-4);
 
-function doing(task: PageTask): string {
+function doingIn(task: PageTask): string {
   switch (task.tool) {
     case "open":
       return `Opening ${shownTitle({ url: task.url, title: "" })}`;
@@ -36,30 +38,8 @@ function doing(task: PageTask): string {
       return "Running a script";
     case "log":
       return "Reading the log";
-  }
-  switch (task.action) {
-    case "click":
-      return "Clicking";
-    case "hover":
-      return "Pointing";
-    case "type":
-      return "Typing";
-    case "press":
-      return `Pressing ${task.text ?? "a key"}`;
-    case "select":
-      return `Choosing ${task.text ?? "an option"}`;
-    case "scroll":
-      return "Scrolling";
-    case "wait":
-      return `Waiting for “${task.text ?? ""}”`;
-    case "back":
-      return "Going back";
-    case "forward":
-      return "Going forward";
-    case "reload":
-      return "Reloading";
-    case "close":
-      return "Closing the page";
+    case "act":
+      return task.action === "close" ? "Closing the page" : doing(task.action, task.text);
   }
 }
 
@@ -125,7 +105,7 @@ export function createClaudePages(shell: BrowserShell, conn: Connection, state: 
     goOn(ask);
     return inTurn(page, ask, async () => {
       lastUsed.set(thread, page);
-      works.use(page, thread, session, doing(task));
+      works.use(page, thread, session, doingIn(task));
       if (address === undefined) await pages.wake(page);
       else await pages.load(page, address);
       goOn(ask);
@@ -146,21 +126,16 @@ export function createClaudePages(shell: BrowserShell, conn: Connection, state: 
     if (conn.state() !== "open" || !isReady()) return;
     conn.request("browser.serve", {}).catch((error: unknown) => console.warn("the browser is not Claude's to use", error));
   });
-  createEffect(() => {
-    if (isReady()) works.drop(({ place }) => !state.hasPage(place));
-  });
+  works.dropWhen(state, ({ place }) => !state.hasPage(place));
 
-  const [previews, setPreviews] = createSignal(0);
+  const { isWatched, watch } = createWatch();
   const [inView, setInView] = createSignal(!document.hidden);
   const onVisibility = () => setInView(!document.hidden);
   document.addEventListener("visibilitychange", onVisibility);
   onCleanup(() => document.removeEventListener("visibilitychange", onVisibility));
   /** The page the preview shows: the one Claude used last in the session in view. */
-  const previewed = createMemo(() => {
-    const session = state.selectedSession()?.id;
-    return works.works().findLast((work) => work.session === session && !work.over);
-  });
-  const pictured = createMemo(() => (previews() > 0 && inView() ? previewed()?.place : undefined));
+  const previewed = createPreviewed(state, (session) => works.works().findLast((work) => work.session === session && !work.over));
+  const pictured = createMemo(() => (isWatched() && inView() ? previewed()?.place : undefined));
   createEffect(
     on(
       pictured,
@@ -178,21 +153,15 @@ export function createClaudePages(shell: BrowserShell, conn: Connection, state: 
   );
 
   return {
-    busy: works.busy,
+    ...works.forOwner,
     workIn: works.workIn,
     previewed,
     picture: () => picture()?.src,
-    /** Pictures come while a preview is on the screen. Call as it is made. */
-    watch() {
-      setPreviews((count) => count + 1);
-      onCleanup(() => setPreviews((count) => count - 1));
-    },
+    watch,
     takeOver(page: string) {
-      works.takeOver(page);
+      works.forOwner.takeOver(page);
       pages.focusFront();
     },
-    giveBack: works.giveBack,
-    stop: works.stop,
   };
 }
 

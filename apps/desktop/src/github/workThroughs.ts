@@ -1,41 +1,20 @@
-import { type Accessor, createEffect, createRoot, createSignal, on } from "solid-js";
+import { createEffect, createRoot, createSignal, on } from "solid-js";
 import type { Connection } from "../client/connection";
-import type { GithubSummary } from "../protocol/GithubSummary";
+import { perConnection } from "../client/watch";
 import type { WorkThrough } from "../protocol/WorkThrough";
+import { withEntry } from "../state/collections";
 import { createJournal } from "../state/journal";
+import { readStored } from "../state/stored";
 
-export type WorkThroughs = {
-  /** What Claude works through in each project; undefined until the core has said. */
-  all: Accessor<ReadonlyMap<string, WorkThrough> | undefined>;
-  issues(projectId: string): Promise<GithubSummary[]>;
-  start(projectId: string, issues: number[], atOnce: number): Promise<void>;
-  stop(projectId: string): Promise<void>;
-  clear(projectId: string): Promise<void>;
-};
+export const workThroughsOf = perConnection(createWorkThroughs);
 
-const stores = new WeakMap<Connection, WorkThroughs>();
-
-export function workThroughsOf(conn: Connection): WorkThroughs {
-  let store = stores.get(conn);
-  if (store === undefined) {
-    store = createWorkThroughs(conn);
-    stores.set(conn, store);
-  }
-  return store;
-}
-
-function createWorkThroughs(conn: Connection): WorkThroughs {
+function createWorkThroughs(conn: Connection) {
   const [all, setAll] = createSignal<ReadonlyMap<string, WorkThrough>>();
   const journal = createJournal();
 
   const set = (projectId: string, now: WorkThrough | undefined) => {
     journal.touch(projectId);
-    setAll((before) => {
-      const next = new Map(before);
-      if (now === undefined) next.delete(projectId);
-      else next.set(projectId, now);
-      return next;
-    });
+    setAll((before) => withEntry(before, projectId, now));
   };
 
   async function load() {
@@ -68,20 +47,23 @@ function createWorkThroughs(conn: Connection): WorkThroughs {
   );
 
   return {
+    /** What Claude works through in each project; undefined until the core has said. */
     all,
-    issues: (projectId) => conn.request("work_through.issues", { project_id: projectId }),
-    async start(projectId, issues, atOnce) {
+    issues: (projectId: string) => conn.request("work_through.issues", { project_id: projectId }),
+    async start(projectId: string, issues: number[], atOnce: number) {
       set(projectId, await conn.request("work_through.start", { project_id: projectId, issues, at_once: atOnce }));
     },
-    async stop(projectId) {
+    async stop(projectId: string) {
       await conn.request("work_through.stop", { project_id: projectId });
     },
-    async clear(projectId) {
+    async clear(projectId: string) {
       await conn.request("work_through.clear", { project_id: projectId });
       set(projectId, undefined);
     },
   };
 }
+
+export type WorkThroughs = ReturnType<typeof createWorkThroughs>;
 
 /** How the owner last set it up in a project. `ticked` holds the issues ticked by hand, as low ones start without. */
 export type Picks = { label?: string; atOnce: number; unticked: number[]; ticked: number[] };
@@ -89,17 +71,13 @@ export type Picks = { label?: string; atOnce: number; unticked: number[]; ticked
 const picksKey = (projectId: string) => `feresa.workThrough.${projectId}`;
 
 export function picksOf(projectId: string): Picks {
-  try {
-    const { label, atOnce, unticked, ticked } = JSON.parse(localStorage.getItem(picksKey(projectId)) ?? "{}") as Partial<Picks>;
-    return {
-      ...(typeof label === "string" ? { label } : {}),
-      atOnce: atOnce === 2 || atOnce === 3 ? atOnce : 1,
-      unticked: Array.isArray(unticked) ? unticked : [],
-      ticked: Array.isArray(ticked) ? ticked : [],
-    };
-  } catch {
-    return { atOnce: 1, unticked: [], ticked: [] };
-  }
+  const { label, atOnce, unticked, ticked } = readStored<Partial<Picks>>(picksKey(projectId), {});
+  return {
+    ...(typeof label === "string" ? { label } : {}),
+    atOnce: atOnce === 2 || atOnce === 3 ? atOnce : 1,
+    unticked: Array.isArray(unticked) ? unticked : [],
+    ticked: Array.isArray(ticked) ? ticked : [],
+  };
 }
 
 export const keepPicks = (projectId: string, picks: Picks) =>

@@ -2,7 +2,7 @@ import { existsSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { app, session, webContents, WebContentsView, type WebPreferences } from "electron";
+import { app, session, webContents, WebContentsView } from "electron";
 import { Cdp } from "./cdp";
 import type { KeptSignIns } from "./kept";
 import { nativeAs } from "./native";
@@ -257,9 +257,7 @@ export class SignIns {
   /** A blank page nobody sees: the protocol answers for the cookies of a page's session only. */
   private open() {
     if (this.keeper !== undefined && !this.keeper.view.webContents.isDestroyed()) return this.keeper;
-    const webPreferences: WebPreferences = { partition: PARTITION };
-    guard(webPreferences);
-    const view = new WebContentsView({ webPreferences });
+    const view = new WebContentsView({ webPreferences: guard({ partition: PARTITION }) });
     const ready = view.webContents.loadURL("about:blank");
     // Whoever asks through it hears of a failure.
     ready.catch(() => {});
