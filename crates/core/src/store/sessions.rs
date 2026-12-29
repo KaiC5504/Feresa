@@ -9,8 +9,8 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    Ordered, drafts, first_position, from_sql_json, from_sql_name, made, new_id, now_ms, projects,
-    refused, row, rows,
+    Ordered, drafts, exec, first_position, from_sql_json, from_sql_name, made, new_id, now_ms,
+    projects, refused, row, rows,
 };
 
 pub const DEFAULT_TITLE: &str = "New session";
@@ -312,11 +312,8 @@ pub fn pull_and_left(
 
 pub fn set_left(db: &Connection, id: &SessionId, left: &Left) -> anyhow::Result<()> {
     let json = json_unless(*left == Left::default(), left)?;
-    db.execute(
-        "UPDATE sessions SET left_json = ?2 WHERE id = ?1",
-        params![id.0, json],
-    )?;
-    Ok(())
+    let sql = "UPDATE sessions SET left_json = ?2 WHERE id = ?1";
+    exec(db, sql, params![id.0, json])
 }
 
 fn work_at(
@@ -625,20 +622,15 @@ pub(super) fn lift_if_regrouped(
         None
     };
     if was == Group::Active {
-        db.execute(
-            "INSERT OR REPLACE INTO temp.left_active (session_id, position, at_ms) VALUES (?1, ?2, ?3)",
-            params![before.id.0, before.position, now],
-        )?;
+        let sql = "INSERT OR REPLACE INTO temp.left_active (session_id, position, at_ms) VALUES (?1, ?2, ?3)";
+        exec(db, sql, params![before.id.0, before.position, now])?;
     }
     after.position = match kept {
         Some(position) => position,
         None => first_position(db, Ordered::Sessions)?,
     };
-    db.execute(
-        "UPDATE sessions SET position = ?2 WHERE id = ?1",
-        params![after.id.0, after.position],
-    )?;
-    Ok(())
+    let sql = "UPDATE sessions SET position = ?2 WHERE id = ?1";
+    exec(db, sql, params![after.id.0, after.position])
 }
 
 /// `false` when there is no such session. Its threads go with it.
@@ -656,15 +648,6 @@ pub fn delete(db: &mut Connection, id: &SessionId) -> anyhow::Result<bool> {
 pub fn derive_status(threads: impl IntoIterator<Item = (ThreadStatus, u32)>) -> SessionStatus {
     let (mut running, mut failed) = (false, false);
     for (status, background) in threads {
-        if background > 0
-            && !matches!(
-                status,
-                ThreadStatus::NeedsApproval | ThreadStatus::NeedsAnswer
-            )
-        {
-            running = true;
-            continue;
-        }
         match status {
             ThreadStatus::NeedsApproval | ThreadStatus::NeedsAnswer => {
                 return SessionStatus::NeedsYou;
@@ -672,16 +655,15 @@ pub fn derive_status(threads: impl IntoIterator<Item = (ThreadStatus, u32)>) -> 
             ThreadStatus::Starting | ThreadStatus::Running | ThreadStatus::Resuming => {
                 running = true
             }
+            _ if background > 0 => running = true,
             ThreadStatus::Failed => failed = true,
             ThreadStatus::Idle => {}
         }
     }
-    if running {
-        SessionStatus::Running
-    } else if failed {
-        SessionStatus::Failed
-    } else {
-        SessionStatus::Idle
+    match (running, failed) {
+        (true, _) => SessionStatus::Running,
+        (_, true) => SessionStatus::Failed,
+        _ => SessionStatus::Idle,
     }
 }
 

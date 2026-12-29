@@ -164,8 +164,7 @@ pub fn save(
         }
     }
     save_in(&tx, thread_id, seq, meta_json, rows, agent)?;
-    tx.commit()?;
-    Ok(())
+    Ok(tx.commit()?)
 }
 
 /// `save` as part of a caller's transaction.

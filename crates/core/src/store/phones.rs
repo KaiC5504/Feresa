@@ -7,7 +7,7 @@ use rusqlite::{Connection, params};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-use super::row;
+use super::{exec, row};
 
 const KEEP_SENDS_MS: i64 = 30 * 24 * 60 * 60 * 1000;
 
@@ -74,8 +74,7 @@ pub fn remove(db: &mut Connection, id: &str) -> anyhow::Result<()> {
         "DELETE FROM phone_sends WHERE substr(id, 1, length(?1) + 1) = ?1 || '/'",
         [id],
     )?;
-    tx.commit()?;
-    Ok(())
+    Ok(tx.commit()?)
 }
 
 /// What a phone has been told, as `keep_plan` was given it.
@@ -86,11 +85,8 @@ pub fn plan(db: &Connection, id: &str) -> anyhow::Result<Option<String>> {
 
 /// A phone removed meanwhile stays removed.
 pub fn keep_plan(db: &Connection, id: &str, json: &str) -> anyhow::Result<()> {
-    db.execute(
-        "UPDATE phones SET told_json = ?2 WHERE id = ?1",
-        params![id, json],
-    )?;
-    Ok(())
+    let sql = "UPDATE phones SET told_json = ?2 WHERE id = ?1";
+    exec(db, sql, params![id, json])
 }
 
 /// What was kept under `id`: a phone's id and the one of what it sent, with `/` between.
@@ -108,15 +104,10 @@ pub fn keep_sent(
     result: &impl Serialize,
     now_ms: i64,
 ) -> anyhow::Result<()> {
-    db.execute(
-        "INSERT OR REPLACE INTO phone_sends (id, result_json, at_ms) VALUES (?1, ?2, ?3)",
-        params![id, serde_json::to_string(result)?, now_ms],
-    )?;
-    db.execute(
-        "DELETE FROM phone_sends WHERE at_ms < ?1",
-        [now_ms - KEEP_SENDS_MS],
-    )?;
-    Ok(())
+    let sql = "INSERT OR REPLACE INTO phone_sends (id, result_json, at_ms) VALUES (?1, ?2, ?3)";
+    exec(db, sql, params![id, serde_json::to_string(result)?, now_ms])?;
+    let sql = "DELETE FROM phone_sends WHERE at_ms < ?1";
+    exec(db, sql, [now_ms - KEEP_SENDS_MS])
 }
 
 #[cfg(test)]

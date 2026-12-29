@@ -1,7 +1,7 @@
 use feresa_protocol::{Bookmark, DownloadRecord, PageSuggestion, PageVisit};
 use rusqlite::{Connection, params};
 
-use super::{from_sql_name, now_ms, rows, sql_name};
+use super::{exec, from_sql_name, now_ms, rows, sql_name};
 
 const KEPT_MS: i64 = 90 * 24 * 60 * 60 * 1000;
 /// A page picks its own address and title, and these rows share the backups with the chats.
@@ -13,21 +13,15 @@ pub fn visit(db: &Connection, url: &str, title: &str) -> anyhow::Result<()> {
     if !is_kept(url) {
         return Ok(());
     }
-    db.execute(
-        "INSERT INTO page_visits (url, title, visits, visited_ms) VALUES (?1, ?2, 1, ?3)
+    let sql = "INSERT INTO page_visits (url, title, visits, visited_ms) VALUES (?1, ?2, 1, ?3)
          ON CONFLICT (url) DO UPDATE SET
-             title = excluded.title, visits = visits + 1, visited_ms = excluded.visited_ms",
-        params![url, cut(title), now_ms()],
-    )?;
-    Ok(())
+             title = excluded.title, visits = visits + 1, visited_ms = excluded.visited_ms";
+    exec(db, sql, params![url, cut(title), now_ms()])
 }
 
 pub fn retitle(db: &Connection, url: &str, title: &str) -> anyhow::Result<()> {
-    db.execute(
-        "UPDATE page_visits SET title = ?2 WHERE url = ?1",
-        params![url, cut(title)],
-    )?;
-    Ok(())
+    let sql = "UPDATE page_visits SET title = ?2 WHERE url = ?1";
+    exec(db, sql, params![url, cut(title)])
 }
 
 /// Newest first, only visits before `before_ms`.
@@ -108,17 +102,13 @@ pub fn add_bookmark(db: &Connection, url: &str, title: &str) -> anyhow::Result<(
     if !is_kept(url) {
         return Ok(());
     }
-    db.execute(
-        "INSERT INTO bookmarks (url, title, created_ms) VALUES (?1, ?2, ?3)
-         ON CONFLICT (url) DO UPDATE SET title = excluded.title",
-        params![url, cut(title), now_ms()],
-    )?;
-    Ok(())
+    let sql = "INSERT INTO bookmarks (url, title, created_ms) VALUES (?1, ?2, ?3)
+         ON CONFLICT (url) DO UPDATE SET title = excluded.title";
+    exec(db, sql, params![url, cut(title), now_ms()])
 }
 
 pub fn remove_bookmark(db: &Connection, url: &str) -> anyhow::Result<()> {
-    db.execute("DELETE FROM bookmarks WHERE url = ?1", [url])?;
-    Ok(())
+    exec(db, "DELETE FROM bookmarks WHERE url = ?1", [url])
 }
 
 /// Newest first.

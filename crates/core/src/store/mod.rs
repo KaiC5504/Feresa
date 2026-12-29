@@ -217,6 +217,12 @@ pub(crate) fn row<T>(
     Ok(statement.query_row(params, read).optional()?)
 }
 
+/// A change that nobody asks the number of rows of.
+pub(crate) fn exec(db: &Connection, sql: &str, params: impl Params) -> anyhow::Result<()> {
+    db.execute(sql, params)?;
+    Ok(())
+}
+
 /// `rows` where each is one folder.
 fn folders(db: &Connection, sql: &str, params: impl Params) -> anyhow::Result<Vec<PathBuf>> {
     rows(db, sql, params, |row| Ok(row.get::<_, String>(0)?.into()))

@@ -5,7 +5,7 @@ use feresa_protocol::{
 };
 use rusqlite::{Connection, Row, Transaction, params};
 
-use super::{from_sql_json, from_sql_name, new_id, now_ms, row, rows, sessions, sql_name};
+use super::{exec, from_sql_json, from_sql_name, new_id, now_ms, row, rows, sessions, sql_name};
 use crate::events::Outbox;
 
 pub const DEFAULT_TITLE: &str = "New chat";
@@ -217,11 +217,8 @@ pub fn rename_first(
 }
 
 fn set_title(db: &Connection, id: &ThreadId, title: &str) -> anyhow::Result<()> {
-    db.execute(
-        "UPDATE threads SET title = ?2, updated_ms = ?3 WHERE id = ?1",
-        params![id.0, title, now_ms()],
-    )?;
-    Ok(())
+    let sql = "UPDATE threads SET title = ?2, updated_ms = ?3 WHERE id = ?1";
+    exec(db, sql, params![id.0, title, now_ms()])
 }
 
 /// `None` when there is no such thread.
@@ -366,11 +363,8 @@ pub fn set_agent_session(
     id: &ThreadId,
     agent_session_id: Option<&str>,
 ) -> anyhow::Result<()> {
-    db.execute(
-        "UPDATE threads SET agent_session_id = ?2 WHERE id = ?1",
-        params![id.0, agent_session_id],
-    )?;
-    Ok(())
+    let sql = "UPDATE threads SET agent_session_id = ?2 WHERE id = ?1";
+    exec(db, sql, params![id.0, agent_session_id])
 }
 
 /// Whether the turn the thread last gave up on can be carried on. Only a failed thread's
@@ -381,11 +375,8 @@ pub fn resumable(db: &Connection, id: &ThreadId) -> anyhow::Result<bool> {
 }
 
 pub fn set_resumable(db: &Connection, id: &ThreadId, resumable: bool) -> anyhow::Result<()> {
-    db.execute(
-        "UPDATE threads SET resumable = ?2 WHERE id = ?1",
-        params![id.0, resumable],
-    )?;
-    Ok(())
+    let sql = "UPDATE threads SET resumable = ?2 WHERE id = ?1";
+    exec(db, sql, params![id.0, resumable])
 }
 
 /// Names a thread still called `New chat`; `None` when it has another name.
@@ -404,11 +395,8 @@ pub fn retitle_if(
     expected: &str,
     title: &str,
 ) -> anyhow::Result<Option<Thread>> {
-    let changed = db.execute(
-        "UPDATE threads SET title = ?2, updated_ms = ?3 WHERE id = ?1 AND title = ?4",
-        params![id.0, title, now_ms(), expected],
-    )?;
-    if changed == 0 {
+    let sql = "UPDATE threads SET title = ?2, updated_ms = ?3 WHERE id = ?1 AND title = ?4";
+    if db.execute(sql, params![id.0, title, now_ms(), expected])? == 0 {
         return Ok(None);
     }
     get(db, id)
