@@ -6,6 +6,9 @@ use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
 
+use crate::moves::exchange::gone;
+use crate::moves::wire::hex;
+
 const MAX_FILES: usize = 400;
 const MAX_BYTES: usize = 20 * 1024 * 1024;
 /// A git clone's own data, and what Python writes beside a script it ran. Neither is ever copied,
@@ -97,10 +100,6 @@ pub(super) fn unix_lines(data: &[u8]) -> Vec<u8> {
     out
 }
 
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
-}
-
 /// Writes the files under `root`, each name with `suffix` after it.
 pub(super) fn write(root: &Path, files: &[SkillFileData], suffix: &str) -> io::Result<()> {
     fs::create_dir_all(root)?;
@@ -116,10 +115,7 @@ pub(super) fn write(root: &Path, files: &[SkillFileData], suffix: &str) -> io::R
 
 /// Fine when the folder is not there; a link is removed, not what it leads to.
 pub(super) fn remove(folder: &Path) -> io::Result<()> {
-    match fs::remove_dir_all(folder) {
-        Err(err) if err.kind() != io::ErrorKind::NotFound => Err(err),
-        _ => Ok(()),
-    }
+    gone(fs::remove_dir_all(folder))
 }
 
 /// Puts the files at `target`. What was there is kept in `backup`, and is back in place when the

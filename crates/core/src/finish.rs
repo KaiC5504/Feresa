@@ -12,6 +12,7 @@ use sha2::{Digest, Sha256};
 
 use crate::handlers::sessions::{shares_worktree, with_its_branch};
 use crate::made::{self, Agreed, Kind, Outcome, Scope, Why};
+use crate::moves::wire::hex;
 use crate::router::internal;
 use crate::store::{sessions, threads, work_through};
 use crate::worktrees::{Losses, path_key};
@@ -96,8 +97,7 @@ impl Scratch {
         let mut names: Vec<String> = self.repos.iter().map(|it| path_key(it)).collect();
         names.extend(self.losses.names().map(str::to_owned));
         names.sort();
-        let hash = Sha256::digest(names.join("\n"));
-        hash[..4].iter().map(|byte| format!("{byte:02x}")).collect()
+        hex(&Sha256::digest(names.join("\n"))[..4])
     }
 
     /// Its Claude gives them up by a code it has only from being told of these very ones; where

@@ -7,6 +7,7 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use feresa_protocol::{ImageGet, ImageInput, ImageRef, RpcError, ThreadId};
 
+use crate::moves::exchange::gone;
 use crate::router::{Router, bad_request, blocking, internal, not_found};
 use crate::store::{is_id, new_id};
 
@@ -140,11 +141,8 @@ pub(super) async fn delete(data_dir: &Path, threads: Vec<ThreadId>) {
         .collect();
     let deleted = blocking(move || {
         for folder in folders {
-            match std::fs::remove_dir_all(&folder) {
-                Err(err) if err.kind() != std::io::ErrorKind::NotFound => {
-                    tracing::warn!("cannot delete {}: {err}", folder.display());
-                }
-                _ => {}
+            if let Err(err) = gone(std::fs::remove_dir_all(&folder)) {
+                tracing::warn!("cannot delete {}: {err}", folder.display());
             }
         }
     })

@@ -13,6 +13,7 @@ use ignore::WalkBuilder;
 use sha2::{Digest, Sha256};
 
 use self::text::Decoded;
+use crate::moves::wire::hex;
 use crate::paths::{loses_an_end, plain};
 use crate::router::{bad_request, conflict, internal, not_found, unavailable};
 
@@ -209,8 +210,7 @@ pub(crate) fn program(root: &Path, path: &str) -> Result<PathBuf, RpcError> {
 }
 
 fn version_of(bytes: &[u8]) -> String {
-    let hash = Sha256::digest(bytes);
-    hash.iter().map(|byte| format!("{byte:02x}")).collect()
+    hex(&Sha256::digest(bytes))
 }
 
 pub(crate) fn read(root: &Path, path: &str, known: Option<&str>) -> Result<FileRead, RpcError> {

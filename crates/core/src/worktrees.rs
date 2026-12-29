@@ -15,6 +15,7 @@ use feresa_protocol::{
 use crate::copied;
 use crate::git;
 use crate::meanwhile::{Moment, reached};
+use crate::moves::exchange::gone;
 use crate::router::{conflict, unavailable};
 
 const FETCH_TIMEOUT: Duration = Duration::from_secs(20);
@@ -1357,10 +1358,7 @@ async fn delete_once(folder: &Path) -> anyhow::Result<std::io::Result<()>> {
         .spawn(move || {
             // First, so whatever stays behind no longer passes for a worktree.
             let _ = std::fs::remove_file(doomed.join(".git"));
-            let _ = done.send(match std::fs::remove_dir_all(&doomed) {
-                Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
-                deleted => deleted,
-            });
+            let _ = done.send(gone(std::fs::remove_dir_all(&doomed)));
         })?;
     Ok(deleted.await?)
 }

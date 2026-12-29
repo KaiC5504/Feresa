@@ -47,6 +47,7 @@ use crate::live::Owner;
 use crate::load::warn::Told;
 use crate::local_issues;
 use crate::made::ENTER_WORKTREE;
+use crate::moves::exchange::gone;
 use crate::prefs::{self, Catalog};
 use crate::programs::{Earlier, OnEnd};
 use crate::router::{
@@ -2460,10 +2461,8 @@ impl ThreadTask {
 }
 
 fn remove_tape(tape: &Path) {
-    match std::fs::remove_file(tape) {
-        Ok(()) => {}
-        Err(err) if err.kind() == io::ErrorKind::NotFound => {}
-        Err(err) => tracing::warn!(tape = %tape.display(), %err, "could not delete a tape"),
+    if let Err(err) = gone(std::fs::remove_file(tape)) {
+        tracing::warn!(tape = %tape.display(), %err, "could not delete a tape");
     }
 }
 
