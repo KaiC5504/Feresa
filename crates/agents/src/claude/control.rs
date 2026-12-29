@@ -293,19 +293,24 @@ impl Mapper {
         self.host_request(HostRequest::Initialize, initialize())
     }
 
-    fn ask(&mut self, asked: HostRequest, request: Value, out: &mut Vec<Effect>) {
-        out.push(Effect::Write(self.host_request(asked, request)));
+    fn ask(&mut self, asked: HostRequest, request: Value) {
+        let line = self.host_request(asked, request);
+        self.out.push(Effect::Write(line));
     }
 
-    pub(super) fn interrupt(&mut self, out: &mut Vec<Effect>) {
+    pub(super) fn answer(&mut self, request_id: &str, response: Value) {
+        self.out.push(Effect::Write(reply(request_id, response)));
+    }
+
+    pub(super) fn interrupt(&mut self) {
         let waiting = self.waiting.iter().map(|m| m.uuid.clone()).collect();
         let request = json!({"subtype": "interrupt"});
-        self.ask(HostRequest::Interrupt { waiting }, request, out);
+        self.ask(HostRequest::Interrupt { waiting }, request);
     }
 
     /// The CLI reads a message once the tool calls under way have their results, and a call moved to
     /// the background has its result at once while its work goes on.
-    pub(super) fn make_way(&mut self, out: &mut Vec<Effect>) {
+    pub(super) fn make_way(&mut self) {
         if !self.waiting.iter().any(|m| m.urgent && !m.command) {
             return;
         }
@@ -324,13 +329,12 @@ impl Mapper {
             self.open_calls[at].movable = false;
             let tool_use_id = &self.open_calls[at].id;
             let request = json!({"subtype": "background_tasks", "tool_use_id": tool_use_id});
-            self.ask(HostRequest::Background, request, out);
+            self.ask(HostRequest::Background, request);
         }
     }
 
     /// Turns what the user did into lines for the CLI, and the thread events that go with them.
     pub fn input(&mut self, input: Input) -> Vec<Effect> {
-        let mut out = Vec::new();
         match input {
             Input::Send {
                 item_id,
@@ -338,7 +342,8 @@ impl Mapper {
                 images,
                 uuid,
             } => {
-                out.push(Effect::Write(user_message(&uuid, &text, &images)));
+                self.out
+                    .push(Effect::Write(user_message(&uuid, &text, &images)));
                 self.waiting.push(Waiting {
                     uuid,
                     item_id,
@@ -348,72 +353,67 @@ impl Mapper {
                 // Sent during a turn, the CLI folds it into that turn.
                 if self.turn.is_none() {
                     let first = self.waiting.first().map(|m| m.uuid.clone());
-                    self.start_turn(first, &mut out);
+                    self.start_turn(first);
                 }
             }
             Input::Stop => {
-                self.stop_turn(&mut out);
-                self.interrupt(&mut out);
+                self.stop_turn();
+                self.interrupt();
             }
             // One the CLI has already taken in needs nothing.
             Input::SendNow { item_id } => {
                 if let Some(message) = self.waiting.iter_mut().find(|m| m.item_id == item_id) {
                     message.urgent = true;
-                    self.make_way(&mut out);
+                    self.make_way();
                 }
             }
             Input::StopTask { task_id } => {
                 let request = json!({"subtype": "stop_task", "task_id": task_id});
-                self.ask(HostRequest::StopTask { task_id }, request, &mut out);
+                self.ask(HostRequest::StopTask { task_id }, request);
             }
             Input::SetModel { model, effort } => {
                 let request = json!({"subtype": "set_model", "model": model});
-                self.ask(HostRequest::SetModel { model }, request, &mut out);
+                self.ask(HostRequest::SetModel { model }, request);
                 if let Some(effort) = effort {
                     let request = json!({"subtype": "apply_flag_settings", "settings": {"effortLevel": effort}});
-                    self.ask(HostRequest::SetEffort { effort }, request, &mut out);
+                    self.ask(HostRequest::SetEffort { effort }, request);
                 }
             }
             Input::SetMode { mode } => {
                 let request = json!({"subtype": "set_permission_mode", "mode": mode});
-                self.ask(HostRequest::SetMode { mode }, request, &mut out);
+                self.ask(HostRequest::SetMode { mode }, request);
             }
             Input::RemoteControl { enabled } => {
                 let request = json!({"subtype": "remote_control", "enabled": enabled});
-                self.ask(HostRequest::RemoteControl { enabled }, request, &mut out);
+                self.ask(HostRequest::RemoteControl { enabled }, request);
             }
-            Input::ContextUsage => self.ask_context_usage(&mut out),
+            Input::ContextUsage => self.ask_context_usage(),
             Input::Hook { id, answer } => {
                 if let Some(ask) = self.take_hook(&id) {
-                    let output = hook_output(ask.point, &answer);
-                    out.push(Effect::Write(reply(&id, output)));
+                    self.answer(&id, hook_output(ask.point, &answer));
                 }
             }
-            Input::Approval { item_id, decision } => {
-                self.answer_approval(&item_id, decision, &mut out)
-            }
-            Input::Question { item_id, answers } => {
-                self.answer_question(&item_id, answers, &mut out)
-            }
+            Input::Approval { item_id, decision } => self.answer_approval(&item_id, decision),
+            Input::Question { item_id, answers } => self.answer_question(&item_id, answers),
             Input::Plan {
                 item_id,
                 approve,
                 feedback,
-            } => self.answer_plan(&item_id, approve, feedback, &mut out),
+            } => self.answer_plan(&item_id, approve, feedback),
             // The driver carries these out itself; nothing goes to the CLI.
             Input::Kill | Input::Detach => {}
         }
-        out
+        std::mem::take(&mut self.out)
     }
 
     /// A newer request stands in for one still unanswered, which its answer serves too, so a
     /// CLI that never answers leaves at most one behind.
-    pub(super) fn ask_context_usage(&mut self, out: &mut Vec<Effect>) {
+    pub(super) fn ask_context_usage(&mut self) {
         self.forget_requests(|asked| matches!(asked, HostRequest::ContextUsage));
-        self.ask(HostRequest::ContextUsage, context_usage(), out);
+        self.ask(HostRequest::ContextUsage, context_usage());
     }
 
-    fn answer_approval(&mut self, item_id: &ItemId, decision: Decision, out: &mut Vec<Effect>) {
+    fn answer_approval(&mut self, item_id: &ItemId, decision: Decision) {
         let Some(kind) = self.pending_kind(item_id) else {
             tracing::warn!(item = %item_id.0, "an approval answer matches no open request");
             return;
@@ -421,9 +421,9 @@ impl Mapper {
         let allowed = matches!(decision, Decision::Allowed | Decision::AllowedForSession);
         match kind {
             PendingKind::Tool => {}
-            PendingKind::Plan => return self.answer_plan(item_id, allowed, None, out),
+            PendingKind::Plan => return self.answer_plan(item_id, allowed, None),
             PendingKind::Question if !allowed => {
-                return self.answer_question(item_id, Vec::new(), out);
+                return self.answer_question(item_id, Vec::new());
             }
             PendingKind::Question => {
                 tracing::warn!(item = %item_id.0, "a question needs answers, not an approval");
@@ -445,16 +445,11 @@ impl Mapper {
                 (deny(DENIED), Decision::Denied)
             }
         };
-        out.push(Effect::Write(reply(&pending.request_id, answer)));
-        self.settle(item_id, pending.tool_use_id, state, None, out);
+        self.answer(&pending.request_id, answer);
+        self.settle(item_id, pending.tool_use_id, state, None);
     }
 
-    fn answer_question(
-        &mut self,
-        item_id: &ItemId,
-        answers: Vec<Vec<String>>,
-        out: &mut Vec<Effect>,
-    ) {
+    fn answer_question(&mut self, item_id: &ItemId, answers: Vec<Vec<String>>) {
         let Some(pending) = self.take_pending(item_id, PendingKind::Question) else {
             tracing::warn!(item = %item_id.0, "an answer matches no open question");
             return;
@@ -467,17 +462,11 @@ impl Mapper {
             ),
             None => (deny(DENIED), Decision::Denied),
         };
-        out.push(Effect::Write(reply(&pending.request_id, answer)));
-        self.settle(item_id, pending.tool_use_id, state, answers, out);
+        self.answer(&pending.request_id, answer);
+        self.settle(item_id, pending.tool_use_id, state, answers);
     }
 
-    fn answer_plan(
-        &mut self,
-        item_id: &ItemId,
-        approve: bool,
-        feedback: Option<String>,
-        out: &mut Vec<Effect>,
-    ) {
+    fn answer_plan(&mut self, item_id: &ItemId, approve: bool, feedback: Option<String>) {
         let Some(pending) = self.take_pending(item_id, PendingKind::Plan) else {
             tracing::warn!(item = %item_id.0, "a plan answer matches no open plan");
             return;
@@ -496,8 +485,8 @@ impl Mapper {
                 .unwrap_or_else(|| DENIED.to_string());
             (deny(&message), Decision::Denied)
         };
-        out.push(Effect::Write(reply(&pending.request_id, answer)));
-        self.settle(item_id, pending.tool_use_id, state, None, out);
+        self.answer(&pending.request_id, answer);
+        self.settle(item_id, pending.tool_use_id, state, None);
     }
 }
 

@@ -212,6 +212,10 @@ pub struct Mapper {
     open_block: HashMap<Option<String>, (String, usize)>,
     blocks_seen: BTreeMap<String, usize>,
     todo: Todo,
+    /// When the line under way came.
+    at_ms: i64,
+    /// What it has given so far.
+    pub(super) out: Vec<Effect>,
 }
 
 /// The permission modes Claude Code offers.
@@ -288,32 +292,31 @@ impl Mapper {
 
     /// One line from the CLI's stdout. A line that cannot be read is logged and gives nothing.
     pub fn line(&mut self, line: &str, at_ms: i64) -> Vec<Effect> {
-        let mut out = Vec::new();
+        self.at_ms = at_ms;
         match wire::parse(line) {
-            Ok(line) => self.handle(line, at_ms, &mut out),
+            Ok(line) => self.handle(line),
             // The line itself is not logged: it may carry the account's identity.
             Err(error) => tracing::warn!(%error, bytes = line.len(), "skipped a line from claude"),
         }
-        self.flush_meta(&mut out);
-        out
+        self.flush_meta();
+        std::mem::take(&mut self.out)
     }
 
     /// The process has ended: a turn still open is closed, without a status, since what comes
     /// next is the caller's call.
     pub fn exited(&mut self, at_ms: i64) -> Vec<Effect> {
-        let mut out = Vec::new();
         self.hooks.clear();
         let outcome = match &self.turn {
             Some(turn) if turn.stopped => TurnOutcome::Stopped,
             _ => TurnOutcome::Failed,
         };
-        self.close_turn(outcome, None, &mut out);
+        self.close_turn(outcome, None);
         self.waiting.clear();
         // Background agents end with the process.
-        self.end_carried(|_| true, &mut out);
+        self.end_carried(|_| true);
         self.meta.stop_background(at_ms);
-        self.flush_meta(&mut out);
-        out
+        self.flush_meta();
+        std::mem::take(&mut self.out)
     }
 
     /// The items waiting for the user's answer, oldest first.
@@ -360,9 +363,8 @@ impl Mapper {
         tool_use_id: Option<String>,
         decision: Decision,
         answers: Option<Vec<Vec<String>>>,
-        out: &mut Vec<Effect>,
     ) {
-        self.update(item_id, out, |body| match body {
+        self.update(&item_id.0, |body| match body {
             ItemBody::Approval(Approval { state, .. }) | ItemBody::PlanProposal { state, .. } => {
                 *state = decision;
             }
@@ -378,21 +380,16 @@ impl Mapper {
             } else {
                 StepStatus::Running
             };
-            self.set_step_status(&step, status, out);
+            self.set_step_status(&step, status);
         }
-        self.sync_status(out);
+        self.sync_status();
     }
 
     /// Changes an item of the running turn and sends it again if it changed.
-    pub(super) fn update(
-        &mut self,
-        item_id: &ItemId,
-        out: &mut Vec<Effect>,
-        change: impl FnOnce(&mut ItemBody),
-    ) {
-        let item = match self.index.get(&item_id.0) {
+    pub(super) fn update(&mut self, id: &str, change: impl FnOnce(&mut ItemBody)) {
+        let item = match self.index.get(id) {
             Some(&at) => &mut self.items[at],
-            None => match self.background.get_mut(&item_id.0) {
+            None => match self.background.get_mut(id) {
                 Some(item) => item,
                 None => return,
             },
@@ -400,24 +397,20 @@ impl Mapper {
         let before = item.body.clone();
         change(&mut item.body);
         if item.body != before {
-            out.push(Effect::Event(ThreadEvent::Upsert { item: item.clone() }));
+            self.out
+                .push(Effect::Event(ThreadEvent::Upsert { item: item.clone() }));
         }
     }
 
-    pub(super) fn set_step_status(
-        &mut self,
-        tool_use_id: &str,
-        status: StepStatus,
-        out: &mut Vec<Effect>,
-    ) {
-        self.update(&ItemId(tool_use_id.into()), out, |body| {
+    pub(super) fn set_step_status(&mut self, tool_use_id: &str, status: StepStatus) {
+        self.update(tool_use_id, |body| {
             if let ItemBody::ToolStep(step) = body {
                 step.status = status;
             }
         });
     }
 
-    pub(super) fn sync_status(&mut self, out: &mut Vec<Effect>) {
+    pub(super) fn sync_status(&mut self) {
         let status = if self
             .pending
             .iter()
@@ -433,15 +426,15 @@ impl Mapper {
         };
         if status != self.status {
             self.status = status;
-            out.push(Effect::Event(ThreadEvent::Status { status }));
+            self.out.push(Effect::Event(ThreadEvent::Status { status }));
         }
     }
 
     /// Opens a turn, for a `message` the CLI has yet to start on or because the CLI is in one.
-    pub(super) fn start_turn(&mut self, message: Option<String>, out: &mut Vec<Effect>) {
+    pub(super) fn start_turn(&mut self, message: Option<String>) {
         self.turns += 1;
         let id = TurnId(format!("{}-t{}", self.prefix, self.turns));
-        out.push(Effect::Event(ThreadEvent::TurnStarted {
+        self.out.push(Effect::Event(ThreadEvent::TurnStarted {
             turn_id: id.clone(),
         }));
         self.turn = Some(Turn {
@@ -450,18 +443,18 @@ impl Mapper {
             message,
             stopped: false,
         });
-        self.sync_status(out);
+        self.sync_status();
     }
 
     /// The owner stops the running turn, and with it the message it was opened for.
-    pub(super) fn stop_turn(&mut self, out: &mut Vec<Effect>) {
+    pub(super) fn stop_turn(&mut self) {
         let own = self.turn.as_mut().and_then(|turn| {
             turn.stopped = true;
             let own = |m: &Waiting| !turn.begun && turn.message.as_ref() == Some(&m.uuid);
             self.waiting.iter().position(own)
         });
         let message = own.map(|at| self.waiting.remove(at).item_id);
-        out.push(Effect::Stopped(message));
+        self.out.push(Effect::Stopped(message));
     }
 
     /// The CLI started on a message. When it is another than the turn was opened for, the CLI let go
@@ -480,20 +473,20 @@ impl Mapper {
 
     /// The CLI starts on texts in the order they were written, and on slash commands likewise, so
     /// with this one it is done with those of its kind before it too.
-    fn taken_through(&mut self, at: usize, out: &mut Vec<Effect>) {
+    fn taken_through(&mut self, at: usize) {
         let command = self.waiting[at].command;
-        self.taken(at, |m| m.command == command, out);
+        self.taken(at, |m| m.command == command);
     }
 
     /// The message at `at` and `those` before it wait no longer.
-    fn taken(&mut self, at: usize, those: impl Fn(&Waiting) -> bool, out: &mut Vec<Effect>) {
+    fn taken(&mut self, at: usize, those: impl Fn(&Waiting) -> bool) {
         let last = &self.waiting[at].uuid;
         self.doubted.retain(|doubted| doubted != last);
         if self.todo.set_in.as_ref() != self.turn.as_ref().map(|turn| &turn.id) {
             self.todo.set_in = None;
         }
         for message in self.waiting.extract_if(..=at, |m| those(m)) {
-            out.push(if self.doubted.contains(&message.uuid) {
+            self.out.push(if self.doubted.contains(&message.uuid) {
                 Effect::Dropped(message.item_id)
             } else {
                 Effect::Taken(message.item_id)
@@ -502,12 +495,12 @@ impl Mapper {
     }
 
     /// The turn an interrupt ended is over, and what the CLI had not started on by then it dropped.
-    fn drop_doubted(&mut self, out: &mut Vec<Effect>) {
+    fn drop_doubted(&mut self) {
         let doubted = std::mem::take(&mut self.doubted);
         self.waiting.retain(|message| {
             let dropped = doubted.contains(&message.uuid);
             if dropped {
-                out.push(Effect::Dropped(message.item_id.clone()));
+                self.out.push(Effect::Dropped(message.item_id.clone()));
             }
             !dropped
         });
@@ -524,22 +517,22 @@ impl Mapper {
         format!("{}-{kind}{serial}", self.prefix)
     }
 
-    fn handle(&mut self, line: Line, at_ms: i64, out: &mut Vec<Effect>) {
+    fn handle(&mut self, line: Line) {
         match line {
-            Line::StreamEvent(line) => self.stream(line, at_ms, out),
-            Line::Assistant(line) => self.assistant(line, at_ms, out),
-            Line::User(line) => self.user(line, at_ms, out),
-            Line::Result(line) => self.result(line, at_ms, out),
-            Line::System(system) => self.system(system, at_ms, out),
-            Line::ControlRequest(request) => self.cli_request(request, at_ms, out),
-            Line::ControlResponse(reply) => self.reply(reply.response, at_ms, out),
-            Line::ControlCancel(cancel) => self.cancel(&cancel.request_id, out),
+            Line::StreamEvent(line) => self.stream(line),
+            Line::Assistant(line) => self.assistant(line),
+            Line::User(line) => self.user(line),
+            Line::Result(line) => self.result(line),
+            Line::System(system) => self.system(system),
+            Line::ControlRequest(request) => self.cli_request(request),
+            Line::ControlResponse(reply) => self.reply(reply.response),
+            Line::ControlCancel(cancel) => self.cancel(&cancel.request_id),
             Line::CommandLifecycle(lifecycle) => {
                 self.tells = true;
                 // A message folded into the running turn starts too; that is no new turn.
                 if lifecycle.state == "started" {
                     if self.turn.is_none() {
-                        self.start_turn(None, out);
+                        self.start_turn(None);
                     }
                     self.begun(&lifecycle.command_uuid);
                 }
@@ -548,9 +541,10 @@ impl Mapper {
                     .iter()
                     .position(|m| m.uuid == lifecycle.command_uuid);
                 match (at, lifecycle.state.as_str()) {
-                    (Some(at), "started" | "completed") => self.taken_through(at, out),
+                    (Some(at), "started" | "completed") => self.taken_through(at),
                     (Some(at), "cancelled") => {
-                        out.push(Effect::Dropped(self.waiting.remove(at).item_id));
+                        self.out
+                            .push(Effect::Dropped(self.waiting.remove(at).item_id));
                     }
                     _ => {}
                 }
@@ -568,7 +562,7 @@ impl Mapper {
                 else {
                     return;
                 };
-                self.update(&ItemId(id), out, |body| {
+                self.update(&id, |body| {
                     if let ItemBody::ToolStep(step) = body {
                         step.elapsed_s = Some(elapsed.max(0.0).round() as u64);
                     }
@@ -578,7 +572,7 @@ impl Mapper {
         }
     }
 
-    fn stream(&mut self, line: wire::StreamEventLine, at_ms: i64, out: &mut Vec<Effect>) {
+    fn stream(&mut self, line: wire::StreamEventLine) {
         let parent = line.parent_tool_use_id;
         match line.event {
             StreamEvent::MessageStart { message } => {
@@ -607,10 +601,8 @@ impl Mapper {
                     .insert(parent.clone(), (message.clone(), index));
                 let id = block_id(&message, index);
                 match content_block {
-                    Block::Text { text } => self.grow(id, text, false, &parent, at_ms, out),
-                    Block::Thinking { thinking } => {
-                        self.grow(id, thinking, true, &parent, at_ms, out)
-                    }
+                    Block::Text { text } => self.grow(id, text, false, &parent),
+                    Block::Thinking { thinking } => self.grow(id, thinking, true, &parent),
                     _ => {}
                 }
             }
@@ -620,10 +612,8 @@ impl Mapper {
                 };
                 let id = block_id(message, index);
                 match delta {
-                    Delta::TextDelta { text } => self.grow(id, text, false, &parent, at_ms, out),
-                    Delta::ThinkingDelta { thinking } => {
-                        self.grow(id, thinking, true, &parent, at_ms, out)
-                    }
+                    Delta::TextDelta { text } => self.grow(id, text, false, &parent),
+                    Delta::ThinkingDelta { thinking } => self.grow(id, thinking, true, &parent),
                     Delta::Other => {}
                 }
             }
@@ -634,7 +624,7 @@ impl Mapper {
                 if self.open_block.get(&parent) == Some(&(message.clone(), index)) {
                     self.open_block.remove(&parent);
                 }
-                self.update(&ItemId(block_id(&message, index)), out, close_text);
+                self.update(&block_id(&message, index), close_text);
             }
             StreamEvent::Other => {}
         }
@@ -642,15 +632,7 @@ impl Mapper {
 
     /// Appends streamed text to a text or thinking item, making the item with its first text.
     /// Thinking shown as token counts only streams empty text, which makes no item.
-    fn grow(
-        &mut self,
-        id: String,
-        text: String,
-        thinking: bool,
-        parent: &Option<String>,
-        at_ms: i64,
-        out: &mut Vec<Effect>,
-    ) {
+    fn grow(&mut self, id: String, text: String, thinking: bool, parent: &Option<String>) {
         if text.is_empty() {
             return;
         }
@@ -660,7 +642,7 @@ impl Mapper {
                 | ItemBody::Thinking { text: so_far, .. } = &mut self.items[at].body
                 {
                     so_far.push_str(&text);
-                    out.push(Effect::Event(ThreadEvent::TextDelta {
+                    self.out.push(Effect::Event(ThreadEvent::TextDelta {
                         item_id: ItemId(id),
                         field: DeltaField::Text,
                         text,
@@ -669,12 +651,12 @@ impl Mapper {
             }
             None => {
                 let body = text_body(thinking, text, true);
-                self.add(id, parent.as_deref(), at_ms, body, out);
+                self.add(id, parent.as_deref(), body);
             }
         }
     }
 
-    fn assistant(&mut self, line: wire::MessageLine, at_ms: i64, out: &mut Vec<Effect>) {
+    fn assistant(&mut self, line: wire::MessageLine) {
         // A failed request's stand-in message; the result reports the same error.
         if line.is_api_error_message {
             return;
@@ -690,10 +672,10 @@ impl Mapper {
         for block in blocks {
             let id = block_id(&message, self.block_index(&parent, &message));
             match block {
-                Block::Text { text } => self.settle_text(id, text, false, &parent, at_ms, out),
+                Block::Text { text } => self.settle_text(id, text, false, &parent),
                 // The finished thinking block keeps only its signature; the text came streamed.
                 Block::Thinking { thinking } if !thinking.is_empty() => {
-                    self.settle_text(id, thinking, true, &parent, at_ms, out)
+                    self.settle_text(id, thinking, true, &parent)
                 }
                 Block::ToolUse { id, name, input } => {
                     if parent.is_none() && !self.tools.contains_key(&id) {
@@ -703,7 +685,7 @@ impl Mapper {
                             movable: false,
                         });
                     }
-                    self.tool_use(id, name, input, &parent, at_ms, out)
+                    self.tool_use(id, name, input, &parent)
                 }
                 // Encrypted thinking: nothing to show.
                 Block::Other { kind, .. } if kind == "redacted_thinking" => {}
@@ -726,17 +708,9 @@ impl Mapper {
     }
 
     /// A text or thinking block as finished, which is what counts over what was streamed.
-    fn settle_text(
-        &mut self,
-        id: String,
-        text: String,
-        thinking: bool,
-        parent: &Option<String>,
-        at_ms: i64,
-        out: &mut Vec<Effect>,
-    ) {
+    fn settle_text(&mut self, id: String, text: String, thinking: bool, parent: &Option<String>) {
         if self.index.contains_key(&id) {
-            self.update(&ItemId(id), out, |body| {
+            self.update(&id, |body| {
                 if let ItemBody::AssistantText {
                     text: so_far,
                     streaming,
@@ -752,19 +726,11 @@ impl Mapper {
             });
         } else if !text.is_empty() {
             let body = text_body(thinking, text, false);
-            self.add(id, parent.as_deref(), at_ms, body, out);
+            self.add(id, parent.as_deref(), body);
         }
     }
 
-    fn tool_use(
-        &mut self,
-        id: String,
-        name: String,
-        input: Value,
-        parent: &Option<String>,
-        at_ms: i64,
-        out: &mut Vec<Effect>,
-    ) {
+    fn tool_use(&mut self, id: String, name: String, input: Value, parent: &Option<String>) {
         if self.tools.contains_key(&id) {
             return;
         }
@@ -786,15 +752,15 @@ impl Mapper {
                 .enumerate()
                 .filter_map(entry)
                 .collect();
-            self.show_todo(at_ms, out);
+            self.show_todo();
         } else if !todo && !asks {
             let body = call_body(&name, &input);
-            self.add(id.clone(), parent.as_deref(), at_ms, body, out);
+            self.add(id.clone(), parent.as_deref(), body);
         }
         self.tools.insert(id, ToolUse { name, input, todo });
     }
 
-    fn user(&mut self, line: wire::MessageLine, at_ms: i64, out: &mut Vec<Effect>) {
+    fn user(&mut self, line: wire::MessageLine) {
         // The user's own text, a subagent's prompt, the interrupt marker and command echoes
         // all come as user messages; only tool results and Claude Code's own word that a
         // background agent stopped matter here.
@@ -805,7 +771,7 @@ impl Mapper {
             Content::Blocks(blocks) => blocks,
             Content::Text(text) => {
                 if main {
-                    self.task_notice(&text, out);
+                    self.task_notice(&text);
                 }
                 return;
             }
@@ -817,11 +783,11 @@ impl Mapper {
                     content,
                     is_error,
                 } => {
-                    self.tool_result(&tool_use_id, &content, is_error, &structured, at_ms, out);
+                    self.tool_result(&tool_use_id, &content, is_error, &structured);
                     self.open_calls.retain(|call| call.id != tool_use_id);
-                    self.make_way(out);
+                    self.make_way();
                 }
-                Block::Text { text } if main => self.task_notice(&text, out),
+                Block::Text { text } if main => self.task_notice(&text),
                 _ => {}
             }
         }
@@ -829,7 +795,7 @@ impl Mapper {
 
     /// Claude Code's `<task-notification>` message to the main agent, sent when a background
     /// agent stops.
-    fn task_notice(&mut self, text: &str, out: &mut Vec<Effect>) {
+    fn task_notice(&mut self, text: &str) {
         let Some(notice) = tag(text, "task-notification") else {
             return;
         };
@@ -838,21 +804,15 @@ impl Mapper {
         };
         let ended = tag(notice, "status").and_then(subagent_status);
         let summary = tag(notice, "summary").map(String::from);
-        self.end_subagent(tool_use_id, ended, summary, out);
+        self.end_subagent(tool_use_id, ended, summary);
     }
 
     /// Records how a sub-agent stopped, when that is known, and what it said it did.
-    fn end_subagent(
-        &mut self,
-        tool_use_id: &str,
-        ended: Option<StepStatus>,
-        said: Option<String>,
-        out: &mut Vec<Effect>,
-    ) {
+    fn end_subagent(&mut self, tool_use_id: &str, ended: Option<StepStatus>, said: Option<String>) {
         // Shell tasks end with the same notice; a sub-agent's foreground command can get it
         // before its result, which must still find the step.
         let mut agent = false;
-        self.update(&ItemId(tool_use_id.into()), out, |body| {
+        self.update(tool_use_id, |body| {
             if let ItemBody::Subagent {
                 status, summary, ..
             } = body
@@ -869,16 +829,16 @@ impl Mapper {
         if agent && ended.is_some() {
             self.background.remove(tool_use_id);
             let own = |item: &Item| item.parent_id.as_ref().is_some_and(|p| p.0 == tool_use_id);
-            self.end_carried(own, out);
+            self.end_carried(own);
         }
     }
 
     /// Closes and lets go of `which` of the items kept past their turn.
-    fn end_carried(&mut self, which: impl Fn(&Item) -> bool, out: &mut Vec<Effect>) {
+    fn end_carried(&mut self, which: impl Fn(&Item) -> bool) {
         let ended = self.background.values().filter(|item| which(item));
         let ended: Vec<ItemId> = ended.map(|item| item.id.clone()).collect();
         for id in &ended {
-            self.update(id, out, close_open);
+            self.update(&id.0, close_open);
             self.background.remove(&id.0);
         }
     }
@@ -889,15 +849,13 @@ impl Mapper {
         content: &Value,
         is_error: bool,
         structured: &Value,
-        at_ms: i64,
-        out: &mut Vec<Effect>,
     ) {
         let Some(tool) = self.tools.get(tool_use_id).cloned() else {
             return;
         };
         if tool.todo {
             if !is_error {
-                self.todo_result(&tool, structured, at_ms, out);
+                self.todo_result(&tool, structured);
             }
             return;
         }
@@ -909,7 +867,7 @@ impl Mapper {
             }
         };
         let text = content_text(content);
-        self.update(&ItemId(tool_use_id.into()), out, |body| {
+        self.update(tool_use_id, |body| {
             let answer = (!is_error).then_some(text.as_str());
             match body {
                 ItemBody::ToolStep(step) => {
@@ -988,13 +946,7 @@ impl Mapper {
         });
     }
 
-    fn todo_result(
-        &mut self,
-        tool: &ToolUse,
-        structured: &Value,
-        at_ms: i64,
-        out: &mut Vec<Effect>,
-    ) {
+    fn todo_result(&mut self, tool: &ToolUse, structured: &Value) {
         let turn = self.turn.as_ref().map(|turn| turn.id.clone());
         self.todo.set_in = turn.filter(|_| tool.name == PROGRESS_TOOL);
         match tool.name.as_str() {
@@ -1059,11 +1011,11 @@ impl Mapper {
             }
             _ => return,
         }
-        self.show_todo(at_ms, out);
+        self.show_todo();
     }
 
     /// Nothing the last step waits for still runs.
-    fn finish_last_step(&mut self, at_ms: i64, out: &mut Vec<Effect>) {
+    fn finish_last_step(&mut self) {
         let runs = self
             .meta
             .background_tasks
@@ -1074,13 +1026,13 @@ impl Mapper {
             && last.status == TodoStatus::InProgress
         {
             last.status = TodoStatus::Done;
-            self.show_todo(at_ms, out);
+            self.show_todo();
         }
     }
 
-    fn show_todo(&mut self, at_ms: i64, out: &mut Vec<Effect>) {
+    fn show_todo(&mut self) {
         let turn_id = self.turn.as_ref().map(|t| t.id.clone());
-        let (turn_id, at_ms) = self.todo.shown.get_or_insert((turn_id, at_ms)).clone();
+        let (turn_id, at_ms) = self.todo.shown.get_or_insert((turn_id, self.at_ms)).clone();
         let item = Item {
             id: ItemId(format!("{}-todo", self.prefix)),
             turn_id,
@@ -1090,10 +1042,10 @@ impl Mapper {
                 entries: self.todo.entries.iter().map(|(_, e)| e.clone()).collect(),
             },
         };
-        out.push(Effect::Event(ThreadEvent::Upsert { item }));
+        self.out.push(Effect::Event(ThreadEvent::Upsert { item }));
     }
 
-    fn result(&mut self, line: wire::ResultLine, at_ms: i64, out: &mut Vec<Effect>) {
+    fn result(&mut self, line: wire::ResultLine) {
         // Claude Code refuses to resume a conversation it no longer has with this one line, even
         // when it was given no message. The core says so in its own words, and an agent started
         // ahead of a message makes no turn of it.
@@ -1103,10 +1055,10 @@ impl Mapper {
             if gone {
                 return;
             }
-            self.start_turn(None, out);
+            self.start_turn(None);
         }
         if let Some(session) = line.session_id.clone() {
-            self.set_session(session, out);
+            self.set_session(session);
         }
         let stopped = self.turn.as_ref().is_some_and(|t| t.stopped)
             || line
@@ -1118,7 +1070,7 @@ impl Mapper {
             Some(_) if stopped => TurnOutcome::Stopped,
             Some(text) => {
                 if !gone {
-                    self.notice(NoticeKind::Error, text, at_ms, out);
+                    self.notice(NoticeKind::Error, text);
                 }
                 TurnOutcome::Failed
             }
@@ -1156,22 +1108,22 @@ impl Mapper {
         };
         if !self.tells && !gone && !self.waiting.is_empty() {
             // Nothing will say when it starts on one, so the turn's end has to do.
-            self.taken(self.waiting.len() - 1, |_| true, out);
+            self.taken(self.waiting.len() - 1, |_| true);
         }
         if outcome == TurnOutcome::Completed {
-            self.finish_last_step(at_ms, out);
+            self.finish_last_step();
         }
-        self.drop_doubted(out);
+        self.drop_doubted();
         // The turn's last word on context and limits goes out before the turn ends.
-        self.flush_meta(out);
-        self.close_turn(outcome, Some(usage), out);
-        self.sync_status(out);
-        self.ask_context_usage(out);
+        self.flush_meta();
+        self.close_turn(outcome, Some(usage));
+        self.sync_status();
+        self.ask_context_usage();
     }
 
     /// Closes what the turn left open and ends it. Nothing the turn made changes after this,
     /// except background agents and their steps still running, which carry on past it.
-    fn close_turn(&mut self, outcome: TurnOutcome, usage: Option<Usage>, out: &mut Vec<Effect>) {
+    fn close_turn(&mut self, outcome: TurnOutcome, usage: Option<Usage>) {
         // Compacting runs inside a turn; one that ended without its figures was cut short.
         self.meta.compacting = None;
         let mut agents: BTreeSet<&str> = self.background.keys().map(String::as_str).collect();
@@ -1199,12 +1151,12 @@ impl Mapper {
                 let item = self.items[self.index[&id.0]].clone();
                 self.background.insert(id.0, item);
             } else {
-                self.update(&id, out, close_open);
+                self.update(&id.0, close_open);
             }
         }
         self.pending.clear();
         if let Some(turn) = self.turn.take() {
-            out.push(Effect::Event(ThreadEvent::TurnEnded {
+            self.out.push(Effect::Event(ThreadEvent::TurnEnded {
                 turn_id: turn.id,
                 outcome,
                 usage,
@@ -1219,11 +1171,11 @@ impl Mapper {
         self.blocks_seen.clear();
     }
 
-    fn system(&mut self, system: System, at_ms: i64, out: &mut Vec<Effect>) {
+    fn system(&mut self, system: System) {
         match system {
             System::Init(init) => {
                 if let Some(session) = init.session_id {
-                    self.set_session(session, out);
+                    self.set_session(session);
                 }
                 if let Some(model) = init.model {
                     self.meta.model = Some(self.model_choice(model));
@@ -1247,7 +1199,7 @@ impl Mapper {
                 // Every turn opens with this line. It is the only sign of a turn Claude Code starts
                 // by itself, as when a background task reports: that has no `command_lifecycle`.
                 if self.turn.is_none() {
-                    self.start_turn(None, out);
+                    self.start_turn(None);
                 }
             }
             System::Status(status) => {
@@ -1258,7 +1210,7 @@ impl Mapper {
                 {
                     let used = self.meta.context.as_ref().map(|c| c.used_tokens);
                     self.meta.compacting = Some(Compacting {
-                        started_ms: at_ms,
+                        started_ms: self.at_ms,
                         from_tokens: self.in_context.or(used),
                         last: None,
                     });
@@ -1268,7 +1220,7 @@ impl Mapper {
                 let failed = status.compact_result.is_some_and(|r| r != "success");
                 if failed {
                     self.meta.compacting = None;
-                    self.notice(NoticeKind::Error, COMPACT_FAILED.into(), at_ms, out);
+                    self.notice(NoticeKind::Error, COMPACT_FAILED.into());
                 }
             }
             System::TaskNotification(task) => {
@@ -1280,13 +1232,13 @@ impl Mapper {
                     return;
                 };
                 let ended = task.status.as_deref().and_then(subagent_status);
-                self.end_subagent(&tool_use_id, ended, task.summary, out);
+                self.end_subagent(&tool_use_id, ended, task.summary);
             }
             System::TaskProgress(task) => {
                 let (Some(tool_use_id), Some(step)) = (task.tool_use_id, task.description) else {
                     return;
                 };
-                self.update(&ItemId(tool_use_id), out, |body| {
+                self.update(&tool_use_id, |body| {
                     if let ItemBody::Subagent { latest_step, .. } = body {
                         *latest_step = Some(step);
                     }
@@ -1306,8 +1258,8 @@ impl Mapper {
                     .and_then(|id| self.tools.get(id))
                     .map(|tool| (tool.name.as_str(), &tool.input));
                 self.tasks
-                    .started(&mut self.meta.background_tasks, task, tool, at_ms);
-                self.make_way(out);
+                    .started(&mut self.meta.background_tasks, task, tool, self.at_ms);
+                self.make_way();
             }
             System::TaskUpdated(task) => {
                 if let Some(status) = task.patch.status {
@@ -1317,7 +1269,7 @@ impl Mapper {
             }
             System::BackgroundTasks(line) => {
                 self.tasks
-                    .live(&mut self.meta.background_tasks, line, at_ms);
+                    .live(&mut self.meta.background_tasks, line, self.at_ms);
             }
             System::CompactBoundary(raw) => {
                 let number = |name: &str| raw["compact_metadata"][name].as_u64();
@@ -1348,7 +1300,7 @@ impl Mapper {
                     text,
                     compacted,
                 };
-                self.add(id, None, at_ms, body, out);
+                self.add(id, None, body);
             }
             System::ApiRetry(raw) => {
                 let number = |name: &str| raw[name].as_u64();
@@ -1358,24 +1310,24 @@ impl Mapper {
                     }
                     _ => "The request failed; retrying.".into(),
                 };
-                self.notice(NoticeKind::Retry, text, at_ms, out);
+                self.notice(NoticeKind::Retry, text);
             }
-            System::CommandsChanged(raw) => self.commands_listed(&raw, out),
+            System::CommandsChanged(raw) => self.commands_listed(&raw),
             System::Noise => {}
             System::Unknown { subtype } => unrecognised(&format!("system/{subtype}")),
         }
     }
 
-    fn cli_request(&mut self, line: wire::ControlRequestLine, at_ms: i64, out: &mut Vec<Effect>) {
+    fn cli_request(&mut self, line: wire::ControlRequestLine) {
         let subtype = line.request["subtype"].as_str().unwrap_or_default();
         if subtype == "hook_callback" {
-            return self.hook_request(line, out);
+            return self.hook_request(line);
         }
         if subtype != "can_use_tool" {
             // Every request needs an answer or the CLI waits for one.
             tracing::warn!(%subtype, "claude asked for something this driver does not serve");
             let error = format!("{subtype} is not supported");
-            out.push(Effect::Write(control::reply_error(
+            self.out.push(Effect::Write(control::reply_error(
                 &line.request_id,
                 &error,
             )));
@@ -1386,7 +1338,7 @@ impl Mapper {
             Err(error) => {
                 tracing::warn!(%error, "a permission request without the expected fields");
                 let deny = control::deny("The permission request could not be read.");
-                out.push(Effect::Write(control::reply(&line.request_id, deny)));
+                self.answer(&line.request_id, deny);
                 return;
             }
         };
@@ -1458,11 +1410,11 @@ impl Mapper {
         };
         // Never under a subagent, even for its tool: a subagent's fold starts closed and the
         // user must see what waits for them. `tool_item_id` keeps the link to the step.
-        self.add(id.clone(), None, at_ms, body, out);
+        self.add(id.clone(), None, body);
         if kind == PendingKind::Tool
             && let Some(tool_use_id) = &ask.tool_use_id
         {
-            self.set_step_status(tool_use_id, StepStatus::Pending, out);
+            self.set_step_status(tool_use_id, StepStatus::Pending);
         }
         self.pending.push((
             ItemId(id),
@@ -1475,22 +1427,23 @@ impl Mapper {
                 tool_use_id: ask.tool_use_id,
             },
         ));
-        self.sync_status(out);
+        self.sync_status();
     }
 
-    fn hook_request(&mut self, mut line: wire::ControlRequestLine, out: &mut Vec<Effect>) {
+    fn hook_request(&mut self, mut line: wire::ControlRequestLine) {
         let id = line.request_id;
         let point = line.request["callback_id"].as_str();
         let Some(point) = point.and_then(control::hook_point) else {
             tracing::warn!("claude ran a hook this driver did not register");
             let error = "unknown hook callback";
-            out.push(Effect::Write(control::reply_error(&id, error)));
+            self.out
+                .push(Effect::Write(control::reply_error(&id, error)));
             return;
         };
         match hook_ask(&id, point, line.request["input"].take()) {
             Ok(ask) => {
                 self.hooks.push(ask.clone());
-                out.push(Effect::Hook(ask));
+                self.out.push(Effect::Hook(ask));
             }
             Err(error) => {
                 tracing::warn!(?point, %error, "a hook request without the expected fields");
@@ -1501,25 +1454,24 @@ impl Mapper {
                     | HookPoint::AfterFailure
                     | HookPoint::AgentStart => HookAnswer::Nothing,
                 };
-                let output = control::hook_output(point, &answer);
-                out.push(Effect::Write(control::reply(&id, output)));
+                self.answer(&id, control::hook_output(point, &answer));
             }
         }
     }
 
     /// The CLI withdrew a request it had sent.
-    fn cancel(&mut self, request_id: &str, out: &mut Vec<Effect>) {
+    fn cancel(&mut self, request_id: &str) {
         if self.take_hook(request_id).is_some() {
             return;
         }
         let withdrawn = |(_, p): &mut (ItemId, Pending)| p.request_id == request_id;
         let withdrawn = self.pending.extract_if(.., withdrawn).next();
         if let Some((item_id, pending)) = withdrawn {
-            self.settle(&item_id, pending.tool_use_id, Decision::Expired, None, out);
+            self.settle(&item_id, pending.tool_use_id, Decision::Expired, None);
         }
     }
 
-    fn reply(&mut self, reply: wire::ControlResponse, at_ms: i64, out: &mut Vec<Effect>) {
+    fn reply(&mut self, reply: wire::ControlResponse) {
         let at = self
             .asked
             .iter()
@@ -1540,7 +1492,7 @@ impl Mapper {
                 HostRequest::Initialize => format!("Claude Code did not start properly: {error}"),
                 HostRequest::RemoteControl { .. } => error,
                 HostRequest::ContextUsage => {
-                    out.push(Effect::Context(None));
+                    self.out.push(Effect::Context(None));
                     return;
                 }
                 // The message is read once the call is over, as without it.
@@ -1551,7 +1503,7 @@ impl Mapper {
                     format!("Could not stop {name}: {error}")
                 }
             };
-            self.notice(NoticeKind::Error, text, at_ms, out);
+            self.notice(NoticeKind::Error, text);
             return;
         }
         let payload = reply.response.unwrap_or(Value::Null);
@@ -1559,9 +1511,9 @@ impl Mapper {
         match asked {
             HostRequest::Initialize => {
                 self.initialized(&payload);
-                self.commands_listed(&payload, out);
+                self.commands_listed(&payload);
                 if let Some(version) = said("claude_code_version") {
-                    out.push(Effect::Program(version));
+                    self.out.push(Effect::Program(version));
                 }
             }
             // A stopped task leaves the live set before this reply, which says nothing more.
@@ -1593,7 +1545,7 @@ impl Mapper {
             HostRequest::ContextUsage => {
                 let report = control::context_report(&payload);
                 self.meta.compact_at = report.compact_at;
-                out.push(Effect::Context(Some(report)));
+                self.out.push(Effect::Context(Some(report)));
             }
         }
     }
@@ -1653,7 +1605,7 @@ impl Mapper {
         self.refresh_efforts();
     }
 
-    fn commands_listed(&mut self, payload: &Value, out: &mut Vec<Effect>) {
+    fn commands_listed(&mut self, payload: &Value) {
         let Some(listed) = payload["commands"].as_array() else {
             return;
         };
@@ -1666,7 +1618,8 @@ impl Mapper {
                 })
             })
             .collect();
-        out.push(Effect::Commands(self.meta.slash_commands.clone()));
+        self.out
+            .push(Effect::Commands(self.meta.slash_commands.clone()));
     }
 
     fn set_mode(&mut self, mode: String) {
@@ -1715,18 +1668,18 @@ impl Mapper {
         }
     }
 
-    fn set_session(&mut self, session: String, out: &mut Vec<Effect>) {
+    fn set_session(&mut self, session: String) {
         if self.session.as_ref() != Some(&session) {
             self.session = Some(session.clone());
-            out.push(Effect::Session(session));
+            self.out.push(Effect::Session(session));
         }
     }
 
-    fn flush_meta(&mut self, out: &mut Vec<Effect>) {
+    fn flush_meta(&mut self) {
         self.meta.background_agents = self.in_background();
         if self.sent_meta.as_ref() != Some(&self.meta) {
             self.sent_meta = Some(self.meta.clone());
-            out.push(Effect::Event(ThreadEvent::Meta {
+            self.out.push(Effect::Event(ThreadEvent::Meta {
                 meta: self.meta.clone(),
             }));
         }
@@ -1748,14 +1701,14 @@ impl Mapper {
         u32::try_from(agents).unwrap_or(u32::MAX)
     }
 
-    fn notice(&mut self, kind: NoticeKind, text: String, at_ms: i64, out: &mut Vec<Effect>) {
+    fn notice(&mut self, kind: NoticeKind, text: String) {
         let id = self.next_id("n");
         let body = ItemBody::Notice {
             kind,
             text,
             compacted: None,
         };
-        self.add(id, None, at_ms, body, out);
+        self.add(id, None, body);
     }
 
     /// The main agent's tokens in context after its latest request. An aborted request can
@@ -1769,22 +1722,16 @@ impl Mapper {
     }
 
     /// Shows an item of the running turn, in place of the one with its id when there is one.
-    fn add(
-        &mut self,
-        id: String,
-        parent: Option<&str>,
-        at_ms: i64,
-        body: ItemBody,
-        out: &mut Vec<Effect>,
-    ) {
+    fn add(&mut self, id: String, parent: Option<&str>, body: ItemBody) {
         let item = Item {
             id: ItemId(id),
             turn_id: self.turn.as_ref().map(|t| t.id.clone()),
             parent_id: parent.map(|p| ItemId(p.into())),
-            at_ms,
+            at_ms: self.at_ms,
             body,
         };
-        out.push(Effect::Event(ThreadEvent::Upsert { item: item.clone() }));
+        self.out
+            .push(Effect::Event(ThreadEvent::Upsert { item: item.clone() }));
         match self.index.get(&item.id.0) {
             Some(&at) => self.items[at] = item,
             None => {
