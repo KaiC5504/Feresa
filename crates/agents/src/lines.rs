@@ -1,5 +1,4 @@
-//! Cutting stdout into lines when it arrives in pieces that ignore line ends, by the rules the
-//! process reader has always used, so a line split across records joins as in a live read.
+//! Cutting stdout into lines when it arrives in pieces that ignore line ends.
 
 /// The longest stdout line delivered, not counting its terminator; a longer one is dropped.
 pub const MAX_LINE: usize = 64 << 20;

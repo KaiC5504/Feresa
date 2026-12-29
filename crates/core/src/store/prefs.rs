@@ -19,14 +19,10 @@ pub fn set<T: Serialize>(db: &Connection, key: &str, value: &T) -> anyhow::Resul
 
 /// Removes every key that begins with `prefix`.
 pub fn remove_all(db: &Connection, prefix: &str) -> anyhow::Result<()> {
-    db.execute(
-        "DELETE FROM prefs WHERE substr(key, 1, length(?1)) = ?1",
-        [prefix],
-    )?;
-    Ok(())
+    let sql = "DELETE FROM prefs WHERE substr(key, 1, length(?1)) = ?1";
+    super::exec(db, sql, [prefix])
 }
 
 pub fn remove(db: &Connection, key: &str) -> anyhow::Result<()> {
-    db.execute("DELETE FROM prefs WHERE key = ?1", [key])?;
-    Ok(())
+    super::exec(db, "DELETE FROM prefs WHERE key = ?1", [key])
 }

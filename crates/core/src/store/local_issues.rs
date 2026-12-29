@@ -5,7 +5,7 @@ use feresa_protocol::{GithubClosedAs, GithubLink, ProjectId, TimelineEntry};
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 
-use super::{json, jsons, row};
+use super::{exec, json, jsons, row};
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct LocalIssue {
@@ -98,11 +98,12 @@ pub fn insert(
 
 /// Puts a changed issue in the place of the one with its number.
 pub fn save(db: &Connection, folder: &str, issue: &LocalIssue) -> anyhow::Result<()> {
-    db.execute(
-        "UPDATE local_issues SET json = ?3 WHERE path_key = ?1 AND number = ?2",
+    let sql = "UPDATE local_issues SET json = ?3 WHERE path_key = ?1 AND number = ?2";
+    exec(
+        db,
+        sql,
         params![folder, issue.number, serde_json::to_string(issue)?],
-    )?;
-    Ok(())
+    )
 }
 
 #[cfg(test)]

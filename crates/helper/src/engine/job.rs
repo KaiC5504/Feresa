@@ -1,7 +1,7 @@
 //! A Job Object that holds one child's whole process tree.
 
 use std::io;
-use std::os::windows::io::{AsRawHandle, OwnedHandle};
+use std::os::windows::io::{AsRawHandle, BorrowedHandle, OwnedHandle};
 use std::ptr;
 
 use windows_sys::Win32::Foundation::HANDLE;
@@ -21,12 +21,13 @@ const KILLED: u32 = 1;
 /// How many processes of one tree `processes` finds.
 const LISTED: usize = 1024;
 
-/// A Job Object with kill-on-close: when its handle closes, every process in it ends. Only
-/// helpers hold the handle, so the last one that dies takes every tree with it.
-pub(super) struct Job(OwnedHandle);
+/// A Job Object with kill-on-close: when its handle closes, every process in it ends. A helper
+/// shares the handle with no one but another helper, so the last one that dies takes every tree
+/// with it.
+pub struct Job(OwnedHandle);
 
 impl Job {
-    pub(super) fn new() -> io::Result<Job> {
+    pub fn new() -> io::Result<Job> {
         // SAFETY: both pointers may be null (default security, so not inheritable; no name);
         // the result is a fresh handle or null, which `owned` checks.
         let job = Job(unsafe { owned(CreateJobObjectW(ptr::null(), ptr::null())) }?);
@@ -50,15 +51,14 @@ impl Job {
     }
 
     /// For a process created suspended, so nothing it starts can be outside the job.
-    pub(super) fn assign(&self, process: HANDLE) -> io::Result<()> {
-        // SAFETY: the job handle is open for as long as `self` lives; the caller's is too.
-        check(unsafe { AssignProcessToJobObject(self.raw(), process) })
+    pub fn assign(&self, process: BorrowedHandle) -> io::Result<()> {
+        // SAFETY: the job handle is open for as long as `self` lives; the borrowed one is too.
+        check(unsafe { AssignProcessToJobObject(self.raw(), process.as_raw_handle()) })
     }
 
-    pub(super) fn terminate(&self) {
-        // SAFETY: the job handle is open for as long as `self` lives. A failure leaves the
-        // tree to kill-on-close when the job is dropped.
-        unsafe { TerminateJobObject(self.raw(), KILLED) };
+    pub fn terminate(&self) -> io::Result<()> {
+        // SAFETY: the job handle is open for as long as `self` lives.
+        check(unsafe { TerminateJobObject(self.raw(), KILLED) })
     }
 
     /// The processes in it now, to wait on. A process closes its pipes a moment before it has
@@ -88,7 +88,7 @@ impl Job {
             .collect()
     }
 
-    pub(super) fn raw(&self) -> HANDLE {
+    pub fn raw(&self) -> HANDLE {
         self.0.as_raw_handle()
     }
 }

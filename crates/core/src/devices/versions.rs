@@ -100,7 +100,7 @@ impl Versions {
 
 /// Notes what is installed here, and tells the other devices when it changed.
 pub(crate) async fn here(core: &Arc<Core>, own: Option<i64>, newest: Option<i64>) {
-    let to = {
+    let to: Vec<DeviceId> = {
         let state = core.devices.state();
         if state.versions.own == own && state.versions.newest == newest {
             return;
@@ -114,7 +114,6 @@ pub(crate) async fn here(core: &Arc<Core>, own: Option<i64>, newest: Option<i64>
         Ok(())
     })
     .await;
-    let to: Vec<DeviceId> = to;
     for id in to {
         core.devices.state().serve(say_hello(core.clone(), id));
     }
@@ -148,15 +147,10 @@ pub(crate) async fn on_its_way(
         // Its last word can come after the device went.
         if all.online.contains(&to) {
             let versions = &mut all.versions;
-            match state {
-                DeviceUpdateState::Failed { .. } => {
-                    versions
-                        .failed
-                        .insert(to.clone(), (built_ms, Instant::now()));
-                }
-                _ => {
-                    versions.failed.remove(&to);
-                }
+            versions.failed.remove(&to);
+            if let DeviceUpdateState::Failed { .. } = state {
+                let failed = (built_ms, Instant::now());
+                versions.failed.insert(to.clone(), failed);
             }
             versions
                 .updates

@@ -7,11 +7,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use feresa_phone_protocol::{
-    AppInfo, CLOSE_NOT_PAIRED, ChatPage, Event, Failure, MAX_FRAME, MOST_FILES, OfferedFiles,
-    OtherDevice, PcFrame, Reply, Request, VERSION, decode_request,
+    AppInfo, CLOSE_NOT_PAIRED, Event, Failure, MAX_FRAME, MOST_FILES, OfferedFiles, OtherDevice,
+    PcFrame, Reply, Request, VERSION, decode_request,
 };
 use feresa_protocol::{
-    PhoneLink, RpcError, Thread, ThreadClose, ThreadCloseParams, ThreadEventData, ThreadId,
+    ItemId, PhoneLink, RpcError, Thread, ThreadClose, ThreadCloseParams, ThreadEventData, ThreadId,
     ThreadMarkRead, ThreadMarkReadParams,
 };
 use futures_util::StreamExt;
@@ -22,7 +22,7 @@ use tokio::sync::{OwnedSemaphorePermit, mpsc, oneshot, watch};
 use tokio::time::Instant;
 
 use super::acts::{self, Pictures};
-use super::answers::{self, Given, failed, refused};
+use super::answers::{self, failed, refused};
 use super::chat::{Chat, Missed};
 use super::files;
 use super::home::{self, Home};
@@ -122,26 +122,8 @@ enum Open {
     Ready(Box<Chat>),
 }
 
-enum Done {
-    Reply(u64, Reply),
-    Home(u64, Home),
-    Opened {
-        id: u64,
-        turn: u64,
-        thread_id: ThreadId,
-        opened: Result<Box<Opened>, RpcError>,
-    },
-    Older {
-        id: u64,
-        thread_id: ThreadId,
-        before: u32,
-        page: Result<ChatPage, RpcError>,
-    },
-    /// The phone was heard from since it was to have read this chat, or is gone.
-    Heard(ThreadId, bool),
-    Read(ThreadId),
-    Unpaired(u64, Reply),
-}
+/// What is left to do here once a piece of work is over.
+type Done = Box<dyn FnOnce(&mut Talk) -> Result<(), End> + Send>;
 
 impl Talk {
     async fn run(
@@ -195,20 +177,7 @@ impl Talk {
                     Some(body) => talk.request(&body),
                     None => return End::Gone,
                 },
-                Some(done) = talk.work.next(), if !talk.work.is_empty() => match done {
-                    Done::Unpaired(id, reply) => {
-                        let _ = talk.reply(id, reply);
-                        let Talk { out, .. } = talk;
-                        drop(out);
-                        let _ = tokio::time::timeout(LAST_WORDS, async {
-                            writing.as_mut().await;
-                            conn.closed().await;
-                        })
-                        .await;
-                        return End::Unpaired;
-                    }
-                    done => talk.done(done),
-                },
+                Some(done) = talk.work.next(), if !talk.work.is_empty() => done(&mut talk),
                 Some(message) = queue.recv() => match Heard::parse(&message) {
                     Some(heard) => talk.hear(heard),
                     None => Ok(()),
@@ -238,6 +207,15 @@ impl Talk {
                 _ = conn.closed() => return End::Gone,
             };
             if let Err(end) = went {
+                if let End::Unpaired = end {
+                    let Talk { out, .. } = talk;
+                    drop(out);
+                    let _ = tokio::time::timeout(LAST_WORDS, async {
+                        writing.as_mut().await;
+                        conn.closed().await;
+                    })
+                    .await;
+                }
                 return end;
             }
         }
@@ -292,15 +270,15 @@ impl Talk {
             }
             Request::WatchHome {} => {
                 let mut home = self.core.phones.home();
-                self.work.push(Box::pin(async move {
+                self.beside(async move {
                     let known = home.wait_for(Option::is_some);
                     let known = tokio::time::timeout(HOME_WAIT, known).await;
                     let home = known
                         .ok()
                         .and_then(Result::ok)
                         .and_then(|home| home.clone());
-                    Done::Home(id, home)
-                }));
+                    move |talk: &mut Talk| talk.watch_home(id, home)
+                });
             }
             Request::OpenChat { thread_id, items } => self.open(id, ThreadId(thread_id), items),
             Request::OlderRows {
@@ -320,13 +298,10 @@ impl Talk {
                 item_id,
                 answer,
             } => {
-                let given = Given {
-                    answer_id,
-                    thread_id,
-                    item_id,
-                    answer,
-                };
-                self.work(id, answers::give(&self.core, &self.phone, given));
+                let (thread_id, item_id) = (ThreadId(thread_id), ItemId(item_id));
+                let (core, phone) = (&self.core, &self.phone);
+                let given = answers::give(core, phone, answer_id, thread_id, item_id, answer);
+                self.work(id, given);
             }
             Request::SetPush { push } => {
                 let (core, phone) = (self.core.clone(), self.phone.clone());
@@ -393,7 +368,10 @@ impl Talk {
                         Ok(_) => Reply::Done {},
                         Err(err) => refused(internal(err)),
                     };
-                    let _ = answered.send(Done::Unpaired(id, reply));
+                    let _ = answered.send(Box::new(move |talk| {
+                        let _ = talk.reply(id, reply);
+                        Err(End::Unpaired)
+                    }));
                     // The last phone's going closes the link, which its answer still needs.
                     conn.closed().await;
                     core.phones.settle(&core).await;
@@ -446,9 +424,32 @@ impl Talk {
         Ok(())
     }
 
-    fn work(&mut self, id: u64, reply: impl Future<Output = Reply> + Send + 'static) {
+    /// Goes on with the requests during `work`, and then does what that answers.
+    fn beside<D>(&mut self, work: impl Future<Output = D> + Send + 'static)
+    where
+        D: FnOnce(&mut Talk) -> Result<(), End> + Send + 'static,
+    {
         self.work
-            .push(Box::pin(async move { Done::Reply(id, reply.await) }));
+            .push(Box::pin(async move { Box::new(work.await) as Done }));
+    }
+
+    fn work(&mut self, id: u64, reply: impl Future<Output = Reply> + Send + 'static) {
+        self.beside(async move {
+            let reply = reply.await;
+            move |talk: &mut Talk| talk.reply(id, reply)
+        });
+    }
+
+    fn watch_home(&mut self, id: u64, home: Home) -> Result<(), End> {
+        let Some(home) = home else {
+            return self.fail(id, Failure::Unavailable, "Feresa is still starting.");
+        };
+        let sessions = home.sessions.clone();
+        self.home = Some(home);
+        // It may have changed since it was read.
+        self.home_changed = true;
+        self.due = Some(Instant::now());
+        self.reply(id, Reply::Home { sessions })
     }
 
     fn greeted(&self, app: AppInfo) {
@@ -473,78 +474,27 @@ impl Talk {
         };
         self.chats.insert(thread_id.clone(), waiting);
         let opening = pages::open(&self.core, &self.client.conn, thread_id.clone(), asked);
-        self.work.push(Box::pin(async move {
-            Done::Opened {
-                id,
-                turn,
-                thread_id,
-                opened: opening.await.map(Box::new),
-            }
-        }));
+        self.beside(async move {
+            let opened = opening.await;
+            move |talk: &mut Talk| talk.opened(id, turn, thread_id, opened)
+        });
     }
 
     fn older(&mut self, id: u64, thread_id: ThreadId, before: u32, asked: u32) {
         let conn = &self.client.conn;
         let page = pages::older(&self.core, conn, thread_id.clone(), before, asked);
-        self.work.push(Box::pin(async move {
-            Done::Older {
-                id,
-                thread_id,
-                before,
-                page: page.await,
-            }
-        }));
-    }
-
-    fn done(&mut self, done: Done) -> Result<(), End> {
-        match done {
-            Done::Reply(id, reply) => self.reply(id, reply),
-            Done::Home(id, None) => {
-                self.fail(id, Failure::Unavailable, "Feresa is still starting.")
-            }
-            Done::Home(id, Some(home)) => {
-                let sessions = home.sessions.clone();
-                self.home = Some(home);
-                // It may have changed since it was read.
-                self.home_changed = true;
-                self.due = Some(Instant::now());
-                self.reply(id, Reply::Home { sessions })
-            }
-            Done::Opened {
-                id,
-                turn,
-                thread_id,
-                opened,
-            } => self.opened(id, turn, thread_id, opened),
-            Done::Older {
-                id,
-                thread_id,
-                before,
-                page,
-            } => match page {
-                Ok(page) => {
-                    if let Some(Open::Ready(chat)) = self.chats.get_mut(&thread_id) {
-                        chat.older_sent(before, page.rows.last());
-                    }
-                    self.reply(id, Reply::Chat { page })
+        self.beside(async move {
+            let page = page.await;
+            move |talk: &mut Talk| {
+                if let Ok(page) = &page
+                    && let Some(Open::Ready(chat)) = talk.chats.get_mut(&thread_id)
+                {
+                    chat.older_sent(before, page.rows.last());
                 }
-                Err(err) => self.reply(id, refused(err)),
-            },
-            Done::Heard(thread_id, there) => {
-                self.mark_read(thread_id, there);
-                Ok(())
+                let reply = page.map(|page| Reply::Chat { page });
+                talk.reply(id, reply.unwrap_or_else(refused))
             }
-            Done::Read(thread_id) => {
-                if let Some(Open::Ready(chat)) = self.chats.get_mut(&thread_id) {
-                    chat.reading = false;
-                    if std::mem::take(&mut chat.read_again) {
-                        self.read_along(&thread_id);
-                    }
-                }
-                Ok(())
-            }
-            Done::Unpaired(..) => Err(End::Unpaired),
-        }
+        });
     }
 
     fn opened(
@@ -552,7 +502,7 @@ impl Talk {
         id: u64,
         turn: u64,
         thread_id: ThreadId,
-        opened: Result<Box<Opened>, RpcError>,
+        opened: Result<Opened, RpcError>,
     ) -> Result<(), End> {
         let mine = match self.chats.get(&thread_id) {
             Some(Open::Asked { turn: asked, .. }) => *asked == turn,
@@ -564,7 +514,7 @@ impl Talk {
             }
         };
         let opened = match opened {
-            Ok(opened) => *opened,
+            Ok(opened) => opened,
             Err(err) => {
                 if mine {
                     self.chats.remove(&thread_id);
@@ -633,9 +583,11 @@ impl Talk {
                 is_new
             }),
             Heard::Draft(draft) => self.each_open(|chat| chat.hear_of_draft(draft.clone())),
-            Heard::SessionGone(id) => self.gone(|chat| chat.place.session_id == id.0)?,
-            Heard::ProjectGone(id) => self.gone(|chat| chat.project_id == id)?,
-            Heard::Project(_) | Heard::Ended { .. } => {}
+            Heard::SessionGone(gone) => {
+                self.gone(|chat| chat.place.session_id == gone.session_id.0)?;
+            }
+            Heard::ProjectGone(gone) => self.gone(|chat| chat.project_id == gone.project_id)?,
+            Heard::Project(_) | Heard::Alert(_) => {}
         }
         Ok(())
     }
@@ -677,10 +629,13 @@ impl Talk {
             return;
         }
         let (phone, thread_id) = (self.conn.clone(), thread_id.clone());
-        self.work.push(Box::pin(async move {
+        self.beside(async move {
             let there = is_there(&phone).await;
-            Done::Heard(thread_id, there)
-        }));
+            move |talk: &mut Talk| {
+                talk.mark_read(thread_id, there);
+                Ok(())
+            }
+        });
     }
 
     fn mark_read(&mut self, thread_id: ThreadId, there: bool) {
@@ -689,7 +644,7 @@ impl Talk {
             return;
         }
         let (core, conn) = (self.core.clone(), self.client.conn.clone());
-        self.work.push(Box::pin(async move {
+        self.beside(async move {
             let params = ThreadMarkReadParams {
                 thread_id: thread_id.clone(),
             };
@@ -701,8 +656,16 @@ impl Talk {
                 tracing::debug!("a chat a phone shows was not marked read: {}", err.message);
             }
             core.threads.tell(&thread_id, Command::ReadSoFar);
-            Done::Read(thread_id)
-        }));
+            move |talk: &mut Talk| {
+                if let Some(Open::Ready(chat)) = talk.chats.get_mut(&thread_id) {
+                    chat.reading = false;
+                    if std::mem::take(&mut chat.read_again) {
+                        talk.read_along(&thread_id);
+                    }
+                }
+                Ok(())
+            }
+        });
     }
 
     fn leave(&self, thread_id: &ThreadId) {
@@ -756,16 +719,18 @@ impl Talk {
     fn see_through(&mut self, id: u64, work: impl Future<Output = Reply> + Send + 'static) {
         let done = self.promise(id);
         self.core.phones.spawn(async move {
-            let _ = done.send(Done::Reply(id, work.await));
+            let reply = work.await;
+            let _ = done.send(Box::new(move |talk| talk.reply(id, reply)));
         });
     }
 
     /// Takes in what is sent to it as part of this phone's work.
     fn promise(&mut self, id: u64) -> oneshot::Sender<Done> {
-        let (done, result) = oneshot::channel();
+        let (done, result) = oneshot::channel::<Done>();
         self.work.push(Box::pin(async move {
-            let stopping = |_| Done::Reply(id, failed(Failure::Unavailable, "Feresa is stopping."));
-            result.await.unwrap_or_else(stopping)
+            result.await.unwrap_or_else(|_| {
+                Box::new(move |talk| talk.fail(id, Failure::Unavailable, "Feresa is stopping."))
+            })
         }));
         done
     }

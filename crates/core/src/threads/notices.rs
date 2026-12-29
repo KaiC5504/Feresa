@@ -8,6 +8,9 @@ use std::path::Path;
 use feresa_agents::{Exit, claude};
 use feresa_protocol::AgentKind;
 
+use super::Lifted;
+use super::runtime::Cut;
+
 /// The most of the agent's own error output a notice quotes.
 const QUOTE_CHARS: usize = 160;
 /// Windows cannot start a program in a folder whose path is longer than this, in UTF-16 units.
@@ -122,61 +125,65 @@ pub(super) fn signed_out(name: &str) -> String {
     format!("{name} is signed out. Open a terminal, run \"claude\" and sign in. {RETRY}")
 }
 
-pub(super) fn died_before_session(name: &str, exit: Option<&Exit>) -> String {
-    format!(
-        "{name} stopped before this chat could start ({}). {RETRY}",
-        cause(exit)
-    )
+/// Why a chat that was cut off before its agent had a conversation did not start.
+pub(super) fn not_begun(name: &str, cut: Cut<'_>) -> String {
+    match cut {
+        Cut::Died(exit) => format!(
+            "{name} stopped before this chat could start ({}). {RETRY}",
+            cause(exit)
+        ),
+        Cut::PassedOver => not_taken(name),
+        _ => format!("Feresa was closed before {name} could start this chat. {RETRY}"),
+    }
 }
 
-pub(super) fn resuming_after_move(name: &str) -> String {
-    format!("This chat moved here in the middle of an answer. Starting {name} again to carry on.")
+/// That the agent starts again, to finish a `turn` or else on a message it had not started on.
+pub(super) fn going_on(name: &str, cut: Cut<'_>, turn: bool) -> String {
+    match cut {
+        Cut::Died(_) | Cut::PassedOver if turn => format!(
+            "{name} stopped in the middle of its answer ({}). Starting it again to carry on.",
+            cause(cut.exit())
+        ),
+        Cut::Died(exit) => format!(
+            "{name} stopped before it started on your message ({}). Starting it again.",
+            cause(exit)
+        ),
+        Cut::PassedOver => format!("{name} did not start on your message. Starting it again."),
+        _ if !turn => format!(
+            "Feresa was closed before {name} started on your message. Starting {name} again."
+        ),
+        Cut::CoreClosed => format!(
+            "Feresa was closed in the middle of an answer. Starting {name} again to carry on."
+        ),
+        Cut::Updated => {
+            "Feresa was updated in the middle of an answer. Starting Claude again to carry on."
+                .into()
+        }
+        Cut::Lifted(Lifted::Unlocked) => format!(
+            "This chat was stopped in the middle of an answer. Starting {name} again to carry on."
+        ),
+        Cut::Lifted(Lifted::Arrived) => format!(
+            "This chat moved here in the middle of an answer. Starting {name} again to carry on."
+        ),
+    }
 }
 
-pub(super) fn closed_before_session(name: &str) -> String {
-    format!("Feresa was closed before {name} could start this chat. {RETRY}")
-}
-
-pub(super) fn resuming(name: &str, exit: Option<&Exit>) -> String {
-    format!(
-        "{name} stopped in the middle of its answer ({}). Starting it again to carry on.",
-        cause(exit)
-    )
-}
-
-pub(super) fn died_unstarted(name: &str, exit: Option<&Exit>) -> String {
-    format!(
-        "{name} stopped before it started on your message ({}). Starting it again.",
-        cause(exit)
-    )
-}
-
-pub(super) fn closed_unstarted(name: &str) -> String {
-    format!("Feresa was closed before {name} started on your message. Starting {name} again.")
-}
-
-/// The agent never started on a message it was given, and was ended for it.
-pub(super) fn passed_over(name: &str) -> String {
-    format!("{name} did not start on your message. Starting it again.")
-}
-
-pub(super) fn resuming_after_restart(name: &str) -> String {
-    format!("Feresa was closed in the middle of an answer. Starting {name} again to carry on.")
+pub(super) fn gave_up(name: &str, turn: bool, times: u32, exit: Option<&Exit>) -> String {
+    let cause = cause(exit);
+    if turn {
+        format!(
+            "{name} stopped in the middle of its answer {times} times in a row ({cause}). Press Retry to carry on from where it stopped."
+        )
+    } else {
+        format!(
+            "{name} stopped {times} times in a row before it started on your message ({cause}). {RETRY}"
+        )
+    }
 }
 
 /// One let go of earlier, or that would not end when it was told to.
 pub(super) fn earlier_agent_alive() -> String {
     "The agent this chat had before has not ended yet, so a new one was not started. Try again in a moment.".into()
-}
-
-/// The session was locked, so its agent was ended, and it stayed on this device after all.
-pub(super) fn resuming_after_lock(name: &str) -> String {
-    format!("This chat was stopped in the middle of an answer. Starting {name} again to carry on.")
-}
-
-/// The agent a core update left running could not be taken over, so it was ended.
-pub(super) fn updated_mid_answer() -> String {
-    "Feresa was updated in the middle of an answer. Starting Claude again to carry on.".into()
 }
 
 pub(super) fn updating_claude(to: &str) -> String {
@@ -210,20 +217,6 @@ pub(super) fn not_answered(name: &str) -> String {
 
 pub(super) fn image_missing() -> String {
     "An image from this message is missing; sent the text without it.".to_owned()
-}
-
-pub(super) fn gave_up(name: &str, times: u32, exit: Option<&Exit>) -> String {
-    format!(
-        "{name} stopped in the middle of its answer {times} times in a row ({}). Press Retry to carry on from where it stopped.",
-        cause(exit)
-    )
-}
-
-pub(super) fn gave_up_unstarted(name: &str, times: u32, exit: Option<&Exit>) -> String {
-    format!(
-        "{name} stopped {times} times in a row before it started on your message ({}). {RETRY}",
-        cause(exit)
-    )
 }
 
 fn cause(exit: Option<&Exit>) -> String {

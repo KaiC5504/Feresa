@@ -2,8 +2,10 @@
 //! the saved chat already shows from what happened after its save.
 
 use std::borrow::Cow;
+use std::collections::VecDeque;
 use std::error::Error;
 use std::fmt;
+use std::mem::discriminant;
 
 use feresa_helper_protocol::{Record, RecordBody};
 use feresa_protocol::ItemId;
@@ -80,73 +82,58 @@ pub fn replay(
         return Err(ReplayFailure::BadTag);
     }
     let book = Book::read(records, saved)?;
+    let by_user = |echo: &&Echo| matches!(echo.tag, InTag::Input { .. });
     let mut walk = Walk {
-        feed: Feed::new(&tag.start, &tag.prefix),
+        so_far: Replayed {
+            feed: Feed::new(&tag.start, &tag.prefix),
+            silent: Vec::new(),
+            given: Vec::new(),
+            live: Vec::new(),
+            unsent: Vec::new(),
+            stdin_closed: book.stdin_closed,
+            exit: None,
+        },
         saved,
         echoes: &book.echoes,
-        inputs: book
-            .echoes
-            .iter()
-            .filter(|echo| matches!(echo.tag, InTag::Input { .. }))
-            .collect(),
-        next_input: 0,
+        inputs: book.echoes.iter().filter(by_user).collect(),
         live: false,
-        silent: Vec::new(),
-        given: Vec::new(),
-        live_effects: Vec::new(),
-        unsent: Vec::new(),
     };
 
     walk.at(saved.writes >= 1)?;
-    let init = walk.feed.initialize();
+    let init = walk.so_far.feed.initialize();
     walk.made(init)?;
     for &(seq, at_ms, offset, bytes) in &book.outs {
         walk.inputs_at(offset)?;
         walk.at(seq <= saved.seq)?;
-        let fed = walk.feed.out(seq, at_ms, bytes);
+        let fed = walk.so_far.feed.out(seq, at_ms, bytes);
         walk.effects(fed.effects);
         for reply in fed.replies {
             walk.made(reply)?;
         }
     }
     walk.inputs_at(book.out_end)?;
-    if walk.next_input < walk.inputs.len() {
+    if !walk.inputs.is_empty() {
         return Err(ReplayFailure::Misaligned);
     }
-    if let Some((seq, at_ms, _)) = book.exit {
+    if let Some((seq, at_ms, exit)) = book.exit {
         walk.at(seq <= saved.seq)?;
         if !walk.live {
             // The exit empties the child's queue.
-            walk.given = walk.feed.unread();
+            walk.so_far.given = walk.so_far.feed.unread();
         }
-        let effects = walk.feed.exited(seq, at_ms);
+        let effects = walk.so_far.feed.exited(seq, at_ms);
         walk.effects(effects);
+        walk.so_far.exit = Some((exit, at_ms));
     }
     if !walk.live {
         walk.cross()?;
     }
-    if let Some(echo) = book.echoes.get(walk.feed.position().writes as usize) {
+    let mut replayed = walk.so_far;
+    if let Some(echo) = book.echoes.get(replayed.feed.position().writes as usize) {
         return Err(ReplayFailure::Diverged { seq: echo.seq() });
     }
-    walk.feed.seen(records.len() as u64);
-
-    let Walk {
-        feed,
-        silent,
-        given,
-        live_effects,
-        unsent,
-        ..
-    } = walk;
-    Ok(Replayed {
-        feed,
-        silent,
-        given,
-        live: live_effects,
-        unsent,
-        stdin_closed: book.stdin_closed,
-        exit: book.exit.map(|(_, at_ms, exit)| (exit, at_ms)),
-    })
+    replayed.feed.seen(records.len() as u64);
+    Ok(replayed)
 }
 
 /// One Write as the record holds it, rejoined from the In records it was split over.
@@ -202,6 +189,7 @@ impl Echo<'_> {
 }
 
 /// The records sorted out: stdout in order, every Write the child was given, and its end.
+#[derive(Default)]
 struct Book<'a> {
     /// Each Out as seq, time, offset and bytes.
     outs: Vec<(u64, i64, u64, &'a [u8])>,
@@ -215,13 +203,7 @@ struct Book<'a> {
 
 impl<'a> Book<'a> {
     fn read(records: &'a [Record], saved: Position) -> Result<Book<'a>, ReplayFailure> {
-        let mut book = Book {
-            outs: Vec::new(),
-            out_end: 0,
-            echoes: Vec::new(),
-            stdin_closed: false,
-            exit: None,
-        };
+        let mut book = Book::default();
         // A Write whose last piece has not come yet, with its tag as written.
         let mut open: Option<(Echo<'a>, &'a str)> = None;
         let mut saved_out = 0;
@@ -300,18 +282,13 @@ impl<'a> Book<'a> {
 }
 
 struct Walk<'a> {
-    feed: Feed,
+    so_far: Replayed,
     saved: Position,
     echoes: &'a [Echo<'a>],
-    /// The echoes of the user's inputs, in order.
-    inputs: Vec<&'a Echo<'a>>,
-    next_input: usize,
+    /// The echoes of the user's inputs the feed has not had, in order.
+    inputs: VecDeque<&'a Echo<'a>>,
     /// Past the save point.
     live: bool,
-    silent: Vec<Effect>,
-    given: Vec<ItemId>,
-    live_effects: Vec<Effect>,
-    unsent: Vec<Outgoing>,
 }
 
 impl Walk<'_> {
@@ -326,20 +303,20 @@ impl Walk<'_> {
     }
 
     fn cross(&mut self) -> Result<(), ReplayFailure> {
-        let at = self.feed.position();
+        let at = self.so_far.feed.position();
         if at.out_bytes != self.saved.out_bytes || at.writes != self.saved.writes {
             return Err(ReplayFailure::Misaligned);
         }
         self.live = true;
-        self.given.extend(self.feed.unread());
+        self.so_far.given.extend(self.so_far.feed.unread());
         Ok(())
     }
 
     fn effects(&mut self, effects: Vec<Effect>) {
         if self.live {
-            self.live_effects.extend(effects);
+            self.so_far.live.extend(effects);
         } else {
-            self.silent.extend(effects);
+            self.so_far.silent.extend(effects);
         }
     }
 
@@ -347,13 +324,10 @@ impl Walk<'_> {
     /// still to send when not.
     fn made(&mut self, outgoing: Outgoing) -> Result<(), ReplayFailure> {
         let Some(echo) = self.echoes.get(outgoing.tag.n() as usize - 1) else {
-            self.unsent.push(outgoing);
+            self.so_far.unsent.push(outgoing);
             return Ok(());
         };
-        let same_kind = matches!(
-            (&echo.tag, &outgoing.tag),
-            (InTag::Init { .. }, InTag::Init { .. }) | (InTag::Reply { .. }, InTag::Reply { .. })
-        );
+        let same_kind = discriminant(&echo.tag) == discriminant(&outgoing.tag);
         if !same_kind || echo.after != outgoing.after {
             return Err(ReplayFailure::Diverged { seq: echo.seq() });
         }
@@ -362,10 +336,7 @@ impl Walk<'_> {
 
     /// Gives the feed the user's inputs made when the core had used `offset` stdout bytes.
     fn inputs_at(&mut self, offset: u64) -> Result<(), ReplayFailure> {
-        while let Some(&echo) = self.inputs.get(self.next_input) {
-            if echo.after > offset {
-                break;
-            }
+        while let Some(echo) = self.inputs.pop_front_if(|echo| echo.after <= offset) {
             // Made in the middle of an Out record, where no core ever stood.
             if echo.after < offset {
                 return Err(ReplayFailure::Misaligned);
@@ -378,7 +349,7 @@ impl Walk<'_> {
             let by_interrupt = matches!(input, TaggedInput::SendNow { .. })
                 && control::is_interrupt(&echo.bytes());
             let (effects, outgoing) = if by_interrupt {
-                self.feed.send_now_by_interrupt(input.clone())
+                self.so_far.feed.send_now_by_interrupt(input.clone())
             } else {
                 let input = input
                     .clone()
@@ -387,16 +358,15 @@ impl Walk<'_> {
                 if self.live
                     && let Input::Send { item_id, .. } = &input
                 {
-                    self.given.push(item_id.clone());
+                    self.so_far.given.push(item_id.clone());
                 }
-                self.feed.input(input)
+                self.so_far.feed.input(input)
             };
             if outgoing.tag.n() != *n {
                 return Err(diverged);
             }
             echo.stands_for(&outgoing.bytes)?;
             self.effects(effects);
-            self.next_input += 1;
         }
         Ok(())
     }

@@ -20,16 +20,15 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use feresa_protocol::{
-    AgentCall, AppUse, AppUseParams, BrowserUse, BrowserUseParams, Device, DeviceList, DraftCreate,
-    DraftCreateParams, DraftGet, DraftIdParams, DraftPost, DraftPostFound, DraftState, DraftUpdate,
-    DraftUpdateParams, Empty, FileAsk, FileAskParams, FolderAsk, GithubChangeIssue,
-    GithubChangeIssueParams, IssueDraft, LocalIssueUpdate, LocalIssueUpdateParams, LocalIssuesRead,
-    MAYBE_DONE, MCP_SERVER, MoveCheck, MoveRunning, PageAnswer, PhoneLogRead, PhoneStatusGet,
-    ProgramId, ProgramStop, ProgramStopParams, ProgramsList, ProgramsListParams, RunningKind,
-    RunningThing, ScreenUse, ScreenUseParams, SessionFinish, SessionFinishParams, SessionMove,
-    SessionMoveCheck, SessionMoveCheckParams, SessionMoveParams, SimulatorUse, SimulatorUseParams,
-    SkillPropose, ThreadGet, ThreadGetParams, ThreadId, draft_result_text, drafted_text,
-    skill_result_text,
+    AgentCall, AppUse, BrowserUse, Device, DeviceList, DraftCreate, DraftCreateParams, DraftGet,
+    DraftIdParams, DraftPost, DraftPostFound, DraftState, DraftUpdate, DraftUpdateParams, Empty,
+    FileAsk, FileAskParams, FolderAsk, GithubChangeIssue, GithubChangeIssueParams, IssueDraft,
+    LocalIssueUpdate, LocalIssueUpdateParams, LocalIssuesRead, MAYBE_DONE, MCP_SERVER, MoveCheck,
+    MoveRunning, PageAnswer, PhoneLogRead, PhoneStatusGet, ProgramId, ProgramStop,
+    ProgramStopParams, ProgramsList, ProgramsListParams, RunningKind, RunningThing, ScreenUse,
+    SessionFinish, SessionFinishParams, SessionMove, SessionMoveCheck, SessionMoveCheckParams,
+    SessionMoveParams, SimulatorUse, SkillPropose, ThreadGet, ThreadGetParams, ThreadId,
+    draft_result_text, drafted_text, skill_result_text,
 };
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -208,25 +207,18 @@ impl Server {
         if let Some(arguments) = arguments.as_object_mut() {
             arguments.insert("tool".into(), task.into());
         }
-        let thread_id = self.thread_id.clone();
+        let params = json!({"thread_id": self.thread_id, "task": arguments});
         Some(match of {
-            "simulator" => parse(name, arguments).and_then(|task| {
-                self.call_window::<SimulatorUse>(SimulatorUseParams { thread_id, task })
-            }),
-            "screen" => parse(name, arguments).and_then(|task| {
-                self.call_window::<ScreenUse>(ScreenUseParams { thread_id, task })
-            }),
-            "app" => parse(name, arguments)
-                .and_then(|task| self.call_window::<AppUse>(AppUseParams { thread_id, task })),
-            _ => parse(name, arguments).and_then(|task| {
-                self.call_window::<BrowserUse>(BrowserUseParams { thread_id, task })
-            }),
+            "simulator" => self.call_window::<SimulatorUse>(name, params),
+            "screen" => self.call_window::<ScreenUse>(name, params),
+            "app" => self.call_window::<AppUse>(name, params),
+            _ => self.call_window::<BrowserUse>(name, params),
         })
     }
 
     /// `call` for what Claude does in the window, which the core too waits for after an update.
-    fn call_window<M: AgentCall>(&self, params: M::Params) -> Result<M::Result, String> {
-        self.call_within::<M>(params, self.patience + COMES_BACK_WITHIN)
+    fn call_window<M: AgentCall>(&self, tool: &str, params: Value) -> Result<M::Result, String> {
+        self.call_within::<M>(parse(tool, params)?, self.patience + COMES_BACK_WITHIN)
     }
 
     fn draft(&self, arguments: Value) -> Result<String, String> {
@@ -273,15 +265,11 @@ impl Server {
 
     fn update(&self, arguments: Value) -> Result<String, String> {
         let args: UpdateArgs = parse("update_draft_issue", arguments)?;
-        follows(args.title.as_deref(), args.labels.as_deref())
-            .map_err(|missing| format!("Nothing was changed. {missing}"))?;
+        let unchanged = |missing| format!("Nothing was changed. {missing}");
+        follows(args.title.as_deref(), args.labels.as_deref()).map_err(unchanged)?;
         let draft = self.ensure_ours(&args.draft)?;
-        let labels = match changed_labels(&draft.labels, &args) {
-            None => None,
-            Some(changed) => {
-                Some(changed.map_err(|missing| format!("Nothing was changed. {missing}"))?)
-            }
-        };
+        let labels = changed_labels(&draft.labels, &args).transpose();
+        let labels = labels.map_err(unchanged)?;
         let params = DraftUpdateParams {
             draft_id: args.draft,
             title: args.title,

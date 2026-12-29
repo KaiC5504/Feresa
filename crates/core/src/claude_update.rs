@@ -108,8 +108,7 @@ pub(crate) enum Hold {
 pub struct ClaudeUpdates {
     releases: Option<Arc<dyn ClaudeReleases>>,
     hold: watch::Sender<Hold>,
-    flight: Arc<tokio::sync::Mutex<Tried>>,
-    last_check: Mutex<Option<Instant>>,
+    flight: Arc<tokio::sync::Mutex<Flight>>,
     /// Why the last update that held chats failed, until the next one.
     failure: Mutex<Option<String>>,
     hourly: Mutex<Option<JoinHandle<()>>>,
@@ -117,16 +116,12 @@ pub struct ClaudeUpdates {
     stopped: AtomicBool,
 }
 
-/// The last release an update did not reach, and when it may be tried again.
+/// Held for as long as a check is under way.
 #[derive(Default)]
-struct Tried(Option<(String, Instant)>);
-
-impl Tried {
-    fn lately(&self, latest: &str) -> bool {
-        self.0
-            .as_ref()
-            .is_some_and(|(version, until)| version == latest && Instant::now() < *until)
-    }
+struct Flight {
+    last_check: Option<Instant>,
+    /// The last release an update did not reach, and when it may be tried again.
+    tried: Option<(String, Instant)>,
 }
 
 impl ClaudeUpdates {
@@ -135,7 +130,6 @@ impl ClaudeUpdates {
             releases,
             hold: watch::Sender::new(Hold::Open),
             flight: Arc::default(),
-            last_check: Mutex::new(None),
             failure: Mutex::new(None),
             hourly: Mutex::new(None),
             stopped: AtomicBool::new(false),
@@ -198,8 +192,8 @@ pub async fn check_claude_code(core: &Arc<Core>) {
     if core.claude_updates.releases.is_none() {
         return;
     }
-    let flight = core.claude_updates.flight.clone().lock_owned().await;
-    *lock(&core.claude_updates.last_check) = Some(Instant::now());
+    let mut flight = core.claude_updates.flight.clone().lock_owned().await;
+    flight.last_check = Some(Instant::now());
     core.claude_updates.hold(Hold::Checking {
         since: Instant::now(),
     });
@@ -214,26 +208,16 @@ fn check_soon(core: &Arc<Core>, gap: Duration, hold: bool) {
     if updates.releases.is_none() {
         return;
     }
-    let Ok(flight) = updates.flight.clone().try_lock_owned() else {
+    let Ok(mut flight) = updates.flight.clone().try_lock_owned() else {
         return;
     };
-    {
-        let mut last = lock(&updates.last_check);
-        if last.is_some_and(|at| at.elapsed() < gap) {
-            return;
-        }
-        *last = Some(Instant::now());
+    if flight.last_check.is_some_and(|at| at.elapsed() < gap) {
+        return;
     }
-    let ours = core
-        .config
-        .drivers
-        .get(AgentKind::Claude)
-        .and_then(|driver| {
-            driver
-                .install()
-                .map(|install| !installed_by_winget(&install.exe))
-        });
-    if hold && ours != Some(false) {
+    flight.last_check = Some(Instant::now());
+    let driver = core.config.drivers.get(AgentKind::Claude);
+    let install = driver.as_ref().and_then(|driver| driver.install());
+    if hold && !install.is_some_and(|install| installed_by_winget(&install.exe)) {
         updates.hold(Hold::Checking {
             since: Instant::now(),
         });
@@ -251,7 +235,7 @@ impl Drop for Reopen<'_> {
     }
 }
 
-async fn check(core: &Arc<Core>, mut tried: OwnedMutexGuard<Tried>) {
+async fn check(core: &Arc<Core>, mut flight: OwnedMutexGuard<Flight>) {
     let updates = &core.claude_updates;
     let _reopen = Reopen(&updates.hold);
     let Some(releases) = updates.releases.clone() else {
@@ -277,14 +261,16 @@ async fn check(core: &Arc<Core>, mut tried: OwnedMutexGuard<Tried>) {
             return;
         }
     };
-    if !newer(&latest, &found.version) || tried.lately(&latest) {
+    let tried = flight.tried.as_ref();
+    let lately = tried.is_some_and(|(of, until)| *of == latest && Instant::now() < *until);
+    if !newer(&latest, &found.version) || lately {
         return;
     }
     // It may have been updated outside Feresa since it was found.
     let (driver, installed) = find_again(drivers, driver, found.clone()).await;
     if !newer(&latest, &installed.version) {
         if installed.version != found.version {
-            program_changed(core);
+            core.threads.program_changed();
         }
         return;
     }
@@ -312,18 +298,19 @@ async fn check(core: &Arc<Core>, mut tried: OwnedMutexGuard<Tried>) {
         // Claude Code's own updater follows the owner's release channel, which may trail.
         Ok(()) => {
             tracing::info!(version = %after.version, %latest, "Claude Code's updater stayed behind the newest release");
-            tried.0 = Some((latest, Instant::now() + retry));
+            flight.tried = Some((latest, Instant::now() + retry));
             None
         }
         Err(err) => {
             tracing::warn!("updating Claude Code failed: {err}");
-            tried.0 = Some((latest, Instant::now() + retry));
+            flight.tried = Some((latest, Instant::now() + retry));
             held.then_some(err)
         }
     };
     *lock(&updates.failure) = failure;
+    // Agents already running carry on with the old program; each starts again once quiet.
     if after.version != found.version {
-        program_changed(core);
+        core.threads.program_changed();
     }
 }
 
@@ -340,11 +327,6 @@ async fn find_again(
     };
     let found = driver.install().cloned().unwrap_or(install);
     (driver, found)
-}
-
-/// Agents already running carry on with the old program; each starts again once quiet.
-fn program_changed(core: &Arc<Core>) {
-    core.threads.program_changed();
 }
 
 /// Whether `latest` is a later version than `installed`; false when either cannot be read.

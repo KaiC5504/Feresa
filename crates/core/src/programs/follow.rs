@@ -146,7 +146,7 @@ struct Label {
     name: String,
     command: Option<String>,
     item: Option<ItemId>,
-    /// As Claude gave it, and in which shell.
+    /// As Claude gave it, and in which shell, when that is known.
     asked: Option<(String, Shell)>,
 }
 
@@ -155,8 +155,6 @@ struct Asked {
     call: String,
     command: String,
     label: Arc<Label>,
-    /// `None` when that is not known.
-    bash: Option<bool>,
     at: u64,
 }
 
@@ -165,7 +163,7 @@ impl Asked {
         call: &str,
         command: &str,
         description: Option<&str>,
-        bash: Option<bool>,
+        shell: Option<Shell>,
         at: u64,
     ) -> Asked {
         let line = words::one_line(command);
@@ -174,16 +172,12 @@ impl Asked {
             command: name.is_some().then(|| line.clone()),
             name: name.unwrap_or(line),
             item: Some(ItemId(call.to_owned())),
-            asked: bash.map(|bash| {
-                let shell = if bash { Shell::Bash } else { Shell::PowerShell };
-                (command.to_owned(), shell)
-            }),
+            asked: shell.map(|shell| (command.to_owned(), shell)),
         };
         Asked {
             call: call.to_owned(),
             command: command.to_owned(),
             label: Arc::new(label),
-            bash,
             at,
         }
     }
@@ -370,7 +364,9 @@ impl State {
         let at = self.asked.iter().position(named).or_else(|| {
             // PowerShell is given its command out of sight, so only the one that waits can be it.
             let bash = line.contains("eval '");
-            let fits = |(_, it): &(usize, &Asked)| before(it) && it.bash.unwrap_or(false) == bash;
+            let fits = |(_, it): &(usize, &Asked)| {
+                before(it) && matches!(it.label.asked, Some((_, Shell::Bash))) == bash
+            };
             let mut waiting = self.asked.iter().enumerate().filter(fits);
             let only = waiting.next().filter(|_| shell)?;
             waiting.next().is_none().then_some(only.0)
@@ -568,7 +564,8 @@ impl Follower {
         if state.asked.len() == COMMANDS_KEPT {
             state.asked.pop_front();
         }
-        let asked = Asked::new(call, command, description, Some(bash), clock());
+        let shell = if bash { Shell::Bash } else { Shell::PowerShell };
+        let asked = Asked::new(call, command, description, Some(shell), clock());
         state.asked.push_back(asked);
     }
 

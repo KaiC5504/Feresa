@@ -60,7 +60,7 @@ pub fn seed_meta(db: &Connection) -> anyhow::Result<ThreadMeta> {
 
 /// An effort left out keeps the one picked before, as it does in the chat.
 pub fn pick_model(db: &Connection, model: String, effort: Option<String>) -> anyhow::Result<()> {
-    let mut picks: Picks = prefs::get(db, PICKS)?.unwrap_or_default();
+    let mut picks = picks(db)?;
     picks.model = Some(model);
     if effort.is_some() {
         picks.effort = effort;
@@ -70,7 +70,7 @@ pub fn pick_model(db: &Connection, model: String, effort: Option<String>) -> any
 
 /// The owner's pick goes along when a chat on it starts on the newest model of its family.
 pub fn follow_model(db: &Connection, from: &str, to: String) -> anyhow::Result<()> {
-    let mut picks: Picks = prefs::get(db, PICKS)?.unwrap_or_default();
+    let mut picks = picks(db)?;
     if picks.model.as_deref() != Some(from) {
         return Ok(());
     }
@@ -82,7 +82,7 @@ pub fn pick_mode(db: &Connection, mode: String) -> anyhow::Result<()> {
     if mode == PLAN_MODE {
         return Ok(());
     }
-    let mut picks: Picks = prefs::get(db, PICKS)?.unwrap_or_default();
+    let mut picks = picks(db)?;
     picks.mode = Some(mode);
     prefs::set(db, PICKS, &picks)
 }

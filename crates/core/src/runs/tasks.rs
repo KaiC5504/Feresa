@@ -478,25 +478,21 @@ impl Shown {
     pub fn silent(&self, silent: bool) {
         self.change(|entry| entry.task.silent = silent);
         if silent {
-            self.no_load();
+            self.load(None);
         }
     }
 
-    /// Shows no load until the device says it again, on this command's stream or another's.
-    pub fn no_load(&self) {
-        let mut state = self.tasks.state();
-        if let Some(device) = state.entry(&self.id).map(|it| it.device.id.clone()) {
-            state.loads.remove(&device);
-        }
-        self.tasks.changed.notify_one();
-    }
-
-    pub fn load(&self, load: Load) {
+    /// With `None` it shows none until the device says it again, on this command's stream or
+    /// another's.
+    pub fn load(&self, load: Option<Load>) {
         let mut state = self.tasks.state();
         let Some(device) = state.entry(&self.id).map(|it| it.device.id.clone()) else {
             return;
         };
-        state.loads.insert(device, load);
+        match load {
+            Some(load) => state.loads.insert(device, load),
+            None => state.loads.remove(&device),
+        };
         self.tasks.changed.notify_one();
     }
 

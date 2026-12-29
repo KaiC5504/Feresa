@@ -211,7 +211,7 @@ impl TaggedInput {
                 feedback: if approve || written.is_empty() {
                     None
                 } else {
-                    Some(answer(written)?.get("message")?.as_str()?.to_string())
+                    Some(answer(written)?["message"].as_str()?.to_string())
                 },
             },
             TaggedInput::SetModel { model, effort } => Input::SetModel { model, effort },
@@ -248,24 +248,17 @@ fn written_answers(written: &[u8]) -> Option<Vec<Vec<String>>> {
         return Some(Vec::new());
     }
     let answer = answer(written)?;
-    if answer.get("behavior")?.as_str()? != "allow" {
+    if answer["behavior"].as_str()? != "allow" {
         return Some(Vec::new());
     }
-    let input = answer.get("updatedInput")?;
+    let input = &answer["updatedInput"];
     let given = input.get("answers")?;
-    let questions = input.get("questions")?.as_array()?;
-    Some(
-        questions
-            .iter()
-            .map(|q| {
-                q.get("question")
-                    .and_then(Value::as_str)
-                    .and_then(|text| given.get(text)?.as_str())
-                    .map(|joined| joined.split(", ").map(String::from).collect())
-                    .unwrap_or_default()
-            })
-            .collect(),
-    )
+    let labels = |question: &Value| {
+        let joined = given[question["question"].as_str()?].as_str()?;
+        Some(joined.split(", ").map(String::from).collect())
+    };
+    let questions = input["questions"].as_array()?.iter();
+    Some(questions.map(|q| labels(q).unwrap_or_default()).collect())
 }
 
 /// One Write for the child's stdin.

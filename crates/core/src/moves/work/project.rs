@@ -24,43 +24,36 @@ pub async fn set_up_project(
     origin_head: Option<&str>,
     branch: Option<&str>,
 ) -> anyhow::Result<()> {
-    git::with_limit(LONG, set_up(bundle, folder, origin, origin_head, branch)).await
-}
-
-async fn set_up(
-    bundle: &Path,
-    folder: &Path,
-    origin: Option<&str>,
-    origin_head: Option<&str>,
-    branch: Option<&str>,
-) -> anyhow::Result<()> {
-    // Another device named them, and git would take these for options.
-    anyhow::ensure!(
-        !origin.is_some_and(|url| url.starts_with('-')),
-        "the address of origin is an option"
-    );
-    anyhow::ensure!(
-        origin_head.is_none_or(git::is_ref_name),
-        "the default branch has no name of a branch"
-    );
-    let existed = folder.exists();
-    if existed {
+    git::with_limit(LONG, async {
+        // Another device named them, and git would take these for options.
         anyhow::ensure!(
-            std::fs::read_dir(folder)?.next().is_none(),
-            "{} is already there and is not empty",
-            folder.display()
+            !origin.is_some_and(|url| url.starts_with('-')),
+            "the address of origin is an option"
         );
-    }
-    std::fs::create_dir_all(folder)?;
-    let mut refs = String::new();
-    let made = fill_project(bundle, folder, origin, origin_head, branch, &mut refs).await;
-    let Err(err) = made else {
-        return Ok(());
-    };
-    Err(match take_back(folder, existed, &refs).await {
-        Ok(()) => err,
-        Err(left) => err.context(format!("{left:#}")),
+        anyhow::ensure!(
+            origin_head.is_none_or(git::is_ref_name),
+            "the default branch has no name of a branch"
+        );
+        let existed = folder.exists();
+        if existed {
+            anyhow::ensure!(
+                std::fs::read_dir(folder)?.next().is_none(),
+                "{} is already there and is not empty",
+                folder.display()
+            );
+        }
+        std::fs::create_dir_all(folder)?;
+        let mut refs = String::new();
+        let made = fill_project(bundle, folder, origin, origin_head, branch, &mut refs).await;
+        let Err(err) = made else {
+            return Ok(());
+        };
+        Err(match take_back(folder, existed, &refs).await {
+            Ok(()) => err,
+            Err(left) => err.context(format!("{left:#}")),
+        })
     })
+    .await
 }
 
 /// Deletes a project that `set_up_project` has just made, unless something has been put in it since.

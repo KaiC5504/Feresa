@@ -5,7 +5,9 @@ pub use feresa_protocol::MadeKind as Kind;
 use feresa_protocol::SessionId;
 use rusqlite::{Connection, params};
 
-use super::{folders, forget_folder, from_sql_name, now_ms, projects, rows, sessions, sql_name};
+use super::{
+    exec, folders, forget_folder, from_sql_name, now_ms, projects, rows, sessions, sql_name,
+};
 use crate::worktrees::path_key;
 
 /// A folder a session made.
@@ -42,11 +44,8 @@ pub fn is_recorded(db: &Connection, path: &str) -> anyhow::Result<bool> {
 
 pub fn remove(db: &Connection, id: &SessionId, path: &Path) -> anyhow::Result<()> {
     let path = path.to_str().context("the folder is not valid text")?;
-    db.execute(
-        "DELETE FROM session_made WHERE session_id = ?1 AND path = ?2",
-        params![id.0, path],
-    )?;
-    Ok(())
+    let sql = "DELETE FROM session_made WHERE session_id = ?1 AND path = ?2";
+    exec(db, sql, params![id.0, path])
 }
 
 /// Records a worktree git has only just made for a command of the session, unless it is a

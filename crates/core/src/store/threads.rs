@@ -5,7 +5,7 @@ use feresa_protocol::{
 };
 use rusqlite::{Connection, Row, Transaction, params};
 
-use super::{from_sql_json, from_sql_name, new_id, now_ms, row, rows, sessions, sql_name};
+use super::{exec, from_sql_json, from_sql_name, new_id, now_ms, row, rows, sessions, sql_name};
 use crate::events::Outbox;
 
 pub const DEFAULT_TITLE: &str = "New chat";
@@ -17,11 +17,8 @@ const SELECT: &str =
 
 /// Background agents live in the agent's process, which never outlives the core, so how many a
 /// thread has lives only as long as the connection.
-pub(super) fn create_background_table(db: &Connection) -> rusqlite::Result<()> {
-    db.execute_batch(
-        "CREATE TEMP TABLE thread_background (thread_id TEXT PRIMARY KEY, agents INTEGER NOT NULL)",
-    )
-}
+pub(super) const OWN_TABLE: &str =
+    "CREATE TEMP TABLE thread_background (thread_id TEXT PRIMARY KEY, agents INTEGER NOT NULL)";
 
 /// The statuses of a thread whose turn is under way. No agent outlives the core, so a thread
 /// stored with one of them when the core starts was cut off by the last stop.
@@ -217,11 +214,8 @@ pub fn rename_first(
 }
 
 fn set_title(db: &Connection, id: &ThreadId, title: &str) -> anyhow::Result<()> {
-    db.execute(
-        "UPDATE threads SET title = ?2, updated_ms = ?3 WHERE id = ?1",
-        params![id.0, title, now_ms()],
-    )?;
-    Ok(())
+    let sql = "UPDATE threads SET title = ?2, updated_ms = ?3 WHERE id = ?1";
+    exec(db, sql, params![id.0, title, now_ms()])
 }
 
 /// `None` when there is no such thread.
@@ -285,18 +279,12 @@ pub fn restore_background(
 
 fn write_background(db: &Connection, id: &ThreadId, agents: u32) -> anyhow::Result<()> {
     if agents == 0 {
-        db.execute(
-            "DELETE FROM temp.thread_background WHERE thread_id = ?1",
-            [&id.0],
-        )?;
-    } else {
-        db.execute(
-            "INSERT INTO temp.thread_background (thread_id, agents) VALUES (?1, ?2)
-             ON CONFLICT (thread_id) DO UPDATE SET agents = ?2",
-            params![id.0, agents],
-        )?;
+        let sql = "DELETE FROM temp.thread_background WHERE thread_id = ?1";
+        return exec(db, sql, [&id.0]);
     }
-    Ok(())
+    let sql = "INSERT INTO temp.thread_background (thread_id, agents) VALUES (?1, ?2)
+             ON CONFLICT (thread_id) DO UPDATE SET agents = ?2";
+    exec(db, sql, params![id.0, agents])
 }
 
 /// `None` when the thread already was so, or there is no such thread.
@@ -366,11 +354,8 @@ pub fn set_agent_session(
     id: &ThreadId,
     agent_session_id: Option<&str>,
 ) -> anyhow::Result<()> {
-    db.execute(
-        "UPDATE threads SET agent_session_id = ?2 WHERE id = ?1",
-        params![id.0, agent_session_id],
-    )?;
-    Ok(())
+    let sql = "UPDATE threads SET agent_session_id = ?2 WHERE id = ?1";
+    exec(db, sql, params![id.0, agent_session_id])
 }
 
 /// Whether the turn the thread last gave up on can be carried on. Only a failed thread's
@@ -381,11 +366,8 @@ pub fn resumable(db: &Connection, id: &ThreadId) -> anyhow::Result<bool> {
 }
 
 pub fn set_resumable(db: &Connection, id: &ThreadId, resumable: bool) -> anyhow::Result<()> {
-    db.execute(
-        "UPDATE threads SET resumable = ?2 WHERE id = ?1",
-        params![id.0, resumable],
-    )?;
-    Ok(())
+    let sql = "UPDATE threads SET resumable = ?2 WHERE id = ?1";
+    exec(db, sql, params![id.0, resumable])
 }
 
 /// Names a thread still called `New chat`; `None` when it has another name.
@@ -404,11 +386,8 @@ pub fn retitle_if(
     expected: &str,
     title: &str,
 ) -> anyhow::Result<Option<Thread>> {
-    let changed = db.execute(
-        "UPDATE threads SET title = ?2, updated_ms = ?3 WHERE id = ?1 AND title = ?4",
-        params![id.0, title, now_ms(), expected],
-    )?;
-    if changed == 0 {
+    let sql = "UPDATE threads SET title = ?2, updated_ms = ?3 WHERE id = ?1 AND title = ?4";
+    if db.execute(sql, params![id.0, title, now_ms(), expected])? == 0 {
         return Ok(None);
     }
     get(db, id)

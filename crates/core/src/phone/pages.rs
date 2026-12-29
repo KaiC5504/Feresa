@@ -15,7 +15,7 @@ use super::rows::{self, Place};
 use crate::Core;
 use crate::events::Conn;
 use crate::github;
-use crate::router::{internal, not_found};
+use crate::router::no_such_chat;
 use crate::store::{drafts, items, projects, sessions, threads};
 
 /// The most items one page is made from, however few of them have rows.
@@ -62,7 +62,7 @@ pub(super) fn open(
         let project_id = session.project_id.clone();
         let known = plan_in(&snapshot.items).map(<[TodoEntry]>::to_vec);
         let drafts = draft_ids(&snapshot.items);
-        let more = core.store.call(move |db| {
+        let more = core.db(move |db| {
             let plan = match known {
                 Some(plan) => plan,
                 None => items::last_plan(db, &thread_id)?
@@ -75,7 +75,7 @@ pub(super) fn open(
                 read_drafts(db, &drafts)?,
             ))
         });
-        let (chats, plan, drafts) = more.await.map_err(internal)?;
+        let (chats, plan, drafts) = more.await?;
         let place = Place {
             drafts,
             issue_titles: github::known_titles(&core, &project_id).await,
@@ -118,13 +118,11 @@ pub(super) fn older(
             }
             start = before.saturating_sub(((before - start) * 4).min(PAGE_ITEMS));
         };
-        let thread = core.store.call(move |db| threads::get(db, &thread_id));
-        let thread = thread.await.map_err(internal)?.ok_or_else(gone)?;
+        let thread = core.chat(&thread_id).await?;
         let (session, project) = placed(&core, thread.session_id.clone()).await?;
         let ids = draft_ids(&items);
-        let drafts = core.store.call(move |db| read_drafts(db, &ids));
         let place = Place {
-            drafts: drafts.await.map_err(internal)?,
+            drafts: core.db(move |db| read_drafts(db, &ids)).await?,
             issue_titles: github::known_titles(&core, &session.project_id).await,
             device: core.phones.own_name(&core),
             ..chat::place_of(&thread, &session, project.as_ref())
@@ -137,14 +135,14 @@ async fn placed(
     core: &Arc<Core>,
     session: SessionId,
 ) -> Result<(Session, Option<Project>), RpcError> {
-    let placed = core.store.call(move |db| {
+    let placed = core.db(move |db| {
         let Some(session) = sessions::get(db, &session)? else {
             return Ok(None);
         };
         let project = projects::get(db, &session.project_id)?;
         Ok(Some((session, project)))
     });
-    placed.await.map_err(internal)?.ok_or_else(gone)
+    placed.await?.ok_or_else(no_such_chat)
 }
 
 fn draft_ids(items: &[Item]) -> Vec<String> {
@@ -159,10 +157,6 @@ fn read_drafts(db: &rusqlite::Connection, ids: &[String]) -> anyhow::Result<Vec<
     ids.iter()
         .filter_map(|id| drafts::get(db, id).transpose())
         .collect()
-}
-
-fn gone() -> RpcError {
-    not_found("That chat does not exist.")
 }
 
 /// Whether so few of `items` have rows that a page of them would look empty.

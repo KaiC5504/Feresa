@@ -6,21 +6,21 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use anyhow::Context;
-use feresa_protocol::{DeviceId, MoveId, NoticeKind, OnSessionChanged, ThreadId};
+use feresa_protocol::{DeviceId, MoveId, NoticeKind, OnSessionChanged};
 use serde::{Deserialize, Serialize};
 use tokio::time::sleep;
 
 use super::exchange::write_through;
 use super::plan::Coming;
 use super::receive::{coming, refused, wake};
-use super::send::goes_on;
+use super::send::say;
 use super::wire::{Answer, staging};
 use super::work::{self, WorkUndo};
 use super::{FilesUndo, delete_folder};
 use crate::Core;
 use crate::git;
 use crate::store::moves::{self as store, MoveState};
-use crate::store::{sessions, threads};
+use crate::store::sessions;
 
 /// The pause after a failed undo, which grows up to the longest.
 const UNDO_AGAIN: Duration = Duration::from_secs(1);
@@ -57,17 +57,18 @@ pub(super) struct Record {
 
 impl Record {
     /// The one kept in the folder, or an empty one.
-    pub(super) fn read(staging: &Path) -> anyhow::Result<Record> {
+    pub(super) async fn read(staging: &Path) -> anyhow::Result<Record> {
         let file = staging.join(WAY_BACK);
-        let way_back = match std::fs::read(&file) {
-            Ok(kept) => serde_json::from_slice(&kept).context("the way back cannot be read")?,
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => WayBack::default(),
-            Err(err) => return Err(err.into()),
-        };
-        Ok(Record {
-            way_back: Arc::new(Mutex::new(way_back)),
-            file,
+        blocking(move || {
+            let way_back = match std::fs::read(&file) {
+                Ok(kept) => serde_json::from_slice(&kept).context("the way back cannot be read")?,
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => WayBack::default(),
+                Err(err) => return Err(err.into()),
+            };
+            let way_back = Arc::new(Mutex::new(way_back));
+            Ok(Record { way_back, file })
         })
+        .await
     }
 
     pub(super) fn get(&self) -> WayBack {
@@ -165,10 +166,7 @@ pub(super) async fn cancel(core: &Arc<Core>, from: &DeviceId, id: &MoveId) -> An
     let coming = match coming(core, from, id).await {
         Ok(Some(coming)) => coming,
         Ok(None) => return Answer::Cancelled { left: Vec::new() },
-        Err(err) => {
-            tracing::error!("cannot look up a move: {err:#}");
-            return Answer::MoveIs(MoveState::Receiving);
-        }
+        Err(()) => return Answer::MoveIs(MoveState::Receiving),
     };
     match coming.state {
         MoveState::Live => return refused("The session runs on the other device already."),
@@ -232,8 +230,7 @@ pub(super) async fn undo(core: &Arc<Core>, mut coming: Coming) -> anyhow::Result
     let mut saving = coming.clone();
     core.commit(move |db, out| saving.save(db, out)).await?;
     let staging = staging(&core.config.data_dir, &coming.id).context("a move with a bad id")?;
-    let reading = staging.clone();
-    let record = blocking(move || Record::read(&reading)).await?;
+    let record = Record::read(&staging).await?;
     let (left, kept) = take_out(&record.get()).await?;
     let aside = finish(core, &coming.id, &record).await?;
     clear(&staging, &aside).await;
@@ -272,14 +269,8 @@ pub(super) async fn undo(core: &Arc<Core>, mut coming: Coming) -> anyhow::Result
     })
     .await?;
     if !notes.is_empty() {
-        let chats = core
-            .store
-            .call(move |db| threads::list(db, &session))
-            .await?;
-        if let Some(chat) = goes_on(&chats, None::<&ThreadId>) {
-            let text = format!("A move back to this device was undone. {}", notes.join(" "));
-            core.threads.say(core, &chat, NoticeKind::Info, text).await;
-        }
+        let text = format!("A move back to this device was undone. {}", notes.join(" "));
+        say(core, session, None, NoticeKind::Info, text).await?;
     }
     Ok(notes)
 }
@@ -369,8 +360,7 @@ pub(super) async fn tidy(core: &Arc<Core>) -> anyhow::Result<()> {
             // Before the row is saved nothing but the folder is made.
             None => delete_folder(&folder).await,
             Some(state @ (MoveState::Live | MoveState::Undone)) => {
-                let reading = folder.clone();
-                let record = blocking(move || Record::read(&reading)).await?;
+                let record = Record::read(&folder).await?;
                 forget_way_back(core, &id, &folder, &record).await;
                 if state == MoveState::Live
                     && let Some(session) = session

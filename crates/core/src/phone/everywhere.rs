@@ -286,7 +286,7 @@ impl Phones {
     }
 
     async fn take_in(&self, core: &Arc<Core>, from: &DeviceId, theirs: Told) {
-        let taking = self.everywhere.taking.lock().await;
+        let _taking = self.everywhere.taking.lock().await;
         // It may have been unpaired while this was on its way.
         if !core.devices.is_paired(from) || self.secrets().is_none() {
             return;
@@ -345,7 +345,6 @@ impl Phones {
             self.announce(core).await;
             self.tell_others(core, Some(from));
         }
-        drop(taking);
     }
 
     /// Takes the newer of two keys; `true` when that is theirs.

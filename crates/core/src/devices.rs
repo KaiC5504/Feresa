@@ -8,11 +8,13 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::fs;
 use std::io::{self, ErrorKind};
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
 
+use anyhow::Context;
 use feresa_link::{Incoming, LINK_VERSION, Link, LinkEvent, PeerId, Stream};
 use feresa_protocol::{
     Device, DeviceId, DeviceKind, Devices as DeviceList, FilesSent, FoundDevice, OnDevicesChanged,
@@ -26,7 +28,7 @@ use windows_sys::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATU
 
 use crate::moves::exchange::write_through;
 use crate::moves::wire::{self, Answer, Ask, Hello, NotSent, Opening, Part, Reply};
-use crate::router::{Router, bad_request, conflict, internal, not_found};
+use crate::router::{Router, bad_request, conflict, internal, not_found, refuse};
 use crate::runs;
 use crate::store::devices::{self as store, PairedDevice};
 use crate::store::moves;
@@ -142,6 +144,12 @@ impl State {
         self.link.clone().ok_or_else(none)
     }
 
+    /// Where other devices reach this one.
+    fn addresses(&self) -> Vec<SocketAddr> {
+        let link = self.link.as_ref();
+        link.map(|it| it.addresses()).unwrap_or_default()
+    }
+
     fn named(&self, id: &DeviceId) -> &str {
         let known = self.paired.iter().find(|it| it.id == *id);
         known.map_or("The other device", |it| &it.name)
@@ -232,6 +240,14 @@ impl Devices {
         let _ = closing.wait_for(|closing| *closing).await;
     }
 
+    /// What `work` came to; `None` when the core stops first, which ends it.
+    async fn unless_closing<T>(&self, work: impl Future<Output = T>) -> Option<T> {
+        tokio::select! {
+            done = work => Some(done),
+            () = self.closing() => None,
+        }
+    }
+
     fn state(&self) -> MutexGuard<'_, State> {
         lock(&self.state)
     }
@@ -249,7 +265,7 @@ impl Devices {
     }
 
     fn listed(&self, state: &State) -> DeviceList {
-        let addresses = state.link.as_ref().map(|it| it.addresses());
+        let addresses = state.addresses();
         DeviceList {
             id: state.link.as_ref().map(|it| device_id(it.id())),
             name: state.name.clone(),
@@ -257,11 +273,7 @@ impl Devices {
             linked: state.link.is_some(),
             built_ms: state.versions.own,
             runs_folder: Some(state.runs_folder.display().to_string()),
-            addresses: addresses
-                .unwrap_or_default()
-                .iter()
-                .map(ToString::to_string)
-                .collect(),
+            addresses: addresses.iter().map(ToString::to_string).collect(),
             devices: state.paired.iter().map(|it| shown(state, it)).collect(),
             pairing: state.pairing.as_ref().map(|pairing| PairingShown {
                 until_ms: pairing.until_ms,
@@ -295,14 +307,9 @@ impl Devices {
     pub async fn ask(&self, to: &DeviceId, ask: Ask) -> Result<Answer, Unreachable> {
         let asking = async {
             let mut stream = self.open(to, &Opening::Ask(ask)).await?;
-            loop {
-                match self.reply(&mut stream, to, SILENCE).await? {
-                    Reply::Working => {}
-                    Reply::Answer(answer) => return Ok(answer),
-                    Reply::Received | Reply::NotSetUp => {
-                        return Err(ErrorKind::InvalidData.into());
-                    }
-                }
+            match self.reply(&mut stream, to, SILENCE).await? {
+                Reply::Answer(answer) => Ok(answer),
+                _ => Err(ErrorKind::InvalidData.into()),
             }
         };
         let answer = timeout(LONGEST_ANSWER, asking).await;
@@ -333,14 +340,11 @@ impl Devices {
                 }
                 sent => sent.is_ok(),
             };
-            loop {
-                // One that refuses a part stops reading it, and its answer says why.
-                match (sent, self.reply(&mut stream, to, wire::STANDSTILL).await?) {
-                    (_, Reply::Working) => {}
-                    (_, Reply::Answer(Answer::Refused(why))) => return Ok(Some(why)),
-                    (true, Reply::Received) => return Ok(None),
-                    _ => return Err(ErrorKind::InvalidData.into()),
-                }
+            // One that refuses a part stops reading it, and its answer says why.
+            match (sent, self.reply(&mut stream, to, wire::STANDSTILL).await?) {
+                (_, Reply::Answer(Answer::Refused(why))) => Ok(Some(why)),
+                (true, Reply::Received) => Ok(None),
+                _ => Err(ErrorKind::InvalidData.into()),
             }
         };
         let why_not: io::Result<Option<String>> = sending.await;
@@ -359,12 +363,12 @@ impl Devices {
     pub(crate) async fn open(&self, to: &DeviceId, opening: &Opening) -> io::Result<Stream> {
         let link = self.state().link()?;
         let to = peer(to)?;
-        timeout(SILENCE, async {
+        wire::within(SILENCE, async {
             let mut stream = link.open(to).await?;
             wire::write(&mut stream, opening).await?;
             Ok(stream)
         })
-        .await?
+        .await
     }
 
     pub(crate) fn screens_shown(&self) -> u32 {
@@ -379,9 +383,7 @@ impl Devices {
     pub(crate) fn paired(&self, id: &DeviceId) -> Result<Device, RpcError> {
         let state = self.state();
         let known = state.paired.iter().find(|it| it.id == *id);
-        known
-            .map(|it| shown(&state, it))
-            .ok_or_else(|| not_found("That device is not paired."))
+        known.map(|it| shown(&state, it)).ok_or_else(not_paired)
     }
 
     /// `None` while the link is not open.
@@ -402,6 +404,7 @@ impl Devices {
         self.state().paired.iter().any(|it| it.id == *id)
     }
 
+    /// The next thing the device says that is not that it is still working.
     async fn reply(
         &self,
         stream: &mut Stream,
@@ -409,7 +412,12 @@ impl Devices {
         within: Duration,
     ) -> io::Result<Reply> {
         let name = self.name_of(from);
-        timeout(within, wire::read_reply(stream, &name)).await?
+        loop {
+            match wire::within(within, wire::read_reply(stream, &name)).await? {
+                Reply::Working => {}
+                reply => return Ok(reply),
+            }
+        }
     }
 
     fn hello(&self) -> Hello {
@@ -419,11 +427,7 @@ impl Devices {
             name: state.name.clone(),
             kind: self.kind,
             built_ms: state.versions.own,
-            addresses: state
-                .link
-                .as_ref()
-                .map(|it| it.addresses())
-                .unwrap_or_default(),
+            addresses: state.addresses(),
         }
     }
 
@@ -598,10 +602,9 @@ async fn open_link(core: &Arc<Core>, pairing: bool) -> anyhow::Result<()> {
         return Ok(());
     };
     const STOPPING: &str = "the core is stopping";
-    let _opening = tokio::select! {
-        opening = core.devices.opening.lock() => opening,
-        () = core.devices.closing() => anyhow::bail!(STOPPING),
-    };
+    let opening = core.devices.opening.lock();
+    let opening = core.devices.unless_closing(opening).await;
+    let _opening = opening.context(STOPPING)?;
     let name = {
         let state = core.devices.state();
         anyhow::ensure!(!state.is_closing(), STOPPING);
@@ -613,10 +616,9 @@ async fn open_link(core: &Arc<Core>, pairing: bool) -> anyhow::Result<()> {
     let data_dir = core.config.data_dir.clone();
     let key = tokio::task::spawn_blocking(move || device_key(&data_dir, pairing)).await??;
     let Some(key) = key else { return Ok(()) };
-    let (link, events) = tokio::select! {
-        started = timeout(OPENING_THE_LINK, links.start(key, name)) => started??,
-        () = core.devices.closing() => anyhow::bail!(STOPPING),
-    };
+    let starting = timeout(OPENING_THE_LINK, links.start(key, name));
+    let started = core.devices.unless_closing(starting).await;
+    let (link, events) = started.context(STOPPING)???;
 
     let (opened, listening) = (link.clone(), core.clone());
     let open = change(core, move |_, state| {
@@ -706,18 +708,16 @@ async fn listen(core: Arc<Core>, mut events: mpsc::Receiver<LinkEvent>) {
 
 async fn say_hello(core: Arc<Core>, to: DeviceId) {
     let hello = Ask::Hello(core.devices.hello());
-    let answer = tokio::select! {
-        answer = core.devices.ask(&to, hello) => answer,
-        () = core.devices.closing() => return,
-    };
-    match answer {
-        Ok(Answer::Hello(theirs)) => {
+    let asked = core.devices.ask(&to, hello);
+    match core.devices.unless_closing(asked).await {
+        Some(Ok(Answer::Hello(theirs))) => {
             hear(&core, to.clone(), theirs).await;
             moving::meet(&core, &to).await;
             core.phones.compare(&core, to);
         }
-        Ok(_) => tracing::warn!("a device answered a Hello with something else"),
-        Err(err) => tracing::warn!("a Hello was not answered: {err}"),
+        Some(Ok(_)) => tracing::warn!("a device answered a Hello with something else"),
+        Some(Err(err)) => tracing::warn!("a Hello was not answered: {err}"),
+        None => {}
     }
 }
 
@@ -748,16 +748,14 @@ async fn hear(core: &Arc<Core>, from: DeviceId, hello: Hello) {
 
 /// Answers the one thing a paired device says on a stream.
 async fn serve(core: &Arc<Core>, from: DeviceId, mut stream: Stream) {
-    let opening = tokio::select! {
-        opening = timeout(SILENCE, wire::read_opening(&mut stream)) => opening,
-        () = core.devices.closing() => return,
-    };
-    let opening = match opening.map_err(io::Error::from).flatten() {
-        Ok(opening) => opening,
-        Err(err) => {
+    let opening = wire::within(SILENCE, wire::read_opening(&mut stream));
+    let opening = match core.devices.unless_closing(opening).await {
+        Some(Ok(opening)) => opening,
+        Some(Err(err)) => {
             tracing::warn!("dropped a stream of another device: {err}");
             return;
         }
+        None => return,
     };
     // What a device sent can still arrive after it was unpaired.
     if !core.devices.is_paired(&from) {
@@ -772,17 +770,13 @@ async fn serve(core: &Arc<Core>, from: DeviceId, mut stream: Stream) {
             Err(why) => Reply::Answer(Answer::Refused(why)),
         },
         Some(Opening::Run(run)) => {
-            tokio::select! {
-                () = runs::serve(core, from, run, stream) => {}
-                () = core.devices.closing() => {}
-            }
+            let running = runs::serve(core, from, run, stream);
+            core.devices.unless_closing(running).await;
             return;
         }
         Some(Opening::Update(offer)) => {
-            tokio::select! {
-                () = updates::take(core, from, *offer, stream) => {}
-                () = core.devices.closing() => {}
-            }
+            let taking = updates::take(core, from, *offer, stream);
+            core.devices.unless_closing(taking).await;
             return;
         }
         Some(Opening::Files(batch)) => return files::take(core, from, *batch, stream).await,
@@ -872,10 +866,12 @@ pub(crate) async fn rename(
         return Ok(());
     };
     let renamed = change(core, move |db, _| store::rename(db, &id, &name));
-    match renamed.await.map_err(internal)? {
-        Some(_) => Ok(()),
-        None => Err(not_found("That device is not paired.")),
-    }
+    let known = renamed.await.map_err(internal)?.map(drop);
+    known.ok_or_else(not_paired)
+}
+
+fn not_paired() -> RpcError {
+    not_found("That device is not paired.")
 }
 
 pub(crate) async fn set_runs_folder(core: &Arc<Core>, folder: PathBuf) -> Result<(), RpcError> {
@@ -907,14 +903,11 @@ pub(crate) async fn forget_runs_left(core: &Arc<Core>, folder: PathBuf) {
 pub(crate) async fn unpair(core: &Arc<Core>, id: DeviceId) -> Result<(), RpcError> {
     let screens = core.config.screen.clone();
     let asked = id.clone();
-    let may = core.store.call(move |db| may_unpair(db, &asked)).await;
-    may.map_err(internal)??;
+    core.db(move |db| may_unpair(db, &asked)).await?;
     core.phones.say_goodbye(core, &id).await;
     let left = id.clone();
     let unpaired = change(core, move |db, state| {
-        if let Err(why) = may_unpair(db, &id)? {
-            return Ok(Err(why));
-        }
+        may_unpair(db, &id)?;
         store::remove(db, &id)?;
         versions::forget(db, &id)?;
         files::forget(db, &id)?;
@@ -922,22 +915,20 @@ pub(crate) async fn unpair(core: &Arc<Core>, id: DeviceId) -> Result<(), RpcErro
         state.online.remove(&id);
         state.versions.unpaired(&id);
         screen::forget(&screens, id);
-        Ok(Ok(()))
+        Ok(())
     });
-    unpaired.await.map_err(internal)??;
+    unpaired.await.map_err(internal)?;
     core.phones.parted(core, &left).await;
     Ok(())
 }
 
-fn may_unpair(db: &Connection, id: &DeviceId) -> anyhow::Result<Result<(), RpcError>> {
-    let Some(device) = store::get(db, id)? else {
-        return Ok(Err(not_found("That device is not paired.")));
-    };
+fn may_unpair(db: &Connection, id: &DeviceId) -> anyhow::Result<()> {
+    let device = store::get(db, id)?.ok_or_else(|| refuse(not_paired()))?;
     let under_way = moves::unfinished(db)?;
-    let moving = under_way.iter().find(|it| it.device_id == *id);
-    Ok(moving.map_or(Ok(()), |row| {
-        let way = if row.outgoing { "to" } else { "here from" };
-        let why = format!("A session is moving {way} {}.", device.name);
-        Err(conflict(why))
-    }))
+    let Some(row) = under_way.iter().find(|it| it.device_id == *id) else {
+        return Ok(());
+    };
+    let way = if row.outgoing { "to" } else { "here from" };
+    let why = format!("A session is moving {way} {}.", device.name);
+    Err(refuse(conflict(why)))
 }

@@ -11,6 +11,8 @@ use feresa_protocol::{Item, ItemBody, SessionId, ThreadMeta};
 use points::Point;
 use transcript::Prompt;
 
+use crate::moves::exchange::gone;
+
 const POINTS_DIR: &str = "points";
 
 /// What a fork starts from: the chat as it was at one of the agent's replies.
@@ -43,11 +45,10 @@ pub(crate) fn folder(data_dir: &Path, session: &SessionId) -> PathBuf {
 /// A folder that cannot go is only logged: nothing refers to it any more.
 pub(crate) async fn forget(data_dir: &Path, session: &SessionId) {
     let folder = folder(data_dir, session);
-    let deleted = tokio::task::spawn_blocking(move || match std::fs::remove_dir_all(&folder) {
-        Err(err) if err.kind() != std::io::ErrorKind::NotFound => {
+    let deleted = tokio::task::spawn_blocking(move || {
+        if let Err(err) = gone(std::fs::remove_dir_all(&folder)) {
             tracing::warn!("cannot delete {}: {err}", folder.display());
         }
-        _ => {}
     });
     let _ = deleted.await;
 }

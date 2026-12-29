@@ -130,18 +130,10 @@ async fn ask(
     let name = core.devices.name_of(to);
     let asked = async {
         let mut stream = core.devices.open(to, &Opening::Screen { set_up }).await?;
-        loop {
-            match timeout(SILENCE, wire::read_reply(&mut stream, &name)).await?? {
-                Reply::Working => {}
-                reply => return io::Result::Ok((stream, reply)),
-            }
-        }
+        let reply = core.devices.reply(&mut stream, to, SILENCE).await?;
+        Ok((stream, reply))
     };
-    match timeout(within, asked)
-        .await
-        .map_err(io::Error::from)
-        .flatten()
-    {
+    match wire::within(within, asked).await {
         // One that does not know what a screen is drops the stream.
         Err(err) if err.kind() == ErrorKind::UnexpectedEof => {
             Err((SCREEN_UPDATE, format!("Update Feresa on {name} first.")))
@@ -183,11 +175,7 @@ async fn open(core: &Core, to: &DeviceId) -> Result<(Stream, Sealer, Opener), Cl
         return Err((SCREEN_AWAY, "This device's key cannot be read.".into()));
     };
     let knock = seal::knock(&mut stream.recv, &mut stream.send, &key);
-    match timeout(SILENCE, knock)
-        .await
-        .map_err(io::Error::from)
-        .flatten()
-    {
+    match wire::within(SILENCE, knock).await {
         Ok(Knocked::In(both)) => Ok((stream, both.0, both.1)),
         // Its part is from an older pairing or an older Feresa, and is put in anew.
         Ok(Knocked::Unknown | Knocked::OtherVersion) => Err(not_set_up(&name)),
@@ -286,9 +274,8 @@ pub(super) async fn serve(core: &Arc<Core>, mut stream: Stream, set_up: bool) {
             }
         }
     };
-    let (reply, way) = tokio::select! {
-        done = work => done,
-        () = core.devices.closing() => return,
+    let Some((reply, way)) = core.devices.unless_closing(work).await else {
+        return;
     };
     let said = timeout(SILENCE, wire::write(&mut stream, &reply)).await;
     let (Ok(Ok(())), Some(mut way)) = (said, way) else {

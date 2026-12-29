@@ -12,14 +12,14 @@ use std::time::Duration;
 use std::{env, fs, io, mem};
 
 use feresa_agents::host::{
-    ChildControl, ChildInfo, ChildKey, Mode, Record, RecordBody, SpawnSpec, WriteError,
+    Child, ChildControl, ChildInfo, ChildKey, Mode, RecordBody, SpawnSpec, WriteError,
 };
 use feresa_protocol::{
     OnTerminalChanged, OnTerminalOutput, OnTerminalRemoved, RpcError, Session, SessionId, Terminal,
     TerminalAttach, TerminalId, TerminalOutput, TerminalRemoved, TerminalStatus,
 };
 use futures_util::future::join_all;
-use tokio::sync::{Notify, mpsc, watch};
+use tokio::sync::{Notify, watch};
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
@@ -100,7 +100,8 @@ impl Terminals {
                 term.take_back(core, info).await;
                 if !here {
                     let core = core.clone();
-                    tokio::spawn(async move { term.end(&core, Instant::now() + SHELL_END).await });
+                    let deadline = Instant::now() + SHELL_END;
+                    tokio::spawn(async move { term.end(&core, deadline, true).await });
                 }
             }
         }
@@ -221,13 +222,11 @@ impl Terminals {
             .map(|(_, term)| term)
             .collect();
         // Each one is out of the registry already, so all are removed even after a failure.
-        let mut first_error = None;
+        let mut removed = Ok(());
         for term in terms {
-            if let Err(err) = remove(core, term).await {
-                first_error.get_or_insert(err);
-            }
+            removed = removed.and(remove(core, term).await);
         }
-        first_error.map_or(Ok(()), Err)
+        removed
     }
 
     pub(crate) fn session_of(&self, id: &TerminalId) -> Result<SessionId, RpcError> {
@@ -240,7 +239,7 @@ impl Terminals {
             .in_session(id)
             .into_iter()
             .filter_map(|term| {
-                let pid = lock(&term.run).pid?;
+                let pid = lock(&term.run).shell.as_ref()?.pid;
                 Some((term, pid))
             })
             .collect();
@@ -272,7 +271,7 @@ impl Terminals {
             )));
         }
         let terms = self.in_session(id);
-        let ended = join_all(terms.iter().map(|term| term.end(core, deadline))).await;
+        let ended = join_all(terms.iter().map(|term| term.end(core, deadline, true))).await;
         save_all(terms).await;
         if ended.into_iter().all(|ended| ended) {
             Ok(())
@@ -317,9 +316,8 @@ impl Terminals {
     pub async fn shutdown(&self) {
         let terms: Vec<Arc<Term>> = lock(&self.registry).drain().map(|(_, t)| t).collect();
         for term in &terms {
-            if let Some(shell) = term.stop() {
-                shell.kill();
-            }
+            term.stop();
+            term.kill();
         }
         save_all(terms).await;
     }
@@ -433,23 +431,10 @@ fn on_path(name: &str) -> Option<PathBuf> {
 }
 
 async fn remove(core: &Core, term: Arc<Term>) -> Result<(), RpcError> {
-    if let Some(shell) = term.stop() {
-        shell.kill();
-    }
+    term.stop();
     // Ending the job only starts the shell's end, and a shell still ending keeps the session's
     // folder in use, which deleting the session removes next.
-    let ended = async {
-        // Fails only when the sender is gone, and `term` holds it.
-        let _ = term.live.subscribe().wait_for(|live| *live == 0).await;
-        core.end_left(&Owner::Terminal(term.stored.id.clone()))
-            .await
-    };
-    if !tokio::time::timeout(SHELL_END, ended)
-        .await
-        .unwrap_or(false)
-    {
-        tracing::warn!(terminal = %term.stored.id.0, "the shell did not end in time");
-    }
+    term.end(core, Instant::now() + SHELL_END, false).await;
     let id = term.stored.id.clone();
     core.commit(move |db, out| {
         store::delete(db, &id)?;
@@ -497,16 +482,13 @@ struct Term {
     log_removed: Mutex<bool>,
 }
 
+#[derive(Default)]
 struct Run {
-    status: TerminalStatus,
+    /// Until it has exited.
+    shell: Option<Shell>,
     exit_code: Option<i32>,
     /// Counts shells started, so a shell that ended cannot touch the one after it.
     generation: u64,
-    shell: Option<ChildControl>,
-    /// The running shell's.
-    pid: Option<u32>,
-    /// Keeps Windows from slowing down what it starts.
-    quick: Option<Arc<Quick>>,
     size: (u16, u16),
     /// Input sent while no shell runs, for the next one.
     waiting: String,
@@ -516,6 +498,22 @@ struct Run {
     gone: bool,
 }
 
+struct Shell {
+    control: ChildControl,
+    pid: u32,
+    /// Keeps Windows from slowing down what it starts.
+    _quick: Option<Arc<Quick>>,
+}
+
+impl Run {
+    /// The shell, for typing and the like.
+    fn shell(&self) -> Option<&ChildControl> {
+        let shell = self.shell.as_ref().filter(|_| !self.gone);
+        shell.map(|shell| &shell.control)
+    }
+}
+
+#[derive(Default)]
 struct Out {
     /// Read but not yet sent.
     pending: String,
@@ -546,27 +544,13 @@ impl Term {
             log: dir.join(format!("{}.log", terminal.id.0)),
             stored: terminal,
             run: Mutex::new(Run {
-                status: TerminalStatus::Exited,
-                exit_code: None,
-                generation: 0,
-                shell: None,
-                pid: None,
-                quick: None,
                 size: START_SIZE,
-                waiting: String::new(),
                 restored,
-                gone: false,
+                ..Run::default()
             }),
             out: Mutex::new(Out {
-                pending: String::new(),
-                scrollback: Scrollback::default(),
                 loaded: !restored,
-                dirty: false,
-                attached: HashMap::new(),
-                key: None,
-                control: None,
-                seq: 0,
-                decoder: Utf8Decoder::default(),
+                ..Out::default()
             }),
             starting: tokio::sync::Mutex::new(()),
             wake: Notify::new(),
@@ -580,7 +564,10 @@ impl Term {
     fn record(&self) -> Terminal {
         let run = lock(&self.run);
         Terminal {
-            status: run.status,
+            status: match run.shell {
+                Some(_) => TerminalStatus::Running,
+                None => TerminalStatus::Exited,
+            },
             exit_code: run.exit_code,
             ..self.stored.clone()
         }
@@ -597,12 +584,12 @@ impl Term {
 
     fn exited(&self) -> bool {
         let run = lock(&self.run);
-        run.status == TerminalStatus::Exited && !run.gone
+        run.shell.is_none() && !run.gone
     }
 
     fn write(&self, data: &str) {
         let mut run = lock(&self.run);
-        let written = match &run.shell {
+        let written = match run.shell() {
             Some(shell) => shell.write(0, "", data.as_bytes()),
             None => Err(WriteError::Gone),
         };
@@ -616,7 +603,7 @@ impl Term {
     fn resize(&self, cols: u16, rows: u16) {
         let mut run = lock(&self.run);
         run.size = (cols, rows);
-        if let Some(shell) = &run.shell {
+        if let Some(shell) = run.shell() {
             shell.resize(cols, rows);
         }
     }
@@ -698,25 +685,12 @@ impl Term {
             out.scrollback.push(&log.text);
             out.loaded = true;
             out.key = Some(key);
-            out.control = Some(child.control.clone());
             out.seq = from - 1;
             out.decoder = Utf8Decoder { partial };
         }
-        let quick = Quick::of(child.pid);
-        {
-            let mut run = lock(&self.run);
-            run.generation += 1;
-            run.status = TerminalStatus::Running;
-            run.restored = false;
-            run.size = size;
-            run.shell = Some(child.control.clone());
-            run.pid = Some(child.pid);
-            run.quick = quick;
-        }
-        self.live.send_modify(|live| *live += 1);
+        self.run_shell(core, child);
         core.no_longer_left(&info.key);
-        self.run_shell(core, child.control.clone(), child.records);
-        child.control.resize(size.0, size.1);
+        self.resize(size.0, size.1);
     }
 
     /// Starts a shell unless one is running. With `file` it runs that first, from its folder.
@@ -731,7 +705,7 @@ impl Term {
             if run.gone {
                 return Err(not_found("That terminal does not exist."));
             }
-            if run.status == TerminalStatus::Running {
+            if run.shell.is_some() {
                 return Ok(());
             }
             run.size
@@ -752,11 +726,8 @@ impl Term {
         // The shell before, if any, is saved through its exit, so the host forgets it.
         let term = self.clone();
         blocking(move || term.save()).await?;
-        let exists = {
-            let workdir = workdir.clone();
-            blocking(move || workdir.is_dir()).await?
-        };
-        if !exists {
+        let folder = workdir.clone();
+        if !blocking(move || folder.is_dir()).await? {
             return Err(not_found("The session's folder is gone."));
         }
 
@@ -800,18 +771,29 @@ impl Term {
             tracing::error!(terminal = %self.stored.id.0, %err, "cannot start the shell");
             internal(anyhow::anyhow!("starting {}: {err}", self.stored.shell))
         })?;
+        if !self.run_shell(core, child) {
+            return Err(not_found("That terminal does not exist."));
+        }
+        announce(core, self.clone()).await;
+        Ok(())
+    }
+
+    /// Hands the terminal its shell; false when the terminal is gone, which ends the shell. Such a
+    /// one is still read until it ends, so the host forgets it.
+    fn run_shell(self: &Arc<Self>, core: &Arc<Core>, child: Child) -> bool {
         lock(&self.out).control = Some(child.control.clone());
         let quick = Quick::of(child.pid);
-        let refused = {
+        let (generation, gone) = {
             let mut run = lock(&self.run);
             run.generation += 1;
             if run.gone {
-                true
+                child.control.kill();
             } else {
-                run.shell = Some(child.control.clone());
-                run.pid = Some(child.pid);
-                run.quick = quick;
-                run.status = TerminalStatus::Running;
+                run.shell = Some(Shell {
+                    control: child.control.clone(),
+                    pid: child.pid,
+                    _quick: quick,
+                });
                 run.exit_code = None;
                 run.restored = false;
                 let waiting = mem::take(&mut run.waiting);
@@ -820,41 +802,19 @@ impl Term {
                 {
                     tracing::warn!(terminal = %self.stored.id.0, "typing was lost: {err}");
                 }
-                false
             }
+            (run.generation, run.gone)
         };
         self.live.send_modify(|live| *live += 1);
-        // A refused shell is still read until it ends, so the host forgets it.
-        self.run_shell(core, child.control.clone(), child.records);
-        if refused {
-            child.control.kill();
-            return Err(not_found("That terminal does not exist."));
-        }
-        announce(core, self.clone()).await;
-        Ok(())
-    }
-
-    fn run_shell(
-        self: &Arc<Self>,
-        core: &Arc<Core>,
-        control: ChildControl,
-        records: mpsc::Receiver<Record>,
-    ) {
-        let generation = lock(&self.run).generation;
         {
             let mut pump = lock(&self.pump);
             if pump.is_none() && !lock(&self.run).gone {
                 *pump = Some(tokio::spawn(pump_output(self.clone())));
             }
         }
-        let reader = tokio::spawn(read_records(
-            self.clone(),
-            core.clone(),
-            generation,
-            control,
-            records,
-        ));
-        *lock(&self.reader) = Some(reader);
+        let reader = read_records(self.clone(), core.clone(), generation, child);
+        *lock(&self.reader) = Some(tokio::spawn(reader));
+        !gone
     }
 
     /// A fresh console starts at the top; one under earlier output starts on the bottom row, so
@@ -868,15 +828,15 @@ impl Term {
         }
     }
 
-    /// Ends the shell and everything it started, one just starting included; false when it did
-    /// not end in time.
-    async fn end(&self, core: &Core, deadline: Instant) -> bool {
+    /// Ends the shell and everything it started, and with `starting` one just starting too; false
+    /// when it did not end in time.
+    async fn end(&self, core: &Core, deadline: Instant, starting: bool) -> bool {
         let ended = async {
-            let _starting = self.starting.lock().await;
-            let shell = lock(&self.run).shell.clone();
-            if let Some(shell) = shell {
-                shell.kill();
-            }
+            let _starting = match starting {
+                true => Some(self.starting.lock().await),
+                false => None,
+            };
+            self.kill();
             // Fails only when the sender is gone, and `self` holds it.
             let _ = self.live.subscribe().wait_for(|live| *live == 0).await;
             core.end_left(&Owner::Terminal(self.stored.id.clone()))
@@ -891,17 +851,18 @@ impl Term {
         ended
     }
 
-    /// Marks the terminal gone and hands back its shell, for the caller to end or leave.
-    fn stop(&self) -> Option<ChildControl> {
-        let shell = {
-            let mut run = lock(&self.run);
-            run.gone = true;
-            run.shell.take()
-        };
+    fn kill(&self) {
+        if let Some(shell) = &lock(&self.run).shell {
+            shell.control.kill();
+        }
+    }
+
+    /// Marks the terminal gone, with its shell for the caller to end or leave.
+    fn stop(&self) {
+        lock(&self.run).gone = true;
         if let Some(pump) = lock(&self.pump).take() {
             pump.abort();
         }
-        shell
     }
 
     /// Takes in one record of output: its text, and its seq for the next save.
@@ -1075,14 +1036,8 @@ async fn pump_output(term: Arc<Term>) {
 
 /// Runs for as long as one shell does: takes in its records, and once it exits, says so. The
 /// records just end when the core leaves the host.
-async fn read_records(
-    term: Arc<Term>,
-    core: Arc<Core>,
-    generation: u64,
-    control: ChildControl,
-    mut records: mpsc::Receiver<Record>,
-) {
-    while let Some(record) = records.recv().await {
+async fn read_records(term: Arc<Term>, core: Arc<Core>, generation: u64, mut child: Child) {
+    while let Some(record) = child.records.recv().await {
         let code = match record.body {
             RecordBody::Out { offset, bytes } => {
                 term.take_output(record.seq, offset, &bytes);
@@ -1100,24 +1055,21 @@ async fn read_records(
             out.pending.push_str(&rest);
             out.seq = record.seq;
             out.dirty = true;
+            term.flush_out(&mut out);
         }
-        term.flush();
         term.live.send_modify(|live| *live = live.saturating_sub(1));
         let (current, gone) = {
             let mut run = lock(&term.run);
             let current = run.generation == generation && !run.gone;
             if current {
-                run.status = TerminalStatus::Exited;
                 run.exit_code = Some(code.unwrap_or(-1));
                 run.shell = None;
-                run.pid = None;
-                run.quick = None;
             }
             (current, run.gone)
         };
         if gone {
             // No log write follows, and nothing of a closed terminal is kept.
-            control.saved(record.seq);
+            child.control.saved(record.seq);
         }
         if current {
             announce(&core, term).await;
@@ -1135,37 +1087,25 @@ struct Utf8Decoder {
 
 impl Utf8Decoder {
     fn decode(&mut self, bytes: &[u8]) -> String {
-        let joined;
-        let mut rest = if self.partial.is_empty() {
+        let mut joined = mem::take(&mut self.partial);
+        let bytes = if joined.is_empty() {
             bytes
         } else {
-            self.partial.extend_from_slice(bytes);
-            joined = mem::take(&mut self.partial);
-            &joined[..]
+            joined.extend_from_slice(bytes);
+            &joined
         };
-        let mut text = String::with_capacity(rest.len());
-        loop {
-            match std::str::from_utf8(rest) {
-                Ok(valid) => {
-                    text.push_str(valid);
-                    return text;
-                }
-                Err(err) => {
-                    let (valid, after) = rest.split_at(err.valid_up_to());
-                    text.push_str(&String::from_utf8_lossy(valid));
-                    match err.error_len() {
-                        Some(invalid) => {
-                            text.push(char::REPLACEMENT_CHARACTER);
-                            rest = &after[invalid..];
-                        }
-                        None => {
-                            self.partial = after.to_vec();
-                            return text;
-                        }
-                    }
-                }
+        let unfinished = |bytes| str::from_utf8(bytes).is_err_and(|err| err.error_len().is_none());
+        let mut text = String::with_capacity(bytes.len());
+        let mut chunks = bytes.utf8_chunks().peekable();
+        while let Some(chunk) = chunks.next() {
+            text.push_str(chunk.valid());
+            if chunks.peek().is_none() && unfinished(chunk.invalid()) {
+                self.partial = chunk.invalid().to_vec();
+            } else if !chunk.invalid().is_empty() {
+                text.push(char::REPLACEMENT_CHARACTER);
             }
         }
+        text
     }
 
     /// What a character still unfinished when the output ends becomes.

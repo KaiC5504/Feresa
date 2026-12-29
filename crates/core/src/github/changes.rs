@@ -1,8 +1,8 @@
 //! What the owner changes on the page of an issue or a pull request, one thing at a time.
 
 use feresa_protocol::{
-    Empty, GithubChange, GithubChangeParams, GithubKind, GithubLink, GithubReactionKind,
-    GithubRepo, OnDraftChanged, OnSessionChanged, ProjectId, RpcError,
+    Empty, GithubChange, GithubChangeParams, GithubKind, GithubLink, GithubRepo, OnDraftChanged,
+    OnSessionChanged, ProjectId, RpcError,
 };
 use rusqlite::Connection;
 use serde_json::{Value, json};
@@ -77,7 +77,9 @@ pub(crate) async fn change(core: &Core, params: GithubChangeParams) -> Result<Em
                 field,
                 "subjectId: $id, content: $content",
             );
-            let vars = json!({ "id": id, "content": content(kind) });
+            // GitHub's names are the protocol's in capitals.
+            let content = json!(kind).as_str().map(str::to_uppercase);
+            let vars = json!({ "id": id, "content": content });
             gql(core, &query, vars).await?;
         }
         GithubChange::Pinned { on } => {
@@ -240,19 +242,6 @@ pub(super) fn title_and_labels(item: &Value) -> Result<(String, Vec<String>), Rp
     Ok((title.to_owned(), labels.map(str::to_owned).collect()))
 }
 
-fn content(kind: GithubReactionKind) -> &'static str {
-    match kind {
-        GithubReactionKind::ThumbsUp => "THUMBS_UP",
-        GithubReactionKind::ThumbsDown => "THUMBS_DOWN",
-        GithubReactionKind::Laugh => "LAUGH",
-        GithubReactionKind::Hooray => "HOORAY",
-        GithubReactionKind::Confused => "CONFUSED",
-        GithubReactionKind::Heart => "HEART",
-        GithubReactionKind::Rocket => "ROCKET",
-        GithubReactionKind::Eyes => "EYES",
-    }
-}
-
 /// What kind of comment it is, by GitHub's name for it, and what it says now.
 async fn said(core: &Core, id: &str) -> Result<(String, String), RpcError> {
     let data = gql(core, queries::SAID, json!({ "id": id })).await?;
@@ -304,32 +293,28 @@ pub(crate) fn retitle(
     is_it: impl Fn(&GithubLink) -> bool,
     title: &str,
 ) -> anyhow::Result<()> {
-    relink(db, out, project, is_it, |link| GithubLink {
-        title: title.to_owned(),
-        ..link.clone()
+    relink(db, out, project, |link| {
+        is_it(link).then(|| GithubLink {
+            title: title.to_owned(),
+            ..link.clone()
+        })
     })
 }
 
-/// Puts another link in the place of each that `is_it` picks, in sessions and draft cards.
+/// Puts another link in the place of each that has a `new` one, in sessions and draft cards.
 pub(crate) fn relink(
     db: &Connection,
     out: &mut Outbox,
     project: &ProjectId,
-    is_it: impl Fn(&GithubLink) -> bool,
-    new: impl Fn(&GithubLink) -> GithubLink,
+    new: impl Fn(&GithubLink) -> Option<GithubLink>,
 ) -> anyhow::Result<()> {
-    let led = |link: &GithubLink| if is_it(link) { new(link) } else { link.clone() };
+    let led = |link: &GithubLink| new(link).unwrap_or_else(|| link.clone());
     for session in sessions::list(db, Some(project))? {
-        let held: Vec<GithubLink> = session
-            .issue
-            .iter()
-            .chain(&session.more_issues)
-            .cloned()
-            .collect();
-        let links: Vec<GithubLink> = held.iter().map(led).collect();
+        let held = || session.issue.iter().chain(&session.more_issues);
+        let links: Vec<GithubLink> = held().map(led).collect();
         let pull = session.pull.as_ref().map(led);
         let mut changed = None;
-        if links != held {
+        if !held().eq(&links) {
             changed = sessions::set_issues(db, &session.id, &links)?;
         }
         if pull != session.pull {
@@ -340,8 +325,8 @@ pub(crate) fn relink(
         }
     }
     for draft in drafts::posted_in(db, project)? {
-        if let Some(link) = draft.posted.clone().filter(|link| is_it(link)) {
-            let draft = drafts::posted_as(db, draft, new(&link))?;
+        if let Some(link) = draft.posted.as_ref().and_then(&new) {
+            let draft = drafts::posted_as(db, draft, link)?;
             out.broadcast::<OnDraftChanged>(&draft);
         }
     }

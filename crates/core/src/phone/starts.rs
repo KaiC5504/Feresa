@@ -17,16 +17,14 @@ use super::{about, store};
 use crate::events::Conn;
 use crate::handlers::{sessions as make_session, threads as make_chat};
 use crate::local_issues::HOW_TO_READ;
-use crate::router::{bad_request, internal};
+use crate::router::bad_request;
 use crate::store::{is_id, items, now_ms, projects, sessions, threads};
 use crate::threads::{Act, Command};
 use crate::{Core, github, prefs, start_settings};
 
 pub(super) async fn options(core: &Arc<Core>) -> Result<Reply, RpcError> {
-    let read = core
-        .store
-        .call(|db| Ok((prefs::seed_meta(db)?, projects::list(db)?)));
-    let (mut meta, projects) = read.await.map_err(internal)?;
+    let read = core.db(|db| Ok((prefs::seed_meta(db)?, projects::list(db)?)));
+    let (mut meta, projects) = read.await?;
     let newest = meta
         .model
         .as_deref()
@@ -67,8 +65,7 @@ pub(super) async fn issues(
     };
     let found = github::list(core, &params).await?.items;
     let issues = core
-        .store
-        .call(move |db| {
+        .db(move |db| {
             let issue = |issue: GithubSummary| {
                 let place = if issue.url.is_empty() {
                     HOW_TO_READ
@@ -87,8 +84,7 @@ pub(super) async fn issues(
             };
             found.into_iter().map(issue).collect()
         })
-        .await
-        .map_err(internal)?;
+        .await?;
     Ok(Reply::Issues { issues })
 }
 
@@ -131,8 +127,8 @@ async fn begin(
         return Err(bad_request("That session has no proper id."));
     }
     let id = key.clone();
-    let earlier = core.store.call(move |db| store::sent::<()>(db, &id)).await;
-    if earlier.map_err(internal)?.is_some() {
+    let earlier = core.db(move |db| store::sent::<()>(db, &id)).await?;
+    if earlier.is_some() {
         return Ok(());
     }
     let session_id = SessionId(session.session_id.clone());
@@ -156,8 +152,8 @@ async fn begin(
 async fn make(core: &Arc<Core>, id: &SessionId, new: &NewSession) -> Result<bool, RpcError> {
     let _making = core.phones.making.read().await;
     let wanted = id.clone();
-    let there = core.store.call(move |db| sessions::get(db, &wanted)).await;
-    if there.map_err(internal)?.is_some() {
+    let there = core.db(move |db| sessions::get(db, &wanted)).await?;
+    if there.is_some() {
         return Ok(false);
     }
     let params = SessionCreateParams {
@@ -192,11 +188,11 @@ async fn fill(
     } = starting;
     let id = ThreadId(session.thread_id);
     let (wanted, message) = (id.clone(), ItemId(send_id.clone()));
-    let there = core.store.call(move |db| {
+    let there = core.db(move |db| {
         let chat = threads::get(db, &wanted)?;
         Ok((chat, items::has(db, &wanted, &message)?))
     });
-    let (chat, has_message) = there.await.map_err(internal)?;
+    let (chat, has_message) = there.await?;
     match chat {
         Some(chat) if chat.session_id != *session_id => {
             return Err(bad_request("That chat belongs to another session."));
@@ -212,16 +208,10 @@ async fn fill(
             make_chat::make_as(core, id.clone(), params).await?;
         }
     }
-    if let Some(model) = session.model {
-        let effort = session.effort;
-        let act = Act::SetModel { model, effort };
-        let set = core
-            .threads
-            .ask(core, &id, |reply| Command::Act { act, reply });
-        let Empty {} = set.await?;
-    }
-    if let Some(mode) = session.mode {
-        let act = Act::SetMode(mode);
+    let effort = session.effort;
+    let model = session.model.map(|model| Act::SetModel { model, effort });
+    let mode = session.mode.map(Act::SetMode);
+    for act in [model, mode].into_iter().flatten() {
         let set = core
             .threads
             .ask(core, &id, |reply| Command::Act { act, reply });

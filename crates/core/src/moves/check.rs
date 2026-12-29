@@ -47,20 +47,15 @@ pub(super) struct Ready {
     pub project_bytes: u64,
 }
 
-impl Looked {
+impl Ready {
     pub fn missing(&self) -> Option<MissingProject> {
-        let ready = self.ready.as_ref()?;
-        missing(&ready.found, ready.project_bytes)
-    }
-}
-
-fn missing(found: &Found, bytes: u64) -> Option<MissingProject> {
-    match found {
-        Found::Here { .. } => None,
-        Found::Missing { folder } => Some(MissingProject {
-            bytes,
-            folder: folder.clone(),
-        }),
+        match &self.found {
+            Found::Here { .. } => None,
+            Found::Missing { folder } => Some(MissingProject {
+                bytes: self.project_bytes,
+                folder: folder.clone(),
+            }),
+        }
     }
 }
 
@@ -72,7 +67,7 @@ pub(crate) async fn check(
 ) -> Result<MoveCheck, RpcError> {
     let looked = look(core, session, to, from_chat, None).await?;
     Ok(MoveCheck {
-        missing_project: looked.missing(),
+        missing_project: looked.ready.and_then(|ready| ready.missing()),
         problem: looked.problem,
         running: looked.running,
         shares_folder: looked.shares_folder,
@@ -90,11 +85,7 @@ pub(super) async fn look(
     let device = core.devices.paired(to)?;
     let shares_folder = sharing(core, &session).await.map_err(internal)?;
     let running = running(core, &session, from_chat).await.map_err(internal)?;
-    let (problem, ready) = match ready(core, &session, &device, folder).await {
-        Ok(ready) => (None, Some(ready)),
-        Err(NotReady::Because(why)) => (Some(why), None),
-        Err(NotReady::Broke(err)) => return Err(internal(err)),
-    };
+    let (problem, ready) = either(ready(core, &session, &device, folder).await)?;
     Ok(Looked {
         shares_folder: shares_folder.into_iter().map(|it| it.title).collect(),
         session,
@@ -121,6 +112,15 @@ fn because<T>(why: impl Into<String>) -> Result<T, NotReady> {
     Err(NotReady::Because(why.into()))
 }
 
+/// What is in the way in words for the owner, or what was `looked` up.
+fn either<T>(looked: Result<T, NotReady>) -> Result<(Option<String>, Option<T>), RpcError> {
+    match looked {
+        Ok(looked) => Ok((None, Some(looked))),
+        Err(NotReady::Because(why)) => Ok((Some(why), None)),
+        Err(NotReady::Broke(err)) => Err(internal(err)),
+    }
+}
+
 async fn ready(
     core: &Arc<Core>,
     session: &Session,
@@ -140,24 +140,9 @@ async fn ready(
     let Some(project) = project else {
         return because("This session's project is not in Feresa any more.");
     };
-    let marks = marks(&project).await?;
-    let project_bytes = history_bytes(Path::new(&project.path)).await?;
-    let asked = Check {
-        called: device.name.clone(),
-        session_id: session.id.clone(),
-        epoch,
-        project: marks.clone(),
-        folder,
-        claude: home.version.clone(),
-        work_bytes: work_bytes(core, session, &home).await?,
-        project_bytes,
-    };
-    Ok(Ready {
-        found: ask_there(core, device, asked).await?,
-        marks,
-        home,
-        project_bytes,
-    })
+    let work_bytes = work_bytes(core, session, &home).await?;
+    let coming = (session.id.clone(), epoch, work_bytes);
+    ask_there(core, device, home, &project, folder, coming).await
 }
 
 /// Whether a session of the project could start on the device, for one that is not made yet.
@@ -169,30 +154,14 @@ pub(crate) async fn check_project(
     let device = core.devices.paired(to)?;
     let project = core.project(project).await?;
     let looking = async {
-        let folder = Path::new(&project.path);
-        let home = can_send(core, &device, folder).await?;
-        let project_bytes = history_bytes(folder).await?;
-        let asked = Check {
-            called: device.name.clone(),
-            session_id: SessionId(new_id()),
-            epoch: 0,
-            project: marks(&project).await?,
-            folder: None,
-            claude: home.version,
-            work_bytes: 0,
-            project_bytes,
-        };
-        let found = ask_there(core, &device, asked).await?;
-        Ok(missing(&found, project_bytes))
+        let home = can_send(core, &device, Path::new(&project.path)).await?;
+        let new = (SessionId(new_id()), 0, 0);
+        ask_there(core, &device, home, &project, None, new).await
     };
-    let (problem, missing_project) = match looking.await {
-        Ok(missing) => (None, missing),
-        Err(NotReady::Because(why)) => (Some(why), None),
-        Err(NotReady::Broke(err)) => return Err(internal(err)),
-    };
+    let (problem, ready) = either(looking.await)?;
     Ok(ProjectCheck {
         problem,
-        missing_project,
+        missing_project: ready.and_then(|ready| ready.missing()),
     })
 }
 
@@ -220,10 +189,36 @@ async fn can_send(core: &Core, device: &Device, workdir: &Path) -> Result<HomeSt
     Ok(home)
 }
 
-async fn ask_there(core: &Arc<Core>, device: &Device, asked: Check) -> Result<Found, NotReady> {
+/// Asks the device whether a session of the project, with its epoch and the bytes of its work,
+/// could come there.
+async fn ask_there(
+    core: &Arc<Core>,
+    device: &Device,
+    home: HomeStatus,
+    project: &Project,
+    folder: Option<String>,
+    (session_id, epoch, work_bytes): (SessionId, u64, u64),
+) -> Result<Ready, NotReady> {
+    let marks = marks(project).await?;
+    let project_bytes = history_bytes(Path::new(&project.path)).await?;
     let name = &device.name;
+    let asked = Check {
+        called: name.clone(),
+        session_id,
+        epoch,
+        project: marks.clone(),
+        folder,
+        claude: home.version.clone(),
+        work_bytes,
+        project_bytes,
+    };
     match core.devices.ask(&device.id, Ask::Check(asked)).await {
-        Ok(Answer::Checked(found)) => Ok(found),
+        Ok(Answer::Checked(found)) => Ok(Ready {
+            found,
+            marks,
+            home,
+            project_bytes,
+        }),
         Ok(other) => because(Reply::Answer(other).refusal(name)),
         Err(err) => {
             tracing::warn!("a check for a move got no answer: {err}");
@@ -499,7 +494,6 @@ pub(super) async fn place_for(
         })
         .await?;
     match place {
-        None => {}
         Some((SessionPlace::Here, _)) => {
             return because(format!("This session runs on {you} already."));
         }
@@ -509,7 +503,7 @@ pub(super) async fn place_for(
         Some((SessionPlace::Moved { .. }, known)) if known > epoch => {
             return because(format!("{you} knows a newer copy of this session."));
         }
-        Some((SessionPlace::Moved { .. }, _)) => {}
+        None | Some((SessionPlace::Moved { .. }, _)) => {}
     }
     let here = |project: &Project| Target::Here {
         id: project.id.clone(),
@@ -520,9 +514,9 @@ pub(super) async fn place_for(
         return Ok(here(project));
     }
     match alike(&all, marks, folder).await {
-        Alike::One(project) => return Ok(here(project)),
-        Alike::None => {}
-        Alike::More(folders) => {
+        Ok(Some(project)) => return Ok(here(project)),
+        Ok(None) => {}
+        Err(folders) => {
             return because(format!(
                 "{you} has this project in more than one folder: {folders}. Ask Claude to move the session and name the folder to use."
             ));
@@ -541,16 +535,14 @@ fn is_usable(project: &Project) -> bool {
     git::is_repo(Path::new(&project.path))
 }
 
-enum Alike<'a> {
-    None,
-    One(&'a Project),
-    /// Their folders.
-    More(String),
-}
-
 /// The project here that is the one of another device. Of several it is the one in `folder`, or
-/// else the one in the same folder as there.
-async fn alike<'a>(all: &'a [Project], marks: &ProjectMarks, folder: Option<&str>) -> Alike<'a> {
+/// else the one in the same folder as there. The error is the folders of several, none of them
+/// that one.
+async fn alike<'a>(
+    all: &'a [Project],
+    marks: &ProjectMarks,
+    folder: Option<&str>,
+) -> Result<Option<&'a Project>, String> {
     let mut same = Vec::new();
     for project in all.iter().filter(|it| is_usable(it)) {
         if is_same(project, marks).await {
@@ -558,7 +550,7 @@ async fn alike<'a>(all: &'a [Project], marks: &ProjectMarks, folder: Option<&str
         }
     }
     if let [one] = same[..] {
-        return Alike::One(one);
+        return Ok(Some(one));
     }
     let named = |path: &str| {
         let key = path_key(Path::new(path));
@@ -566,13 +558,13 @@ async fn alike<'a>(all: &'a [Project], marks: &ProjectMarks, folder: Option<&str
         same.iter().find(is_named).copied()
     };
     if let Some(project) = folder.and_then(named).or_else(|| named(&marks.path)) {
-        return Alike::One(project);
+        return Ok(Some(project));
     }
     if same.is_empty() {
-        return Alike::None;
+        return Ok(None);
     }
     let folders: Vec<_> = same.iter().map(|it| it.path.as_str()).collect();
-    Alike::More(folders.join(", "))
+    Err(folders.join(", "))
 }
 
 /// The project here that is the one of another device. The error is a sentence for its owner.
@@ -593,13 +585,10 @@ pub(crate) async fn find_project(
 ) -> Result<Option<Project>, String> {
     let all = core.store.call(|db| projects::list(db)).await;
     let all = all.map_err(|err| in_words(you, NotReady::Broke(err)))?;
-    match alike(&all, marks, None).await {
-        Alike::One(project) => Ok(Some(project.clone())),
-        Alike::None => Ok(None),
-        Alike::More(folders) => Err(format!(
-            "{you} has this project in more than one folder: {folders}."
-        )),
-    }
+    let found = alike(&all, marks, None)
+        .await
+        .map_err(|folders| format!("{you} has this project in more than one folder: {folders}."))?;
+    Ok(found.cloned())
 }
 
 /// The same repository on GitHub, or when one of them is not on it, the same beginning.

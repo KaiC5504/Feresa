@@ -2,19 +2,13 @@
 
 use std::collections::VecDeque;
 use std::io;
-use std::os::windows::io::{FromRawHandle, OwnedHandle};
 use std::path::Path;
-use std::ptr;
 use std::time::Duration;
 
 use tokio::time::Instant;
-use windows_sys::Win32::Foundation::ERROR_ACCESS_DENIED;
-use windows_sys::Win32::System::Threading::{
-    CREATE_BREAKAWAY_FROM_JOB, CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW, CreateProcessW,
-    PROCESS_INFORMATION, STARTUPINFOW,
-};
+use windows_sys::Win32::System::Threading::STARTUPINFOW;
 
-use crate::engine::spawn::{check, command_line};
+use crate::engine::spawn::{command_line, create_apart};
 
 /// When a core that left without Detach or Shutdown is started again.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -120,37 +114,7 @@ pub(super) fn start_core(core_exe: &Path, data_dir: &Path, dev: bool) -> io::Res
         cb: size_of::<STARTUPINFOW>() as u32,
         ..Default::default()
     };
-    let mut create = |flags| {
-        let mut process = PROCESS_INFORMATION::default();
-        // SAFETY: the command line is mutable and NUL-terminated, `info` is initialized, and
-        // the null pointers ask for the helper's environment and folder.
-        check(unsafe {
-            CreateProcessW(
-                ptr::null(),
-                line.as_mut_ptr(),
-                ptr::null(),
-                ptr::null(),
-                0,
-                flags,
-                ptr::null(),
-                ptr::null(),
-                &info,
-                &mut process,
-            )
-        })
-        .map(|()| process)
-    };
-    let flags = CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP;
-    let process = match create(flags | CREATE_BREAKAWAY_FROM_JOB) {
-        Err(err) if err.raw_os_error() == Some(ERROR_ACCESS_DENIED as i32) => create(flags),
-        other => other,
-    }?;
-    // SAFETY: CreateProcessW succeeded, so both handles are open and ours to close.
-    drop(unsafe {
-        (
-            OwnedHandle::from_raw_handle(process.hProcess),
-            OwnedHandle::from_raw_handle(process.hThread),
-        )
-    });
-    Ok(process.dwProcessId)
+    // SAFETY: `info` carries no attribute list.
+    let core = unsafe { create_apart(&mut line, false, 0, &info) }?;
+    Ok(core.pid)
 }

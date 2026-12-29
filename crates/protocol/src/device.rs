@@ -24,6 +24,7 @@ pub enum DeviceKind {
 
 /// A paired device.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(optional_fields)]
 pub struct Device {
     pub id: DeviceId,
     pub name: String,
@@ -31,19 +32,15 @@ pub struct Device {
     pub kind: DeviceKind,
     pub online: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
     pub last_seen_ms: Option<i64>,
     /// When the Feresa it runs was built, as far as it has said.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
     pub built_ms: Option<i64>,
     /// A newer version from this device that is not in there yet.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
     pub update: Option<DeviceUpdate>,
     /// The files on their way there, or how the last ones went.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
     pub files: Option<FilesSent>,
 }
 
@@ -118,14 +115,13 @@ pub struct LocalFile {
 
 /// What a project has here that git does not carry to another device.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, TS)]
+#[ts(optional_fields)]
 pub struct LocalFiles {
     /// Why nothing can be told, in a sentence.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
     pub problem: Option<String>,
     /// The other device does not have the project; what sending it there would take.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
     pub missing_project: Option<MissingProject>,
     /// Without those that are the same on both.
     pub files: Vec<LocalFile>,
@@ -196,23 +192,22 @@ pub struct PairConfirm {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(optional_fields)]
 pub struct Pairing {
     pub until_ms: i64,
     pub found: Vec<FoundDevice>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
     pub confirm: Option<PairConfirm>,
     /// Why the last try paired nothing.
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
     pub failed: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(optional_fields)]
 pub struct Devices {
     /// This device, as the others know it; absent while the link is closed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
     pub id: Option<DeviceId>,
     /// This device's own name.
     pub name: String,
@@ -223,18 +218,15 @@ pub struct Devices {
     pub linked: bool,
     /// When the Feresa of this device was built.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
     pub built_ms: Option<i64>,
     /// Where this device can be reached, to type on the other one.
     pub addresses: Vec<String>,
     /// Where commands of other devices run here.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
     pub runs_folder: Option<String>,
     pub devices: Vec<Device>,
     /// Present while Pair a device is open.
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
     pub pairing: Option<Pairing>,
 }
 
@@ -316,26 +308,24 @@ pub struct DeviceCheckProjectParams {
 
 /// Whether a session of the project could start on another device.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(optional_fields)]
 pub struct ProjectCheck {
     /// Why it cannot at all.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
     pub problem: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
     pub missing_project: Option<MissingProject>,
 }
 
 /// What stands between a session and its move.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(optional_fields)]
 pub struct MoveCheck {
     /// Why it cannot move at all.
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
     pub problem: Option<String>,
     pub running: Vec<RunningThing>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
     pub missing_project: Option<MissingProject>,
     /// The other sessions working in the same folder, whose uncommitted changes go along.
     pub shares_folder: Vec<String>,
@@ -566,11 +556,11 @@ pub struct BusyDevice {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(optional_fields)]
 pub struct DeviceTask {
     pub id: DeviceTaskId,
     /// `None` when it was not a session's Claude that ran it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
     pub session_id: Option<SessionId>,
     pub command: String,
     pub state: DeviceTaskState,
@@ -578,11 +568,9 @@ pub struct DeviceTask {
     pub silent: bool,
     pub started_ms: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
     pub ended_ms: Option<i64>,
     /// Only what was counted: bytes sent, or what the command itself printed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
     pub progress: Option<TaskProgress>,
     /// The last lines it printed.
     pub lines: Vec<String>,
@@ -639,24 +627,21 @@ pub struct SessionMoveCheckParams {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(optional_fields)]
 pub struct SessionMoveParams {
     pub session_id: SessionId,
     pub device_id: DeviceId,
     /// The chat that asks; the move starts when its turn ends.
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
     pub thread_id: Option<ThreadId>,
     /// Needed when the check lists something running.
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
     pub running: Option<MoveRunning>,
     /// Where to put the project there; needed when the check says it is missing.
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
     pub project_folder: Option<String>,
     /// What Claude goes on with once there.
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
     pub continue_with: Option<String>,
 }
 

@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use rusqlite::{Connection, params};
 
-use super::{now_ms, row};
+use super::{exec, now_ms, row};
 
 /// Far longer than anyone asks again.
 const KEPT_FOR: Duration = Duration::from_secs(2 * 24 * 60 * 60);
@@ -42,17 +42,13 @@ pub fn begin(db: &mut Connection, id: &str) -> anyhow::Result<Before> {
 }
 
 pub fn answered(db: &Connection, id: &str, answer: &str) -> anyhow::Result<()> {
-    db.execute(
-        "UPDATE once SET answer = ?2, at_ms = ?3 WHERE id = ?1",
-        params![id, answer, now_ms()],
-    )?;
-    Ok(())
+    let sql = "UPDATE once SET answer = ?2, at_ms = ?3 WHERE id = ?1";
+    exec(db, sql, params![id, answer, now_ms()])
 }
 
 /// It was not done after all, and may be asked again.
 pub fn forget(db: &Connection, id: &str) -> anyhow::Result<()> {
-    db.execute("DELETE FROM once WHERE id = ?1", [id])?;
-    Ok(())
+    exec(db, "DELETE FROM once WHERE id = ?1", [id])
 }
 
 #[cfg(test)]

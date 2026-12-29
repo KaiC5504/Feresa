@@ -6,7 +6,7 @@ use anyhow::Context;
 use feresa_protocol::SessionId;
 use rusqlite::{Connection, params};
 
-use super::{folders, forget_folder};
+use super::{exec, folders, forget_folder};
 use crate::worktrees::path_key;
 
 pub fn of(db: &Connection, id: &SessionId) -> anyhow::Result<Vec<PathBuf>> {
@@ -24,11 +24,8 @@ pub fn add(db: &Connection, id: &SessionId, path: &Path) -> anyhow::Result<()> {
         return Ok(());
     }
     let path = path.to_str().context("the folder is not valid text")?;
-    db.execute(
-        "INSERT INTO session_refused (session_id, path) VALUES (?1, ?2)",
-        params![id.0, path],
-    )?;
-    Ok(())
+    let sql = "INSERT INTO session_refused (session_id, path) VALUES (?1, ?2)";
+    exec(db, sql, params![id.0, path])
 }
 
 /// Takes the folder from every session, so that one made there later is not taken for it.

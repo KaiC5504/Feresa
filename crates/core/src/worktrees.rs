@@ -15,6 +15,7 @@ use feresa_protocol::{
 use crate::copied;
 use crate::git;
 use crate::meanwhile::{Moment, reached};
+use crate::moves::exchange::gone;
 use crate::router::{conflict, unavailable};
 
 const FETCH_TIMEOUT: Duration = Duration::from_secs(20);
@@ -151,7 +152,7 @@ pub async fn create_for(
         // A merged pull request's branch is usually deleted; GitHub keeps its head under
         // `refs/pull`. Any other refusal is passed on, so an open pull request's session never
         // ends up on a `pr-<n>` whose pushes miss the pull request.
-        if remote_branch_missing(repo, &head.branch).await != Some(true) {
+        if !remote_branch_missing(repo, &head.branch).await {
             return Err(FetchFailed(said).into());
         }
         return from_pull_ref(repo, &root, n, base_spec, base).await;
@@ -218,14 +219,13 @@ async fn from_pull_ref(
     base: String,
 ) -> anyhow::Result<Made> {
     let (branch, path) = free_branch(repo, root, &format!("pr-{n}")).await?;
-    fetch(
-        repo,
-        &[
-            format!("+refs/pull/{n}/head:refs/heads/{branch}"),
-            base_spec,
-        ],
-    )
-    .await?;
+    let specs = [
+        format!("+refs/pull/{n}/head:refs/heads/{branch}"),
+        base_spec,
+    ];
+    if let Some(said) = try_fetch(repo, &specs).await? {
+        return Err(FetchFailed(said).into());
+    }
     git::run(repo, &["worktree", "add", path_text(&path)?, &branch]).await?;
     Ok(Made {
         path,
@@ -346,12 +346,9 @@ pub(crate) async fn same_name(repo: &Path, a: &str, b: &str) -> anyhow::Result<b
         return Ok(a == b);
     }
     let args = ["config", "--type=bool", "core.ignorecase"];
-    let said = git::output(repo, &args).await?;
     // Exits 1 when it is not set.
-    if said.status.code() != Some(1) {
-        git::succeeded(repo, &args, said.status, &said.stderr)?;
-    }
-    Ok(said.stdout.trim_ascii() == b"true")
+    let said = git::run_unless(repo, &args, 1).await?;
+    Ok(said.is_some_and(|said| said.trim_ascii() == b"true"))
 }
 
 pub(crate) async fn branches(repo: &Path) -> anyhow::Result<Vec<String>> {
@@ -378,13 +375,6 @@ pub(crate) async fn checked_out(repo: &Path, branch: &str) -> anyhow::Result<boo
         }
     }
     Ok(false)
-}
-
-async fn fetch(repo: &Path, specs: &[String]) -> anyhow::Result<()> {
-    match try_fetch(repo, specs).await? {
-        None => Ok(()),
-        Some(said) => Err(FetchFailed(said).into()),
-    }
 }
 
 /// What git said when it refused the fetch; `None` once fetched. Failing to run git, or a fetch
@@ -416,26 +406,13 @@ fn last_line(stderr: &[u8]) -> String {
         .to_owned()
 }
 
-/// Whether `origin` answers that it has no such branch; `None` when it could not be asked.
-async fn remote_branch_missing(repo: &Path, branch: &str) -> Option<bool> {
-    let output = git::output_within(
-        repo,
-        &[
-            "ls-remote",
-            "--exit-code",
-            "origin",
-            &format!("refs/heads/{branch}"),
-        ],
-        FETCH_TIMEOUT,
-    )
-    .await
-    .ok()?;
+/// Whether `origin` answers that it has no such branch.
+async fn remote_branch_missing(repo: &Path, branch: &str) -> bool {
+    let reference = format!("refs/heads/{branch}");
     // `--exit-code` makes git exit 2 when the remote answered without a matching ref.
-    match output.status.code() {
-        Some(0) => Some(false),
-        Some(2) => Some(true),
-        _ => None,
-    }
+    let args = ["ls-remote", "--exit-code", "origin", &reference];
+    let asked = git::output_within(repo, &args, FETCH_TIMEOUT).await;
+    asked.is_ok_and(|output| output.status.code() == Some(2))
 }
 
 /// `origin`'s default branch, fetched first; the current branch when there is no `origin`.
@@ -491,15 +468,10 @@ pub(crate) async fn known_base(repo: &Path) -> anyhow::Result<Option<String>> {
 
 /// `origin`'s default branch as last fetched, such as `origin/main`.
 pub(crate) async fn origin_head(repo: &Path) -> anyhow::Result<Option<String>> {
-    let head = git::output(
-        repo,
-        &["symbolic-ref", "--short", "refs/remotes/origin/HEAD"],
-    )
-    .await?;
-    Ok(head
-        .status
-        .success()
-        .then(|| String::from_utf8_lossy(&head.stdout).trim().to_owned()))
+    let args = ["symbolic-ref", "--short", "refs/remotes/origin/HEAD"];
+    let head = git::output(repo, &args).await?;
+    let name = || String::from_utf8_lossy(&head.stdout).trim().to_owned();
+    Ok(head.status.success().then(name))
 }
 
 /// The standard library cannot read the machine's time zone; SQLite's `localtime` asks the C
@@ -651,24 +623,20 @@ async fn look(session: &Session, sent: bool) -> anyhow::Result<Option<Survey>> {
         losses.loose = commits(&repo, &[&[gone.head.as_str()][..], &ELSEWHERE].concat()).await?;
     }
     // Git never deletes a branch another worktree is on.
-    let reference = format!("refs/heads/{}", worktree.branch);
     let there = branch_exists(&repo, &worktree.branch).await?
         && !worktrees
             .iter()
-            .any(|other| other.key != key && other.branch.as_ref() == Some(&reference));
+            .any(|other| other.key != key && other.branch.as_ref() == Some(&worktree.branch));
     if !there && losses.is_empty() {
         return Ok(None);
     }
-    let mut branch = String::new();
-    if there {
-        branch.clone_from(&worktree.branch);
-        if !sent {
-            let (unpushed, merged) = branch_state(&repo, worktree).await?;
-            losses.branch = unpushed;
-            losses.unmerged = !merged;
-        }
+    if there && !sent {
+        let (unpushed, merged) = branch_state(&repo, &worktree.branch, &worktree.base).await?;
+        losses.branch = unpushed;
+        losses.unmerged = !merged;
     }
-    let mut survey = folder_survey(folder, branch, losses);
+    let branch = if there { worktree.branch.as_str() } else { "" };
+    let mut survey = folder_survey(folder, branch.to_owned(), losses);
     survey.check.branch_kept = false;
     Ok(Some(survey))
 }
@@ -698,8 +666,7 @@ pub(crate) async fn survey_folder(folder: &Path) -> anyhow::Result<Survey> {
     let entry = worktrees.iter().find(|entry| entry.key == key);
     let entry = entry.context("git does not know the worktree")?;
     let losses = held_only_by(folder, false, &worktrees).await?;
-    let branch = entry.branch.as_deref().unwrap_or_default();
-    let branch = branch.trim_start_matches("refs/heads/").to_owned();
+    let branch = entry.branch.clone().unwrap_or_default();
     Ok(folder_survey(folder, branch, losses))
 }
 
@@ -906,18 +873,19 @@ async fn commits(folder: &Path, revisions: &[&str]) -> anyhow::Result<HashSet<St
 
 /// The commits of the session's branch that are on neither its base nor a remote, and whether
 /// the branch is merged into its base.
-async fn branch_state(repo: &Path, worktree: &Worktree) -> anyhow::Result<(HashSet<String>, bool)> {
-    let branch = format!("refs/heads/{}", worktree.branch);
+async fn branch_state(
+    repo: &Path,
+    branch: &str,
+    base: &str,
+) -> anyhow::Result<(HashSet<String>, bool)> {
+    let branch = format!("refs/heads/{branch}");
     let mut revisions = vec![branch.as_str(), "--not", "--remotes"];
-    if commit_exists(repo, &worktree.base).await? {
-        revisions.push(&worktree.base);
+    if commit_exists(repo, base).await? {
+        revisions.push(base);
     }
     let unpushed = commits(repo, &revisions).await?;
     // A session started on a detached HEAD has a bare commit as its base, which keeps nothing.
-    for base in [
-        format!("refs/heads/{}", worktree.base),
-        format!("refs/remotes/{}", worktree.base),
-    ] {
+    for base in [format!("refs/heads/{base}"), format!("refs/remotes/{base}")] {
         if commit_exists(repo, &base).await? {
             let merged =
                 git::output(repo, &["merge-base", "--is-ancestor", &branch, &base]).await?;
@@ -961,12 +929,7 @@ pub(crate) async fn holds_head(folder: &Path, base: &str) -> anyhow::Result<bool
 }
 
 pub(crate) async fn is_merged(folder: &Path, branch: &str, base: &str) -> anyhow::Result<bool> {
-    let worktree = Worktree {
-        branch: branch.to_owned(),
-        base: base.to_owned(),
-        made_by_feresa: false,
-    };
-    Ok(branch_state(folder, &worktree).await?.1)
+    Ok(branch_state(folder, branch, base).await?.1)
 }
 
 /// What the owner agreed to lose with a delete.
@@ -1127,9 +1090,11 @@ async fn delete_branch_of(repo: &Path, branch: &str) -> anyhow::Result<()> {
 /// that is left to delete. Deleting the files of a big worktree takes many seconds and renaming it
 /// takes none, so only a folder a program holds is deleted here. Git goes first then, from the main
 /// repository, as Windows cannot delete the folder git is working in; what git refuses or does not
-/// finish is deleted without it.
+/// finish is deleted without it. Only a worktree folder under `.feresa-worktrees` is ever renamed.
 async fn clear(repo: Option<&Path>, folder: &Path) -> anyhow::Result<Option<PathBuf>> {
-    if let Some(aside) = set_aside(folder).await {
+    if project_of(folder).is_some()
+        && let Some(aside) = move_aside(folder).await
+    {
         if let Some(repo) = repo {
             forget_worktree(repo, folder).await;
         }
@@ -1148,12 +1113,6 @@ async fn clear(repo: Option<&Path>, folder: &Path) -> anyhow::Result<Option<Path
         forget_worktree(repo, folder).await;
     }
     Ok(None)
-}
-
-/// `move_aside`, only ever for a worktree folder under `.feresa-worktrees`.
-async fn set_aside(folder: &Path) -> Option<PathBuf> {
-    project_of(folder)?;
-    move_aside(folder).await
 }
 
 /// Renames a folder to a `SET_ASIDE` name beside it. A process that ended a moment ago can still
@@ -1269,7 +1228,7 @@ struct Entry {
     path: PathBuf,
     key: String,
     head: String,
-    /// The full name of the branch it is on.
+    /// The one it is on.
     branch: Option<String>,
 }
 
@@ -1287,7 +1246,7 @@ async fn worktrees_of(repo: &Path) -> anyhow::Result<Vec<Entry>> {
         } else if let Some(entry) = entries.last_mut() {
             if let Some(head) = line.strip_prefix("HEAD ") {
                 head.clone_into(&mut entry.head);
-            } else if let Some(branch) = line.strip_prefix("branch ") {
+            } else if let Some(branch) = line.strip_prefix("branch refs/heads/") {
                 entry.branch = Some(branch.to_owned());
             }
         }
@@ -1357,10 +1316,7 @@ async fn delete_once(folder: &Path) -> anyhow::Result<std::io::Result<()>> {
         .spawn(move || {
             // First, so whatever stays behind no longer passes for a worktree.
             let _ = std::fs::remove_file(doomed.join(".git"));
-            let _ = done.send(match std::fs::remove_dir_all(&doomed) {
-                Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
-                deleted => deleted,
-            });
+            let _ = done.send(gone(std::fs::remove_dir_all(&doomed)));
         })?;
     Ok(deleted.await?)
 }

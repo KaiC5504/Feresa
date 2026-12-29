@@ -160,7 +160,7 @@ async fn hear(from: &mut (impl AsyncRead + Unpin), shown: &Shown) -> std::io::Re
             }
         };
         match said {
-            Said::Busy(load) => shown.load(*load),
+            Said::Busy(load) => shown.load(Some(*load)),
             said => return Ok(said),
         }
     }
@@ -185,8 +185,7 @@ async fn send(
             "{name} stopped answering, so the command was cut off."
         ))
     };
-    let run = Run { project };
-    let opening = Opening::Run(run);
+    let opening = Opening::Run(Run { project });
     let stream = core.devices.open(&device.id, &opening).await;
     let mut stream = stream.map_err(lost)?;
     let note = |text: String| tell(conn, true, format!("feresa: {text}\n").as_bytes());
@@ -207,7 +206,7 @@ async fn send(
     };
     shown.state(DeviceTaskState::Sending);
     // It says nothing until it has the files.
-    shown.no_load();
+    shown.load(None);
 
     let dir = std::env::temp_dir().join(format!("feresa-run-{}", uuid::Uuid::now_v7()));
     std::fs::create_dir(&dir).map_err(|err| internal(err.into()))?;
@@ -263,12 +262,7 @@ async fn send(
     loop {
         let mut next = pin!(hear(recv, shown));
         let said = loop {
-            let ask = async {
-                match &mut asks {
-                    Some(asks) => asks.recv().await,
-                    None => None,
-                }
-            };
+            let ask = async { asks.as_mut()?.recv().await };
             tokio::select! {
                 // What is asked goes first: output may never stop coming.
                 biased;

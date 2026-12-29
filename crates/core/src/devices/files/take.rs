@@ -16,7 +16,7 @@ use super::project::{place_of, set_up};
 use super::{Batch, Coming, Goal, MOST, Place, Placed, Sum, keep_same};
 use crate::devices::SILENCE;
 use crate::moves::exchange::{gone, patiently_blocking, put, there};
-use crate::moves::wire::{self, Answer, Reply, STANDSTILL, hash_of, one_line};
+use crate::moves::wire::{self, Answer, Reply, STANDSTILL, hash_of, one_line, within};
 use crate::moves::{self, Hashes, link_on_the_way, never_sent, project_like, room_for};
 use crate::{Core, awake};
 
@@ -159,18 +159,14 @@ async fn arrive(
         let file = staging.file(at);
         let hash = wire::receive_hashed(stream, coming.bytes, &file, |_| ()).await;
         let hash = hash.map_err(End::Refused)?;
-        let sum: Sum = timeout(STANDSTILL, wire::read_any(stream))
-            .await
-            .map_err(io::Error::from)??;
+        let sum: Sum = within(STANDSTILL, wire::read_any(stream)).await?;
         if !hash.eq_ignore_ascii_case(&sum.sha256) {
             return Err(End::Refused("What was sent arrived damaged.".into()));
         }
         hashes.push(hash);
     }
     wire::write(stream, &Reply::Received).await?;
-    let Place {} = timeout(STANDSTILL, wire::read_any(stream))
-        .await
-        .map_err(io::Error::from)??;
+    let Place {} = within(STANDSTILL, wire::read_any(stream)).await?;
     Ok((landing, staging, hashes))
 }
 

@@ -25,7 +25,7 @@ pub(super) struct Tasks {
     /// leaves the live set.
     outcomes: BTreeMap<String, TaskOutcome>,
     /// Whether this process has reported its live set; a CLI that predates it never does.
-    seen: bool,
+    pub seen: bool,
 }
 
 struct Started {
@@ -38,10 +38,6 @@ struct Started {
 }
 
 impl Tasks {
-    pub fn seen(&self) -> bool {
-        self.seen
-    }
-
     /// `tool` is the name and input of the tool call that started the task, when known.
     pub fn started(
         &mut self,

@@ -2,6 +2,7 @@
 
 mod text;
 
+use std::collections::HashSet;
 use std::fs;
 use std::io;
 use std::path::{Component, Path, PathBuf};
@@ -13,6 +14,7 @@ use ignore::WalkBuilder;
 use sha2::{Digest, Sha256};
 
 use self::text::Decoded;
+use crate::moves::wire::hex;
 use crate::paths::{loses_an_end, plain};
 use crate::router::{bad_request, conflict, internal, not_found, unavailable};
 
@@ -118,7 +120,7 @@ pub(crate) fn folder(root: &Path, folder: &str) -> Result<FolderListing, RpcErro
     let (_, dir) = place(root, folder)?;
     // What is listed has its path from this one, and is looked up by it.
     let dir = fs::canonicalize(dir).map_err(unreadable)?;
-    let kept: Vec<_> = WalkBuilder::new(&dir)
+    let kept: HashSet<_> = WalkBuilder::new(&dir)
         .max_depth(Some(1))
         .hidden(false)
         .ignore(false)
@@ -126,7 +128,6 @@ pub(crate) fn folder(root: &Path, folder: &str) -> Result<FolderListing, RpcErro
         .flatten()
         .map(|entry| entry.file_name().to_owned())
         .collect();
-    let kept: std::collections::HashSet<_> = kept.into_iter().collect();
     let mut entries: Vec<FolderEntry> = fs::read_dir(&dir)
         .map_err(unreadable)?
         .flatten()
@@ -209,8 +210,7 @@ pub(crate) fn program(root: &Path, path: &str) -> Result<PathBuf, RpcError> {
 }
 
 fn version_of(bytes: &[u8]) -> String {
-    let hash = Sha256::digest(bytes);
-    hash.iter().map(|byte| format!("{byte:02x}")).collect()
+    hex(&Sha256::digest(bytes))
 }
 
 pub(crate) fn read(root: &Path, path: &str, known: Option<&str>) -> Result<FileRead, RpcError> {

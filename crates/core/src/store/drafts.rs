@@ -3,7 +3,7 @@ use feresa_protocol::{
 };
 use rusqlite::{Connection, params};
 
-use super::{ID_ALPHABET, json, jsons, now_ms, random_id, row};
+use super::{ID_ALPHABET, exec, json, jsons, now_ms, random_id, row};
 
 /// Why a draft was not changed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -86,14 +86,11 @@ fn elsewhere(db: &Connection, id: &str) -> anyhow::Result<bool> {
 
 /// Removes the session's drafts when another device owns it; otherwise they outlive it.
 pub(super) fn remove_elsewhere(db: &Connection, session: &SessionId) -> anyhow::Result<()> {
-    db.execute(
-        &format!(
-            "DELETE FROM drafts
+    let sql = format!(
+        "DELETE FROM drafts
              WHERE thread_id IN (SELECT id FROM threads WHERE session_id = ?1) AND {ELSEWHERE}"
-        ),
-        [&session.0],
-    )?;
-    Ok(())
+    );
+    exec(db, &sql, [&session.0])
 }
 
 /// Every draft of the session's chats, posted and discarded ones included.
@@ -106,12 +103,9 @@ pub(crate) fn of_session(db: &Connection, session: &SessionId) -> anyhow::Result
 
 /// Removes every draft of the session's chats.
 pub(crate) fn remove_of_session(db: &Connection, session: &SessionId) -> anyhow::Result<()> {
-    db.execute(
-        "DELETE FROM drafts
-         WHERE thread_id IN (SELECT id FROM threads WHERE session_id = ?1)",
-        [&session.0],
-    )?;
-    Ok(())
+    let sql = "DELETE FROM drafts
+         WHERE thread_id IN (SELECT id FROM threads WHERE session_id = ?1)";
+    exec(db, sql, [&session.0])
 }
 
 /// Adds a draft that has its id already.

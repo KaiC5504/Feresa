@@ -34,17 +34,14 @@ struct Times {
 struct Seen {
     at: Times,
     clock: u64,
-    /// What each chat's job counts, by its agent.
-    jobs: HashMap<Key, u64>,
-    /// The processes no job counts.
-    others: HashMap<Key, u64>,
+    /// What each chat's job counts, by its agent, and each process that no job counts.
+    parts: HashMap<Key, u64>,
 }
 
 /// What a chat runs, and the memory that holds.
 struct Held {
     chat: ThreadId,
-    agent: Option<Key>,
-    others: Vec<Key>,
+    parts: Vec<Key>,
     ram: u64,
 }
 
@@ -81,29 +78,20 @@ impl LoadSource for SystemLoad {
             }
         };
         let (now, held) = see(chats)?;
-        let before_clock = before.clock;
         let capacity = now.at.total.saturating_sub(before.at.total);
         let (_, ram_total) = memory()?;
         let share = |part: u64, whole: u64| (part as f32 * 100.0 / whole.max(1) as f32).min(100.0);
         // One that ran before but was not seen then belongs to a chat that has just begun to work:
         // its time so far says nothing about now.
-        let since = |now: u64, before: Option<&u64>, key: &Key| match before {
-            Some(before) => now.saturating_sub(*before),
-            None if key.1 >= before_clock => now,
+        let since = |key: &Key| match before.parts.get(key) {
+            Some(before) => now.parts[key].saturating_sub(*before),
+            None if key.1 >= before.clock => now.parts[key],
             None => 0,
         };
         let uses = held
             .into_iter()
             .map(|held| {
-                let job = held.agent.and_then(|agent| {
-                    let total = *now.jobs.get(&agent)?;
-                    Some(since(total, before.jobs.get(&agent), &agent))
-                });
-                let others = held.others.iter();
-                let others: u64 = others
-                    .map(|key| since(now.others[key], before.others.get(key), key))
-                    .sum();
-                let cpu = share(job.unwrap_or(0) + others, capacity);
+                let cpu = share(held.parts.iter().map(since).sum(), capacity);
                 let ram = share(held.ram, ram_total);
                 (held.chat, Use { cpu, ram })
             })
@@ -116,35 +104,22 @@ impl LoadSource for SystemLoad {
 fn see(chats: &[Working]) -> io::Result<(Seen, Vec<Held>)> {
     let (clock, at) = (clock(), system_times()?);
     let tree = Tree::read()?;
-    let (mut jobs, mut others) = (HashMap::new(), HashMap::new());
+    let mut parts = HashMap::new();
     let mut held = Vec::new();
     for (chat, family) in chats {
-        let agent = family.as_ref().map(|family| family.agent());
         let members = family.as_ref().map_or_else(Vec::new, |f| f.members(&tree));
-        if let Some(total) = family.as_ref().and_then(|family| family.cpu()) {
-            jobs.extend(agent.map(|agent| (agent, total)));
-        }
-        let uncounted = || {
-            members
-                .iter()
-                .filter(|(_, counted)| !counted)
-                .map(|(p, _)| p)
-        };
-        others.extend(uncounted().map(|process| (process.key(), process.cpu)));
+        let job = family.as_ref().and_then(|f| Some((f.agent(), f.cpu()?)));
+        let uncounted = members.iter().filter(|(_, counted)| !counted);
+        let uncounted = uncounted.map(|(process, _)| (process.key(), process.cpu));
+        let own: Vec<(Key, u64)> = job.into_iter().chain(uncounted).collect();
         held.push(Held {
             chat: chat.clone(),
-            agent,
-            others: uncounted().map(|process| process.key()).collect(),
+            parts: own.iter().map(|(key, _)| *key).collect(),
             ram: members.iter().map(|(process, _)| process.memory()).sum(),
         });
+        parts.extend(own);
     }
-    let seen = Seen {
-        at,
-        clock,
-        jobs,
-        others,
-    };
-    Ok((seen, held))
+    Ok((Seen { at, clock, parts }, held))
 }
 
 impl SystemLoad {

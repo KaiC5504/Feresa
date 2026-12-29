@@ -20,17 +20,18 @@ use feresa_agents::{
 };
 use feresa_helper_protocol::read_tape;
 use feresa_protocol::{
-    AgentKind, AlertKind, Compacted, ContextReport, Decision, Empty, FileAttachment, ImageInput,
-    Item, ItemBody, ItemId, McpServer, NoticeKind, OnSessionChanged, OnThreadAlert,
-    OnThreadChanged, OnThreadEvent, ProjectId, ReadMark, RpcError, SessionId, SlashCommand,
-    StepStatus, ThreadAlert, ThreadEvent, ThreadEventData, ThreadId, ThreadMeta, ThreadSendResult,
-    ThreadSnapshot, ThreadState, ThreadStatus, ToolKind, TurnId, TurnOutcome, UPDATING,
+    AgentKind, AlertKind, BackgroundTask, Compacted, ContextReport, Decision, Empty,
+    FileAttachment, ImageInput, Item, ItemBody, ItemId, McpServer, NoticeKind, OnSessionChanged,
+    OnThreadAlert, OnThreadChanged, OnThreadEvent, ProjectId, ReadMark, RpcError, SessionId,
+    SlashCommand, StepStatus, ThreadAlert, ThreadEvent, ThreadEventData, ThreadId, ThreadMeta,
+    ThreadSendResult, ThreadSnapshot, ThreadState, ThreadStatus, ToolKind, TurnId, TurnOutcome,
+    UPDATING,
 };
 use rusqlite::Connection;
 use tokio::runtime::Handle;
 use tokio::sync::mpsc;
 use tokio::sync::mpsc::error::TrySendError;
-use tokio::task::JoinSet;
+use tokio::task::{JoinHandle, JoinSet};
 use tokio::time::Instant;
 
 use super::agents::Listed;
@@ -46,6 +47,7 @@ use crate::live::Owner;
 use crate::load::warn::Told;
 use crate::local_issues;
 use crate::made::ENTER_WORKTREE;
+use crate::moves::exchange::gone;
 use crate::prefs::{self, Catalog};
 use crate::programs::{Earlier, OnEnd};
 use crate::router::{
@@ -69,11 +71,12 @@ const QUIT_WAIT: Duration = Duration::from_secs(2);
 struct Agent {
     input: mpsc::Sender<Input>,
     output: mpsc::Receiver<Output>,
-    /// The host child it runs as, when its driver runs one; such a driver marks its outputs.
-    link: Option<ChildLink>,
     listed: Option<Listed>,
     /// The version of Claude Code it runs, as it said when it started.
     version: Option<String>,
+    /// Outputs past the last mark have been applied: a save now would hold more than its
+    /// position says, so it waits for the mark.
+    unmarked: bool,
 }
 
 /// A subagent's work is one step of the main agent's.
@@ -111,24 +114,21 @@ impl From<NotStarted> for RpcError {
 
 /// How a turn was cut off.
 #[derive(Clone, Copy)]
-enum Cut<'a> {
+pub(super) enum Cut<'a> {
     Died(Option<&'a Exit>),
     CoreClosed,
     /// A core update left the agent running, and this core could not take it over.
     Updated,
-    /// The session was locked, and runs here again.
-    Locked,
-    /// It moved here from another device.
-    Arrived,
+    Lifted(Lifted),
     /// The agent never started on a message it was given, and was ended for it.
     PassedOver,
 }
 
-impl From<Lifted> for Cut<'_> {
-    fn from(lifted: Lifted) -> Self {
-        match lifted {
-            Lifted::Unlocked => Cut::Locked,
-            Lifted::Arrived => Cut::Arrived,
+impl<'a> Cut<'a> {
+    pub(super) fn exit(self) -> Option<&'a Exit> {
+        match self {
+            Cut::Died(exit) => exit,
+            _ => None,
         }
     }
 }
@@ -207,14 +207,12 @@ struct ThreadTask {
     asleep: bool,
     /// Set once the task is to end: what it answers whatever is still queued.
     over: Option<RpcError>,
-    /// The child of the agent this chat ran last, kept after the agent goes so the save that
-    /// covers its exit lets the host forget it.
+    /// The host child the agent this chat ran last runs as, when its driver runs one; such a
+    /// driver marks its outputs. Kept after the agent goes so the save that covers its exit lets
+    /// the host forget it.
     link: Option<ChildLink>,
     /// How far into that child's records the outputs applied to the chat reach.
     position: Position,
-    /// Outputs past the last mark have been applied: a save now would hold more than its
-    /// position says, so it waits for the mark.
-    unmarked: bool,
     save_waiting: bool,
     /// What the load monitor knows of this chat: whether it works, and its agent's process.
     at_work: Option<Option<u32>>,
@@ -378,7 +376,6 @@ impl ThreadTask {
             over: None,
             link: None,
             position: Position::default(),
-            unmarked: false,
             save_waiting: false,
             at_work: None,
             steps: Steps::default(),
@@ -390,11 +387,16 @@ impl ThreadTask {
         }
     }
 
+    /// What runs in the background.
+    fn tasks_running(&self) -> impl Iterator<Item = &BackgroundTask> {
+        let tasks = self.state.meta.background_tasks.iter();
+        tasks.filter(|task| task.ended.is_none())
+    }
+
     fn commands_running(&self) -> Vec<Earlier> {
-        let tasks = &self.state.meta.background_tasks;
         let in_background = |id: &ItemId| {
-            let mut tasks = tasks.iter().filter(|it| it.ended.is_none());
-            tasks.any(|it| it.item_id.as_ref() == Some(id))
+            self.tasks_running()
+                .any(|it| it.item_id.as_ref() == Some(id))
         };
         let commands = self.state.items.iter().filter_map(|item| {
             let ItemBody::ToolStep(step) = &item.body else {
@@ -415,14 +417,7 @@ impl ThreadTask {
     /// A chat works while its turn runs, and while a command or an agent of it runs in the
     /// background.
     fn tell_monitor(&mut self) {
-        let works = self.agent.is_some()
-            && (self.busy()
-                || self
-                    .state
-                    .meta
-                    .background_tasks
-                    .iter()
-                    .any(|task| task.ended.is_none()));
+        let works = self.agent.is_some() && (self.busy() || self.tasks_running().next().is_some());
         let pid = self.link.as_ref().map(|link| link.pid);
         // Between turns too, so that nothing it starts is missed.
         if let Some(agent) = pid.filter(|_| self.agent.is_some() && pid != self.followed) {
@@ -481,7 +476,7 @@ impl ThreadTask {
                 if stored.is_some() && threads::UNDER_WAY.contains(&self.state.status) {
                     self.core.not_taken_back();
                 }
-                lifted.map_or(Cut::CoreClosed, Cut::from)
+                lifted.map_or(Cut::CoreClosed, Cut::Lifted)
             }
         };
         self.pick_up(cut).await;
@@ -510,12 +505,9 @@ impl ThreadTask {
     async fn reattach(&mut self, info: ChildInfo, tag: SpawnTag, stored: AgentPoint) -> bool {
         let key = ChildKey(info.key.clone());
         let tape = tape_path(&self.core.config.tapes_dir(), &key);
-        let saved = match stored {
-            Some((saved_key, saved)) if saved_key == info.key => saved,
-            _ => {
-                tracing::warn!(thread = %self.id.0, %key, "the agent left running is not the one this chat saved; ending it");
-                return self.end_left_agent(&tape).await;
-            }
+        let Some((_, saved)) = stored.filter(|(saved_key, _)| *saved_key == info.key) else {
+            tracing::warn!(thread = %self.id.0, %key, "the agent left running is not the one this chat saved; ending it");
+            return self.end_left_agent(&tape).await;
         };
         let read = {
             let tape = tape.clone();
@@ -603,11 +595,8 @@ impl ThreadTask {
             self.work = Work::None;
         }
         self.taken_over(given).await;
-        let agent = self.listed(running, version);
-        self.link = agent.link.clone();
-        self.position = saved;
+        self.set_agent(running, version, saved);
         self.core.no_longer_left(&info.key);
-        self.agent = Some(agent);
         self.restore_background().await;
         if listed_commands && self.carrying_on() {
             self.nothing_to_carry_on().await;
@@ -727,7 +716,8 @@ impl ThreadTask {
                                 return command.refuse(err);
                             }
                             let lifted = self.core.threads.lifted(&self.id);
-                            self.pick_up(lifted.map_or(Cut::Locked, Cut::from)).await;
+                            let lifted = lifted.unwrap_or(Lifted::Unlocked);
+                            self.pick_up(Cut::Lifted(lifted)).await;
                         }
                     }
                     Err(err) if works && self.asleep => return command.refuse(err),
@@ -878,11 +868,7 @@ impl ThreadTask {
         match act {
             Act::Prewarm => self.prewarm().await,
             Act::Retry => self.retry().await,
-            Act::Rewind {
-                item_id,
-                files,
-                losing,
-            } => self.rewind(&item_id, files, &losing).await,
+            Act::Rewind(to) => self.rewind(&to.item_id, to.files, &to.losing).await,
             Act::RewindUndo => self.rewind_undo().await,
             Act::Stop => {
                 self.core.work_throughs.owner_stopped(&self.id);
@@ -933,9 +919,10 @@ impl ThreadTask {
     }
 
     async fn output(&mut self, output: Option<Output>) {
-        if self.has_records() && !matches!(output, None | Some(Output::Mark(_) | Output::Exited(_)))
+        if let Some(agent) = self.agent.as_mut().filter(|_| self.link.is_some())
+            && !matches!(output, None | Some(Output::Mark(_) | Output::Exited(_)))
         {
-            self.unmarked = true;
+            agent.unmarked = true;
         }
         match output {
             Some(Output::Event(event)) => {
@@ -1228,7 +1215,9 @@ impl ThreadTask {
 
     async fn marked(&mut self, position: Position) {
         self.position = position;
-        self.unmarked = false;
+        if let Some(agent) = &mut self.agent {
+            agent.unmarked = false;
+        }
         if std::mem::take(&mut self.save_waiting) {
             self.save().await;
         } else {
@@ -1242,13 +1231,9 @@ impl ThreadTask {
     }
 
     fn tape_full(&self) -> bool {
-        self.has_records() && self.position.out_bytes > self.core.config.policy.max_tape_bytes
-    }
-
-    /// Whether the host keeps what the agent says, which then marks its outputs.
-    fn has_records(&self) -> bool {
-        let agent = self.agent.as_ref();
-        agent.is_some_and(|agent| agent.link.is_some())
+        self.agent.is_some()
+            && self.link.is_some()
+            && self.position.out_bytes > self.core.config.policy.max_tape_bytes
     }
 
     /// The agent has nothing left to do, and ending it loses nothing.
@@ -1266,21 +1251,14 @@ impl ThreadTask {
         let meta = &self.state.meta;
         !self.busy()
             && meta.background_agents == 0
-            && meta
-                .background_tasks
-                .iter()
-                .all(|task| task.ended.is_some())
+            && self.tasks_running().next().is_none()
             && meta.compacting.is_none()
             && !self.state.items.iter().any(|item| is_waiting(&item.body))
     }
 
     /// Applies outputs up to the next mark, so the chat's state and its position agree.
     async fn settle(&mut self) {
-        while self.unmarked {
-            let Some(agent) = &mut self.agent else {
-                self.unmarked = false;
-                return;
-            };
+        while let Some(agent) = self.agent.as_mut().filter(|agent| agent.unmarked) {
             let output = agent.output.recv().await;
             self.output(output).await;
         }
@@ -1294,22 +1272,34 @@ impl ThreadTask {
         self.remote_control_ended().await;
     }
 
-    /// Lets go of the agent, which ends once its input has.
-    fn let_go(&mut self) {
-        let Some(Agent {
+    /// Lets go of the agent, which ends once its input has. What it still says is read until it has
+    /// exited, and the host forgets its child then.
+    fn let_go(&mut self) -> Option<JoinHandle<()>> {
+        let Agent {
             input,
-            output,
-            link,
+            mut output,
             listed,
             ..
-        }) = self.agent.take()
-        else {
-            return;
-        };
+        } = self.agent.take()?;
         self.core.commands.forget(&self.id);
-        self.unmarked = false;
         drop(input);
-        leave(output, link, listed);
+        let link = self.link.clone();
+        Some(tokio::spawn(async move {
+            let mut last = None;
+            while let Some(output) = output.recv().await {
+                match output {
+                    Output::Mark(position) => last = Some(position.seq),
+                    Output::Exited(_) => {
+                        if let (Some(link), Some(seq)) = (link, last) {
+                            link.control.saved(seq);
+                        }
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+            drop(listed);
+        }))
     }
 
     /// Saves, then leaves the agent running for the next core: whatever its driver sends after
@@ -1342,18 +1332,22 @@ impl ThreadTask {
             .map(|link| (link.key.0.clone(), self.position))
     }
 
-    fn set_agent(&mut self, agent: Agent) {
-        self.link = agent.link.clone();
-        self.position = Position::default();
-        self.unmarked = false;
+    fn set_agent(&mut self, running: Running, version: Option<String>, position: Position) {
+        self.agent = Some(Agent {
+            listed: self.core.threads.started(&self.id, running.link.as_ref()),
+            input: running.input,
+            output: running.output,
+            version,
+            unmarked: false,
+        });
+        self.link = running.link;
+        self.position = position;
         self.held_asks.clear();
-        self.agent = Some(agent);
     }
 
     async fn agent_gone(&mut self, exit: Option<Exit>) {
         self.agent = None;
         self.core.commands.forget(&self.id);
-        self.unmarked = false;
         let gone = self.agent_session_id.is_some() && notices::is_conversation_gone(exit.as_ref());
         self.agent_ended(Cut::Died(exit.as_ref()), gone).await;
     }
@@ -1396,33 +1390,15 @@ impl ThreadTask {
 
     /// Ends the agent's whole process tree at once and waits until it has exited.
     async fn kill_agent(&mut self) {
-        let Some(Agent {
-            input,
-            mut output,
-            link,
-            listed,
-            ..
-        }) = self.agent.take()
-        else {
-            return;
-        };
-        self.core.commands.forget(&self.id);
-        self.unmarked = false;
-        self.answer_context_waiting();
         // With its queue full, the dropped input ends the agent all the same, after a grace
         // period.
-        let _ = input.try_send(Input::Kill);
-        drop(input);
-        match tokio::time::timeout(KILL_WAIT, until_exited(&mut output)).await {
-            Ok(last) => {
-                if let (Some(link), Some(seq)) = (link, last) {
-                    link.control.saved(seq);
-                }
-            }
-            Err(_) => {
-                tracing::warn!(thread = %self.id.0, "the agent did not end in time");
-                leave(output, link, listed);
-            }
+        let _ = self.pass(Input::Kill);
+        let Some(exited) = self.let_go() else {
+            return;
+        };
+        self.answer_context_waiting();
+        if tokio::time::timeout(KILL_WAIT, exited).await.is_err() {
+            tracing::warn!(thread = %self.id.0, "the agent did not end in time");
         }
     }
 
@@ -1442,50 +1418,25 @@ impl ThreadTask {
         if !turn && waiting.is_empty() {
             return self.set_status(ThreadStatus::Idle).await;
         }
-        let name = self.name();
-        let exit = match cut {
-            Cut::Died(exit) => exit,
-            _ => None,
-        };
+        let (name, exit) = (self.name(), cut.exit());
         let has_session = self.agent_session_id.is_some();
         let resumable = turn && has_session;
         if notices::is_signed_out(exit) {
             return self.fail(notices::signed_out(name), resumable).await;
         }
         if !has_session {
-            let message = match cut {
-                Cut::Died(exit) => notices::died_before_session(name, exit),
-                Cut::PassedOver => notices::not_taken(name),
-                Cut::CoreClosed | Cut::Updated | Cut::Locked | Cut::Arrived => {
-                    notices::closed_before_session(name)
-                }
-            };
-            return self.fail(message, false).await;
+            return self.fail(notices::not_begun(name, cut), false).await;
         }
         if self.resumes >= MAX_RESUMES {
-            let message = if turn {
-                notices::gave_up(name, self.resumes + 1, exit)
-            } else {
-                notices::gave_up_unstarted(name, self.resumes + 1, exit)
-            };
+            let message = notices::gave_up(name, turn, self.resumes + 1, exit);
             return self.fail(message, resumable).await;
         }
         let Ok(driver) = self.driver().await else {
             return self.fail(notices::missing(self.kind), resumable).await;
         };
         self.turn_closed().await;
-        let message = match cut {
-            Cut::Died(exit) if turn => notices::resuming(name, exit),
-            Cut::Died(exit) => notices::died_unstarted(name, exit),
-            Cut::PassedOver if turn => notices::resuming(name, None),
-            Cut::PassedOver => notices::passed_over(name),
-            _ if !turn => notices::closed_unstarted(name),
-            Cut::CoreClosed => notices::resuming_after_restart(name),
-            Cut::Updated => notices::updated_mid_answer(),
-            Cut::Locked => notices::resuming_after_lock(name),
-            Cut::Arrived => notices::resuming_after_move(name),
-        };
-        self.notice(NoticeKind::Resumed, message).await;
+        self.notice(NoticeKind::Resumed, notices::going_on(name, cut, turn))
+            .await;
         self.resumes += 1;
         if turn {
             self.work = Work::CarryOn(unanswered);
@@ -1525,8 +1476,11 @@ impl ThreadTask {
         self.notice(NoticeKind::Info, notices::conversation_gone(self.name()))
             .await;
         self.set_status(ThreadStatus::Idle).await;
-        if was_busy {
-            self.mark_unread_if_unwatched().await;
+        if was_busy && self.subscribers.is_empty() {
+            self.change("marking the chat unread", |db, id| {
+                threads::set_unread(db, id, true)
+            })
+            .await;
         }
     }
 
@@ -1562,10 +1516,7 @@ impl ThreadTask {
         };
         self.set_status(status).await;
         match self.start_agent(driver, continue_interrupted).await {
-            Ok(agent) => {
-                self.set_agent(agent);
-                true
-            }
+            Ok(()) => true,
             Err(NotStarted::NotHere(_)) if continue_interrupted => {
                 self.lay_aside().await;
                 false
@@ -1589,7 +1540,7 @@ impl ThreadTask {
         &mut self,
         driver: &Arc<dyn AgentDriver>,
         continue_interrupted: bool,
-    ) -> Result<Agent, NotStarted> {
+    ) -> Result<(), NotStarted> {
         let mut driver = driver.clone();
         if self.kind == AgentKind::Claude && self.wait_for_claude_update().await {
             // The update found the program again.
@@ -1628,7 +1579,7 @@ impl ThreadTask {
             sets_progress: self.kind == AgentKind::Claude,
         };
         if !self.earlier_agents_ended().await {
-            if self.core.threads.registry.stopping.load(Ordering::SeqCst) {
+            if self.core.threads.stopping.load(Ordering::SeqCst) {
                 return Err(NotStarted::Stopping(unavailable("Feresa is stopping.")));
             }
             return Err(NotStarted::Failed(unavailable(
@@ -1648,24 +1599,15 @@ impl ThreadTask {
             NotStarted::Failed(unavailable(notices::cannot_start(self.kind, &cwd, &err)))
         })?;
         self.steps = steps;
-        Ok(self.listed(running, None))
-    }
-
-    fn listed(&self, running: Running, version: Option<String>) -> Agent {
-        Agent {
-            listed: self.core.threads.started(&self.id, running.link.as_ref()),
-            input: running.input,
-            output: running.output,
-            link: running.link,
-            version,
-        }
+        self.set_agent(running, None, Position::default());
+        Ok(())
     }
 
     /// Ends any agent this chat had before and has not seen exit, so two never work in it at
     /// once; false when one is still there after the wait.
     async fn earlier_agents_ended(&self) -> bool {
         let ended = async {
-            self.core.threads.registry.agents.end(&self.id).await;
+            self.core.threads.agents.end(&self.id).await;
             self.core.end_left(&Owner::Chat(self.id.clone())).await
         };
         let mut ended = std::pin::pin!(ended);
@@ -1676,7 +1618,7 @@ impl ThreadTask {
                 return ended;
             }
             // A stopping core waits for its chats only for so long.
-            let stopping = self.core.threads.registry.stopping.load(Ordering::SeqCst);
+            let stopping = self.core.threads.stopping.load(Ordering::SeqCst);
             if stopping || look_again == until {
                 return false;
             }
@@ -1726,19 +1668,13 @@ impl ThreadTask {
 
     /// The agent runs a Claude Code older than the one installed now, and has nothing to do.
     fn on_old_program(&self) -> bool {
-        let Some(running) = self
-            .agent
-            .as_ref()
-            .and_then(|agent| agent.version.as_deref())
-        else {
+        let agent = self.agent.as_ref();
+        let Some(running) = agent.and_then(|agent| agent.version.as_deref()) else {
             return false;
         };
-        let installed = self.core.config.drivers.get(self.kind);
-        installed
-            .as_ref()
-            .and_then(|driver| driver.install())
-            .is_some_and(|install| newer(&install.version, running))
-            && self.quiet()
+        let driver = self.core.config.drivers.get(self.kind);
+        let installed = driver.as_ref().and_then(|driver| driver.install());
+        installed.is_some_and(|it| newer(&it.version, running)) && self.quiet()
     }
 
     /// Starts the agent again on the updated program, as its next message would have.
@@ -1844,12 +1780,8 @@ impl ThreadTask {
     }
 
     fn items(&self, start: u32, limit: u32) -> Vec<Item> {
-        let total = self.state.items.len();
-        let start = (start as usize).min(total);
-        let end = start
-            .saturating_add(limit.min(MAX_PAGE) as usize)
-            .min(total);
-        self.state.items[start..end].to_vec()
+        let items = self.state.items.iter().skip(start as usize);
+        items.take(limit.min(MAX_PAGE) as usize).cloned().collect()
     }
 
     fn cards(&self) -> Vec<Item> {
@@ -1950,8 +1882,7 @@ impl ThreadTask {
                 return Ok(Empty {});
             }
             let driver = self.driver().await?;
-            let agent = self.start_agent(&driver, false).await?;
-            self.set_agent(agent);
+            self.start_agent(&driver, false).await?;
             self.set_idle(true);
         }
         self.pass(Input::RemoteControl { enabled })
@@ -2022,8 +1953,7 @@ impl ThreadTask {
             return Ok(Empty {});
         }
         let driver = self.driver().await?;
-        let agent = self.start_agent(&driver, false).await?;
-        self.set_agent(agent);
+        self.start_agent(&driver, false).await?;
         self.set_idle(true);
         Ok(Empty {})
     }
@@ -2051,12 +1981,7 @@ impl ThreadTask {
     }
 
     fn stop_task(&self, task_id: String) -> Result<Empty, RpcError> {
-        let running = self
-            .state
-            .meta
-            .background_tasks
-            .iter()
-            .any(|task| task.id == task_id && task.ended.is_none());
+        let running = self.tasks_running().any(|task| task.id == task_id);
         if !running || self.agent.is_none() {
             return Err(conflict("That is not running any more."));
         }
@@ -2152,8 +2077,12 @@ impl ThreadTask {
         if self.state.meta.background_agents != background_before {
             self.background_changed().await;
         }
-        if self.state.status != before {
-            self.status_changed().await;
+        let status = self.state.status;
+        if status != before {
+            self.change("saving the chat's status", move |db, id| {
+                threads::set_status(db, id, status)
+            })
+            .await;
             self.save().await;
         } else {
             let point = self.agent_point();
@@ -2218,14 +2147,6 @@ impl ThreadTask {
         }
     }
 
-    async fn status_changed(&mut self) {
-        let status = self.state.status;
-        self.change("saving the chat's status", move |db, id| {
-            threads::set_status(db, id, status)
-        })
-        .await;
-    }
-
     /// Tells every client about something the owner may want to hear about, and marks the chat
     /// unread until a client says the owner has seen it.
     async fn alert(&mut self, kind: AlertKind, item_id: Option<ItemId>, text: String) {
@@ -2285,30 +2206,12 @@ impl ThreadTask {
         .await;
     }
 
-    async fn mark_unread_if_unwatched(&mut self) {
-        if self.subscribers.is_empty() {
-            self.change("marking the chat unread", |db, id| {
-                threads::set_unread(db, id, true)
-            })
-            .await;
-        }
-    }
-
     /// A thread still called `New chat` is named after its first message, and so is its
     /// session if that is still `New session`; then Claude is asked for a shorter title.
     async fn name_after(&mut self, text: &str) {
         let text = titles::without_command(text);
-        let mut title = String::new();
-        for word in text.split_whitespace() {
-            if title.chars().count() >= TITLE_CHARS {
-                break;
-            }
-            if !title.is_empty() {
-                title.push(' ');
-            }
-            title.push_str(word);
-        }
-        let title: String = title.chars().take(TITLE_CHARS).collect();
+        let words: Vec<&str> = text.split_whitespace().take(TITLE_CHARS).collect();
+        let title: String = words.join(" ").chars().take(TITLE_CHARS).collect();
         if title.is_empty() {
             return;
         }
@@ -2347,7 +2250,10 @@ impl ThreadTask {
     async fn agent_state_ended(&mut self) {
         self.expire_prompts().await;
         self.remote_control_ended().await;
-        self.compacting_ended().await;
+        // No word to end a compaction comes from an agent that is gone.
+        if self.state.meta.compacting.is_some() {
+            self.set_meta(|meta| meta.compacting = None).await;
+        }
         self.background_ended().await;
     }
 
@@ -2471,13 +2377,6 @@ impl ThreadTask {
         }
     }
 
-    /// No word to end a compaction comes from an agent that is gone.
-    async fn compacting_ended(&mut self) {
-        if self.state.meta.compacting.is_some() {
-            self.set_meta(|meta| meta.compacting = None).await;
-        }
-    }
-
     /// The idle clock runs only while the agent has nothing to do.
     fn set_idle(&mut self, idle: bool) {
         let idle = idle
@@ -2498,7 +2397,7 @@ impl ThreadTask {
     /// Saves the chat with its position in the agent's records, then lets the host forget the
     /// records the save covers. True once the chat is stored as it is.
     async fn save(&mut self) -> bool {
-        if self.unmarked {
+        if self.agent.as_ref().is_some_and(|agent| agent.unmarked) {
             self.save_waiting = true;
             self.storage.due = None;
             return false;
@@ -2541,36 +2440,9 @@ impl ThreadTask {
     }
 }
 
-/// Reads what an agent nobody waits for still says until it has exited, and tells the host to
-/// forget its child then.
-fn leave(mut output: mpsc::Receiver<Output>, link: Option<ChildLink>, listed: Option<Listed>) {
-    tokio::spawn(async move {
-        let last = until_exited(&mut output).await;
-        if let (Some(link), Some(seq)) = (link, last) {
-            link.control.saved(seq);
-        }
-        drop(listed);
-    });
-}
-
-/// Reads outputs until the exit; the seq of the mark that covers it.
-async fn until_exited(output: &mut mpsc::Receiver<Output>) -> Option<u64> {
-    let mut last = None;
-    while let Some(output) = output.recv().await {
-        match output {
-            Output::Mark(position) => last = Some(position.seq),
-            Output::Exited(_) => return last,
-            _ => {}
-        }
-    }
-    None
-}
-
 fn remove_tape(tape: &Path) {
-    match std::fs::remove_file(tape) {
-        Ok(()) => {}
-        Err(err) if err.kind() == io::ErrorKind::NotFound => {}
-        Err(err) => tracing::warn!(tape = %tape.display(), %err, "could not delete a tape"),
+    if let Err(err) = gone(std::fs::remove_file(tape)) {
+        tracing::warn!(tape = %tape.display(), %err, "could not delete a tape");
     }
 }
 

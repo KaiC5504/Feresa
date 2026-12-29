@@ -3,7 +3,7 @@ use std::net::SocketAddr;
 use feresa_protocol::{DeviceId, DeviceKind};
 use rusqlite::{Connection, Row, params};
 
-use super::{from_sql_json, from_sql_name, row, rows, sql_name};
+use super::{exec, from_sql_json, from_sql_name, row, rows, sql_name};
 
 const SELECT: &str = "SELECT id, name, addresses_json, last_seen_ms, paired_ms, kind FROM devices";
 
@@ -88,11 +88,8 @@ pub fn describe(
     name: &str,
     kind: DeviceKind,
 ) -> anyhow::Result<()> {
-    db.execute(
-        "UPDATE devices SET name = iif(renamed, name, ?2), kind = ?3 WHERE id = ?1",
-        params![id.0, name, sql_name(&kind)?],
-    )?;
-    Ok(())
+    let sql = "UPDATE devices SET name = iif(renamed, name, ?2), kind = ?3 WHERE id = ?1";
+    exec(db, sql, params![id.0, name, sql_name(&kind)?])
 }
 
 fn from_row(row: &Row) -> rusqlite::Result<PairedDevice> {

@@ -123,42 +123,36 @@ pub async fn install_recording(
     to: Landing,
     record: impl FnOnce(&WorkUndo) -> anyhow::Result<()>,
 ) -> anyhow::Result<Landed> {
-    git::with_limit(LONG, install_it(bundle, work, to, record)).await
-}
-
-async fn install_it(
-    bundle: &Path,
-    work: &Work,
-    to: Landing,
-    record: impl FnOnce(&WorkUndo) -> anyhow::Result<()>,
-) -> anyhow::Result<Landed> {
-    let (sent, notes) = receive(&to.repo, bundle, work).await?;
-    let mut way_back = plan(work, &sent, &notes, to).await?;
-    record(&way_back)?;
-    let left = match land(&way_back, &notes).await {
-        Ok(left) => left,
-        Err(err) => {
-            return Err(match undo(&way_back).await {
-                Ok(undone) if undone == Undone::default() => err,
-                Ok(Undone { mut left, kept }) => {
-                    left.extend(kept.iter().map(|kept| format!("what {kept} holds")));
-                    err.context(format!(
-                        "the landing was undone, except for {}",
-                        left.join(", ")
-                    ))
-                }
-                Err(left) => err.context(format!("the landing could not be undone ({left:#})")),
-            });
-        }
-    };
-    way_back.landed = true;
-    Ok(Landed {
-        folder: way_back.folder.clone(),
-        branch: way_back.branch.clone(),
-        made_branch: way_back.branch_was.is_none(),
-        undo: way_back,
-        left,
+    git::with_limit(LONG, async {
+        let (sent, notes) = receive(&to.repo, bundle, work).await?;
+        let mut way_back = plan(work, &sent, &notes, to).await?;
+        record(&way_back)?;
+        let left = match land(&way_back, &notes).await {
+            Ok(left) => left,
+            Err(err) => {
+                return Err(match undo(&way_back).await {
+                    Ok(undone) if undone == Undone::default() => err,
+                    Ok(Undone { mut left, kept }) => {
+                        left.extend(kept.iter().map(|kept| format!("what {kept} holds")));
+                        err.context(format!(
+                            "the landing was undone, except for {}",
+                            left.join(", ")
+                        ))
+                    }
+                    Err(left) => err.context(format!("the landing could not be undone ({left:#})")),
+                });
+            }
+        };
+        way_back.landed = true;
+        Ok(Landed {
+            folder: way_back.folder.clone(),
+            branch: way_back.branch.clone(),
+            made_branch: way_back.branch_was.is_none(),
+            undo: way_back,
+            left,
+        })
     })
+    .await
 }
 
 /// Brings the bundle's objects in, without a ref or anything else the owner would see, and

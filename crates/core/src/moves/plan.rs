@@ -115,7 +115,8 @@ struct Stored<P> {
 pub(super) trait Side: Serialize + DeserializeOwned + Clone + Send + 'static {
     const OUTGOING: bool;
     fn phase(state: MoveState, plan: &Self, bytes: (u64, u64)) -> MovePhase;
-    fn shown(kept: &Kept<Self>) -> Move;
+    /// Says what only this side knows of the move.
+    fn tell(&self, shown: &mut Move);
 }
 
 impl Side for Outgoing {
@@ -136,26 +137,11 @@ impl Side for Outgoing {
         }
     }
 
-    fn shown(kept: &Leaving) -> Move {
-        let Outgoing {
-            device,
-            thread_id,
-            left_out,
-            notes,
-            ..
-        } = kept.plan.clone();
-        Move {
-            id: kept.id.clone(),
-            session_id: kept.session_id.clone(),
-            thread_id,
-            device_id: kept.device_id.clone(),
-            device,
-            phase: kept.phase(),
-            updated_ms: kept.since_ms,
-            left_out,
-            notes,
-            arriving: None,
-        }
+    fn tell(&self, shown: &mut Move) {
+        shown.device = self.device.clone();
+        shown.thread_id = self.thread_id.clone();
+        shown.left_out = self.left_out.clone();
+        shown.notes = self.notes.clone();
     }
 }
 
@@ -172,43 +158,35 @@ impl Side for Incoming {
         }
     }
 
-    fn shown(kept: &Coming) -> Move {
-        let plan = &kept.plan;
+    fn tell(&self, shown: &mut Move) {
         let of = |text: fn(&Prepare) -> &String| {
-            let prepare = plan.prepare.as_ref();
+            let prepare = self.prepare.as_ref();
             prepare.map(text).cloned().unwrap_or_default()
         };
-        let project_id = plan.project_id.clone().or(match &plan.target {
+        let project_id = self.project_id.clone().or(match &self.target {
             Some(Target::Here { id, .. }) => Some(id.clone()),
             _ => None,
         });
-        Move {
-            id: kept.id.clone(),
-            session_id: kept.session_id.clone(),
-            thread_id: None,
-            device_id: kept.device_id.clone(),
-            device: plan.device.clone(),
-            phase: kept.phase(),
-            updated_ms: kept.since_ms,
-            left_out: Vec::new(),
-            notes: plan.notes.clone(),
-            arriving: Some(Arrival {
-                title: of(|it| &it.title),
-                project: of(|it| &it.project),
-                project_id,
-            }),
-        }
+        shown.device = self.device.clone();
+        shown.notes = self.notes.clone();
+        shown.arriving = Some(Arrival {
+            title: of(|it| &it.title),
+            project: of(|it| &it.project),
+            project_id,
+        });
     }
 }
 
 impl<P: Side> Kept<P> {
     /// `None` for a move the other way.
     pub fn read(row: MoveRow) -> anyhow::Result<Option<Kept<P>>> {
-        if row.outgoing != P::OUTGOING {
-            return Ok(None);
-        }
+        let is_this_way = row.outgoing == P::OUTGOING;
+        is_this_way.then(|| Kept::of(row)).transpose()
+    }
+
+    fn of(row: MoveRow) -> anyhow::Result<Kept<P>> {
         let Stored { since_ms, plan } = serde_json::from_value(row.plan)?;
-        Ok(Some(Kept {
+        Ok(Kept {
             id: row.id,
             session_id: row.session_id,
             device_id: row.device_id,
@@ -216,14 +194,11 @@ impl<P: Side> Kept<P> {
             since_ms,
             bytes: (0, 0),
             plan,
-        }))
+        })
     }
 
     pub fn get(db: &Connection, id: &MoveId) -> anyhow::Result<Option<Kept<P>>> {
-        match store::get(db, id)? {
-            Some(row) => Kept::read(row),
-            None => Ok(None),
-        }
+        store::get(db, id)?.map_or(Ok(None), Kept::read)
     }
 
     pub fn phase(&self) -> MovePhase {
@@ -255,24 +230,33 @@ impl<P: Side> Kept<P> {
                 plan: serde_json::to_value(stored)?,
             },
         )?;
-        out.broadcast::<OnMoveChanged>(&P::shown(self));
+        out.broadcast::<OnMoveChanged>(&self.shown());
         Ok(())
     }
 
     pub fn shown(&self) -> Move {
-        P::shown(self)
+        let mut shown = Move {
+            id: self.id.clone(),
+            session_id: self.session_id.clone(),
+            thread_id: None,
+            device_id: self.device_id.clone(),
+            device: String::new(),
+            phase: self.phase(),
+            updated_ms: self.since_ms,
+            left_out: Vec::new(),
+            notes: Vec::new(),
+            arriving: None,
+        };
+        self.plan.tell(&mut shown);
+        shown
     }
 }
 
 pub(super) fn show(row: MoveRow) -> anyhow::Result<Move> {
-    Ok(if row.outgoing {
-        let kept: Option<Leaving> = Kept::read(row)?;
-        kept.map(|it| it.shown())
-    } else {
-        let kept: Option<Coming> = Kept::read(row)?;
-        kept.map(|it| it.shown())
-    }
-    .expect("read as the direction it has"))
+    Ok(match row.outgoing {
+        true => Leaving::of(row)?.shown(),
+        false => Coming::of(row)?.shown(),
+    })
 }
 
 #[cfg(test)]
