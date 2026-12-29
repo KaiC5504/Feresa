@@ -2142,9 +2142,23 @@ const APP_STEP: &str = "App tab";
 /// The kind of a tool call, the title it is shown with and the detail under it.
 fn describe(name: &str, input: &Value) -> (ToolKind, String, Option<String>) {
     let field = |key: &str| text_field(input, key);
+    let titled = |key: &str| field(key).unwrap_or_else(|| name.to_string());
     let file = |kind: ToolKind, key: &str| match field(key) {
         Some(path) => (kind, file_name(&path), Some(path)),
         None => (kind, name.to_string(), None),
+    };
+    let mcp = |title: &str, detail| (ToolKind::Mcp, title.to_string(), detail);
+    let did = |title: &str, what: &str| mcp(title, Some(what.to_string()));
+    let opened = |title: &str, key: &str| match field(key) {
+        Some(name) => did(title, &format!("Open {name}")),
+        None => did(title, "Open"),
+    };
+    let issue = || input["issue"].as_u64().map(|number| format!("#{number}"));
+    let acted = |title: &str| {
+        let said = [field("action"), field("at"), field("to"), field("text")];
+        let said: Vec<_> = said.into_iter().flatten().collect();
+        let said = said.join(" ").replacen("_click", " click", 1);
+        did(title, &capitalised(&said))
     };
     match name {
         "Bash" | "PowerShell" => {
@@ -2164,67 +2178,34 @@ fn describe(name: &str, input: &Value) -> (ToolKind, String, Option<String>) {
         "Edit" | "MultiEdit" => file(ToolKind::Edit, "file_path"),
         "NotebookEdit" => file(ToolKind::Edit, "notebook_path"),
         "Write" => file(ToolKind::Write, "file_path"),
-        "Glob" | "Grep" => (
-            ToolKind::Search,
-            field("pattern").unwrap_or_else(|| name.to_string()),
-            field("path"),
-        ),
+        "Glob" | "Grep" => (ToolKind::Search, titled("pattern"), field("path")),
         "LS" => (ToolKind::Search, name.to_string(), field("path")),
-        "WebFetch" => (
-            ToolKind::WebFetch,
-            field("url").unwrap_or_else(|| name.to_string()),
-            field("prompt"),
-        ),
-        "WebSearch" => (
-            ToolKind::WebSearch,
-            field("query").unwrap_or_else(|| name.to_string()),
-            None,
-        ),
+        "WebFetch" => (ToolKind::WebFetch, titled("url"), field("prompt")),
+        "WebSearch" => (ToolKind::WebSearch, titled("query"), None),
         "ToolSearch" => (ToolKind::Other, "Load tools".into(), field("query")),
-        UPDATE_TOOL => (ToolKind::Mcp, "Changed a draft".into(), None),
-        POST_TOOL => (ToolKind::Mcp, "Posted issue".into(), None),
-        READ_LOCAL_ISSUES_TOOL | UPDATE_LOCAL_ISSUE_TOOL => {
-            let step = if name == READ_LOCAL_ISSUES_TOOL {
-                "Read the issues"
-            } else {
-                "Updated an issue"
-            };
-            let issue = input.get("issue").and_then(Value::as_u64);
-            let issue = issue.map(|number| format!("#{number}"));
-            (ToolKind::Mcp, step.into(), issue)
-        }
-        MOVE_TOOL => (ToolKind::Mcp, "Move this session".into(), field("device")),
-        GUIDE_TOOL => (ToolKind::Mcp, "Read Feresa's guide".into(), field("topic")),
-        OPEN_FILE_TOOL => (ToolKind::Mcp, "Opened a file for you".into(), field("path")),
-        PROGRESS_TOOL => (ToolKind::Mcp, "Set its steps".into(), None),
-        PROGRAMS_TOOL => (ToolKind::Mcp, "Looked at what runs".into(), None),
-        STOP_PROGRAM_TOOL => (ToolKind::Mcp, "Stop a program".into(), field("program")),
-        PHONE_LOG_TOOL => (ToolKind::Mcp, "Read the iPhone's log".into(), field("text")),
-        PAGE_OPEN_TOOL => (ToolKind::Mcp, PAGE_STEP.into(), field("url")),
-        PAGE_READ_TOOL => (ToolKind::Mcp, PAGE_STEP.into(), Some("Read".into())),
-        PAGE_LOOK_TOOL => (ToolKind::Mcp, PAGE_STEP.into(), Some("Screenshot".into())),
-        PAGE_LOG_TOOL => (
-            ToolKind::Mcp,
-            PAGE_STEP.into(),
-            Some("Console and network".into()),
-        ),
-        PAGE_RUN_TOOL => (ToolKind::Mcp, PAGE_STEP.into(), field("script")),
-        SIMULATOR_OPEN_TOOL => (
-            ToolKind::Mcp,
-            SIMULATOR_STEP.into(),
-            Some(field("simulator").map_or("Open".into(), |name| format!("Open {name}"))),
-        ),
-        SIMULATOR_LOOK_TOOL => (
-            ToolKind::Mcp,
-            SIMULATOR_STEP.into(),
-            Some("Look at the screen".into()),
-        ),
-        SCREEN_OPEN_TOOL => (
-            ToolKind::Mcp,
-            SCREEN_STEP.into(),
-            Some(field("device").map_or("Open".into(), |name| format!("Open {name}"))),
-        ),
-        SCREEN_LOOK_TOOL => (ToolKind::Mcp, SCREEN_STEP.into(), Some("Look at it".into())),
+        UPDATE_TOOL => mcp("Changed a draft", None),
+        POST_TOOL => mcp("Posted issue", None),
+        READ_LOCAL_ISSUES_TOOL => mcp("Read the issues", issue()),
+        UPDATE_LOCAL_ISSUE_TOOL => mcp("Updated an issue", issue()),
+        MOVE_TOOL => mcp("Move this session", field("device")),
+        GUIDE_TOOL => mcp("Read Feresa's guide", field("topic")),
+        OPEN_FILE_TOOL => mcp("Opened a file for you", field("path")),
+        PROGRESS_TOOL => mcp("Set its steps", None),
+        PROGRAMS_TOOL => mcp("Looked at what runs", None),
+        STOP_PROGRAM_TOOL => mcp("Stop a program", field("program")),
+        PHONE_LOG_TOOL => mcp("Read the iPhone's log", field("text")),
+        PAGE_OPEN_TOOL => mcp(PAGE_STEP, field("url")),
+        PAGE_READ_TOOL => did(PAGE_STEP, "Read"),
+        PAGE_LOOK_TOOL => did(PAGE_STEP, "Screenshot"),
+        PAGE_LOG_TOOL => did(PAGE_STEP, "Console and network"),
+        PAGE_RUN_TOOL => mcp(PAGE_STEP, field("script")),
+        PAGE_ACT_TOOL => acted(PAGE_STEP),
+        SIMULATOR_OPEN_TOOL => opened(SIMULATOR_STEP, "simulator"),
+        SIMULATOR_LOOK_TOOL => did(SIMULATOR_STEP, "Look at the screen"),
+        SIMULATOR_ACT_TOOL => acted(SIMULATOR_STEP),
+        SCREEN_OPEN_TOOL => opened(SCREEN_STEP, "device"),
+        SCREEN_LOOK_TOOL => did(SCREEN_STEP, "Look at it"),
+        SCREEN_ACT_TOOL => acted(SCREEN_STEP),
         APP_OPEN_TOOL => {
             let app = capitalised(&field("app").unwrap_or_default());
             let editor = input["editor"].as_bool().unwrap_or_default();
@@ -2235,30 +2216,15 @@ fn describe(name: &str, input: &Value) -> (ToolKind, String, Option<String>) {
                 .chain(args.filter_map(|arg| arg.as_str().map(str::to_owned)))
                 .chain(field("program").map(|program| format!("with {program}")));
             let said: Vec<String> = said.collect();
-            (
-                ToolKind::Mcp,
-                APP_STEP.into(),
-                Some(format!("Open {}", said.join(" "))),
-            )
+            did(APP_STEP, &format!("Open {}", said.join(" ")))
         }
-        APP_LOOK_TOOL => (ToolKind::Mcp, APP_STEP.into(), Some("Look at it".into())),
-        PAGE_ACT_TOOL | SIMULATOR_ACT_TOOL | SCREEN_ACT_TOOL | APP_ACT_TOOL => {
-            let said = [field("action"), field("at"), field("to"), field("text")];
-            let said: Vec<_> = said.into_iter().flatten().collect();
-            let said = capitalised(&said.join(" ").replacen("_click", " click", 1));
-            let step = match name {
-                PAGE_ACT_TOOL => PAGE_STEP,
-                SCREEN_ACT_TOOL => SCREEN_STEP,
-                APP_ACT_TOOL => APP_STEP,
-                _ => SIMULATOR_STEP,
-            };
-            (ToolKind::Mcp, step.into(), Some(said))
-        }
+        APP_LOOK_TOOL => did(APP_STEP, "Look at it"),
+        APP_ACT_TOOL => acted(APP_STEP),
         _ => match name
             .strip_prefix("mcp__")
             .and_then(|rest| rest.split_once("__"))
         {
-            Some((server, tool)) => (ToolKind::Mcp, format!("{server}: {tool}"), None),
+            Some((server, tool)) => mcp(&format!("{server}: {tool}"), None),
             None => (
                 ToolKind::Other,
                 name.to_string(),
