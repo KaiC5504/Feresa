@@ -1,5 +1,5 @@
 //! The lines Claude Code writes in `stream-json` mode, read leniently: unknown fields are
-//! ignored, and a message type or block type this driver does not know is kept as raw JSON.
+//! ignored, and a message type or block type this driver does not know is kept by its name.
 #![deny(clippy::iter_over_hash_type)]
 
 use std::path::PathBuf;
@@ -33,7 +33,6 @@ pub enum Line {
     ToolProgress(ToolProgressLine),
     Unknown {
         kind: String,
-        raw: Value,
     },
 }
 
@@ -79,7 +78,7 @@ pub fn parse(line: &str) -> Result<Line, ParseError> {
         "rate_limit_event" => Line::RateLimit(fields(&kind, raw)?),
         "conversation_reset" => Line::ConversationReset(raw),
         "tool_progress" => Line::ToolProgress(fields(&kind, raw)?),
-        _ => Line::Unknown { kind, raw },
+        _ => Line::Unknown { kind },
     };
     Ok(line)
 }
@@ -94,10 +93,7 @@ fn fields<T: for<'de> Deserialize<'de>>(kind: &str, raw: Value) -> Result<T, Par
 #[derive(Debug, Deserialize)]
 pub struct StreamEventLine {
     pub event: StreamEvent,
-    #[serde(default)]
     pub parent_tool_use_id: Option<String>,
-    #[serde(default)]
-    pub session_id: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -118,7 +114,6 @@ pub enum StreamEvent {
         index: usize,
     },
     MessageDelta {
-        #[serde(default)]
         usage: Option<ApiUsage>,
     },
     #[serde(other)]
@@ -128,7 +123,6 @@ pub enum StreamEvent {
 #[derive(Debug, Deserialize)]
 pub struct StreamMessage {
     pub id: String,
-    #[serde(default)]
     pub usage: Option<ApiUsage>,
 }
 
@@ -167,33 +161,9 @@ pub enum Delta {
     Other,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", remote = "Self")]
 pub enum Block {
-    Text {
-        text: String,
-    },
-    Thinking {
-        thinking: String,
-    },
-    ToolUse {
-        id: String,
-        name: String,
-        input: Value,
-    },
-    ToolResult {
-        tool_use_id: String,
-        content: Value,
-        is_error: bool,
-    },
-    Other {
-        kind: String,
-        raw: Value,
-    },
-}
-
-#[derive(Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-enum KnownBlock {
     Text {
         #[serde(default)]
         text: String,
@@ -215,6 +185,8 @@ enum KnownBlock {
         #[serde(default, deserialize_with = "lenient")]
         is_error: bool,
     },
+    #[serde(skip)]
+    Other { kind: String, raw: Value },
 }
 
 impl<'de> Deserialize<'de> for Block {
@@ -227,40 +199,22 @@ impl<'de> Deserialize<'de> for Block {
                 raw,
             });
         }
-        let block = KnownBlock::deserialize(raw).map_err(serde::de::Error::custom)?;
-        Ok(match block {
-            KnownBlock::Text { text } => Block::Text { text },
-            KnownBlock::Thinking { thinking } => Block::Thinking { thinking },
-            KnownBlock::ToolUse { id, name, input } => Block::ToolUse { id, name, input },
-            KnownBlock::ToolResult {
-                tool_use_id,
-                content,
-                is_error,
-            } => Block::ToolResult {
-                tool_use_id,
-                content,
-                is_error,
-            },
-        })
+        // The derived one: `remote` makes it the type's own function, which goes before the trait's.
+        Block::deserialize(raw).map_err(serde::de::Error::custom)
     }
 }
 
 #[derive(Debug, Deserialize)]
 pub struct MessageLine {
     pub message: Message,
-    #[serde(default)]
     pub parent_tool_use_id: Option<String>,
-    #[serde(default)]
-    pub session_id: Option<String>,
     #[serde(default, deserialize_with = "lenient")]
     pub is_api_error_message: bool,
-    #[serde(default)]
     pub tool_use_result: Option<Value>,
 }
 
 #[derive(Debug, Deserialize)]
 pub struct Message {
-    #[serde(default)]
     pub id: Option<String>,
     pub content: Content,
 }
@@ -278,21 +232,15 @@ pub struct ResultLine {
     pub subtype: String,
     #[serde(default, deserialize_with = "boolean")]
     pub is_error: Option<bool>,
-    #[serde(default)]
     pub result: Option<Value>,
-    #[serde(default)]
     pub errors: Option<Value>,
-    #[serde(default)]
     pub terminal_reason: Option<String>,
     #[serde(default, deserialize_with = "lenient")]
     pub duration_ms: u64,
-    #[serde(default)]
     pub total_cost_usd: Option<f64>,
-    #[serde(default)]
     pub usage: Option<ApiUsage>,
     #[serde(default, rename = "modelUsage", deserialize_with = "lenient")]
     pub model_usage: serde_json::Map<String, Value>,
-    #[serde(default)]
     pub session_id: Option<String>,
 }
 
@@ -326,7 +274,6 @@ pub enum System {
     Noise,
     Unknown {
         subtype: String,
-        raw: Value,
     },
 }
 
@@ -359,19 +306,17 @@ fn system(raw: Value) -> Result<System, ParseError> {
         | "permission_check_status"
         | "vcs_state_changed"
         | "dev_intent" => System::Noise,
-        _ => System::Unknown { subtype, raw },
+        _ => System::Unknown { subtype },
     })
 }
 
 #[derive(Debug, Deserialize)]
 pub struct InitLine {
-    #[serde(default)]
     pub session_id: Option<String>,
-    #[serde(default)]
     pub model: Option<String>,
-    #[serde(default, rename = "permissionMode")]
+    #[serde(rename = "permissionMode")]
     pub permission_mode: Option<String>,
-    #[serde(default, rename = "apiKeySource")]
+    #[serde(rename = "apiKeySource")]
     pub api_key_source: Option<String>,
     #[serde(default, deserialize_with = "lenient")]
     pub mcp_servers: Vec<McpServerLine>,
@@ -387,41 +332,29 @@ pub struct McpServerLine {
 
 #[derive(Debug, Deserialize)]
 pub struct StatusLine {
-    #[serde(default, rename = "permissionMode")]
+    #[serde(rename = "permissionMode")]
     pub permission_mode: Option<String>,
     /// `compacting` while it compacts; `null` once it is done, beside `compact_result`.
-    #[serde(default)]
     pub status: Option<String>,
     /// `success`, or how a compaction failed.
-    #[serde(default)]
     pub compact_result: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
 pub struct TaskLine {
-    #[serde(default)]
     pub task_id: Option<String>,
-    #[serde(default)]
     pub tool_use_id: Option<String>,
-    #[serde(default)]
     pub task_type: Option<String>,
-    #[serde(default)]
     pub subagent_type: Option<String>,
-    #[serde(default)]
     pub workflow_name: Option<String>,
-    #[serde(default)]
     pub parent_task_id: Option<String>,
     /// Set on `task_started` for a task a sub-agent started, also when it names no parent.
     #[serde(default, deserialize_with = "lenient")]
     pub owned_by_subagent: bool,
     /// Said on `task_started`.
-    #[serde(default, deserialize_with = "lenient")]
     pub is_backgrounded: Option<bool>,
-    #[serde(default)]
     pub description: Option<String>,
-    #[serde(default)]
     pub status: Option<String>,
-    #[serde(default)]
     pub summary: Option<String>,
 }
 
@@ -435,7 +368,6 @@ pub struct TaskUpdatedLine {
 
 #[derive(Debug, Default, Deserialize)]
 pub struct TaskPatch {
-    #[serde(default)]
     pub status: Option<String>,
 }
 
@@ -454,11 +386,9 @@ pub struct LiveTask {
     pub task_id: String,
     #[serde(default, deserialize_with = "lenient")]
     pub task_type: String,
-    #[serde(default)]
     pub subagent_type: Option<String>,
     #[serde(default, deserialize_with = "lenient")]
     pub description: String,
-    #[serde(default)]
     pub parent_task_id: Option<String>,
     /// Housekeeping, not activity: hosts are asked to leave it out of what they show as working.
     #[serde(default, deserialize_with = "lenient")]
@@ -468,9 +398,7 @@ pub struct LiveTask {
 #[derive(Debug, Deserialize)]
 pub struct ToolProgressLine {
     /// The running tool call's id; the line's own `tool_use_id` is that id plus a suffix.
-    #[serde(default)]
     pub parent_tool_use_id: Option<String>,
-    #[serde(default)]
     pub elapsed_time_seconds: Option<f64>,
 }
 
@@ -489,9 +417,7 @@ pub struct HookInput {
     #[serde(default)]
     pub error: Value,
     pub cwd: PathBuf,
-    #[serde(default)]
     pub tool_use_id: Option<String>,
-    #[serde(default)]
     pub agent_id: Option<String>,
 }
 
@@ -507,11 +433,8 @@ pub struct CanUseTool {
     pub tool_name: String,
     #[serde(default)]
     pub input: Value,
-    #[serde(default)]
     pub tool_use_id: Option<String>,
-    #[serde(default)]
     pub description: Option<String>,
-    #[serde(default)]
     pub title: Option<String>,
     #[serde(default, deserialize_with = "lenient")]
     pub permission_suggestions: Vec<Value>,
@@ -528,9 +451,7 @@ pub struct ControlResponseLine {
 pub struct ControlResponse {
     pub subtype: String,
     pub request_id: String,
-    #[serde(default)]
     pub response: Option<Value>,
-    #[serde(default)]
     pub error: Option<String>,
 }
 

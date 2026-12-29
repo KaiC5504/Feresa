@@ -600,7 +600,7 @@ impl Mapper {
                     }
                 });
             }
-            Line::Unknown { kind, .. } => unrecognised(&kind),
+            Line::Unknown { kind } => unrecognised(&kind),
         }
     }
 
@@ -1585,7 +1585,7 @@ impl Mapper {
             }
             System::CommandsChanged(raw) => self.commands_listed(&raw, out),
             System::Noise => {}
-            System::Unknown { subtype, .. } => unrecognised(&format!("system/{subtype}")),
+            System::Unknown { subtype } => unrecognised(&format!("system/{subtype}")),
         }
     }
 
