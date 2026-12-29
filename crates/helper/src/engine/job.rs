@@ -1,7 +1,7 @@
 //! A Job Object that holds one child's whole process tree.
 
 use std::io;
-use std::os::windows::io::{AsRawHandle, OwnedHandle};
+use std::os::windows::io::{AsRawHandle, BorrowedHandle, OwnedHandle};
 use std::ptr;
 
 use windows_sys::Win32::Foundation::HANDLE;
@@ -51,9 +51,9 @@ impl Job {
     }
 
     /// For a process created suspended, so nothing it starts can be outside the job.
-    pub fn assign(&self, process: HANDLE) -> io::Result<()> {
-        // SAFETY: the job handle is open for as long as `self` lives; the caller's is too.
-        check(unsafe { AssignProcessToJobObject(self.raw(), process) })
+    pub fn assign(&self, process: BorrowedHandle) -> io::Result<()> {
+        // SAFETY: the job handle is open for as long as `self` lives; the borrowed one is too.
+        check(unsafe { AssignProcessToJobObject(self.raw(), process.as_raw_handle()) })
     }
 
     pub fn terminate(&self) -> io::Result<()> {

@@ -2,7 +2,7 @@
 //! and a child that is inside it before it runs a single instruction.
 
 use std::io;
-use std::os::windows::io::AsRawHandle;
+use std::os::windows::io::{AsRawHandle, BorrowedHandle};
 use std::ptr;
 
 use feresa_helper::engine::{self, check, owned};
@@ -31,7 +31,9 @@ impl Job {
         let (Some(process), Some(pid)) = (child.raw_handle(), child.id()) else {
             return Err(io::Error::other("the child has already exited"));
         };
-        self.0.assign(process)?;
+        // SAFETY: `child` owns the process's handle and is borrowed for the whole call.
+        self.0
+            .assign(unsafe { BorrowedHandle::borrow_raw(process) })?;
         resume_threads(pid)
     }
 

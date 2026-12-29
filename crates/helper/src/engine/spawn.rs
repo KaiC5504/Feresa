@@ -9,7 +9,7 @@
 use std::ffi::c_void;
 use std::fs::File;
 use std::io;
-use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+use std::os::windows::io::{AsHandle, AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::Path;
 use std::ptr;
 use std::sync::{Arc, PoisonError, RwLock};
@@ -143,7 +143,7 @@ fn try_start(spawn: &Spawn) -> Result<(u32, Handles), Failed> {
         }
     };
     let child = child?;
-    let ran = job.assign(child.process.as_raw_handle()).and_then(|()| {
+    let ran = job.assign(child.process.as_handle()).and_then(|()| {
         // SAFETY: the open handle of the child's suspended first thread.
         match unsafe { ResumeThread(child.thread.as_raw_handle()) } {
             u32::MAX => Err(io::Error::last_os_error()),
