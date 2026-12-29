@@ -135,9 +135,8 @@ struct State {
     last_child: u64,
     /// Unsaved record bytes over all children.
     unsaved: usize,
-    /// The open outlet's number and the way to wake it.
-    outlet: Option<(u64, Arc<Notify>)>,
-    outlets: u64,
+    /// Wakes the open outlet.
+    outlet: Option<Arc<Notify>>,
     /// The child the outlet looks at first, so a busy child cannot starve the others.
     cursor: u64,
     /// Shutting down: no new child, and output is read whatever the limits.
@@ -393,19 +392,15 @@ impl Engine {
     /// then on, and children it was sending wait for `Outlet::replay`.
     pub fn open_outlet(&self) -> Outlet {
         let mut state = self.inner.lock();
-        if let Some((_, old)) = state.outlet.take() {
+        let notify = Arc::new(Notify::new());
+        if let Some(old) = state.outlet.replace(notify.clone()) {
             old.notify_one();
         }
-        state.outlets += 1;
-        let number = state.outlets;
-        let notify = Arc::new(Notify::new());
-        state.outlet = Some((number, notify.clone()));
         for child in state.children.values_mut() {
             child.detach();
         }
         Outlet {
             inner: self.inner.clone(),
-            number,
             notify,
         }
     }
@@ -455,7 +450,7 @@ impl Drop for Engine {
         }
         state.ending = true;
         state.leave_peer();
-        if let Some((_, outlet)) = state.outlet.take() {
+        if let Some(outlet) = state.outlet.take() {
             outlet.notify_one();
         }
         for child in state.children.values() {
@@ -470,11 +465,16 @@ impl Drop for Engine {
 /// to its unconsumed window.
 pub struct Outlet {
     inner: Arc<Inner>,
-    number: u64,
     notify: Arc<Notify>,
 }
 
 impl Outlet {
+    /// Whether no other has opened since.
+    fn is_open(&self, state: &State) -> bool {
+        let open = state.outlet.as_ref();
+        open.is_some_and(|open| Arc::ptr_eq(open, &self.notify))
+    }
+
     /// The next record of any child it sends, or `None` once another outlet has opened.
     /// Cancel-safe.
     pub async fn recv(&mut self) -> Option<(u64, Record)> {
@@ -491,10 +491,7 @@ impl Outlet {
     /// Sends what is kept of the child from `from_seq`, then its new records as they come.
     pub fn replay(&mut self, child: u64, from_seq: u64) -> Result<(), EngineError> {
         let mut state = self.inner.lock();
-        let open = state
-            .outlet
-            .as_ref()
-            .is_some_and(|(n, _)| *n == self.number);
+        let open = self.is_open(&state);
         let entry = state.child(child)?;
         if open {
             entry.detach();
@@ -508,7 +505,7 @@ impl Outlet {
     fn next(&self) -> Next {
         let window = self.inner.limits.window;
         let mut state = self.inner.lock();
-        if state.outlet.as_ref().is_none_or(|(n, _)| *n != self.number) {
+        if !self.is_open(&state) {
             return Next::Replaced;
         }
         let cursor = state.cursor;
@@ -535,11 +532,7 @@ impl Outlet {
 impl Drop for Outlet {
     fn drop(&mut self) {
         let mut state = self.inner.lock();
-        if state
-            .outlet
-            .as_ref()
-            .is_some_and(|(n, _)| *n == self.number)
-        {
+        if self.is_open(&state) {
             state.outlet = None;
             for child in state.children.values_mut() {
                 child.detach();
@@ -656,8 +649,8 @@ impl State {
     }
 
     fn wake_outlet(&self) {
-        if let Some((_, notify)) = &self.outlet {
-            notify.notify_one();
+        if let Some(outlet) = &self.outlet {
+            outlet.notify_one();
         }
     }
 }
