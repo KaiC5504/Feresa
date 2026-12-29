@@ -265,15 +265,11 @@ impl Server {
 
     fn update(&self, arguments: Value) -> Result<String, String> {
         let args: UpdateArgs = parse("update_draft_issue", arguments)?;
-        follows(args.title.as_deref(), args.labels.as_deref())
-            .map_err(|missing| format!("Nothing was changed. {missing}"))?;
+        let unchanged = |missing| format!("Nothing was changed. {missing}");
+        follows(args.title.as_deref(), args.labels.as_deref()).map_err(unchanged)?;
         let draft = self.ensure_ours(&args.draft)?;
-        let labels = match changed_labels(&draft.labels, &args) {
-            None => None,
-            Some(changed) => {
-                Some(changed.map_err(|missing| format!("Nothing was changed. {missing}"))?)
-            }
-        };
+        let labels = changed_labels(&draft.labels, &args).transpose();
+        let labels = labels.map_err(unchanged)?;
         let params = DraftUpdateParams {
             draft_id: args.draft,
             title: args.title,
