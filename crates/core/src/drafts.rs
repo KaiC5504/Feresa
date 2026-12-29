@@ -58,6 +58,7 @@ pub async fn create(core: &Core, params: DraftCreateParams) -> Result<IssueDraft
     });
     // Before the card shows, as it says where the issue would go.
     if let Some(project) = project.await? {
+        local_issues::ensure_has_issues(core, &project).await?;
         local_issues::look_for_remote(core, &project).await?;
     }
     let params = DraftCreateParams {

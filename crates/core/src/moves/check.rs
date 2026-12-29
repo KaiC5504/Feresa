@@ -29,6 +29,7 @@ const OLDEST_GIT: (u32, u32) = (2, 41);
 const LONG: Duration = Duration::from_secs(120);
 /// The most commits told to the other device; beyond them a bundle only gets larger.
 const MOST_TIPS: usize = 50_000;
+const NO_PROJECT: &str = "A chat without a project stays on its device.";
 
 /// What a check found, and what the packing then needs of it.
 pub(super) struct Looked {
@@ -140,6 +141,9 @@ async fn ready(
     let Some(project) = project else {
         return because("This session's project is not in Feresa any more.");
     };
+    if project.chats {
+        return because(NO_PROJECT);
+    }
     let work_bytes = work_bytes(core, session, &home).await?;
     let coming = (session.id.clone(), epoch, work_bytes);
     ask_there(core, device, home, &project, folder, coming).await
@@ -154,6 +158,9 @@ pub(crate) async fn check_project(
     let device = core.devices.paired(to)?;
     let project = core.project(project).await?;
     let looking = async {
+        if project.chats {
+            return because(NO_PROJECT);
+        }
         let home = can_send(core, &device, Path::new(&project.path)).await?;
         let new = (SessionId(new_id()), 0, 0);
         ask_there(core, &device, home, &project, None, new).await

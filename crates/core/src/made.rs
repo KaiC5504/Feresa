@@ -1,5 +1,5 @@
-//! What a session made besides its own worktree: the worktrees its commands added, and a folder
-//! for temporary files. A folder counts only when it is certain that the session made it, as
+//! What a session made besides its own worktree: the worktrees its commands added, a folder for
+//! temporary files, and the folder of a chat without a project. A folder counts only when it is certain that the session made it, as
 //! these are what goes with the session.
 
 pub(crate) mod asked;
@@ -86,7 +86,7 @@ pub(crate) async fn present(core: &Core, id: &SessionId) -> anyhow::Result<Vec<s
     let own = id.clone();
     let mut rows = core.store.call(move |db| store::of(db, &own)).await?;
     rows.retain(|row| match row.kind {
-        Kind::Temp => row.path.is_dir(),
+        Kind::Temp | Kind::Chat => row.path.is_dir(),
         Kind::Worktree => is_marked(&row.path, id),
     });
     Ok(rows)

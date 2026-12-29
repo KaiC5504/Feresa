@@ -16,7 +16,7 @@ use crate::moves::wire::hex;
 use crate::router::internal;
 use crate::store::{sessions, threads, work_through};
 use crate::worktrees::{Losses, path_key};
-use crate::{Core, git, github, works_in, worktrees};
+use crate::{Core, chats, git, github, works_in, worktrees};
 
 pub(crate) async fn finish(
     core: &Core,
@@ -156,7 +156,8 @@ async fn look(
     for folder in made::found(core, &session.id).await.map_err(internal)? {
         if let Ok(survey) = &folder.holds {
             branches.push(survey.check.branch.clone());
-            if !survey.losses.is_empty()
+            if folder.kind != Kind::Chat
+                && !survey.losses.is_empty()
                 && made::is_apart(&temp, &folder.path)
                 && worktrees::is_only_in(&temp, &folder.path).await
             {
@@ -166,7 +167,7 @@ async fn look(
             }
         }
         if let Some(why) = made::kept_by(&Agreed::Nothing, folder.holds) {
-            left.extend(told(&folder.path, &why));
+            left.extend(told(&folder.path, folder.kind, &why));
         }
     }
     let repos = scratch.repos.clone();
@@ -193,7 +194,7 @@ async fn look(
                 "{} stays, as a worktree inside it does",
                 one.path.display()
             )),
-            Some(why) => left.extend(told(&one.path, why)),
+            Some(why) => left.extend(told(&one.path, one.kind, why)),
             None => {}
         }
     }
@@ -294,6 +295,12 @@ async fn own_place(
     session: &Session,
 ) -> Result<Result<String, Vec<String>>, RpcError> {
     let Some(worktree) = &session.worktree else {
+        if chats::has(core, &session.id).await.map_err(internal)? {
+            return Ok(Ok(match &session.became {
+                Some(project) => format!("Its files are in the project {project}"),
+                None => "It worked in a folder of its own, not in a project".into(),
+            }));
+        }
         return Ok(Ok(
             "It worked in the project's own folder, whose files all stay".into(),
         ));
@@ -363,9 +370,13 @@ fn unsaved(check: &WorktreeCheck) -> Vec<String> {
     left
 }
 
-fn told(path: &Path, why: &Why) -> Vec<String> {
+fn told(path: &Path, kind: Kind, why: &Why) -> Vec<String> {
     let path = path.display();
     match why {
+        Why::Unsaved(check) if kind == Kind::Chat => vec![format!(
+            "{} in {path} would go with this chat. Ask the owner whether they want to keep any of it.",
+            count(check.uncommitted, "file")
+        )],
         Why::Unsaved(check) => unsaved(check),
         Why::InUse => vec![format!("{path} is locked, or a program still works in it.")],
         Why::Unreadable => vec![format!("Git cannot tell what {path} holds.")],

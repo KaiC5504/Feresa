@@ -12,7 +12,7 @@ use super::{CLAUDES_OWN, Kind, Listed, git_dir, is_marked, list, present, size, 
 use crate::store::{made as store, projects, sessions};
 pub use crate::worktrees::Agreed;
 use crate::worktrees::{self, Survey, path_key};
-use crate::{Core, git_bash, leftovers};
+use crate::{Core, chats, git_bash, leftovers};
 
 pub enum Scope {
     /// The session stays, with its Claude still running. Nothing with unsaved work goes but the
@@ -72,6 +72,8 @@ impl Why {
 #[derive(Default)]
 struct Belongings {
     projects: Vec<String>,
+    /// The folder that holds those of the chats without a project.
+    chats: Option<String>,
     sessions: Vec<Workdir>,
     /// What the other sessions made.
     made: Vec<String>,
@@ -93,9 +95,10 @@ pub(crate) fn holds(outer: &str, inner: &str) -> bool {
 impl Belongings {
     fn read(db: &Connection, id: &SessionId) -> anyhow::Result<Belongings> {
         let key = |folder: &str| path_key(Path::new(folder));
-        let sessions = sessions::list(db, None)?;
+        let (projects, sessions) = (projects::list(db)?, sessions::list(db, None)?);
         Ok(Belongings {
-            projects: projects::list(db)?.iter().map(|p| key(&p.path)).collect(),
+            projects: projects.iter().map(|p| key(&p.path)).collect(),
+            chats: projects.iter().find(|p| p.chats).map(|p| key(&p.path)),
             sessions: sessions
                 .iter()
                 .map(|session| Workdir {
@@ -123,7 +126,17 @@ impl Belongings {
         if self.projects.iter().any(|project| holds(&key, project)) {
             return Some(Why::NotOurs);
         }
+        if kind == Kind::Chat {
+            let root = path.parent().map(path_key);
+            let own = |session: &Workdir| session.own && session.key == key;
+            if root != self.chats || !self.sessions.iter().any(own) {
+                return Some(Why::NotOurs);
+            }
+        }
         let in_a_session = self.sessions.iter().any(|session| {
+            if kind == Kind::Chat && session.own {
+                return false;
+            }
             // A session in the project's own folder has every folder of the project around it.
             holds(&key, &session.key)
                 || session.worktree && !session.own && holds(&session.key, &key)
@@ -159,6 +172,12 @@ pub(crate) async fn remove_alone(
                 let removed = remove_worktree(core, id, scope, &path).await?;
                 vec![outcome(&path, kind, removed)]
             }
+            // The chat goes on in it.
+            Kind::Chat if matches!(scope, Scope::Finish(_)) => continue,
+            Kind::Chat => {
+                let removed = remove_chat(core, id, scope, &path).await?;
+                vec![outcome(&path, kind, removed)]
+            }
         };
         for Outcome {
             path, freed, kept, ..
@@ -186,8 +205,8 @@ pub(crate) struct Found {
     pub holds: Result<Survey, Why>,
 }
 
-/// The session's own folders and the repositories in its temp folder, each once. A temp folder
-/// without a file is left out.
+/// The session's own folders and the repositories in its temp folder, each once. A temp folder or
+/// a chat's folder without a file is left out.
 pub(crate) async fn found(core: &Core, id: &SessionId) -> anyhow::Result<Vec<Found>> {
     let mut found: Vec<Found> = Vec::new();
     let mut temps = Vec::new();
@@ -197,6 +216,13 @@ pub(crate) async fn found(core: &Core, id: &SessionId) -> anyhow::Result<Vec<Fou
         }
         if kind == Kind::Temp {
             temps.push(path);
+            continue;
+        }
+        if kind == Kind::Chat {
+            if let Some(survey) = chats::survey(core, id, &path).await? {
+                let holds = Ok(survey);
+                found.push(Found { path, kind, holds });
+            }
             continue;
         }
         let holds = read(&path, worktrees::survey_folder(&path).await);
@@ -556,6 +582,28 @@ async fn remove_worktree(
     Ok(Ok(bytes))
 }
 
+/// `remove_worktree` for the folder of a chat without a project.
+async fn remove_chat(
+    core: &Core,
+    id: &SessionId,
+    scope: &Scope,
+    path: &Path,
+) -> anyhow::Result<Result<Option<u64>, Why>> {
+    let bytes = size(path, core.config.size_timeout).await;
+    if let Some(why) = objection(core, id, Kind::Chat, path).await? {
+        return Ok(Err(why));
+    }
+    if let Some(survey) = chats::survey(core, id, path).await?
+        && let Some(why) = kept_by(scope.agreed(), Ok(survey))
+    {
+        return Ok(Err(why));
+    }
+    // One that is held is swept once nothing holds it and the session is gone.
+    let aside = worktrees::move_aside(path).await;
+    leave(core, aside.unwrap_or_else(|| path.to_path_buf())).await?;
+    Ok(Ok(bytes))
+}
+
 /// The keys of the worktrees inside a folder that are still there.
 pub(super) fn inside<'a>(path: &Path, listed: &'a [Listed]) -> impl Iterator<Item = &'a str> {
     let inside = format!("{}/", path_key(path));
@@ -589,8 +637,15 @@ mod tests {
             worktree,
         };
         let belongings = Belongings {
-            projects: vec![key(r"Q:\Repos\app"), key(r"Q:\Repos\w\nested\project")],
+            projects: vec![
+                key(r"Q:\Repos\app"),
+                key(r"Q:\Repos\w\nested\project"),
+                key(r"T:\chats"),
+            ],
+            chats: Some(key(r"T:\chats")),
             sessions: vec![
+                workdir(r"T:\chats\own", true, false),
+                workdir(r"T:\chats\other", false, false),
                 workdir(r"Q:\Repos\app", false, false),
                 workdir(r"Q:\Repos\w\own", true, true),
                 workdir(r"Q:\Repos\w\other", false, true),
@@ -628,5 +683,16 @@ mod tests {
             }
         }
         assert_eq!(why(Kind::Temp, r"T:\temps\aaa"), None);
+        assert_eq!(why(Kind::Chat, r"T:\chats\own"), None);
+        for path in [
+            r"T:\chats",
+            r"T:\chats\other",
+            r"T:\chats\own\inner",
+            r"T:\chats\none",
+            r"Q:\Repos\w\own",
+            r"Q:\Repos\app",
+        ] {
+            assert!(why(Kind::Chat, path).is_some(), "{path}");
+        }
     }
 }

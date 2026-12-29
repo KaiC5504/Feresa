@@ -103,11 +103,17 @@ async fn sweep(core: &Core) -> anyhow::Result<()> {
         .store
         .call(|db| Ok((all(db)?, projects::list(db)?)))
         .await?;
+    let chats = projects.iter().find(|project| project.chats);
+    let mut ours = vec![core.config.session_temps.as_path()];
+    ours.extend(chats.map(|project| Path::new(&project.path)));
     // A core that ended in the middle of a delete had not written down the folder it set aside.
     let aside = projects
         .iter()
         .flat_map(|project| worktrees::set_aside_for(Path::new(&project.path)))
-        .chain(worktrees::set_aside_in(&core.config.session_temps));
+        .chain(
+            ours.iter()
+                .flat_map(|folder| worktrees::set_aside_in(folder)),
+        );
     for folder in aside {
         let folder = folder.to_string_lossy().into_owned();
         if !folders.contains(&folder) {
@@ -131,7 +137,7 @@ async fn sweep(core: &Core) -> anyhow::Result<()> {
             continue;
         }
         let settled = in_use
-            || worktrees::delete_leftover(Path::new(&folder), &core.config.session_temps)
+            || worktrees::delete_leftover(Path::new(&folder), &ours)
                 .await
                 .unwrap_or_else(|err| {
                     tracing::warn!("{folder} stays for now: {err:#}");

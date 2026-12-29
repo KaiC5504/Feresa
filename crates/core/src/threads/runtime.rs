@@ -1558,6 +1558,15 @@ impl ThreadTask {
                 &self.workdir,
             ))));
         }
+        let has = crate::chats::has(&self.core, &self.session_id).await;
+        let no_project = has.unwrap_or_else(|err| {
+            tracing::error!("cannot read the project of {}: {err:#}", self.id.0);
+            false
+        });
+        let rules = match no_project {
+            true => format!("{}\n{}", crate::mcp::RULES, crate::chats::RULES),
+            false => crate::mcp::RULES.into(),
+        };
         let spec = ThreadStart {
             cwd: cwd.clone(),
             resume: self.agent_session_id.clone(),
@@ -1566,11 +1575,11 @@ impl ThreadTask {
             mode: self.state.meta.mode.clone(),
             continue_interrupted,
             mcp: if self.kind == AgentKind::Claude {
-                self.mcp_launch()
+                self.mcp_launch(no_project)
             } else {
                 None
             },
-            rules: Some(crate::mcp::RULES.into()),
+            rules: Some(rules),
             temp: if self.kind == AgentKind::Claude {
                 made::open_temp(&self.core, &self.session_id).await
             } else {
@@ -1711,7 +1720,7 @@ impl ThreadTask {
 
     /// `feresa-core mcp` for this chat, from the core's own program: it reaches this core through
     /// `core.json` in the data folder, so it keeps working across a core restart.
-    fn mcp_launch(&self) -> Option<McpLaunch> {
+    fn mcp_launch(&self, no_project: bool) -> Option<McpLaunch> {
         let exe = match std::env::current_exe() {
             Ok(exe) => exe,
             Err(err) => {
@@ -1722,15 +1731,19 @@ impl ThreadTask {
         // Claude starts the server in the chat's folder, where a relative path means nothing.
         let data_dir = &self.core.config.data_dir;
         let data_dir = std::path::absolute(data_dir).unwrap_or_else(|_| data_dir.clone());
+        let mut args = vec![
+            "mcp".into(),
+            "--data-dir".into(),
+            data_dir.to_string_lossy().into_owned(),
+            "--thread".into(),
+            self.id.0.clone(),
+        ];
+        if no_project {
+            args.push(crate::mcp::NO_PROJECT.into());
+        }
         Some(McpLaunch {
             command: dunce::simplified(&exe).to_path_buf(),
-            args: vec![
-                "mcp".into(),
-                "--data-dir".into(),
-                data_dir.to_string_lossy().into_owned(),
-                "--thread".into(),
-                self.id.0.clone(),
-            ],
+            args,
         })
     }
 

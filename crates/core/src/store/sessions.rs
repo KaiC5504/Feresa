@@ -23,7 +23,7 @@ const SELECT: &str =
         b.branch,
         EXISTS (SELECT 1 FROM threads t WHERE t.session_id = s.id AND t.unread),
         s.position, s.issue_json, s.pull_json, s.pinned_position, s.more_issues_json,
-        s.safe_to_remove, s.place_json, s.works_in, s.left_json
+        s.safe_to_remove, s.place_json, s.works_in, s.left_json, s.became
     FROM sessions s LEFT JOIN temp.session_branches b ON b.session_id = s.id";
 
 /// A folder session's branch is git's to know, so it lives only as long as the connection: every
@@ -77,6 +77,8 @@ fn write(
 pub enum Place {
     /// The project's own folder, on the branch git reported for it.
     Folder { branch: Option<String> },
+    /// The folder of a chat without a project.
+    Chat { workdir: String },
     /// A worktree Feresa made.
     Worktree {
         workdir: String,
@@ -110,6 +112,7 @@ pub fn create_as(
     };
     let (workdir, worktree, branch, reused) = match place {
         Place::Folder { branch } => (project_folder, None, branch, false),
+        Place::Chat { workdir } => (workdir, None, None, false),
         Place::Worktree {
             workdir,
             branch,
@@ -146,6 +149,7 @@ pub fn create_as(
         more_issues: Vec::new(),
         pull: None,
         place: SessionPlace::Here,
+        became: None,
         created_ms: now,
         updated_ms: now,
     };
@@ -402,6 +406,24 @@ pub fn set_safe_to_remove(
 ) -> anyhow::Result<Option<Session>> {
     let sql = "UPDATE sessions SET safe_to_remove = ?2 WHERE id = ?1 AND safe_to_remove != ?2";
     write(db, id, sql, params![id.0, safe])
+}
+
+/// Keeps the name of the project a chat without one became, whose folder has a copy of the chat's
+/// files as they were at `at_ms`.
+pub fn set_became(
+    db: &Connection,
+    id: &SessionId,
+    project: &str,
+    at_ms: i64,
+) -> anyhow::Result<Option<Session>> {
+    let sql = "UPDATE sessions SET became = ?2, became_ms = ?3, safe_to_remove = 1 WHERE id = ?1";
+    write(db, id, sql, params![id.0, project, at_ms])
+}
+
+/// When the chat's files were last copied into a project; `None` when they never were.
+pub fn became_ms(db: &Connection, id: &SessionId) -> anyhow::Result<Option<i64>> {
+    let sql = "SELECT became_ms FROM sessions WHERE id = ?1";
+    Ok(row(db, sql, [&id.0], |row| row.get(0))?.flatten())
 }
 
 /// Puts these, the first one first, in the place of the issues it was started from.
@@ -704,6 +726,7 @@ fn from_row(row: &Row) -> rusqlite::Result<Session> {
         more_issues: from_json(row, 18)?.unwrap_or_default(),
         pull,
         place: from_json(row, 20)?.unwrap_or_default(),
+        became: row.get(23)?,
         created_ms: row.get(9)?,
         updated_ms: row.get(10)?,
     })

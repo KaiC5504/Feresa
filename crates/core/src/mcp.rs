@@ -1,7 +1,8 @@
 //! Feresa's MCP server, which each Claude chat starts as `feresa-core mcp --data-dir <dir>
-//! --thread <id>`: MCP's stdio transport (one JSON-RPC 2.0 message per line) spoken by hand, with
+//! --thread <id> [--no-project]`: MCP's stdio transport (one JSON-RPC 2.0 message per line) spoken by hand, with
 //! three tools for draft issues, two for the issues Feresa keeps itself, one that proposes issues
-//! to work on together, one that proposes a skill on a PC with a skill lock, one that reads a
+//! to work on together, one that proposes a skill on a PC with a skill lock, one that proposes to make a
+//! chat without a project one, one that reads a
 //! paired iPhone's log, one that finishes the session, one that sets the steps of its work, one
 //! that opens a file for the owner, two for the programs the session started, one that moves it to
 //! another device, six for the window's web pages, three for its iOS simulator, three for another
@@ -25,10 +26,11 @@ use feresa_protocol::{
     FileAsk, FileAskParams, FolderAsk, GithubChangeIssue, GithubChangeIssueParams, IssueDraft,
     LocalIssueUpdate, LocalIssueUpdateParams, LocalIssuesRead, MAYBE_DONE, MCP_SERVER, MoveCheck,
     MoveRunning, PageAnswer, PhoneLogRead, PhoneStatusGet, ProgramId, ProgramStop,
-    ProgramStopParams, ProgramsList, ProgramsListParams, RunningKind, RunningThing, ScreenUse,
-    SessionFinish, SessionFinishParams, SessionMove, SessionMoveCheck, SessionMoveCheckParams,
-    SessionMoveParams, SimulatorUse, SkillPropose, ThreadGet, ThreadGetParams, ThreadId,
-    draft_result_text, drafted_text, skill_result_text,
+    ProgramStopParams, ProgramsList, ProgramsListParams, ProjectPropose, RunningKind, RunningThing,
+    ScreenUse, SessionFinish, SessionFinishParams, SessionMove, SessionMoveCheck,
+    SessionMoveCheckParams, SessionMoveParams, SimulatorUse, SkillPropose, ThreadGet,
+    ThreadGetParams, ThreadId, draft_result_text, drafted_text, project_result_text,
+    skill_result_text,
 };
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -41,6 +43,8 @@ use crate::runs::cli::spelled;
 use crate::skills::{SkillLock, SystemSkillLock};
 use crate::store::now_ms;
 
+/// Given to the server of a chat without a project.
+pub const NO_PROJECT: &str = "--no-project";
 /// How this server names itself to the core.
 pub(crate) const HELLO_CLIENT: &str = "feresa-mcp";
 /// Which tool to use when. Claude Code keeps this and `RULES` as a conversation first got them until
@@ -93,13 +97,14 @@ const METHOD_NOT_FOUND: i64 = -32601;
 const INVALID_PARAMS: i64 = -32602;
 
 /// Answers stdin's requests until it closes.
-pub fn serve(data_dir: PathBuf, thread_id: ThreadId) -> io::Result<()> {
+pub fn serve(data_dir: PathBuf, thread_id: ThreadId, no_project: bool) -> io::Result<()> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
     let server = Server {
         data_dir,
         thread_id,
+        no_project,
         runtime,
         patience: CALL_TIMEOUT,
         comes_back: calls::COMES_BACK,
@@ -124,6 +129,7 @@ pub fn serve(data_dir: PathBuf, thread_id: ThreadId) -> io::Result<()> {
 struct Server {
     data_dir: PathBuf,
     thread_id: ThreadId,
+    no_project: bool,
     runtime: tokio::runtime::Runtime,
     /// How long most calls to the core may take.
     patience: Duration,
@@ -150,7 +156,7 @@ impl Server {
         let result = match method {
             "initialize" => Ok(initialized(params, self.has_phone())),
             "ping" => Ok(json!({})),
-            "tools/list" => Ok(json!({ "tools": tools(self.has_phone()) })),
+            "tools/list" => Ok(json!({ "tools": tools(self.has_phone(), self.no_project) })),
             "tools/call" => self.call_tool(params),
             _ => Err((METHOD_NOT_FOUND, format!("Unknown method {method}."))),
         };
@@ -179,6 +185,7 @@ impl Server {
             "change_issue" => self.change_issue(arguments),
             "propose_issue_batch" => propose_batch(arguments),
             "propose_skill" => self.propose_skill(arguments),
+            "propose_project" => self.propose_project(arguments),
             "finish_session" => self.finish(arguments),
             "ask_to_delete" => self.ask_to_delete(arguments),
             "move_session" => self.move_session(arguments),
@@ -358,6 +365,13 @@ impl Server {
     fn propose_skill(&self, arguments: Value) -> Result<String, String> {
         let params = self.of_this_chat("propose_skill", arguments)?;
         Ok(skill_result_text(&self.call::<SkillPropose>(params)?.id))
+    }
+
+    /// Makes nothing: the owner creates the project, on the card.
+    fn propose_project(&self, arguments: Value) -> Result<String, String> {
+        let params = self.of_this_chat("propose_project", arguments)?;
+        let proposal = self.call::<ProjectPropose>(params)?;
+        Ok(project_result_text(&proposal.id))
     }
 
     /// Deletes nothing: the owner does, on the card.
@@ -855,7 +869,7 @@ fn text(description: &str) -> Value {
     json!({"type": "string", "description": description})
 }
 
-fn tools(has_phone: bool) -> Vec<Value> {
+fn tools(has_phone: bool, no_project: bool) -> Vec<Value> {
     let strings = |description: &str| json!({"type": "array", "items": {"type": "string"}, "description": description});
     let labels = strings(
         "Always one priority: \"priority: high\" (before other work: something lost, broken or slow in normal use, private data or safety at risk, or other work waits), \"priority: medium\" (soon) or \"priority: low\" (only what is truly rare or waits for something else). Judge by the effect on the owner in normal use, never by how small or easy the fix is, and in doubt take the higher. Feresa adds the label of the title's category and \"rare\" itself, so leave those out. On GitHub any others must exist in the repository.",
@@ -965,6 +979,17 @@ fn tools(has_phone: bool) -> Vec<Value> {
                 "source": text("Where it came from: the web address, or that it was written here."),
             }),
             &["name", "source"],
+        ));
+    }
+    if no_project {
+        tools.push(tool(
+            "propose_project",
+            "Propose to make this chat a project, once the owner has settled on what it is and on its name, or asks for it. Write PLAN.md in this chat's folder first. It shows in the chat as a card with the name, the folder and this chat's files; only the owner's click there makes the project, with a copy of the files. Call it again when the name or the plan changed.",
+            json!({
+                "name": text("The project's name, which its folder gets too."),
+                "prompt": text("The first message for a new session in the project, written for the owner to send: that PLAN.md holds what was decided, and what to begin with."),
+            }),
+            &["name", "prompt"],
         ));
     }
     tools.extend([
@@ -1281,6 +1306,7 @@ mod tests {
     fn server(data_dir: &Path, comes_back: Duration) -> Server {
         Server {
             data_dir: data_dir.to_path_buf(),
+            no_project: false,
             thread_id: ThreadId("t-1".into()),
             runtime: tokio::runtime::Builder::new_current_thread()
                 .enable_all()

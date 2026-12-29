@@ -2,7 +2,8 @@ use std::path::Path;
 
 use feresa_protocol::{
     DeleteCheck, Empty, MadeCheck, OnProjectChanged, OnProjectRemoved, Project, ProjectAdd,
-    ProjectAddParams, ProjectCommands, ProjectId, ProjectList, ProjectOwnWork, ProjectRemove,
+    ProjectAddParams, ProjectChats, ProjectCommands, ProjectCreate, ProjectDismiss, ProjectId,
+    ProjectList, ProjectOwnWork, ProjectProposalGet, ProjectPropose, ProjectRemove,
     ProjectRemoveCheck, ProjectRemoveCheckParams, ProjectRemoveParams, ProjectRemoved,
     ProjectReorder, ProjectReorderParams, ProjectSetStartSettings, ProjectStartSettings,
     ProjectUntracked, ProjectUpdate, ProjectUpdateParams, RpcError, Session, UntrackedEntry,
@@ -13,6 +14,7 @@ use rusqlite::Connection;
 use super::sessions::{agreed_to, made_check, remember};
 use super::{each_once, ensure_git, images};
 use crate::Core;
+use crate::chats;
 use crate::copied;
 use crate::git;
 use crate::made::{self, Found, Kind};
@@ -33,6 +35,15 @@ use crate::worktrees::{self, Losses};
 pub(super) fn register(router: &mut Router) {
     router.on::<ProjectList, _, _>(async |ctx, _| ctx.core.db(|db| store::list(db)).await);
     router.on::<ProjectAdd, _, _>(add);
+    router.on::<ProjectChats, _, _>(async |ctx, _| chats::project(&ctx.core).await);
+    router.on::<ProjectPropose, _, _>(async |ctx, params| chats::propose(&ctx.core, params).await);
+    router.on::<ProjectProposalGet, _, _>(async |ctx, params| {
+        chats::get(&ctx.core, params.proposal_id).await
+    });
+    router.on::<ProjectDismiss, _, _>(async |ctx, params| {
+        chats::dismiss(&ctx.core, params.proposal_id).await
+    });
+    router.on::<ProjectCreate, _, _>(async |ctx, params| chats::create(&ctx.core, params).await);
     router.on::<ProjectRemove, _, _>(remove);
     router.on::<ProjectRemoveCheck, _, _>(remove_check);
     router.on::<ProjectCommands, _, _>(async |ctx, params| {
@@ -103,6 +114,11 @@ async fn add(ctx: Ctx, params: ProjectAddParams) -> Result<Project, RpcError> {
 }
 
 async fn remove(ctx: Ctx, params: ProjectRemoveParams) -> Result<Empty, RpcError> {
+    if ctx.core.project(&params.project_id).await?.chats {
+        return Err(conflict(
+            "The chats without a project cannot be removed together. Remove each one.",
+        ));
+    }
     let agreed = agreed_to(&ctx.core, params.agreed)?;
     for folder in in_temps(&ctx.core, &params.project_id).await? {
         if let Ok(survey) = &folder.holds
