@@ -17,10 +17,6 @@
   color: var(--text-2);
 }
 
-.transfer > .icon {
-  flex: none;
-}
-
 .transfer-words {
   display: grid;
   flex: 1;

@@ -264,7 +264,8 @@
 }
 
 .phone-row small.phone-refused,
-.phone-hint.phone-refused {
+.phone-hint.phone-refused,
+.phone-note.flow-error {
   color: var(--del);
 }
 
@@ -283,10 +284,6 @@
   margin: 8px 0 0 28px;
   color: var(--text-2);
   font-size: 13px;
-}
-
-.phone-note.flow-error {
-  color: var(--del);
 }
 
 .phone-key-id {

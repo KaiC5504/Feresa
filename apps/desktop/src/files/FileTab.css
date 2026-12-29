@@ -40,7 +40,8 @@
   margin-right: -6px;
 }
 
-.file-tab-body {
+.file-tab-body,
+.file-preview {
   position: relative;
   display: flex;
   flex: 1;

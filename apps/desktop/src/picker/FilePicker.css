@@ -381,7 +381,7 @@
   white-space: nowrap;
 }
 
-.disk-picked b {
+:is(.disk-picked, .disk-lands) b {
   color: var(--text);
   font-weight: 500;
 }
@@ -401,11 +401,6 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.disk-lands b {
-  color: var(--text);
-  font-weight: 500;
 }
 
 .disk-lands button {
