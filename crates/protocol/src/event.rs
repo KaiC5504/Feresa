@@ -10,6 +10,7 @@ use crate::{
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(tag = "type", rename_all = "snake_case")]
+#[ts(optional_fields)]
 pub enum ThreadEvent {
     /// Replaces the item with that id. A new one goes to the end, but before the queued messages
     /// there, which so stay last in the order they go out; a new queued message goes after them.
@@ -23,7 +24,6 @@ pub enum ThreadEvent {
     Moved {
         item_id: ItemId,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[ts(optional)]
         before: Option<ItemId>,
     },
     TextDelta {
@@ -38,7 +38,6 @@ pub enum ThreadEvent {
         turn_id: TurnId,
         outcome: TurnOutcome,
         #[serde(skip_serializing_if = "Option::is_none")]
-        #[ts(optional)]
         usage: Option<Usage>,
     },
     Status {

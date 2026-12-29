@@ -400,27 +400,25 @@ pub enum TaskOutcome {
 /// A compaction under way. Claude Code reports no progress, so the interface estimates it from
 /// these.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(optional_fields)]
 pub struct Compacting {
     pub started_ms: i64,
     /// Tokens in the context when it started, when known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
     pub from_tokens: Option<u64>,
     /// The last compaction on this install with all its figures, which the estimate is scaled
     /// by; absent before the first.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
     pub last: Option<Compacted>,
 }
 
 /// The Remote Control link and session name, as far as Claude Code's reply gave them.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(optional_fields)]
 pub struct RemoteControl {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
     pub url: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
     pub name: Option<String>,
 }
 
@@ -459,13 +457,12 @@ pub struct ContextUse {
 
 /// What is in the agent's context, from its own report.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, TS)]
+#[ts(optional_fields)]
 pub struct ContextReport {
     pub used: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
     pub compact_at: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
     pub window: Option<u64>,
     /// What takes up the context, largest first.
     pub categories: Vec<ContextCategory>,

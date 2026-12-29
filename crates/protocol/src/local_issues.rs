@@ -50,16 +50,15 @@ pub struct LocalIssuesReadParams {
 
 /// From Feresa's MCP server, on Claude's `update_local_issue`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(optional_fields)]
 pub struct LocalIssueUpdateParams {
     pub thread_id: ThreadId,
     pub issue: u32,
     /// Markdown.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
     pub comment: Option<String>,
     /// `false` closes it, `true` opens it again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
     pub open: Option<bool>,
 }
 

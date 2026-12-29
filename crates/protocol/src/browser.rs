@@ -64,14 +64,13 @@ pub struct BrowserVisitParams {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(optional_fields)]
 pub struct BrowserHistoryParams {
     /// Part of a title or address.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
     pub query: Option<String>,
     /// Only visits before this time: the last entry's `visited_ms` asks for the next page.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
     pub before_ms: Option<i64>,
     pub limit: u32,
 }
@@ -116,50 +115,42 @@ pub enum PageDeed {
 /// `page` is the end of a page's id; without it, the page that chat used last.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(tag = "tool", rename_all = "snake_case")]
+#[ts(optional_fields)]
 pub enum PageTask {
     /// In a new tab, or in `page`.
     Open {
         url: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[ts(optional)]
         page: Option<String>,
     },
     Read {
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[ts(optional)]
         page: Option<String>,
         /// The line to go on from.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[ts(optional)]
         from: Option<u32>,
     },
     Act {
         action: PageDeed,
         /// An element's ref, or `x,y` in a screenshot.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[ts(optional)]
         at: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[ts(optional)]
         text: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[ts(optional)]
         page: Option<String>,
     },
     Screenshot {
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[ts(optional)]
         page: Option<String>,
     },
     Script {
         script: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[ts(optional)]
         page: Option<String>,
     },
     Log {
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[ts(optional)]
         page: Option<String>,
     },
 }
