@@ -135,27 +135,11 @@
   --k: 1;
 }
 
+.sidebar-list > * {
+  --k: min(sibling-index() + 1, 6);
+}
+
 .sidebar-foot {
-  --k: 6;
-}
-
-.sidebar-list > :nth-child(1) {
-  --k: 2;
-}
-
-.sidebar-list > :nth-child(2) {
-  --k: 3;
-}
-
-.sidebar-list > :nth-child(3) {
-  --k: 4;
-}
-
-.sidebar-list > :nth-child(4) {
-  --k: 5;
-}
-
-.sidebar-list > :nth-child(n + 5) {
   --k: 6;
 }
 
