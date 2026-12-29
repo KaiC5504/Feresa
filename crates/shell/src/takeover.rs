@@ -23,6 +23,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 use crate::quiet::{self, Started};
 use crate::update::DESKTOP_EXE;
+use crate::wide;
 
 /// Ends this program after `at_most`, should it still be here: the next window waits for it to go.
 pub fn end_within(at_most: Duration) {
@@ -55,14 +56,10 @@ pub struct Predecessor {
 
 pub fn predecessor(args: impl IntoIterator<Item = String>) -> Option<Predecessor> {
     let mut args = args.into_iter();
-    while let Some(arg) = args.next() {
-        if arg == TAKE_OVER {
-            let pid = args.next()?.parse().ok()?;
-            let hwnd = args.next()?.parse().ok()?;
-            return Some(Predecessor { pid, hwnd });
-        }
-    }
-    None
+    args.find(|arg| arg == TAKE_OVER)?;
+    let pid = args.next()?.parse().ok()?;
+    let hwnd = args.next()?.parse().ok()?;
+    Some(Predecessor { pid, hwnd })
 }
 
 /// How long a window that comes beside the older one may take. That one can be used all the while.
@@ -72,10 +69,7 @@ pub const SHOWS_BESIDE_WITHIN: Duration = Duration::from_secs(90);
 pub const TOO_LATE: u32 = 2;
 
 fn ready_event(pid: u32) -> Vec<u16> {
-    format!("Local\\feresa-window-ready-{pid}")
-        .encode_utf16()
-        .chain(Some(0))
-        .collect()
+    wide(format!("Local\\feresa-window-ready-{pid}"))
 }
 
 /// What a window that takes over from this program sets once it shows. It has to be there before
@@ -86,29 +80,29 @@ impl ReadyEvent {
     /// The one that `pid` waits for.
     pub fn of(pid: u32) -> io::Result<Self> {
         const SYNCHRONIZE: u32 = 0x0010_0000;
+        Self::open(pid, SYNCHRONIZE)
+    }
+
+    fn open(pid: u32, may: u32) -> io::Result<Self> {
         let name = ready_event(pid);
-        // SAFETY: the name is NUL-terminated and outlives the call; a null handle is checked, and the fresh one is
-        // owned here.
-        unsafe {
-            let raw = OpenEventW(SYNCHRONIZE, 0, name.as_ptr());
-            if raw.is_null() {
-                return Err(io::Error::last_os_error());
-            }
-            Ok(Self(OwnedHandle::from_raw_handle(raw)))
-        }
+        // SAFETY: the name is NUL-terminated and outlives the call, whose fresh handle nobody else has.
+        unsafe { Self::owned(OpenEventW(may, 0, name.as_ptr())) }
     }
 
     pub fn mine() -> io::Result<Self> {
         let name = ready_event(std::process::id());
-        // SAFETY: the name is NUL-terminated and outlives the call; a null handle is checked, and
-        // the fresh one is owned here.
-        unsafe {
-            let raw = CreateEventW(std::ptr::null(), 1, 0, name.as_ptr());
-            if raw.is_null() {
-                return Err(io::Error::last_os_error());
-            }
-            Ok(Self(OwnedHandle::from_raw_handle(raw)))
+        // SAFETY: as above.
+        unsafe { Self::owned(CreateEventW(std::ptr::null(), 1, 0, name.as_ptr())) }
+    }
+
+    /// # Safety
+    /// `raw` is what Windows has just answered, null or a handle nobody else has.
+    unsafe fn owned(raw: RawHandle) -> io::Result<Self> {
+        if raw.is_null() {
+            return Err(io::Error::last_os_error());
         }
+        // SAFETY: the caller's promise.
+        Ok(Self(unsafe { OwnedHandle::from_raw_handle(raw) }))
     }
 }
 
@@ -179,15 +173,9 @@ pub fn wait_for(ready: &ReadyEvent, child: &Started, at_most: Duration) -> Outco
 
 /// The new window's end: it is on screen in the old one's place.
 pub fn signal_ready(pid: u32) {
-    let name = ready_event(pid);
-    // SAFETY: the name is NUL-terminated; a null handle is checked and the owned one closes it.
-    unsafe {
-        let raw = OpenEventW(EVENT_MODIFY_STATE, 0, name.as_ptr());
-        if raw.is_null() {
-            return;
-        }
-        let event = OwnedHandle::from_raw_handle(raw);
-        SetEvent(event.as_raw_handle());
+    if let Ok(event) = ReadyEvent::open(pid, EVENT_MODIFY_STATE) {
+        // SAFETY: the handle is open.
+        unsafe { SetEvent(event.as_raw_handle()) };
     }
 }
 

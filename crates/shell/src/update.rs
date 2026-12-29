@@ -721,12 +721,8 @@ pub fn relaunch(install_dir: &Path, pid: u32) -> io::Result<()> {
 /// The pid after `--after-update`, if this window replaces another.
 pub fn replaces(args: impl IntoIterator<Item = String>) -> Option<u32> {
     let mut args = args.into_iter();
-    while let Some(arg) = args.next() {
-        if arg == AFTER_UPDATE {
-            return args.next()?.parse().ok();
-        }
-    }
-    None
+    args.find(|arg| arg == AFTER_UPDATE)?;
+    args.next()?.parse().ok()
 }
 
 /// Waits for the window being replaced to exit, so this one does not hand itself over to it as a
