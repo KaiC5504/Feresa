@@ -74,23 +74,16 @@ pub fn sort(children: Vec<ChildInfo>) -> LiveChildren {
 /// Keeps the chats and terminals still in the database; the rest join the unknown, which are to
 /// be ended.
 pub(crate) fn known(db: &Connection, mut live: LiveChildren) -> anyhow::Result<LiveChildren> {
-    let mut strays = std::mem::take(&mut live.unknown);
-    let mut chats = BTreeMap::new();
     for (id, child) in std::mem::take(&mut live.chats) {
         if threads::get(db, &id)?.is_some() {
-            chats.insert(id, child);
+            live.chats.insert(id, child);
         } else {
-            strays.push(child.0);
+            live.unknown.push(child.0);
         }
     }
-    live.chats = chats;
     let stored: BTreeSet<TerminalId> = terminals::all(db)?.into_iter().map(|t| t.id).collect();
-    let (kept, gone) = std::mem::take(&mut live.terminals)
-        .into_iter()
-        .partition(|(id, _)| stored.contains(id));
-    live.terminals = kept;
-    strays.extend(gone.into_values());
-    live.unknown = strays;
+    let gone = live.terminals.extract_if(.., |id, _| !stored.contains(id));
+    live.unknown.extend(gone.map(|(_, info)| info));
     Ok(live)
 }
 
