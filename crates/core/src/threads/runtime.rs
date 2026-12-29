@@ -114,7 +114,7 @@ impl From<NotStarted> for RpcError {
 
 /// How a turn was cut off.
 #[derive(Clone, Copy)]
-enum Cut<'a> {
+pub(super) enum Cut<'a> {
     Died(Option<&'a Exit>),
     CoreClosed,
     /// A core update left the agent running, and this core could not take it over.
@@ -122,6 +122,15 @@ enum Cut<'a> {
     Lifted(Lifted),
     /// The agent never started on a message it was given, and was ended for it.
     PassedOver,
+}
+
+impl<'a> Cut<'a> {
+    pub(super) fn exit(self) -> Option<&'a Exit> {
+        match self {
+            Cut::Died(exit) => exit,
+            _ => None,
+        }
+    }
 }
 
 /// What the agent is at. A message is the chat's to give (`queued`, not in `unread`), the agent's
@@ -1409,50 +1418,25 @@ impl ThreadTask {
         if !turn && waiting.is_empty() {
             return self.set_status(ThreadStatus::Idle).await;
         }
-        let name = self.name();
-        let exit = match cut {
-            Cut::Died(exit) => exit,
-            _ => None,
-        };
+        let (name, exit) = (self.name(), cut.exit());
         let has_session = self.agent_session_id.is_some();
         let resumable = turn && has_session;
         if notices::is_signed_out(exit) {
             return self.fail(notices::signed_out(name), resumable).await;
         }
         if !has_session {
-            let message = match cut {
-                Cut::Died(exit) => notices::died_before_session(name, exit),
-                Cut::PassedOver => notices::not_taken(name),
-                Cut::CoreClosed | Cut::Updated | Cut::Lifted(_) => {
-                    notices::closed_before_session(name)
-                }
-            };
-            return self.fail(message, false).await;
+            return self.fail(notices::not_begun(name, cut), false).await;
         }
         if self.resumes >= MAX_RESUMES {
-            let message = if turn {
-                notices::gave_up(name, self.resumes + 1, exit)
-            } else {
-                notices::gave_up_unstarted(name, self.resumes + 1, exit)
-            };
+            let message = notices::gave_up(name, turn, self.resumes + 1, exit);
             return self.fail(message, resumable).await;
         }
         let Ok(driver) = self.driver().await else {
             return self.fail(notices::missing(self.kind), resumable).await;
         };
         self.turn_closed().await;
-        let message = match cut {
-            Cut::Died(exit) if turn => notices::resuming(name, exit),
-            Cut::Died(exit) => notices::died_unstarted(name, exit),
-            Cut::PassedOver if turn => notices::resuming(name, None),
-            Cut::PassedOver => notices::passed_over(name),
-            _ if !turn => notices::closed_unstarted(name),
-            Cut::CoreClosed => notices::resuming_after_restart(name),
-            Cut::Updated => notices::updated_mid_answer(),
-            Cut::Lifted(Lifted::Unlocked) => notices::resuming_after_lock(name),
-            Cut::Lifted(Lifted::Arrived) => notices::resuming_after_move(name),
-        };
-        self.notice(NoticeKind::Resumed, message).await;
+        self.notice(NoticeKind::Resumed, notices::going_on(name, cut, turn))
+            .await;
         self.resumes += 1;
         if turn {
             self.work = Work::CarryOn(unanswered);
