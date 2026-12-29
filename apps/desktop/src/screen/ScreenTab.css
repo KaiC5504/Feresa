@@ -109,7 +109,7 @@
   background: var(--line-2);
 }
 
-.screen-pill > .icon-button[aria-pressed="true"]:not(:hover) {
+.screen-pill > .page-button[aria-pressed="true"]:not(:hover) {
   background: var(--raised);
 }
 

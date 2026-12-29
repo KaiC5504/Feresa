@@ -1,4 +1,4 @@
-.icon-button,
+.page-button,
 .page-note-button {
   display: grid;
   flex: none;
@@ -9,14 +9,14 @@
   color: var(--text-2);
 }
 
-.icon-button:hover:enabled,
-.icon-button[aria-expanded="true"],
-.icon-button[aria-pressed="true"],
+.page-button:hover:enabled,
+.page-button[aria-expanded="true"],
+.page-button[aria-pressed="true"],
 .page-note-button:hover {
   background: var(--tone);
   color: var(--text);
 }
 
-.icon-button:disabled {
+.page-button:disabled {
   opacity: 0.4;
 }

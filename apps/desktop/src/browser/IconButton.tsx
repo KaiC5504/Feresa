@@ -22,7 +22,7 @@ export function IconButton(props: IconButtonProps) {
   return (
     <button
       type="button"
-      class={`icon-button ${props.class ?? ""}`}
+      class={`page-button ${props.class ?? ""}`}
       aria-label={props.label}
       aria-keyshortcuts={props.keys}
       aria-pressed={props.pressed}

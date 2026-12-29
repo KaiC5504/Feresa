@@ -78,7 +78,7 @@ function Preview(props: {
         <span class="claude-preview-host one-line" title={props.hint ?? props.where}>
           {props.where}
         </span>
-        <button type="button" class="icon-button claude-preview-stop" aria-label="Stop" title="Stop" onClick={() => props.claude.stop(props.work)}>
+        <button type="button" class="page-button claude-preview-stop" aria-label="Stop" title="Stop" onClick={() => props.claude.stop(props.work)}>
           <ChatIcon name="stop" />
         </button>
       </div>
