@@ -59,9 +59,7 @@ pub fn is_for_claude(url: &str) -> bool {
 }
 
 fn is_page_file(name: &str) -> bool {
-    let end = Path::new(name).extension();
-    end.is_some_and(|end| end.eq_ignore_ascii_case("html") || end.eq_ignore_ascii_case("htm"))
-        && !name.contains('/')
+    is_html(Path::new(name)) && !name.contains('/')
 }
 
 /// Whether a full path is of a file on a drive of this computer, looked at like `local_page`.

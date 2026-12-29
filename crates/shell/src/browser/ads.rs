@@ -278,6 +278,11 @@ impl Ads {
         rules.unwrap_or_else(PoisonError::into_inner).clone()
     }
 
+    fn rules_on(&self, page: &str) -> Option<Arc<Rules>> {
+        let is_on = self.is_on(page) == Some(true);
+        is_on.then(|| self.rules())?
+    }
+
     /// The lists to fetch again.
     pub fn due(&self) -> Vec<&'static List> {
         let is_fresh = |list: &&List| {
@@ -326,27 +331,26 @@ impl Ads {
 
     /// `page` is what the tab shows, `from` the document in it that asks, `kind` as the lists call it.
     pub fn blocks(&self, address: &str, page: &str, from: &str, kind: &str) -> bool {
-        self.is_on(page) == Some(true)
-            && self
-                .rules()
-                .is_some_and(|rules| rules.block(address, from, kind))
+        self.rules_on(page)
+            .is_some_and(|rules| rules.block(address, from, kind))
     }
 
     /// The CSS that hides ads in a document. A frame does without the long list of
     /// class names and ids.
     pub fn style(&self, address: &str, page: &str) -> Option<String> {
-        if self.is_on(page) != Some(true) {
-            return None;
-        }
-        Some(self.rules()?.style(address, address != page))
+        Some(self.rules_on(page)?.style(address, address != page))
+    }
+
+    /// What it takes to hide more than CSS does.
+    fn beyond_css(&self, address: &str, page: &str) -> Option<UrlSpecificResources> {
+        let rules = self.rules_on(page)?;
+        let is_youtube = is_youtube(address) || is_youtube(page);
+        (!is_youtube).then(|| rules.engine.url_cosmetic_resources(address))
     }
 
     /// Runs in the document before its own scripts, to keep it from finding out that ads are blocked.
     pub fn script(&self, address: &str, page: &str) -> Option<String> {
-        if self.is_on(page) != Some(true) || is_youtube(address) || is_youtube(page) {
-            return None;
-        }
-        let own = self.rules()?.engine.url_cosmetic_resources(address);
+        let own = self.beyond_css(address, page)?;
         // The scripts look for settings under this name.
         (!own.injected_script.is_empty()).then(|| {
             let script = own.injected_script;
@@ -356,13 +360,8 @@ impl Ads {
 
     /// What the page's own side hides, as it takes more than CSS.
     pub fn special(&self, address: &str, page: &str) -> Vec<ProceduralOrActionFilter> {
-        if self.is_on(page) != Some(true) || is_youtube(address) || is_youtube(page) {
-            return Vec::new();
-        }
-        let Some(rules) = self.rules() else {
-            return Vec::new();
-        };
-        let mut special = special(&rules.engine.url_cosmetic_resources(address));
+        let own = self.beyond_css(address, page);
+        let mut special = own.as_ref().map(special).unwrap_or_default();
         special.retain(|one| one.as_css().is_none());
         special
     }
