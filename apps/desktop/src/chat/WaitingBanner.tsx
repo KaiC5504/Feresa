@@ -6,6 +6,7 @@ import { createAsk } from "../state/ask";
 import { Button } from "../ui/Button";
 import { StatusMark } from "../ui/StatusMark";
 import { ChatIcon } from "./icons";
+import { sameIds } from "./threadStore";
 import type { WaitingCard } from "./waitingCards";
 import "./WaitingBanner.css";
 
@@ -48,9 +49,7 @@ export function WaitingBanner(props: { cards: WaitingCard[]; onGoTo(itemId: stri
       },
     ),
   );
-  const ids = createMemo(() => shown().map((card) => card.itemId), [], {
-    equals: (a, b) => a.length === b.length && a.every((id, i) => id === b[i]),
-  });
+  const ids = createMemo(() => shown().map((card) => card.itemId), [], { equals: sameIds });
   const cardOf = (itemId: string) => shown().find((card) => card.itemId === itemId);
 
   return (

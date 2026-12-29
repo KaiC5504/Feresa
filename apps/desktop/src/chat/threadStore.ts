@@ -44,7 +44,7 @@ export function seedFirstMessage(threadId: string, first: { images: ImageInput[]
 const frame: (run: () => void) => void =
   typeof requestAnimationFrame === "function" ? (run) => requestAnimationFrame(run) : (run) => setTimeout(run, 16);
 
-const sameIds = (a: string[], b: string[]) => a.length === b.length && a.every((id, i) => id === b[i]);
+export const sameIds = (a: string[], b: string[]) => a.length === b.length && a.every((id, i) => id === b[i]);
 
 /** `initialStatus` is the chat's status as last known, shown until its snapshot arrives. */
 export function createThreadStore(

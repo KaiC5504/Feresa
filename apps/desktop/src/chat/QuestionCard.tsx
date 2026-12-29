@@ -6,6 +6,7 @@ import { listen } from "../ui/listen";
 import { ChatIcon, type ChatIconName } from "./icons";
 import { NOT_SENT } from "./items/shared";
 import "./QuestionCard.css";
+import "./Queue.css";
 import { answersOf, dropAnswers, keepAnswers, labelOf, questionState } from "./questionState";
 import type { ThreadStore } from "./threadStore";
 

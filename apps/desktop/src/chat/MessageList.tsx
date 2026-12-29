@@ -27,7 +27,7 @@ import { StepRun } from "./items/StepRun";
 import "./MessageList.css";
 import { createNews, onFinished, PresenceContext } from "./news";
 import { RewindTool } from "./Rewind";
-import type { ThreadStore } from "./threadStore";
+import { sameIds, type ThreadStore } from "./threadStore";
 import { TurnLine } from "./TurnLine";
 import { type Turn, type TurnRows, turnOpen, turnRows } from "./turns";
 import { createWaiting } from "./waiting";
@@ -54,10 +54,6 @@ const WAITING_ROW = "live:waiting";
 const QUEUE_ROW = "live:queue";
 /** The row of the session's move to another device, after everything else. */
 const MOVE_ROW = "live:move";
-
-function sameIds(a: string[], b: string[]) {
-  return a.length === b.length && a.every((id, i) => id === b[i]);
-}
 
 /** An item to bring into sight, loaded already; each one made is gone to once. */
 export type GoTo = { itemId: string };
