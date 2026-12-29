@@ -1,5 +1,6 @@
 use std::fs;
 use std::net::{Ipv4Addr, SocketAddr, TcpStream};
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -288,26 +289,36 @@ fn runs(pid: u32, core_exe: &Path) -> Option<Runs> {
 
 /// The program a live process runs; `None` once it has exited or when it cannot be asked.
 pub fn image_of(pid: u32) -> Option<PathBuf> {
-    use std::ffi::OsString;
-    use std::os::windows::ffi::OsStringExt;
-    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
     use windows_sys::Win32::Foundation::STILL_ACTIVE;
-    use windows_sys::Win32::System::Threading::{
-        GetExitCodeProcess, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
-        QueryFullProcessImageNameW,
-    };
+    use windows_sys::Win32::System::Threading::GetExitCodeProcess;
 
-    let raw = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
-    if raw.is_null() {
-        return None;
-    }
-    let process = unsafe { OwnedHandle::from_raw_handle(raw) };
+    let process = opened(pid)?;
     let mut code = 0u32;
     if unsafe { GetExitCodeProcess(process.as_raw_handle(), &mut code) } == 0
         || code != STILL_ACTIVE as u32
     {
         return None;
     }
+    image(&process)
+}
+
+/// The program of a process that may be about to end.
+pub fn last_image_of(pid: u32) -> Option<PathBuf> {
+    image(&opened(pid)?)
+}
+
+fn opened(pid: u32) -> Option<OwnedHandle> {
+    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+
+    let raw = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    (!raw.is_null()).then(|| unsafe { OwnedHandle::from_raw_handle(raw) })
+}
+
+fn image(process: &OwnedHandle) -> Option<PathBuf> {
+    use std::ffi::OsString;
+    use std::os::windows::ffi::OsStringExt;
+    use windows_sys::Win32::System::Threading::{PROCESS_NAME_WIN32, QueryFullProcessImageNameW};
+
     let mut name = [0u16; 1024];
     let mut len = name.len() as u32;
     let named = unsafe {

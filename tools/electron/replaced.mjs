@@ -62,7 +62,8 @@ export function pagesAt(port) {
   const send = async (part, method, params) => {
     const at = await until(`a page at ${part}`, 15_000, async () => (await targets()).find(({ url }) => url.includes(part)), 100);
     const line = await inspect(at);
-    return line.send(method, params).finally(line.close);
+    const failed = ({ message }) => Promise.reject(new Error(`${method} in ${part}: ${message}`));
+    return line.send(method, params).catch(failed).finally(line.close);
   };
   const run = async (part, expression) => (await send(part, "Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true })).result.value;
   const click = async (part, field) => {

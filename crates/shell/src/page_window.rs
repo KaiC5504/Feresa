@@ -1,5 +1,6 @@
 //! The window of an older program whose pages go on after an update: it lies over the new window, owned by it and cut
-//! down to where a page shows. All of this is called by that older program.
+//! down to where a page shows. That older program calls most of this; other windows Feresa takes in are cut and
+//! hidden the same way.
 
 use std::io;
 

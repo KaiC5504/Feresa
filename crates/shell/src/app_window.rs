@@ -56,7 +56,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
 };
 
-use crate::core_link::image_of;
+use crate::core_link::last_image_of;
 use crate::lock as held;
 use crate::page_window::{Hole, cloak, rounded, shape};
 use crate::taskbar;
@@ -147,7 +147,7 @@ pub(crate) fn parents() -> Vec<(u32, u32)> {
 }
 
 fn program_of(pid: u32) -> String {
-    let program = image_of(pid).unwrap_or_default();
+    let program = last_image_of(pid).unwrap_or_default();
     program.to_string_lossy().into_owned()
 }
 

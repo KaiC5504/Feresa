@@ -427,6 +427,9 @@ pub fn known_folder(id: &windows::core::GUID) -> Option<PathBuf> {
     // SAFETY: the shell gives a string that ends in a zero, which is copied and then freed once.
     unsafe {
         let text = SHGetKnownFolderPath(id, KF_FLAG_DONT_VERIFY, None).ok()?;
+        if text.is_null() {
+            return None;
+        }
         let path = OsString::from_wide(text.as_wide()).into();
         CoTaskMemFree(Some(text.0.cast()));
         Some(path)
