@@ -338,10 +338,12 @@ impl Mapper {
         Some(self.hooks.remove(at))
     }
 
-    pub(super) fn host_request(&mut self, request: HostRequest) -> String {
+    /// The line that asks the CLI for `asked`, whose reply is told by its id.
+    pub(super) fn host_request(&mut self, asked: HostRequest, request: Value) -> String {
         let id = self.next_id("r");
-        self.asked.push_back((id.clone(), request));
-        id
+        let line = control::request(&id, request);
+        self.asked.push_back((id, asked));
+        line
     }
 
     pub(super) fn forget_requests(&mut self, which: impl Fn(&HostRequest) -> bool) {
@@ -355,9 +357,40 @@ impl Mapper {
             .map(|(_, p)| p.kind)
     }
 
-    pub(super) fn take_pending(&mut self, item_id: &ItemId) -> Option<Pending> {
-        let at = self.pending.iter().position(|(id, _)| id == item_id)?;
+    pub(super) fn take_pending(&mut self, item_id: &ItemId, kind: PendingKind) -> Option<Pending> {
+        let asked = |(id, p): &(ItemId, Pending)| id == item_id && p.kind == kind;
+        let at = self.pending.iter().position(asked)?;
         Some(self.pending.remove(at).1)
+    }
+
+    /// Shows what became of a request of the CLI's, on its item and on the step it is about.
+    pub(super) fn settle(
+        &mut self,
+        item_id: &ItemId,
+        tool_use_id: Option<String>,
+        decision: Decision,
+        answers: Option<Vec<Vec<String>>>,
+        out: &mut Vec<Effect>,
+    ) {
+        self.update(item_id, out, |body| match body {
+            ItemBody::Approval(Approval { state, .. }) | ItemBody::PlanProposal { state, .. } => {
+                *state = decision;
+            }
+            ItemBody::Question(question) => {
+                question.state = decision;
+                question.answers = answers;
+            }
+            _ => {}
+        });
+        if let Some(step) = tool_use_id {
+            let status = if decision == Decision::Denied {
+                StepStatus::Denied
+            } else {
+                StepStatus::Running
+            };
+            self.set_step_status(&step, status, out);
+        }
+        self.sync_status(out);
     }
 
     /// Changes an item of the running turn and sends it again if it changed.
@@ -1545,16 +1578,7 @@ impl Mapper {
             return;
         };
         let (item_id, pending) = self.pending.remove(at);
-        self.update(&item_id, out, |body| match body {
-            ItemBody::Approval(Approval { state, .. })
-            | ItemBody::Question(Question { state, .. })
-            | ItemBody::PlanProposal { state, .. } => *state = Decision::Expired,
-            _ => {}
-        });
-        if let Some(tool_use_id) = pending.tool_use_id {
-            self.set_step_status(&tool_use_id, StepStatus::Running, out);
-        }
-        self.sync_status(out);
+        self.settle(&item_id, pending.tool_use_id, Decision::Expired, None, out);
     }
 
     fn reply(&mut self, reply: wire::ControlResponse, at_ms: i64, out: &mut Vec<Effect>) {

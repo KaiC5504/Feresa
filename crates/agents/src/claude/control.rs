@@ -2,9 +2,7 @@
 //! answers to the CLI's permission requests.
 #![deny(clippy::iter_over_hash_type)]
 
-use feresa_protocol::{
-    ContextCategory, ContextReport, Decision, ImageInput, ItemBody, ItemId, StepStatus,
-};
+use feresa_protocol::{ContextCategory, ContextReport, Decision, ImageInput, ItemId};
 use serde_json::{Map, Value, json};
 
 use super::map::{Effect, HostRequest, Mapper, PendingKind, Waiting};
@@ -310,14 +308,17 @@ pub fn with_answers(input: &Value, answers: &[Vec<String>]) -> Value {
 impl Mapper {
     /// The first line to write, before anything else.
     pub fn initialize(&mut self) -> String {
-        let id = self.host_request(HostRequest::Initialize);
-        request(&id, initialize())
+        self.host_request(HostRequest::Initialize, initialize())
+    }
+
+    fn ask(&mut self, asked: HostRequest, request: Value, out: &mut Vec<Effect>) {
+        out.push(Effect::Write(self.host_request(asked, request)));
     }
 
     pub(super) fn interrupt(&mut self, out: &mut Vec<Effect>) {
         let waiting = self.waiting.iter().map(|m| m.uuid.clone()).collect();
-        let id = self.host_request(HostRequest::Interrupt { waiting });
-        out.push(Effect::Write(request(&id, json!({"subtype": "interrupt"}))));
+        let request = json!({"subtype": "interrupt"});
+        self.ask(HostRequest::Interrupt { waiting }, request, out);
     }
 
     /// The CLI reads a message once the tool calls under way have their results, and a call moved to
@@ -339,12 +340,9 @@ impl Mapper {
             .collect();
         for at in ready {
             self.open_calls[at].movable = false;
-            let tool_use_id = self.open_calls[at].id.clone();
-            let id = self.host_request(HostRequest::Background);
-            out.push(Effect::Write(request(
-                &id,
-                json!({"subtype": "background_tasks", "tool_use_id": tool_use_id}),
-            )));
+            let tool_use_id = &self.open_calls[at].id;
+            let request = json!({"subtype": "background_tasks", "tool_use_id": tool_use_id});
+            self.ask(HostRequest::Background, request, out);
         }
     }
 
@@ -383,45 +381,24 @@ impl Mapper {
                 }
             }
             Input::StopTask { task_id } => {
-                let id = self.host_request(HostRequest::StopTask {
-                    task_id: task_id.clone(),
-                });
-                out.push(Effect::Write(request(
-                    &id,
-                    json!({"subtype": "stop_task", "task_id": task_id}),
-                )));
+                let request = json!({"subtype": "stop_task", "task_id": task_id});
+                self.ask(HostRequest::StopTask { task_id }, request, &mut out);
             }
             Input::SetModel { model, effort } => {
-                let id = self.host_request(HostRequest::SetModel {
-                    model: model.clone(),
-                });
-                out.push(Effect::Write(request(
-                    &id,
-                    json!({"subtype": "set_model", "model": model}),
-                )));
+                let request = json!({"subtype": "set_model", "model": model});
+                self.ask(HostRequest::SetModel { model }, request, &mut out);
                 if let Some(effort) = effort {
-                    let id = self.host_request(HostRequest::SetEffort {
-                        effort: effort.clone(),
-                    });
-                    out.push(Effect::Write(request(
-                        &id,
-                        json!({"subtype": "apply_flag_settings", "settings": {"effortLevel": effort}}),
-                    )));
+                    let request = json!({"subtype": "apply_flag_settings", "settings": {"effortLevel": effort}});
+                    self.ask(HostRequest::SetEffort { effort }, request, &mut out);
                 }
             }
             Input::SetMode { mode } => {
-                let id = self.host_request(HostRequest::SetMode { mode: mode.clone() });
-                out.push(Effect::Write(request(
-                    &id,
-                    json!({"subtype": "set_permission_mode", "mode": mode}),
-                )));
+                let request = json!({"subtype": "set_permission_mode", "mode": mode});
+                self.ask(HostRequest::SetMode { mode }, request, &mut out);
             }
             Input::RemoteControl { enabled } => {
-                let id = self.host_request(HostRequest::RemoteControl { enabled });
-                out.push(Effect::Write(request(
-                    &id,
-                    json!({"subtype": "remote_control", "enabled": enabled}),
-                )));
+                let request = json!({"subtype": "remote_control", "enabled": enabled});
+                self.ask(HostRequest::RemoteControl { enabled }, request, &mut out);
             }
             Input::ContextUsage => self.ask_context_usage(&mut out),
             Input::Hook { id, answer } => {
@@ -451,8 +428,7 @@ impl Mapper {
     /// CLI that never answers leaves at most one behind.
     pub(super) fn ask_context_usage(&mut self, out: &mut Vec<Effect>) {
         self.forget_requests(|asked| matches!(asked, HostRequest::ContextUsage));
-        let id = self.host_request(HostRequest::ContextUsage);
-        out.push(Effect::Write(request(&id, context_usage())));
+        self.ask(HostRequest::ContextUsage, context_usage(), out);
     }
 
     fn answer_approval(&mut self, item_id: &ItemId, decision: Decision, out: &mut Vec<Effect>) {
@@ -472,7 +448,7 @@ impl Mapper {
                 return;
             }
         }
-        let Some(pending) = self.take_pending(item_id) else {
+        let Some(pending) = self.take_pending(item_id, kind) else {
             return;
         };
         let (answer, state) = match decision {
@@ -488,20 +464,7 @@ impl Mapper {
             }
         };
         out.push(Effect::Write(reply(&pending.request_id, answer)));
-        self.update(item_id, out, |body| {
-            if let ItemBody::Approval(approval) = body {
-                approval.state = state;
-            }
-        });
-        if let Some(step) = pending.tool_use_id {
-            let status = if state == Decision::Denied {
-                StepStatus::Denied
-            } else {
-                StepStatus::Running
-            };
-            self.set_step_status(&step, status, out);
-        }
-        self.sync_status(out);
+        self.settle(item_id, pending.tool_use_id, state, None, out);
     }
 
     fn answer_question(
@@ -510,32 +473,20 @@ impl Mapper {
         answers: Vec<Vec<String>>,
         out: &mut Vec<Effect>,
     ) {
-        if self.pending_kind(item_id) != Some(PendingKind::Question) {
+        let Some(pending) = self.take_pending(item_id, PendingKind::Question) else {
             tracing::warn!(item = %item_id.0, "an answer matches no open question");
             return;
-        }
-        let Some(pending) = self.take_pending(item_id) else {
-            return;
         };
-        let answered = answers.iter().any(|a| !a.is_empty());
-        let (answer, state) = if answered {
-            (
-                allow(&with_answers(&pending.input, &answers), None),
+        let answers = Some(answers).filter(|all| all.iter().any(|a| !a.is_empty()));
+        let (answer, state) = match &answers {
+            Some(answers) => (
+                allow(&with_answers(&pending.input, answers), None),
                 Decision::Allowed,
-            )
-        } else {
-            (deny(DENIED), Decision::Denied)
+            ),
+            None => (deny(DENIED), Decision::Denied),
         };
         out.push(Effect::Write(reply(&pending.request_id, answer)));
-        self.update(item_id, out, |body| {
-            if let ItemBody::Question(question) = body {
-                question.state = state;
-                if answered {
-                    question.answers = Some(answers);
-                }
-            }
-        });
-        self.sync_status(out);
+        self.settle(item_id, pending.tool_use_id, state, answers, out);
     }
 
     fn answer_plan(
@@ -545,11 +496,8 @@ impl Mapper {
         feedback: Option<String>,
         out: &mut Vec<Effect>,
     ) {
-        if self.pending_kind(item_id) != Some(PendingKind::Plan) {
+        let Some(pending) = self.take_pending(item_id, PendingKind::Plan) else {
             tracing::warn!(item = %item_id.0, "a plan answer matches no open plan");
-            return;
-        }
-        let Some(pending) = self.take_pending(item_id) else {
             return;
         };
         let (answer, state) = if approve {
@@ -567,12 +515,7 @@ impl Mapper {
             (deny(&message), Decision::Denied)
         };
         out.push(Effect::Write(reply(&pending.request_id, answer)));
-        self.update(item_id, out, |body| {
-            if let ItemBody::PlanProposal { state: s, .. } = body {
-                *s = state;
-            }
-        });
-        self.sync_status(out);
+        self.settle(item_id, pending.tool_use_id, state, None, out);
     }
 }
 
