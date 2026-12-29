@@ -1788,7 +1788,9 @@ impl ThreadTask {
         let is_card = |it: &&Item| {
             matches!(
                 it.body,
-                ItemBody::IssueDraft { .. } | ItemBody::SkillCard { .. }
+                ItemBody::IssueDraft { .. }
+                    | ItemBody::SkillCard { .. }
+                    | ItemBody::ProjectCard { .. }
             )
         };
         self.state.items.iter().filter(is_card).cloned().collect()

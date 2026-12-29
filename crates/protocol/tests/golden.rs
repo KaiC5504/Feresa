@@ -670,6 +670,11 @@ fn method_names_are_unique_and_match_the_table() {
         "project.set_start_settings",
         "project.untracked",
         "project.own_work",
+        "project.chats",
+        "project.propose",
+        "project.proposal",
+        "project.dismiss",
+        "project.create",
         "project.update",
         "session.list",
         "session.create",
@@ -871,6 +876,7 @@ fn event_names_are_unique_and_match_the_table() {
         "local_issues.changed",
         "files.asked",
         "skill.changed",
+        "project.proposal_changed",
         "devices.changed",
         "device.run_output",
         "device.tasks_changed",
@@ -1353,6 +1359,23 @@ fn skill_proposal() {
         panic!("not reviewed");
     };
     assert_eq!(verdict, SkillVerdict::LookCloser);
+}
+
+#[test]
+fn item_project_card() {
+    let item: Item = golden("item_project_card.json");
+    let ItemBody::ProjectCard { proposal_id, .. } = item.body else {
+        panic!("not a new project's card");
+    };
+    assert_eq!(proposal_id.as_deref(), Some("p-k3x9qa"));
+}
+
+#[test]
+fn project_proposal() {
+    let proposal: ProjectProposal = golden("project_proposal.json");
+    assert_eq!(proposal.state, ProjectProposalState::Open);
+    assert_eq!(proposal.files, ["PLAN.md", "sketches/"]);
+    assert_eq!(proposal.project_id, None);
 }
 
 #[test]

@@ -48,4 +48,8 @@ more_issues?: Array<GithubLink>,
 /**
  * The pull request it was started from, or the one made from its branch.
  */
-pull?: GithubLink, place?: SessionPlace, created_ms: number, updated_ms: number, };
+pull?: GithubLink, place?: SessionPlace, 
+/**
+ * The name of the project this chat without one became.
+ */
+became?: string, created_ms: number, updated_ms: number, };

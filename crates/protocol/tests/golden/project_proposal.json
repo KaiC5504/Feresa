@@ -1,0 +1,10 @@
+{
+  "id": "p-k3x9qa",
+  "revision": 2,
+  "thread_id": "t1",
+  "name": "Tandem",
+  "prompt": "Read PLAN.md and start with step 1.",
+  "state": "open",
+  "parent": "D:\\Repos\\Apps",
+  "files": ["PLAN.md", "sketches/"]
+}
