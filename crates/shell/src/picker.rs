@@ -4,7 +4,7 @@ use std::fs::{self, Metadata};
 use std::os::windows::ffi::OsStringExt;
 use std::os::windows::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf, Prefix};
-use std::sync::{Arc, Mutex, PoisonError, mpsc};
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -13,6 +13,7 @@ use windows_sys::Win32::Storage::FileSystem::{
 };
 
 use crate::dropped::Dropped;
+use crate::{lock, wide};
 
 /// No more folders are asked for a `.git` after this, so a slow drive still lists in good time.
 const REPOSITORIES_WITHIN: Duration = Duration::from_millis(150);
@@ -48,7 +49,7 @@ struct Spellings(Arc<Mutex<HashMap<String, PathBuf>>>);
 
 impl Spellings {
     fn settle(&self, path: PathBuf) -> PathBuf {
-        let mut known = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut known = lock(&self.0);
         let key = path.to_string_lossy().to_lowercase();
         known.entry(key).or_insert(path).clone()
     }
@@ -80,7 +81,7 @@ impl Picker {
     }
 
     fn open(&self, kind: PickKind) -> u64 {
-        let mut shown = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut shown = lock(&self.0);
         *shown = Shown {
             id: shown.id + 1,
             open: true,
@@ -92,14 +93,14 @@ impl Picker {
 
     /// The spellings of the picker `id`, while it is open.
     fn spellings(&self, id: u64) -> Option<Spellings> {
-        let shown = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let shown = lock(&self.0);
         (shown.open && shown.id == id).then(|| shown.spellings.clone())
     }
 
     /// Adds to what a folder showed before: a file ticked then may be missing now, and still holds.
     /// Nothing is kept for a listing that arrives after its picker closed.
     fn remember(&self, id: u64, listing: &Listing) {
-        let mut shown = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut shown = lock(&self.0);
         if shown.open && shown.id == id {
             let entries = shown.folders.entry(listing.path.clone()).or_default();
             entries.extend(listing.entries.iter().map(|e| e.path.clone()));
@@ -108,7 +109,7 @@ impl Picker {
 
     /// Closes the picker when every path is one it showed; a refused pick leaves it open.
     fn finish(&self, id: u64, paths: &[PathBuf]) -> Result<PickKind, String> {
-        let mut shown = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut shown = lock(&self.0);
         if !shown.open || shown.id != id {
             return Err(CLOSED.to_string());
         }
@@ -130,7 +131,7 @@ impl Picker {
     }
 
     pub fn close(&self, id: u64) {
-        let mut shown = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut shown = lock(&self.0);
         if shown.id == id {
             shown.open = false;
             shown.folders.clear();
@@ -257,7 +258,7 @@ fn name_on_disk(path: &Path, asked: &OsStr) -> Option<OsString> {
         Some(share) => format!(r"\\?\UNC\{share}"),
         None => format!(r"\\?\{text}"),
     };
-    let wide: Vec<u16> = verbatim.encode_utf16().chain([0]).collect();
+    let wide = wide(verbatim);
     // SAFETY: plain numbers, for which all zeros is a value.
     let mut found: WIN32_FIND_DATAW = unsafe { std::mem::zeroed() };
     // SAFETY: `wide` ends in a zero, and both outlive the call.

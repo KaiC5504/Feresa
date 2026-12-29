@@ -15,6 +15,8 @@ use windows_sys::Win32::System::Threading::{
     STARTF_USESTDHANDLES, STARTUPINFOW, TerminateProcess, WaitForSingleObject,
 };
 
+use crate::wide;
+
 /// A program that goes on when this is dropped.
 pub struct Started {
     process: OwnedHandle,
@@ -58,7 +60,7 @@ pub fn start(exe: &Path, args: &[OsString], flags: u32) -> io::Result<Started> {
         line.extend(quoted(arg));
     }
     line.push(0);
-    let program: Vec<u16> = exe.as_os_str().encode_wide().chain(Some(0)).collect();
+    let program = wide(exe);
     let says = [
         inherited(io::stdout().as_handle()),
         inherited(io::stderr().as_handle()),

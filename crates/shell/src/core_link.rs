@@ -4,7 +4,7 @@ use std::net::{Ipv4Addr, SocketAddr, TcpStream};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::{Mutex, PoisonError};
+use std::sync::Mutex;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -12,7 +12,7 @@ use feresa_helper_protocol::is_program;
 use serde::{Deserialize, Serialize};
 
 use crate::places::DEV;
-use crate::update;
+use crate::{lock, update};
 
 const INSTANCE_FILE: &str = "core.json";
 const START_WAIT: Duration = Duration::from_secs(10);
@@ -66,14 +66,14 @@ impl Link {
 
     /// An update swapped the core under a window that stays.
     pub fn updated(&self) {
-        let mut linked = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut linked = lock(&self.state);
         linked.after_update = true;
         linked.rolled_back = false;
     }
 
     pub fn endpoint(&self) -> Result<Endpoint, String> {
         // One check at a time, so two callers never start two cores.
-        let mut linked = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut linked = lock(&self.state);
         let (data_dir, core_exe) = (&self.data_dir, &self.core_exe);
         let mut endpoint = if std::mem::take(&mut linked.after_update) {
             ensure_core_after_update(data_dir, core_exe, DEV, feresa_protocol::PROTOCOL_VERSION)

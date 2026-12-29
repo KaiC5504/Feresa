@@ -8,8 +8,8 @@
 use std::cell::Cell;
 use std::collections::HashSet;
 use std::io;
+use std::sync::Mutex;
 use std::sync::mpsc::{Sender, channel};
-use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
@@ -59,6 +59,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
 };
 
+use crate::lock as held;
 use crate::page_window::Hole;
 use crate::taskbar;
 
@@ -317,10 +318,6 @@ const RESTS_WITHIN: Duration = Duration::from_millis(200);
 thread_local! {
     /// What the owner was in last, for the thread that hides new windows.
     static FRONT: Cell<HWND> = const { Cell::new(std::ptr::null_mut()) };
-}
-
-fn held<T>(of: &'static Mutex<T>) -> MutexGuard<'static, T> {
-    of.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Hides each window of these classes that these programs, or what they start, have or open, until it is laid. Those of

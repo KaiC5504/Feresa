@@ -36,6 +36,7 @@ use windows_sys::Win32::System::Ioctl::{FILE_SET_SPARSE_BUFFER, FSCTL_SET_SPARSE
 use super::Request;
 use super::ask::Check;
 use super::plan::Plan;
+use crate::wide;
 
 const PART: &str = ".part";
 const SIDE: &str = ".part.json";
@@ -506,8 +507,4 @@ pub fn numbered(path: &Path, number: u32) -> PathBuf {
         name.push(extension);
     }
     path.with_file_name(name)
-}
-
-pub fn wide(text: impl AsRef<OsStr>) -> Vec<u16> {
-    text.as_ref().encode_wide().chain([0]).collect()
 }

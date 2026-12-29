@@ -17,10 +17,11 @@ use windows_sys::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RegGetValueW,
 };
 
-use super::{EXTENSION, Reply, is_same_file, pipe_name, read_message, wide, write_message};
+use super::{EXTENSION, Reply, is_same_file, pipe_name, read_message, write_message};
 use crate::browser::cookies;
 use crate::core_link::image_of;
 use crate::places;
+use crate::wide;
 
 const CHROME: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\chrome.exe";
 /// Another copy may still be going in.

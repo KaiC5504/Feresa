@@ -8,9 +8,10 @@ use std::ptr;
 use serde_json::json;
 use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, REG_SZ, RegSetKeyValueW};
 
-use super::{EXTENSION, wide};
+use super::EXTENSION;
 use crate::icons::{self, Ink};
 use crate::places;
+use crate::wide;
 
 /// Regular and semibold, as the window has them.
 const GEIST: (&[u8], &[u8]) = (
@@ -85,10 +86,10 @@ fn keep(path: &Path, content: &[u8]) -> io::Result<()> {
 }
 
 fn register(name: &str, host: &Path) -> io::Result<()> {
-    let key = wide(&format!(
+    let key = wide(format!(
         r"Software\Google\Chrome\NativeMessagingHosts\{name}"
     ));
-    let path = wide(&host.to_string_lossy());
+    let path = wide(&*host.to_string_lossy());
     // SAFETY: the key and the path are NUL-terminated, and the byte count is the path's own.
     let status = unsafe {
         RegSetKeyValueW(

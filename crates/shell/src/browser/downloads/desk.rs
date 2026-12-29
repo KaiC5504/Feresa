@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Sender, channel};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use std::{fs, thread};
 
@@ -19,6 +19,7 @@ use super::{
 };
 use crate::browser::cookies;
 use crate::browser::fetch::{self, Cookies, Progress, Unanswered};
+use crate::lock as locked;
 
 const COOKIES_WITHIN: Duration = Duration::from_secs(10);
 const REST_EVERY: Duration = Duration::from_millis(50);
@@ -88,10 +89,6 @@ impl Browsers for Own {
     fn refusal(&self) -> Option<String> {
         None
     }
-}
-
-fn locked<T>(of: &Mutex<T>) -> MutexGuard<'_, T> {
-    of.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 /// Hands the browser's cookies to the fast downloader's threads.
