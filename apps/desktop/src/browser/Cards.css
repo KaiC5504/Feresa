@@ -11,7 +11,7 @@
   pointer-events: none;
 }
 
-/* Beside a phone, not over it. */
+/* Beside what the tab shows, not over it. */
 .page-notes-narrow {
   width: min(360px, calc(100% - 28px));
 }
