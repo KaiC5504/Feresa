@@ -293,10 +293,7 @@ impl Engine {
         if entry.stdin_queued + bytes.len() > limit {
             return Err(EngineError::StdinQueueFull);
         }
-        if !bytes.is_empty() {
-            entry.stdin_queued += bytes.len();
-            entry.stdin.push_back(bytes.clone());
-        }
+        entry.queue(bytes.clone());
         state.push(
             child,
             RecordBody::In {
@@ -558,6 +555,12 @@ impl State {
         self.children.get_mut(&id).ok_or(EngineError::NoSuchChild)
     }
 
+    fn change(&mut self, id: u64, change: impl FnOnce(&mut ChildState)) {
+        if let Some(child) = self.children.get_mut(&id) {
+            change(child);
+        }
+    }
+
     fn remove(&mut self, id: u64) -> Option<ChildState> {
         let child = self.children.remove(&id)?;
         self.unsaved -= child.unsaved;
@@ -659,6 +662,20 @@ impl ChildState {
     fn terminate(&self) {
         if let Some(handles) = &self.handles {
             handles.job.terminate();
+        }
+    }
+
+    fn queue(&mut self, bytes: Vec<u8>) {
+        if !bytes.is_empty() {
+            self.stdin_queued += bytes.len();
+            self.stdin.push_back(bytes);
+        }
+    }
+
+    fn stdin_is_done(&mut self) {
+        self.stdin_done = true;
+        if let Some(handles) = &mut self.handles {
+            handles.stdin = None;
         }
     }
 

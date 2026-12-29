@@ -258,10 +258,7 @@ fn write_stdin(inner: &Inner, id: u64) {
     }
     let mut state = inner.lock();
     let closing = state.children.get_mut(&id).is_some_and(|child| {
-        child.stdin_done = true;
-        if let Some(handles) = &mut child.handles {
-            handles.stdin = None;
-        }
+        child.stdin_is_done();
         child.close_stdin
     });
     if closing {
@@ -432,9 +429,7 @@ impl Inner {
     }
 
     fn update(&self, id: u64, change: impl FnOnce(&mut ChildState)) {
-        if let Some(child) = self.lock().children.get_mut(&id) {
-            change(child);
-        }
+        self.lock().change(id, change);
     }
 }
 
