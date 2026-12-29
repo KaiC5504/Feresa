@@ -80,15 +80,6 @@ pub(crate) async fn stopped(stop: &mut watch::Receiver<bool>) {
     let _ = stop.wait_for(|stop| *stop).await;
 }
 
-enum End {
-    /// The client went away, or the socket failed.
-    Gone,
-    /// The client's queue overflowed.
-    Stalled,
-    /// The core closes the connection with this frame.
-    Close(CloseFrame),
-}
-
 async fn connection(stream: TcpStream, shared: Arc<Shared>, stop: watch::Receiver<bool>) {
     let _ = stream.set_nodelay(true);
     let config = WebSocketConfig::default()
@@ -144,9 +135,9 @@ pub(crate) async fn talk<E: std::fmt::Display>(
 
     let end = tokio::select! {
         end = read_frames(&mut stream, &conn, core, router, allowed, &mut requests) => end,
-        _ = &mut writer => End::Gone,
-        _ = conn.stalled() => End::Stalled,
-        _ = stopped(&mut stop) => End::Close(close_frame(CloseCode::Away, "Feresa is stopping.")),
+        _ = &mut writer => None,
+        _ = conn.stalled() => None,
+        _ = stopped(&mut stop) => Some(close_frame(CloseCode::Away, "Feresa is stopping.")),
     };
 
     conn.end();
@@ -154,7 +145,7 @@ pub(crate) async fn talk<E: std::fmt::Display>(
     // made whole and broadcast to everyone else.
     while requests.join_next().await.is_some() {}
     core.events.close(conn.id());
-    if let End::Close(frame) = end {
+    if let Some(frame) = end {
         conn.push(Message::Close(Some(frame)));
         let _ = tokio::time::timeout(CLOSE_GRACE, &mut writer).await;
     }
@@ -162,6 +153,7 @@ pub(crate) async fn talk<E: std::fmt::Display>(
     tracing::debug!(conn = conn.id().0, "connection closed");
 }
 
+/// Returns the frame the core closes the connection with, or `None` when the client went away.
 async fn read_frames<E: std::fmt::Display>(
     stream: &mut (impl Stream<Item = Result<Message, E>> + Unpin),
     conn: &Conn,
@@ -169,13 +161,13 @@ async fn read_frames<E: std::fmt::Display>(
     router: &Arc<Router>,
     allowed: fn(&str) -> bool,
     requests: &mut JoinSet<()>,
-) -> End {
+) -> Option<CloseFrame> {
     let mut said_hello = false;
     loop {
         let text = match stream.next().await {
             Some(Ok(Message::Text(text))) => text,
             Some(Ok(Message::Binary(_))) => {
-                return End::Close(close_frame(
+                return Some(close_frame(
                     CloseCode::Unsupported,
                     "Feresa takes text frames only.",
                 ));
@@ -184,14 +176,14 @@ async fn read_frames<E: std::fmt::Display>(
             Some(Ok(_)) => continue,
             Some(Err(err)) => {
                 tracing::debug!(conn = conn.id().0, "reading failed: {err}");
-                return End::Gone;
+                return None;
             }
-            None => return End::Gone,
+            None => return None,
         };
         while requests.try_join_next().is_some() {}
 
         let Some((id, request)) = parse(&text) else {
-            return End::Close(close_frame(
+            return Some(close_frame(
                 CloseCode::Invalid,
                 "Each frame must be a JSON request with an id.",
             ));
