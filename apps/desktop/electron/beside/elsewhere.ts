@@ -123,7 +123,9 @@ export class Elsewhere {
     const { shell } = this;
     for (let left = STARTS_AGAIN; ; left--) {
       const { shows } = this;
-      const switched = await this.line!.ask<Switched>("switch", { window: shell.handle, pid: process.pid, shows, isLast: left === 0 });
+      const window = shell.handle;
+      if (window === undefined) throw new Error("The new window is gone.");
+      const switched = await this.line!.ask<Switched>("switch", { window, pid: process.pid, shows, isLast: left === 0 });
       if ("again" in switched) {
         await this.take(switched.again);
         await this.loadAgain();

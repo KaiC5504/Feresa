@@ -83,8 +83,8 @@ async function interfaceIn(data: string, partitions: string, empty: string) {
   await persist(() => copyStores(old, before));
   const past = session.fromPartition("persist:before");
   past.protocol.handle("http", () => new Response("<!doctype html>", { headers: { "content-type": "text/html" } }));
-  const { settings, databases } = await inPage<Stored>(past, `${BEFORE}/`, `(${readAll})()`);
-  const kept: Kept = { settings, stores: databases.find(({ name }) => name === DRAFTS)?.stores ?? [] };
+  const { settings, databases } = await inPage<Stored>(past, `${BEFORE}/`, `(${readAll})(${JSON.stringify(DRAFTS)})`);
+  const kept: Kept = { settings, stores: databases[0]?.stores ?? [] };
   await inPage(session.defaultSession, empty, `(${writeAll})(${JSON.stringify(kept)}, ${JSON.stringify(DRAFTS)})`);
   session.defaultSession.flushStorageData();
   await past.clearStorageData();

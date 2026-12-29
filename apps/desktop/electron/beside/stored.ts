@@ -4,8 +4,8 @@ type Store = { name: string; keyPath: string | string[] | null; all: [IDBValidKe
 /** All that the interface keeps in the browser. */
 export type Stored = { settings: [string, string][]; databases: { name: string; version: number; stores: Store[] }[] };
 
-/** Runs in the interface of an older window. */
-export async function readAll(): Promise<Stored> {
+/** Runs in the interface of an older window. With `only`, no other database is opened. */
+export async function readAll(only?: string): Promise<Stored> {
   const answer = <T>(request: IDBRequest<T>) =>
     new Promise<T>((resolve, reject) => {
       request.onsuccess = () => resolve(request.result);
@@ -13,7 +13,7 @@ export async function readAll(): Promise<Stored> {
     });
   const databases: Stored["databases"] = [];
   for (const { name, version } of await indexedDB.databases()) {
-    if (name === undefined || version === undefined) continue;
+    if (name === undefined || version === undefined || (only !== undefined && name !== only)) continue;
     const db = await answer(indexedDB.open(name));
     const stores: Store[] = [];
     for (const one of db.objectStoreNames) {
