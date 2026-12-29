@@ -473,8 +473,8 @@ export function App(props: {
         session={session}
         device={hub.deviceOf(session.id)?.name}
         leftHere={hub.movedTo(session.id) !== undefined}
-        check={() => state.deleteCheck(session.id)}
-        sizes={() => state.madeSizes(session.id)}
+        check={() => conn.request("session.delete_check", { session_id: session.id })}
+        sizes={() => conn.request("session.made_sizes", { session_id: session.id })}
         unsaved={openFiles.unsaved(session.id)}
         editor={editorOpenIn([session.id])}
         onDelete={(options) => deleteSession(session, options)}
@@ -1137,15 +1137,18 @@ export function App(props: {
 
   async function openStartSettings(project: Project) {
     await notice.attempt("Could not open the start settings.", async () => {
-      const { settings, commands } = await state.startSettings(project.id);
+      const [settings, commands] = await Promise.all([
+        conn.request("project.start_settings", { project_id: project.id }),
+        conn.request("project.commands", { project_id: project.id }),
+      ]);
       ask((onClose) => (
         <StartSettingsDialog
           project={project.name}
           settings={settings}
           commands={commands}
-          pickFiles={() => pickUntracked(project, (folder) => state.untracked(project.id, folder))}
+          pickFiles={() => pickUntracked(project, (folder) => conn.request("project.untracked", { project_id: project.id, folder }))}
           onSave={async (skill, files) => {
-            await state.setStartSettings(project.id, skill, files);
+            await conn.request("project.set_start_settings", { project_id: project.id, skill, files });
             setSettingsSaved((times) => times + 1);
           }}
           onClose={onClose}
@@ -1159,7 +1162,7 @@ export function App(props: {
     ask((onClose) => (
       <RemoveProjectDialog
         name={name}
-        check={() => state.removeProjectCheck(id)}
+        check={() => conn.request("project.remove_check", { project_id: id })}
         unsaved={its().flatMap(openFiles.unsaved)}
         editor={editorOpenIn(its())}
         onRemove={(agreed) => state.removeProject(id, agreed)}

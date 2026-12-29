@@ -24,7 +24,7 @@ import type { Terminal } from "../protocol/Terminal";
 import type { Thread } from "../protocol/Thread";
 import type { ThreadMeta } from "../protocol/ThreadMeta";
 import { listen } from "../ui/listen";
-import { findIn, withEntry, withItem, withMember } from "./collections";
+import { createOwned, withEntry, withMember } from "./collections";
 import { type Activity, createActivity } from "./idle";
 import { createJournal, mergeReply } from "./journal";
 import { firstPosition, reorder } from "./order";
@@ -221,11 +221,10 @@ export function createAppState(
   const sessions = createSessions();
   const threads = createThreads();
   const tabMemory = createTabMemory();
-  const [terminals, setTerminals] = createSignal<Record<string, Terminal[]>>({});
+  const terminals = createOwned<Terminal>();
   const [onTheWay, setOnTheWay] = createSignal<{ id: string; sessionId: string; host: string }[]>([]);
   let hostsAsked = 0;
-  const terminalsOf = (sessionId: string) => terminals()[sessionId] ?? [];
-  const journal = { projects: createJournal(), sessions: createJournal(), threads: createJournal() };
+  const journal = createJournal();
   const [lists, setLists] = createSignal<Loading>({ state: "loading" });
   const [everOpen, setEverOpen] = createSignal(false);
   const [ownFocused, setOwnFocused] = createSignal(document.hasFocus());
@@ -364,7 +363,7 @@ export function createAppState(
   const reloadWaiters: (() => void)[] = [];
   async function reload() {
     const mine = ++reloads;
-    const marks = { projects: journal.projects.now(), sessions: journal.sessions.now() };
+    const mark = journal.now();
     try {
       const [projectList, sessionList] = await Promise.all([
         conn.request("project.list", {}),
@@ -372,17 +371,10 @@ export function createAppState(
       ]);
       if (mine !== reloads) return;
       batch(() => {
-        const touched = {
-          projects: journal.projects.since(marks.projects),
-          sessions: journal.sessions.since(marks.sessions),
-        };
-        const merged = {
-          projects: mergeReply(projects.list(), projectList, touched.projects),
-          sessions: mergeReply(sessions.list(), sessionList, touched.sessions),
-        };
-        projects.set(keepAheadAll("projects", projects.list(), merged.projects, touched.projects));
+        const touched = journal.since(mark);
+        projects.set(keepAheadAll("projects", projects.list(), projectList, touched));
         const standing = sessions.list().filter((s) => standInSessions.has(s.id));
-        sessions.set([...keepAheadAll("sessions", sessions.list(), merged.sessions, touched.sessions), ...standing]);
+        sessions.set([...keepAheadAll("sessions", sessions.list(), sessionList, touched), ...standing]);
         threads.stale();
         setLists({ state: "ready" });
       });
@@ -417,16 +409,16 @@ export function createAppState(
     threads.setStatus(sessionId, { state: "loading" });
     const mine = (chatLists.get(sessionId) ?? 0) + 1;
     chatLists.set(sessionId, mine);
-    const mark = journal.threads.now();
+    const mark = journal.now();
     try {
       const [list, terminalList] = await Promise.all([
         conn.request("thread.list", { session_id: sessionId }),
         // The chats are what the session is for; without its terminals it still opens.
-        conn.request("terminal.list", { session_id: sessionId }).catch(() => terminalsOf(sessionId)),
+        conn.request("terminal.list", { session_id: sessionId }).catch(() => terminals.of(sessionId)),
       ]);
       if (chatLists.get(sessionId) !== mine || !sessions.has(sessionId)) return;
-      setTerminals((all) => ({ ...all, [sessionId]: terminalList }));
-      threads.loaded(sessionId, list, journal.threads.since(mark));
+      terminals.replace(sessionId, terminalList);
+      threads.loaded(sessionId, list, journal.since(mark));
       // A start that could not make its chat leaves the session for its retry to use.
       const elsewhere = sessions.get(sessionId)?.place !== undefined;
       if (threads.list(sessionId).length === 0 && !elsewhere && !startingIn(sessionId) && !unstarted().has(sessionId))
@@ -438,20 +430,16 @@ export function createAppState(
   }
 
   /** Sends a change and applies its reply, unless an event already said something newer about it. */
-  async function change<T extends { id: string }>(
-    kind: keyof typeof journal,
-    send: () => Promise<T>,
-    apply: (result: T) => void,
-  ): Promise<T> {
-    const mark = journal[kind].now();
+  async function change<T extends { id: string }>(send: () => Promise<T>, apply: (result: T) => void): Promise<T> {
+    const mark = journal.now();
     const result = await send();
-    if (!journal[kind].since(mark)(result.id)) apply(result);
+    if (!journal.since(mark)(result.id)) apply(result);
     return result;
   }
 
   function touchGone(sessionId: string) {
-    journal.sessions.touch(sessionId);
-    for (const thread of threads.list(sessionId)) journal.threads.touch(thread.id);
+    journal.touch(sessionId);
+    for (const thread of threads.list(sessionId)) journal.touch(thread.id);
   }
 
   function forgetSession(sessionId: string) {
@@ -466,7 +454,7 @@ export function createAppState(
 
   // The core sends no events for a removed project's sessions, so they are marked here as gone too.
   function forgetProject(projectId: string) {
-    journal.projects.touch(projectId);
+    journal.touch(projectId);
     batch(() => {
       projects.drop(projectId);
       for (const id of sessions.dropProject(projectId)) {
@@ -479,23 +467,11 @@ export function createAppState(
   function dropSessionTabs(sessionId: string) {
     threads.dropSession(sessionId);
     tabMemory.dropSession(sessionId);
-    setTerminals(({ [sessionId]: _, ...rest }) => rest);
-  }
-
-  function upsertTerminal(terminal: Terminal) {
-    setTerminals((all) => ({ ...all, [terminal.session_id]: withItem(all[terminal.session_id] ?? [], terminal) }));
-  }
-
-  function dropTerminal(terminalId: string) {
-    setTerminals((all) => {
-      const next: Record<string, Terminal[]> = {};
-      for (const [id, list] of Object.entries(all)) next[id] = list.filter((t) => t.id !== terminalId);
-      return next;
-    });
+    terminals.replace(sessionId, []);
   }
 
   const tabsOf = (sessionId: string): TabRef[] => [
-    ...orderTabs(sessionId, threads.list(sessionId), terminalsOf(sessionId), tabMemory.entry(sessionId)),
+    ...orderTabs(sessionId, threads.list(sessionId), terminals.of(sessionId), tabMemory.entry(sessionId)),
     ...onTheWay().filter((one) => one.sessionId === sessionId).map(({ id }): TabRef => ({ kind: "host", id })),
   ];
   const frontOf = (sessionId: string): TabRef | undefined => {
@@ -517,14 +493,13 @@ export function createAppState(
   let standIns = 0;
   const sessionOfTab = (tab: TabRef) => {
     if (tab.kind === "chat") return threads.find(tab.id)?.session_id;
-    if (tab.kind === "terminal") return findTerminal(tab.id)?.session_id;
+    if (tab.kind === "terminal") return terminals.get(tab.id)?.session_id;
     if (tab.kind === "page") return tabMemory.page(tab.id)?.sessionId;
     if (tab.kind === "simulator" || tab.kind === "screen" || tab.kind === "app") return tab.id;
     if (tab.kind === "host") return onTheWay().find((one) => one.id === tab.id)?.sessionId;
     if (tab.kind === "agent") return threads.find(tab.thread)?.session_id;
     return selectedSessionId();
   };
-  const findTerminal = (terminalId: string) => findIn(terminals(), terminalId);
 
   async function openOnHost(sessionId: string, host: string) {
     const tab: TabRef = { kind: "host", id: `${++hostsAsked}` };
@@ -534,7 +509,7 @@ export function createAppState(
         const tabs = tabsOf(sessionId);
         if (!tabs.some((t) => sameTab(t, tab))) return false;
         const front = frontOf(sessionId);
-        if (terminal !== undefined) upsertTerminal(terminal);
+        if (terminal !== undefined) terminals.upsert(terminal);
         if (sameTab(front, tab))
           tabMemory.setFront(sessionId, terminal === undefined ? nextFront(tabs, tab, front) : { kind: "terminal", id: terminal.id });
         setOnTheWay((all) => all.filter((one) => one.id !== tab.id));
@@ -547,11 +522,18 @@ export function createAppState(
     try {
       const terminal = await conn.request("terminal.create", { session_id: sessionId, host });
       if (arrive(terminal)) return;
-      dropTerminal(terminal.id);
+      terminals.drop(terminal.id);
       conn.request("terminal.close", { terminal_id: terminal.id }).catch(() => {});
     } catch (error) {
       if (arrive()) throw error;
     }
+  }
+
+  /** Opens the one tab a session has of a kind; `behind` leaves the front as it is. */
+  function openOwn(sessionId: string, kind: "simulator" | "screen" | "app", what: true | string, how?: { behind?: boolean }) {
+    if (standInSessions.has(sessionId)) return;
+    tabMemory.add(sessionId, { [kind]: what });
+    if (how?.behind !== true) tabMemory.show(sessionId, { kind, id: sessionId });
   }
 
   type Fields = Record<string, unknown>;
@@ -580,15 +562,15 @@ export function createAppState(
     }
     return kept as T;
   }
-  /** As `keepAhead` for a list reply; ids an event touched are this window's own copy, not the core's word. */
+  /** As `keepAhead` for a list reply; ids an event touched stay this window's own copy, not the core's word. */
   function keepAheadAll<T extends { id: string }>(
     kind: "projects" | "sessions",
     shown: T[],
-    list: T[],
+    reply: T[],
     touched: (id: string) => boolean,
   ): T[] {
     const byId = new Map(shown.map((item) => [item.id, item]));
-    return list.map((item) => (touched(item.id) ? item : keepAhead(kind, byId.get(item.id), item)));
+    return mergeReply(shown, reply, touched).map((item) => (touched(item.id) ? item : keepAhead(kind, byId.get(item.id), item)));
   }
 
   /**
@@ -664,86 +646,74 @@ export function createAppState(
   // A stand-in has nothing in the core to change yet; the sidebar offers it no menu.
   async function updateSession(params: Methods["session.update"]["params"]) {
     if (standInSessions.has(params.session_id)) return;
-    await change("sessions", () => conn.request("session.update", params), upsertSession);
+    await change(() => conn.request("session.update", params), upsertSession);
   }
 
   function createSession(projectId: string, worktree: boolean, from?: GithubLink, more: GithubLink[] = []) {
     const params = { project_id: projectId, worktree: from !== undefined || worktree || undefined, from, more_issues: more.length > 0 ? more : undefined };
-    return change("sessions", () => conn.request("session.create", params), sessions.upsert);
+    return change(() => conn.request("session.create", params), sessions.upsert);
   }
 
   const createChat = (on: Connection, sessionId: string, agent: AgentKind) =>
-    change("threads", () => on.request("thread.create", { session_id: sessionId, agent }), threads.upsert);
+    change(() => on.request("thread.create", { session_id: sessionId, agent }), threads.upsert);
 
   const linkKey = (links: (GithubLink | undefined)[]) =>
     links.flatMap((link) => (link === undefined ? [] : [`${isLocal(link) ? "local-" : ""}${link.kind}-${link.number}`])).join(" ");
 
   const setLeftover = (sessionId: string, on: boolean) => setUnstarted((now) => withMember(now, sessionId, on));
 
-  /**
-   * Makes a session linked to `links` (the first is its `from`) and its first chat. A session left
-   * without its chat is used instead only when it links exactly the same, so no session ends up
-   * carrying another start's links. The caller takes the session out of `starting`.
-   */
-  async function makeWithChat(projectId: string, links: GithubLink[], worktree: boolean, agent: AgentKind) {
+  /** Makes a session, here or on another device, and its first chat. The caller takes the session out of `starting`. */
+  async function makeWithChat(projectId: string, agent: AgentKind, make: () => Promise<{ session: Session; conn: Connection }>) {
     starting.add(projectId);
     let made: Session | undefined;
+    let isHere = false;
     try {
-      // Until it is gone, a deleted session's branch and folder would give this one a numbered name.
-      const going = sessions.list().filter((s) => s.project_id === projectId && s.worktree?.made_by_feresa);
-      const answers = going.flatMap((s) => deleting().get(s.id) ?? []);
-      if (answers.length > 0 && (worktree || links.length > 0)) await Promise.allSettled(answers);
-      const leftovers = sessions
-        .list()
-        .filter((s) => s.project_id === projectId && leftover(s.id) && !deleting().has(s.id));
-      const left = leftovers.find(
-        (s) =>
-          !s.archived &&
-          linkKey([...issuesOf(s), s.pull]) === linkKey(links) &&
-          (s.worktree !== undefined) === worktree,
-      );
-      if (left !== undefined) setLeftover(left.id, false);
-      for (const stale of leftovers.filter((s) => s !== left && issuesOf(s).some((i) => links.some((link) => sameItem(link, i))))) {
-        await conn.request("session.delete", { session_id: stale.id, delete_branch: true }).catch((error: unknown) => {
-          if (left !== undefined) setLeftover(left.id, true);
-          throw new Error(`${stale.worktree?.branch ?? stale.title} could not be removed: ${messageOf(error)}`);
-        });
-        setLeftover(stale.id, false);
-        forgetSession(stale.id);
-      }
-      const [from, ...more] = links;
-      const session = left ?? (await createSession(projectId, worktree, from, more));
+      const { session, conn: there } = await make();
       made = session;
+      isHere = there === conn;
       starting.add(session.id);
-      starting.delete(projectId);
-      const thread = await createChat(conn, session.id, agent).catch((error: unknown) => {
-        setLeftover(session.id, true);
-        throw error;
-      });
-      return { session, thread };
+      if (isHere) starting.delete(projectId);
+      return { session, thread: await createChat(there, session.id, agent) };
     } catch (error) {
-      if (made !== undefined) starting.delete(made.id);
+      if (made !== undefined) {
+        if (isHere) setLeftover(made.id, true);
+        starting.delete(made.id);
+      }
       throw error;
     } finally {
       starting.delete(projectId);
     }
   }
 
-  /** As `makeWithChat`, on another device. */
-  async function makeAfar(projectId: string, on: StartOn, worktree: boolean, agent: AgentKind, from?: GithubLink) {
-    starting.add(projectId);
-    try {
-      const { session, conn: there } = await afar.make(projectId, on, worktree, from);
-      starting.add(session.id);
-      try {
-        return { session, thread: await createChat(there, session.id, agent) };
-      } catch (error) {
-        starting.delete(session.id);
-        throw error;
-      }
-    } finally {
-      starting.delete(projectId);
+  /**
+   * Makes a session here linked to `links` (the first is its `from`). One left without its chat is used
+   * instead only when it links exactly the same, so no session ends up carrying another start's links.
+   */
+  async function makeHere(projectId: string, links: GithubLink[], worktree: boolean) {
+    // Until it is gone, a deleted session's branch and folder would give this one a numbered name.
+    const going = sessions.list().filter((s) => s.project_id === projectId && s.worktree?.made_by_feresa);
+    const answers = going.flatMap((s) => deleting().get(s.id) ?? []);
+    if (answers.length > 0 && (worktree || links.length > 0)) await Promise.allSettled(answers);
+    const leftovers = sessions
+      .list()
+      .filter((s) => s.project_id === projectId && leftover(s.id) && !deleting().has(s.id));
+    const left = leftovers.find(
+      (s) =>
+        !s.archived &&
+        linkKey([...issuesOf(s), s.pull]) === linkKey(links) &&
+        (s.worktree !== undefined) === worktree,
+    );
+    if (left !== undefined) setLeftover(left.id, false);
+    for (const stale of leftovers.filter((s) => s !== left && issuesOf(s).some((i) => links.some((link) => sameItem(link, i))))) {
+      await conn.request("session.delete", { session_id: stale.id, delete_branch: true }).catch((error: unknown) => {
+        if (left !== undefined) setLeftover(left.id, true);
+        throw new Error(`${stale.worktree?.branch ?? stale.title} could not be removed: ${messageOf(error)}`);
+      });
+      setLeftover(stale.id, false);
+      forgetSession(stale.id);
     }
+    const [from, ...more] = links;
+    return { session: left ?? (await createSession(projectId, worktree, from, more)), conn };
   }
 
   // What the start page showed is set on the chat before the message, so the agent never runs on
@@ -763,7 +733,6 @@ export function createAppState(
 
   async function forkChat(threadId: string, itemId: string, newSession: boolean) {
     const thread = await change(
-      "threads",
       () => conn.request("thread.fork", { thread_id: threadId, item_id: itemId, new_session: newSession }),
       threads.upsert,
     );
@@ -774,19 +743,19 @@ export function createAppState(
   }
 
   onEvent(conn, "project.changed", (project) => {
-    journal.projects.touch(project.id);
+    journal.touch(project.id);
     projects.upsert(keepAhead("projects", projects.get(project.id), project));
   });
   onEvent(conn, "project.removed", ({ project_id }) => forgetProject(project_id));
   onEvent(conn, "session.changed", (session) => {
-    journal.sessions.touch(session.id);
+    journal.touch(session.id);
     upsertSession(session);
   });
   onEvent(conn, "session.removed", ({ session_id }) => forgetSession(session_id));
-  onEvent(conn, "terminal.changed", upsertTerminal);
-  onEvent(conn, "terminal.removed", ({ terminal_id }) => dropTerminal(terminal_id));
+  onEvent(conn, "terminal.changed", terminals.upsert);
+  onEvent(conn, "terminal.removed", ({ terminal_id }) => terminals.drop(terminal_id));
   onEvent(conn, "thread.changed", (thread) => {
-    journal.threads.touch(thread.id);
+    journal.touch(thread.id);
     threads.upsert(thread);
   });
 
@@ -904,7 +873,7 @@ export function createAppState(
      */
     shownTab,
     thread: threads.find,
-    terminal: findTerminal,
+    terminal: terminals.get,
     /** Whether the owner has not seen the chat since an alert. */
     unreadChat,
     /** Whether the owner has this chat in front of them and is there; tracked, it runs again when they are back. */
@@ -946,7 +915,7 @@ export function createAppState(
     },
 
     async addProject(path: string) {
-      const added = change("projects", () => conn.request("project.add", { path }), projects.upsert);
+      const added = change(() => conn.request("project.add", { path }), projects.upsert);
       const project = await added.catch((error: unknown) => {
         const existing = error instanceof RpcFailure && error.code === "conflict" ? projects.byPath(path) : undefined;
         if (existing === undefined) throw error;
@@ -954,24 +923,6 @@ export function createAppState(
       });
       show({ projectId: project.id });
     },
-
-    async startSettings(projectId: string) {
-      const [settings, commands] = await Promise.all([
-        conn.request("project.start_settings", { project_id: projectId }),
-        conn.request("project.commands", { project_id: projectId }),
-      ]);
-      return { settings, commands };
-    },
-
-    async setStartSettings(projectId: string, skill: string | undefined, files: string[]) {
-      await conn.request("project.set_start_settings", { project_id: projectId, skill, files });
-    },
-
-    /** What a folder of the project, `""` for its own, holds that git does not track. */
-    untracked: (projectId: string, folder: string) => conn.request("project.untracked", { project_id: projectId, folder }),
-
-    /** The unsaved work in its sessions' temp files, which go with it. */
-    removeProjectCheck: (projectId: string) => conn.request("project.remove_check", { project_id: projectId }),
 
     /** `agreed` names the check whose losses the owner agreed to. */
     async removeProject(projectId: string, agreed?: string) {
@@ -1084,9 +1035,10 @@ export function createAppState(
       const made = (async () => {
         let made: { session: Session; thread: Thread };
         try {
-          made = await (start.on === undefined
-            ? makeWithChat(projectId, start.from === undefined ? [] : [start.from], start.worktree, start.agent)
-            : makeAfar(projectId, start.on, start.worktree, start.agent, start.from));
+          const { on, from, worktree } = start;
+          made = await makeWithChat(projectId, start.agent, () =>
+            on === undefined ? makeHere(projectId, from === undefined ? [] : [from], worktree) : afar.make(projectId, on, worktree, from),
+          );
         } catch (error) {
           const shown = wanted().sessionId === sessionId;
           batch(() => {
@@ -1146,7 +1098,7 @@ export function createAppState(
       const settings = await conn.request("project.start_settings", { project_id: projectId }).catch(() => none);
       for (const group of groups) {
         try {
-          const { session, thread } = await makeWithChat(projectId, group, true, picks.agent);
+          const { session, thread } = await makeWithChat(projectId, picks.agent, () => makeHere(projectId, group, true));
           try {
             tabMemory.show(session.id, { kind: "chat", id: thread.id });
             const text = withSkill(startTextFor(group), settings);
@@ -1219,22 +1171,14 @@ export function createAppState(
     /** How many deleted sessions the core has not answered for yet. */
     beingDeleted: () => deleting().size,
 
-    /** What deleting the session would lose. */
-    deleteCheck: (sessionId: string) => conn.request("session.delete_check", { session_id: sessionId }),
-
-    /** The sizes of the folders in the check's `made`; counting them can take seconds. */
-    madeSizes: (sessionId: string) => conn.request("session.made_sizes", { session_id: sessionId }),
-
     newChat,
     /** Makes a chat that goes on from a reply, in a session of its own or beside the first, and puts it in front. */
     forkChat,
 
     async renameChat(threadId: string, title: string) {
       if (standInChats.has(threadId)) return;
-      await change("threads", () => conn.request("thread.rename", { thread_id: threadId, title }), threads.upsert);
+      await change(() => conn.request("thread.rename", { thread_id: threadId, title }), threads.upsert);
     },
-
-    markRead,
 
     /** Selects the session and puts the chat in front; false when either is gone. */
     showChat(sessionId: string, threadId: string) {
@@ -1254,14 +1198,12 @@ export function createAppState(
       show({ projectId: shownSession(sessionId)?.project_id, sessionId });
     },
 
-    selectProject: (projectId: string) => show({ projectId }),
-
     /** On an SSH host when one is named, which has a tab from the start. */
     async openTerminal(sessionId: string, host?: string) {
       if (standInSessions.has(sessionId)) return;
       if (host !== undefined) return openOnHost(sessionId, host);
       const terminal = await conn.request("terminal.create", { session_id: sessionId });
-      upsertTerminal(terminal);
+      terminals.upsert(terminal);
       tabMemory.show(sessionId, { kind: "terminal", id: terminal.id });
     },
 
@@ -1276,7 +1218,7 @@ export function createAppState(
         await conn.request("terminal.close", { terminal_id: terminal.id }).catch(() => {});
         return false;
       }
-      upsertTerminal(terminal);
+      terminals.upsert(terminal);
       tabMemory.show(sessionId, { kind: "terminal", id: terminal.id });
       return true;
     },
@@ -1310,21 +1252,13 @@ export function createAppState(
     dropFileNote: tabMemory.dropNote,
 
     /** `behind` leaves the front as it is. */
-    openSimulator(sessionId: string, { behind = false }: { behind?: boolean } = {}) {
-      if (standInSessions.has(sessionId)) return;
-      if (behind) tabMemory.add(sessionId, { simulator: true });
-      else tabMemory.show(sessionId, { kind: "simulator", id: sessionId });
-    },
+    openSimulator: (sessionId: string, how?: { behind?: boolean }) => openOwn(sessionId, "simulator", true, how),
 
     /** Whether a session that is not archived has a Simulator tab. */
     hasSimulator: (sessionId: string) => tabMemory.entry(sessionId)?.simulator === true && isKept(sessionId),
 
     /** Puts the device's screen in the session's Screen tab, opening that where there is none. */
-    openScreen(sessionId: string, deviceId: string, { behind = false }: { behind?: boolean } = {}) {
-      if (standInSessions.has(sessionId)) return;
-      tabMemory.add(sessionId, { screen: deviceId });
-      if (!behind) tabMemory.show(sessionId, { kind: "screen", id: sessionId });
-    },
+    openScreen: (sessionId: string, deviceId: string, how?: { behind?: boolean }) => openOwn(sessionId, "screen", deviceId, how),
 
     /** The device whose screen the Screen tab of a session that is not archived shows. */
     screenOf: (sessionId: string) => (isKept(sessionId) ? tabMemory.entry(sessionId)?.screen : undefined),
@@ -1333,11 +1267,7 @@ export function createAppState(
     screensShown: () => tabMemory.screens(shownSessions().filter((s) => !s.archived).map((s) => s.id)),
 
     /** Opens the session's App tab; `behind` leaves the front as it is. */
-    openApp(sessionId: string, app: AppKind, { behind = false }: { behind?: boolean } = {}) {
-      if (standInSessions.has(sessionId)) return;
-      tabMemory.add(sessionId, { app });
-      if (!behind) tabMemory.show(sessionId, { kind: "app", id: sessionId });
-    },
+    openApp: (sessionId: string, app: AppKind, how?: { behind?: boolean }) => openOwn(sessionId, "app", app, how),
 
     /** What the App tab of a session that is not archived is for. */
     appOf: (sessionId: string) => (isKept(sessionId) ? tabMemory.entry(sessionId)?.app : undefined),
@@ -1415,7 +1345,7 @@ export function createAppState(
       const followed = next?.kind === "agent" && tab.kind === "chat" && next.thread === tab.id;
       if (tab.kind === "chat" && !followed) conn.request("thread.close", { thread_id: tab.id }).catch(() => {});
       if (tab.kind === "terminal") {
-        dropTerminal(tab.id);
+        terminals.drop(tab.id);
         conn.request("terminal.close", { terminal_id: tab.id }).catch(() => {});
       }
     },
