@@ -145,12 +145,7 @@ pub fn load_picture(dir: &Path, picture_id: &str) -> Option<Vec<u8>> {
 
 pub fn put_picture(dir: &Path, picture_id: &str, bytes: &[u8]) {
     let pictures = dir.join(PICTURES);
-    let path = named(&pictures, picture_id, "bin");
-    let beside = path.with_extension("tmp");
-    let _ = fs::create_dir_all(&pictures);
-    if fs::write(&beside, bytes).is_ok() {
-        let _ = fs::rename(&beside, path);
-    }
+    put_bytes(&named(&pictures, picture_id, "bin"), bytes);
     keep_the_newest(&pictures, SAVED_PICTURES);
 }
 
@@ -212,7 +207,7 @@ pub fn named(folder: &Path, id: &str, extension: &str) -> PathBuf {
 }
 
 /// What has changed since it was last written.
-#[derive(Default)]
+#[derive(Default, PartialEq)]
 pub struct Unsaved {
     /// Everything on disk belongs to a pairing that is over.
     pub forget: bool,
@@ -230,15 +225,11 @@ pub struct Unsaved {
 
 impl Unsaved {
     fn any(&self) -> bool {
-        self.forget
-            || self.pairing
-            || self.home
-            || self.outbox
-            || self.push
-            || self.messages
-            || self.log
-            || self.files
-            || !self.chats.is_empty()
+        let nothing = Self {
+            urgent: self.urgent,
+            ..Self::default()
+        };
+        *self != nothing
     }
 
     pub fn chat(&mut self, thread_id: &str) {

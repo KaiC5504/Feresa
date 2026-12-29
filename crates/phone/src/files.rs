@@ -34,7 +34,7 @@ const SOON: Duration = Duration::from_secs(1);
 const LONGEST_NAME: usize = 200;
 const UNREADABLE: &str = "They could not be read on your iPhone any more.";
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Kept {
     pub id: String,
     pub incoming: bool,
@@ -77,15 +77,7 @@ impl Kept {
             incoming,
             infos,
             at_ms,
-            folder: None,
-            over: None,
-            told: false,
-            files: Vec::new(),
-            notes: Vec::new(),
-            fresh: false,
-            moved: 0,
-            moving: false,
-            whole: false,
+            ..Kept::default()
         }
     }
 
@@ -128,7 +120,7 @@ impl Kept {
     }
 }
 
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Default, Clone, Serialize, Deserialize)]
 pub struct SavedFiles {
     /// Oldest first.
     pub kept: Vec<Kept>,
@@ -170,10 +162,7 @@ impl Files {
     }
 
     pub fn to_save(&self) -> SavedFiles {
-        SavedFiles {
-            kept: self.saved.kept.clone(),
-            dropped: self.saved.dropped.clone(),
-        }
+        self.saved.clone()
     }
 
     pub fn views(&self, device: &str) -> Vec<Transfer> {
@@ -389,13 +378,9 @@ impl State {
 
     fn end_transfer(&mut self, id: &str, over: Over, change: impl FnOnce(&mut Kept)) {
         let now_ms = self.now_ms();
-        let level = match over {
-            Over::Done => LogLevel::Info,
-            Over::Failed(_) => LogLevel::Warn,
-        };
-        let how = match over {
-            Over::Done => "done",
-            Over::Failed(_) => "failed",
+        let (level, how) = match over {
+            Over::Done => (LogLevel::Info, "done"),
+            Over::Failed(_) => (LogLevel::Warn, "failed"),
         };
         let ended = self.change_transfer(id, |kept| {
             kept.moving = false;

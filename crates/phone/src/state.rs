@@ -70,7 +70,7 @@ struct Push {
 }
 
 /// What the listener has not been told yet.
-#[derive(Default)]
+#[derive(Default, PartialEq)]
 pub struct News {
     pub link: bool,
     pub home: bool,
@@ -1102,15 +1102,7 @@ impl State {
 
 impl News {
     pub fn any(&self) -> bool {
-        self.link
-            || self.home
-            || !self.chats.is_empty()
-            || !self.gone.is_empty()
-            || !self.refused.is_empty()
-            || !self.unsent.is_empty()
-            || self.files
-            || !self.left.is_empty()
-            || self.others.is_some()
+        *self != Self::default()
     }
 
     pub fn chat(&mut self, thread_id: &str) {
