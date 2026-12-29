@@ -66,22 +66,13 @@
 }
 
 .host-button {
-  display: grid;
-  flex: none;
-  place-items: center;
   width: 28px;
   height: 28px;
   border-radius: 8px;
-  color: var(--text-2);
 }
 
 .host-space ~ .host-button {
   margin-left: -6px;
-}
-
-.host-button:hover {
-  background: var(--tone);
-  color: var(--text);
 }
 
 .host-rows {

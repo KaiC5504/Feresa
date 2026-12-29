@@ -56,7 +56,7 @@ export function FileLook(props: { host: string; path: string; home?: string; onS
         <Button size="sm" onClick={props.onSave}>
           Save to Downloads
         </Button>
-        <button type="button" class="host-button" aria-label="Close the file" title="Close" onClick={() => props.onClose()}>
+        <button type="button" class="icon-button host-button" aria-label="Close the file" title="Close" onClick={() => props.onClose()}>
           <Icon name="close" />
         </button>
       </header>

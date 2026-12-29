@@ -356,11 +356,8 @@
 }
 
 .sidebar-add {
-  display: grid;
-  place-items: center;
   width: 20px;
   height: 20px;
-  border-radius: var(--r-pill);
   color: var(--text-3);
   opacity: 0;
 }
@@ -368,11 +365,6 @@
 .sidebar-section-header:hover .sidebar-add,
 .sidebar-add:focus-visible {
   opacity: 1;
-}
-
-.sidebar-add:hover {
-  background: var(--tone);
-  color: var(--text);
 }
 
 .sidebar-row {

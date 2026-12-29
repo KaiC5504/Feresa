@@ -126,16 +126,6 @@
 }
 
 .tabstrip-add {
-  display: grid;
-  flex: none;
-  place-items: center;
   width: var(--tab-h);
   height: var(--tab-h);
-  border-radius: var(--r-pill);
-  color: var(--text-2);
-}
-
-.tabstrip-add:hover {
-  background: var(--tone);
-  color: var(--text);
 }

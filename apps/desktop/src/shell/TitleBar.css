@@ -7,20 +7,6 @@
   gap: 2px;
 }
 
-.titlebar-button {
-  display: grid;
-  place-items: center;
-  width: var(--btn-h);
-  height: var(--btn-h);
-  border-radius: var(--r-pill);
-  color: var(--text-2);
-}
-
-.titlebar-button:hover {
-  background: var(--tone);
-  color: var(--text);
-}
-
 .titlebar-sep {
   flex: none;
   width: 1px;

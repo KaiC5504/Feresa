@@ -129,14 +129,14 @@ export function FileTab(props: {
           </Show>
         </span>
         <Show when={isMarkdown(file.path) && file.shown().state === "text"}>
-          <button type="button" class="file-tab-view" aria-label={turnTo()} title={turnTo()} onClick={turn}>
+          <button type="button" class="icon-button file-tab-view" aria-label={turnTo()} title={turnTo()} onClick={turn}>
             <Icon name={previewing() ? "pencil" : "eye"} />
           </button>
         </Show>
         <Show when={isProgram(file.path) && file.shown().state === "text"}>
           <button
             type="button"
-            class="file-tab-view"
+            class="icon-button file-tab-view"
             aria-label="Run"
             title="Run"
             onClick={(event) => event.detail < 2 && props.onRun()}

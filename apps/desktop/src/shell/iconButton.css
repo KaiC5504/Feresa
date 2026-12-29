@@ -1,4 +1,5 @@
-.panel-toggle {
+/* A button that is only an icon. Loaded after base.css, and weaker than any class, so what a button sets for itself wins. */
+button:where(.icon-button) {
   display: grid;
   flex: none;
   place-items: center;
@@ -8,12 +9,8 @@
   color: var(--text-2);
 }
 
-.panel-toggle:hover {
-  background: var(--tone);
-  color: var(--text);
-}
-
-.panel-toggle-on {
+.icon-button:hover:enabled,
+.icon-button-on {
   background: var(--tone);
   color: var(--text);
 }

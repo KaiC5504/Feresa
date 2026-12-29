@@ -45,18 +45,9 @@
 }
 
 .disk-icon-button {
-  display: grid;
-  flex: none;
-  place-items: center;
   width: 32px;
   height: 32px;
   border-radius: var(--r-row);
-  color: var(--text-2);
-}
-
-.disk-icon-button:hover:enabled {
-  background: var(--tone);
-  color: var(--text);
 }
 
 .disk-icon-button:disabled {

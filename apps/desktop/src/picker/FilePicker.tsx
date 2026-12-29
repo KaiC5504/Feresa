@@ -388,7 +388,7 @@ export function FilePicker(props: { disk: PickerShell; request: PickRequest; pro
           <h2 id={titleId} class="dialog-title">
             {title}
           </h2>
-          <button type="button" class="disk-icon-button" aria-label="Close" disabled={busy()} onClick={cancel}>
+          <button type="button" class="icon-button disk-icon-button" aria-label="Close" disabled={busy()} onClick={cancel}>
             <Icon name="close" />
           </button>
         </div>
@@ -425,7 +425,7 @@ export function FilePicker(props: { disk: PickerShell; request: PickRequest; pro
             <div class="disk-bar">
               <button
                 type="button"
-                class="disk-icon-button"
+                class="icon-button disk-icon-button"
                 aria-label="Up one folder"
                 aria-keyshortcuts="Alt+ArrowUp"
                 disabled={above() === undefined}

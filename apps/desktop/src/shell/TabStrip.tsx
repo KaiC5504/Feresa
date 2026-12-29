@@ -132,7 +132,7 @@ export function TabStrip(props: {
       <Show when={props.onAdd}>
         <button
           type="button"
-          class="tabstrip-add"
+          class="icon-button tabstrip-add"
           aria-label="New tab"
           ref={add}
           onClick={(event) => props.onAdd?.(event.currentTarget)}

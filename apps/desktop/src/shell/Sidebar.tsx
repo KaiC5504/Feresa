@@ -442,7 +442,7 @@ function Section(props: Within & {
             {(more) => (
               <button
                 type="button"
-                class="sidebar-add"
+                class="icon-button sidebar-add"
                 aria-label={more().label}
                 aria-haspopup="menu"
                 onClick={(event) => more().onClick(under(event.currentTarget))}
@@ -459,7 +459,7 @@ function Section(props: Within & {
             {(add) => (
               <button
                 type="button"
-                class="sidebar-add"
+                class="icon-button sidebar-add"
                 aria-label={add().label}
                 aria-haspopup={add().menu ? "menu" : undefined}
                 onClick={(event) => add().onClick(under(event.currentTarget))}
