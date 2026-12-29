@@ -220,24 +220,17 @@ struct Search {
 impl Search {
     fn read(query: &str) -> Self {
         let mut search = Search::default();
-        let mut parts = Vec::new();
         let mut quoted = false;
-        for c in query.chars() {
-            if c == '"' {
-                quoted = !quoted;
-            } else if c.is_whitespace() && !quoted {
-                parts.push(String::new());
+        let parts = query.split(|c: char| {
+            quoted ^= c == '"';
+            c.is_whitespace() && !quoted
+        });
+        for part in parts {
+            let part = part.chars().filter(|c| *c != '"');
+            let part: String = part.flat_map(char::to_lowercase).collect();
+            if part.is_empty() {
                 continue;
-            } else {
-                if parts.is_empty() {
-                    parts.push(String::new());
-                }
-                if let Some(part) = parts.last_mut() {
-                    part.extend(c.to_lowercase());
-                }
             }
-        }
-        for part in parts.into_iter().filter(|part| !part.is_empty()) {
             if let Some(label) = part.strip_prefix("label:") {
                 search.labels.push(label.to_owned());
             } else if !part.starts_with("updated:") && !part.starts_with("sort:") {
@@ -432,16 +425,16 @@ pub(crate) fn make(
     };
     let made = store::insert(db, project, issue)?;
     if let Some(made) = &made {
-        out.broadcast::<OnLocalIssueChanged>(&changed(project, made.number));
+        tell(out, project, made.number);
     }
     Ok(made.as_ref().map(link_of))
 }
 
-fn changed(project: &ProjectId, number: u32) -> LocalIssueChanged {
-    LocalIssueChanged {
+fn tell(out: &mut Outbox, project: &ProjectId, number: u32) {
+    out.broadcast::<OnLocalIssueChanged>(&LocalIssueChanged {
         project_id: project.clone(),
         number,
-    }
+    });
 }
 
 /// Changes an issue and tells the window, unless `f` refuses. One being posted stays as GitHub is
@@ -464,7 +457,7 @@ async fn change<T: Send + 'static>(
         issue.updated_ms = now_ms();
         store::save(&tx, &folder, &issue)?;
         tx.commit()?;
-        out.broadcast::<OnLocalIssueChanged>(&changed(&id, number));
+        tell(out, &id, number);
         Ok(answer)
     })
     .await
@@ -722,9 +715,7 @@ pub(crate) async fn post(
 ) -> Result<GithubLink, RpcError> {
     let number = params.number;
     let id = params.project_id.clone();
-    let claim = (id.0.clone(), number);
-    let mine = claim.clone();
-    let (project, folder, issue) = core
+    let (project, folder, mut issue, _claim) = core
         .db(move |db| {
             let project = projects::get(db, &id)?.ok_or_else(|| refuse(no_such_project()))?;
             if project.github.is_none() {
@@ -736,13 +727,13 @@ pub(crate) async fn post(
                 let closed = format!("#{number} is closed. Reopen it first.");
                 return Err(refuse(conflict(closed)));
             }
-            if !posting().insert(mine) {
+            let claim = (id.0.clone(), number);
+            if !posting().insert(claim.clone()) {
                 return Err(refuse(being_posted()));
             }
-            Ok((project, folder, issue))
+            Ok((project, folder, issue, Claim(claim)))
         })
         .await?;
-    let _claim = Claim(claim);
     let link = github::create_issue(
         core,
         &project,
@@ -754,16 +745,13 @@ pub(crate) async fn post(
     .await?;
     let there = link.clone();
     core.change(move |db, out| {
-        let posted = LocalIssue {
-            posted: Some(there.clone()),
-            ..issue
-        };
+        issue.posted = Some(there.clone());
         // By the folder, as the project may have been removed while GitHub answered.
-        store::save(db, &folder, &posted)?;
+        store::save(db, &folder, &issue)?;
         github::relink(db, out, &project.id, |link| {
-            is_it(link, &posted).then(|| there.clone())
+            is_it(link, &issue).then(|| there.clone())
         })?;
-        out.broadcast::<OnLocalIssueChanged>(&changed(&project.id, number));
+        tell(out, &project.id, number);
         Ok(())
     })
     .await?;
