@@ -29,7 +29,7 @@ import {
   loadFiles,
   loadImages,
 } from "./draftImages";
-import { joinDrafts, returnedTo, takeReturned } from "./drafts";
+import { joinDrafts, returnedTo, takeReturned, type Returned } from "./drafts";
 import { FileChip } from "./FileChip";
 import {
   describeDropped,
@@ -49,7 +49,6 @@ import { ModePicker } from "./pickers/ModePicker";
 import { type Suggestion, Suggestions } from "./pickers/Suggestions";
 import type { ThreadStore } from "./threadStore";
 
-type Attached = DraftImage;
 type Trigger = { kind: "mention" | "slash"; start: number; query: string };
 
 export { chatDraftKey } from "./drafts";
@@ -124,7 +123,7 @@ export function Composer(props: {
   let box!: HTMLTextAreaElement;
   let picker!: HTMLInputElement;
   const [draft, setDraft] = createSignal(localStorage.getItem(props.draftKey) ?? "");
-  const [images, showImages] = createSignal<Attached[]>(heldImages(props.draftKey) ?? []);
+  const [images, showImages] = createSignal<DraftImage[]>(heldImages(props.draftKey) ?? []);
   const [files, showFiles] = createSignal<DraftFile[]>(heldFiles(props.draftKey) ?? []);
   const [trigger, setTrigger] = createSignal<Trigger>();
   const [active, setActive] = createSignal(0);
@@ -147,7 +146,7 @@ export function Composer(props: {
     box.setSelectionRange(box.value.length, box.value.length);
   });
 
-  function setImages(next: Attached[]) {
+  function setImages(next: DraftImage[]) {
     showImages(next);
     keepImages(props.draftKey, next);
   }
@@ -184,39 +183,34 @@ export function Composer(props: {
       attachedLoaded();
     });
   }
+  /** Puts `text` in the box in place of what is there, and keeps it. */
+  function write(text: string) {
+    box.value = text;
+    setDraft(text);
+    save();
+  }
+  function put({ text, images, files }: Returned) {
+    write(text);
+    setImages(images);
+    setFiles(files);
+  }
+  const now = (): Returned => ({ text: draft(), images: images(), files: files() });
   createEffect(() => {
     const back = returnedTo(props.draftKey);
     if (back === undefined) return;
     untrack(() => {
       takeReturned(props.draftKey);
       if (back.over !== undefined && draft() !== back.over) return;
-      if (draft() === "" || draft() === back.text || back.over !== undefined) {
-        box.value = back.text;
-        setDraft(back.text);
-        setImages(back.images);
-        setFiles(back.files);
-        if (back.over !== undefined) save();
-      } else {
-        // Something new is being typed: what came back goes before it, so neither is lost.
-        const joined = joinDrafts(back, { text: draft(), images: images(), files: files() });
-        box.value = joined.text;
-        setDraft(joined.text);
-        setImages(joined.images);
-        setFiles(joined.files);
-        save();
-      }
+      const replaces = back.over !== undefined || draft() === "" || draft() === back.text;
+      // Something new is being typed: what came back goes before it, so neither is lost.
+      put(replaces ? back : joinDrafts(back, now()));
       setProblem(back.problem);
     });
   });
   createEffect(
     on(
       () => props.redraft,
-      (change) => {
-        if (change === undefined || !change.from.includes(draft())) return;
-        box.value = change.to;
-        setDraft(change.to);
-        save();
-      },
+      (change) => change?.from.includes(draft()) && write(change.to),
     ),
   );
   // A new chat has nothing to read yet, so it opens ready for typing.
@@ -289,10 +283,10 @@ export function Composer(props: {
       sendWhenLoaded = true;
       return;
     }
+    if (!canSend()) return;
     const text = draft().trim();
     const attached = images();
     const attachedFiles = files();
-    if (text === "" && attached.length === 0 && attachedFiles.length === 0) return;
     const attachments = attachedFiles.map(({ path, folder }): FileAttachment => {
       const sent = dropMention(path, store.workdir());
       return folder ? { path: sent, folder } : { path: sent };
@@ -306,16 +300,11 @@ export function Composer(props: {
     ];
     const payload = attached.map(({ media_type, data_base64 }) => ({ media_type, data_base64 }));
     const size = new TextEncoder().encode(JSON.stringify({ text: message, mentions, attachments })).length;
-    if (size + payload.reduce((sum, image) => sum + image.data_base64.length, 0) > MAX_MESSAGE) {
-      setProblem("That message is too large to send: keep it under 32 MB, images included.");
-      return;
+    if (size + held() > MAX_MESSAGE) {
+      return setProblem("That message is too large to send: keep it under 32 MB, images included.");
     }
-    box.value = "";
-    setDraft("");
-    setImages([]);
-    setFiles([]);
+    put({ text: "", images: [], files: [] });
     setTrigger(undefined);
-    save();
     const shown = { images: attached, files: attachedFiles };
     props.onSent?.();
     const sent =
@@ -326,13 +315,7 @@ export function Composer(props: {
     sent.catch((error: unknown) => {
       // Chips and images added since Send stay, after the ones that come back; the text comes back
       // only into an empty box, so nothing typed since is overwritten.
-      if (draft() === "") {
-        box.value = text;
-        setDraft(text);
-      }
-      setImages([...attached, ...images()]);
-      setFiles([...attachedFiles, ...files().filter((file) => !attachedFiles.some((f) => f.path === file.path))]);
-      save();
+      put(joinDrafts({ ...shown, text: draft() === "" ? text : "" }, now()));
       setProblem(messageOf(error));
     });
   }
@@ -353,44 +336,28 @@ export function Composer(props: {
         return;
       }
     }
-    if (event.key === "Escape" && trigger() !== undefined) {
-      event.preventDefault();
-      setTrigger(undefined);
-      return;
-    }
-    if (event.key === "Escape" && props.edit !== undefined) {
-      event.preventDefault();
-      props.edit.onCancel();
-      return;
-    }
-    if (event.key === "Escape" && store.running()) {
-      event.preventDefault();
-      void store.stop().catch(() => {});
-      return;
-    }
-    if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
-      event.preventDefault();
-      send();
-    }
+    if (event.key === "Escape") {
+      if (trigger() !== undefined) setTrigger(undefined);
+      else if (props.edit !== undefined) props.edit.onCancel();
+      else if (store.running()) void store.stop().catch(() => {});
+      else return;
+    } else if (event.key === "Enter" && !event.shiftKey && !event.isComposing) send();
+    else return;
+    event.preventDefault();
   }
+
+  /** What the images take in the message. */
+  const held = () => images().reduce((sum, image) => sum + image.data_base64.length, 0);
 
   async function attach(list: FileList | File[] | null | undefined) {
     const found = [...(list ?? [])].filter((file) => file.type.startsWith("image/"));
-    if (found.length === 0) return false;
+    if (found.length === 0) return;
     const refused = found.find((file) => !IMAGE_TYPES[file.type]);
-    if (refused !== undefined) {
-      setProblem(`Feresa can send PNG, JPEG, GIF and WebP images, not ${refused.type}.`);
-      return true;
-    }
-    const held = images().reduce((sum, image) => sum + image.data_base64.length, 0);
-    if (found.reduce((sum, file) => sum + base64Length(file.size), held) > MAX_FILES) {
-      setProblem(TOO_LARGE);
-      return true;
-    }
+    if (refused !== undefined) return setProblem(`Feresa can send PNG, JPEG, GIF and WebP images, not ${refused.type}.`);
+    if (found.reduce((sum, file) => sum + base64Length(file.size), held()) > MAX_FILES) return setProblem(TOO_LARGE);
     setProblem(undefined);
     const read = await Promise.all(found.map(readFile));
     setImages([...images(), ...read]);
-    return true;
   }
 
   const onPaste = (event: ClipboardEvent) => {
@@ -456,17 +423,17 @@ export function Composer(props: {
 
   /** All or none, as a paste: each read is held to the room the message has left. */
   async function attachDropped(paths: string[]) {
-    let held = images().reduce((sum, image) => sum + image.data_base64.length, 0);
-    const read: Attached[] = [];
+    let room = MAX_FILES - held();
+    const read: DraftImage[] = [];
     try {
       for (const path of paths) {
-        const image = await readDroppedImage(path, Math.floor(((MAX_FILES - held) * 3) / 4));
+        const image = await readDroppedImage(path, Math.floor((room * 3) / 4));
         if (image.kind === "too_large") return setProblem(TOO_LARGE);
         if (image.kind === "unsupported") {
           return setProblem(`Feresa can send PNG, JPEG, GIF and WebP images, and ${fileName(path)} is none of them.`);
         }
         read.push({ name: fileName(path), media_type: image.media_type, data_base64: image.data_base64 });
-        held += image.data_base64.length;
+        room -= image.data_base64.length;
       }
     } catch (error) {
       return setProblem(messageOf(error));
@@ -568,7 +535,7 @@ export function Composer(props: {
             multiple
             hidden
             onChange={() => {
-              void attach([...(picker.files ?? [])]);
+              void attach(picker.files);
               picker.value = "";
             }}
           />
