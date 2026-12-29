@@ -244,14 +244,8 @@ pub fn drop_left(dir: &Path, files: &SavedFiles) {
         .filter(|kept| kept.over.is_none())
         .map(|kept| folder_of(dir, &kept.id))
         .collect();
-    let Ok(folders) = fs::read_dir(dir.join(saved::MOVING)) else {
-        return;
-    };
-    for folder in folders.flatten().map(|folder| folder.path()) {
-        if !kept.contains(&folder) {
-            let _ = fs::remove_dir_all(folder);
-        }
-    }
+    let moving = dir.join(saved::MOVING);
+    saved::drop_all_but(&kept, &moving, |folder| fs::remove_dir_all(folder));
 }
 
 impl State {
@@ -790,11 +784,8 @@ fn usable_name(name: &str) -> String {
         Some((stem, kind)) if kind.len() <= 16 => (stem, format!(".{kind}")),
         _ => (name, String::new()),
     };
-    let mut end = LONGEST_NAME - kind.len();
-    while !stem.is_char_boundary(end.min(stem.len())) {
-        end -= 1;
-    }
-    format!("{}{kind}", &stem[..end.min(stem.len())])
+    let end = stem.floor_char_boundary(LONGEST_NAME - kind.len());
+    format!("{}{kind}", &stem[..end])
 }
 
 /// Windows opens a device for `nul` and its like, whatever follows the first dot, and `.git` and

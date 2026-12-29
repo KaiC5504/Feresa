@@ -21,7 +21,7 @@ use crate::device::Knows;
 use crate::drive::ADDRS;
 use crate::files::Files;
 use crate::link::{Link, What};
-use crate::log::{Log, Unwritten};
+use crate::log::Log;
 use crate::messages::Outgoing;
 use crate::saved::{self, Pairing, Saved, SavedAnswer, SavedHome, SavedPush, Unsaved};
 use crate::{HomeView, LinkPath, LinkState, PhoneError, failed, home, lock};
@@ -1087,10 +1087,6 @@ impl State {
 
     pub fn push_to_save(&self) -> Option<SavedPush> {
         self.push.as_ref().map(|push| push.saved.clone())
-    }
-
-    pub fn log_unwritten(&mut self) -> Unwritten {
-        self.log.unwritten()
     }
 
     /// `None` when the chat is gone from the PC.
