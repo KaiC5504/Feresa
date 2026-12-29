@@ -41,23 +41,25 @@ const OPENING: Duration = Duration::from_secs(60);
 const ENDING: Duration = Duration::from_secs(10);
 
 const CANCELLED: &str = "This move was cancelled.";
+const UNKNOWN: &str = "The other device knows nothing of this move.";
 
 pub(super) fn refused(why: impl Into<String>) -> Answer {
     Answer::Refused(why.into())
 }
 
 fn unknown() -> Answer {
-    refused("The other device knows nothing of this move.")
+    refused(UNKNOWN)
 }
 
-/// The move, when it comes from that device.
+/// The move, when it comes from that device. An error, which the log has, says nothing of it.
 pub(super) async fn coming(
     core: &Core,
     from: &DeviceId,
     id: &MoveId,
-) -> anyhow::Result<Option<Coming>> {
+) -> Result<Option<Coming>, ()> {
     let id = id.clone();
-    let coming = core.store.call(move |db| Coming::get(db, &id)).await?;
+    let coming = core.store.call(move |db| Coming::get(db, &id)).await;
+    let coming = coming.map_err(|err| tracing::error!("cannot look up a move: {err:#}"))?;
     Ok(coming.filter(|it| it.device_id == *from))
 }
 
@@ -72,6 +74,15 @@ fn save_from(
     let now = store::get(db, &coming.id)?.context("the move is gone")?;
     anyhow::ensure!(now.state == state, "the move is {:?} by now", now.state);
     coming.save(db, out)
+}
+
+/// Saves a move that is still taking parts.
+async fn save(core: &Core, mut coming: Coming) -> anyhow::Result<Coming> {
+    core.commit(move |db, out| {
+        save_from(db, out, &mut coming, MoveState::Receiving)?;
+        Ok(coming)
+    })
+    .await
 }
 
 fn still_paired(db: &Connection, id: &DeviceId) -> anyhow::Result<()> {
@@ -216,11 +227,7 @@ pub(crate) fn arriving_in(db: &Connection, project: &ProjectId) -> anyhow::Resul
 /// Whether the part was announced for a move that is still taking parts from that device. The
 /// error is a sentence for the owner of the device that sends it.
 pub(crate) async fn expects(core: &Core, from: &DeviceId, part: &Part) -> Result<(), String> {
-    const UNKNOWN: &str = "The other device knows nothing of this move.";
-    let coming = coming(core, from, &part.move_id).await.map_err(|err| {
-        tracing::error!("cannot look up a move: {err:#}");
-        UNKNOWN.to_owned()
-    })?;
+    let coming = coming(core, from, &part.move_id).await.ok().flatten();
     let open = |it: &Coming| it.state == MoveState::Receiving && !it.plan.installing;
     let Some(prepare) = coming.filter(open).and_then(|it| it.plan.prepare) else {
         return Err(UNKNOWN.into());
@@ -242,11 +249,7 @@ pub(super) async fn install(core: &Arc<Core>, from: &DeviceId, id: &MoveId) -> A
     let _held = arriving.held.lock().await;
     let mut coming = match coming(core, from, id).await {
         Ok(Some(coming)) if !coming.plan.undoing => coming,
-        Ok(_) => return unknown(),
-        Err(err) => {
-            tracing::error!("cannot look up a move: {err:#}");
-            return unknown();
-        }
+        _ => return unknown(),
     };
     match coming.state {
         MoveState::Receiving => {}
@@ -290,14 +293,8 @@ async fn land(core: &Arc<Core>, coming: &mut Coming, arriving: &Arriving) -> Res
     };
     go_on()?;
     coming.plan.installing = true;
-    let mut saving = coming.clone();
-    *coming = core
-        .commit(move |db, out| {
-            save_from(db, out, &mut saving, MoveState::Receiving)?;
-            Ok(saving)
-        })
-        .await
-        .map_err(failed("The move could not be saved"))?;
+    let saved = save(core, coming.clone()).await;
+    *coming = saved.map_err(failed("The move could not be saved"))?;
 
     let staging = staging(&core.config.data_dir, &coming.id)
         .context("the move's id names no folder")
@@ -305,8 +302,7 @@ async fn land(core: &Arc<Core>, coming: &mut Coming, arriving: &Arriving) -> Res
     let records = cleared(core, &staging, &prepare)
         .await
         .map_err(failed("What was sent cannot be used"))??;
-    let reading = staging.clone();
-    let record = blocking(move || Record::read(&reading)).await;
+    let record = Record::read(&staging).await;
     let record = record.map_err(failed("The session could not be put in place"))?;
     let aside = staging.join(ASIDE);
 
@@ -416,7 +412,6 @@ async fn land(core: &Arc<Core>, coming: &mut Coming, arriving: &Arriving) -> Res
         None => None,
     };
 
-    coming.state = MoveState::Ready;
     coming.plan.stayed = stayed
         .iter()
         .map(|said| {
@@ -437,18 +432,10 @@ async fn land(core: &Arc<Core>, coming: &mut Coming, arriving: &Arriving) -> Res
         made_branch: landed.made_branch,
         left: landed.left,
     });
-    let mut saving = coming.clone();
-    let saved = core.commit(move |db, out| {
-        save_from(db, out, &mut saving, MoveState::Receiving)?;
-        Ok(saving)
-    });
-    match saved.await {
-        Ok(saved) => *coming = saved,
-        Err(err) => {
-            coming.state = MoveState::Receiving;
-            return Err(failed("The move could not be saved")(err));
-        }
-    }
+    let mut ready = coming.clone();
+    ready.state = MoveState::Ready;
+    let saved = save(core, ready).await;
+    *coming = saved.map_err(failed("The move could not be saved"))?;
     Ok(())
 }
 
@@ -599,10 +586,7 @@ pub(super) async fn go(core: &Arc<Core>, from: &DeviceId, id: &MoveId) -> Answer
     let coming = match coming(core, from, id).await {
         Ok(Some(coming)) if !coming.plan.undoing => coming,
         Ok(_) => return unknown(),
-        Err(err) => {
-            tracing::error!("cannot look up a move: {err:#}");
-            return Answer::MoveIs(MoveState::Ready);
-        }
+        Err(()) => return Answer::MoveIs(MoveState::Ready),
     };
     match coming.state {
         MoveState::Live => return Answer::Live,
@@ -630,8 +614,7 @@ pub(super) async fn arrive(core: &Arc<Core>, coming: Coming, above: u64) -> anyh
     let target = coming.plan.target.clone();
     let target = target.context("the session has no project")?;
     let staging = staging(&core.config.data_dir, &coming.id).context("a move with a bad id")?;
-    let reading = staging.clone();
-    let record = blocking(move || Record::read(&reading)).await?;
+    let record = Record::read(&staging).await?;
     let records = cleared(core, &staging, &prepare).await?;
     let records = records.map_err(|Stopped(why)| anyhow::anyhow!(why))?;
 
@@ -659,9 +642,9 @@ pub(super) async fn arrive(core: &Arc<Core>, coming: Coming, above: u64) -> anyh
             records::install_files(&from, &all, &data_dir, &aside, keep)
         })
         .await?;
-        let new_project = match &target {
-            Target::Here { .. } => None,
-            Target::New { folder } => Some(new_project(folder).await?),
+        let project = match target {
+            Target::Here { id, .. } => Ok(id),
+            Target::New { folder } => Err(new_project(&folder).await?),
         };
         let landed = work::Landed {
             folder: landed.folder,
@@ -670,8 +653,7 @@ pub(super) async fn arrive(core: &Arc<Core>, coming: Coming, above: u64) -> anyh
             left: landed.left,
             undo: record.get().work.context("the landing left no record")?,
         };
-        let to_wake = coming.clone();
-        write(core, to_wake, prepare, records, landed, target, new_project).await
+        write(core, coming.clone(), prepare, records, landed, project).await
     }
     .await;
     // Those of the older copy when it did not get that far.
@@ -708,22 +690,22 @@ pub(crate) async fn new_project(folder: &Path) -> anyhow::Result<NewProject> {
     })
 }
 
-/// The one write that makes the session live here.
+/// The one write that makes the session live here, in a project that is there or a new one.
 async fn write(
     core: &Arc<Core>,
     mut coming: Coming,
     prepare: Prepare,
     records: Cleared,
     landed: work::Landed,
-    target: Target,
-    new_project: Option<NewProject>,
+    project: Result<ProjectId, NewProject>,
 ) -> anyhow::Result<()> {
     let mut records = (*records).clone();
     let told = arrival::tell(&mut records, &prepare, &coming.plan, &landed);
     core.commit(move |db, out| {
         let tx = db.transaction()?;
-        let project = match (new_project, target) {
-            (Some(new), Target::New { .. }) => {
+        let project = match project {
+            Ok(id) => id,
+            Err(new) => {
                 let key = new.path_key.clone();
                 if let Some(project) = projects::insert(&tx, new)? {
                     out.broadcast::<OnProjectChanged>(&project);
@@ -735,8 +717,6 @@ async fn write(
                     there.context("the project is neither new nor there")?.id
                 }
             }
-            (_, Target::Here { id, .. }) => id,
-            (None, Target::New { .. }) => anyhow::bail!("the new project was not read"),
         };
         for chat in &mut records.threads {
             // A window that has the older copy open sees a gap, and opens the chat again.
