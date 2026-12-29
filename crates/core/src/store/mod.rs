@@ -189,9 +189,8 @@ impl Store {
 
 /// What a core knows beside the database, in tables that only its own connection sees.
 pub(crate) fn create_own_tables(db: &Connection) -> rusqlite::Result<()> {
-    sessions::create_branch_table(db)?;
-    sessions::create_left_active_table(db)?;
-    threads::create_background_table(db)
+    db.execute_batch(sessions::OWN_TABLES)?;
+    db.execute_batch(threads::OWN_TABLE)
 }
 
 /// All that a query finds.

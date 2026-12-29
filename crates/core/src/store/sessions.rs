@@ -28,19 +28,11 @@ const SELECT: &str =
 
 /// A folder session's branch is git's to know, so it lives only as long as the connection: every
 /// session the store hands out, including the ones other changes broadcast, carries the branch
-/// last read from git.
-pub(super) fn create_branch_table(db: &Connection) -> rusqlite::Result<()> {
-    db.execute_batch(
-        "CREATE TEMP TABLE session_branches (session_id TEXT PRIMARY KEY, branch TEXT NOT NULL)",
-    )
-}
-
-/// Where each session stood when it last stopped being active, for [`BETWEEN_TURNS_MS`].
-pub(super) fn create_left_active_table(db: &Connection) -> rusqlite::Result<()> {
-    db.execute_batch(
-        "CREATE TEMP TABLE left_active (session_id TEXT PRIMARY KEY, position INTEGER NOT NULL, at_ms INTEGER NOT NULL)",
-    )
-}
+/// last read from git. Then where each session stood when it last stopped being active, for
+/// [`BETWEEN_TURNS_MS`].
+pub(super) const OWN_TABLES: &str = "
+    CREATE TEMP TABLE session_branches (session_id TEXT PRIMARY KEY, branch TEXT NOT NULL);
+    CREATE TEMP TABLE left_active (session_id TEXT PRIMARY KEY, position INTEGER NOT NULL, at_ms INTEGER NOT NULL)";
 
 /// Records the branch git reported for a folder session; `false` when it is what was known.
 pub fn set_branch(db: &Connection, id: &SessionId, branch: Option<&str>) -> anyhow::Result<bool> {

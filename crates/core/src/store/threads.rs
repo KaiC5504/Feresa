@@ -17,11 +17,8 @@ const SELECT: &str =
 
 /// Background agents live in the agent's process, which never outlives the core, so how many a
 /// thread has lives only as long as the connection.
-pub(super) fn create_background_table(db: &Connection) -> rusqlite::Result<()> {
-    db.execute_batch(
-        "CREATE TEMP TABLE thread_background (thread_id TEXT PRIMARY KEY, agents INTEGER NOT NULL)",
-    )
-}
+pub(super) const OWN_TABLE: &str =
+    "CREATE TEMP TABLE thread_background (thread_id TEXT PRIMARY KEY, agents INTEGER NOT NULL)";
 
 /// The statuses of a thread whose turn is under way. No agent outlives the core, so a thread
 /// stored with one of them when the core starts was cut off by the last stop.
