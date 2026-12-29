@@ -1,6 +1,7 @@
 import { createEffect, createRoot } from "solid-js";
 import type { Connection } from "../client/connection";
 import { onEvent } from "../client/watch";
+import { count } from "../flows/losses";
 import type { GithubLink } from "../protocol/GithubLink";
 import type { MissingProject } from "../protocol/MissingProject";
 import type { OwnWork } from "../protocol/OwnWork";
@@ -31,7 +32,7 @@ export type Look = {
   problem?: string;
 };
 
-const count = (n: number, what: string) => (n === 0 ? [] : [`${n} ${what}${n === 1 ? "" : "s"}`]);
+const some = (n: number, what: string) => (n === 0 ? [] : [count(n, what)]);
 
 /** What there is to start from; the first is picked until the owner picks, and one alone is no question. */
 export function sourcesFor(
@@ -41,7 +42,7 @@ export function sourcesFor(
   const github = { id: "github" as const, label: "GitHub’s newest" };
   if (start.linked) return [github];
   const { here, there } = look;
-  const changed = [...count(here?.commits ?? 0, "commit"), ...count(here?.files ?? 0, "changed file")];
+  const changed = [...some(here?.commits ?? 0, "commit"), ...some(here?.files ?? 0, "changed file")];
   const mine = { id: "here" as const, label: changed.length === 0 ? "This PC’s copy" : `This PC: ${changed.join(", ")}` };
   const own = look.git && here !== undefined && (changed.length > 0 || !here.has_remote) ? [mine] : [];
   if (look.absent) {
@@ -49,7 +50,7 @@ export function sourcesFor(
     return fetched ? [github, ...own] : [mine];
   }
   if (!look.git || !start.worktree) return [{ id: "there", label: `${start.device}’s folder` }, ...own];
-  const commits = count(there?.commits ?? 0, "commit");
+  const commits = some(there?.commits ?? 0, "commit");
   const theirs = {
     id: "there" as const,
     label: commits.length === 0 ? `${start.device}’s copy` : `${start.device}: ${commits.join("")}`,

@@ -1,5 +1,6 @@
 import { batch, createSignal, untrack } from "solid-js";
 import { type Connection, RpcFailure } from "../client/connection";
+import { count } from "../flows/losses";
 import type { FileDiff } from "../protocol/FileDiff";
 import type { GithubChange } from "../protocol/GithubChange";
 import type { GithubClosedAs } from "../protocol/GithubClosedAs";
@@ -51,6 +52,9 @@ type Going = {
 type Ticks = { projectId: string; issues: GithubSummary[] };
 /** The last word on a start from the ticked issues. */
 export type Said = { text: string; problem: boolean };
+
+/** Resolves to those that did not start. */
+type StartIssues = (issues: GithubLink[], together: boolean) => Promise<StartFailure[]>;
 
 /** One line per reason: `#3 and #4 did not start: …`. */
 function failureWords(failed: StartFailure[]): string {
@@ -143,20 +147,33 @@ export function createGithubStore(conn: Connection) {
   const ahead: { projectId: string; kind: GithubKind; number: number }[] = [];
   let aheadRunning = 0;
   const scrolls = new Map<string, number>();
+  const saveScroll = (projectId: string, kind: GithubKind, scrollTop: number) => void scrolls.set(lists.keyOf(projectId, kind), scrollTop);
   // Lists left for one of their items; coming back shows them as they were, at their scroll.
   const left = new Set<string>();
   // The issues ticked in one project's list, kept through searches and visits to an item.
   const [ticks, setTicks] = createSignal<Ticks>({ projectId: "", issues: [] });
   // Kept here rather than in the list, so a list shown again while its start runs cannot run it twice.
   const [running, setRunning] = createSignal<ReadonlySet<string>>(new Set());
-  const hold = (projectId: string) => setRunning((now) => withMember(now, projectId, true));
-  const release = (projectId: string) => setRunning((now) => withMember(now, projectId, false));
   const [said, setSaid] = createSignal<Said & { projectId: string }>();
   let saidTimer: ReturnType<typeof setTimeout> | undefined;
   function say(projectId: string, text?: string, problem = false) {
     clearTimeout(saidTimer);
     setSaid(text === undefined ? undefined : { projectId, text, problem });
     if (text !== undefined && !problem) saidTimer = setTimeout(() => setSaid(), SAID_MS);
+  }
+
+  /**
+   * Starts issues picked somewhere other than the list, such as a chat's card, under the same
+   * rule of one start per project at a time, so no issue can land in two sessions.
+   */
+  async function startPicked(projectId: string, issues: GithubLink[], together: boolean, run: StartIssues): Promise<StartFailure[]> {
+    if (untrack(running).has(projectId)) return issues.map((link) => ({ link, message: STARTING_ALREADY }));
+    setRunning((now) => withMember(now, projectId, true));
+    try {
+      return await run(issues, together);
+    } finally {
+      setRunning((now) => withMember(now, projectId, false));
+    }
   }
 
   const loadCounts = (projectId: string) => void counts.load(projectId, () => conn.request("github.counts", { project_id: projectId }));
@@ -347,13 +364,11 @@ export function createGithubStore(conn: Connection) {
       if (left.delete(pairKey(projectId, kind)) && lists.list(projectId, kind)?.state === "ready") return;
       lists.open(projectId, kind);
     },
-    saveScroll(projectId: string, kind: GithubKind, scrollTop: number) {
-      scrolls.set(lists.keyOf(projectId, kind), scrollTop);
-    },
+    saveScroll,
     /** The list is left for one of its items. */
     leaveList(projectId: string, kind: GithubKind, scrollTop: number) {
       left.add(pairKey(projectId, kind));
-      scrolls.set(lists.keyOf(projectId, kind), scrollTop);
+      saveScroll(projectId, kind, scrollTop);
     },
     scrollOf: (projectId: string, kind: GithubKind) => scrolls.get(lists.keyOf(projectId, kind)) ?? 0,
 
@@ -368,21 +383,13 @@ export function createGithubStore(conn: Connection) {
     hush: (projectId: string) => {
       if (untrack(said)?.projectId === projectId) say(projectId);
     },
-    /**
-     * Starts the project's ticked issues with `run`, which resolves to those that did not start.
-     * Those stay ticked, as does anything ticked while it ran.
-     */
-    async startTicked(
-      projectId: string,
-      together: boolean,
-      run: (issues: GithubLink[], together: boolean) => Promise<StartFailure[]>,
-    ) {
+    /** Starts the project's ticked issues. Those that did not start stay ticked, as does anything ticked while it ran. */
+    async startTicked(projectId: string, together: boolean, run: StartIssues) {
       const issues = untrack(ticks).projectId === projectId ? untrack(ticks).issues : [];
       if (untrack(running).has(projectId) || issues.length === 0) return;
-      hold(projectId);
       say(projectId);
       try {
-        const failed = await run(issues.map(linkOf), together);
+        const failed = await startPicked(projectId, issues.map(linkOf), together, run);
         const again = new Set(failed.map((f) => f.link.number));
         const sent = new Set(issues.map((s) => s.number));
         const now = untrack(ticks);
@@ -390,32 +397,12 @@ export function createGithubStore(conn: Connection) {
           setTicks({ projectId, issues: now.issues.filter((s) => again.has(s.number) || !sent.has(s.number)) });
         if (failed.length > 0) say(projectId, failureWords(failed), true);
         else if (together && issues.length > 1) say(projectId, `Started one session for ${issues.length} issues`);
-        else say(projectId, `Started ${issues.length} ${issues.length === 1 ? "session" : "sessions"}`);
+        else say(projectId, `Started ${count(issues.length, "session")}`);
       } catch (error) {
         say(projectId, messageOf(error), true);
-      } finally {
-        release(projectId);
       }
     },
-
-    /**
-     * Starts issues picked somewhere other than the list, such as a chat's card, under the same
-     * rule of one start per project at a time, so no issue can land in two sessions.
-     */
-    async startPicked(
-      projectId: string,
-      issues: GithubLink[],
-      together: boolean,
-      run: (issues: GithubLink[], together: boolean) => Promise<StartFailure[]>,
-    ): Promise<StartFailure[]> {
-      if (untrack(running).has(projectId)) return issues.map((link) => ({ link, message: STARTING_ALREADY }));
-      hold(projectId);
-      try {
-        return await run(issues, together);
-      } finally {
-        release(projectId);
-      }
-    },
+    startPicked,
 
     /** The newest summary the page has of an item, from the item itself or any list. */
     summary(projectId: string, kind: GithubKind, number: number): GithubSummary | undefined {

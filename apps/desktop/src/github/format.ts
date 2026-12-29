@@ -1,3 +1,4 @@
+import { count } from "../flows/losses";
 import type { ChecksSummary } from "../protocol/ChecksSummary";
 import type { GithubClosedAs } from "../protocol/GithubClosedAs";
 import type { GithubKind } from "../protocol/GithubKind";
@@ -8,14 +9,12 @@ const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;
 
-const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
-
 /** GitHub's own way of saying when: "3 hours ago", "yesterday", then a date. */
 export function ago(ms: number, now: number): string {
   const gap = Math.max(0, now - ms);
   if (gap < MINUTE) return "just now";
-  if (gap < HOUR) return `${plural(Math.floor(gap / MINUTE), "minute")} ago`;
-  if (gap < DAY) return `${plural(Math.floor(gap / HOUR), "hour")} ago`;
+  if (gap < HOUR) return `${count(Math.floor(gap / MINUTE), "minute")} ago`;
+  if (gap < DAY) return `${count(Math.floor(gap / HOUR), "hour")} ago`;
   const days = Math.floor(gap / DAY);
   if (days === 1) return "yesterday";
   if (days < 30) return `${days} days ago`;
@@ -68,12 +67,12 @@ export function closedMark(as: GithubClosedAs): { icon: GhIconName; tone: Tone; 
 
 export function checksWords(checks: ChecksSummary): { text: string; tone: "run" | "fail" | "pass" } {
   const total = checks.passed + checks.failed + checks.pending;
-  if (checks.pending > 0) return { text: `${plural(checks.pending, "check")} running`, tone: "run" };
-  if (checks.failed > 0) return { text: `${plural(checks.failed, "check")} failed`, tone: "fail" };
-  return { text: `${checks.passed} of ${plural(total, "check")} passed`, tone: "pass" };
+  if (checks.pending > 0) return { text: `${count(checks.pending, "check")} running`, tone: "run" };
+  if (checks.failed > 0) return { text: `${count(checks.failed, "check")} failed`, tone: "fail" };
+  return { text: `${checks.passed} of ${count(total, "check")} passed`, tone: "pass" };
 }
 
-export const commentsWord = (n: number) => plural(n, "comment");
+export const commentsWord = (n: number) => count(n, "comment");
 
 const associations: Record<string, string> = {
   OWNER: "Owner",

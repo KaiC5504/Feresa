@@ -1,3 +1,4 @@
+import { count } from "../flows/losses";
 import type { AtWork } from "../protocol/AtWork";
 import type { DeviceUpdate } from "../protocol/DeviceUpdate";
 import type { FilesSent } from "../protocol/FilesSent";
@@ -26,8 +27,6 @@ export function megabytes(bytes: number): number {
   return bytes === 0 ? 0 : Math.max(1, Math.round(bytes / 1_000_000));
 }
 
-const counted = (n: number, what: string) => `${n} ${what}${n === 1 ? "" : "s"}`;
-
 function doneFirst({ agents, moves, commands, files, screens }: AtWork): string {
   const work = [
     [agents, "agent"],
@@ -36,7 +35,7 @@ function doneFirst({ agents, moves, commands, files, screens }: AtWork): string 
     [files, "transfer"],
     [screens, "shown screen"],
   ] as const;
-  const parts = work.flatMap(([n, what]) => (n === 0 ? [] : [counted(n, what)]));
+  const parts = work.flatMap(([n, what]) => (n === 0 ? [] : [count(n, what)]));
   if (parts.length === 0) return "it is idle";
   return `${parts.join(" and ")} ${agents + moves + commands + files + screens === 1 ? "is" : "are"} done`;
 }
@@ -71,7 +70,7 @@ export const fileWords = ({ state }: LocalFile, ticked: boolean) =>
 /** What would go, and what waits for the owner to decide. */
 export function amountWords(ticked: LocalFile[], others: LocalFile[]): string {
   const bytes = ticked.reduce((sum, file) => sum + file.bytes, 0);
-  const going = ticked.length === 0 ? [] : [`${counted(ticked.length, "file")}, ${shownSize(bytes)}`];
+  const going = ticked.length === 0 ? [] : [`${count(ticked.length, "file")}, ${shownSize(bytes)}`];
   const undecided = others.filter((file) => file.state !== "new" && file.state !== "newer");
   const kinds = new Set(undecided.map((file) => file.state));
   if (kinds.size > 1) return [...going, `${undecided.length} differ`].join(" · ");
@@ -108,12 +107,12 @@ export const canCancel = ({ state }: FilesSent) => ["waiting", "packing", "sendi
 export const filesWhenStopped = (device: string) => `The files on their way to ${device} stop and have to be sent again.`;
 
 /** How a batch of files goes or went. */
-export function filesWords({ count, to, whole_project, state }: FilesSent, device: string, now = Date.now()): string {
-  const all = whole_project ? to : counted(count, "file");
+export function filesWords({ count: sent, to, whole_project, state }: FilesSent, device: string, now = Date.now()): string {
+  const all = whole_project ? to : count(sent, "file");
   const target = whole_project ? device : to;
   switch (state.type) {
     case "waiting":
-      return `${all} ${count === 1 ? "waits" : "wait"} until Feresa is opened on ${device}`;
+      return `${all} ${sent === 1 ? "waits" : "wait"} until Feresa is opened on ${device}`;
     case "packing":
       return `Packing ${all} for ${device}`;
     case "sending":
@@ -123,7 +122,7 @@ export function filesWords({ count, to, whole_project, state }: FilesSent, devic
     case "done": {
       const when = dayAndTime(state.ended_ms, now);
       if (state.placed === 0) return `Nothing was put into ${target}, ${when}.`;
-      return `Sent ${state.placed === count ? all : `${state.placed} of ${all}`} to ${target}, ${when}.`;
+      return `Sent ${state.placed === sent ? all : `${state.placed} of ${all}`} to ${target}, ${when}.`;
     }
     case "failed":
       return `${whole_project ? to : `The files for ${to}`} did not go through. ${state.why}`;

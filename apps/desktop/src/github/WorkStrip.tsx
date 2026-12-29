@@ -1,5 +1,6 @@
 import { createMemo, createSignal, For, type JSX, Match, onMount, Show, Switch } from "solid-js";
 import { useConnection } from "../client/connection";
+import { count } from "../flows/losses";
 import type { GithubLabel } from "../protocol/GithubLabel";
 import type { GithubSummary } from "../protocol/GithubSummary";
 import type { Session } from "../protocol/Session";
@@ -327,7 +328,7 @@ function SetUp(props: {
               )
             }
           >
-            Start {chosen().length} {chosen().length === 1 ? "issue" : "issues"}
+            Start {count(chosen().length, "issue")}
           </GhButton>
         </div>
       </Match>
