@@ -372,7 +372,7 @@ fn modified_ms(meta: &Metadata) -> Option<u64> {
 }
 
 fn places() -> Vec<Place> {
-    use windows_sys::Win32::UI::Shell::{
+    use windows::Win32::UI::Shell::{
         FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_Downloads, FOLDERID_Profile,
         FOLDERID_Screenshots,
     };
@@ -420,31 +420,17 @@ fn still_there(places: Vec<Place>, limit: Duration, there: fn(&Path) -> bool) ->
 }
 
 /// Where Windows keeps a folder now, which can be OneDrive or another drive.
-pub fn known_folder(id: &windows_sys::core::GUID) -> Option<PathBuf> {
-    use windows_sys::Win32::System::Com::CoTaskMemFree;
-    use windows_sys::Win32::UI::Shell::{KF_FLAG_DONT_VERIFY, SHGetKnownFolderPath};
+pub fn known_folder(id: &windows::core::GUID) -> Option<PathBuf> {
+    use windows::Win32::System::Com::CoTaskMemFree;
+    use windows::Win32::UI::Shell::{KF_FLAG_DONT_VERIFY, SHGetKnownFolderPath};
 
-    let mut text: windows_sys::core::PWSTR = std::ptr::null_mut();
-    // SAFETY: `id` and `text` outlive the call; a null token means the current user.
-    let result = unsafe {
-        SHGetKnownFolderPath(
-            id,
-            KF_FLAG_DONT_VERIFY as u32,
-            std::ptr::null_mut(),
-            &mut text,
-        )
-    };
-    let path = (result == 0 && !text.is_null()).then(|| {
-        // SAFETY: on success `text` is a string that ends in a zero.
-        let wide = unsafe {
-            let len = (0..).take_while(|&i| *text.add(i) != 0).count();
-            std::slice::from_raw_parts(text, len)
-        };
-        PathBuf::from(OsString::from_wide(wide))
-    });
-    // SAFETY: the shell allocated `text`, or left it null, which this takes too.
-    unsafe { CoTaskMemFree(text.cast()) };
-    path
+    // SAFETY: the shell gives a string that ends in a zero, which is copied and then freed once.
+    unsafe {
+        let text = SHGetKnownFolderPath(id, KF_FLAG_DONT_VERIFY, None).ok()?;
+        let path = OsString::from_wide(text.as_wide()).into();
+        CoTaskMemFree(Some(text.0.cast()));
+        Some(path)
+    }
 }
 
 fn drives() -> Vec<PathBuf> {
