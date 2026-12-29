@@ -8,8 +8,9 @@ mod instead;
 mod merge;
 mod on_mac;
 mod reader;
+mod strangers;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 
 use anyhow::anyhow;
@@ -19,6 +20,7 @@ use feresa_protocol::SessionId;
 use crate::Core;
 use crate::commands::{Shell, split};
 use crate::made::{CLAUDES_OWN, Kind, list, present};
+use crate::outside;
 use crate::store::{made as store, projects, refused, sessions, work_through};
 use crate::worktrees::path_key;
 use instead::Instead;
@@ -109,6 +111,8 @@ struct Protected {
     wanted: RefCell<Vec<PathBuf>>,
     instead: Instead,
     merges: Merges,
+    /// The command prints what strangers wrote in another repository on GitHub.
+    reads_strangers: Cell<bool>,
 }
 
 impl Protected {
@@ -221,13 +225,24 @@ pub(crate) async fn refuses(core: &Core, id: &SessionId, ask: &HookAsk) -> Optio
         let protected = Protected::read(core, id).await?;
         let judged = tokio::task::spawn_blocking(move || {
             let refusal = judge(&command, shell, &cwd, &protected);
-            (refusal, protected.wanted.into_inner(), protected.merges)
+            let reads = protected.reads_strangers.get();
+            (
+                refusal,
+                protected.wanted.into_inner(),
+                protected.merges,
+                reads,
+            )
         });
         anyhow::Ok(judged.await?)
     };
     match judged.await {
-        Ok((None, _, merges)) => merge::held(core, id, merges).await,
-        Ok((refusal, wanted, _)) => {
+        Ok((None, _, merges, reads)) => {
+            if reads {
+                outside::was_read(core, id).await;
+            }
+            merge::held(core, id, merges).await
+        }
+        Ok((refusal, wanted, ..)) => {
             if !wanted.is_empty() {
                 keep(core, id, wanted).await;
             }

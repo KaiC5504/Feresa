@@ -48,6 +48,8 @@ const issue = (number: number, title: string, state: GithubSummary["state"] = "o
   url: `https://github.com/KaiC5504/Feresa/issues/${number}`,
 });
 
+const byOutsider: GithubSummary = { ...issue(17, "Subtitles are late"), author: "lenn0x", outside: { description: true, comments: 0, shady: false } };
+
 const linkTo = (number: number) => ({ kind: "issue", number, title: "", url: `https://github.com/KaiC5504/Feresa/issues/${number}` });
 
 const session = (id: string, issues: number[]): Session =>
@@ -77,7 +79,7 @@ function show(options: {
     snapshots: {},
     localIssues: options.localIssues,
     github: {
-      pages: { issue: [issue(14, "Idle chat starts late"), issue(15, "Core not answering"), issue(16, "Retry does not send"), issue(9, "Old", "completed")] },
+      pages: { issue: [issue(14, "Idle chat starts late"), issue(15, "Core not answering"), issue(16, "Retry does not send"), issue(9, "Old", "completed"), byOutsider] },
     },
   });
   options.hold?.(conn);
@@ -170,6 +172,19 @@ describe("BatchCard", () => {
     expect((card.getByRole("checkbox", { name: "Include #15" }) as HTMLButtonElement).disabled).toBe(true);
     card.getByRole("button", { name: "In a session" });
     card.getByText("Closed");
+    fireEvent.click(card.getByRole("button", { name: "Start session" }));
+    await settle();
+    expect(started[0]!.issues.map((link) => link.number)).toEqual([14]);
+  });
+
+  it("locks an issue whose description by an outsider still waits", async () => {
+    const { card, started } = show({ issues: [14, 17] });
+    await settle();
+    const box = card.getByRole<HTMLButtonElement>("checkbox", { name: "Include #17" });
+    expect([box.disabled, box.title]).toEqual([true, "Written by an outsider. Allow it on its page first"]);
+    card.getByText("Written by an outsider");
+    fireEvent.click(box);
+    expect(ticks(card)).toEqual(["true", "false"]);
     fireEvent.click(card.getByRole("button", { name: "Start session" }));
     await settle();
     expect(started[0]!.issues.map((link) => link.number)).toEqual([14]);

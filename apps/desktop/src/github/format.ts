@@ -74,6 +74,10 @@ export function checksWords(checks: ChecksSummary): { text: string; tone: "run" 
 
 export const commentsWord = (n: number) => count(n, "comment");
 
+export const BY_OUTSIDER = "Written by an outsider";
+/** Why no session starts from an issue whose description agents cannot read. */
+export const ALLOW_FIRST = `${BY_OUTSIDER}. Allow it on its page first`;
+
 const associations: Record<string, string> = {
   OWNER: "Owner",
   MEMBER: "Member",

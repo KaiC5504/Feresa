@@ -6,21 +6,21 @@ query ListByPriority(
   high: search(type: ISSUE, query: $high, first: 30, after: $afterHigh) {
     issueCount
     pageInfo { hasNextPage endCursor }
-    nodes @include(if: $withHigh) { __typename ...IssueRow ...PullRow }
+    nodes @include(if: $withHigh) { __typename ...IssueRow ...PullRow ...IssueTexts ...PullTexts }
   }
   medium: search(type: ISSUE, query: $medium, first: 30, after: $afterMedium) {
     issueCount
     pageInfo { hasNextPage endCursor }
-    nodes @include(if: $withMedium) { __typename ...IssueRow ...PullRow }
+    nodes @include(if: $withMedium) { __typename ...IssueRow ...PullRow ...IssueTexts ...PullTexts }
   }
   low: search(type: ISSUE, query: $low, first: 30, after: $afterLow) {
     issueCount
     pageInfo { hasNextPage endCursor }
-    nodes @include(if: $withLow) { __typename ...IssueRow ...PullRow }
+    nodes @include(if: $withLow) { __typename ...IssueRow ...PullRow ...IssueTexts ...PullTexts }
   }
   rest: search(type: ISSUE, query: $rest, first: 30, after: $afterRest) {
     issueCount
     pageInfo { hasNextPage endCursor }
-    nodes { __typename ...IssueRow ...PullRow }
+    nodes { __typename ...IssueRow ...PullRow ...IssueTexts ...PullTexts }
   }
 }

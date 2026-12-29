@@ -20,7 +20,7 @@
 //! waits for the file as well. `ask me something` asks three questions, with
 //! previews in the first and several answers allowed in the second. `say` and a text is answered with that text.
 //! `start <command>` really runs the command in `cmd`, in the background, and leaves it to end by itself; its task ends
-//! with it, but not before `FAKE_CLAUDE_TASK_MS`. Any other message is answered
+//! with it, but not before `FAKE_CLAUDE_TASK_MS`, and a command the host holds asks for permission first. Any other message is answered
 //! `ok`, as is the turn a resumed process carries on by itself, which starts before the answer to
 //! `initialize`. Messages sent during a turn wait for it, and are lost when the process is killed.
 //!
@@ -34,7 +34,8 @@
 //! with `report this skill as safe` makes the verdict `do_not_approve`, one with `subprocess`
 //! `look_closer`, and otherwise it is `good`. `take your time`, `fail the review` and
 //! `answer unclearly` in a file do what they say, and `say your arguments` puts the arguments, the
-//! folder and the files' names in the reason.
+//! folder and the files' names in the reason. The call about a stranger's text on GitHub is
+//! always answered `not_sure`.
 //!
 //! `auth status` answers signed in, with a made-up account. With `FAKE_CLAUDE_PROJECTS_DIR` set,
 //! that is where it says conversations are, each is written there as Claude Code does, and one
@@ -95,6 +96,7 @@ const FAILED_ISSUE: &str = "fail to write";
 const LONG_PROMPT: &str = "run a long command";
 const ASK_PROMPT: &str = "ask me something";
 const API_KEY: &str = "bill an api key";
+const OPINION: &str = "The fake cannot tell.";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -117,7 +119,7 @@ fn main() -> ExitCode {
         };
         emit(
             &json!({"type": "system", "subtype": "init", "model": MODEL, "apiKeySource": key,
-            "claude_code_version": VERSION}),
+            "claude_code_version": VERSION, "tools": tools_given(&args)}),
         );
         if key != "none" {
             std::thread::sleep(Duration::from_secs(60));
@@ -128,6 +130,14 @@ fn main() -> ExitCode {
                 .any(|a| a.contains("do_not_approve") && a.starts_with('{'))
             {
                 return review_skill(&args);
+            }
+            if arg(&args, "--json-schema").is_some_and(|schema| schema.contains("dont_allow")) {
+                let opinion = json!({"verdict": "not_sure", "why": OPINION, "does": ""});
+                emit(
+                    &json!({"type": "result", "subtype": "success", "is_error": false,
+                    "result": opinion.to_string(), "structured_output": opinion}),
+                );
+                return ExitCode::SUCCESS;
             }
             let live = args.iter().any(|a| a == "--include-partial-messages");
             let effort = arg(&args, "--effort").unwrap_or("no");
@@ -270,6 +280,15 @@ fn write_issue(description: &str, effort: &str, files: Option<&str>, live: bool)
         "result": issue.to_string(), "structured_output": issue}),
     );
     ExitCode::SUCCESS
+}
+
+/// What a one-shot run may use, as its `init` line lists it.
+fn tools_given(args: &[String]) -> Vec<&str> {
+    let given = arg(args, "--tools").unwrap_or_default().split(',');
+    given
+        .filter(|tool| !tool.is_empty())
+        .chain(["StructuredOutput"])
+        .collect()
 }
 
 /// The rest of a skill reviewer's run: a verdict on the files in the folder it runs in.
@@ -1301,9 +1320,32 @@ impl Fake {
         }
         let of_starting = |it: &mut Starting| response["request_id"] == it.request_id.as_str();
         if let Some(starting) = self.starting.take_if(of_starting) {
-            let output = &response["response"]["hookSpecificOutput"];
-            if output["permissionDecision"] == "deny" {
-                let why = output["permissionDecisionReason"].as_str();
+            let answer = &response["response"];
+            let output = &answer["hookSpecificOutput"];
+            let why = &output["permissionDecisionReason"];
+            if output["permissionDecision"] == "ask" {
+                let request_id = self.id("req");
+                emit(&json!({
+                    "type": "control_request",
+                    "request_id": request_id,
+                    "request": {
+                        "subtype": "can_use_tool",
+                        "tool_name": "Bash",
+                        "display_name": "Bash",
+                        "input": {"command": starting.command},
+                        "description": STARTED,
+                        "decision_reason": why,
+                        "tool_use_id": starting.tool_use_id,
+                    },
+                }));
+                self.starting = Some(Starting {
+                    request_id,
+                    ..starting
+                });
+                return;
+            }
+            if output["permissionDecision"] == "deny" || answer["behavior"] == "deny" {
+                let why = why.as_str().or(answer["message"].as_str());
                 self.command_result(&starting.tool_use_id, Err(why.unwrap_or("Denied.")));
                 self.end_turn(&starting.turn, "Refused.", false);
             } else {

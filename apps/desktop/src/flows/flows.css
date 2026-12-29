@@ -108,6 +108,21 @@
   font-weight: 400;
 }
 
+.menu-stacked .menu-item {
+  flex-wrap: wrap;
+  height: auto;
+  padding-block: 6px;
+}
+
+.menu-stacked .menu-item > span {
+  flex: 0 0 100%;
+}
+
+.menu-stacked .menu-detail {
+  margin: 0;
+  padding: 0;
+}
+
 .menu-item:hover,
 .menu-item[aria-expanded="true"],
 .menu-item:focus-visible {

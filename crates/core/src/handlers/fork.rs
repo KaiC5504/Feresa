@@ -21,7 +21,7 @@ use crate::router::{
 use crate::session_work::not_here;
 use crate::store::items::{self, Row};
 use crate::store::sessions::{self, Place};
-use crate::store::{new_id, now_ms, projects, threads};
+use crate::store::{new_id, now_ms, outside, projects, threads};
 use crate::threads::Command;
 use crate::worktrees::{self, Made};
 
@@ -181,6 +181,9 @@ async fn make(
                 let id = SessionId(new_id());
                 let made = sessions::create_as(db, id, &project, Some(title.clone()), place)?;
                 let made = made.ok_or_else(|| refuse(no_such_project()))?;
+                if outside::is_reader(db, &beside)? {
+                    outside::has_read(db, &made.id)?;
+                }
                 out.broadcast::<OnSessionChanged>(&made);
                 made.id
             }

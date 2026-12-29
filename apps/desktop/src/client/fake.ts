@@ -70,6 +70,7 @@ import { firstPosition, groupOf, reorder } from "../state/order";
 import { type Connection, RpcFailure } from "./connection";
 import { applied } from "../github/applied";
 import { createFakeLocalIssues, refuseChange } from "./fakeLocalIssues";
+import { createFakeOutside, outsideRow } from "./fakeOutside";
 
 export type FakeConnection = Connection & {
   /** Delivers on a microtask, as a frame from the socket would; `thread.event` only for opened threads. */
@@ -434,6 +435,20 @@ export function createFakeConnection(seed: {
     if (item === undefined) throw new RpcFailure("not_found", `#${number} is not on GitHub.`);
     return item;
   };
+
+  const outside = createFakeOutside({
+    all: () => [...Object.values(github.issues ?? {}), ...Object.values(github.pulls ?? {})],
+    named: itemNamed,
+    changed(item) {
+      const { outside: _, ...summary } = item.summary;
+      const row = outsideRow(item);
+      replaceSummary(row === undefined ? summary : { ...summary, outside: row });
+      // The core works the marks out anew on its kept copy too.
+      const { number } = summary;
+      if ("sub_issues" in item) github.kept = { ...github.kept, issues: { ...github.kept?.issues, [number]: item } };
+      else github.kept = { ...github.kept, pulls: { ...github.kept?.pulls, [number]: item } };
+    },
+  });
 
   const issueLink = (number: number): GithubLink => {
     const { title, url, state } = summaryOf("issue", number);
@@ -1264,6 +1279,8 @@ export function createFakeConnection(seed: {
       else changeItem(kind, number, change);
       return {};
     },
+    "github.outside_allow": outside.allow,
+    "github.outside_ask": outside.ask,
     "local_issues.counts": ({ project_id }) => ownCounts(project_id),
     "local_issues.meta": () => own.meta(),
     "local_issues.list": ({ project_id, closed, query, cursor, priority_first }) =>

@@ -378,10 +378,16 @@ fn pull_link(number: u32) -> GithubLink {
 
 /// What the core asked `gh` besides the pull request lookups a session list starts.
 fn asked_besides_lookups(gh: &FakeGh) -> Vec<String> {
-    gh.calls()
-        .into_iter()
-        .map(|call| call.line())
-        .filter(|line| !line.contains("query BranchPulls("))
+    let mut asked = asked_besides_authors(gh);
+    asked.retain(|line| !line.contains("query BranchPulls("));
+    asked
+}
+
+/// Without what a start asks first: who wrote the issue.
+fn asked_besides_authors(gh: &FakeGh) -> Vec<String> {
+    let lines = gh.calls().into_iter().map(|call| call.line());
+    lines
+        .filter(|line| !line.contains("query Summary("))
         .collect()
 }
 
@@ -602,6 +608,11 @@ async fn list_issues_maps_rows() {
             checks: None,
             review: None,
             session_id: None,
+            outside: Some(OutsideRow {
+                description: true,
+                comments: 0,
+                shady: false,
+            }),
         }
     );
 
@@ -2748,7 +2759,7 @@ async fn preview_lists_unpushed_commits_and_uncommitted_files() {
     assert_eq!(preview.to_push[0].author, "Test");
     assert_eq!((preview.ahead, preview.uncommitted), (2, 2));
     assert_eq!(preview.existing, None);
-    assert!(gh.calls()[0].line().contains("branch=issue-58"));
+    assert!(asked_besides_authors(&gh)[0].contains("branch=issue-58"));
     core.stop().await;
 }
 
@@ -2826,7 +2837,7 @@ async fn preview_of_several_issues_closes_every_one() {
         (preview.title.as_str(), preview.body.as_str()),
         ("Menu fixes", "Fixes #2.\nFixes #3.\nFixes #4.")
     );
-    assert!(gh.calls()[0].line().contains("branch=issues-2-3-4"));
+    assert!(asked_besides_authors(&gh)[0].contains("branch=issues-2-3-4"));
     core.stop().await;
 }
 
@@ -3448,7 +3459,7 @@ async fn a_pull_request_made_outside_feresa_is_linked_by_the_sessions_branch() {
         .broadcast_with(&session, &found_pull(15400, GithubState::Open, "issue-58"))
         .await;
     assert_eq!(changed.issue, Some(issue_link(58)));
-    let asked = gh.calls()[0].line();
+    let asked = asked_besides_authors(&gh).remove(0);
     assert!(asked.contains("query BranchPulls("), "{asked}");
     for var in ["owner=cli", "name=cli", "branch=issue-58"] {
         assert!(asked.contains(var), "{asked}");
@@ -3506,7 +3517,7 @@ async fn a_session_on_the_default_branch_asks_github_once() {
         .await
         .unwrap();
     core.link_pull(&session).await;
-    assert_eq!(gh.calls().len(), 2);
+    assert_eq!(asked_besides_authors(&gh).len(), 2);
     core.broadcast_with(&session, &found_pull(15400, GithubState::Open, "issue-58"))
         .await;
     core.stop().await;

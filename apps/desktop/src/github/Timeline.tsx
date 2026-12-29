@@ -14,6 +14,7 @@ import { ago, associationWord } from "./format";
 import type { GithubItem } from "./applied";
 import { GhIcon, type GhIconName } from "./icons";
 import { BODY, focusIfLost, type ItemTools, TITLE } from "./itemTools";
+import { createOutsideText, OutsideMark, OutsideNote } from "./OutsideText";
 import { Label } from "./parts";
 import { TextBody, TextEditor, type Written } from "./TextBody";
 import { TextMenu } from "./TextMenu";
@@ -33,18 +34,23 @@ function TextCard(props: {
   children?: JSX.Element;
 }) {
   const now = useNow();
+  const outside = createOutsideText(props);
   let more: HTMLButtonElement | undefined;
   return (
     <article class="gh-entry" aria-label={`${props.text.author} ${props.verb}`}>
       <Avatar name={props.text.author} url={props.text.avatar_url} />
-      <div class="gh-card">
+      <div class="gh-card" classList={{ "gh-shady": outside.shady() }}>
         <div class="gh-card-head ui-row">
           <b>{props.text.author}</b> {props.verb} {ago(props.at, now())}
           <Show when={props.text.around.edited}> · edited</Show>
           {props.tag}
+          <OutsideMark text={outside} />
           <TextMenu text={props.text} tools={props.tools} ref={(button) => (more = button)} />
         </div>
-        <TextBody text={props.text} projectId={props.projectId} tools={props.tools} empty={props.empty} onEdited={() => focusIfLost(more)} />
+        <OutsideNote text={outside} />
+        <Show when={outside.unfolded()}>
+          <TextBody text={props.text} projectId={props.projectId} tools={props.tools} empty={props.empty} onEdited={() => focusIfLost(more)} />
+        </Show>
         {props.children}
       </div>
     </article>
@@ -144,6 +150,12 @@ export function hunkLines(diffHunk: string): HunkLine[] {
 const signs: Record<LineKind, string> = { add: "+", del: "-", context: " " };
 
 function ReviewThread(props: { comment: GithubReviewComment; projectId: string; tools: ItemTools }) {
+  const outside = createOutsideText({
+    get text() {
+      return props.comment;
+    },
+    tools: props.tools,
+  });
   let more: HTMLButtonElement | undefined;
   return (
     <div class="gh-review-comment">
@@ -171,7 +183,11 @@ function ReviewThread(props: { comment: GithubReviewComment; projectId: string; 
           </div>
         </div>
       </section>
-      <TextBody text={props.comment} projectId={props.projectId} tools={props.tools} onEdited={() => focusIfLost(more)} />
+      <OutsideMark text={outside} />
+      <OutsideNote text={outside} />
+      <Show when={outside.unfolded()}>
+        <TextBody text={props.comment} projectId={props.projectId} tools={props.tools} onEdited={() => focusIfLost(more)} />
+      </Show>
     </div>
   );
 }

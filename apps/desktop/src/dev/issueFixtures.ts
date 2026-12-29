@@ -6,6 +6,7 @@ import type { GithubIssue } from "../protocol/GithubIssue";
 import type { GithubLabel } from "../protocol/GithubLabel";
 import type { GithubLink } from "../protocol/GithubLink";
 import type { GithubMilestone } from "../protocol/GithubMilestone";
+import { outsideItems } from "./outsideFixtures";
 
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
@@ -153,9 +154,13 @@ const issues: GithubIssue[] = [
   posted(3, "Group alerts of the same course", 9 * DAY, [enhancement]),
 ];
 
+const outsiders = outsideItems("you", "https://github.com/you/canvasalert", 8);
+issues.push(...outsiders.issues);
+
 export const onGithub: FakeGithub = {
   status: { state: "ready", login: "you" },
   meta: { labels: [bug, enhancement, documentation, high, medium, low, rare], assignees: ["you", "mira-dev"], milestones, default_branch: "main", viewer: "you" },
-  pages: { issue: issues.map((issue) => issue.summary) },
+  pages: { issue: issues.map((issue) => issue.summary), pull: outsiders.pulls.map((pull) => pull.summary) },
   issues: Object.fromEntries(issues.map((issue) => [issue.summary.number, issue])),
+  pulls: Object.fromEntries(outsiders.pulls.map((pull) => [pull.summary.number, pull])),
 };

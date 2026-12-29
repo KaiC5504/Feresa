@@ -351,6 +351,7 @@ fn one_shot(timeout: Duration) -> (Install, OneShot) {
         tools: Vec::new(),
         cwd: std::env::temp_dir(),
         folders: Vec::new(),
+        childless: false,
         timeout,
     };
     (install, opts)
@@ -494,6 +495,40 @@ async fn a_one_shot_answer_that_never_said_its_account_is_refused() {
             err.to_string(),
             "Claude Code did not say which account it runs on"
         );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_one_shot_run_ends_at_the_call_of_a_tool_it_was_not_given() {
+    within(async {
+        let (install, mut opts) = one_shot(Duration::from_secs(600));
+        let never = std::future::pending;
+        let err = oneshot::ask_json(&install, "use a tool", &opts, "{}", never())
+            .await
+            .unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
+        assert!(err.to_string().contains("the tool Bash"), "{err}");
+
+        opts.tools = vec!["Bash".into()];
+        opts.timeout = Duration::from_secs(1);
+        let err = oneshot::ask_json(&install, "use a tool", &opts, "{}", never())
+            .await
+            .unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::TimedOut, "it was given");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn windows_lets_a_childless_run_start_no_program() {
+    within(async {
+        let (install, mut opts) = one_shot(Duration::from_secs(60));
+        for childless in [false, true] {
+            opts.childless = childless;
+            let answer = oneshot::ask(&install, "start a program", &opts).await;
+            assert_eq!(answer.unwrap(), format!("started: {}", !childless));
+        }
     })
     .await;
 }

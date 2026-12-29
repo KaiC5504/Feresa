@@ -11,8 +11,9 @@ use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
 };
 use windows_sys::Win32::System::JobObjects::{
-    JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, JobObjectBasicAccountingInformation,
-    QueryInformationJobObject,
+    JOB_OBJECT_LIMIT_ACTIVE_PROCESS, JOBOBJECT_BASIC_ACCOUNTING_INFORMATION,
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectBasicAccountingInformation,
+    JobObjectExtendedLimitInformation, QueryInformationJobObject, SetInformationJobObject,
 };
 use windows_sys::Win32::System::Threading::{OpenThread, ResumeThread, THREAD_SUSPEND_RESUME};
 
@@ -35,6 +36,34 @@ impl Job {
         self.0
             .assign(unsafe { BorrowedHandle::borrow_raw(process) })?;
         resume_threads(pid)
+    }
+
+    /// Windows then refuses every program the first one tries to start.
+    pub fn hold_one_program(&self) -> io::Result<()> {
+        let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+        let size = size_of_val(&limits) as u32;
+        // SAFETY: `limits` is the struct this information class expects, passed with its size;
+        // the returned-length pointer may be null.
+        check(unsafe {
+            QueryInformationJobObject(
+                self.0.raw(),
+                JobObjectExtendedLimitInformation,
+                (&raw mut limits).cast(),
+                size,
+                ptr::null_mut(),
+            )
+        })?;
+        limits.BasicLimitInformation.LimitFlags |= JOB_OBJECT_LIMIT_ACTIVE_PROCESS;
+        limits.BasicLimitInformation.ActiveProcessLimit = 1;
+        // SAFETY: as above.
+        check(unsafe {
+            SetInformationJobObject(
+                self.0.raw(),
+                JobObjectExtendedLimitInformation,
+                (&raw const limits).cast(),
+                size,
+            )
+        })
     }
 
     pub fn terminate(&self) -> io::Result<()> {

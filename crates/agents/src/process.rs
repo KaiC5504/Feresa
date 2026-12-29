@@ -68,7 +68,17 @@ pub struct AgentProcess {
 impl AgentProcess {
     /// Must be called inside a tokio runtime: stderr is read by a task of its own.
     pub fn spawn(spec: Spawn) -> io::Result<AgentProcess> {
+        Self::spawn_in(Job::new()?, spec)
+    }
+
+    /// As `spawn`, for a program that may start no other one.
+    pub fn spawn_childless(spec: Spawn) -> io::Result<AgentProcess> {
         let job = Job::new()?;
+        job.hold_one_program()?;
+        Self::spawn_in(job, spec)
+    }
+
+    fn spawn_in(job: Job, spec: Spawn) -> io::Result<AgentProcess> {
         let mut command = Command::new(&spec.exe);
         command
             .args(&spec.args)

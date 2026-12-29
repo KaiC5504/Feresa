@@ -29,11 +29,13 @@ export function GhButton(props: {
   title?: string;
   /** Whether what it folds out is shown. */
   expanded?: boolean;
+  ref?(button: HTMLButtonElement): void;
   onClick(): void;
   children: JSX.Element;
 }) {
   return (
     <button
+      ref={(button) => props.ref?.(button)}
       type="button"
       class={`gh-pill ui-inline gh-${props.kind ?? "tone"}`}
       aria-expanded={props.expanded}

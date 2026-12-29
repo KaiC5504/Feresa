@@ -57,7 +57,7 @@ use crate::store::threads::{self, ThreadChange};
 use crate::store::{new_id, now_ms, sessions};
 use crate::titles;
 use crate::works_in::{self, Step};
-use crate::{Core, guard, made, moves, runs};
+use crate::{Core, guard, made, moves, outside, runs};
 
 const TITLE_CHARS: usize = 60;
 const ALERT_CHARS: usize = 120;
@@ -1004,14 +1004,22 @@ impl ThreadTask {
                     );
                     HookAnswer::Refuse(reason)
                 } else {
+                    let held = outside::holds(&core, &self.session_id, &ask).await;
                     core.commands
                         .begin(&core, &self.session_id, &self.id, workdir, &ask)
                         .await;
                     core.programs.asked(&self.id, &ask);
-                    HookAnswer::Nothing
+                    held.map_or(HookAnswer::Nothing, HookAnswer::Ask)
                 }
             }
             HookPoint::AgentStart => HookAnswer::Tell(crate::mcp::AGENT_RULES.into()),
+            HookPoint::BeforeWeb => {
+                let url = ask.input["url"].as_str().unwrap_or_default();
+                match outside::page_held(&core, &self.session_id, url).await {
+                    Some(reason) => HookAnswer::Refuse(reason),
+                    None => HookAnswer::Nothing,
+                }
+            }
             HookPoint::BeforeWork => {
                 match held(&mut self.steps, &self.state.meta.mcp_servers, &ask) {
                     Some(reason) => HookAnswer::Refuse(reason),
@@ -1028,7 +1036,7 @@ impl ThreadTask {
         };
         let step = match answer {
             HookAnswer::Refuse(_) => None,
-            HookAnswer::Nothing | HookAnswer::Tell(_) => Step::of(&ask),
+            HookAnswer::Nothing | HookAnswer::Tell(_) | HookAnswer::Ask(_) => Step::of(&ask),
         };
         let input = Input::Hook { id: ask.id, answer };
         if let Err(err) = self.pass(input) {

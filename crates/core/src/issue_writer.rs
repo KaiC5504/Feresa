@@ -121,6 +121,7 @@ impl IssueWriter for ClaudeIssueWriter {
             tools: TOOLS.map(String::from).to_vec(),
             cwd: ask.cwd,
             folders: ask.files.into_iter().collect(),
+            childless: false,
             timeout: TIMEOUT,
         };
         Box::pin(async move {

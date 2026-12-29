@@ -14,7 +14,7 @@ A project with a GitHub remote has its issues there. One without has them only i
 The repository may be public, and nobody reads what you found yourself before it is posted: leave out names, paths of the owner's PC, keys and anything private.
 
 ## Reading, commenting and closing
-On GitHub: through gh as usual. An open issue that turns out to be fixed already: close it with a comment on what fixed it. Another title or priority for a posted one, or whether it is rare: change_issue, which keeps the labels matching. For a repository that is not this project's, show the owner the text first, then use `gh issue create -R owner/repo` once they agree.
+On GitHub: read with read_issue, comment and close through gh. An open issue that turns out to be fixed already: close it with a comment on what fixed it. Another title or priority for a posted one, or whether it is rare: change_issue, which keeps the labels matching. For a repository that is not this project's, show the owner the text first, then use `gh issue create -R owner/repo` once they agree.
 
 In Feresa: read_local_issues and update_local_issue. No pull request closes these, so close the one you worked on yourself, once its work is merged into the main branch, with a comment on what was done. Feresa refuses it before that.
 

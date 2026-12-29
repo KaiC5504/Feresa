@@ -25,8 +25,8 @@ use crate::store::{projects, threads};
 use crate::threads::Scope;
 use crate::worktrees::{Agreed, FetchFailed, Losses, Made, Removed, Survey};
 use crate::{
-    Core, copied, finish, git, github, leftovers, lock, made, moves, start_settings, works_in,
-    worktrees,
+    Core, copied, finish, git, github, leftovers, lock, made, moves, outside, start_settings,
+    works_in, worktrees,
 };
 
 pub(super) fn register(router: &mut Router) {
@@ -132,6 +132,8 @@ async fn make_from(
     let title = params.title.as_deref().map(title).transpose()?;
     check_more_issues(params.from.as_ref(), &params.more_issues)?;
     let project = core.project(&params.project_id).await?;
+    let starts_from = params.from.iter().chain(&params.more_issues);
+    outside::may_start(core, &project, starts_from).await?;
     let in_folder = !project.is_git && params.from.as_ref().is_some_and(is_local);
     let place = if !in_folder && (params.worktree || params.from.is_some()) {
         ensure_git(&project)?;

@@ -4,7 +4,7 @@ fragment Reactions on Reactable {
 }
 fragment Comment on IssueComment {
   id
-  author { login avatarUrl(size: 64) }
+  author { login avatarUrl(size: 64) __typename }
   authorAssociation
   createdAt
   bodyHTML

@@ -20,6 +20,11 @@ const SESSION: &str = "0197a5b2-6c1e-7a50-9d5e-3f1d2c4b5a02";
 const THREAD: &str = "0197a5b2-6c1e-7a50-9d5e-3f1d2c4b5a03";
 const ISSUES: &str = include_str!("../fixtures/github/list-issues-open.json");
 
+/// A session does not start from somebody else's issue until it is allowed.
+fn issues_by_the_owner() -> String {
+    ISSUES.replace("\"author\":", "\"viewerDidAuthor\":true,\"author\":")
+}
+
 fn new_session(lab: &Lab) -> NewSession {
     NewSession {
         session_id: SESSION.into(),
@@ -215,7 +220,7 @@ async fn a_session_starts_from_an_issue_picked_on_the_phone() {
     let mut lab = Lab::with(move |config| config.gh = faked).await;
     let folder = lab.folders.path().join("repo");
     make_repo(&mut lab, &folder).await;
-    gh.reply("query List(", ISSUES);
+    gh.reply("query List(", issues_by_the_owner());
     let (phone, _dir) = library(&mut lab).await;
     let options = within("what to start with", phone.start_options(None)).await;
     let options = options.unwrap();
@@ -255,7 +260,7 @@ async fn a_session_starts_from_an_issue_picked_on_the_phone() {
     let page = within("the chat", opened).await.unwrap();
     assert_eq!(page.rows[0].title.lines().next(), Some(&*heading));
 
-    gh.reply("query List(", ISSUES);
+    gh.reply("query List(", issues_by_the_owner());
     let again = phone.issues(None, lab.project.id.0.clone(), String::new());
     assert!(within("the issues", again).await.unwrap()[0].has_session);
     lab.stop().await;

@@ -7,6 +7,7 @@ pub mod made;
 pub mod migrations;
 pub mod moves;
 pub mod once;
+pub mod outside;
 pub mod phones;
 pub mod prefs;
 pub mod projects;

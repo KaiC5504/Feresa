@@ -8,14 +8,16 @@ use feresa_protocol::{
     GithubComment, GithubCommit, GithubCounts, GithubDetails, GithubEvent, GithubEventKind,
     GithubIssue, GithubKind, GithubLabel, GithubLink, GithubMeta, GithubMilestone, GithubPage,
     GithubPull, GithubPullChecks, GithubReaction, GithubReview, GithubReviewComment, GithubState,
-    GithubSummary, ReviewState, TimelineEntry,
+    GithubSummary, OutsideState, ReviewState, TimelineEntry,
 };
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
+use super::KeptPage;
 use crate::backup::days_from_civil;
 use crate::changes;
+use crate::outside::{self, RowTexts, Text};
 use crate::worktrees::PullHead;
 
 /// What GitHub calls an account that no longer exists.
@@ -171,6 +173,7 @@ fn around(node: Node) -> Result<GithubAround> {
         can_edit: node.asked("viewerCanUpdate")?,
         can_delete: node.asked("viewerCanDelete")?,
         url: node.get("url")?,
+        outside: by_others(node).map(outside::unjudged),
     })
 }
 
@@ -262,6 +265,7 @@ fn row(node: Node, kind: GithubKind) -> Result<GithubSummary> {
         checks: in_short(rollup.flatten())?,
         review: known(node.get("reviewDecision")?),
         session_id: None,
+        outside: None,
     })
 }
 
@@ -347,21 +351,64 @@ fn item(node: Node) -> Result<Option<GithubSummary>> {
     row(node, kind).map(Some)
 }
 
-pub(super) fn page(data: Value) -> Result<GithubPage> {
+pub(super) fn page(data: Value) -> Result<KeptPage> {
     let data = Node(&data);
-    Ok(GithubPage {
-        total: Node(&data.0["search"]).get("issueCount")?,
-        items: data.all("search", item)?.into_iter().flatten().collect(),
-        cursor: data.page_info("search")?.next(),
+    let texts = data.all("search", row_texts)?;
+    Ok(KeptPage {
+        page: GithubPage {
+            total: Node(&data.0["search"]).get("issueCount")?,
+            items: data.all("search", item)?.into_iter().flatten().collect(),
+            cursor: data.page_info("search")?.next(),
+        },
+        texts: texts.into_iter().flatten().collect(),
     })
 }
 
-/// Whether the signed-in account wrote it, or the repository's own workflows. Claude does what an
-/// issue says without the owner looking on, so a stranger's is never one.
-fn is_trusted(issue: Node) -> Result<bool> {
-    let by = &issue.0["by"];
+/// `None` for a text of the signed-in account's. One of the repository's own workflows is `Allowed`,
+/// a stranger's and one GitHub does not say it of is `Waiting`.
+fn by_others(node: Node) -> Option<OutsideState> {
+    let by = &node.0["author"];
     let by_workflow = by["__typename"] == "Bot" && by["login"] == "github-actions";
-    Ok(issue.get("viewerDidAuthor")? || by_workflow)
+    match node.0["viewerDidAuthor"] == true {
+        true => None,
+        false if by_workflow => Some(OutsideState::Allowed),
+        false => Some(OutsideState::Waiting),
+    }
+}
+
+/// What others wrote of an item in a list.
+fn row_texts(node: Node) -> Result<Option<RowTexts>> {
+    let kind = match node.get("__typename")? {
+        "Issue" => GithubKind::Issue,
+        "PullRequest" => GithubKind::Pull,
+        _ => return Ok(None),
+    };
+    let text = |node: Node, id: &str, title: &str| -> Result<Option<Text>> {
+        let Some(by) = by_others(node) else {
+            return Ok(None);
+        };
+        Ok(Some(Text {
+            id: id.to_owned(),
+            author: person(node.get("author")?).0,
+            title: title.to_owned(),
+            markdown: node.asked("body")?,
+            by_workflow: by == OutsideState::Allowed,
+        }))
+    };
+    let mut texts: Vec<Text> = text(node, outside::BODY, node.get("title")?)?
+        .into_iter()
+        .collect();
+    if node.node("newest").is_some() {
+        for comment in node.nodes("newest")? {
+            texts.extend(text(comment, comment.get("id")?, "")?);
+        }
+    }
+    let number = node.get("number")?;
+    Ok(Some(RowTexts {
+        kind,
+        number,
+        texts,
+    }))
 }
 
 /// The issues Claude may take by itself, and where the next page starts.
@@ -369,7 +416,8 @@ pub(super) fn candidates(data: Value) -> Result<(Vec<GithubSummary>, Option<Stri
     let repo = repository(&data)?;
     let mut issues = Vec::new();
     for issue in repo.listed("issues")? {
-        if is_trusted(issue)? {
+        // Claude does what one says without the owner looking on, so a stranger's is never one.
+        if by_others(issue) != Some(OutsideState::Waiting) {
             issues.push(row(issue, GithubKind::Issue)?);
         }
     }
@@ -377,9 +425,11 @@ pub(super) fn candidates(data: Value) -> Result<(Vec<GithubSummary>, Option<Stri
 }
 
 /// `None` when the repository has no issue or pull request of that number.
-pub(super) fn summary(data: Value) -> Result<Option<GithubSummary>> {
-    let found = repository(&data)?.one("issueOrPullRequest", item)?;
-    Ok(found.flatten())
+pub(super) fn summary(data: Value) -> Result<Option<(GithubSummary, Vec<RowTexts>)>> {
+    let repo = repository(&data)?;
+    let found = repo.one("issueOrPullRequest", item)?.flatten();
+    let texts = repo.one("issueOrPullRequest", row_texts)?.flatten();
+    Ok(found.map(|summary| (summary, texts.into_iter().collect())))
 }
 
 pub(super) fn counts(data: Value) -> Result<GithubCounts> {
