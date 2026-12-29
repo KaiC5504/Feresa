@@ -3,13 +3,14 @@
 
 use std::collections::VecDeque;
 use std::panic::PanicHookInfo;
-use std::sync::{Mutex, Once, PoisonError};
+use std::sync::{Mutex, Once};
 use std::time::{Duration, SystemTime};
 
 use feresa_phone_protocol::{LOG_LINES, LOG_TEXT, LogLevel, LogLine};
 use tokio::time::Instant;
 use uuid::Uuid;
 
+use crate::lock;
 use crate::state::{Clock, Due, ms};
 
 /// What waits for the PC; the oldest goes first.
@@ -93,7 +94,7 @@ impl Log {
     }
 
     pub fn add(&mut self, at_ms: Option<i64>, level: LogLevel, part: &str, text: &str) {
-        let seen = std::mem::take(&mut *panics());
+        let seen = std::mem::take(&mut *lock(&PANICS));
         for (at, place) in seen {
             self.push(
                 ms(at),
@@ -251,10 +252,6 @@ fn size(line: &LogLine) -> usize {
 
 static PANICS: Mutex<Vec<(SystemTime, String)>> = Mutex::new(Vec::new());
 
-fn panics() -> std::sync::MutexGuard<'static, Vec<(SystemTime, String)>> {
-    PANICS.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
 /// A panic is caught before Swift sees it, so the log is the only place that tells of one. Only
 /// its place is kept, as its message can quote anything, and the next line takes it along: the
 /// log itself may be locked while it happens.
@@ -265,7 +262,7 @@ fn listen_for_panics() {
         std::panic::set_hook(Box::new(move |info: &PanicHookInfo<'_>| {
             if let Some(place) = info.location() {
                 let place = format!("{}:{}", place.file(), place.line());
-                panics().push((SystemTime::now(), place));
+                lock(&PANICS).push((SystemTime::now(), place));
             }
             before(info);
         }));

@@ -40,12 +40,6 @@ pub enum System {
     Append(String),
 }
 
-enum End {
-    Done(io::Result<(String, Exit)>),
-    TimedOut,
-    Stopped,
-}
-
 /// Runs `claude -p` with `prompt` on stdin and answers its result text. A run that would not be
 /// on the subscription is ended before it asks the model anything and answers
 /// `PermissionDenied`. A run that outlasts `opts.timeout` has its whole process tree ended and
@@ -214,7 +208,7 @@ async fn run(
         cwd: opts.cwd.clone(),
         env: claude_env(std::env::vars_os()),
     })?;
-    let end = {
+    let ended = {
         let run = async {
             // `-p` reads all of stdin before it answers, so writing first cannot fill stdout.
             process.write_line(prompt).await?;
@@ -227,35 +221,20 @@ async fn run(
             }
             io::Result::Ok((stdout, process.wait().await))
         };
+        let late = |_| {
+            let why = format!("claude -p gave no answer within {:?}", opts.timeout);
+            Err(io::Error::new(io::ErrorKind::TimedOut, why))
+        };
+        let stopped = || io::Error::new(io::ErrorKind::Interrupted, "claude -p was stopped");
         tokio::select! {
-            done = tokio::time::timeout(opts.timeout, run) => match done {
-                Ok(done) => End::Done(done),
-                Err(_) => End::TimedOut,
-            },
-            () = stop => End::Stopped,
+            done = tokio::time::timeout(opts.timeout, run) => done.unwrap_or_else(late),
+            () = stop => Err(stopped()),
         }
     };
-    match end {
-        End::Done(Err(err)) => {
-            process.kill_tree();
-            Err(err)
-        }
-        End::Done(done) => done,
-        End::TimedOut => {
-            process.kill_tree();
-            Err(io::Error::new(
-                io::ErrorKind::TimedOut,
-                format!("claude -p gave no answer within {:?}", opts.timeout),
-            ))
-        }
-        End::Stopped => {
-            process.kill_tree();
-            Err(io::Error::new(
-                io::ErrorKind::Interrupted,
-                "claude -p was stopped",
-            ))
-        }
+    if ended.is_err() {
+        process.kill_tree();
     }
+    ended
 }
 
 fn exited(exit: &Exit, stdout: &str) -> io::Error {

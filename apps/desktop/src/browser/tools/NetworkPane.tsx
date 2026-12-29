@@ -1,9 +1,11 @@
 import { createMemo, createResource, createSignal, For, Match, Show, Switch } from "solid-js";
 import { Button } from "../../ui/Button";
+import { Choices } from "../Choices";
+import { IconButton } from "../IconButton";
+import { SearchBox } from "../SearchBox";
 import { plain, shownBytes } from "../site";
 import type { Network, Request } from "./network";
 import type { Headers } from "./protocol";
-import { FilterBox, ToolButton } from "./ToolsPanel";
 
 const TYPES = {
   all: ["All", () => true],
@@ -14,6 +16,11 @@ const TYPES = {
   image: ["Images", (type: string) => type === "image"],
 } as const;
 type Type = keyof typeof TYPES;
+const TYPE_NAMES = Object.entries(TYPES).map(([type, [name]]) => [type as Type, name] as const);
+const PARTS = [
+  ["headers", "Headers"],
+  ["answer", "Response"],
+] as const;
 const MOST_TEXT = 200_000;
 
 const nameOf = (url: string) => {
@@ -41,17 +48,9 @@ export function NetworkPane(props: { network: Network; onReload(): void }) {
   return (
     <div class="tools-pane">
       <div class="tools-bar">
-        <ToolButton icon="clear" label="Clear the requests" onClick={() => props.network.clear()} />
-        <FilterBox label="Filter requests" value={filter()} onInput={setFilter} />
-        <div class="tools-levels" role="group" aria-label="Requests shown">
-          <For each={Object.entries(TYPES) as [Type, (typeof TYPES)[Type]][]}>
-            {([which, [name]]) => (
-              <button type="button" class="tools-level" aria-pressed={type() === which} onClick={() => setType(which)}>
-                {name}
-              </button>
-            )}
-          </For>
-        </div>
+        <IconButton icon="clear" label="Clear the requests" onClick={() => props.network.clear()} />
+        <SearchBox class="tools-filter" label="Filter requests" placeholder="Filter" value={filter()} onInput={setFilter} />
+        <Choices class="tools-levels" one="tools-level" label="Requests shown" all={TYPE_NAMES} chosen={type()} onChoose={setType} />
       </div>
       <div class="tools-split">
         <div class="tools-list net-list" classList={{ "net-narrow": open() !== undefined }}>
@@ -96,7 +95,7 @@ export function NetworkPane(props: { network: Network; onReload(): void }) {
 }
 
 function Details(props: { request: Request; network: Network; onClose(): void }) {
-  const [part, setPart] = createSignal<"headers" | "answer">("headers");
+  const [part, setPart] = createSignal<(typeof PARTS)[number][0]>("headers");
   const isDone = () => props.request.ended !== undefined && props.request.failed === undefined;
   const [answer] = createResource(
     () => part() === "answer" && isDone(),
@@ -109,16 +108,9 @@ function Details(props: { request: Request; network: Network; onClose(): void })
   return (
     <div class="net-details">
       <div class="tools-bar">
-        <div class="tools-levels" role="group" aria-label="Request">
-          <button type="button" class="tools-level" aria-pressed={part() === "headers"} onClick={() => setPart("headers")}>
-            Headers
-          </button>
-          <button type="button" class="tools-level" aria-pressed={part() === "answer"} onClick={() => setPart("answer")}>
-            Response
-          </button>
-        </div>
+        <Choices class="tools-levels" one="tools-level" label="Request" all={PARTS} chosen={part()} onChoose={setPart} />
         <span class="tools-room" />
-        <ToolButton icon="close" label="Close the request" onClick={() => props.onClose()} />
+        <IconButton icon="close" label="Close the request" onClick={() => props.onClose()} />
       </div>
       <div class="tools-list net-text">
         <Switch>

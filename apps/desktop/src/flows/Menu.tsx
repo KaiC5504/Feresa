@@ -1,4 +1,7 @@
-import { createEffect, For, type JSX, Match, on, onCleanup, onMount, Show, Switch } from "solid-js";
+import { createEffect, For, type JSX, Match, on, onMount, Show, Switch } from "solid-js";
+import { Alert } from "../ui/Alert";
+import { Drawing } from "../ui/Icon";
+import { listen } from "../ui/listen";
 import "./flows.css";
 
 /** `above` is where a menu with no room under the point ends instead, so it does not cover what opened it. */
@@ -52,14 +55,10 @@ export function createOpenMenu(menu: () => HTMLElement, props: { at: Point; onCl
     props.onClose();
     if (refocus) opener?.focus();
   }
-  const outside = (event: PointerEvent) => {
+  onMount(() => place(menu(), props.at));
+  listen(document, "pointerdown", (event) => {
     if (!menu().contains(event.target as Node)) close(false);
-  };
-  onMount(() => {
-    place(menu(), props.at);
-    document.addEventListener("pointerdown", outside, true);
-  });
-  onCleanup(() => document.removeEventListener("pointerdown", outside, true));
+  }, true);
   return close;
 }
 
@@ -96,9 +95,7 @@ export function Entries(props: { entries: MenuEntry[]; many?: boolean; onPick():
                 <Show when={item().checked !== undefined}>
                   <span class="menu-check" aria-hidden="true">
                     <Show when={item().checked}>
-                      <svg class="icon" viewBox="0 0 24 24">
-                        <path d="M5 12l4 4 10-10" />
-                      </svg>
+                      <Drawing path="M5 12l4 4 10-10" />
                     </Show>
                   </span>
                 </Show>
@@ -217,13 +214,7 @@ export function Menu(props: {
       </Show>
       <Entries entries={props.entries} many={props.many} onPick={() => close(true)} />
       <Show when={props.note}>{(note) => <p class="menu-heading">{note()}</p>}</Show>
-      <Show when={props.problem}>
-        {(problem) => (
-          <p class="menu-problem" role="alert">
-            {problem()}
-          </p>
-        )}
-      </Show>
+      <Alert class="menu-problem" text={props.problem} />
     </div>
   );
 }

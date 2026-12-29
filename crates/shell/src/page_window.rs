@@ -1,5 +1,6 @@
 //! The window of an older program whose pages go on after an update: it lies over the new window, owned by it and cut
-//! down to where a page shows. All of this is called by that older program.
+//! down to where a page shows. That older program calls most of this; other windows Feresa takes in are cut and
+//! hidden the same way.
 
 use std::io;
 
@@ -12,17 +13,15 @@ use windows_sys::Win32::Graphics::Dwm::{
     DWMWA_NCRENDERING_POLICY, DWMWA_SYSTEMBACKDROP_TYPE, DwmSetWindowAttribute,
 };
 use windows_sys::Win32::Graphics::Gdi::{
-    ClientToScreen, CombineRgn, CreateRectRgn, CreateRoundRectRgn, DeleteObject, RGN_DIFF,
-    SetWindowRgn,
+    CombineRgn, CreateRectRgn, CreateRoundRectRgn, DeleteObject, HRGN, RGN_DIFF, SetWindowRgn,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AllowSetForegroundWindow, GW_HWNDPREV, GW_OWNER, GWLP_HWNDPARENT, GetClientRect, GetWindow,
-    GetWindowRect, IsIconic, IsWindowVisible, SW_SHOWNOACTIVATE, SWP_ASYNCWINDOWPOS,
-    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SetWindowLongPtrW,
-    SetWindowPos, ShowWindow,
+    IsIconic, IsWindowVisible, SW_SHOWNOACTIVATE, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE,
+    SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SetWindowLongPtrW, SetWindowPos, ShowWindow,
 };
 
-use crate::app_window::part_input;
+use crate::app_window::{corner_of, hwnd, part_input, rect_of};
 
 /// In the screen's pixels, counted from the corner of what the window's program draws.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -36,69 +35,48 @@ pub struct Hole {
     pub radius: i32,
 }
 
-fn hwnd(raw: isize) -> HWND {
-    raw as HWND
-}
-
 /// Where a window's program draws, on the screen.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Drawn {
-    x: i32,
-    y: i32,
-    width: i32,
-    height: i32,
-}
-
-fn drawn(window: HWND) -> Drawn {
+unsafe fn drawn(window: HWND) -> Hole {
     // SAFETY: plain calls with structs of plain data; Windows checks the handle.
     unsafe {
         let mut inner: RECT = std::mem::zeroed();
-        let mut corner = POINT { x: 0, y: 0 };
+        let corner = corner_of(window);
         GetClientRect(window, &mut inner);
-        ClientToScreen(window, &mut corner);
-        Drawn {
+        Hole {
             x: corner.x,
             y: corner.y,
             width: inner.right,
             height: inner.bottom,
+            radius: 0,
         }
     }
 }
 
-fn whole(window: HWND) -> RECT {
-    // SAFETY: as above.
-    unsafe {
-        let mut at: RECT = std::mem::zeroed();
-        GetWindowRect(window, &mut at);
-        at
-    }
+/// The region of a hole that is counted from `from`.
+pub(crate) unsafe fn rounded(from: POINT, hole: &Hole) -> HRGN {
+    let (x, y, across) = (from.x + hole.x, from.y + hole.y, 2 * hole.radius);
+    // Its right and bottom edges are left out of a round one.
+    let (right, bottom) = (x + hole.width + 1, y + hole.height + 1);
+    // SAFETY: a plain call.
+    unsafe { CreateRoundRectRgn(x, y, right, bottom, across, across) }
 }
 
-/// Leaves only `area` of a window, without the `holes`. What it shows more of than before is not wiped first, which
-/// would be a white flash.
-pub fn cut(window: isize, area: Hole, holes: &[Hole]) -> bool {
-    let window = hwnd(window);
-    let (at, inner) = (whole(window), drawn(window));
-    let (left, top) = (inner.x - at.left, inner.y - at.top);
-    // SAFETY: the regions are made here; Windows owns the one it takes, and the others are deleted.
+/// Leaves only `shows` of a window, without the `holes`, which are counted from `from`. Takes the region over.
+pub(crate) unsafe fn shape(
+    window: HWND,
+    shows: HRGN,
+    from: POINT,
+    holes: &[Hole],
+    is_wiped: bool,
+) -> bool {
+    // SAFETY: Windows owns the region it takes, and the others are deleted.
     unsafe {
-        let (x, y) = (left + area.x, top + area.y);
-        let shows = CreateRectRgn(x, y, x + area.width, y + area.height);
         for hole in holes {
-            let (x, y) = (left + hole.x, top + hole.y);
-            // Its right and bottom edges are left out of a round one.
-            let one = CreateRoundRectRgn(
-                x,
-                y,
-                x + hole.width + 1,
-                y + hole.height + 1,
-                2 * hole.radius,
-                2 * hole.radius,
-            );
+            let one = rounded(from, hole);
             CombineRgn(shows, shows, one, RGN_DIFF);
             DeleteObject(one);
         }
-        let is_cut = SetWindowRgn(window, shows, 0) != 0;
+        let is_cut = SetWindowRgn(window, shows, is_wiped.into()) != 0;
         if !is_cut {
             DeleteObject(shows);
         }
@@ -106,7 +84,24 @@ pub fn cut(window: isize, area: Hole, holes: &[Hole]) -> bool {
     }
 }
 
-fn dress(window: HWND, attribute: i32, value: i32) -> bool {
+/// Leaves only `area` of a window, without the `holes`. What it shows more of than before is not wiped first, which
+/// would be a white flash.
+pub fn cut(window: isize, area: Hole, holes: &[Hole]) -> bool {
+    let window = hwnd(window);
+    // SAFETY: plain calls; the region is made here.
+    unsafe {
+        let (at, inner) = (rect_of(window), drawn(window));
+        let from = POINT {
+            x: inner.x - at.left,
+            y: inner.y - at.top,
+        };
+        let (x, y) = (from.x + area.x, from.y + area.y);
+        let shows = CreateRectRgn(x, y, x + area.width, y + area.height);
+        shape(window, shows, from, holes, false)
+    }
+}
+
+pub(crate) fn dress(window: HWND, attribute: i32, value: i32) -> bool {
     // SAFETY: the value is of the size these attributes have and outlives the call.
     unsafe {
         DwmSetWindowAttribute(
@@ -193,7 +188,7 @@ pub fn follow(window: isize, under: isize) {
         raise_over(window, under);
         // A window's edge gets its size on the screen it comes to.
         for _ in 0..TRIES {
-            let (to, is, at) = (drawn(under), drawn(window), whole(window));
+            let (to, is, at) = (drawn(under), drawn(window), rect_of(window));
             if to == is {
                 return;
             }

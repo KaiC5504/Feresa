@@ -3,25 +3,13 @@ import type { ToolKind } from "../../protocol/ToolKind";
 import type { ToolResult } from "../../protocol/ToolResult";
 import { Counts, DiffView } from "../DiffView";
 import { namedFile } from "../../files/names";
-import { ChatIcon, type ChatIconName } from "../icons";
+import { ChatIcon } from "../icons";
 import { namedPage } from "../links";
 import { useLocalPages, useOpenUrl } from "../linksContext";
 import { shownPath } from "../paths";
-import { heldReason } from "../runs";
+import { heldReason, toolIcon } from "../runs";
 import { Fold } from "./Fold";
 import { bodyOf, foldState, type ItemProps, shownStatus, stepStatusText } from "./shared";
-
-const icons: Record<ToolKind, ChatIconName> = {
-  command: "terminal",
-  read: "file",
-  edit: "edit",
-  write: "edit",
-  search: "search",
-  web_fetch: "globe",
-  web_search: "globe",
-  mcp: "plug",
-  other: "tool",
-};
 
 export function seconds(ms: number) {
   return ms < 1000 ? `${(ms / 1000).toFixed(2)} s` : `${(ms / 1000).toFixed(1)} s`;
@@ -91,7 +79,7 @@ export function ToolStep(props: ItemProps) {
     <Fold
       open={foldState(props)}
       class="step"
-      icon={<ChatIcon name={icons[body().kind]} />}
+      icon={<ChatIcon name={toolIcon(body().kind)} />}
       label={
         <>
           {body().title}

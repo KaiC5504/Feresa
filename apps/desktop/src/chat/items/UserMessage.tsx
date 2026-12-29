@@ -1,13 +1,10 @@
 import { createResource, For, Show } from "solid-js";
-import type { ImageInput } from "../../protocol/ImageInput";
 import type { ImageRef } from "../../protocol/ImageRef";
-import { fullPath, typedText } from "../attachments";
+import { dataUrl, fullPath, typedText } from "../attachments";
 import { FileChip } from "../FileChip";
 import { openImageViewer } from "../ImageViewer";
 import type { ThreadStore } from "../threadStore";
 import { bodyOf, type ItemProps } from "./shared";
-
-const urlOf = (image: ImageInput) => `data:${image.media_type};base64,${image.data_base64}`;
 
 function UserImage(props: { image: ImageRef; store: ThreadStore; onOpen(): void }) {
   const [data] = createResource(
@@ -27,7 +24,7 @@ function UserImage(props: { image: ImageRef; store: ThreadStore; onOpen(): void 
       disabled={data() === undefined}
       onClick={() => props.onOpen()}
     >
-      <Show when={data()}>{(image) => <img src={urlOf(image())} alt="Attached image" />}</Show>
+      <Show when={data()}>{(image) => <img src={dataUrl(image())} alt="Attached image" />}</Show>
     </button>
   );
 }
@@ -49,7 +46,7 @@ export function UserBubble(props: ItemProps) {
 
   function view(index: number) {
     const images = body().images;
-    void Promise.all(images.map((image) => props.store.image(image.id).then(urlOf, () => undefined))).then((urls) => {
+    void Promise.all(images.map((image) => props.store.image(image.id).then(dataUrl, () => undefined))).then((urls) => {
       // A picture that did not load cannot be opened, and is left out of the viewer.
       const loaded = urls.flatMap((url, i) => (url === undefined ? [] : [{ url, i }]));
       void openImageViewer({

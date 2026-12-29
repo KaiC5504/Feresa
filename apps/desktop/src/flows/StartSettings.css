@@ -38,7 +38,6 @@
 }
 
 .skill-field > svg {
-  flex: none;
   color: var(--text-3);
   transform: rotate(90deg);
 }
@@ -156,7 +155,6 @@
 }
 
 .start-settings-files svg {
-  flex: none;
   color: var(--text-3);
 }
 

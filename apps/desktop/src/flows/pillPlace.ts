@@ -1,4 +1,5 @@
 import { createSignal, onCleanup } from "solid-js";
+import { readStored, writeStored } from "../state/stored";
 
 const KEY = "feresa.update-pill";
 /** Before this much a press is still a click. */
@@ -11,23 +12,12 @@ export const GAP = 8;
 type Place = { side: "left" | "right"; x: number; end: "top" | "bottom"; y: number };
 
 function stored(): Place | undefined {
-  try {
-    const { side, x, end, y } = JSON.parse(localStorage.getItem(KEY) ?? "{}") as Partial<Place>;
-    const isPlace = (side === "left" || side === "right") && (end === "top" || end === "bottom") && Number.isFinite(x) && Number.isFinite(y);
-    return isPlace ? { side, x: x!, end, y: y! } : undefined;
-  } catch {
-    return undefined;
-  }
+  const { side, x, end, y } = readStored<Partial<Place>>(KEY, {});
+  const isPlace = (side === "left" || side === "right") && (end === "top" || end === "bottom") && Number.isFinite(x) && Number.isFinite(y);
+  return isPlace ? { side, x: x!, end, y: y! } : undefined;
 }
 
-function remember(place: Place | undefined) {
-  try {
-    if (place === undefined) localStorage.removeItem(KEY);
-    else localStorage.setItem(KEY, JSON.stringify(place));
-  } catch {
-    // A full or blocked storage only forgets the place for the next start.
-  }
-}
+const remember = (place: Place | undefined) => writeStored(KEY, place && JSON.stringify(place));
 
 /** Where the owner dragged the update pill, for good; undefined leaves it over the content. */
 export function createPillPlace() {

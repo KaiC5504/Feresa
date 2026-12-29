@@ -1,4 +1,4 @@
-import { type Accessor, createSignal } from "solid-js";
+import { createSignal } from "solid-js";
 import type { Connection } from "../client/connection";
 import type { ContextCategory } from "../protocol/ContextCategory";
 import type { ContextReport } from "../protocol/ContextReport";
@@ -39,15 +39,7 @@ export function rows(categories: ContextCategory[]): CategoryRow[] {
   return sorted.map((c) => ({ ...c, share: top === 0 ? 0 : c.tokens / top }));
 }
 
-export type ContextStore = {
-  report: Accessor<ContextReport | undefined>;
-  loading: Accessor<boolean>;
-  problem: Accessor<string | undefined>;
-  /** Asks the core again, as when its figures are opened. */
-  refresh(): Promise<void>;
-};
-
-export function createContextStore(conn: Connection, threadId: string): ContextStore {
+export function createContextStore(conn: Connection, threadId: string) {
   const [report, setReport] = createSignal<ContextReport>();
   const [loading, setLoading] = createSignal(false);
   const [problem, setProblem] = createSignal<string>();
@@ -55,6 +47,7 @@ export function createContextStore(conn: Connection, threadId: string): ContextS
     report,
     loading,
     problem,
+    /** Asks the core again, as when its figures are opened. */
     async refresh() {
       setLoading(true);
       setProblem(undefined);
@@ -68,3 +61,5 @@ export function createContextStore(conn: Connection, threadId: string): ContextS
     },
   };
 }
+
+export type ContextStore = ReturnType<typeof createContextStore>;

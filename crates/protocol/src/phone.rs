@@ -6,19 +6,17 @@ use ts_rs::TS;
 use crate::FilesSent;
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, TS)]
+#[ts(optional_fields)]
 pub struct PhoneStatus {
     /// The code to scan, while one is open.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
     pub code: Option<PhoneCode>,
     /// Oldest first.
     pub phones: Vec<PairedPhone>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
     pub push_key: Option<PushKey>,
     /// Why phones cannot reach this PC now, in words.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
     pub problem: Option<String>,
 }
 
@@ -33,17 +31,16 @@ pub struct PhoneCode {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(optional_fields)]
 pub struct PairedPhone {
     pub id: String,
     pub name: String,
     pub paired_ms: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
     pub last_seen_ms: Option<i64>,
     pub link: PhoneLink,
     /// The files that wait for it or are on their way, or how the last ones went.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
     pub files: Option<FilesSent>,
 }
 
@@ -106,28 +103,23 @@ pub enum PhoneLogLevel {
 
 /// Which lines of the phones' logs to read; what is absent does not matter.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, TS)]
+#[ts(optional_fields)]
 pub struct PhoneLogParams {
     /// One phone's name or id.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
     pub phone: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
     pub since_ms: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
     pub until_ms: Option<i64>,
     /// This one and the graver ones.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
     pub level: Option<PhoneLogLevel>,
     /// The part of the app, such as `chat` or `link`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
     pub part: Option<String>,
     /// Words the line has, in any case.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
     pub text: Option<String>,
     /// The newest this many.
     pub limit: u32,

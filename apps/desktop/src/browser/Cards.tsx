@@ -8,6 +8,8 @@ import type { ClaudePages } from "./claude";
 import { DownloadRow } from "./DownloadRow";
 import type { Homecoming } from "./home";
 import { goesOn, type ListedDownload } from "./downloads";
+import { IconButton } from "./IconButton";
+import { SearchBox } from "./SearchBox";
 import type { Thing } from "./sending";
 import type { Copied, PageAsk, SitePermission } from "./shell";
 import { plain, shownOrigin } from "./site";
@@ -186,21 +188,6 @@ export function Cards(props: { page: string; browsing: Browsing; claude: ClaudeP
   );
 }
 
-function IconButton(props: { icon: IconName; label: string; keys?: string; onClick(): void }) {
-  return (
-    <button
-      type="button"
-      class="page-note-button"
-      aria-label={props.label}
-      aria-keyshortcuts={props.keys}
-      title={props.label}
-      onClick={() => props.onClick()}
-    >
-      <Icon name={props.icon} />
-    </button>
-  );
-}
-
 type CardOf = Pick<Browsing, "claudeCard">;
 
 /** Goes while it is shortened, with a `WorkLogo` in its place. */
@@ -210,7 +197,7 @@ export function WorkCard(props: {
   /** Only a command of Claude's is at work there, which cannot be kept from it. */
   command?: boolean;
   hold: Hold;
-  claude: Pick<ClaudeWorks, "takeOver" | "giveBack" | "stop">;
+  claude: ClaudeWorks["forOwner"];
   browsing: CardOf;
 }) {
   return (
@@ -224,7 +211,7 @@ export function WorkCard(props: {
         onMouseDown={(event) => event.preventDefault()}
       >
         <ClaudeMark size={16} />
-        <span class="page-note-what" title={props.work.what}>
+        <span class="page-note-what one-line" title={props.work.what}>
           {props.work.what}
         </span>
         <Show when={!props.command}>
@@ -264,7 +251,7 @@ export function WorkLogo(props: {
       {(work) => (
         <button
           type="button"
-          class="work-logo"
+          class="work-logo round"
           classList={{ "is-apart": props.apart, "is-taken": work().taken }}
           aria-label="Show Claude's card"
           title={work().what}
@@ -316,19 +303,7 @@ function FindCard(props: { hold: Hold; browsing: Browsing }) {
         event.preventDefault();
       }}
     >
-      <label class="page-search">
-        <Icon name="find" />
-        <input
-          ref={box}
-          class="page-find-box"
-          type="text"
-          aria-label="Find in page"
-          autocomplete="off"
-          spellcheck={false}
-          value={find().text()}
-          onInput={() => find().search(box.value)}
-        />
-      </label>
+      <SearchBox ref={box} inputClass="page-find-box" label="Find in page" value={find().text()} onInput={(text) => find().search(text)} />
       <span class="page-find-count" role="status">
         {count()}
       </span>
@@ -343,7 +318,7 @@ function PickCard(props: { hold: Hold; onStop(): void }) {
   return (
     <div ref={(card) => props.hold(card)} class="popover page-note" role="group" aria-label="Picking an element">
       <Icon name="pick" />
-      <span class="page-note-what">Click something on the page</span>
+      <span class="page-note-what one-line">Click something on the page</span>
       <Button size="sm" onClick={() => props.onStop()}>
         Cancel
       </Button>
@@ -386,14 +361,15 @@ export function SendCard(props: { thing: Thing; page: string; hold: Hold; browsi
           {(picture) => <img src={`data:image/jpeg;base64,${picture()}`} alt="" />}
         </Show>
         <div class="page-send-what">
-          <b>{props.thing.title}</b>
-          <span>{props.thing.detail}</span>
+          <b class="one-line">{props.thing.title}</b>
+          <span class="one-line">{props.thing.detail}</span>
         </div>
         <IconButton icon="close" label="Do not send" keys="Escape" onClick={() => sending().drop(props.page)} />
       </div>
       <div class="page-send-say">
         <textarea
           ref={box}
+          class="bare-input"
           rows="1"
           aria-label="Message to Claude"
           placeholder="What should Claude do with it?"
@@ -413,7 +389,7 @@ export function SendCard(props: { thing: Thing; page: string; hold: Hold; browsi
           Send
         </Button>
       </div>
-      <p class="page-send-to">{chat() === undefined ? "This session has no open chat." : `Goes to “${chat()!.title}”`}</p>
+      <p class="page-send-to one-line">{chat() === undefined ? "This session has no open chat." : `Goes to “${chat()!.title}”`}</p>
     </div>
   );
 }

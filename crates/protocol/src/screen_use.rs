@@ -23,11 +23,11 @@ pub enum ScreenDeed {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(tag = "tool", rename_all = "snake_case")]
+#[ts(optional_fields)]
 pub enum ScreenTask {
     Open {
         /// A name; without it, the one in the session's tab or the only one paired.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[ts(optional)]
         device: Option<String>,
     },
     Look {},
@@ -35,13 +35,10 @@ pub enum ScreenTask {
     Act {
         action: ScreenDeed,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[ts(optional)]
         at: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[ts(optional)]
         to: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[ts(optional)]
         text: Option<String>,
     },
 }

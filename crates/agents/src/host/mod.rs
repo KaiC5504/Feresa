@@ -17,7 +17,9 @@ use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use feresa_helper_protocol::{MAX_WRITE_TAG, Spawn, TapeError, TapeWriter, ToHelper, write_chunks};
+use feresa_helper_protocol::{
+    MAX_WRITE_TAG, Spawn, TapeError, TapeWriter, ToHelper, codes, write_chunks,
+};
 use tokio::sync::{mpsc, watch};
 
 use self::delivery::Delivery;
@@ -135,6 +137,7 @@ pub(crate) struct ChildShared {
     exited: watch::Sender<bool>,
 }
 
+#[derive(Default)]
 pub(crate) struct ChildState {
     pub(crate) gone: bool,
     pub(crate) queue_full: bool,
@@ -144,19 +147,6 @@ pub(crate) struct ChildState {
     /// The last seq the tape holds, with nothing missing before it.
     pub(crate) taped_through: u64,
     saved_sent: u64,
-}
-
-impl ChildState {
-    pub(crate) fn new(tape: Option<PathBuf>, taped_through: u64) -> ChildState {
-        ChildState {
-            gone: false,
-            queue_full: false,
-            exit_seq: None,
-            tape,
-            taped_through,
-            saved_sent: 0,
-        }
-    }
 }
 
 impl ChildShared {
@@ -187,9 +177,13 @@ impl ChildShared {
         self.outbox.send(message)
     }
 
-    pub(crate) fn control(self: &Arc<Self>) -> ChildControl {
-        ChildControl {
-            shared: self.clone(),
+    /// The host refused a command for the child, for the reason `code` stands for.
+    pub(crate) fn refused(&self, code: &str) {
+        let mut state = self.state();
+        match code {
+            codes::STDIN_QUEUE_FULL => state.queue_full = true,
+            codes::STDIN_CLOSED | codes::NO_SUCH_CHILD => state.gone = true,
+            _ => {}
         }
     }
 }
@@ -230,6 +224,13 @@ impl ChildControl {
             child: self.shared.child,
             cols,
             rows,
+        });
+    }
+
+    fn replay(&self, from_seq: u64) {
+        self.shared.send(ToHelper::Replay {
+            child: self.shared.child,
+            from_seq,
         });
     }
 
@@ -328,17 +329,37 @@ pub(crate) fn started(
     key: ChildKey,
     tape: Option<(TapeWriter, PathBuf)>,
     outbox: Arc<dyn Outbox>,
-) -> (Arc<ChildShared>, Delivery, Child) {
+) -> (Delivery, Child) {
+    hold(child, pid, key, 0, None, tape, outbox)
+}
+
+/// `after` is the last seq the core has, `exit_seq` that of the Exit when the host has it.
+fn hold(
+    child: u64,
+    pid: u32,
+    key: ChildKey,
+    after: u64,
+    exit_seq: Option<u64>,
+    tape: Option<(TapeWriter, PathBuf)>,
+    outbox: Arc<dyn Outbox>,
+) -> (Delivery, Child) {
     let (tape, tape_file) = tape.unzip();
-    let shared = ChildShared::new(child, outbox, ChildState::new(tape_file, 0));
-    let (delivery, records) = delivery::start(shared.clone(), tape, 0);
+    let state = ChildState {
+        gone: exit_seq.is_some(),
+        exit_seq,
+        tape: tape_file,
+        taped_through: after,
+        ..ChildState::default()
+    };
+    let shared = ChildShared::new(child, outbox, state);
+    let (delivery, records) = delivery::start(shared.clone(), tape, after);
     let made = Child {
         key,
         pid,
         records,
-        control: shared.control(),
+        control: ChildControl { shared },
     };
-    (shared, delivery, made)
+    (delivery, made)
 }
 
 /// The core's end of a child the host reported, its records due from `from_seq` and its tape in
@@ -349,7 +370,7 @@ pub(crate) fn adopt(
     from_seq: u64,
     tapes: Option<&Path>,
     outbox: Arc<dyn Outbox>,
-) -> (Arc<ChildShared>, Delivery, Child) {
+) -> (Delivery, Child) {
     let tape = tapes.and_then(|tapes| {
         let path = tape_path(tapes, &key);
         match TapeWriter::reopen(&path) {
@@ -362,22 +383,9 @@ pub(crate) fn adopt(
             }
         }
     });
-    let (tape, tape_file) = tape.unzip();
     let after = from_seq.saturating_sub(1);
-    let mut state = ChildState::new(tape_file, after);
-    if !info.alive {
-        state.exit_seq = Some(info.last_seq);
-        state.gone = true;
-    }
-    let shared = ChildShared::new(info.child, outbox, state);
-    let (delivery, records) = delivery::start(shared.clone(), tape, after);
-    let made = Child {
-        key,
-        pid: info.pid,
-        records,
-        control: shared.control(),
-    };
-    (shared, delivery, made)
+    let exit_seq = (!info.alive).then_some(info.last_seq);
+    hold(info.child, info.pid, key, after, exit_seq, tape, outbox)
 }
 
 pub(crate) fn remove_tape(tape: &Path) {

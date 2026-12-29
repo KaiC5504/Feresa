@@ -1,0 +1,27 @@
+.picture-cards {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.picture-card {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--surface);
+  text-align: left;
+}
+
+.picture-card:hover {
+  border-color: var(--line-2);
+}
+
+.picture-card > :first-child {
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  background: var(--raised);
+}

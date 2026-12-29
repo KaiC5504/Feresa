@@ -156,27 +156,15 @@ pub(super) struct OpenCall {
     pub movable: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Role {
-    Step,
-    Subagent,
-    Question,
-    Plan,
-    Todo,
-    Draft,
-    Batch,
-    Finish,
-    DeleteAsk,
-    Skill,
-}
-
 #[derive(Debug, Clone)]
 struct ToolUse {
     name: String,
     input: Value,
-    role: Role,
+    /// It changes the turn's one list of steps instead of making an item.
+    todo: bool,
 }
 
+#[derive(Default)]
 pub struct Mapper {
     prefix: String,
     /// Counted per kind, so that a kind added later leaves the others' ids as they were.
@@ -200,7 +188,7 @@ pub struct Mapper {
     /// The `initialize` reply's account, cut down to the fields that say how it pays.
     account: Option<Value>,
     key_source: Option<String>,
-    efforts_by_model: HashMap<String, Vec<String>>,
+    efforts_by_model: HashMap<String, Vec<Choice>>,
     /// The full model name each choice stands for, by the choice's id.
     resolved_models: Vec<(String, String)>,
     /// The mode to go back to when a plan is approved.
@@ -240,8 +228,8 @@ pub fn modes() -> Vec<Choice> {
     ]
 }
 
+#[derive(Default)]
 struct Todo {
-    id: ItemId,
     entries: Vec<(String, TodoEntry)>,
     /// The turn it was set in with Feresa's own tool, which tells Claude that a turn that ends on
     /// the last step finishes it. `None` once a later message began other work.
@@ -283,56 +271,19 @@ fn hook_ask(id: &str, point: HookPoint, input: Value) -> serde_json::Result<Hook
 impl Mapper {
     /// `prefix` makes the ids this mapper invents unique in the thread; a new one per process.
     pub fn new(spec: &ThreadStart, prefix: &str) -> Mapper {
-        let mode = spec.mode.clone().unwrap_or_else(|| DEFAULT_MODE.into());
-        let mode_before_plan = if mode == PLAN_MODE {
-            ASK_MODE.to_string()
-        } else {
-            mode.clone()
-        };
-        let meta = ThreadMeta {
-            model: spec.model.clone(),
-            effort: spec.effort.clone(),
-            mode: Some(mode),
-            modes: modes(),
-            ..ThreadMeta::default()
-        };
-        Mapper {
+        let mut mapper = Mapper {
             prefix: prefix.to_string(),
-            serials: BTreeMap::new(),
-            asked: VecDeque::new(),
-            waiting: Vec::new(),
-            doubted: Vec::new(),
-            tells: false,
-            turn: None,
-            turns: 0,
-            status: ThreadStatus::Idle,
-            session: None,
-            meta,
-            sent_meta: None,
-            account: None,
-            key_source: None,
-            efforts_by_model: HashMap::new(),
-            resolved_models: Vec::new(),
-            mode_before_plan,
-            in_context: None,
-            items: Vec::new(),
-            index: HashMap::new(),
-            tools: HashMap::new(),
-            open_calls: Vec::new(),
-            pending: Vec::new(),
-            hooks: Vec::new(),
-            background: BTreeMap::new(),
-            tasks: Tasks::default(),
-            stream_message: HashMap::new(),
-            open_block: HashMap::new(),
-            blocks_seen: BTreeMap::new(),
-            todo: Todo {
-                id: ItemId(format!("{prefix}-todo")),
-                entries: Vec::new(),
-                set_in: None,
-                shown: None,
+            meta: ThreadMeta {
+                model: spec.model.clone(),
+                effort: spec.effort.clone(),
+                modes: modes(),
+                ..ThreadMeta::default()
             },
-        }
+            mode_before_plan: ASK_MODE.to_string(),
+            ..Mapper::default()
+        };
+        mapper.set_mode(spec.mode.clone().unwrap_or_else(|| DEFAULT_MODE.into()));
+        mapper
     }
 
     /// One line from the CLI's stdout. A line that cannot be read is logged and gives nothing.
@@ -359,15 +310,7 @@ impl Mapper {
         self.close_turn(outcome, None, &mut out);
         self.waiting.clear();
         // Background agents end with the process.
-        let carried: Vec<ItemId> = self
-            .background
-            .keys()
-            .map(|id| ItemId(id.clone()))
-            .collect();
-        for id in &carried {
-            self.update(id, &mut out, close_open);
-        }
-        self.background.clear();
+        self.end_carried(|_| true, &mut out);
         self.meta.stop_background(at_ms);
         self.flush_meta(&mut out);
         out
@@ -383,14 +326,15 @@ impl Mapper {
     }
 
     pub(super) fn take_hook(&mut self, id: &str) -> Option<HookAsk> {
-        let at = self.hooks.iter().position(|ask| ask.id == id)?;
-        Some(self.hooks.remove(at))
+        self.hooks.extract_if(.., |ask| ask.id == id).next()
     }
 
-    pub(super) fn host_request(&mut self, request: HostRequest) -> String {
+    /// The line that asks the CLI for `asked`, whose reply is told by its id.
+    pub(super) fn host_request(&mut self, asked: HostRequest, request: Value) -> String {
         let id = self.next_id("r");
-        self.asked.push_back((id.clone(), request));
-        id
+        let line = control::request(&id, request);
+        self.asked.push_back((id, asked));
+        line
     }
 
     pub(super) fn forget_requests(&mut self, which: impl Fn(&HostRequest) -> bool) {
@@ -404,9 +348,39 @@ impl Mapper {
             .map(|(_, p)| p.kind)
     }
 
-    pub(super) fn take_pending(&mut self, item_id: &ItemId) -> Option<Pending> {
-        let at = self.pending.iter().position(|(id, _)| id == item_id)?;
-        Some(self.pending.remove(at).1)
+    pub(super) fn take_pending(&mut self, item_id: &ItemId, kind: PendingKind) -> Option<Pending> {
+        let asked = |(id, p): &mut (ItemId, Pending)| id == item_id && p.kind == kind;
+        Some(self.pending.extract_if(.., asked).next()?.1)
+    }
+
+    /// Shows what became of a request of the CLI's, on its item and on the step it is about.
+    pub(super) fn settle(
+        &mut self,
+        item_id: &ItemId,
+        tool_use_id: Option<String>,
+        decision: Decision,
+        answers: Option<Vec<Vec<String>>>,
+        out: &mut Vec<Effect>,
+    ) {
+        self.update(item_id, out, |body| match body {
+            ItemBody::Approval(Approval { state, .. }) | ItemBody::PlanProposal { state, .. } => {
+                *state = decision;
+            }
+            ItemBody::Question(question) => {
+                question.state = decision;
+                question.answers = answers;
+            }
+            _ => {}
+        });
+        if let Some(step) = tool_use_id {
+            let status = if decision == Decision::Denied {
+                StepStatus::Denied
+            } else {
+                StepStatus::Running
+            };
+            self.set_step_status(&step, status, out);
+        }
+        self.sync_status(out);
     }
 
     /// Changes an item of the running turn and sends it again if it changed.
@@ -600,7 +574,7 @@ impl Mapper {
                     }
                 });
             }
-            Line::Unknown { kind, .. } => unrecognised(&kind),
+            Line::Unknown { kind } => unrecognised(&kind),
         }
     }
 
@@ -695,8 +669,7 @@ impl Mapper {
             }
             None => {
                 let body = text_body(thinking, text, true);
-                let item = self.item(id, parent.as_deref(), at_ms, body);
-                self.upsert(item, out);
+                self.add(id, parent.as_deref(), at_ms, body, out);
             }
         }
     }
@@ -778,13 +751,8 @@ impl Mapper {
                 }
             });
         } else if !text.is_empty() {
-            let item = self.item(
-                id,
-                parent.as_deref(),
-                at_ms,
-                text_body(thinking, text, false),
-            );
-            self.upsert(item, out);
+            let body = text_body(thinking, text, false);
+            self.add(id, parent.as_deref(), at_ms, body, out);
         }
     }
 
@@ -800,124 +768,30 @@ impl Mapper {
         if self.tools.contains_key(&id) {
             return;
         }
-        let role = match name.as_str() {
-            "AskUserQuestion" => Role::Question,
-            "ExitPlanMode" => Role::Plan,
-            "TaskCreate" | "TaskUpdate" | "TaskGet" | "TaskList" | "TodoWrite" | "TodoRead" => {
-                Role::Todo
-            }
+        let todo = match name.as_str() {
+            "TaskCreate" | "TaskUpdate" | "TaskGet" | "TaskList" | "TodoWrite" | "TodoRead" => true,
             // The owner follows the main agent's; a subagent has the tool too.
-            PROGRESS_TOOL if parent.is_none() => Role::Todo,
-            "Agent" | "Task" => Role::Subagent,
-            DRAFT_TOOL => Role::Draft,
-            BATCH_TOOL => Role::Batch,
-            FINISH_TOOL => Role::Finish,
-            ASK_DELETE_TOOL => Role::DeleteAsk,
-            SKILL_TOOL => Role::Skill,
-            _ => Role::Step,
+            PROGRESS_TOOL => parent.is_none(),
+            _ => false,
         };
-        match role {
-            Role::Step => {
-                let (kind, title, detail) = describe(&name, &input);
-                let step = ToolStep {
-                    kind,
-                    title,
-                    detail: detail.map(|d| shortened(&d, MAX_RESULT)),
-                    status: StepStatus::Running,
-                    input: bounded(&input),
-                    result: None,
-                    duration_ms: None,
-                    elapsed_s: None,
-                };
-                let item = self.item(
-                    id.clone(),
-                    parent.as_deref(),
-                    at_ms,
-                    ItemBody::ToolStep(step),
-                );
-                self.upsert(item, out);
-            }
-            Role::Subagent => {
-                let label = text_field(&input, "description")
-                    .or_else(|| text_field(&input, "subagent_type"))
-                    .unwrap_or_else(|| "Subagent".into());
-                let body = ItemBody::Subagent {
-                    label,
-                    prompt: text_field(&input, "prompt").unwrap_or_default(),
-                    status: StepStatus::Running,
-                    background: false,
-                    latest_step: None,
-                    summary: None,
-                };
-                let item = self.item(id.clone(), parent.as_deref(), at_ms, body);
-                self.upsert(item, out);
-            }
-            Role::Draft => {
-                let body = ItemBody::IssueDraft {
-                    draft_id: None,
-                    title: text_field(&input, "title").unwrap_or_default(),
-                    status: StepStatus::Running,
-                };
-                let item = self.item(id.clone(), parent.as_deref(), at_ms, body);
-                self.upsert(item, out);
-            }
-            Role::Batch => {
-                let body = ItemBody::IssueBatch {
-                    issues: issue_numbers(&input),
-                    kept: None,
-                    reason: text_field(&input, "reason").unwrap_or_default(),
-                    status: StepStatus::Running,
-                };
-                let item = self.item(id.clone(), parent.as_deref(), at_ms, body);
-                self.upsert(item, out);
-            }
-            Role::Finish => {
-                let body = ItemBody::SafeToRemove {
-                    summary: text_field(&input, "summary").unwrap_or_default(),
-                    facts: Vec::new(),
-                    still_here: Vec::new(),
-                    completed: completed_work(&input),
-                    how_to_test: lines_of(&input["how_to_test"]),
-                    status: StepStatus::Running,
-                };
-                let item = self.item(id.clone(), parent.as_deref(), at_ms, body);
-                self.upsert(item, out);
-            }
-            Role::DeleteAsk => {
-                let body = ItemBody::DeleteAsk {
-                    folders: Vec::new(),
-                    status: StepStatus::Running,
-                };
-                let item = self.item(id.clone(), parent.as_deref(), at_ms, body);
-                self.upsert(item, out);
-            }
-            Role::Skill => {
-                let body = ItemBody::SkillCard {
-                    skill_id: None,
-                    name: text_field(&input, "name").unwrap_or_default(),
-                    status: StepStatus::Running,
-                };
-                let item = self.item(id.clone(), parent.as_deref(), at_ms, body);
-                self.upsert(item, out);
-            }
-            Role::Todo if name == "TodoWrite" => {
-                self.todo.entries = input
-                    .get("todos")
-                    .and_then(Value::as_array)
-                    .into_iter()
-                    .flatten()
-                    .enumerate()
-                    .filter_map(|(n, todo)| {
-                        let text = text_field(todo, "content")?;
-                        let status = todo_status(todo.get("status")?.as_str()?)?;
-                        Some((n.to_string(), TodoEntry { text, status }))
-                    })
-                    .collect();
-                self.show_todo(at_ms, out);
-            }
-            _ => {}
+        // Claude Code asks the owner's word on a question or a plan, which makes their items.
+        let asks = matches!(name.as_str(), "AskUserQuestion" | "ExitPlanMode");
+        if name == "TodoWrite" {
+            let entry = |(n, todo): (usize, &Value)| {
+                let text = text_field(todo, "content")?;
+                let status = todo_status(todo["status"].as_str()?)?;
+                Some((n.to_string(), TodoEntry { text, status }))
+            };
+            self.todo.entries = each(&input["todos"])
+                .enumerate()
+                .filter_map(entry)
+                .collect();
+            self.show_todo(at_ms, out);
+        } else if !todo && !asks {
+            let body = call_body(&name, &input);
+            self.add(id.clone(), parent.as_deref(), at_ms, body, out);
         }
-        self.tools.insert(id, ToolUse { name, input, role });
+        self.tools.insert(id, ToolUse { name, input, todo });
     }
 
     fn user(&mut self, line: wire::MessageLine, at_ms: i64, out: &mut Vec<Effect>) {
@@ -925,6 +799,8 @@ impl Mapper {
         // all come as user messages; only tool results and Claude Code's own word that a
         // background agent stopped matter here.
         let main = line.parent_tool_use_id.is_none();
+        let single = matches!(&line.message.content, Content::Blocks(blocks) if blocks.len() == 1);
+        let structured = line.tool_use_result.filter(|_| single).unwrap_or_default();
         let blocks = match line.message.content {
             Content::Blocks(blocks) => blocks,
             Content::Text(text) => {
@@ -934,7 +810,6 @@ impl Mapper {
                 return;
             }
         };
-        let single = blocks.len() == 1;
         for block in blocks {
             match block {
                 Block::ToolResult {
@@ -942,12 +817,7 @@ impl Mapper {
                     content,
                     is_error,
                 } => {
-                    let structured = if single {
-                        line.tool_use_result.as_ref()
-                    } else {
-                        None
-                    };
-                    self.tool_result(&tool_use_id, &content, is_error, structured, at_ms, out);
+                    self.tool_result(&tool_use_id, &content, is_error, &structured, at_ms, out);
                     self.open_calls.retain(|call| call.id != tool_use_id);
                     self.make_way(out);
                 }
@@ -981,18 +851,13 @@ impl Mapper {
     ) {
         // Shell tasks end with the same notice; a sub-agent's foreground command can get it
         // before its result, which must still find the step.
-        let agent = self
-            .tools
-            .get(tool_use_id)
-            .is_some_and(|tool| tool.role == Role::Subagent);
-        if !agent {
-            return;
-        }
+        let mut agent = false;
         self.update(&ItemId(tool_use_id.into()), out, |body| {
             if let ItemBody::Subagent {
                 status, summary, ..
             } = body
             {
+                agent = true;
                 if let Some(ended) = ended {
                     *status = ended;
                 }
@@ -1001,19 +866,20 @@ impl Mapper {
                 }
             }
         });
-        if ended.is_some() {
-            let steps: Vec<ItemId> = self
-                .background
-                .values()
-                .filter(|item| item.parent_id.as_ref().is_some_and(|p| p.0 == tool_use_id))
-                .map(|item| item.id.clone())
-                .collect();
-            for id in &steps {
-                self.update(id, out, close_open);
-            }
-            self.background.retain(|id, item| {
-                id != tool_use_id && item.parent_id.as_ref().is_none_or(|p| p.0 != tool_use_id)
-            });
+        if agent && ended.is_some() {
+            self.background.remove(tool_use_id);
+            let own = |item: &Item| item.parent_id.as_ref().is_some_and(|p| p.0 == tool_use_id);
+            self.end_carried(own, out);
+        }
+    }
+
+    /// Closes and lets go of `which` of the items kept past their turn.
+    fn end_carried(&mut self, which: impl Fn(&Item) -> bool, out: &mut Vec<Effect>) {
+        let ended = self.background.values().filter(|item| which(item));
+        let ended: Vec<ItemId> = ended.map(|item| item.id.clone()).collect();
+        for id in &ended {
+            self.update(id, out, close_open);
+            self.background.remove(&id.0);
         }
     }
 
@@ -1022,200 +888,122 @@ impl Mapper {
         tool_use_id: &str,
         content: &Value,
         is_error: bool,
-        structured: Option<&Value>,
+        structured: &Value,
         at_ms: i64,
         out: &mut Vec<Effect>,
     ) {
         let Some(tool) = self.tools.get(tool_use_id).cloned() else {
             return;
         };
-        let item_id = ItemId(tool_use_id.into());
-        match tool.role {
-            Role::Step => {
-                let text = content_text(content);
-                let posted = (tool.name == POST_TOOL && !is_error)
-                    .then(|| issue_number(&text))
-                    .flatten();
-                let result = if is_error {
-                    ToolResult::Error {
-                        message: shortened(&text, MAX_RESULT),
-                    }
-                } else {
-                    step_result(&tool.name, &tool.input, text, structured)
-                };
-                self.update(&item_id, out, |body| {
-                    if let ItemBody::ToolStep(step) = body {
-                        if step.status != StepStatus::Denied {
-                            step.status = if is_error {
-                                StepStatus::Failed
-                            } else {
-                                StepStatus::Done
-                            };
-                        }
-                        step.result = Some(result);
-                        if posted.is_some() {
-                            step.detail = posted;
-                        }
-                    }
-                });
+        if tool.todo {
+            if !is_error {
+                self.todo_result(&tool, structured, at_ms, out);
             }
-            Role::Draft => {
-                // A draft the answer does not name cannot be shown, so it counts as not made.
-                let made = if is_error {
-                    None
-                } else {
-                    draft_id_in(&content_text(content)).map(String::from)
-                };
-                self.update(&item_id, out, |body| {
-                    if let ItemBody::IssueDraft {
-                        draft_id, status, ..
-                    } = body
-                    {
-                        *status = if made.is_some() {
-                            StepStatus::Done
-                        } else {
-                            StepStatus::Failed
-                        };
-                        *draft_id = made;
-                    }
-                });
-            }
-            Role::Batch => {
-                self.update(&item_id, out, |body| {
-                    if let ItemBody::IssueBatch { status, .. } = body {
-                        *status = if is_error {
-                            StepStatus::Failed
-                        } else {
-                            StepStatus::Done
-                        };
-                    }
-                });
-            }
-            Role::Finish => {
-                let text = content_text(content);
-                let found = if is_error {
-                    None
-                } else {
-                    finish_facts_in(&text)
-                };
-                self.update(&item_id, out, |body| {
-                    if let ItemBody::SafeToRemove {
-                        facts,
-                        still_here,
-                        status,
-                        ..
-                    } = body
-                    {
-                        if found.is_some() {
-                            *still_here = finish_still_here_in(&text);
-                        }
-                        *status = if found.is_some() {
-                            StepStatus::Done
-                        } else {
-                            StepStatus::Failed
-                        };
-                        *facts = found.unwrap_or_default();
-                    }
-                });
-            }
-            Role::DeleteAsk => {
-                let asked = if is_error {
-                    Vec::new()
-                } else {
-                    asked_folders_in(&content_text(content))
-                };
-                self.update(&item_id, out, |body| {
-                    if let ItemBody::DeleteAsk { folders, status } = body {
-                        *status = if asked.is_empty() {
-                            StepStatus::Failed
-                        } else {
-                            StepStatus::Done
-                        };
-                        *folders = asked;
-                    }
-                });
-            }
-            Role::Skill => {
-                let made = if is_error {
-                    None
-                } else {
-                    skill_id_in(&content_text(content)).map(String::from)
-                };
-                self.update(&item_id, out, |body| {
-                    if let ItemBody::SkillCard {
-                        skill_id, status, ..
-                    } = body
-                    {
-                        *status = if made.is_some() {
-                            StepStatus::Done
-                        } else {
-                            StepStatus::Failed
-                        };
-                        *skill_id = made;
-                    }
-                });
-            }
-            Role::Subagent => {
-                let launched =
-                    !is_error && content_text(content).starts_with("Async agent launched");
-                let ended = structured
-                    .and_then(|s| s.get("status"))
-                    .and_then(Value::as_str)
-                    .and_then(subagent_status);
-                // The chat tells a call Feresa refused from a failed one by the reason.
-                let refused = Some(content_text(content))
-                    .filter(|text| is_error && text.contains(" hook error: Feresa "));
-                self.update(&item_id, out, |body| {
-                    if let ItemBody::Subagent {
-                        status,
-                        background,
-                        summary,
-                        ..
-                    } = body
-                    {
-                        if let Some(why) = refused {
-                            *summary = Some(shortened(&why, MAX_FIELD));
-                        }
-                        if launched {
-                            *background = true;
-                        } else {
-                            *status = if is_error {
-                                StepStatus::Failed
-                            } else {
-                                ended.unwrap_or(StepStatus::Done)
-                            };
-                        }
-                    }
-                });
-            }
-            Role::Todo if !is_error => self.todo_result(&tool, structured, at_ms, out),
-            Role::Todo | Role::Question | Role::Plan => {}
+            return;
         }
+        let done = |ok: bool| {
+            if ok {
+                StepStatus::Done
+            } else {
+                StepStatus::Failed
+            }
+        };
+        let text = content_text(content);
+        self.update(&ItemId(tool_use_id.into()), out, |body| {
+            let answer = (!is_error).then_some(text.as_str());
+            match body {
+                ItemBody::ToolStep(step) => {
+                    if step.status != StepStatus::Denied {
+                        step.status = done(!is_error);
+                    }
+                    if tool.name == POST_TOOL
+                        && let Some(posted) = answer.and_then(issue_number)
+                    {
+                        step.detail = Some(posted);
+                    }
+                    step.result = Some(if is_error {
+                        ToolResult::Error {
+                            message: shortened(&text, MAX_RESULT),
+                        }
+                    } else {
+                        step_result(&tool.name, &tool.input, text, structured)
+                    });
+                }
+                // A draft the answer does not name cannot be shown, so it counts as not made.
+                ItemBody::IssueDraft {
+                    draft_id: made,
+                    status,
+                    ..
+                } => {
+                    *made = answer.and_then(draft_id_in).map(String::from);
+                    *status = done(made.is_some());
+                }
+                ItemBody::SkillCard {
+                    skill_id: made,
+                    status,
+                    ..
+                } => {
+                    *made = answer.and_then(skill_id_in).map(String::from);
+                    *status = done(made.is_some());
+                }
+                ItemBody::IssueBatch { status, .. } => *status = done(!is_error),
+                ItemBody::SafeToRemove {
+                    facts,
+                    still_here,
+                    status,
+                    ..
+                } => {
+                    let found = answer.and_then(finish_facts_in);
+                    *status = done(found.is_some());
+                    if found.is_some() {
+                        *still_here = finish_still_here_in(&text);
+                    }
+                    *facts = found.unwrap_or_default();
+                }
+                ItemBody::DeleteAsk { folders, status } => {
+                    *folders = answer.map(asked_folders_in).unwrap_or_default();
+                    *status = done(!folders.is_empty());
+                }
+                ItemBody::Subagent {
+                    status,
+                    background,
+                    summary,
+                    ..
+                } => match answer {
+                    Some(text) if text.starts_with("Async agent launched") => *background = true,
+                    Some(_) => {
+                        let ended = structured["status"].as_str().and_then(subagent_status);
+                        *status = ended.unwrap_or(StepStatus::Done);
+                    }
+                    None => {
+                        *status = StepStatus::Failed;
+                        // The chat tells a call Feresa refused from a failed one by the reason.
+                        if text.contains(" hook error: Feresa ") {
+                            *summary = Some(shortened(&text, MAX_FIELD));
+                        }
+                    }
+                },
+                _ => {}
+            }
+        });
     }
 
     fn todo_result(
         &mut self,
         tool: &ToolUse,
-        structured: Option<&Value>,
+        structured: &Value,
         at_ms: i64,
         out: &mut Vec<Effect>,
     ) {
-        let field = |name: &str| {
-            structured
-                .and_then(|s| s.get(name))
-                .or_else(|| tool.input.get(name))
-                .and_then(id_text)
-        };
         let turn = self.turn.as_ref().map(|turn| turn.id.clone());
         self.todo.set_in = turn.filter(|_| tool.name == PROGRESS_TOOL);
         match tool.name.as_str() {
             PROGRESS_TOOL => {
-                let Some(steps) = tool.input.get("steps").and_then(Value::as_array) else {
+                let Some(steps) = tool.input["steps"].as_array() else {
                     return;
                 };
-                let done = tool.input.get("done").and_then(Value::as_bool) == Some(true);
-                let current = tool.input.get("current").and_then(Value::as_u64);
-                let current = current.map_or(1, |n| n as usize);
+                let done = tool.input["done"] == true;
+                let current = tool.input["current"].as_u64().map_or(1, |n| n as usize);
                 let entry = |(at, step): (usize, &Value)| {
                     let status = match (at + 1).cmp(&current) {
                         _ if done => TodoStatus::Done,
@@ -1229,12 +1017,11 @@ impl Mapper {
                 self.todo.entries = steps.iter().enumerate().filter_map(entry).collect();
             }
             "TaskCreate" => {
-                let task = structured.and_then(|s| s.get("task"));
-                let Some(id) = task.and_then(|t| t.get("id")).and_then(id_text) else {
+                let task = &structured["task"];
+                let Some(id) = id_text(&task["id"]) else {
                     return;
                 };
-                let text = task
-                    .and_then(|t| text_field(t, "subject"))
+                let text = text_field(task, "subject")
                     .or_else(|| text_field(&tool.input, "subject"))
                     .unwrap_or_default();
                 let entry = TodoEntry {
@@ -1244,11 +1031,14 @@ impl Mapper {
                 self.todo.entries.push((id, entry));
             }
             "TaskUpdate" => {
-                let Some(id) = field("taskId") else {
+                let id = structured
+                    .get("taskId")
+                    .or_else(|| tool.input.get("taskId"));
+                let Some(id) = id.and_then(id_text) else {
                     return;
                 };
                 let status = structured
-                    .and_then(|s| s.pointer("/statusChange/to"))
+                    .pointer("/statusChange/to")
                     .or_else(|| tool.input.get("status"))
                     .and_then(Value::as_str);
                 if status == Some("deleted") {
@@ -1292,7 +1082,7 @@ impl Mapper {
         let turn_id = self.turn.as_ref().map(|t| t.id.clone());
         let (turn_id, at_ms) = self.todo.shown.get_or_insert((turn_id, at_ms)).clone();
         let item = Item {
-            id: self.todo.id.clone(),
+            id: ItemId(format!("{}-todo", self.prefix)),
             turn_id,
             parent_id: None,
             at_ms,
@@ -1340,7 +1130,7 @@ impl Mapper {
             && counted
             && let Some(used) = self.in_context
         {
-            let window = |usage: &Value| usage.get("contextWindow").and_then(Value::as_u64);
+            let window = |usage: &Value| usage["contextWindow"].as_u64();
             let max = self
                 .meta
                 .model
@@ -1388,16 +1178,7 @@ impl Mapper {
         agents.extend(
             self.items
                 .iter()
-                .filter(|item| {
-                    matches!(
-                        item.body,
-                        ItemBody::Subagent {
-                            status: StepStatus::Running,
-                            background: true,
-                            ..
-                        }
-                    )
-                })
+                .filter(|item| works_in_background(item))
                 .map(|item| item.id.0.as_str()),
         );
         let ids: Vec<(ItemId, bool)> = self
@@ -1539,10 +1320,7 @@ impl Mapper {
                     .live(&mut self.meta.background_tasks, line, at_ms);
             }
             System::CompactBoundary(raw) => {
-                let number = |name: &str| {
-                    raw.pointer(&format!("/compact_metadata/{name}"))
-                        .and_then(Value::as_u64)
-                };
+                let number = |name: &str| raw["compact_metadata"][name].as_u64();
                 let compacted = match (number("pre_tokens"), number("post_tokens")) {
                     (Some(before), Some(after)) => Some(Compacted {
                         before,
@@ -1570,11 +1348,10 @@ impl Mapper {
                     text,
                     compacted,
                 };
-                let item = self.item(id, None, at_ms, body);
-                self.upsert(item, out);
+                self.add(id, None, at_ms, body, out);
             }
             System::ApiRetry(raw) => {
-                let number = |name: &str| raw.get(name).and_then(Value::as_u64);
+                let number = |name: &str| raw[name].as_u64();
                 let text = match (number("attempt"), number("max_retries")) {
                     (Some(attempt), Some(max)) => {
                         format!("The request failed; retrying ({attempt} of {max}).")
@@ -1585,17 +1362,12 @@ impl Mapper {
             }
             System::CommandsChanged(raw) => self.commands_listed(&raw, out),
             System::Noise => {}
-            System::Unknown { subtype, .. } => unrecognised(&format!("system/{subtype}")),
+            System::Unknown { subtype } => unrecognised(&format!("system/{subtype}")),
         }
     }
 
     fn cli_request(&mut self, line: wire::ControlRequestLine, at_ms: i64, out: &mut Vec<Effect>) {
-        let subtype = line
-            .request
-            .get("subtype")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_string();
+        let subtype = line.request["subtype"].as_str().unwrap_or_default();
         if subtype == "hook_callback" {
             return self.hook_request(line, out);
         }
@@ -1618,42 +1390,29 @@ impl Mapper {
                 return;
             }
         };
-        let step = ask
-            .tool_use_id
-            .as_ref()
-            .and_then(|id| self.index.get(id))
-            .map(|&at| self.items[at].clone());
+        let step = ask.tool_use_id.clone();
+        let step = step.filter(|id| self.index.contains_key(id));
+        let can_allow_for_session =
+            !ask.permission_suggestions.is_empty() && !ask.suppress_always_allow_rule;
+        let mut called_by = |kind| {
+            let id = ask.tool_use_id.clone();
+            id.unwrap_or_else(|| self.next_id(kind))
+        };
         let (kind, id, body) = match ask.tool_name.as_str() {
             "AskUserQuestion" => {
-                let prompts = ask
-                    .input
-                    .get("questions")
-                    .and_then(Value::as_array)
-                    .into_iter()
-                    .flatten()
-                    .map(question_prompt)
-                    .collect();
                 let body = ItemBody::Question(Question {
-                    prompts,
+                    prompts: each(&ask.input["questions"]).map(question_prompt).collect(),
                     answers: None,
                     state: Decision::Pending,
                 });
-                let id = ask
-                    .tool_use_id
-                    .clone()
-                    .unwrap_or_else(|| self.next_id("question"));
-                (PendingKind::Question, id, body)
+                (PendingKind::Question, called_by("question"), body)
             }
             "ExitPlanMode" => {
                 let body = ItemBody::PlanProposal {
                     markdown: text_field(&ask.input, "plan").unwrap_or_default(),
                     state: Decision::Pending,
                 };
-                let id = ask
-                    .tool_use_id
-                    .clone()
-                    .unwrap_or_else(|| self.next_id("plan"));
-                (PendingKind::Plan, id, body)
+                (PendingKind::Plan, called_by("plan"), body)
             }
             _ => {
                 let (kind, title, detail) = describe(&ask.tool_name, &ask.input);
@@ -1683,12 +1442,11 @@ impl Mapper {
                     None => (title, detail),
                 };
                 let body = ItemBody::Approval(Approval {
-                    tool_item_id: step.as_ref().map(|s| s.id.clone()),
+                    tool_item_id: step.map(ItemId),
                     kind,
                     title,
                     detail,
-                    can_allow_for_session: !ask.permission_suggestions.is_empty()
-                        && !ask.suppress_always_allow_rule,
+                    can_allow_for_session,
                     state: Decision::Pending,
                 });
                 (
@@ -1698,17 +1456,9 @@ impl Mapper {
                 )
             }
         };
-        let can_allow_for_session = matches!(
-            &body,
-            ItemBody::Approval(Approval {
-                can_allow_for_session: true,
-                ..
-            })
-        );
         // Never under a subagent, even for its tool: a subagent's fold starts closed and the
         // user must see what waits for them. `tool_item_id` keeps the link to the step.
-        let item = self.item(id.clone(), None, at_ms, body);
-        self.upsert(item, out);
+        self.add(id.clone(), None, at_ms, body, out);
         if kind == PendingKind::Tool
             && let Some(tool_use_id) = &ask.tool_use_id
         {
@@ -1730,19 +1480,14 @@ impl Mapper {
 
     fn hook_request(&mut self, mut line: wire::ControlRequestLine, out: &mut Vec<Effect>) {
         let id = line.request_id;
-        let point = line
-            .request
-            .get("callback_id")
-            .and_then(Value::as_str)
-            .and_then(control::hook_point);
-        let Some(point) = point else {
+        let point = line.request["callback_id"].as_str();
+        let Some(point) = point.and_then(control::hook_point) else {
             tracing::warn!("claude ran a hook this driver did not register");
             let error = "unknown hook callback";
             out.push(Effect::Write(control::reply_error(&id, error)));
             return;
         };
-        let input = line.request.get_mut("input").map(Value::take);
-        match hook_ask(&id, point, input.unwrap_or_default()) {
+        match hook_ask(&id, point, line.request["input"].take()) {
             Ok(ask) => {
                 self.hooks.push(ask.clone());
                 out.push(Effect::Hook(ask));
@@ -1767,24 +1512,11 @@ impl Mapper {
         if self.take_hook(request_id).is_some() {
             return;
         }
-        let Some(at) = self
-            .pending
-            .iter()
-            .position(|(_, p)| p.request_id == request_id)
-        else {
-            return;
-        };
-        let (item_id, pending) = self.pending.remove(at);
-        self.update(&item_id, out, |body| match body {
-            ItemBody::Approval(Approval { state, .. })
-            | ItemBody::Question(Question { state, .. })
-            | ItemBody::PlanProposal { state, .. } => *state = Decision::Expired,
-            _ => {}
-        });
-        if let Some(tool_use_id) = pending.tool_use_id {
-            self.set_step_status(&tool_use_id, StepStatus::Running, out);
+        let withdrawn = |(_, p): &mut (ItemId, Pending)| p.request_id == request_id;
+        let withdrawn = self.pending.extract_if(.., withdrawn).next();
+        if let Some((item_id, pending)) = withdrawn {
+            self.settle(&item_id, pending.tool_use_id, Decision::Expired, None, out);
         }
-        self.sync_status(out);
     }
 
     fn reply(&mut self, reply: wire::ControlResponse, at_ms: i64, out: &mut Vec<Effect>) {
@@ -1823,7 +1555,7 @@ impl Mapper {
             return;
         }
         let payload = reply.response.unwrap_or(Value::Null);
-        let said = |name: &str| payload.get(name).and_then(Value::as_str).map(String::from);
+        let said = |name: &str| payload[name].as_str().map(String::from);
         match asked {
             HostRequest::Initialize => {
                 self.initialized(&payload);
@@ -1835,7 +1567,7 @@ impl Mapper {
             // A stopped task leaves the live set before this reply, which says nothing more.
             HostRequest::StopTask { .. } | HostRequest::Background => {}
             HostRequest::Interrupt { waiting } => {
-                if let Some(queued) = payload.get("still_queued").and_then(Value::as_array) {
+                if let Some(queued) = payload["still_queued"].as_array() {
                     let is_queued = |uuid: &String| queued.iter().any(|q| q.as_str() == Some(uuid));
                     let missing = waiting.into_iter().filter(|uuid| !is_queued(uuid));
                     self.doubted.extend(missing);
@@ -1881,14 +1613,7 @@ impl Mapper {
             Value::Object(kept)
         });
         self.meta.account = account_kind(self.account.as_ref(), self.key_source.as_deref());
-        let list = |name: &str| {
-            payload
-                .get(name)
-                .and_then(Value::as_array)
-                .cloned()
-                .unwrap_or_default()
-        };
-        let mut models = list("models");
+        let mut models: Vec<Value> = each(&payload["models"]).cloned().collect();
         newest_under_alias(&mut models);
         self.meta.models = models
             .iter()
@@ -1907,12 +1632,12 @@ impl Mapper {
         }
         self.efforts_by_model.clear();
         for model in &models {
-            let efforts: Vec<String> = model
-                .get("supportedEffortLevels")
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-                .filter_map(|e| e.as_str().map(String::from))
+            let efforts = each(&model["supportedEffortLevels"]).filter_map(Value::as_str);
+            let efforts: Vec<Choice> = efforts
+                .map(|effort| Choice {
+                    id: effort.into(),
+                    label: capitalised(effort),
+                })
                 .collect();
             for key in ["value", "resolvedModel"] {
                 if let Some(name) = text_field(model, key) {
@@ -1929,7 +1654,7 @@ impl Mapper {
     }
 
     fn commands_listed(&mut self, payload: &Value, out: &mut Vec<Effect>) {
-        let Some(listed) = payload.get("commands").and_then(Value::as_array) else {
+        let Some(listed) = payload["commands"].as_array() else {
             return;
         };
         self.meta.slash_commands = listed
@@ -1974,39 +1699,19 @@ impl Mapper {
             .find(|id| Some(**id) == current)
             .or_else(|| stands_for.iter().find(|id| **id != "default"))
             .or(stands_for.first())
-            .map(|id| id.to_string())
-            .unwrap_or(name)
+            .map_or(name, |id| id.to_string())
     }
 
     fn refresh_efforts(&mut self) {
-        let choices = |efforts: &[String]| -> Vec<Choice> {
-            efforts
-                .iter()
-                .map(|e| Choice {
-                    id: e.clone(),
-                    label: capitalised(e),
-                })
-                .collect()
-        };
-        self.meta.model_efforts = self
-            .meta
-            .models
-            .iter()
-            .filter_map(|model| {
-                let efforts = self.efforts_by_model.get(&model.id)?;
-                (!efforts.is_empty()).then(|| ModelEfforts {
-                    model: model.id.clone(),
-                    efforts: choices(efforts),
-                })
-            })
-            .collect();
-        if let Some(efforts) = self
-            .meta
-            .model
-            .as_ref()
-            .and_then(|model| self.efforts_by_model.get(model))
-        {
-            self.meta.efforts = choices(efforts);
+        let of_model = |model: &String| self.efforts_by_model.get(model).cloned();
+        let models = self.meta.models.iter().filter_map(|model| {
+            let efforts = of_model(&model.id).filter(|efforts| !efforts.is_empty())?;
+            let model = model.id.clone();
+            Some(ModelEfforts { model, efforts })
+        });
+        self.meta.model_efforts = models.collect();
+        if let Some(efforts) = self.meta.model.as_ref().and_then(of_model) {
+            self.meta.efforts = efforts;
         }
     }
 
@@ -2031,30 +1736,16 @@ impl Mapper {
     /// past an earlier one. Claude Code's own live set counts once it has sent one: it also has
     /// the agents resumed by a message, and drops one that ended without a word.
     fn in_background(&self) -> u32 {
-        if self.tasks.seen() {
-            let agents = self
-                .meta
-                .background_tasks
-                .iter()
-                .filter(|t| {
-                    t.ended.is_none() && matches!(t.kind, TaskKind::Agent | TaskKind::Workflow)
-                })
-                .count();
-            return u32::try_from(agents).unwrap_or(u32::MAX);
-        }
-        let working = |item: &&Item| {
-            matches!(
-                item.body,
-                ItemBody::Subagent {
-                    status: StepStatus::Running,
-                    background: true,
-                    ..
-                }
-            )
+        let agents = if self.tasks.seen {
+            let live = self.meta.background_tasks.iter();
+            let live = live.filter(|t| t.ended.is_none());
+            live.filter(|t| matches!(t.kind, TaskKind::Agent | TaskKind::Workflow))
+                .count()
+        } else {
+            let known = self.items.iter().chain(self.background.values());
+            known.filter(|item| works_in_background(item)).count()
         };
-        let here = self.items.iter().filter(working).count();
-        let carried = self.background.values().filter(working).count();
-        u32::try_from(here + carried).unwrap_or(u32::MAX)
+        u32::try_from(agents).unwrap_or(u32::MAX)
     }
 
     fn notice(&mut self, kind: NoticeKind, text: String, at_ms: i64, out: &mut Vec<Effect>) {
@@ -2064,8 +1755,7 @@ impl Mapper {
             text,
             compacted: None,
         };
-        let item = self.item(id, None, at_ms, body);
-        self.upsert(item, out);
+        self.add(id, None, at_ms, body, out);
     }
 
     /// The main agent's tokens in context after its latest request. An aborted request can
@@ -2078,17 +1768,22 @@ impl Mapper {
         }
     }
 
-    fn item(&self, id: String, parent: Option<&str>, at_ms: i64, body: ItemBody) -> Item {
-        Item {
+    /// Shows an item of the running turn, in place of the one with its id when there is one.
+    fn add(
+        &mut self,
+        id: String,
+        parent: Option<&str>,
+        at_ms: i64,
+        body: ItemBody,
+        out: &mut Vec<Effect>,
+    ) {
+        let item = Item {
             id: ItemId(id),
             turn_id: self.turn.as_ref().map(|t| t.id.clone()),
             parent_id: parent.map(|p| ItemId(p.into())),
             at_ms,
             body,
-        }
-    }
-
-    fn upsert(&mut self, item: Item, out: &mut Vec<Effect>) {
+        };
         out.push(Effect::Event(ThreadEvent::Upsert { item: item.clone() }));
         match self.index.get(&item.id.0) {
             Some(&at) => self.items[at] = item,
@@ -2104,7 +1799,7 @@ impl Mapper {
 /// `api_key_source` the latest `system/init`'s. A subscription needs a plan on a first-party
 /// login with no API key in play.
 pub fn account_kind(account: Option<&Value>, api_key_source: Option<&str>) -> Option<AccountKind> {
-    let field = |name: &str| account.and_then(|a| a.get(name)).and_then(Value::as_str);
+    let field = |name: &str| account.and_then(|a| a[name].as_str());
     let key_source = api_key_source.or(field("apiKeySource"));
     if key_source.is_some_and(|source| source != "none") {
         return Some(AccountKind::ApiKey);
@@ -2138,10 +1833,14 @@ fn number_given(issue: &Value) -> Option<u64> {
     }
 }
 
+/// What a list holds; nothing for a value that is none.
+pub(super) fn each(list: &Value) -> impl Iterator<Item = &Value> {
+    list.as_array().into_iter().flatten()
+}
+
 /// The lines of text in a list, without the empty ones.
 fn lines_of(list: &Value) -> Vec<String> {
-    let lines = list.as_array().into_iter().flatten();
-    lines
+    each(list)
         .filter_map(Value::as_str)
         .map(str::trim)
         .filter(|line| !line.is_empty())
@@ -2151,8 +1850,7 @@ fn lines_of(list: &Value) -> Vec<String> {
 
 /// What a `finish_session` call says was done.
 fn completed_work(input: &Value) -> Vec<Completed> {
-    let completed = input["completed"].as_array().into_iter().flatten();
-    completed
+    each(&input["completed"])
         .map(|one| Completed {
             issue: number_given(&one["issue"]),
             done: lines_of(&one["done"]),
@@ -2164,14 +1862,21 @@ fn completed_work(input: &Value) -> Vec<Completed> {
 /// The issue numbers of a `propose_issue_batch` call, once each and in Claude's order.
 fn issue_numbers(input: &Value) -> Vec<u64> {
     let mut seen = BTreeSet::new();
-    input
-        .get("issues")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
+    each(&input["issues"])
         .filter_map(number_given)
         .filter(|n| *n > 0 && seen.insert(*n))
         .collect()
+}
+
+fn works_in_background(item: &Item) -> bool {
+    matches!(
+        item.body,
+        ItemBody::Subagent {
+            status: StepStatus::Running,
+            background: true,
+            ..
+        }
+    )
 }
 
 fn is_open(status: StepStatus) -> bool {
@@ -2181,9 +1886,6 @@ fn is_open(status: StepStatus) -> bool {
 /// Closes what is still open in an item whose turn, or process, has ended.
 fn close_open(body: &mut ItemBody) {
     match body {
-        ItemBody::AssistantText { streaming, .. } | ItemBody::Thinking { streaming, .. } => {
-            *streaming = false
-        }
         ItemBody::ToolStep(ToolStep { status, .. })
         | ItemBody::Subagent { status, .. }
         | ItemBody::IssueDraft { status, .. }
@@ -2202,7 +1904,7 @@ fn close_open(body: &mut ItemBody) {
         {
             *state = Decision::Expired
         }
-        _ => {}
+        _ => close_text(body),
     }
 }
 
@@ -2213,11 +1915,8 @@ fn close_text(body: &mut ItemBody) {
 }
 
 fn text_field(value: &Value, name: &str) -> Option<String> {
-    value
-        .get(name)
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
-        .map(String::from)
+    let text = value[name].as_str().filter(|s| !s.is_empty());
+    text.map(String::from)
 }
 
 /// The aliases Claude Code resolves to the newest model of their family.
@@ -2228,10 +1927,7 @@ const MODEL_FAMILIES: [&str; 4] = ["opus", "sonnet", "fable", "haiku"];
 /// the alias when the account's own pick names it that way.
 fn newest_under_alias(models: &mut [Value]) {
     for family in MODEL_FAMILIES {
-        if models
-            .iter()
-            .any(|m| text_field(m, "value").as_deref() == Some(family))
-        {
+        if models.iter().any(|m| m["value"] == family) {
             continue;
         }
         let version = |m: &Value| model_version(&text_field(m, "resolvedModel")?, family);
@@ -2318,21 +2014,30 @@ const APP_STEP: &str = "App tab";
 /// The kind of a tool call, the title it is shown with and the detail under it.
 fn describe(name: &str, input: &Value) -> (ToolKind, String, Option<String>) {
     let field = |key: &str| text_field(input, key);
+    let titled = |key: &str| field(key).unwrap_or_else(|| name.to_string());
     let file = |kind: ToolKind, key: &str| match field(key) {
         Some(path) => (kind, file_name(&path), Some(path)),
         None => (kind, name.to_string(), None),
     };
+    let mcp = |title: &str, detail| (ToolKind::Mcp, title.to_string(), detail);
+    let did = |title: &str, what: &str| mcp(title, Some(what.to_string()));
+    let opened = |title: &str, key: &str| match field(key) {
+        Some(name) => did(title, &format!("Open {name}")),
+        None => did(title, "Open"),
+    };
+    let issue = || input["issue"].as_u64().map(|number| format!("#{number}"));
+    let acted = |title: &str| {
+        let said = [field("action"), field("at"), field("to"), field("text")];
+        let said: Vec<_> = said.into_iter().flatten().collect();
+        let said = said.join(" ").replacen("_click", " click", 1);
+        did(title, &capitalised(&said))
+    };
     match name {
         "Bash" | "PowerShell" => {
             let command = field("command");
-            let title = field("description")
-                .or_else(|| {
-                    command
-                        .as_deref()
-                        .and_then(|c| c.lines().next())
-                        .map(String::from)
-                })
-                .unwrap_or_else(|| name.to_string());
+            let first_line = || Some(command.as_ref()?.lines().next()?.to_string());
+            let title = field("description").or_else(first_line);
+            let title = title.unwrap_or_else(|| name.to_string());
             (ToolKind::Command, title, command)
         }
         "Read" => file(ToolKind::Read, "file_path"),
@@ -2340,107 +2045,118 @@ fn describe(name: &str, input: &Value) -> (ToolKind, String, Option<String>) {
         "Edit" | "MultiEdit" => file(ToolKind::Edit, "file_path"),
         "NotebookEdit" => file(ToolKind::Edit, "notebook_path"),
         "Write" => file(ToolKind::Write, "file_path"),
-        "Glob" | "Grep" => (
-            ToolKind::Search,
-            field("pattern").unwrap_or_else(|| name.to_string()),
-            field("path"),
-        ),
+        "Glob" | "Grep" => (ToolKind::Search, titled("pattern"), field("path")),
         "LS" => (ToolKind::Search, name.to_string(), field("path")),
-        "WebFetch" => (
-            ToolKind::WebFetch,
-            field("url").unwrap_or_else(|| name.to_string()),
-            field("prompt"),
-        ),
-        "WebSearch" => (
-            ToolKind::WebSearch,
-            field("query").unwrap_or_else(|| name.to_string()),
-            None,
-        ),
+        "WebFetch" => (ToolKind::WebFetch, titled("url"), field("prompt")),
+        "WebSearch" => (ToolKind::WebSearch, titled("query"), None),
         "ToolSearch" => (ToolKind::Other, "Load tools".into(), field("query")),
-        UPDATE_TOOL => (ToolKind::Mcp, "Changed a draft".into(), None),
-        POST_TOOL => (ToolKind::Mcp, "Posted issue".into(), None),
-        READ_LOCAL_ISSUES_TOOL | UPDATE_LOCAL_ISSUE_TOOL => {
-            let step = if name == READ_LOCAL_ISSUES_TOOL {
-                "Read the issues"
-            } else {
-                "Updated an issue"
-            };
-            let issue = input.get("issue").and_then(Value::as_u64);
-            let issue = issue.map(|number| format!("#{number}"));
-            (ToolKind::Mcp, step.into(), issue)
-        }
-        MOVE_TOOL => (ToolKind::Mcp, "Move this session".into(), field("device")),
-        GUIDE_TOOL => (ToolKind::Mcp, "Read Feresa's guide".into(), field("topic")),
-        OPEN_FILE_TOOL => (ToolKind::Mcp, "Opened a file for you".into(), field("path")),
-        PROGRESS_TOOL => (ToolKind::Mcp, "Set its steps".into(), None),
-        PROGRAMS_TOOL => (ToolKind::Mcp, "Looked at what runs".into(), None),
-        STOP_PROGRAM_TOOL => (ToolKind::Mcp, "Stop a program".into(), field("program")),
-        PHONE_LOG_TOOL => (ToolKind::Mcp, "Read the iPhone's log".into(), field("text")),
-        PAGE_OPEN_TOOL => (ToolKind::Mcp, PAGE_STEP.into(), field("url")),
-        PAGE_READ_TOOL => (ToolKind::Mcp, PAGE_STEP.into(), Some("Read".into())),
-        PAGE_LOOK_TOOL => (ToolKind::Mcp, PAGE_STEP.into(), Some("Screenshot".into())),
-        PAGE_LOG_TOOL => (
-            ToolKind::Mcp,
-            PAGE_STEP.into(),
-            Some("Console and network".into()),
-        ),
-        PAGE_RUN_TOOL => (ToolKind::Mcp, PAGE_STEP.into(), field("script")),
-        SIMULATOR_OPEN_TOOL => (
-            ToolKind::Mcp,
-            SIMULATOR_STEP.into(),
-            Some(field("simulator").map_or("Open".into(), |name| format!("Open {name}"))),
-        ),
-        SIMULATOR_LOOK_TOOL => (
-            ToolKind::Mcp,
-            SIMULATOR_STEP.into(),
-            Some("Look at the screen".into()),
-        ),
-        SCREEN_OPEN_TOOL => (
-            ToolKind::Mcp,
-            SCREEN_STEP.into(),
-            Some(field("device").map_or("Open".into(), |name| format!("Open {name}"))),
-        ),
-        SCREEN_LOOK_TOOL => (ToolKind::Mcp, SCREEN_STEP.into(), Some("Look at it".into())),
+        UPDATE_TOOL => mcp("Changed a draft", None),
+        POST_TOOL => mcp("Posted issue", None),
+        READ_LOCAL_ISSUES_TOOL => mcp("Read the issues", issue()),
+        UPDATE_LOCAL_ISSUE_TOOL => mcp("Updated an issue", issue()),
+        MOVE_TOOL => mcp("Move this session", field("device")),
+        GUIDE_TOOL => mcp("Read Feresa's guide", field("topic")),
+        OPEN_FILE_TOOL => mcp("Opened a file for you", field("path")),
+        PROGRESS_TOOL => mcp("Set its steps", None),
+        PROGRAMS_TOOL => mcp("Looked at what runs", None),
+        STOP_PROGRAM_TOOL => mcp("Stop a program", field("program")),
+        PHONE_LOG_TOOL => mcp("Read the iPhone's log", field("text")),
+        PAGE_OPEN_TOOL => mcp(PAGE_STEP, field("url")),
+        PAGE_READ_TOOL => did(PAGE_STEP, "Read"),
+        PAGE_LOOK_TOOL => did(PAGE_STEP, "Screenshot"),
+        PAGE_LOG_TOOL => did(PAGE_STEP, "Console and network"),
+        PAGE_RUN_TOOL => mcp(PAGE_STEP, field("script")),
+        PAGE_ACT_TOOL => acted(PAGE_STEP),
+        SIMULATOR_OPEN_TOOL => opened(SIMULATOR_STEP, "simulator"),
+        SIMULATOR_LOOK_TOOL => did(SIMULATOR_STEP, "Look at the screen"),
+        SIMULATOR_ACT_TOOL => acted(SIMULATOR_STEP),
+        SCREEN_OPEN_TOOL => opened(SCREEN_STEP, "device"),
+        SCREEN_LOOK_TOOL => did(SCREEN_STEP, "Look at it"),
+        SCREEN_ACT_TOOL => acted(SCREEN_STEP),
         APP_OPEN_TOOL => {
             let app = capitalised(&field("app").unwrap_or_default());
             let editor = input["editor"].as_bool().unwrap_or_default();
-            let args = input["args"].as_array().into_iter().flatten();
+            let args = each(&input["args"]);
             let said = [Some(app), editor.then(|| "editor".into()), field("folder")]
                 .into_iter()
                 .flatten()
                 .chain(args.filter_map(|arg| arg.as_str().map(str::to_owned)))
                 .chain(field("program").map(|program| format!("with {program}")));
             let said: Vec<String> = said.collect();
-            (
-                ToolKind::Mcp,
-                APP_STEP.into(),
-                Some(format!("Open {}", said.join(" "))),
-            )
+            did(APP_STEP, &format!("Open {}", said.join(" ")))
         }
-        APP_LOOK_TOOL => (ToolKind::Mcp, APP_STEP.into(), Some("Look at it".into())),
-        PAGE_ACT_TOOL | SIMULATOR_ACT_TOOL | SCREEN_ACT_TOOL | APP_ACT_TOOL => {
-            let said = [field("action"), field("at"), field("to"), field("text")];
-            let said: Vec<_> = said.into_iter().flatten().collect();
-            let said = capitalised(&said.join(" ").replacen("_click", " click", 1));
-            let step = match name {
-                PAGE_ACT_TOOL => PAGE_STEP,
-                SCREEN_ACT_TOOL => SCREEN_STEP,
-                APP_ACT_TOOL => APP_STEP,
-                _ => SIMULATOR_STEP,
-            };
-            (ToolKind::Mcp, step.into(), Some(said))
-        }
+        APP_LOOK_TOOL => did(APP_STEP, "Look at it"),
+        APP_ACT_TOOL => acted(APP_STEP),
         _ => match name
             .strip_prefix("mcp__")
             .and_then(|rest| rest.split_once("__"))
         {
-            Some((server, tool)) => (ToolKind::Mcp, format!("{server}: {tool}"), None),
+            Some((server, tool)) => mcp(&format!("{server}: {tool}"), None),
             None => (
                 ToolKind::Other,
                 name.to_string(),
                 field("command").or_else(|| field("description")),
             ),
         },
+    }
+}
+
+/// A tool call as the chat shows it while it runs.
+fn call_body(name: &str, input: &Value) -> ItemBody {
+    let said = |key: &str| text_field(input, key).unwrap_or_default();
+    let status = StepStatus::Running;
+    match name {
+        "Agent" | "Task" => ItemBody::Subagent {
+            label: text_field(input, "description")
+                .or_else(|| text_field(input, "subagent_type"))
+                .unwrap_or_else(|| "Subagent".into()),
+            prompt: said("prompt"),
+            status,
+            background: false,
+            latest_step: None,
+            summary: None,
+        },
+        DRAFT_TOOL => ItemBody::IssueDraft {
+            draft_id: None,
+            title: said("title"),
+            status,
+        },
+        BATCH_TOOL => ItemBody::IssueBatch {
+            issues: issue_numbers(input),
+            kept: None,
+            reason: said("reason"),
+            status,
+        },
+        FINISH_TOOL => ItemBody::SafeToRemove {
+            summary: said("summary"),
+            facts: Vec::new(),
+            still_here: Vec::new(),
+            completed: completed_work(input),
+            how_to_test: lines_of(&input["how_to_test"]),
+            status,
+        },
+        ASK_DELETE_TOOL => ItemBody::DeleteAsk {
+            folders: Vec::new(),
+            status,
+        },
+        SKILL_TOOL => ItemBody::SkillCard {
+            skill_id: None,
+            name: said("name"),
+            status,
+        },
+        _ => {
+            let (kind, title, detail) = describe(name, input);
+            ItemBody::ToolStep(ToolStep {
+                kind,
+                title,
+                detail: detail.map(|d| shortened(&d, MAX_RESULT)),
+                status,
+                input: bounded(input),
+                result: None,
+                duration_ms: None,
+                elapsed_s: None,
+            })
+        }
     }
 }
 
@@ -2459,22 +2175,20 @@ fn issue_number(text: &str) -> Option<String> {
 fn content_text(content: &Value) -> String {
     match content {
         Value::String(text) => text.clone(),
-        Value::Array(blocks) => blocks
-            .iter()
-            .filter_map(|b| b.get("text").and_then(Value::as_str))
-            .collect::<Vec<_>>()
-            .join("\n"),
+        Value::Array(blocks) => {
+            let texts: Vec<&str> = blocks.iter().filter_map(|b| b["text"].as_str()).collect();
+            texts.join("\n")
+        }
         _ => String::new(),
     }
 }
 
-fn step_result(name: &str, input: &Value, text: String, structured: Option<&Value>) -> ToolResult {
-    let field = |key: &str| structured.and_then(|s| s.get(key));
+fn step_result(name: &str, input: &Value, text: String, structured: &Value) -> ToolResult {
     match name {
         "Bash" | "PowerShell" => {
-            let output = match field("stdout").and_then(Value::as_str) {
+            let output = match structured["stdout"].as_str() {
                 Some(stdout) => {
-                    let stderr = field("stderr").and_then(Value::as_str).unwrap_or_default();
+                    let stderr = structured["stderr"].as_str().unwrap_or_default();
                     match (stdout.is_empty(), stderr.is_empty()) {
                         (_, true) => stdout.to_string(),
                         (true, false) => stderr.to_string(),
@@ -2490,25 +2204,17 @@ fn step_result(name: &str, input: &Value, text: String, structured: Option<&Valu
                 truncated,
             }
         }
-        "Edit" | "MultiEdit" | "Write" => match structured.and_then(|s| file_diff(s, input)) {
+        "Edit" | "MultiEdit" | "Write" => match file_diff(structured, input) {
             Some(file) => ToolResult::Diff { files: vec![file] },
             None => text_result(text),
         },
-        "Read" => match structured
-            .and_then(|s| s.pointer("/file/content"))
-            .and_then(Value::as_str)
-        {
+        "Read" => match structured["file"]["content"].as_str() {
             Some(content) => text_result(content.to_string()),
             None => text_result(text),
         },
         "ToolSearch" => {
-            let matches: Vec<&str> = field("matches")
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-                .filter_map(Value::as_str)
-                .collect();
-            text_result(matches.join(", "))
+            let matches = each(&structured["matches"]).filter_map(Value::as_str);
+            text_result(matches.collect::<Vec<_>>().join(", "))
         }
         _ => text_result(text),
     }
@@ -2520,31 +2226,18 @@ fn text_result(text: String) -> ToolResult {
 }
 
 fn capped(mut text: String) -> (String, bool) {
-    let end = prefix(&text, MAX_RESULT).len();
+    let end = text.floor_char_boundary(MAX_RESULT);
     let cut = end < text.len();
     text.truncate(end);
     (text, cut)
 }
 
-/// The longest start of `text` that fits in `max` bytes without splitting a character.
-fn prefix(text: &str, max: usize) -> &str {
-    if text.len() <= max {
-        return text;
-    }
-    let mut end = max;
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    &text[..end]
-}
-
 /// `text` cut to about `max` bytes, saying how much was left out.
 fn shortened(text: &str, max: usize) -> String {
-    let kept = prefix(text, max);
-    if kept.len() == text.len() {
-        return text.to_string();
+    match text.split_at(text.floor_char_boundary(max)) {
+        (_, "") => text.to_string(),
+        (kept, left) => format!("{kept}… [{} more bytes]", left.len()),
     }
-    format!("{kept}… [{} more bytes]", text.len() - kept.len())
 }
 
 /// A copy of `value` fit to keep in an item: long strings are cut, and a value still too big
@@ -2591,13 +2284,12 @@ fn tag<'a>(text: &'a str, name: &str) -> Option<&'a str> {
 /// The diff of an edit or write, from the CLI's structured patch; a new file has no patch and
 /// is all added lines.
 fn file_diff(result: &Value, input: &Value) -> Option<FileDiff> {
+    if result.is_null() {
+        return None;
+    }
     let path = text_field(result, "filePath").or_else(|| text_field(input, "file_path"))?;
-    let created = result.get("type").and_then(Value::as_str) == Some("create");
-    let patch = result
-        .get("structuredPatch")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
+    let created = result["type"] == "create";
+    let mut patch = each(&result["structuredPatch"]).peekable();
     let mut file = FileDiff {
         path,
         old_path: None,
@@ -2631,7 +2323,7 @@ fn file_diff(result: &Value, input: &Value) -> Option<FileDiff> {
             file.truncated = true;
         }
     };
-    if patch.is_empty() {
+    if patch.peek().is_none() {
         let content = text_field(result, "content").or_else(|| text_field(input, "content"))?;
         let lines: Vec<&str> = content.lines().collect();
         let mut hunk = Hunk {
@@ -2647,22 +2339,16 @@ fn file_diff(result: &Value, input: &Value) -> Option<FileDiff> {
         file.hunks.push(hunk);
         return Some(file);
     }
-    let number = |h: &Value, key: &str| h.get(key).and_then(Value::as_u64).unwrap_or(0) as u32;
-    for h in &patch {
+    for h in patch {
+        let number = |key: &str| h[key].as_u64().unwrap_or(0) as u32;
         let mut hunk = Hunk {
-            old_start: number(h, "oldStart"),
-            old_lines: number(h, "oldLines"),
-            new_start: number(h, "newStart"),
-            new_lines: number(h, "newLines"),
+            old_start: number("oldStart"),
+            old_lines: number("oldLines"),
+            new_start: number("newStart"),
+            new_lines: number("newLines"),
             lines: Vec::new(),
         };
-        for line in h
-            .get("lines")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-        {
-            let Some(line) = line.as_str() else { continue };
+        for line in each(&h["lines"]).filter_map(Value::as_str) {
             let kind = match line.chars().next() {
                 Some('+') => LineKind::Add,
                 Some('-') => LineKind::Del,
@@ -2681,15 +2367,8 @@ fn question_prompt(question: &Value) -> QuestionPrompt {
     QuestionPrompt {
         header: text_field(question, "header").unwrap_or_default(),
         question: text_field(question, "question").unwrap_or_default(),
-        multi_select: question
-            .get("multiSelect")
-            .and_then(Value::as_bool)
-            .unwrap_or(false),
-        options: question
-            .get("options")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
+        multi_select: question["multiSelect"] == true,
+        options: each(&question["options"])
             .map(|o| QuestionOption {
                 label: text_field(o, "label").unwrap_or_default(),
                 description: text_field(o, "description").unwrap_or_default(),
@@ -2723,14 +2402,8 @@ fn failure_text(line: &wire::ResultLine) -> String {
     {
         return text.to_string();
     }
-    let errors: Vec<&str> = line
-        .errors
-        .as_ref()
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .collect();
+    let errors = line.errors.iter().flat_map(each).filter_map(Value::as_str);
+    let errors: Vec<&str> = errors.collect();
     if errors.is_empty() {
         format!("The turn failed ({}).", line.subtype)
     } else {
@@ -2742,22 +2415,17 @@ fn failure_text(line: &wire::ResultLine) -> String {
 fn rate_limits(info: &Value) -> Vec<RateLimit> {
     let limit = |name: &str, window: &Value| RateLimit {
         label: window_label(name),
-        used_percent: window
-            .get("utilization")
-            .and_then(Value::as_f64)
+        used_percent: window["utilization"]
+            .as_f64()
             .map_or(0.0, |u| (u * 100.0) as f32),
-        resets_ms: window
-            .get("resetsAt")
-            .and_then(Value::as_i64)
-            .map(|s| s * 1000),
+        resets_ms: window["resetsAt"].as_i64().map(|s| s * 1000),
     };
-    match info.get("unifiedWindows").and_then(Value::as_object) {
+    match info["unifiedWindows"].as_object() {
         Some(windows) => windows.iter().map(|(name, w)| limit(name, w)).collect(),
-        None => info
-            .get("rateLimitType")
-            .and_then(Value::as_str)
-            .map(|name| vec![limit(name, info)])
-            .unwrap_or_default(),
+        None => {
+            let name = info["rateLimitType"].as_str();
+            name.map(|name| limit(name, info)).into_iter().collect()
+        }
     }
 }
 

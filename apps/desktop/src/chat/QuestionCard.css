@@ -4,7 +4,6 @@
   overflow: clip;
   border: 1px solid var(--line-2);
   border-radius: var(--r-composer);
-  outline: none;
   background: var(--composer);
   box-shadow: var(--sh-focal);
   animation: question-in 420ms cubic-bezier(0.22, 1, 0.36, 1);

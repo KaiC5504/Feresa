@@ -18,9 +18,10 @@ use windows_sys::Win32::System::Pipes::{
 };
 
 use super::message::cookies_in;
-use super::{Reply, is_same_file, read_message, wide, write_message};
+use super::{Reply, is_same_file, read_message, write_message};
 use crate::browser::cookies::{self, Cookie};
 use crate::core_link::image_of;
+use crate::wide;
 
 const BUFFER: u32 = 64 * 1024;
 /// The window an update replaces may still have the pipe.

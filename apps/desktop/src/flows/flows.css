@@ -15,11 +15,13 @@
   box-shadow: var(--sh-focal);
 }
 
-/* A set to pick from can be a project's hundred labels. */
-.menu:focus-visible {
+.menu:focus-visible,
+.menu-search:focus-visible,
+.dialog-scrim > [role="dialog"] {
   outline: none;
 }
 
+/* A set to pick from can be a project's hundred labels. */
 .menu-many {
   max-height: min(400px, calc(100vh - 16px));
 }
@@ -44,10 +46,6 @@
   color: var(--text);
   font: inherit;
   font-size: 13px;
-}
-
-.menu-search:focus-visible {
-  outline: none;
 }
 
 .menu-search::placeholder {
@@ -165,11 +163,8 @@
   background: var(--scrim);
 }
 
-.dialog-scrim > [role="dialog"] {
-  outline: none;
-}
-
-.dialog {
+.dialog,
+.page-box {
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -181,7 +176,8 @@
   box-shadow: var(--sh-focal);
 }
 
-.dialog-title {
+.dialog-title,
+.page-box-title {
   font-size: 1.07em;
   font-weight: 650;
 }
@@ -194,7 +190,8 @@
   margin-top: 8px;
 }
 
-.dialog-actions {
+.dialog-actions,
+.page-box-actions {
   display: flex;
   justify-content: flex-end;
   gap: 8px;

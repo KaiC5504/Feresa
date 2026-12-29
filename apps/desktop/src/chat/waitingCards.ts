@@ -42,13 +42,13 @@ export function createWaitingCards(
     if (body.type === "issue_draft" && body.draft_id !== undefined) {
       const entry = drafts.entry(body.draft_id);
       // A forked chat has the cards of the first one, whose drafts they stay.
-      if (entry.state === "ready" && entry.draft.state === "draft" && !isAway(entry.draft.thread_id ?? ""))
-        return [{ itemId, kind: "draft", id: body.draft_id, title: entry.draft.title }];
+      if (entry.state === "ready" && entry.value.state === "draft" && !isAway(entry.value.thread_id ?? ""))
+        return [{ itemId, kind: "draft", id: body.draft_id, title: entry.value.title }];
     }
     if (body.type === "skill_card" && body.skill_id !== undefined) {
       const entry = skills.entry(body.skill_id);
-      if (entry.state === "ready" && entry.skill.state === "open")
-        return [{ itemId, kind: "skill", id: body.skill_id, title: entry.skill.name }];
+      if (entry.state === "ready" && entry.value.state === "open")
+        return [{ itemId, kind: "skill", id: body.skill_id, title: entry.value.name }];
     }
     return [];
   };

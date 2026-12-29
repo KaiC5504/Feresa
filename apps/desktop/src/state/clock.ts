@@ -9,6 +9,7 @@ let ticking = false;
 export function useNow(): Accessor<number> {
   if (!ticking) {
     ticking = true;
+    setNow(Date.now());
     setInterval(() => setNow(Date.now()), TICK_MS);
   }
   return now;

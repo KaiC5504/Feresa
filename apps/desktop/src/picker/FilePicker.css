@@ -45,18 +45,9 @@
 }
 
 .disk-icon-button {
-  display: grid;
-  flex: none;
-  place-items: center;
   width: 32px;
   height: 32px;
   border-radius: var(--r-row);
-  color: var(--text-2);
-}
-
-.disk-icon-button:hover:enabled {
-  background: var(--tone);
-  color: var(--text);
 }
 
 .disk-icon-button:disabled {
@@ -242,10 +233,6 @@
   color: var(--text-2);
 }
 
-.disk-column.disk-name {
-  flex: 1;
-}
-
 .disk-modified {
   flex: none;
   width: 112px;
@@ -390,7 +377,7 @@
   white-space: nowrap;
 }
 
-.disk-picked b {
+:is(.disk-picked, .disk-lands) b {
   color: var(--text);
   font-weight: 500;
 }
@@ -410,11 +397,6 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.disk-lands b {
-  color: var(--text);
-  font-weight: 500;
 }
 
 .disk-lands button {

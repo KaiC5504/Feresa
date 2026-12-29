@@ -5,6 +5,7 @@ import { useConnection } from "../client/connection";
 import { ConfirmDialog } from "../flows/Dialog";
 import { Menu, type MenuEntry, moveFocus, type Point } from "../flows/Menu";
 import type { Attempt } from "../flows/Notice";
+import { menuPoint } from "../shell/menuPoint";
 import { createResizable } from "../shell/resize";
 import { type TerminalHandle, TerminalView } from "../terminal/TerminalView";
 import { Button } from "../ui/Button";
@@ -134,16 +135,16 @@ export function HostTab(props: { terminalId: string; host: string; running: bool
           </Show>
           <span class="host-space" />
           <Show when={tree.root() !== undefined && tree.root() !== tree.home()}>
-            <button type="button" class="host-button" aria-label="Home folder" title="Home folder" onClick={() => tree.startAt(tree.home()!)}>
+            <button type="button" class="icon-button host-button" aria-label="Home folder" title="Home folder" onClick={() => tree.startAt(tree.home()!)}>
               <Icon name="home" />
             </button>
           </Show>
           <Show when={tree.root() !== undefined && tree.root() !== "/"}>
-            <button type="button" class="host-button" aria-label="Up one folder" title="Up one folder" onClick={() => tree.up()}>
+            <button type="button" class="icon-button host-button" aria-label="Up one folder" title="Up one folder" onClick={() => tree.up()}>
               <Icon name="up" />
             </button>
           </Show>
-          <button type="button" class="host-button" aria-label="Read again" title="Read again" onClick={() => tree.refreshAll()}>
+          <button type="button" class="icon-button host-button" aria-label="Read again" title="Read again" onClick={() => tree.refreshAll()}>
             <Icon name="reload" />
           </button>
         </header>
@@ -275,10 +276,7 @@ function Row(props: Shared & { path: string; depth: number; name: string }) {
         style={{ "padding-left": `${props.depth * INDENT_PX}px` }}
         onContextMenu={(event) => {
           event.preventDefault();
-          const box = event.currentTarget.getBoundingClientRect();
-          // The context-menu key gives no pointer position.
-          const fromKey = event.clientX === 0 && event.clientY === 0;
-          props.menu(path(), isFolder(), fromKey ? { x: box.left + 24, y: box.bottom } : { x: event.clientX, y: event.clientY });
+          props.menu(path(), isFolder(), menuPoint(event, 24, 0));
         }}
       >
         <button
@@ -304,7 +302,7 @@ function Row(props: Shared & { path: string; depth: number; name: string }) {
         <Show when={isFolder() && !isHere() && tree.keysTo(path()) !== undefined}>
           <button
             type="button"
-            class="host-button host-go"
+            class="icon-button host-button host-go"
             tabIndex={-1}
             aria-label={`Go to ${props.name} in the command line`}
             title="Go there in the command line"

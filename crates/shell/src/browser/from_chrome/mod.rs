@@ -64,9 +64,5 @@ fn is_same_file(one: &Path, other: &Path) -> bool {
     }
 }
 
-fn wide(text: &str) -> Vec<u16> {
-    text.encode_utf16().chain(Some(0)).collect()
-}
-
 #[cfg(test)]
 mod tests;

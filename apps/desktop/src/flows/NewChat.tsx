@@ -7,23 +7,19 @@ import type { Attempt } from "./Notice";
 
 export const agentNames: Record<AgentKind, string> = { claude: "Claude Code", codex: "Codex" };
 
-/** Starts a chat in the session in view. */
-export function createNewChat(state: AppState, attempt: Attempt) {
-  return (agent: AgentKind = "claude") => {
-    const session = state.selectedSession();
-    if (session === undefined || session.place !== undefined) return Promise.resolve();
-    return attempt("Could not start a new chat.", () => state.newChat(session.id, agent));
-  };
+/** Does `work` in the session in view, unless that is on another device. */
+function inView(state: AppState, work: (sessionId: string) => Promise<void>) {
+  const session = state.selectedSession();
+  return session === undefined || session.place !== undefined ? Promise.resolve() : work(session.id);
 }
 
-/** Opens a terminal in the session in view. */
-export function createNewTerminal(state: AppState, attempt: Attempt) {
-  return () => {
-    const session = state.selectedSession();
-    if (session === undefined || session.place !== undefined) return Promise.resolve();
-    return attempt("Could not open a terminal.", () => state.openTerminal(session.id));
-  };
-}
+export const createNewChat =
+  (state: AppState, attempt: Attempt) =>
+  (agent: AgentKind = "claude") =>
+    inView(state, (id) => attempt("Could not start a new chat.", () => state.newChat(id, agent)));
+
+export const createNewTerminal = (state: AppState, attempt: Attempt) => () =>
+  inView(state, (id) => attempt("Could not open a terminal.", () => state.openTerminal(id)));
 
 /**
  * What the tab strip's add button offers, in groups; only the session's closed chats while it is not here, or its

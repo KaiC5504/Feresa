@@ -6,6 +6,7 @@ import { Address, SiteIcon, Title } from "./Entry";
 import type { Pages } from "./pages";
 import { SitePermissions } from "./SitePermissions";
 import { siteOf } from "./site";
+import "./basics.css";
 import "./AddressBox.css";
 
 const MOST_SUGGESTED = 6;
@@ -83,7 +84,7 @@ export function AddressBox(props: {
         <div class="page-site-anchor" ref={anchor}>
           <button
             type="button"
-            class="page-site"
+            class="page-site round"
             aria-label="Site permissions"
             aria-expanded={props.browsing.popup() === "site"}
             title={site() === undefined ? undefined : "Site permissions"}
@@ -104,7 +105,7 @@ export function AddressBox(props: {
           box = el;
           props.ref(el);
         }}
-        class="page-address"
+        class="page-address bare-input"
         type="text"
         role="combobox"
         aria-label="Address"

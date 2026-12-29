@@ -14,6 +14,7 @@ pub enum GithubKind {
 
 /// An issue or pull request a session started from or opened.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(optional_fields)]
 pub struct GithubLink {
     pub kind: GithubKind,
     pub number: u32,
@@ -22,14 +23,12 @@ pub struct GithubLink {
     pub url: String,
     /// As GitHub last answered; absent when the core has not asked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
     pub state: Option<GithubState>,
     /// The branch a pull request comes from, when it was found by or made from the session's
     /// branch. Once the session's folder is on another branch, the link becomes that branch's
     /// pull request, or goes when it has none, as it does on the default branch or a detached
     /// HEAD. Absent for the pull request a session started from, which stays whatever the branch.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
     pub head: Option<String>,
 }
 
@@ -77,6 +76,7 @@ pub enum ReviewDecision {
 
 /// One row of a list, and what the session cards show.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(optional_fields)]
 pub struct GithubSummary {
     pub kind: GithubKind,
     pub number: u32,
@@ -88,7 +88,6 @@ pub struct GithubSummary {
     pub author: String,
     /// The author's picture, 64 px, on GitHub's avatar host.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
     pub avatar_url: Option<String>,
     pub created_ms: i64,
     pub updated_ms: i64,
@@ -97,14 +96,11 @@ pub struct GithubSummary {
     /// Empty for an issue Feresa keeps itself (`local_issues`).
     pub url: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
     pub checks: Option<ChecksSummary>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
     pub review: Option<ReviewDecision>,
     /// The Feresa session started from it or holding it, if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
     pub session_id: Option<SessionId>,
 }
 
@@ -135,14 +131,13 @@ pub enum GhState {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(optional_fields)]
 pub struct GithubStatus {
     pub state: GhState,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
     pub login: Option<String>,
     /// What `gh` said, when it is not ready.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
     pub message: Option<String>,
 }
 
@@ -224,23 +219,21 @@ pub enum GithubClosedAs {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(optional_fields)]
 pub struct GithubComment {
     pub id: String,
     pub author: String,
     /// The author's picture, 64 px, on GitHub's avatar host.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
     pub avatar_url: Option<String>,
     /// GitHub's word for the author's relation to the repository, such as `OWNER`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
     pub association: Option<String>,
     pub created_ms: i64,
     /// GitHub's own rendering; the window sanitises it.
     pub body_html: String,
     /// The text as it was written. One Feresa keeps itself has only this and no `body_html`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
     pub markdown: Option<String>,
     #[serde(default)]
     pub around: GithubAround,
@@ -272,23 +265,20 @@ pub enum GithubEventKind {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(optional_fields)]
 pub struct GithubEvent {
     pub kind: GithubEventKind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
     pub actor: Option<String>,
     /// The actor's picture, 64 px, on GitHub's avatar host.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
     pub avatar_url: Option<String>,
     pub at_ms: i64,
     /// The label's name, the person, or the referencing item as `#n title`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
     pub subject: Option<String>,
     /// A label's colour, as in `GithubLabel`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
     pub color: Option<String>,
 }
 
@@ -302,19 +292,18 @@ pub enum ReviewState {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(optional_fields)]
 pub struct GithubReviewComment {
     pub id: String,
     pub author: String,
     pub path: String,
     /// Absent when the line is no longer in the diff.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
     pub line: Option<u32>,
     pub diff_hunk: String,
     pub body_html: String,
     /// The text as it was written.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
     pub markdown: Option<String>,
     #[serde(default)]
     pub around: GithubAround,
@@ -322,19 +311,18 @@ pub struct GithubReviewComment {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(optional_fields)]
 pub struct GithubReview {
     pub id: String,
     pub author: String,
     /// The author's picture, 64 px, on GitHub's avatar host.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
     pub avatar_url: Option<String>,
     pub state: ReviewState,
     pub submitted_ms: i64,
     pub body_html: String,
     /// The text as it was written.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
     pub markdown: Option<String>,
     #[serde(default)]
     pub around: GithubAround,
@@ -351,12 +339,12 @@ pub enum TimelineEntry {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(optional_fields)]
 pub struct GithubIssue {
     pub summary: GithubSummary,
     pub body_html: String,
     /// The text as it was written. One Feresa keeps itself has only this and no `body_html`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
     pub markdown: Option<String>,
     #[serde(default)]
     pub around: GithubAround,
@@ -366,14 +354,11 @@ pub struct GithubIssue {
     pub pinned: bool,
     /// Absent while it is open.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
     pub closed_as: Option<GithubClosedAs>,
     /// The issue it repeats, when it was closed as a duplicate.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
     pub duplicate_of: Option<GithubLink>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
     pub parent: Option<GithubLink>,
     /// Each with its `state`.
     #[serde(default)]
@@ -397,28 +382,26 @@ pub struct GithubCommit {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(optional_fields)]
 pub struct GithubCheck {
     pub name: String,
     pub state: CheckState,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
     pub started_ms: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
     pub completed_ms: Option<i64>,
     /// Where its log is on GitHub.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
     pub url: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(optional_fields)]
 pub struct GithubPull {
     pub summary: GithubSummary,
     pub body_html: String,
     /// The text as it was written.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
     pub markdown: Option<String>,
     #[serde(default)]
     pub around: GithubAround,
@@ -432,7 +415,6 @@ pub struct GithubPull {
     pub head: String,
     /// The fork's owner, when the head branch lives in a fork.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
     pub head_owner: Option<String>,
     pub additions: u32,
     pub deletions: u32,
@@ -496,6 +478,7 @@ pub struct GithubProjectParams {
 pub const PRIORITIES: [&str; 3] = ["priority: high", "priority: medium", "priority: low"];
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(optional_fields)]
 pub struct GithubListParams {
     pub project_id: ProjectId,
     pub kind: GithubKind,
@@ -503,18 +486,15 @@ pub struct GithubListParams {
     /// Free text and GitHub's own qualifiers, such as `label:bug`; may be empty.
     pub query: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
     pub cursor: Option<String>,
     /// The items labelled with the first of `PRIORITIES` come first, then the next, and those with
     /// none last.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
     pub priority_first: Option<bool>,
     /// Answers at once from the copy the core kept of the last fresh answer, asking GitHub
     /// nothing; `not_found` when it kept none. Kept only for the first page of a list with no
     /// search, newest first.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
     pub cached: Option<bool>,
 }
 
@@ -596,20 +576,18 @@ pub struct WrittenIssue {
 
 /// From Feresa's MCP server, on Claude's `change_issue`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(optional_fields)]
 pub struct GithubChangeIssueParams {
     /// The chat whose project's issue it is.
     pub thread_id: ThreadId,
     pub issue: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
     pub title: Option<String>,
     /// One of `PRIORITIES`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
     pub priority: Option<String>,
     /// With the lowest priority: whether it gets the label `rare`. Left out, that stays as it is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
     pub rare: Option<bool>,
 }
 
@@ -629,6 +607,7 @@ pub struct GithubCommentParams {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(optional_fields)]
 pub struct GithubSetStateParams {
     pub project_id: ProjectId,
     pub kind: GithubKind,
@@ -636,11 +615,9 @@ pub struct GithubSetStateParams {
     pub open: bool,
     /// Why an issue is being closed; completed when absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
     pub closed_as: Option<GithubClosedAs>,
     /// The issue it repeats, which `duplicate` needs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
     pub duplicate_of: Option<u32>,
 }
 
@@ -648,6 +625,7 @@ pub struct GithubSetStateParams {
 /// from: when it is another one by now, nothing is changed.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(tag = "type", rename_all = "snake_case")]
+#[ts(optional_fields)]
 pub enum GithubChange {
     /// An issue's category label follows it.
     Title {
@@ -680,13 +658,11 @@ pub enum GithubChange {
     /// None at all when `number` is absent.
     Milestone {
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[ts(optional)]
         number: Option<u32>,
     },
     /// On the description when `id` is absent.
     Reaction {
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[ts(optional)]
         id: Option<String>,
         kind: GithubReactionKind,
         on: bool,

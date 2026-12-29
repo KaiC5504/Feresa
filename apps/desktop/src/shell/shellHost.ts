@@ -3,18 +3,7 @@ import { openSocket } from "../client/ws";
 import type { ScreenShell } from "../screen/shell";
 import type { AppsShell } from "../apps/shell";
 import type { SimulatorShell } from "../simulator/shell";
-import type {
-  CoreEndpoint,
-  DiskListing,
-  DroppedFile,
-  DroppedImage,
-  FileDrag,
-  Host,
-  OpenedPicker,
-  ToastAction,
-  NextCore,
-  UpdateReady,
-} from "./host";
+import type { CoreEndpoint, FileDrag, Host } from "./host";
 import { interfaceShows, swapInterface } from "./inPlace";
 import type { WindowControls } from "./window";
 
@@ -145,23 +134,23 @@ export function createShellHost(bridge: Bridge): Omit<Host, "close"> {
     simulators: createShellSimulators(bridge),
     apps: createShellApps(bridge),
     screens: createShellScreens(bridge),
-    coreEndpoint: () => bridge.invoke<CoreEndpoint>("core_endpoint"),
-    broughtByUpdate: () => command<boolean>("update_brought"),
-    openExternal: (url) => bridge.invoke<void>("open_external", { url }),
-    hidesPointerWhileTyping: () => bridge.invoke<boolean>("hides_pointer_while_typing"),
-    notify: (n) => bridge.invoke<void>("notify", { n }),
-    exit: () => bridge.invoke<void>("exit_app"),
-    onToast: (handler) => bridge.listen<ToastAction>("feresa://toast", handler),
+    coreEndpoint: () => bridge.invoke("core_endpoint"),
+    broughtByUpdate: () => command("update_brought"),
+    openExternal: (url) => bridge.invoke("open_external", { url }),
+    hidesPointerWhileTyping: () => bridge.invoke("hides_pointer_while_typing"),
+    notify: (n) => bridge.invoke("notify", { n }),
+    exit: () => bridge.invoke("exit_app"),
+    onToast: (handler) => bridge.listen("feresa://toast", handler),
     onQuit: (handler) => bridge.listen<null>("feresa://quit", () => handler()),
-    updateStatus: () => command<UpdateReady | null>("update_status"),
-    onUpdateReady: (handler) => bridge.listen<UpdateReady | null>("feresa://update", handler),
+    updateStatus: () => command("update_status"),
+    onUpdateReady: (handler) => bridge.listen("feresa://update", handler),
     onUpdateAsked: (handler) => bridge.listen<null>("feresa://update-asked", () => handler()),
     swapUpdate: ({ with_core, seamless, in_place = false }) =>
-      command<boolean>("update_swap", { withCore: with_core, seamless, inPlace: in_place }),
-    nextCore: () => command<NextCore>("update_next_core"),
-    coreChanged: () => command<void>("update_core_changed"),
-    undoUpdate: () => command<void>("update_undo"),
-    relaunch: (takeOver, pagesStay = false) => command<void>("update_relaunch", { takeOver, pagesStay }),
+      command("update_swap", { withCore: with_core, seamless, inPlace: in_place }),
+    nextCore: () => command("update_next_core"),
+    coreChanged: () => command("update_core_changed"),
+    undoUpdate: () => command("update_undo"),
+    relaunch: (takeOver, pagesStay = false) => command("update_relaunch", { takeOver, pagesStay }),
     swapInterface: (withCore, handOver) =>
       swapInterface(
         {
@@ -173,17 +162,17 @@ export function createShellHost(bridge: Bridge): Omit<Host, "close"> {
         },
         handOver,
       ),
-    updateSettled: () => command<void>("update_settled"),
+    updateSettled: () => command("update_settled"),
     pageReady: () => {
       interfaceShows();
-      return command<void>("page_ready");
+      return command("page_ready");
     },
     onFileDrag: (handler) => bridge.onFileDrag(handler),
-    readDroppedImage: (path, maxBytes) => command<DroppedImage>("read_dropped_image", { path, maxBytes }),
-    describeDropped: (path) => command<DroppedFile>("describe_dropped", { path }),
-    openPicker: (kind) => command<OpenedPicker>("picker_open", { kind }),
-    listFolder: (id, path) => command<DiskListing>("picker_list", { id, path }),
-    finishPicker: (id, paths) => command<void>("picker_finish", { id, paths }),
-    closePicker: (id) => command<void>("picker_close", { id }),
+    readDroppedImage: (path, maxBytes) => command("read_dropped_image", { path, maxBytes }),
+    describeDropped: (path) => command("describe_dropped", { path }),
+    openPicker: (kind) => command("picker_open", { kind }),
+    listFolder: (id, path) => command("picker_list", { id, path }),
+    finishPicker: (id, paths) => command("picker_finish", { id, paths }),
+    closePicker: (id) => command("picker_close", { id }),
   };
 }

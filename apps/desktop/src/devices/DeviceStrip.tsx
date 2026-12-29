@@ -7,7 +7,7 @@ import type { DeviceTask } from "../protocol/DeviceTask";
 import type { Load } from "../protocol/Load";
 import type { SessionId } from "../protocol/SessionId";
 import type { TaskProgress } from "../protocol/TaskProgress";
-import { messageOf } from "../state/app";
+import { createAsk } from "../state/ask";
 import { Icon } from "../ui/Icon";
 import { Pulsar } from "../ui/Pulsar";
 import { type DeviceTasksEnv, useDeviceTasks } from "./tasksStore";
@@ -104,20 +104,12 @@ function TinyRings(props: { device: string; load: Load | undefined }) {
 
 function TaskRow(props: { task: DeviceTask; from: string | undefined; env: DeviceTasksEnv }) {
   const [open, setOpen] = createSignal(false);
-  const [problem, setProblem] = createSignal<string>();
-  const [stopping, setStopping] = createSignal(false);
+  // Once asked it stays so: the row says when the task has ended.
+  const { busy: stopping, problem, run } = createAsk({ done: () => {} });
   const dot = () => {
     const now = looks(props.task);
     return now === "sending" ? "running" : now;
   };
-  function stop() {
-    setProblem();
-    setStopping(true);
-    props.env.stop(props.task.id).catch((error: unknown) => {
-      setStopping(false);
-      setProblem(messageOf(error));
-    });
-  }
   return (
     <li class={`strip-task strip-${looks(props.task)}`}>
       <button type="button" class="strip-row" aria-expanded={open()} onClick={() => setOpen(!open())}>
@@ -162,7 +154,7 @@ function TaskRow(props: { task: DeviceTask; from: string | undefined; env: Devic
           class="panel-task-stop"
           aria-label={`Stop ${props.task.command}`}
           disabled={stopping()}
-          onClick={stop}
+          onClick={() => void run(() => props.env.stop(props.task.id))}
         >
           <ChatIcon name="square" />
         </button>

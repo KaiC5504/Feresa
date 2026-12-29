@@ -1,13 +1,14 @@
-import { createEffect, createSignal, For, Match, onCleanup, onMount, Show, Switch } from "solid-js";
+import { createEffect, createSignal, For, type JSX, Match, onCleanup, onMount, Show, Switch } from "solid-js";
 import { EmptyState } from "../flows/EmptyState";
 import type { Attempt } from "../flows/Notice";
 import { Button } from "../ui/Button";
-import { Icon, type IconName } from "../ui/Icon";
+import type { IconName } from "../ui/Icon";
 import { AddressBox } from "./AddressBox";
-import type { Browsing } from "./browsing";
+import type { Browsing, Popup as Popups } from "./browsing";
 import { Cards, WorkLogo } from "./Cards";
 import type { ClaudePages } from "./claude";
 import type { Homecoming } from "./home";
+import { IconButton, type IconButtonProps } from "./IconButton";
 import { BookmarkList, DownloadList, HistoryList } from "./Lists";
 import { NewPage } from "./NewPage";
 import { Item, PageMenu } from "./PageMenu";
@@ -51,9 +52,6 @@ export function PageTab(props: {
 }) {
   let box!: HTMLInputElement;
   let area!: HTMLDivElement;
-  let menuAnchor!: HTMLDivElement;
-  let sendAnchor!: HTMLDivElement;
-  let sizeAnchor!: HTMLDivElement;
   const [phone, setPhone] = createSignal<Rect>();
   const page = () => props.pages.of(props.id);
   const url = () => page()?.url ?? "";
@@ -72,10 +70,6 @@ export function PageTab(props: {
   const resize = (change: () => Promise<void>) => {
     props.browsing.close();
     void props.attempt("The page kept its size.", change);
-  };
-  const popup = () => {
-    const open = props.browsing.popup();
-    return open === "site" ? undefined : open;
   };
 
   const tools = props.browsing.tools;
@@ -124,17 +118,17 @@ export function PageTab(props: {
   });
 
   return (
-    <section class="page-tab" aria-label="Browser page">
+    <section class="page-tab fills" aria-label="Browser page">
       <div class="page-row">
-        <RowButton icon="back" label="Back" keys="Alt+ArrowLeft" disabled={!page()?.can_go_back} onClick={() => act("back")} />
-        <RowButton
+        <IconButton icon="back" label="Back" keys="Alt+ArrowLeft" disabled={!page()?.can_go_back} onClick={() => act("back")} />
+        <IconButton
           icon="forward"
           label="Forward"
           keys="Alt+ArrowRight"
           disabled={!page()?.can_go_forward}
           onClick={() => act("forward")}
         />
-        <RowButton
+        <IconButton
           icon={page()?.loading ? "close" : "reload"}
           label={page()?.loading ? "Stop" : "Reload"}
           keys={page()?.loading ? undefined : "F5"}
@@ -143,35 +137,26 @@ export function PageTab(props: {
         />
         <AddressBox id={props.id} pages={props.pages} browsing={props.browsing} ref={(el) => (box = el)} />
         <WorkLogo work={props.claude.workIn(props.id)} browsing={props.browsing} />
-        <button
-          type="button"
-          class="page-button page-star"
-          aria-label="Bookmark"
-          aria-pressed={starred()}
+        <IconButton
+          class="page-star"
+          icon="star"
+          label="Bookmark"
           title={starred() ? "Remove bookmark" : "Bookmark"}
+          pressed={starred()}
           disabled={url() === ""}
           onClick={() => void star()}
+        />
+        <Opener
+          icon="send"
+          label={errors() === 0 ? "Send to chat" : `Send to chat, ${errors()} console ${errors() === 1 ? "error" : "errors"}`}
+          title="Send to chat"
+          count={errors()}
+          disabled={page() === undefined}
+          opens={["send"]}
+          browsing={props.browsing}
         >
-          <Icon name="star" />
-        </button>
-        <div class="page-menu-anchor" ref={sendAnchor}>
-          <button
-            type="button"
-            class="page-button"
-            aria-label={errors() === 0 ? "Send to chat" : `Send to chat, ${errors()} console ${errors() === 1 ? "error" : "errors"}`}
-            aria-haspopup="menu"
-            aria-expanded={popup() === "send"}
-            title="Send to chat"
-            disabled={page() === undefined}
-            onClick={() => (popup() === "send" ? props.browsing.close() : props.browsing.open("send"))}
-          >
-            <Icon name="send" />
-            <Show when={errors() > 0}>
-              <span class="page-count">{Math.min(errors(), 99)}</span>
-            </Show>
-          </button>
-          <Show when={popup() === "send"}>
-            <Popup label="Send to chat" menu anchor={() => sendAnchor} browsing={props.browsing}>
+          {(anchor) => (
+            <Popup label="Send to chat" menu anchor={anchor} browsing={props.browsing}>
               <Item icon="picture" label="Picture of the page" onClick={() => send("takePicture")} />
               <Item icon="pick" label="Pick an element" onClick={() => send("pick")} />
               <Item
@@ -182,85 +167,66 @@ export function PageTab(props: {
                 onClick={() => send("takeErrors")}
               />
             </Popup>
-          </Show>
-        </div>
-        <div class="page-menu-anchor" ref={sizeAnchor}>
-          <button
-            type="button"
-            class="page-button"
-            aria-label="Screen size"
-            aria-haspopup="menu"
-            aria-expanded={popup() === "size"}
-            aria-pressed={mine.device() !== undefined}
-            title="Screen size"
-            disabled={page() === undefined}
-            onClick={() => (popup() === "size" ? props.browsing.close() : props.browsing.open("size"))}
-          >
-            <Icon name={mine.device() === "tablet" ? "tablet" : "phone"} />
-          </button>
-          <Show when={popup() === "size"}>
-            <Popup label="Screen size" menu anchor={() => sizeAnchor} browsing={props.browsing}>
+          )}
+        </Opener>
+        <Opener
+          icon={mine.how.device === "tablet" ? "tablet" : "phone"}
+          label="Screen size"
+          pressed={mine.how.device !== undefined}
+          disabled={page() === undefined}
+          opens={["size"]}
+          browsing={props.browsing}
+        >
+          {(anchor) => (
+            <Popup label="Screen size" menu anchor={anchor} browsing={props.browsing}>
               <For each={DEVICES}>
                 {({ device, icon, label, note }) => (
                   <Item
                     icon={icon}
                     label={label}
                     note={note}
-                    checked={mine.device() === device}
+                    checked={mine.how.device === device}
                     onClick={() => resize(() => tools.show(props.id, device))}
                   />
                 )}
               </For>
-              <Show when={mine.device() !== undefined}>
+              <Show when={mine.how.device !== undefined}>
                 <hr />
                 <Item icon="turn" label="Turn" onClick={() => resize(() => tools.turn(props.id))} />
               </Show>
             </Popup>
-          </Show>
-        </div>
-        <button
-          type="button"
-          class="page-button"
-          aria-label="Developer tools"
-          aria-keyshortcuts="F12"
-          aria-pressed={mine.open()}
-          title="Developer tools"
+          )}
+        </Opener>
+        <IconButton
+          icon="code"
+          label="Developer tools"
+          keys="F12"
+          pressed={mine.open()}
           disabled={page() === undefined}
           onClick={() => tools.toggle(props.id)}
-        >
-          <Icon name="code" />
-        </button>
-        <RowButton icon="fit" label="Full screen" keys="F11" disabled={!props.pages.canFill()} onClick={() => props.pages.toggleFull()} />
-        <div class="page-menu-anchor" ref={menuAnchor}>
-          <button
-            type="button"
-            class="page-button"
-            aria-label="Browser menu"
-            aria-haspopup="menu"
-            aria-expanded={popup() !== undefined && popup() !== "send" && popup() !== "size"}
-            title="Browser menu"
-            onClick={() => (popup() === "menu" ? props.browsing.close() : props.browsing.open("menu"))}
-          >
-            <Icon name="more" />
-          </button>
-          <Switch>
-            <Match when={popup() === "menu"}>
-              <PageMenu id={props.id} pages={props.pages} browsing={props.browsing} anchor={() => menuAnchor} act={act} onSound={setSound} />
-            </Match>
-            <Match when={popup() === "history"}>
-              <HistoryList browsing={props.browsing} anchor={() => menuAnchor} />
-            </Match>
-            <Match when={popup() === "bookmarks"}>
-              <BookmarkList browsing={props.browsing} anchor={() => menuAnchor} />
-            </Match>
-            <Match when={popup() === "downloads"}>
-              <DownloadList browsing={props.browsing} anchor={() => menuAnchor} />
-            </Match>
-          </Switch>
-        </div>
+        />
+        <IconButton icon="fit" label="Full screen" keys="F11" disabled={!props.pages.canFill()} onClick={() => props.pages.toggleFull()} />
+        <Opener icon="more" label="Browser menu" opens={["menu", "history", "bookmarks", "downloads"]} browsing={props.browsing}>
+          {(anchor) => (
+            <Switch>
+              <Match when={props.browsing.popup() === "menu"}>
+                <PageMenu id={props.id} pages={props.pages} browsing={props.browsing} anchor={anchor} act={act} onSound={setSound} />
+              </Match>
+              <Match when={props.browsing.popup() === "history"}>
+                <HistoryList browsing={props.browsing} anchor={anchor} />
+              </Match>
+              <Match when={props.browsing.popup() === "bookmarks"}>
+                <BookmarkList browsing={props.browsing} anchor={anchor} />
+              </Match>
+              <Match when={props.browsing.popup() === "downloads"}>
+                <DownloadList browsing={props.browsing} anchor={anchor} />
+              </Match>
+            </Switch>
+          )}
+        </Opener>
       </div>
-      <div class="page-work" data-side={tools.side()} data-tools={mine.open() ? "" : undefined}>
-      <div class="page-area" ref={area}>
+      <div class="page-work fills" data-side={tools.side()} data-tools={mine.open() ? "" : undefined}>
+      <div class="page-area fills" ref={area}>
         <Show when={phone()}>
           {(at) => (
             <div
@@ -374,18 +340,28 @@ function ReloadPage(props: { onClick(): void }) {
   );
 }
 
-function RowButton(props: { icon: IconName; label: string; keys?: string; disabled?: boolean; onClick(): void }) {
+/** A button in the row with the cards it can open: a press opens the first of them, and closes it. */
+function Opener(
+  props: Omit<IconButtonProps, "onClick" | "children"> & {
+    opens: Popups[];
+    count?: number;
+    browsing: Browsing;
+    children(anchor: () => HTMLElement): JSX.Element;
+  },
+) {
+  let anchor!: HTMLDivElement;
+  const popup = () => props.browsing.popup();
+  const isOpen = () => props.opens.some((one) => one === popup());
   return (
-    <button
-      type="button"
-      class="page-button"
-      aria-label={props.label}
-      aria-keyshortcuts={props.keys}
-      title={props.label}
-      disabled={props.disabled}
-      onClick={() => props.onClick()}
-    >
-      <Icon name={props.icon} />
-    </button>
+    <div ref={anchor}>
+      <IconButton
+        {...props}
+        expanded={isOpen()}
+        onClick={() => (popup() === props.opens[0] ? props.browsing.close() : props.browsing.open(props.opens[0]!))}
+      >
+        <Show when={props.count}>{(count) => <span class="page-count">{Math.min(count(), 99)}</span>}</Show>
+      </IconButton>
+      <Show when={isOpen()}>{props.children(() => anchor)}</Show>
+    </div>
   );
 }

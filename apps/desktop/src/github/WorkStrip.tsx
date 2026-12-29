@@ -5,12 +5,13 @@ import type { GithubSummary } from "../protocol/GithubSummary";
 import type { Session } from "../protocol/Session";
 import type { WorkIssue } from "../protocol/WorkIssue";
 import type { WorkThrough as Work } from "../protocol/WorkThrough";
-import { messageOf } from "../state/app";
+import { createAsk } from "../state/ask";
+import { Alert } from "../ui/Alert";
 import { StatusMark } from "../ui/StatusMark";
 import { linkedSession } from "./GithubList";
 import { GhIcon } from "./icons";
 import { isLow, isRare, LOW, RARE } from "./lists";
-import { Labels, labelColor, Problem, SkeletonRows } from "./parts";
+import { GhButton, GhIconButton, Labels, labelColor, Problem, SkeletonRows } from "./parts";
 import { keepPicks, picksOf, workThroughsOf } from "./workThroughs";
 import "./workStrip.css";
 
@@ -23,26 +24,11 @@ export function WorkStrip(props: { projectId: string; sessions: Session[] } & Pl
   const store = workThroughsOf(useConnection());
   const now = () => store.all()?.get(props.projectId);
   const [open, setOpen] = createSignal(false);
-  const [asking, setAsking] = createSignal(false);
-  const [problem, setProblem] = createSignal<string>();
-
-  async function act(call: Promise<void>, then?: () => void) {
-    setAsking(true);
-    setProblem();
-    try {
-      await call;
-      then?.();
-    } catch (error) {
-      setProblem(messageOf(error));
-    } finally {
-      setAsking(false);
-    }
-  }
+  const { busy: asking, problem, run } = createAsk();
+  const fold = () => setOpen(false);
 
   const toggle = (shown: string, hidden: string) => (
-    <button type="button" class="gh-pill gh-ghost" aria-expanded={open()} onClick={() => setOpen((is) => !is)}>
-      {open() ? shown : hidden}
-    </button>
+    <GhButton kind="ghost" expanded={open()} onClick={() => setOpen((is) => !is)}>{open() ? shown : hidden}</GhButton>
   );
 
   return (
@@ -64,7 +50,7 @@ export function WorkStrip(props: { projectId: string; sessions: Session[] } & Pl
                   sessions={props.sessions}
                   load={() => store.issues(props.projectId)}
                   starting={asking()}
-                  onStart={(issues, atOnce) => void act(store.start(props.projectId, issues, atOnce), () => setOpen(false))}
+                  onStart={(issues, atOnce) => void run(() => store.start(props.projectId, issues, atOnce).then(fold))}
                   onOpenIssue={props.onOpenIssue}
                 />
               </Show>
@@ -87,21 +73,15 @@ export function WorkStrip(props: { projectId: string; sessions: Session[] } & Pl
                 <span class="gh-space" />
                 {toggle("Hide", "Show")}
                 <Show when={work().state === "on"}>
-                  <button type="button" class="gh-pill" disabled={asking()} onClick={() => void act(store.stop(props.projectId))}>
-                    {stopWords(work())}
-                  </button>
+                  <GhButton disabled={asking()} onClick={() => void run(() => store.stop(props.projectId))}>{stopWords(work())}</GhButton>
                 </Show>
                 <Show when={work().state === "ended"}>
-                  <button
-                    type="button"
-                    class="gh-icon-button"
-                    aria-label="Dismiss"
-                    title="Dismiss"
+                  <GhIconButton
+                    icon="cross"
+                    label="Dismiss"
                     disabled={asking()}
-                    onClick={() => void act(store.clear(props.projectId), () => setOpen(false))}
-                  >
-                    <GhIcon name="cross" />
-                  </button>
+                    onClick={() => void run(() => store.clear(props.projectId).then(fold))}
+                  />
                 </Show>
               </div>
               <Show when={open()}>
@@ -114,13 +94,7 @@ export function WorkStrip(props: { projectId: string; sessions: Session[] } & Pl
             </>
           )}
         </Show>
-        <Show when={problem()}>
-          {(message) => (
-            <p class="work-problem" role="alert">
-              {message()}
-            </p>
-          )}
-        </Show>
+        <Alert class="work-problem" text={problem()} />
       </section>
     </Show>
   );
@@ -235,20 +209,13 @@ function SetUp(props: {
   onOpenIssue(number: number): void;
 }) {
   const [found, setFound] = createSignal<GithubSummary[]>();
-  const [failed, setFailed] = createSignal<string>();
+  const { problem: failed, run } = createAsk();
   const [picks, setPicks] = createSignal(picksOf(props.projectId));
   const pick = (change: Partial<ReturnType<typeof picks>>) =>
     keepPicks(props.projectId, setPicks((before) => ({ ...before, ...change })));
 
-  async function load() {
-    setFailed();
-    try {
-      setFound(await props.load());
-    } catch (error) {
-      setFailed(messageOf(error));
-    }
-  }
-  onMount(() => void load());
+  const load = () => void run(async () => setFound(await props.load()));
+  onMount(load);
 
   const free = createMemo(() => found()?.filter((issue) => linkedSession(issue, props.sessions, props.projectId) === undefined));
   const labels = createMemo(() => {
@@ -289,7 +256,7 @@ function SetUp(props: {
       <Match when={failed()}>
         {(message) => (
           <div class="work-part">
-            <Problem message={message()} onRetry={() => void load()} />
+            <Problem message={message()} onRetry={load} />
           </div>
         )}
       </Match>
@@ -331,7 +298,7 @@ function SetUp(props: {
                 <button
                   type="button"
                   role="checkbox"
-                  class="work-tick"
+                  class="tick work-tick"
                   aria-checked={ticked(issue)}
                   aria-label={`Work on #${issue.number}`}
                   onClick={() => tick(issue, !ticked(issue))}
@@ -349,9 +316,9 @@ function SetUp(props: {
         </ul>
         <div class="work-foot">
           <span class="work-dim">Merges each one by itself once its checks pass</span>
-          <button
-            type="button"
-            class="gh-pill gh-primary"
+          <GhButton
+            kind="primary"
+            icon="play"
             disabled={props.starting || chosen().length === 0}
             onClick={() =>
               props.onStart(
@@ -360,9 +327,8 @@ function SetUp(props: {
               )
             }
           >
-            <GhIcon name="play" />
             Start {chosen().length} {chosen().length === 1 ? "issue" : "issues"}
-          </button>
+          </GhButton>
         </div>
       </Match>
     </Switch>

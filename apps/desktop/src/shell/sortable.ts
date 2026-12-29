@@ -137,13 +137,8 @@ export function step(item: HTMLElement, by: -1 | 1, onReorder: Reorder, reduced:
   return true;
 }
 
-type Drag = {
+type Drag = NonNullable<ReturnType<typeof listOf>> & {
   item: HTMLElement;
-  list: HTMLElement;
-  kind: string;
-  group: string | undefined;
-  items: HTMLElement[];
-  ids: string[];
   slots: Slot[];
   from: number;
   to: number;
@@ -161,6 +156,7 @@ type Gesture = {
   y: number;
   handle: HTMLElement;
   timer: ReturnType<typeof setTimeout>;
+  listening: AbortController;
   lifted: boolean;
 };
 
@@ -187,23 +183,26 @@ export function createSortable(options: {
     if (gesture !== undefined || event.button !== 0 || !(event.target instanceof Element)) return;
     const handle = event.target.closest<HTMLElement>("[data-sort-handle]");
     if (handle === null || !scroller.contains(handle) || event.target.closest("[data-sort-ignore]")) return;
+    const listening = new AbortController();
     gesture = {
       pointerId: event.pointerId,
       x: event.clientX,
       y: event.clientY,
       handle,
       timer: setTimeout(lift, LONG_PRESS_MS),
+      listening,
       lifted: false,
     };
-    window.addEventListener("pointermove", onPointerMove, true);
-    window.addEventListener("pointerup", onPointerUp, true);
-    window.addEventListener("pointercancel", onPointerCancel, true);
-    window.addEventListener("contextmenu", onContextMenu, true);
-    window.addEventListener("blur", onBlur);
-    scroller.addEventListener("scroll", onScroll);
+    const { signal } = listening;
+    window.addEventListener("pointermove", onPointerMove, { signal, capture: true });
+    window.addEventListener("pointerup", onPointerUp, { signal, capture: true });
+    window.addEventListener("pointercancel", onPointerCancel, { signal, capture: true });
+    window.addEventListener("contextmenu", onContextMenu, { signal, capture: true });
+    window.addEventListener("blur", cancel, { signal });
+    scroller.addEventListener("scroll", onScroll, { signal });
     // A touch must be able to stop the list scrolling once the item is held, which only a
     // listener there from the start of the touch can do.
-    if (event.pointerType === "touch") document.addEventListener("touchmove", onTouchMove, { passive: false });
+    if (event.pointerType === "touch") document.addEventListener("touchmove", onTouchMove, { signal, passive: false });
   }
 
   function lift() {
@@ -317,13 +316,7 @@ export function createSortable(options: {
     if (g === undefined) return;
     gesture = undefined;
     clearTimeout(g.timer);
-    window.removeEventListener("pointermove", onPointerMove, true);
-    window.removeEventListener("pointerup", onPointerUp, true);
-    window.removeEventListener("pointercancel", onPointerCancel, true);
-    window.removeEventListener("contextmenu", onContextMenu, true);
-    window.removeEventListener("blur", onBlur);
-    scroller.removeEventListener("scroll", onScroll);
-    document.removeEventListener("touchmove", onTouchMove);
+    g.listening.abort();
   }
 
   const ours = (event: PointerEvent) => event.pointerId === gesture?.pointerId;
@@ -344,15 +337,13 @@ export function createSortable(options: {
     if (lifted) swallowClick();
   }
 
-  function onPointerCancel(event: PointerEvent) {
-    if (!ours(event)) return;
+  function cancel() {
     settle(false);
     end();
   }
 
-  function onBlur() {
-    settle(false);
-    end();
+  function onPointerCancel(event: PointerEvent) {
+    if (ours(event)) cancel();
   }
 
   // Scrolling the list before the item lifts was the point of the gesture; once it is held, the
@@ -384,8 +375,7 @@ export function createSortable(options: {
   return {
     dragging: () => drag !== undefined,
     dispose() {
-      settle(false);
-      end();
+      cancel();
       scroller.removeEventListener("pointerdown", onPointerDown);
     },
   };

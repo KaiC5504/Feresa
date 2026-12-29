@@ -1,3 +1,5 @@
+import { createRoot, onCleanup } from "solid-js";
+import { listen } from "./listen";
 import "./Tooltip.css";
 
 const SHOW_MS = 500;
@@ -97,20 +99,17 @@ export function themeTooltips(): () => void {
     if (owner !== undefined && event.target instanceof Node && event.target.contains(owner)) release();
   };
 
-  document.addEventListener("pointerover", onOver, true);
-  document.addEventListener("pointerout", onOut, true);
-  document.addEventListener("pointerdown", onDismiss, true);
-  document.addEventListener("keydown", onDismiss, true);
-  document.addEventListener("scroll", onScroll, true);
-  window.addEventListener("blur", onDismiss);
-  return () => {
-    release();
-    document.removeEventListener("pointerover", onOver, true);
-    document.removeEventListener("pointerout", onOut, true);
-    document.removeEventListener("pointerdown", onDismiss, true);
-    document.removeEventListener("keydown", onDismiss, true);
-    document.removeEventListener("scroll", onScroll, true);
-    window.removeEventListener("blur", onDismiss);
-    tip.remove();
-  };
+  return createRoot((dispose) => {
+    listen(document, "pointerover", onOver, true);
+    listen(document, "pointerout", onOut, true);
+    listen(document, "pointerdown", onDismiss, true);
+    listen(document, "keydown", onDismiss, true);
+    listen(document, "scroll", onScroll, true);
+    listen(window, "blur", onDismiss);
+    onCleanup(() => {
+      release();
+      tip.remove();
+    });
+    return dispose;
+  });
 }

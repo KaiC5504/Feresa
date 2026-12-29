@@ -17,33 +17,17 @@
 .claude-preview-what {
   flex: 1;
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .claude-preview-host {
   max-width: 40%;
-  overflow: hidden;
   color: var(--text-3);
   font-size: 12px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
-.claude-preview-stop {
-  display: grid;
-  flex: none;
-  place-items: center;
+.page-button.claude-preview-stop {
   width: 28px;
   height: 28px;
-  border-radius: var(--r-pill);
-  color: var(--text-2);
-}
-
-.claude-preview-stop:hover {
-  background: var(--tone);
-  color: var(--text);
 }
 
 .claude-preview-shot {

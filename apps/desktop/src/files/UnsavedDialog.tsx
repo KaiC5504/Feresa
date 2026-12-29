@@ -21,11 +21,9 @@ export function UnsavedDialog(props: {
       title={`Save “${props.name}” first?`}
       busy={busy()}
       onClose={props.onClose}
+      cancel="Cancel"
       actions={
         <>
-          <Button disabled={busy()} onClick={props.onClose}>
-            Cancel
-          </Button>
           <span class="dialog-danger">
             <Button
               disabled={busy()}

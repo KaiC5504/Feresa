@@ -1,6 +1,7 @@
 import { type Accessor, createEffect, createMemo, createSignal, mapArray, on, onCleanup, Show } from "solid-js";
 import { Counts } from "../chat/DiffView";
-import { type Connection, useConnection } from "../client/connection";
+import { useConnection } from "../client/connection";
+import { onEvent, perConnection } from "../client/watch";
 import { checkWords, IssueMark, PullMark, stateWord } from "../drafts/icons";
 import type { MenuEntry, Point } from "../flows/Menu";
 import { isLocal, issuesOf, sameItem } from "../github/links";
@@ -11,6 +12,7 @@ import type { GithubSummary } from "../protocol/GithubSummary";
 import type { Session } from "../protocol/Session";
 import type { ThreadStatus } from "../protocol/ThreadStatus";
 import { messageOf } from "../state/app";
+import { under } from "./menuPoint";
 import "./SessionMarks.css";
 
 const WORKING = new Set<ThreadStatus>(["starting", "running", "resuming"]);
@@ -98,10 +100,9 @@ function IssuesMark(props: {
       title={`${props.issues.length} issues`}
       aria-label={`${props.issues.length} issues`}
       aria-haspopup="menu"
-      onClick={(event) => {
-        const box = event.currentTarget.getBoundingClientRect();
+      onClick={(event) =>
         props.onMenu(
-          { x: box.left, y: box.bottom + 4 },
+          under(event.currentTarget),
           props.issues.map((issue) => ({
             label: issue.title(),
             detail: [`#${issue.link().number}`, issue.elsewhere()].filter((word) => word !== undefined).join(" · "),
@@ -116,8 +117,8 @@ function IssuesMark(props: {
               if (issue.elsewhere() === undefined) props.onOpen(issue.link());
             },
           })),
-        );
-      }}
+        )
+      }
     >
       <IssueMark state={lead().state() ?? "open"} muted={lead().state() === undefined} />
       {props.issues.length}
@@ -143,14 +144,13 @@ function PullButton(props: { pull: LinkSummary; onOpen(link: GithubLink): void }
 
 type Totals = { added: number; removed: number };
 // The last totals of each session, so a switch back shows them at once and the marks beside them stay put.
-const lastTotals = new WeakMap<Connection, Map<string, Totals>>();
+const lastTotals = perConnection(() => new Map<string, Totals>());
 
 /** The lines added and removed; nothing where there are none or the folder has no git. */
 function ChangesMark(props: { sessionId: string; folder: string | undefined; onReview(): void }) {
   const conn = useConnection();
   const store = createChangesStore(conn, props.sessionId, () => props.folder);
-  if (!lastTotals.has(conn)) lastTotals.set(conn, new Map());
-  const kept = lastTotals.get(conn)!;
+  const kept = lastTotals(conn);
   const totals = createMemo<Totals | undefined>((last) => {
     const files = store.changes()?.files;
     if (files === undefined) return last;
@@ -190,14 +190,12 @@ function createTurnEnds(sessionId: string): Accessor<number> {
   const conn = useConnection();
   const [turns, setTurns] = createSignal(0);
   const was = new Map<string, ThreadStatus>();
-  onCleanup(
-    conn.on("thread.changed", (thread) => {
-      if (thread.session_id !== sessionId) return;
-      const before = was.get(thread.id);
-      was.set(thread.id, thread.status);
-      if (before !== undefined && WORKING.has(before) && !WORKING.has(thread.status)) setTurns((n) => n + 1);
-    }),
-  );
+  onEvent(conn, "thread.changed", (thread) => {
+    if (thread.session_id !== sessionId) return;
+    const before = was.get(thread.id);
+    was.set(thread.id, thread.status);
+    if (before !== undefined && WORKING.has(before) && !WORKING.has(thread.status)) setTurns((n) => n + 1);
+  });
   // A turn already under way when the rows open counts once it ends. An event that came first is
   // newer; without the list, only turns seen starting count.
   conn.request("thread.list", { session_id: sessionId }).then(

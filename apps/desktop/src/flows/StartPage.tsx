@@ -2,7 +2,7 @@ import { createEffect, createMemo, createSignal, createUniqueId, on, onCleanup, 
 import { useConnection } from "../client/connection";
 import { Composer, type ComposerStore, type Shown } from "../chat/Composer";
 import { ChatIcon } from "../chat/icons";
-import { latestMeta } from "../chat/metaCache";
+import { latestMeta, withModel } from "../chat/metaCache";
 import { Menu } from "../chat/pickers/Menu";
 import type { Afar } from "../devices/hub";
 import { type Look, type Source, sourcesFor, type StartOn } from "../devices/startOn";
@@ -11,13 +11,11 @@ import { IssueMark, PullMark } from "../drafts/icons";
 import { isLocal, startText, withSkill } from "../github/links";
 import type { AgentKind } from "../protocol/AgentKind";
 import type { DeviceKind } from "../protocol/DeviceKind";
-import type { FileAttachment } from "../protocol/FileAttachment";
 import type { GithubKind } from "../protocol/GithubKind";
 import type { GithubLink } from "../protocol/GithubLink";
-import type { ImageInput } from "../protocol/ImageInput";
 import type { Project } from "../protocol/Project";
-import type { ThreadMeta } from "../protocol/ThreadMeta";
-import { messageOf } from "../state/app";
+import { messageOf, type SessionStart } from "../state/app";
+import { writeStored } from "../state/stored";
 import { Button } from "../ui/Button";
 import { Constellation } from "../ui/Constellation";
 import { Icon } from "../ui/Icon";
@@ -26,25 +24,8 @@ import "./StartPage.css";
 export const AGENT_KEY = "feresa.newSession.agent";
 export const WORKTREE_KEY = "feresa.newSession.worktree";
 
-export type Start = {
-  agent: AgentKind;
-  worktree: boolean;
-  text: string;
-  images: ImageInput[];
-  mentions: string[];
-  attachments?: FileAttachment[];
-  /** The message as the box showed it, for handing back if it fails. */
-  shown?: Shown;
-  model?: string;
-  effort?: string;
-  mode?: string;
-  /** The issue or pull request the session starts from; `session.create` takes it as is. */
-  from?: GithubLink;
-  /** The pickers as the page showed them. */
-  meta?: ThreadMeta;
-  /** The other device it starts on. */
-  on?: StartOn;
-};
+/** `shown` is the message as the box showed it, for handing back if it fails. */
+export type Start = SessionStart & { shown?: Shown };
 
 /** The devices a new session can start on. */
 export type StartDevices = {
@@ -75,14 +56,6 @@ function remembered(key: string) {
   }
 }
 
-function remember(key: string, value: string) {
-  try {
-    localStorage.setItem(key, value);
-  } catch {
-    // A blocked storage forgets the pick; the page still works.
-  }
-}
-
 const kindWords: Record<GithubKind, string> = { issue: "issue", pull: "pull request" };
 
 /** The agent the start page opens with: the last one picked. */
@@ -105,7 +78,7 @@ export function StartPage(props: {
   const from = props.from;
   const draftKey = startDraftKey(props.project.id, from);
   const filledKey = `${draftKey}.filled`;
-  if (from !== undefined && remembered(draftKey) === null) remember(draftKey, startText(from));
+  if (from !== undefined && remembered(draftKey) === null) writeStored(draftKey, startText(from));
   const [branch, setBranch] = createSignal(from?.kind === "issue" ? `issue-${from.number}` : undefined);
   if (from?.kind === "pull") {
     const owner = props.project.github?.owner.toLowerCase();
@@ -141,7 +114,7 @@ export function StartPage(props: {
               // The draft outlives the page, so one nobody changed may still have an earlier skill.
               const before = remembered(filledKey) ?? text;
               const to = withSkill(text, settings);
-              remember(filledKey, to);
+              writeStored(filledKey, to);
               setRedraft({ from: [text, before], to });
             },
             // The message then goes without a skill.
@@ -237,23 +210,17 @@ export function StartPage(props: {
         images,
         mentions,
         attachments,
-        ...(shown === undefined ? {} : { shown }),
+        shown,
         model,
         effort,
         mode,
         meta: meta(),
-        ...(from === undefined ? {} : { from }),
-        ...(there === undefined ? {} : { on: there }),
+        from,
+        on: there,
       });
     },
     stop: async () => {},
-    setModel: async (model, effort) =>
-      void setMeta((now) => ({
-        ...now,
-        model,
-        effort: effort ?? now.effort,
-        efforts: now.model_efforts?.find((m) => m.model === model)?.efforts ?? now.efforts,
-      })),
+    setModel: async (model, effort) => void setMeta((now) => withModel(now, model, effort)),
     setMode: async (mode) => void setMeta((now) => ({ ...now, mode })),
   };
 
@@ -350,36 +317,26 @@ export function StartPage(props: {
           ready: Object.values(READY),
           onPick: (picked) => {
             setAgent(picked);
-            remember(AGENT_KEY, picked);
+            writeStored(AGENT_KEY, picked);
           },
         }}
         chipsAfter={
-          <Show
-            when={from === undefined}
-            fallback={
-              <Show when={props.project.is_git}>
-                <button type="button" class="composer-quiet start-worktree" aria-pressed="true" aria-disabled="true">
-                  <ChatIcon name="branch" />
-                  <span>{branch() === undefined ? "Worktree" : `Worktree · ${branch()}`}</span>
-                </button>
-              </Show>
-            }
-          >
-            <Show when={props.project.is_git}>
-              <button
-                type="button"
-                class="composer-quiet start-worktree"
-                aria-pressed={worktree()}
-                onClick={() => {
-                  const on = !worktree();
-                  setWorktree(on);
-                  remember(WORKTREE_KEY, String(on));
-                }}
-              >
-                <ChatIcon name="branch" />
-                <span>Worktree</span>
-              </button>
-            </Show>
+          <Show when={props.project.is_git}>
+            <button
+              type="button"
+              class="composer-quiet start-worktree"
+              aria-pressed={inWorktree()}
+              aria-disabled={from === undefined ? undefined : "true"}
+              onClick={() => {
+                if (from !== undefined) return;
+                const on = !worktree();
+                setWorktree(on);
+                writeStored(WORKTREE_KEY, String(on));
+              }}
+            >
+              <ChatIcon name="branch" />
+              <span>{branch() === undefined ? "Worktree" : `Worktree · ${branch()}`}</span>
+            </button>
           </Show>
         }
       />

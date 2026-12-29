@@ -1,18 +1,21 @@
 import { createEffect, createSignal, For, on, onCleanup, onMount, Show } from "solid-js";
 import type { Browsing } from "../browser/browsing";
-import { createHolds, SendCard, WorkCard, WorkLogo } from "../browser/Cards";
+import { Busy } from "../browser/Busy";
+import { WorkLogo } from "../browser/Cards";
+import { IconButton } from "../browser/IconButton";
+import { createSaving, Notes } from "../browser/Notes";
 import { shownWhen } from "../browser/site";
 import type { Attempt } from "../flows/Notice";
 import { Button } from "../ui/Button";
-import { Icon, type IconName } from "../ui/Icon";
+import { Icon } from "../ui/Icon";
 import { Skeleton } from "../ui/Skeleton";
-import { StatusMark } from "../ui/StatusMark";
 import { createButtons } from "./buttons";
 import type { ClaudeSimulators } from "./claude";
 import { isFeresas, usageOf } from "./keys";
 import type { SimulatorOrder, SimulatorStep } from "./shell";
 import type { Simulators, UsedSimulator } from "./simulators";
 import { createFinger, placeOn } from "./touch";
+import "../browser/PictureCard.css";
 import "./SimulatorTab.css";
 
 const STEPS: Record<SimulatorStep, string> = {
@@ -23,7 +26,6 @@ const STEPS: Record<SimulatorStep, string> = {
 const PHONE = 1320 / 2868;
 const PAD = 3 / 4;
 const CARD_PICTURE_W = 300;
-const SAVED_MS = 5_000;
 const LINE_PX = 40;
 
 /** How round a screen's corners are, as a part of its width; a phone with a Home button has none. */
@@ -43,7 +45,7 @@ export function SimulatorTab(props: Props) {
   const [picking, setPicking] = createSignal(false);
   const udid = () => (picking() ? undefined : props.simulators.of(props.sessionId)?.udid);
   return (
-    <div class="sim-tab">
+    <div class="sim-tab fills">
       <Show
         when={udid()}
         keyed
@@ -82,17 +84,17 @@ function PickSimulator(props: Props & { onPick(one: Omit<UsedSimulator, "used_ms
         <Show when={cards().length > 0}>
           <section aria-label="Your simulators">
             <h2 class="entry-section">Your simulators</h2>
-            <div class="sim-cards">
+            <div class="picture-cards">
               <For each={cards()}>
                 {(one) => (
-                  <button type="button" class="sim-card" onClick={() => props.onPick(one)}>
+                  <button type="button" class="picture-card" onClick={() => props.onPick(one)}>
                     <span class="sim-card-picture">
                       <Show when={one.picture} fallback={<Icon name={one.pad ? "tablet" : "phone"} />}>
                         {(picture) => <img src={picture()} alt="" />}
                       </Show>
                     </span>
-                    <span class="sim-card-name">{one.name}</span>
-                    <span class="sim-card-when">
+                    <span class="sim-card-name one-line">{one.name}</span>
+                    <span class="sim-card-when one-line">
                       {isOn(one.udid) ? "Running" : one.used_ms === 0 ? one.system : shownWhen(one.used_ms)}
                     </span>
                   </button>
@@ -118,7 +120,7 @@ function PickSimulator(props: Props & { onPick(one: Omit<UsedSimulator, "used_ms
                   {(one) => (
                     <button type="button" class="sim-line" onClick={() => props.onPick(one)}>
                       <Icon name={one.pad ? "tablet" : "phone"} />
-                      <span class="sim-line-name">{one.name}</span>
+                      <span class="sim-line-name one-line">{one.name}</span>
                       <span class="sim-line-system">{one.system}</span>
                       <Show when={one.on}>
                         <span class="sim-line-on">Running</span>
@@ -147,12 +149,9 @@ function Phone(props: Props & { one: UsedSimulator; onAnother(): void }) {
   const { udid, name, system, pad } = props.one;
   let phone!: HTMLDivElement;
   let canvas!: HTMLCanvasElement;
-  let notes!: HTMLDivElement;
   const [aspect, setAspect] = createSignal(pad ? PAD : PHONE);
   const turned = () => props.simulators.isTurned(udid);
   const [drawn, setDrawn] = createSignal(false);
-  const [saving, setSaving] = createSignal(false);
-  const [saved, setSaved] = createSignal<string>();
   const state = () => props.simulators.stateOf(udid);
   const running = () => state()?.state === "running" && drawn();
   const step = () => {
@@ -160,6 +159,7 @@ function Phone(props: Props & { one: UsedSimulator; onAnother(): void }) {
     return now?.state === "starting" ? STEPS[now.step] : STEPS.starting;
   };
   const key = `simulator:${props.sessionId}`;
+  const at = () => props.claude?.atWork(props.sessionId);
 
   const known = props.simulators.sizeOf(udid);
   if (known !== undefined) setAspect(known.width / known.height);
@@ -196,25 +196,9 @@ function Phone(props: Props & { one: UsedSimulator; onAnother(): void }) {
   let pictureOf: () => string | undefined = () => undefined;
   createEffect(on(running, (now) => now && phone.focus({ preventScroll: true })));
 
-  let savedGoes: number | undefined;
-  onCleanup(() => clearTimeout(savedGoes));
-  const save = () =>
-    props.attempt("The picture was not saved.", async () => {
-      setSaving(true);
-      try {
-        setSaved(await shell.save(udid, name));
-        clearTimeout(savedGoes);
-        savedGoes = window.setTimeout(setSaved, SAVED_MS);
-      } finally {
-        setSaving(false);
-      }
-    });
-  function sendPicture() {
-    const picture = pictureOf()?.split(",")[1];
-    if (picture === undefined) return;
-    const text = `The picture shows the screen of the iOS simulator “${name}” (${system}).`;
-    props.browsing.sending.offer(key, { icon: "picture", title: "Picture of the simulator", detail: name, picture, text });
-  }
+  const saving = createSaving(props.attempt, () => shell.save(udid, name));
+  const sendPicture = () =>
+    props.browsing.sending.offer(key, "simulator", name, pictureOf(), `The picture shows the screen of the iOS simulator “${name}” (${system}).`);
 
   const place = (event: MouseEvent) => placeOn(canvas.getBoundingClientRect(), turned(), event.clientX, event.clientY);
   function onKey(event: KeyboardEvent, down: boolean) {
@@ -263,76 +247,26 @@ function Phone(props: Props & { one: UsedSimulator; onAnother(): void }) {
               }}
             />
             <Show when={!running()}>
-              <div class="sim-starting" role="status">
-                <StatusMark status="running" />
-                <span>{step()}</span>
-              </div>
+              <Busy>{step()}</Busy>
             </Show>
           </div>
         </div>
         <div class="sim-rail" role="toolbar" aria-label="Simulator" aria-orientation="vertical">
-          <WorkLogo apart work={props.claude?.atWork(props.sessionId)?.work} browsing={props.browsing} />
-          <Tool icon={pad ? "tablet" : "phone"} label="Another simulator" onClick={props.onAnother} />
+          <WorkLogo apart work={at()?.work} browsing={props.browsing} />
+          <IconButton icon={pad ? "tablet" : "phone"} label="Another simulator" onClick={props.onAnother} />
           <hr />
-          <Tool icon="home" label="Home" disabled={!running()} onClick={() => void buttons.home()} />
-          <Tool icon="switcher" label="App switcher" disabled={!running()} onClick={() => void buttons.switcher()} />
-          <Tool icon="turn" label="Turn" disabled={!running()} onClick={() => props.simulators.turn(udid)} />
-          <Tool icon="lock" label="Lock" disabled={!running()} onClick={() => void buttons.lock()} />
+          <IconButton icon="home" label="Home" disabled={!running()} onClick={() => void buttons.home()} />
+          <IconButton icon="switcher" label="App switcher" disabled={!running()} onClick={() => void buttons.switcher()} />
+          <IconButton icon="turn" label="Turn" disabled={!running()} onClick={() => props.simulators.turn(udid)} />
+          <IconButton icon="lock" label="Lock" disabled={!running()} onClick={() => void buttons.lock()} />
           <hr />
-          <Tool icon="photo" label="Save a picture" disabled={!running() || saving()} onClick={() => void save()} />
-          <Tool icon="send" label="Send picture to chat" disabled={!running()} onClick={sendPicture} />
+          <IconButton icon="photo" label="Save a picture" disabled={!running() || saving.isSaving()} onClick={saving.save} />
+          <IconButton icon="send" label="Send picture to chat" disabled={!running()} onClick={sendPicture} />
           <hr />
-          <Tool icon="power" label="Shut down" onClick={() => void shell.shut(udid)} />
+          <IconButton icon="power" label="Shut down" onClick={() => void shell.shut(udid)} />
         </div>
       </div>
-      <div class="page-notes" ref={notes}>
-        <Notes column={() => notes} thing={() => props.browsing.sending.thing(key)} page={key} browsing={props.browsing} saved={saved()} claude={props.claude} at={props.claude?.atWork(props.sessionId)} />
-      </div>
+      <Notes label="Claude on this simulator" tab={key} browsing={props.browsing} claude={props.claude} at={at()} saved={saving.saved()} />
     </div>
-  );
-}
-
-function Notes(props: {
-  column(): HTMLElement;
-  thing(): ReturnType<Browsing["sending"]["thing"]>;
-  page: string;
-  browsing: Browsing;
-  saved?: string;
-  claude?: ClaudeSimulators;
-  at?: ReturnType<ClaudeSimulators["atWork"]>;
-}) {
-  const hold = createHolds(() => props.column());
-  return (
-    <>
-      <Show when={props.at}>
-        {(at) => <WorkCard label="Claude on this simulator" work={at().work} command={at().command} hold={hold} claude={props.claude!} browsing={props.browsing} />}
-      </Show>
-      <Show when={props.thing()} keyed>
-        {(thing) => <SendCard thing={thing} page={props.page} hold={hold} browsing={props.browsing} />}
-      </Show>
-      <Show when={props.saved}>
-        {(file) => (
-          <div class="popover page-note" role="status">
-            <Icon name="photo" />
-            <span class="page-note-what">Saved in Downloads: {file()}</span>
-          </div>
-        )}
-      </Show>
-    </>
-  );
-}
-
-function Tool(props: { icon: IconName; label: string; disabled?: boolean; onClick(): void }) {
-  return (
-    <button
-      type="button"
-      class="sim-tool"
-      aria-label={props.label}
-      title={props.label}
-      disabled={props.disabled}
-      onClick={() => props.onClick()}
-    >
-      <Icon name={props.icon} />
-    </button>
   );
 }

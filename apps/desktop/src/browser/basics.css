@@ -1,0 +1,35 @@
+/* Takes the room that is left in a row or a column, and is one itself. */
+.fills {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+
+.one-line {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.round {
+  display: grid;
+  place-items: center;
+  border-radius: var(--r-pill);
+}
+
+/* The box around it shows where it is. */
+.bare-input,
+.page-search > input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  background: none;
+  color: var(--text);
+  font: inherit;
+}
+
+.bare-input::placeholder,
+.page-search > input::placeholder {
+  color: var(--text-3);
+}

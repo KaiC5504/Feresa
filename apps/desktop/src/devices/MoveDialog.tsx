@@ -18,6 +18,8 @@ import type { MoveCheck } from "../protocol/MoveCheck";
 import type { MoveRunning } from "../protocol/MoveRunning";
 import type { RunningKind } from "../protocol/RunningKind";
 import { messageOf } from "../state/app";
+import { createAsk } from "../state/ask";
+import { Alert } from "../ui/Alert";
 import { Button } from "../ui/Button";
 import { Icon } from "../ui/Icon";
 import { DevicePoint } from "./DevicePoint";
@@ -54,7 +56,12 @@ export function MoveDialog(props: {
   /** Why the device could not be asked. */
   const [unanswered, setUnanswered] = createSignal<string>();
   const [error, setError] = createSignal<string>();
-  const [busy, setBusy] = createSignal(false);
+  const { busy, run } = createAsk({
+    done: () => props.onClose(),
+    // What it refused may be something that started since the list was read.
+    failed: () => void ask(),
+    problem: [error, setError],
+  });
   const folderId = createUniqueId();
   const device = createMemo(() => props.devices.find((d) => d.id === picked()));
 
@@ -106,25 +113,17 @@ export function MoveDialog(props: {
     return found.missing_project === undefined || folderShown().trim() !== "";
   };
 
-  async function move() {
+  function move() {
     const found = check();
     const deviceId = picked();
     if (!ready() || found === undefined || deviceId === undefined) return;
-    setBusy(true);
-    setError();
-    try {
-      await props.onMove({
+    void run(() =>
+      props.onMove({
         device_id: deviceId,
         ...(found.running.length > 0 ? { running: choice()! } : {}),
         ...(found.missing_project === undefined ? {} : { project_folder: folderShown().trim() }),
-      });
-      props.onClose();
-    } catch (failure) {
-      setError(messageOf(failure));
-      setBusy(false);
-      // What it refused may be something that started since the list was read.
-      void ask();
-    }
+      }),
+    );
   }
 
   const Choice = (option: { value: MoveRunning; title: string; words: { possible: boolean; text: string } }): JSX.Element => (
@@ -147,15 +146,11 @@ export function MoveDialog(props: {
       error={error()}
       busy={busy()}
       onClose={props.onClose}
+      cancel="Cancel"
       actions={
-        <>
-          <Button disabled={busy()} onClick={props.onClose}>
-            Cancel
-          </Button>
-          <Button kind="primary" disabled={!ready()} onClick={() => void move()}>
-            Move
-          </Button>
-        </>
+        <Button kind="primary" disabled={!ready()} onClick={move}>
+          Move
+        </Button>
       }
     >
       <div class="move-part">
@@ -193,9 +188,7 @@ export function MoveDialog(props: {
           <Match when={trouble()}>
             {(why) => (
               <div class="move-trouble">
-                <p class="flow-error" role="alert">
-                  {why()}
-                </p>
+                <Alert class="flow-error" text={why()} />
                 <Button size="sm" disabled={busy() || !device()?.online} onClick={askAgain}>
                   Try again
                 </Button>
@@ -242,7 +235,7 @@ export function MoveDialog(props: {
                     disabled={busy()}
                     spellcheck={false}
                     onInput={(event) => setFolder(event.currentTarget.value)}
-                    onKeyDown={(event) => event.key === "Enter" && void move()}
+                    onKeyDown={(event) => event.key === "Enter" && move()}
                   />
                   <p class="move-part-note">{megabytes(missing().bytes)} MB, sent from this PC over your Wi-Fi.</p>
                 </div>

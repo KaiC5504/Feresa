@@ -108,11 +108,15 @@ fn exactly(Cookie(cookie): &Cookie) -> ([Option<&str>; 5], bool) {
 pub fn is_sent_to(cookie: &Cookie, host: &str) -> bool {
     let domain = cookie.0["domain"].as_str().unwrap_or_default();
     match domain.strip_prefix('.') {
-        Some(parent) => host
-            .strip_suffix(parent)
-            .is_some_and(|rest| rest.is_empty() || rest.ends_with('.')),
+        Some(parent) => is_under(host, parent),
         None => host == domain,
     }
+}
+
+/// Whether `host` is `domain` or a name under it.
+fn is_under(host: &str, domain: &str) -> bool {
+    host.strip_suffix(domain)
+        .is_some_and(|rest| rest.is_empty() || rest.ends_with('.'))
 }
 
 /// The host of the site at an address, none for a local file.
@@ -167,10 +171,6 @@ pub fn header(answer: &Value, url: &Url, sender: &Sender) -> Result<Option<Strin
 pub fn is_same_site(one: &Url, other: &Url) -> bool {
     let (Some(a), Some(b)) = (one.host_str(), other.host_str()) else {
         return false;
-    };
-    let is_under = |name: &str, of: &str| {
-        name.strip_suffix(of)
-            .is_some_and(|rest| rest.is_empty() || rest.ends_with('.'))
     };
     one.scheme() == other.scheme() && (is_under(a, b) || is_under(b, a))
 }

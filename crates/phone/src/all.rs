@@ -5,14 +5,14 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use feresa_phone_protocol::{HomeSession, OtherDevice, PushSetup};
 
 use crate::device::{Device, Knows, Own};
 use crate::saved::{self, Pairing};
 use crate::state::News;
-use crate::{HomeView, LinkPath, LinkState, PairedDevice, PhoneError, Transfer, home};
+use crate::{HomeView, LinkPath, LinkState, PairedDevice, PhoneError, Transfer, home, lock};
 
 /// The devices but the first, whose files are in the phone's own folder.
 const DEVICES: &str = "devices";
@@ -23,6 +23,7 @@ pub struct All {
     held: Mutex<Held>,
 }
 
+#[derive(Default)]
 struct Held {
     /// The first is always there, paired or not.
     devices: Vec<Arc<Device>>,
@@ -67,14 +68,7 @@ impl All {
             own,
             held: Mutex::new(Held {
                 devices,
-                front: false,
-                log: None,
-                into: None,
-                keeps_moving: false,
-                said: HashMap::new(),
-                changed: false,
-                left: Vec::new(),
-                unpairing: false,
+                ..Held::default()
             }),
         };
         all.count();
@@ -82,7 +76,7 @@ impl All {
     }
 
     fn held(&self) -> MutexGuard<'_, Held> {
-        self.held.lock().unwrap_or_else(PoisonError::into_inner)
+        lock(&self.held)
     }
 
     /// The one that is there without a pairing too.
@@ -154,7 +148,7 @@ impl All {
     /// The device whose page of the chat is open, else as `with_chat`.
     pub fn with_page(&self, thread_id: &str) -> Arc<Device> {
         let every = self.every().into_iter();
-        let mut open = every.filter(|device| device.has_open(thread_id));
+        let mut open = every.filter(|device| device.shared.lock().is_open(thread_id));
         open.next().unwrap_or_else(|| self.with_chat(thread_id))
     }
 
@@ -225,7 +219,11 @@ impl All {
     }
 
     pub fn home(&self) -> HomeView {
-        let mut views: Vec<HomeView> = self.shown().iter().map(|device| device.home()).collect();
+        let mut views: Vec<HomeView> = self
+            .shown()
+            .iter()
+            .map(|device| device.shared.lock().home_view())
+            .collect();
         let devices = self.devices();
         let mut all = views.remove(0);
         if !views.is_empty() {
@@ -269,15 +267,16 @@ impl All {
         };
         for other in told.iter().filter(|other| other.id != by) {
             match self.one(Some(&other.id)) {
-                Ok(known) => known.hear_of(other, &by),
+                Ok(known) => known.shared.with(|state| state.hear_of(other, &by)),
                 Err(_) => self.add(other, &by),
             }
         }
         let names = |device: &Device| told.iter().any(|other| device.is(&other.id));
         let paired = self.paired().into_iter();
         for device in paired.filter(|device| !names(device)) {
-            if !device.is_still_told_of(&by) {
-                self.drop_one(&device);
+            if !device.keep_tellers(|teller| *teller != by) {
+                device.forget();
+                self.clear_ended();
             }
         }
     }
@@ -295,7 +294,7 @@ impl All {
                 return;
             }
         };
-        device.pair_as(Pairing {
+        device.shared.pair(Pairing {
             pc: other.id.clone(),
             relay: other.relay.clone(),
             addrs: other.addrs.clone(),
@@ -328,18 +327,17 @@ impl All {
     /// The phone's own, without the card, which is one device's.
     fn push_setup(&self) -> Option<PushSetup> {
         let every = self.every();
-        let push = every.iter().find_map(|device| device.push_setup())?;
-        Some(PushSetup { card: None, ..push })
+        let push = every
+            .iter()
+            .find_map(|device| device.shared.lock().push_to_save())?;
+        Some(PushSetup {
+            card: None,
+            ..push.setup
+        })
     }
 
     fn folder(&self, id: &str) -> PathBuf {
         saved::named(&self.dir.join(DEVICES), id, "d")
-    }
-
-    /// Ends the pairing with one device, on this side only.
-    fn drop_one(&self, device: &Arc<Device>) {
-        device.forget();
-        self.clear_ended();
     }
 
     /// While on, no device goes because the one that told of it did.
@@ -353,7 +351,9 @@ impl All {
         loop {
             let paired = self.paired();
             let ids: Vec<String> = paired.iter().filter_map(|device| device.id()).collect();
-            let untold = paired.iter().filter(|device| !device.has_teller(&ids));
+            let untold = paired
+                .iter()
+                .filter(|device| !device.keep_tellers(|teller| ids.contains(teller)));
             let untold: Vec<_> = untold.collect();
             if untold.is_empty() {
                 return;

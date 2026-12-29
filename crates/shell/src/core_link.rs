@@ -1,10 +1,10 @@
 use std::fs;
-use std::io;
 use std::net::{Ipv4Addr, SocketAddr, TcpStream};
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::{Mutex, PoisonError};
+use std::sync::Mutex;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -12,7 +12,8 @@ use feresa_helper_protocol::is_program;
 use serde::{Deserialize, Serialize};
 
 use crate::places::DEV;
-use crate::update;
+use crate::update::{self, CREATE_NO_WINDOW};
+use crate::{lock, quiet};
 
 const INSTANCE_FILE: &str = "core.json";
 const START_WAIT: Duration = Duration::from_secs(10);
@@ -22,9 +23,6 @@ const CONNECT_WAIT: Duration = Duration::from_millis(250);
 const CHANGE_OVER_WAIT: Duration = Duration::from_secs(4);
 
 const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
-const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-const ERROR_ACCESS_DENIED: i32 = 5;
 /// feresa-core's exit code when another core holds the data folder's lock.
 const ALREADY_RUNNING: i32 = 3;
 
@@ -66,14 +64,14 @@ impl Link {
 
     /// An update swapped the core under a window that stays.
     pub fn updated(&self) {
-        let mut linked = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut linked = lock(&self.state);
         linked.after_update = true;
         linked.rolled_back = false;
     }
 
     pub fn endpoint(&self) -> Result<Endpoint, String> {
         // One check at a time, so two callers never start two cores.
-        let mut linked = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut linked = lock(&self.state);
         let (data_dir, core_exe) = (&self.data_dir, &self.core_exe);
         let mut endpoint = if std::mem::take(&mut linked.after_update) {
             ensure_core_after_update(data_dir, core_exe, DEV, feresa_protocol::PROTOCOL_VERSION)
@@ -291,26 +289,36 @@ fn runs(pid: u32, core_exe: &Path) -> Option<Runs> {
 
 /// The program a live process runs; `None` once it has exited or when it cannot be asked.
 pub fn image_of(pid: u32) -> Option<PathBuf> {
-    use std::ffi::OsString;
-    use std::os::windows::ffi::OsStringExt;
-    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
     use windows_sys::Win32::Foundation::STILL_ACTIVE;
-    use windows_sys::Win32::System::Threading::{
-        GetExitCodeProcess, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
-        QueryFullProcessImageNameW,
-    };
+    use windows_sys::Win32::System::Threading::GetExitCodeProcess;
 
-    let raw = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
-    if raw.is_null() {
-        return None;
-    }
-    let process = unsafe { OwnedHandle::from_raw_handle(raw) };
+    let process = opened(pid)?;
     let mut code = 0u32;
     if unsafe { GetExitCodeProcess(process.as_raw_handle(), &mut code) } == 0
         || code != STILL_ACTIVE as u32
     {
         return None;
     }
+    image(&process)
+}
+
+/// The program of a process that may be about to end.
+pub fn last_image_of(pid: u32) -> Option<PathBuf> {
+    image(&opened(pid)?)
+}
+
+fn opened(pid: u32) -> Option<OwnedHandle> {
+    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+
+    let raw = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    (!raw.is_null()).then(|| unsafe { OwnedHandle::from_raw_handle(raw) })
+}
+
+fn image(process: &OwnedHandle) -> Option<PathBuf> {
+    use std::ffi::OsString;
+    use std::os::windows::ffi::OsStringExt;
+    use windows_sys::Win32::System::Threading::{PROCESS_NAME_WIN32, QueryFullProcessImageNameW};
+
     let mut name = [0u16; 1024];
     let mut len = name.len() as u32;
     let named = unsafe {
@@ -349,17 +357,7 @@ pub(crate) fn start(
         command.arg("--next");
     }
     let flags = CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP;
-    let spawned = match command
-        .creation_flags(flags | CREATE_BREAKAWAY_FROM_JOB)
-        .spawn()
-    {
-        // A job that forbids breaking away refuses the whole start; the core then shares the job.
-        Err(err) if err.raw_os_error() == Some(ERROR_ACCESS_DENIED) => {
-            command.creation_flags(flags).spawn()
-        }
-        other => other,
-    };
-    spawned.map_err(|err: io::Error| {
+    quiet::outside_job(|job| command.creation_flags(flags | job).spawn()).map_err(|err| {
         format!(
             "Cannot start the Feresa core ({}): {err}",
             core_exe.display()

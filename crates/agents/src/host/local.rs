@@ -10,14 +10,14 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
-use feresa_helper::engine::{Engine, EngineError, Limits, Outlet};
+use feresa_helper::engine::{Engine, Limits, Outlet};
 use feresa_helper_protocol::{ChildInfo, Spawn, TapeWriter, ToHelper};
 use tokio::sync::{mpsc, oneshot};
 
 use super::delivery::{Delivery, Event};
 use super::{
-    BoxFuture, Child, ChildKey, ChildShared, HostKind, Outbox, ProcessHost, Record, RecordBody,
-    SpawnSpec, adopt, new_tape, remove_tape, spawn_message, started,
+    BoxFuture, Child, ChildKey, HostKind, Outbox, ProcessHost, Record, RecordBody, SpawnSpec,
+    adopt, new_tape, remove_tape, spawn_message, started,
 };
 
 const SHUTDOWN_PER_TREE: Duration = Duration::from_secs(5);
@@ -118,25 +118,16 @@ impl ProcessHost for LocalHost {
                     format!("the child {key} is already attached"),
                 ));
             }
-            let (shared, delivery, made) = adopt(
+            let (delivery, made) = adopt(
                 &info,
                 key,
                 from_seq,
                 self.tapes.as_deref(),
                 session.outbox.clone(),
             );
-            state.routes.insert(
-                info.child,
-                Route {
-                    delivery,
-                    shared: shared.clone(),
-                },
-            );
+            state.routes.insert(info.child, delivery);
             drop(state);
-            shared.send(ToHelper::Replay {
-                child: info.child,
-                from_seq,
-            });
+            made.control.replay(from_seq);
             Ok(made)
         })
     }
@@ -171,12 +162,7 @@ struct Session {
 
 struct SessionState {
     open: bool,
-    routes: HashMap<u64, Route>,
-}
-
-struct Route {
-    delivery: Delivery,
-    shared: Arc<ChildShared>,
+    routes: HashMap<u64, Delivery>,
 }
 
 enum Command {
@@ -257,52 +243,16 @@ impl Session {
         };
         lock(&self.outbox.commands).take();
         for route in routes.into_values() {
-            route.delivery.push(Event::Left);
+            route.push(Event::Left);
         }
     }
 
     fn apply(&self, engine: &Engine, outlet: &mut Outlet, message: ToHelper) {
-        let (child, result) = match message {
-            ToHelper::Write {
-                child,
-                after,
-                tag,
-                last,
-                bytes,
-            } => (child, engine.write(child, after, tag, last, bytes)),
-            ToHelper::CloseStdin { child } => (child, engine.close_stdin(child)),
-            ToHelper::Resize { child, cols, rows } => (child, engine.resize(child, cols, rows)),
-            ToHelper::Kill { child } => (child, engine.kill(child)),
-            ToHelper::Replay { child, from_seq } => (child, outlet.replay(child, from_seq)),
-            // A child already forgotten needs no flow control and has nothing left to save.
-            ToHelper::Consumed { child, seq } => {
-                let _ = engine.consumed(child, seq);
-                return;
-            }
-            ToHelper::Saved { child, seq } => {
-                let _ = engine.saved(child, seq);
-                return;
-            }
-            ToHelper::Hello(_)
-            | ToHelper::Spawn(_)
-            | ToHelper::Detach
-            | ToHelper::Shutdown
-            | ToHelper::HandOver
-            | ToHelper::TakeMainName => return,
-        };
-        if let Err(err) = result {
+        if let Err((child, err)) = engine.carry_out(outlet, message) {
             tracing::warn!(child, %err, "the in-process host refused a command");
-            let shared = self
-                .state()
-                .routes
-                .get(&child)
-                .map(|route| route.shared.clone());
-            if let Some(shared) = shared {
-                let mut state = shared.state();
-                match err {
-                    EngineError::StdinQueueFull => state.queue_full = true,
-                    EngineError::StdinClosed | EngineError::NoSuchChild => state.gone = true,
-                }
+            let route = self.state().routes.get(&child).map(Delivery::child);
+            if let Some(child) = route {
+                child.refused(err.code());
             }
         }
     }
@@ -311,7 +261,7 @@ impl Session {
         let last = matches!(record.body, RecordBody::Exit { .. });
         let mut state = self.state();
         match state.routes.get(&child) {
-            Some(route) => route.delivery.push(Event::Record(record)),
+            Some(route) => route.push(Event::Record(record)),
             None => tracing::debug!(child, "a record for a child nobody holds"),
         }
         if last {
@@ -329,15 +279,7 @@ impl Session {
         answer: oneshot::Sender<io::Result<Child>>,
     ) {
         let started_child = match tokio::task::spawn_blocking(move || engine.spawn(spawn)).await {
-            Ok(Ok(started)) => Ok(started),
-            Ok(Err(err)) => Err(io::Error::new(
-                if err.not_found {
-                    io::ErrorKind::NotFound
-                } else {
-                    io::ErrorKind::Other
-                },
-                err.message,
-            )),
+            Ok(started) => started.map_err(io::Error::from),
             Err(err) => Err(io::Error::other(format!("the start failed: {err}"))),
         };
         let (child, pid) = match started_child {
@@ -349,17 +291,11 @@ impl Session {
                 return;
             }
         };
-        let (shared, delivery, made) = started(child, pid, key, tape, self.outbox.clone());
-        self.state().routes.insert(
-            child,
-            Route {
-                delivery,
-                shared: shared.clone(),
-            },
-        );
+        let (delivery, made) = started(child, pid, key, tape, self.outbox.clone());
+        self.state().routes.insert(child, delivery);
         // Whoever asked for it is gone, so nobody else would ever end it.
-        if answer.send(Ok(made)).is_err() {
-            shared.control().kill();
+        if let Err(Ok(made)) = answer.send(Ok(made)) {
+            made.control.kill();
         }
     }
 }

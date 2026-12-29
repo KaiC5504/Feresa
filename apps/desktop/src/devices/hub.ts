@@ -1,5 +1,6 @@
 import { type Accessor, batch, createEffect, createMemo, createRoot, createSignal, on, onCleanup } from "solid-js";
 import { type Connection, RpcFailure } from "../client/connection";
+import { onEvent } from "../client/watch";
 import type { Device } from "../protocol/Device";
 import type { DeviceKind } from "../protocol/DeviceKind";
 import type { Move } from "../protocol/Move";
@@ -12,8 +13,10 @@ import type { Thread } from "../protocol/Thread";
 import type { ThreadSnapshot } from "../protocol/ThreadSnapshot";
 import type { ThreadState } from "../protocol/ThreadState";
 import { holdSends, messageOf } from "../state/app";
+import { getOrMake, withItem, withMember } from "../state/collections";
 import { createJournal, mergeReply } from "../state/journal";
 import { byPosition } from "../state/order";
+import { readStored, writeStored } from "../state/stored";
 
 /** A connection to another device's core, which comes over the link of this one's. */
 export type Dialed = Connection & {
@@ -31,32 +34,6 @@ export type Afar = {
   kind: DeviceKind;
   /** Why nothing can be done with its sessions now; what the window last knew of them stays. */
   away?: string;
-};
-
-/**
- * One connection for the whole window: this device's core, with the sessions of its paired devices
- * among its own. What names a session, chat, terminal or project goes to the device that has it.
- */
-export type Hub = {
-  conn: Connection;
-  /** The other device that has the session; undefined for one that is here. */
-  deviceOf(sessionId: string): Afar | undefined;
-  device(deviceId: string): Afar | undefined;
-  /** The device a session moved to that still has something of it here. */
-  movedTo(sessionId: string): string | undefined;
-  /** That device's core alone, with the project ids this window uses. */
-  connectionTo(deviceId: string): Connection | undefined;
-  /** The project's id on that device, when it is there. */
-  projectOn(deviceId: string, projectId: string): string | undefined;
-  /** The device a project is only on; undefined for one that is here. */
-  onlyOn(projectId: string): Afar | undefined;
-  /** The paired device a session belongs to, also while only what is left of it here can be shown. */
-  partOf(session: Session): string | undefined;
-  /** Whether the owner has folded that device's sessions away. */
-  isFolded(deviceId: string): boolean;
-  fold(deviceId: string, folded: boolean): void;
-  /** Sessions whose chats have to be read again: they came from another device, or theirs is back. */
-  onReread(handler: (sessionIds: string[]) => void): () => void;
 };
 
 const KEPT_KEY = "feresa.afar.";
@@ -96,22 +73,6 @@ const PASSED: (keyof Events)[] = [
   "skill.changed",
 ];
 
-function read<T>(key: string): T | undefined {
-  try {
-    return (JSON.parse(localStorage.getItem(key) ?? "null") as T | null) ?? undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-function write(key: string, value: unknown) {
-  try {
-    localStorage.setItem(key, JSON.stringify(value));
-  } catch {
-    // A full or blocked storage only shows less while the device is off.
-  }
-}
-
 const repoOf = ({ github }: Project) => github && `${github.owner}/${github.repo}`.toLowerCase();
 
 /** The project among `all` that is the same one on another device. */
@@ -129,8 +90,7 @@ function createSpeaker() {
   const handlers = new Map<keyof Events, Set<(data: never) => void>>();
   return {
     on<E extends keyof Events>(event: E, handler: (data: Events[E]) => void) {
-      const set = handlers.get(event) ?? new Set();
-      handlers.set(event, set);
+      const set = getOrMake(handlers, event, () => new Set());
       set.add(handler);
       return () => void set.delete(handler);
     },
@@ -150,8 +110,6 @@ function createSpeaker() {
 function createLists(kept: Kept = { projects: [], sessions: [] }) {
   const lists = { ...kept };
   const journal = createJournal();
-  const put = <T extends { id: string }>(list: T[], item: T) =>
-    list.some((it) => it.id === item.id) ? list.map((it) => (it.id === item.id ? item : it)) : [...list, item];
   return {
     lists,
     async load(conn: Connection) {
@@ -164,34 +122,31 @@ function createLists(kept: Kept = { projects: [], sessions: [] }) {
       lists.projects = mergeReply(lists.projects, projects, touched);
       lists.sessions = mergeReply(lists.sessions, sessions, touched);
     },
-    /** Follows the connection's changes, telling after each. */
-    follow(conn: Connection, changed: () => void): () => void {
-      const offs = [
-        conn.on("project.changed", (project) => {
-          journal.touch(project.id);
-          lists.projects = put(lists.projects, project);
-          changed();
-        }),
-        conn.on("project.removed", ({ project_id }) => {
-          journal.touch(project_id);
-          lists.projects = lists.projects.filter((p) => p.id !== project_id);
-          // The core sends no events for a removed project's sessions.
-          for (const session of lists.sessions) if (session.project_id === project_id) journal.touch(session.id);
-          lists.sessions = lists.sessions.filter((s) => s.project_id !== project_id);
-          changed();
-        }),
-        conn.on("session.changed", (session) => {
-          journal.touch(session.id);
-          lists.sessions = put(lists.sessions, session);
-          changed();
-        }),
-        conn.on("session.removed", ({ session_id }) => {
-          journal.touch(session_id);
-          lists.sessions = lists.sessions.filter((s) => s.id !== session_id);
-          changed();
-        }),
-      ];
-      return () => offs.forEach((off) => off());
+    /** Follows the connection's changes for as long as the owner of this lives, telling after each. */
+    follow(conn: Connection, changed: () => void) {
+      onEvent(conn, "project.changed", (project) => {
+        journal.touch(project.id);
+        lists.projects = withItem(lists.projects, project);
+        changed();
+      });
+      onEvent(conn, "project.removed", ({ project_id }) => {
+        journal.touch(project_id);
+        lists.projects = lists.projects.filter((p) => p.id !== project_id);
+        // The core sends no events for a removed project's sessions.
+        for (const session of lists.sessions) if (session.project_id === project_id) journal.touch(session.id);
+        lists.sessions = lists.sessions.filter((s) => s.project_id !== project_id);
+        changed();
+      });
+      onEvent(conn, "session.changed", (session) => {
+        journal.touch(session.id);
+        lists.sessions = withItem(lists.sessions, session);
+        changed();
+      });
+      onEvent(conn, "session.removed", ({ session_id }) => {
+        journal.touch(session_id);
+        lists.sessions = lists.sessions.filter((s) => s.id !== session_id);
+        changed();
+      });
     },
   };
 }
@@ -215,13 +170,13 @@ function createFar(
     const { id } = first;
     const [device, setDevice] = createSignal(first);
     const [dialed, setDialed] = createSignal<Dialed>();
-    const { lists, load, follow } = createLists(read<Kept>(KEPT_KEY + id));
+    const { lists, load, follow } = createLists(readStored<Kept | undefined>(KEPT_KEY + id, undefined));
     const speaker = createSpeaker();
     /** The session of each chat and terminal it has told of. */
-    const threads = new Map<string, string>();
-    const terminals = new Map<string, string>();
-    const chatLists = new Map<string, Thread[]>();
-    const terminalLists = new Map<string, Terminal[]>();
+    const sessions = new Map<string, string>();
+    const note = (one: Thread | Terminal) => sessions.set(one.id, one.session_id);
+    /** Its last lists of a session's chats and terminals. */
+    const inSession = new Map<string, unknown>();
     const chats = new Map<string, { snapshot: ThreadSnapshot; state: ThreadState }>();
 
     // Another build may take the connection that this one refused.
@@ -230,13 +185,13 @@ function createFar(
       on(reached, (on) => {
         if (on === undefined) return;
         const link = dial(id);
-        const off = subscribe(link);
-        setDialed(() => link);
+        // Cleanups run last first, so nothing hears the connection any more when it closes.
         onCleanup(() => {
-          off();
           setDialed();
           link.close();
         });
+        subscribe(link);
+        setDialed(() => link);
       }),
     );
 
@@ -270,22 +225,17 @@ function createFar(
     function changed() {
       clearTimeout(keeping);
       keeping = setTimeout(() => {
-        const sessions = lists.sessions.filter((s) => !s.archived);
-        write(KEPT_KEY + id, { projects: lists.projects, sessions });
+        const kept: Kept = { projects: lists.projects, sessions: lists.sessions.filter((s) => !s.archived) };
+        writeStored(KEPT_KEY + id, JSON.stringify(kept));
       }, KEEP_AFTER_MS);
       told.changed();
     }
 
     function noteEvent<E extends keyof Events>(event: E, data: Events[E]) {
-      if (event === "thread.changed") {
-        const thread = data as Thread;
-        threads.set(thread.id, thread.session_id);
-      } else if (event === "thread.alert") {
+      if (event === "thread.changed" || event === "terminal.changed") note(data as Thread | Terminal);
+      else if (event === "thread.alert") {
         const { thread_id, session_id } = data as Events["thread.alert"];
-        threads.set(thread_id, session_id);
-      } else if (event === "terminal.changed") {
-        const terminal = data as Terminal;
-        terminals.set(terminal.id, terminal.session_id);
+        sessions.set(thread_id, session_id);
       } else if (event === "thread.event") {
         const { thread_id, seq, event: change } = data as Events["thread.event"];
         const chat = chats.get(thread_id);
@@ -295,48 +245,34 @@ function createFar(
       }
     }
 
-    function subscribe(link: Dialed): () => void {
-      const offs = [
-        follow(link, changed),
-        ...PASSED.map((event) =>
-          link.on(event, (data) => {
-            noteEvent(event, data);
-            speaker.say(event, mapped(data, told.shownId));
-          }),
-        ),
-        createRoot((stop) => {
-          createEffect(
-            on(link.state, (state) => {
-              if (state !== "open") return;
-              load(link).then(
-                () => {
-                  changed();
-                  told.back(id);
-                },
-                // It dropped again; the lists are read the next time it opens.
-                () => {},
-              );
-            }),
+    function subscribe(link: Dialed) {
+      follow(link, changed);
+      for (const event of PASSED)
+        onEvent(link, event, (data) => {
+          noteEvent(event, data);
+          speaker.say(event, mapped(data, told.shownId));
+        });
+      createEffect(
+        on(link.state, (state) => {
+          if (state !== "open") return;
+          load(link).then(
+            () => {
+              changed();
+              told.back(id);
+            },
+            // It dropped again; the lists are read the next time it opens.
+            () => {},
           );
-          return stop;
         }),
-      ];
-      return () => offs.forEach((off) => off());
+      );
     }
 
     function noteReply(method: keyof Methods, params: Params, reply: unknown) {
-      if (method === "thread.list") {
-        chatLists.set(params.session_id as string, reply as Thread[]);
-        for (const thread of reply as Thread[]) threads.set(thread.id, thread.session_id);
-      } else if (method === "terminal.list") {
-        terminalLists.set(params.session_id as string, reply as Terminal[]);
-        for (const terminal of reply as Terminal[]) terminals.set(terminal.id, terminal.session_id);
-      } else if (method === "thread.create" || method === "thread.fork") {
-        const thread = reply as Thread;
-        threads.set(thread.id, thread.session_id);
-      } else if (method === "terminal.create") {
-        const terminal = reply as Terminal;
-        terminals.set(terminal.id, terminal.session_id);
+      if (method === "thread.list" || method === "terminal.list") {
+        inSession.set(`${method} ${params.session_id}`, reply);
+        (reply as (Thread | Terminal)[]).forEach(note);
+      } else if (method === "thread.create" || method === "thread.fork" || method === "terminal.create") {
+        note(reply as Thread | Terminal);
       } else if (method === "thread.open") {
         const snapshot = structuredClone(reply as ThreadSnapshot);
         const { seq, items, meta, thread } = snapshot;
@@ -347,10 +283,8 @@ function createFar(
     }
 
     function lastKnown(method: keyof Methods, params: Params): unknown {
-      if (method === "thread.list") return chatLists.get(params.session_id as string);
-      if (method === "terminal.list") return terminalLists.get(params.session_id as string);
       const chat = method === "thread.open" ? chats.get(params.thread_id as string) : undefined;
-      if (chat === undefined) return undefined;
+      if (chat === undefined) return inSession.get(`${method} ${params.session_id}`);
       const { snapshot, state } = chat;
       return structuredClone({ ...snapshot, ...state, thread: { ...snapshot.thread, status: state.status } });
     }
@@ -379,8 +313,7 @@ function createFar(
       setDevice,
       away,
       conn: holdSends(raw, () => device().name),
-      sessionOfThread: (threadId: string) => threads.get(threadId),
-      sessionOfTerminal: (terminalId: string) => terminals.get(terminalId),
+      sessionOf: (threadOrTerminalId: string) => sessions.get(threadOrTerminalId),
       dispose,
     };
   });
@@ -406,29 +339,37 @@ function same<T extends object>(a: T, b: T): boolean {
   return [...keys].every((key) => a[key] === b[key]);
 }
 
+export type Hub = ReturnType<typeof joinCores>;
+
 /** Without `dial` the window knows only its own core. Call inside a reactive root. */
 export function createHub(local: Connection, dial?: Dial): Hub {
-  if (dial === undefined)
-    return {
-      conn: local,
-      deviceOf: () => undefined,
-      device: () => undefined,
-      movedTo: () => undefined,
-      connectionTo: () => undefined,
-      projectOn: () => undefined,
-      onlyOn: () => undefined,
-      partOf: () => undefined,
-      isFolded: () => false,
-      fold: () => {},
-      onReread: () => () => {},
-    };
+  if (dial !== undefined) return joinCores(local, dial);
+  return {
+    conn: local,
+    deviceOf: () => undefined,
+    device: () => undefined,
+    movedTo: () => undefined,
+    connectionTo: () => undefined,
+    projectOn: () => undefined,
+    onlyOn: () => undefined,
+    partOf: () => undefined,
+    isFolded: () => false,
+    fold: () => {},
+    onReread: () => () => {},
+  };
+}
 
+/**
+ * One connection for the whole window: this device's core, with the sessions of its paired devices
+ * among its own. What names a session, chat, terminal or project goes to the device that has it.
+ */
+function joinCores(local: Connection, dial: Dial) {
   const own = createLists();
   const [fars, setFars] = createSignal<ReadonlyMap<string, Far>>(new Map());
   const [view, setView] = createSignal(emptyView());
   const speaker = createSpeaker();
   const rereads = new Set<(sessionIds: string[]) => void>();
-  const [folded, setFolded] = createSignal<ReadonlySet<string>>(new Set(read<string[]>(FOLDED_KEY)));
+  const [folded, setFolded] = createSignal<ReadonlySet<string>>(new Set(readStored<string[]>(FOLDED_KEY, [])));
   let ready = false;
 
   function look(): View {
@@ -506,7 +447,7 @@ export function createHub(local: Connection, dial?: Dial): Hub {
     move.arriving === undefined && view().sessions.get(move.session_id)?.from === far.id;
 
   function meet(device: Device): Far {
-    const far = createFar(device, dial!, {
+    const far = createFar(device, dial, {
       changed: recompute,
       back: (deviceId) => askAgain([...view().sessions].flatMap(([id, { from }]) => (from === deviceId ? [id] : []))),
       shownId: (deviceId, id) => view().ids.get(deviceId)?.get(id) ?? id,
@@ -541,22 +482,17 @@ export function createHub(local: Connection, dial?: Dial): Hub {
     recompute();
   }
 
-  onCleanup(own.follow(local, recompute));
+  own.follow(local, recompute);
   for (const event of OF_SESSIONS)
-    onCleanup(
-      local.on(event, (data) => {
-        if (view().sessions.get(data.session_id)?.from === undefined) speaker.say(event, data);
-      }),
-    );
-  for (const event of AS_TOLD) onCleanup(local.on(event, (data) => speaker.say(event, data)));
-  onCleanup(local.on("move.changed", (move) => speaker.say("move.changed", move)));
+    onEvent(local, event, (data) => {
+      if (view().sessions.get(data.session_id)?.from === undefined) speaker.say(event, data);
+    });
+  for (const event of [...AS_TOLD, "move.changed"] as const) onEvent(local, event, (data) => speaker.say(event, data));
   let heard = 0;
-  onCleanup(
-    local.on("devices.changed", ({ devices }) => {
-      heard += 1;
-      keepDevices(devices);
-    }),
-  );
+  onEvent(local, "devices.changed", ({ devices }) => {
+    heard += 1;
+    keepDevices(devices);
+  });
   onCleanup(() => {
     for (const far of fars().values()) far.dispose();
   });
@@ -592,21 +528,12 @@ export function createHub(local: Connection, dial?: Dial): Hub {
   /** The other device a request is for; undefined for this one. */
   function farFor({ session_id, thread_id, terminal_id, project_id }: Params): Far | undefined {
     const { sessions, only } = view();
-    // The chats of a session that moved are known on both sides.
-    const having = (sessionOf: (far: Far) => string | undefined) =>
-      [...fars().values()].find((far) => sessions.get(sessionOf(far) ?? "")?.from === far.id);
     if (typeof session_id === "string") return fars().get(sessions.get(session_id)?.from ?? "");
-    if (typeof thread_id === "string") return having((far) => far.sessionOfThread(thread_id));
-    if (typeof terminal_id === "string") return having((far) => far.sessionOfTerminal(terminal_id));
+    const inside = typeof thread_id === "string" ? thread_id : terminal_id;
+    if (typeof inside === "string")
+      // The chats of a session that moved are known on both sides.
+      return [...fars().values()].find((far) => sessions.get(far.sessionOf(inside) ?? "")?.from === far.id);
     return typeof project_id === "string" ? fars().get(only.get(project_id) ?? "") : undefined;
-  }
-
-  function fold(deviceId: string, away: boolean) {
-    const next = new Set(folded());
-    if (away) next.add(deviceId);
-    else next.delete(deviceId);
-    write(FOLDED_KEY, [...next]);
-    setFolded(next);
   }
 
   /** The moves of this device, and those that take a session from another one. */
@@ -683,27 +610,39 @@ export function createHub(local: Connection, dial?: Dial): Hub {
 
   return {
     conn,
-    deviceOf: (sessionId) => afar(view().sessions.get(sessionId)?.from),
+    /** The other device that has the session; undefined for one that is here. */
+    deviceOf: (sessionId: string) => afar(view().sessions.get(sessionId)?.from),
     device: afar,
-    movedTo(sessionId) {
+    /** The device a session moved to that still has something of it here. */
+    movedTo(sessionId: string) {
       // What is here changes with the view.
       view();
       const place = own.lists.sessions.find((s) => s.id === sessionId)?.place;
       return place?.type === "moved" ? place.device_id : undefined;
     },
-    connectionTo: (deviceId) => fars().get(deviceId)?.conn,
+    /** That device's core alone, with the project ids this window uses. */
+    connectionTo: (deviceId: string) => fars().get(deviceId)?.conn,
+    /** The project's id on that device, when it is there. */
     projectOn,
-    onlyOn: (projectId) => afar(view().only.get(projectId)),
-    partOf({ id, place }) {
+    /** The device a project is only on; undefined for one that is here. */
+    onlyOn: (projectId: string) => afar(view().only.get(projectId)),
+    /** The paired device a session belongs to, also while only what is left of it here can be shown. */
+    partOf({ id, place }: Session) {
       const from = view().sessions.get(id)?.from;
       if (from !== undefined || place?.type !== "moved") return from;
       return fars().has(place.device_id) ? place.device_id : undefined;
     },
-    isFolded: (deviceId) => folded().has(deviceId),
-    fold,
-    onReread(handler) {
+    /** Whether the owner has folded that device's sessions away. */
+    isFolded: (deviceId: string) => folded().has(deviceId),
+    fold(deviceId: string, away: boolean) {
+      const next = withMember(folded(), deviceId, away);
+      writeStored(FOLDED_KEY, JSON.stringify([...next]));
+      setFolded(next);
+    },
+    /** Sessions whose chats have to be read again: they came from another device, or theirs is back. */
+    onReread(handler: (sessionIds: string[]) => void) {
       rereads.add(handler);
-      return () => rereads.delete(handler);
+      return () => void rereads.delete(handler);
     },
   };
 }

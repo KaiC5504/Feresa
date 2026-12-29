@@ -43,7 +43,7 @@ pub fn backup_dir(data_dir: &Path) -> PathBuf {
 
 /// A run with a data folder of its own keeps out of the owner's downloads too.
 pub fn downloads_dir() -> PathBuf {
-    use windows_sys::Win32::UI::Shell::FOLDERID_Downloads;
+    use windows::Win32::UI::Shell::FOLDERID_Downloads;
 
     let usual = || crate::picker::known_folder(&FOLDERID_Downloads);
     let own = env_var("FERESA_DATA_DIR").is_some();

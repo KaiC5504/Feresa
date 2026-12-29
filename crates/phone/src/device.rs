@@ -3,15 +3,15 @@
 use std::future::Future;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use feresa_phone_protocol::{
-    Answer, Answered, AppInfo, ChatPage, LogLevel, MOST_PICTURE_BYTES, MOST_PICTURES, NewSession,
-    OtherDevice, PushSetup, Reply, Request, SentPicture, StartOptions,
+    Answer, Answered, AppInfo, ChatPage, MOST_PICTURE_BYTES, MOST_PICTURES, NewSession, PushSetup,
+    Reply, Request, SentPicture, StartOptions,
     card::{self, Card},
 };
 use tokio::runtime::Handle;
@@ -24,11 +24,11 @@ use crate::door::Door;
 use crate::drive::Driver;
 use crate::link::What;
 use crate::messages::{NEW_SESSION, SavedMessage};
-use crate::saved::{self, Pairing};
+use crate::saved;
 use crate::state::{Clock, Need, Shared};
 use crate::{
-    HomeView, LinkState, NewPicture, PairedDevice, PhoneError, SessionPicks, TakenBack,
-    UnsentAnswer, WaitingMessage, broken, files, for_ever,
+    LinkState, NewPicture, PairedDevice, PhoneError, SessionPicks, broken, failed, files, for_ever,
+    lock,
 };
 
 /// A longer one would not fit one frame.
@@ -103,10 +103,7 @@ impl Device {
             .spawn(move || saved::keep_saving(saving, dir))?;
         let driver = Arc::new(Driver {
             shared: shared.clone(),
-            push_key: own.push_key.clone(),
-            app: own.app.clone(),
-            far: own.far.clone(),
-            door: own.door.clone(),
+            own: own.clone(),
             place: own.door.place(),
         });
         let driving = own.runtime.spawn(for_ever({
@@ -141,18 +138,17 @@ impl Device {
         for task in &self.tasks {
             task.abort();
         }
-        let driving = self.driving.lock();
-        let driving = driving.unwrap_or_else(PoisonError::into_inner).take();
+        let driving = lock(&self.driving).take();
         if let Some(driving) = driving {
             driving.abort();
             let driver = self.driver.clone();
             // Only once it has stopped, or it could come in again.
             self.runtime.spawn(async move {
                 let _ = driving.await;
-                driver.door.leave(driver.place).await;
+                driver.own.door.leave(driver.place).await;
             });
         }
-        let mut saver = self.saver.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut saver = lock(&self.saver);
         if let Some(saver) = saver.take() {
             let _ = saver.join();
         }
@@ -170,7 +166,6 @@ impl Device {
     }
 
     pub fn view(&self) -> Option<PairedDevice> {
-        let now_ms = self.shared.now_ms();
         let state = self.shared.lock();
         let pairing = state.pairing.as_ref()?;
         Some(PairedDevice {
@@ -179,7 +174,7 @@ impl Device {
             laptop: pairing.laptop,
             link: state.link_state,
             current: state.is_current(),
-            seen_ms: state.seen(now_ms),
+            seen_ms: state.seen(),
         })
     }
 
@@ -192,23 +187,10 @@ impl Device {
         }
     }
 
-    pub fn has_open(&self, thread_id: &str) -> bool {
-        self.shared.lock().is_open(thread_id)
-    }
-
-    /// Another device told how it is reached now.
-    pub fn hear_of(&self, told: &OtherDevice, from: &str) {
-        self.shared.with(|state| state.hear_of(told, from));
-    }
-
-    /// `false` when no device that is left tells of it, and its code was not read here.
-    pub fn is_still_told_of(&self, gone_from: &str) -> bool {
-        self.shared.with(|state| state.told_no_more(gone_from))
-    }
-
-    /// Whether anything still says that this device takes the phone, of those that are `paired`.
-    pub fn has_teller(&self, paired: &[String]) -> bool {
-        self.shared.with(|state| state.keep_tellers(paired))
+    /// Forgets those that told of this device but the ones to `keep`; `false` when that leaves
+    /// none, and its code was not read here.
+    pub fn keep_tellers(&self, keep: impl Fn(&String) -> bool) -> bool {
+        self.shared.with(|state| state.keep_tellers(keep))
     }
 
     /// Ends the pairing without a word to the device, and deletes what is kept of it.
@@ -217,28 +199,10 @@ impl Device {
         self.shared.forget(epoch);
     }
 
-    pub fn pair_as(&self, pairing: Pairing) {
-        self.shared.pair(pairing);
-    }
-
-    pub fn push_setup(&self) -> Option<PushSetup> {
-        self.shared.lock().push_to_save().map(|push| push.setup)
-    }
-
-    pub fn saved_chat(&self, thread_id: &str) -> Option<ChatPage> {
-        self.shared.saved_chat(thread_id)
-    }
-
     pub fn keep_moving(&self, on: bool) {
         let need = on.then(|| self.shared.need());
-        let mut moving = self.moving.lock().unwrap_or_else(PoisonError::into_inner);
-        let before = std::mem::replace(&mut *moving, need);
-        drop(moving);
+        let before = std::mem::replace(&mut *lock(&self.moving), need);
         drop(before);
-    }
-
-    pub fn home(&self) -> HomeView {
-        self.shared.lock().home_view(self.shared.now_ms())
     }
 
     /// What the Live card shows for the Home held now; `name` is the device's, when there are several.
@@ -249,9 +213,8 @@ impl Device {
     /// Pairs with the PC whose code was read; answers its name.
     pub async fn pair(&self, code: String, name: String) -> Result<String, PhoneError> {
         let driver = self.driver.clone();
-        self.run(async move { driver.pair(&code, name).await })
+        self.attempt(|_| async move { driver.pair(&code, name).await })
             .await
-            .unwrap_or_else(|| Err(broken()))
     }
 
     /// The app came to the front: connect, and keep trying until `rest`. Returns at once.
@@ -287,21 +250,11 @@ impl Device {
         });
     }
 
-    /// Writes a line to the log that goes to the PC. Ids, sizes, times and states, never what a
-    /// chat says, a command, a key or a token. `at_ms` is for something that happened earlier.
-    pub fn log(&self, level: LogLevel, part: &str, text: &str, at_ms: Option<i64>) {
-        self.shared.with(|state| {
-            state.log.add(at_ms, level, part, text);
-            state.log_to_disk();
-        });
-    }
-
     /// Off also forgets what waits. `version` goes with every line from here on.
     pub fn keep_log(&self, on: bool, version: String) {
         self.shared.with(|state| {
             state.log.set(on, version);
-            state.unsaved.log = true;
-            state.unsaved.urgent = true;
+            state.log_to_disk();
         });
     }
 
@@ -314,8 +267,7 @@ impl Device {
     /// The chat's last rows; it then stays up to date through `chat_changed` until `close_chat`,
     /// also when this fails because the PC is out of reach.
     pub async fn open_chat(&self, thread_id: String) -> Result<ChatPage, PhoneError> {
-        let shared = self.shared.clone();
-        self.run(async move {
+        self.attempt(|shared| async move {
             let _need = shared.need();
             let saved = shared.saved_chat(&thread_id);
             let page = shared.with(|state| state.open_chat(&thread_id, saved));
@@ -324,13 +276,11 @@ impl Device {
             page.ok_or(PhoneError::NotFound)
         })
         .await
-        .unwrap_or_else(|| Err(broken()))
     }
 
     /// The whole page of an open chat, with earlier rows added in front.
     pub async fn older(&self, thread_id: String) -> Result<ChatPage, PhoneError> {
-        let shared = self.shared.clone();
-        self.run(async move {
+        self.attempt(|shared| async move {
             if let Some(rows) = shared.with(|state| state.older(&thread_id))? {
                 within(&shared, PATIENCE, rows).await?;
             }
@@ -338,11 +288,6 @@ impl Device {
             page.ok_or(PhoneError::NotFound)
         })
         .await
-        .unwrap_or_else(|| Err(broken()))
-    }
-
-    pub fn close_chat(&self, thread_id: &str) {
-        self.shared.with(|state| state.close_chat(thread_id));
     }
 
     /// Connects if need be. `OutOfReach` after `within_ms`: the answer is then kept, and goes
@@ -354,25 +299,17 @@ impl Device {
         answer: Answer,
         within_ms: u64,
     ) -> Result<Answered, PhoneError> {
-        let shared = self.shared.clone();
-        self.run(async move {
+        self.attempt(|shared| async move {
             let _need = shared.need();
-            let now_ms = shared.now_ms();
             let answered = shared.with(|state| {
                 if state.pairing.is_none() {
                     return Err(PhoneError::NotPaired);
                 }
-                Ok(state.keep_answer(thread_id, item_id, answer, now_ms))
+                Ok(state.keep_answer(thread_id, item_id, answer))
             })?;
             within(&shared, Duration::from_millis(within_ms), answered).await
         })
         .await
-        .unwrap_or_else(|| Err(broken()))
-    }
-
-    /// Answers the PC has not confirmed, the ones on their way included.
-    pub fn unsent(&self) -> Vec<UnsentAnswer> {
-        self.shared.lock().unsent()
     }
 
     /// Returns once the PC has the message, or with `OutOfReach` after `within_ms`: it then goes
@@ -384,15 +321,13 @@ impl Device {
         pictures: Vec<NewPicture>,
         within_ms: u64,
     ) -> Result<(), PhoneError> {
-        let shared = self.shared.clone();
-        self.run(async move {
+        self.attempt(|shared| async move {
             fits(&text, &pictures)?;
             let _need = shared.need();
             let sent = keep_message(&shared, To::Chat(thread_id), text, pictures)?;
             within(&shared, Duration::from_millis(within_ms), sent).await
         })
         .await
-        .unwrap_or_else(|| Err(broken()))
     }
 
     /// Keeps a new session with its first message, and returns its chat at once. The PC makes the
@@ -403,8 +338,7 @@ impl Device {
         text: String,
         pictures: Vec<NewPicture>,
     ) -> Result<String, PhoneError> {
-        let shared = self.shared.clone();
-        self.run(async move {
+        self.attempt(|shared| async move {
             fits(&text, &pictures)?;
             let thread_id = Uuid::now_v7().to_string();
             let to = To::New(thread_id.clone(), Box::new(picks));
@@ -413,7 +347,6 @@ impl Device {
             Ok(thread_id)
         })
         .await
-        .unwrap_or_else(|| Err(broken()))
     }
 
     /// Connects if a message waits, and returns once none does; `false` when one still waits
@@ -443,26 +376,12 @@ impl Device {
         let Reply::StartOptions(options) = self.call(Request::StartOptions {}).await? else {
             return Err(broken());
         };
-        let _disk = self
-            .shared
-            .disk
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let _disk = lock(&self.shared.disk);
         // Not into the folder of a pairing that ended meanwhile.
         if self.shared.lock().pairing.is_some() {
             saved::put_start(&self.shared.dir, &options);
         }
         Ok(options)
-    }
-
-    /// The chat's messages its page does not show yet, oldest first.
-    pub fn waiting_messages(&self, thread_id: &str) -> Vec<WaitingMessage> {
-        self.shared.lock().waiting_messages(thread_id)
-    }
-
-    /// Takes a message that `can_change` out of the chat, to be written anew.
-    pub fn take_back(&self, send_id: &str) -> Option<TakenBack> {
-        self.shared.with(|state| state.take_back(send_id))
     }
 
     /// A picture in a chat, kept on the phone once it has come.
@@ -471,8 +390,7 @@ impl Device {
         thread_id: String,
         picture_id: String,
     ) -> Result<Vec<u8>, PhoneError> {
-        let shared = self.shared.clone();
-        self.run(async move {
+        self.attempt(|shared| async move {
             if let Some(kept) = saved::load_picture(&shared.dir, &picture_id) {
                 return Ok(kept);
             }
@@ -496,7 +414,7 @@ impl Device {
                     return Err(broken());
                 }
             }
-            let _disk = shared.disk.lock().unwrap_or_else(PoisonError::into_inner);
+            let _disk = lock(&shared.disk);
             // Not into the folder of a pairing that ended meanwhile.
             if shared.lock().pairing.is_some() {
                 saved::put_picture(&shared.dir, &picture_id, &picture);
@@ -504,14 +422,12 @@ impl Device {
             Ok(picture)
         })
         .await
-        .unwrap_or_else(|| Err(broken()))
     }
 
     /// Connects if need be. Kept, and sent again on each connection until the PC has it; also
     /// when there is no PC yet.
     pub async fn set_push(&self, push: PushSetup) -> Result<(), PhoneError> {
-        let shared = self.shared.clone();
-        self.run(async move {
+        self.attempt(|shared| async move {
             let _need = shared.need();
             let done = shared.with(|state| {
                 let done = state.set_push(push);
@@ -520,7 +436,6 @@ impl Device {
             within(&shared, PATIENCE, done.ok_or(PhoneError::NotPaired)?).await
         })
         .await
-        .unwrap_or_else(|| Err(broken()))
     }
 
     /// Tells the PC if it can be reached within 3 seconds, then forgets everything. `false` when
@@ -563,14 +478,22 @@ impl Device {
     }
 
     pub async fn call(&self, request: Request) -> Result<Reply, PhoneError> {
-        let shared = self.shared.clone();
-        self.run(async move { call(&shared, request).await })
+        self.attempt(|shared| async move { call(&shared, request).await })
             .await
-            .unwrap_or_else(|| Err(broken()))
     }
 
     pub async fn act(&self, request: Request) -> Result<(), PhoneError> {
         self.call(request).await.map(|_| ())
+    }
+
+    /// As `run`, for work that can fail by itself too.
+    pub async fn attempt<T, F>(&self, work: impl FnOnce(Arc<Shared>) -> F) -> Result<T, PhoneError>
+    where
+        T: Send + 'static,
+        F: Future<Output = Result<T, PhoneError>> + Send + 'static,
+    {
+        let done = self.run(work(self.shared.clone())).await;
+        done.unwrap_or_else(|| Err(broken()))
     }
 
     /// Runs on the phone's own threads, whichever thread asks. `None` if it panicked.
@@ -585,16 +508,14 @@ impl Device {
 /// Whether one message can carry it all.
 fn fits(text: &str, pictures: &[NewPicture]) -> Result<(), PhoneError> {
     let size: usize = pictures.iter().map(|picture| picture.data.len()).sum();
-    let message = if pictures.len() > MOST_PICTURES || size > MOST_PICTURE_BYTES {
+    let why = if pictures.len() > MOST_PICTURES || size > MOST_PICTURE_BYTES {
         "Those pictures are too big to send at once."
     } else if text.len() > MOST_TEXT {
         "That message is too long to send."
     } else {
         return Ok(());
     };
-    Err(PhoneError::Failed {
-        message: message.into(),
-    })
+    Err(failed(why))
 }
 
 enum To {
@@ -630,7 +551,7 @@ fn keep_message(
         }
     };
     // Held throughout, so that the saver does not take the pictures for left ones.
-    let _disk = shared.disk.lock().unwrap_or_else(PoisonError::into_inner);
+    let _disk = lock(&shared.disk);
     if shared.lock().pairing.is_none() {
         return Err(PhoneError::NotPaired);
     }
@@ -638,11 +559,8 @@ fn keep_message(
     let mut bytes = Vec::new();
     for picture in pictures {
         let picture_id = Uuid::now_v7().to_string();
-        saved::put_outgoing(&shared.dir, &picture_id, &picture.data).map_err(|err| {
-            PhoneError::Failed {
-                message: format!("The picture could not be kept: {err}"),
-            }
-        })?;
+        saved::put_outgoing(&shared.dir, &picture_id, &picture.data)
+            .map_err(|err| failed(format!("The picture could not be kept: {err}")))?;
         sent.push(SentPicture {
             picture_id,
             media_type: picture.media_type,

@@ -2,7 +2,7 @@
 
 import { home, now, sleep, until } from "./lib.mjs";
 import { Terminal } from "./cli.mjs";
-import { under } from "./run.mjs";
+import { has, under } from "./run.mjs";
 
 const WATCH_MS = 60_000;
 
@@ -14,7 +14,7 @@ function hands(bench) {
     send: (text) => app.send(page, text),
     sees: async (text) => Boolean(await page.sees(app.says, text)),
     type: (text) => page.type(text),
-    typed: (text) => page.run((selector, probe) => { const box = document.querySelector(selector); return (box?.value ?? box?.textContent ?? "").includes(probe); }, app.box, text),
+    typed: (text) => page.run(has, app.box, text),
     wipe: () => bench.clear(),
     agents: async () => {
       const { all } = await bench.host.sample();

@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Sender, channel};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use std::{fs, thread};
 
@@ -19,6 +19,7 @@ use super::{
 };
 use crate::browser::cookies;
 use crate::browser::fetch::{self, Cookies, Progress, Unanswered};
+use crate::lock as locked;
 
 const COOKIES_WITHIN: Duration = Duration::from_secs(10);
 const REST_EVERY: Duration = Duration::from_millis(50);
@@ -88,10 +89,6 @@ impl Browsers for Own {
     fn refusal(&self) -> Option<String> {
         None
     }
-}
-
-fn locked<T>(of: &Mutex<T>) -> MutexGuard<'_, T> {
-    of.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 /// Hands the browser's cookies to the fast downloader's threads.
@@ -311,7 +308,9 @@ impl Desk {
     /// Returns once the file no longer names them.
     pub fn forget(&self) -> Result<(), String> {
         self.ask(|work| work.change(Downloads::forget_ended));
-        self.record.save().map_err(|err| steps::not_cleared(&err))
+        self.record
+            .save()
+            .map_err(|err| format!("The list of downloads could not be cleared: {err}"))
     }
 
     /// Whether something is under way that another desk could not go on with.
@@ -377,7 +376,8 @@ impl Work {
             Ok(work) => work,
             Err(err) => {
                 let path = folder.join(called);
-                self.change(|all| all.could_not_begin(&id, path, &steps::no_folder(&err)));
+                let why = format!("Your downloads folder could not be used: {err}");
+                self.change(|all| all.could_not_begin(&id, path, &why));
                 return Err(None);
             }
         };
@@ -458,12 +458,13 @@ impl Work {
     }
 
     fn jar(&self, id: &str) -> Arc<Jar> {
+        let entry = self.downloads.entry(id);
         Arc::new(Jar {
             waiting: self.waiting.clone(),
             window: self.window.clone(),
             sender: cookies::Sender {
-                from: self.downloads.from(id),
-                is_top: self.downloads.is_top(id),
+                from: entry.and_then(|it| it.starter()),
+                is_top: entry.is_some_and(|it| it.is_top),
             },
         })
     }
@@ -479,17 +480,16 @@ impl Work {
     }
 
     fn probe(&mut self, id: String, run: u64) {
-        let (Some(size), Some(path)) = (self.downloads.total(&id), self.downloads.path(&id)) else {
+        let entry = self.downloads.entry(&id);
+        let Some(entry) = entry.filter(|it| fetch::fits(&it.path)) else {
             return;
         };
-        if !fetch::fits(&path) {
-            return;
-        }
-        let from = self.downloads.from(&id).map(String::from);
-        let addresses = self.downloads.addresses(&id).into_iter();
+        let Some(size) = entry.total else { return };
+        let from = entry.starter().map(String::from);
+        let addresses = entry.addresses.iter();
         let requests: Vec<fetch::Request> = addresses
             .map(|url| fetch::Request {
-                url,
+                url: url.clone(),
                 referer: from.clone(),
                 user_agent: self.user_agent.clone(),
                 size,

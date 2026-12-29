@@ -5,6 +5,7 @@ import { ClaudeMark } from "../chat/ClaudeMark";
 import type { DeviceKind } from "../protocol/DeviceKind";
 import { Icon, type IconName } from "../ui/Icon";
 import { StatusMark } from "../ui/StatusMark";
+import { menuPoint } from "./menuPoint";
 import "./TabStrip.css";
 
 export type TabStatus = "running" | "needs_you" | "failed";
@@ -77,10 +78,7 @@ export function TabStrip(props: {
                   onContextMenu={(event) => {
                     if (props.onMenu === undefined) return;
                     event.preventDefault();
-                    // The context-menu key gives no pointer position, so the menu opens under the tab.
-                    const box = event.currentTarget.getBoundingClientRect();
-                    const fromKey = event.clientX === 0 && event.clientY === 0;
-                    props.onMenu(id, fromKey ? { x: box.left, y: box.bottom + 4 } : { x: event.clientX, y: event.clientY });
+                    props.onMenu(id, menuPoint(event, 0, 4));
                   }}
                 >
                   <Show
@@ -134,7 +132,7 @@ export function TabStrip(props: {
       <Show when={props.onAdd}>
         <button
           type="button"
-          class="tabstrip-add"
+          class="icon-button tabstrip-add"
           aria-label="New tab"
           ref={add}
           onClick={(event) => props.onAdd?.(event.currentTarget)}

@@ -5,7 +5,10 @@ import { type DraftFile, type DraftImage, keepFiles, keepImages, loadFiles, load
 import { chatDraftKey, returnDraft, takeDraft } from "./drafts";
 import { questionState } from "./questionState";
 import type { ItemBody } from "../protocol/ItemBody";
-import type { Message, ThreadStore } from "./threadStore";
+import { without } from "../state/collections";
+import { readStored, writeStored } from "../state/stored";
+import type { Message } from "./chatCalls";
+import type { ThreadStore } from "./threadStore";
 
 /** A queued message open in the message box, with the text and a mark of the attachments it had. */
 export type QueueEdit = { itemId: string; text: string; mentions: string[]; attached: string };
@@ -14,13 +17,7 @@ const SENT_BEFORE = "That message went out before your change was saved. Here is
 
 const KEPT = "feresa.edits";
 
-function kept(): Record<string, QueueEdit> {
-  try {
-    return JSON.parse(localStorage.getItem(KEPT) ?? "{}") as Record<string, QueueEdit>;
-  } catch {
-    return {};
-  }
-}
+const kept = () => readStored<Record<string, QueueEdit>>(KEPT, {});
 
 // By chat, and kept across windows: the changed text is a draft that only its edit leads back to.
 const [edits, showEdits] = createSignal(kept());
@@ -29,11 +26,7 @@ const holding = new Set<string>();
 
 function setEdits(next: Record<string, QueueEdit>) {
   showEdits(next);
-  try {
-    localStorage.setItem(KEPT, JSON.stringify(next));
-  } catch {
-    // A blocked storage keeps the edit for this window only.
-  }
+  writeStored(KEPT, JSON.stringify(next));
 }
 
 /** Every image and file in it, short enough to compare and keep. */
@@ -86,8 +79,7 @@ export async function startEdit(store: ThreadStore, threadId: string, itemId: st
 function close(threadId: string, edit: QueueEdit) {
   if (editIn(threadId) !== edit) return;
   holding.delete(threadId);
-  const { [threadId]: _, ...rest } = edits();
-  setEdits(rest);
+  setEdits(without(edits(), threadId));
 }
 
 /** Its draft goes once the message box of the edit has gone, which saves it as it goes. */

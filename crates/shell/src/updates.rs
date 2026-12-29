@@ -346,15 +346,10 @@ impl Updates {
     }
 
     /// Starts the new window, after which this one is to exit. With the handle of `replaced` the
-    /// new window paints while that one stays on screen and takes its place, and `hide` then takes
-    /// it away; without, it waits for this one to exit first, the plain way kept for when a
-    /// take-over failed. With the pipe of `pages` this one goes on for its web pages.
-    pub fn relaunch(
-        &self,
-        replaced: Option<isize>,
-        pages: Option<&str>,
-        hide: impl FnOnce(),
-    ) -> Result<(), String> {
+    /// new window paints while that one stays on screen and takes its place; without, it waits for
+    /// this one to exit first, the plain way kept for when a take-over failed. With the pipe of
+    /// `pages` this one goes on for its web pages.
+    pub fn relaunch(&self, replaced: Option<isize>, pages: Option<&str>) -> Result<(), String> {
         let mut swapped = self.swapped.lock().unwrap();
         let Some(mut swap) = swapped.take() else {
             return Err("The new programs are not in place.".into());
@@ -390,7 +385,6 @@ impl Updates {
                         return Err(undo(swap, "The new Feresa took too long to show".into()));
                     }
                 }
-                hide();
             }
             None => {
                 if let Err(err) = update::relaunch(&self.install_dir, std::process::id()) {

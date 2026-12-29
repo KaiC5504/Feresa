@@ -3,16 +3,21 @@ import { ChatIcon } from "../chat/icons";
 import { shownSize } from "../picker/listing";
 import { pick } from "../picker/request";
 import type { Device } from "../protocol/Device";
+import type { DeviceUpdateState } from "../protocol/DeviceUpdateState";
 import type { FilesGoTo } from "../protocol/FilesGoTo";
 import type { FilesSent } from "../protocol/FilesSent";
+import type { FilesSentState } from "../protocol/FilesSentState";
 import type { FileToSend } from "../protocol/FileToSend";
 import type { LocalFile } from "../protocol/LocalFile";
 import type { LocalFiles } from "../protocol/LocalFiles";
 import type { MissingProject } from "../protocol/MissingProject";
 import type { Project } from "../protocol/Project";
 import { messageOf } from "../state/app";
+import { createAsk } from "../state/ask";
 import { useNow } from "../state/clock";
+import { withMember } from "../state/collections";
 import type { DevicesState } from "../state/devices";
+import { Alert } from "../ui/Alert";
 import { Button } from "../ui/Button";
 import { Icon } from "../ui/Icon";
 import { foldersDisk } from "./foldersDisk";
@@ -32,7 +37,7 @@ export function SendFiles(props: { device: Device; projects: Project[]; state: D
   /** The files whose tick the owner has turned, each as it was when they did (`keyOf`). */
   const [turned, setTurned] = createSignal<ReadonlySet<string>>(new Set());
   const [open, setOpen] = createSignal<ReadonlySet<string>>(new Set());
-  const [problem, setProblem] = createSignal<string>();
+  const { problem, run: act } = createAsk();
   const [opening, setOpening] = createSignal(false);
   const latest = new Map<string, number>();
   let gone = false;
@@ -66,23 +71,11 @@ export function SendFiles(props: { device: Device; projects: Project[]; state: D
     ),
   );
 
-  const flip = (all: ReadonlySet<string>, one: string) => {
-    const next = new Set(all);
-    if (!next.delete(one)) next.add(one);
-    return next;
-  };
+  const flip = (all: ReadonlySet<string>, one: string) => withMember(all, one, !all.has(one));
   // With what is there, so agreeing to replace one version says nothing of the next.
   const keyOf = (project: Project, file: LocalFile) => `${project.id}|${file.path}|${file.there ?? ""}`;
   const isTicked = (project: Project, file: LocalFile) => goesAlong(file) !== turned().has(keyOf(project, file));
 
-  async function act(run: () => Promise<void>) {
-    setProblem();
-    try {
-      await run();
-    } catch (error) {
-      setProblem(messageOf(error));
-    }
-  }
   const send = (to: FilesGoTo, files: FileToSend[]) => props.state.sendFiles({ device_id: id(), to, files });
   const sendProject = (project: Project, files: LocalFile[]) =>
     act(async () => {
@@ -220,13 +213,7 @@ export function SendFiles(props: { device: Device; projects: Project[]; state: D
           </Button>
         </div>
       </Show>
-      <Show when={problem()}>
-        {(text) => (
-          <p class="send-problem" role="alert">
-            {text()}
-          </p>
-        )}
-      </Show>
+      <Alert class="send-problem" text={problem()} />
     </div>
   );
 }
@@ -265,39 +252,42 @@ function MissingOffer(props: { name: string; missing: MissingProject; busy: bool
   );
 }
 
-/** How the files on their way to a device go, or how the last ones went. */
-export function FilesLine(props: { files: FilesSent; name: string; onStop(): Promise<void> }) {
-  const now = useNow();
-  const [problem, setProblem] = createSignal<string>();
-  const state = () => props.files.state;
+/** How much of what goes to a device is there, while it is on its way. */
+export function SentBar(props: { state: DeviceUpdateState | FilesSentState }) {
   const part = () => {
-    const at = state();
+    const at = props.state;
     if (at.type === "placing") return 100;
     if (at.type !== "sending") return undefined;
     return at.total === 0 ? 0 : (at.sent / at.total) * 100;
   };
+  return (
+    <Show when={part() !== undefined}>
+      <span class="device-update-bar" aria-hidden="true">
+        <i style={{ width: `${part()}%` }} />
+      </span>
+    </Show>
+  );
+}
+
+/** How the files on their way to a device go, or how the last ones went. */
+export function FilesLine(props: { files: FilesSent; name: string; onStop(): Promise<void> }) {
+  const now = useNow();
+  const { problem, run } = createAsk();
+  const state = () => props.files.state;
   const notes = () => {
     const at = state();
     return at.type === "done" ? at.notes : [];
   };
-  async function stop() {
-    setProblem();
-    await props.onStop().catch((error: unknown) => setProblem(messageOf(error)));
-  }
   return (
     <div class="device-files" data-failed={state().type === "failed" ? "" : undefined}>
-      <Show when={part() !== undefined}>
-        <span class="device-update-bar" aria-hidden="true">
-          <i style={{ width: `${part()}%` }} />
-        </span>
-      </Show>
+      <SentBar state={state()} />
       <div class="device-files-line">
         {/* The count of bytes is not read out each time it moves. */}
         <span role="status" aria-live={state().type === "sending" ? "off" : "polite"}>
           {filesWords(props.files, props.name, now())}
         </span>
         <Show when={canCancel(props.files)}>
-          <button type="button" onClick={() => void stop()}>
+          <button type="button" onClick={() => void run(props.onStop)}>
             Cancel
           </button>
         </Show>

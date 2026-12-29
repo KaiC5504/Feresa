@@ -2,10 +2,12 @@ import { type JSX, onMount, Show } from "solid-js";
 import type { GithubClosedAs } from "../protocol/GithubClosedAs";
 import type { GithubKind } from "../protocol/GithubKind";
 import type { GithubSummary } from "../protocol/GithubSummary";
+import { Alert } from "../ui/Alert";
 import { Skeleton } from "../ui/Skeleton";
 import { closedMark, stateMark, stateWord } from "./format";
 import { GhIcon } from "./icons";
 import { focusIfLost, type ItemTools, TITLE } from "./itemTools";
+import { GhButton, GhIconButton } from "./parts";
 
 function TitleEditor(props: { tools: ItemTools; title: string; onDone(): void }) {
   let input!: HTMLInputElement;
@@ -35,20 +37,12 @@ function TitleEditor(props: { tools: ItemTools; title: string; onDone(): void })
             else if (event.key === "Escape" && !props.tools.isChanged(TITLE, props.title)) end();
           }}
         />
-        <button type="button" class="gh-pill gh-ghost" disabled={edit()?.saving} onClick={end}>
-          Cancel
-        </button>
-        <button type="button" class="gh-pill gh-primary" disabled={!ready()} onClick={() => void save()}>
+        <GhButton kind="ghost" disabled={edit()?.saving} onClick={end}>Cancel</GhButton>
+        <GhButton kind="primary" disabled={!ready()} onClick={() => void save()}>
           {edit()?.saving ? "Saving…" : edit()?.overtaken ? "Save over it" : "Save"}
-        </button>
+        </GhButton>
       </div>
-      <Show when={edit()?.problem}>
-        {(problem) => (
-          <p class="gh-error" role="alert">
-            {problem()}
-          </p>
-        )}
-      </Show>
+      <Alert class="gh-error" text={edit()?.problem} />
       <Show when={edit()?.overtaken}>
         <p class="gh-title-now">
           It says now: <b>{props.title}</b>
@@ -86,16 +80,7 @@ export function ItemHead(props: {
               </Show>
             </h2>
             <Show when={props.canEdit && !props.tools.frozen()}>
-              <button
-                ref={pencil}
-                type="button"
-                class="gh-icon-button"
-                aria-label="Edit the title"
-                title="Edit the title"
-                onClick={() => props.tools.beginEdit(TITLE, props.summary!.title)}
-              >
-                <GhIcon name="pencil" />
-              </button>
+              <GhIconButton icon="pencil" label="Edit the title" ref={pencil} onClick={() => props.tools.beginEdit(TITLE, props.summary!.title)} />
             </Show>
           </div>
         }

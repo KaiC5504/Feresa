@@ -32,7 +32,7 @@ pub fn args(spec: &ThreadStart) -> io::Result<Vec<OsString>> {
             "the chat's conversation has an id Claude Code never makes",
         ));
     }
-    let mut args: Vec<OsString> = [
+    let mut args = Vec::from([
         "--output-format",
         "stream-json",
         "--verbose",
@@ -45,27 +45,23 @@ pub fn args(spec: &ThreadStart) -> io::Result<Vec<OsString>> {
         "user,project,local",
         // Always passed: the user's settings may choose another default mode.
         "--permission-mode",
-    ]
-    .into_iter()
-    .map(OsString::from)
-    .collect();
-    args.push(spec.mode.as_deref().unwrap_or(DEFAULT_MODE).into());
-    let mut flag = |name: &str, value: &Option<String>| {
+        spec.mode.as_deref().unwrap_or(DEFAULT_MODE),
+    ]);
+    for (name, value) in [
+        ("--model", &spec.model),
+        ("--effort", &spec.effort),
+        ("--resume", &spec.resume),
+        ("--append-system-prompt", &spec.rules),
+    ] {
         if let Some(value) = value {
-            args.push(name.into());
-            args.push(value.into());
+            args.extend([name, value]);
         }
-    };
-    flag("--model", &spec.model);
-    flag("--effort", &spec.effort);
-    flag("--resume", &spec.resume);
-    flag("--append-system-prompt", &spec.rules);
+    }
     // Without it thinking streams as token counts with no text.
-    args.push("--thinking-display".into());
-    args.push("summarized".into());
-    if let Some(mcp) = &spec.mcp {
-        args.push("--mcp-config".into());
-        args.push(mcp_config(mcp).into());
+    args.extend(["--thinking-display", "summarized"]);
+    let config = spec.mcp.as_ref().map(mcp_config);
+    if let Some(config) = &config {
+        args.extend(["--mcp-config", config]);
         // The owner wants what Claude found itself posted without a prompt, which drafting does; any other draft,
         // a proposed batch or a change to an issue Feresa keeps itself reaches nobody, finishing takes no paths and removes only
         // what the session made, asking to delete or proposing a skill only shows the owner a card, opening
@@ -76,22 +72,22 @@ pub fn args(spec: &ThreadStart) -> io::Result<Vec<OsString>> {
         // device's screen, which turns its own off, opening an app, which runs a program, and clicking, typing or running a script in one go
         // through the chat's permission mode like any other tool. Last, because the flag takes
         // every value up to the next flag.
-        args.push("--allowedTools".into());
-        args.push(DRAFT_TOOL.into());
-        args.push(UPDATE_TOOL.into());
-        args.push(BATCH_TOOL.into());
-        args.push(READ_LOCAL_ISSUES_TOOL.into());
-        args.push(UPDATE_LOCAL_ISSUE_TOOL.into());
-        args.push(FINISH_TOOL.into());
-        args.push(ASK_DELETE_TOOL.into());
-        args.push(SKILL_TOOL.into());
-        args.push(GUIDE_TOOL.into());
-        args.push(OPEN_FILE_TOOL.into());
-        args.push(PROGRESS_TOOL.into());
-        args.push(PROGRAMS_TOOL.into());
-        args.push(STOP_PROGRAM_TOOL.into());
-        args.push(PHONE_LOG_TOOL.into());
-        for tool in [
+        args.extend([
+            "--allowedTools",
+            DRAFT_TOOL,
+            UPDATE_TOOL,
+            BATCH_TOOL,
+            READ_LOCAL_ISSUES_TOOL,
+            UPDATE_LOCAL_ISSUE_TOOL,
+            FINISH_TOOL,
+            ASK_DELETE_TOOL,
+            SKILL_TOOL,
+            GUIDE_TOOL,
+            OPEN_FILE_TOOL,
+            PROGRESS_TOOL,
+            PROGRAMS_TOOL,
+            STOP_PROGRAM_TOOL,
+            PHONE_LOG_TOOL,
             PAGE_OPEN_TOOL,
             PAGE_READ_TOOL,
             PAGE_LOOK_TOOL,
@@ -100,11 +96,9 @@ pub fn args(spec: &ThreadStart) -> io::Result<Vec<OsString>> {
             SIMULATOR_LOOK_TOOL,
             SCREEN_LOOK_TOOL,
             APP_LOOK_TOOL,
-        ] {
-            args.push(tool.into());
-        }
+        ]);
     }
-    Ok(args)
+    Ok(args.into_iter().map(OsString::from).collect())
 }
 
 fn mcp_config(mcp: &McpLaunch) -> String {

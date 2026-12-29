@@ -22,6 +22,7 @@ import { themeTooltips } from "./ui/tooltip";
 import "./styles/fonts.css";
 import "./styles/tokens.css";
 import "./styles/base.css";
+import "./shell/iconButton.css";
 
 /** What the interface has had clicks and keys heard for so far, for when it starts again. */
 let delegated: string[] = [];

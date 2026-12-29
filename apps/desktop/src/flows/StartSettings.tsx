@@ -1,11 +1,12 @@
-import { createMemo, createSignal, createUniqueId, For, onCleanup, onMount, Show } from "solid-js";
+import { createMemo, createSignal, createUniqueId, For, onMount, Show } from "solid-js";
 import { KindIcon } from "../chat/FileChip";
 import { ChatIcon } from "../chat/icons";
 import type { SlashCommand } from "../protocol/SlashCommand";
 import type { StartSettings } from "../protocol/StartSettings";
-import { messageOf } from "../state/app";
+import { createAsk } from "../state/ask";
 import { Button } from "../ui/Button";
 import { Icon } from "../ui/Icon";
+import { listen } from "../ui/listen";
 import { Dialog } from "./Dialog";
 import "./StartSettings.css";
 
@@ -21,8 +22,7 @@ export function StartSettingsDialog(props: {
 }) {
   const [skill, setSkill] = createSignal(props.settings.skill);
   const [files, setFiles] = createSignal(props.settings.files);
-  const [busy, setBusy] = createSignal(false);
-  const [error, setError] = createSignal<string>();
+  const { busy, problem, run } = createAsk({ done: () => props.onClose() });
   const skillId = createUniqueId();
   const filesId = createUniqueId();
   const missing = () => skill() !== undefined && !props.commands.some((command) => command.name === skill());
@@ -32,34 +32,18 @@ export function StartSettingsDialog(props: {
     setFiles((now) => [...now, ...picked.filter((file) => !now.includes(file))]);
   }
 
-  async function save() {
-    setBusy(true);
-    setError(undefined);
-    try {
-      await props.onSave(skill(), files());
-      props.onClose();
-    } catch (failure) {
-      setError(messageOf(failure));
-      setBusy(false);
-    }
-  }
-
   return (
     <Dialog
       title={`Start settings for ${props.project}`}
       class="start-settings"
-      error={error()}
+      error={problem()}
       busy={busy()}
       onClose={props.onClose}
+      cancel="Cancel"
       actions={
-        <>
-          <Button disabled={busy()} onClick={props.onClose}>
-            Cancel
-          </Button>
-          <Button kind="primary" disabled={busy()} onClick={() => void save()}>
-            Save
-          </Button>
-        </>
+        <Button kind="primary" disabled={busy()} onClick={() => void run(() => props.onSave(skill(), files()))}>
+          Save
+        </Button>
       }
     >
       <h3 id={skillId} class="start-settings-label">
@@ -125,11 +109,9 @@ function SkillField(props: {
     if (refocus) field.focus();
   }
 
-  const outside = (event: PointerEvent) => {
+  listen(document, "pointerdown", (event) => {
     if (open() && !box.contains(event.target as Node)) close(false);
-  };
-  onMount(() => document.addEventListener("pointerdown", outside, true));
-  onCleanup(() => document.removeEventListener("pointerdown", outside, true));
+  }, true);
 
   return (
     <div ref={box} class="skill-pick">

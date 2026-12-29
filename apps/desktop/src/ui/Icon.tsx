@@ -1,75 +1,6 @@
 import "./Icon.css";
 
-export type IconName =
-  | "plus"
-  | "close"
-  | "minimize"
-  | "maximize"
-  | "restore"
-  | "sidebar"
-  | "folder"
-  | "folder-open"
-  | "folder-plus"
-  | "panel"
-  | "laptop"
-  | "moon"
-  | "fit"
-  | "desktop"
-  | "devices"
-  | "bin"
-  | "back"
-  | "forward"
-  | "reload"
-  | "globe"
-  | "more"
-  | "star"
-  | "find"
-  | "zoom"
-  | "download"
-  | "up"
-  | "down"
-  | "right"
-  | "history"
-  | "file"
-  | "cookie"
-  | "code"
-  | "camera"
-  | "microphone"
-  | "location"
-  | "bell"
-  | "clipboard"
-  | "program"
-  | "phone"
-  | "key"
-  | "tablet"
-  | "turn"
-  | "send"
-  | "picture"
-  | "pick"
-  | "alert"
-  | "clear"
-  | "dock-right"
-  | "dock-bottom"
-  | "home"
-  | "switcher"
-  | "lock"
-  | "photo"
-  | "tree"
-  | "power"
-  | "agents"
-  | "chat"
-  | "prompt"
-  | "server"
-  | "go"
-  | "upload"
-  | "sound"
-  | "muted"
-  | "eye"
-  | "pencil"
-  | "gamepad"
-  | "play";
-
-const paths: Record<IconName, string> = {
+const paths = {
   agents: "M9 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7zM3 20c0-3.3 2.7-6 6-6s6 2.7 6 6M16 4.5a3.5 3.5 0 0 1 0 6.5M18 14.3c1.8.9 3 2.9 3 5.7",
   plus: "M12 5v14M5 12h14",
   close: "M6 6l12 12M18 6 6 18",
@@ -139,16 +70,23 @@ const paths: Record<IconName, string> = {
   key: "M13 8.5a4.5 4.5 0 1 0-9 0 4.5 4.5 0 0 0 9 0zM11.7 11.7 20 20M16.5 16.5 14 19",
 };
 
+export type IconName = keyof typeof paths;
+
 /** The same marks drawn smaller on whole units, for small buttons such as a tab's close. */
 const smallPaths: Partial<Record<IconName, string>> = {
   plus: "M12 6v12M6 12h12",
   close: "M7 7l10 10M17 7 7 17",
 };
 
-export function Icon(props: { name: IconName; small?: boolean }) {
+/** One drawing in the icons' frame. */
+export function Drawing(props: { path: string; class?: string }) {
   return (
-    <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
-      <path d={(props.small && smallPaths[props.name]) || paths[props.name]} />
+    <svg class={props.class === undefined ? "icon" : `icon ${props.class}`} viewBox="0 0 24 24" aria-hidden="true">
+      <path d={props.path} />
     </svg>
   );
 }
+
+export const Icon = (props: { name: IconName; small?: boolean }) => (
+  <Drawing path={(props.small && smallPaths[props.name]) || paths[props.name]} />
+);

@@ -1,6 +1,6 @@
 import { For, Match, Show, Switch } from "solid-js";
 import { createResizable } from "../../shell/resize";
-import { Icon, type IconName } from "../../ui/Icon";
+import { IconButton } from "../IconButton";
 import type { Tools, ToolTab } from "../tools";
 import { ConsolePane } from "./ConsolePane";
 import { ElementsPane } from "./ElementsPane";
@@ -23,7 +23,7 @@ export function ToolsPanel(props: { page: string; tools: Tools; onEdge(): void; 
   const inspect = () => {
     if (inspecting()) return props.tools.stopPicking(props.page);
     void props.tools.pick(props.page, (node) => {
-      mine.setTab("elements");
+      mine.set({ tab: "elements" });
       void mine.elements.reveal(node).catch(() => {});
     });
   };
@@ -37,7 +37,7 @@ export function ToolsPanel(props: { page: string; tools: Tools; onEdge(): void; 
         <width.Handle label="Resize the developer tools" class="tools-handle-left" />
       </Show>
       <div class="tools-head">
-        <ToolButton icon="pick" label="Pick an element" pressed={inspecting()} onClick={inspect} />
+        <IconButton icon="pick" label="Pick an element" pressed={inspecting()} onClick={inspect} />
         <div class="tools-tabs" role="tablist" aria-label="Developer tools">
           <For each={TABS}>
             {([tab, name]) => (
@@ -45,8 +45,8 @@ export function ToolsPanel(props: { page: string; tools: Tools; onEdge(): void; 
                 type="button"
                 role="tab"
                 class="tools-tab"
-                aria-selected={mine.tab() === tab}
-                onClick={() => mine.setTab(tab)}
+                aria-selected={mine.how.tab === tab}
+                onClick={() => mine.set({ tab })}
               >
                 {name}
                 <Show when={tab === "console" && mine.console.errors().length > 0}>
@@ -56,58 +56,25 @@ export function ToolsPanel(props: { page: string; tools: Tools; onEdge(): void; 
             )}
           </For>
         </div>
-        <ToolButton icon="program" label={`Open ${props.tools.engine}'s tools`} onClick={() => props.onEdge()} />
-        <ToolButton
+        <IconButton icon="program" label={`Open ${props.tools.engine}'s tools`} onClick={() => props.onEdge()} />
+        <IconButton
           icon={isRight() ? "dock-bottom" : "dock-right"}
           label={isRight() ? "Move to the bottom" : "Move to the right"}
           onClick={() => props.tools.move()}
         />
-        <ToolButton icon="close" label="Close developer tools" keys="F12" onClick={() => props.tools.toggle(props.page)} />
+        <IconButton icon="close" label="Close developer tools" keys="F12" onClick={() => props.tools.toggle(props.page)} />
       </div>
       <Switch>
-        <Match when={mine.tab() === "elements"}>
+        <Match when={mine.how.tab === "elements"}>
           <ElementsPane elements={mine.elements} />
         </Match>
-        <Match when={mine.tab() === "console"}>
+        <Match when={mine.how.tab === "console"}>
           <ConsolePane console={mine.console} />
         </Match>
-        <Match when={mine.tab() === "network"}>
+        <Match when={mine.how.tab === "network"}>
           <NetworkPane network={mine.network} onReload={props.onReload} />
         </Match>
       </Switch>
     </section>
-  );
-}
-
-export function ToolButton(props: { icon: IconName; label: string; keys?: string; pressed?: boolean; onClick(): void }) {
-  return (
-    <button
-      type="button"
-      class="tools-button"
-      aria-label={props.label}
-      aria-keyshortcuts={props.keys}
-      aria-pressed={props.pressed}
-      title={props.label}
-      onClick={() => props.onClick()}
-    >
-      <Icon name={props.icon} />
-    </button>
-  );
-}
-
-export function FilterBox(props: { label: string; value: string; onInput(text: string): void }) {
-  return (
-    <label class="page-search tools-filter">
-      <Icon name="find" />
-      <input
-        type="text"
-        aria-label={props.label}
-        placeholder="Filter"
-        autocomplete="off"
-        spellcheck={false}
-        value={props.value}
-        onInput={(event) => props.onInput(event.currentTarget.value)}
-      />
-    </label>
   );
 }

@@ -5,6 +5,7 @@ import { createChangesStore } from "../panel/changesStore";
 import type { ChangedFile } from "../protocol/ChangedFile";
 import type { FileDiff } from "../protocol/FileDiff";
 import { messageOf } from "../state/app";
+import { writeStored } from "../state/stored";
 import "./DiffTab.css";
 
 const LAYOUT_KEY = "feresa.diff.layout";
@@ -50,11 +51,7 @@ export function DiffTab(props: { sessionId: string; path: string; workdir?: stri
 
   const pick = (next: DiffLayout) => {
     setLayout(next);
-    try {
-      localStorage.setItem(LAYOUT_KEY, next);
-    } catch {
-      // A full or blocked storage only forgets the choice for the next start.
-    }
+    writeStored(LAYOUT_KEY, next);
   };
   const ready = () => files().flatMap((f) => (f.state === "ready" ? [f.diff] : []));
   const totals = () =>

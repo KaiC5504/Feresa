@@ -122,37 +122,17 @@ fn remove(path: &Path) -> io::Result<()> {
 }
 
 /// Something to do on the disk.
-pub struct Job(Doing);
+pub struct Job(Box<dyn FnOnce() -> Ran + Send>);
 
-enum Doing {
-    Write {
-        which: Which,
-        path: PathBuf,
-        in_the_way: bool,
-        work: Work,
-    },
-    /// Notes that the browser has what came from the copy.
-    EndRestoring(PathBuf),
-}
-
-pub struct Ran(Outcome);
-
-enum Outcome {
-    Wrote(Which, io::Result<()>, Work),
-    EndedRestoring(io::Result<()>),
+pub struct Ran {
+    result: io::Result<()>,
+    /// None when it noted that the browser has what came from the copy.
+    wrote: Option<(Which, Work)>,
 }
 
 impl Job {
     pub fn run(self) -> Ran {
-        Ran(match self.0 {
-            Doing::Write {
-                which,
-                path,
-                in_the_way,
-                work,
-            } => Outcome::Wrote(which, work.run(&path, in_the_way), work),
-            Doing::EndRestoring(marker) => Outcome::EndedRestoring(remove(&marker)),
-        })
+        (self.0)()
     }
 }
 
@@ -240,7 +220,10 @@ impl<A: Around> SignIns<A> {
         }
         self.back_since = None;
         let marker = cookies::restoring(&self.copy.path);
-        self.around.aside(Job(Doing::EndRestoring(marker)));
+        self.around.aside(Job(Box::new(move || Ran {
+            result: remove(&marker),
+            wrote: None,
+        })));
     }
 
     /// Saves what an answer of `Network.getAllCookies` lists and the files do not hold. `clearing`
@@ -302,19 +285,17 @@ impl<A: Around> SignIns<A> {
         }
         file.running = true;
         let (path, in_the_way) = (file.path.clone(), file.in_the_way);
-        self.around.aside(Job(Doing::Write {
-            which,
-            path,
-            in_the_way,
-            work,
-        }));
+        self.around.aside(Job(Box::new(move || Ran {
+            result: work.run(&path, in_the_way),
+            wrote: Some((which, work)),
+        })));
     }
 
     pub fn ran(&mut self, ran: Ran) {
-        match ran.0 {
-            Outcome::Wrote(which, result, work) => self.wrote(which, result, work),
-            Outcome::EndedRestoring(Ok(())) => self.restoring = false,
-            Outcome::EndedRestoring(Err(err)) => {
+        match (ran.wrote, ran.result) {
+            (Some((which, work)), result) => self.wrote(which, result, work),
+            (None, Ok(())) => self.restoring = false,
+            (None, Err(err)) => {
                 eprintln!("cannot note that the sign-ins are back: {err}");
                 self.are_back();
             }

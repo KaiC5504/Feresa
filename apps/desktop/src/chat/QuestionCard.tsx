@@ -2,6 +2,7 @@ import { createEffect, createMemo, For, Index, onCleanup, onMount, Show } from "
 import type { Question } from "../protocol/Question";
 import { prefersReducedMotion } from "../shell/panelMotion";
 import { Button } from "../ui/Button";
+import { listen } from "../ui/listen";
 import { ChatIcon, type ChatIconName } from "./icons";
 import { NOT_SENT } from "./items/shared";
 import "./QuestionCard.css";
@@ -161,8 +162,7 @@ export function QuestionCard(props: { store: ThreadStore; id: string }) {
       options[(to + options.length) % options.length]?.focus();
     }
   }
-  document.addEventListener("keydown", onKeyDown);
-  onCleanup(() => document.removeEventListener("keydown", onKeyDown));
+  listen(document, "keydown", onKeyDown);
 
   onMount(() => {
     // The box it takes the place of gives it the keyboard, and so does nothing at all.

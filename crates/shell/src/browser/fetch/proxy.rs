@@ -13,7 +13,7 @@ use windows_sys::Win32::Networking::WinHttp::{
 };
 use windows_sys::core::PWSTR;
 
-use super::files::wide;
+use crate::wide;
 
 struct Settings {
     /// "Automatically detect settings", which is on by default and mostly finds nothing.

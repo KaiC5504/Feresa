@@ -11,7 +11,7 @@ const folderOf = (name) => join(target, `build-${process.pid}-${name}`);
 export const forget = (names) => names.forEach((name) => rmSync(folderOf(name), { recursive: true, force: true }));
 
 /** The packed window under another name, for `change` to change in its `resources/app`. */
-function copyOf(name, change) {
+export function copyOf(name, change) {
   const folder = folderOf(name);
   rmSync(folder, { recursive: true, force: true });
   cpSync(packed, folder, { recursive: true });
@@ -53,6 +53,18 @@ export function writeProgram(code, name, line = "", sharesModule = false) {
 /** One with a program of its own, at the end of which `line` runs. */
 export const withProgram = (name, line, sharesModule) => copyOf(name, (app) => writeProgram(join(app, "code"), name, line, sharesModule));
 
+/** Writes the manifest of the programs in `updateDir`, with `more` in it. The core is asked its version once, before anything is staged. */
+export function manifestIn(updateDir) {
+  const [, app_version, protocol, schema, least, most] = ps(`& '${join(release, CORE)}' --version`).match(
+    /^feresa-core (\S+) \(protocol (\d+), schema (\d+), helper-protocol (\d+)-(\d+)\)/,
+  );
+  return (more) => {
+    const [desktop, core, helper] = [DESKTOP, CORE, HELPER].map((file) => stamp(join(updateDir, file)));
+    const versions = { app_version, protocol_version: Number(protocol), schema_version: Number(schema), helper_protocol: [Number(least), Number(most)] };
+    writeFileSync(join(updateDir, "manifest.json"), JSON.stringify({ ...versions, built_ms: Date.now(), desktop, core, helper, ...more }));
+  };
+}
+
 /** Installs the packed window for `app`, which is still to start. Gives what stages a build for it. */
 export function installFor(app) {
   const { dataDir } = app.layout;
@@ -62,9 +74,7 @@ export function installFor(app) {
   writeFileSync(join(install, DESKTOP), "before");
   app.folder = placeWindow(packed, "before", dataDir);
   app.flags = [`--install-dir=${install}`];
-  const [, app_version, protocol, schema, least, most] = ps(`& '${join(release, CORE)}' --version`).match(
-    /^feresa-core (\S+) \(protocol (\d+), schema (\d+), helper-protocol (\d+)-(\d+)\)/,
-  );
+  const writeManifest = manifestIn(updateDir);
   const stage = ({ name, folder }, newCore = false, brokenCore = false) => {
     placeWindow(folder, name, dataDir);
     mkdirSync(updateDir, { recursive: true });
@@ -73,18 +83,7 @@ export function installFor(app) {
     // It ends at once, as it is given no folder of a helper's.
     if (brokenCore) copyFileSync(join(release, "feresa-fake-claude.exe"), join(updateDir, CORE));
     if (newCore) appendFileSync(join(updateDir, CORE), "another");
-    const manifest = {
-      app_version,
-      protocol_version: Number(protocol),
-      schema_version: Number(schema),
-      built_ms: Date.now(),
-      desktop: stamp(join(updateDir, DESKTOP)),
-      core: stamp(join(updateDir, CORE)),
-      helper: stamp(join(updateDir, HELPER)),
-      helper_protocol: [Number(least), Number(most)],
-      window: name,
-    };
-    writeFileSync(join(updateDir, "manifest.json"), JSON.stringify(manifest));
+    writeManifest({ window: name });
   };
   return { install, stage };
 }

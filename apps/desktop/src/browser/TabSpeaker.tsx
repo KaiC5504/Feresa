@@ -30,7 +30,7 @@ export function TabSpeaker(props: { name: string; sound: PageSound; /** The page
       <button
         ref={speaker}
         type="button"
-        class="tab-speaker"
+        class="tab-speaker round"
         aria-label={`${isSilent(props.sound) ? "Unmute" : "Mute"} ${props.name}`}
         aria-expanded={open()}
         onPointerEnter={() => {
