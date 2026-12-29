@@ -103,10 +103,7 @@ impl Device {
             .spawn(move || saved::keep_saving(saving, dir))?;
         let driver = Arc::new(Driver {
             shared: shared.clone(),
-            push_key: own.push_key.clone(),
-            app: own.app.clone(),
-            far: own.far.clone(),
-            door: own.door.clone(),
+            own: own.clone(),
             place: own.door.place(),
         });
         let driving = own.runtime.spawn(for_ever({
@@ -148,7 +145,7 @@ impl Device {
             // Only once it has stopped, or it could come in again.
             self.runtime.spawn(async move {
                 let _ = driving.await;
-                driver.door.leave(driver.place).await;
+                driver.own.door.leave(driver.place).await;
             });
         }
         let mut saver = lock(&self.saver);
