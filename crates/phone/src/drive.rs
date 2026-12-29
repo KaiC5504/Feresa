@@ -24,7 +24,7 @@ use crate::door::Door;
 use crate::link::{Link, What};
 use crate::saved::Pairing;
 use crate::state::{Due, Shared, ms};
-use crate::{LinkPath, LinkState, PhoneError};
+use crate::{LinkPath, LinkState, PhoneError, failed};
 
 /// How long one try may take, up to the PC's `Welcome`.
 const DIAL: Duration = Duration::from_secs(12);
@@ -391,7 +391,7 @@ impl Driver {
         addr: EndpointAddr,
         request: &PairRequest,
     ) -> Result<PairReply, PhoneError> {
-        let bytes = encode(request).map_err(|err| failed(&err))?;
+        let bytes = encode(request).map_err(failed)?;
         let opened = self.door.open(self.place).await;
         let (endpoint, _) = opened.ok_or(UNREACHED)?;
         let conn = match endpoint.connect(addr, PAIR_ALPN).await {
@@ -405,7 +405,7 @@ impl Driver {
             next_frame(&mut rx).await
         };
         let reply = match exchange.await {
-            Some(body) => decode(&body).map_err(|err| failed(&err)),
+            Some(body) => decode(&body).map_err(failed),
             None => Err(conn.close_reason().map_or(UNREACHED, refused)),
         };
         conn.close(VarInt::from_u32(0), b"");
@@ -423,12 +423,6 @@ fn remember(addrs: &mut Vec<String>, addr: SocketAddr) -> bool {
     addrs.insert(0, addr);
     addrs.truncate(ADDRS);
     true
-}
-
-fn failed(err: &dyn std::fmt::Display) -> PhoneError {
-    PhoneError::Failed {
-        message: err.to_string(),
-    }
 }
 
 fn closed_by(err: ConnectError) -> Option<ConnectionError> {

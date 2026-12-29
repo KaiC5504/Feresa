@@ -482,19 +482,18 @@ impl Phone {
         app: AppInfo,
         listener: Arc<dyn Listener>,
     ) -> Result<Arc<Self>, PhoneError> {
-        let failed = |message: String| PhoneError::Failed { message };
         let key: [u8; 32] = key
             .try_into()
-            .map_err(|_| failed("The phone's key is not 32 bytes.".into()))?;
+            .map_err(|_| failed("The phone's key is not 32 bytes."))?;
         if push_key.len() != 32 {
-            return Err(failed("The push key is not 32 bytes.".into()));
+            return Err(failed("The push key is not 32 bytes."));
         }
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .thread_name("feresa-phone")
             .enable_all()
             .build()
-            .map_err(|err| failed(err.to_string()))?;
+            .map_err(failed)?;
         let door = Door::new(SecretKey::from_bytes(&key), surroundings.local);
         let own = Own {
             push_key,
@@ -508,7 +507,7 @@ impl Phone {
             several: Arc::default(),
         };
         let stirred = own.stir.subscribe();
-        let all = All::new(PathBuf::from(dir), own).map_err(|err| failed(err.to_string()))?;
+        let all = All::new(PathBuf::from(dir), own).map_err(failed)?;
         let all = Arc::new(all);
         runtime.spawn(for_ever({
             let all = all.clone();
@@ -542,10 +541,14 @@ fn safely<T>(work: impl FnOnce() -> T) -> Option<T> {
     catch_unwind(AssertUnwindSafe(work)).ok()
 }
 
-fn broken() -> PhoneError {
+fn failed(why: impl ToString) -> PhoneError {
     PhoneError::Failed {
-        message: "Something went wrong in Feresa. Try again.".into(),
+        message: why.to_string(),
     }
+}
+
+fn broken() -> PhoneError {
+    failed("Something went wrong in Feresa. Try again.")
 }
 
 /// A panic in one call must not take every later one with it.

@@ -6,7 +6,7 @@ use uuid::Uuid;
 
 use super::{Due, KEPT_FOR_MS, Kept, State, tell};
 use crate::saved::SavedAnswer;
-use crate::{PhoneError, UnsentAnswer, home};
+use crate::{PhoneError, UnsentAnswer, failed, home};
 
 impl State {
     /// Keeps the answer until the PC confirms it. The same answer to the same item again waits
@@ -30,10 +30,8 @@ impl State {
             }
             place => {
                 if let Some(at) = place {
-                    let replaced = Err(PhoneError::Failed {
-                        message: "You gave another answer after this one.".into(),
-                    });
-                    tell(self.outbox.remove(at).waiters, &replaced);
+                    let replaced = failed("You gave another answer after this one.");
+                    tell(self.outbox.remove(at).waiters, &Err(replaced));
                 }
                 self.outbox.push(Kept {
                     saved: SavedAnswer {

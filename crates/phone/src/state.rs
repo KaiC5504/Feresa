@@ -24,7 +24,7 @@ use crate::link::{Link, What};
 use crate::log::{Log, Unwritten};
 use crate::messages::Outgoing;
 use crate::saved::{self, Pairing, Saved, SavedAnswer, SavedHome, SavedPush, Unsaved};
-use crate::{HomeView, LinkPath, LinkState, PhoneError, home, lock};
+use crate::{HomeView, LinkPath, LinkState, PhoneError, failed, home, lock};
 
 /// An answer older than this no longer says what the owner wants now.
 pub const KEPT_FOR_MS: i64 = 24 * 60 * 60 * 1000;
@@ -1062,27 +1062,17 @@ impl State {
     pub fn odd(&self) -> PhoneError {
         let device = self.called();
         let device = device.as_deref().unwrap_or("Your PC");
-        PhoneError::Failed {
-            message: format!("{device} answered something else than was asked."),
-        }
+        failed(format!("{device} answered something else than was asked."))
     }
 
     fn failure(&self, code: Failure, message: &str) -> PhoneError {
         match code {
             Failure::NotFound => PhoneError::NotFound,
-            Failure::Unsupported => {
-                match self
-                    .link
-                    .as_ref()
-                    .is_some_and(|link| link.version() > VERSION)
-                {
-                    true => PhoneError::UpdatePhone,
-                    false => self.too_old(),
-                }
-            }
-            Failure::Unavailable | Failure::Other => PhoneError::Failed {
-                message: message.to_owned(),
+            Failure::Unsupported => match &self.link {
+                Some(link) if link.version() > VERSION => PhoneError::UpdatePhone,
+                _ => self.too_old(),
             },
+            Failure::Unavailable | Failure::Other => failed(message),
         }
     }
 

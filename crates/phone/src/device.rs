@@ -28,7 +28,7 @@ use crate::saved::{self, Pairing};
 use crate::state::{Clock, Need, Shared};
 use crate::{
     HomeView, LinkState, NewPicture, PairedDevice, PhoneError, SessionPicks, TakenBack,
-    UnsentAnswer, WaitingMessage, broken, files, for_ever, lock,
+    UnsentAnswer, WaitingMessage, broken, failed, files, for_ever, lock,
 };
 
 /// A longer one would not fit one frame.
@@ -571,16 +571,14 @@ impl Device {
 /// Whether one message can carry it all.
 fn fits(text: &str, pictures: &[NewPicture]) -> Result<(), PhoneError> {
     let size: usize = pictures.iter().map(|picture| picture.data.len()).sum();
-    let message = if pictures.len() > MOST_PICTURES || size > MOST_PICTURE_BYTES {
+    let why = if pictures.len() > MOST_PICTURES || size > MOST_PICTURE_BYTES {
         "Those pictures are too big to send at once."
     } else if text.len() > MOST_TEXT {
         "That message is too long to send."
     } else {
         return Ok(());
     };
-    Err(PhoneError::Failed {
-        message: message.into(),
-    })
+    Err(failed(why))
 }
 
 enum To {
@@ -624,11 +622,8 @@ fn keep_message(
     let mut bytes = Vec::new();
     for picture in pictures {
         let picture_id = Uuid::now_v7().to_string();
-        saved::put_outgoing(&shared.dir, &picture_id, &picture.data).map_err(|err| {
-            PhoneError::Failed {
-                message: format!("The picture could not be kept: {err}"),
-            }
-        })?;
+        saved::put_outgoing(&shared.dir, &picture_id, &picture.data)
+            .map_err(|err| failed(format!("The picture could not be kept: {err}")))?;
         sent.push(SentPicture {
             picture_id,
             media_type: picture.media_type,

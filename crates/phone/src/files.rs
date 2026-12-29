@@ -22,7 +22,7 @@ use crate::device::Device;
 use crate::link::{Link, What};
 use crate::saved;
 use crate::state::{Shared, State};
-use crate::{LinkPath, LinkState, NewFile, PhoneError, Transfer, TransferState, lock};
+use crate::{LinkPath, LinkState, NewFile, PhoneError, Transfer, TransferState, failed, lock};
 
 /// What is over stays listed until there are more than these.
 const LISTED: usize = 50;
@@ -839,10 +839,9 @@ fn take_in(
     folder: Option<String>,
     id: Option<String>,
 ) -> Result<String, PhoneError> {
-    let failed = |message: String| PhoneError::Failed { message };
     let id = match id.as_deref().map(Uuid::parse_str) {
         Some(Ok(id)) => id,
-        Some(Err(err)) => return Err(failed(err.to_string())),
+        Some(Err(err)) => return Err(failed(err)),
         None => Uuid::now_v7(),
     };
     let id = id.to_string();
@@ -898,7 +897,7 @@ fn take_in(
             state.files_changed();
         });
         let _ = fs::remove_dir_all(&own);
-        return Err(failed("Your iPhone could not save them.".into()));
+        return Err(failed("Your iPhone could not save them."));
     }
     Ok(id)
 }
