@@ -163,7 +163,8 @@
   background: var(--scrim);
 }
 
-.dialog {
+.dialog,
+.page-box {
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -175,7 +176,8 @@
   box-shadow: var(--sh-focal);
 }
 
-.dialog-title {
+.dialog-title,
+.page-box-title {
   font-size: 1.07em;
   font-weight: 650;
 }
@@ -188,7 +190,8 @@
   margin-top: 8px;
 }
 
-.dialog-actions {
+.dialog-actions,
+.page-box-actions {
   display: flex;
   justify-content: flex-end;
   gap: 8px;

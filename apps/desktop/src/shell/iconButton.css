@@ -1,4 +1,4 @@
-/* A button that is only an icon. Loaded after base.css, and weaker than any class, so what a button sets for itself wins. */
+/* A button that is only an icon. Loaded after base.css; its look at rest is weaker than any class, so what a button sets for itself wins. */
 button:where(.icon-button) {
   display: grid;
   flex: none;
