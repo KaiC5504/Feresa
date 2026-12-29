@@ -4,11 +4,10 @@
 use std::collections::BTreeSet;
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::mpsc::Receiver;
-use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use feresa_protocol::{ScreenAsk, ScreenButton, ScreenTold};
-use windows::Win32::Foundation::{HANDLE, RECT};
+use windows::Win32::Foundation::HANDLE;
 use windows::Win32::System::RemoteDesktop::{
     WTS_CURRENT_SESSION, WTSFreeMemory, WTSINFOEXW, WTSQuerySessionInformationW, WTSSessionInfoEx,
 };
@@ -123,9 +122,6 @@ fn is_locked() -> bool {
     }
 }
 
-/// Where on the desktop the picture is.
-pub(super) type Place = Arc<Mutex<RECT>>;
-
 fn mouse(dx: i32, dy: i32, data: i32, flags: MOUSE_EVENT_FLAGS) -> INPUT {
     INPUT {
         r#type: INPUT_MOUSE,
@@ -178,19 +174,14 @@ fn pressed(code: &str, down: bool) -> Option<INPUT> {
 }
 
 fn button(which: ScreenButton, down: bool) -> INPUT {
-    let (flags, data) = match (which, down) {
-        (ScreenButton::Left, true) => (MOUSEEVENTF_LEFTDOWN, 0),
-        (ScreenButton::Left, false) => (MOUSEEVENTF_LEFTUP, 0),
-        (ScreenButton::Right, true) => (MOUSEEVENTF_RIGHTDOWN, 0),
-        (ScreenButton::Right, false) => (MOUSEEVENTF_RIGHTUP, 0),
-        (ScreenButton::Middle, true) => (MOUSEEVENTF_MIDDLEDOWN, 0),
-        (ScreenButton::Middle, false) => (MOUSEEVENTF_MIDDLEUP, 0),
-        (ScreenButton::Back, true) => (MOUSEEVENTF_XDOWN, 1),
-        (ScreenButton::Back, false) => (MOUSEEVENTF_XUP, 1),
-        (ScreenButton::Forward, true) => (MOUSEEVENTF_XDOWN, 2),
-        (ScreenButton::Forward, false) => (MOUSEEVENTF_XUP, 2),
+    let (press, release, data) = match which {
+        ScreenButton::Left => (MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, 0),
+        ScreenButton::Right => (MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, 0),
+        ScreenButton::Middle => (MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, 0),
+        ScreenButton::Back => (MOUSEEVENTF_XDOWN, MOUSEEVENTF_XUP, 1),
+        ScreenButton::Forward => (MOUSEEVENTF_XDOWN, MOUSEEVENTF_XUP, 2),
     };
-    mouse(0, 0, data, flags)
+    mouse(0, 0, data, if down { press } else { release })
 }
 
 /// `part` of the way along a side that begins at `from` and is `length` long, in the 65536 steps in which
@@ -202,8 +193,8 @@ fn steps(part: f32, from: i32, length: i32, all_from: i32, all: i32) -> i32 {
     (at * 65536.0 / f64::from(all.max(1))) as i32
 }
 
-fn moved(x: f32, y: f32, place: &Place) -> INPUT {
-    let r = *place.lock().unwrap();
+fn moved(x: f32, y: f32, shared: &Shared) -> INPUT {
+    let r = *shared.place.lock().unwrap();
     // SAFETY: plain queries.
     let [left, top, width, height] = unsafe {
         [
@@ -229,7 +220,7 @@ pub(super) fn stir(right: bool) {
 }
 
 /// Does what is asked until nobody asks any more, and then lets go of everything.
-pub(super) fn run(asks: &Receiver<ScreenAsk>, place: &Place, shared: &Shared) {
+pub(super) fn run(asks: &Receiver<ScreenAsk>, shared: &Shared) {
     let mut desktop = Desktop::new();
     let mut keys = BTreeSet::new();
     let mut buttons = Vec::new();
@@ -248,7 +239,7 @@ pub(super) fn run(asks: &Receiver<ScreenAsk>, place: &Place, shared: &Shared) {
             }
         }
         let inputs = match ask {
-            ScreenAsk::Move { x, y } => vec![moved(x, y, place)],
+            ScreenAsk::Move { x, y } => vec![moved(x, y, shared)],
             ScreenAsk::Button {
                 button: which,
                 down,

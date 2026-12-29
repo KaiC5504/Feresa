@@ -49,8 +49,8 @@ pub(super) struct Encoded {
 }
 
 pub(super) struct Encoder {
-    device: ID3D11Device,
-    context: ID3D11DeviceContext,
+    pub device: ID3D11Device,
+    pub context: ID3D11DeviceContext,
     /// The picture to encode, drawn into by the capture.
     pub picture: ID3D11Texture2D,
     video: ID3D11VideoContext1,
@@ -62,7 +62,7 @@ pub(super) struct Encoder {
     api: ICodecAPI,
     needs: Receiver<()>,
     drain: Option<JoinHandle<()>>,
-    size: Size,
+    pub size: Size,
 }
 
 fn pair(high: u32, low: u32) -> u64 {
@@ -256,18 +256,6 @@ impl Encoder {
                 size,
             })
         }
-    }
-
-    pub(super) fn device(&self) -> &ID3D11Device {
-        &self.device
-    }
-
-    pub(super) fn context(&self) -> &ID3D11DeviceContext {
-        &self.context
-    }
-
-    pub(super) fn size(&self) -> Size {
-        self.size
     }
 
     /// Whether it takes another picture, waited for at most `wait`.
