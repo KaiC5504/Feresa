@@ -1,8 +1,9 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::Context;
 use feresa_protocol::{
-    GithubLink, ProjectId, Session, SessionId, SessionPlace, SessionStatus, ThreadStatus, Worktree,
+    GithubLink, Project, ProjectId, Session, SessionId, SessionPlace, SessionStatus, ThreadStatus,
+    Worktree,
 };
 use rusqlite::{Connection, OptionalExtension, Params, Row, params};
 use serde::de::DeserializeOwned;
@@ -408,22 +409,31 @@ pub fn set_safe_to_remove(
     write(db, id, sql, params![id.0, safe])
 }
 
-/// Keeps the name of the project a chat without one became, whose folder has a copy of the chat's
-/// files as they were at `at_ms`.
+/// Keeps the project a chat without one became, whose folder has a copy of the chat's files as they
+/// were at `at_ms`.
 pub fn set_became(
     db: &Connection,
     id: &SessionId,
-    project: &str,
+    project: &Project,
     at_ms: i64,
 ) -> anyhow::Result<Option<Session>> {
-    let sql = "UPDATE sessions SET became = ?2, became_ms = ?3, safe_to_remove = 1 WHERE id = ?1";
-    write(db, id, sql, params![id.0, project, at_ms])
+    let sql = "UPDATE sessions SET became = ?2, became_path = ?3, became_ms = ?4,
+        safe_to_remove = 1 WHERE id = ?1";
+    write(
+        db,
+        id,
+        sql,
+        params![id.0, project.name, project.path, at_ms],
+    )
 }
 
-/// When the chat's files were last copied into a project; `None` when they never were.
-pub fn became_ms(db: &Connection, id: &SessionId) -> anyhow::Result<Option<i64>> {
-    let sql = "SELECT became_ms FROM sessions WHERE id = ?1";
-    Ok(row(db, sql, [&id.0], |row| row.get(0))?.flatten())
+/// Where the chat's files were last copied to, and when; `None` when they never were.
+pub fn copied_to(db: &Connection, id: &SessionId) -> anyhow::Result<Option<(PathBuf, i64)>> {
+    let sql = "SELECT became_path, became_ms FROM sessions
+        WHERE id = ?1 AND became_path IS NOT NULL";
+    row(db, sql, [&id.0], |row| {
+        Ok((PathBuf::from(row.get::<_, String>(0)?), row.get(1)?))
+    })
 }
 
 /// Puts these, the first one first, in the place of the issues it was started from.

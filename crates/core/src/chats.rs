@@ -80,17 +80,21 @@ pub(crate) async fn has(core: &Core, id: &SessionId) -> anyhow::Result<bool> {
     found.await
 }
 
-/// What the chat's folder holds that is nowhere else: all of its files, or once it became a
-/// project those that are newer. `None` without a file.
+/// What the chat's folder holds that is nowhere else: all of its files, or while the project it
+/// became is there those that are newer. `None` without a file.
 pub(crate) async fn survey(
     core: &Core,
     id: &SessionId,
     folder: &Path,
 ) -> anyhow::Result<Option<Survey>> {
     let own = id.clone();
-    let copied = core.store.call(move |db| sessions::became_ms(db, &own));
+    let copied = core.store.call(move |db| sessions::copied_to(db, &own));
     let (copied, root) = (copied.await?, folder.to_path_buf());
-    let files = tokio::task::spawn_blocking(move || files_in(&root)).await??;
+    let looking = tokio::task::spawn_blocking(move || {
+        let there = copied.filter(|(project, _)| project.is_dir());
+        files_in(&root).map(|files| (files, there.map(|(_, at_ms)| at_ms)))
+    });
+    let (files, copied) = looking.await??;
     if files.is_empty() {
         return Ok(None);
     }
@@ -186,6 +190,11 @@ pub(crate) async fn get(core: &Core, id: String) -> Result<ProjectProposal, RpcE
     shown(core, found.ok_or_else(gone)?).await
 }
 
+pub(crate) async fn is_open(core: &Core, id: String) -> Result<bool, RpcError> {
+    let found = core.db(move |db| store::get(db, &id)).await?;
+    Ok(open(found).is_ok())
+}
+
 pub(crate) async fn dismiss(core: &Core, id: String) -> Result<ProjectProposal, RpcError> {
     let closed = core.change(move |db, out| {
         let mut proposal = open(store::get(db, &id)?).map_err(refuse)?;
@@ -208,6 +217,8 @@ pub(crate) async fn create(
         git: with_git,
     } = params;
     let name = folder_name(&name)?;
+    // A delete of the chat waits for this and then looks at its files again.
+    let _removing = core.worktree_removals.lock().await;
     let asked = id.clone();
     let proposal = open(core.db(move |db| store::get(db, &asked)).await?)?;
     let (session, _working) = chat(core, &proposal.thread_id).await?;
@@ -294,7 +305,7 @@ async fn fill(
         };
         let taken = || refuse(conflict(format!("{name} is already a project in Feresa.")));
         let project = projects::insert(&tx, new)?.ok_or_else(taken)?;
-        let chat = sessions::set_became(&tx, &session, &project.name, at_ms)?;
+        let chat = sessions::set_became(&tx, &session, &project, at_ms)?;
         proposal.state = ProjectProposalState::Created;
         proposal.name.clone_from(&project.name);
         proposal.project_id = Some(project.id.clone());
@@ -344,7 +355,7 @@ async fn first_commit(folder: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// The session of a chat without a project, held so that it is not deleted meanwhile.
+/// The session of a chat without a project, held while something is done for it.
 async fn chat(core: &Core, thread: &ThreadId) -> Result<(Session, Working), RpcError> {
     let thread = core.chat(thread).await?;
     let (session, working) = core.work_in(&thread.session_id).await?;

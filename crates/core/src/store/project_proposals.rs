@@ -29,6 +29,8 @@ pub fn save(db: &Connection, proposal: &mut ProjectProposal) -> anyhow::Result<(
         files: Vec::new(),
         ..proposal.clone()
     };
+    let gone = "DELETE FROM project_proposals WHERE thread_id NOT IN (SELECT id FROM threads)";
+    exec(db, gone, [])?;
     exec(
         db,
         "INSERT INTO project_proposals (id, thread_id, json) VALUES (?1, ?2, ?3)

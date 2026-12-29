@@ -294,9 +294,10 @@ pub const MIGRATIONS: &[&str] = &[
     ALTER TABLE projects ADD COLUMN chats INTEGER NOT NULL DEFAULT 0;
     ALTER TABLE sessions ADD COLUMN became TEXT;
     ALTER TABLE sessions ADD COLUMN became_ms INTEGER;
+    ALTER TABLE sessions ADD COLUMN became_path TEXT;
     CREATE TABLE project_proposals (
         id TEXT PRIMARY KEY,
-        thread_id TEXT NOT NULL REFERENCES threads (id) ON DELETE CASCADE,
+        thread_id TEXT NOT NULL,
         json TEXT NOT NULL
     );
     ",

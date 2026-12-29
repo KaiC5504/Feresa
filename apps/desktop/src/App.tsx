@@ -66,7 +66,6 @@ import { createPhoneStore } from "./phone/store";
 import { FilePicker } from "./picker/FilePicker";
 import { pick, pickRequest } from "./picker/request";
 import { NewProjectsContext, type NewProjectsEnv } from "./projects/context";
-import { proposalsOf } from "./projects/proposalsStore";
 import { pickUntracked } from "./picker/untracked";
 import type { Device } from "./protocol/Device";
 import type { GithubLink } from "./protocol/GithubLink";
@@ -534,19 +533,11 @@ export function App(props: {
   const [askingCard, setAskingCard] = createSignal(false);
   /** Shows the chat's open project card, or has Claude make one. */
   async function makeProject(threadId: string) {
-    const store = chatStore();
-    if (store !== undefined && store.thread()?.id === threadId) {
-      const proposals = proposalsOf(hub.connectionTo(afarInView()?.id ?? "") ?? chatConnection);
-      const card = store.ids().findLast((id) => {
-        const { body } = store.item(id)();
-        if (body.type !== "project_card" || body.proposal_id === undefined) return false;
-        const entry = proposals.entry(body.proposal_id);
-        return entry.state === "ready" && entry.value.state === "open";
-      });
-      if (card !== undefined) return void setCardAsked({ itemId: card });
-    }
     setAskingCard(true);
     await notice.attempt("That did not send.", async () => {
+      const undecided = await chatConnection.request("thread.cards", { thread_id: threadId });
+      const card = undecided.findLast(({ body }) => body.type === "project_card");
+      if (card !== undefined) return void setCardAsked({ itemId: card.id });
       await chatConnection.request("thread.send", { thread_id: threadId, text: "Make this a project.", images: [], mentions: [] });
     });
     setAskingCard(false);

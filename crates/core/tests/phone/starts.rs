@@ -56,6 +56,18 @@ async fn make_repo(lab: &mut Lab, folder: &Path) {
     lab.project = added.await.unwrap();
 }
 
+#[tokio::test]
+async fn the_chats_without_a_project_are_not_offered_to_start_in() {
+    let mut lab = Lab::new().await;
+    let (_phone, mut link) = lab.phone().await;
+    let chats = lab.window.call::<ProjectChats>(Empty {}).await.unwrap();
+    lab.window.new_chat(&chats.id, "A question").await;
+    let offered = options(&mut link).await.projects;
+    let offered: Vec<_> = offered.into_iter().map(|one| one.id).collect();
+    assert_eq!(offered, [lab.project.id.0.clone()]);
+    lab.stop().await;
+}
+
 async fn options(link: &mut Link) -> StartOptions {
     match link.ask(Request::StartOptions {}).await {
         Reply::StartOptions(options) => options,

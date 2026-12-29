@@ -15,7 +15,7 @@ use futures_util::future::Either;
 
 use crate::router::{Ctx, Router, bad_request};
 use crate::threads::{Act, Answer, Change, Command};
-use crate::{drafts, skills};
+use crate::{chats, drafts, skills};
 
 pub(super) fn register(router: &mut Router) {
     router.on::<ThreadOpen, _, _>(|ctx, params| {
@@ -57,6 +57,10 @@ pub(super) fn register(router: &mut Router) {
                         tracing::warn!(skill = id, "cannot read a card's skill: {}", err.message);
                         false
                     }),
+                    ItemBody::ProjectCard {
+                        proposal_id: Some(id),
+                        ..
+                    } => chats::is_open(&ctx.core, id.clone()).await?,
                     _ => false,
                 };
                 if waits {

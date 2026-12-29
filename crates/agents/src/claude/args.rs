@@ -208,6 +208,7 @@ mod tests {
                 "mcp__feresa__finish_session",
                 "mcp__feresa__ask_to_delete",
                 "mcp__feresa__propose_skill",
+                "mcp__feresa__propose_project",
                 "mcp__feresa__guide",
                 "mcp__feresa__open_file",
                 "mcp__feresa__set_progress",

@@ -193,7 +193,7 @@ impl Protected {
             branches.extend(worktree.branch.clone());
             folders.push(Folder::new(&worktree.path, Whose::Unknown));
         }
-        if session.worktree.is_some() {
+        if session.worktree.is_some() || its.is_some_and(|project| project.chats) {
             folders.push(Folder::new(&workdir, Whose::StillUsed));
         }
         if let Some(temp) = &temp {

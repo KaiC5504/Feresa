@@ -2,12 +2,18 @@
 
 #[path = "common/lab.rs"]
 mod lab;
+#[expect(
+    clippy::disallowed_methods,
+    reason = "in a test, a pipe end one of these takes only delays a child's exit"
+)]
 #[path = "common/tools.rs"]
 mod tools;
 
 use std::fs;
+use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
+use feresa_agents::driver::HookAnswer;
 use feresa_core::store::sessions;
 use feresa_protocol::*;
 use lab::{Agent, Client, Lab, git};
@@ -137,7 +143,10 @@ async fn start(client: &mut Client) -> Session {
 }
 
 async fn projects(client: &mut Client) -> Vec<Project> {
-    client.call::<ProjectList>(ProjectListParams {}).await.unwrap()
+    client
+        .call::<ProjectList>(ProjectListParams {})
+        .await
+        .unwrap()
 }
 
 #[tokio::test]
@@ -401,15 +410,88 @@ async fn a_chat_that_became_a_project_is_told_of_only_for_what_came_after() {
         .lab
         .core()
         .store
-        .call(move |db| sessions::became_ms(db, &id));
-    let copied = u64::try_from(copied.await.unwrap().unwrap()).unwrap();
+        .call(move |db| sessions::copied_to(db, &id));
+    let (project, copied) = copied.await.unwrap().unwrap();
+    let copied = u64::try_from(copied).unwrap();
     let later = std::time::UNIX_EPOCH + std::time::Duration::from_millis(copied + 1000);
     let late = fs::File::create(chat.folder().join("late.md")).unwrap();
     late.set_modified(later).unwrap();
     drop(late);
     assert_eq!(files(chat.delete_check().await), Some(1));
     assert!(!chat.finish().await.safe);
+
+    // With the project gone, the chat has the only copy of all of them.
+    fs::remove_dir_all(project).unwrap();
+    assert_eq!(files(chat.delete_check().await), Some(3));
     chat.lab.stop().await;
+}
+
+#[tokio::test]
+async fn its_claude_can_change_what_is_in_the_folder_but_not_delete_the_folder() {
+    let mut chat = Chat::planned().await;
+    let folder = chat.session.workdir.replace('\\', "/");
+    let other = start(&mut chat.client).await.workdir.replace('\\', "/");
+    for gone in [&folder, &other] {
+        let (_, answer) = chat.agent.begin(&format!("rm -rf \"{gone}\"")).await;
+        assert!(matches!(answer, HookAnswer::Refuse(_)), "{answer:?}");
+    }
+    let (_, answer) = chat.agent.begin("rm -rf sketches").await;
+    assert!(matches!(answer, HookAnswer::Nothing), "{answer:?}");
+    chat.lab.stop().await;
+}
+
+#[tokio::test]
+async fn a_card_not_decided_on_is_found_again() {
+    let mut chat = Chat::planned().await;
+    let card = chat.propose("Tandem").await.unwrap();
+    let body = ItemBody::ProjectCard {
+        proposal_id: Some(card.id.clone()),
+        name: "Tandem".into(),
+        status: StepStatus::Done,
+    };
+    let item = Item {
+        id: ItemId("card".into()),
+        turn_id: Some(TurnId("t1".into())),
+        parent_id: None,
+        at_ms: 1,
+        body,
+    };
+    chat.agent.emit(ThreadEvent::Upsert { item }).await;
+    let thread = &chat.thread;
+    let client = &mut chat.client;
+    let cards = async |client: &mut Client| {
+        let thread_id = thread.clone();
+        let asked = client.call::<ThreadCards>(ThreadCardsParams { thread_id });
+        asked.await.unwrap().len()
+    };
+    while cards(client).await == 0 {
+        feresa_testing::look_again().await;
+    }
+    let proposal_id = card.id;
+    let params = ProjectProposalParams { proposal_id };
+    client.call::<ProjectDismiss>(params).await.unwrap();
+    assert_eq!(cards(client).await, 0);
+    chat.lab.stop().await;
+}
+
+#[tokio::test]
+async fn a_folder_a_program_holds_goes_once_it_is_let_go() {
+    let mut chat = Chat::planned().await;
+    let folder = chat.folder().to_path_buf();
+    let held = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(folder.join("PLAN.md"))
+        .unwrap();
+    let agreed = chat.delete_check().await.id;
+    chat.delete(agreed).await.unwrap();
+    assert!(chat.now().await.is_none());
+    assert!(folder.join("PLAN.md").is_file());
+    drop(held);
+    // The core also looks for what is left as it starts.
+    let lab = chat.lab.restart().await;
+    feresa_testing::until("the folder goes", || !folder.exists()).await;
+    lab.stop().await;
 }
 
 #[tokio::test]

@@ -129,8 +129,7 @@ async fn ready(
     folder: Option<String>,
 ) -> Result<Ready, NotReady> {
     let workdir = PathBuf::from(&session.workdir);
-    let (home, id) = (can_send(core, device, &workdir).await?, session.id.clone());
-    let project = session.project_id.clone();
+    let (id, project) = (session.id.clone(), session.project_id.clone());
     let (project, epoch) = core
         .store
         .call(move |db| {
@@ -144,6 +143,7 @@ async fn ready(
     if project.chats {
         return because(NO_PROJECT);
     }
+    let home = can_send(core, device, &workdir).await?;
     let work_bytes = work_bytes(core, session, &home).await?;
     let coming = (session.id.clone(), epoch, work_bytes);
     ask_there(core, device, home, &project, folder, coming).await
