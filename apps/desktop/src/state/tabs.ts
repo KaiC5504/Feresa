@@ -3,6 +3,8 @@ import type { PageSound } from "../browser/shell";
 import type { AppKind } from "../protocol/AppKind";
 import type { Terminal } from "../protocol/Terminal";
 import type { Thread } from "../protocol/Thread";
+import { without } from "./collections";
+import { readStored, writeStored } from "./stored";
 
 export type TabRef =
   | { kind: "chat"; id: string }
@@ -80,41 +82,39 @@ const MAX_URL_BYTES = 4096;
 const MAX_TITLE_CHARS = 300;
 
 const isText = (value: unknown): value is string => typeof value === "string";
+const asText = (value: unknown) => (isText(value) ? value : undefined);
+const fieldsOf = (value: unknown) => (value !== null && typeof value === "object" && !Array.isArray(value) ? value : {}) as Record<string, unknown>;
+const listOf = <T,>(value: unknown, as: (one: unknown) => T | undefined): T[] =>
+  Array.isArray(value) ? value.map(as).filter((one) => one !== undefined) : [];
 /** Earlier builds kept bare chat ids. */
 const asKey = (value: string) => (parseTabKey(value) === undefined ? `chat:${value}` : value);
 
 function asPage(value: unknown): PageEntry | undefined {
-  if (value === null || typeof value !== "object") return undefined;
-  const { id, url, title, after, sound } = value as Record<string, unknown>;
+  const { id, url, title, after, sound } = fieldsOf(value);
   if (!isText(id) || id === "" || !isText(url) || !isText(title)) return undefined;
   if (after !== undefined && !isText(after)) return undefined;
-  const kept = asSound(sound);
-  return { id, url, title, ...(after === undefined ? {} : { after }), ...(kept === undefined ? {} : { sound: kept }) };
+  return { id, url, title, after, sound: asSound(sound) };
 }
 
 function asSound(value: unknown): PageSound | undefined {
-  if (value === null || typeof value !== "object") return undefined;
-  const { muted, volume } = value as Record<string, unknown>;
+  const { muted, volume } = fieldsOf(value);
   if (typeof muted !== "boolean" || typeof volume !== "number" || !(volume >= 0 && volume <= 100)) return undefined;
   return { muted, volume };
 }
 
 function asAgent(value: unknown): AgentEntry | undefined {
-  if (value === null || typeof value !== "object") return undefined;
-  const { thread, id, name } = value as Record<string, unknown>;
+  const { thread, id, name } = fieldsOf(value);
   return isText(thread) && thread !== "" && isText(id) && id !== "" && isText(name) ? { thread, id, name } : undefined;
 }
 
 const agentRef = ({ thread, id }: AgentEntry): TabRef => ({ kind: "agent", thread, id });
 
 function asFile(value: unknown): FileEntry | undefined {
-  if (value === null || typeof value !== "object") return undefined;
-  const { path, note } = value as Record<string, unknown>;
+  const { path, note } = fieldsOf(value);
   if (!isText(path) || path === "") return undefined;
-  if (note === null || typeof note !== "object") return { path };
-  const { thread, line, message } = note as Record<string, unknown>;
+  const { thread, line, message } = fieldsOf(note);
   if (!isText(thread) || !isText(message)) return { path };
-  return { path, note: { thread, message, ...(typeof line === "number" ? { line } : {}) } };
+  return { path, note: { thread, message, line: typeof line === "number" ? line : undefined } };
 }
 
 /** An address over the limit leads nowhere once cut, so its tab comes back as a new page. */
@@ -126,28 +126,22 @@ function toSave(page: PageEntry): PageEntry {
 
 /** Only well-formed entries are kept: a damaged one only costs which tabs were open, so it is dropped. */
 export function readTabMemory(): TabMemory {
-  let saved: unknown;
-  try {
-    saved = JSON.parse(localStorage.getItem(TABS_KEY) ?? "{}");
-  } catch {
-    return {};
-  }
-  if (saved === null || typeof saved !== "object" || Array.isArray(saved)) return {};
   const memory: TabMemory = {};
-  for (const [sessionId, entry] of Object.entries(saved)) {
-    if (entry === null || typeof entry !== "object") continue;
-    const { front, closed, diffs, files, pages, agents, simulator, screen, app } = entry as Record<string, unknown>;
+  for (const [sessionId, entry] of Object.entries(fieldsOf(readStored<unknown>(TABS_KEY, {})))) {
+    const { front, closed, diffs, files, pages, agents, simulator, screen, app } = fieldsOf(entry);
     if (!Array.isArray(closed) || !closed.every(isText)) continue;
-    const paths = Array.isArray(diffs) ? diffs.filter(isText) : [];
-    const kept = Array.isArray(pages) ? pages.map(asPage).filter((page) => page !== undefined) : [];
-    const open = Array.isArray(files) ? files.map(asFile).filter((file) => file !== undefined) : [];
-    memory[sessionId] = { closed: closed.map(asKey), diffs: paths, files: open, pages: kept };
-    if (isText(front)) memory[sessionId].front = asKey(front);
-    if (simulator === true) memory[sessionId].simulator = true;
-    if (isText(screen) && screen !== "") memory[sessionId].screen = screen;
-    if (app === "godot") memory[sessionId].app = app;
-    const opened = Array.isArray(agents) ? agents.map(asAgent).filter((agent) => agent !== undefined) : [];
-    if (opened.length > 0) memory[sessionId].agents = opened;
+    const opened = listOf(agents, asAgent);
+    memory[sessionId] = {
+      front: isText(front) ? asKey(front) : undefined,
+      closed: closed.map(asKey),
+      diffs: listOf(diffs, asText),
+      files: listOf(files, asFile),
+      pages: listOf(pages, asPage),
+      agents: opened.length > 0 ? opened : undefined,
+      simulator: simulator === true || undefined,
+      screen: asText(screen) || undefined,
+      app: app === "godot" ? app : undefined,
+    };
   }
   return memory;
 }
@@ -179,10 +173,8 @@ export function orderTabs(sessionId: string, chats: Thread[], terminals: Termina
   placeBehind(undefined);
   const diffs = (entry?.diffs ?? []).map((path): TabRef => ({ kind: "diff", path }));
   const files = (entry?.files ?? []).map(({ path }): TabRef => ({ kind: "file", path }));
-  const simulator: TabRef[] = entry?.simulator ? [{ kind: "simulator", id: sessionId }] : [];
-  const screen: TabRef[] = entry?.screen === undefined ? [] : [{ kind: "screen", id: sessionId }];
-  const app: TabRef[] = entry?.app === undefined ? [] : [{ kind: "app", id: sessionId }];
-  for (const ref of [...made.map((m) => m.ref), ...diffs, ...files, ...simulator, ...screen, ...app]) {
+  const own = (["simulator", "screen", "app"] as const).filter((kind) => entry?.[kind]).map((kind): TabRef => ({ kind, id: sessionId }));
+  for (const ref of [...made.map((m) => m.ref), ...diffs, ...files, ...own]) {
     // A closed chat still holds the place of the pages behind it.
     if (!closed.has(tabKey(ref))) order.push(ref);
     const agents = ref.kind === "chat" ? (entry?.agents ?? []).filter((agent) => agent.thread === ref.id) : [];
@@ -225,11 +217,7 @@ export function createTabMemory() {
 
   function save(next: TabMemory) {
     const saved = Object.entries(next).map(([id, entry]) => [id, { ...entry, pages: entry.pages.map(toSave) }]);
-    try {
-      localStorage.setItem(TABS_KEY, JSON.stringify(Object.fromEntries(saved)));
-    } catch {
-      // A full or blocked storage only forgets the tabs for the next start.
-    }
+    writeStored(TABS_KEY, JSON.stringify(Object.fromEntries(saved)));
     return next;
   }
 
@@ -284,15 +272,9 @@ export function createTabMemory() {
         files: entry.files.map((file) => (file.path === path ? { path } : file)),
       }));
     },
-    addSimulator(sessionId: string) {
-      remember(sessionId, (entry) => ({ ...entry, simulator: true }));
-    },
-    /** Adds the Screen tab, or puts another device in it. */
-    addScreen(sessionId: string, deviceId: string) {
-      remember(sessionId, (entry) => ({ ...entry, screen: deviceId }));
-    },
-    addApp(sessionId: string, app: AppKind) {
-      remember(sessionId, (entry) => ({ ...entry, app }));
+    /** Adds the Simulator, Screen or App tab, or puts another device or app in it. */
+    add(sessionId: string, what: Pick<TabEntry, "simulator" | "screen" | "app">) {
+      remember(sessionId, (entry) => ({ ...entry, ...what }));
     },
     /** The devices whose screens these sessions show. */
     screens: (sessionIds: string[]) => [...new Set(sessionIds.flatMap((id) => memory()[id]?.screen ?? []))],
@@ -343,10 +325,7 @@ export function createTabMemory() {
       }));
     },
     dropSession(sessionId: string) {
-      setMemory((all) => {
-        const { [sessionId]: _, ...rest } = all;
-        return save(rest);
-      });
+      setMemory((all) => save(without(all, sessionId)));
     },
   };
 }

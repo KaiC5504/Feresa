@@ -35,22 +35,13 @@
 }
 
 .file-tab-view {
-  display: grid;
-  flex: none;
-  place-items: center;
   width: 28px;
   height: 28px;
   margin-right: -6px;
-  border-radius: var(--r-pill);
-  color: var(--text-2);
 }
 
-.file-tab-view:hover {
-  background: var(--tone);
-  color: var(--text);
-}
-
-.file-tab-body {
+.file-tab-body,
+.file-preview {
   position: relative;
   display: flex;
   flex: 1;

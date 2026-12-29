@@ -15,10 +15,6 @@
 
 .compact-live {
   padding: 0 14px;
-  border: 1px solid var(--line);
-  border-radius: var(--r-card);
-  background: var(--surface);
-  box-shadow: var(--sh-card);
 }
 
 /* An estimate until the end, so in the second text colour; tabular, so the side text never shifts. */

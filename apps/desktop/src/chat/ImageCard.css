@@ -9,7 +9,6 @@
 }
 
 .composer-image img {
-  display: block;
   height: 96px;
   border-radius: var(--r-row);
   object-fit: cover;

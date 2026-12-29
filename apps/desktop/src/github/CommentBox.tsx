@@ -2,12 +2,16 @@ import { createMemo, createSignal, Show } from "solid-js";
 import { Menu, type Point, pointAt } from "../flows/Menu";
 import type { GithubClosedAs } from "../protocol/GithubClosedAs";
 import type { GithubSummary } from "../protocol/GithubSummary";
+import { createAsk } from "../state/ask";
+import { Alert } from "../ui/Alert";
 import { Avatar } from "./Avatar";
 import { kindWords } from "./format";
 import { GhIcon } from "./icons";
 import { IssuePicker } from "./IssuePicker";
-import { createAsk, type ItemTools } from "./itemTools";
+import type { ItemTools } from "./itemTools";
+import { isLocal } from "./links";
 import { MarkdownField } from "./MarkdownField";
+import { GhButton } from "./parts";
 import type { GithubStore } from "./store";
 
 type Why = { closed_as?: GithubClosedAs; duplicate_of?: number };
@@ -74,11 +78,11 @@ export function CommentBox(props: {
   projectId: string;
   summary: GithubSummary;
   tools: ItemTools;
-  /** The signed-in account, whose comment it will be. */
-  viewer: string;
-  viewerAvatar?: string;
 }) {
   const state = createAsk();
+  const meta = () => props.store.meta(props.projectId)?.value;
+  /** The signed-in account, whose comment it will be. */
+  const viewer = () => (isLocal(props.summary) ? meta()?.viewer : props.store.status()?.value?.login) ?? "";
   const reply = () => props.tools.reply();
   const problem = () => state.problem() ?? reply().problem;
   const isEmpty = createMemo(() => reply().reply.trim() === "");
@@ -89,7 +93,7 @@ export function CommentBox(props: {
 
   return (
     <div class="gh-reply">
-      <Avatar name={props.viewer} url={props.viewerAvatar} />
+      <Avatar name={viewer()} url={meta()?.viewer_avatar_url} />
       <MarkdownField
         label="Comment"
         placeholder="Add a comment. Markdown works."
@@ -99,20 +103,14 @@ export function CommentBox(props: {
         onReady={props.tools.onReplyField}
         bar={
           <>
-            <Show when={problem()}>
-              {(message) => (
-                <span class="gh-error" role="alert">
-                  {message()}
-                </span>
-              )}
-            </Show>
+            <Alert as="span" class="gh-error" text={problem()} />
             <Show when={props.summary.state !== "merged"}>
               <Show
                 when={isOpen() && props.summary.kind === "issue"}
                 fallback={
-                  <button type="button" class="gh-pill gh-ghost" disabled={blocked()} onClick={() => setOpen(!isOpen())}>
+                  <GhButton kind="ghost" disabled={blocked()} onClick={() => setOpen(!isOpen())}>
                     {state.busy() ? (isOpen() ? "Closing…" : "Reopening…") : `${isOpen() ? "Close" : "Reopen"} ${kindWords[props.summary.kind].one}`}
-                  </button>
+                  </GhButton>
                 }
               >
                 <CloseButton
@@ -125,14 +123,9 @@ export function CommentBox(props: {
                 />
               </Show>
             </Show>
-            <button
-              type="button"
-              class="gh-pill"
-              disabled={isEmpty() || blocked()}
-              onClick={() => void props.tools.sendReply()}
-            >
+            <GhButton disabled={isEmpty() || blocked()} onClick={() => void props.tools.sendReply()}>
               {reply().sending ? "Commenting…" : "Comment"}
-            </button>
+            </GhButton>
           </>
         }
       />

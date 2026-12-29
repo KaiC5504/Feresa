@@ -1,6 +1,7 @@
 import { createMemo, For, Show } from "solid-js";
 import { useIsHere } from "../../devices/context";
-import { messageOf } from "../../state/app";
+import { createAsk } from "../../state/ask";
+import { Alert } from "../../ui/Alert";
 import { Button } from "../../ui/Button";
 import { CompactLine, landedState } from "../CompactCard";
 import { ChatIcon } from "../icons";
@@ -35,17 +36,10 @@ function TextNotice(props: ItemProps) {
   const offersRetry = createMemo(
     () => here() && props.store.status() === "failed" && lastNotice(props.store) === props.item().id,
   );
-  const [busy, setBusy] = props.store.local(props.item().id, "retrying", false);
-  const [problem, setProblem] = props.store.local<string | undefined>(props.item().id, "retryProblem", undefined);
-
-  function retry() {
-    setBusy(true);
-    setProblem(undefined);
-    props.store
-      .retry()
-      .catch((error: unknown) => setProblem(messageOf(error)))
-      .finally(() => setBusy(false));
-  }
+  const { busy, problem, run } = createAsk({
+    busy: props.store.local(props.item().id, "retrying", false),
+    problem: props.store.local<string | undefined>(props.item().id, "retryProblem", undefined),
+  });
 
   return (
     <>
@@ -73,16 +67,10 @@ function TextNotice(props: ItemProps) {
       </p>
       <Show when={offersRetry()}>
         <div class="notice-retry">
-          <Button size="sm" disabled={busy()} onClick={retry}>
+          <Button size="sm" disabled={busy()} onClick={() => void run(() => props.store.retry())}>
             Retry
           </Button>
-          <Show when={problem()}>
-            {(text) => (
-              <span class="notice-error" role="alert">
-                {text()}
-              </span>
-            )}
-          </Show>
+          <Alert as="span" class="notice-error" text={problem()} />
         </div>
       </Show>
     </>

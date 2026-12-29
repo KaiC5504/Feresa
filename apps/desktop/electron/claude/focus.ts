@@ -1,8 +1,9 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import type { Event, Input } from "electron";
-import type { Page, Pages } from "../pages";
+import type { Pages } from "../pages";
 import type { Shell } from "../shell";
 import { isFeresas } from "../pages/native";
+import type { OpenPage } from "../pages/page";
 import { pressAgain } from "./keyboard";
 
 /** The interface may be busy; Claude then goes on without it. */
@@ -22,7 +23,7 @@ export class Focus {
   ) {}
 
   /** The keyboard goes back while the page still answers `press`, which can take as long as it likes. */
-  async kept(page: Page, press: () => Promise<void>, release: () => Promise<void>) {
+  async kept(page: OpenPage, press: () => Promise<void>, release: () => Promise<void>) {
     // The id of the page that has the keyboard, or "" for the interface.
     const holder = await this.ask(page.id, "look");
     if (holder === null || holder === page.id) {

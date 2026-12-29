@@ -1,4 +1,5 @@
 import { createMemo, createSignal } from "solid-js";
+import { isSame } from "../same";
 import type { Ask } from "./console";
 import type { CssProperty, CssStyle, DomNode, MatchedStyles } from "./protocol";
 
@@ -182,7 +183,6 @@ export function createElements(ask: Ask) {
     void readStyles();
   }
 
-  const isSame = (a: Row, b: Row) => (Object.keys({ ...a, ...b }) as (keyof Row)[]).every((name) => a[name] === b[name]);
   let drawn = new Map<string, Row>();
   const rows = createMemo<Row[]>(() => {
     version();

@@ -17,6 +17,7 @@ import type { GithubSummary } from "../protocol/GithubSummary";
 import type { IssueFile } from "../protocol/IssueFile";
 import type { PrPreview } from "../protocol/PrPreview";
 import { messageOf, type StartFailure } from "../state/app";
+import { withMember } from "../state/collections";
 import { applied, type GithubItem, type Known, NEW_LABEL } from "./applied";
 import { linkOf, numbersWords } from "./links";
 import { createLists } from "./lists";
@@ -117,6 +118,8 @@ function cache<T>() {
   };
 }
 
+type Cache<T> = ReturnType<typeof cache<T>>;
+
 const pairKey = (projectId: string, kind: GithubKind) => `${projectId}\n${kind}`;
 /** On GitHub an issue and a pull request never share a number. */
 export const itemKey = (projectId: string, number: number) => `${projectId}\n${number}`;
@@ -146,13 +149,8 @@ export function createGithubStore(conn: Connection) {
   const [ticks, setTicks] = createSignal<Ticks>({ projectId: "", issues: [] });
   // Kept here rather than in the list, so a list shown again while its start runs cannot run it twice.
   const [running, setRunning] = createSignal<ReadonlySet<string>>(new Set());
-  const hold = (projectId: string) => setRunning((now) => new Set(now).add(projectId));
-  const release = (projectId: string) =>
-    setRunning((now) => {
-      const next = new Set(now);
-      next.delete(projectId);
-      return next;
-    });
+  const hold = (projectId: string) => setRunning((now) => withMember(now, projectId, true));
+  const release = (projectId: string) => setRunning((now) => withMember(now, projectId, false));
   const [said, setSaid] = createSignal<Said & { projectId: string }>();
   let saidTimer: ReturnType<typeof setTimeout> | undefined;
   function say(projectId: string, text?: string, problem = false) {
@@ -161,6 +159,8 @@ export function createGithubStore(conn: Connection) {
     if (text !== undefined && !problem) saidTimer = setTimeout(() => setSaid(), SAID_MS);
   }
 
+  const loadCounts = (projectId: string) => void counts.load(projectId, () => conn.request("github.counts", { project_id: projectId }));
+  const loadMeta = (projectId: string) => void meta.load(projectId, () => conn.request("github.meta", { project_id: projectId }));
   const known = (projectId: string): Known => ({
     meta: meta.get(projectId)?.value,
     issue(number) {
@@ -240,48 +240,33 @@ export function createGithubStore(conn: Connection) {
     changeSummary(projectId, summary.kind, summary.number, () => summary);
 
   // Each holds only its own kind, which a cache asked for by `kind` cannot say.
-  const itemCache = (kind: GithubKind) => (kind === "issue" ? issues : pulls) as unknown as ReturnType<typeof cache<GithubItem>>;
-  /** Asking GitHub for an item, and asking the core for its kept copy. */
-  function itemAsks(kind: GithubKind, projectId: string, number: number) {
+  const itemCache = (kind: GithubKind) => (kind === "issue" ? issues : pulls) as unknown as Cache<GithubItem>;
+  /** Asking GitHub for something of an item, and asking the core for its kept copy. */
+  function asksOf<T>(from: Cache<T>, method: "github.issue" | "github.pull" | "github.pull_files", projectId: string, number: number) {
     const key = itemKey(projectId, number);
-    const params = { project_id: projectId, number };
-    const kept = { ...params, cached: true };
-    return kind === "issue"
-      ? {
-          load: () => issues.load(key, () => conn.request("github.issue", params)),
-          showKept: () => issues.showKept(key, () => conn.request("github.issue", kept)),
-        }
-      : {
-          load: () => pulls.load(key, () => conn.request("github.pull", params)),
-          showKept: () => pulls.showKept(key, () => conn.request("github.pull", kept)),
-        };
+    const ask = (cached?: boolean) => conn.request(method, { project_id: projectId, number, cached }) as Promise<T>;
+    return { key, load: () => from.load(key, () => ask()), showKept: () => from.showKept(key, () => ask(true)) };
   }
+  const itemAsks = (kind: GithubKind, projectId: string, number: number) =>
+    asksOf(itemCache(kind), kind === "issue" ? "github.issue" : "github.pull", projectId, number);
+  const fileAsks = (projectId: string, number: number) => asksOf(files, "github.pull_files", projectId, number);
   /** While a change waits nothing is read: the item is read again after the last one. */
   const loadItem = (kind: GithubKind, projectId: string, number: number): Promise<void> =>
     going.has(pairKey(itemKey(projectId, number), kind)) ? Promise.resolve() : itemAsks(kind, projectId, number).load();
-  function fileAsks(projectId: string, number: number) {
-    const key = itemKey(projectId, number);
-    const params = { project_id: projectId, number };
-    return {
-      load: () => files.load(key, () => conn.request("github.pull_files", params)),
-      showKept: () => files.showKept(key, () => conn.request("github.pull_files", { ...params, cached: true })),
-    };
-  }
 
   /**
-   * Opens an item: what the page has shows at once, else the core's kept copy, and GitHub is asked
-   * unless it was just now or is being asked already, as for an item fetched ahead.
+   * Shows what the page has at once, else the core's kept copy, and asks GitHub unless it was just now
+   * or is being asked already, as for an item fetched ahead.
    */
-  function openItem(kind: GithubKind, projectId: string, number: number) {
-    const items = itemCache(kind);
-    const key = itemKey(projectId, number);
-    const asks = itemAsks(kind, projectId, number);
-    if (!items.pending(key)) {
-      if (items.get(key)?.value !== undefined && items.freshWithin(key, FRESH_FOR_MS)) return;
-      void loadItem(kind, projectId, number);
+  function open<T>(from: Cache<T>, { key, load, showKept }: ReturnType<typeof asksOf<T>>, ask = load) {
+    if (!from.pending(key)) {
+      if (from.get(key)?.value !== undefined && from.freshWithin(key, FRESH_FOR_MS)) return;
+      void ask();
     }
-    asks.showKept();
+    showKept();
   }
+  const openItem = (kind: GithubKind, projectId: string, number: number) =>
+    open(itemCache(kind), itemAsks(kind, projectId, number), () => loadItem(kind, projectId, number));
 
   function pumpAhead() {
     while (aheadRunning < AHEAD_AT_ONCE && ahead.length > 0) {
@@ -327,7 +312,7 @@ export function createGithubStore(conn: Connection) {
       labels: labels.map((name) => known?.labels.find((label) => label.name === name) ?? { name, color: NEW_LABEL }),
       url: link.url,
     });
-    void counts.load(projectId, () => conn.request("github.counts", { project_id: projectId }));
+    loadCounts(projectId);
   }
 
   return {
@@ -335,17 +320,17 @@ export function createGithubStore(conn: Connection) {
     loadStatus: () => void status.load("", () => conn.request("github.status", {})),
 
     counts: (projectId: string) => counts.get(projectId)?.value,
-    loadCounts: (projectId: string) => void counts.load(projectId, () => conn.request("github.counts", { project_id: projectId })),
+    loadCounts,
 
     meta: (projectId: string) => meta.get(projectId),
     /** Asks again, unless an ask is already on its way. */
     loadMeta(projectId: string) {
-      if (!meta.pending(projectId)) void meta.load(projectId, () => conn.request("github.meta", { project_id: projectId }));
+      if (!meta.pending(projectId)) loadMeta(projectId);
     },
     /** Asks only when the page has none yet. */
     ensureMeta(projectId: string) {
       if (meta.get(projectId)?.value === undefined && !meta.pending(projectId))
-        void meta.load(projectId, () => conn.request("github.meta", { project_id: projectId }));
+        loadMeta(projectId);
     },
 
     filter: lists.filter,
@@ -471,13 +456,13 @@ export function createGithubStore(conn: Connection) {
       if (lists.find(projectId, kind, number) === undefined) lists.add(projectId, summary);
       else replaceSummary(projectId, summary);
       if (itemCache(kind).get(itemKey(projectId, number)) !== undefined) void loadItem(kind, projectId, number);
-      if (counts.get(projectId) !== undefined) void counts.load(projectId, () => conn.request("github.counts", { project_id: projectId }));
+      if (counts.get(projectId) !== undefined) loadCounts(projectId);
     },
     /** An item that is gone from the project. */
     forget(projectId: string, kind: GithubKind, number: number) {
       lists.remove(projectId, kind, number);
       written.forget(itemKey(projectId, number));
-      if (counts.get(projectId) !== undefined) void counts.load(projectId, () => conn.request("github.counts", { project_id: projectId }));
+      if (counts.get(projectId) !== undefined) loadCounts(projectId);
     },
 
     fetchAhead,
@@ -513,19 +498,7 @@ export function createGithubStore(conn: Connection) {
     },
     files: (projectId: string, number: number) => files.get(itemKey(projectId, number)),
     loadFiles: (projectId: string, number: number) => void fileAsks(projectId, number).load(),
-    /**
-     * Asks unless the files came just now or are being asked already, as when the pull request opened;
-     * the core's kept copy shows meanwhile.
-     */
-    openFiles(projectId: string, number: number) {
-      const key = itemKey(projectId, number);
-      const asks = fileAsks(projectId, number);
-      if (!files.pending(key)) {
-        if (files.get(key)?.value !== undefined && files.freshWithin(key, FRESH_FOR_MS)) return;
-        void asks.load();
-      }
-      asks.showKept();
-    },
+    openFiles: (projectId: string, number: number) => open(files, fileAsks(projectId, number)),
 
     preview: (sessionId: string) => previews.get(sessionId),
     loadPreview: (sessionId: string) => void previews.load(sessionId, () => conn.request("github.pr_preview", { session_id: sessionId })),
@@ -558,7 +531,7 @@ export function createGithubStore(conn: Connection) {
           });
         return answer;
       });
-      void counts.load(projectId, () => conn.request("github.counts", { project_id: projectId }));
+      loadCounts(projectId);
       return summary;
     },
 
@@ -585,7 +558,7 @@ export function createGithubStore(conn: Connection) {
 
     async createPull(projectId: string, params: GithubCreatePrParams): Promise<GithubLink> {
       const link = await conn.request("github.create_pr", params);
-      void counts.load(projectId, () => conn.request("github.counts", { project_id: projectId }));
+      loadCounts(projectId);
       return link;
     },
   };

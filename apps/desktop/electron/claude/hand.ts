@@ -2,11 +2,11 @@ import { setTimeout as sleep } from "node:timers/promises";
 import type { PagePicture } from "../../src/browser/shell";
 import type { PageTask } from "../../src/protocol/PageTask";
 import { native as shell } from "../native";
-import type { Page } from "../pages";
-import type { Focus } from "./focus";
+import type { Claude } from "../claude";
+import type { OpenPage } from "../pages/page";
+import { inPage, WORLD } from "../pages/watch";
 import { press } from "./keyboard";
-import type { SharedTools } from "./types";
-import { claudeTypes, IS_ELSEWHERE, typeElsewhere, WORLD } from "./typing";
+import { claudeTypes, IS_ELSEWHERE, typeElsewhere } from "./typing";
 import { native, workOf } from "./work";
 
 /** Apart from Feresa's own, so that a script of Claude's cannot get in its way. */
@@ -50,16 +50,6 @@ type Result = {
   exceptionDetails?: { text: string; exception?: { description?: string; className?: string } };
 };
 
-/** What the hands need around them. */
-export type Around = {
-  focus: Focus;
-  tools: SharedTools;
-  close(): void;
-  /** One picture for the preview, also when nothing moves. */
-  picture(): void;
-  isMinimised(): boolean;
-};
-
 /** What Claude calls a page: the end of its id, whose start is the time. */
 const nameOf = (id: string) => id.slice(-4);
 
@@ -78,17 +68,14 @@ function twoNumbers(at: string): [number, number] | undefined {
   return rest.length === 0 && Number.isFinite(x) && Number.isFinite(y) ? [x!, y!] : undefined;
 }
 
-export const handIn = (page: Page) => `(${native.claudeHand()})(${page.work.nextRef})`;
+export const handIn = (page: OpenPage) => `(${native.claudeHand()})(${page.work.nextRef})`;
 
 /** Calls the script that finds things in the page, whatever has become of Claude's turn. */
-export async function lastCall(page: Page, call: string): Promise<void> {
-  const contextId = await world(page, WORLD, (method, params) => page.cdp.send(method, params));
-  await page.cdp.send("Runtime.evaluate", { expression: `void ${handIn(page)}.${call}`, contextId });
-}
+export const lastCall = (page: OpenPage, call: string) => inPage(page.cdp, `void ${handIn(page)}.${call}`);
 
 type Send = <T>(method: string, params?: object) => Promise<T>;
 
-export async function world(page: Page, worldName: string, send: Send): Promise<number> {
+export async function world(page: OpenPage, worldName: string, send: Send): Promise<number> {
   const { frameTree } = await send<{ frameTree: { frame: { id: string } } }>("Page.getFrameTree");
   const made = await send<{ executionContextId: number }>("Page.createIsolatedWorld", { frameId: frameTree.frame.id, worldName });
   return made.executionContextId;
@@ -97,8 +84,8 @@ export async function world(page: Page, worldName: string, send: Send): Promise<
 /** Does one thing for Claude in a page, as a person would, and says what came of it. */
 export class Hand {
   constructor(
-    private readonly page: Page,
-    private readonly around: Around,
+    private readonly page: OpenPage,
+    private readonly claude: Claude,
     /** Once Claude is sent away the page's own is another. */
     private readonly turn: number,
   ) {}
@@ -115,7 +102,7 @@ export class Hand {
     }
     if (task.tool === "act" && task.action === "close") {
       this.check();
-      this.around.close();
+      this.claude.shell.emit("feresa://browser/closed", this.page.id);
       return { text: `Closed page ${nameOf(this.page.id)}.` };
     }
     const done = await this.does(task).then(
@@ -258,7 +245,7 @@ export class Hand {
       work.saysYes = false;
       await choosers(false);
       await types(false);
-      this.around.picture();
+      this.claude.picture(this.page.id);
     }
     const news = await this.hand<{ text: string; more: number }>(`fresh(${NEWS})`);
     const more = news.text === "" ? "(nothing new)" : news.more > 0 ? `\n(${news.more} more new lines; read the page for them)` : "";
@@ -373,7 +360,7 @@ export class Hand {
   private async mouse(type: string, { x, y }: Spot, buttons: number): Promise<void> {
     const isPress = type !== "mouseMoved";
     // A phone's page can be drawn smaller, and the browser takes the place on the drawing.
-    const scale = this.around.tools.scaleOf(this.page.id);
+    const scale = this.claude.tools.scaleOf(this.page.id);
     this.page.work.clicks = type === "mousePressed";
     await this.cdp("Input.dispatchMouseEvent", {
       type,
@@ -387,7 +374,7 @@ export class Hand {
 
   private async click(spot: Spot) {
     await this.mouse("mouseMoved", spot, 0);
-    await this.around.focus.kept(
+    await this.claude.focus.kept(
       this.page,
       () => this.mouse("mousePressed", spot, 1),
       () => this.mouse("mouseReleased", spot, 0),
@@ -453,7 +440,7 @@ export class Hand {
 
   /** With the window minimised `captureScreenshot` never answers, while Electron's own picture still comes. */
   private async photo(): Promise<string> {
-    if (!this.around.isMinimised())
+    if (!this.claude.shell.window?.isMinimized())
       try {
         const asked = { format: "jpeg", quality: 80, optimizeForSpeed: true };
         return (await this.cdp<{ data: string }>("Page.captureScreenshot", asked, PICTURE_WITHIN)).data;
@@ -515,7 +502,7 @@ export class Hand {
     try {
       const told = cdp.tellAgain(domains, () => {
         kept.forgetWords();
-        this.around.tools.consoleAgain(id);
+        this.claude.tools.consoleAgain(id);
       });
       await this.within(ANSWERS_WITHIN, told);
       log = kept.log((await this.hand("requests()").catch(() => null)) ?? null);

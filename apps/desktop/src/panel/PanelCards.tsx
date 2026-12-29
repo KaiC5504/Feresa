@@ -11,7 +11,7 @@ import { ChatIcon, type ChatIconName } from "../chat/icons";
 import type { ThreadStore } from "../chat/threadStore";
 import { RpcFailure, useConnection } from "../client/connection";
 import { shownSize } from "../picker/listing";
-import { messageOf } from "../state/app";
+import { createAsk } from "../state/ask";
 import { STAR } from "../ui/PlanMark";
 import { Pulsar } from "../ui/Pulsar";
 import { createPrograms } from "./programsStore";
@@ -366,8 +366,7 @@ function RunRow(props: {
   /** Resolves with what still runs. */
   stop: () => Promise<ProgramLeft[]>;
 }) {
-  const [problem, setProblem] = createSignal<string>();
-  const [stopping, setStopping] = createSignal(false);
+  const { busy: stopping, problem, run } = createAsk();
   const [still, setStill] = createSignal<ProgramLeft[]>([]);
   const [open, setOpen] = createSignal(false);
   const survivors = () => {
@@ -381,17 +380,7 @@ function RunRow(props: {
   const state = () => ended()?.outcome ?? "running";
   const inside = () => (ended() === undefined ? props.uses : []);
 
-  async function stop() {
-    setProblem();
-    setStopping(true);
-    try {
-      setStill(await props.stop());
-    } catch (error) {
-      setProblem(messageOf(error));
-    } finally {
-      setStopping(false);
-    }
-  }
+  const stop = () => void run(async () => setStill(await props.stop()));
 
   const parts = () => (
     <>
@@ -423,22 +412,15 @@ function RunRow(props: {
         "panel-task-gone": ended() !== undefined && props.now - ended()!.at_ms >= ENDED_SHOWN_MS,
       }}
     >
-      <Show
-        when={props.onOpen === undefined && inside().length > 0}
-        fallback={
-          <Show when={props.onOpen} fallback={<div class="panel-task-row">{parts()}</div>}>
-            <button
-              type="button"
-              class="panel-task-row panel-task-opens"
-              aria-current={props.shown ? "true" : undefined}
-              onClick={() => props.onOpen?.()}
-            >
-              {parts()}
-            </button>
-          </Show>
-        }
-      >
-        <button type="button" class="panel-task-row" aria-expanded={open()} onClick={() => setOpen(!open())}>
+      <Show when={props.onOpen !== undefined || inside().length > 0} fallback={<div class="panel-task-row">{parts()}</div>}>
+        <button
+          type="button"
+          class="panel-task-row"
+          classList={{ "panel-task-opens": props.onOpen !== undefined }}
+          aria-current={props.onOpen !== undefined && props.shown ? "true" : undefined}
+          aria-expanded={props.onOpen === undefined ? open() : undefined}
+          onClick={() => (props.onOpen === undefined ? setOpen(!open()) : props.onOpen())}
+        >
           {parts()}
         </button>
       </Show>

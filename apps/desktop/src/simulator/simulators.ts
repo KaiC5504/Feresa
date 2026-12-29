@@ -1,4 +1,5 @@
 import { batch, createEffect, createSignal, onCleanup } from "solid-js";
+import { keep, readKept } from "../browser/storage";
 import { carry } from "../shell/carry";
 import { type AppState, messageOf } from "../state/app";
 import { createScreen } from "./screen";
@@ -13,12 +14,8 @@ const UPRIGHT = 1;
 const TURNED_LEFT = 3;
 
 function readUsed(): UsedSimulator[] {
-  try {
-    const saved: unknown = JSON.parse(localStorage.getItem(USED_KEY) ?? "[]");
-    return Array.isArray(saved) ? saved.filter((one) => typeof one?.udid === "string" && typeof one.name === "string") : [];
-  } catch {
-    return [];
-  }
+  const saved = readKept(USED_KEY);
+  return Array.isArray(saved) ? saved.filter((one) => typeof one?.udid === "string" && typeof one.name === "string") : [];
 }
 
 type Kept = {
@@ -40,14 +37,7 @@ export function createSimulators(shell: SimulatorShell, state: AppState) {
   const [turned, setTurned] = createSignal(kept?.turned ?? {});
   const [used, setUsed] = createSignal(readUsed());
 
-  function remember(change: (all: UsedSimulator[]) => UsedSimulator[]) {
-    const next = setUsed(change);
-    try {
-      localStorage.setItem(USED_KEY, JSON.stringify(next));
-    } catch {
-      // A full or blocked storage only forgets the cards for the next start.
-    }
-  }
+  const remember = (change: (all: UsedSimulator[]) => UsedSimulator[]) => keep(USED_KEY, JSON.stringify(setUsed(change)));
 
   const sessionsWith = (udid: string) => Object.keys(chosen()).filter((id) => chosen()[id]?.udid === udid);
 

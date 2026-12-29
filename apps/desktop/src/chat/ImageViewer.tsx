@@ -1,5 +1,7 @@
-import { batch, createSignal, onCleanup, onMount, Show } from "solid-js";
+import { batch, createSignal, onMount, Show } from "solid-js";
 import { render } from "solid-js/web";
+import { getOrMake } from "../state/collections";
+import { listen } from "../ui/listen";
 import { ChatIcon } from "./icons";
 import "./ImageViewer.css";
 
@@ -143,14 +145,7 @@ function Viewer(props: ViewerOptions & { first: Picture; onGone(): void }) {
   const opener = document.activeElement instanceof HTMLElement ? document.activeElement : undefined;
   const count = props.sources.length;
   const pictures = new Map([[props.index, Promise.resolve(props.first)]]);
-  function picture(i: number) {
-    let found = pictures.get(i);
-    if (found === undefined) {
-      found = decoded(props.sources[i]!, label(i, count));
-      pictures.set(i, found);
-    }
-    return found;
-  }
+  const picture = (i: number) => getOrMake(pictures, i, () => decoded(props.sources[i]!, label(i, count)));
 
   const [shown, setShown] = createSignal({ index: props.index, ...props.first });
   const [leaving, setLeaving] = createSignal<{ src: string; rect: Rect }>();
@@ -175,9 +170,7 @@ function Viewer(props: ViewerOptions & { first: Picture; onGone(): void }) {
   let source: HTMLElement | undefined;
   let target = props.index;
 
-  const onResize = () => setResized((n) => n + 1);
-  window.addEventListener("resize", onResize);
-  onCleanup(() => window.removeEventListener("resize", onResize));
+  listen(window, "resize", () => setResized((n) => n + 1));
 
   /** The picture on show leaves its thumbnail's place empty, as if it had come out of it. */
   function hideThumb(i: number | undefined) {
@@ -302,6 +295,22 @@ function Viewer(props: ViewerOptions & { first: Picture; onGone(): void }) {
     event.preventDefault();
   }
 
+  const arrow = (label: string, place: string, by: -1 | 1, end: number) =>
+    (
+      <button
+        type="button"
+        class={`viewer-arrow ${place}`}
+        aria-label={label}
+        hidden={shown().index === end}
+        onClick={(event) => {
+          event.stopPropagation();
+          void step(by);
+        }}
+      >
+        <ChatIcon name="chevron" />
+      </button>
+    ) as HTMLButtonElement;
+
   return (
     <div
       ref={root}
@@ -334,32 +343,8 @@ function Viewer(props: ViewerOptions & { first: Picture; onGone(): void }) {
           <ChatIcon name="close" />
         </button>
         <Show when={count > 1}>
-          <button
-            ref={prev}
-            type="button"
-            class="viewer-arrow viewer-prev"
-            aria-label="Previous image"
-            hidden={shown().index === 0}
-            onClick={(event) => {
-              event.stopPropagation();
-              void step(-1);
-            }}
-          >
-            <ChatIcon name="chevron" />
-          </button>
-          <button
-            ref={next}
-            type="button"
-            class="viewer-arrow viewer-next"
-            aria-label="Next image"
-            hidden={shown().index === count - 1}
-            onClick={(event) => {
-              event.stopPropagation();
-              void step(1);
-            }}
-          >
-            <ChatIcon name="chevron" />
-          </button>
+          {(prev = arrow("Previous image", "viewer-prev", -1, 0))}
+          {(next = arrow("Next image", "viewer-next", 1, count - 1))}
           <p class="viewer-count" aria-hidden="true">
             {shown().index + 1} / {count}
           </p>

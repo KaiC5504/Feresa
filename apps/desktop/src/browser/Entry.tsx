@@ -51,7 +51,7 @@ export function Address(props: { page: Page }) {
         <Show when={!untitled(props.page)}>
           <Host text={host()} />
         </Show>
-        <span class="address-path" data-truncate>
+        <span class="address-path one-line" data-truncate>
           {shown().slice(host().length)}
         </span>
       </Show>
@@ -63,7 +63,7 @@ export function Address(props: { page: Page }) {
 export function Title(props: { page: Page }) {
   const text = () => shownTitle(props.page);
   return (
-    <span class="entry-title" data-truncate>
+    <span class="entry-title one-line" data-truncate>
       <Show when={untitled(props.page)} fallback={text()}>
         <Show when={props.page.url.startsWith("file:")} fallback={<Host text={text()} />}>
           <Middle text={text()} />
@@ -122,7 +122,7 @@ export function Entry(props: {
         {(remove) => (
           <button
             type="button"
-            class="entry-remove"
+            class="entry-remove round"
             aria-label={`${remove().label}: ${title()}`}
             title={remove().label}
             onClick={() => remove().run()}

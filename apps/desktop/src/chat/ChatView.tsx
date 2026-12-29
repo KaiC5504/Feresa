@@ -21,6 +21,7 @@ import { questionState } from "./questionState";
 import { RewoundStrip } from "./Rewind";
 import type { RateLimit } from "../protocol/RateLimit";
 import type { ThreadStatus } from "../protocol/ThreadStatus";
+import { listen } from "../ui/listen";
 import { createThreadStore, type ThreadStore } from "./threadStore";
 import { WaitingBanner } from "./WaitingBanner";
 import { createWaitingCards } from "./waitingCards";
@@ -267,8 +268,7 @@ function OneChat(props: {
     event.preventDefault();
     if (!event.repeat && here() && store.status() !== "failed" && edit()?.itemId !== next) sendQueuedNow(store, next);
   };
-  document.addEventListener("keydown", onKeyDown, true);
-  onCleanup(() => document.removeEventListener("keydown", onKeyDown, true));
+  listen(document, "keydown", onKeyDown, true);
 
   const Where = () => (
     <>

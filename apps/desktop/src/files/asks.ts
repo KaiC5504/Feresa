@@ -1,6 +1,7 @@
-import { onCleanup } from "solid-js";
 import type { Connection } from "../client/connection";
+import { onEvent } from "../client/watch";
 import type { AppState } from "../state/app";
+import { listen } from "../ui/listen";
 import type { OpenFiles } from "./openFiles";
 
 /** After the last key, the owner counts as typing this long. */
@@ -18,9 +19,7 @@ export function createFileAsks(
   taken: () => boolean,
 ) {
   let lastKey = Number.NEGATIVE_INFINITY;
-  const onKey = () => (lastKey = Date.now());
-  window.addEventListener("keydown", onKey, true);
-  onCleanup(() => window.removeEventListener("keydown", onKey, true));
+  listen(window, "keydown", () => (lastKey = Date.now()), true);
 
   function typing() {
     if (Date.now() - lastKey < TYPING_MS) return true;
@@ -28,14 +27,12 @@ export function createFileAsks(
     return (field instanceof HTMLInputElement || field instanceof HTMLTextAreaElement) && field.value !== "";
   }
 
-  onCleanup(
-    conn.on("files.asked", ({ session_id, thread_id, path, line, message }) => {
-      const behind = session_id !== state.selectedSession()?.id || taken() || typing();
-      if (line !== undefined) files.of(session_id, path).goTo({ line });
-      state.openFile(session_id, path, {
-        note: { thread: thread_id, message, ...(line === undefined ? {} : { line }) },
-        behind,
-      });
-    }),
-  );
+  onEvent(conn, "files.asked", ({ session_id, thread_id, path, line, message }) => {
+    const behind = session_id !== state.selectedSession()?.id || taken() || typing();
+    if (line !== undefined) files.of(session_id, path).goTo({ line });
+    state.openFile(session_id, path, {
+      note: { thread: thread_id, message, ...(line === undefined ? {} : { line }) },
+      behind,
+    });
+  });
 }

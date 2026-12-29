@@ -52,26 +52,6 @@
 }
 
 /* After the head, which comes in first. */
-.right-panel > :nth-child(1) {
-  --k: 1;
-}
-
-.right-panel > :nth-child(2) {
-  --k: 2;
-}
-
-.right-panel > :nth-child(3) {
-  --k: 3;
-}
-
-.right-panel > :nth-child(4) {
-  --k: 4;
-}
-
-.right-panel > :nth-child(5) {
-  --k: 5;
-}
-
-.right-panel > :nth-child(n + 6) {
-  --k: 6;
+.right-panel > * {
+  --k: min(sibling-index(), 6);
 }

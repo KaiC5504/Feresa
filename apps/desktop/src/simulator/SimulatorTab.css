@@ -1,14 +1,5 @@
 .sim-tab {
   position: relative;
-  display: flex;
-  flex: 1;
-  min-width: 0;
-  min-height: 0;
-}
-
-/* Beside the phone, not over it. */
-.sim-stage > .page-notes {
-  width: min(360px, calc(100% - 28px));
 }
 
 .sim-stage {
@@ -65,7 +56,6 @@
     0 0 0 var(--bezel) #0a0a0a,
     0 0 0 calc(var(--bezel) + 1.5px) #4a4a4a,
     0 24px 44px -14px #000;
-  outline: none;
   translate: -50% -50%;
 }
 
@@ -94,14 +84,9 @@
   touch-action: none;
 }
 
-.sim-starting {
+.sim-phone > .busy {
   position: absolute;
   inset: 0;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 12px;
   padding: 20px;
   border-radius: inherit;
   background: #000;
@@ -135,25 +120,6 @@
   border-top: 1px solid var(--line-2);
 }
 
-.sim-tool {
-  display: grid;
-  flex: none;
-  place-items: center;
-  width: 32px;
-  height: 32px;
-  border-radius: var(--r-pill);
-  color: var(--text-2);
-}
-
-.sim-tool:hover:enabled {
-  background: var(--tone);
-  color: var(--text);
-}
-
-.sim-tool:disabled {
-  opacity: 0.4;
-}
-
 .sim-pick {
   flex: 1;
   min-width: 0;
@@ -176,33 +142,8 @@
   color: var(--text-2);
 }
 
-.sim-cards {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 12px;
-}
-
-.sim-card {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-  overflow: hidden;
-  border: 1px solid var(--line);
-  border-radius: 14px;
-  background: var(--surface);
-  text-align: left;
-}
-
-.sim-card:hover {
-  border-color: var(--line-2);
-}
-
 .sim-card-picture {
-  display: grid;
-  place-items: center;
   height: 190px;
-  overflow: hidden;
-  background: var(--raised);
   color: var(--text-3);
 }
 
@@ -218,12 +159,8 @@
   scale: 2;
 }
 
-.sim-card-name,
-.sim-card-when {
+.sim-card-name {
   padding: 10px 14px 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .sim-card-when {
@@ -256,9 +193,6 @@
 
 .sim-line-name {
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .sim-line-system,

@@ -1,22 +1,9 @@
-import { type Accessor, createSignal } from "solid-js";
+import { createSignal } from "solid-js";
 import { finishCodeBlocks } from "../chat/CodeBlock";
 import { type Piece, previewPieces } from "./previewHtml";
 
 /** How long the window's other work waits at most, unless a single piece takes longer. */
 const TURN_MS = 8;
-
-export interface Drawing {
-  /** What is in the page, one element for each piece. */
-  readonly root: HTMLElement;
-  /** The pictures that did not load, with the words that stand in for each. */
-  readonly lost: Map<HTMLImageElement, ChildNode>;
-  /** Whether more of the text is still to come. */
-  growing: Accessor<boolean>;
-  /** Draws the first screens of `text` at once and the rest in turns, each handed to `onDrawn`; what is there already stays. */
-  show(text: string, onDrawn: (pieces: Element[]) => void): void;
-  /** Until the next `show`. */
-  pause(): void;
-}
 
 type Drawn = { key: string; hasLinks: boolean; element: HTMLElement };
 
@@ -30,11 +17,13 @@ function draw({ key, hasLinks, goesOn, height, html }: Piece): Drawn {
   return { key, hasLinks, element };
 }
 
+export type Drawing = ReturnType<typeof createDrawing>;
+
 /** A Markdown file as it reads, made piece by piece so that the window never waits for the whole of it. */
-export function createDrawing(): Drawing {
+export function createDrawing() {
   const root = document.createElement("div");
   root.className = "md file-preview-text";
-  const lost: Drawing["lost"] = new Map();
+  const lost = new Map<HTMLImageElement, ChildNode>();
   const [growing, setGrowing] = createSignal(false);
   let shown: string | undefined;
   let links = "";
@@ -79,10 +68,14 @@ export function createDrawing(): Drawing {
   }
 
   return {
+    /** What is in the page, one element for each piece. */
     root,
+    /** The pictures that did not load, with the words that stand in for each. */
     lost,
+    /** Whether more of the text is still to come. */
     growing,
-    show(text, onDrawn) {
+    /** Draws the first screens of `text` at once and the rest in turns, each handed to `onDrawn`; what is there already stays. */
+    show(text: string, onDrawn: (pieces: Element[]) => void) {
       clearTimeout(timer);
       if (text !== shown) {
         const next = previewPieces(text);
@@ -97,6 +90,7 @@ export function createDrawing(): Drawing {
       }
       turn(onDrawn);
     },
+    /** Until the next `show`. */
     pause: () => clearTimeout(timer),
   };
 }

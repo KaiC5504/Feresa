@@ -1,8 +1,8 @@
-import { createSignal } from "solid-js";
 import type { Move } from "../protocol/Move";
 import type { Project } from "../protocol/Project";
 import type { Session } from "../protocol/Session";
 import type { SessionStatus } from "../protocol/SessionStatus";
+import { createList } from "./collections";
 import { byGroup, byPinnedPosition, byPosition, firstPosition, groupOf } from "./order";
 
 export type SessionGroups = {
@@ -163,25 +163,14 @@ export function comingRows(
 }
 
 export function createSessions() {
-  const [list, set] = createSignal<Session[]>([]);
+  const sessions = createList<Session>();
   return {
-    list,
-    set,
-    upsert(session: Session) {
-      set((all) =>
-        all.some((s) => s.id === session.id) ? all.map((s) => (s.id === session.id ? session : s)) : [...all, session],
-      );
-    },
-    drop(sessionId: string) {
-      set((all) => all.filter((s) => s.id !== sessionId));
-    },
+    ...sessions,
     /** Drops the project's sessions and returns their ids. */
     dropProject(projectId: string): string[] {
-      const gone = list()
-        .filter((s) => s.project_id === projectId)
-        .map((s) => s.id);
-      set((all) => all.filter((s) => s.project_id !== projectId));
-      return gone;
+      const gone = sessions.list().filter((s) => s.project_id === projectId);
+      sessions.set((all) => all.filter((s) => s.project_id !== projectId));
+      return gone.map((s) => s.id);
     },
   };
 }

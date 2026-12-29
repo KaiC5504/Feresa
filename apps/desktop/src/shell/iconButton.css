@@ -1,0 +1,16 @@
+/* A button that is only an icon. Loaded after base.css; its look at rest is weaker than any class, so what a button sets for itself wins. */
+button:where(.icon-button) {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: var(--btn-h);
+  height: var(--btn-h);
+  border-radius: var(--r-pill);
+  color: var(--text-2);
+}
+
+.icon-button:hover:enabled,
+.icon-button-on {
+  background: var(--tone);
+  color: var(--text);
+}

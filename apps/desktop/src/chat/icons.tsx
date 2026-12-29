@@ -1,4 +1,4 @@
-import "../ui/Icon.css";
+import { Drawing } from "../ui/Icon";
 
 const paths = {
   file: "M14 3H6v18h12V7zM14 3v4h4",
@@ -57,10 +57,4 @@ const paths = {
 
 export type ChatIconName = keyof typeof paths;
 
-export function ChatIcon(props: { name: ChatIconName; class?: string }) {
-  return (
-    <svg class={`icon ${props.class ?? ""}`} viewBox="0 0 24 24" aria-hidden="true">
-      <path d={paths[props.name]} />
-    </svg>
-  );
-}
+export const ChatIcon = (props: { name: ChatIconName; class?: string }) => <Drawing path={paths[props.name]} class={props.class} />;

@@ -1,4 +1,5 @@
 import type { ThreadMeta } from "../protocol/ThreadMeta";
+import { readStored, writeStored } from "../state/stored";
 
 const LATEST = "feresa.meta.latest";
 const PICKS = "feresa.meta.picks";
@@ -20,14 +21,7 @@ type Latest = Pick<ThreadMeta, "model" | "effort" | "mode" | "models" | "efforts
 
 const byThread = new Map<string, ThreadMeta>();
 
-function latest(): Latest | undefined {
-  try {
-    const stored = localStorage.getItem(LATEST);
-    return stored === null ? undefined : (JSON.parse(stored) as Latest);
-  } catch {
-    return undefined;
-  }
-}
+const latest = () => readStored<Latest | undefined>(LATEST, undefined);
 
 /** What a chat shows before its snapshot arrives: its own last meta, else the pickers of the last chat seen. */
 export function seedMeta(threadId: string): ThreadMeta {
@@ -36,13 +30,7 @@ export function seedMeta(threadId: string): ThreadMeta {
 
 type Picks = Pick<ThreadMeta, "model" | "effort" | "mode">;
 
-function picks(): Picks {
-  try {
-    return JSON.parse(localStorage.getItem(PICKS) ?? "{}") as Picks;
-  } catch {
-    return {};
-  }
-}
+const picks = () => readStored<Picks>(PICKS, {});
 
 /** What the owner picked in any chat; a pick of Plan stays in its chat, as in the core. */
 export function rememberPick(pick: Picks): void {
@@ -52,11 +40,7 @@ export function rememberPick(pick: Picks): void {
     effort: pick.effort ?? now.effort,
     mode: pick.mode !== undefined && pick.mode !== PLAN_MODE ? pick.mode : now.mode,
   };
-  try {
-    localStorage.setItem(PICKS, JSON.stringify(next));
-  } catch {
-    // A full storage only costs the start page the owner's last picks.
-  }
+  writeStored(PICKS, JSON.stringify(next));
 }
 
 // The core's rule (newest_of_family in crates/agents/src/claude/map.rs): a family's model by its full
@@ -82,15 +66,16 @@ export function latestMeta(): ThreadMeta {
   };
 }
 
+/** The pickers once `model` is picked, before the core has told of it. */
+export const withModel = (meta: ThreadMeta, model: string, effort?: string): ThreadMeta => ({
+  ...meta,
+  model,
+  effort: effort ?? meta.effort,
+  efforts: meta.model_efforts?.find((m) => m.model === model)?.efforts ?? meta.efforts,
+});
+
 export function rememberMeta(threadId: string, meta: ThreadMeta): void {
   byThread.set(threadId, meta);
   const { model, effort, mode, models, efforts, model_efforts, modes } = meta;
-  try {
-    localStorage.setItem(
-      LATEST,
-      JSON.stringify({ model, effort, mode, models, efforts, model_efforts, modes } satisfies Latest),
-    );
-  } catch {
-    // A full storage only costs the next new chat its first-frame pickers.
-  }
+  writeStored(LATEST, JSON.stringify({ model, effort, mode, models, efforts, model_efforts, modes } satisfies Latest));
 }

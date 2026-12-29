@@ -1,7 +1,7 @@
 import createDOMPurify from "dompurify";
 import { Marked, Renderer, type Token, type Tokens, type TokensList } from "marked";
 import { type Accessor, createEffect, createMemo, createSignal, For, Match, on, onCleanup, type Setter, Switch } from "solid-js";
-import { CodeBlock, codeBlockHtml, copyText, finishCodeBlocks } from "./CodeBlock";
+import { CodeBlock, codeBlockHtml, copyText, escape, finishCodeBlocks } from "./CodeBlock";
 import { namedFile } from "../files/names";
 import { createGrowingLexer } from "./growing";
 import { leadsToFile, linkedFile, linkedPage, namedPage } from "./links";
@@ -11,7 +11,7 @@ import "./Markdown.css";
 const renderer = new Renderer();
 renderer.code = renderCode;
 // Images in model output would load from anywhere; they show as links instead.
-renderer.image = ({ href, text }: Tokens.Image) => `<a href="${escapeAttr(href)}">${escapeText(text || href)}</a>`;
+renderer.image = ({ href, text }: Tokens.Image) => `<a href="${escape(href)}">${escape(text || href)}</a>`;
 
 // A single newline is a line break, as in chat apps: replies written one item per line stay that way.
 const md = new Marked({ gfm: true, breaks: true, renderer });
@@ -42,14 +42,6 @@ const purifyOptions = {
   FORBID_TAGS: ["img", "style", "form", "input", "button", "textarea", "select", "video", "audio", "picture", "svg", "math"],
   FORBID_ATTR: ["style", "id"],
 };
-
-function escapeText(text: string) {
-  return text.replace(/[&<>]/g, (c) => `&#${c.charCodeAt(0)};`);
-}
-
-function escapeAttr(text: string) {
-  return text.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
-}
 
 /** An unclosed fence is still streaming; it is highlighted once it closes. */
 function isClosed(raw: string, style: Tokens.Code["codeBlockStyle"]) {

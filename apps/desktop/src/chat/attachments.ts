@@ -55,6 +55,8 @@ export const FILES_MB = Math.floor((MAX_FILES * 3) / 4 / 1_000_000);
 
 export const base64Length = (bytes: number) => Math.ceil(bytes / 3) * 4;
 
+export const dataUrl = (image: { media_type: string; data_base64: string }) => `data:${image.media_type};base64,${image.data_base64}`;
+
 /** A pasted or picked file as it is sent. */
 export function readFile(file: File): Promise<DraftImage> {
   return new Promise((resolve, reject) => {
@@ -107,7 +109,7 @@ const THUMB_PX = 96;
 export async function thumbnail(image: { media_type: string; data_base64: string }): Promise<string | undefined> {
   try {
     const picture = new Image();
-    picture.src = `data:${image.media_type};base64,${image.data_base64}`;
+    picture.src = dataUrl(image);
     await picture.decode();
     const canvas = document.createElement("canvas");
     canvas.width = THUMB_PX;

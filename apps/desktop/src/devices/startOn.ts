@@ -1,5 +1,6 @@
-import { createEffect, createRoot, onCleanup } from "solid-js";
+import { createEffect, createRoot } from "solid-js";
 import type { Connection } from "../client/connection";
+import { onEvent } from "../client/watch";
 import type { GithubLink } from "../protocol/GithubLink";
 import type { MissingProject } from "../protocol/MissingProject";
 import type { OwnWork } from "../protocol/OwnWork";
@@ -86,13 +87,11 @@ function onceThere(hub: Hub, local: Connection, sessionId: string, deviceId: str
         else return;
         queueMicrotask(dispose);
       });
-      onCleanup(
-        local.on("move.changed", ({ session_id, phase }) => {
-          if (session_id !== sessionId || (phase.type !== "failed" && phase.type !== "cancelled")) return;
-          reject(new Error(phase.type === "failed" ? phase.why : "The move was cancelled."));
-          queueMicrotask(dispose);
-        }),
-      );
+      onEvent(local, "move.changed", ({ session_id, phase }) => {
+        if (session_id !== sessionId || (phase.type !== "failed" && phase.type !== "cancelled")) return;
+        reject(new Error(phase.type === "failed" ? phase.why : "The move was cancelled."));
+        queueMicrotask(dispose);
+      });
     }),
   );
   // Nobody waits any more when the move itself is refused.

@@ -1,8 +1,11 @@
-import { type Accessor, batch, createEffect, createSignal, onCleanup } from "solid-js";
+import { batch, createEffect, createSignal, onCleanup } from "solid-js";
+import { dataUrl } from "../chat/attachments";
 import { type Connection, NotConnected, RpcFailure } from "../client/connection";
 import type { FileRead } from "../protocol/FileRead";
 import { onKeepNow } from "../shell/carry";
 import { type AppState, messageOf } from "../state/app";
+import { getOrMake, withMember } from "../state/collections";
+import { listen } from "../ui/listen";
 import { dropDraft, keepDraft, keptDrafts } from "./drafts";
 
 export type Shown =
@@ -24,45 +27,8 @@ type Replace = (texts: string[], undoable: boolean) => void;
 
 type Wanted = { line: number } | { heading: string };
 
-export interface OpenFile {
-  readonly sessionId: string;
-  readonly path: string;
-  shown: Accessor<Shown>;
-  base: Accessor<Base>;
-  dirty: Accessor<boolean>;
-  theirs: Accessor<Theirs | undefined>;
-  /** Why the last save did not go. */
-  problem: Accessor<string | undefined>;
-  /** The line of its text or the heading of its preview to bring into view, new with each time it is asked for. */
-  wanted: Accessor<Wanted | undefined>;
-  text(): string;
-  /** Whether it shows as it reads, not as text to edit; undefined until its tab first shows. */
-  preview: Accessor<boolean | undefined>;
-  showPreview(on: boolean): void;
-  /** What was on top of the preview when it went away: which block of which piece, and how far above it the view began. */
-  readTo?: { piece: number; block: number; above: number };
-  /** From the editor, at each change; `text` is only read when it is needed. */
-  edited(text: () => string, dirty: boolean): void;
-  /** The editor in view, which outside changes go through; answers how to let go of it. */
-  shows(replace: Replace): () => void;
-  /** Reads the file again and follows it, or says in `theirs` that both changed. */
-  check(): Promise<void>;
-  /** Whether everything typed is on disk. */
-  save(): Promise<boolean>;
-  keepMine(): void;
-  /** For a file that is gone, or text no more, this only drops the edits. */
-  takeTheirs(): void;
-  /** Turns to the text for a line, and to the preview for a heading. */
-  goTo(place: Wanted): void;
-  /** What was asked for is in view. */
-  went(): void;
-  /** What the editor keeps while its tab is behind: its undo steps, cursor and place. */
-  kept?: unknown;
-  /** The owner opened it, so the keyboard goes to it once. */
-  focusNext: boolean;
-}
-
 export type OpenFiles = ReturnType<typeof createOpenFiles>;
+export type OpenFile = ReturnType<OpenFiles["of"]>;
 
 const KEEP_AFTER_MS = 400;
 /** How long unsaved text waits for a session that is not in the lists, as one of a device that is off may be. */
@@ -71,18 +37,13 @@ const keyOf = (sessionId: string, path: string) => `${sessionId}\n${path}`;
 
 /** The files open in tabs and what is unsaved in them, which lasts through a restart. Call inside a reactive root. */
 export function createOpenFiles(conn: Connection, state: Pick<AppState, "lists" | "sessions" | "openFile">) {
-  const files = new Map<string, OpenFile & { flush(): Promise<void>; letGo(): void; restore(text: string, base: Base): void }>();
+  const files = new Map<string, ReturnType<typeof make>>();
   const [dirtyKeys, setDirtyKeys] = createSignal<ReadonlySet<string>>(new Set());
   /** Those whose unsaved text could not be kept for the next start. */
   const [unkeptKeys, setUnkeptKeys] = createSignal<ReadonlySet<string>>(new Set());
   const [saves, setSaves] = createSignal(0);
-  const having = (key: string, has: boolean) => (now: ReadonlySet<string>) => {
-    if (now.has(key) === has) return now;
-    const next = new Set(now);
-    if (has) next.add(key);
-    else next.delete(key);
-    return next;
-  };
+  const having = (key: string, has: boolean) => (now: ReadonlySet<string>) =>
+    now.has(key) === has ? now : withMember(now, key, has);
   const mark = (key: string, dirty: boolean) => setDirtyKeys(having(key, dirty));
 
   function make(sessionId: string, path: string) {
@@ -138,7 +99,7 @@ export function createOpenFiles(conn: Connection, state: Pick<AppState, "lists" 
         if (dirty()) return void setTheirs({ version: at });
         setTheirs();
         version = at;
-        if (content.type === "image") setShown({ state: "image", src: `data:${content.media_type};base64,${content.data_base64}` });
+        if (content.type === "image") setShown({ state: "image", src: dataUrl(content) });
         else setShown(content.type === "too_big" ? { state: "too_big", bytes: content.bytes } : { state: "other" });
         return;
       }
@@ -218,29 +179,39 @@ export function createOpenFiles(conn: Connection, state: Pick<AppState, "lists" 
       base,
       dirty,
       theirs,
+      /** Why the last save did not go. */
       problem,
+      /** The line of its text or the heading of its preview to bring into view, new with each time it is asked for. */
       wanted,
+      /** Whether it shows as it reads, not as text to edit; undefined until its tab first shows. */
       preview,
       showPreview: (on: boolean) => void showPreview(on),
-      readTo: undefined as OpenFile["readTo"],
+      /** What was on top of the preview when it went away: which block of which piece, and how far above it the view began. */
+      readTo: undefined as { piece: number; block: number; above: number } | undefined,
+      /** The owner opened it, so the keyboard goes to it once. */
       focusNext: false,
+      /** What the editor keeps while its tab is behind: its undo steps, cursor and place. */
       kept: undefined as unknown,
       text: () => current(),
+      /** From the editor, at each change; `text` is only read when it is needed. */
       edited(text: () => string, now: boolean) {
         current = text;
         setDirty(now);
       },
+      /** The editor in view, which outside changes go through; answers how to let go of it. */
       shows(to: Replace) {
         replace = to;
         return () => {
           if (replace === to) replace = undefined;
         };
       },
+      /** Reads the file again and follows it, or says in `theirs` that both changed. */
       async check() {
         if (looking) return;
         looking = true;
         await inTurn(look).finally(() => (looking = false));
       },
+      /** Whether everything typed is on disk. */
       save: () => inTurn(write),
       keepMine() {
         const other = theirs();
@@ -253,6 +224,7 @@ export function createOpenFiles(conn: Connection, state: Pick<AppState, "lists" 
           setTheirs();
         });
       },
+      /** For a file that is gone, or text no more, this only drops the edits. */
       takeTheirs() {
         const other = theirs();
         if (other === undefined) return;
@@ -270,12 +242,14 @@ export function createOpenFiles(conn: Connection, state: Pick<AppState, "lists" 
         });
         if (text === undefined) void file.check();
       },
+      /** Turns to the text for a line, and to the preview for a heading. */
       goTo(place: Wanted) {
         batch(() => {
           showPreview("heading" in place);
           setWanted({ ...place });
         });
       },
+      /** What was asked for is in view. */
       went: () => setWanted(),
       async flush() {
         if (keeping !== undefined || unkeptKeys().has(key)) store();
@@ -296,19 +270,11 @@ export function createOpenFiles(conn: Connection, state: Pick<AppState, "lists" 
     return file;
   }
 
-  function of(sessionId: string, path: string): OpenFile {
-    const key = keyOf(sessionId, path);
-    const known = files.get(key) ?? make(sessionId, path);
-    files.set(key, known);
-    return known;
-  }
+  const of = (sessionId: string, path: string) => getOrMake(files, keyOf(sessionId, path), () => make(sessionId, path));
 
   const [waiting, setWaiting] = createSignal<Awaited<ReturnType<typeof keptDrafts>>>([]);
   const restored = keptDrafts().then((drafts) => {
-    for (const { sessionId, path, text, base } of drafts) {
-      of(sessionId, path);
-      files.get(keyOf(sessionId, path))!.restore(text, base);
-    }
+    for (const { sessionId, path, text, base } of drafts) of(sessionId, path).restore(text, base);
     setWaiting(drafts);
   });
   // Its tab is remembered elsewhere and may be lost; unsaved text always gets one.
@@ -338,12 +304,9 @@ export function createOpenFiles(conn: Connection, state: Pick<AppState, "lists" 
 
   const flush = async () => void (await Promise.all([...files.values()].map((file) => file.flush())));
   const onHide = () => void flush();
-  window.addEventListener("pagehide", onHide);
+  onCleanup(onHide);
   onCleanup(onKeepNow(flush));
-  onCleanup(() => {
-    window.removeEventListener("pagehide", onHide);
-    onHide();
-  });
+  listen(window, "pagehide", onHide);
 
   const pathsOf = (keys: ReadonlySet<string>, sessionId?: string) =>
     [...keys].flatMap((key) => {

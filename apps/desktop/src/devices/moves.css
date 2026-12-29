@@ -187,7 +187,8 @@
   font-variant-numeric: tabular-nums;
 }
 
-.move-foot {
+.move-foot,
+.giveup {
   margin-top: 12px;
   padding-top: 12px;
   border-top: 1px solid var(--line);
@@ -195,10 +196,7 @@
 }
 
 .giveup {
-  margin-top: 12px;
   padding-top: 10px;
-  border-top: 1px solid var(--line);
-  color: var(--text-3);
 }
 
 .giveup > button {

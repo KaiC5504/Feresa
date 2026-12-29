@@ -10,27 +10,6 @@ import { type GithubStore, itemKey } from "./store";
 export const TITLE = "title";
 export const BODY = "body";
 
-/** A button's own change under way, or why it was not made. */
-export function createAsk() {
-  const [busy, setBusy] = createSignal(false);
-  const [problem, setProblem] = createSignal<string>();
-  return {
-    busy,
-    problem,
-    async run(work: () => Promise<unknown>) {
-      setBusy(true);
-      setProblem();
-      try {
-        await work();
-      } catch (error) {
-        setProblem(messageOf(error));
-      } finally {
-        setBusy(false);
-      }
-    },
-  };
-}
-
 /** Gives the focus to `button` when what had it is gone, and leaves it with whatever the owner went to since. */
 export function focusIfLost(button?: HTMLElement) {
   if (document.activeElement === null || document.activeElement === document.body) button?.focus();

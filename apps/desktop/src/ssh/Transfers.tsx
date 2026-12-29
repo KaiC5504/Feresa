@@ -35,7 +35,7 @@ export function Transfers(props: { hosts: Hosts; host: string; home?: string }) 
                   <Show when={one().state !== "done"}>
                     <button
                       type="button"
-                      class="host-button"
+                      class="icon-button host-button"
                       aria-label={one().state === "running" ? `Stop ${one().name}` : "Dismiss"}
                       title={one().state === "running" ? "Stop" : "Dismiss"}
                       onClick={() => (one().state === "running" ? props.hosts.stop(id) : props.hosts.dismiss(id))}

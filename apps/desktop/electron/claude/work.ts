@@ -1,5 +1,5 @@
 import { nativeAs } from "../native";
-import type { Page } from "../pages";
+import type { OpenPage } from "../pages/page";
 import type { ClaudeWork, KeyEvent } from "./types";
 
 interface ClaudeNative {
@@ -27,14 +27,14 @@ export class Work {
   }
 }
 
-const works = new WeakMap<Page, Work>();
+const works = new WeakMap<OpenPage, Work>();
 
-export const goesOnWith = (page: Page, from: { kept: unknown; documents: Map<string, string> }) => void works.set(page, new Work(from));
+export const goesOnWith = (page: OpenPage, from: { kept: unknown; documents: Map<string, string> }) => void works.set(page, new Work(from));
 
 /** Nothing for a page that Claude never used. */
-export const knownOf = (page: Page) => works.get(page);
+export const knownOf = (page: OpenPage) => works.get(page);
 
-export function workOf(page: Page): Work {
+export function workOf(page: OpenPage): Work {
   let work = works.get(page);
   if (work === undefined) {
     work = new Work();

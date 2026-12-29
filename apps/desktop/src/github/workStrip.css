@@ -4,10 +4,6 @@
   flex-direction: column;
   max-height: 60%;
   margin: 0 var(--gh-edge) 12px;
-  border: 1px solid var(--line);
-  border-radius: var(--r-card);
-  background: var(--surface);
-  box-shadow: var(--sh-card);
 }
 
 .work-line {
@@ -17,11 +13,6 @@
   gap: 11px;
   min-height: 46px;
   padding: 7px 8px 7px 15px;
-}
-
-.work-line > .icon,
-.work-line > .status-mark {
-  flex: none;
 }
 
 .work-title {
@@ -41,7 +32,8 @@
   color: var(--text-3);
 }
 
-.work-need {
+.work-need,
+.work-said.work-need {
   color: var(--warn);
 }
 
@@ -87,18 +79,10 @@
   font-weight: 550;
 }
 
-.work-chip i {
-  width: 7px;
-  height: 7px;
-  border-radius: var(--r-pill);
-  background: var(--text-3);
-}
-
 .work-list {
   flex: 0 1 auto;
   min-height: 0;
   max-height: 328px;
-  margin: 0;
   overflow: auto;
   list-style: none;
 }
@@ -158,39 +142,9 @@ button.work-row:focus-visible {
   white-space: nowrap;
 }
 
-.work-said.work-need {
-  color: var(--warn);
-}
-
 .work-labels {
   display: flex;
   gap: 5px;
-}
-
-.work-tick {
-  display: grid;
-  place-items: center;
-  width: 16px;
-  height: 16px;
-  border: 1.5px solid var(--text-3);
-  border-radius: 5px;
-}
-
-.work-tick .icon {
-  width: 11px;
-  height: 11px;
-  opacity: 0;
-  stroke-width: 3.2;
-}
-
-.work-tick[aria-checked="true"] {
-  border-color: #e6e6e6;
-  background: #e6e6e6;
-  color: #151515;
-}
-
-.work-tick[aria-checked="true"] .icon {
-  opacity: 1;
 }
 
 .work-foot {

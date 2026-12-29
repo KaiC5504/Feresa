@@ -24,7 +24,7 @@ export function DraftList(props: { projectId: string; onOpenIssue(link: GithubLi
     const openIds = open.map((draft) => draft.id);
     const left = shown.filter((id) => {
       const entry = drafts.entry(id);
-      return entry.state === "ready" && entry.draft.state === "draft" && !openIds.includes(id);
+      return entry.state === "ready" && entry.value.state === "draft" && !openIds.includes(id);
     });
     const fresh = openIds.filter((id) => !shown.includes(id));
     if (fresh.length > 0 || left.length > 0) shown = [...shown.filter((id) => !left.includes(id)), ...fresh];
@@ -32,7 +32,7 @@ export function DraftList(props: { projectId: string; onOpenIssue(link: GithubLi
   });
   const titleOf = (id: string) => {
     const entry = drafts.entry(id);
-    return entry.state === "ready" ? entry.draft.title : "";
+    return entry.state === "ready" ? entry.value.title : "";
   };
 
   return (

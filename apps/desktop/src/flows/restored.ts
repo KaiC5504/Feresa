@@ -1,5 +1,6 @@
 import { type Accessor, createSignal } from "solid-js";
 import type { HelloResult } from "../protocol/HelloResult";
+import { writeStored } from "../state/stored";
 
 const SEEN_KEY = "feresa.restoreSeen";
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
@@ -35,11 +36,7 @@ export function createRestoredNotice(hello: Accessor<HelloResult | undefined>): 
       const made = restored();
       if (made === undefined) return;
       setSeen(String(made));
-      try {
-        localStorage.setItem(SEEN_KEY, String(made));
-      } catch {
-        // A full or blocked storage only shows the notice again next time.
-      }
+      writeStored(SEEN_KEY, String(made));
     },
   };
 }

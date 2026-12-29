@@ -1,7 +1,8 @@
-import type { Session, WebContents } from "electron";
+import type { Session } from "electron";
 import { shell as system } from "electron";
 import type { SitePermission } from "../../src/browser/shell";
 import type { KeptPages, Ticket } from "../kept";
+import type { Pages } from "../pages";
 import { type Commands, ORIGIN, type Shell } from "../shell";
 import type { OpenPage } from "./page";
 import { type PageAsks, rust, type SitePermissions, type Wanted } from "./native";
@@ -22,9 +23,7 @@ export class Asking {
 
   constructor(
     private readonly shell: Shell,
-    private readonly folder: string,
-    private readonly pageOf: (contents: WebContents | null) => OpenPage | undefined,
-    private readonly toClaude: (page: OpenPage, text: string) => void,
+    private readonly pages: Pages,
     from?: KeptPages["asking"],
   ) {
     this.asks = new rust.PageAsks(from?.asks);
@@ -38,7 +37,7 @@ export class Asking {
   }
 
   private get decided() {
-    return (this.kept ??= new rust.SitePermissions(this.folder));
+    return (this.kept ??= new rust.SitePermissions(this.pages.folder));
   }
 
   guard(pages: Session) {
@@ -49,7 +48,7 @@ export class Asking {
       return kind !== undefined && site !== null && this.decided.isAllowed(site, kind) === true;
     });
     pages.setPermissionRequestHandler((contents, permission, answer, details) => {
-      const page = this.pageOf(contents);
+      const page = this.pages.pageOf(contents);
       if (HARMLESS.has(permission)) return answer(true);
       if (page === undefined) return answer(false);
       if (permission === "openExternal") {
@@ -103,7 +102,7 @@ export class Asking {
       this.tickets.set(ticket, { site, done: resolve, ...(permission === undefined ? {} : { permission }) });
       const ask = this.asks.add(wanted, ticket);
       if (ask !== null) {
-        this.toClaude(page, "The page asks for something only the owner can allow, on its tab.");
+        this.pages.toClaude(page, "The page asks for something only the owner can allow, on its tab.");
         this.shell.emit("feresa://browser/ask", ask);
       }
       this.pass();

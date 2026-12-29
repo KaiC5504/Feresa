@@ -24,15 +24,14 @@ export function hidePointerWhileTyping(systemHides: () => Promise<boolean>): () 
     show();
   };
   check();
-  window.addEventListener("focus", check);
-  window.addEventListener("keydown", onKeyDown, true);
-  window.addEventListener("pointermove", onPointerMove, true);
-  window.addEventListener("pointerdown", show, true);
+  const listening = new AbortController();
+  const { signal } = listening;
+  window.addEventListener("focus", check, { signal });
+  window.addEventListener("keydown", onKeyDown, { signal, capture: true });
+  window.addEventListener("pointermove", onPointerMove, { signal, capture: true });
+  window.addEventListener("pointerdown", show, { signal, capture: true });
   return () => {
-    window.removeEventListener("focus", check);
-    window.removeEventListener("keydown", onKeyDown, true);
-    window.removeEventListener("pointermove", onPointerMove, true);
-    window.removeEventListener("pointerdown", show, true);
+    listening.abort();
     show();
   };
 }

@@ -4,6 +4,7 @@ import type { GithubKind } from "../protocol/GithubKind";
 import type { GithubPage } from "../protocol/GithubPage";
 import type { GithubSummary } from "../protocol/GithubSummary";
 import { messageOf } from "../state/app";
+import { withMember } from "../state/collections";
 import { keepSame } from "./same";
 
 /**
@@ -195,7 +196,7 @@ export function createLists(conn: Connection, fetchAhead: (projectId: string, ki
       const found: GithubSummary[] = [];
       let cursor: string | undefined;
       do {
-        const page: GithubPage = await conn.request("github.list", { ...params, closed: inClosed, query, ...(cursor === undefined ? {} : { cursor }) });
+        const page: GithubPage = await conn.request("github.list", { ...params, closed: inClosed, query, cursor });
         found.push(...page.items);
         cursor = page.cursor;
       } while (cursor !== undefined && live());
@@ -293,8 +294,8 @@ export function createLists(conn: Connection, fetchAhead: (projectId: string, ki
         kind,
         closed: f.closed,
         query: searchOf(f),
-        ...(f.priorityFirst ? { priority_first: true } : {}),
-        ...(cursor === undefined ? {} : { cursor }),
+        priority_first: f.priorityFirst || undefined,
+        cursor,
       })
       .then(
         (page) => {
@@ -431,7 +432,7 @@ export function createLists(conn: Connection, fetchAhead: (projectId: string, ki
     fold(projectId: string, kind: GithubKind, away: boolean) {
       const pair = pairKey(projectId, kind);
       batch(() => {
-        setUnfolded((now) => new Set(away ? [...now].filter((one) => one !== pair) : [...now, pair]));
+        setUnfolded((now) => withMember(now, pair, !away));
         // The others may fill the rows shown, which would leave none for these.
         if (!away) showMore(listKey(projectId, kind, filter(projectId, kind)));
       });

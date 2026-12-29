@@ -39,11 +39,13 @@
   font-weight: 600;
 }
 
-.diff-added {
+.diff-added,
+.diff-line-add .diff-sign {
   color: var(--add);
 }
 
-.diff-removed {
+.diff-removed,
+.diff-line-del .diff-sign {
   color: var(--del);
 }
 
@@ -98,14 +100,6 @@
 /* The grey numbers drop under 4.5:1 on the tinted rows. */
 :is(.diff-line-add, .diff-line-del) .diff-num {
   color: var(--text-2);
-}
-
-.diff-line-add .diff-sign {
-  color: var(--add);
-}
-
-.diff-line-del .diff-sign {
-  color: var(--del);
 }
 
 .diff-gap {

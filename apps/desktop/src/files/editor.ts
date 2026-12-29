@@ -182,19 +182,10 @@ function indentOf(text: string): string {
   return step ?? "  ";
 }
 
-export interface Editor {
-  /** `box` is shown under the line; without a line there is no note. */
-  note(line: number | undefined, box: HTMLElement): void;
-  /** Shows how the text differs from `other`. */
-  compare(other: string | undefined): void;
-  goTo(line: number): void;
-  find(): void;
-  focus(): void;
-  destroy(): void;
-}
+export type Editor = ReturnType<typeof openEditor>;
 
 /** Puts the file's text in `parent`, as it was left when its tab last went behind. */
-export function openEditor(file: OpenFile, parent: HTMLElement): Editor {
+export function openEditor(file: OpenFile, parent: HTMLElement) {
   const kept = file.kept as Kept | undefined;
   const view = new EditorView({
     state: kept?.state ?? newState(file),
@@ -226,14 +217,16 @@ export function openEditor(file: OpenFile, parent: HTMLElement): Editor {
       );
 
   return {
-    note(line, box) {
+    /** `box` is shown under the line; without a line there is no note. */
+    note(line: number | undefined, box: HTMLElement) {
       view.dispatch({ effects: setNote.of(line === undefined ? undefined : { line, box }) });
     },
-    compare(other) {
+    /** Shows how the text differs from `other`. */
+    compare(other: string | undefined) {
       const shown = other === undefined ? [] : unifiedMergeView({ original: asDoc(other), mergeControls: false, gutter: false });
       view.dispatch({ effects: compared.reconfigure(shown) });
     },
-    goTo(number) {
+    goTo(number: number) {
       const line = view.state.doc.line(lineIn(view.state.doc, number));
       view.dispatch({
         selection: EditorSelection.cursor(line.to),

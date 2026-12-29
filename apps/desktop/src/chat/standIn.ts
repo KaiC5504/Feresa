@@ -1,18 +1,18 @@
-import { type Accessor, createSignal, type Setter } from "solid-js";
+import { type Accessor, createSignal } from "solid-js";
 import type { Connection } from "../client/connection";
 import type { FileAttachment } from "../protocol/FileAttachment";
 import type { ImageInput } from "../protocol/ImageInput";
 import type { Item } from "../protocol/Item";
-import type { Methods } from "../protocol/methods";
 import type { Thread } from "../protocol/Thread";
 import type { ThreadMeta } from "../protocol/ThreadMeta";
 import { typedText } from "./attachments";
+import { withModel } from "./metaCache";
+import { askOf, chatCalls, createLocals } from "./chatCalls";
 import type { Shown } from "./Composer";
 import type { Returned } from "./drafts";
-import { rememberPick } from "./metaCache";
 import type { ThreadStore } from "./threadStore";
 
-const STARTING = "This chat is still being made.";
+const notYet = () => Promise.reject(new Error("This chat is still being made."));
 
 /** The message the owner sent from the start page. */
 export type FirstMessage = { text: string; images: ImageInput[]; mentions: string[]; attachments?: FileAttachment[] };
@@ -73,13 +73,10 @@ export function createStandInStore(
     },
   };
   const [meta, setMeta] = createSignal(options.meta);
-  const locals = new Map<string, [Accessor<unknown>, Setter<unknown>]>();
   const none: Accessor<string[]> = () => [];
   const sending = new Set<Promise<void>>();
 
-  function later<M extends keyof Methods>(method: M, params: (threadId: string) => Methods[M]["params"]) {
-    return real.then((threadId) => conn.request(method, params(threadId))).then(() => undefined);
-  }
+  const calls = chatCalls((method, params) => real.then((threadId) => askOf(conn, threadId)(method, params)));
 
   return {
     phase: () => "ready",
@@ -101,15 +98,7 @@ export function createStandInStore(
     },
     kindOf: (id) => (id === first.id ? "user_message" : undefined),
     children: () => none,
-    local<T>(itemId: string, key: string, initial: T): [Accessor<T>, Setter<T>] {
-      const name = `${itemId}\n${key}`;
-      let found = locals.get(name);
-      if (found === undefined) {
-        found = createSignal<unknown>(initial) as [Accessor<unknown>, Setter<unknown>];
-        locals.set(name, found);
-      }
-      return found as unknown as [Accessor<T>, Setter<T>];
-    },
+    local: createLocals(),
     image: (id) => {
       const image = message.images[Number(id)];
       return image === undefined ? Promise.reject(new Error("no such image")) : Promise.resolve(image);
@@ -120,18 +109,10 @@ export function createStandInStore(
     loadOlder: async () => 0,
     reach: async () => false,
     reopen: async () => {},
+    ...calls,
     send(text, images, mentions, attachments = [], shown?: Shown) {
       const sent = real.then(
-        (threadId) =>
-          conn
-            .request("thread.send", {
-              thread_id: threadId,
-              text,
-              images,
-              mentions,
-              ...(attachments.length > 0 ? { attachments } : {}),
-            })
-            .then(() => undefined),
+        (threadId) => chatCalls(askOf(conn, threadId)).send(text, images, mentions, attachments),
         () => {
           options.onUnsent({
             text: typedText(text, attachments),
@@ -143,56 +124,21 @@ export function createStandInStore(
       sending.add(sent);
       return sent;
     },
-    stop: () => later("thread.stop", (threadId) => ({ thread_id: threadId })),
-    sendNow: (itemId) => later("thread.send_now", (threadId) => ({ thread_id: threadId, item_id: itemId })),
-    queueHold: (itemId, hold) =>
-      later("thread.queue_hold", (threadId) => ({ thread_id: threadId, item_id: itemId, hold })),
-    queueRemove: (itemId) => later("thread.queue_remove", (threadId) => ({ thread_id: threadId, item_id: itemId })),
-    queueMove: (itemId, before) =>
-      later("thread.queue_move", (threadId) => ({
-        thread_id: threadId,
-        item_id: itemId,
-        ...(before === undefined ? {} : { before }),
-      })),
-    queueEdit: (itemId, changed) =>
-      later("thread.queue_edit", (threadId) => ({ thread_id: threadId, item_id: itemId, ...changed })),
-    rewindCheck: () => Promise.reject(new Error(STARTING)),
-    rewind: () => Promise.reject(new Error(STARTING)),
-    rewindUndo: () => Promise.reject(new Error(STARTING)),
-    forkCheck: () => Promise.reject(new Error(STARTING)),
-    stopTask: (taskId) => later("thread.stop_task", (threadId) => ({ thread_id: threadId, task_id: taskId })),
+    rewindCheck: notYet,
+    rewind: notYet,
+    rewindUndo: notYet,
+    forkCheck: notYet,
     // The agent is being started for the message already.
     prewarm() {},
-    retry: () => later("thread.retry", (threadId) => ({ thread_id: threadId })),
-    answerApproval: (itemId, decision) =>
-      later("thread.answer_approval", (threadId) => ({ thread_id: threadId, item_id: itemId, decision })),
-    answerQuestion: (itemId, answers) =>
-      later("thread.answer_question", (threadId) => ({ thread_id: threadId, item_id: itemId, answers })),
-    answerPlan: (itemId, approve, feedback) =>
-      later("thread.answer_plan", (threadId) => ({
-        thread_id: threadId,
-        item_id: itemId,
-        approve,
-        ...(feedback === undefined ? {} : { feedback }),
-      })),
     setModel: (model, effort) => {
-      rememberPick({ model, effort });
-      setMeta((now) => ({
-        ...now,
-        model,
-        effort: effort ?? now.effort,
-        efforts: now.model_efforts?.find((m) => m.model === model)?.efforts ?? now.efforts,
-      }));
-      return later("thread.set_model", (threadId) => ({
-        thread_id: threadId,
-        model,
-        ...(effort === undefined ? {} : { effort }),
-      }));
+      const asked = calls.setModel(model, effort);
+      setMeta((now) => withModel(now, model, effort));
+      return asked;
     },
     setMode: (mode) => {
-      rememberPick({ mode });
+      const asked = calls.setMode(mode);
       setMeta((now) => ({ ...now, mode }));
-      return later("thread.set_mode", (threadId) => ({ thread_id: threadId, mode }));
+      return asked;
     },
     dispose: () => options.onGone(),
     /** Resolves once every message sent in it has gone on or come back. */

@@ -1,9 +1,10 @@
-import { type Accessor, createSignal } from "solid-js";
+import { createSignal } from "solid-js";
 import type { HelloResult } from "../protocol/HelloResult";
 import type { Events, Methods } from "../protocol/methods";
 import { PROTOCOL_VERSION } from "../protocol/methods";
 import type { ServerFrame } from "../protocol/ServerFrame";
-import { type Connection, NotConnected, RpcFailure } from "./connection";
+import { getOrMake } from "../state/collections";
+import { NotConnected, RpcFailure } from "./connection";
 
 const FIRST_DELAY_MS = 250;
 const MAX_DELAY_MS = 5_000;
@@ -17,21 +18,6 @@ const REFUSALS_MS = 300;
 const UPDATING = "Feresa is updating.";
 /** The core closes with this when the device asked for needs an update first: trying again cannot help. */
 const UPDATE_FIRST = 4001;
-
-export type WsConnection = Connection & {
-  /** Runs after every reconnect, so stores can reload what they missed. Returns the unsubscribe function. */
-  onReconnect(handler: () => void): () => void;
-  /** Closes the socket for good. */
-  close(): void;
-  /** Why the connection is not open, as the last attempt failed; undefined while open. */
-  lastError: Accessor<string | undefined>;
-  /** What the core last answered to hello; undefined until one has. */
-  hello: Accessor<HelloResult | undefined>;
-  /** An endpoint said the core from before an update was put back. */
-  rolledBack: Accessor<boolean>;
-  /** It was refused for good, for the reason in `lastError`. */
-  refused: Accessor<boolean>;
-};
 
 type Pending = { ws: WebSocket; resolve: (result: unknown) => void; reject: (err: RpcFailure) => void };
 /** `turn` is its place among all that was asked. */
@@ -52,6 +38,17 @@ function reasonOf(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
 
+/** One that fails keeps no other from running. */
+function runAll(handlers: Iterable<(data: unknown) => void>, data: unknown, who: string) {
+  for (const handler of handlers) {
+    try {
+      handler(data);
+    } catch (err) {
+      console.error(`${who} failed`, err);
+    }
+  }
+}
+
 /** A connection to a path of the core, which is told the token as the protocol. */
 export const openSocket = ({ port, token }: { port: number; token: string }, path: string) =>
   new WebSocket(`ws://127.0.0.1:${port}${path}`, ["feresa.v1", `feresa.token.${token}`]);
@@ -59,7 +56,7 @@ export const openSocket = ({ port, token }: { port: number; token: string }, pat
 export function createWsConnection(
   endpoint: () => Promise<{ port: number; token: string; path?: string; rolled_back?: boolean }>,
   client: string,
-): WsConnection {
+) {
   const [state, setState] = createSignal<"connecting" | "open" | "closed">("connecting");
   const [lastError, setLastError] = createSignal<string | undefined>(undefined);
   const [hello, setHello] = createSignal<HelloResult>();
@@ -90,14 +87,7 @@ export function createWsConnection(
   function receive(text: string) {
     const frame = JSON.parse(text) as ServerFrame;
     if ("event" in frame) {
-      for (const handler of listeners.get(frame.event) ?? []) {
-        try {
-          handler(frame.data);
-        } catch (err) {
-          console.error(`a handler for ${frame.event} failed`, err);
-        }
-      }
-      return;
+      return runAll(listeners.get(frame.event) ?? [], frame.data, `a handler for ${frame.event}`);
     }
     const waiting = pending.get(frame.id);
     if (waiting === undefined) return;
@@ -195,14 +185,7 @@ export function createWsConnection(
     setState("connecting");
     setState("open");
     letGo(ws);
-    if (!reconnect) return;
-    for (const handler of reconnectHandlers) {
-      try {
-        handler();
-      } catch (err) {
-        console.error("a reconnect handler failed", err);
-      }
-    }
+    if (reconnect) runAll(reconnectHandlers, undefined, "a reconnect handler");
   }
 
   /** Why the core at `line` could not be used, or undefined once a connection that was open has ended. */
@@ -327,25 +310,29 @@ export function createWsConnection(
       }
     },
     on<E extends keyof Events>(event: E, handler: (data: Events[E]) => void) {
-      let handlers = listeners.get(event);
-      if (handlers === undefined) {
-        handlers = new Set();
-        listeners.set(event, handlers);
-      }
+      const handlers = getOrMake(listeners, event, () => new Set());
       const registered = handler as (data: unknown) => void;
       handlers.add(registered);
       return () => handlers.delete(registered);
     },
     state,
+    /** Why the connection is not open, as the last attempt failed; undefined while open. */
     lastError,
+    /** What the core last answered to hello; undefined until one has. */
     hello,
+    /** An endpoint said the core from before an update was put back. */
     rolledBack,
+    /** It was refused for good, for the reason in `lastError`. */
     refused,
-    onReconnect(handler) {
+    /** Runs after every reconnect, so stores can reload what they missed. Returns the unsubscribe function. */
+    onReconnect(handler: () => void) {
       reconnectHandlers.add(handler);
       return () => reconnectHandlers.delete(handler);
     },
     changeOver,
+    /** Closes the socket for good. */
     close: stop,
   };
 }
+
+export type WsConnection = ReturnType<typeof createWsConnection>;

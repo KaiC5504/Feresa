@@ -1,9 +1,11 @@
 import { createMemo, createSignal, For, onMount, Show } from "solid-js";
 import type { GithubSummary } from "../protocol/GithubSummary";
 import type { Session } from "../protocol/Session";
+import { Alert } from "../ui/Alert";
 import { Icon } from "../ui/Icon";
 import { linkedSession, Row } from "./GithubList";
 import type { LocalIssues } from "./localIssues";
+import { GhButton } from "./parts";
 
 /** Above the list of a project that got its GitHub remote later: its open issues that Feresa still keeps itself. */
 export function LocalStrip(props: {
@@ -25,25 +27,12 @@ export function LocalStrip(props: {
         <div class="gh-local-line">
           <Icon name="desktop" />
           <b>{issues().length === 1 ? `1 issue is only on ${props.on}` : `${issues().length} issues are only on ${props.on}`}</b>
-          <button type="button" class="gh-pill gh-ghost" aria-expanded={shown()} onClick={() => setShown((on) => !on)}>
-            {shown() ? "Hide" : "Show"}
-          </button>
-          <button
-            type="button"
-            class="gh-pill"
-            disabled={posting() !== undefined}
-            onClick={() => post(issues().map((issue) => issue.number).sort((a, b) => a - b))}
-          >
+          <GhButton kind="ghost" expanded={shown()} onClick={() => setShown((on) => !on)}>{shown() ? "Hide" : "Show"}</GhButton>
+          <GhButton disabled={posting() !== undefined} onClick={() => post(issues().map((issue) => issue.number).sort((a, b) => a - b))}>
             {posting() === undefined ? "Post all" : `Posting #${posting()}…`}
-          </button>
+          </GhButton>
         </div>
-        <Show when={props.local.problem(props.projectId)}>
-          {(problem) => (
-            <p class="gh-local-problem" role="alert">
-              {problem()}
-            </p>
-          )}
-        </Show>
+        <Alert class="gh-local-problem" text={props.local.problem(props.projectId)} />
         <Show when={shown()}>
           <ul class="gh-rows" aria-label={`Issues only on ${props.on}`}>
             <For each={issues()}>
@@ -54,9 +43,9 @@ export function LocalStrip(props: {
                   onOpen={() => props.onOpen(summary)}
                   onRest={() => props.local.store.fetchAhead(props.projectId, "issue", summary.number, true)}
                   end={
-                    <button type="button" class="gh-pill" disabled={posting() !== undefined} onClick={() => post([summary.number])}>
+                    <GhButton disabled={posting() !== undefined} onClick={() => post([summary.number])}>
                       {posting() === summary.number ? "Posting…" : "Post to GitHub"}
-                    </button>
+                    </GhButton>
                   }
                 />
               )}

@@ -1,4 +1,4 @@
-import { createEffect, createSignal, For, type JSX, Match, onCleanup, type Setter, type Accessor, Show, Switch } from "solid-js";
+import { createEffect, createSignal, For, onCleanup, type Setter, type Accessor, Show } from "solid-js";
 import { ChatIcon, type ChatIconName } from "../chat/icons";
 import { elapsed } from "../chat/items/ToolStep";
 import { useConnection } from "../client/connection";
@@ -13,6 +13,7 @@ import { countWords, signsOf, verdictWord } from "./findings";
 import { SkillFiles, type Spot } from "./SkillFiles";
 import { skillsOf } from "./skillsStore";
 import "../drafts/drafts.css";
+import { ProposalCard, QuietCard } from "../drafts/ProposalCard";
 import "./skills.css";
 
 /** Keeps a value of the card under a name while its row comes and goes. */
@@ -27,63 +28,24 @@ const places: { place: SkillPlace; label: string }[] = [
 export function SkillCard(props: { skillId?: string; name: string; status: StepStatus; keep: Keep }) {
   const skills = skillsOf(useConnection());
   const entry = () => (props.skillId === undefined ? undefined : skills.entry(props.skillId));
-  const ready = () => {
-    const now = entry();
-    return now?.state === "ready" ? now.skill : undefined;
-  };
-  const failed = () => {
-    const now = entry();
-    return now?.state === "failed" ? now.message : undefined;
-  };
   const working = () => props.status === "pending" || props.status === "running";
 
   return (
-    <Switch>
-      <Match when={ready()?.state === "open"}>
-        <Open skill={ready()!} keep={props.keep} />
-      </Match>
-      <Match when={ready()}>{(skill) => <Closed skill={skill()} />}</Match>
-      <Match when={props.skillId === undefined}>
-        <Quiet name={props.name}>{working() ? "Reading its files…" : "This skill was not proposed"}</Quiet>
-      </Match>
-      <Match when={entry()?.state === "gone"}>
-        <Quiet name={props.name}>This skill's card is no longer kept here</Quiet>
-      </Match>
-      <Match when={failed()}>
-        {(message) => (
-          <Quiet
-            name={props.name}
-            end={
-              <Button size="sm" onClick={() => skills.reload(props.skillId!)}>
-                Retry
-              </Button>
-            }
-          >
-            {message()}
-          </Quiet>
-        )}
-      </Match>
-      <Match when={true}>
-        <Quiet name={props.name}>
-          <span class="draft-kind">Skill</span>
-        </Quiet>
-      </Match>
-    </Switch>
-  );
-}
-
-function Quiet(props: { name: string; off?: boolean; end?: JSX.Element; children: JSX.Element }) {
-  return (
-    <div class="draft-card" classList={{ "draft-discarded": props.off }}>
-      <div class="draft-head">
-        <ChatIcon name="skill" />
-        <span class="draft-title">{props.name}</span>
-        <Show when={props.end}>
-          <span class="draft-acts">{props.end}</span>
+    <ProposalCard
+      mark={<ChatIcon name="skill" />}
+      title={props.name}
+      kind="Skill"
+      entry={entry()}
+      unmade={working() ? "Reading its files…" : "This skill was not proposed"}
+      gone="This skill's card is no longer kept here"
+      onRetry={() => skills.reload(props.skillId!)}
+    >
+      {(skill) => (
+        <Show when={skill().state === "open"} fallback={<Closed skill={skill()} />}>
+          <Open skill={skill()} keep={props.keep} />
         </Show>
-        <span class="draft-meta">{props.children}</span>
-      </div>
-    </div>
+      )}
+    </ProposalCard>
   );
 }
 
@@ -99,9 +61,9 @@ function Closed(props: { skill: SkillProposal }) {
     }
   };
   return (
-    <Quiet name={props.skill.name} off={props.skill.state !== "approved"}>
+    <QuietCard mark={<ChatIcon name="skill" />} title={props.skill.name} off={props.skill.state !== "approved"}>
       {words()}
-    </Quiet>
+    </QuietCard>
   );
 }
 

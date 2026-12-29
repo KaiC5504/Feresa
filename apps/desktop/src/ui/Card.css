@@ -1,9 +1,20 @@
-.card {
-  padding: 14px 16px 16px;
+/* The frame alone: each of those beside .card sets its own size and padding. */
+.card,
+.agent-task,
+.compact-live,
+.draft-card,
+.gh-card,
+.panel-card,
+.question,
+.work {
   border: 1px solid var(--line);
   border-radius: var(--r-card);
   background: var(--surface);
   box-shadow: var(--sh-card);
+}
+
+.card {
+  padding: 14px 16px 16px;
 }
 
 .card-flush {

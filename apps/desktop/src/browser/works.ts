@@ -4,7 +4,7 @@ import type { Attempt } from "../flows/Notice";
 import type { PageAnswer } from "../protocol/PageAnswer";
 import type { Thread } from "../protocol/Thread";
 import { carry } from "../shell/carry";
-import { messageOf } from "../state/app";
+import { type AppState, messageOf } from "../state/app";
 
 /** A page, a simulator or a screen a chat's Claude uses, from its first use until its turn ends. */
 export type ClaudeWork = {
@@ -34,6 +34,15 @@ type Words = {
   yours: string;
   back: string;
 };
+
+/** For anything Claude sees as a picture. */
+export const wordsFor = (what: string): Words => ({
+  taken: `The owner took the ${what} over.`,
+  late: `The ${what} took too long.`,
+  again: `What you asked for may have been done: look at the ${what} before you do it again.`,
+  yours: `You have this ${what}`,
+  back: `Has the ${what} back`,
+});
 
 const STOPPED = "The owner stopped this.";
 const NOT_DONE = "Nothing was done on it.";
@@ -126,8 +135,6 @@ export function createWorks(kind: string, conn: Connection, attempt: Attempt, wo
 
   return {
     works,
-    /** Something is asked for that has no answer yet. */
-    busy: () => asks.size > 0,
     workIn,
     change,
     goOn,
@@ -135,9 +142,18 @@ export function createWorks(kind: string, conn: Connection, attempt: Attempt, wo
       const work = { place, thread, session, what, taken: false, over: false };
       setWorks((all) => [...all.filter((other) => other.place !== place), work]);
     },
-    /** Those that are gone. */
-    drop(gone: (work: ClaudeWork) => boolean) {
-      if (works().some(gone)) setWorks((all) => all.filter((work) => !gone(work)));
+    /** What Claude does in the place that a session shows, itself or by this command. */
+    atWork(place: string | undefined, session: string, command?: { thread: string; what: string }): { work: ClaudeWork; command: boolean } | undefined {
+      const work = place === undefined ? undefined : workIn(place);
+      if (work !== undefined) return { work, command: false };
+      if (place === undefined || command === undefined) return undefined;
+      return { command: true, work: { place, thread: command.thread, session, what: command.what, taken: false, over: false } };
+    },
+    /** Drops those that are gone, from when the sessions are known. Call inside a reactive root. */
+    dropWhen(state: AppState, gone: (work: ClaudeWork) => boolean) {
+      createEffect(() => {
+        if (state.lists().state === "ready" && works().some(gone)) setWorks((all) => all.filter((work) => !gone(work)));
+      });
     },
     /** `act` in the place once what came before is done, unless it is called off meanwhile. */
     inTurn(place: string, ask: Ask, act: () => Promise<PageAnswer>): Promise<PageAnswer> {
@@ -157,22 +173,26 @@ export function createWorks(kind: string, conn: Connection, attempt: Attempt, wo
         // The core gave up on it, and has told Claude so.
         .catch(() => {});
     },
-    takeOver(place: string) {
-      change(place, { taken: true, what: words.yours });
-      refuse((ask) => ask.place === place, words.taken);
-      rest(place);
-    },
-    giveBack(place: string) {
-      if (workIn(place)?.over) setWorks((all) => all.filter((work) => work.place !== place));
-      else change(place, { taken: false, what: words.back });
-    },
-    /** The chat's own Stop. */
-    stop({ thread }: Pick<ClaudeWork, "thread">) {
-      refuse((ask) => ask.thread === thread, STOPPED);
-      for (const work of works()) if (work.thread === thread) rest(work.place);
-      void attempt("The chat did not stop.", async () => {
-        await conn.request("thread.stop", { thread_id: thread });
-      });
+    forOwner: {
+      /** Something is asked for that has no answer yet. */
+      busy: () => asks.size > 0,
+      takeOver(place: string) {
+        change(place, { taken: true, what: words.yours });
+        refuse((ask) => ask.place === place, words.taken);
+        rest(place);
+      },
+      giveBack(place: string) {
+        if (workIn(place)?.over) setWorks((all) => all.filter((work) => work.place !== place));
+        else change(place, { taken: false, what: words.back });
+      },
+      /** The chat's own Stop. */
+      stop({ thread }: Pick<ClaudeWork, "thread">) {
+        refuse((ask) => ask.thread === thread, STOPPED);
+        for (const work of works()) if (work.thread === thread) rest(work.place);
+        void attempt("The chat did not stop.", async () => {
+          await conn.request("thread.stop", { thread_id: thread });
+        });
+      },
     },
   };
 }

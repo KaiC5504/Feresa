@@ -1,5 +1,6 @@
 import type { Accessor, Setter } from "solid-js";
 import type { QuestionPrompt } from "../protocol/QuestionPrompt";
+import { readStored, writeStored } from "../state/stored";
 import type { ThreadStore } from "./threadStore";
 
 /** What the owner has done with a question so far. The place and the answers are kept until they are sent. */
@@ -17,28 +18,15 @@ type Kept = { step: number; picked: string[][]; typed: string[] };
 
 const keyOf = (id: string) => `feresa.answers.${id}`;
 
-function kept(id: string): Partial<Kept> {
-  try {
-    return JSON.parse(localStorage.getItem(keyOf(id)) ?? "{}") as Partial<Kept>;
-  } catch {
-    return {};
-  }
-}
-
 export function keepAnswers(id: string, now: Kept) {
   const begun = now.picked.some((picks) => picks?.length > 0) || now.typed.some((text) => text);
-  try {
-    if (begun) localStorage.setItem(keyOf(id), JSON.stringify(now));
-    else localStorage.removeItem(keyOf(id));
-  } catch {
-    // A blocked storage keeps them for as long as the chat is in view.
-  }
+  writeStored(keyOf(id), begun ? JSON.stringify(now) : undefined);
 }
 
 export const dropAnswers = (id: string) => localStorage.removeItem(keyOf(id));
 
 export function questionState(store: ThreadStore, id: string): QuestionState {
-  const { step = 0, picked = [], typed = [] } = kept(id);
+  const { step = 0, picked = [], typed = [] } = readStored<Partial<Kept>>(keyOf(id), {});
   return {
     step: store.local(id, "step", step),
     picked: store.local(id, "picked", picked),

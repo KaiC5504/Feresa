@@ -38,7 +38,7 @@ export function FromChrome(props: { folder: string; onClose(): void }) {
 function ToCopy(props: { text: string; what: string }) {
   return (
     <div class="from-chrome-copy">
-      <code title={props.text}>{props.text}</code>
+      <code class="one-line" title={props.text}>{props.text}</code>
       <button type="button" class="btn btn-sm btn-tone" aria-label={`Copy ${props.what}`} onClick={(event) => void copyText(props.text, event.currentTarget)}>
         Copy
       </button>

@@ -1,14 +1,14 @@
 import { createEffect, createResource, createSignal, For, on, onCleanup, onMount, Show } from "solid-js";
 import type { Browsing } from "../browser/browsing";
-import { createHolds, SendCard, WorkCard } from "../browser/Cards";
+import { Busy } from "../browser/Busy";
 import { createCover } from "../browser/cover";
+import { Notes } from "../browser/Notes";
 import type { Hole, Rect } from "../browser/shell";
 import { EmptyState } from "../flows/EmptyState";
 import type { Attempt } from "../flows/Notice";
 import type { AppKind } from "../protocol/AppKind";
 import { Button } from "../ui/Button";
 import { createPixelRatio } from "../ui/pixelRatio";
-import { StatusMark } from "../ui/StatusMark";
 import type { Apps } from "./apps";
 import type { ClaudeApps } from "./claude";
 import { APPS } from "./kinds";
@@ -35,7 +35,6 @@ type Props = {
 /** Another app's window in a tab: this only keeps the room it is laid over. */
 export function AppTab(props: Props) {
   let room!: HTMLDivElement;
-  let notes!: HTMLDivElement;
   const ratio = createPixelRatio();
   const [area, setArea] = createSignal<Rect & { radius: number }>();
   const measure = () => {
@@ -61,10 +60,9 @@ export function AppTab(props: Props) {
   });
   const one = () => props.apps.inFront(props.sessionId);
   const id = () => one()?.id;
-  const key = `app:${props.sessionId}`;
   return (
-    <div class="app-tab">
-      <div ref={room} class="app-room">
+    <div class="app-tab fills">
+      <div ref={room} class="app-room fills">
         <Show when={id()} keyed fallback={<Start {...props} />}>
           {(id) => (
             <Show when={one()?.hangs} fallback={<Laid {...props} id={id} area={area()} ratio={ratio()} />}>
@@ -73,9 +71,13 @@ export function AppTab(props: Props) {
           )}
         </Show>
       </div>
-      <div class="page-notes" ref={notes}>
-        <Notes {...props} column={() => notes} tab={key} />
-      </div>
+      <Notes
+        label="Claude in this app"
+        tab={`app:${props.sessionId}`}
+        browsing={props.browsing}
+        claude={props.claude}
+        at={props.claude?.atWork(props.sessionId)}
+      />
     </div>
   );
 }
@@ -191,10 +193,7 @@ function Start(props: Props) {
     <Show
       when={!starting()}
       fallback={
-        <div class="app-starting" role="status">
-          <StatusMark status="running" />
-          <span>Starting {kind().name}</span>
-        </div>
+        <Busy>Starting {kind().name}</Busy>
       }
     >
       <Show when={!projects.loading}>
@@ -213,7 +212,7 @@ function Start(props: Props) {
               {(project) => (
                 <div class="app-project">
                   <Show when={projects()!.length > 1}>
-                    <span class="app-project-name" title={project.folder}>
+                    <span class="app-project-name one-line" title={project.folder}>
                       {project.name}
                     </span>
                   </Show>
@@ -232,24 +231,9 @@ function Start(props: Props) {
   );
 }
 
-function Notes(props: Props & { column(): HTMLElement; tab: string }) {
-  const hold = createHolds(() => props.column());
-  return (
-    <>
-      <Show when={props.claude?.atWork(props.sessionId)}>
-        {(at) => <WorkCard label="Claude in this app" work={at().work} command={at().command} hold={hold} claude={props.claude!} browsing={props.browsing} />}
-      </Show>
-      <Show when={props.browsing.sending.thing(props.tab)} keyed>
-        {(thing) => <SendCard thing={thing} page={props.tab} hold={hold} browsing={props.browsing} />}
-      </Show>
-    </>
-  );
-}
-
 /** Offers a picture of the window to the chat, in a card over it. */
 export async function sendAppPicture(apps: Apps, browsing: Browsing, one: AppWindow) {
-  const picture = (await apps.shell.look(one.id, STILL_W)).src.split(",")[1]!;
+  const { src } = await apps.shell.look(one.id, STILL_W);
   const name = APPS[one.app].label(one.title);
-  const text = `The picture shows the window of “${name}”.`;
-  browsing.sending.offer(`app:${one.session}`, { icon: "picture", title: "Picture of the app", detail: name, picture, text });
+  browsing.sending.offer(`app:${one.session}`, "app", name, src, `The picture shows the window of “${name}”.`);
 }
