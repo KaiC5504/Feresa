@@ -729,7 +729,7 @@ impl State {
         chat.close();
         self.drop_shown_messages(thread_id);
         self.note(LogLevel::Info, "chat", &format!("close {thread_id}"));
-        self.unsaved.chat(thread_id);
+        add_chat(&mut self.unsaved.chats, thread_id);
         self.unsaved.urgent = true;
         let request = Request::CloseChat {
             thread_id: thread_id.to_owned(),
@@ -784,7 +784,7 @@ impl State {
             tell(chat.waiters, &Err(PhoneError::NotFound));
         }
         self.note(LogLevel::Info, "chat", &format!("gone {thread_id}"));
-        self.unsaved.chat(thread_id);
+        add_chat(&mut self.unsaved.chats, thread_id);
         self.news.gone.push(thread_id.to_owned());
     }
 
@@ -794,8 +794,8 @@ impl State {
             return;
         };
         if change(chat) {
-            self.news.chat(thread_id);
-            self.unsaved.chat(thread_id);
+            add_chat(&mut self.news.chats, thread_id);
+            add_chat(&mut self.unsaved.chats, thread_id);
         } else if chat.due == Due::Done {
             chat.due = Due::Now;
             let text = format!("out of step, asked again {thread_id}");
@@ -940,8 +940,8 @@ impl State {
                         chat.due = Due::Done;
                     }
                     tell(std::mem::take(&mut chat.waiters), &Ok(()));
-                    self.news.chat(&thread_id);
-                    self.unsaved.chat(&thread_id);
+                    add_chat(&mut self.news.chats, &thread_id);
+                    add_chat(&mut self.unsaved.chats, &thread_id);
                     self.drop_taken_messages(&thread_id);
                     self.drop_settled_answers();
                 }
@@ -1104,11 +1104,12 @@ impl News {
     pub fn any(&self) -> bool {
         *self != Self::default()
     }
+}
 
-    pub fn chat(&mut self, thread_id: &str) {
-        if !self.chats.iter().any(|id| id == thread_id) {
-            self.chats.push(thread_id.to_owned());
-        }
+/// Adds a chat to those there is news of, or that are to be saved, once.
+pub fn add_chat(chats: &mut Vec<String>, thread_id: &str) {
+    if !chats.iter().any(|id| id == thread_id) {
+        chats.push(thread_id.to_owned());
     }
 }
 

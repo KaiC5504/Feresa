@@ -4,7 +4,7 @@ use feresa_phone_protocol::{Answer, Answered, AskState, Group, LogLevel, Mark};
 use tokio::sync::oneshot;
 use uuid::Uuid;
 
-use super::{Due, KEPT_FOR_MS, Kept, State, tell};
+use super::{Due, KEPT_FOR_MS, Kept, State, add_chat, tell};
 use crate::saved::SavedAnswer;
 use crate::{PhoneError, UnsentAnswer, failed, home};
 
@@ -160,8 +160,8 @@ impl State {
         home::sort(&mut self.home);
         for (thread_id, chat) in &mut self.chats {
             if chat.set_ask_state(item_id, state) {
-                self.news.chat(thread_id);
-                self.unsaved.chat(thread_id);
+                add_chat(&mut self.news.chats, thread_id);
+                add_chat(&mut self.unsaved.chats, thread_id);
             }
         }
     }

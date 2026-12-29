@@ -13,7 +13,7 @@ use tokio::sync::oneshot;
 use tokio::time::Instant;
 
 use crate::link::{Link, What};
-use crate::state::{Due, KEPT_FOR_MS, State, Tell, tell};
+use crate::state::{Due, KEPT_FOR_MS, State, Tell, add_chat, tell};
 use crate::{NewPicture, PhoneError, SessionPicks, TakenBack, WaitingMessage, failed};
 
 /// How often a PC that says "soon" is asked again.
@@ -425,7 +425,7 @@ impl State {
         self.unsaved.messages = true;
         self.unsaved.urgent = true;
         self.news.home = true;
-        self.news.chat(thread_id);
+        add_chat(&mut self.news.chats, thread_id);
     }
 
     /// Those the PC does not have.

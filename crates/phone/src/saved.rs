@@ -231,12 +231,6 @@ impl Unsaved {
         };
         *self != nothing
     }
-
-    pub fn chat(&mut self, thread_id: &str) {
-        if !self.chats.iter().any(|id| id == thread_id) {
-            self.chats.push(thread_id.to_owned());
-        }
-    }
 }
 
 /// Runs on a thread of its own until the phone is dropped, and writes what is left first.
