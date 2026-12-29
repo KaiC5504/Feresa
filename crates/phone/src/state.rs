@@ -6,7 +6,7 @@ mod answers;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use feresa_phone_protocol::{
@@ -24,7 +24,7 @@ use crate::link::{Link, What};
 use crate::log::{Log, Unwritten};
 use crate::messages::Outgoing;
 use crate::saved::{self, Pairing, Saved, SavedAnswer, SavedHome, SavedPush, Unsaved};
-use crate::{HomeView, LinkPath, LinkState, PhoneError, home};
+use crate::{HomeView, LinkPath, LinkState, PhoneError, home, lock};
 
 /// An answer older than this no longer says what the owner wants now.
 pub const KEPT_FOR_MS: i64 = 24 * 60 * 60 * 1000;
@@ -158,7 +158,7 @@ impl Shared {
     }
 
     pub fn lock(&self) -> MutexGuard<'_, State> {
-        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+        lock(&self.state)
     }
 
     /// Changes the state and wakes whoever waits for what changed.
@@ -173,7 +173,7 @@ impl Shared {
     /// What the last pairing left goes at once: the saver would do it later, and take what is sent
     /// first under this one along.
     pub fn pair(&self, pairing: Pairing) {
-        let _disk = self.disk.lock().unwrap_or_else(PoisonError::into_inner);
+        let _disk = lock(&self.disk);
         saved::erase(&self.dir);
         self.with(|state| {
             state.pair(pairing);
@@ -184,7 +184,7 @@ impl Shared {
     /// Ends the pairing begun as `epoch`. Its files go first: once the app hears of this it may
     /// open the same folder anew.
     pub fn forget(&self, epoch: u64) {
-        let _disk = self.disk.lock().unwrap_or_else(PoisonError::into_inner);
+        let _disk = lock(&self.disk);
         if self.lock().epoch != epoch {
             return;
         }

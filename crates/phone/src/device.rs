@@ -3,7 +3,7 @@
 use std::future::Future;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
@@ -28,7 +28,7 @@ use crate::saved::{self, Pairing};
 use crate::state::{Clock, Need, Shared};
 use crate::{
     HomeView, LinkState, NewPicture, PairedDevice, PhoneError, SessionPicks, TakenBack,
-    UnsentAnswer, WaitingMessage, broken, files, for_ever,
+    UnsentAnswer, WaitingMessage, broken, files, for_ever, lock,
 };
 
 /// A longer one would not fit one frame.
@@ -141,8 +141,7 @@ impl Device {
         for task in &self.tasks {
             task.abort();
         }
-        let driving = self.driving.lock();
-        let driving = driving.unwrap_or_else(PoisonError::into_inner).take();
+        let driving = lock(&self.driving).take();
         if let Some(driving) = driving {
             driving.abort();
             let driver = self.driver.clone();
@@ -152,7 +151,7 @@ impl Device {
                 driver.door.leave(driver.place).await;
             });
         }
-        let mut saver = self.saver.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut saver = lock(&self.saver);
         if let Some(saver) = saver.take() {
             let _ = saver.join();
         }
@@ -231,9 +230,7 @@ impl Device {
 
     pub fn keep_moving(&self, on: bool) {
         let need = on.then(|| self.shared.need());
-        let mut moving = self.moving.lock().unwrap_or_else(PoisonError::into_inner);
-        let before = std::mem::replace(&mut *moving, need);
-        drop(moving);
+        let before = std::mem::replace(&mut *lock(&self.moving), need);
         drop(before);
     }
 
@@ -443,11 +440,7 @@ impl Device {
         let Reply::StartOptions(options) = self.call(Request::StartOptions {}).await? else {
             return Err(broken());
         };
-        let _disk = self
-            .shared
-            .disk
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let _disk = lock(&self.shared.disk);
         // Not into the folder of a pairing that ended meanwhile.
         if self.shared.lock().pairing.is_some() {
             saved::put_start(&self.shared.dir, &options);
@@ -496,7 +489,7 @@ impl Device {
                     return Err(broken());
                 }
             }
-            let _disk = shared.disk.lock().unwrap_or_else(PoisonError::into_inner);
+            let _disk = lock(&shared.disk);
             // Not into the folder of a pairing that ended meanwhile.
             if shared.lock().pairing.is_some() {
                 saved::put_picture(&shared.dir, &picture_id, &picture);
@@ -630,7 +623,7 @@ fn keep_message(
         }
     };
     // Held throughout, so that the saver does not take the pictures for left ones.
-    let _disk = shared.disk.lock().unwrap_or_else(PoisonError::into_inner);
+    let _disk = lock(&shared.disk);
     if shared.lock().pairing.is_none() {
         return Err(PhoneError::NotPaired);
     }

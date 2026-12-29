@@ -22,7 +22,7 @@ mod view;
 use std::future::Future;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime};
 
 use feresa_phone_protocol::{
@@ -546,6 +546,11 @@ fn broken() -> PhoneError {
     PhoneError::Failed {
         message: "Something went wrong in Feresa. Try again.".into(),
     }
+}
+
+/// A panic in one call must not take every later one with it.
+fn lock<T>(of: &Mutex<T>) -> MutexGuard<'_, T> {
+    of.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 async fn for_ever<F: Future<Output = ()>>(work: impl Fn() -> F) {

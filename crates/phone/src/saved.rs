@@ -4,7 +4,7 @@
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, PoisonError};
+use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use feresa_phone_protocol::{Answer, ChatPage, HomeSession, PushSetup, StartOptions};
@@ -14,6 +14,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use crate::files::{self, SavedFiles};
+use crate::lock;
 use crate::log::Unwritten;
 use crate::messages::SavedMessage;
 use crate::state::{Shared, State};
@@ -261,7 +262,7 @@ pub fn keep_saving(shared: Arc<Shared>, dir: PathBuf) {
                 .wait_timeout_while(state, SOON, |state| !state.over && !state.unsaved.urgent)
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
         }
-        let disk = shared.disk.lock().unwrap_or_else(PoisonError::into_inner);
+        let disk = lock(&shared.disk);
         let (work, over) = {
             let mut state = shared.lock();
             (Work::take(&mut state, shared.now_ms()), state.over)

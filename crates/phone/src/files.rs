@@ -5,7 +5,7 @@ use std::collections::VecDeque;
 use std::fs::{self, File};
 use std::io::{self, ErrorKind, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, MutexGuard, PoisonError};
+use std::sync::Arc;
 use std::time::{Duration, UNIX_EPOCH};
 
 use base64::Engine;
@@ -22,7 +22,7 @@ use crate::device::Device;
 use crate::link::{Link, What};
 use crate::saved;
 use crate::state::{Shared, State};
-use crate::{LinkPath, LinkState, NewFile, PhoneError, Transfer, TransferState, broken};
+use crate::{LinkPath, LinkState, NewFile, PhoneError, Transfer, TransferState, broken, lock};
 
 /// What is over stays listed until there are more than these.
 const LISTED: usize = 50;
@@ -599,7 +599,7 @@ impl Moving<'_> {
     async fn fetch_all(&self) -> Step<()> {
         {
             // What is saved meanwhile may not name this folder yet, and would delete it.
-            let _disk = self.disk();
+            let _disk = lock(&self.shared.disk);
             let folder = folder_of(&self.shared.dir, self.id);
             fs::create_dir_all(folder).map_err(unwritten)?;
         }
@@ -658,14 +658,9 @@ impl Moving<'_> {
         Ok(())
     }
 
-    fn disk(&self) -> MutexGuard<'_, ()> {
-        let disk = self.shared.disk.lock();
-        disk.unwrap_or_else(PoisonError::into_inner)
-    }
-
     fn land(&self) -> Step<()> {
         // Held so that an unpairing does not delete them halfway.
-        let _disk = self.disk();
+        let _disk = lock(&self.shared.disk);
         let kept = self.kept()?;
         let into = self.shared.lock().files.into.clone().ok_or(Stop::Soon)?;
         let parts = folder_of(&self.shared.dir, self.id);
@@ -857,7 +852,7 @@ fn take_in(
             "That is {count} files, and 1 to {MOST_FILES} can go at once."
         )));
     }
-    let _disk = shared.disk.lock().unwrap_or_else(PoisonError::into_inner);
+    let _disk = lock(&shared.disk);
     {
         let state = shared.lock();
         if state.pairing.is_none() {

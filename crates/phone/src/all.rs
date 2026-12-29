@@ -5,14 +5,14 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use feresa_phone_protocol::{HomeSession, OtherDevice, PushSetup};
 
 use crate::device::{Device, Knows, Own};
 use crate::saved::{self, Pairing};
 use crate::state::News;
-use crate::{HomeView, LinkPath, LinkState, PairedDevice, PhoneError, Transfer, home};
+use crate::{HomeView, LinkPath, LinkState, PairedDevice, PhoneError, Transfer, home, lock};
 
 /// The devices but the first, whose files are in the phone's own folder.
 const DEVICES: &str = "devices";
@@ -82,7 +82,7 @@ impl All {
     }
 
     fn held(&self) -> MutexGuard<'_, Held> {
-        self.held.lock().unwrap_or_else(PoisonError::into_inner)
+        lock(&self.held)
     }
 
     /// The one that is there without a pairing too.
