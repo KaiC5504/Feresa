@@ -106,13 +106,10 @@ export function DiffTab(props: { sessionId: string; path: string; workdir?: stri
                           </code>
                           : Binary file
                         </p>
-                      ) : file.state === "loading" ? (
+                      ) : file.state !== "ready" ? (
                         <p class="diff-tab-note">
                           <code>{file.path}</code>
-                        </p>
-                      ) : file.state === "failed" ? (
-                        <p class="diff-tab-note">
-                          <code>{file.path}</code>: {file.message}
+                          {file.state === "failed" && `: ${file.message}`}
                         </p>
                       ) : (
                         <DiffView

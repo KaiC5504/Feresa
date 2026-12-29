@@ -175,9 +175,10 @@ function Phone(props: Props & { one: UsedSimulator; onAnother(): void }) {
     pressed.clear();
   }
 
+  let screen!: ReturnType<Simulators["view"]>;
   onMount(() => {
     let size: { width: number; height: number } | undefined;
-    const screen = props.simulators.view(udid, canvas, {
+    screen = props.simulators.view(udid, canvas, {
       first: () => setDrawn(true),
       size(now) {
         size = now;
@@ -185,7 +186,6 @@ function Phone(props: Props & { one: UsedSimulator; onAnother(): void }) {
       },
     });
     void props.attempt("The simulator did not start.", screen.show);
-    pictureOf = () => screen.picture(turned());
     onCleanup(() => {
       letGo();
       const picture = screen.picture(turned(), CARD_PICTURE_W);
@@ -193,12 +193,11 @@ function Phone(props: Props & { one: UsedSimulator; onAnother(): void }) {
       screen.close();
     });
   });
-  let pictureOf: () => string | undefined = () => undefined;
   createEffect(on(running, (now) => now && phone.focus({ preventScroll: true })));
 
   const saving = createSaving(props.attempt, () => shell.save(udid, name));
   const sendPicture = () =>
-    props.browsing.sending.offer(key, "simulator", name, pictureOf(), `The picture shows the screen of the iOS simulator “${name}” (${system}).`);
+    props.browsing.sending.offer(key, "simulator", name, screen.picture(turned()), `The picture shows the screen of the iOS simulator “${name}” (${system}).`);
 
   const place = (event: MouseEvent) => placeOn(canvas.getBoundingClientRect(), turned(), event.clientX, event.clientY);
   function onKey(event: KeyboardEvent, down: boolean) {
