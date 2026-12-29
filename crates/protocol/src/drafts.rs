@@ -53,12 +53,12 @@ pub enum DraftState {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(optional_fields)]
 pub struct IssueDraft {
     pub id: String,
     pub project_id: ProjectId,
     /// The chat whose Claude drafted it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
     pub thread_id: Option<ThreadId>,
     pub title: String,
     /// Markdown.
@@ -69,7 +69,6 @@ pub struct IssueDraft {
     pub assignees: Vec<String>,
     pub state: DraftState,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
     pub posted: Option<GithubLink>,
     pub created_ms: i64,
     pub updated_ms: i64,
@@ -94,19 +93,16 @@ pub struct DraftCreateParams {
 
 /// Only the fields given change.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(optional_fields)]
 pub struct DraftUpdateParams {
     pub draft_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
     pub title: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
     pub body: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
     pub labels: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
     pub assignees: Option<Vec<String>>,
 }
 

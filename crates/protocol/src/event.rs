@@ -10,6 +10,7 @@ use crate::{
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(tag = "type", rename_all = "snake_case")]
+#[ts(optional_fields)]
 pub enum ThreadEvent {
     /// Replaces the item with that id. A new one goes to the end, but before the queued messages
     /// there, which so stay last in the order they go out; a new queued message goes after them.
@@ -23,7 +24,6 @@ pub enum ThreadEvent {
     Moved {
         item_id: ItemId,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[ts(optional)]
         before: Option<ItemId>,
     },
     TextDelta {
@@ -38,7 +38,6 @@ pub enum ThreadEvent {
         turn_id: TurnId,
         outcome: TurnOutcome,
         #[serde(skip_serializing_if = "Option::is_none")]
-        #[ts(optional)]
         usage: Option<Usage>,
     },
     Status {
@@ -66,7 +65,7 @@ pub enum TurnOutcome {
     Failed,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, TS)]
 pub struct ThreadState {
     pub seq: u64,
     pub items: Vec<Item>,
@@ -95,12 +94,7 @@ impl std::error::Error for ApplyError {}
 
 impl ThreadState {
     pub fn new() -> Self {
-        Self {
-            seq: 0,
-            items: Vec::new(),
-            status: ThreadStatus::Idle,
-            meta: ThreadMeta::default(),
-        }
+        Self::default()
     }
 
     /// `seq` must be `self.seq + 1`. On `Gap` the state is unchanged and the caller must load a fresh snapshot.
@@ -176,12 +170,6 @@ impl ThreadState {
 
     fn item_mut(&mut self, id: &ItemId) -> Option<&mut Item> {
         self.position(id).map(|at| &mut self.items[at])
-    }
-}
-
-impl Default for ThreadState {
-    fn default() -> Self {
-        Self::new()
     }
 }
 

@@ -64,12 +64,11 @@ pub enum SkillVerdict {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(optional_fields)]
 pub struct SkillFinding {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
     pub file: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
     pub line: Option<u32>,
     pub text: String,
 }
@@ -103,6 +102,7 @@ pub struct SkillFile {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(optional_fields)]
 pub struct SkillProposal {
     pub id: String,
     /// Goes up with every change, so a window can tell an older answer from a newer one.
@@ -114,16 +114,13 @@ pub struct SkillProposal {
     pub state: SkillState,
     /// Where the skill is installed already, which makes this an update of it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
     pub installed: Option<SkillPlace>,
     /// How the owner approved the installed files. Without it they are not what the owner last saw,
     /// so every file is shown and none has a `change`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
     pub approval: Option<SkillApproval>,
     /// Where it went, once approved.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
     pub place: Option<SkillPlace>,
     pub files: Vec<SkillFile>,
     /// Stands for exactly these files; the skill lock checks it again.
@@ -155,13 +152,12 @@ pub struct SkillFileParams {
 
 /// Neither `text` nor `diff` for a file that is not text.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(optional_fields)]
 pub struct SkillFileShown {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
     pub text: Option<String>,
     /// For a file an update changes or removes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
     pub diff: Option<FileDiff>,
     /// Only its beginning is here.
     pub truncated: bool,

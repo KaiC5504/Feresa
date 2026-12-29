@@ -1,4 +1,3 @@
-use std::fmt::Write as _;
 use std::fs;
 use std::io;
 use std::path::Path;
@@ -15,12 +14,17 @@ pub fn pipe_name(data_dir: &Path) -> String {
     let absolute = std::path::absolute(data_dir).unwrap_or_else(|_| data_dir.to_path_buf());
     let simple = dunce::simplified(&absolute).to_string_lossy();
     let folder = simple.trim_end_matches(['\\', '/']).to_lowercase();
-    let digest = Sha256::digest(folder.as_bytes());
-    let mut name = String::from(r"\\.\pipe\feresa-helper-");
-    for byte in &digest[..8] {
-        write!(name, "{byte:02x}").unwrap();
-    }
-    name
+    let hash = short_hash(folder.as_bytes());
+    format!(r"\\.\pipe\feresa-helper-{hash}")
+}
+
+/// The first 16 hex digits of the SHA-256, which also names a helper's build.
+pub fn short_hash(bytes: &[u8]) -> String {
+    hex(&Sha256::digest(bytes)[..8])
+}
+
+pub fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 /// A data folder's helpers: the main one, and the second one that runs beside a helper that could

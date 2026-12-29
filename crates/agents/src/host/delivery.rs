@@ -27,9 +27,14 @@ pub(crate) enum Event {
 
 pub(crate) struct Delivery {
     events: mpsc::UnboundedSender<Event>,
+    shared: Arc<ChildShared>,
 }
 
 impl Delivery {
+    pub(crate) fn child(&self) -> Arc<ChildShared> {
+        self.shared.clone()
+    }
+
     pub(crate) fn push(&self, event: Event) {
         // The task ends after the child's Exit; nothing after that matters.
         let _ = self.events.send(event);
@@ -45,7 +50,7 @@ pub(crate) fn start(
     let (events, incoming) = mpsc::unbounded_channel();
     let (records, taken) = mpsc::channel(CHANNEL);
     let task = Task {
-        shared,
+        shared: shared.clone(),
         tape,
         last_seq: after_seq,
         waiting: VecDeque::new(),
@@ -57,7 +62,7 @@ pub(crate) fn start(
             .unwrap_or_else(Instant::now),
     };
     tokio::spawn(task.run(incoming, records));
-    (Delivery { events }, taken)
+    (Delivery { events, shared }, taken)
 }
 
 struct Task {

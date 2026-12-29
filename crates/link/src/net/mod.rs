@@ -436,10 +436,9 @@ impl Inner {
     /// Opens a stream that the other side has answered.
     async fn greet(&self, to: &Connection) -> io::Result<(SendStream, RecvStream, Run)> {
         let greeting = async {
-            let (mut send, mut recv) = to.open_bi().await?;
+            let (mut send, recv) = to.open_bi().await?;
             AsyncWriteExt::write_all(&mut send, &self.run).await?;
-            let mut run = Run::default();
-            AsyncReadExt::read_exact(&mut recv, &mut run).await?;
+            let (recv, run) = read_greeting(recv).await?;
             io::Result::Ok((send, recv, run))
         };
         greeting.await.map_err(|err| match close_code(to) {

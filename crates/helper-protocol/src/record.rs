@@ -39,7 +39,7 @@ struct OutHeader {
     offset: u64,
 }
 
-/// `S` is `&str` going out and `String` coming in, so encoding copies no tag.
+/// `S` is `&String` going out and `String` coming in, so encoding copies no tag.
 #[derive(Serialize, Deserialize)]
 struct InHeader<S> {
     seq: u64,
@@ -69,96 +69,76 @@ pub(crate) fn is_record(kind: u16) -> bool {
 
 pub(crate) fn encode(child: u64, record: &Record) -> Frame {
     let Record { seq, at_ms, .. } = *record;
-    match &record.body {
-        RecordBody::Out { offset, bytes } => binary_frame(
-            kind::OUT,
-            child,
-            &OutHeader {
-                seq,
-                at_ms,
-                offset: *offset,
-            },
-            bytes,
-        ),
+    match record.body {
+        RecordBody::Out { offset, ref bytes } => {
+            let header = OutHeader { seq, at_ms, offset };
+            binary_frame(kind::OUT, child, &header, bytes)
+        }
         RecordBody::In {
             after,
-            tag,
+            ref tag,
             last,
-            bytes,
-        } => binary_frame(
-            kind::IN,
-            child,
-            &InHeader {
+            ref bytes,
+        } => {
+            let header = InHeader {
                 seq,
                 at_ms,
-                after: *after,
-                tag: tag.as_str(),
-                last: *last,
-            },
-            bytes,
-        ),
+                after,
+                tag,
+                last,
+            };
+            binary_frame(kind::IN, child, &header, bytes)
+        }
         RecordBody::StdinClosed => {
             json_frame(kind::STDIN_CLOSED, child, &StdinClosedBody { seq, at_ms })
         }
-        RecordBody::Exit { code, stderr_tail } => json_frame(
-            kind::EXIT,
-            child,
-            &ExitBody {
+        RecordBody::Exit {
+            code,
+            ref stderr_tail,
+        } => {
+            let body = ExitBody {
                 seq,
                 at_ms,
-                code: *code,
-                stderr_tail: stderr_tail.as_str(),
-            },
-        ),
+                code,
+                stderr_tail,
+            };
+            json_frame(kind::EXIT, child, &body)
+        }
     }
 }
 
 /// For a frame whose kind passed `is_record`.
 pub(crate) fn decode(frame: Frame) -> Result<Record, MessageError> {
-    match frame.kind {
+    let Frame { kind, body, .. } = frame;
+    let (seq, at_ms, body) = match kind {
         kind::OUT => {
-            let (header, bytes) = split_binary::<OutHeader>(frame.kind, frame.body)?;
-            Ok(Record {
-                seq: header.seq,
-                at_ms: header.at_ms,
-                body: RecordBody::Out {
-                    offset: header.offset,
-                    bytes,
-                },
-            })
+            let (OutHeader { seq, at_ms, offset }, bytes) = split_binary(kind, body)?;
+            (seq, at_ms, RecordBody::Out { offset, bytes })
         }
         kind::IN => {
-            let (header, bytes) = split_binary::<InHeader<String>>(frame.kind, frame.body)?;
-            Ok(Record {
-                seq: header.seq,
-                at_ms: header.at_ms,
-                body: RecordBody::In {
-                    after: header.after,
-                    tag: header.tag,
-                    last: header.last,
-                    bytes,
-                },
-            })
+            let (header, bytes) = split_binary::<InHeader<String>>(kind, body)?;
+            let body = RecordBody::In {
+                after: header.after,
+                tag: header.tag,
+                last: header.last,
+                bytes,
+            };
+            (header.seq, header.at_ms, body)
         }
         kind::STDIN_CLOSED => {
-            let body: StdinClosedBody = parse_json(frame.kind, &frame.body)?;
-            Ok(Record {
-                seq: body.seq,
-                at_ms: body.at_ms,
-                body: RecordBody::StdinClosed,
-            })
+            let StdinClosedBody { seq, at_ms } = parse_json(kind, &body)?;
+            (seq, at_ms, RecordBody::StdinClosed)
         }
         kind::EXIT => {
-            let body: ExitBody<String> = parse_json(frame.kind, &frame.body)?;
-            Ok(Record {
-                seq: body.seq,
-                at_ms: body.at_ms,
-                body: RecordBody::Exit {
-                    code: body.code,
-                    stderr_tail: body.stderr_tail,
-                },
-            })
+            let ExitBody {
+                seq,
+                at_ms,
+                code,
+                stderr_tail,
+            } = parse_json(kind, &body)?;
+            (seq, at_ms, RecordBody::Exit { code, stderr_tail })
         }
-        other => Err(MessageError::UnknownKind(other)),
-    }
+        other => return Err(MessageError::UnknownKind(other)),
+    };
+    Ok(Record { seq, at_ms, body })
 }

@@ -49,42 +49,35 @@ pub struct ChatPrograms {
 
 /// One command, or what one left running, with everything inside it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(optional_fields)]
 pub struct Program {
     pub id: ProgramId,
     /// Absent for one of another device.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
     pub pid: Option<u32>,
     /// The device it runs on, when that is another one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
     pub device: Option<String>,
     pub kind: ProgramKind,
     /// What Claude called the command, or its command line.
     pub name: String,
     /// The command line, when it is not the name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
     pub command: Option<String>,
     /// What Claude said the command it is or comes from is for; absent when it said nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
     pub title: Option<String>,
     /// For `background`, the command that started it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
     pub from: Option<String>,
     /// The tool call that started it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
     pub item_id: Option<ItemId>,
     pub started_ms: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
     pub ended: Option<ProgramEnd>,
     /// In percent of the whole PC, with all inside it; absent until it was measured.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
     pub cpu: Option<f32>,
     /// In bytes, with all inside it.
     pub ram: u64,

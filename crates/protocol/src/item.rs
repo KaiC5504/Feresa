@@ -5,13 +5,12 @@ use crate::rpc::is_false;
 use crate::{ItemId, KeptIssue, TurnId, TurnOutcome};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(optional_fields)]
 pub struct Item {
     pub id: ItemId,
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
     pub turn_id: Option<TurnId>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
     pub parent_id: Option<ItemId>,
     pub at_ms: i64,
     pub body: ItemBody,
@@ -159,35 +158,31 @@ pub struct FileAttachment {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(optional_fields)]
 pub struct ImageRef {
     pub id: String,
     pub media_type: String,
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
     pub width: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
     pub height: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(optional_fields)]
 pub struct ToolStep {
     pub kind: ToolKind,
     pub title: String,
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
     pub detail: Option<String>,
     pub status: StepStatus,
     pub input: serde_json::Value,
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
     pub result: Option<ToolResult>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
     pub duration_ms: Option<u64>,
     /// How long the call has been running, as Claude Code last reported while it runs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
     pub elapsed_s: Option<u64>,
 }
 
@@ -284,14 +279,13 @@ pub enum LineKind {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(optional_fields)]
 pub struct Approval {
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
     pub tool_item_id: Option<ItemId>,
     pub kind: ToolKind,
     pub title: String,
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
     pub detail: Option<String>,
     pub can_allow_for_session: bool,
     pub state: Decision,
@@ -351,16 +345,15 @@ pub enum TodoStatus {
 /// How long the agent worked on a message, over all the turns up to the next one. Turns that
 /// background agents wake it for count too; the time between turns does not.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(optional_fields)]
 pub struct Worked {
     /// In the turns that have ended.
     pub ms: u64,
     /// When the turn under way started.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
     pub since_ms: Option<i64>,
     /// How the last turn ended.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
     pub outcome: Option<TurnOutcome>,
 }
 

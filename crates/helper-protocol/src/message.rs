@@ -247,48 +247,28 @@ struct ErrorBody<S> {
 
 impl ToHelper {
     pub fn to_frame(&self) -> Frame {
-        match self {
-            ToHelper::Hello(hello) => json_frame(kind::HELLO, 0, hello),
-            ToHelper::Spawn(spawn) => json_frame(kind::SPAWN, 0, spawn),
+        match *self {
+            ToHelper::Hello(ref hello) => json_frame(kind::HELLO, 0, hello),
+            ToHelper::Spawn(ref spawn) => json_frame(kind::SPAWN, 0, spawn),
             ToHelper::Write {
                 child,
                 after,
-                tag,
+                ref tag,
                 last,
-                bytes,
-            } => binary_frame(
-                kind::WRITE,
-                *child,
-                &WriteHeader {
-                    after: *after,
-                    tag: tag.as_str(),
-                    last: *last,
-                },
-                bytes,
-            ),
-            ToHelper::CloseStdin { child } => empty_frame(kind::CLOSE_STDIN, *child),
-            ToHelper::Resize { child, cols, rows } => json_frame(
-                kind::RESIZE,
-                *child,
-                &ResizeBody {
-                    cols: *cols,
-                    rows: *rows,
-                },
-            ),
-            ToHelper::Kill { child } => empty_frame(kind::KILL, *child),
-            ToHelper::Replay { child, from_seq } => json_frame(
-                kind::REPLAY,
-                *child,
-                &ReplayBody {
-                    from_seq: *from_seq,
-                },
-            ),
+                ref bytes,
+            } => binary_frame(kind::WRITE, child, &WriteHeader { after, tag, last }, bytes),
+            ToHelper::CloseStdin { child } => empty_frame(kind::CLOSE_STDIN, child),
+            ToHelper::Resize { child, cols, rows } => {
+                json_frame(kind::RESIZE, child, &ResizeBody { cols, rows })
+            }
+            ToHelper::Kill { child } => empty_frame(kind::KILL, child),
+            ToHelper::Replay { child, from_seq } => {
+                json_frame(kind::REPLAY, child, &ReplayBody { from_seq })
+            }
             ToHelper::Consumed { child, seq } => {
-                json_frame(kind::CONSUMED, *child, &SeqBody { seq: *seq })
+                json_frame(kind::CONSUMED, child, &SeqBody { seq })
             }
-            ToHelper::Saved { child, seq } => {
-                json_frame(kind::SAVED, *child, &SeqBody { seq: *seq })
-            }
+            ToHelper::Saved { child, seq } => json_frame(kind::SAVED, child, &SeqBody { seq }),
             ToHelper::Detach => empty_frame(kind::DETACH, 0),
             ToHelper::Shutdown => empty_frame(kind::SHUTDOWN, 0),
             ToHelper::HandOver => empty_frame(kind::HAND_OVER, 0),
@@ -354,44 +334,41 @@ impl ToHelper {
 
 impl FromHelper {
     pub fn to_frame(&self) -> Frame {
-        match self {
-            FromHelper::Welcome(welcome) => json_frame(kind::WELCOME, 0, welcome),
-            FromHelper::Spawned { key, child, pid } => json_frame(
-                kind::SPAWNED,
-                *child,
-                &SpawnedBody {
-                    key: key.as_str(),
-                    pid: *pid,
-                },
-            ),
+        match *self {
+            FromHelper::Welcome(ref welcome) => json_frame(kind::WELCOME, 0, welcome),
+            FromHelper::Spawned {
+                ref key,
+                child,
+                pid,
+            } => json_frame(kind::SPAWNED, child, &SpawnedBody { key, pid }),
             FromHelper::SpawnFailed {
-                key,
-                message,
+                ref key,
+                ref message,
                 not_found,
             } => json_frame(
                 kind::SPAWN_FAILED,
                 0,
                 &SpawnFailedBody {
-                    key: key.as_str(),
-                    message: message.as_str(),
-                    not_found: *not_found,
+                    key,
+                    message,
+                    not_found,
                 },
             ),
             FromHelper::Error {
                 child,
-                code,
-                message,
+                ref code,
+                ref message,
             } => json_frame(
                 kind::ERROR,
                 child.unwrap_or(0),
                 &ErrorBody {
-                    child: *child,
-                    code: code.as_str(),
-                    message: message.as_str(),
+                    child,
+                    code,
+                    message,
                 },
             ),
             FromHelper::Replaced => empty_frame(kind::REPLACED, 0),
-            FromHelper::Record { child, record } => record::encode(*child, record),
+            FromHelper::Record { child, ref record } => record::encode(child, record),
         }
     }
 
@@ -471,13 +448,10 @@ impl ChunkJoiner {
     /// The whole write once its `last` chunk arrives.
     pub fn push(&mut self, bytes: Vec<u8>, last: bool) -> Option<Vec<u8>> {
         if self.pending.is_empty() {
-            if last {
-                return Some(bytes);
-            }
             self.pending = bytes;
-            return None;
+        } else {
+            self.pending.extend_from_slice(&bytes);
         }
-        self.pending.extend_from_slice(&bytes);
         last.then(|| std::mem::take(&mut self.pending))
     }
 }
