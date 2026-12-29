@@ -6,23 +6,23 @@ use std::time::Duration;
 
 use anyhow::Context;
 use feresa_protocol::{
-    DeviceId, NoticeKind, OnSessionChanged, RpcError, Session, SessionId, SessionPlace, ThreadId,
+    DeviceId, NoticeKind, OnSessionChanged, RpcError, Session, SessionId, SessionPlace,
 };
 use rusqlite::Connection;
 use tokio::time::sleep;
 
 use super::plan::{Coming, Kept, Leaving, Side};
 use super::receive::{arrive, go, wake};
-use super::send::{self, OUTGOING_DIR, call_off, goes_on, tell_of_the_end, tell_to_go};
+use super::send::{self, OUTGOING_DIR, call_off, say, tell_of_the_end, tell_to_go};
 use super::undo::{give_up, keep_undoing, tidy};
 use super::wire::{Answer, Ask};
 use super::{delete_folder, plan, work};
 use crate::Core;
 use crate::git;
-use crate::router::{conflict, internal, not_found};
+use crate::router::{conflict, internal, not_found, refuse};
 use crate::session_work::not_here;
 use crate::store::moves::{self as store, MoveRow, MoveState};
-use crate::store::{devices, now_ms, sessions, threads};
+use crate::store::{devices, now_ms, sessions};
 
 const CLOSED: &str = "Feresa was closed before the move was done.";
 /// The pauses before a session that must not run here is frozen once more.
@@ -105,16 +105,12 @@ async fn take_up(core: &Arc<Core>, leaving: Leaving) {
 /// gives way when the two meet.
 pub(crate) async fn take(core: &Arc<Core>, id: &SessionId) -> Result<Session, RpcError> {
     let session = id.clone();
-    let coming = core
-        .store
-        .call(move |db| {
-            let mut all = store::unfinished(db)?.into_iter();
-            let row = all.find(|row| !row.outgoing && row.session_id == session);
-            row.map_or(Ok(None), Coming::read)
-        })
-        .await
-        .map_err(internal)?;
-    if let Some(coming) = coming {
+    let coming = core.db(move |db| {
+        let mut all = store::unfinished(db)?.into_iter();
+        let row = all.find(|row| !row.outgoing && row.session_id == session);
+        row.map_or(Ok(None), Coming::read)
+    });
+    if let Some(coming) = coming.await? {
         return carry_on_here(core, coming).await;
     }
     use_here_again(core, id).await
@@ -123,14 +119,14 @@ pub(crate) async fn take(core: &Arc<Core>, id: &SessionId) -> Result<Session, Rp
 async fn use_here_again(core: &Arc<Core>, id: &SessionId) -> Result<Session, RpcError> {
     let id = id.clone();
     let taken = core
-        .commit(move |db, out| {
+        .change(move |db, out| {
             let tx = db.transaction()?;
             let Some((place, epoch)) = sessions::place(&tx, &id)? else {
-                return Ok(Err(not_found("That session does not exist.")));
+                return Err(refuse(not_found("That session does not exist.")));
             };
             let SessionPlace::Moved { device_id, .. } = &place else {
                 let refused = not_here(&place);
-                return Ok(Err(refused.unwrap_or_else(|| {
+                return Err(refuse(refused.unwrap_or_else(|| {
                     conflict("That session runs on this device already.")
                 })));
             };
@@ -148,10 +144,9 @@ async fn use_here_again(core: &Arc<Core>, id: &SessionId) -> Result<Session, Rpc
             let session = session.context("the session is gone")?;
             out.broadcast::<OnSessionChanged>(&session);
             tx.commit()?;
-            Ok(Ok((session, device_id.clone(), ended)))
+            Ok((session, device_id.clone(), ended))
         })
-        .await
-        .map_err(internal)?;
+        .await;
     let (session, device, ended) = taken?;
     wake(core, session.id.clone());
     let at_work = core.clone();
@@ -183,13 +178,11 @@ async fn carry_on_here(core: &Arc<Core>, coming: Coming) -> Result<Session, RpcE
     let arriving = core.moving.arriving(&coming.id);
     let _held = arriving.held.lock().await;
     let (id, session) = (coming.id.clone(), coming.session_id.clone());
-    let now = core.store.call(move |db| Coming::get(db, &id)).await;
-    let now = now.map_err(internal)?;
+    let now = core.db(move |db| Coming::get(db, &id)).await?;
     if let Some(coming) = now.filter(|it| it.state == MoveState::Ready && !it.plan.undoing) {
         arrive(core, coming, above).await.map_err(internal)?;
     }
-    let there = core.store.call(move |db| sessions::get(db, &session)).await;
-    match there.map_err(internal)? {
+    match core.db(move |db| sessions::get(db, &session)).await? {
         Some(session) if session.place.is_here() => Ok(session),
         _ => Err(conflict(format!(
             "That session has not arrived whole. Turn {device} on to go on with it."
@@ -314,12 +307,8 @@ async fn end(core: Arc<Core>, id: SessionId, device: String) {
         );
         sleep(FREEZE_AGAIN).await;
     }
-    let chats = core.store.call(move |db| threads::list(db, &id)).await;
-    let last = chats.map(|chats| goes_on(&chats, None::<&ThreadId>));
-    if let Ok(Some(chat)) = last {
-        let text = format!(
-            "This session goes on from its newer copy on {device}, so it stopped here. Its files here stay as they are."
-        );
-        core.threads.say(&core, &chat, NoticeKind::Info, text).await;
-    }
+    let text = format!(
+        "This session goes on from its newer copy on {device}, so it stopped here. Its files here stay as they are."
+    );
+    let _ = say(&core, id, None, NoticeKind::Info, text).await;
 }

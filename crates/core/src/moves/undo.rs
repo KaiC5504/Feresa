@@ -6,21 +6,21 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use anyhow::Context;
-use feresa_protocol::{DeviceId, MoveId, NoticeKind, OnSessionChanged, ThreadId};
+use feresa_protocol::{DeviceId, MoveId, NoticeKind, OnSessionChanged};
 use serde::{Deserialize, Serialize};
 use tokio::time::sleep;
 
 use super::exchange::write_through;
 use super::plan::Coming;
 use super::receive::{coming, refused, wake};
-use super::send::goes_on;
+use super::send::say;
 use super::wire::{Answer, staging};
 use super::work::{self, WorkUndo};
 use super::{FilesUndo, delete_folder};
 use crate::Core;
 use crate::git;
 use crate::store::moves::{self as store, MoveState};
-use crate::store::{sessions, threads};
+use crate::store::sessions;
 
 /// The pause after a failed undo, which grows up to the longest.
 const UNDO_AGAIN: Duration = Duration::from_secs(1);
@@ -269,14 +269,8 @@ pub(super) async fn undo(core: &Arc<Core>, mut coming: Coming) -> anyhow::Result
     })
     .await?;
     if !notes.is_empty() {
-        let chats = core
-            .store
-            .call(move |db| threads::list(db, &session))
-            .await?;
-        if let Some(chat) = goes_on(&chats, None::<&ThreadId>) {
-            let text = format!("A move back to this device was undone. {}", notes.join(" "));
-            core.threads.say(core, &chat, NoticeKind::Info, text).await;
-        }
+        let text = format!("A move back to this device was undone. {}", notes.join(" "));
+        say(core, session, None, NoticeKind::Info, text).await?;
     }
     Ok(notes)
 }
