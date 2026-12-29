@@ -282,7 +282,7 @@ export function Sidebar(props: SidebarProps) {
           </div>
         )}
       </Show>
-      <div class="sidebar-announce" aria-live="polite">
+      <div class="sr-only sidebar-announce" aria-live="polite">
         {said()}
       </div>
     </nav>

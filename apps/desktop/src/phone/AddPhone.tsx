@@ -112,7 +112,7 @@ export function AddPhone(props: { store: PhoneStore }) {
           </Show>
         </Show>
       </div>
-      <div class="phone-said" aria-live="polite">
+      <div class="sr-only phone-said" aria-live="polite">
         <Show when={store.joined()}>{(phone) => `Connected. ${phone().name} is paired with this PC.`}</Show>
       </div>
     </section>

@@ -210,15 +210,6 @@
   margin: 0 -14px 0 auto;
 }
 
-.phone-said {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  overflow: hidden;
-  clip-path: inset(50%);
-  white-space: nowrap;
-}
-
 .phone-side {
   display: flex;
   flex: 1;
