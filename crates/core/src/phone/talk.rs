@@ -583,9 +583,11 @@ impl Talk {
                 is_new
             }),
             Heard::Draft(draft) => self.each_open(|chat| chat.hear_of_draft(draft.clone())),
-            Heard::SessionGone(id) => self.gone(|chat| chat.place.session_id == id.0)?,
-            Heard::ProjectGone(id) => self.gone(|chat| chat.project_id == id)?,
-            Heard::Project(_) | Heard::Ended { .. } => {}
+            Heard::SessionGone(gone) => {
+                self.gone(|chat| chat.place.session_id == gone.session_id.0)?;
+            }
+            Heard::ProjectGone(gone) => self.gone(|chat| chat.project_id == gone.project_id)?,
+            Heard::Project(_) | Heard::Alert(_) => {}
         }
         Ok(())
     }
