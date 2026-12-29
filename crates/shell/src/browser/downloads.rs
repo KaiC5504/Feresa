@@ -236,8 +236,7 @@ impl Downloads {
         entry.path = path;
         entry.work = work;
         entry.engine = Engine::Browser(own, None);
-        let known = entry.known(id, false);
-        self.next.push(Next::Record(Change::Keep(known)));
+        self.next.push(entry.kept(id, false));
         self.tell(id);
         self.probe(id);
     }
@@ -445,8 +444,7 @@ impl Downloads {
             Ok(path) => self.finish(id, path),
             Err(NotMoved { is_held: true, .. }) => {
                 if !matches!(entry.engine, Engine::Moving(true)) {
-                    let known = entry.known(id, false);
-                    self.next.push(Next::Record(Change::Keep(known)));
+                    self.next.push(entry.kept(id, false));
                     self.say(
                         id,
                         "It is whole, but another program holds it. Feresa keeps trying.",
@@ -455,10 +453,9 @@ impl Downloads {
                 self.move_into_place(id, true);
             }
             Err(NotMoved { why, .. }) => {
-                let known = entry.known(id, false);
+                self.next.push(entry.kept(id, false));
                 entry.engine = Engine::Over;
                 entry.state = Shown::Failed;
-                self.next.push(Next::Record(Change::Keep(known)));
                 self.tell(id);
                 self.say(id, &why);
             }
@@ -487,9 +484,8 @@ impl Downloads {
         }
         entry.state = Shown::Running;
         entry.had = entry.received;
-        let (known, work) = (entry.known(id, false), entry.work.clone());
-        self.next.push(Next::Clear(work));
-        self.next.push(Next::Record(Change::Keep(known)));
+        self.next.push(Next::Clear(entry.work.clone()));
+        self.next.push(entry.kept(id, false));
         self.tell(id);
     }
 
@@ -540,8 +536,7 @@ impl Downloads {
         {
             // It had not taken its name yet when it took over from a browser's that failed.
             entry.path = fast.target();
-            let known = entry.known(id, false);
-            self.next.push(Next::Record(Change::Keep(known)));
+            self.next.push(entry.kept(id, false));
         }
         // It started over: the file on the server is another one now.
         if entry.total != Some(progress.total) || progress.received < entry.fast {
@@ -569,12 +564,10 @@ impl Downloads {
 
     /// After a failure: with its files still there it waits for another try instead.
     pub fn looked_at_left(&mut self, id: &str, is_left: bool, why: &str) {
-        let Some(entry) = self.all.get_mut(id) else {
+        let entry = self.all.get_mut(id);
+        let Some(entry) = entry.filter(|it| it.state == Shown::Running) else {
             return;
         };
-        if entry.state != Shown::Running {
-            return;
-        }
         if is_left {
             entry.state = Shown::Paused;
             self.tell(id);
@@ -585,12 +578,10 @@ impl Downloads {
     }
 
     pub fn pause(&mut self, id: &str) -> Result<(), String> {
-        let Some(entry) = self.all.get(id) else {
+        let entry = self.all.get(id);
+        let Some(entry) = entry.filter(|it| it.state == Shown::Running) else {
             return Ok(());
         };
-        if entry.state != Shown::Running {
-            return Ok(());
-        }
         match &entry.engine {
             Engine::Browser(own, _) => {
                 own.pause();
@@ -603,12 +594,10 @@ impl Downloads {
     }
 
     pub fn resume(&mut self, id: &str) -> Result<(), String> {
-        let Some(entry) = self.all.get_mut(id) else {
+        let entry = self.all.get_mut(id);
+        let Some(entry) = entry.filter(|it| it.state == Shown::Paused) else {
             return Ok(());
         };
-        if entry.state != Shown::Paused {
-            return Ok(());
-        }
         match &entry.engine {
             Engine::Browser(own, _) => {
                 if !own.resume() {
@@ -643,12 +632,9 @@ impl Downloads {
     }
 
     pub fn cancel(&mut self, id: &str) -> Result<(), String> {
-        let Some(entry) = self.all.get(id) else {
+        let Some(entry) = self.all.get(id).filter(|it| it.is_unfinished()) else {
             return Ok(());
         };
-        if !entry.is_unfinished() {
-            return Ok(());
-        }
         match &entry.engine {
             Engine::Browser(own, _) => {
                 own.cancel();
@@ -680,8 +666,7 @@ impl Downloads {
         entry.engine = Engine::Over;
         entry.state = Shown::Done;
         entry.received = entry.total.unwrap_or(entry.received);
-        let known = entry.known(id, true);
-        self.next.push(Next::Record(Change::Keep(known)));
+        self.next.push(entry.kept(id, true));
         self.tell(id);
     }
 
@@ -810,21 +795,8 @@ impl Downloads {
         self.all.get(id).map(|it| it.path.clone())
     }
 
-    pub fn addresses(&self, id: &str) -> Vec<Url> {
-        let entry = self.all.get(id);
-        entry.map(|it| it.addresses.clone()).unwrap_or_default()
-    }
-
-    pub fn from(&self, id: &str) -> Option<Url> {
-        Url::parse(self.all.get(id)?.from.as_deref()?).ok()
-    }
-
-    pub fn is_top(&self, id: &str) -> bool {
-        self.all.get(id).is_some_and(|it| it.is_top)
-    }
-
-    pub fn total(&self, id: &str) -> Option<u64> {
-        self.all.get(id)?.total
+    pub fn entry(&self, id: &str) -> Option<&Entry> {
+        self.all.get(id)
     }
 
     /// What its folder says about it, but for its place.
