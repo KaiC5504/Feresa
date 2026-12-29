@@ -435,7 +435,7 @@ impl Inner {
 
 /// The last bytes of stderr.
 #[derive(Default)]
-pub(super) struct Tail {
+pub struct Tail {
     bytes: VecDeque<u8>,
     cut: bool,
 }
@@ -453,7 +453,7 @@ impl Tail {
         }
     }
 
-    pub(super) fn push(&mut self, chunk: &[u8], max: usize) {
+    pub fn push(&mut self, chunk: &[u8], max: usize) {
         self.bytes.extend(chunk);
         let excess = self.bytes.len().saturating_sub(max);
         if excess > 0 {
@@ -462,7 +462,7 @@ impl Tail {
         }
     }
 
-    fn text(&self) -> String {
+    pub fn text(&self) -> String {
         let bytes: Vec<u8> = self.bytes.iter().copied().collect();
         // The cut can land inside a UTF-8 character; its leftover continuation bytes would
         // decode as replacement characters.

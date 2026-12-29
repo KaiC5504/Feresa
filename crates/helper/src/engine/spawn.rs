@@ -430,7 +430,7 @@ fn wide(text: &str) -> io::Result<Vec<u16>> {
     Ok(text.encode_utf16().chain([0]).collect())
 }
 
-pub(crate) fn check(ok: i32) -> io::Result<()> {
+pub fn check(ok: i32) -> io::Result<()> {
     if ok == 0 {
         Err(io::Error::last_os_error())
     } else {
@@ -442,7 +442,7 @@ pub(crate) fn check(ok: i32) -> io::Result<()> {
 ///
 /// # Safety
 /// `raw` must be null, INVALID_HANDLE_VALUE, or an open handle that nothing else owns.
-pub(super) unsafe fn owned(raw: HANDLE) -> io::Result<OwnedHandle> {
+pub unsafe fn owned(raw: HANDLE) -> io::Result<OwnedHandle> {
     if raw.is_null() || raw == INVALID_HANDLE_VALUE {
         return Err(io::Error::last_os_error());
     }

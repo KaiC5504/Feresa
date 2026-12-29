@@ -2,45 +2,26 @@
 //! and a child that is inside it before it runs a single instruction.
 
 use std::io;
-use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+use std::os::windows::io::AsRawHandle;
 use std::ptr;
 
+use feresa_helper::engine::{self, check, owned};
 use tokio::process::Child;
-use windows_sys::Win32::Foundation::{HANDLE, INVALID_HANDLE_VALUE};
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
 };
 use windows_sys::Win32::System::JobObjects::{
-    AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
-    JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
-    JobObjectBasicAccountingInformation, JobObjectExtendedLimitInformation,
-    QueryInformationJobObject, SetInformationJobObject, TerminateJobObject,
+    JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, JobObjectBasicAccountingInformation,
+    QueryInformationJobObject,
 };
 use windows_sys::Win32::System::Threading::{OpenThread, ResumeThread, THREAD_SUSPEND_RESUME};
 
-/// The exit code every process ended through the job gets.
-const KILLED: u32 = 1;
-
-/// A Job Object with kill-on-close: when its handle closes, every process in it ends.
-pub struct Job(OwnedHandle);
+/// The engine's job, for a child this process starts itself.
+pub struct Job(engine::Job);
 
 impl Job {
     pub fn new() -> io::Result<Job> {
-        // SAFETY: both pointers may be null (default security, no name); the result is a fresh
-        // handle or null, which `owned` checks.
-        let job = Job(unsafe { owned(CreateJobObjectW(ptr::null(), ptr::null())) }?);
-        let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
-        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-        // SAFETY: `limits` is the struct this information class expects, passed with its size.
-        check(unsafe {
-            SetInformationJobObject(
-                job.raw(),
-                JobObjectExtendedLimitInformation,
-                (&raw const limits).cast(),
-                size_of_val(&limits) as u32,
-            )
-        })?;
-        Ok(job)
+        engine::Job::new().map(Job)
     }
 
     /// Puts a child started with `CREATE_SUSPENDED` into the job, then lets it run. Assigning
@@ -50,14 +31,12 @@ impl Job {
         let (Some(process), Some(pid)) = (child.raw_handle(), child.id()) else {
             return Err(io::Error::other("the child has already exited"));
         };
-        // SAFETY: both handles are open: `self` owns the job and `child` the process.
-        check(unsafe { AssignProcessToJobObject(self.raw(), process) })?;
+        self.0.assign(process)?;
         resume_threads(pid)
     }
 
     pub fn terminate(&self) -> io::Result<()> {
-        // SAFETY: the job handle is open for as long as `self` lives.
-        check(unsafe { TerminateJobObject(self.raw(), KILLED) })
+        self.0.terminate()
     }
 
     pub fn active_processes(&self) -> io::Result<u32> {
@@ -66,7 +45,7 @@ impl Job {
         // the returned-length pointer may be null.
         check(unsafe {
             QueryInformationJobObject(
-                self.raw(),
+                self.0.raw(),
                 JobObjectBasicAccountingInformation,
                 (&raw mut info).cast(),
                 size_of_val(&info) as u32,
@@ -74,10 +53,6 @@ impl Job {
             )
         })?;
         Ok(info.ActiveProcesses)
-    }
-
-    fn raw(&self) -> HANDLE {
-        self.0.as_raw_handle()
     }
 }
 
@@ -116,24 +91,4 @@ fn resume_threads(pid: u32) -> io::Result<()> {
         )));
     }
     Ok(())
-}
-
-/// Takes ownership of a handle a Win32 call just returned, so it is closed exactly once.
-///
-/// # Safety
-/// `raw` must be null, INVALID_HANDLE_VALUE, or an open handle that nothing else owns.
-unsafe fn owned(raw: HANDLE) -> io::Result<OwnedHandle> {
-    if raw.is_null() || raw == INVALID_HANDLE_VALUE {
-        return Err(io::Error::last_os_error());
-    }
-    // SAFETY: the caller guarantees `raw` is open and unowned.
-    Ok(unsafe { OwnedHandle::from_raw_handle(raw) })
-}
-
-fn check(ok: i32) -> io::Result<()> {
-    if ok == 0 {
-        Err(io::Error::last_os_error())
-    } else {
-        Ok(())
-    }
 }

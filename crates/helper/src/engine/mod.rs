@@ -29,10 +29,11 @@ use windows_sys::Win32::Foundation::WAIT_TIMEOUT;
 use windows_sys::Win32::System::Threading::WaitForSingleObject;
 
 use self::console::Pty;
-use self::job::Job;
 
+pub use self::child::Tail;
+pub use self::job::Job;
 pub use self::pass::{StoodBy, Successor, Taken, take_from_predecessor};
-pub use self::spawn::start_alone;
+pub use self::spawn::{check, owned, start_alone};
 
 /// What a record weighs against the limits on top of its bytes, so empty ones count too.
 const RECORD_OVERHEAD: usize = 64;
@@ -661,7 +662,8 @@ impl State {
 impl ChildState {
     fn terminate(&self) {
         if let Some(handles) = &self.handles {
-            handles.job.terminate();
+            // A failure leaves the tree to kill-on-close when the job is dropped.
+            let _ = handles.job.terminate();
         }
     }
 

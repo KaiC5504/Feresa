@@ -11,6 +11,7 @@ use std::ptr;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+use feresa_helper::engine;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command};
 use tokio::sync::Notify;
@@ -280,37 +281,19 @@ async fn keep_tail(mut stderr: ChildStderr, tail: Arc<Mutex<Tail>>, idle: Arc<No
 /// The last `STDERR_TAIL` bytes of stderr.
 #[derive(Default)]
 struct Tail {
-    bytes: VecDeque<u8>,
-    cut: bool,
+    kept: engine::Tail,
     /// All that was ever pushed.
     seen: u64,
 }
 
 impl Tail {
     fn push(&mut self, chunk: &[u8]) {
-        self.bytes.extend(chunk);
+        self.kept.push(chunk, STDERR_TAIL);
         self.seen += chunk.len() as u64;
-        let excess = self.bytes.len().saturating_sub(STDERR_TAIL);
-        if excess > 0 {
-            self.bytes.drain(..excess);
-            self.cut = true;
-        }
     }
 
     fn text(&self) -> String {
-        let bytes: Vec<u8> = self.bytes.iter().copied().collect();
-        // The cut can land inside a UTF-8 character; its leftover continuation bytes would
-        // decode as replacement characters.
-        let skip = if self.cut {
-            bytes
-                .iter()
-                .take(3)
-                .take_while(|b| (**b & 0xC0) == 0x80)
-                .count()
-        } else {
-            0
-        };
-        String::from_utf8_lossy(&bytes[skip..]).into_owned()
+        self.kept.text()
     }
 }
 
