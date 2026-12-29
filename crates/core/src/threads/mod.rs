@@ -18,8 +18,8 @@ use std::time::Duration;
 use feresa_agents::AgentDriver;
 use feresa_protocol::{
     AgentKind, BackgroundTask, ContextReport, Decision, Empty, FileAttachment, ImageInput, Item,
-    ItemId, NoticeKind, ProjectId, RewindCheck, RpcError, RunningKind, SessionId, ThreadId,
-    ThreadSendResult, ThreadSnapshot,
+    ItemId, NoticeKind, ProjectId, QueueEditParams, RewindCheck, RewindParams, RpcError,
+    RunningKind, SessionId, ThreadId, ThreadSendResult, ThreadSnapshot,
 };
 use futures_util::future::BoxFuture;
 use tokio::sync::{Notify, mpsc, oneshot};
@@ -236,13 +236,7 @@ impl Command {
 pub(crate) enum Act {
     Prewarm,
     Retry,
-    /// Takes the chat back to before the message, and its files when `files`; `losing` are the
-    /// owner's own changes they agreed to lose.
-    Rewind {
-        item_id: ItemId,
-        files: bool,
-        losing: Vec<String>,
-    },
+    Rewind(RewindParams),
     RewindUndo,
     Stop,
     Queue(ItemId, Change),
@@ -267,12 +261,7 @@ pub(crate) enum Change {
     Remove,
     /// To just before that one, or last.
     Move(Option<ItemId>),
-    Edit {
-        text: String,
-        images: Vec<ImageInput>,
-        mentions: Vec<String>,
-        attachments: Vec<FileAttachment>,
-    },
+    Edit(QueueEditParams),
 }
 
 #[derive(Default)]

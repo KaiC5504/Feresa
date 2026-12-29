@@ -176,20 +176,16 @@ impl ThreadTask {
                 };
                 self.emit(ThreadEvent::Moved { item_id, before }).await;
             }
-            Change::Edit {
-                text,
-                images,
-                mentions,
-                attachments,
-            } => {
-                let refs = images::store(&self.core.config.data_dir, &self.id, &images).await?;
+            Change::Edit(said) => {
+                let (dir, images) = (&self.core.config.data_dir, &said.images);
+                let images = images::store(dir, &self.id, images).await?;
                 self.editing.take_if(of_this);
                 if let Some(mut item) = self.item(&item_id).cloned() {
                     item.body = ItemBody::UserMessage {
-                        text,
-                        images: refs,
-                        mentions,
-                        attachments,
+                        text: said.text,
+                        images,
+                        mentions: said.mentions,
+                        attachments: said.attachments,
                         queued: true,
                         held_back: false,
                         worked: None,

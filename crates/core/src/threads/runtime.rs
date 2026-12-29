@@ -859,11 +859,7 @@ impl ThreadTask {
         match act {
             Act::Prewarm => self.prewarm().await,
             Act::Retry => self.retry().await,
-            Act::Rewind {
-                item_id,
-                files,
-                losing,
-            } => self.rewind(&item_id, files, &losing).await,
+            Act::Rewind(to) => self.rewind(&to.item_id, to.files, &to.losing).await,
             Act::RewindUndo => self.rewind_undo().await,
             Act::Stop => {
                 self.core.work_throughs.owner_stopped(&self.id);
