@@ -7,34 +7,24 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use base64::Engine;
-use base64::engine::general_purpose::STANDARD as BASE64;
 use feresa_phone_protocol::{
-    Answer, Answered, AppInfo, ChatPage, MOST_PICTURE_BYTES, MOST_PICTURES, NewSession, PushSetup,
-    Reply, Request, SentPicture, StartOptions,
+    AppInfo, PushSetup, Reply, Request,
     card::{self, Card},
 };
 use tokio::runtime::Handle;
 use tokio::sync::{oneshot, watch};
 use tokio::task::{self, AbortHandle};
 use tokio::time::timeout;
-use uuid::Uuid;
 
 use crate::door::Door;
 use crate::drive::Driver;
 use crate::link::What;
-use crate::messages::{NEW_SESSION, SavedMessage};
 use crate::saved;
 use crate::state::{Clock, Need, Shared};
-use crate::{
-    LinkState, NewPicture, PairedDevice, PhoneError, SessionPicks, broken, failed, files, for_ever,
-    lock,
-};
+use crate::{LinkState, PairedDevice, PhoneError, broken, files, for_ever, lock};
 
-/// A longer one would not fit one frame.
-const MOST_TEXT: usize = 1 << 20;
 /// How long a call waits for the device when the caller does not say.
-const PATIENCE: Duration = Duration::from_secs(10);
+pub const PATIENCE: Duration = Duration::from_secs(10);
 /// A changed file can take git a while to compare.
 const LONG_PATIENCE: Duration = Duration::from_secs(30);
 /// A session of its own gets a copy of the whole repository.
@@ -264,91 +254,6 @@ impl Device {
         self.run(async move { log_gone(&shared).await }).await;
     }
 
-    /// The chat's last rows; it then stays up to date through `chat_changed` until `close_chat`,
-    /// also when this fails because the PC is out of reach.
-    pub async fn open_chat(&self, thread_id: String) -> Result<ChatPage, PhoneError> {
-        self.attempt(|shared| async move {
-            let _need = shared.need();
-            let saved = shared.saved_chat(&thread_id);
-            let page = shared.with(|state| state.open_chat(&thread_id, saved));
-            within(&shared, PATIENCE, page).await?;
-            let page = shared.lock().open_page(&thread_id);
-            page.ok_or(PhoneError::NotFound)
-        })
-        .await
-    }
-
-    /// The whole page of an open chat, with earlier rows added in front.
-    pub async fn older(&self, thread_id: String) -> Result<ChatPage, PhoneError> {
-        self.attempt(|shared| async move {
-            if let Some(rows) = shared.with(|state| state.older(&thread_id))? {
-                within(&shared, PATIENCE, rows).await?;
-            }
-            let page = shared.lock().open_page(&thread_id);
-            page.ok_or(PhoneError::NotFound)
-        })
-        .await
-    }
-
-    /// Connects if need be. `OutOfReach` after `within_ms`: the answer is then kept, and goes
-    /// again by itself on the next connection.
-    pub async fn answer(
-        &self,
-        thread_id: String,
-        item_id: String,
-        answer: Answer,
-        within_ms: u64,
-    ) -> Result<Answered, PhoneError> {
-        self.attempt(|shared| async move {
-            let _need = shared.need();
-            let answered = shared.with(|state| {
-                if state.pairing.is_none() {
-                    return Err(PhoneError::NotPaired);
-                }
-                Ok(state.keep_answer(thread_id, item_id, answer))
-            })?;
-            within(&shared, Duration::from_millis(within_ms), answered).await
-        })
-        .await
-    }
-
-    /// Returns once the PC has the message, or with `OutOfReach` after `within_ms`: it then goes
-    /// again by itself on every connection until the PC has it, once.
-    pub async fn send(
-        &self,
-        thread_id: String,
-        text: String,
-        pictures: Vec<NewPicture>,
-        within_ms: u64,
-    ) -> Result<(), PhoneError> {
-        self.attempt(|shared| async move {
-            fits(&text, &pictures)?;
-            let _need = shared.need();
-            let sent = keep_message(&shared, To::Chat(thread_id), text, pictures)?;
-            within(&shared, Duration::from_millis(within_ms), sent).await
-        })
-        .await
-    }
-
-    /// Keeps a new session with its first message, and returns its chat at once. The PC makes the
-    /// session on the connection there is or the next one, once.
-    pub async fn start(
-        &self,
-        picks: SessionPicks,
-        text: String,
-        pictures: Vec<NewPicture>,
-    ) -> Result<String, PhoneError> {
-        self.attempt(|shared| async move {
-            fits(&text, &pictures)?;
-            let thread_id = Uuid::now_v7().to_string();
-            let to = To::New(thread_id.clone(), Box::new(picks));
-            // It is told of like any message nobody waits for.
-            drop(keep_message(&shared, to, text, pictures)?);
-            Ok(thread_id)
-        })
-        .await
-    }
-
     /// Connects if a message waits, and returns once none does; `false` when one still waits
     /// after `within_ms`.
     pub async fn deliver(&self, within_ms: u64) -> bool {
@@ -365,63 +270,6 @@ impl Device {
         })
         .await
         .unwrap_or_default()
-    }
-
-    /// What a new session can start with, as the PC last said.
-    pub fn saved_start_options(&self) -> Option<StartOptions> {
-        saved::load_start(&self.shared.dir)
-    }
-
-    pub async fn start_options(&self) -> Result<StartOptions, PhoneError> {
-        let Reply::StartOptions(options) = self.call(Request::StartOptions {}).await? else {
-            return Err(broken());
-        };
-        let _disk = lock(&self.shared.disk);
-        // Not into the folder of a pairing that ended meanwhile.
-        if self.shared.lock().pairing.is_some() {
-            saved::put_start(&self.shared.dir, &options);
-        }
-        Ok(options)
-    }
-
-    /// A picture in a chat, kept on the phone once it has come.
-    pub async fn picture(
-        &self,
-        thread_id: String,
-        picture_id: String,
-    ) -> Result<Vec<u8>, PhoneError> {
-        self.attempt(|shared| async move {
-            if let Some(kept) = saved::load_picture(&shared.dir, &picture_id) {
-                return Ok(kept);
-            }
-            let mut picture = Vec::new();
-            loop {
-                let request = Request::Picture {
-                    thread_id: thread_id.clone(),
-                    picture_id: picture_id.clone(),
-                    at: picture.len() as u64,
-                };
-                let Reply::Picture { size, data } = call(&shared, request).await? else {
-                    return Err(broken());
-                };
-                let part = BASE64.decode(data).map_err(|_| broken())?;
-                let ends = part.is_empty();
-                picture.extend(part);
-                if picture.len() as u64 >= size {
-                    break;
-                }
-                if ends {
-                    return Err(broken());
-                }
-            }
-            let _disk = lock(&shared.disk);
-            // Not into the folder of a pairing that ended meanwhile.
-            if shared.lock().pairing.is_some() {
-                saved::put_picture(&shared.dir, &picture_id, &picture);
-            }
-            Ok(picture)
-        })
-        .await
     }
 
     /// Connects if need be. Kept, and sent again on each connection until the PC has it; also
@@ -505,86 +353,8 @@ impl Device {
     }
 }
 
-/// Whether one message can carry it all.
-fn fits(text: &str, pictures: &[NewPicture]) -> Result<(), PhoneError> {
-    let size: usize = pictures.iter().map(|picture| picture.data.len()).sum();
-    let why = if pictures.len() > MOST_PICTURES || size > MOST_PICTURE_BYTES {
-        "Those pictures are too big to send at once."
-    } else if text.len() > MOST_TEXT {
-        "That message is too long to send."
-    } else {
-        return Ok(());
-    };
-    Err(failed(why))
-}
-
-enum To {
-    Chat(String),
-    /// A chat of a session that is not there yet.
-    New(String, Box<SessionPicks>),
-}
-
-/// Keeps the message, on disk first, and starts it on its way.
-fn keep_message(
-    shared: &Shared,
-    to: To,
-    text: String,
-    pictures: Vec<NewPicture>,
-) -> Result<oneshot::Receiver<Result<(), PhoneError>>, PhoneError> {
-    let (thread_id, title, project, start) = match to {
-        To::Chat(thread_id) => {
-            let (title, project) = shared.chat_names(&thread_id);
-            (thread_id, title, project, None)
-        }
-        To::New(thread_id, picks) => {
-            let session = NewSession {
-                session_id: Uuid::now_v7().to_string(),
-                thread_id: thread_id.clone(),
-                project_id: picks.project_id,
-                worktree: picks.worktree,
-                issue: picks.issue,
-                model: picks.model,
-                effort: picks.effort,
-                mode: picks.mode,
-            };
-            (thread_id, NEW_SESSION.into(), picks.project, Some(session))
-        }
-    };
-    // Held throughout, so that the saver does not take the pictures for left ones.
-    let _disk = lock(&shared.disk);
-    if shared.lock().pairing.is_none() {
-        return Err(PhoneError::NotPaired);
-    }
-    let mut sent = Vec::new();
-    let mut bytes = Vec::new();
-    for picture in pictures {
-        let picture_id = Uuid::now_v7().to_string();
-        saved::put_outgoing(&shared.dir, &picture_id, &picture.data)
-            .map_err(|err| failed(format!("The picture could not be kept: {err}")))?;
-        sent.push(SentPicture {
-            picture_id,
-            media_type: picture.media_type,
-            size: picture.data.len() as u64,
-        });
-        bytes.push(picture.data);
-    }
-    let message = SavedMessage {
-        send_id: Uuid::now_v7().to_string(),
-        thread_id,
-        text,
-        pictures: sent,
-        at_ms: shared.now_ms(),
-        title,
-        project,
-        tried_ms: None,
-        start,
-        refused: None,
-    };
-    Ok(shared.with(|state| state.keep_message(message, bytes)))
-}
-
 /// Asks the PC once, on the connection there is or the next one.
-async fn call(shared: &Arc<Shared>, request: Request) -> Result<Reply, PhoneError> {
+pub async fn call(shared: &Arc<Shared>, request: Request) -> Result<Reply, PhoneError> {
     let patience = match &request {
         Request::Fork { .. } => FORK_PATIENCE,
         _ => LONG_PATIENCE,
@@ -605,7 +375,7 @@ async fn log_gone(shared: &Shared) {
     let _ = timeout(LAST_LOG, gone).await;
 }
 
-async fn within<T>(
+pub async fn within<T>(
     shared: &Shared,
     limit: Duration,
     answer: oneshot::Receiver<Result<T, PhoneError>>,

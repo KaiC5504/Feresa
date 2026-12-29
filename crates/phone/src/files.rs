@@ -22,7 +22,9 @@ use crate::device::Device;
 use crate::link::{Link, What};
 use crate::saved;
 use crate::state::{Shared, State};
-use crate::{LinkPath, LinkState, NewFile, PhoneError, Transfer, TransferState, failed, lock};
+use crate::{
+    LinkPath, LinkState, NewFile, Phone, PhoneError, Transfer, TransferState, failed, lock,
+};
 
 /// What is over stays listed until there are more than these.
 const LISTED: usize = 50;
@@ -904,15 +906,23 @@ impl Device {
         self.shared
             .with(|state| state.files.into = Some(folder.into()));
     }
+}
 
+#[uniffi::export]
+impl Phone {
+    /// Takes the files in and sends them once those before them are through, into `folder` on the
+    /// device or its Downloads; answers the transfer's id. It goes on by itself on every
+    /// connection. With an `id`, a UUID, the same files handed over again are sent once.
     pub async fn send_files(
         &self,
+        device: Option<String>,
         files: Vec<NewFile>,
         folder: Option<String>,
         id: Option<String>,
     ) -> Result<String, PhoneError> {
-        self.attempt(|shared| async move { take_in(&shared, files, folder, id) })
-            .await
+        let device = self.all.one(device.as_deref())?;
+        let taken = device.attempt(|shared| async move { take_in(&shared, files, folder, id) });
+        taken.await
     }
 }
 

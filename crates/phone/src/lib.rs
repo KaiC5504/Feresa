@@ -2,6 +2,7 @@
 //! the answers that have not reached it yet. It also builds and tests on Windows.
 
 mod all;
+mod asks;
 mod chat;
 mod compacting;
 mod demo;
@@ -26,8 +27,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime};
 
 use feresa_phone_protocol::{
-    Answer, Answered, AppInfo, ChangedFile, ChatPage, Diff, LogLevel, OpenIssue, PcFolders,
-    PushSetup, Reply, Request, StartOptions,
+    AppInfo, ChangedFile, ChatPage, Diff, LogLevel, OpenIssue, PcFolders, PushSetup, Reply, Request,
 };
 use futures_util::FutureExt;
 use futures_util::future::join_all;
@@ -199,62 +199,13 @@ impl Phone {
         join_all(every.iter().map(|device| device.finish_log())).await;
     }
 
-    /// The chat's last rows; it then stays up to date through `chat_changed` until `close_chat`,
-    /// also when this fails because its device is out of reach.
-    pub async fn open_chat(&self, thread_id: String) -> Result<ChatPage, PhoneError> {
-        self.all.with_chat(&thread_id).open_chat(thread_id).await
-    }
-
-    /// The whole page of an open chat, with earlier rows added in front.
-    pub async fn older(&self, thread_id: String) -> Result<ChatPage, PhoneError> {
-        self.all.with_page(&thread_id).older(thread_id).await
-    }
-
     pub fn close_chat(&self, thread_id: String) {
         self.change_all(|state| state.close_chat(&thread_id));
-    }
-
-    /// Connects if need be. `OutOfReach` after `within_ms`: the answer is then kept, and goes
-    /// again by itself on the next connection.
-    pub async fn answer(
-        &self,
-        thread_id: String,
-        item_id: String,
-        answer: Answer,
-        within_ms: u64,
-    ) -> Result<Answered, PhoneError> {
-        let device = self.all.with_chat(&thread_id);
-        device.answer(thread_id, item_id, answer, within_ms).await
     }
 
     /// Answers no device has confirmed, the ones on their way included.
     pub fn unsent(&self) -> Vec<UnsentAnswer> {
         self.of_every(|state| state.unsent())
-    }
-
-    /// Returns once the chat's device has the message, or with `OutOfReach` after `within_ms`: it
-    /// then goes again by itself on every connection until the device has it, once.
-    pub async fn send(
-        &self,
-        thread_id: String,
-        text: String,
-        pictures: Vec<NewPicture>,
-        within_ms: u64,
-    ) -> Result<(), PhoneError> {
-        let device = self.all.with_chat(&thread_id);
-        device.send(thread_id, text, pictures, within_ms).await
-    }
-
-    /// Keeps a new session with its first message, and returns its chat at once. The device makes
-    /// the session on the connection there is or the next one, once.
-    pub async fn start(
-        &self,
-        picks: SessionPicks,
-        text: String,
-        pictures: Vec<NewPicture>,
-    ) -> Result<String, PhoneError> {
-        let device = self.all.one(picks.device.as_deref())?;
-        device.start(picks, text, pictures).await
     }
 
     /// Connects to every device a message waits for, and returns once none does; `false` when one
@@ -263,16 +214,6 @@ impl Phone {
         let every = self.all.every();
         let gone = join_all(every.iter().map(|device| device.deliver(within_ms)));
         gone.await.into_iter().all(|gone| gone)
-    }
-
-    /// What a new session can start with, as the device last said.
-    pub fn saved_start_options(&self, device: Option<String>) -> Option<StartOptions> {
-        let saved = || self.all.one(device.as_deref()).ok()?.saved_start_options();
-        safely(saved).flatten()
-    }
-
-    pub async fn start_options(&self, device: Option<String>) -> Result<StartOptions, PhoneError> {
-        self.all.one(device.as_deref())?.start_options().await
     }
 
     /// The project's open issues that match.
@@ -353,16 +294,6 @@ impl Phone {
         }
     }
 
-    /// A picture in a chat, kept on the phone once it has come.
-    pub async fn picture(
-        &self,
-        thread_id: String,
-        picture_id: String,
-    ) -> Result<Vec<u8>, PhoneError> {
-        let device = self.all.with_page(&thread_id);
-        device.picture(thread_id, picture_id).await
-    }
-
     /// Connects to every device if need be. Kept, and sent again on each connection until the
     /// device has it; also when there is no device yet. The card in `push` counts for none: `cards`
     /// has each device's own.
@@ -413,20 +344,6 @@ impl Phone {
     /// Where files from any device go. None are fetched before this is called.
     pub fn receive_into(&self, folder: String) {
         safely(|| self.all.receive_into(&folder));
-    }
-
-    /// Takes the files in and sends them once those before them are through, into `folder` on the
-    /// device or its Downloads; answers the transfer's id. It goes on by itself on every
-    /// connection. With an `id`, a UUID, the same files handed over again are sent once.
-    pub async fn send_files(
-        &self,
-        device: Option<String>,
-        files: Vec<NewFile>,
-        folder: Option<String>,
-        id: Option<String>,
-    ) -> Result<String, PhoneError> {
-        let device = self.all.one(device.as_deref())?;
-        device.send_files(files, folder, id).await
     }
 
     /// Calls it off if it is not over, and takes it off the list. What has come stays.
