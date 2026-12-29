@@ -18,8 +18,8 @@ use feresa_protocol::{
     GithubListParams, GithubMeta, GithubPage, GithubPull, GithubPullChecks, GithubRepo,
     GithubStatus, GithubSummary, PRIORITIES, ProjectId, RpcError, Session,
 };
-use serde::Serialize;
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 pub(crate) use self::changes::{change, relink, retitle, unchanged_since};
@@ -37,6 +37,7 @@ pub(crate) use self::writes::{
 pub use self::writes::{comment, create_issue, create_pr, pr_preview, set_state};
 use crate::Core;
 use crate::local_issues::{self, is_local};
+use crate::outside::{self, RowTexts};
 use crate::router::{conflict, github_unavailable, internal, not_found, unavailable};
 use crate::store::sessions;
 
@@ -283,6 +284,16 @@ async fn kept<T: DeserializeOwned + Send + 'static>(
     }
 }
 
+/// A list's page as it is kept, with what others wrote in its items: whether an agent may read that
+/// is worked out each time, as the owner can allow it meanwhile.
+#[derive(Serialize, Deserialize)]
+struct KeptPage {
+    #[serde(flatten)]
+    page: GithubPage,
+    #[serde(default)]
+    texts: Vec<RowTexts>,
+}
+
 pub async fn list(core: &Core, params: &GithubListParams) -> Result<GithubPage, RpcError> {
     let Some(repo) = core.project(&params.project_id).await?.github else {
         return local_issues::list(core, params).await;
@@ -296,7 +307,7 @@ pub async fn list(core: &Core, params: &GithubListParams) -> Result<GithubPage, 
             closed: params.closed,
         })
     };
-    let mut page = match kept(core, params.cached, key()).await? {
+    let KeptPage { mut page, texts } = match kept(core, params.cached, key()).await? {
         Some(page) => page,
         None if by_priority => by_priority::page(core, &repo, params).await?,
         None => {
@@ -314,6 +325,7 @@ pub async fn list(core: &Core, params: &GithubListParams) -> Result<GithubPage, 
     };
     // Sessions are the core's own, so a kept copy is marked as freshly as a new one.
     mark_sessions(core, &params.project_id, &mut page.items).await?;
+    outside::mark_rows(core, &repo, &mut page.items, &texts).await?;
     Ok(page)
 }
 
@@ -384,11 +396,19 @@ pub async fn issue(core: &Core, params: &GithubItemParams) -> Result<GithubIssue
     let mut issue: GithubIssue = item(core, params, GithubKind::Issue, ask).await?;
     let only = std::slice::from_mut(&mut issue.summary);
     mark_sessions(core, &params.project_id, only).await?;
+    let texts = outside::Item {
+        summary: &mut issue.summary,
+        markdown: issue.markdown.as_deref(),
+        around: &mut issue.around,
+        timeline: &mut issue.timeline,
+    };
+    outside::mark_item(core, &repo, texts).await?;
     Ok(issue)
 }
 
 pub async fn pull(core: &Core, params: &GithubItemParams) -> Result<GithubPull, RpcError> {
-    let vars = item_vars(&repo_of(core, &params.project_id).await?, params.number);
+    let repo = repo_of(core, &params.project_id).await?;
+    let vars = item_vars(&repo, params.number);
     let ask = async {
         let (data, commits) = tokio::try_join!(
             gql(core, queries::PULL, vars.clone()),
@@ -399,7 +419,46 @@ pub async fn pull(core: &Core, params: &GithubItemParams) -> Result<GithubPull, 
     let mut pull: GithubPull = item(core, params, GithubKind::Pull, ask).await?;
     let only = std::slice::from_mut(&mut pull.summary);
     mark_sessions(core, &params.project_id, only).await?;
+    let texts = outside::Item {
+        summary: &mut pull.summary,
+        markdown: pull.markdown.as_deref(),
+        around: &mut pull.around,
+        timeline: &mut pull.timeline,
+    };
+    outside::mark_item(core, &repo, texts).await?;
     Ok(pull)
+}
+
+/// An item as GitHub last answered, with what waits in it for the owner, without asking again.
+pub(crate) async fn known_summary(
+    core: &Core,
+    repo: &GithubRepo,
+    project_id: &ProjectId,
+    kind: GithubKind,
+    number: u32,
+) -> Option<GithubSummary> {
+    let params = GithubItemParams {
+        project_id: project_id.clone(),
+        number,
+        cached: Some(true),
+    };
+    let whole = outside::Whole::read(core, &params, kind).await;
+    if let Ok(whole) = whole {
+        return Some(whole.summary().clone());
+    }
+    let key = Key::List {
+        project: project_id,
+        kind,
+        closed: false,
+    };
+    let KeptPage { page, texts } = remembered::read(core, key).await?;
+    let found = page.items.into_iter().find(|item| item.number == number);
+    let mut found = [found?];
+    outside::mark_rows(core, repo, &mut found, &texts)
+        .await
+        .ok()?;
+    let [found] = found;
+    Some(found)
 }
 
 /// The kept copy of an issue or a pull request when `params` ask for it, else what `ask` gets from
@@ -532,10 +591,12 @@ pub async fn summary(
         return local_issues::summary(core, project_id, kind, number).await;
     };
     let data = gql(core, queries::SUMMARY, item_vars(&repo, number)).await?;
-    let mut summary = parse::summary(data)
+    let (mut summary, texts) = parse::summary(data)
         .map_err(unreadable)?
-        .filter(|summary| summary.kind == kind)
+        .filter(|(summary, _)| summary.kind == kind)
         .ok_or_else(|| missing_item(kind, number))?;
+    let only = std::slice::from_mut(&mut summary);
+    outside::mark_rows(core, &repo, only, &texts).await?;
     links::refresh_pull_links(core, project_id, &summary).await?;
     mark_sessions(core, project_id, std::slice::from_mut(&mut summary)).await?;
     Ok(summary)

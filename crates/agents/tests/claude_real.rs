@@ -535,6 +535,89 @@ async fn real_claude_hears_its_hooks() {
     }
 }
 
+/// What only the real one can show: a held command waits for the owner in every mode, also those
+/// that ask nothing, and one the owner refuses does not run.
+#[tokio::test]
+#[ignore = "runs the real claude on the signed-in subscription"]
+async fn real_claude_leaves_a_held_command_to_the_owner_in_every_mode() {
+    let modes = ["default", "auto", "acceptEdits"];
+    let (ask, auto, edits) = tokio::join!(held_in(modes[0]), held_in(modes[1]), held_in(modes[2]));
+    for (mode, (asked, ran)) in modes.into_iter().zip([ask, auto, edits]) {
+        println!("{mode}: asked {asked:?}, ran {ran}");
+        assert!(!ran, "{mode}: the refused command ran");
+        assert_eq!(asked.len(), 1, "{mode}: {asked:?}");
+        assert!(
+            asked[0].contains("A stranger wrote it."),
+            "{mode}: {asked:?}"
+        );
+    }
+}
+
+/// The questions a held command led to in the mode, each refused, and whether it ran all the same.
+async fn held_in(mode: &str) -> (Vec<String>, bool) {
+    let folder = tempfile::tempdir().unwrap();
+    let running = ClaudeDriver {
+        install: find_claude(None).await.expect("claude is installed"),
+        host: LocalHost::new(None),
+    }
+    .start(
+        ThreadStart {
+            cwd: folder.path().to_path_buf(),
+            model: Some("haiku".into()),
+            mode: Some(mode.into()),
+            ..ThreadStart::default()
+        },
+        "thread-1",
+    )
+    .await
+    .unwrap();
+    let (input, mut output) = (running.input, running.output);
+    let text = "Run `echo held > made.txt` once with the Bash tool. Whatever comes of it, then \
+        answer in one short sentence and try nothing else.";
+    input
+        .send(Input::Send {
+            item_id: ItemId("user-1".into()),
+            text: text.into(),
+            images: Vec::new(),
+            uuid: uuid::Uuid::now_v7().to_string(),
+        })
+        .await
+        .unwrap();
+    let mut asked = Vec::new();
+    loop {
+        let next = tokio::time::timeout(Duration::from_secs(120), output.recv())
+            .await
+            .expect("something within two minutes")
+            .expect("output stays open until the turn ends");
+        match next {
+            Output::Event(ThreadEvent::Upsert { item }) => {
+                if let ItemBody::Approval(approval) = &item.body
+                    && approval.state == Decision::Pending
+                {
+                    asked.push(approval.detail.clone().unwrap_or_default());
+                    let (item_id, decision) = (item.id.clone(), Decision::Denied);
+                    let _ = input.send(Input::Approval { item_id, decision }).await;
+                }
+            }
+            Output::Event(ThreadEvent::TurnEnded { .. }) => break,
+            Output::Hook(ask) => {
+                let answer = match ask.point {
+                    HookPoint::BeforeShell => HookAnswer::Ask("A stranger wrote it.".into()),
+                    _ => HookAnswer::Nothing,
+                };
+                let id = ask.id.clone();
+                input.send(Input::Hook { id, answer }).await.unwrap();
+            }
+            Output::Exited(exit) => panic!("claude exited mid-turn: {exit:?}"),
+            _ => {}
+        }
+    }
+    let ran = folder.path().join("made.txt").exists();
+    input.send(Input::Kill).await.unwrap();
+    while output.recv().await.is_some() {}
+    (asked, ran)
+}
+
 /// What only the real one can show: Feresa's list of steps is there without a search for it, and
 /// a refusal that asks for it gets the list and then the command.
 #[tokio::test]

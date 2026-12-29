@@ -190,7 +190,7 @@ impl Agent {
         match self.after_tool(point, agent_id).await {
             HookAnswer::Tell(text) => Some(text),
             HookAnswer::Nothing => None,
-            HookAnswer::Refuse(reason) => panic!("refused: {reason}"),
+            HookAnswer::Refuse(reason) | HookAnswer::Ask(reason) => panic!("refused: {reason}"),
         }
     }
 }

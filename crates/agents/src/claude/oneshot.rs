@@ -103,6 +103,7 @@ async fn run_checked(
         }
         if message["type"] == "system" && message["subtype"] == "init" {
             said_account = true;
+            only_these_tools(&message, &opts.tools)?;
             return on_the_subscription(&message);
         }
         // A failed run is left to say why itself, which tells the owner more.
@@ -186,6 +187,25 @@ fn on_the_subscription(init: &Value) -> io::Result<()> {
         None => Err(not_on_the_subscription(
             "Claude Code did not say which account it runs on",
         )),
+    }
+}
+
+/// The tool Claude Code gives a run to answer in JSON with.
+const ANSWERS_WITH: &str = "StructuredOutput";
+
+/// Ends a run that has another tool than it was given, such as after a change in Claude Code, before
+/// the model is asked anything.
+fn only_these_tools(init: &Value, given: &[String]) -> io::Result<()> {
+    let has = init["tools"].as_array().into_iter().flatten();
+    let more = has
+        .filter_map(Value::as_str)
+        .find(|tool| *tool != ANSWERS_WITH && !given.iter().any(|it| it == tool));
+    match more {
+        Some(tool) => Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!("Claude Code gave it the tool {tool}, which it must not have"),
+        )),
+        None => Ok(()),
     }
 }
 

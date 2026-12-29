@@ -810,7 +810,7 @@ pub(crate) async fn read(
     let mut lines = Vec::new();
     if let Some(repo) = &project.github {
         lines.push(format!(
-            "This project is on GitHub ({}/{}): its issues there are read with gh. These are only on this PC.",
+            "This project is on GitHub ({}/{}): its issues there are read with read_issue. These are only on this PC.",
             repo.owner, repo.repo
         ));
     }

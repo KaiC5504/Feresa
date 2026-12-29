@@ -602,7 +602,11 @@ async fn list_issues_maps_rows() {
             checks: None,
             review: None,
             session_id: None,
-            outside: None,
+            outside: Some(OutsideRow {
+                description: true,
+                comments: 0,
+                shady: false,
+            }),
         }
     );
 

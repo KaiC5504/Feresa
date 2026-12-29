@@ -6,10 +6,11 @@ import type { GithubSummary } from "../protocol/GithubSummary";
 import type { Session } from "../protocol/Session";
 import type { StartFailure } from "../state/app";
 import { useNow } from "../state/clock";
-import { ago, checksWords, kindWords, stateMark } from "./format";
+import { ago, ALLOW_FIRST, checksWords, kindWords, stateMark } from "./format";
 import { GhIcon } from "./icons";
 import { LabelFilter } from "./LabelFilter";
 import { issuesOf, sameItem } from "./links";
+import { OutsideRowMark } from "./OutsideText";
 import { type ListFilter, PRIORITIES } from "./lists";
 import { GhButton, GhIconButton, Labels, Problem, SkeletonRows } from "./parts";
 import type { GithubStore } from "./store";
@@ -35,7 +36,7 @@ export function Row(props: {
   onOpen(): void;
   onRest(): void;
   /** Given while the list can tick its issues. */
-  tick?: { on: boolean; locked: boolean; toggle(): void };
+  tick?: { on: boolean; /** Why it cannot be ticked. */ locked?: string; toggle(): void };
   /** What follows the row, such as a button. */
   end?: JSX.Element;
 }) {
@@ -72,6 +73,7 @@ export function Row(props: {
           <Show when={props.summary.draft}>
             <span>Draft</span>
           </Show>
+          <Show when={props.summary.outside}>{(outside) => <OutsideRowMark outside={outside()} />}</Show>
           <Labels labels={props.summary.labels} />
           <Show when={props.inSession}>
             <span class="gh-in-session ui-inline">
@@ -95,8 +97,8 @@ export function Row(props: {
             class="tick gh-tick"
             aria-checked={tick().on}
             aria-label={`Select #${props.summary.number}`}
-            title={tick().locked ? "Already in a session" : undefined}
-            disabled={tick().locked}
+            title={tick().locked}
+            disabled={tick().locked !== undefined}
             onClick={() => tick().toggle()}
           >
             <GhIcon name="check" />
@@ -170,10 +172,12 @@ export function GithubList(props: {
   const said = () => (props.onStartIssues === undefined ? undefined : props.store.said(props.projectId));
   const holder = (summary: GithubSummary) => linkedSession(summary, props.sessions, props.projectId);
   const inSession = (summary: GithubSummary) => holder(summary) !== undefined;
-  const tickable = (summary: GithubSummary) => {
+  const locked = (summary: GithubSummary) => {
     const id = holder(summary);
-    return id === undefined || props.leftover?.(id) === true;
+    if (id !== undefined && props.leftover?.(id) !== true) return "Already in a session";
+    return summary.outside?.description ? ALLOW_FIRST : undefined;
   };
+  const tickable = (summary: GithubSummary) => locked(summary) === undefined;
   const toggle = (summary: GithubSummary) =>
     setTicked(
       tickedNumbers().has(summary.number)
@@ -182,7 +186,8 @@ export function GithubList(props: {
     );
   const selectAll = () =>
     setTicked([...ticked(), ...rows().filter((s) => !tickedNumbers().has(s.number) && tickable(s))]);
-  // An issue that gets a session while ticked, from anywhere else, leaves the ticks. A start from
+  // An issue that gets a session while ticked, from anywhere else, leaves the ticks, as does one an
+  // outsider edits. A start from
   // here settles its own once it ends, so the bar holds still while it runs. The list's copy is
   // asked, as the core marks it when the list comes again.
   createEffect(() => {
@@ -243,7 +248,7 @@ export function GithubList(props: {
       tick={
         props.onStartIssues && {
           on: tickedNumbers().has(summary.number),
-          locked: !tickable(summary),
+          locked: locked(summary),
           toggle: () => toggle(summary),
         }
       }

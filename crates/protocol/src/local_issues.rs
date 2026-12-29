@@ -6,6 +6,7 @@ use ts_rs::TS;
 
 use crate::{ProjectId, ThreadId};
 
+pub const READ_ISSUE_TOOL: &str = "mcp__feresa__read_issue";
 pub const READ_LOCAL_ISSUES_TOOL: &str = "mcp__feresa__read_local_issues";
 pub const UPDATE_LOCAL_ISSUE_TOOL: &str = "mcp__feresa__update_local_issue";
 

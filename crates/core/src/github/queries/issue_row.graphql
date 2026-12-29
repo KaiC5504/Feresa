@@ -6,7 +6,8 @@ fragment IssueRow on Issue {
   stateReason
   createdAt
   updatedAt
-  author { login avatarUrl(size: 64) }
+  author { login avatarUrl(size: 64) __typename }
+  viewerDidAuthor
   comments { totalCount }
   labels(first: 20) { nodes { name color } }
 }

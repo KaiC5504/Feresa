@@ -114,6 +114,9 @@ impl Reader<'_> {
         if opens {
             return self.protected.instead.browser.then(|| GH_PAGE.into());
         }
+        if let Some(refusal) = self.gh_reads(&texts) {
+            return Some(refusal);
+        }
         let repo = self.protected.instead.repo.as_deref()?.to_lowercase();
         match *first {
             "issue" => {
@@ -157,7 +160,7 @@ fn edits_what_feresa_sets(words: &[&str]) -> bool {
     })
 }
 
-fn subcommand<'t>(words: &[&'t str]) -> Option<&'t str> {
+pub(super) fn subcommand<'t>(words: &[&'t str]) -> Option<&'t str> {
     let mut words = words.iter();
     while let Some(word) = words.next() {
         if matches!(*word, "-R" | "--repo") {
@@ -170,7 +173,7 @@ fn subcommand<'t>(words: &[&'t str]) -> Option<&'t str> {
 }
 
 /// `owner/repo` of any way `gh` lets a repository be named.
-fn full_name(named: &str) -> String {
+pub(super) fn full_name(named: &str) -> String {
     let named = named.to_lowercase();
     let named = named.trim_end_matches('/').trim_end_matches(".git");
     let mut parts = named.rsplit(['/', ':']);
@@ -195,7 +198,7 @@ fn is_page(text: &str) -> bool {
 }
 
 /// What an option is given, in the next word or joined to it.
-fn given<'t>(words: &[&'t str], short: &str, long: &str) -> Option<&'t str> {
+pub(super) fn given<'t>(words: &[&'t str], short: &str, long: &str) -> Option<&'t str> {
     words.iter().enumerate().find_map(|(at, word)| {
         if *word == short || *word == long {
             return words.get(at + 1).copied();
@@ -238,14 +241,14 @@ fn changes_issue(words: &[&str], repo: &str) -> bool {
 }
 
 /// `name=value` of one of `gh api`'s fields, also where it is joined to its option.
-fn field(word: &str) -> &str {
+pub(super) fn field(word: &str) -> &str {
     ["--raw-field=", "--field=", "-f", "-F"]
         .iter()
         .find_map(|option| word.strip_prefix(option))
         .unwrap_or(word)
 }
 
-fn method<'t>(words: &[&'t str]) -> Option<&'t str> {
+pub(super) fn method<'t>(words: &[&'t str]) -> Option<&'t str> {
     given(words, "-X", "--method")
 }
 
@@ -395,8 +398,6 @@ mod tests {
             "gh issue create -R other/owner-app -t x",
             "gh issue create -R notowner/app -t x",
             "gh issue create --help",
-            "gh api repos/owner/app/issues",
-            "gh api -X GET repos/owner/app/issues -f state=open",
             "gh api repos/owner/app/issues/5/comments -f body=x",
             "gh pr create -t x -b y",
         ] {
@@ -445,7 +446,6 @@ mod tests {
             "gh issue edit 5 --add-label ui --milestone tests",
             "gh issue edit 5 -R other/thing --title Crash",
             "gh pr edit 5 --title Crash --add-label bug",
-            "gh api repos/owner/app/issues/5",
             "gh api repos/owner/app/issues/5/labels",
             "gh api -X PATCH repos/owner/app/issues/5 -f state=closed",
             "gh api repos/owner/app/issues/5/labels -f 'labels[]=ui'",

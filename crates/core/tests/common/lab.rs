@@ -162,6 +162,16 @@ impl Agent {
         .await
     }
 
+    /// Asks for a page as Claude Code's own `WebFetch` does.
+    pub async fn fetches(&mut self, url: &str) -> HookAnswer {
+        self.calls += 1;
+        let call = format!("call-{}", self.calls);
+        let input = json!({ "url": url, "prompt": "What does it say?" });
+        let before = HookPoint::BeforeWeb;
+        self.ask_for("WebFetch", None, before, &call, input, Value::Null)
+            .await
+    }
+
     /// Asks for an edit, as a subagent when it is one's.
     pub async fn edits(&mut self, subagent: Option<&str>) -> HookAnswer {
         self.edits_file(subagent, Path::new("a.txt")).await

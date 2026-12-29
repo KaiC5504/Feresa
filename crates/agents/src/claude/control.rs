@@ -34,6 +34,7 @@ pub fn reply_error(request_id: &str, error: &str) -> String {
 
 const BEFORE_SHELL: &str = "before-shell";
 const BEFORE_WORK: &str = "before-work";
+const BEFORE_WEB: &str = "before-web";
 const AFTER_TOOL: &str = "after-tool";
 const AFTER_FAILURE: &str = "after-failure";
 const AGENT_START: &str = "agent-start";
@@ -45,6 +46,7 @@ pub fn hook_point(callback_id: &str) -> Option<HookPoint> {
     match callback_id {
         BEFORE_SHELL => Some(HookPoint::BeforeShell),
         BEFORE_WORK => Some(HookPoint::BeforeWork),
+        BEFORE_WEB => Some(HookPoint::BeforeWeb),
         AFTER_TOOL => Some(HookPoint::AfterTool),
         AFTER_FAILURE => Some(HookPoint::AfterFailure),
         AGENT_START => Some(HookPoint::AgentStart),
@@ -55,7 +57,7 @@ pub fn hook_point(callback_id: &str) -> Option<HookPoint> {
 /// The response to a hook request. A call that has run can no longer be refused.
 pub fn hook_output(point: HookPoint, answer: &HookAnswer) -> Value {
     let event = match point {
-        HookPoint::BeforeShell | HookPoint::BeforeWork => "PreToolUse",
+        HookPoint::BeforeShell | HookPoint::BeforeWork | HookPoint::BeforeWeb => "PreToolUse",
         HookPoint::AfterTool => "PostToolUse",
         HookPoint::AfterFailure => "PostToolUseFailure",
         HookPoint::AgentStart => "SubagentStart",
@@ -65,22 +67,29 @@ pub fn hook_output(point: HookPoint, answer: &HookAnswer) -> Value {
             "hookEventName": event,
             "additionalContext": text,
         }}),
-        (HookAnswer::Refuse(reason), HookPoint::BeforeShell | HookPoint::BeforeWork) => {
+        (HookAnswer::Refuse(reason) | HookAnswer::Ask(reason), _) if event == "PreToolUse" => {
+            let asks = matches!(answer, HookAnswer::Ask(_));
             json!({"hookSpecificOutput": {
                 "hookEventName": event,
-                "permissionDecision": "deny",
+                "permissionDecision": if asks { "ask" } else { "deny" },
                 "permissionDecisionReason": reason,
             }})
         }
-        (HookAnswer::Nothing | HookAnswer::Refuse(_), _) => json!({}),
+        (HookAnswer::Nothing | HookAnswer::Refuse(_) | HookAnswer::Ask(_), _) => json!({}),
     }
 }
 
 /// The answer `hook_output` made a response from.
 pub fn hook_answer(output: &Value) -> HookAnswer {
     let text = |name: &str| Some(output["hookSpecificOutput"][name].as_str()?.to_string());
+    let asks = output["hookSpecificOutput"]["permissionDecision"] == "ask";
+    let decided = if asks {
+        HookAnswer::Ask
+    } else {
+        HookAnswer::Refuse
+    };
     text("permissionDecisionReason")
-        .map(HookAnswer::Refuse)
+        .map(decided)
         .or_else(|| text("additionalContext").map(HookAnswer::Tell))
         .unwrap_or(HookAnswer::Nothing)
 }
@@ -130,6 +139,10 @@ pub fn initialize() -> Value {
             }, {
                 "matcher": WORK_TOOLS,
                 "hookCallbackIds": [BEFORE_WORK],
+                "timeout": 30,
+            }, {
+                "matcher": "WebFetch",
+                "hookCallbackIds": [BEFORE_WEB],
                 "timeout": 30,
             }],
             "PostToolUse": [{
@@ -390,6 +403,9 @@ impl Mapper {
             Input::ContextUsage => self.ask_context_usage(),
             Input::Hook { id, answer } => {
                 if let Some(ask) = self.take_hook(&id) {
+                    if let (HookAnswer::Ask(why), Some(call)) = (&answer, &ask.call) {
+                        self.held.push((call.clone(), why.clone()));
+                    }
                     self.answer(&id, hook_output(ask.point, &answer));
                 }
             }

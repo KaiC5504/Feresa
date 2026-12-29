@@ -8,14 +8,14 @@ use std::time::Duration;
 use feresa_protocol::{
     AppAsked, AppPrograms, AppUseParams, BrowserAsked, BrowserUseParams, EventKind, FileAsked,
     MacClosed, MacCommands, MacProgram, OnAppAsked, OnAppPrograms, OnBrowserAsked, OnFileAsked,
-    OnMacCommands, OnScreenAsked, OnSimulatorAsked, PageAnswer, RpcError, ScreenAsked,
+    OnMacCommands, OnScreenAsked, OnSimulatorAsked, PageAnswer, PageTask, RpcError, ScreenAsked,
     ScreenUseParams, SessionId, SimulatorAsked, SimulatorUseParams, ThreadId,
 };
 use tokio::sync::{Notify, oneshot};
 
 use crate::events::{Conn, ConnId};
-use crate::router::unavailable;
-use crate::{Core, lock};
+use crate::router::{conflict, unavailable};
+use crate::{Core, lock, outside};
 
 const CLOSED_SIMULATOR: &str = "Feresa closed Simulator.app on the Mac, where nothing may show on the screen. A command of this chat may have opened it: if one did, take that step out of its script. The simulator runs without it: use simulator_open, then simulator_look and simulator_act.";
 const CLOSED_EMULATOR: &str = "Feresa closed an Android emulator on the Mac, where they never run. A command of this chat may have started it: if one did, take that step out of its script, and use an emulator on this PC.";
@@ -145,6 +145,12 @@ impl BrowserUse {
 
 pub(crate) async fn run(core: &Core, params: BrowserUseParams) -> Result<PageAnswer, RpcError> {
     let BrowserUseParams { thread_id, task } = params;
+    let session = core.chat(&thread_id).await?.session_id;
+    if let PageTask::Open { url, .. } = &task
+        && let Some(why) = outside::page_held(core, &session, url).await
+    {
+        return Err(conflict(why));
+    }
     let words = ["browser", "Read the page", "page"];
     let asked = |id, thread_id, session_id| BrowserAsked {
         id,
@@ -152,7 +158,20 @@ pub(crate) async fn run(core: &Core, params: BrowserUseParams) -> Result<PageAns
         session_id,
         task,
     };
-    ask::<OnBrowserAsked>(core, thread_id, words, asked).await
+    let answer = ask::<OnBrowserAsked>(core, thread_id, words, asked).await?;
+    // It can get there by a click, a script or a page the owner opened.
+    if let Some(url) = page_address(&answer.text)
+        && let Some(why) = outside::page_held(core, &session, url).await
+    {
+        return Err(conflict(why));
+    }
+    Ok(answer)
+}
+
+/// The address of the page an answer is about, which stands in it before anything the page says.
+fn page_address(answer: &str) -> Option<&str> {
+    let line = answer.lines().find(|line| line.starts_with("Page "))?;
+    line.split_once(": ").map(|(_, address)| address)
 }
 
 pub(crate) async fn run_simulator(

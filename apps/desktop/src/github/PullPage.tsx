@@ -73,6 +73,7 @@ export function PullPage(props: ItemPageProps) {
       load={load()}
       tools={tools}
       onFiles={tab() === "files"}
+      showBody={() => setTab("conversation")}
       line={
         <Show when={pull()}>
           {(p) => (

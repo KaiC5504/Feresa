@@ -50,7 +50,7 @@ fn issue(number: u32, labels: &[&str], state: &str) -> Value {
 
 fn by(mut issue: Value, kind: &str, login: &str, own: bool) -> Value {
     issue["viewerDidAuthor"] = own.into();
-    issue["by"] = json!({"__typename": kind, "login": login});
+    issue["author"] = json!({"__typename": kind, "login": login});
     issue
 }
 

@@ -2,6 +2,9 @@ import { createSignal } from "solid-js";
 import { RpcFailure } from "../client/connection";
 import type { GithubChange } from "../protocol/GithubChange";
 import type { GithubKind } from "../protocol/GithubKind";
+import type { Outside } from "../protocol/Outside";
+import type { OutsideChoice } from "../protocol/OutsideChoice";
+import type { OutsideTextParams } from "../protocol/OutsideTextParams";
 import { messageOf } from "../state/app";
 import type { FieldHandle } from "./MarkdownField";
 import { type GithubStore, itemKey } from "./store";
@@ -23,6 +26,7 @@ export function createItemTools(props: { store: GithubStore; projectId: string; 
   let reply: FieldHandle | undefined;
   let begun: string | undefined;
   const fields = new Map<string, { focus(): void }>();
+  let unfold: HTMLElement | undefined;
 
   const change = (what: GithubChange) => props.store.change(props.projectId, props.kind, props.number, what);
   const changeOf = (id: string, was: string, text: string): GithubChange => {
@@ -30,6 +34,9 @@ export function createItemTools(props: { store: GithubStore; projectId: string; 
     if (id === BODY) return { type: "body", was, body: text };
     return { type: "edit_comment", id, was, body: text };
   };
+
+  const { outside } = props.store;
+  const outsideText = (id: string, print: string): OutsideTextParams => ({ project_id: props.projectId, kind: props.kind, number: props.number, id, print });
 
   return {
     change,
@@ -97,6 +104,22 @@ export function createItemTools(props: { store: GithubStore; projectId: string; 
         written.change(key, id, { saving: false, problem: messageOf(error), overtaken: error instanceof RpcFailure && error.code === "conflict" });
         return false;
       }
+    },
+
+    /** The name of the item's repository on GitHub. */
+    repo: () => new URL(props.store.summary(props.projectId, props.kind, props.number)!.url).pathname.split("/")[2],
+    /** What Claude was asked about a text by an outsider. */
+    asked: (id: string, { print }: Outside) => outside.asked(outsideText(id, print)),
+    askClaude: (id: string, { print }: Outside) => outside.ask(outsideText(id, print)),
+    /** Rejects with why agents may read no more than before. */
+    allow: (id: string, { print, by_person }: Outside, choice: OutsideChoice) =>
+      outside.allow(outsideText(id, print), choice, by_person || choice === "person"),
+    /** The button that unfolds the description is there. */
+    onUnfoldBody: (button: HTMLElement) => (unfold = button),
+    /** Brings the owner to the folded description. */
+    goToBody() {
+      unfold?.closest("article")?.scrollIntoView?.({ block: "start" });
+      unfold?.focus({ preventScroll: true });
     },
 
     /** The comment the owner is asked about before it is deleted. */

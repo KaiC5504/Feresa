@@ -1,0 +1,3 @@
+fragment IssueTexts on Issue { body newest: comments(last: 20) { nodes { ...RowText } } }
+fragment PullTexts on PullRequest { body newest: comments(last: 20) { nodes { ...RowText } } }
+fragment RowText on IssueComment { id author { login __typename } viewerDidAuthor body }

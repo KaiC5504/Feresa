@@ -4,7 +4,7 @@
 use feresa_protocol::{GithubListParams, GithubPage, GithubRepo, PRIORITIES, RpcError};
 use serde_json::{Value, json};
 
-use super::{gql, parse, queries, search, unreadable};
+use super::{KeptPage, gql, parse, queries, search, unreadable};
 use crate::Core;
 use crate::router::bad_request;
 
@@ -16,7 +16,7 @@ pub(super) async fn page(
     core: &Core,
     repo: &GithubRepo,
     params: &GithubListParams,
-) -> Result<GithubPage, RpcError> {
+) -> Result<KeptPage, RpcError> {
     let (from, after) = match params.cursor.as_deref() {
         None => (0, None),
         Some(cursor) => read_cursor(cursor)
@@ -29,6 +29,7 @@ pub(super) async fn page(
         vars(repo, params, from, after),
     )
     .await?;
+    let mut texts = Vec::new();
     let mut all = GithubPage {
         items: Vec::new(),
         total: 0,
@@ -36,14 +37,18 @@ pub(super) async fn page(
     };
     for (at, group) in GROUPS.iter().enumerate() {
         let found = json!({ "search": data[*group].take() });
-        let found = parse::page(found).map_err(unreadable)?;
+        let KeptPage {
+            page: found,
+            texts: its,
+        } = parse::page(found).map_err(unreadable)?;
         all.total += found.total;
         if at >= from && all.cursor.is_none() {
             all.items.extend(found.items);
+            texts.extend(its);
             all.cursor = found.cursor.map(|cursor| format!("{at}:{cursor}"));
         }
     }
-    Ok(all)
+    Ok(KeptPage { page: all, texts })
 }
 
 fn read_cursor(cursor: &str) -> Option<(usize, &str)> {

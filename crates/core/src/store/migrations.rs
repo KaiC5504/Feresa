@@ -288,6 +288,31 @@ pub const MIGRATIONS: &[&str] = &[
         PRIMARY KEY (path_key, number)
     );
     ",
+    // 22: what agents may read of others' texts on GitHub, by the repository and the text as it
+    // was, what Claude said of one, and the sessions that read one
+    "
+    CREATE TABLE outside_texts (
+        repo TEXT NOT NULL,
+        text_id TEXT NOT NULL,
+        print TEXT NOT NULL,
+        PRIMARY KEY (repo, text_id)
+    );
+    CREATE TABLE outside_people (
+        repo TEXT NOT NULL,
+        login TEXT NOT NULL,
+        PRIMARY KEY (repo, login)
+    );
+    CREATE TABLE outside_opinions (
+        repo TEXT NOT NULL,
+        text_id TEXT NOT NULL,
+        print TEXT NOT NULL,
+        json TEXT NOT NULL,
+        PRIMARY KEY (repo, text_id)
+    );
+    CREATE TABLE outside_readers (
+        session_id TEXT PRIMARY KEY REFERENCES sessions (id) ON DELETE CASCADE
+    );
+    ",
 ];
 
 /// The steps after this many only add, so a core that knows at least these can go on with the
@@ -337,7 +362,8 @@ mod tests {
     #[test]
     fn a_migration_only_adds_so_the_core_before_can_go_on() {
         for script in &MIGRATIONS[ONLY_ADDED_SINCE..] {
-            let script = script.to_uppercase();
+            // What goes with its session takes nothing an earlier core knows.
+            let script = script.to_uppercase().replace("ON DELETE CASCADE", "");
             for word in [
                 "DROP ",
                 "RENAME ",

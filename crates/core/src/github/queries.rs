@@ -3,6 +3,7 @@
 
 pub(super) const LIST: &str = concat!(
     include_str!("queries/list.graphql"),
+    include_str!("queries/outside.graphql"),
     include_str!("queries/issue_row.graphql"),
     include_str!("queries/pull_row.graphql"),
 );
@@ -14,12 +15,14 @@ pub(super) const CANDIDATES: &str = concat!(
 
 pub(super) const LIST_BY_PRIORITY: &str = concat!(
     include_str!("queries/list_by_priority.graphql"),
+    include_str!("queries/outside.graphql"),
     include_str!("queries/issue_row.graphql"),
     include_str!("queries/pull_row.graphql"),
 );
 
 pub(super) const SUMMARY: &str = concat!(
     include_str!("queries/summary.graphql"),
+    include_str!("queries/outside.graphql"),
     include_str!("queries/issue_row.graphql"),
     include_str!("queries/pull_row.graphql"),
 );

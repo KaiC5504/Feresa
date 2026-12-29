@@ -55,6 +55,8 @@ pub enum HookPoint {
     BeforeShell,
     /// Before an edit, an agent call or a new worktree of Claude Code's own.
     BeforeWork,
+    /// Before a web page is fetched.
+    BeforeWeb,
     /// After a shell command, an agent call or a move to or from such a worktree; no answer in time changes nothing.
     AfterTool,
     /// The same, for one that failed.
@@ -87,6 +89,8 @@ pub enum HookAnswer {
     Tell(String),
     /// Keeps a call from running, with the reason the model is given. Only before one.
     Refuse(String),
+    /// Has the owner decide on the call, whatever the chat's mode, with why. Only before one.
+    Ask(String),
 }
 
 #[derive(Debug, Clone, PartialEq)]

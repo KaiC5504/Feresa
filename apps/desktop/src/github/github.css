@@ -771,6 +771,9 @@
 
 .gh-actions {
   display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  align-items: center;
   gap: 8px;
   margin-left: auto;
 }
@@ -932,6 +935,7 @@
 }
 
 .gh-card-head {
+  container: gh-card-head / inline-size;
   flex-wrap: wrap;
   gap: 8px;
   padding: 9px 16px;
@@ -953,7 +957,8 @@
 
 .gh-tag + .gh-text-tools,
 .gh-review-tag + .gh-text-tools,
-.gh-hunk-line + .gh-text-tools {
+.gh-hunk-line + .gh-text-tools,
+.gh-outside + .gh-text-tools {
   margin-left: 0;
 }
 
@@ -974,6 +979,173 @@
   border-radius: var(--r-pill);
   color: var(--text-3);
   font-size: 11.5px;
+}
+
+/* Texts by outsiders, which agents cannot read until the owner allows them. */
+.gh-outside {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px 8px;
+  margin: -4px 0 -4px auto;
+}
+
+/* On a line of their own beside a tag or where the head is narrow, so the dots stay with the words above them. */
+:is(.gh-tag, .gh-review-tag) + .gh-outside {
+  flex-basis: 100%;
+  justify-content: flex-start;
+  order: 1;
+  margin: 0;
+}
+
+@container gh-card-head (max-width: 760px) {
+  .gh-outside {
+    flex-basis: 100%;
+    justify-content: flex-start;
+    order: 1;
+    margin: 0;
+  }
+
+  .gh-outside + .gh-text-tools {
+    margin-left: auto;
+  }
+}
+
+:is(.gh-tag, .gh-review-tag) + .gh-outside + .gh-text-tools {
+  margin-left: 0;
+}
+
+.gh-review-comment > .gh-outside {
+  display: flex;
+  justify-content: flex-start;
+  margin: 10px 16px 0;
+}
+
+.gh-outside-state,
+.gh-by-outsider,
+.gh-row-outside {
+  gap: 6px;
+  color: var(--text-2);
+  white-space: nowrap;
+}
+
+.gh-row-outside {
+  gap: 5px;
+  color: var(--text-3);
+}
+
+.gh-row-shady {
+  color: var(--warn);
+}
+
+:is(.gh-outside, .gh-by-outsider, .gh-row-outside, .gh-why-acts) .icon {
+  width: 14px;
+  height: 14px;
+}
+
+:is(.gh-outside, .gh-why-acts) :is(.gh-pill, .gh-split button) {
+  height: 26px;
+  font-size: 13px;
+}
+
+:is(.gh-outside, .gh-why-acts) .gh-pill {
+  padding: 0 10px;
+}
+
+.gh-shady {
+  border-color: color-mix(in srgb, var(--warn) 34%, transparent);
+}
+
+.gh-why {
+  display: grid;
+  gap: 10px;
+  padding: 14px 16px;
+}
+
+.gh-review-comment > .gh-why {
+  margin: 12px 16px;
+  border: 1px solid color-mix(in srgb, var(--warn) 34%, transparent);
+  border-radius: var(--r-row);
+}
+
+.gh-why-title {
+  gap: 8px;
+  color: var(--warn);
+  font-weight: 600;
+}
+
+.gh-why ul {
+  margin: 0;
+  padding-left: 24px;
+  color: var(--text-2);
+}
+
+.gh-why li::marker {
+  color: var(--text-3);
+}
+
+.gh-why-acts {
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.gh-opinion {
+  display: grid;
+  gap: 6px;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--line);
+  color: var(--text-2);
+  overflow-wrap: anywhere;
+}
+
+.gh-why ~ div > .gh-opinion {
+  border-top: 1px solid var(--line);
+  border-bottom: 0;
+}
+
+.gh-opinion-verdict {
+  gap: 8px;
+  color: var(--text);
+}
+
+.gh-opinion-not_sure {
+  color: var(--warn);
+}
+
+.gh-opinion-dont_allow {
+  color: var(--del);
+}
+
+.gh-opinion-foot {
+  color: var(--text-3);
+  font-size: 12.5px;
+}
+
+.gh-outside-problem {
+  padding: 10px 16px;
+}
+
+.gh-shady > :is(.gh-md, .gh-written) {
+  border-top: 1px solid var(--line);
+}
+
+.gh-hidden-part {
+  margin: 0 16px 14px;
+  padding: 10px 12px;
+  border: 1px dashed color-mix(in srgb, var(--warn) 45%, transparent);
+  border-radius: var(--r-row);
+  color: var(--text-2);
+  overflow-wrap: anywhere;
+}
+
+.gh-hidden-part p {
+  white-space: pre-wrap;
+}
+
+.gh-hidden-part b {
+  display: block;
+  color: var(--warn);
+  font-size: 12.5px;
+  font-weight: 550;
 }
 
 .gh-card > :is(.gh-md, .gh-written, .gh-empty-body),
