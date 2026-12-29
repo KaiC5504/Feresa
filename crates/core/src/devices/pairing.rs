@@ -18,8 +18,8 @@ use tokio::time::{sleep, timeout};
 
 use super::{State, change, device_id, name_or_id, note, open_link, peer};
 use crate::Core;
-use crate::moves::wire::one_line;
-use crate::router::{bad_request, conflict, internal, not_found, unavailable};
+use crate::moves::wire::{one_line, within};
+use crate::router::{bad_request, conflict, internal, not_found, refuse, unavailable};
 use crate::store::devices::{self as store, PairedDevice};
 use crate::store::now_ms;
 
@@ -65,16 +65,6 @@ struct Current {
     _ends: watch::Sender<()>,
 }
 
-/// What the task that sees a try through needs of it.
-struct Try {
-    number: u64,
-    /// Closes when the try or its press ends.
-    ends: watch::Receiver<()>,
-    side: Side,
-    with: PeerId,
-    stream: Stream,
-}
-
 impl State {
     /// The pairing, while it still takes a try or is in one.
     fn open_pairing(&mut self) -> Option<&mut Pairing> {
@@ -98,26 +88,30 @@ impl State {
         current.is_some_and(|it| it.with == with)
     }
 
-    /// Takes the one try of the press for `stream`; `None` when it is taken.
+    /// Takes the one try of the press for `stream`, unless it is taken, and sees it through.
     ///
     /// When both devices ask each other at once, the one with the lower id decides which of the
     /// two streams goes on, by the one it takes first. It says nothing on the other, so the
     /// device with the higher id changes to a stream of the lower once something came on it.
-    fn take_try(&mut self, press: u64, side: Side, with: PeerId, stream: Stream) -> Option<Try> {
-        let mine = self.link.as_ref()?.id();
+    fn take_try(&mut self, core: &Arc<Core>, press: u64, side: Side, with: PeerId, stream: Stream) {
+        let Some(mine) = self.link.as_ref().map(|link| link.id()) else {
+            return;
+        };
         self.count += 1;
         let number = self.count;
-        let pairing = self.pressed(press)?;
+        let Some(pairing) = self.pressed(press) else {
+            return;
+        };
         let mut at = None;
         if let Some(current) = &mut pairing.current {
             let both_asked =
                 current.with == with && current.side == Side::Asks && side == Side::Answers;
             if both_asked && mine < with {
                 current.spare = Some(stream);
-                return None;
+                return;
             }
             if !both_asked || current.settled {
-                return None;
+                return;
             }
             at = current.at;
         }
@@ -131,13 +125,7 @@ impl State {
             spare: None,
             _ends: end,
         });
-        Some(Try {
-            number,
-            ends,
-            side,
-            with,
-            stream,
-        })
+        self.mind(try_to_pair(core.clone(), number, ends, side, with, stream));
     }
 
     /// Keeps the try of that number to its stream; `false` when it is over already.
@@ -279,11 +267,11 @@ async fn ask_to_pair(core: &Arc<Core>, target: PeerTarget, name: String) -> Resu
         (link, pairing.press, open, dialing)
     };
     let opened = tokio::select! {
-        opened = timeout(EXCHANGE, link.open_pairing(target)) => opened,
+        opened = within(EXCHANGE, link.open_pairing(target)) => opened,
         _ = open.changed() => return Ok(()),
     };
     let mut state = core.devices.state();
-    let (with, stream) = match opened.map_err(io::Error::from).flatten() {
+    let (with, stream) = match opened {
         Ok(opened) => opened,
         Err(err) => {
             tracing::warn!("a device to pair with was not reached: {err}");
@@ -295,7 +283,7 @@ async fn ask_to_pair(core: &Arc<Core>, target: PeerTarget, name: String) -> Resu
             )));
         }
     };
-    let this = state.take_try(press, Side::Asks, with, stream);
+    state.take_try(core, press, Side::Asks, with, stream);
     let is_trying = state.is_trying_with(with);
     let Some(pairing) = state.pressed(press) else {
         return Ok(());
@@ -305,9 +293,6 @@ async fn ask_to_pair(core: &Arc<Core>, target: PeerTarget, name: String) -> Resu
     }
     if let (PeerTarget::Address(at), Some(current)) = (target, &mut pairing.current) {
         current.at = Some(at);
-    }
-    if let Some(this) = this {
-        state.mind(try_to_pair(core.clone(), this));
     }
     Ok(())
 }
@@ -323,9 +308,7 @@ pub(super) fn asked_to_pair(core: &Arc<Core>, from: PeerId, stream: Stream) {
     let trying = pairing.current.is_some();
     let open = pairing.open.as_ref().map(watch::Sender::subscribe);
     if !dials && !trying {
-        if let Some(this) = state.take_try(press, Side::Answers, from, stream) {
-            state.mind(try_to_pair(core.clone(), this));
-        }
+        state.take_try(core, press, Side::Answers, from, stream);
         return;
     }
     if trying && !state.is_trying_with(from) {
@@ -341,9 +324,7 @@ pub(super) fn asked_to_pair(core: &Arc<Core>, from: PeerId, stream: Stream) {
         };
         let Some(stream) = stream else { return };
         let mut state = waiting.devices.state();
-        if let Some(this) = state.take_try(press, Side::Answers, from, stream) {
-            state.mind(try_to_pair(waiting.clone(), this));
-        }
+        state.take_try(&waiting, press, Side::Answers, from, stream);
     });
 }
 
@@ -359,34 +340,32 @@ async fn speaking(stream: Stream) -> Option<Stream> {
 
 /// Takes the owner's word on the digits.
 pub(crate) async fn confirm_digits(core: &Arc<Core>, same: bool) -> Result<(), RpcError> {
+    let no = |why| refuse(conflict(why));
     change(core, move |_, state| {
-        let Some(pairing) = state.open_pairing() else {
-            return Ok(Err(conflict(PRESS_FIRST)));
-        };
-        let Some(shown) = &mut pairing.confirm else {
-            return Ok(Err(conflict("Pick a device first.")));
-        };
-        let Some(answer) = pairing.answer.take() else {
-            return Ok(Err(conflict("You have answered on this device already.")));
-        };
+        let pairing = state.open_pairing().ok_or_else(|| no(PRESS_FIRST))?;
+        let shown = pairing.confirm.as_mut();
+        let shown = shown.ok_or_else(|| no("Pick a device first."))?;
+        let answer = pairing.answer.take();
+        let answer = answer.ok_or_else(|| no("You have answered on this device already."))?;
         shown.confirmed_here = same;
         // Fails only for a try that ends at this moment, which then says why itself.
         let _ = answer.send(same);
-        Ok(Ok(()))
+        Ok(())
     })
     .await
-    .map_err(internal)?
+    .map_err(internal)
 }
 
-/// Sees one try through, unless it is ended first, and pairs the device or shows why not.
-async fn try_to_pair(core: Arc<Core>, this: Try) {
-    let Try {
-        number,
-        mut ends,
-        side,
-        with,
-        stream,
-    } = this;
+/// Sees one try through and pairs the device or shows why not, unless the try or its press is
+/// over first, which closes `ends`.
+async fn try_to_pair(
+    core: Arc<Core>,
+    number: u64,
+    mut ends: watch::Receiver<()>,
+    side: Side,
+    with: PeerId,
+    stream: Stream,
+) {
     let outcome = tokio::select! {
         outcome = agree(&core, number, side, with, stream) => outcome,
         _ = ends.changed() => return,
@@ -447,8 +426,8 @@ async fn agree(
         recv: stream.recv,
         first: Some(move || settling.devices.state().settle(number)),
     });
-    let agreed = timeout(EXCHANGE, exchange(&mut stream, side, mine, with, &name)).await;
-    let agreed = agreed.map_err(io::Error::from).flatten().map_err(|err| {
+    let agreed = within(EXCHANGE, exchange(&mut stream, side, mine, with, &name)).await;
+    let agreed = agreed.map_err(|err| {
         tracing::warn!("pairing broke off: {}", one_line(&err.to_string()));
         left("The other device")
     })?;
