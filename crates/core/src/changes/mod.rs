@@ -491,8 +491,7 @@ async fn base(session: &Session) -> anyhow::Result<Base> {
         "HEAD".to_owned()
     } else {
         // A repository with no commits yet: against the empty tree every file counts as added.
-        let empty_tree = git::run(dir, &["hash-object", "-t", "tree", "--stdin"]).await?;
-        String::from_utf8_lossy(&empty_tree).trim().to_owned()
+        git::text(dir, &["hash-object", "-t", "tree", "--stdin"]).await?
     };
     Ok(Base {
         rev,
@@ -592,7 +591,7 @@ fn tracked_files(out: &str) -> Vec<ChangedFile> {
                 (first.to_owned(), None)
             };
             let change = match status.as_bytes().first() {
-                Some(b'A') => FileChange::Added,
+                Some(b'A' | b'C') => FileChange::Added,
                 Some(b'D') => FileChange::Deleted,
                 Some(b'R') => FileChange::Renamed,
                 Some(b'C') => FileChange::Added,
