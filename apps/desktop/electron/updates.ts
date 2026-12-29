@@ -114,11 +114,6 @@ export class Updates {
     if (this.watches) await native.updatesSettled();
   }
 
-  private handle(): number | undefined {
-    const { window } = this.shell;
-    return window === undefined || window.isDestroyed() ? undefined : Number(window.getNativeWindowHandle().readBigInt64LE());
-  }
-
   /** Before the page is laid out, so it lays out at the size it will show at. */
   prepare() {
     const { name, appId } = this.shell.program;
@@ -132,7 +127,7 @@ export class Updates {
     // Chromium shows a page only in a window that it showed itself once, and `showInPlace` goes past it.
     window.setPosition(...BEYOND_EVERY_SCREEN);
     window.showInactive();
-    native.copyPlace(this.handle()!, started.takesOver.window);
+    native.copyPlace(this.shell.handle!, started.takesOver.window);
     if (window.isVisible()) window.center();
   }
 
@@ -141,7 +136,7 @@ export class Updates {
 
   private async show(window: BrowserWindow, from: { pid: number; window: number }) {
     if (this.shell.takesPlace) {
-      const own = this.handle()!;
+      const own = this.shell.handle!;
       native.showInPlace(own, from.window);
       await Promise.race([this.drawn(window).catch(() => {}), sleep(DRAWN_WITHIN)]);
       if (native.isDrawn(own, from.window) && !this.shell.noFocus && this.elsewhere === undefined) window.focus();
@@ -229,7 +224,7 @@ export class Updates {
   private async relaunch(takeOver: boolean, pagesStay: boolean) {
     const host = takeOver && pagesStay ? this.hostPages?.() : undefined;
     try {
-      await native.updatesRelaunch(takeOver ? (this.handle() ?? null) : null, (await host?.listen()) ?? null);
+      await native.updatesRelaunch(takeOver ? (this.shell.handle ?? null) : null, (await host?.listen()) ?? null);
     } catch (error) {
       if (host?.isHosting) {
         // Only the pages are left here, so what was there before the update starts anew.

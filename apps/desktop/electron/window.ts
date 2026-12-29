@@ -97,7 +97,7 @@ export class Window {
     const heard = shell.life.to(window);
     for (const event of ["maximize", "unmaximize"]) heard.on(event as "maximize", () => shell.emit("window", window.isMaximized()));
     // The page always takes itself for visible, as it is kept awake.
-    for (const event of ["show", "hide", "minimize", "restore"]) heard.on(event as "show", () => shell.emit("seen", this.isSeen()));
+    for (const event of ["show", "hide", "minimize", "restore"]) heard.on(event as "show", () => shell.emit("seen", shell.isSeen));
     heard.on("page-title-updated", (event) => event.preventDefault());
     // The program lives on in the tray so it can show notifications; Quit is in the tray's menu.
     heard.on("close", (event) => {
@@ -182,11 +182,6 @@ export class Window {
     }
   }
 
-  private isSeen(): boolean {
-    const { window } = this.shell;
-    return window !== undefined && !window.isDestroyed() && window.isVisible() && !window.isMinimized();
-  }
-
   readonly commands: Commands = {
     page_ready: () => this.appear(),
     exit_app: () => app.quit(),
@@ -198,7 +193,7 @@ export class Window {
       else window?.maximize();
     },
     window_close: () => this.shell.window?.close(),
-    window_is_seen: () => this.isSeen(),
+    window_is_seen: () => this.shell.isSeen,
     window_is_maximized: () => this.shell.window?.isMaximized() ?? false,
   };
 }

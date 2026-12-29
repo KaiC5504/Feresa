@@ -118,16 +118,12 @@ export class Elsewhere {
     this.carried = carried;
   }
 
-  private get handle() {
-    return Number(this.shell.window!.getNativeWindowHandle().readBigInt64LE());
-  }
-
   /** This window is drawn, right behind the older one. */
   async takeOver() {
     const { shell } = this;
     for (let left = STARTS_AGAIN; ; left--) {
       const { shows } = this;
-      const switched = await this.line!.ask<Switched>("switch", { window: this.handle, pid: process.pid, shows, isLast: left === 0 });
+      const switched = await this.line!.ask<Switched>("switch", { window: shell.handle, pid: process.pid, shows, isLast: left === 0 });
       if ("again" in switched) {
         await this.take(switched.again);
         await this.loadAgain();
@@ -161,9 +157,7 @@ export class Elsewhere {
     const { shell } = this;
     const heard = shell.life.to(shell.window!);
     const tell = () => {
-      const { window } = shell;
-      if (window === undefined || window.isDestroyed()) return;
-      this.line?.tell("follow", { isSeen: window.isVisible() && !window.isMinimized() });
+      if (shell.handle !== undefined) this.line?.tell("follow", { isSeen: shell.isSeen });
     };
     for (const change of ["move", "resize", "maximize", "unmaximize", "minimize", "restore", "show", "hide"] as const) heard.on(change as "move", tell);
     tell();

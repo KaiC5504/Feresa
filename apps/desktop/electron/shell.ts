@@ -44,6 +44,17 @@ export class Shell {
     return { window: this.window, held: this.held };
   }
 
+  /** The window's handle in Windows, while it is there. */
+  get handle(): number | undefined {
+    const { window } = this;
+    return window === undefined || window.isDestroyed() ? undefined : Number(window.getNativeWindowHandle().readBigInt64LE());
+  }
+
+  get isSeen(): boolean {
+    const { window } = this;
+    return window !== undefined && !window.isDestroyed() && window.isVisible() && !window.isMinimized();
+  }
+
   /** What a native module tells, also that of a program from before this one. */
   hears({ event, payload }: Told) {
     const handlers = this.heard.get(event);
