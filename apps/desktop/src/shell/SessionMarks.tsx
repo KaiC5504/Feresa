@@ -12,6 +12,7 @@ import type { Session } from "../protocol/Session";
 import type { ThreadStatus } from "../protocol/ThreadStatus";
 import { messageOf } from "../state/app";
 import "./SessionMarks.css";
+import { under } from "./menuPoint";
 
 const WORKING = new Set<ThreadStatus>(["starting", "running", "resuming"]);
 /** How often GitHub is asked again while a pull request's checks run. */
@@ -98,10 +99,9 @@ function IssuesMark(props: {
       title={`${props.issues.length} issues`}
       aria-label={`${props.issues.length} issues`}
       aria-haspopup="menu"
-      onClick={(event) => {
-        const box = event.currentTarget.getBoundingClientRect();
+      onClick={(event) =>
         props.onMenu(
-          { x: box.left, y: box.bottom + 4 },
+          under(event.currentTarget),
           props.issues.map((issue) => ({
             label: issue.title(),
             detail: [`#${issue.link().number}`, issue.elsewhere()].filter((word) => word !== undefined).join(" · "),
@@ -116,8 +116,8 @@ function IssuesMark(props: {
               if (issue.elsewhere() === undefined) props.onOpen(issue.link());
             },
           })),
-        );
-      }}
+        )
+      }
     >
       <IssueMark state={lead().state() ?? "open"} muted={lead().state() === undefined} />
       {props.issues.length}

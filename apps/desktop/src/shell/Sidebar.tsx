@@ -14,6 +14,7 @@ import { Icon } from "../ui/Icon";
 import { createPixelRatio } from "../ui/pixelRatio";
 import { StatusMark } from "../ui/StatusMark";
 import { logoPath } from "./logo";
+import { menuPoint, under } from "./menuPoint";
 import { prefersReducedMotion } from "./panelMotion";
 import { SidebarSky } from "./SidebarSky";
 import { createSortable, keepFocus, slideFrom, step } from "./sortable";
@@ -591,13 +592,7 @@ function Row(props: {
       onContextMenu={(event) => {
         if (props.onMenu === undefined) return;
         event.preventDefault();
-        // The context-menu key gives no pointer position, so the menu opens at the row instead.
-        const box = event.currentTarget.getBoundingClientRect();
-        const fromKey = event.clientX === 0 && event.clientY === 0;
-        props.onMenu(
-          props.session.id,
-          fromKey ? { x: box.left + 12, y: box.bottom } : { x: event.clientX, y: event.clientY },
-        );
+        props.onMenu(props.session.id, menuPoint(event, 12, 0));
       }}
     >
       <Show
@@ -684,12 +679,6 @@ function Row(props: {
       </span>
     </button>
   );
-}
-
-/** Where a menu opens under its button. */
-function under(button: HTMLElement): Point {
-  const box = button.getBoundingClientRect();
-  return { x: box.left, y: box.bottom + 4 };
 }
 
 function age(ms: number, now: number): string {

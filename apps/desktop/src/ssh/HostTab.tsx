@@ -5,6 +5,7 @@ import { useConnection } from "../client/connection";
 import { ConfirmDialog } from "../flows/Dialog";
 import { Menu, type MenuEntry, moveFocus, type Point } from "../flows/Menu";
 import type { Attempt } from "../flows/Notice";
+import { menuPoint } from "../shell/menuPoint";
 import { createResizable } from "../shell/resize";
 import { type TerminalHandle, TerminalView } from "../terminal/TerminalView";
 import { Button } from "../ui/Button";
@@ -275,10 +276,7 @@ function Row(props: Shared & { path: string; depth: number; name: string }) {
         style={{ "padding-left": `${props.depth * INDENT_PX}px` }}
         onContextMenu={(event) => {
           event.preventDefault();
-          const box = event.currentTarget.getBoundingClientRect();
-          // The context-menu key gives no pointer position.
-          const fromKey = event.clientX === 0 && event.clientY === 0;
-          props.menu(path(), isFolder(), fromKey ? { x: box.left + 24, y: box.bottom } : { x: event.clientX, y: event.clientY });
+          props.menu(path(), isFolder(), menuPoint(event, 24, 0));
         }}
       >
         <button
