@@ -1,6 +1,7 @@
 import { type JSX, onCleanup, onMount } from "solid-js";
 import { moveFocus } from "../flows/Menu";
 import type { Browsing } from "./browsing";
+import "./basics.css";
 import "./Popup.css";
 
 /**

@@ -7,7 +7,8 @@ const NAMED: Record<string, string> = {
   "'": "Quote", ",": "Comma", ".": "Period", "/": "Slash", "`": "Backquote",
 };
 
-function codeOf(name: string): string | undefined {
+/** The key with this name, as `KeyboardEvent.code` has it. */
+export function codeOf(name: string): string | undefined {
   if (/^[a-z]$/.test(name)) return `Key${name.toUpperCase()}`;
   if (/^\d$/.test(name)) return `Digit${name}`;
   if (/^f([1-9]|1\d|2[0-4])$/.test(name)) return name.toUpperCase();

@@ -86,7 +86,6 @@
 
 .tools-levels {
   display: flex;
-  flex: 0 1 auto;
   min-width: 0;
   overflow: hidden;
 }
@@ -101,28 +100,15 @@
   color: #ffffff;
   font-size: 10px;
   font-weight: 600;
-  line-height: 15px;
-  text-align: center;
   font-variant-numeric: tabular-nums;
 }
 
-.tools-button {
-  display: grid;
-  flex: none;
-  place-items: center;
+.tools .icon-button {
   width: 28px;
   height: 28px;
-  border-radius: var(--r-pill);
-  color: var(--text-2);
 }
 
-.tools-button:hover,
-.tools-button[aria-pressed="true"] {
-  background: var(--tone);
-  color: var(--text);
-}
-
-.tools-button[aria-pressed="true"] {
+.tools > .tools-head > .icon-button[aria-pressed="true"] {
   color: var(--accent-text);
 }
 
@@ -153,7 +139,6 @@
 /* Under each other once side by side leaves too little for either. */
 .tools-pane-row {
   container-type: size;
-  flex-direction: row;
 }
 
 .tools-list {
@@ -215,13 +200,14 @@
 .dom-row {
   position: relative;
   padding-right: 12px;
-  color: var(--text);
   white-space: pre;
   content-visibility: auto;
   contain-intrinsic-height: 19px;
 }
 
-.dom-row:hover {
+.dom-row:hover,
+.css-rule:not([data-fixed]) > .css-property:hover,
+.net-row:hover {
   background: rgb(255 255 255 / 0.03);
 }
 
@@ -236,7 +222,8 @@
   height: 19px;
 }
 
-.dom-fold::before {
+.dom-fold::before,
+.value-open::before {
   position: absolute;
   top: 6px;
   left: 5px;
@@ -246,7 +233,13 @@
   content: "";
 }
 
-.dom-row[aria-expanded="true"] > .dom-fold::before {
+.value-open::before {
+  top: 5px;
+  left: 2px;
+}
+
+.dom-row[aria-expanded="true"] > .dom-fold::before,
+.value-open[aria-expanded="true"]::before {
   top: 7px;
   left: 4px;
   border: 4px solid transparent;
@@ -254,8 +247,16 @@
   border-top: 6px solid var(--text-3);
 }
 
+.value-open[aria-expanded="true"]::before {
+  left: 1px;
+}
+
 .dom-mark,
-.dom-comment {
+.dom-comment,
+.value-name,
+.value-none,
+.net-line,
+[data-value="undefined"] {
   color: var(--text-3);
 }
 
@@ -269,10 +270,6 @@
 [data-value="number"],
 [data-value="boolean"] {
   color: var(--accent-text);
-}
-
-.dom-text {
-  color: var(--text);
 }
 
 .css-rules {
@@ -310,7 +307,9 @@
 }
 
 .css-media,
-.css-origin {
+.css-origin,
+.css-add,
+.net-text > h3 {
   color: var(--text-3);
   font-family: var(--font-ui);
   font-size: 11.5px;
@@ -320,12 +319,9 @@
   float: right;
 }
 
-.css-property {
+.css-property,
+.css-add {
   padding-left: 16px;
-}
-
-.css-rule:not([data-fixed]) > .css-property:hover {
-  background: rgb(255 255 255 / 0.03);
 }
 
 .css-overridden {
@@ -344,10 +340,6 @@
 }
 
 .css-add {
-  padding-left: 16px;
-  color: var(--text-3);
-  font-family: var(--font-ui);
-  font-size: 11.5px;
   opacity: 0;
 }
 
@@ -361,7 +353,6 @@
   gap: 8px;
   padding: 3px 12px 3px 8px;
   border-bottom: 1px solid var(--line);
-  color: var(--text);
 }
 
 .console-entry[data-kind="error"] {
@@ -395,10 +386,7 @@
 .console-place {
   flex: none;
   max-width: 40%;
-  overflow: hidden;
   color: var(--text-3);
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .value + .value {
@@ -408,27 +396,8 @@
 .value-open {
   position: relative;
   padding-left: 13px;
-  font: inherit;
   text-align: left;
   user-select: text;
-}
-
-.value-open::before {
-  position: absolute;
-  top: 5px;
-  left: 2px;
-  border: 4px solid transparent;
-  border-right: 0;
-  border-left: 6px solid var(--text-3);
-  content: "";
-}
-
-.value-open[aria-expanded="true"]::before {
-  top: 7px;
-  left: 1px;
-  border: 4px solid transparent;
-  border-bottom: 0;
-  border-top: 6px solid var(--text-3);
 }
 
 .value-parts {
@@ -439,12 +408,6 @@
 .value.value-part {
   display: block;
   margin-left: 0;
-}
-
-.value-name,
-.value-none,
-[data-value="undefined"] {
-  color: var(--text-3);
 }
 
 .console-prompt {
@@ -460,19 +423,9 @@
 }
 
 .console-prompt > textarea {
-  flex: 1;
-  min-width: 0;
   padding: 0;
-  border: 0;
   outline: none;
-  background: none;
-  color: var(--text);
-  font: inherit;
   resize: none;
-}
-
-.console-prompt > textarea::placeholder {
-  color: var(--text-3);
 }
 
 .net-row {
@@ -481,13 +434,8 @@
   width: 100%;
   padding: 3px 12px;
   color: var(--text-2);
-  font: inherit;
   text-align: left;
   white-space: nowrap;
-}
-
-.net-row:hover {
-  background: rgb(255 255 255 / 0.03);
 }
 
 .net-row[aria-pressed="true"] {
@@ -559,19 +507,12 @@
 
 .net-text > h3 {
   margin: 14px 0 4px;
-  color: var(--text-3);
-  font-family: var(--font-ui);
-  font-size: 11.5px;
   font-weight: 650;
 }
 
 .net-text > pre {
   font: inherit;
   white-space: pre-wrap;
-}
-
-.net-line {
-  color: var(--text-3);
 }
 
 .net-headers {

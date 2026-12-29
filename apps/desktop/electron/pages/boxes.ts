@@ -1,9 +1,10 @@
 import { BlockList } from "node:net";
 import { app, type Certificate } from "electron";
 import type { BoxFrom, KeptPages } from "../kept";
+import type { Pages } from "../pages";
 import type { Commands, Shell } from "../shell";
 import type { OpenPage } from "./page";
-import { isOfStores, type Stores } from "./stores";
+import { isOfStores } from "./stores";
 import { isOfPrinting } from "./watch";
 import type { BoxAnswer, PageBox } from "../../src/shell/pageBox";
 
@@ -46,27 +47,25 @@ export class Boxes {
 
   constructor(
     private readonly shell: Shell,
-    private readonly pageOf: (contents: Electron.WebContents) => OpenPage | undefined,
-    private readonly stores: Stores,
-    find: (id: string) => OpenPage | undefined,
+    private readonly pages: Pages,
     kept?: KeptPages["boxes"],
   ) {
     this.last = kept?.last ?? 0;
     this.trusted = new Set(kept?.trusted);
     for (const { page: id, box, from } of kept?.open ?? []) {
-      const page = find(id);
+      const page = pages.find(id);
       if (page !== undefined) this.add({ page, box, from });
     }
     const heard = shell.life.to(app);
     heard.on("login", (event, contents, _details, { host, realm, isProxy }, answer) => {
-      const page = contents && pageOf(contents);
+      const page = pages.pageOf(contents);
       if (!page || page.claude) return;
       event.preventDefault();
       const text = realm === "" ? "" : `It says: ${realm}`;
       this.show(page, { kind: "sign_in", title: `Sign in to ${isProxy ? "the proxy " : ""}${host}`, text, yes: "Sign in", no: "Cancel" }, { kind: "login", answer });
     });
     heard.on("certificate-error", (event, contents, url, _error, certificate, answer, isMainFrame) => {
-      const page = pageOf(contents);
+      const page = pages.pageOf(contents);
       if (page === undefined) return;
       const name = trustOf(url, certificate);
       if (this.trusted.has(name)) {
@@ -146,7 +145,7 @@ export class Boxes {
         return answer(true, "");
       }
       if (isOfStores(messageText)) {
-        const kept = this.stores.answer(page, frame?.url, messageText, defaultPromptText);
+        const kept = this.pages.stores.answer(page, frame?.url, messageText, defaultPromptText);
         return answer(kept !== undefined, kept ?? "");
       }
       // Claude's own tools answer it over the page's line.

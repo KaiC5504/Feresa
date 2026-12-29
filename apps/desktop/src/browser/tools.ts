@@ -1,9 +1,11 @@
 import { batch, createEffect, createRoot, createSignal, getOwner, on, onCleanup, untrack } from "solid-js";
+import { createStore } from "solid-js/store";
 import { carry } from "../shell/carry";
 import type { AppState } from "../state/app";
 import type { Pages } from "./pages";
 import type { BrowserShell, Screen, ToolLevel } from "./shell";
 import { isLocal, siteOf } from "./site";
+import { keep } from "./storage";
 import { type Ask, createConsole } from "./tools/console";
 import { createElements, HIGHLIGHT } from "./tools/elements";
 import { createNetwork } from "./tools/network";
@@ -20,6 +22,16 @@ const SIDE_KEY = "feresa.tools.side";
 /** The browser tells what it kept at once; this is ample for it to arrive. */
 const KEPT_MS = 400;
 
+/** How the tools of a page stand, also for the interface after this one. */
+type Standing = {
+  open: boolean;
+  tab: ToolTab;
+  /** The site whose errors or element the owner asked for here, which is listened to from then on. */
+  heeded?: string;
+  device?: Device;
+  turned: boolean;
+};
+
 /** Who gets the element the owner picks. */
 type Picked = (backendNodeId: number) => void;
 
@@ -29,12 +41,7 @@ function createPageTools(shell: BrowserShell, id: string) {
     await listening;
     return shell.tool(id, method, params) as Promise<never>;
   };
-  const [open, setOpen] = createSignal(false);
-  const [tab, setTab] = createSignal<ToolTab>("elements");
-  /** The site whose errors or element the owner asked for here, which is listened to from then on. */
-  const [heeded, setHeeded] = createSignal<string>();
-  const [device, setDevice] = createSignal<Device>();
-  const [turned, setTurned] = createSignal(false);
+  const [how, set] = createStore<Standing>({ open: false, tab: "elements", turned: false });
   const [picking, setPicking] = createSignal<Picked>();
   const elements = createElements(ask);
   return {
@@ -44,16 +51,9 @@ function createPageTools(shell: BrowserShell, id: string) {
       listening = shell.tools(id, level).catch(() => {});
       if (level === "all") elements.retry();
     },
-    open,
-    setOpen,
-    tab,
-    setTab,
-    heeded,
-    setHeeded,
-    device,
-    setDevice,
-    turned,
-    setTurned,
+    how,
+    set,
+    open: () => how.open,
     picking,
     setPicking,
     level: "off" as ToolLevel,
@@ -65,30 +65,17 @@ function createPageTools(shell: BrowserShell, id: string) {
 
 export type PageTools = ReturnType<typeof createPageTools>;
 
-/** How the tools of a page stand, for the interface after this one. */
-type Kept = { open: boolean; tab: ToolTab; heeded?: string; device?: Device; turned: boolean };
-
 /** The developer tools beside each page, the screen it shows as, and picking something on it. Call inside a reactive root. */
 export function createTools(shell: BrowserShell, state: AppState, pages: Pages) {
   const all = new Map<string, { tools: PageTools; end(): void }>();
   const owner = getOwner();
   const [side, setSide] = createSignal<Side>(localStorage.getItem(SIDE_KEY) === "bottom" ? "bottom" : "right");
 
-  const kept = carry("page tools", (): Record<string, Kept> =>
-    Object.fromEntries(
-      [...all].map(([id, { tools }]) => [
-        id,
-        { open: tools.open(), tab: tools.tab(), heeded: tools.heeded(), device: tools.device(), turned: tools.turned() },
-      ]),
-    ),
+  const kept = carry("page tools", (): Record<string, Standing> =>
+    Object.fromEntries([...all].map(([id, { tools }]) => [id, { ...tools.how }])),
   );
-  for (const [id, { open, tab, heeded, device, turned }] of Object.entries(kept ?? {})) {
-    const tools = of(id);
-    tools.setOpen(open);
-    tools.setTab(tab);
-    tools.setHeeded(heeded);
-    tools.setDevice(device);
-    tools.setTurned(turned);
+  for (const [id, how] of Object.entries(kept ?? {})) {
+    of(id).set(how);
     // Listened to anew, a page tells all it kept once more.
     void shell.tools(id, "off").catch(() => {});
   }
@@ -110,9 +97,9 @@ export function createTools(shell: BrowserShell, state: AppState, pages: Pages) 
   }
   /** Errors are counted on the owner's own pages alone: another site can notice who listens. */
   function levelOf(id: string, url: string): ToolLevel {
-    const tools = of(id);
-    if (tools.open()) return "all";
-    return isLocal(url) || (tools.heeded() !== undefined && tools.heeded() === siteOf(url)) ? "errors" : "off";
+    const { how } = of(id);
+    if (how.open) return "all";
+    return isLocal(url) || (how.heeded !== undefined && how.heeded === siteOf(url)) ? "errors" : "off";
   }
 
   createEffect(() => {
@@ -140,9 +127,7 @@ export function createTools(shell: BrowserShell, state: AppState, pages: Pages) 
         batch(() => {
           tools.level = "off";
           tools.setPicking();
-          tools.setOpen(false);
-          tools.setDevice(undefined);
-          tools.setTurned(false);
+          tools.set({ open: false, device: undefined, turned: false });
         });
     }) ?? (() => {}),
   );
@@ -171,7 +156,7 @@ export function createTools(shell: BrowserShell, state: AppState, pages: Pages) 
   async function heed(id: string) {
     const tools = of(id);
     if (tools.level !== "off") return;
-    tools.setHeeded(siteOf(pages.of(id)?.url ?? ""));
+    tools.set({ heeded: siteOf(pages.of(id)?.url ?? "") });
     await new Promise((resolve) => setTimeout(resolve, KEPT_MS));
   }
 
@@ -186,19 +171,14 @@ export function createTools(shell: BrowserShell, state: AppState, pages: Pages) 
   }
 
   function setScreen(id: string, device: Device | undefined, turned: boolean) {
-    const tools = of(id);
-    batch(() => {
-      tools.setDevice(device);
-      tools.setTurned(turned);
-    });
+    of(id).set({ device, turned });
     return shell.screen(id, screenOf(id) ?? null);
   }
   function screenOf(id: string): Screen | undefined {
-    const { device, turned } = of(id);
-    const which = device();
-    if (which === undefined) return undefined;
-    const { width, height, density } = DEVICES[which];
-    return turned() ? { width: height, height: width, density } : { width, height, density };
+    const { device, turned } = of(id).how;
+    if (device === undefined) return undefined;
+    const { width, height, density } = DEVICES[device];
+    return turned ? { width: height, height: width, density } : { width, height, density };
   }
 
   return {
@@ -208,22 +188,18 @@ export function createTools(shell: BrowserShell, state: AppState, pages: Pages) 
     move() {
       const next = side() === "right" ? "bottom" : "right";
       setSide(next);
-      try {
-        localStorage.setItem(SIDE_KEY, next);
-      } catch {
-        // A full or blocked storage only forgets the side for the next start.
-      }
+      keep(SIDE_KEY, next);
     },
     toggle(id: string) {
       const tools = of(id);
       if (pages.of(id) === undefined) return;
-      if (tools.open()) {
+      if (tools.how.open) {
         stopPicking(id);
         tools.elements.light(undefined);
         tools.elements.drop();
         tools.network.clear();
       }
-      tools.setOpen((open) => !open);
+      tools.set("open", (open) => !open);
     },
     heed,
     /** The owner's next click on the page picks what is under it. */
@@ -236,7 +212,7 @@ export function createTools(shell: BrowserShell, state: AppState, pages: Pages) 
     stopPicking,
     screenOf,
     show: (id: string, device: Device | undefined) => setScreen(id, device, false),
-    turn: (id: string) => setScreen(id, of(id).device(), !of(id).turned()),
+    turn: (id: string) => setScreen(id, of(id).how.device, !of(id).how.turned),
   };
 }
 

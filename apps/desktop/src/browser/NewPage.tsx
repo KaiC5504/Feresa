@@ -3,6 +3,7 @@ import type { PageVisit } from "../protocol/PageVisit";
 import type { Browsing } from "./browsing";
 import { Entry, Section, SiteIcon, Title } from "./Entry";
 import { isLocal, pageOf, shownAddress, shownWhen, siteOf } from "./site";
+import "./PictureCard.css";
 import "./NewPage.css";
 
 /** How far back it looks for the owner's own pages among everything else they opened. */
@@ -33,10 +34,10 @@ export function NewPage(props: { browsing: Browsing }) {
           <Show when={local().length > 0}>
             <section aria-label="On this PC">
               <h2 class="entry-section">On this PC</h2>
-              <div class="new-page-cards">
+              <div class="picture-cards">
                 <For each={local()}>
                   {(page) => (
-                    <button type="button" class="page-card-local" title={shownAddress(page.url)} onClick={() => go(page.url)}>
+                    <button type="button" class="picture-card" title={shownAddress(page.url)} onClick={() => go(page.url)}>
                       <span class="page-card-picture">
                         <Show
                           when={props.browsing.pictures.stills.of(pageOf(page.url))}

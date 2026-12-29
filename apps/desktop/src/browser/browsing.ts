@@ -12,6 +12,7 @@ import { createRecords } from "./records";
 import { createSending } from "./sending";
 import type { BrowserShell, Copied, PageAsk, SitePermission } from "./shell";
 import { pageOf, siteOf } from "./site";
+import { keep } from "./storage";
 import { createTools } from "./tools";
 import { keepVisits } from "./visits";
 
@@ -55,11 +56,7 @@ export function createBrowsing(
   const [short, setShort] = createSignal(localStorage.getItem(CARD_KEY) === "short");
   function shorten(now: boolean) {
     setShort(now);
-    try {
-      localStorage.setItem(CARD_KEY, now ? "short" : "open");
-    } catch {
-      // A full or blocked storage only forgets it for the next start.
-    }
+    keep(CARD_KEY, now ? "short" : "open");
   }
 
   /** Hands the keyboard back to the page, or to the address of one that is still new. */

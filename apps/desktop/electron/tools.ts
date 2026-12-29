@@ -1,8 +1,8 @@
 import { BrowserWindow, type Rectangle, screen as screens, type WebContents } from "electron";
 import type { Screen, ToolLevel } from "../src/browser/shell";
-import type { SharedTools } from "./claude/types";
 import type { KeptTools } from "./kept";
-import type { Page, Pages } from "./pages";
+import type { Pages } from "./pages";
+import type { OpenPage } from "./pages/page";
 import type { Commands, Shell } from "./shell";
 import { HEARD, isWanted, METHODS, withoutCookies } from "./toolTalk";
 
@@ -35,8 +35,8 @@ type PageTools = {
 };
 
 /** The developer tools the interface docks beside a page, and the screen it shows as. */
-export class Tools implements SharedTools {
-  private readonly of = new WeakMap<Page, PageTools>();
+export class Tools {
+  private readonly of = new WeakMap<OpenPage, PageTools>();
   /** The phone's page the owner's mouse is over. */
   private over: string | undefined;
   private looking: (() => void) | undefined;
@@ -68,7 +68,7 @@ export class Tools implements SharedTools {
     return { of, front: this.front, over: this.over };
   }
 
-  private get(id: string): { page: Page; tools: PageTools } | undefined {
+  private get(id: string): { page: OpenPage; tools: PageTools } | undefined {
     const page = this.pages.find(id);
     if (page === undefined) return undefined;
     let tools = this.of.get(page);
@@ -83,10 +83,12 @@ export class Tools implements SharedTools {
     this.shell.emit("feresa://browser/tool", { page: id, event, told });
   }
 
+  /** The console is about to be told from its start. */
   consoleAgain(id: string) {
     if (this.get(id)?.tools.level !== "off") this.tell(id, AGAIN, {});
   }
 
+  /** How much smaller than its own size a phone's page is drawn. */
   scaleOf(id: string): number {
     return this.get(id)?.tools.drawn?.scale ?? 1;
   }
@@ -105,7 +107,7 @@ export class Tools implements SharedTools {
   }
 
   /** What it gives back ends it. */
-  private hear({ id, cdp }: Page, level: ToolLevel): (() => void)[] {
+  private hear({ id, cdp }: OpenPage, level: ToolLevel): (() => void)[] {
     const ends = DOMAINS[level].map((domain) => cdp.turnOn(domain, domain === "Network" ? KEEPS : {}));
     if (level === "off") return ends;
     const heard = cdp.on((event, told, session) => {

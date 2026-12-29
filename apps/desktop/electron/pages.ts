@@ -2,11 +2,9 @@ import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { app, type Input, session, type Session, type WebContents, webContents, type WebPreferences } from "electron";
-import type { Area, PageAction, PageState, Rect, Settled } from "../src/browser/shell";
-import type { Cdp } from "./cdp";
+import type { Area, PageAction, Rect, Settled } from "../src/browser/shell";
 import { Downloads } from "./downloads";
 import type { DownloadsNative, KeptPage, KeptPages, Matches } from "./kept";
-import type { Life } from "./life";
 import { native } from "./native";
 import { Ads } from "./pages/ads";
 import { Asking } from "./pages/asking";
@@ -14,8 +12,8 @@ import { Boxes } from "./pages/boxes";
 import { Carried, type Kept } from "./pages/carried";
 import { contextMenu, savePage } from "./pages/menu";
 import { isFeresas, rust, type SiteZooms } from "./pages/native";
-import { type Hears, OpenPage } from "./pages/page";
-import { type Coming, type Drives, Popups } from "./pages/popups";
+import { OpenPage } from "./pages/page";
+import { Popups } from "./pages/popups";
 import { Stores } from "./pages/stores";
 import type { Commands, Shell } from "./shell";
 import { openChromiumsTools } from "./tools";
@@ -30,38 +28,16 @@ const ZOOMS_EVERY = 2;
 /** Often enough that a save shows at once. */
 const FILES_EVERY = 400;
 const SETTLES_WITHIN = 1_500;
-/** Of words that found no field, as much as a notice can show. */
-const MAX_LOST = 1_000;
 const FINDS_WITHIN = 1_500;
 const SOUND_PROCESS = "audio.mojom.AudioService";
 /** The page has had the key by then. */
 const KEY_WITHIN = 100;
 const INTERFACE_GONE_WITHIN = 1_000;
 
-export type Page = {
-  id: string;
-  contents: WebContents;
-  cdp: Cdp;
-  life: Life;
-  /** Claude works in it. */
-  claude: boolean;
-  /** What Claude's tools keep of it. `presses`, `clicks`: the key or the press of the mouse that comes is Claude's. */
-  work: { turn: number; nextRef: number; pictureScale?: number; release?: () => void; presses?: boolean; clicks?: boolean };
-  state(): PageState;
-  /** Tells the interface how it is now. */
-  tell(): void;
-  wake(): void;
-  /** It stands still in its print dialog. */
-  readonly prints: boolean;
-  /** It does not answer any more. */
-  hangs(): void;
-  reload(): void;
-};
-
 /** What a page may be made with, whatever the interface asked for. */
-export function guard(preferences: WebPreferences) {
+export function guard(preferences: WebPreferences): WebPreferences {
   delete preferences.preload;
-  Object.assign(preferences, {
+  return Object.assign(preferences, {
     nodeIntegration: false,
     nodeIntegrationInSubFrames: false,
     nodeIntegrationInWorker: false,
@@ -89,73 +65,43 @@ type Search = { text: string; found: Matches; turn: Promise<unknown> };
 /** The page tabs. The interface makes each as a part of its own document; this drives what is in them. */
 export class Pages {
   /** What Claude hears of in its next answer, if it works in that page. */
-  toClaude: (page: Page, text: string) => void = () => {};
+  toClaude: (page: OpenPage, text: string) => void = () => {};
   private readonly pages = new Map<string, OpenPage>();
   private readonly byNumber = new Map<number, OpenPage>();
   private readonly searches = new WeakMap<OpenPage, Search>();
   private readonly ads: Ads;
-  private readonly asking: Asking;
+  readonly asking: Asking;
   private readonly boxes: Boxes;
   private readonly popups: Popups;
   private readonly downloads: Downloads;
-  private readonly stores: Stores;
+  readonly stores: Stores;
   private readonly carried: Carried;
   private kept: SiteZooms | undefined;
-  private readonly folder: string;
+  readonly folder: string;
   private front: string | undefined;
   private ticks = 0;
   private started = false;
   private isEnding = false;
 
   constructor(
-    private readonly shell: Shell,
+    readonly shell: Shell,
     from?: KeptPages,
   ) {
     const { life } = shell;
     app.userAgentFallback = plainUserAgent(app.userAgentFallback);
     this.folder = join(shell.program.data, "browser");
     mkdirSync(this.folder, { recursive: true });
-    const pageOf = (contents: WebContents | null | undefined) => contents?.id === undefined ? undefined : this.byNumber.get(contents.id);
-    const toClaude = (page: Page, text: string) => this.toClaude(page, text);
-    const find = (id: string) => this.pages.get(id);
     const there = from?.pages.filter(({ contents }) => !contents.isDestroyed()) ?? [];
     for (const one of there) this.make(one.contents, one.id, one);
-    for (const { id, opener } of there) find(id)!.opener = opener === undefined ? undefined : find(opener);
+    for (const { id, opener } of there) this.pages.get(id)!.opener = opener === undefined ? undefined : this.pages.get(opener);
     this.front = from?.front;
-    this.asking = new Asking(shell, this.folder, pageOf, toClaude, from?.asking);
+    this.asking = new Asking(shell, this, from?.asking);
     this.ads = new Ads(this.folder, life);
     this.stores = new Stores(join(this.folder, "local-storage.json"), () => this.pages.values(), life, from?.stored);
     this.carried = new Carried(join(this.folder, "carried"), from?.carried);
-    this.boxes = new Boxes(shell, pageOf, this.stores, find, from?.boxes);
-    this.downloads = new Downloads(
-      shell,
-      this.folder,
-      {
-        pageOf,
-        toClaude,
-        find,
-        closeItself: (page) => this.closedItself(page),
-        notice: (text) => this.asking.noticeNowAndThen(text),
-      },
-      from?.downloads,
-    );
-    const drives: Drives = {
-      preferences: () => {
-        const preferences: WebPreferences = {};
-        guard(preferences);
-        return preferences;
-      },
-      setUp: (contents, id, opener) => this.setUp(contents, id, opener),
-      opened: ({ id, opener, url, behind, native: own }) => {
-        const told = rust.addressTold(url || "about:blank");
-        this.toClaude(opener, `It opened a new page, ${id.slice(-4)}: ${told}`);
-        shell.emit("feresa://browser/opened", { id, opener: opener.id, url: told, behind, ...(own ? { native: true } : {}) });
-        this.pages.get(id)?.tell();
-      },
-      refused: (page) => this.asking.noticeNowAndThen(`${rust.addressName(page.contents.getURL())} tried to open a page.`),
-      program: (page, address) => this.asking.program(page, address, page.contents.getURL()),
-    };
-    this.popups = new Popups(shell, drives, find, from?.popups);
+    this.boxes = new Boxes(shell, this, from?.boxes);
+    this.downloads = new Downloads(shell, this, from?.downloads);
+    this.popups = new Popups(shell, this, from?.popups);
     this.commands = {
       ...this.own,
       ...this.ads.commands,
@@ -177,7 +123,7 @@ export class Pages {
     shell.beforeExit(() => shell.isReplaced || this.carried.save());
     if (from?.started) this.start(session.fromPartition(PARTITION));
     for (const one of there) {
-      const page = find(one.id)!;
+      const page = this.pages.get(one.id)!;
       this.drive(page, one);
       page.goOn();
     }
@@ -226,6 +172,10 @@ export class Pages {
 
   private get zooms() {
     return (this.kept ??= new rust.SiteZooms(this.folder));
+  }
+
+  pageOf(contents: WebContents | null | undefined): OpenPage | undefined {
+    return contents?.id === undefined ? undefined : this.byNumber.get(contents.id);
   }
 
   find(id: string): OpenPage | undefined {
@@ -290,15 +240,12 @@ export class Pages {
     const coming = this.popups.coming.get(id);
     this.popups.coming.delete(id);
     const page = this.setUp(contents, id, coming?.opener);
-    if (coming !== undefined) this.opensFor(page, coming);
+    if (coming === undefined) return;
+    page.willLoad(coming.url);
+    page.loadFrom(coming.url, coming.from);
   }
 
-  private opensFor(page: OpenPage, { url, from }: Coming) {
-    page.willLoad(url);
-    page.loadFrom(url, from);
-  }
-
-  private setUp(contents: WebContents, id: string, opener?: OpenPage): OpenPage {
+  setUp(contents: WebContents, id: string, opener?: OpenPage): OpenPage {
     this.start(session.fromPartition(PARTITION));
     const page = this.make(contents, id);
     page.opener = opener;
@@ -307,14 +254,7 @@ export class Pages {
   }
 
   private make(contents: WebContents, id: string, kept?: KeptPage): OpenPage {
-    const { shell } = this;
-    const hears: Hears = {
-      tell: (state) => shell.emit("feresa://browser/state", state),
-      act: (of, action) => this.act(of, action),
-      lost: ({ contents }, words) =>
-        this.asking.notice(`${rust.addressName(contents.getURL())} has no place any more for what you typed there: ${words.join("\n").slice(0, MAX_LOST)}`),
-    };
-    const page = new OpenPage(id, contents, hears, shell.life.part(), kept);
+    const page = new OpenPage(id, contents, this, this.shell.life.part(), kept);
     this.pages.set(id, page);
     this.byNumber.set(contents.id, page);
     return page;
@@ -345,9 +285,8 @@ export class Pages {
       arrived(false);
       page.tell();
     });
-    heard.on("did-navigate-in-page", () => page.changed());
-    heard.on("page-title-updated", () => page.changed());
-    heard.on("did-start-loading", () => page.changed());
+    for (const event of ["did-navigate-in-page", "page-title-updated", "did-start-loading", "audio-state-changed"])
+      heard.on(event as "did-start-loading", () => page.changed());
     heard.on("did-stop-loading", () => page.stopped());
     heard.on("did-fail-load", (_event, code, words, _url, isMainFrame) => {
       const ABORTED = -3;
@@ -363,7 +302,6 @@ export class Pages {
     });
     heard.on("enter-html-full-screen", () => page.isFullScreen(true));
     heard.on("leave-html-full-screen", () => page.isFullScreen(false));
-    heard.on("audio-state-changed", () => page.changed());
     heard.on("page-favicon-updated", (_event, [address]) => {
       if (address !== undefined) void page.fetchIcon(address);
     });
@@ -450,7 +388,7 @@ export class Pages {
     page.tell();
   }
 
-  private act(page: OpenPage, action: PageAction) {
+  act(page: OpenPage, action: PageAction) {
     const { contents } = page;
     const { navigationHistory: history } = contents;
     page.wake();
@@ -506,29 +444,6 @@ export class Pages {
     page.changed();
   }
 
-  private async still(id: string): Promise<string | null> {
-    const picture = this.get(id).contents.capturePage();
-    const image = await Promise.race([picture.catch(() => undefined), sleep(STILL_WITHIN)]);
-    return image === undefined || image.isEmpty() ? null : `data:image/jpeg;base64,${image.toJPEG(80).toString("base64")}`;
-  }
-
-  private place(id: string | null, area?: Area, free?: Rect) {
-    this.front = id ?? undefined;
-    for (const page of this.pages.values()) {
-      if (!page.alive) continue;
-      const inFront = page.id === id;
-      if (inFront !== page.inFront) page.wake();
-      page.inFront = inFront;
-    }
-    this.popups.place(id, area, free);
-  }
-
-  private focus(id: string | null) {
-    const page = id === null ? undefined : this.find(id);
-    if (page !== undefined && this.popups.has(page)) page.contents.focus();
-    else if (this.shell.window?.webContents.isFocused() === false) this.shell.window.webContents.focus();
-  }
-
   /** One at a time: a step that comes before a search is complete would lead it astray. */
   private search(page: OpenPage, text: string, back: boolean): Promise<Matches> {
     const before = this.searches.get(page);
@@ -579,7 +494,7 @@ export class Pages {
     if (page.alive && this.popups.has(page)) page.contents.close();
   }
 
-  private closedItself(page: OpenPage) {
+  closedItself(page: OpenPage) {
     if (this.pages.get(page.id) !== page) return;
     this.close(page.id);
     this.shell.emit("feresa://browser/closed", page.id);
@@ -639,9 +554,22 @@ export class Pages {
     },
     /** For the interface alone, and only for a moment. */
     browser_sound_source: ({ id }: { id: string }) => this.get(id).contents.getMediaSourceId(this.shell.window!.webContents),
-    browser_place: ({ id, area, free }: { id: string | null; area?: Area; free?: Rect }) => this.place(id, area, free),
+    browser_place: ({ id, area, free }: { id: string | null; area?: Area; free?: Rect }) => {
+      this.front = id ?? undefined;
+      for (const page of this.pages.values()) {
+        if (!page.alive) continue;
+        const inFront = page.id === id;
+        if (inFront !== page.inFront) page.wake();
+        page.inFront = inFront;
+      }
+      this.popups.place(id, area, free);
+    },
     browser_live: ({ id, live }: { id: string; live: boolean }) => this.popups.isLive(id, live),
-    browser_focus: ({ id }: { id: string | null }) => this.focus(id),
+    browser_focus: ({ id }: { id: string | null }) => {
+      const page = id === null ? undefined : this.find(id);
+      if (page !== undefined && this.popups.has(page)) page.contents.focus();
+      else if (this.shell.window?.webContents.isFocused() === false) this.shell.window.webContents.focus();
+    },
     browser_find: ({ id, text, back }: { id: string; text: string; back: boolean }) => this.search(this.get(id), text, back),
     browser_end_find: ({ id }: { id: string }) => {
       const page = this.find(id);
@@ -653,7 +581,11 @@ export class Pages {
       const page = this.pages.get(id);
       if (page !== undefined) this.closedItself(page);
     },
-    browser_still: ({ id }: { id: string }) => this.still(id),
+    browser_still: async ({ id }: { id: string }): Promise<string | null> => {
+      const picture = this.get(id).contents.capturePage();
+      const image = await Promise.race([picture.catch(() => undefined), sleep(STILL_WITHIN)]);
+      return image === undefined || image.isEmpty() ? null : `data:image/jpeg;base64,${image.toJPEG(80).toString("base64")}`;
+    },
     browser_local_pages: ({ workdir, paths }: { workdir: string; paths: string[] }) => native.localPages(workdir, paths),
     browser_settle: ({ tabs }: { tabs: string[] }) => this.settle(tabs),
     /** Whether the page comes back with its history, which it can only do as the first thing it loads. */

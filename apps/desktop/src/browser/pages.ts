@@ -5,6 +5,7 @@ import { tabKey } from "../state/tabs";
 import type { Handover, Holding } from "../state/update";
 import { within } from "../state/within";
 import { borrowsKeyboard, createCover } from "./cover";
+import { isSame } from "./same";
 import type { Area, BrowserShell, Download, PageAction, PageKey, PageSound, PageState } from "./shell";
 import { fileName } from "./site";
 
@@ -28,17 +29,7 @@ export function pageKey({ code, ctrl, shift, alt }: Omit<PageKey, "page">): Page
 
 const OWN_SOUND: PageSound = { muted: false, volume: 100 };
 
-const sameArea = (a: Area | undefined, b: Area | undefined) =>
-  a === b ||
-  (a !== undefined &&
-    b !== undefined &&
-    a.x === b.x &&
-    a.y === b.y &&
-    a.width === b.width &&
-    a.height === b.height &&
-    a.radius === b.radius &&
-    a.joined === b.joined &&
-    a.screen === b.screen);
+const sameArea = (a: Area | undefined, b: Area | undefined) => a === b || (a !== undefined && b !== undefined && isSame(a, b));
 
 const wholeWindow = (): Area => ({ x: 0, y: 0, width: window.innerWidth, height: window.innerHeight, radius: 0 });
 
@@ -106,9 +97,9 @@ export function createPages(
   const opening = new Map<string, Promise<void>>();
   /** What each page was first asked for, to ask again when that failed. */
   const asked = new Map(kept?.asked);
-  /** How far down each page was when last asked, while it stays at that address. */
   /** What each page last sounded like for sure, once the owner changes it. */
   const sounds = new Map<string, PageSound>();
+  /** How far down each page was when last asked, while it stays at that address. */
   const scrolls = new Map([...(kept?.scrolls ?? []), ...Object.entries(scroll)]);
   let placed: { id: string; at: Area } | undefined;
   /** The page that takes the keyboard once it shows, and what had the focus when it was picked. */

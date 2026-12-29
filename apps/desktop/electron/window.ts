@@ -95,15 +95,9 @@ export class Window {
   private listen(window: BrowserWindow) {
     const { shell } = this;
     const heard = shell.life.to(window);
-    const told = () => shell.emit("window", window.isMaximized());
-    heard.on("maximize", told);
-    heard.on("unmaximize", told);
+    for (const event of ["maximize", "unmaximize"]) heard.on(event as "maximize", () => shell.emit("window", window.isMaximized()));
     // The page always takes itself for visible, as it is kept awake.
-    const seen = () => shell.emit("seen", this.isSeen());
-    heard.on("show", seen);
-    heard.on("hide", seen);
-    heard.on("minimize", seen);
-    heard.on("restore", seen);
+    for (const event of ["show", "hide", "minimize", "restore"]) heard.on(event as "show", () => shell.emit("seen", this.isSeen()));
     heard.on("page-title-updated", (event) => event.preventDefault());
     // The program lives on in the tray so it can show notifications; Quit is in the tray's menu.
     heard.on("close", (event) => {

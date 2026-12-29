@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { type HandlerDetails, View, type WebContents, WebContentsView, type WindowOpenHandlerResponse } from "electron";
 import type { Area, Rect } from "../../src/browser/shell";
 import type { KeptPages } from "../kept";
+import { guard, type Pages } from "../pages";
 import type { Shell } from "../shell";
 import type { OpenPage } from "./page";
 import { rust } from "./native";
@@ -11,16 +12,7 @@ const TOLD_JUST_BEFORE = 1_000;
 
 type Told = { url: string; userGesture: boolean; windowFeatures: string[]; at: number };
 /** A page that was asked for and has no contents of its own yet. `from`: the page that led to it. */
-export type Coming = { opener: OpenPage; url: string; from: Electron.Referrer | undefined };
-
-export type Drives = {
-  /** What a page may be made with. */
-  preferences(): Electron.WebPreferences;
-  setUp(contents: WebContents, id: string, opener: OpenPage): OpenPage;
-  opened(page: { id: string; opener: OpenPage; url: string; behind: boolean; native?: true }): void;
-  refused(page: OpenPage): void;
-  program(page: OpenPage, address: string): void;
-};
+type Coming = { opener: OpenPage; url: string; from: Electron.Referrer | undefined };
 
 /**
  * What pages open. One that keeps its opener, as a sign-in window does, is Chromium's own contents, which no element of
@@ -34,20 +26,19 @@ export class Popups {
 
   constructor(
     private readonly shell: Shell,
-    private readonly drives: Drives,
-    pageOf: (id: string) => OpenPage | undefined,
+    private readonly pages: Pages,
     kept?: KeptPages["popups"],
   ) {
     this.live = new Set(kept?.live);
     this.front = kept?.front;
     this.coming = new Map(
       kept?.coming.flatMap(([id, { opener: name, url, from }]) => {
-        const opener = pageOf(name);
+        const opener = pages.find(name);
         return opener === undefined ? [] : [[id, { opener, url, from }]];
       }),
     );
     for (const { page: id, clip, view } of kept?.views ?? []) {
-      const page = pageOf(id);
+      const page = pages.find(id);
       if (page !== undefined) this.follow(page, clip, view);
     }
   }
@@ -79,11 +70,11 @@ export class Popups {
       return { action: "deny" };
     }
     if (!(script?.userGesture ?? page.wasPressed())) {
-      this.drives.refused(page);
+      this.refused(page);
       return { action: "deny" };
     }
     if (!rust.showsInAWindow(url)) {
-      this.drives.program(page, url);
+      this.pages.asking.program(page, url, page.contents.getURL());
       return { action: "deny" };
     }
     const behind = disposition === "background-tab" || page.opensBehind();
@@ -97,12 +88,12 @@ export class Popups {
     return {
       action: "allow",
       outlivesOpener: true,
-      overrideBrowserWindowOptions: { webPreferences: this.drives.preferences() },
+      overrideBrowserWindowOptions: { webPreferences: guard({}) },
       createWindow: (options) => {
         const { webContents } = options as { webContents?: WebContents };
         // Without a window of Chromium's own the form could only be sent by Feresa.
         if (webContents === undefined && postBody) {
-          this.drives.refused(page);
+          this.refused(page);
           return page.contents;
         }
         const view = new WebContentsView({ ...options, webContents } as Electron.WebContentsViewConstructorOptions);
@@ -112,10 +103,21 @@ export class Popups {
     };
   }
 
+  private refused({ contents }: OpenPage) {
+    this.pages.asking.noticeNowAndThen(`${rust.addressName(contents.getURL())} tried to open a page.`);
+  }
+
+  private opened(id: string, opener: OpenPage, url: string, behind: boolean, more = {}) {
+    const told = rust.addressTold(url || "about:blank");
+    this.pages.toClaude(opener, `It opened a new page, ${id.slice(-4)}: ${told}`);
+    this.shell.emit("feresa://browser/opened", { id, opener: opener.id, url: told, behind, ...more });
+    this.pages.find(id)?.tell();
+  }
+
   openTab(opener: OpenPage, url: string, behind: boolean, from?: Electron.Referrer) {
     const id = randomUUID();
     this.coming.set(id, { opener, url, from });
-    this.drives.opened({ id, opener, url, behind });
+    this.opened(id, opener, url, behind);
   }
 
   private adopt(opener: OpenPage, view: WebContentsView, url: string, behind: boolean) {
@@ -124,11 +126,11 @@ export class Popups {
     clip.addChildView(view);
     clip.setVisible(false);
     this.shell.window?.contentView.addChildView(clip);
-    const page = this.drives.setUp(view.webContents, id, opener);
+    const page = this.pages.setUp(view.webContents, id, opener);
     page.isPopup = true;
     if (url !== "" && url !== "about:blank") page.asked = url;
     this.follow(page, clip, view);
-    this.drives.opened({ id, opener, url, behind, native: true });
+    this.opened(id, opener, url, behind, { native: true });
   }
 
   private follow(page: OpenPage, clip: View, view: WebContentsView) {
