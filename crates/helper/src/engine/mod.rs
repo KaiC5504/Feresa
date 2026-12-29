@@ -22,7 +22,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use feresa_helper_protocol::{
     ALL_UNSAVED, CHILD_UNSAVED, ChildInfo, MAX_OUT, MAX_SPAWN_TAG, Mode, Pass, Record, RecordBody,
-    STDERR_TAIL, STDIN_QUEUE, Spawn, WINDOW, codes,
+    STDERR_TAIL, STDIN_QUEUE, Spawn, ToHelper, WINDOW, codes,
 };
 use tokio::sync::Notify;
 use windows_sys::Win32::Foundation::WAIT_TIMEOUT;
@@ -366,6 +366,37 @@ impl Engine {
         drop(state);
         self.inner.changed.notify_all();
         Ok(())
+    }
+
+    /// Carries out a core's command for one child. The error names the child, too.
+    pub fn carry_out(
+        &self,
+        outlet: &mut Outlet,
+        command: ToHelper,
+    ) -> Result<(), (u64, EngineError)> {
+        let (child, done) = match command {
+            ToHelper::Write {
+                child,
+                after,
+                tag,
+                last,
+                bytes,
+            } => (child, self.write(child, after, tag, last, bytes)),
+            ToHelper::CloseStdin { child } => (child, self.close_stdin(child)),
+            ToHelper::Resize { child, cols, rows } => (child, self.resize(child, cols, rows)),
+            ToHelper::Kill { child } => (child, self.kill(child)),
+            ToHelper::Replay { child, from_seq } => (child, outlet.replay(child, from_seq)),
+            // A child already forgotten needs no flow control and has nothing left to save.
+            ToHelper::Consumed { child, seq } => (child, self.consumed(child, seq).or(Ok(()))),
+            ToHelper::Saved { child, seq } => (child, self.saved(child, seq).or(Ok(()))),
+            ToHelper::Hello(_)
+            | ToHelper::Spawn(_)
+            | ToHelper::Detach
+            | ToHelper::Shutdown
+            | ToHelper::HandOver
+            | ToHelper::TakeMainName => return Ok(()),
+        };
+        done.map_err(|err| (child, err))
     }
 
     pub fn children(&self) -> Vec<ChildInfo> {
