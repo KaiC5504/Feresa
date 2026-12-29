@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use url::Url;
 
-use super::fetch::{Fetch, Progress, State};
+use super::fetch::{Progress, State};
 use entry::{Engine, Entry};
 use kept::{Change, Known};
 pub use trial::MEASURED_OVER;
@@ -29,9 +29,10 @@ pub const TOLD_EVERY: Duration = Duration::from_millis(250);
 const MOST_AT_ONCE: usize = 10;
 const MOST_A_MINUTE: usize = 30;
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Shown {
+    #[default]
     Running,
     Paused,
     Done,
@@ -85,20 +86,6 @@ pub trait Fast {
     fn cancel(&self);
     /// It can take another number of the name than it was given.
     fn target(&self) -> PathBuf;
-}
-
-impl Fast for Fetch {
-    fn pause(&self) {
-        Fetch::pause(self);
-    }
-
-    fn cancel(&self) {
-        Fetch::cancel(self);
-    }
-
-    fn target(&self) -> PathBuf {
-        Fetch::target(self)
-    }
 }
 
 /// What stopped the browser's own download.
@@ -229,35 +216,26 @@ impl Downloads {
         unfinished.map(|it| it.path.clone()).collect()
     }
 
+    fn one<'a>(&'a mut self, id: &'a str) -> Option<One<'a>> {
+        let (entry, next) = (self.all.get_mut(id)?, &mut self.next);
+        Some(One { id, entry, next })
+    }
+
     pub fn begin(&mut self, id: &str, path: PathBuf, work: PathBuf, own: Box<dyn Browsers>) {
-        let Some(entry) = self.all.get_mut(id) else {
-            return;
-        };
-        entry.path = path;
-        entry.work = work;
-        entry.engine = Engine::Browser(own, None);
-        self.next.push(entry.kept(id, false));
-        self.tell(id);
-        self.probe(id);
+        let Some(mut one) = self.one(id) else { return };
+        one.entry.path = path;
+        one.entry.work = work;
+        one.entry.engine = Engine::Browser(own, None);
+        one.next.push(one.entry.kept(id, false));
+        one.tell(None);
+        one.probe();
     }
 
     /// It never got a file.
     pub fn could_not_begin(&mut self, id: &str, path: PathBuf, why: &str) {
-        if let Some(entry) = self.all.get_mut(id) {
-            entry.path = path;
-        }
-        self.fail(id, why);
-    }
-
-    fn probe(&mut self, id: &str) {
-        if let Some(entry) = self.all.get_mut(id)
-            && entry.total.is_some()
-            && !entry.addresses.is_empty()
-            && !entry.tried
-        {
-            entry.run += 1;
-            let (id, run) = (id.to_string(), entry.run);
-            self.next.push(Next::Probe { id, run });
+        if let Some(mut one) = self.one(id) {
+            one.entry.path = path;
+            one.fail(why);
         }
     }
 
@@ -289,34 +267,9 @@ impl Downloads {
         }
     }
 
-    /// Ends a trial whose outcome is clear.
-    fn judge(&mut self, id: &str) {
-        let Some(entry) = self.all.get_mut(id) else {
-            return;
-        };
-        let (Engine::Browser(own, Some(trial)), Some(total)) = (&entry.engine, entry.total) else {
-            return;
-        };
-        // Windows checks a whole file, and can leave it to the owner to decide.
-        let verdict = if entry.has_every_byte() {
-            Verdict::Loses
-        } else {
-            trial.verdict(own.received(), total)
-        };
-        match verdict {
-            Verdict::Wait => {}
-            Verdict::Wins => self.take_over(id),
-            Verdict::Loses => {
-                entry.tried = true;
-                self.end_trial(id);
-            }
-        }
-    }
-
     pub fn browser_progress(&mut self, id: &str, received: u64) {
-        let Some(entry) = self.all.get_mut(id) else {
-            return;
-        };
+        let Some(mut one) = self.one(id) else { return };
+        let entry = &mut *one.entry;
         if !matches!(entry.engine, Engine::Browser(..)) || entry.state != Shown::Running {
             return;
         }
@@ -324,229 +277,127 @@ impl Downloads {
         if received > 0 {
             entry.first.get_or_insert((Instant::now(), received));
         }
-        let note = entry.read_total();
-        self.next.extend(note);
-        self.tell_now_and_then(id);
-        self.judge(id);
+        one.next.extend(entry.read_total());
+        if entry.told.is_none_or(|at| at.elapsed() >= TOLD_EVERY) {
+            let speed = entry.measure();
+            one.tell(Some(speed));
+        }
+        one.judge();
     }
 
     pub fn browser_state(&mut self, id: &str, state: BrowserState) {
         use Cause::{Connection, Refusal};
+        let Some(mut one) = self.one(id) else { return };
         if let BrowserState::Interrupted(Refusal, why) | BrowserState::Failed(Refusal, why) = state
         {
-            return self.refuse(id, &why);
+            return one.refuse(&why);
         }
-        let Some(entry) = self.all.get_mut(id) else {
+        let Engine::Browser(_, trial) = &one.entry.engine else {
             return;
         };
-        let Engine::Browser(_, trial) = &entry.engine else {
-            return;
-        };
-        let can_take_over = trial.is_some() && !entry.has_every_byte();
+        let can_take_over = trial.is_some() && !one.entry.has_every_byte();
         match state {
             BrowserState::Cancelled => {
-                let _ = self.cancel(id);
+                let _ = one.cancel();
             }
             BrowserState::Running => {
-                let was = std::mem::replace(&mut entry.state, Shown::Running);
+                let was = std::mem::replace(&mut one.entry.state, Shown::Running);
                 if was != Shown::Running {
-                    entry.first = None;
-                    self.tell(id);
-                    self.probe(id);
+                    one.entry.first = None;
+                    one.tell(None);
+                    one.probe();
                 }
             }
             BrowserState::Paused => {
-                entry.state = Shown::Paused;
-                self.end_trial(id);
-                self.tell(id);
+                one.entry.state = Shown::Paused;
+                one.end_trial();
+                one.tell(None);
             }
             BrowserState::Finished => {
-                self.end_trial(id);
-                self.move_into_place(id, false);
+                one.end_trial();
+                one.move_into_place(false);
             }
             // The one on trial has every chance the browser's had, and may do better.
             BrowserState::Interrupted(Connection, _) | BrowserState::Failed(Connection, _)
                 if can_take_over =>
             {
-                self.take_over(id);
+                one.take_over();
             }
             BrowserState::Interrupted(_, why) => {
-                entry.state = Shown::Paused;
-                self.end_trial(id);
-                self.tell(id);
-                self.say(id, &why);
+                one.end_trial();
+                one.stop(Shown::Paused, &why);
             }
             BrowserState::Failed(_, why) => {
-                self.next.push(Next::Clear(entry.work.clone()));
-                self.end_trial(id);
-                self.fail(id, &why);
+                one.next.push(Next::Clear(one.entry.work.clone()));
+                one.end_trial();
+                one.fail(&why);
             }
-        }
-    }
-
-    /// Whoever has the download by now, nothing of it stays. The refusal can come after the other
-    /// took over, or even finished.
-    fn refuse(&mut self, id: &str, why: &str) {
-        let Some(entry) = self.all.get_mut(id) else {
-            return;
-        };
-        entry.run += 1;
-        if matches!(entry.engine, Engine::Over) && entry.state == Shown::Done {
-            self.next.push(Next::Remove(entry.path.clone()));
-        } else if !self.drop_started(id) {
-            return;
-        }
-        self.fail(id, why);
-    }
-
-    /// Stops whoever has the download, and has what is there of it removed. False when nobody has it.
-    fn drop_started(&mut self, id: &str) -> bool {
-        let Some(entry) = self.all.get(id) else {
-            return false;
-        };
-        match &entry.engine {
-            Engine::Browser(own, _) => {
-                own.cancel();
-                self.next.push(Next::Clear(entry.work.clone()));
-                self.end_trial(id);
-            }
-            Engine::Fast(fast) => {
-                fast.cancel();
-                self.next.push(Next::AwaitGone(fast.target()));
-            }
-            Engine::Left => self.next.push(Next::RemoveLeft(entry.path.clone())),
-            Engine::Starting | Engine::Moving(_) | Engine::Over => return false,
-        }
-        true
-    }
-
-    /// Leaves the download with the browser. Whatever else comes from the fast one is old.
-    fn end_trial(&mut self, id: &str) {
-        if let Some(entry) = self.all.get_mut(id) {
-            entry.run += 1;
-            if let Engine::Browser(_, trial) = &mut entry.engine
-                && let Some(Trial { fast, .. }) = trial.take()
-            {
-                fast.cancel();
-                self.next.push(Next::AwaitGone(fast.target()));
-            }
-        }
-    }
-
-    fn move_into_place(&mut self, id: &str, again: bool) {
-        if let Some(entry) = self.all.get_mut(id) {
-            entry.engine = Engine::Moving(again);
-            self.next.push(Next::Move {
-                id: id.into(),
-                work: entry.work.clone(),
-                path: entry.path.clone(),
-                again,
-            });
         }
     }
 
     /// The browser's file is at its name, or could not be moved there yet.
     pub fn moved(&mut self, id: &str, to: Result<PathBuf, NotMoved>) {
-        let Some(entry) = self.all.get_mut(id) else {
-            return;
-        };
+        let Some(mut one) = self.one(id) else { return };
         match to {
-            Ok(path) => self.finish(id, path),
+            Ok(path) => one.finish(path),
             Err(NotMoved { is_held: true, .. }) => {
-                if !matches!(entry.engine, Engine::Moving(true)) {
-                    self.next.push(entry.kept(id, false));
-                    self.say(
-                        id,
-                        "It is whole, but another program holds it. Feresa keeps trying.",
-                    );
+                if !matches!(one.entry.engine, Engine::Moving(true)) {
+                    one.next.push(one.entry.kept(id, false));
+                    one.say("It is whole, but another program holds it. Feresa keeps trying.");
                 }
-                self.move_into_place(id, true);
+                one.move_into_place(true);
             }
             Err(NotMoved { why, .. }) => {
-                self.next.push(entry.kept(id, false));
-                entry.engine = Engine::Over;
-                entry.state = Shown::Failed;
-                self.tell(id);
-                self.say(id, &why);
+                one.next.push(one.entry.kept(id, false));
+                one.entry.engine = Engine::Over;
+                one.stop(Shown::Failed, &why);
             }
         }
-    }
-
-    /// The fast one has the download from here on.
-    fn take_over(&mut self, id: &str) {
-        let Some(entry) = self.all.get_mut(id) else {
-            return;
-        };
-        if let Some(why) = entry.refusal() {
-            return self.refuse(id, &why);
-        }
-        match std::mem::replace(&mut entry.engine, Engine::Over) {
-            Engine::Browser(own, Some(Trial { fast, received, .. })) => {
-                own.cancel();
-                entry.path = fast.target();
-                entry.engine = Engine::Fast(fast);
-                entry.fast = received;
-            }
-            other => {
-                entry.engine = other;
-                return;
-            }
-        }
-        entry.state = Shown::Running;
-        entry.had = entry.received;
-        self.next.push(Next::Clear(entry.work.clone()));
-        self.next.push(entry.kept(id, false));
-        self.tell(id);
     }
 
     pub fn fast_report(&mut self, id: &str, run: u64, progress: Progress) {
-        let Some(entry) = self.all.get_mut(id) else {
-            return;
-        };
-        if entry.state == Shown::Cancelled || entry.run != run {
+        let Some(mut one) = self.one(id) else { return };
+        if one.entry.state == Shown::Cancelled || one.entry.run != run {
             if let State::Done(path) = progress.state {
                 // Cancelled just as it finished: the file is there, so the list says so.
-                if entry.state == Shown::Cancelled {
-                    self.finish(id, path);
+                if one.entry.state == Shown::Cancelled {
+                    one.finish(path);
                 } else {
-                    self.next.push(Next::Remove(path));
+                    one.next.push(Next::Remove(path));
                 }
             }
             return;
         }
-        let is_browsers_own = entry.has_every_byte();
-        let refusal = entry.refusal();
-        if let Engine::Browser(_, Some(trial)) = &mut entry.engine {
+        let is_browsers_own = one.entry.has_every_byte();
+        let refusal = one.entry.refusal();
+        if let Engine::Browser(_, Some(trial)) = &mut one.entry.engine {
             trial.received = progress.received;
             trial.refused |= progress.refused;
             match &progress.state {
                 State::Running => {
-                    self.judge(id);
-                    let taken = self.all.get(id).map(|it| &it.engine);
-                    if !matches!(taken, Some(Engine::Fast(_))) {
+                    one.judge();
+                    if !matches!(one.entry.engine, Engine::Fast(_)) {
                         return;
                     }
                 }
                 State::Done(path) if is_browsers_own || refusal.is_some() => {
-                    self.next.push(Next::Remove(path.clone()));
+                    one.next.push(Next::Remove(path.clone()));
                     return match refusal {
-                        Some(why) => self.refuse(id, &why),
-                        None => self.end_trial(id),
+                        Some(why) => one.refuse(&why),
+                        None => one.end_trial(),
                     };
                 }
-                State::Done(_) => self.take_over(id),
-                State::Paused(_) | State::Failed(_) => return self.end_trial(id),
+                State::Done(_) => one.take_over(),
+                State::Paused(_) | State::Failed(_) => return one.end_trial(),
             }
         }
-        let Some(entry) = self.all.get_mut(id) else {
-            return;
-        };
+        let entry = &mut *one.entry;
         if let Engine::Fast(fast) = &entry.engine
             && entry.path != fast.target()
         {
             // It had not taken its name yet when it took over from a browser's that failed.
             entry.path = fast.target();
-            self.next.push(entry.kept(id, false));
+            one.next.push(entry.kept(id, false));
         }
         // It started over: the file on the server is another one now.
         if entry.total != Some(progress.total) || progress.received < entry.fast {
@@ -559,43 +410,35 @@ impl Downloads {
             _ => progress.received,
         };
         match progress.state {
-            State::Running => self.tell_with(id, Some(progress.bytes_per_second)),
-            State::Paused(why) => {
+            State::Running => one.tell(Some(progress.bytes_per_second)),
+            State::Paused(None) => {
                 entry.state = Shown::Paused;
-                self.tell(id);
-                if let Some(why) = why {
-                    self.say(id, &why);
-                }
+                one.tell(None);
             }
-            State::Done(path) => self.finish(id, path),
-            State::Failed(why) => self.next.push(Next::LookAtLeft { id: id.into(), why }),
+            State::Paused(Some(why)) => one.stop(Shown::Paused, &why),
+            State::Done(path) => one.finish(path),
+            State::Failed(why) => one.next.push(Next::LookAtLeft { id: id.into(), why }),
         }
     }
 
     /// After a failure: with its files still there it waits for another try instead.
     pub fn looked_at_left(&mut self, id: &str, is_left: bool, why: &str) {
-        let entry = self.all.get_mut(id);
-        let Some(entry) = entry.filter(|it| it.state == Shown::Running) else {
-            return;
-        };
+        let one = self.one(id).filter(|one| one.entry.state == Shown::Running);
+        let Some(mut one) = one else { return };
         if is_left {
-            entry.state = Shown::Paused;
-            self.tell(id);
-            self.say(id, why);
+            one.stop(Shown::Paused, why);
         } else {
-            self.fail(id, why);
+            one.fail(why);
         }
     }
 
     pub fn pause(&mut self, id: &str) -> Result<(), String> {
-        let entry = self.all.get(id);
-        let Some(entry) = entry.filter(|it| it.state == Shown::Running) else {
-            return Ok(());
-        };
-        match &entry.engine {
+        let one = self.one(id).filter(|one| one.entry.state == Shown::Running);
+        let Some(mut one) = one else { return Ok(()) };
+        match &one.entry.engine {
             Engine::Browser(own, _) => {
                 own.pause();
-                self.end_trial(id);
+                one.end_trial();
             }
             Engine::Fast(fast) => fast.pause(),
             Engine::Starting | Engine::Left | Engine::Moving(_) | Engine::Over => {}
@@ -604,22 +447,20 @@ impl Downloads {
     }
 
     pub fn resume(&mut self, id: &str) -> Result<(), String> {
-        let entry = self.all.get_mut(id);
-        let Some(entry) = entry.filter(|it| it.state == Shown::Paused) else {
-            return Ok(());
-        };
-        match &entry.engine {
+        let one = self.one(id).filter(|one| one.entry.state == Shown::Paused);
+        let Some(mut one) = one else { return Ok(()) };
+        match &one.entry.engine {
             Engine::Browser(own, _) => {
                 if !own.resume() {
                     return Err("It cannot go on. Start it again from its page.".into());
                 }
             }
             Engine::Fast(_) | Engine::Left => {
-                entry.engine = Engine::Left;
-                entry.state = Shown::Running;
-                entry.had = 0;
-                self.next.push(Next::TakeUp(id.into()));
-                self.tell(id);
+                one.entry.engine = Engine::Left;
+                one.entry.state = Shown::Running;
+                one.entry.had = 0;
+                one.next.push(Next::TakeUp(id.into()));
+                one.tell(None);
             }
             Engine::Starting | Engine::Moving(_) | Engine::Over => {}
         }
@@ -642,42 +483,7 @@ impl Downloads {
     }
 
     pub fn cancel(&mut self, id: &str) -> Result<(), String> {
-        let Some(entry) = self.all.get(id).filter(|it| it.is_unfinished()) else {
-            return Ok(());
-        };
-        if let Engine::Moving(_) = entry.engine {
-            return Err("It is whole and is getting its name.".into());
-        }
-        if self.drop_started(id) {
-            self.end(id, Shown::Cancelled);
-        }
-        Ok(())
-    }
-
-    fn end(&mut self, id: &str, state: Shown) {
-        if let Some(entry) = self.all.get_mut(id) {
-            entry.engine = Engine::Over;
-            entry.state = state;
-            self.next.push(Next::Record(Change::Forget(id.into())));
-            self.tell(id);
-        }
-    }
-
-    fn finish(&mut self, id: &str, path: PathBuf) {
-        let Some(entry) = self.all.get_mut(id) else {
-            return;
-        };
-        entry.path = path;
-        entry.engine = Engine::Over;
-        entry.state = Shown::Done;
-        entry.received = entry.total.unwrap_or(entry.received);
-        self.next.push(entry.kept(id, true));
-        self.tell(id);
-    }
-
-    fn fail(&mut self, id: &str, why: &str) {
-        self.end(id, Shown::Failed);
-        self.say(id, why);
+        self.one(id).map_or(Ok(()), |mut one| one.cancel())
     }
 
     /// The finished, failed and cancelled ones, here and in the record. No file goes.
@@ -756,12 +562,10 @@ impl Downloads {
             ..Entry::new(url, path, Engine::Over, Shown::Failed)
         };
         self.all.insert(id.clone(), entry);
+        let Some(mut one) = self.one(&id) else { return };
         match left.path {
-            Ok(path) => self.finish(&id, path),
-            Err(why) => {
-                self.tell(&id);
-                self.say(&id, &why);
-            }
+            Ok(path) => one.finish(path),
+            Err(why) => one.stop(Shown::Failed, &why),
         }
     }
 
@@ -820,35 +624,177 @@ impl Downloads {
             _ => false,
         })
     }
+}
 
-    fn say(&mut self, id: &str, why: &str) {
-        if let Some(entry) = self.all.get(id) {
-            let text = format!("{}: {why}", entry.name());
-            self.next.push(Next::Say(text));
+/// One of them, and where what is to be done for it goes.
+struct One<'a> {
+    id: &'a str,
+    entry: &'a mut Entry,
+    next: &'a mut Vec<Next>,
+}
+
+impl One<'_> {
+    fn tell(&mut self, speed: Option<u64>) {
+        self.entry.told = Some(Instant::now());
+        if self.entry.state != Shown::Running {
+            self.entry.seen.clear();
+        }
+        self.next.push(Next::Tell(self.entry.shown(self.id, speed)));
+    }
+
+    fn say(&mut self, why: &str) {
+        let text = format!("{}: {why}", self.entry.name());
+        self.next.push(Next::Say(text));
+    }
+
+    fn stop(&mut self, state: Shown, why: &str) {
+        self.entry.state = state;
+        self.tell(None);
+        self.say(why);
+    }
+
+    fn end(&mut self, state: Shown) {
+        self.entry.engine = Engine::Over;
+        self.entry.state = state;
+        self.next.push(Next::Record(Change::Forget(self.id.into())));
+        self.tell(None);
+    }
+
+    fn fail(&mut self, why: &str) {
+        self.end(Shown::Failed);
+        self.say(why);
+    }
+
+    fn finish(&mut self, path: PathBuf) {
+        self.entry.path = path;
+        self.entry.engine = Engine::Over;
+        self.entry.state = Shown::Done;
+        self.entry.received = self.entry.total.unwrap_or(self.entry.received);
+        self.next.push(self.entry.kept(self.id, true));
+        self.tell(None);
+    }
+
+    fn move_into_place(&mut self, again: bool) {
+        self.entry.engine = Engine::Moving(again);
+        self.next.push(Next::Move {
+            id: self.id.into(),
+            work: self.entry.work.clone(),
+            path: self.entry.path.clone(),
+            again,
+        });
+    }
+
+    fn probe(&mut self) {
+        let entry = &mut *self.entry;
+        if entry.total.is_some() && !entry.addresses.is_empty() && !entry.tried {
+            entry.run += 1;
+            let (id, run) = (self.id.into(), entry.run);
+            self.next.push(Next::Probe { id, run });
         }
     }
 
-    fn tell(&mut self, id: &str) {
-        self.tell_with(id, None);
+    /// Ends a trial whose outcome is clear.
+    fn judge(&mut self) {
+        let entry = &*self.entry;
+        let (Engine::Browser(own, Some(trial)), Some(total)) = (&entry.engine, entry.total) else {
+            return;
+        };
+        // Windows checks a whole file, and can leave it to the owner to decide.
+        let verdict = if entry.has_every_byte() {
+            Verdict::Loses
+        } else {
+            trial.verdict(own.received(), total)
+        };
+        match verdict {
+            Verdict::Wait => {}
+            Verdict::Wins => self.take_over(),
+            Verdict::Loses => {
+                self.entry.tried = true;
+                self.end_trial();
+            }
+        }
     }
 
-    fn tell_now_and_then(&mut self, id: &str) {
-        let told = self.all.get(id).and_then(|it| it.told);
-        if told.is_some_and(|at| at.elapsed() < TOLD_EVERY) {
+    /// Leaves the download with the browser. Whatever else comes from the fast one is old.
+    fn end_trial(&mut self) {
+        self.entry.run += 1;
+        if let Engine::Browser(_, trial) = &mut self.entry.engine
+            && let Some(Trial { fast, .. }) = trial.take()
+        {
+            fast.cancel();
+            self.next.push(Next::AwaitGone(fast.target()));
+        }
+    }
+
+    /// The fast one has the download from here on.
+    fn take_over(&mut self) {
+        if let Some(why) = self.entry.refusal() {
+            return self.refuse(&why);
+        }
+        let entry = &mut *self.entry;
+        match std::mem::replace(&mut entry.engine, Engine::Over) {
+            Engine::Browser(own, Some(Trial { fast, received, .. })) => {
+                own.cancel();
+                entry.path = fast.target();
+                entry.engine = Engine::Fast(fast);
+                entry.fast = received;
+            }
+            other => {
+                entry.engine = other;
+                return;
+            }
+        }
+        entry.state = Shown::Running;
+        entry.had = entry.received;
+        self.next.push(Next::Clear(entry.work.clone()));
+        self.next.push(entry.kept(self.id, false));
+        self.tell(None);
+    }
+
+    /// Whoever has the download by now, nothing of it stays. The refusal can come after the other
+    /// took over, or even finished.
+    fn refuse(&mut self, why: &str) {
+        self.entry.run += 1;
+        if matches!(self.entry.engine, Engine::Over) && self.entry.state == Shown::Done {
+            self.next.push(Next::Remove(self.entry.path.clone()));
+        } else if !self.drop_started() {
             return;
         }
-        let speed = self.all.get_mut(id).map(Entry::measure);
-        self.tell_with(id, speed);
+        self.fail(why);
     }
 
-    fn tell_with(&mut self, id: &str, speed: Option<u64>) {
-        if let Some(entry) = self.all.get_mut(id) {
-            entry.told = Some(Instant::now());
-            if entry.state != Shown::Running {
-                entry.seen.clear();
+    /// Stops whoever has the download, and has what is there of it removed. False when nobody has it.
+    fn drop_started(&mut self) -> bool {
+        match &self.entry.engine {
+            Engine::Browser(own, _) => {
+                own.cancel();
+                self.next.push(Next::Clear(self.entry.work.clone()));
+                self.end_trial();
             }
-            self.next.push(Next::Tell(entry.shown(id, speed)));
+            Engine::Fast(fast) => {
+                fast.cancel();
+                self.next.push(Next::AwaitGone(fast.target()));
+            }
+            Engine::Left => {
+                let path = self.entry.path.clone();
+                self.next.push(Next::RemoveLeft(path));
+            }
+            Engine::Starting | Engine::Moving(_) | Engine::Over => return false,
         }
+        true
+    }
+
+    fn cancel(&mut self) -> Result<(), String> {
+        if !self.entry.is_unfinished() {
+            return Ok(());
+        }
+        if let Engine::Moving(_) = self.entry.engine {
+            return Err("It is whole and is getting its name.".into());
+        }
+        if self.drop_started() {
+            self.end(Shown::Cancelled);
+        }
+        Ok(())
     }
 }
 
