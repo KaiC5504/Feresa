@@ -402,14 +402,8 @@ async fn serve_cores(
                             }
                             Err(why) => {
                                 shared.log.line(format_args!("cannot hand over: {why}"));
-                                let error = FromHelper::Error {
-                                    child: None,
-                                    code: codes::NOT_HANDED_OVER.to_string(),
-                                    message: why,
-                                };
-                                if send(&mut instance.pipe, &error).await.is_ok() {
-                                    linger(&mut instance.pipe).await;
-                                }
+                                let error = error(None, codes::NOT_HANDED_OVER, why);
+                                send_last(&mut instance.pipe, &error).await;
                                 if current == Some(id) {
                                     current = None;
                                     watch.detached();
@@ -497,14 +491,7 @@ async fn listen(shared: Arc<Shared>, mut instance: Instance) -> Outcome {
             } else {
                 "refused".to_string()
             };
-            let error = FromHelper::Error {
-                child: None,
-                code: code.to_string(),
-                message,
-            };
-            if send(pipe, &error).await.is_ok() {
-                linger(pipe).await;
-            }
+            send_last(pipe, &error(None, code, message)).await;
             Outcome::Free(instance)
         }
     }
@@ -542,8 +529,19 @@ async fn send(pipe: &mut NamedPipeServer, message: &FromHelper) -> std::io::Resu
     pipe.flush().await
 }
 
-/// Reads until the client closes, at most `LINGER`.
-async fn linger(pipe: &mut NamedPipeServer) {
+fn error(child: Option<u64>, code: &str, message: String) -> FromHelper {
+    FromHelper::Error {
+        child,
+        code: code.to_string(),
+        message,
+    }
+}
+
+/// Sends the last frame of a connection, then reads until the client closes, at most `LINGER`.
+async fn send_last(pipe: &mut NamedPipeServer, message: &FromHelper) {
+    if send(pipe, message).await.is_err() {
+        return;
+    }
     let mut sink = vec![0; READ_CHUNK];
     let _ = timeout(LINGER, async {
         while matches!(pipe.read(&mut sink).await, Ok(n) if n > 0) {}
@@ -605,9 +603,7 @@ impl Session {
                 }
                 record = self.outlet.recv() => {
                     let Some((child, record)) = record else {
-                        if send(&mut self.pipe, &FromHelper::Replaced).await.is_ok() {
-                            linger(&mut self.pipe).await;
-                        }
+                        send_last(&mut self.pipe, &FromHelper::Replaced).await;
                         return End::Replaced;
                     };
                     if send(&mut self.pipe, &FromHelper::Record { child, record }).await.is_err() {
@@ -623,20 +619,17 @@ impl Session {
         let engine = &self.shared.engine;
         let child = frame.child;
         let reply = match ToHelper::from_frame(frame) {
-            Err(err) => Some(FromHelper::Error {
-                child: (child != 0).then_some(child),
-                code: match err {
+            Err(err) => {
+                let code = match err {
                     MessageError::TooLarge(_) => codes::TOO_LARGE,
                     _ => codes::BAD_MESSAGE,
-                }
-                .to_string(),
-                message: err.to_string(),
-            }),
-            Ok(ToHelper::Hello(_)) => Some(FromHelper::Error {
-                child: None,
-                code: codes::BAD_MESSAGE.to_string(),
-                message: "a second Hello".to_string(),
-            }),
+                };
+                Some(error((child != 0).then_some(child), code, err.to_string()))
+            }
+            Ok(ToHelper::Hello(_)) => {
+                let why = "a second Hello".to_string();
+                Some(error(None, codes::BAD_MESSAGE, why))
+            }
             Ok(ToHelper::Spawn(spawn)) => {
                 let key = spawn.key.clone();
                 let engine = engine.clone();
@@ -671,11 +664,7 @@ impl Session {
             }
             Ok(command) => {
                 let refused = engine.carry_out(&mut self.outlet, command).err();
-                refused.map(|(child, err)| FromHelper::Error {
-                    child: Some(child),
-                    code: err.code().to_string(),
-                    message: err.to_string(),
-                })
+                refused.map(|(child, err)| error(Some(child), err.code(), err.to_string()))
             }
         };
         match reply {
