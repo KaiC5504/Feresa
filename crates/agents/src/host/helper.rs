@@ -1333,7 +1333,12 @@ impl Conn {
 
     async fn finish_writer(&self) {
         let writer = lock(&self.shared.writer).take();
-        if !finish(writer, LEAVE_WAIT).await {
+        if self.shared.opts.is_none() {
+            // It starts the processes itself here, and what asked for a slow one still waits.
+            if let Some(task) = writer {
+                let _ = task.await;
+            }
+        } else if !finish(writer, LEAVE_WAIT).await {
             tracing::warn!("Feresa's helper stopped reading what the core sends");
         }
     }
