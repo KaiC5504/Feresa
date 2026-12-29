@@ -49,13 +49,8 @@ impl Dropped {
     fn take(&self, path: &Path, now: Instant) -> bool {
         let mut recent = lock(&self.0);
         recent.retain(|(_, at)| now.duration_since(*at) < READ_WITHIN);
-        match recent.iter().position(|(dropped, _)| dropped == path) {
-            Some(index) => {
-                recent.swap_remove(index);
-                true
-            }
-            None => false,
-        }
+        let found = recent.iter().position(|(dropped, _)| dropped == path);
+        found.map(|index| recent.swap_remove(index)).is_some()
     }
 }
 

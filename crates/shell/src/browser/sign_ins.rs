@@ -136,6 +136,7 @@ impl Job {
     }
 }
 
+#[derive(Default)]
 struct File {
     path: PathBuf,
     /// What it holds, once this run has written it.
@@ -149,10 +150,7 @@ impl File {
     fn new(path: PathBuf) -> Self {
         Self {
             path,
-            held: None,
-            in_the_way: false,
-            running: false,
-            next: None,
+            ..Self::default()
         }
     }
 
