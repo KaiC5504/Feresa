@@ -1185,7 +1185,7 @@ export function App(props: {
         <DeviceTasksContext.Provider value={deviceTasks}>
         <PresenceContext.Provider value={state.isReading}>
         <Island>
-          <div class="app-top" data-drag-region>
+          <div class="app-top ui-row" data-drag-region>
             <ToggleSlot side="start" open={sidebarHidden()} moving={sidebarMotion.moving()}>
               <PanelToggle panel="sidebar" hidden={sidebarHidden()} onToggle={toggleSidebar} ref={sidebarRowButton} />
             </ToggleSlot>
@@ -1233,8 +1233,8 @@ export function App(props: {
             </TitleBar>
           </div>
           <div class="app-body">
-            <main class="app-chat">
-              <div class="app-notices">
+            <main class="app-chat ui-stack ui-grow">
+              <div class="app-notices ui-stack">
                 <ConnectionBanner state={state.connection()} everOpen={state.everOpen()} reason={lastError?.()} />
                 <Notice message={restored.message()} onDismiss={restored.dismiss} />
                 <Notice message={notice.message()} onDismiss={notice.dismiss} />
@@ -1243,7 +1243,7 @@ export function App(props: {
                   onDismiss={() => setRollbackDismissed(true)}
                 />
                 <Show when={updated() !== undefined && !rolledBack?.() && nothingStopped()() !== undefined}>
-                  <div class="banner" role="status">
+                  <div class="banner ui-inline" role="status">
                     {nothingStopped()() ? "Updated, nothing was stopped" : "Feresa updated."}
                   </div>
                 </Show>

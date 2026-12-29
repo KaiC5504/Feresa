@@ -12,7 +12,7 @@ const WindowButton = (props: { label: string; icon: IconName; onClick(): void })
 export function TitleBar(props: { children?: JSX.Element }) {
   const window = useWindow();
   return (
-    <div class="titlebar" data-drag-region>
+    <div class="titlebar ui-row" data-drag-region>
       {props.children}
       <WindowButton label="Minimise" icon="minimize" onClick={() => window.minimize()} />
       <WindowButton

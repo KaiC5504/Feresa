@@ -134,7 +134,7 @@ export function MotionEdge(props: {
 export function ToggleSlot(props: { side: "start" | "end"; open: boolean; moving: boolean; children: JSX.Element }) {
   return (
     <div
-      class={`toggle-slot toggle-slot-${props.side}`}
+      class={`toggle-slot ui-row toggle-slot-${props.side}`}
       data-open={props.open ? "" : undefined}
       data-moving={props.moving ? "" : undefined}
       inert={!props.open}

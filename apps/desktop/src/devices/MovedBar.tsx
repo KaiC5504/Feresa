@@ -19,9 +19,9 @@ export function MovedBar(props: {
   const now = useNow();
   return (
     <div class="composer-dock">
-      <div class="moved-bar">
+      <div class="moved-bar ui-row">
         <Icon name={props.kind} />
-        <p class="moved-words">
+        <p class="moved-words ui-grow">
           <b>Moved to {props.device}</b>
           <Show when={props.at}>{(at) => <span>{dayAndTime(at(), now())}</span>}</Show>
         </p>

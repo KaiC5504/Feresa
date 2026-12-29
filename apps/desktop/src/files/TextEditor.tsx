@@ -41,5 +41,5 @@ export function TextEditor(props: {
     });
   });
 
-  return <div class="file-editor" classList={{ "file-editor-behind": props.behind }} ref={parent} />;
+  return <div class="file-editor ui-grow" classList={{ "file-editor-behind": props.behind }} ref={parent} />;
 }

@@ -62,7 +62,7 @@ export function Modal(props: {
   }
 
   return (
-    <div class={`dialog-scrim ${props.scrimClass ?? ""}`} onPointerDown={onScrimPress} onMouseDown={keepFocus}>
+    <div class={`dialog-scrim ui-center ${props.scrimClass ?? ""}`} onPointerDown={onScrimPress} onMouseDown={keepFocus}>
       <div
         ref={box}
         class={props.class}

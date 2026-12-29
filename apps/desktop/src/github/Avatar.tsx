@@ -46,7 +46,7 @@ export function Avatar(props: { name: string; url?: string; small?: boolean }) {
     ),
   );
   return (
-    <span class={props.small ? "gh-avatar gh-avatar-small" : "gh-avatar"} aria-hidden="true">
+    <span class={props.small ? "gh-avatar gh-avatar-small ui-center" : "gh-avatar ui-center"} aria-hidden="true">
       {props.name.slice(0, 1).toUpperCase()}
       <Show when={src()}>{(loaded) => <img src={loaded()} alt="" draggable={false} onError={() => setSrc(undefined)} />}</Show>
     </span>

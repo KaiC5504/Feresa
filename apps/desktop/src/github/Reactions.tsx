@@ -25,7 +25,7 @@ function ReactionMenu(props: { at: Point; mine(kind: GithubReactionKind): boolea
   return (
     <div
       ref={list}
-      class="menu gh-emoji-menu"
+      class="menu gh-emoji-menu ui-stack"
       role="menu"
       aria-label="React"
       aria-orientation="horizontal"
@@ -36,6 +36,7 @@ function ReactionMenu(props: { at: Point; mine(kind: GithubReactionKind): boolea
         {({ kind, emoji, name }) => (
           <button
             type="button"
+            class="ui-center"
             role="menuitemcheckbox"
             aria-checked={props.mine(kind)}
             aria-label={name}
@@ -66,12 +67,12 @@ export function Reactions(props: { id: string; around: GithubAround; tools: Item
 
   return (
     <Show when={canReact() || props.around.reactions.length > 0}>
-      <div class="gh-reactions" role="group" aria-label="Reactions">
+      <div class="gh-reactions ui-row" role="group" aria-label="Reactions">
         <For each={REACTIONS.filter(({ kind }) => given(kind) !== undefined)}>
           {({ kind, emoji, name }) => (
             <button
               type="button"
-              class="gh-reaction"
+              class="gh-reaction ui-inline"
               aria-pressed={mine(kind)}
               aria-label={`${name}, ${given(kind)?.count ?? 0}`}
               title={name}
@@ -86,7 +87,7 @@ export function Reactions(props: { id: string; around: GithubAround; tools: Item
         <Show when={canReact()}>
           <button
             type="button"
-            class="gh-reaction gh-react"
+            class="gh-reaction gh-react ui-inline"
             aria-label="Add a reaction"
             title="Add a reaction"
             aria-haspopup="menu"

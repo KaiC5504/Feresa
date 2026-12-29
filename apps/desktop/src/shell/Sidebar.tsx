@@ -168,9 +168,9 @@ export function Sidebar(props: SidebarProps) {
 
   const within: Within = { sidebar: props, onMoveKeys: moveKeys };
   return (
-    <nav class="sidebar" aria-label="Sessions">
+    <nav class="sidebar ui-stack ui-grow" aria-label="Sessions">
       <SidebarSky shots={shots()} />
-      <div class="sidebar-top motion-piece" data-drag-region>
+      <div class="sidebar-top motion-piece ui-row" data-drag-region>
         <LogoMark />
         Feresa
         {props.toggle}
@@ -193,7 +193,7 @@ export function Sidebar(props: SidebarProps) {
           {action()}
         </div>
       </Show>
-      <div ref={list} class="sidebar-list motion-pieces" data-sort-list="projects">
+      <div ref={list} class="sidebar-list motion-pieces ui-stack" data-sort-list="projects">
         <Show when={groups().pinned.length > 0}>
           <Section {...within} label="Pinned" sessions={groups().pinned} movable={props.onReorderSessions !== undefined} />
         </Show>
@@ -397,13 +397,13 @@ function Section(props: Within & {
           </span>
         )}
       </Show>
-      <span class="sidebar-section-name">{props.label}</span> <span class="sidebar-count">{props.sessions.length}</span>
+      <span class="sidebar-section-name ui-cut">{props.label}</span> <span class="sidebar-count">{props.sessions.length}</span>
     </>
   );
 
   return (
     <section
-      class="sidebar-section"
+      class="sidebar-section ui-stack"
       classList={{
         "sidebar-project": props.folder !== undefined,
         "sidebar-device": props.folder?.device !== undefined,
@@ -411,13 +411,13 @@ function Section(props: Within & {
       }}
       data-sort-id={props.folder?.movable ? props.folder.id : undefined}
     >
-      <div class="sidebar-section-header" data-sort-handle={props.folder?.movable ? "" : undefined}>
-        <h2 id={headingId} class="sidebar-section-title">
+      <div class="sidebar-section-header ui-row" data-sort-handle={props.folder?.movable ? "" : undefined}>
+        <h2 id={headingId} class="sidebar-section-title ui-row ui-grow">
           <Show when={props.folder} fallback={title()}>
             {(folder) => (
               <button
                 type="button"
-                class="sidebar-folder-toggle"
+                class="sidebar-folder-toggle ui-row ui-grow"
                 aria-expanded={!folder().collapsed}
                 aria-controls={props.sessions.length > 0 ? rowsId : undefined}
                 aria-keyshortcuts={folder().movable ? "Alt+ArrowUp Alt+ArrowDown" : undefined}
@@ -478,7 +478,7 @@ function Section(props: Within & {
           data-moving={folding() ? "" : undefined}
           inert={collapsed()}
         >
-          <div ref={rows} id={rowsId} class="sidebar-rows" role="listbox" aria-labelledby={headingId} data-sort-list="sessions">
+          <div ref={rows} id={rowsId} class="sidebar-rows ui-stack" role="listbox" aria-labelledby={headingId} data-sort-list="sessions">
             <For each={ids()}>
               {(id, index) => {
                 const session = createMemo<Session>((last) => byId().get(id) ?? last!);
@@ -565,7 +565,7 @@ function Row(props: Within & {
       >
         {(place) => <Icon name={props.sidebar.deviceKind?.(place().device_id) ?? "desktop"} />}
       </Show>{" "}
-      <span class="sidebar-row-title" data-truncate>
+      <span class="sidebar-row-title ui-cut" data-truncate>
         {props.session.title}
         <Show when={refOf(props.session)}>{(ref) => <span class="sidebar-row-ref"> {ref()}</span>}</Show>
       </span>{" "}
@@ -579,7 +579,7 @@ function Row(props: Within & {
       >
         {/* The row is a button already; from the keyboard, its menu has the same. */}
         <span
-          class="sidebar-row-bin"
+          class="sidebar-row-bin ui-center"
           role="img"
           aria-label="Safe to remove"
           title="Safe to remove"
@@ -592,14 +592,14 @@ function Row(props: Within & {
           <Icon name="bin" />
         </span>
       </Show>{" "}
-      <span class="sidebar-row-place">
+      <span class="sidebar-row-place ui-row">
         <Show
           when={props.project}
           fallback={
             <Show when={props.afar}>
               {(device) => (
                 <>
-                  <span class="sidebar-row-device">
+                  <span class="sidebar-row-device ui-row">
                     <Icon name={device().kind} />
                     <Show when={away() === undefined}>{device().name}</Show>
                   </span>{" "}
@@ -623,7 +623,7 @@ function Row(props: Within & {
           {(pull) => (
             <>
               {" "}
-              <span class="sidebar-row-pull">
+              <span class="sidebar-row-pull ui-row">
                 <PullMark
                   state={pull().state ?? "open"}
                   muted={pull().state === undefined}

@@ -1,15 +1,11 @@
 .work {
-  display: flex;
   flex: none;
-  flex-direction: column;
   max-height: 60%;
   margin: 0 var(--gh-edge) 12px;
 }
 
 .work-line {
-  display: flex;
   flex: none;
-  align-items: center;
   gap: 11px;
   min-height: 46px;
   padding: 7px 8px 7px 15px;
@@ -22,10 +18,7 @@
 
 .work-now {
   min-width: 0;
-  overflow: hidden;
   color: var(--text-3);
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .work-dim {
@@ -58,8 +51,6 @@
 }
 
 .work-chip {
-  display: inline-flex;
-  align-items: center;
   gap: 7px;
   height: 28px;
   padding: 0 11px;
@@ -120,26 +111,15 @@ button.work-row:focus-visible {
   opacity: 0.45;
 }
 
-.work-mark {
-  display: grid;
-  place-items: center;
-}
-
 .work-name {
   min-width: 0;
-  overflow: hidden;
   text-align: left;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .work-said {
   max-width: 320px;
-  overflow: hidden;
   color: var(--text-3);
   font-size: 12.5px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .work-labels {
@@ -148,9 +128,7 @@ button.work-row:focus-visible {
 }
 
 .work-foot {
-  display: flex;
   flex: none;
-  align-items: center;
   justify-content: space-between;
   gap: 12px;
   padding: 8px 8px 8px 15px;

@@ -30,6 +30,7 @@ function CloseButton(props: { store: GithubStore; projectId: string; number: num
         <button
           ref={arrow}
           type="button"
+          class="ui-center"
           disabled={props.disabled}
           aria-label="Close as"
           title="Close as"

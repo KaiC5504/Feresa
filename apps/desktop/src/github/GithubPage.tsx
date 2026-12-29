@@ -114,14 +114,14 @@ export function GithubPage(props: {
 
   function Head() {
     const kindButton = (kind: GithubKind) => (
-      <button type="button" aria-pressed={props.view.kind === kind} onClick={() => listOf(kind)}>
+      <button type="button" class="ui-inline" aria-pressed={props.view.kind === kind} onClick={() => listOf(kind)}>
         <GhIcon name={kind === "issue" ? "issue" : "pr"} />
         {kindWords[kind].many} <Show when={openIn(github, kind)}>{(n) => <span class="gh-count">{n()}</span>}</Show>
       </button>
     );
     return (
-      <header class="gh-head">
-        <h1 class="gh-title">
+      <header class="gh-head ui-row">
+        <h1 class="gh-title ui-row">
           <Show
             when={keptHere()}
             fallback={
@@ -138,7 +138,7 @@ export function GithubPage(props: {
         <Show when={props.projects.length > 0}>
           <button
             type="button"
-            class="gh-pill"
+            class="gh-pill ui-inline"
             aria-haspopup="menu"
             aria-expanded={menuAt() !== undefined}
             onClick={(event) => {
@@ -159,7 +159,7 @@ export function GithubPage(props: {
                 </div>
               }
             >
-              <span class="gh-here">
+              <span class="gh-here ui-inline">
                 <Icon name="desktop" />
                 Only on {deviceOf(props.view.projectId)}
               </span>
@@ -210,7 +210,7 @@ export function GithubPage(props: {
   };
 
   return (
-    <section class="gh-page" aria-label={keptHere() ? "Issues" : "GitHub"}>
+    <section class="gh-page ui-stack ui-grow" aria-label={keptHere() ? "Issues" : "GitHub"}>
       <Switch>
         <Match when={blocked()}>
           {(why) => (

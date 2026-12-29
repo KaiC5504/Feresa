@@ -1,15 +1,11 @@
 .host-tab {
   position: relative;
   display: flex;
-  flex: 1;
-  min-width: 0;
   min-height: 0;
 }
 
 .host-side {
-  display: flex;
   flex: none;
-  flex-direction: column;
   width: min(var(--host-w), 50%);
   min-height: 0;
   border-right: 1px solid var(--line);
@@ -26,15 +22,11 @@
   container-type: inline-size;
   position: relative;
   display: flex;
-  flex: 1;
-  min-width: 0;
   min-height: 0;
 }
 
 .host-head {
-  display: flex;
   flex: none;
-  align-items: center;
   gap: 8px;
   height: 42px;
   padding: 0 6px 0 14px;
@@ -42,14 +34,6 @@
 
 .host-head > .icon {
   color: var(--text-2);
-}
-
-.host-title,
-.host-root,
-.host-label {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .host-title {
@@ -88,8 +72,6 @@
 }
 
 .host-row {
-  display: flex;
-  align-items: center;
   height: 28px;
   padding-right: 2px;
   border-radius: 8px;
@@ -107,12 +89,8 @@
 }
 
 .host-name {
-  display: flex;
-  flex: 1;
-  align-items: center;
   gap: 7px;
   align-self: stretch;
-  min-width: 0;
   padding-left: 6px;
   border-radius: 8px;
   text-align: left;
@@ -133,9 +111,7 @@
 }
 
 .host-chevron {
-  display: grid;
   flex: none;
-  place-items: center;
   width: 12px;
   height: 16px;
 }

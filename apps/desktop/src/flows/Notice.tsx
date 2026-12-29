@@ -38,9 +38,9 @@ export function createNotice(): {
 export function Notice(props: { message?: string; onDismiss(): void }) {
   return (
     <Show when={props.message}>
-      <div class="banner banner-failure" role="alert">
+      <div class="banner banner-failure ui-inline" role="alert">
         <span>{props.message}</span>
-        <button type="button" class="banner-close" aria-label="Dismiss" onClick={() => props.onDismiss()}>
+        <button type="button" class="banner-close ui-center" aria-label="Dismiss" onClick={() => props.onDismiss()}>
           <Icon name="close" small />
         </button>
       </div>

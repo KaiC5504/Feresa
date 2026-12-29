@@ -47,7 +47,7 @@ export function PanelCards(props: {
 function PanelCard(props: { title: string; count?: number | string; children: JSX.Element }) {
   return (
     <section class="panel-card" aria-label={props.title}>
-      <h2 class="panel-sec">
+      <h2 class="panel-sec ui-row">
         <span>{props.title}</span>
         <Show when={props.count !== undefined}>
           <span class="panel-count">{props.count}</span>
@@ -81,12 +81,12 @@ function ProgressCard(props: { entries: TodoEntry[] }) {
     <Show when={props.entries.length > 0}>
       <PanelCard title="Progress" count={`${done()} of ${props.entries.length}`}>
         <Show when={folded() > 0}>
-          <button type="button" class="panel-steps-fold" aria-expanded={open()} onClick={() => setOpen(!open())}>
+          <button type="button" class="panel-steps-fold ui-row" aria-expanded={open()} onClick={() => setOpen(!open())}>
             {folded()} done
             <ChatIcon name="chev-d" />
           </button>
         </Show>
-        <ul class="panel-steps">
+        <ul class="ui-stack ui-list">
           <Index each={shown()}>{(step, i) => <StepRow step={step()} next={shown()[i + 1]} />}</Index>
         </ul>
       </PanelCard>
@@ -274,7 +274,7 @@ function RunningCard(props: {
   return (
     <Show when={shown()}>
       <PanelCard title="Running" count={count()}>
-        <ul class="panel-tasks">
+        <ul class="panel-tasks ui-stack ui-list">
           <For each={listed().map((task) => task.id)}>
             {(id) => (
               <Show when={byId().get(id)}>
@@ -384,13 +384,13 @@ function RunRow(props: {
 
   const parts = () => (
     <>
-      <span class="panel-task-icon">
+      <span class="panel-task-icon ui-center">
         <ChatIcon name={props.icon} />
       </span>
-      <span class="panel-task-name" data-truncate title={props.hint ?? props.name}>
+      <span class="panel-task-name ui-cut" data-truncate title={props.hint ?? props.name}>
         {props.name}
       </span>
-      <span class="panel-task-time">
+      <span class="panel-task-time ui-inline">
         <Show when={props.started_ms !== undefined || ended() !== undefined || stopping()}>
           <Show
             when={state() === "running"}
@@ -426,17 +426,17 @@ function RunRow(props: {
       </Show>
       {/* Beside the row, not in it: a row can itself be a button. */}
       <Show when={ended() === undefined}>
-        <button type="button" class="panel-task-stop" aria-label={`Stop ${props.name}`} disabled={stopping()} onClick={stop}>
+        <button type="button" class="panel-task-stop ui-center" aria-label={`Stop ${props.name}`} disabled={stopping()} onClick={stop}>
           <ChatIcon name="square" />
         </button>
       </Show>
       <Show when={inside().length > 0}>
         <div class="panel-inside" classList={{ "panel-inside-open": open() }} inert={!open()}>
-          <ul>
+          <ul class="ui-list">
             <Index each={inside()}>
               {(it) => (
-                <li>
-                  <span class="panel-task-what">{it().name}</span>
+                <li class="ui-row">
+                  <span class="panel-task-what ui-grow">{it().name}</span>
                   <span>{cpuText(it().cpu)}</span>
                   <span>{shownSize(it().ram)}</span>
                 </li>

@@ -50,12 +50,12 @@ export function SessionMarks(props: {
     ),
   );
   return (
-    <div class="session-marks">
+    <div class="session-marks ui-row">
       <Show when={issues().length === 1 && issues()[0]} keyed>
         {(issue) => (
           <button
             type="button"
-            class="session-mark"
+            class="session-mark ui-row"
             title={issue.hint()}
             aria-label={issue.name()}
             aria-disabled={issue.elsewhere() !== undefined || undefined}
@@ -96,7 +96,7 @@ function IssuesMark(props: {
   return (
     <button
       type="button"
-      class="session-mark"
+      class="session-mark ui-row"
       title={`${props.issues.length} issues`}
       aria-label={`${props.issues.length} issues`}
       aria-haspopup="menu"
@@ -131,7 +131,7 @@ function PullButton(props: { pull: LinkSummary; onOpen(link: GithubLink): void }
   return (
     <button
       type="button"
-      class={`session-mark session-mark-pull ${pull.checks() === undefined ? "" : `session-mark-${pull.checks()}`}`}
+      class={`session-mark ui-row session-mark-pull ${pull.checks() === undefined ? "" : `session-mark-${pull.checks()}`}`}
       title={pull.hint()}
       aria-label={pull.name()}
       onClick={() => props.onOpen(pull.link())}
@@ -167,7 +167,7 @@ function ChangesMark(props: { sessionId: string; folder: string | undefined; onR
       {(totals) => (
         <button
           type="button"
-          class="session-mark session-mark-changes"
+          class="session-mark session-mark-changes ui-row"
           title="Review changes"
           aria-label={`Review changes, +${totals().added} −${totals().removed}`}
           onClick={() => props.onReview()}

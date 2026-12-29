@@ -8,9 +8,9 @@ import "./moves.css";
 export function OffBar(props: { why: string; kind: DeviceKind; where?: JSX.Element }) {
   return (
     <div class="composer-dock">
-      <div class="moved-bar" role="status">
+      <div class="moved-bar ui-row" role="status">
         <Icon name={props.kind} />
-        <p class="moved-words">
+        <p class="moved-words ui-grow">
           <b>{props.why}</b>
           <span>You can go on here once it is back.</span>
         </p>

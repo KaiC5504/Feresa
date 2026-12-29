@@ -113,11 +113,11 @@ function TaskRow(props: { task: DeviceTask; from: string | undefined; env: Devic
   return (
     <li class={`strip-task strip-${looks(props.task)}`}>
       <button type="button" class="strip-row" aria-expanded={open()} onClick={() => setOpen(!open())}>
-        <span class="strip-top">
-          <span class="strip-command" data-truncate title={props.task.command}>
+        <span class="strip-top ui-row">
+          <span class="strip-command ui-cut" data-truncate title={props.task.command}>
             {props.task.command}
           </span>
-          <span class="strip-time">
+          <span class="strip-time ui-inline">
             <Show when={dot() === "running"} fallback={<span class={`panel-dot panel-dot-${dot()}`} />}>
               <Pulsar />
             </Show>
@@ -132,7 +132,7 @@ function TaskRow(props: { task: DeviceTask; from: string | undefined; env: Devic
           )}
         </Show>
         <span class="strip-sub">
-          <span class="strip-last" data-truncate title={lastWord(props.task)}>
+          <span class="strip-last ui-cut" data-truncate title={lastWord(props.task)}>
             {lastWord(props.task)}
           </span>
           <Show when={props.task.progress}>{(progress) => <span class="strip-count">{counted(progress())}</span>}</Show>
@@ -140,7 +140,7 @@ function TaskRow(props: { task: DeviceTask; from: string | undefined; env: Devic
         <Show when={props.from}>
           {(from) => (
             <span class="strip-sub">
-              <span class="strip-from" data-truncate>
+              <span class="strip-from ui-cut" data-truncate>
                 from {from()}
               </span>
             </span>
@@ -151,7 +151,7 @@ function TaskRow(props: { task: DeviceTask; from: string | undefined; env: Devic
       <Show when={live(props.task)}>
         <button
           type="button"
-          class="panel-task-stop"
+          class="panel-task-stop ui-center"
           aria-label={`Stop ${props.task.command}`}
           disabled={stopping()}
           onClick={() => void run(() => props.env.stop(props.task.id))}
@@ -190,16 +190,16 @@ function Strip(props: { env: DeviceTasksEnv; session: SessionId | undefined }) {
             <For each={env.devices}>
               {(device, index) => (
                 <>
-                  <div class="strip-device">
+                  <div class="strip-device ui-row">
                     <Icon name={device.kind} />
-                    <span class="strip-name" data-truncate>
+                    <span class="strip-name ui-cut" data-truncate>
                       {device.name}
                     </span>
                     <TinyRings device={device.name} load={device.load} />
                     <Show when={index() === 0}>
                       <button
                         type="button"
-                        class="strip-toggle"
+                        class="strip-toggle ui-center"
                         aria-label="Fold to one line"
                         ref={fold}
                         onClick={() => toggle(true)}
@@ -208,7 +208,7 @@ function Strip(props: { env: DeviceTasksEnv; session: SessionId | undefined }) {
                       </button>
                     </Show>
                   </div>
-                  <ul class="strip-tasks">
+                  <ul class="strip-tasks ui-list">
                     <For each={device.tasks}>{(task) => <TaskRow task={task} from={from(task)} env={env} />}</For>
                   </ul>
                 </>
@@ -229,20 +229,20 @@ function Strip(props: { env: DeviceTasksEnv; session: SessionId | undefined }) {
               return (
                 <button
                   type="button"
-                  class={`strip-card strip-line strip-${looks(task())}`}
+                  class={`strip-card strip-line ui-row strip-${looks(task())}`}
                   aria-expanded="false"
                   title={`On ${first().device.name}`}
                   ref={line}
                   onClick={() => toggle(false)}
                 >
                   <Icon name={first().device.kind} />
-                  <span class="strip-command" data-truncate>
+                  <span class="strip-command ui-cut" data-truncate>
                     {task().command}
                   </span>
                   <Show when={count() > 1}>
                     <span class="strip-more">and {count() - 1} more</span>
                   </Show>
-                  <span class="strip-end">
+                  <span class="strip-end ui-row">
                     <Show when={task().progress}>
                       {(progress) => (
                         <>
@@ -303,7 +303,7 @@ export function Helping() {
   const names = () => env?.helping() ?? [];
   return (
     <Show when={names().length > 0}>
-      <p class="helping" data-truncate>
+      <p class="helping ui-cut" data-truncate>
         Running a command for {names().join(" and ")}
       </p>
     </Show>

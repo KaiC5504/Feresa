@@ -25,7 +25,7 @@ export function ConnectionBanner(props: {
     <Show when={props.state !== "open"}>
       {/* At start the core usually answers within a second, so the first banner waits that long. */}
       <div
-        class="banner"
+        class="banner ui-inline"
         classList={{ "banner-late": !props.everOpen, "banner-long": props.reason !== undefined }}
         role="status"
       >

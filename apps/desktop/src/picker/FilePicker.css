@@ -1,7 +1,5 @@
 .disk-picker {
   --disk-row: 34px;
-  display: flex;
-  flex-direction: column;
   width: min(860px, 100%);
   height: min(560px, 100%);
   overflow: hidden;
@@ -36,8 +34,6 @@
 }
 
 .disk-head {
-  display: flex;
-  align-items: center;
   justify-content: space-between;
   flex: none;
   padding: 12px 12px 12px 18px;
@@ -80,8 +76,6 @@
 }
 
 .disk-place {
-  display: flex;
-  align-items: center;
   gap: 10px;
   width: 100%;
   height: 32px;
@@ -110,16 +104,7 @@
   color: var(--accent-text);
 }
 
-.disk-main {
-  display: flex;
-  flex: 1;
-  flex-direction: column;
-  min-width: 0;
-}
-
 .disk-bar {
-  display: flex;
-  align-items: center;
   flex: none;
   gap: 8px;
   padding: 10px 10px 6px;
@@ -127,8 +112,6 @@
 
 .disk-path,
 .disk-filter {
-  display: flex;
-  align-items: center;
   height: var(--btn-h);
   border: 1px solid var(--line-2);
   border-radius: var(--r-row);
@@ -137,9 +120,7 @@
 
 /* A path too long for the box keeps its end in view, and a short one still starts on the left. */
 .disk-path {
-  flex: 1;
   justify-content: flex-end;
-  min-width: 0;
   overflow: hidden;
   padding: 0 4px;
   cursor: text;
@@ -212,16 +193,12 @@
 
 /* The list's own padding, a row's, and the strip kept for its scrollbar. */
 .disk-columns {
-  display: flex;
-  align-items: center;
   flex: none;
   gap: 10px;
   padding: 0 calc(10px + var(--scroll-w)) 4px 18px;
 }
 
 .disk-column {
-  display: flex;
-  align-items: center;
   gap: 4px;
   height: 24px;
   color: var(--text-3);
@@ -261,8 +238,6 @@
   position: absolute;
   right: 0;
   left: 0;
-  display: flex;
-  align-items: center;
   gap: 10px;
   height: var(--disk-row);
   padding: 0 10px;
@@ -307,9 +282,7 @@
 }
 
 .disk-tick {
-  display: grid;
   flex: none;
-  place-items: center;
   width: 16px;
   height: 16px;
   border: 1.5px solid var(--text-3);
@@ -338,8 +311,6 @@
 }
 
 .disk-empty {
-  display: grid;
-  place-items: center;
   height: 120px;
   padding: 0 24px;
   color: var(--text-3);
@@ -359,8 +330,6 @@
 }
 
 .disk-foot {
-  display: flex;
-  align-items: center;
   flex: none;
   gap: 8px;
   padding: 12px 12px 12px 18px;
@@ -368,13 +337,8 @@
 }
 
 .disk-picked {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
   color: var(--text-3);
   font-size: 13px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 :is(.disk-picked, .disk-lands) b {
@@ -394,9 +358,6 @@
 
 .disk-lands > span {
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .disk-lands button {

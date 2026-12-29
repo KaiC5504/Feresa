@@ -21,9 +21,7 @@
 
 /* Its width is the edge's resting width (the edge's own max-width, measured on the body), not the moving one. */
 .right-panel-column {
-  display: flex;
   flex: none;
-  flex-direction: column;
   width: min(var(--edge-w), calc(100cqw - 320px - 56px));
   min-height: 0;
 }
@@ -40,9 +38,7 @@
 
 /* The right padding gives up the scrollbar strip so the cards keep a 16 px margin. */
 .right-panel {
-  display: flex;
   flex: 1;
-  flex-direction: column;
   gap: 12px;
   min-height: 0;
   overflow-x: hidden;

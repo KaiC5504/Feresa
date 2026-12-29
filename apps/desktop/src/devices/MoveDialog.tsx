@@ -187,7 +187,7 @@ export function MoveDialog(props: {
           </Match>
           <Match when={trouble()}>
             {(why) => (
-              <div class="move-trouble">
+              <div class="move-trouble ui-row">
                 <Alert class="flow-error" text={why()} />
                 <Button size="sm" disabled={busy() || !device()?.online} onClick={askAgain}>
                   Try again
@@ -203,7 +203,7 @@ export function MoveDialog(props: {
             <Show when={found().running.length > 0}>
               <div class="move-part">
                 <p class="move-part-name">Still running in this session</p>
-                <ul class="move-running">
+                <ul class="move-running ui-list">
                   <For each={runningLines(found().running)}>
                     {(line) => (
                       <li>

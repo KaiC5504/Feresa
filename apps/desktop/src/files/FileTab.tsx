@@ -87,7 +87,7 @@ export function FileTab(props: {
     await props.onDone().finally(() => setSending(false));
   };
   const Note = (own: { class: string }) => (
-    <div class={`file-note ${own.class}`} role="note">
+    <div class={`file-note ui-row ${own.class}`} role="note">
       <ClaudeMark size={16} />
       <p>{props.note?.message}</p>
       <Button kind="primary" disabled={sending()} onClick={() => void done()}>
@@ -109,9 +109,9 @@ export function FileTab(props: {
   };
 
   return (
-    <section class="file-tab" aria-label={parts.at(-1)}>
-      <header class="file-tab-head">
-        <span class="file-tab-path" data-truncate title={file.path}>
+    <section class="file-tab ui-stack ui-grow" aria-label={parts.at(-1)}>
+      <header class="file-tab-head ui-row">
+        <span class="file-tab-path ui-cut" data-truncate title={file.path}>
           <For each={parts}>
             {(part, i) => (
               <>
@@ -147,7 +147,7 @@ export function FileTab(props: {
       </header>
       <Show when={file.theirs()}>
         {(theirs) => (
-          <div class="file-note file-note-top" role="alert">
+          <div class="file-note file-note-top ui-row" role="alert">
             <Show
               when={theirs().text !== undefined}
               fallback={
@@ -179,7 +179,7 @@ export function FileTab(props: {
       </Show>
       <Switch>
         <Match when={file.shown().state === "text"}>
-          <div class="file-tab-body">
+          <div class="file-tab-body ui-grow">
             <Suspense>
               <TextEditor
                 file={file}
@@ -199,7 +199,7 @@ export function FileTab(props: {
         </Match>
         <Match when={file.shown().state === "image" && (file.shown() as { src: string })}>
           {(image) => (
-            <div class="file-tab-picture">
+            <div class="file-tab-picture ui-center">
               <img src={image().src} alt={parts.at(-1)} />
             </div>
           )}

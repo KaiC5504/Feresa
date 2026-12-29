@@ -56,8 +56,8 @@ export function TabStrip(props: {
   }
 
   return (
-    <nav class="tabstrip" aria-label="Tabs" data-drag-region>
-      <div class="tabstrip-tabs" role="tablist" data-drag-region ref={list} onWheel={scrollSideways}>
+    <nav class="tabstrip ui-row" aria-label="Tabs" data-drag-region>
+      <div class="tabstrip-tabs ui-row" role="tablist" data-drag-region ref={list} onWheel={scrollSideways}>
         <For each={ids()}>
           {(id) => {
             const selected = () => id === props.selected;
@@ -66,11 +66,11 @@ export function TabStrip(props: {
             const status = () => tabOf(id)?.status;
             const page = () => tabOf(id)?.page;
             return (
-              <div class="tab" classList={{ "tab-selected": selected() }}>
+              <div class="tab ui-row" classList={{ "tab-selected": selected() }}>
                 <button
                   type="button"
                   role="tab"
-                  class="tab-label"
+                  class="tab-label ui-row"
                   aria-selected={selected()}
                   title={tabOf(id)?.title ?? (page() || tabOf(id)?.cut ? label() : undefined)}
                   onClick={() => props.onSelect(id)}
@@ -117,7 +117,7 @@ export function TabStrip(props: {
                 </Show>
                 <button
                   type="button"
-                  class="tab-close"
+                  class="tab-close ui-center"
                   classList={{ "tab-close-unsaved": tabOf(id)?.unsaved }}
                   aria-label={`Close ${label()}${tabOf(id)?.unsaved ? ", not saved" : ""}`}
                   onClick={() => close(id)}

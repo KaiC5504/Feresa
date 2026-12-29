@@ -14,8 +14,6 @@
 }
 
 .path-end {
-  display: flex;
-  align-items: center;
   gap: 8px;
   color: var(--text-3);
   font-weight: 600;
@@ -66,8 +64,6 @@
   position: absolute;
   top: 0;
   left: -12px;
-  display: grid;
-  place-items: center;
   width: 24px;
   height: 24px;
   background: radial-gradient(circle, var(--surface) 45%, transparent 72%);
@@ -107,8 +103,6 @@
 
 /* The message box's own shape and height, so nothing jumps when it takes the box's place. */
 .moved-bar {
-  display: flex;
-  align-items: center;
   gap: 12px;
   min-height: 54px;
   padding: 8px 9px 8px 18px;
@@ -120,11 +114,6 @@
 
 .moved-bar > .icon {
   color: var(--text-2);
-}
-
-.moved-words {
-  flex: 1;
-  min-width: 0;
 }
 
 .moved-words b {
@@ -150,8 +139,6 @@
 }
 
 .move-head {
-  display: flex;
-  align-items: center;
   gap: 10px;
   font-weight: 650;
 }
@@ -164,13 +151,9 @@
   display: grid;
   gap: 4px;
   margin-top: 10px;
-  padding: 0;
-  list-style: none;
 }
 
 .move-steps li {
-  display: flex;
-  align-items: center;
   gap: 10px;
   min-height: 24px;
   color: var(--text-3);
@@ -200,8 +183,6 @@
 }
 
 .giveup > button {
-  display: inline-flex;
-  align-items: center;
   gap: 6px;
   height: 28px;
   margin-left: -8px;
@@ -223,8 +204,6 @@
 }
 
 .giveup-body {
-  display: flex;
-  align-items: center;
   gap: 16px;
   padding-top: 6px;
   color: var(--text-2);
@@ -272,8 +251,6 @@
 }
 
 .move-trouble {
-  display: flex;
-  align-items: center;
   gap: 12px;
 }
 
@@ -310,8 +287,6 @@
 .move-running {
   display: grid;
   gap: 6px;
-  padding: 0;
-  list-style: none;
 }
 
 .move-running li {

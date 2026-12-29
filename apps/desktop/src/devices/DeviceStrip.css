@@ -60,9 +60,7 @@
 }
 
 .strip-device {
-  display: flex;
   gap: 8px;
-  align-items: center;
   height: 24px;
   margin-bottom: 5px;
   color: var(--text-2);
@@ -84,9 +82,6 @@
 .strip-last,
 .strip-from {
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .strip-command,
@@ -144,9 +139,7 @@
 }
 
 .strip-toggle {
-  display: grid;
   flex: none;
-  place-items: center;
   width: 24px;
   height: 24px;
   margin: 0 -6px 0 -4px;
@@ -165,9 +158,7 @@
 /* Room for a few tasks; more of them scroll rather than push the chat off the screen. */
 .strip-tasks {
   max-height: min(40cqh, 320px);
-  padding: 0;
   overflow-y: auto;
-  list-style: none;
 }
 
 .strip-task {
@@ -185,9 +176,7 @@
 }
 
 .strip-top {
-  display: flex;
   gap: 8px;
-  align-items: center;
   min-width: 0;
 }
 
@@ -196,9 +185,7 @@
 }
 
 .strip-time {
-  display: inline-flex;
   gap: 6px;
-  align-items: center;
   color: var(--text-3);
   font-size: 12px;
   font-variant-numeric: tabular-nums;
@@ -303,9 +290,7 @@
 }
 
 .strip-line {
-  display: flex;
   gap: 10px;
-  align-items: center;
   width: 100%;
   height: 34px;
   padding: 0 10px 0 14px;
@@ -334,10 +319,8 @@
 }
 
 .strip-end {
-  display: flex;
   flex: none;
   gap: 10px;
-  align-items: center;
   margin-left: auto;
 }
 
@@ -374,12 +357,9 @@
 .helping {
   flex: none;
   margin: 0 16px 8px 0;
-  overflow: hidden;
   color: var(--text-3);
   font-size: 12px;
   text-align: center;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 @media (prefers-reduced-motion: reduce) {

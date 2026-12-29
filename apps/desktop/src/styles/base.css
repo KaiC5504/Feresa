@@ -48,6 +48,43 @@ button:disabled {
   cursor: none !important;
 }
 
+/* The layouts nearly everything is made of. Weaker than any class, so an element's own class can still change a part of one. */
+:where(.ui-row, .ui-inline) {
+  display: flex;
+  align-items: center;
+}
+
+:where(.ui-inline) {
+  display: inline-flex;
+}
+
+:where(.ui-stack) {
+  display: flex;
+  flex-direction: column;
+}
+
+:where(.ui-grow) {
+  flex: 1;
+  min-width: 0;
+}
+
+:where(.ui-center) {
+  display: grid;
+  place-items: center;
+}
+
+:where(.ui-list) {
+  padding: 0;
+  list-style: none;
+}
+
+/* On one line, cut off where the room ends. */
+:where(.ui-cut) {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 code {
   font-family: var(--font-code);
   font-size: var(--fs-code);

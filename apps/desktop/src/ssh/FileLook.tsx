@@ -36,7 +36,7 @@ export function FileLook(props: { host: string; path: string; home?: string; onS
 
   return (
     <section
-      class="file-look"
+      class="file-look ui-stack"
       aria-label={name()}
       tabIndex={-1}
       ref={view}
@@ -46,12 +46,12 @@ export function FileLook(props: { host: string; path: string; home?: string; onS
         props.onClose();
       }}
     >
-      <header class="host-head file-look-head">
+      <header class="host-head file-look-head ui-row">
         <Icon name="file" />
-        <strong class="host-title file-look-name" title={props.path}>
+        <strong class="host-title file-look-name ui-cut" title={props.path}>
           {name()}
         </strong>
-        <span class="host-root file-look-where">{shortPath(parentOf(props.path), props.home)}</span>
+        <span class="host-root file-look-where ui-cut">{shortPath(parentOf(props.path), props.home)}</span>
         <span class="file-look-size">{size()}</span>
         <Button size="sm" onClick={props.onSave}>
           Save to Downloads
@@ -72,7 +72,7 @@ export function FileLook(props: { host: string; path: string; home?: string; onS
         <Match when={of("text")}>{(text) => <Text text={text().text} name={name()} />}</Match>
         <Match when={of("picture")}>
           {(picture) => (
-            <div class="file-look-picture">
+            <div class="file-look-picture ui-center">
               <img src={`data:${picture().media_type};base64,${picture().data}`} alt={name()} />
             </div>
           )}

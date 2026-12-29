@@ -25,14 +25,15 @@ export function LabelFilter(props: { store: GithubStore; projectId: string; kind
 
   return (
     <>
-      <div class="gh-filter" role="group" aria-label="Labels">
+      <div class="gh-filter ui-row" role="group" aria-label="Labels">
         <For each={picked()}>
           {(name) => (
-            <span class="gh-filter-label">
+            <span class="gh-filter-label ui-inline">
               <Dot name={name} />
-              <span data-truncate>{name}</span>
+              <span class="ui-cut" data-truncate>{name}</span>
               <button
                 type="button"
+                class="ui-center"
                 aria-label={`Clear ${name}`}
                 title="Clear"
                 onClick={() => {
@@ -48,7 +49,7 @@ export function LabelFilter(props: { store: GithubStore; projectId: string; kind
         <button
           ref={button}
           type="button"
-          class="gh-filter-button"
+          class="gh-filter-button ui-inline"
           aria-label="Filter by label"
           aria-haspopup="menu"
           aria-expanded={waiting() || (at() !== undefined && labels() !== undefined)}

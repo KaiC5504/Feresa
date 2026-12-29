@@ -34,7 +34,7 @@ export function GhButton(props: {
   return (
     <button
       type="button"
-      class={props.kind === undefined ? "gh-pill" : `gh-pill gh-${props.kind}`}
+      class={`gh-pill ui-inline gh-${props.kind ?? "tone"}`}
       aria-expanded={props.expanded}
       disabled={props.disabled}
       title={props.title}
@@ -62,7 +62,7 @@ export function GhIconButton(props: {
     <button
       ref={props.ref as (button: HTMLButtonElement) => void}
       type="button"
-      class={props.class === undefined ? "gh-icon-button" : `gh-icon-button ${props.class}`}
+      class={`gh-icon-button ui-center ${props.class ?? ""}`}
       aria-label={props.label}
       title={props.title ?? props.label}
       aria-haspopup={props.open === undefined ? undefined : "menu"}
@@ -77,8 +77,8 @@ export function GhIconButton(props: {
 
 export function Crumb(props: { kind: GithubKind; project: string; onBack(): void }) {
   return (
-    <div class="gh-crumb">
-      <button type="button" class="gh-back" onClick={() => props.onBack()}>
+    <div class="gh-crumb ui-row">
+      <button type="button" class="gh-back ui-inline" onClick={() => props.onBack()}>
         <GhIcon name="back" />
         {kindWords[props.kind].many}
       </button>
@@ -119,7 +119,7 @@ export function SkeletonRows(props: { count: number }) {
 /** Something that did not load, said where it would have shown, with a way to ask again. */
 export function Problem(props: { message: string; onRetry(): void }) {
   return (
-    <div class="gh-problem" role="alert">
+    <div class="gh-problem ui-row" role="alert">
       <span>{props.message}</span>
       <GhButton onClick={() => props.onRetry()}>Retry</GhButton>
     </div>

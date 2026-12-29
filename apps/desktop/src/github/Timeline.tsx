@@ -37,7 +37,7 @@ function TextCard(props: {
     <article class="gh-entry" aria-label={`${props.text.author} ${props.verb}`}>
       <Avatar name={props.text.author} url={props.text.avatar_url} />
       <div class="gh-card">
-        <div class="gh-card-head">
+        <div class="gh-card-head ui-row">
           <b>{props.text.author}</b> {props.verb} {ago(props.at, now())}
           <Show when={props.text.around.edited}> · edited</Show>
           {props.tag}
@@ -120,8 +120,8 @@ function EventWords(props: { event: GithubEvent }) {
 function EventRow(props: { event: GithubEvent }) {
   const now = useNow();
   return (
-    <div class="gh-event">
-      <span class="gh-event-icon">
+    <div class="gh-event ui-row">
+      <span class="gh-event-icon ui-center">
         <GhIcon name={iconOf(props.event)} />
       </span>
       <Show when={props.event.actor}>
@@ -209,7 +209,7 @@ function ReviewCard(props: { review: GithubReview; projectId: string; tools: Ite
       text={props.review}
       verb="reviewed"
       at={props.review.submitted_ms}
-      tag={<span class={`gh-review-tag gh-review-${props.review.state}`}>{reviewWords[props.review.state]}</span>}
+      tag={<span class={`gh-review-tag ui-inline gh-review-${props.review.state}`}>{reviewWords[props.review.state]}</span>}
       projectId={props.projectId}
       tools={props.tools}
     >

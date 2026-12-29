@@ -32,7 +32,7 @@ export function PickSession(props: {
         s.branch !== base(),
     );
   return (
-    <div class="gh-scroll">
+    <div class="gh-scroll ui-grow">
       <div class="gh-in">
         <Crumb kind="pull" project={props.project.name} onBack={props.onBack} />
         <h2 class="gh-item-title gh-form-title">New pull request</h2>
@@ -41,7 +41,7 @@ export function PickSession(props: {
           fallback={<p class="gh-note">No session of {props.project.name} has a branch of its own. Start one in a worktree first.</p>}
         >
           <p class="gh-field-label">Which session's branch?</p>
-          <ul class="gh-sessions" aria-label="Sessions">
+          <ul class="gh-sessions ui-stack ui-list" aria-label="Sessions">
             <For each={candidates()}>
               {(session) => (
                 <li>
@@ -100,7 +100,7 @@ export function NewPull(props: {
     });
 
   return (
-    <div class="gh-scroll">
+    <div class="gh-scroll ui-grow">
       <div class="gh-in">
         <Crumb kind="pull" project={props.project.name} onBack={props.onBack} />
         <h2 class="gh-item-title gh-form-title">New pull request</h2>
@@ -110,16 +110,16 @@ export function NewPull(props: {
         <Show when={preview()} fallback={<Show when={load()?.state !== "failed"}><SkeletonRows count={3} /></Show>}>
           {(p) => (
             <>
-              <div class="gh-branches">
-                <span class="gh-branch-chip">
+              <div class="gh-branches ui-row">
+                <span class="gh-branch-chip ui-inline">
                   <GhIcon name="pr" />
                   {p().branch}
                 </span>
                 into
-                <span class="gh-branch-chip">{p().base}</span>
+                <span class="gh-branch-chip ui-inline">{p().base}</span>
                 <Show when={props.session}>{(session) => <span class="gh-hint">from the session {session().title}</span>}</Show>
               </div>
-              <div class="gh-form">
+              <div class="gh-form ui-stack">
                 <div class="gh-card">
                   <div class="gh-push">
                     <Show
@@ -140,7 +140,7 @@ export function NewPull(props: {
                     </Show>
                   </div>
                   <Show when={p().uncommitted > 0}>
-                    <div class="gh-warn">
+                    <div class="gh-warn ui-row">
                       <GhIcon name="note" />
                       {p().uncommitted === 1
                         ? "1 file is changed but not committed. It is not part of the pull request."
@@ -156,9 +156,9 @@ export function NewPull(props: {
                   <span class="gh-field-label">Description</span>
                   <MarkdownField label="Description" tall value={body() ?? p().body} onInput={setBody} />
                 </div>
-                <div class="gh-foot">
+                <div class="gh-foot ui-row">
                   <Show when={problem()}>{(message) => <span class="gh-error">{message()}</span>}</Show>
-                  <label class="gh-draft-check">
+                  <label class="gh-draft-check ui-inline">
                     <input type="checkbox" checked={draft()} onChange={(event) => setDraft(event.currentTarget.checked)} />
                     Draft
                   </label>

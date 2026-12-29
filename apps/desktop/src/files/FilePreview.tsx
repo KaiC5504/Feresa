@@ -176,9 +176,9 @@ export function FilePreview(props: {
   };
 
   return (
-    <div class="file-preview">
+    <div class="file-preview ui-grow">
       <div
-        class="file-preview-page"
+        class="file-preview-page ui-grow"
         tabindex="-1"
         ref={box}
         onClick={onClick}

@@ -47,7 +47,7 @@ export function ItemPage<T extends GithubItem>(props: {
   const summary = () => props.load?.value?.summary ?? listed();
   const retry = () => page.store[props.kind === "issue" ? "loadIssue" : "loadPull"](projectId(), page.number);
   return (
-    <div class="gh-scroll" classList={{ "gh-on-files": props.onFiles }} aria-busy={props.load?.state === "loading"}>
+    <div class="gh-scroll ui-grow" classList={{ "gh-on-files": props.onFiles }} aria-busy={props.load?.state === "loading"}>
       <div class="gh-in">
         <Crumb kind={props.kind} project={page.project.name} onBack={page.onBack} />
         <ItemHead

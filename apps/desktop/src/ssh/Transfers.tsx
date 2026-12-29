@@ -22,10 +22,10 @@ export function Transfers(props: { hosts: Hosts; host: string; home?: string }) 
           {(id) => (
             <Show when={of(id)}>
               {(one) => (
-                <li class="transfer" classList={{ "is-failed": one().state === "failed" }}>
+                <li class="transfer ui-row" classList={{ "is-failed": one().state === "failed" }}>
                   <Icon name={one().way === "save" ? "download" : "upload"} />
-                  <div class="transfer-words">
-                    <span class="transfer-name" title={one().name}>
+                  <div class="transfer-words ui-grow">
+                    <span class="transfer-name ui-cut" title={one().name}>
                       {one().name}
                     </span>
                     <span class="transfer-says" role={one().state === "running" ? undefined : "status"}>

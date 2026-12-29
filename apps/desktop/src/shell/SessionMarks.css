@@ -1,14 +1,10 @@
 .session-marks {
-  display: flex;
   flex: none;
-  align-items: center;
   gap: 2px;
   margin-right: 8px;
 }
 
 .session-mark {
-  display: flex;
-  align-items: center;
   gap: 6px;
   height: 28px;
   padding: 0 9px;

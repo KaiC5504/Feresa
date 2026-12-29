@@ -33,12 +33,12 @@ export function WorkStrip(props: { projectId: string; sessions: Session[] } & Pl
 
   return (
     <Show when={store.all()}>
-      <section class="work" aria-label="Claude works through the issues">
+      <section class="work ui-stack" aria-label="Claude works through the issues">
         <Show
           when={now()}
           fallback={
             <>
-              <div class="work-line">
+              <div class="work-line ui-row">
                 <GhIcon name="list" class="work-dim" />
                 <span class="work-title">Let Claude work through the issues</span>
                 <span class="gh-space" />
@@ -59,7 +59,7 @@ export function WorkStrip(props: { projectId: string; sessions: Session[] } & Pl
         >
           {(work) => (
             <>
-              <div class="work-line">
+              <div class="work-line ui-row">
                 <Show
                   when={!allDone(work())}
                   fallback={<GhIcon name="check" class="work-dim" />}
@@ -67,7 +67,7 @@ export function WorkStrip(props: { projectId: string; sessions: Session[] } & Pl
                   <StatusMark status={markOf(work())} label={work().state === "ended" ? "Ended" : "Under way"} />
                 </Show>
                 <span class="work-title">{titleOf(work())}</span>
-                <span class="work-now">
+                <span class="work-now ui-cut">
                   <Doing work={work()} />
                 </span>
                 <span class="gh-space" />
@@ -169,7 +169,7 @@ function Taken(props: { issue: WorkIssue } & Places) {
           else props.onOpenIssue(link.number);
         }}
       >
-        <span class="work-mark">
+        <span class="ui-center">
           <Switch>
             <Match when={props.issue.state === "working"}>
               <StatusMark status="running" />
@@ -183,9 +183,9 @@ function Taken(props: { issue: WorkIssue } & Places) {
           </Switch>
         </span>
         <span class="gh-mono work-dim">#{props.issue.link.number}</span>
-        <span class="work-name">{props.issue.link.title}</span>
+        <span class="work-name ui-cut">{props.issue.link.title}</span>
         <Show when={props.issue.state !== "waiting"} fallback={<LabelsOf labels={props.issue.labels} />}>
-          <span class="work-said" classList={{ "work-need": props.issue.state === "needs_you" }}>
+          <span class="work-said ui-cut" classList={{ "work-need": props.issue.state === "needs_you" }}>
             {words()}
           </span>
         </Show>
@@ -246,7 +246,7 @@ function SetUp(props: {
   const chosen = () => shown().filter(ticked);
 
   const chip = (on: () => boolean, press: () => void, words: JSX.Element) => (
-    <button type="button" class="work-chip" aria-pressed={on()} onClick={press}>
+    <button type="button" class="work-chip ui-inline" aria-pressed={on()} onClick={press}>
       {words}
     </button>
   );
@@ -306,7 +306,7 @@ function SetUp(props: {
                   <GhIcon name="check" />
                 </button>
                 <span class="gh-mono work-dim">#{issue.number}</span>
-                <button type="button" class="work-name" onClick={() => props.onOpenIssue(issue.number)}>
+                <button type="button" class="work-name ui-cut" onClick={() => props.onOpenIssue(issue.number)}>
                   {issue.title}
                 </button>
                 <LabelsOf labels={issue.labels} />
@@ -314,7 +314,7 @@ function SetUp(props: {
             )}
           </For>
         </ul>
-        <div class="work-foot">
+        <div class="work-foot ui-row">
           <span class="work-dim">Merges each one by itself once its checks pass</span>
           <GhButton
             kind="primary"

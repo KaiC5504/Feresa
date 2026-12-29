@@ -411,7 +411,7 @@ export function DeleteSessionDialog(props: {
           when={!worktree()?.branch_kept}
           fallback={<p>Branch {branch()} stays: it was yours before this session.</p>}
         >
-          <label class="dialog-tick" for={tickId}>
+          <label class="dialog-tick ui-row" for={tickId}>
             <input
               id={tickId}
               type="checkbox"

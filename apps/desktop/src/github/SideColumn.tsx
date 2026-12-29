@@ -28,7 +28,7 @@ function Detail(props: { title: string; change: string; canChange: boolean; menu
   const menu = props.menu((change) => void ask.run(() => props.tools.change(change)));
   return (
     <section aria-label={props.title}>
-      <h3>
+      <h3 class="ui-row">
         {props.title}
         <Show when={props.canChange}>
           <GhIconButton
@@ -69,7 +69,7 @@ function OnOff(props: { icon: GhIconName; label: string; change: GithubChange; t
   const ask = createAsk();
   return (
     <>
-      <button type="button" class="gh-act" onClick={() => void ask.run(() => props.tools.change(props.change))}>
+      <button type="button" class="gh-act ui-row" onClick={() => void ask.run(() => props.tools.change(props.change))}>
         <GhIcon name={props.icon} />
         {props.label}
       </button>
@@ -235,7 +235,7 @@ export function SideColumn(props: {
       </Show>
       <Show when={linked().length > 0}>
         <section aria-label="Pull requests">
-          <h3>Pull requests</h3>
+          <h3 class="ui-row">Pull requests</h3>
           <div class="gh-side-value">
             <For each={linked()}>
               {(link) => (
@@ -253,7 +253,7 @@ export function SideColumn(props: {
             {(subs) => (
               <button
                 type="button"
-                class="gh-act"
+                class="gh-act ui-row"
                 aria-haspopup="menu"
                 aria-expanded={subs().at() !== undefined}
                 onClick={(event) => subs().setAt(pointAt(event.currentTarget))}

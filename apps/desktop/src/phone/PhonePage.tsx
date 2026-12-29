@@ -52,7 +52,7 @@ export function PhonePage(props: { store: PhoneStore; onBack(): void }) {
   return (
     <section class="phone-page" aria-label="Phone">
       <div class="phone-column">
-        <button type="button" class="phone-back" onClick={() => props.onBack()}>
+        <button type="button" class="phone-back ui-inline" onClick={() => props.onBack()}>
           <Icon name="back" />
           Devices
         </button>
@@ -68,21 +68,21 @@ export function PhonePage(props: { store: PhoneStore; onBack(): void }) {
         </Show>
         <div class="phone-cards">
           <AddPhone store={store} />
-          <div class="phone-side">
+          <div class="phone-side ui-stack ui-grow">
             <section class="card" aria-labelledby="phone-list-title">
               <h2 ref={heading} id="phone-list-title" tabindex="-1">
                 Your phones
               </h2>
               <Show when={store.status()} fallback={unknown()}>
                 <Show when={phones().length > 0} fallback={<p class="phone-none">None yet.</p>}>
-                  <ul class="phone-list">
+                  <ul class="ui-list">
                     <For each={ids()}>
                       {(id) => {
                         const phone = createMemo<PairedPhone>((last) => phones().find((p) => p.id === id) ?? last!);
                         return (
-                          <li class="phone-row">
+                          <li class="phone-row ui-row">
                             <Icon name="phone" />
-                            <div class="phone-row-text">
+                            <div class="phone-row-text ui-grow">
                               <span class="phone-name">{phone().name}</span>
                               <small>{linkOf(phone())}</small>
                             </div>

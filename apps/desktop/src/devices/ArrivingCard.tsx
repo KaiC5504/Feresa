@@ -57,14 +57,14 @@ export function ArrivingCard(props: {
     <div class="arriving">
       <div class="arriving-column">
         <div class="card">
-          <div class="move-head">
+          <div class="move-head ui-row">
             <Icon name={props.kind} />
             Arriving from {props.device}
           </div>
-          <ul class="move-steps">
+          <ul class="move-steps ui-list">
             <For each={[0, 1, HAND_OVER]}>
               {(at) => (
-                <li data-s={status(at)}>
+                <li class="ui-row" data-s={status(at)}>
                   <PlanMark status={status(at)} />
                   <span>{steps()[at]!.text}</span>
                   <Show when={steps()[at]!.amount}>{(text) => <span class="move-amount">{text()}</span>}</Show>
@@ -79,6 +79,7 @@ export function ArrivingCard(props: {
             <div class="giveup">
               <button
                 type="button"
+                class="ui-inline"
                 aria-expanded={asked()}
                 aria-controls={asked() ? bodyId : undefined}
                 onClick={() => setAsked(!asked())}
@@ -88,7 +89,7 @@ export function ArrivingCard(props: {
               </button>
             </div>
             <Show when={asked()}>
-              <div id={bodyId} class="giveup-body">
+              <div id={bodyId} class="giveup-body ui-row">
                 <p>You can carry on without it. {props.device} may have newer work.</p>
                 <Button kind="ghost" size="sm" onClick={props.onTake}>
                   Carry on here

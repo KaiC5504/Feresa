@@ -383,8 +383,8 @@ export function FilePicker(props: { disk: PickerShell; request: PickRequest; pro
   return (
     <>
     <Show when={visible()}>
-      <Modal class="disk-picker" scrimClass={over ? "disk-scrim disk-scrim-over" : "disk-scrim"} labelledBy={titleId} busy={busy()} onClose={cancel} onKeyDown={onKeyDown}>
-        <div class="disk-head">
+      <Modal class="disk-picker ui-stack" scrimClass={over ? "disk-scrim disk-scrim-over" : "disk-scrim"} labelledBy={titleId} busy={busy()} onClose={cancel} onKeyDown={onKeyDown}>
+        <div class="disk-head ui-row">
           <h2 id={titleId} class="dialog-title">
             {title}
           </h2>
@@ -403,7 +403,7 @@ export function FilePicker(props: { disk: PickerShell; request: PickRequest; pro
                       {(item) => (
                         <button
                           type="button"
-                          class="disk-place"
+                          class="disk-place ui-row"
                           aria-current={samePath(item.path, path()) ? "true" : undefined}
                           onClick={() => void go(item.path)}
                         >
@@ -421,8 +421,8 @@ export function FilePicker(props: { disk: PickerShell; request: PickRequest; pro
               </For>
             </nav>
           </Show>
-          <div class="disk-main">
-            <div class="disk-bar">
+          <div class="ui-stack ui-grow">
+            <div class="disk-bar ui-row">
               <button
                 type="button"
                 class="icon-button disk-icon-button"
@@ -434,7 +434,7 @@ export function FilePicker(props: { disk: PickerShell; request: PickRequest; pro
                 <ChatIcon name="up" />
               </button>
               <div
-                class="disk-path"
+                class="disk-path ui-row ui-grow"
                 // The field is shorter than its box: a press beside it must not take its focus and close it.
                 onMouseDown={(event) => typing() && event.target === event.currentTarget && event.preventDefault()}
                 onClick={(event) => event.target === event.currentTarget && !typing() && startTyping()}
@@ -480,7 +480,7 @@ export function FilePicker(props: { disk: PickerShell; request: PickRequest; pro
                   />
                 </Show>
               </div>
-              <label class="disk-filter">
+              <label class="disk-filter ui-row">
                 <ChatIcon name="search" />
                 <input
                   ref={filterBox}
@@ -505,12 +505,12 @@ export function FilePicker(props: { disk: PickerShell; request: PickRequest; pro
                 />
               </label>
             </div>
-            <div class="disk-columns">
+            <div class="disk-columns ui-row">
               <For each={COLUMNS}>
                 {(column) => (
                   <button
                     type="button"
-                    class={`disk-column disk-${column.by}`}
+                    class={`disk-column ui-row disk-${column.by}`}
                     aria-label={`Sort by ${column.label.toLowerCase()}`}
                     aria-pressed={sort().by === column.by}
                     onClick={() => {
@@ -520,7 +520,7 @@ export function FilePicker(props: { disk: PickerShell; request: PickRequest; pro
                   >
                     {column.label}
                     <Show when={sort().by === column.by}>
-                      <ChatIcon name={sort().down ? "down" : "up"} class="disk-order" />
+                      <ChatIcon name={sort().down ? "down" : "up"} />
                     </Show>
                   </button>
                 )}
@@ -540,13 +540,13 @@ export function FilePicker(props: { disk: PickerShell; request: PickRequest; pro
                   onScroll={(event) => setFirstRow(Math.floor(event.currentTarget.scrollTop / ROW_H))}
                   onMouseDown={(event) => event.preventDefault()}
                 >
-                  <Show when={rows().length > 0} fallback={<p class="disk-empty">{emptyText()}</p>}>
+                  <Show when={rows().length > 0} fallback={<p class="disk-empty ui-center">{emptyText()}</p>}>
                     <div class="disk-rows" style={{ height: `${rows().length * ROW_H}px` }}>
                       <For each={drawn()}>
                         {(entry, i) => (
                           <div
                             id={rowId(start() + i())}
-                            class="disk-row"
+                            class="disk-row ui-row"
                             role="option"
                             aria-selected={files ? isTicked(entry) : activePath() === entry.path}
                             aria-disabled={!files && !entry.folder}
@@ -559,7 +559,7 @@ export function FilePicker(props: { disk: PickerShell; request: PickRequest; pro
                           >
                             <Show when={files}>
                               <span
-                                class="disk-tick"
+                                class="disk-tick ui-center"
                                 data-on={isTicked(entry) ? "" : undefined}
                                 data-none={canTick(entry) ? undefined : ""}
                               >
@@ -588,7 +588,7 @@ export function FilePicker(props: { disk: PickerShell; request: PickRequest; pro
               }
             >
               {(problem) => (
-                <p class="disk-empty disk-problem" role="alert">
+                <p class="disk-empty disk-problem ui-center" role="alert">
                   {problem().message}
                 </p>
               )}
@@ -596,8 +596,8 @@ export function FilePicker(props: { disk: PickerShell; request: PickRequest; pro
           </div>
         </div>
         <Alert class="flow-error disk-refused" text={refused()} />
-        <div class="disk-foot">
-          <span class="disk-picked" data-truncate>
+        <div class="disk-foot ui-row">
+          <span class="disk-picked ui-cut ui-grow" data-truncate>
             <Show when={waiting()} fallback={<Picked ask={ask} files={files} paths={picked()} />}>
               {(to) => `Opening ${fileName(to())}…`}
             </Show>
@@ -605,7 +605,7 @@ export function FilePicker(props: { disk: PickerShell; request: PickRequest; pro
           <Show when={sending?.into}>
             {(into) => (
               <span class="disk-lands">
-                <span data-truncate title={into().folder()}>
+                <span class="ui-cut" data-truncate title={into().folder()}>
                   Lands in <b>{crumbs(into().folder()).at(-1)?.name ?? into().folder()}</b> on {sending!.to}
                 </span>
                 <button type="button" aria-haspopup="dialog" disabled={busy()} onClick={chooseFolder}>

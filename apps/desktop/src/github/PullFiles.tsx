@@ -66,7 +66,7 @@ export function PullFiles(props: { store: GithubStore; projectId: string; number
           >
             <div class="gh-files">
               <div
-                class="gh-file-list"
+                class="gh-file-list ui-stack"
                 role="tablist"
                 aria-label="Files"
                 aria-orientation="vertical"
@@ -76,12 +76,13 @@ export function PullFiles(props: { store: GithubStore; projectId: string; number
                   {(file, i) => (
                     <button
                       type="button"
+                      class="ui-row"
                       role="tab"
                       title={file.path}
                       aria-selected={i() === picked()}
                       onClick={() => setPicked(i())}
                     >
-                      <span class="gh-file-name">{file.path.split("/").pop()}</span>
+                      <span class="gh-file-name ui-cut">{file.path.split("/").pop()}</span>
                       <Counts added={file.added} removed={file.removed} />
                     </button>
                   )}

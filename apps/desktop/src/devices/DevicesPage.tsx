@@ -139,7 +139,7 @@ export function DevicesPage(props: {
   );
 
   const End = (end: { children?: JSX.Element }) => (
-    <div class="devices-end">
+    <div class="devices-end ui-stack">
       <Alert class="devices-trouble" text={trouble()} />
       {end.children}
     </div>
@@ -157,8 +157,8 @@ export function DevicesPage(props: {
         props.onLeave();
       }}
     >
-      <div class="devices-column">
-        <div class="devices-head">
+      <div class="devices-column ui-stack">
+        <div class="devices-head ui-stack">
           <Constellation
             class="devices-sky"
             width={420}
@@ -348,11 +348,11 @@ const NEARBY: Partial<Record<PairedPhone["link"], string>> = {
 
 /** What a device is called, over what it says of itself. */
 const Who = (props: { name: string; sub: JSX.Element; children?: JSX.Element }) => (
-  <div class="device-who">
-    <span class="device-name" data-truncate>
+  <div class="device-who ui-stack ui-grow">
+    <span class="device-name ui-cut" data-truncate>
       {props.name}
     </span>
-    <span class="device-sub">{props.sub}</span>
+    <span class="device-sub ui-row">{props.sub}</span>
     {props.children}
   </div>
 );
@@ -374,7 +374,7 @@ function PhoneRows(props: { store: PhoneStore; canPick: boolean; onOpen(): void 
     await props.store.sendFiles(id, paths).catch((error: unknown) => setProblem({ id, text: messageOf(error) }));
   }
   const Row = (row: { name: string; off?: boolean; sub: JSX.Element; action: string; children?: JSX.Element }) => (
-    <div class="device-row" data-off={row.off ? "" : undefined}>
+    <div class="device-row ui-row" data-off={row.off ? "" : undefined}>
       <Icon name="phone" />
       <Who name={row.name} sub={row.sub} />
       <div class="device-acts">
@@ -470,7 +470,7 @@ function DeviceRow(props: {
   }
 
   return (
-    <div class="device-row" data-off={props.on ? undefined : ""}>
+    <div class="device-row ui-row" data-off={props.on ? undefined : ""}>
       <Icon name={props.kind} />
       <Show
         when={name() !== undefined}
@@ -508,7 +508,7 @@ function DeviceRow(props: {
           </>
         }
       >
-        <div class="device-who">
+        <div class="device-who ui-stack ui-grow">
           <input
             ref={(field) =>
               queueMicrotask(() => {
@@ -552,7 +552,7 @@ function FoundCard(props: { pairing: Pairing; onPick(deviceId: string): void; on
         {(id) => {
           const device = createMemo<FoundDevice>((last) => props.pairing.found.find((d) => d.id === id) ?? last!);
           return (
-            <div class="device-row">
+            <div class="device-row ui-row">
               <Icon name="devices" />
               <Who name={device().name} sub="Wants to pair" />
               <div class="device-acts device-acts-tone">
@@ -564,10 +564,10 @@ function FoundCard(props: { pairing: Pairing; onPick(deviceId: string): void; on
           );
         }}
       </For>
-      <div class="device-row">
+      <div class="device-row ui-row">
         <StatusMark status="running" label="Looking" />
-        <div class="device-who">
-          <span class="device-sub">
+        <div class="device-who ui-stack ui-grow">
+          <span class="device-sub ui-row">
             {`Looking for ${props.pairing.found.length > 0 ? "more" : "the other device"}, ${minutesLeft(props.pairing.until_ms, now())} left`}
           </span>
         </div>
@@ -587,10 +587,10 @@ function FoundCard(props: { pairing: Pairing; onPick(deviceId: string): void; on
 function CodeCard(props: { confirm: PairConfirm; onAnswer(same: boolean): void }) {
   return (
     <Card>
-      <div class="code">
+      <div class="code ui-stack">
         <h2 tabindex="-1">Does {props.confirm.device.name} show the same code?</h2>
         <div class="code-digits" role="img" aria-label={[...props.confirm.digits].join(" ")}>
-          <For each={[...props.confirm.digits]}>{(digit) => <i>{digit}</i>}</For>
+          <For each={[...props.confirm.digits]}>{(digit) => <i class="ui-center">{digit}</i>}</For>
         </div>
         <div class="devices-buttons">
           <Show
@@ -621,9 +621,9 @@ function HelpCard(props: { addresses: string[]; onConnect(address: string): Prom
   };
   return (
     <Card>
-      <div class="pair-help">
+      <div class="pair-help ui-stack">
         <h2 tabindex="-1">The other device is not showing up</h2>
-        <ul>
+        <ul class="ui-list">
           <li>
             <Icon name="devices" />
             <span>
