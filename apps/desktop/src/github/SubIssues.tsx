@@ -5,12 +5,13 @@ import type { GithubIssue } from "../protocol/GithubIssue";
 import type { GithubLink } from "../protocol/GithubLink";
 import { createAsk } from "../state/ask";
 import { Alert } from "../ui/Alert";
+import { Each } from "../ui/Each";
 import { stateMark } from "./format";
 import { GhIcon } from "./icons";
 import { IssuePicker } from "./IssuePicker";
 import type { ItemTools } from "./itemTools";
 import { refIn, sameRepository } from "./links";
-import { Each, GhIconButton } from "./parts";
+import { GhIconButton } from "./parts";
 import type { GithubStore } from "./store";
 
 /** Opens an issue another one names: here, or on github.com when it is in another repository. */
@@ -62,7 +63,7 @@ export function SubIssues(props: { issue: GithubIssue; tools: ItemTools; subs: S
   return (
     <Show when={all().length > 0 || props.subs.problem() !== undefined}>
       <section class="gh-card gh-subs" aria-label="Sub-issues">
-        <div class="gh-card-head">
+        <div class="gh-card-head ui-row">
           <b>Sub-issues</b> {done()} of {all().length} done
           <span class="gh-subs-bar" aria-hidden="true">
             <span style={{ width: `${all().length === 0 ? 0 : (100 * done()) / all().length}%` }} />
@@ -77,13 +78,13 @@ export function SubIssues(props: { issue: GithubIssue; tools: ItemTools; subs: S
           </Show>
         </div>
         <Alert class="gh-error gh-subs-problem" text={props.subs.problem()} />
-        <ul>
+        <ul class="ui-list">
           <Each of={all()} key={(link) => link.url}>
             {(link) => {
               const mark = () => stateMark({ kind: "issue", state: link().state ?? "open", draft: false });
               return (
                 <li>
-                  <button type="button" class="gh-sub" onClick={() => openNamed(link(), props.issue.summary, props.onOpen)}>
+                  <button type="button" class="gh-sub ui-row" onClick={() => openNamed(link(), props.issue.summary, props.onOpen)}>
                     <span class={`gh-mark-icon gh-tone-${mark().tone}`}>
                       <GhIcon name={mark().icon} />
                     </span>

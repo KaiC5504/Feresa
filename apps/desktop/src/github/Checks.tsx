@@ -47,7 +47,7 @@ function CheckRow(props: { check: GithubCheck; now: number }) {
       <span class="gh-check-time">{time()}</span>
       <button
         type="button"
-        class="gh-details"
+        class="gh-details ui-inline"
         disabled={props.check.url === undefined}
         onClick={() => openLink(props.check.url ?? null)}
       >

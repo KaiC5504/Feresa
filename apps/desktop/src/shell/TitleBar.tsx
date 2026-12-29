@@ -1,18 +1,17 @@
 import type { JSX } from "solid-js";
-import { Icon, type IconName } from "../ui/Icon";
+import type { IconName } from "../ui/Icon";
+import { IconButton } from "../ui/IconButton";
 import "./TitleBar.css";
 import { useWindow } from "./window";
 
 const WindowButton = (props: { label: string; icon: IconName; onClick(): void }) => (
-  <button type="button" class="icon-button titlebar-button" aria-label={props.label} onClick={() => props.onClick()}>
-    <Icon name={props.icon} />
-  </button>
+  <IconButton unhinted class="titlebar-button" {...props} />
 );
 
 export function TitleBar(props: { children?: JSX.Element }) {
   const window = useWindow();
   return (
-    <div class="titlebar" data-drag-region>
+    <div class="titlebar ui-row" data-drag-region>
       {props.children}
       <WindowButton label="Minimise" icon="minimize" onClick={() => window.minimize()} />
       <WindowButton

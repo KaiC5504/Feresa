@@ -10,6 +10,7 @@ import { createResizable } from "../shell/resize";
 import { type TerminalHandle, TerminalView } from "../terminal/TerminalView";
 import { Button } from "../ui/Button";
 import { Icon } from "../ui/Icon";
+import { IconButton } from "../ui/IconButton";
 import { Skeleton } from "../ui/Skeleton";
 import { FileLook } from "./FileLook";
 import type { Hosts } from "./hosts";
@@ -119,34 +120,28 @@ export function HostTab(props: { terminalId: string; host: string; running: bool
   }
 
   return (
-    <div class="host-tab" style={{ "--host-w": `${edge.width()}px` }}>
-      <aside class="host-side" aria-label={`Folders on ${props.host}`}>
-        <header class="host-head">
+    <div class="host-tab ui-grow" style={{ "--host-w": `${edge.width()}px` }}>
+      <aside class="host-side ui-stack" aria-label={`Folders on ${props.host}`}>
+        <header class="host-head ui-row">
           <Icon name="server" />
-          <strong class="host-title" title={props.host}>
+          <strong class="host-title ui-cut" title={props.host}>
             {props.host}
           </strong>
           <Show when={tree.root()}>
             {(root) => (
-              <span class="host-root" title={root()}>
+              <span class="host-root ui-cut" title={root()}>
                 {shortPath(root(), tree.home())}
               </span>
             )}
           </Show>
           <span class="host-space" />
           <Show when={tree.root() !== undefined && tree.root() !== tree.home()}>
-            <button type="button" class="icon-button host-button" aria-label="Home folder" title="Home folder" onClick={() => tree.startAt(tree.home()!)}>
-              <Icon name="home" />
-            </button>
+            <IconButton class="host-button" icon="home" label="Home folder" onClick={() => tree.startAt(tree.home()!)} />
           </Show>
           <Show when={tree.root() !== undefined && tree.root() !== "/"}>
-            <button type="button" class="icon-button host-button" aria-label="Up one folder" title="Up one folder" onClick={() => tree.up()}>
-              <Icon name="up" />
-            </button>
+            <IconButton class="host-button" icon="up" label="Up one folder" onClick={() => tree.up()} />
           </Show>
-          <button type="button" class="icon-button host-button" aria-label="Read again" title="Read again" onClick={() => tree.refreshAll()}>
-            <Icon name="reload" />
-          </button>
+          <IconButton class="host-button" icon="reload" label="Read again" onClick={() => tree.refreshAll()} />
         </header>
         <div
           class="host-rows"
@@ -175,7 +170,7 @@ export function HostTab(props: { terminalId: string; host: string; running: bool
         <Transfers hosts={props.hosts} host={props.host} home={tree.home()} />
       </aside>
       <edge.Handle label={`Width of the folders on ${props.host}`} class="host-resize" />
-      <div class="host-main">
+      <div class="host-main ui-grow">
         <TerminalView terminalId={props.terminalId} onShell={(said) => tree.heard(said)} ref={(handle) => (terminal = handle)} />
         <Show when={tree.shown()} keyed>
           {(path) => (
@@ -266,7 +261,7 @@ function Row(props: Shared & { path: string; depth: number; name: string }) {
   return (
     <>
       <div
-        class="host-row"
+        class="host-row ui-row"
         classList={{
           "is-here": isHere() || holds(),
           "is-shown": tree.shown() === path(),
@@ -281,18 +276,18 @@ function Row(props: Shared & { path: string; depth: number; name: string }) {
       >
         <button
           type="button"
-          class="host-name"
+          class="host-name ui-row ui-grow"
           aria-expanded={isFolder() ? isOpen() : undefined}
           aria-current={isHere() ? "location" : undefined}
           onClick={() => (isFolder() ? tree.toggle(path()) : tree.show(path()))}
         >
-          <span class="host-chevron" classList={{ "is-open": isOpen() }}>
+          <span class="host-chevron ui-center" classList={{ "is-open": isOpen() }}>
             <Show when={isFolder()}>
               <Icon name="forward" />
             </Show>
           </span>
           <Icon name={isFolder() ? "folder" : "file"} />
-          <span class="host-label" data-truncate>
+          <span class="host-label ui-cut" data-truncate>
             {props.name}
           </span>
         </button>
@@ -300,16 +295,14 @@ function Row(props: Shared & { path: string; depth: number; name: string }) {
           <span class="host-dot" title="The command line is here" />
         </Show>
         <Show when={isFolder() && !isHere() && tree.keysTo(path()) !== undefined}>
-          <button
-            type="button"
-            class="icon-button host-button host-go"
+          <IconButton
+            class="host-button host-go"
+            icon="go"
             tabIndex={-1}
-            aria-label={`Go to ${props.name} in the command line`}
+            label={`Go to ${props.name} in the command line`}
             title="Go there in the command line"
             onClick={() => props.go(path())}
-          >
-            <Icon name="go" />
-          </button>
+          />
         </Show>
       </div>
       <Show when={isOpen()}>

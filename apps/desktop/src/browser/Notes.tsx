@@ -42,7 +42,7 @@ export function Notes(props: {
   let column!: HTMLDivElement;
   const hold = createHolds(() => column);
   return (
-    <div class="page-notes page-notes-narrow" ref={column}>
+    <div class="page-notes in-stack page-notes-narrow" ref={column}>
       <Show when={props.at}>
         {(at) => <WorkCard label={props.label} work={at().work} command={at().command} hold={hold} claude={props.claude!} browsing={props.browsing} />}
       </Show>

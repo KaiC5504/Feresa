@@ -6,6 +6,7 @@ import type { SshFile } from "../protocol/SshFile";
 import { messageOf } from "../state/app";
 import { Button } from "../ui/Button";
 import { Icon } from "../ui/Icon";
+import { IconButton } from "../ui/IconButton";
 import { Skeleton } from "../ui/Skeleton";
 import { lastName, parentOf, shortPath } from "./paths";
 import "./FileLook.css";
@@ -36,7 +37,7 @@ export function FileLook(props: { host: string; path: string; home?: string; onS
 
   return (
     <section
-      class="file-look"
+      class="file-look ui-stack"
       aria-label={name()}
       tabIndex={-1}
       ref={view}
@@ -46,19 +47,17 @@ export function FileLook(props: { host: string; path: string; home?: string; onS
         props.onClose();
       }}
     >
-      <header class="host-head file-look-head">
+      <header class="host-head file-look-head ui-row">
         <Icon name="file" />
-        <strong class="host-title file-look-name" title={props.path}>
+        <strong class="host-title file-look-name ui-cut" title={props.path}>
           {name()}
         </strong>
-        <span class="host-root file-look-where">{shortPath(parentOf(props.path), props.home)}</span>
+        <span class="host-root file-look-where ui-cut">{shortPath(parentOf(props.path), props.home)}</span>
         <span class="file-look-size">{size()}</span>
         <Button size="sm" onClick={props.onSave}>
           Save to Downloads
         </Button>
-        <button type="button" class="icon-button host-button" aria-label="Close the file" title="Close" onClick={() => props.onClose()}>
-          <Icon name="close" />
-        </button>
+        <IconButton class="host-button" icon="close" label="Close the file" title="Close" onClick={() => props.onClose()} />
       </header>
       <Switch
         fallback={
@@ -72,7 +71,7 @@ export function FileLook(props: { host: string; path: string; home?: string; onS
         <Match when={of("text")}>{(text) => <Text text={text().text} name={name()} />}</Match>
         <Match when={of("picture")}>
           {(picture) => (
-            <div class="file-look-picture">
+            <div class="file-look-picture ui-center">
               <img src={`data:${picture().media_type};base64,${picture().data}`} alt={name()} />
             </div>
           )}

@@ -8,6 +8,8 @@ import "./ImageViewer.css";
 const FLIGHT_MS = 300;
 const FADE_MS = 200;
 const EASE = "cubic-bezier(0.22, 1, 0.36, 1)";
+const COME = [{ opacity: 0 }, { opacity: 1 }];
+const GO = [{ opacity: 1 }, { opacity: 0 }];
 /** Room around the picture for the close button, the arrows and the count. */
 const MARGIN = 64;
 /** Keyframes for a picture its thumbnail crops: enough that it never visibly stretches on the way. */
@@ -185,20 +187,14 @@ function Viewer(props: ViewerOptions & { first: Picture; onGone(): void }) {
     const thumb = props.thumb(props.index);
     const from = thumb && boxOf(thumb);
     hideThumb(props.index);
-    const fade = { duration: FADE_MS, easing: "ease-out" };
     opening =
       still() || from === undefined
-        ? [frame, scrim, controls].map((el) => el.animate([{ opacity: 0 }, { opacity: 1 }], fade))
+        ? [frame, scrim, controls].map((el) => el.animate(COME, { duration: FADE_MS, easing: "ease-out" }))
         : [
             ...fly(frame, img, home, from, home, "none"),
-            scrim.animate([{ opacity: 0 }, { opacity: 1 }], { duration: FLIGHT_MS, easing: EASE }),
+            scrim.animate(COME, { duration: FLIGHT_MS, easing: EASE }),
             // As in Bencho's image view: the controls arrive once the picture has nearly landed.
-            controls.animate([{ opacity: 0 }, { opacity: 1 }], {
-              duration: 160,
-              delay: 200,
-              easing: "ease-out",
-              fill: "backwards",
-            }),
+            controls.animate(COME, { duration: 160, delay: 200, easing: "ease-out", fill: "backwards" }),
           ];
     void Promise.all(opening.map((a) => a.finished)).then(() => {
       if (phase() !== "opening") return;
@@ -219,26 +215,14 @@ function Viewer(props: ViewerOptions & { first: Picture; onGone(): void }) {
     }
     const home = rect();
     const to = still() ? undefined : landing(props.thumb(shown().index));
-    const gone = { fill: "forwards" as const };
+    const goes = (el: HTMLElement, duration: number, easing: string, frames: Keyframe[] = GO) =>
+      el.animate(frames, { duration, easing, fill: "forwards" });
+    const away = [{ opacity: 1, transform: "none" }, { opacity: 0, transform: placed(home, shrunk(home)) }];
     const moves =
       to === undefined
-        ? [
-            frame.animate(
-              still()
-                ? [{ opacity: 1 }, { opacity: 0 }]
-                : [
-                    { opacity: 1, transform: "none" },
-                    { opacity: 0, transform: placed(home, shrunk(home)) },
-                  ],
-              { duration: FADE_MS, easing: EASE, ...gone },
-            ),
-            scrim.animate([{ opacity: 1 }, { opacity: 0 }], { duration: FADE_MS, easing: "ease-out", ...gone }),
-          ]
-        : [
-            ...fly(frame, img, home, home, to, "forwards"),
-            scrim.animate([{ opacity: 1 }, { opacity: 0 }], { duration: FLIGHT_MS, easing: EASE, ...gone }),
-          ];
-    moves.push(controls.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 100, easing: "ease-out", ...gone }));
+        ? [goes(frame, FADE_MS, EASE, still() ? GO : away), goes(scrim, FADE_MS, "ease-out")]
+        : [...fly(frame, img, home, home, to, "forwards"), goes(scrim, FLIGHT_MS, EASE)];
+    moves.push(goes(controls, 100, "ease-out"));
     void Promise.all(moves.map((a) => a.finished)).then(finish);
   }
 
@@ -272,9 +256,9 @@ function Viewer(props: ViewerOptions & { first: Picture; onGone(): void }) {
       setShown({ index: to, ...found });
     });
     hideThumb(to);
-    frame.animate([{ opacity: 0 }, { opacity: 1 }], { duration: FADE_MS, easing: EASE });
+    frame.animate(COME, { duration: FADE_MS, easing: EASE });
     void leavingFrame
-      ?.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 120, easing: "ease-out", fill: "forwards" })
+      ?.animate(GO, { duration: 120, easing: "ease-out", fill: "forwards" })
       .finished.then(() => {
         if (leaving() === old) setLeaving(undefined);
       });
@@ -299,7 +283,7 @@ function Viewer(props: ViewerOptions & { first: Picture; onGone(): void }) {
     (
       <button
         type="button"
-        class={`viewer-arrow ${place}`}
+        class={`viewer-arrow round calm ${place}`}
         aria-label={label}
         hidden={shown().index === end}
         onClick={(event) => {
@@ -339,7 +323,7 @@ function Viewer(props: ViewerOptions & { first: Picture; onGone(): void }) {
         )}
       </Show>
       <div ref={controls} class="viewer-controls">
-        <button ref={closer} type="button" class="viewer-close" aria-label="Close" onClick={close}>
+        <button ref={closer} type="button" class="viewer-close round calm" aria-label="Close" onClick={close}>
           <ChatIcon name="close" />
         </button>
         <Show when={count > 1}>

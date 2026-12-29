@@ -23,8 +23,8 @@ export function LocalStrip(props: {
   const post = (numbers: number[]) => void props.local.post(props.projectId, numbers);
   return (
     <Show when={issues().length > 0}>
-      <section class="gh-local" aria-label={`Issues only on ${props.on}`}>
-        <div class="gh-local-line">
+      <section class="gh-local ui-stack" aria-label={`Issues only on ${props.on}`}>
+        <div class="gh-local-line ui-row">
           <Icon name="desktop" />
           <b>{issues().length === 1 ? `1 issue is only on ${props.on}` : `${issues().length} issues are only on ${props.on}`}</b>
           <GhButton kind="ghost" expanded={shown()} onClick={() => setShown((on) => !on)}>{shown() ? "Hide" : "Show"}</GhButton>
@@ -34,7 +34,7 @@ export function LocalStrip(props: {
         </div>
         <Alert class="gh-local-problem" text={props.local.problem(props.projectId)} />
         <Show when={shown()}>
-          <ul class="gh-rows" aria-label={`Issues only on ${props.on}`}>
+          <ul class="gh-rows ui-stack ui-list" aria-label={`Issues only on ${props.on}`}>
             <For each={issues()}>
               {(summary) => (
                 <Row

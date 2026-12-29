@@ -27,7 +27,7 @@ import { StepRun } from "./items/StepRun";
 import "./MessageList.css";
 import { createNews, onFinished, PresenceContext } from "./news";
 import { RewindTool } from "./Rewind";
-import type { ThreadStore } from "./threadStore";
+import { sameIds, type ThreadStore } from "./threadStore";
 import { TurnLine } from "./TurnLine";
 import { type Turn, type TurnRows, turnOpen, turnRows } from "./turns";
 import { createWaiting } from "./waiting";
@@ -54,10 +54,6 @@ const WAITING_ROW = "live:waiting";
 const QUEUE_ROW = "live:queue";
 /** The row of the session's move to another device, after everything else. */
 const MOVE_ROW = "live:move";
-
-function sameIds(a: string[], b: string[]) {
-  return a.length === b.length && a.every((id, i) => id === b[i]);
-}
 
 /** An item to bring into sight, loaded already; each one made is gone to once. */
 export type GoTo = { itemId: string };
@@ -481,7 +477,7 @@ export function MessageList(props: {
     <>
       <div class="chat-scroll" ref={scroller} onScroll={onScroll} onWheel={onWheel}>
         <Show when={store.phase() === "loading"}>
-          <div class="chat-loading" aria-label="Loading the chat">
+          <div class="chat-loading in-stack" aria-label="Loading the chat">
             <Skeleton width="40%" />
             <Skeleton width="90%" />
             <Skeleton width="75%" />
@@ -557,7 +553,7 @@ export function MessageList(props: {
                         </Show>
                         <ItemView id={id} store={store} />
                         <Show when={branches() && store.kindOf(id) === "user_message"}>
-                          <div class="message-tools" data-mine>
+                          <div class="message-tools in-row" data-mine>
                             <Show when={here() && !store.running()}>
                               <RewindTool store={store} threadId={props.threadId} itemId={id} />
                             </Show>
@@ -565,7 +561,7 @@ export function MessageList(props: {
                         </Show>
                         <Show when={branches() && here() && rows().replies.has(id) && props.onFork}>
                           {(fork) => (
-                            <div class="message-tools">
+                            <div class="message-tools in-row">
                               <ForkTool store={store} itemId={id} onFork={fork()} />
                             </div>
                           )}

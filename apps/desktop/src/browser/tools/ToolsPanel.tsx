@@ -29,14 +29,14 @@ export function ToolsPanel(props: { page: string; tools: Tools; onEdge(): void; 
   };
   return (
     <section
-      class="tools"
+      class="tools in-stack"
       aria-label="Developer tools"
       style={isRight() ? { width: `${width.width()}px` } : { height: `${height.width()}px` }}
     >
       <Show when={isRight()} fallback={<height.Handle label="Resize the developer tools" class="tools-handle-top" />}>
         <width.Handle label="Resize the developer tools" class="tools-handle-left" />
       </Show>
-      <div class="tools-head">
+      <div class="tools-head in-row">
         <IconButton icon="pick" label="Pick an element" pressed={inspecting()} onClick={inspect} />
         <div class="tools-tabs" role="tablist" aria-label="Developer tools">
           <For each={TABS}>

@@ -70,7 +70,7 @@ export function MarkdownField(props: {
         </div>
       </Show>
       <Show when={props.bar}>
-        <div class="gh-box-bar">{props.bar}</div>
+        <div class="gh-box-bar ui-row">{props.bar}</div>
       </Show>
     </div>
   );

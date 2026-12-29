@@ -125,13 +125,13 @@ export function MoveCard(props: {
   return (
     <div ref={card} class="card path-card" data-s={shown()}>
       <div class="path" style={{ "--p": props.reached }}>
-        <span class="path-end" data-lit={shown() === "done" ? undefined : ""}>
+        <span class="path-end ui-row" data-lit={shown() === "done" ? undefined : ""}>
           <Icon name={props.from.kind} />
           This PC
         </span>
         <span class="path-track">
           <i class="path-fill" />
-          <span class="path-star">
+          <span class="path-star ui-center">
             <span ref={star}>
               <Switch>
                 <Match when={shown() === "waiting"}>
@@ -153,7 +153,7 @@ export function MoveCard(props: {
             </span>
           </span>
         </span>
-        <span class="path-end" data-lit={shown() === "done" || shown() === "there" ? "" : undefined}>
+        <span class="path-end ui-row" data-lit={shown() === "done" || shown() === "there" ? "" : undefined}>
           <Icon name={props.kind} />
           {props.move.device}
         </span>

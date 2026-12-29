@@ -158,10 +158,10 @@ export class Apps {
   };
 
   private get owner(): number {
-    const window = this.shell.window;
-    if (window === undefined || window.isDestroyed()) return 0;
-    this.follow(window);
-    return Number(window.getNativeWindowHandle().readBigInt64LE());
+    const { handle, window } = this.shell;
+    if (handle === undefined) return 0;
+    this.follow(window!);
+    return handle;
   }
 
   /** The windows of other programs do not go along with Feresa's. */
@@ -363,8 +363,7 @@ export class Apps {
   }
 
   private get isLaid(): boolean {
-    const window = this.shell.window;
-    return this.shown !== undefined && !this.hanging.has(Number(this.shown.id)) && window !== undefined && !window.isDestroyed() && window.isVisible() && !window.isMinimized();
+    return this.shown !== undefined && !this.hanging.has(Number(this.shown.id)) && this.shell.isSeen;
   }
 
   private parkShown() {

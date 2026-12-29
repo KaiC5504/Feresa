@@ -38,7 +38,7 @@ export function ForkTool(props: { store: ThreadStore; itemId: string; onFork: Fo
     <>
       <button
         type="button"
-        class="message-tool"
+        class="message-tool calm"
         ref={button}
         aria-haspopup="menu"
         aria-expanded={menu() !== undefined}

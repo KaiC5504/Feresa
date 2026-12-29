@@ -70,11 +70,12 @@ export function SkillFiles(props: {
             <li>
               <button
                 type="button"
+                class="ui-row"
                 aria-pressed={file.path === props.spot.path}
                 title={file.path}
                 onClick={() => props.onPick({ path: file.path })}
               >
-                <span class="skill-path">{file.path}</span>
+                <span class="ui-cut ui-grow">{file.path}</span>
                 <Show when={file.change}>{(change) => <span class="skill-change">{changeWord[change()]}</span>}</Show>
                 <Show when={flagged(file.path)}>
                   <span class="skill-dot" classList={{ "skill-dot-bad": props.bad }} role="img" aria-label="Has a finding" />

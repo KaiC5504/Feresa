@@ -1,5 +1,7 @@
 import { children, createEffect, createMemo, createSignal, createUniqueId, For, type JSX, on, onCleanup, onMount, Show, untrack } from "solid-js";
 import type { Afar } from "../devices/hub";
+import { nameOf } from "../flows/losses";
+import type { Point } from "../flows/Menu";
 import type { DeviceKind } from "../protocol/DeviceKind";
 import type { Project } from "../protocol/Project";
 import type { Session } from "../protocol/Session";
@@ -9,8 +11,10 @@ import { PullMark, stateWord } from "../drafts/icons";
 import { GithubMark } from "../github/icons";
 import { refOf } from "../github/links";
 import { groupOf, type SessionGroup } from "../state/order";
-import { type Elsewhere, groupSessions, isComingProject, type SessionGroups, statusHere } from "../state/sessions";
+import { type Elsewhere, groupSessions, isComingProject, statusHere } from "../state/sessions";
+import { Each, idOf } from "../ui/Each";
 import { Icon } from "../ui/Icon";
+import { IconButton } from "../ui/IconButton";
 import { createPixelRatio } from "../ui/pixelRatio";
 import { StatusMark } from "../ui/StatusMark";
 import { logoPath } from "./logo";
@@ -20,8 +24,6 @@ import { SidebarSky } from "./SidebarSky";
 import { createSortable, keepFocus, slideFrom, step } from "./sortable";
 import "./Sidebar.css";
 
-type Point = { x: number; y: number };
-type Group = SessionGroups["projects"][number];
 
 /** What a folded project's row says for the sessions it hides, most pressing first. */
 const hiddenMarks: { status: SessionStatus; label: string }[] = [
@@ -87,18 +89,11 @@ export function Sidebar(props: SidebarProps) {
   });
   const projectNames = createMemo(() => new Map(props.projects.map((p) => [p.id, p.name])));
   const afarSessions = createMemo(() => new Map(groups().devices.map((d) => [d.id, d.sessions])));
-  const afarById = createMemo(() => new Map(props.afar?.list.map((device) => [device.id, device])));
   /** Those with something this device's folders do not show. */
-  const afarIds = createMemo(
-    () => {
-      const withProjects = new Set(props.projects.map((p) => props.afar?.elsewhere.onlyOn(p.id)?.id));
-      return [...afarById().keys()].filter((id) => afarSessions().has(id) || withProjects.has(id));
-    },
-    [],
-    { equals: sameIds },
-  );
-  const projectIds = createMemo(() => groups().projects.map((g) => g.project.id), [], { equals: sameIds });
-  const groupById = createMemo(() => new Map(groups().projects.map((g) => [g.project.id, g])));
+  const afar = createMemo(() => {
+    const withProjects = new Set(props.projects.map((p) => props.afar?.elsewhere.onlyOn(p.id)?.id));
+    return (props.afar?.list ?? []).filter(({ id }) => afarSessions().has(id) || withProjects.has(id));
+  });
   const [said, setSaid] = createSignal("");
   let saying: ReturnType<typeof setTimeout> | undefined;
   onCleanup(() => clearTimeout(saying));
@@ -115,7 +110,7 @@ export function Sidebar(props: SidebarProps) {
   let byHand = false;
 
   const nameOf = (kind: string, id: string) =>
-    kind === "projects" ? groupById().get(id)?.project.name : props.sessions.find((s) => s.id === id)?.title;
+    kind === "projects" ? projectNames().get(id) : props.sessions.find((s) => s.id === id)?.title;
 
   function reorder(kind: string, ids: string[], moved: string) {
     byHand = true;
@@ -168,9 +163,9 @@ export function Sidebar(props: SidebarProps) {
 
   const within: Within = { sidebar: props, onMoveKeys: moveKeys };
   return (
-    <nav class="sidebar" aria-label="Sessions">
+    <nav class="sidebar ui-stack ui-grow" aria-label="Sessions">
       <SidebarSky shots={shots()} />
-      <div class="sidebar-top motion-piece" data-drag-region>
+      <div class="sidebar-top motion-piece ui-row" data-drag-region>
         <LogoMark />
         Feresa
         {props.toggle}
@@ -179,28 +174,21 @@ export function Sidebar(props: SidebarProps) {
         <div class="sidebar-strip motion-piece">
           <Show when={props.github}>
             {(github) => (
-              <button
-                type="button"
-                aria-label="GitHub"
-                title="GitHub"
-                aria-current={github().selected ? "page" : undefined}
-                onClick={() => github().onOpen()}
-              >
+              <IconButton label="GitHub" aria-current={github().selected ? "page" : undefined} onClick={() => github().onOpen()}>
                 <GithubMark />
-              </button>
+              </IconButton>
             )}
           </Show>
           {action()}
         </div>
       </Show>
-      <div ref={list} class="sidebar-list motion-pieces" data-sort-list="projects">
+      <div ref={list} class="sidebar-list motion-pieces ui-stack" data-sort-list="projects">
         <Show when={groups().pinned.length > 0}>
           <Section {...within} label="Pinned" sessions={groups().pinned} movable={props.onReorderSessions !== undefined} />
         </Show>
-        <For each={projectIds()}>
-          {(id) => {
-            // Kept while the project leaves, so its section can be let go without a gap.
-            const group = createMemo<Group>((last) => groupById().get(id) ?? last!);
+        <Each of={groups().projects} key={({ project }) => project.id}>
+          {(group) => {
+            const { id } = untrack(group).project;
             return (
               <Section
                 {...within}
@@ -233,10 +221,10 @@ export function Sidebar(props: SidebarProps) {
               />
             );
           }}
-        </For>
-        <For each={afarIds()}>
-          {(id) => {
-            const device = createMemo<Afar>((last) => afarById().get(id) ?? last!);
+        </Each>
+        <Each of={afar()} key={idOf}>
+          {(device) => {
+            const { id } = untrack(device);
             const folded = () => props.afar?.isFolded(id) ?? false;
             return (
               <Section
@@ -265,20 +253,17 @@ export function Sidebar(props: SidebarProps) {
               />
             );
           }}
-        </For>
+        </Each>
       </div>
       <Show when={props.devices}>
         {(devices) => (
           <div class="sidebar-strip sidebar-foot motion-piece">
-            <button
-              type="button"
-              aria-label="Devices"
-              title="Devices"
+            <IconButton
+              icon="devices"
+              label="Devices"
               aria-current={devices().selected ? "page" : undefined}
               onClick={() => devices().onOpen()}
-            >
-              <Icon name="devices" />
-            </button>
+            />
           </div>
         )}
       </Show>
@@ -397,13 +382,13 @@ function Section(props: Within & {
           </span>
         )}
       </Show>
-      <span class="sidebar-section-name">{props.label}</span> <span class="sidebar-count">{props.sessions.length}</span>
+      <span class="sidebar-section-name ui-cut">{props.label}</span> <span class="sidebar-count">{props.sessions.length}</span>
     </>
   );
 
   return (
     <section
-      class="sidebar-section"
+      class="sidebar-section ui-stack"
       classList={{
         "sidebar-project": props.folder !== undefined,
         "sidebar-device": props.folder?.device !== undefined,
@@ -411,13 +396,13 @@ function Section(props: Within & {
       }}
       data-sort-id={props.folder?.movable ? props.folder.id : undefined}
     >
-      <div class="sidebar-section-header" data-sort-handle={props.folder?.movable ? "" : undefined}>
-        <h2 id={headingId} class="sidebar-section-title">
+      <div class="sidebar-section-header ui-row" data-sort-handle={props.folder?.movable ? "" : undefined}>
+        <h2 id={headingId} class="sidebar-section-title ui-row ui-grow">
           <Show when={props.folder} fallback={title()}>
             {(folder) => (
               <button
                 type="button"
-                class="sidebar-folder-toggle"
+                class="sidebar-folder-toggle ui-row ui-grow"
                 aria-expanded={!folder().collapsed}
                 aria-controls={props.sessions.length > 0 ? rowsId : undefined}
                 aria-keyshortcuts={folder().movable ? "Alt+ArrowUp Alt+ArrowDown" : undefined}
@@ -440,10 +425,10 @@ function Section(props: Within & {
         <div class="sidebar-section-actions" data-sort-ignore>
           <Show when={props.more}>
             {(more) => (
-              <button
-                type="button"
-                class="icon-button sidebar-add"
-                aria-label={more().label}
+              <IconButton
+                unhinted
+                class="sidebar-add"
+                label={more().label}
                 aria-haspopup="menu"
                 onClick={(event) => more().onClick(under(event.currentTarget))}
               >
@@ -452,20 +437,20 @@ function Section(props: Within & {
                   <circle cx="12" cy="12" r="1.2" />
                   <circle cx="18" cy="12" r="1.2" />
                 </svg>
-              </button>
+              </IconButton>
             )}
           </Show>
           <Show when={props.add}>
             {(add) => (
-              <button
-                type="button"
-                class="icon-button sidebar-add"
-                aria-label={add().label}
+              <IconButton
+                unhinted
+                class="sidebar-add"
+                label={add().label}
                 aria-haspopup={add().menu ? "menu" : undefined}
                 onClick={(event) => add().onClick(under(event.currentTarget))}
               >
                 <Icon name="plus" small />
-              </button>
+              </IconButton>
             )}
           </Show>
         </div>
@@ -478,7 +463,7 @@ function Section(props: Within & {
           data-moving={folding() ? "" : undefined}
           inert={collapsed()}
         >
-          <div ref={rows} id={rowsId} class="sidebar-rows" role="listbox" aria-labelledby={headingId} data-sort-list="sessions">
+          <div ref={rows} id={rowsId} class="sidebar-rows ui-stack" role="listbox" aria-labelledby={headingId} data-sort-list="sessions">
             <For each={ids()}>
               {(id, index) => {
                 const session = createMemo<Session>((last) => byId().get(id) ?? last!);
@@ -530,7 +515,7 @@ function Row(props: Within & {
     if (place?.type === "moving") return `Moving to ${place.device}`;
     if (place?.type === "moved") return `Moved to ${place.device}`;
     if (place?.type === "arriving") return `Arriving from ${place.device}`;
-    return props.session.branch ?? folderName(props.session.workdir);
+    return props.session.branch ?? nameOf(props.session.workdir);
   };
   // The spaces between the parts are not drawn (grid items) but keep the row's spoken name readable.
   return (
@@ -565,7 +550,7 @@ function Row(props: Within & {
       >
         {(place) => <Icon name={props.sidebar.deviceKind?.(place().device_id) ?? "desktop"} />}
       </Show>{" "}
-      <span class="sidebar-row-title" data-truncate>
+      <span class="sidebar-row-title ui-cut" data-truncate>
         {props.session.title}
         <Show when={refOf(props.session)}>{(ref) => <span class="sidebar-row-ref"> {ref()}</span>}</Show>
       </span>{" "}
@@ -579,7 +564,7 @@ function Row(props: Within & {
       >
         {/* The row is a button already; from the keyboard, its menu has the same. */}
         <span
-          class="sidebar-row-bin"
+          class="sidebar-row-bin ui-center"
           role="img"
           aria-label="Safe to remove"
           title="Safe to remove"
@@ -592,14 +577,14 @@ function Row(props: Within & {
           <Icon name="bin" />
         </span>
       </Show>{" "}
-      <span class="sidebar-row-place">
+      <span class="sidebar-row-place ui-row">
         <Show
           when={props.project}
           fallback={
             <Show when={props.afar}>
               {(device) => (
                 <>
-                  <span class="sidebar-row-device">
+                  <span class="sidebar-row-device ui-row">
                     <Icon name={device().kind} />
                     <Show when={away() === undefined}>{device().name}</Show>
                   </span>{" "}
@@ -623,7 +608,7 @@ function Row(props: Within & {
           {(pull) => (
             <>
               {" "}
-              <span class="sidebar-row-pull">
+              <span class="sidebar-row-pull ui-row">
                 <PullMark
                   state={pull().state ?? "open"}
                   muted={pull().state === undefined}
@@ -649,6 +634,3 @@ function age(ms: number, now: number): string {
   return days < 7 ? `${days}d` : `${Math.floor(days / 7)}w`;
 }
 
-function folderName(path: string): string {
-  return path.split(/[\\/]/).filter(Boolean).pop() ?? path;
-}

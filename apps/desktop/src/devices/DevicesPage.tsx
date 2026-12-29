@@ -1,6 +1,5 @@
 import {
   createEffect,
-  createMemo,
   createSignal,
   createUniqueId,
   For,
@@ -17,7 +16,6 @@ import type { Device } from "../protocol/Device";
 import type { DeviceKind } from "../protocol/DeviceKind";
 import type { DeviceUpdate } from "../protocol/DeviceUpdate";
 import type { Devices } from "../protocol/Devices";
-import type { FoundDevice } from "../protocol/FoundDevice";
 import type { PairConfirm } from "../protocol/PairConfirm";
 import type { PairedPhone } from "../protocol/PairedPhone";
 import type { Pairing } from "../protocol/Pairing";
@@ -30,6 +28,7 @@ import { useNow, useSeconds } from "../state/clock";
 import type { DevicesState } from "../state/devices";
 import { Alert } from "../ui/Alert";
 import { Button } from "../ui/Button";
+import { Each, idOf } from "../ui/Each";
 import { Card } from "../ui/Card";
 import { Constellation } from "../ui/Constellation";
 import { Icon } from "../ui/Icon";
@@ -139,7 +138,7 @@ export function DevicesPage(props: {
   );
 
   const End = (end: { children?: JSX.Element }) => (
-    <div class="devices-end">
+    <div class="devices-end ui-stack">
       <Alert class="devices-trouble" text={trouble()} />
       {end.children}
     </div>
@@ -157,8 +156,8 @@ export function DevicesPage(props: {
         props.onLeave();
       }}
     >
-      <div class="devices-column">
-        <div class="devices-head">
+      <div class="devices-column ui-stack">
+        <div class="devices-head ui-stack">
           <Constellation
             class="devices-sky"
             width={420}
@@ -184,38 +183,32 @@ export function DevicesPage(props: {
               <Show when={props.devices.devices.length > 0 && props.devices.runs_folder}>
                 {(folder) => <RunsFolder folder={folder()} canPick={props.canPick} onPick={props.state.setRunsFolder} />}
               </Show>
-              <For each={props.devices.devices.map((d) => d.id)}>
-                {(id) => {
-                  const device = () => props.devices.devices.find((d) => d.id === id);
+              <Each of={props.devices.devices} key={idOf}>
+                {(device) => {
+                  const { id } = device();
+                  const sending = () => sendingTo() === id;
                   return (
-                    <Show when={device()}>
-                      {(d) => (
-                        <>
-                        <DeviceRow
-                          name={d().name}
-                          kind={d().kind}
-                          on={d().online}
-                          sub={<Reach device={d()} />}
-                          update={d().update}
-                          onRename={(name) => props.state.rename(id, name)}
-                          onUnpair={() => setUnpairing(d())}
-                          sending={{
-                            open: sendingTo() === id,
-                            onToggle: () => setSendingTo((now) => (now === id ? undefined : id)),
-                          }}
-                        />
-                        <Show when={d().files}>
-                          {(files) => <FilesLine files={files()} name={d().name} onStop={() => props.state.stopFiles(d().id)} />}
-                        </Show>
-                        <Show when={sendingTo() === id && d().online}>
-                          <SendFiles device={d()} projects={props.projects} state={props.state} canPick={props.canPick} />
-                        </Show>
-                        </>
-                      )}
-                    </Show>
+                    <>
+                      <DeviceRow
+                        name={device().name}
+                        kind={device().kind}
+                        on={device().online}
+                        sub={<Reach device={device()} />}
+                        update={device().update}
+                        onRename={(name) => props.state.rename(id, name)}
+                        onUnpair={() => setUnpairing(device())}
+                        sending={{ open: sending(), onToggle: () => setSendingTo(sending() ? undefined : id) }}
+                      />
+                      <Show when={device().files}>
+                        {(files) => <FilesLine files={files()} name={device().name} onStop={() => props.state.stopFiles(id)} />}
+                      </Show>
+                      <Show when={sending() && device().online}>
+                        <SendFiles device={device()} projects={props.projects} state={props.state} canPick={props.canPick} />
+                      </Show>
+                    </>
                   );
                 }}
-              </For>
+              </Each>
               <PhoneRows store={props.phone} canPick={props.canPick} onOpen={() => props.onPhone()} />
             </DeviceCard>
             <End>
@@ -347,13 +340,25 @@ const NEARBY: Partial<Record<PairedPhone["link"], string>> = {
 };
 
 /** What a device is called, over what it says of itself. */
-const Who = (props: { name: string; sub: JSX.Element; children?: JSX.Element }) => (
-  <div class="device-who">
-    <span class="device-name" data-truncate>
-      {props.name}
-    </span>
-    <span class="device-sub">{props.sub}</span>
+const Who = (props: { name?: string; sub: JSX.Element; children?: JSX.Element }) => (
+  <div class="device-who ui-stack ui-grow">
+    <Show when={props.name !== undefined}>
+      <span class="device-name ui-cut" data-truncate>
+        {props.name}
+      </span>
+    </Show>
+    <span class="device-sub ui-row">{props.sub}</span>
     {props.children}
+  </div>
+);
+
+const Row = (props: { mark: JSX.Element; name?: string; sub: JSX.Element; off?: boolean; tone?: boolean; children: JSX.Element }) => (
+  <div class="device-row ui-row" data-off={props.off ? "" : undefined}>
+    {props.mark}
+    <Who name={props.name} sub={props.sub} />
+    <div class="device-acts" classList={{ "device-acts-tone": props.tone }}>
+      {props.children}
+    </div>
   </div>
 );
 
@@ -373,23 +378,19 @@ function PhoneRows(props: { store: PhoneStore; canPick: boolean; onOpen(): void 
     if (paths.length === 0) return;
     await props.store.sendFiles(id, paths).catch((error: unknown) => setProblem({ id, text: messageOf(error) }));
   }
-  const Row = (row: { name: string; off?: boolean; sub: JSX.Element; action: string; children?: JSX.Element }) => (
-    <div class="device-row" data-off={row.off ? "" : undefined}>
-      <Icon name="phone" />
-      <Who name={row.name} sub={row.sub} />
-      <div class="device-acts">
-        {row.children}
-        <Button kind="ghost" size="sm" label={`${row.action} ${row.name}`} onClick={() => props.onOpen()}>
-          {row.action}
-        </Button>
-      </div>
-    </div>
+  const Phone = (row: { name: string; off?: boolean; sub: JSX.Element; action: string; children?: JSX.Element }) => (
+    <Row mark={<Icon name="phone" />} name={row.name} sub={row.sub} off={row.off}>
+      {row.children}
+      <Button kind="ghost" size="sm" label={`${row.action} ${row.name}`} onClick={() => props.onOpen()}>
+        {row.action}
+      </Button>
+    </Row>
   );
   return (
     <Show
       when={phones().length > 0}
       fallback={
-        <Row
+        <Phone
           name="iPhone"
           off
           sub={<span>Reads and answers your agents</span>}
@@ -397,42 +398,38 @@ function PhoneRows(props: { store: PhoneStore; canPick: boolean; onOpen(): void 
         />
       }
     >
-      <For each={phones().map((phone) => phone.id)}>
-        {(id) => (
-          <Show when={phones().find((phone) => phone.id === id)}>
-            {(phone) => (
-              <>
-                <Row
-                  name={phone().name}
-                  off={!on(phone())}
-                  sub={<DevicePoint on={on(phone())} more={more(phone())} />}
-                  action="Open"
+      <Each of={phones()} key={idOf}>
+        {(phone) => (
+          <>
+            <Phone
+              name={phone().name}
+              off={!on(phone())}
+              sub={<DevicePoint on={on(phone())} more={more(phone())} />}
+              action="Open"
+            >
+              <Show when={props.canPick}>
+                <Button
+                  kind="ghost"
+                  size="sm"
+                  label={`Send files to ${phone().name}`}
+                  disabled={props.store.away() || onTheWay(phone().files)}
+                  onClick={() => void send(phone())}
                 >
-                  <Show when={props.canPick}>
-                    <Button
-                      kind="ghost"
-                      size="sm"
-                      label={`Send files to ${phone().name}`}
-                      disabled={props.store.away() || onTheWay(phone().files)}
-                      onClick={() => void send(phone())}
-                    >
-                      Send files
-                    </Button>
-                  </Show>
-                </Row>
-                <Show when={phone().files}>
-                  {(files) => <FilesLine files={files()} name={phone().name} onStop={() => props.store.stopFiles(id)} />}
-                </Show>
-                <Show when={problem()?.id === id}>
-                  <p class="device-files" data-failed="" role="alert">
-                    {problem()!.text}
-                  </p>
-                </Show>
-              </>
-            )}
-          </Show>
+                  Send files
+                </Button>
+              </Show>
+            </Phone>
+            <Show when={phone().files}>
+              {(files) => <FilesLine files={files()} name={phone().name} onStop={() => props.store.stopFiles(phone().id)} />}
+            </Show>
+            <Show when={problem()?.id === phone().id}>
+              <p class="device-files" data-failed="" role="alert">
+                {problem()!.text}
+              </p>
+            </Show>
+          </>
         )}
-      </For>
+      </Each>
     </Show>
   );
 }
@@ -470,7 +467,7 @@ function DeviceRow(props: {
   }
 
   return (
-    <div class="device-row" data-off={props.on ? undefined : ""}>
+    <div class="device-row ui-row" data-off={props.on ? undefined : ""}>
       <Icon name={props.kind} />
       <Show
         when={name() !== undefined}
@@ -508,7 +505,7 @@ function DeviceRow(props: {
           </>
         }
       >
-        <div class="device-who">
+        <div class="device-who ui-stack ui-grow">
           <input
             ref={(field) =>
               queueMicrotask(() => {
@@ -547,39 +544,26 @@ function FoundCard(props: { pairing: Pairing; onPick(deviceId: string): void; on
   const now = useSeconds(() => true);
   return (
     <DeviceCard>
-      {/* By id: the whole list comes anew each time, and a rebuilt row would drop the focus. */}
-      <For each={props.pairing.found.map((d) => d.id)}>
-        {(id) => {
-          const device = createMemo<FoundDevice>((last) => props.pairing.found.find((d) => d.id === id) ?? last!);
-          return (
-            <div class="device-row">
-              <Icon name="devices" />
-              <Who name={device().name} sub="Wants to pair" />
-              <div class="device-acts device-acts-tone">
-                <Button size="sm" onClick={() => props.onPick(id)}>
-                  Pair
-                </Button>
-              </div>
-            </div>
-          );
-        }}
-      </For>
-      <div class="device-row">
-        <StatusMark status="running" label="Looking" />
-        <div class="device-who">
-          <span class="device-sub">
-            {`Looking for ${props.pairing.found.length > 0 ? "more" : "the other device"}, ${minutesLeft(props.pairing.until_ms, now())} left`}
-          </span>
-        </div>
-        <div class="device-acts">
-          <Button kind="ghost" size="sm" onClick={props.onHelp}>
-            Not showing up?
-          </Button>
-          <Button kind="ghost" size="sm" onClick={props.onCancel}>
-            Cancel
-          </Button>
-        </div>
-      </div>
+      <Each of={props.pairing.found} key={idOf}>
+        {(device) => (
+          <Row mark={<Icon name="devices" />} name={device().name} sub="Wants to pair" tone>
+            <Button size="sm" onClick={() => props.onPick(device().id)}>
+              Pair
+            </Button>
+          </Row>
+        )}
+      </Each>
+      <Row
+        mark={<StatusMark status="running" label="Looking" />}
+        sub={`Looking for ${props.pairing.found.length > 0 ? "more" : "the other device"}, ${minutesLeft(props.pairing.until_ms, now())} left`}
+      >
+        <Button kind="ghost" size="sm" onClick={props.onHelp}>
+          Not showing up?
+        </Button>
+        <Button kind="ghost" size="sm" onClick={props.onCancel}>
+          Cancel
+        </Button>
+      </Row>
     </DeviceCard>
   );
 }
@@ -587,10 +571,10 @@ function FoundCard(props: { pairing: Pairing; onPick(deviceId: string): void; on
 function CodeCard(props: { confirm: PairConfirm; onAnswer(same: boolean): void }) {
   return (
     <Card>
-      <div class="code">
+      <div class="code ui-stack">
         <h2 tabindex="-1">Does {props.confirm.device.name} show the same code?</h2>
         <div class="code-digits" role="img" aria-label={[...props.confirm.digits].join(" ")}>
-          <For each={[...props.confirm.digits]}>{(digit) => <i>{digit}</i>}</For>
+          <For each={[...props.confirm.digits]}>{(digit) => <i class="ui-center">{digit}</i>}</For>
         </div>
         <div class="devices-buttons">
           <Show
@@ -621,9 +605,9 @@ function HelpCard(props: { addresses: string[]; onConnect(address: string): Prom
   };
   return (
     <Card>
-      <div class="pair-help">
+      <div class="pair-help ui-stack">
         <h2 tabindex="-1">The other device is not showing up</h2>
-        <ul>
+        <ul class="ui-list">
           <li>
             <Icon name="devices" />
             <span>

@@ -6,6 +6,7 @@ import { createAsk } from "../state/ask";
 import { Button } from "../ui/Button";
 import { StatusMark } from "../ui/StatusMark";
 import { ChatIcon } from "./icons";
+import { sameIds } from "./threadStore";
 import type { WaitingCard } from "./waitingCards";
 import "./WaitingBanner.css";
 
@@ -48,22 +49,25 @@ export function WaitingBanner(props: { cards: WaitingCard[]; onGoTo(itemId: stri
       },
     ),
   );
-  const ids = createMemo(() => shown().map((card) => card.itemId), [], {
-    equals: (a, b) => a.length === b.length && a.every((id, i) => id === b[i]),
-  });
+  const ids = createMemo(() => shown().map((card) => card.itemId), [], { equals: sameIds });
   const cardOf = (itemId: string) => shown().find((card) => card.itemId === itemId);
 
   return (
     <Show when={shown().length > 0}>
-      <div class="waits-fold" classList={{ "waits-gone": going(), "waits-rises": rises() }} inert={going()}>
+      <div class="waits-fold calm" classList={{ "waits-gone": going(), "waits-rises": rises() }} inert={going()}>
         <div>
           <section class="waits" classList={{ "waits-open": open() }} aria-label="Waits for you">
-            <button type="button" class="waits-top" aria-expanded={open()} onClick={() => setOpen((now) => !now)}>
+            <button
+              type="button"
+              class="waits-top in-row"
+              aria-expanded={open()}
+              onClick={() => setOpen((now) => !now)}
+            >
               <StatusMark status="needs_you" />
               <span>{wordsFor(shown())}</span>
-              <ChatIcon name="chev-d" />
+              <ChatIcon name="chev-d" class="calm" />
             </button>
-            <div class="waits-rows" inert={!open()}>
+            <div class="waits-rows calm" inert={!open()}>
               <ul>
                 <For each={ids()}>
                   {(itemId) => (
@@ -90,7 +94,7 @@ function Row(props: { card: WaitingCard; onGoTo(): void }) {
       <Show when={props.card.kind === "draft"} fallback={<ChatIcon name="skill" />}>
         <DraftMark />
       </Show>
-      <button type="button" class="waits-name" title={props.card.title} onClick={() => props.onGoTo()}>
+      <button type="button" class="waits-name one-line" title={props.card.title} onClick={() => props.onGoTo()}>
         {props.card.title}
       </button>
       <Show

@@ -11,7 +11,7 @@ const GB = 1024 ** 3;
 
 function Ring(props: { name: string; percent: number | undefined; value: string | undefined; high: boolean | undefined }) {
   return (
-    <div class="load-part" classList={{ "load-high": props.high }}>
+    <div class="load-part ui-row" classList={{ "load-high": props.high }}>
       <svg class="load-ring" viewBox="0 0 36 36" aria-hidden="true">
         <circle cx="18" cy="18" r={RADIUS} />
         <Show when={props.percent !== undefined}>

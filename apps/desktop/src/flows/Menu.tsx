@@ -82,7 +82,7 @@ export function Entries(props: { entries: MenuEntry[]; many?: boolean; onPick():
             {(item) => (
               <button
                 type="button"
-                class="menu-item"
+                class="menu-item ui-row"
                 classList={{ "menu-bad": item().bad === true }}
                 role={item().checked === undefined ? "menuitem" : props.many ? "menuitemcheckbox" : "menuitemradio"}
                 aria-checked={item().checked}
@@ -93,7 +93,7 @@ export function Entries(props: { entries: MenuEntry[]; many?: boolean; onPick():
                 }}
               >
                 <Show when={item().checked !== undefined}>
-                  <span class="menu-check" aria-hidden="true">
+                  <span class="menu-check ui-center" aria-hidden="true">
                     <Show when={item().checked}>
                       <Drawing path="M5 12l4 4 10-10" />
                     </Show>
@@ -189,7 +189,7 @@ export function Menu(props: {
   return (
     <div
       ref={list}
-      class="menu"
+      class="menu ui-stack"
       classList={{ "menu-many": props.many === true || props.search !== undefined, "menu-wide": props.wide === true }}
       role="menu"
       tabIndex={-1}

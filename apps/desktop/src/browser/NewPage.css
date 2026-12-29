@@ -1,6 +1,5 @@
 .new-page {
   flex: 1;
-  min-width: 0;
   overflow: auto;
   padding: 0 28px 28px;
   container-type: inline-size;
@@ -33,8 +32,6 @@
 }
 
 .page-card-name {
-  display: flex;
-  align-items: center;
   gap: 10px;
   min-height: 38px;
   padding: 5px 10px;

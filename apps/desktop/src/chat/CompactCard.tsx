@@ -54,7 +54,7 @@ export function CompactCard(props: { compacting: Compacting; onShown?: (tokens: 
   const time = createMemo(() => clock(elapsed()));
 
   return (
-    <div class="compact compact-live">
+    <div class="compact in-row compact-live">
       {/* The count and time change every frame; a live region of them would never stop talking. */}
       <span class="sr-only" role="status">
         Compacting the conversation
@@ -66,7 +66,7 @@ export function CompactCard(props: { compacting: Compacting; onShown?: (tokens: 
           </span>
         )}
       </Show>
-      <span class="compact-side" aria-hidden="true">
+      <span class="compact-side in-stack" aria-hidden="true">
         <span>Compacting</span>
         <span class="compact-time">{time()}</span>
       </span>
@@ -104,7 +104,7 @@ export function CompactLine(props: { compacted: Compacted; landed?: Landed; onSe
     ),
   );
   return (
-    <p class="compact compact-done" classList={{ "compact-landed": props.landed !== undefined }}>
+    <p class="compact in-row compact-done" classList={{ "compact-landed": props.landed !== undefined }}>
       <ChatIcon name="fold" />
       <span>
         Compacted <b>{shortTokens(props.compacted.before)}</b> → <b>{shortTokens(Math.floor(after()))}</b> tokens

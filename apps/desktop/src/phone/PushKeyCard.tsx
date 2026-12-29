@@ -81,9 +81,9 @@ export function PushKeyCard(props: { store: PhoneStore }) {
 
   return (
     <>
-      <div class="phone-row phone-key">
+      <div class="phone-row phone-key ui-row">
         <Icon name="key" />
-        <div class="phone-row-text">
+        <div class="phone-row-text ui-grow">
           <Show
             when={key()}
             fallback={

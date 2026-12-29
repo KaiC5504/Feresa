@@ -9,13 +9,12 @@ import { Icon } from "../ui/Icon";
 import { AgentView } from "./AgentView";
 import "./ChatView.css";
 import { Composer, chatDraftKey } from "./Composer";
-import type { Fork } from "./Fork";
 import { ChatIcon } from "./icons";
 import { ChatFolderContext } from "./linksContext";
 import { type GoTo, MessageList } from "./MessageList";
 import { Meters } from "./Meters";
 import { firstToSend, sendQueuedNow } from "./Queue";
-import { cancelEdit, editDraftKey, editIn, holdEdit, overtaken, saveEdit } from "./queueEdit";
+import { cancelEdit, editDraftKey, editIn, holdEdit, overtaken, type QueueEdit, saveEdit } from "./queueEdit";
 import { QuestionCard } from "./QuestionCard";
 import { questionState } from "./questionState";
 import { RewoundStrip } from "./Rewind";
@@ -31,15 +30,7 @@ const HOLD_MS = 250;
 
 type Place = "shown" | "coming" | "going";
 
-/**
- * `onStore` hands the store of the chat in view out (for the right panel) and returns what to do when it goes.
- * `workdir` is the session's folder: the chat's steps show their paths from it.
- *
- * On a switch the chat in view stays until the next one has its items, laid out at its end, and the
- * two swap on one frame: a skeleton or a half-placed list between them read as a flicker. The next
- * chat's message box is in front from the start.
- */
-export function ChatView(props: {
+type ChatProps = {
   threadId: string;
   /** The item of an agent of this chat, whose work shows in the chat's place. */
   agent?: string;
@@ -58,7 +49,17 @@ export function ChatView(props: {
   onFork?(threadId: string, itemId: string, newSession: boolean): Promise<void>;
   /** Shows an agent of the chat in a tab of its own. */
   onOpenAgent?(threadId: string, itemId: string, name: string): void;
-}): JSX.Element {
+};
+
+/**
+ * `onStore` hands the store of the chat in view out (for the right panel) and returns what to do when it goes.
+ * `workdir` is the session's folder: the chat's steps show their paths from it.
+ *
+ * On a switch the chat in view stays until the next one has its items, laid out at its end, and the
+ * two swap on one frame: a skeleton or a half-placed list between them read as a flicker. The next
+ * chat's message box is in front from the start.
+ */
+export function ChatView(props: ChatProps): JSX.Element {
   let root!: HTMLDivElement;
   const [shown, setShown] = createSignal(untrack(() => props.threadId));
   const [coming, setComing] = createSignal<string>();
@@ -94,23 +95,14 @@ export function ChatView(props: {
       <For each={views()}>
         {(threadId) => (
           <Reached threadId={threadId}>
-          <OneChat
-            threadId={threadId}
-            agent={() => props.agent}
-            workdir={() => props.workdir}
-            project={() => props.project}
-            branch={() => props.branch}
-            asked={() => props.threadId === threadId}
-            status={props.status}
-            place={() => placeOf(threadId)}
-            limits={props.limits}
-            onReady={() => arrived(threadId)}
-            onStore={props.onStore}
-            storeOf={props.storeOf}
-            onLeftTyping={() => (typing = true)}
-            onOpenAgent={(itemId, name) => props.onOpenAgent?.(threadId, itemId, name)}
-            onFork={props.onFork && ((itemId, newSession) => props.onFork!(threadId, itemId, newSession))}
-          />
+            <OneChat
+              {...props}
+              threadId={threadId}
+              asked={props.threadId === threadId}
+              place={placeOf(threadId)}
+              onReady={() => arrived(threadId)}
+              onLeftTyping={() => (typing = true)}
+            />
           </Reached>
         )}
       </For>
@@ -131,25 +123,26 @@ function Reached(props: { threadId: string; children: JSX.Element }): JSX.Elemen
   );
 }
 
-function OneChat(props: {
-  threadId: string;
-  agent: () => string | undefined;
-  workdir: () => string | undefined;
-  project: () => string | undefined;
-  branch: () => string | undefined;
-  /** Whether this is the chat asked for; once another is, it keeps the folder and the agent it had. */
-  asked: () => boolean;
-  status?: ThreadStatus;
-  place: () => Place;
-  limits?: RateLimit[];
-  onReady(): void;
-  onStore?(store: ThreadStore): () => void;
-  storeOf?(threadId: string): ThreadStore | undefined;
-  /** Called when this chat starts going while its message box has focus. */
-  onLeftTyping(): void;
-  onFork?: Fork;
-  onOpenAgent?(itemId: string, name: string): void;
-}): JSX.Element {
+/** One thing the line under the message box tells of the chat. */
+function Told(props: { title?: string; icon: JSX.Element; name: string }) {
+  return (
+    <span class="composer-quiet" title={props.title}>
+      {props.icon}
+      <span>{props.name}</span>
+    </span>
+  );
+}
+
+function OneChat(
+  props: ChatProps & {
+    /** Whether this is the chat asked for; once another is, it keeps the folder and the agent it had. */
+    asked: boolean;
+    place: Place;
+    onReady(): void;
+    /** Called when this chat starts going while its message box has focus. */
+    onLeftTyping(): void;
+  },
+): JSX.Element {
   const conn = useConnection();
   const moves = useMoves();
   const away = () => {
@@ -161,16 +154,20 @@ function OneChat(props: {
     return place?.type === "moving" ? `Moving to ${place.device}` : undefined;
   };
   const afar = () => moves.afar(props.threadId);
-  let kept = untrack(props.workdir);
-  const workdir = createMemo(() => (props.asked() ? (kept = props.workdir()) : kept));
+  const workdir = createMemo<string | undefined>(
+    (had) => (props.asked ? props.workdir : had),
+    untrack(() => props.workdir),
+  );
   const store = props.storeOf?.(props.threadId) ?? createThreadStore(conn, props.threadId, workdir, props.status);
   onCleanup(store.dispose);
-  let keptAgent = untrack(props.agent);
-  const agent = createMemo(() => (props.asked() ? (keptAgent = props.agent()) : keptAgent));
+  const agent = createMemo<string | undefined>(
+    (had) => (props.asked ? props.agent : had),
+    untrack(() => props.agent),
+  );
   /** Whether an agent has the chat's place; a chat that could not be opened says so itself. */
   const behind = () => agent() !== undefined && store.phase() !== "failed";
   // The panel keeps the chat on screen's cards, so they change on the frame the chat does.
-  const onScreen = createMemo(() => props.place() !== "coming");
+  const onScreen = createMemo(() => props.place !== "coming");
   createEffect(() => {
     if (!onScreen()) return;
     const release = props.onStore?.(store);
@@ -191,7 +188,7 @@ function OneChat(props: {
   onCleanup(() => observer.disconnect());
   // The chat being left takes no focus or clicks and leaves the accessibility tree for its last frames.
   createEffect(() => {
-    const going = props.place() === "going";
+    const going = props.place === "going";
     if (going && document.activeElement?.matches(".composer-input") && view.contains(document.activeElement))
       props.onLeftTyping();
     view.toggleAttribute("inert", going);
@@ -208,7 +205,7 @@ function OneChat(props: {
       if (parent !== undefined) {
         if (!(await store.reach(parent))) return;
         const by = store.item(parent)().body;
-        props.onOpenAgent?.(parent, by.type === "subagent" ? by.label : "");
+        props.onOpenAgent?.(props.threadId, parent, by.type === "subagent" ? by.label : "");
       }
       setGoTo({ itemId });
     } catch {
@@ -250,7 +247,7 @@ function OneChat(props: {
       () => boxHidden() || edit(),
       (now, before) => {
         // What had the keyboard went with the card or the edit.
-        if (now || !before || props.place() !== "shown") return;
+        if (now || !before || props.place !== "shown") return;
         queueMicrotask(() => {
           if (document.activeElement === document.body)
             view.querySelector<HTMLElement>(".composer-input")?.focus({ preventScroll: true });
@@ -262,7 +259,7 @@ function OneChat(props: {
 
   const onKeyDown = (event: KeyboardEvent) => {
     if (event.key !== "Enter" || !event.ctrlKey || !event.shiftKey || event.altKey || event.metaKey) return;
-    if (props.place() !== "shown" || behind() || view.checkVisibility?.() === false) return;
+    if (props.place !== "shown" || behind() || view.checkVisibility?.() === false) return;
     const next = firstToSend(store);
     if (next === undefined) return;
     event.preventDefault();
@@ -275,39 +272,48 @@ function OneChat(props: {
       <Show when={afar()}>
         {(device) => (
           <>
-            <span class="composer-quiet" title="Runs on this device">
-              <Icon name={device().kind} />
-              <span>{device().name}</span>
-            </span>
+            <Told title="Runs on this device" icon={<Icon name={device().kind} />} name={device().name} />
             <span class="composer-where-sep" />
           </>
         )}
       </Show>
-      <Show when={props.project()}>
-        {(name) => (
-          <span class="composer-quiet" title={workdir()}>
-            <ChatIcon name="folder" />
-            <span>{name()}</span>
-          </span>
-        )}
+      <Show when={props.project}>
+        {(name) => <Told title={workdir()} icon={<ChatIcon name="folder" />} name={name()} />}
       </Show>
-      <Show when={props.project() && props.branch()}>
+      <Show when={props.project && props.branch}>
         <span class="composer-where-sep" />
       </Show>
-      <Show when={props.branch()}>
-        {(branch) => (
-          <span class="composer-quiet" title="Branch">
-            <ChatIcon name="branch" />
-            <span>{branch()}</span>
-          </span>
-        )}
+      <Show when={props.branch}>
+        {(branch) => <Told title="Branch" icon={<ChatIcon name="branch" />} name={branch()} />}
       </Show>
     </>
   );
+  const Box = ({ open }: { open?: QueueEdit }) => (
+    <Composer
+      store={store}
+      draftKey={open === undefined ? chatDraftKey(props.threadId) : editDraftKey(props.threadId, open.itemId)}
+      locked={locked()}
+      afar={afar()?.name}
+      onSent={() => {
+        if (open !== undefined) return;
+        setSends((n) => n + 1);
+        moves.wroteIn(props.threadId);
+      }}
+      edit={
+        open && {
+          mentions: open.mentions,
+          onSave: (message, shown) => saveEdit(store, props.threadId, open, message, shown),
+          onCancel: () => cancelEdit(store, props.threadId, open),
+        }
+      }
+      where={<Where />}
+      meters={<Meters store={store} limits={props.limits} />}
+    />
+  );
   return (
     <section
-      class="chat-view"
-      classList={{ "chat-coming": props.place() === "coming", "chat-going": props.place() === "going", "chat-behind": behind() }}
+      class="chat-view fills"
+      classList={{ "chat-coming": props.place === "coming", "chat-going": props.place === "going", "chat-behind": behind() }}
       ref={view}
       aria-label="Chat"
       data-asking={boxHidden() ? "" : undefined}
@@ -316,7 +322,7 @@ function OneChat(props: {
       <Show
         when={store.phase() !== "failed"}
         fallback={
-          <div class="chat-failed">
+          <div class="chat-failed in-stack">
             <p>This chat could not be opened.</p>
             <Button onClick={() => void store.reopen()}>Try again</Button>
           </div>
@@ -332,7 +338,7 @@ function OneChat(props: {
               move={moves.moveIn(props.threadId)}
               onTryMoveAgain={() => moves.tryAgain(props.threadId)}
               onUseHere={() => moves.useHere(props.threadId)}
-              onFork={props.onFork}
+              onFork={props.onFork && ((itemId, newSession) => props.onFork!(props.threadId, itemId, newSession))}
               sends={sends()}
               goTo={goTo()}
             />
@@ -358,37 +364,8 @@ function OneChat(props: {
                 <RewoundStrip store={store} threadId={props.threadId} />
               </Show>
               <div hidden={boxHidden() || afar()?.away !== undefined}>
-                <Show
-                  when={edit()}
-                  keyed
-                  fallback={
-                    <Composer
-                      store={store}
-                      draftKey={chatDraftKey(props.threadId)}
-                      locked={locked()} afar={afar()?.name}
-                      onSent={() => {
-                        setSends((n) => n + 1);
-                        moves.wroteIn(props.threadId);
-                      }}
-                      where={<Where />}
-                      meters={<Meters store={store} limits={props.limits} />}
-                    />
-                  }
-                >
-                  {(open) => (
-                    <Composer
-                      store={store}
-                      draftKey={editDraftKey(props.threadId, open.itemId)}
-                      locked={locked()} afar={afar()?.name}
-                      edit={{
-                        mentions: open.mentions,
-                        onSave: (message, shown) => saveEdit(store, props.threadId, open, message, shown),
-                        onCancel: () => cancelEdit(store, props.threadId, open),
-                      }}
-                      where={<Where />}
-                      meters={<Meters store={store} limits={props.limits} />}
-                    />
-                  )}
+                <Show when={edit()} keyed fallback={<Box />}>
+                  {(open) => <Box open={open} />}
                 </Show>
               </div>
             </>

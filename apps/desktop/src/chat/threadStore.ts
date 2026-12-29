@@ -1,9 +1,8 @@
-import { type Accessor, batch, createRoot, createSignal, type Setter } from "solid-js";
+import { type Accessor, batch, createRoot, createSignal, type Setter, untrack } from "solid-js";
 import type { Connection } from "../client/connection";
 import { onEvent, onReopened } from "../client/watch";
 import type { ImageInput } from "../protocol/ImageInput";
 import type { Item } from "../protocol/Item";
-import type { ItemBody } from "../protocol/ItemBody";
 import type { ReadMark } from "../protocol/ReadMark";
 import type { Thread } from "../protocol/Thread";
 import type { ThreadEventData } from "../protocol/ThreadEventData";
@@ -45,7 +44,7 @@ export function seedFirstMessage(threadId: string, first: { images: ImageInput[]
 const frame: (run: () => void) => void =
   typeof requestAnimationFrame === "function" ? (run) => requestAnimationFrame(run) : (run) => setTimeout(run, 16);
 
-const sameIds = (a: string[], b: string[]) => a.length === b.length && a.every((id, i) => id === b[i]);
+export const sameIds = (a: string[], b: string[]) => a.length === b.length && a.every((id, i) => id === b[i]);
 
 /** `initialStatus` is the chat's status as last known, shown until its snapshot arrives. */
 export function createThreadStore(
@@ -57,7 +56,6 @@ export function createThreadStore(
   return createRoot((dispose) => {
     let state: ThreadState = { seq: 0, items: [], status: "idle", meta: seedMeta(threadId) };
     const signals = new Map<string, ItemSignal>();
-    const kinds = new Map<string, ItemBody["type"]>();
     const childSignals = new Map<string, [Accessor<string[]>, Setter<string[]>]>();
 
     const [phase, setPhase] = createSignal<"loading" | "ready" | "failed">("loading");
@@ -82,22 +80,23 @@ export function createThreadStore(
 
     const childrenSignal = (parent: string) => getOrMake(childSignals, parent, () => createSignal<string[]>([]));
 
-    /** Gives `item` its signal, or fires the existing one; true when the item is new. */
-    function track(item: Item): boolean {
-      kinds.set(item.id, item.body.type);
+    /** Gives `item` its signal, or fires the one it has. */
+    function track(item: Item) {
       const existing = signals.get(item.id);
-      if (existing !== undefined) {
-        existing[1](() => item);
-        return false;
-      }
-      signals.set(item.id, createSignal(item, { equals: false }));
-      return true;
+      if (existing === undefined) signals.set(item.id, createSignal(item, { equals: false }));
+      else existing[1](() => item);
     }
 
-    function findItem(id: string): Item | undefined {
-      for (let i = state.items.length - 1; i >= 0; i--) if (state.items[i]?.id === id) return state.items[i];
-      return undefined;
+    /** Gives the rows among `items` to the agents they belong to; `join` puts them with those an agent has. */
+    function giveToAgents(items: Item[], join: (had: string[], more: string[]) => string[]) {
+      const byParent = new Map<string, string[]>();
+      for (const item of items) {
+        if (item.parent_id !== undefined && hasRow(item)) getOrMake(byParent, item.parent_id, () => []).push(item.id);
+      }
+      for (const [parent, more] of byParent) childrenSignal(parent)[1]((had) => join(had, more));
     }
+
+    const findItem = (id: string) => state.items.findLast((item) => item.id === id);
 
     function listTop() {
       const top = state.items.filter((item) => item.parent_id === undefined && hasRow(item) && item.id !== stepsBefore());
@@ -125,17 +124,12 @@ export function createThreadStore(
         snapshot.items[at] = { ...message, at_ms: Math.min(message.at_ms, seeded.sentAt) };
       }
       state = { seq: snapshot.seq, items: snapshot.items, status: snapshot.thread.status, meta: snapshot.meta };
-      const byParent = new Map<string, string[]>();
       batch(() => {
-        for (const item of snapshot.items) {
-          track(item);
-          if (!hasRow(item)) continue;
-          if (item.parent_id !== undefined) byParent.set(item.parent_id, [...(byParent.get(item.parent_id) ?? []), item.id]);
-        }
+        for (const item of snapshot.items) track(item);
         if (snapshot.steps !== undefined) track(snapshot.steps);
         setStepsBefore(snapshot.steps?.id);
-        for (const [parent, signal] of childSignals) signal[1](byParent.get(parent) ?? []);
-        for (const [parent, list] of byParent) childrenSignal(parent)[1](list);
+        for (const [, setChildren] of childSignals.values()) setChildren([]);
+        giveToAgents(snapshot.items, (_, all) => all);
         listTop();
         listQuestions();
         listCards();
@@ -214,18 +208,13 @@ export function createThreadStore(
       }
       batch(() => {
         for (const item of touched.values()) track(item);
-        const shown = added.filter(hasRow);
-        const top = shown.filter((i) => i.parent_id === undefined).map((i) => i.id);
+        const top = added.filter((i) => i.parent_id === undefined && hasRow(i)).map((i) => i.id);
         // A message changes place as it goes out; anything else new goes to the end.
         if (reordered || [...touched.values()].some((i) => i.body.type === "user_message")) listTop();
         else if (top.length > 0) setIds((list) => [...list, ...top]);
         if ([...touched.values()].some((i) => i.body.type === "question")) listQuestions();
         if (reordered || [...touched.values()].some(isCard)) listCards();
-        for (const child of shown) {
-          if (child.parent_id === undefined) continue;
-          const [, set] = childrenSignal(child.parent_id);
-          set((list) => [...list, child.id]);
-        }
+        giveToAgents(added, (had, more) => [...had, ...more]);
         if (nextStatus !== undefined) setStatus(nextStatus);
         if (nextStatus === "failed") warmedAt = undefined;
         if (nextMeta !== undefined) {
@@ -236,7 +225,7 @@ export function createThreadStore(
       if (broken) void reopen();
     }
 
-    const off = conn.on("thread.event", (data) => {
+    onEvent(conn, "thread.event", (data) => {
       if (data.thread_id === threadId) enqueue(data);
     });
 
@@ -251,35 +240,27 @@ export function createThreadStore(
 
     void reopen();
 
-    let loadingOlder: Promise<number> | undefined;
-    function loadOlder(): Promise<number> {
+    let loadingOlder: Promise<void> | undefined;
+    function loadOlder(): Promise<void> {
       const first = firstIndex();
-      if (first <= 0 || opening !== undefined) return Promise.resolve(0);
+      if (first <= 0 || opening !== undefined) return Promise.resolve();
       loadingOlder ??= conn
         .request("thread.items", { thread_id: threadId, start: Math.max(0, first - PAGE), limit: Math.min(PAGE, first) })
         .then((older) => {
-          if (disposed || firstIndex() !== first) return 0;
+          if (disposed || firstIndex() !== first) return;
           // One that changed since the chat was opened is there already, as it is now.
           const changed = new Map(state.items.map((item) => [item.id, item]));
           older = older.map((item) => changed.get(item.id) ?? item);
           const ids = new Set(older.map((item) => item.id));
           state.items = [...older, ...state.items.filter((item) => !ids.has(item.id))];
-          const top: string[] = [];
-          const byParent = new Map<string, string[]>();
-          for (const item of older) {
-            if (!hasRow(item)) continue;
-            if (item.parent_id === undefined) top.push(item.id);
-            else byParent.set(item.parent_id, [...(byParent.get(item.parent_id) ?? []), item.id]);
-          }
           batch(() => {
             for (const item of older) track(item);
             if (older.some((item) => item.id === stepsBefore())) setStepsBefore(undefined);
-            for (const [parent, list] of byParent) childrenSignal(parent)[1]((now) => [...list, ...now]);
+            giveToAgents(older, (had, more) => [...more, ...had]);
             listTop();
             listCards();
             setFirstIndex(first - older.length);
           });
-          return top.length;
         })
         .finally(() => {
           loadingOlder = undefined;
@@ -335,7 +316,7 @@ export function createThreadStore(
       /** The item's own signal: it fires for that item's updates and no other's. */
       item: (id: string) => signals.get(id)?.[0] ?? missing,
       /** Item kind, read without subscribing to the item's updates. */
-      kindOf: (id: string) => kinds.get(id),
+      kindOf: (id: string) => untrack(() => signals.get(id)?.[0]().body.type),
       children: (id: string) => childrenSignal(id)[0],
       local: createLocals(),
       image,
@@ -367,7 +348,6 @@ export function createThreadStore(
       forkCheck: (itemId: string) => conn.request("thread.fork_check", { thread_id: threadId, item_id: itemId }),
       dispose: () => {
         disposed = true;
-        off();
         // Otherwise the core keeps streaming this thread's events to a view that is gone.
         conn.request("thread.close", { thread_id: threadId }).catch(() => {});
         dispose();

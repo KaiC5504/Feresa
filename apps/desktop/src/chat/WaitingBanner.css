@@ -40,8 +40,6 @@
 }
 
 .waits-top {
-  display: flex;
-  align-items: center;
   gap: 10px;
   width: 100%;
   min-height: 40px;
@@ -82,7 +80,6 @@
 
 /* The chat keeps most of the height, however many wait. */
 .waits-rows > ul {
-  min-height: 0;
   max-height: 34cqh;
   padding: 0;
   overflow-x: hidden;
@@ -106,12 +103,9 @@
 }
 
 .waits-name {
-  overflow: hidden;
   min-height: 40px;
   color: var(--text-2);
   text-align: left;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .waits-name:hover {
@@ -123,16 +117,4 @@
   padding: 0 8px 10px 0;
   color: var(--del);
   font-size: 12.5px;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .waits-fold,
-  .waits-rows,
-  .waits-top .icon {
-    transition: none;
-  }
-
-  .waits-rises:not(.waits-gone) {
-    animation: none;
-  }
 }

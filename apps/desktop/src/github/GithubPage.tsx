@@ -7,6 +7,7 @@ import type { GithubLink } from "../protocol/GithubLink";
 import type { Project } from "../protocol/Project";
 import type { Session } from "../protocol/Session";
 import type { GithubView, StartFailure } from "../state/app";
+import { below } from "../shell/menuPoint";
 import { byPosition } from "../state/order";
 import { Icon } from "../ui/Icon";
 import { kindWords } from "./format";
@@ -24,8 +25,19 @@ import { createGithubStore, type GithubStore } from "./store";
 import { WorkStrip } from "./WorkStrip";
 import "./github.css";
 
-const INSTALL = "winget install GitHub.cli";
-const SIGN_IN = "gh auth login";
+/** How `gh` is made ready, by its state. */
+const STEPS: Record<string, { title: string; text: string; command: string }> = {
+  missing: {
+    title: "GitHub CLI is not installed",
+    text: "Feresa reads GitHub through gh. Install it from a terminal:",
+    command: "winget install GitHub.cli",
+  },
+  signed_out: {
+    title: "Sign in to GitHub",
+    text: "Feresa reads GitHub through gh, which is signed out. Sign in from a terminal:",
+    command: "gh auth login",
+  },
+};
 
 /**
  * One project's issues or pull requests, and the item or form opened in place of the list. A project
@@ -94,6 +106,7 @@ export function GithubPage(props: {
   const openIn = (from: GithubStore, kind: GithubKind) => from.counts(props.view.projectId)?.[kind === "issue" ? "issues" : "pulls"];
   const show = (view: Partial<GithubView>) => props.onView({ projectId: props.view.projectId, ...view });
   const listOf = (kind: GithubKind) => show({ kind });
+  const openItem = (kind: GithubKind, number: number) => show({ kind, open: { kind, number } });
   /** Opens an issue Feresa keeps, which stays that one when the project gets its GitHub remote meanwhile. */
   const openLocal = (number: number) => show({ kind: props.view.kind, open: { kind: "issue", number, local: true } });
   async function postOpen(number: number) {
@@ -101,7 +114,7 @@ export function GithubPage(props: {
     const link = await local.post(projectId, [number]);
     const now = props.view;
     if (link !== undefined && now.projectId === projectId && now.open?.local === true && now.open.number === number)
-      show({ kind: "issue", open: { kind: "issue", number: link.number } });
+      openItem("issue", link.number);
   }
 
   const Strip = () => (
@@ -114,14 +127,14 @@ export function GithubPage(props: {
 
   function Head() {
     const kindButton = (kind: GithubKind) => (
-      <button type="button" aria-pressed={props.view.kind === kind} onClick={() => listOf(kind)}>
+      <button type="button" class="ui-inline" aria-pressed={props.view.kind === kind} onClick={() => listOf(kind)}>
         <GhIcon name={kind === "issue" ? "issue" : "pr"} />
         {kindWords[kind].many} <Show when={openIn(github, kind)}>{(n) => <span class="gh-count">{n()}</span>}</Show>
       </button>
     );
     return (
-      <header class="gh-head">
-        <h1 class="gh-title">
+      <header class="gh-head ui-row">
+        <h1 class="gh-title ui-row">
           <Show
             when={keptHere()}
             fallback={
@@ -138,13 +151,10 @@ export function GithubPage(props: {
         <Show when={props.projects.length > 0}>
           <button
             type="button"
-            class="gh-pill"
+            class="gh-pill ui-inline"
             aria-haspopup="menu"
             aria-expanded={menuAt() !== undefined}
-            onClick={(event) => {
-              const box = event.currentTarget.getBoundingClientRect();
-              setMenuAt({ x: box.left, y: box.bottom + 6 });
-            }}
+            onClick={(event) => setMenuAt(below(event.currentTarget, 0, 6))}
           >
             <Icon name="folder" />
             {project()?.name ?? "Pick a project"}
@@ -159,7 +169,7 @@ export function GithubPage(props: {
                 </div>
               }
             >
-              <span class="gh-here">
+              <span class="gh-here ui-inline">
                 <Icon name="desktop" />
                 Only on {deviceOf(props.view.projectId)}
               </span>
@@ -210,7 +220,7 @@ export function GithubPage(props: {
   };
 
   return (
-    <section class="gh-page" aria-label={keptHere() ? "Issues" : "GitHub"}>
+    <section class="gh-page ui-stack ui-grow" aria-label={keptHere() ? "Issues" : "GitHub"}>
       <Switch>
         <Match when={blocked()}>
           {(why) => (
@@ -221,17 +231,13 @@ export function GithubPage(props: {
                 <Match when={why() === "none"}>
                   <EmptyState title="No project yet" text="The issues of your projects show here, on GitHub or kept by Feresa." />
                 </Match>
-                <Match when={why() === "missing"}>
-                  <EmptyState title="GitHub CLI is not installed" text="Feresa reads GitHub through gh. Install it from a terminal:">
-                    <code class="gh-command">{INSTALL}</code>
-                    <GhButton onClick={github.loadStatus}>Try again</GhButton>
-                  </EmptyState>
-                </Match>
-                <Match when={why() === "signed_out"}>
-                  <EmptyState title="Sign in to GitHub" text="Feresa reads GitHub through gh, which is signed out. Sign in from a terminal:">
-                    <code class="gh-command">{SIGN_IN}</code>
-                    <GhButton onClick={github.loadStatus}>Try again</GhButton>
-                  </EmptyState>
+                <Match when={STEPS[why()]}>
+                  {(step) => (
+                    <EmptyState title={step().title} text={step().text}>
+                      <code class="gh-command">{step().command}</code>
+                      <GhButton onClick={github.loadStatus}>Try again</GhButton>
+                    </EmptyState>
+                  )}
                 </Match>
                 <Match when={why() === "failed"}>
                   <Problem message={github.status()?.message ?? "Could not reach GitHub."} onRetry={github.loadStatus} />
@@ -278,7 +284,7 @@ export function GithubPage(props: {
               store={from}
               project={project()!}
               onBack={() => listOf(props.view.kind)}
-              onCreated={(link) => (isLocal(link) ? openLocal(link.number) : show({ kind: "issue", open: { kind: "issue", number: link.number } }))}
+              onCreated={(link) => (isLocal(link) ? openLocal(link.number) : openItem("issue", link.number))}
             />
           )}
         </Match>
@@ -299,7 +305,7 @@ export function GithubPage(props: {
               sessionId={form.newPull}
               session={props.sessions.find((s) => s.id === form.newPull)}
               onBack={() => listOf("pull")}
-              onOpen={(link) => show({ kind: "pull", open: { kind: "pull", number: link.number } })}
+              onOpen={(link) => openItem("pull", link.number)}
             />
           )}
         </Match>
@@ -311,7 +317,7 @@ export function GithubPage(props: {
               <WorkStrip
                 projectId={projectId}
                 sessions={props.sessions}
-                onOpenIssue={(number) => show({ kind: "issue", open: { kind: "issue", number } })}
+                onOpenIssue={(number) => openItem("issue", number)}
                 onGoToSession={props.onGoToSession}
               />
             )}

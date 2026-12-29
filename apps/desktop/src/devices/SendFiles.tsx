@@ -113,11 +113,11 @@ export function SendFiles(props: { device: Device; projects: Project[]; state: D
               when={files().length > 0}
               fallback={
                 <>
-                  <div class="send-row">
-                    <span class="send-name" data-truncate>
+                  <div class="send-row ui-row">
+                    <span class="send-name ui-cut ui-grow" data-truncate>
                       {project.name}
                     </span>
-                    <span class="send-about" data-truncate>
+                    <span class="send-about ui-cut" data-truncate>
                       {local() === undefined ? "Comparing…" : settledWords(local()!, props.device.name)}
                     </span>
                     <Show when={local()?.missing_project}>
@@ -146,19 +146,19 @@ export function SendFiles(props: { device: Device; projects: Project[]; state: D
                 </>
               }
             >
-              <div class="send-row">
+              <div class="send-row ui-row">
                 <button
                   type="button"
-                  class="send-open"
+                  class="send-open ui-row ui-grow"
                   aria-expanded={isOpen()}
                   aria-controls={listId}
                   onClick={() => setOpen((all) => flip(all, project.id))}
                 >
                   <Icon name="forward" />
-                  <span class="send-name" data-truncate>
+                  <span class="send-name ui-cut ui-grow" data-truncate>
                     {project.name}
                   </span>
-                  <span class="send-about">
+                  <span class="send-about ui-cut">
                     {amountWords(ticked(), files().filter((file) => !isTicked(project, file)))}
                   </span>
                 </button>
@@ -179,15 +179,15 @@ export function SendFiles(props: { device: Device; projects: Project[]; state: D
                       return (
                         <button
                           type="button"
-                          class="send-file"
+                          class="send-file ui-row"
                           role="checkbox"
                           aria-checked={on()}
                           onClick={() => setTurned((all) => flip(all, keyOf(project, file)))}
                         >
-                          <span class="disk-tick" data-on={on() ? "" : undefined}>
+                          <span class="disk-tick ui-center" data-on={on() ? "" : undefined}>
                             <ChatIcon name="check" />
                           </span>
-                          <span class="send-path" data-truncate>
+                          <span class="ui-cut ui-grow" data-truncate>
                             {file.path}
                           </span>
                           <span class="send-state" data-warn={goesAlong(file) ? undefined : ""}>
@@ -206,8 +206,8 @@ export function SendFiles(props: { device: Device; projects: Project[]; state: D
         }}
       </For>
       <Show when={props.canPick}>
-        <div class="send-row">
-          <span class="send-name send-other">Anything else on this PC, to any folder there</span>
+        <div class="send-row ui-row">
+          <span class="send-name send-other ui-cut ui-grow">Anything else on this PC, to any folder there</span>
           <Button kind="ghost" size="sm" disabled={opening() || onTheWay(props.device.files)} onClick={() => void sendOthers()}>
             {opening() ? "Opening…" : "Other files…"}
           </Button>
@@ -233,7 +233,7 @@ function MissingOffer(props: { name: string; missing: MissingProject; busy: bool
   return (
     <div class="send-offer">
       <label for={folderId}>{`${megabytes(Math.max(1, props.missing.bytes))} MB would go to`}</label>
-      <div class="send-offer-line">
+      <div class="send-offer-line ui-row">
         <input
           id={folderId}
           class="dialog-input"

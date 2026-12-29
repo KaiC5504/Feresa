@@ -24,7 +24,7 @@ function TitleEditor(props: { tools: ItemTools; title: string; onDone(): void })
   onMount(() => props.tools.onField(TITLE, input));
   return (
     <>
-      <div class="gh-title-edit">
+      <div class="gh-title-edit ui-row">
         <input
           ref={input}
           class="gh-input"
@@ -87,7 +87,7 @@ export function ItemHead(props: {
       >
         <TitleEditor tools={props.tools} title={props.summary?.title ?? ""} onDone={() => focusIfLost(pencil)} />
       </Show>
-      <div class="gh-bar">
+      <div class="gh-bar ui-row">
         <Show when={props.summary}>
           {(summary) => {
             const mark = () =>
@@ -95,7 +95,7 @@ export function ItemHead(props: {
                 ? { ...stateMark(summary()), word: stateWord(summary()) }
                 : closedMark(props.closedAs);
             return (
-              <span class={`gh-state gh-tone-${mark().tone}`}>
+              <span class={`gh-state ui-inline gh-tone-${mark().tone}`}>
                 <GhIcon name={mark().icon} />
                 {mark().word}
               </span>
@@ -114,13 +114,13 @@ export function Flags(props: { pinned?: boolean; locked: boolean }) {
   return (
     <>
       <Show when={props.pinned}>
-        <span class="gh-flag">
+        <span class="gh-flag ui-inline">
           <GhIcon name="pin" />
           Pinned
         </span>
       </Show>
       <Show when={props.locked}>
-        <span class="gh-flag">
+        <span class="gh-flag ui-inline">
           <GhIcon name="lock" />
           Locked
         </span>

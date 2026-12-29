@@ -12,13 +12,10 @@ export function FindBar(props: { onFind(text: string, back: boolean): void; onCl
         aria-label="Find in terminal"
         placeholder="Find"
         onKeyDown={(event) => {
-          if (event.key === "Enter") {
-            event.preventDefault();
-            props.onFind(input.value, event.shiftKey);
-          } else if (event.key === "Escape") {
-            event.preventDefault();
-            props.onClose();
-          }
+          if (event.key === "Enter") props.onFind(input.value, event.shiftKey);
+          else if (event.key === "Escape") props.onClose();
+          else return;
+          event.preventDefault();
         }}
       />
     </div>

@@ -4,9 +4,7 @@
 
 .page-row {
   position: relative;
-  display: flex;
   flex: none;
-  align-items: center;
   gap: 2px;
   padding: 0 10px 8px;
 }
@@ -100,12 +98,6 @@
   color: var(--text-3);
   font: inherit;
   font-size: 12px;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .page-full > .popover {
-    transition: none;
-  }
 }
 
 /* Under the menus and dialogs, and over the rest, as the page it stands in for is. */

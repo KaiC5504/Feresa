@@ -1,6 +1,7 @@
-import { createMemo, For, type JSX, Show } from "solid-js";
+import { For, type JSX, Show, splitProps } from "solid-js";
 import type { GithubKind } from "../protocol/GithubKind";
 import type { GithubLabel } from "../protocol/GithubLabel";
+import { IconButton } from "../ui/IconButton";
 import { Skeleton } from "../ui/Skeleton";
 import { kindWords } from "./format";
 import { GhIcon, type GhIconName } from "./icons";
@@ -34,7 +35,7 @@ export function GhButton(props: {
   return (
     <button
       type="button"
-      class={props.kind === undefined ? "gh-pill" : `gh-pill gh-${props.kind}`}
+      class={`gh-pill ui-inline gh-${props.kind ?? "tone"}`}
       aria-expanded={props.expanded}
       disabled={props.disabled}
       title={props.title}
@@ -58,27 +59,23 @@ export function GhIconButton(props: {
   open?: boolean;
   onClick: JSX.EventHandler<HTMLButtonElement, MouseEvent>;
 }) {
+  const [own, rest] = splitProps(props, ["icon", "class", "open"]);
   return (
-    <button
-      ref={props.ref as (button: HTMLButtonElement) => void}
-      type="button"
-      class={props.class === undefined ? "gh-icon-button" : `gh-icon-button ${props.class}`}
-      aria-label={props.label}
-      title={props.title ?? props.label}
-      aria-haspopup={props.open === undefined ? undefined : "menu"}
-      aria-expanded={props.open}
-      disabled={props.disabled}
-      onClick={(event) => props.onClick(event)}
+    <IconButton
+      class={`gh-icon-button ${own.class ?? ""}`}
+      aria-haspopup={own.open === undefined ? undefined : "menu"}
+      aria-expanded={own.open}
+      {...rest}
     >
-      <GhIcon name={props.icon} />
-    </button>
+      <GhIcon name={own.icon} />
+    </IconButton>
   );
 }
 
 export function Crumb(props: { kind: GithubKind; project: string; onBack(): void }) {
   return (
-    <div class="gh-crumb">
-      <button type="button" class="gh-back" onClick={() => props.onBack()}>
+    <div class="gh-crumb ui-row">
+      <button type="button" class="gh-back ui-inline" onClick={() => props.onBack()}>
         <GhIcon name="back" />
         {kindWords[props.kind].many}
       </button>
@@ -86,20 +83,6 @@ export function Crumb(props: { kind: GithubKind; project: string; onBack(): void
       <span>{props.project}</span>
     </div>
   );
-}
-
-/** A list whose rows stay the same elements, by `key`, when what they show changes: the focus in one survives a fresh answer. */
-export function Each<T>(props: { of: T[]; key(item: T): string; children(item: () => T): JSX.Element }) {
-  const byKey = createMemo(() => {
-    const all = new Map<string, T>();
-    for (const item of props.of) {
-      let key = props.key(item);
-      while (all.has(key)) key += "+";
-      all.set(key, item);
-    }
-    return all;
-  });
-  return <For each={[...byKey().keys()]}>{(key) => <Show when={byKey().get(key)}>{(item) => props.children(item as () => T)}</Show>}</For>;
 }
 
 export function SkeletonRows(props: { count: number }) {
@@ -119,7 +102,7 @@ export function SkeletonRows(props: { count: number }) {
 /** Something that did not load, said where it would have shown, with a way to ask again. */
 export function Problem(props: { message: string; onRetry(): void }) {
   return (
-    <div class="gh-problem" role="alert">
+    <div class="gh-problem ui-row" role="alert">
       <span>{props.message}</span>
       <GhButton onClick={() => props.onRetry()}>Retry</GhButton>
     </div>

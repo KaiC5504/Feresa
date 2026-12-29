@@ -60,19 +60,19 @@ export function GroupMenu(props: { at: Point; label: string; groups: MenuGroup[]
   return (
     <div
       ref={menu}
-      class="menu menu-groups"
+      class="menu menu-groups ui-stack"
       role="menu"
       aria-label={props.label}
       style={{ left: `${props.at.x}px`, top: `${props.at.y}px` }}
       onKeyDown={onKeyDown}
       onContextMenu={(event) => event.preventDefault()}
     >
-      <div ref={column} class="menu-column" role="presentation" onPointerLeave={leaveColumn}>
+      <div ref={column} class="menu-column ui-stack" role="presentation" onPointerLeave={leaveColumn}>
         <For each={props.groups}>
           {(group) => (
             <button
               type="button"
-              class="menu-item"
+              class="menu-item ui-row"
               role="menuitem"
               aria-expanded={shown() === group}
               aria-controls={shown() === group ? paneId : undefined}
@@ -98,7 +98,7 @@ export function GroupMenu(props: { at: Point; label: string; groups: MenuGroup[]
       </div>
       <Show when={shown()} keyed>
         {(group) => (
-          <div ref={pane} id={paneId} class="menu-pane" role="group" aria-label={group.label}>
+          <div ref={pane} id={paneId} class="menu-pane ui-stack" role="group" aria-label={group.label}>
             <Entries entries={group.entries} onPick={() => close(true)} />
           </div>
         )}

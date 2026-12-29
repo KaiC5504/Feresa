@@ -31,7 +31,7 @@ export function Frame(props: {
           <sidebar.Handle label="Resize sidebar" class="sidebar-resize" />
         </MotionEdge>
       </Show>
-      <div class="frame-content">{props.children}</div>
+      <div class="frame-content ui-grow">{props.children}</div>
     </div>
   );
 }

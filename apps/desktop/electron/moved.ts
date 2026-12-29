@@ -1,7 +1,8 @@
 import { cp, mkdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { app, BrowserWindow, session, type Session } from "electron";
+import { app, session } from "electron";
+import { inPage, readAll, type Stored } from "./beside/stored";
 import { MOVED } from "./folders";
 import type { Shell } from "./shell";
 
@@ -15,7 +16,7 @@ const TRY_AGAIN_AFTER = 500;
 /** An update is undone when its window does not show in 30 seconds. */
 const PAGES_WITHIN = 15_000;
 
-type Kept = { settings: [string, string][]; drafts: Record<string, [IDBValidKey, unknown][]> };
+type Kept = Pick<Stored, "settings"> & Pick<Stored["databases"][number], "stores">;
 
 const isThere = (path: string) =>
   stat(path).then(
@@ -23,50 +24,20 @@ const isThere = (path: string) =>
     () => false,
   );
 
-/** Runs in the page of the old window. */
-async function readAll(database: string): Promise<Kept> {
-  const settings = Object.entries(localStorage) as [string, string][];
-  const drafts: Kept["drafts"] = {};
-  const known = await indexedDB.databases();
-  if (known.some(({ name }) => name === database)) {
-    const db = await new Promise<IDBDatabase>((resolve, reject) => {
-      const request = indexedDB.open(database);
-      request.onsuccess = () => resolve(request.result);
-      request.onerror = () => reject(request.error);
-    });
-    for (const name of db.objectStoreNames) {
-      drafts[name] = await new Promise((resolve, reject) => {
-        const all: [IDBValidKey, unknown][] = [];
-        const request = db.transaction(name).objectStore(name).openCursor();
-        request.onerror = () => reject(request.error);
-        request.onsuccess = () => {
-          const cursor = request.result;
-          if (cursor === null) return resolve(all);
-          all.push([cursor.key, cursor.value]);
-          cursor.continue();
-        };
-      });
-    }
-    db.close();
-  }
-  return { settings, drafts };
-}
-
 /** Runs in a page of this window. What is there already is newer: an earlier start may have failed to bring it all. */
-async function writeAll({ settings, drafts }: Kept, database: string) {
+async function writeAll({ settings, stores }: Kept, database: string) {
   for (const [key, value] of settings) if (localStorage.getItem(key) === null) localStorage.setItem(key, value);
-  const stores = Object.entries(drafts);
   if (stores.length === 0) return;
   await new Promise<void>((resolve, reject) => {
     const request = indexedDB.open(database, 2);
     request.onupgradeneeded = () => {
-      for (const [name] of stores) request.result.createObjectStore(name);
+      for (const { name } of stores) request.result.createObjectStore(name);
     };
     request.onerror = () => reject(request.error);
     request.onsuccess = () => {
       const db = request.result;
-      const work = db.transaction(Object.keys(drafts), "readwrite");
-      for (const [name, all] of stores)
+      const work = db.transaction(stores.map(({ name }) => name), "readwrite");
+      for (const { name, all } of stores)
         for (const [key, value] of all) {
           const store = work.objectStore(name);
           const there = store.getKey(key);
@@ -81,17 +52,6 @@ async function writeAll({ settings, drafts }: Kept, database: string) {
       };
     };
   });
-}
-
-/** The answer of `work` in an empty page of `address`. */
-export async function inPage<T>(of: Session, address: string, work: string): Promise<T> {
-  const window = new BrowserWindow({ show: false, webPreferences: { session: of, sandbox: true, contextIsolation: true } });
-  try {
-    await window.loadURL(address);
-    return (await window.webContents.executeJavaScript(work)) as T;
-  } finally {
-    window.destroy();
-  }
 }
 
 async function persist(work: () => Promise<void>) {
@@ -123,7 +83,8 @@ async function interfaceIn(data: string, partitions: string, empty: string) {
   await persist(() => copyStores(old, before));
   const past = session.fromPartition("persist:before");
   past.protocol.handle("http", () => new Response("<!doctype html>", { headers: { "content-type": "text/html" } }));
-  const kept = await inPage<Kept>(past, `${BEFORE}/`, `(${readAll})(${JSON.stringify(DRAFTS)})`);
+  const { settings, databases } = await inPage<Stored>(past, `${BEFORE}/`, `(${readAll})(${JSON.stringify(DRAFTS)})`);
+  const kept: Kept = { settings, stores: databases[0]?.stores ?? [] };
   await inPage(session.defaultSession, empty, `(${writeAll})(${JSON.stringify(kept)}, ${JSON.stringify(DRAFTS)})`);
   session.defaultSession.flushStorageData();
   await past.clearStorageData();

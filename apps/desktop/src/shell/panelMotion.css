@@ -50,9 +50,7 @@
  * clip margin keeps the focus ring whole once it is open.
  */
 .toggle-slot {
-  display: flex;
   flex: none;
-  align-items: center;
   width: 0;
   overflow: clip;
   overflow-clip-margin: 4px;

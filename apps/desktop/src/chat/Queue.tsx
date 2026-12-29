@@ -140,7 +140,7 @@ export function Queue(props: {
   };
 
   return (
-    <div class="queue" ref={root}>
+    <div class="queue in-stack" ref={root}>
       <For each={shown()}>
         {(id, i) => {
           const [given] = givenOf(store, id);
@@ -149,8 +149,8 @@ export function Queue(props: {
           const tool = (label: string, icon: ChatIconName, onClick: () => void, disabled = false, move = false) => (
             <button
               type="button"
-              class="queue-tool"
-              classList={{ "queue-move": move }}
+              class="chat-tool"
+              classList={{ "queue-move calm": move }}
               aria-label={label}
               disabled={disabled}
               onClick={onClick}
@@ -159,9 +159,9 @@ export function Queue(props: {
             </button>
           );
           return (
-            <div class="queue-item" data-queued-id={id} data-editing={editing() ? "" : undefined}>
+            <div class="queue-item in-stack" data-queued-id={id} data-editing={editing() ? "" : undefined}>
               <UserBubble item={store.item(id)} store={store} />
-              <div class="queue-tools">
+              <div class="queue-tools in-row">
                 <Show
                   when={here() && !editing() && !given()}
                   fallback={
@@ -212,7 +212,7 @@ export function Queue(props: {
       <Show when={store.queued().length > SHOWN}>
         <button type="button" class="queue-more" aria-expanded={!folded()} onClick={() => setAll(folded())}>
           {folded() ? `Show all ${store.queued().length} queued` : "Show fewer"}
-          <ChatIcon name="chev-d" />
+          <ChatIcon name="chev-d" class="calm" />
         </button>
       </Show>
     </div>

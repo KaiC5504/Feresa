@@ -204,7 +204,7 @@ export function FileTree(props: {
   }
 
   return (
-    <section class="tree" aria-label="Files">
+    <section class="tree ui-stack" aria-label="Files">
       <label class="page-search tree-find">
         <Icon name="find" />
         <input
@@ -254,7 +254,7 @@ export function FileTree(props: {
                   <button
                     type="button"
                     role="treeitem"
-                    class="tree-row"
+                    class="tree-row ui-row"
                     classList={{
                       "tree-row-on": row().kind === "file" && path === props.shown,
                       "tree-row-ignored": (row() as { ignored?: boolean }).ignored,
@@ -270,14 +270,14 @@ export function FileTree(props: {
                     onClick={() => act(row())}
                   >
                     <Show when={found() === undefined}>
-                      <span class="tree-fold">
+                      <span class="tree-fold ui-center">
                         <Show when={folder()}>
                           <Icon name="forward" />
                         </Show>
                       </span>
                     </Show>
                     <Icon name={folder() ? (folder()!.open ? "folder-open" : "folder") : PICTURE.test(path) ? "picture" : "file"} />
-                    <span class="tree-name" data-truncate>
+                    <span class="tree-name ui-cut" data-truncate>
                       {row().name}
                       <Show when={(row() as { where?: string }).where}>{(where) => <small>{where()}</small>}</Show>
                     </span>
@@ -295,7 +295,7 @@ export function FileTree(props: {
                   <Show when={runs()}>
                     <button
                       type="button"
-                      class="tree-run"
+                      class="tree-run ui-center"
                       tabindex={path === entry() ? 0 : -1}
                       aria-label={`Run ${row().name}`}
                       title="Run"

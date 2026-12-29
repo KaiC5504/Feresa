@@ -1,4 +1,4 @@
-import { batch, createEffect, createMemo, createSignal, lazy, Match, on, onCleanup, Show, Switch } from "solid-js";
+import { batch, createEffect, createMemo, createSignal, type JSX, lazy, Match, on, onCleanup, Show, Switch } from "solid-js";
 import "./App.css";
 import { createBrowsing } from "./browser/browsing";
 import { createClaudePages } from "./browser/claude";
@@ -72,14 +72,13 @@ import type { Move } from "./protocol/Move";
 import type { Project } from "./protocol/Project";
 import type { RateLimit } from "./protocol/RateLimit";
 import type { Session } from "./protocol/Session";
-import type { SlashCommand } from "./protocol/SlashCommand";
-import type { StartSettings } from "./protocol/StartSettings";
 import type { Thread } from "./protocol/Thread";
 import type { ThreadStatus } from "./protocol/ThreadStatus";
 import { FilesToggle } from "./shell/FilesToggle";
 import { Frame } from "./shell/Frame";
 import { type AppShell, detectHost, type PickerShell, type UpdateReady, type UpdateShell } from "./shell/host";
 import { Island } from "./shell/Island";
+import { under } from "./shell/menuPoint";
 import { createPanelMotion, prefersReducedMotion, ToggleSlot } from "./shell/panelMotion";
 import { PanelToggle } from "./shell/PanelToggle";
 import { createPanelSize, RightPanel } from "./shell/RightPanel";
@@ -113,21 +112,6 @@ import { Button } from "./ui/Button";
 import { Icon, type IconName } from "./ui/Icon";
 import { listen } from "./ui/listen";
 
-type Asking =
-  | { kind: "delete"; session: Session }
-  | { kind: "rename"; session: Session }
-  | { kind: "renameChat"; thread: Thread }
-  | { kind: "remove"; project: Project }
-  | { kind: "startSettings"; project: Project; settings: StartSettings; commands: SlashCommand[] }
-  | { kind: "quit"; downloads: string[] }
-  | { kind: "move"; session: Session; device?: string }
-  /** `from` is where the session is: on its way here, gone, or being handed over to a device that cannot be reached. */
-  | { kind: "take"; sessionId: string; device: string; from: "arriving" | "moved" | "handing_over" }
-  | { kind: "update"; offered: UpdateReady; running: string }
-  | { kind: "updateSimulators"; offered: UpdateReady }
-  /** Closing the tab of a file with text that is not saved. */
-  | { kind: "unsaved"; file: OpenFile };
-
 const tabStatus: Record<ThreadStatus, TabStatus | undefined> = {
   idle: undefined,
   starting: "running",
@@ -143,6 +127,8 @@ function threadTabStatus(thread: Thread): TabStatus | undefined {
   if (thread.status === "idle" && (thread.background_agents ?? 0) > 0) return "running";
   return tabStatus[thread.status];
 }
+
+const TAB_ICONS: Partial<Record<TabRef["kind"], IconName>> = { simulator: "phone", screen: "laptop", app: "gamepad", file: "file", agent: "agents", host: "server" };
 
 /** A page over the chats: the start page of a project, or the devices. */
 type Page = { startIn: string } | "devices";
@@ -240,6 +226,9 @@ export function App(props: {
   const claudeScreens = screens && createClaudeScreens(conn, state, screens, notice.attempt);
   const apps = props.apps && createApps(props.apps, state);
   const claudeApps = apps && createClaudeApps(conn, state, apps, notice.attempt);
+  /** Claude at work in what a session has one tab of, by the tab's kind. */
+  const claudeIn: Partial<Record<TabRef["kind"], { busy(): boolean; atWork(session: string): { work: { over: boolean } } | undefined }>> =
+    { simulator: claudeSimulators, screen: claudeScreens, app: claudeApps };
   const restored = createRestoredNotice(() => hello?.());
   const newChat = createNewChat(state, notice.attempt);
   const newTerminal = createNewTerminal(state, notice.attempt);
@@ -316,7 +305,8 @@ export function App(props: {
     if (panelHidden()) togglePanel();
   }
   const [menu, setMenu] = createSignal<{ at: Point; label: string } & ({ entries: MenuEntry[] } | { groups: MenuGroup[] })>();
-  const [asking, setAsking] = createSignal<Asking>();
+  const [asking, setAsking] = createSignal<(onClose: () => void) => JSX.Element>();
+  const ask = (dialog: (onClose: () => void) => JSX.Element) => setAsking(() => dialog);
   // The device a start that failed was to run on, so its page opens as it was.
   // An object of its own each time, so asking for the same device again opens the page on it again.
   const [startOn, setStartOn] = createSignal<{ device?: string }>();
@@ -483,9 +473,23 @@ export function App(props: {
     }
     if (!isSite(href) || !openLinkedPage(href)) openLink(href);
   };
+  const askToDelete = (session: Session) =>
+    ask((onClose) => (
+      <DeleteSessionDialog
+        session={session}
+        device={hub.deviceOf(session.id)?.name}
+        leftHere={hub.movedTo(session.id) !== undefined}
+        check={() => conn.request("session.delete_check", { session_id: session.id })}
+        sizes={() => conn.request("session.made_sizes", { session_id: session.id })}
+        unsaved={openFiles.unsaved(session.id)}
+        editor={editorOpenIn([session.id])}
+        onDelete={(options) => deleteSession(session, options)}
+        onClose={onClose}
+      />
+    ));
   const askDelete = (sessionId: string) => {
     const session = sessionNamed(sessionId);
-    if (session !== undefined) setAsking({ kind: "delete", session });
+    if (session !== undefined) askToDelete(session);
   };
   const showSession = (sessionId: string) => leavePageFor(() => state.selectSession(sessionId));
   const draftsEnv: DraftsEnv = {
@@ -633,7 +637,7 @@ export function App(props: {
           pages: {
             front: () => pages.front() !== undefined,
             holding: () => [...unkept(), ...pages.holding(), ...(simulators?.holding() ?? []), ...(apps?.holding() ?? [])],
-            busy: () => claudePages?.busy() === true || claudeSimulators?.busy() === true || claudeScreens?.busy() === true || claudeApps?.busy() === true,
+            busy: () => [claudePages, ...Object.values(claudeIn)].some((one) => one?.busy() === true),
             async settle(stays) {
               await openFiles.flush();
               return stays ? [] : pages.settle();
@@ -653,10 +657,49 @@ export function App(props: {
     if (updater === undefined || ready === undefined) return;
     await openFiles.flush();
     const asks = updater.interrupts() || (ready.with_core && filesStop().length > 0);
-    if (!asks && simulatorsStop().length + appsStop().length > 0) return void setAsking({ kind: "updateSimulators", offered: ready });
+    const closes = () => [...simulatorsStop(), ...appsStop()];
+    if (!asks && closes().length > 0)
+      return void ask((onClose) => (
+        <ConfirmDialog
+          title="Update Feresa?"
+          body={closes().length > 0 ? closes() : "Nothing would close any more."}
+          action="Update"
+          cancel="Not now"
+          onConfirm={() => update(ready)}
+          onClose={onClose}
+        />
+      ));
     if (!asks) return void notice.attempt("Feresa could not update.", () => update(ready));
     const running = ready.seamless ? "" : await updater.running();
-    setAsking({ kind: "update", offered: ready, running });
+    ask((onClose) => (
+      <ConfirmDialog
+        title="Update and restart Feresa?"
+        body={
+          ready.seamless
+            ? [HANDS_OVER, ...going().filter((move) => !move.handing).map(whenStopped), ...filesStop(), ...closes()]
+            : [
+                `${running === "" ? "Nothing is running now." : `Running now: ${running}.`} ${RESTART_STOPS}`,
+                // One being handed over from here carries on by itself after the restart.
+                ...going().filter((move) => move.arriving || !move.handing).map(whenStopped),
+                ...closes(),
+              ]
+        }
+        action="Update and restart"
+        onConfirm={() => update(ready)}
+        onClose={onClose}
+        secondary={
+          running === "" && !ready.seamless
+            ? undefined
+            : {
+                label: "Update when nothing is running",
+                onClick() {
+                  updater!.waitForQuiet();
+                  onClose();
+                },
+              }
+        }
+      />
+    ));
   }
 
   const pillPlace = createPillPlace();
@@ -719,7 +762,26 @@ export function App(props: {
   async function askToQuit(shell: AppShell) {
     const downloads = props.browser === undefined ? [] : await pages.unfinishedDownloads();
     await openFiles.flush();
-    if (quitStops().length > 0 || downloads.length > 0 || unkept().length > 0) setAsking({ kind: "quit", downloads });
+    if (quitStops().length > 0 || downloads.length > 0 || unkept().length > 0)
+      ask((onClose) => (
+        <ConfirmDialog
+          title="Quit Feresa?"
+          body={quitStops().length > 0 ? quitStops() : downloads.length + unkept().length > 0 ? undefined : "Nothing is running any more."}
+          losses={[
+            { lead: UNKEPT, names: openFiles.unkept() },
+            {
+              lead:
+                downloads.length === 1
+                  ? "This download is not finished, and Quit stops it:"
+                  : "These downloads are not finished, and Quit stops them:",
+              names: downloads,
+            },
+          ]}
+          action="Quit"
+          onConfirm={() => quit(shell)}
+          onClose={onClose}
+        />
+      ));
     else if (conn.state() !== "open") void shell.exit();
     else void notice.attempt("Feresa could not stop its core.", () => quit(shell));
   }
@@ -746,15 +808,9 @@ export function App(props: {
     // Two files of one name are told apart by their folders.
     return tab.kind === "file" && state.tabs().some(sameName) ? parts.slice(-2).join("/") : parts.at(-1)!;
   };
-  const tabIcon = (tab: TabRef): IconName | undefined => {
-    if (tab.kind === "simulator") return "phone";
-    if (tab.kind === "screen") return "laptop";
-    if (tab.kind === "app") return "gamepad";
-    if (tab.kind === "file") return "file";
-    if (tab.kind === "agent") return "agents";
-    const onHost = tab.kind === "host" || (tab.kind === "terminal" && state.terminal(tab.id)?.host !== undefined);
-    return onHost ? "server" : undefined;
-  };
+  const tabIcon = (tab: TabRef) => TAB_ICONS[tab.kind === "terminal" && state.terminal(tab.id)?.host !== undefined ? "host" : tab.kind];
+  const workIn = (tab: TabRef) =>
+    tab.kind === "page" ? claudePages?.workIn(tab.id) : "id" in tab ? claudeIn[tab.kind]?.atWork(tab.id)?.work : undefined;
   // Only chat tabs carry a status and an unread mark, and a file's one that a chat waits on.
   const tabItems = () => {
     const place = state.selectedSession()?.place;
@@ -768,7 +824,7 @@ export function App(props: {
         label: tabLabel(tab),
         status: thread === undefined ? (waits ? ("needs_you" as const) : undefined) : threadTabStatus(thread),
         unread: thread !== undefined && state.unreadChat(thread.id),
-        claude: thread?.agent === "claude" || (tab.kind === "page" && claudePages?.workIn(tab.id)?.over === false) || (tab.kind === "simulator" && claudeSimulators?.atWork(tab.id)?.work.over === false) || (tab.kind === "screen" && claudeScreens?.atWork(tab.id)?.work.over === false) || (tab.kind === "app" && claudeApps?.atWork(tab.id)?.work.over === false),
+        claude: thread?.agent === "claude" || workIn(tab)?.over === false,
         ...(thread === undefined ? {} : { device }),
         page: tab.kind === "page" ? { icon: pages.of(tab.id)?.icon, sound: pages.soundOf(tab.id), heard: pages.of(tab.id)?.audible === true || isSilent(pages.soundOf(tab.id)) } : undefined,
         icon: tabIcon(tab),
@@ -825,12 +881,25 @@ export function App(props: {
       return apps.closeTab(tab.id);
     }
     if (tab.kind !== "file" || session === undefined) return state.closeTab(tab);
-    if (openFiles.dirty(session.id, tab.path)) {
-      setAsking({ kind: "unsaved", file: openFiles.of(session.id, tab.path) });
-      return;
-    }
-    state.closeTab(tab);
-    openFiles.forget(session.id, tab.path);
+    const closeIt = () => {
+      state.closeTab(tab, session.id);
+      openFiles.forget(session.id, tab.path);
+    };
+    if (!openFiles.dirty(session.id, tab.path)) return closeIt();
+    const file = openFiles.of(session.id, tab.path);
+    ask((onClose) => (
+      <UnsavedDialog
+        name={file.path.split("/").pop()!}
+        onSave={async () => {
+          const saved = await file.save();
+          if (saved) closeIt();
+          else if (state.selectedSession()?.id === file.sessionId) state.selectTab(tab);
+          return saved;
+        }}
+        onDrop={closeIt}
+        onClose={onClose}
+      />
+    ));
   }
 
   function deleteSession(session: Session, options?: DeleteOptions) {
@@ -843,25 +912,26 @@ export function App(props: {
     );
   }
 
+  const askRename = (thread: Thread) =>
+    ask((onClose) => (
+      <RenameDialog title={thread.title} heading="Rename chat" onRename={(title) => state.renameChat(thread.id, title)} onClose={onClose} />
+    ));
   function renameChat(key: string) {
     const thread = chatOfKey(key);
-    if (thread !== undefined && !state.standIn(thread.id)) setAsking({ kind: "renameChat", thread });
+    if (thread !== undefined && !state.standIn(thread.id)) askRename(thread);
   }
 
   function tabMenu(key: string, at: Point) {
     const tab = parseTabKey(key);
     const thread = chatOfKey(key);
-    if (tab !== undefined && thread === undefined) {
-      setMenu({ at, label: tabLabel(tab), entries: [...(tab.kind === "app" ? appEntries(tab.id) : []), { label: "Close", onSelect: () => closeTab(tab) }] });
-      return;
-    }
-    if (thread === undefined || state.standIn(thread.id)) return;
+    if (tab === undefined || (thread !== undefined && state.standIn(thread.id))) return;
     setMenu({
       at,
-      label: thread.title,
+      label: tabLabel(tab),
       entries: [
-        { label: "Rename", onSelect: () => setAsking({ kind: "renameChat", thread }) },
-        { label: "Close", onSelect: () => state.closeTab({ kind: "chat", id: thread.id }) },
+        ...(tab.kind === "app" ? appEntries(tab.id) : []),
+        ...(thread === undefined ? [] : [{ label: "Rename", onSelect: () => askRename(thread) }]),
+        { label: "Close", onSelect: () => closeTab(tab) },
       ],
     });
   }
@@ -914,24 +984,37 @@ export function App(props: {
   // A session or chat still being made has nothing to add to, rename or close yet.
   function addTab(button: HTMLElement) {
     if (state.standIn(state.selectedSession()?.id ?? "")) return;
-    const box = button.getBoundingClientRect();
+    const isHere = !afarInView();
     setMenu({
-      at: { x: box.left, y: box.bottom + 4 },
+      at: under(button),
       label: "New tab",
       ...newTabMenu(state, {
         newChat: () => void newChat(),
         newTerminal: () => void newTerminal(),
-        newPage: props.browser && !afarInView() ? () => newPage() : undefined,
-        openGodot: apps && !afarInView() ? () => state.openApp(state.selectedSession()!.id, "godot") : undefined,
-        openSimulator: simulators && !afarInView() ? () => state.openSimulator(state.selectedSession()!.id) : undefined,
-        screens: screens && !afarInView() ? screens.offered() : [],
+        newPage: props.browser && isHere ? () => newPage() : undefined,
+        openGodot: apps && isHere ? () => state.openApp(state.selectedSession()!.id, "godot") : undefined,
+        openSimulator: simulators && isHere ? () => state.openSimulator(state.selectedSession()!.id) : undefined,
+        screens: screens && isHere ? screens.offered() : [],
         openScreen: (device) => state.openScreen(state.selectedSession()!.id, device),
-        hosts: afarInView() ? [] : hosts.names(),
+        hosts: isHere ? hosts.names() : [],
         openHost: (host) => void openHost(state.selectedSession()!.id, host),
         reached: afarInView()?.away === undefined,
       }),
     });
   }
+
+  const askMove = (session: Session, picked?: string) =>
+    ask((onClose) => (
+      <MoveDialog
+        title={session.title}
+        project={projectNamed(session.project_id)?.name ?? "The project"}
+        devices={devicesToMoveTo(session.id)}
+        picked={picked}
+        check={(deviceId) => devices.check(session.id, deviceId)}
+        onMove={(answers) => devices.move({ session_id: session.id, ...answers })}
+        onClose={onClose}
+      />
+    ));
 
   function moveEntries(session: Session): MenuEntry[] {
     const move = devices.moveOf(session.id);
@@ -949,8 +1032,8 @@ export function App(props: {
     if (hub.deviceOf(session.id) !== undefined)
       return me === undefined
         ? []
-        : [{ label: "Move here…", onSelect: () => setAsking({ kind: "move", session, device: me }) }, { line: true }];
-    return [{ label: "Move to…", onSelect: () => setAsking({ kind: "move", session }) }, { line: true }];
+        : [{ label: "Move here…", onSelect: () => askMove(session, me) }, { line: true }];
+    return [{ label: "Move to…", onSelect: () => askMove(session) }, { line: true }];
   }
 
   /** Where a session can go: from another device, only here. */
@@ -974,7 +1057,7 @@ export function App(props: {
     if (started() || session === undefined) return;
     if (check.problem !== undefined) throw new Error(check.problem);
     if (check.running.length > 0 || check.missing_project !== undefined)
-      return void setAsking({ kind: "move", session, device: device_id });
+      return void askMove(session, device_id);
     await devices.move({ session_id, device_id }).catch((error: unknown) => {
       if (!started()) throw error;
     });
@@ -985,8 +1068,21 @@ export function App(props: {
     useHere(sessionId) {
       const place = sessionNamed(sessionId)?.place;
       if (place?.type !== "moved" && place?.type !== "moving") return;
-      const from = place.type === "moved" ? "moved" : "handing_over";
-      setAsking({ kind: "take", sessionId, device: place.device, from });
+      const { type, device } = place;
+      ask((onClose) => (
+        <ConfirmDialog
+          title="Use this session here again?"
+          body={[
+            type === "moved"
+              ? `${device} has it now, maybe with newer work. This copy does not have that work.`
+              : `${device} may already have it, but has not said so.`,
+            `If you go on here, ${device}’s copy locks the next time the two meet. Its files are left alone.${type === "moved" ? ` If ${device} is on, moving the session back from there brings everything along.` : ""}`,
+          ]}
+          action="Use here again"
+          onConfirm={() => devices.take(sessionId)}
+          onClose={onClose}
+        />
+      ));
     },
     tryAgain: tryMoveAgain,
   });
@@ -994,6 +1090,20 @@ export function App(props: {
     const session = state.selectedSession();
     return session?.place?.type === "arriving" ? { sessionId: session.id, ...session.place } : undefined;
   };
+
+  const askTake = (sessionId: string, device: string) =>
+    ask((onClose) => (
+      <ConfirmDialog
+        title={`Carry on here without ${device}?`}
+        body={[
+          `${device} has not said that it let go, so it may still have this session, with newer work.`,
+          `If you carry on here, ${device}’s copy locks the next time the two meet. Its files are left alone.`,
+        ]}
+        action="Carry on here"
+        onConfirm={() => devices.take(sessionId)}
+        onClose={onClose}
+      />
+    ));
 
   function sessionMenu(sessionId: string, at: Point) {
     const session = sessionNamed(sessionId);
@@ -1004,7 +1114,13 @@ export function App(props: {
       label: session.title,
       entries: [
         ...moveEntries(session),
-        { label: "Rename", onSelect: () => setAsking({ kind: "rename", session }) },
+        {
+          label: "Rename",
+          onSelect: () =>
+            ask((onClose) => (
+              <RenameDialog title={session.title} onRename={(title) => state.renameSession(sessionId, title)} onClose={onClose} />
+            )),
+        },
         {
           label: session.pinned ? "Unpin" : "Pin",
           onSelect: () =>
@@ -1012,7 +1128,7 @@ export function App(props: {
               state.pinSession(session.id, !session.pinned),
             ),
         },
-        { label: "Delete session", onSelect: () => setAsking({ kind: "delete", session }) },
+        { label: "Delete session", onSelect: () => askToDelete(session) },
       ],
     });
   }
@@ -1021,8 +1137,38 @@ export function App(props: {
 
   async function openStartSettings(project: Project) {
     await notice.attempt("Could not open the start settings.", async () => {
-      setAsking({ kind: "startSettings", project, ...(await state.startSettings(project.id)) });
+      const [settings, commands] = await Promise.all([
+        conn.request("project.start_settings", { project_id: project.id }),
+        conn.request("project.commands", { project_id: project.id }),
+      ]);
+      ask((onClose) => (
+        <StartSettingsDialog
+          project={project.name}
+          settings={settings}
+          commands={commands}
+          pickFiles={() => pickUntracked(project, (folder) => conn.request("project.untracked", { project_id: project.id, folder }))}
+          onSave={async (skill, files) => {
+            await conn.request("project.set_start_settings", { project_id: project.id, skill, files });
+            setSettingsSaved((times) => times + 1);
+          }}
+          onClose={onClose}
+        />
+      ));
     });
+  }
+
+  function askRemove({ id, name }: Project) {
+    const its = () => state.sessions().filter((session) => session.project_id === id).map((session) => session.id);
+    ask((onClose) => (
+      <RemoveProjectDialog
+        name={name}
+        check={() => conn.request("project.remove_check", { project_id: id })}
+        unsaved={its().flatMap(openFiles.unsaved)}
+        editor={editorOpenIn(its())}
+        onRemove={(agreed) => state.removeProject(id, agreed)}
+        onClose={onClose}
+      />
+    ));
   }
 
   function projectMenu(projectId: string, at: Point) {
@@ -1034,7 +1180,7 @@ export function App(props: {
       entries: [
         { label: `New session in ${project.name}`, onSelect: () => openStart(project.id) },
         ...(project.is_git ? [{ label: "Start settings", onSelect: () => void openStartSettings(project) }] : []),
-        { label: "Remove project", onSelect: () => setAsking({ kind: "remove", project }) },
+        { label: "Remove project", onSelect: () => askRemove(project) },
       ],
     });
   }
@@ -1185,7 +1331,7 @@ export function App(props: {
         <DeviceTasksContext.Provider value={deviceTasks}>
         <PresenceContext.Provider value={state.isReading}>
         <Island>
-          <div class="app-top" data-drag-region>
+          <div class="app-top ui-row" data-drag-region>
             <ToggleSlot side="start" open={sidebarHidden()} moving={sidebarMotion.moving()}>
               <PanelToggle panel="sidebar" hidden={sidebarHidden()} onToggle={toggleSidebar} ref={sidebarRowButton} />
             </ToggleSlot>
@@ -1233,8 +1379,8 @@ export function App(props: {
             </TitleBar>
           </div>
           <div class="app-body">
-            <main class="app-chat">
-              <div class="app-notices">
+            <main class="app-chat ui-stack ui-grow">
+              <div class="app-notices ui-stack">
                 <ConnectionBanner state={state.connection()} everOpen={state.everOpen()} reason={lastError?.()} />
                 <Notice message={restored.message()} onDismiss={restored.dismiss} />
                 <Notice message={notice.message()} onDismiss={notice.dismiss} />
@@ -1243,7 +1389,7 @@ export function App(props: {
                   onDismiss={() => setRollbackDismissed(true)}
                 />
                 <Show when={updated() !== undefined && !rolledBack?.() && nothingStopped()() !== undefined}>
-                  <div class="banner" role="status">
+                  <div class="banner ui-inline" role="status">
                     {nothingStopped()() ? "Updated, nothing was stopped" : "Feresa updated."}
                   </div>
                 </Show>
@@ -1370,7 +1516,7 @@ export function App(props: {
                           kind={devices.kindOf(place().device_id)}
                           move={devices.arrivals().find((m) => m.session_id === sessionId)}
                           from={devices.reachOf(place().device_id)}
-                          onTake={() => setAsking({ kind: "take", sessionId, device: place().device, from: "arriving" })}
+                          onTake={() => askTake(sessionId, place().device)}
                         />
                       )}
                     </Show>
@@ -1560,22 +1706,10 @@ export function App(props: {
                       />
                     }
                   >
-                    <Show when={claudePages}>
-                      {(claude) => (
-                        <ClaudePreview claude={claude()} pages={pages} onOpen={(id) => state.selectTab({ kind: "page", id })} />
-                      )}
-                    </Show>
-                    <Show when={claudeSimulators}>
-                      {(claude) => (
-                        <SimulatorPreview claude={claude()} onOpen={(id) => state.selectTab({ kind: "simulator", id })} />
-                      )}
-                    </Show>
-                    <Show when={claudeScreens}>
-                      {(claude) => <ScreenPreview claude={claude()} onOpen={(id) => state.selectTab({ kind: "screen", id })} />}
-                    </Show>
-                    <Show when={claudeApps}>
-                      {(claude) => <AppPreview claude={claude()} onOpen={(id) => state.selectTab({ kind: "app", id })} />}
-                    </Show>
+                    {claudePages && <ClaudePreview claude={claudePages} pages={pages} onOpen={(id) => state.selectTab({ kind: "page", id })} />}
+                    {claudeSimulators && <SimulatorPreview claude={claudeSimulators} onOpen={(id) => state.selectTab({ kind: "simulator", id })} />}
+                    {claudeScreens && <ScreenPreview claude={claudeScreens} onOpen={(id) => state.selectTab({ kind: "screen", id })} />}
+                    {claudeApps && <AppPreview claude={claudeApps} onOpen={(id) => state.selectTab({ kind: "app", id })} />}
                     <Show when={chatStore()} keyed>
                       {(store) => (
                         <OnDevice hub={hub} sessionId={panelShown()}>
@@ -1619,189 +1753,8 @@ export function App(props: {
       </Show>
       <BrowserQuestions browsing={browsing} />
       <Show when={asking()} keyed>
-        {(ask) => {
-          // What it asked for may have opened the next one.
-          const close = () => setAsking((now) => (now === ask ? undefined : now));
-          if (ask.kind === "rename")
-            return (
-              <RenameDialog
-                title={ask.session.title}
-                onRename={(title) => state.renameSession(ask.session.id, title)}
-                onClose={close}
-              />
-            );
-          if (ask.kind === "delete")
-            return (
-              <DeleteSessionDialog
-                session={ask.session}
-                device={hub.deviceOf(ask.session.id)?.name}
-                leftHere={hub.movedTo(ask.session.id) !== undefined}
-                check={() => state.deleteCheck(ask.session.id)}
-                sizes={() => state.madeSizes(ask.session.id)}
-                unsaved={openFiles.unsaved(ask.session.id)}
-                editor={editorOpenIn([ask.session.id])}
-                onDelete={(options) => deleteSession(ask.session, options)}
-                onClose={close}
-              />
-            );
-          if (ask.kind === "unsaved") {
-            const { file } = ask;
-            const tab: TabRef = { kind: "file", path: file.path };
-            const closeIt = () => {
-              state.closeTab(tab, file.sessionId);
-              openFiles.forget(file.sessionId, file.path);
-            };
-            return (
-              <UnsavedDialog
-                name={file.path.split("/").pop()!}
-                onSave={async () => {
-                  const saved = await file.save();
-                  if (saved) closeIt();
-                  else if (state.selectedSession()?.id === file.sessionId) state.selectTab(tab);
-                  return saved;
-                }}
-                onDrop={closeIt}
-                onClose={close}
-              />
-            );
-          }
-          if (ask.kind === "startSettings")
-            return (
-              <StartSettingsDialog
-                project={ask.project.name}
-                settings={ask.settings}
-                commands={ask.commands}
-                pickFiles={() => pickUntracked(ask.project, (folder) => state.untracked(ask.project.id, folder))}
-                onSave={async (skill, files) => {
-                  await state.setStartSettings(ask.project.id, skill, files);
-                  setSettingsSaved((times) => times + 1);
-                }}
-                onClose={close}
-              />
-            );
-          if (ask.kind === "renameChat")
-            return (
-              <RenameDialog
-                title={ask.thread.title}
-                heading="Rename chat"
-                onRename={(title) => state.renameChat(ask.thread.id, title)}
-                onClose={close}
-              />
-            );
-          if (ask.kind === "update")
-            return (
-              <ConfirmDialog
-                title="Update and restart Feresa?"
-                body={
-                  ask.offered.seamless
-                    ? [HANDS_OVER, ...going().filter((move) => !move.handing).map(whenStopped), ...filesStop(), ...simulatorsStop(), ...appsStop()]
-                    : [
-                        `${ask.running === "" ? "Nothing is running now." : `Running now: ${ask.running}.`} ${RESTART_STOPS}`,
-                        // One being handed over from here carries on by itself after the restart.
-                        ...going().filter((move) => move.arriving || !move.handing).map(whenStopped),
-                        ...simulatorsStop(),
-                        ...appsStop(),
-                      ]
-                }
-                action="Update and restart"
-                onConfirm={() => update(ask.offered)}
-                onClose={close}
-                secondary={
-                  ask.running === "" && !ask.offered.seamless
-                    ? undefined
-                    : {
-                        label: "Update when nothing is running",
-                        onClick() {
-                          updater!.waitForQuiet();
-                          close();
-                        },
-                      }
-                }
-              />
-            );
-          if (ask.kind === "move")
-            return (
-              <MoveDialog
-                title={ask.session.title}
-                project={projectNamed(ask.session.project_id)?.name ?? "The project"}
-                devices={devicesToMoveTo(ask.session.id)}
-                picked={ask.device}
-                check={(deviceId) => devices.check(ask.session.id, deviceId)}
-                onMove={(answers) => devices.move({ session_id: ask.session.id, ...answers })}
-                onClose={close}
-              />
-            );
-          if (ask.kind === "take")
-            return ask.from === "arriving" ? (
-              <ConfirmDialog
-                title={`Carry on here without ${ask.device}?`}
-                body={[
-                  `${ask.device} has not said that it let go, so it may still have this session, with newer work.`,
-                  `If you carry on here, ${ask.device}’s copy locks the next time the two meet. Its files are left alone.`,
-                ]}
-                action="Carry on here"
-                onConfirm={() => devices.take(ask.sessionId)}
-                onClose={close}
-              />
-            ) : (
-              <ConfirmDialog
-                title="Use this session here again?"
-                body={[
-                  ask.from === "moved"
-                    ? `${ask.device} has it now, maybe with newer work. This copy does not have that work.`
-                    : `${ask.device} may already have it, but has not said so.`,
-                  `If you go on here, ${ask.device}’s copy locks the next time the two meet. Its files are left alone.${ask.from === "moved" ? ` If ${ask.device} is on, moving the session back from there brings everything along.` : ""}`,
-                ]}
-                action="Use here again"
-                onConfirm={() => devices.take(ask.sessionId)}
-                onClose={close}
-              />
-            );
-          if (ask.kind === "updateSimulators")
-            return (
-              <ConfirmDialog
-                title="Update Feresa?"
-                body={simulatorsStop().length + appsStop().length > 0 ? [...simulatorsStop(), ...appsStop()] : "Nothing would close any more."}
-                action="Update"
-                cancel="Not now"
-                onConfirm={() => update(ask.offered)}
-                onClose={close}
-              />
-            );
-          if (ask.kind === "quit")
-            return (
-              <ConfirmDialog
-                title="Quit Feresa?"
-                body={quitStops().length > 0 ? quitStops() : ask.downloads.length + unkept().length > 0 ? undefined : "Nothing is running any more."}
-                losses={[
-                  { lead: UNKEPT, names: openFiles.unkept() },
-                  {
-                    lead:
-                      ask.downloads.length === 1
-                        ? "This download is not finished, and Quit stops it:"
-                        : "These downloads are not finished, and Quit stops them:",
-                    names: ask.downloads,
-                  },
-                ]}
-                action="Quit"
-                onConfirm={() => quit(shell!)}
-                onClose={close}
-              />
-            );
-          return (
-            <RemoveProjectDialog
-              name={ask.project.name}
-              check={() => state.removeProjectCheck(ask.project.id)}
-              unsaved={state
-                .sessions()
-                .filter((session) => session.project_id === ask.project.id)
-                .flatMap((session) => openFiles.unsaved(session.id))}
-              editor={editorOpenIn(state.sessions().flatMap((session) => (session.project_id === ask.project.id ? [session.id] : [])))}
-              onRemove={(agreed) => state.removeProject(ask.project.id, agreed)}
-              onClose={close}
-            />
-          );
-        }}
+        {/* What it asked for may have opened the next one. */}
+        {(dialog) => dialog(() => setAsking((now) => (now === dialog ? undefined : now)))}
       </Show>
     </ConnectionContext.Provider>
   );

@@ -66,7 +66,7 @@ export function AddPhone(props: { store: PhoneStore }) {
     <section class="card phone-add" aria-labelledby="phone-add-title">
       <h2 id="phone-add-title">{words().title}</h2>
       <p class="phone-words">{words().text}</p>
-      <div class="phone-stage" aria-busy={waiting()}>
+      <div class="phone-stage ui-center" aria-busy={waiting()}>
         <Show when={shownCode()}>{(code) => <CodeToScan code={code()} leaving={store.code() === undefined} />}</Show>
         <Show when={waiting()}>
           <Skeleton width="100%" height="100%" radius="var(--r-card)" />
@@ -76,7 +76,7 @@ export function AddPhone(props: { store: PhoneStore }) {
           <Stars far={farName()} joined={!asking()} joining={leaving() !== undefined} />
         </Show>
       </div>
-      <div ref={foot} class="phone-foot">
+      <div ref={foot} class="phone-foot ui-row">
         <Show when={store.pairing() && !store.away() && store.code() !== undefined}>
           <p class="phone-countdown">Works once, for the next {clock(store.secondsLeft())}</p>
         </Show>
@@ -136,7 +136,7 @@ function CodeToScan(props: { code: PhoneCode; leaving: boolean }) {
   const width = () => (Math.max(1, Math.floor((STAGE * ratio()) / across())) * across()) / ratio();
   const path = createMemo(() => modulesPath(props.code));
   return (
-    <div class="phone-code" data-leaving={props.leaving ? "" : undefined} aria-hidden={props.leaving ? "true" : undefined}>
+    <div class="phone-code ui-center" data-leaving={props.leaving ? "" : undefined} aria-hidden={props.leaving ? "true" : undefined}>
       <svg
         role="img"
         aria-label="Code for your iPhone to scan"
@@ -167,8 +167,8 @@ function Stars(props: { far: string; joined: boolean; joining: boolean }) {
         </g>
       </svg>
       <div class="phone-names">
-        <span>This PC</span>
-        <span data-truncate>{props.far}</span>
+        <span class="ui-cut">This PC</span>
+        <span class="ui-cut" data-truncate>{props.far}</span>
       </div>
     </div>
   );

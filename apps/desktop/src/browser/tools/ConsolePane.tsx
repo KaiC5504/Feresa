@@ -33,8 +33,8 @@ export function ConsolePane(props: { console: Console }) {
   onMount(toEnd);
 
   return (
-    <div class="tools-pane">
-      <div class="tools-bar">
+    <div class="tools-pane in-stack">
+      <div class="tools-bar in-row">
         <IconButton icon="clear" label="Clear the console" onClick={() => props.console.clear()} />
         <SearchBox class="tools-filter" label="Filter messages" placeholder="Filter" value={filter()} onInput={setFilter} />
         <Choices class="tools-levels" one="tools-level" label="Messages shown" all={LEVELS} chosen={level()} onChoose={setLevel} />

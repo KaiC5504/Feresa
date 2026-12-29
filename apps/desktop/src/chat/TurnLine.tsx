@@ -39,7 +39,7 @@ export function TurnLine(props: { turn: Turn; store: ThreadStore; here: boolean;
     </Show>
   );
   return (
-    <div class="turn-head" classList={{ "turn-ruled": !props.turn.bare }}>
+    <div class="turn-head in-row" classList={{ "turn-ruled": !props.turn.bare }}>
       <Show when={props.turn.folds} fallback={<div class="turn-line">{label()}</div>}>
         <button type="button" class="turn-line" aria-expanded={props.open} onClick={() => props.onToggle()}>
           {label()}

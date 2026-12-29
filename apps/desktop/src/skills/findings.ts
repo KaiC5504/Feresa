@@ -1,3 +1,4 @@
+import { count } from "../flows/losses";
 import type { SkillFinding } from "../protocol/SkillFinding";
 import type { SkillProposal } from "../protocol/SkillProposal";
 import type { SkillVerdict } from "../protocol/SkillVerdict";
@@ -20,8 +21,7 @@ export const verdictWord: Record<SkillVerdict, string> = {
 };
 
 export function countWords(skill: SkillProposal): string {
-  const files = (n: number) => `${n} ${n === 1 ? "file" : "files"}`;
-  if (skill.approval === undefined) return files(skill.files.length);
+  if (skill.approval === undefined) return count(skill.files.length, "file");
   const changed = skill.files.filter((file) => file.change !== undefined).length;
-  return `${changed} of ${files(skill.files.length)} changed`;
+  return `${changed} of ${count(skill.files.length, "file")} changed`;
 }

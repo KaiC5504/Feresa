@@ -1,7 +1,5 @@
 .volume {
-  display: flex;
   flex: none;
-  align-items: center;
   gap: 6px;
   height: 32px;
   padding: 0 10px 0 4px;

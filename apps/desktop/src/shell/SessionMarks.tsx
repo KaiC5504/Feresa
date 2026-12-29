@@ -50,18 +50,18 @@ export function SessionMarks(props: {
     ),
   );
   return (
-    <div class="session-marks">
+    <div class="session-marks ui-row">
       <Show when={issues().length === 1 && issues()[0]} keyed>
         {(issue) => (
           <button
             type="button"
-            class="session-mark"
+            class="session-mark ui-row"
             title={issue.hint()}
             aria-label={issue.name()}
             aria-disabled={issue.elsewhere() !== undefined || undefined}
             onClick={() => issue.elsewhere() === undefined && props.onOpen(issue.link())}
           >
-            <IssueMark state={issue.state() ?? "open"} muted={issue.state() === undefined} />
+            <Mark issue={issue} />
             {`#${issue.link().number}`}
           </button>
         )}
@@ -86,6 +86,11 @@ export function SessionMarks(props: {
   );
 }
 
+/** Muted until the issue's state is known. */
+const Mark = (props: { issue: LinkSummary; label?: string }) => (
+  <IssueMark state={props.issue.state() ?? "open"} muted={props.issue.state() === undefined} label={props.label} />
+);
+
 function IssuesMark(props: {
   issues: LinkSummary[];
   onOpen(link: GithubLink): void;
@@ -96,7 +101,7 @@ function IssuesMark(props: {
   return (
     <button
       type="button"
-      class="session-mark"
+      class="session-mark ui-row"
       title={`${props.issues.length} issues`}
       aria-label={`${props.issues.length} issues`}
       aria-haspopup="menu"
@@ -106,13 +111,7 @@ function IssuesMark(props: {
           props.issues.map((issue) => ({
             label: issue.title(),
             detail: [`#${issue.link().number}`, issue.elsewhere()].filter((word) => word !== undefined).join(" · "),
-            icon: () => (
-              <IssueMark
-                state={issue.state() ?? "open"}
-                muted={issue.state() === undefined}
-                label={issue.state() && stateWord(issue.state()!)}
-              />
-            ),
+            icon: () => <Mark issue={issue} label={issue.state() && stateWord(issue.state()!)} />,
             onSelect: () => {
               if (issue.elsewhere() === undefined) props.onOpen(issue.link());
             },
@@ -120,7 +119,7 @@ function IssuesMark(props: {
         )
       }
     >
-      <IssueMark state={lead().state() ?? "open"} muted={lead().state() === undefined} />
+      <Mark issue={lead()} />
       {props.issues.length}
     </button>
   );
@@ -131,7 +130,7 @@ function PullButton(props: { pull: LinkSummary; onOpen(link: GithubLink): void }
   return (
     <button
       type="button"
-      class={`session-mark session-mark-pull ${pull.checks() === undefined ? "" : `session-mark-${pull.checks()}`}`}
+      class={`session-mark ui-row session-mark-pull ${pull.checks() === undefined ? "" : `session-mark-${pull.checks()}`}`}
       title={pull.hint()}
       aria-label={pull.name()}
       onClick={() => props.onOpen(pull.link())}
@@ -167,7 +166,7 @@ function ChangesMark(props: { sessionId: string; folder: string | undefined; onR
       {(totals) => (
         <button
           type="button"
-          class="session-mark session-mark-changes"
+          class="session-mark session-mark-changes ui-row"
           title="Review changes"
           aria-label={`Review changes, +${totals().added} −${totals().removed}`}
           onClick={() => props.onReview()}

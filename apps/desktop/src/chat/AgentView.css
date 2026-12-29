@@ -30,7 +30,6 @@
   margin-bottom: 4px;
   color: var(--text-3);
   font-size: 12.5px;
-  font-weight: 400;
 }
 
 .agent-label.step-failed {
@@ -56,17 +55,12 @@
 }
 
 .agent-live {
-  display: flex;
-  align-items: center;
   gap: 10px;
   color: var(--text-3);
 }
 
 .agent-live > span {
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .agent-result {
@@ -75,8 +69,6 @@
 }
 
 .agent-loading {
-  display: flex;
-  flex-direction: column;
   gap: 12px;
   padding-top: 16px;
 }

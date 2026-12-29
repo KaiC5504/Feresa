@@ -92,7 +92,6 @@ function Ready(props: { draft: IssueDraft; open?: Open; onOpenIssue(link: Github
   const posted = () => (state() === "posted" ? props.draft.posted : undefined);
   // Posting sends the core's copy, so it waits for an edit to be saved and the save to land.
   const unsaved = () => editing() || saving() !== undefined;
-  const postHeld = () => busy() !== undefined || unsaved();
   createEffect(() => {
     if (!unsaved()) return;
     const { id } = props.draft;
@@ -103,14 +102,9 @@ function Ready(props: { draft: IssueDraft; open?: Open; onOpenIssue(link: Github
   function act(kind: "post" | "discard") {
     setBusy(kind);
     setProblem();
-    const id = props.draft.id;
-    (kind === "post" ? drafts.post(id) : drafts.discard(id)).then(
-      () => setBusy(),
-      (error: unknown) => {
-        setBusy();
-        setProblem(messageOf(error));
-      },
-    );
+    drafts[kind](props.draft.id)
+      .catch((error: unknown) => setProblem(messageOf(error)))
+      .finally(() => setBusy());
   }
 
   function edit() {
@@ -124,16 +118,20 @@ function Ready(props: { draft: IssueDraft; open?: Open; onOpenIssue(link: Github
     const next = { title: title().trim(), body: body() };
     setSaving(next);
     setEditing(false);
-    drafts.update({ draft_id: props.draft.id, ...next }).then(
-      () => setSaving(),
-      (error: unknown) => {
-        setSaving();
+    drafts
+      .update({ draft_id: props.draft.id, ...next })
+      .catch((error: unknown) => {
         setProblem(messageOf(error));
         if (state() === "draft") setEditing(true);
-      },
-    );
+      })
+      .finally(() => setSaving());
   }
 
+  const Post = () => (
+    <Button kind="primary" size="sm" disabled={busy() !== undefined || unsaved()} onClick={() => act("post")}>
+      {busy() === "post" ? "Posting…" : "Post"}
+    </Button>
+  );
   const toggle = (event: MouseEvent) => {
     if ((event.target as Element).closest("button, a")) return;
     setOpen((now) => !now);
@@ -156,13 +154,11 @@ function Ready(props: { draft: IssueDraft; open?: Open; onOpenIssue(link: Github
           <span class="draft-title">{shown().title}</span>
           <span class="draft-acts">
             <Show when={live()}>
-              <Button kind="primary" size="sm" disabled={postHeld()} onClick={() => act("post")}>
-                {busy() === "post" ? "Posting…" : "Post"}
-              </Button>
+              <Post />
             </Show>
             <button
               type="button"
-              class="draft-chevron"
+              class="draft-chevron round"
               aria-expanded={open()}
               aria-label={open() ? "Hide draft" : "Show draft"}
               onClick={() => setOpen((now) => !now)}
@@ -201,7 +197,7 @@ function Ready(props: { draft: IssueDraft; open?: Open; onOpenIssue(link: Github
                       <Markdown text={shown().body} />
                     </Show>
                   </div>
-                  <div class="draft-foot">
+                  <div class="draft-foot in-row">
                     <Show
                       when={posted()}
                       fallback={
@@ -214,9 +210,7 @@ function Ready(props: { draft: IssueDraft; open?: Open; onOpenIssue(link: Github
                             <ChatIcon name="edit" />
                             Edit
                           </Button>
-                          <Button kind="primary" size="sm" disabled={postHeld()} onClick={() => act("post")}>
-                            {busy() === "post" ? "Posting…" : "Post"}
-                          </Button>
+                          <Post />
                         </Show>
                       }
                     >
@@ -241,7 +235,7 @@ function Ready(props: { draft: IssueDraft; open?: Open; onOpenIssue(link: Github
                 </>
               }
             >
-              <div class="draft-edit">
+              <div class="draft-edit in-stack">
                 <input
                   class="draft-field"
                   aria-label="Title"
@@ -255,7 +249,7 @@ function Ready(props: { draft: IssueDraft; open?: Open; onOpenIssue(link: Github
                   onInput={(event) => setBody(event.currentTarget.value)}
                 />
               </div>
-              <div class="draft-foot">
+              <div class="draft-foot in-row">
                 <Button kind="ghost" size="sm" onClick={() => setEditing(false)}>
                   Cancel
                 </Button>

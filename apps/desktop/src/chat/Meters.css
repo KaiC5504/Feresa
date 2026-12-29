@@ -1,7 +1,5 @@
 .meters {
-  display: flex;
   flex: none;
-  align-items: center;
   margin-left: auto;
 }
 
@@ -133,14 +131,4 @@
 
 .meter-share i {
   background: var(--text-3);
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .meter-bar i {
-    transition: none;
-  }
-
-  .meter-pop {
-    animation: none;
-  }
 }

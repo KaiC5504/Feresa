@@ -57,7 +57,7 @@ export function StartSettingsDialog(props: {
             : `Claude has not listed /${skill()} in this project. Until it does, messages start without it.`}
         </p>
       </Show>
-      <div class="start-settings-head">
+      <div class="start-settings-head ui-row">
         <h3 id={filesId} class="start-settings-label">
           Copy into new worktrees
         </h3>
@@ -65,17 +65,17 @@ export function StartSettingsDialog(props: {
           Add files
         </Button>
       </div>
-      <ul class="start-settings-files" aria-labelledby={filesId}>
-        <For each={files()} fallback={<li class="start-settings-none">Nothing is copied</li>}>
+      <ul class="start-settings-files ui-list" aria-labelledby={filesId}>
+        <For each={files()} fallback={<li class="start-settings-none ui-row">Nothing is copied</li>}>
           {(file) => (
-            <li>
+            <li class="ui-row">
               <Show when={file.endsWith("/")} fallback={<KindIcon path={file} />}>
                 <Icon name="folder" />
               </Show>
-              <code title={file}>{file.replace(/\/$/, "")}</code>
+              <code class="ui-cut" title={file}>{file.replace(/\/$/, "")}</code>
               <button
                 type="button"
-                class="start-settings-remove"
+                class="start-settings-remove ui-center"
                 aria-label={`Remove ${file.replace(/\/$/, "")}`}
                 disabled={busy()}
                 onClick={() => setFiles((now) => now.filter((other) => other !== file))}
@@ -118,13 +118,13 @@ function SkillField(props: {
       <button
         ref={field}
         type="button"
-        class="skill-field"
+        class="skill-field ui-row"
         aria-haspopup="listbox"
         aria-expanded={open()}
         aria-labelledby={`${props.labelledBy} ${valueId}`}
         onClick={() => setOpen(!open())}
       >
-        <span id={valueId}>
+        <span id={valueId} class="ui-cut">
           <Show when={props.skill} fallback="None">
             {(name) => <code>/{name()}</code>}
           </Show>
@@ -190,7 +190,7 @@ function SkillList(props: {
 
   return (
     <div class="skill-list">
-      <label class="skill-filter">
+      <label class="skill-filter ui-row">
         <ChatIcon name="search" />
         <input
           ref={filter}
@@ -213,7 +213,7 @@ function SkillList(props: {
           {(row, i) => (
             <div
               id={`${listId}-${i()}`}
-              class="skill-row"
+              class="skill-row ui-row"
               role="option"
               aria-selected={row.name === props.skill}
               data-active={active() === i() ? "" : undefined}
@@ -223,7 +223,7 @@ function SkillList(props: {
               <Show when={row.name} fallback={<span>None</span>}>
                 {(name) => <code>/{name()}</code>}
               </Show>
-              <span class="skill-about">{row.description}</span>
+              <span class="skill-about ui-cut">{row.description}</span>
             </div>
           )}
         </For>

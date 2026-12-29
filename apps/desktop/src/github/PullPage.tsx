@@ -57,7 +57,7 @@ export function PullPage(props: ItemPageProps) {
   }, false);
 
   const tabButton = (id: Tab, label: string, count?: number) => (
-    <button type="button" role="tab" aria-selected={tab() === id} onClick={() => setTab(id)}>
+    <button type="button" class="ui-inline" role="tab" aria-selected={tab() === id} onClick={() => setTab(id)}>
       {label}
       <Show when={count !== undefined}>
         {" "}
@@ -106,11 +106,11 @@ export function PullPage(props: ItemPageProps) {
                   afterBody={
                     <Show when={p().checks.length > 0}>
                       <article class="gh-entry" aria-label="Checks">
-                        <span class="gh-avatar" aria-hidden="true">
+                        <span class="gh-avatar ui-center" aria-hidden="true">
                           <GhIcon name="check" />
                         </span>
                         <div class="gh-card">
-                          <div class="gh-card-head">
+                          <div class="gh-card-head ui-row">
                             <b>Checks</b> {checksLine(p().checks)}
                           </div>
                           <Checks checks={p().checks} />
@@ -129,7 +129,7 @@ export function PullPage(props: ItemPageProps) {
                 <For each={byDay(p().commits, now())}>
                   {(group) => (
                     <>
-                      <div class="gh-day">
+                      <div class="gh-day ui-row">
                         <GhIcon name="commit" />
                         {group.day}
                       </div>

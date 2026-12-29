@@ -4,6 +4,7 @@ import { shownSize } from "../picker/listing";
 import type { FileNote } from "../state/tabs";
 import { Button } from "../ui/Button";
 import { Icon } from "../ui/Icon";
+import { IconButton } from "../ui/IconButton";
 import { listen } from "../ui/listen";
 import { isMarkdown, isProgram } from "./names";
 import type { OpenFile } from "./openFiles";
@@ -87,7 +88,7 @@ export function FileTab(props: {
     await props.onDone().finally(() => setSending(false));
   };
   const Note = (own: { class: string }) => (
-    <div class={`file-note ${own.class}`} role="note">
+    <div class={`file-note ui-row ${own.class}`} role="note">
       <ClaudeMark size={16} />
       <p>{props.note?.message}</p>
       <Button kind="primary" disabled={sending()} onClick={() => void done()}>
@@ -109,9 +110,9 @@ export function FileTab(props: {
   };
 
   return (
-    <section class="file-tab" aria-label={parts.at(-1)}>
-      <header class="file-tab-head">
-        <span class="file-tab-path" data-truncate title={file.path}>
+    <section class="file-tab ui-stack ui-grow" aria-label={parts.at(-1)}>
+      <header class="file-tab-head ui-row">
+        <span class="file-tab-path ui-cut" data-truncate title={file.path}>
           <For each={parts}>
             {(part, i) => (
               <>
@@ -129,25 +130,15 @@ export function FileTab(props: {
           </Show>
         </span>
         <Show when={isMarkdown(file.path) && file.shown().state === "text"}>
-          <button type="button" class="icon-button file-tab-view" aria-label={turnTo()} title={turnTo()} onClick={turn}>
-            <Icon name={previewing() ? "pencil" : "eye"} />
-          </button>
+          <IconButton class="file-tab-view" icon={previewing() ? "pencil" : "eye"} label={turnTo()} onClick={turn} />
         </Show>
         <Show when={isProgram(file.path) && file.shown().state === "text"}>
-          <button
-            type="button"
-            class="icon-button file-tab-view"
-            aria-label="Run"
-            title="Run"
-            onClick={(event) => event.detail < 2 && props.onRun()}
-          >
-            <Icon name="play" />
-          </button>
+          <IconButton class="file-tab-view" icon="play" label="Run" onClick={(event) => event.detail < 2 && props.onRun()} />
         </Show>
       </header>
       <Show when={file.theirs()}>
         {(theirs) => (
-          <div class="file-note file-note-top" role="alert">
+          <div class="file-note file-note-top ui-row" role="alert">
             <Show
               when={theirs().text !== undefined}
               fallback={
@@ -179,7 +170,7 @@ export function FileTab(props: {
       </Show>
       <Switch>
         <Match when={file.shown().state === "text"}>
-          <div class="file-tab-body">
+          <div class="file-tab-body ui-grow">
             <Suspense>
               <TextEditor
                 file={file}
@@ -199,7 +190,7 @@ export function FileTab(props: {
         </Match>
         <Match when={file.shown().state === "image" && (file.shown() as { src: string })}>
           {(image) => (
-            <div class="file-tab-picture">
+            <div class="file-tab-picture ui-center">
               <img src={image().src} alt={parts.at(-1)} />
             </div>
           )}

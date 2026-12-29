@@ -226,7 +226,7 @@ export function StartPage(props: {
 
   return (
     <section
-      class="start-page"
+      class="start-page ui-stack"
       aria-label="New session"
       data-drop-zone
       onKeyDown={(event) => {
@@ -235,7 +235,7 @@ export function StartPage(props: {
         props.onLeave();
       }}
     >
-      <div class="start-head">
+      <div class="start-head ui-stack">
         <Constellation
           class="start-sky"
           width={420}
@@ -244,15 +244,15 @@ export function StartPage(props: {
           links={[[0, 1], [1, 2], [2, 3], [4, 5], [5, 6], [5, 7]]}
         />
         <h1 class="start-title">New session</h1>
-        <p class="start-project">
+        <p class="start-project ui-inline">
           <ChatIcon name="folder" />
           {props.project.name}
         </p>
         <Show when={from}>
           {(link) => (
-            <p class="start-from">
+            <p class="start-from ui-inline">
               {link().kind === "issue" ? <IssueMark state="open" /> : <PullMark state="open" />}
-              <span>{`From ${kindWords[link().kind]} #${link().number} · ${link().title}`}</span>
+              <span class="ui-cut">{`From ${kindWords[link().kind]} #${link().number} · ${link().title}`}</span>
             </p>
           )}
         </Show>
@@ -343,9 +343,9 @@ export function StartPage(props: {
       <Show when={refused()}>{(why) => <p class="start-note" role="status">{why()}</p>}</Show>
       <Show when={missing()}>
         {(project) => (
-          <div class="start-send">
+          <div class="start-send ui-row">
             <Icon name={device()?.kind ?? "desktop"} />
-            <div class="start-send-words">
+            <div class="start-send-words ui-grow">
               <b>{`${props.project.name} is not on ${device()?.name} yet`}</b>
               <label for={folderId}>{`${megabytes(project().bytes)} MB would go to`}</label>
               <input

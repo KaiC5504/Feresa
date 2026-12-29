@@ -1,4 +1,4 @@
-import { createEffect, createSignal, For, onCleanup, type Setter, type Accessor, Show } from "solid-js";
+import { type Accessor, For, type Setter, Show } from "solid-js";
 import { ChatIcon, type ChatIconName } from "../chat/icons";
 import { elapsed } from "../chat/items/ToolStep";
 import { useConnection } from "../client/connection";
@@ -8,6 +8,7 @@ import type { SkillProposal } from "../protocol/SkillProposal";
 import type { SkillReview } from "../protocol/SkillReview";
 import type { StepStatus } from "../protocol/StepStatus";
 import { messageOf } from "../state/app";
+import { useSeconds } from "../state/clock";
 import { Button } from "../ui/Button";
 import { countWords, signsOf, verdictWord } from "./findings";
 import { SkillFiles, type Spot } from "./SkillFiles";
@@ -68,13 +69,7 @@ function Closed(props: { skill: SkillProposal }) {
 }
 
 function Verdict(props: { review: SkillReview }) {
-  const [now, setNow] = createSignal(Date.now());
-  createEffect(() => {
-    if (props.review.type !== "running") return;
-    setNow(Date.now());
-    const timer = setInterval(() => setNow(Date.now()), 1000);
-    onCleanup(() => clearInterval(timer));
-  });
+  const now = useSeconds(() => props.review.type === "running");
   const look = (): { icon: ChatIconName; tone: string; words: string; why: string } => {
     const review = props.review;
     if (review.type === "running") {
@@ -92,7 +87,7 @@ function Verdict(props: { review: SkillReview }) {
   };
   return (
     <div class="skill-verdict">
-      <div class={`skill-word skill-word-${look().tone}`}>
+      <div class={`skill-word ui-row skill-word-${look().tone}`}>
         <ChatIcon name={look().icon} />
         {look().words}
       </div>
@@ -199,10 +194,10 @@ function Open(props: { skill: SkillProposal; keep: Keep }) {
           </For>
         </ul>
       </Show>
-      <button type="button" class="skill-fold" aria-expanded={open()} onClick={() => setOpen((now) => !now)}>
+      <button type="button" class="skill-fold ui-row" aria-expanded={open()} onClick={() => setOpen((now) => !now)}>
         <ChatIcon name="file" />
         <b>{compared() ? "What changed" : "Files"}</b>
-        <span class="skill-names">
+        <span class="skill-names ui-cut ui-grow">
           {files()
             .map((file) => file.path)
             .join(", ")}
@@ -213,7 +208,7 @@ function Open(props: { skill: SkillProposal; keep: Keep }) {
         <SkillFiles skill={props.skill} files={files()} signs={signs()} bad={bad()} spot={spot()} onPick={setPicked} />
       </Show>
       <Show when={live()}>
-        <div class="skill-foot">
+        <div class="skill-foot ui-row">
           <div class="skill-places" role="group" aria-label="Where to install it">
             <For each={places}>
               {(one) => (
@@ -228,7 +223,7 @@ function Open(props: { skill: SkillProposal; keep: Keep }) {
               )}
             </For>
           </div>
-          <label class="skill-own">
+          <label class="skill-own ui-row">
             <input
               type="checkbox"
               checked={own()}
@@ -237,7 +232,7 @@ function Open(props: { skill: SkillProposal; keep: Keep }) {
             />
             My own skill, can be edited freely
           </label>
-          <span class="skill-acts">
+          <span class="skill-acts ui-row">
             <Show when={props.skill.review.type === "failed"}>
               <Button
                 kind="ghost"

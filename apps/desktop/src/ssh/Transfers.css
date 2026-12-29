@@ -9,8 +9,6 @@
 
 .transfer {
   position: relative;
-  display: flex;
-  align-items: center;
   gap: 9px;
   min-height: 46px;
   padding: 5px 4px 5px 8px;
@@ -19,15 +17,10 @@
 
 .transfer-words {
   display: grid;
-  flex: 1;
-  min-width: 0;
 }
 
 .transfer-name {
-  overflow: hidden;
   color: var(--text);
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .transfer-says {

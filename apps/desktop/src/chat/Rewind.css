@@ -1,6 +1,4 @@
 .message-tools {
-  display: flex;
-  align-items: center;
   gap: 2px;
   min-height: 28px;
   margin: 4px 0 -12px -8px;
@@ -114,8 +112,6 @@
 }
 
 .rewound {
-  display: flex;
-  align-items: center;
   gap: 10px;
   margin: 0 14px;
   padding: 6px 8px 6px 14px;
@@ -138,10 +134,4 @@
 /* Two strips on one message box stand on each other. */
 .strip-place + .rewound-place > .rewound {
   border-radius: 0;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .message-tool {
-    transition: none;
-  }
 }

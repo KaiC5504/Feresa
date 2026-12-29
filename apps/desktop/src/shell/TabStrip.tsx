@@ -1,9 +1,11 @@
-import { createMemo, For, Show } from "solid-js";
+import { Show, untrack } from "solid-js";
 import type { PageSound } from "../browser/shell";
 import { TabSpeaker } from "../browser/TabSpeaker";
 import { ClaudeMark } from "../chat/ClaudeMark";
 import type { DeviceKind } from "../protocol/DeviceKind";
+import { Each, idOf } from "../ui/Each";
 import { Icon, type IconName } from "../ui/Icon";
+import { IconButton } from "../ui/IconButton";
 import { StatusMark } from "../ui/StatusMark";
 import { menuPoint } from "./menuPoint";
 import "./TabStrip.css";
@@ -41,38 +43,35 @@ export function TabStrip(props: {
 }) {
   let list!: HTMLDivElement;
   let add: HTMLButtonElement | undefined;
-  // Keyed by id, so a tab keeps its element, and the focus, while others come, go or change.
-  const ids = createMemo(() => props.tabs.map((tab) => tab.id));
-  const tabOf = (id: string) => props.tabs.find((tab) => tab.id === id);
+  const placeOf = (id: string) => props.tabs.findIndex((tab) => tab.id === id);
 
   function close(id: string) {
-    const at = ids().indexOf(id);
+    const at = placeOf(id);
     props.onClose(id);
     // It stays while it asks what to do with unsaved text.
-    if (ids().includes(id)) return;
+    if (placeOf(id) >= 0) return;
     // The close button that had the focus is gone with its tab; the tab now in its place takes it.
     const tabs = list.querySelectorAll<HTMLElement>('[role="tab"]');
     (tabs[Math.min(at, tabs.length - 1)] ?? add)?.focus();
   }
 
   return (
-    <nav class="tabstrip" aria-label="Tabs" data-drag-region>
-      <div class="tabstrip-tabs" role="tablist" data-drag-region ref={list} onWheel={scrollSideways}>
-        <For each={ids()}>
-          {(id) => {
+    <nav class="tabstrip ui-row" aria-label="Tabs" data-drag-region>
+      <div class="tabstrip-tabs ui-row" role="tablist" data-drag-region ref={list} onWheel={scrollSideways}>
+        <Each of={props.tabs} key={idOf}>
+          {(tab) => {
+            const { id } = untrack(tab);
             const selected = () => id === props.selected;
-            const label = () => tabOf(id)?.label ?? "";
-            const badge = () => tabOf(id)?.badge;
-            const status = () => tabOf(id)?.status;
-            const page = () => tabOf(id)?.page;
+            const label = () => tab().label;
+            const page = () => tab().page;
             return (
-              <div class="tab" classList={{ "tab-selected": selected() }}>
+              <div class="tab ui-row" classList={{ "tab-selected": selected() }}>
                 <button
                   type="button"
                   role="tab"
-                  class="tab-label"
+                  class="tab-label ui-row"
                   aria-selected={selected()}
-                  title={tabOf(id)?.title ?? (page() || tabOf(id)?.cut ? label() : undefined)}
+                  title={tab().title ?? (page() || tab().cut ? label() : undefined)}
                   onClick={() => props.onSelect(id)}
                   onDblClick={() => props.onRename?.(id)}
                   onContextMenu={(event) => {
@@ -82,22 +81,22 @@ export function TabStrip(props: {
                   }}
                 >
                   <Show
-                    when={tabOf(id)?.claude}
-                    fallback={<Show when={tabOf(id)?.icon}>{(icon) => <Icon name={icon()} />}</Show>}
+                    when={tab().claude}
+                    fallback={<Show when={tab().icon}>{(icon) => <Icon name={icon()} />}</Show>}
                   >
                     <ClaudeMark />
                   </Show>
                   <Show
-                    when={tabOf(id)?.device}
+                    when={tab().device}
                     fallback={
-                      <Show when={status() !== undefined || tabOf(id)?.unread}>
-                        <StatusMark status={status() ?? "idle"} unread={tabOf(id)?.unread} />
+                      <Show when={tab().status !== undefined || tab().unread}>
+                        <StatusMark status={tab().status ?? "idle"} unread={tab().unread} />
                       </Show>
                     }
                   >
                     {(kind) => <Icon name={kind()} />}
                   </Show>
-                  <Show when={page() || tabOf(id)?.cut} fallback={label()}>
+                  <Show when={page() || tab().cut} fallback={label()}>
                     <Show when={page()}>
                       <Show when={page()?.icon} fallback={<Icon name="globe" />}>
                         {(icon) => <img class="tab-icon" src={icon()} alt="" />}
@@ -107,9 +106,9 @@ export function TabStrip(props: {
                       {label()}
                     </span>
                   </Show>
-                  <Show when={badge() !== undefined}>
+                  <Show when={tab().badge !== undefined}>
                     {" "}
-                    <span class="tab-badge">{badge()}</span>
+                    <span class="tab-badge">{tab().badge}</span>
                   </Show>
                 </button>
                 <Show when={page()?.sound}>
@@ -117,9 +116,9 @@ export function TabStrip(props: {
                 </Show>
                 <button
                   type="button"
-                  class="tab-close"
-                  classList={{ "tab-close-unsaved": tabOf(id)?.unsaved }}
-                  aria-label={`Close ${label()}${tabOf(id)?.unsaved ? ", not saved" : ""}`}
+                  class="tab-close ui-center"
+                  classList={{ "tab-close-unsaved": tab().unsaved }}
+                  aria-label={`Close ${label()}${tab().unsaved ? ", not saved" : ""}`}
                   onClick={() => close(id)}
                 >
                   <Icon name="close" small />
@@ -127,18 +126,17 @@ export function TabStrip(props: {
               </div>
             );
           }}
-        </For>
+        </Each>
       </div>
       <Show when={props.onAdd}>
-        <button
-          type="button"
-          class="icon-button tabstrip-add"
-          aria-label="New tab"
+        <IconButton
+          unhinted
+          class="tabstrip-add"
+          icon="plus"
+          label="New tab"
           ref={add}
           onClick={(event) => props.onAdd?.(event.currentTarget)}
-        >
-          <Icon name="plus" />
-        </button>
+        />
       </Show>
     </nav>
   );

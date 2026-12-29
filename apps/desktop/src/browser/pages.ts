@@ -1,9 +1,11 @@
 import { batch, createEffect, createMemo, createSignal, on, onCleanup, untrack } from "solid-js";
 import { carriesTyped, carry } from "../shell/carry";
 import { type AppState, messageOf } from "../state/app";
+import { withEntry } from "../state/collections";
 import { tabKey } from "../state/tabs";
 import type { Handover, Holding } from "../state/update";
 import { within } from "../state/within";
+import { listen } from "../ui/listen";
 import { borrowsKeyboard, createCover } from "./cover";
 import { isSame } from "./same";
 import type { Area, BrowserShell, Download, PageAction, PageKey, PageSound, PageState } from "./shell";
@@ -107,10 +109,8 @@ export function createPages(
   /** The page the keyboard is in, or was until a menu or dialog borrowed it, and what had the focus before. */
   let typedIn: { id: string; from: Element | null } | undefined;
 
-  const without = <T>(all: ReadonlyMap<string, T>, id: string) => new Map([...all].filter(([other]) => other !== id));
-  const setDraft = (id: string, draft?: Draft) =>
-    setDrafts((all) => (draft === undefined ? without(all, id) : new Map(all).set(id, draft)));
-  const setLife = (id: string, life: Life) => setMade((all) => new Map(all).set(id, life));
+  const setDraft = (id: string, draft?: Draft) => setDrafts((all) => withEntry(all, id, draft));
+  const setLife = (id: string, life?: Life) => setMade((all) => withEntry(all, id, life));
   function setState(page: PageState) {
     batch(() => {
       setStates((all) => ({ ...all, [page.id]: page }));
@@ -123,7 +123,7 @@ export function createPages(
     asked.delete(id);
     sounds.delete(id);
     batch(() => {
-      setMade((all) => without(all, id));
+      setLife(id);
       setDraft(id);
       setStates(({ [id]: _, ...rest }) => rest);
     });
@@ -404,16 +404,13 @@ export function createPages(
       if (awaited !== undefined && event.target !== awaited.from) awaited = undefined;
       if (typedIn !== undefined && event.target !== typedIn.from && !borrowsKeyboard(event.target)) typedIn = undefined;
     };
-    document.addEventListener("focusin", onFocusIn);
-    onCleanup(() => document.removeEventListener("focusin", onFocusIn));
+    listen(document, "focusin", onFocusIn);
     onCleanup(
       shell.onPressed(() => {
         if (placed !== undefined) typedIn = { id: placed.id, from: document.activeElement };
       }),
     );
-    const onResize = () => setScreen(wholeWindow());
-    window.addEventListener("resize", onResize);
-    onCleanup(() => window.removeEventListener("resize", onResize));
+    listen(window, "resize", () => setScreen(wholeWindow()));
     onCleanup(
       shell.onState((page) => {
         if (!made().has(page.id)) return;

@@ -124,19 +124,13 @@ function Ready(props: {
     if (startIssues === undefined || picked.length === 0 || busy()) return;
     setPressed(true);
     setProblem();
-    startIssues(props.projectId, picked.map(linkOf), together).then(
-      (failed) => {
-        setPressed(false);
-        if (failed.length > 0) {
-          const numbers = failed.map((f) => `#${f.link.number}`).join(", ");
-          setProblem(`${numbers} did not start: ${failed[0]!.message}`);
-        }
-      },
-      (error: unknown) => {
-        setPressed(false);
-        setProblem(messageOf(error));
-      },
-    );
+    startIssues(props.projectId, picked.map(linkOf), together)
+      .then((failed) => {
+        const numbers = failed.map((f) => `#${f.link.number}`).join(", ");
+        if (failed.length > 0) setProblem(`${numbers} did not start: ${failed[0]!.message}`);
+      })
+      .catch((error: unknown) => setProblem(messageOf(error)))
+      .finally(() => setPressed(false));
   }
 
   return (
@@ -177,7 +171,7 @@ function Ready(props: {
         <span class="draft-meta">{props.isAfar ? `Starts on this PC. ${props.reason}` : props.reason}</span>
       </div>
       <Show when={problem()}>{(text) => <p class="draft-problem">{text()}</p>}</Show>
-      <ul class="batch-rows">
+      <ul class="batch-rows in-stack">
         <For each={props.issues}>
           {(number) => {
             const summary = () => summaries.of(number);
@@ -208,12 +202,14 @@ function Ready(props: {
                 </button>
                 <button
                   type="button"
-                  class="batch-row"
+                  class="batch-row in-row"
                   title={summaries.problem(number)?.message ?? summary()?.title}
                   onClick={() => openRow(number)}
                 >
                   <IssueMark state={state() ?? "open"} muted={state() === undefined} label={state() && stateWord(state()!)} />
-                  <span class="batch-title">{summary()?.title ?? named(number)?.title ?? `Issue ${shown()}`}</span>
+                  <span class="batch-title one-line">
+                    {summary()?.title ?? named(number)?.title ?? `Issue ${shown()}`}
+                  </span>
                   <Show when={why()}>{(text) => <span class="batch-why">{text()}</span>}</Show>
                   <span class="batch-number">{shown()}</span>
                 </button>

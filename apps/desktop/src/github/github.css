@@ -2,10 +2,6 @@
   /* The edge of the column every GitHub page shares, wherever it scrolls. */
   --gh-column: 1680px;
   --gh-edge: max(20px, calc((100% - var(--gh-column)) / 2 + 20px));
-  display: flex;
-  flex: 1;
-  flex-direction: column;
-  min-width: 0;
   min-height: 0;
 }
 
@@ -36,17 +32,13 @@
 
 /* The page head: mark and name, project, kinds, then the one primary action. */
 .gh-head {
-  display: flex;
   flex: none;
   flex-wrap: wrap;
-  align-items: center;
   gap: 12px;
   padding: 4px var(--gh-edge) 12px;
 }
 
 .gh-title {
-  display: flex;
-  align-items: center;
   gap: 8px;
   font-size: 15px;
   font-weight: 650;
@@ -60,8 +52,6 @@
 }
 
 .gh-here {
-  display: inline-flex;
-  align-items: center;
   gap: 7px;
   height: 24px;
   padding: 0 10px;
@@ -77,8 +67,6 @@
 }
 
 .gh-pill {
-  display: inline-flex;
-  align-items: center;
   gap: 7px;
   height: var(--chip-h);
   padding: 0 12px;
@@ -126,8 +114,6 @@
 
 .gh-kinds button,
 .gh-subtabs button {
-  display: inline-flex;
-  align-items: center;
   gap: 7px;
   height: var(--chip-h);
   padding: 0 12px;
@@ -169,26 +155,18 @@
 /* The list: search and state, then the rows. */
 .gh-list {
   position: relative;
-  display: flex;
-  flex: 1;
-  flex-direction: column;
-  min-width: 0;
   min-height: 0;
 }
 
 .gh-tools {
-  display: flex;
   flex: none;
   flex-wrap: wrap;
-  align-items: center;
   gap: 8px;
   padding: 0 var(--gh-edge) 10px;
 }
 
 .gh-search {
-  display: flex;
   flex: 1;
-  align-items: center;
   gap: 8px;
   min-width: 220px;
   height: 32px;
@@ -222,9 +200,7 @@
 }
 
 .gh-filter {
-  display: flex;
   flex-wrap: wrap;
-  align-items: center;
   gap: 6px;
   min-width: 0;
   font-size: 13px;
@@ -240,8 +216,6 @@
 }
 
 .gh-filter-label {
-  display: inline-flex;
-  align-items: center;
   gap: 7px;
   max-width: 220px;
   height: var(--chip-h);
@@ -251,19 +225,9 @@
   background: var(--surface);
 }
 
-.gh-filter-label > span {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 .gh-filter-label button {
-  display: grid;
-  flex: none;
-  place-items: center;
   width: 20px;
   height: 20px;
-  border-radius: var(--r-pill);
   color: var(--text-3);
 }
 
@@ -273,8 +237,6 @@
 }
 
 .gh-filter-button {
-  display: inline-flex;
-  align-items: center;
   gap: 7px;
   height: var(--chip-h);
   padding: 0 10px;
@@ -289,7 +251,6 @@
   color: var(--text);
 }
 
-.gh-filter-label button:hover,
 .gh-filter-button:hover:enabled,
 .gh-filter-button[aria-expanded="true"],
 .gh-icon-button:hover,
@@ -331,12 +292,8 @@
 }
 
 .gh-icon-button {
-  display: grid;
-  flex: none;
-  place-items: center;
   width: var(--chip-h);
   height: var(--chip-h);
-  border-radius: var(--r-pill);
   color: var(--text-3);
 }
 
@@ -345,13 +302,6 @@
   min-height: 0;
   overflow: auto;
   padding: 0 calc(var(--gh-edge) - 8px) 12px;
-}
-
-.gh-rows {
-  display: flex;
-  flex-direction: column;
-  padding: 0;
-  list-style: none;
 }
 
 .gh-row {
@@ -382,8 +332,6 @@
 
 /* The rare issues, under all the others. */
 .gh-fold {
-  display: flex;
-  align-items: center;
   gap: 12px;
   width: 100%;
   margin-top: 4px;
@@ -408,9 +356,7 @@
 
 /* The issues kept only on this PC, above the ones on GitHub. */
 .gh-local {
-  display: flex;
   flex: none;
-  flex-direction: column;
   max-height: 50%;
   margin: 0 var(--gh-edge) 12px;
   border: 1px solid var(--line);
@@ -419,10 +365,8 @@
 }
 
 .gh-local-line {
-  display: flex;
   flex: none;
   flex-wrap: wrap;
-  align-items: center;
   gap: 8px;
   padding: 7px 8px 7px 15px;
 }
@@ -507,8 +451,6 @@
   position: absolute;
   bottom: 18px;
   left: 50%;
-  display: flex;
-  flex-direction: column;
   align-items: center;
   gap: 8px;
   transform: translateX(-50%);
@@ -550,8 +492,6 @@
 }
 
 .gh-startbar {
-  display: flex;
-  align-items: center;
   gap: 8px;
   padding: 6px 6px 6px 16px;
 }
@@ -611,8 +551,6 @@
 }
 
 .gh-row-comments {
-  display: inline-flex;
-  align-items: center;
   align-self: start;
   gap: 5px;
   margin-top: 2px;
@@ -621,10 +559,8 @@
 }
 
 .gh-row-meta {
-  display: flex;
   flex-wrap: wrap;
   grid-column: 2 / 4;
-  align-items: center;
   gap: 4px 10px;
   color: var(--text-3);
   font-size: 12.5px;
@@ -656,8 +592,6 @@
 }
 
 .gh-in-session {
-  display: inline-flex;
-  align-items: center;
   gap: 5px;
   color: var(--accent-text);
 }
@@ -688,9 +622,7 @@
 }
 
 .gh-problem {
-  display: flex;
   flex-wrap: wrap;
-  align-items: center;
   gap: 8px 12px;
   margin: 8px 10px;
   padding: 10px 14px;
@@ -718,8 +650,6 @@
 
 /* An item or form in place of the list. */
 .gh-scroll {
-  flex: 1;
-  min-width: 0;
   min-height: 0;
   overflow: auto;
   scrollbar-gutter: stable;
@@ -732,16 +662,12 @@
 }
 
 .gh-crumb {
-  display: flex;
-  align-items: center;
   gap: 8px;
   margin-bottom: 12px;
   color: var(--text-3);
 }
 
 .gh-back {
-  display: inline-flex;
-  align-items: center;
   gap: 6px;
   color: var(--text-3);
 }
@@ -787,8 +713,6 @@
 }
 
 .gh-title-edit {
-  display: flex;
-  align-items: center;
   gap: 8px;
 }
 
@@ -809,15 +733,11 @@
 }
 
 .gh-flag {
-  display: inline-flex;
-  align-items: center;
   gap: 6px;
 }
 
 .gh-bar {
-  display: flex;
   flex-wrap: wrap;
-  align-items: center;
   gap: 10px;
   margin: 10px 0 6px;
   color: var(--text-3);
@@ -825,8 +745,6 @@
 }
 
 .gh-state {
-  display: inline-flex;
-  align-items: center;
   gap: 6px;
   height: 28px;
   padding: 0 12px;
@@ -896,8 +814,6 @@
 }
 
 .gh-side h3 {
-  display: flex;
-  align-items: center;
   justify-content: space-between;
   min-height: 24px;
   margin-bottom: 4px;
@@ -929,8 +845,6 @@
 }
 
 .gh-act {
-  display: flex;
-  align-items: center;
   gap: 10px;
   width: calc(100% + 16px);
   height: 30px;
@@ -1003,8 +917,6 @@
 .gh-avatar {
   position: relative;
   z-index: 1;
-  display: grid;
-  place-items: center;
   width: 32px;
   height: 32px;
   border: 2px solid var(--page);
@@ -1020,9 +932,7 @@
 }
 
 .gh-card-head {
-  display: flex;
   flex-wrap: wrap;
-  align-items: center;
   gap: 8px;
   padding: 9px 16px;
   border-bottom: 1px solid var(--line);
@@ -1037,8 +947,6 @@
 
 /* As high as the words beside them, so a head with them is as high as one without. */
 .gh-text-tools {
-  display: inline-flex;
-  align-items: center;
   gap: 8px;
   margin: -5px -8px -5px auto;
 }
@@ -1085,16 +993,12 @@
 }
 
 .gh-reactions {
-  display: flex;
   flex-wrap: wrap;
-  align-items: center;
   gap: 6px;
   padding: 0 16px 12px;
 }
 
 .gh-reaction {
-  display: inline-flex;
-  align-items: center;
   gap: 6px;
   height: 26px;
   padding: 0 10px;
@@ -1136,8 +1040,6 @@
 }
 
 .gh-emoji-menu button {
-  display: grid;
-  place-items: center;
   width: 32px;
   height: 32px;
   border-radius: var(--r-pill);
@@ -1182,18 +1084,11 @@
   padding: 8px 16px;
 }
 
-.gh-subs ul {
-  padding: 0;
-  list-style: none;
-}
-
 .gh-subs li {
   position: relative;
 }
 
 .gh-sub {
-  display: flex;
-  align-items: center;
   gap: 10px;
   width: 100%;
   padding: 8px 48px 8px 16px;
@@ -1221,8 +1116,6 @@
 
 .gh-event {
   position: relative;
-  display: flex;
-  align-items: center;
   gap: 10px;
   margin: 0 0 16px 6px;
   color: var(--text-3);
@@ -1231,9 +1124,7 @@
 
 .gh-event-icon {
   z-index: 1;
-  display: grid;
   flex: none;
-  place-items: center;
   width: 20px;
   height: 20px;
   border-radius: var(--r-pill);
@@ -1258,8 +1149,6 @@
 }
 
 .gh-review-tag {
-  display: inline-flex;
-  align-items: center;
   height: 22px;
   margin-left: auto;
   padding: 0 9px;
@@ -1372,10 +1261,8 @@
 }
 
 .gh-box-bar {
-  display: flex;
   flex-wrap: wrap;
   justify-content: flex-end;
-  align-items: center;
   gap: 8px;
   padding: 8px 10px;
   border-top: 1px solid var(--line);
@@ -1396,8 +1283,6 @@
 }
 
 .gh-split button:last-child {
-  display: grid;
-  place-items: center;
   padding: 0 10px 0 8px;
   border-left: 1px solid var(--line-2);
   border-radius: 0 var(--r-pill) var(--r-pill) 0;
@@ -1683,16 +1568,12 @@
 }
 
 .gh-details {
-  display: inline-flex;
-  align-items: center;
   gap: 4px;
   color: var(--text-3);
   font-size: 12.5px;
 }
 
 .gh-day {
-  display: flex;
-  align-items: center;
   gap: 8px;
   margin: 14px 0 8px 2px;
   color: var(--text-3);
@@ -1772,8 +1653,6 @@
 }
 
 .gh-file-list {
-  display: flex;
-  flex-direction: column;
   align-self: start;
   max-height: 100%;
   overflow-y: auto;
@@ -1783,9 +1662,7 @@
 }
 
 .gh-file-list button {
-  display: flex;
   flex: none;
-  align-items: center;
   gap: 8px;
   width: 100%;
   min-width: 0;
@@ -1803,9 +1680,6 @@
 
 .gh-file-name {
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .gh-file-list .diff-counts {
@@ -1828,8 +1702,6 @@
 }
 
 .gh-parent {
-  display: flex;
-  align-items: center;
   gap: 8px;
   margin: -8px 0 12px;
   color: var(--text-3);
@@ -1837,8 +1709,6 @@
 }
 
 .gh-form {
-  display: flex;
-  flex-direction: column;
   gap: 14px;
 }
 
@@ -1885,8 +1755,6 @@
 }
 
 .gh-ask-status {
-  display: flex;
-  align-items: center;
   gap: 8px;
   margin-top: 6px;
   color: var(--text-3);
@@ -1898,8 +1766,6 @@
 }
 
 .gh-or {
-  display: flex;
-  align-items: center;
   gap: 10px;
   color: var(--text-3);
   font-size: 12px;
@@ -1941,15 +1807,11 @@
 }
 
 .gh-picker {
-  display: flex;
   flex-wrap: wrap;
-  align-items: center;
   gap: 6px;
 }
 
 .gh-picked {
-  display: inline-flex;
-  align-items: center;
   gap: 6px;
   height: 24px;
   padding: 0 4px 0 9px;
@@ -1966,8 +1828,6 @@
 }
 
 .gh-picked button {
-  display: grid;
-  place-items: center;
   width: 18px;
   height: 18px;
   border-radius: var(--r-pill);
@@ -1975,8 +1835,6 @@
 }
 
 .gh-add-chip {
-  display: inline-flex;
-  align-items: center;
   gap: 5px;
   height: 24px;
   padding: 0 10px;
@@ -1987,10 +1845,8 @@
 }
 
 .gh-foot {
-  display: flex;
   flex-wrap: wrap;
   justify-content: flex-end;
-  align-items: center;
   gap: 8px;
   padding-top: 4px;
 }
@@ -2001,8 +1857,6 @@
 }
 
 .gh-draft-check {
-  display: inline-flex;
-  align-items: center;
   gap: 8px;
   margin-right: auto;
   color: var(--text-2);
@@ -2016,17 +1870,13 @@
 }
 
 .gh-branches {
-  display: flex;
   flex-wrap: wrap;
-  align-items: center;
   gap: 10px;
   margin-bottom: 16px;
   color: var(--text-3);
 }
 
 .gh-branch-chip {
-  display: inline-flex;
-  align-items: center;
   gap: 6px;
   height: var(--chip-h);
   padding: 0 12px;
@@ -2055,8 +1905,6 @@
 }
 
 .gh-warn {
-  display: flex;
-  align-items: center;
   gap: 8px;
   padding: 9px 16px;
   border-top: 1px solid var(--line);
@@ -2065,11 +1913,7 @@
 }
 
 .gh-sessions {
-  display: flex;
-  flex-direction: column;
   gap: 2px;
-  padding: 0;
-  list-style: none;
 }
 
 .gh-session {

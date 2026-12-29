@@ -8,7 +8,7 @@ import { type DeleteOptions, messageOf } from "../state/app";
 import { createAsk } from "../state/ask";
 import { Alert } from "../ui/Alert";
 import { Button } from "../ui/Button";
-import { count, lostIn, nameOf } from "./losses";
+import { count, lossesOf, lostIn, nameOf } from "./losses";
 import { Modal } from "./Modal";
 import { SizeText } from "./SizeText";
 import "./flows.css";
@@ -52,21 +52,36 @@ export function Dialog(props: {
 
 type Losses = { lead: string; names: string[] };
 
+/** What would be lost, by name, under a line that says so. */
+function Lost(props: Losses) {
+  return (
+    <Show when={props.names.length > 0}>
+      <p class="dialog-lead">{props.lead}</p>
+      <ul class="dialog-losses dialog-names">
+        <For each={props.names}>{(name) => <li>{name}</li>}</For>
+      </ul>
+    </Show>
+  );
+}
+
 /** Asks before something is removed; stays open with the reason if it fails. */
 export function ConfirmDialog(props: {
   title: string;
   /** Its text; a list is one paragraph each. */
   body?: string | string[];
-  /** What would be lost, by name, under a line that says so. */
   losses?: Losses | Losses[];
+  children?: JSX.Element;
   action: string;
+  /** Its button takes no click yet. */
+  held?: boolean;
   cancel?: string;
   onConfirm(): Promise<void>;
+  onFailed?(): void;
   onClose(): void;
   /** A second way forward beside the action, such as doing it later. */
   secondary?: { label: string; onClick(): void };
 }) {
-  const { busy, problem, run } = createAsk({ done: () => props.onClose() });
+  const { busy, problem, run } = createAsk({ done: () => props.onClose(), failed: () => props.onFailed?.() });
   return (
     <Dialog
       title={props.title}
@@ -84,7 +99,7 @@ export function ConfirmDialog(props: {
             )}
           </Show>
           <span class="dialog-danger">
-            <Button disabled={busy()} onClick={() => void run(() => props.onConfirm())}>
+            <Button disabled={busy() || props.held} onClick={() => void run(() => props.onConfirm())}>
               {props.action}
             </Button>
           </span>
@@ -92,16 +107,8 @@ export function ConfirmDialog(props: {
       }
     >
       <For each={[props.body ?? []].flat()}>{(text) => <p>{text}</p>}</For>
-      <For each={[props.losses ?? []].flat().filter(({ names }) => names.length > 0)}>
-        {({ lead, names }) => (
-          <>
-            <p class="dialog-lead">{lead}</p>
-            <ul class="dialog-losses dialog-names">
-              <For each={names}>{(name) => <li>{name}</li>}</For>
-            </ul>
-          </>
-        )}
-      </For>
+      <For each={[props.losses ?? []].flat()}>{(losses) => <Lost {...losses} />}</For>
+      {props.children}
     </Dialog>
   );
 }
@@ -155,12 +162,7 @@ export function RenameDialog(props: {
 function UnsavedFiles(props: { paths: string[]; editor?: string }) {
   return (
     <>
-      <Show when={props.paths.length > 0}>
-        <p class="dialog-lead">What you typed in these files is not saved:</p>
-        <ul class="dialog-losses dialog-names">
-          <For each={props.paths}>{(path) => <li>{path}</li>}</For>
-        </ul>
-      </Show>
+      <Lost lead="What you typed in these files is not saved:" names={props.paths} />
       <Show when={props.editor}>{(name) => <p class="dialog-lead">The {name()} editor is open there. What is not saved in it is lost.</p>}</Show>
     </>
   );
@@ -204,7 +206,6 @@ export function RemoveProjectDialog(props: {
   onClose(): void;
 }) {
   const [check, { refetch }] = createResource(() => props.check());
-  const { busy, problem, run } = createAsk({ done: () => props.onClose(), failed: () => void refetch() });
   const made = () => (check.state === "ready" ? (check().made ?? []) : []);
   const lost = () => made().filter((one) => one.stays === undefined);
   const staying = () => made().filter((one) => one.stays !== undefined);
@@ -212,24 +213,15 @@ export function RemoveProjectDialog(props: {
   const reread = createReread(wouldLose);
 
   return (
-    <Dialog
+    <ConfirmDialog
       title={`Remove “${props.name}” from Feresa?`}
-      error={problem()}
-      busy={busy()}
+      body={`Its sessions, their chats and their temp files are removed from Feresa. ${KEPT}`}
+      action={wouldLose() ? "Remove anyway" : "Remove project"}
+      held={reread()}
+      onConfirm={() => props.onRemove(lost().length > 0 ? check()?.id : undefined)}
+      onFailed={() => void refetch()}
       onClose={props.onClose}
-      cancel="Cancel"
-      actions={
-        <span class="dialog-danger">
-          <Button
-            disabled={busy() || reread()}
-            onClick={() => void run(() => props.onRemove(lost().length > 0 ? check()?.id : undefined))}
-          >
-            {wouldLose() ? "Remove anyway" : "Remove project"}
-          </Button>
-        </span>
-      }
     >
-      <p>Its sessions, their chats and their temp files are removed from Feresa. {KEPT}</p>
       <UnsavedFiles paths={props.unsaved} editor={props.editor} />
       <Show when={lost().length > 0}>
         <p class="dialog-made-label">In those temp files, saved nowhere else:</p>
@@ -259,7 +251,7 @@ export function RemoveProjectDialog(props: {
           </For>
         </ul>
       </Show>
-    </Dialog>
+    </ConfirmDialog>
   );
 }
 
@@ -287,7 +279,9 @@ export function DeleteSessionDialog(props: {
   const [deleteBranch, setDeleteBranch] = createSignal(true);
   const tickId = createUniqueId();
   const ownWorktree = () => props.session.worktree?.made_by_feresa === true;
-  const made = () => (check.state === "ready" ? (check().made ?? []) : []);
+  /** What the check found, once it has. */
+  const found = () => (check.state === "ready" ? check() : undefined);
+  const made = () => found()?.made ?? [];
   // Only a hint beside each folder, so failing to count them holds nothing up.
   const [sizes, { refetch: recount }] = createResource(() => props.sizes().catch(() => []));
   const checking = () => check.state !== "ready" && check.state !== "errored";
@@ -301,14 +295,13 @@ export function DeleteSessionDialog(props: {
     if (unchecked()) return "Unknown";
     return temp() === undefined ? "None" : sizeOf(temp()!.path);
   };
-  const worktree = () => (check.state === "ready" ? check().worktree : undefined);
-  const unreadable = () => (check.state === "ready" ? check().unreadable : undefined);
+  const worktree = () => found()?.worktree;
+  const unreadable = () => found()?.unreadable;
   /** The check itself did not get through, so nothing is known to agree to. */
   const unchecked = () => check.state === "errored";
   const unknown = () => unchecked() || unreadable() !== undefined;
   /** Empty when there is none left to delete. */
-  const branch = () =>
-    check.state === "ready" ? (check().worktree?.branch ?? "") : ownWorktree() ? props.session.worktree!.branch : "";
+  const branch = () => (found() !== undefined ? worktree()?.branch : ownWorktree() && props.session.worktree!.branch) || "";
   // The tick stays set when the branch turns out to be the owner's.
   const deletesBranch = () => deleteBranch() && !unknown() && !worktree()?.branch_kept && branch() !== "";
   const wouldLose = () => {
@@ -326,7 +319,7 @@ export function DeleteSessionDialog(props: {
     props.onDelete({
       deleteBranch: deletesBranch(),
       force: unreadable() !== undefined,
-      agreed: wouldLose() && check.state === "ready" ? check().id : undefined,
+      agreed: wouldLose() ? found()?.id : undefined,
     });
     props.onClose();
   }
@@ -369,7 +362,7 @@ export function DeleteSessionDialog(props: {
         )}
       </Show>
       <Show
-        when={check.state === "ready" && check().shared}
+        when={found()?.shared}
         fallback={
           <p>
             {ownWorktree()
@@ -383,18 +376,15 @@ export function DeleteSessionDialog(props: {
       <Show when={worktree()}>
         {(w) => (
           <ul class="dialog-losses">
-            <Show when={w().uncommitted > 0}>
-              <li>{count(w().uncommitted, "file not committed", "files not committed")}</li>
-            </Show>
-            <Show when={w().unbranched > 0}>
-              <li>{count(w().unbranched, "commit found nowhere else", "commits found nowhere else")}</li>
-            </Show>
-            <Show when={w().unpushed > 0}>
-              <li>{count(w().unpushed, "commit not pushed", "commits not pushed")}</li>
-            </Show>
-            <Show when={deletesBranch() && !w().merged}>
-              <li>Branch {w().branch} not merged</li>
-            </Show>
+            <For
+              each={[
+                ...lossesOf(w()),
+                w().unpushed > 0 && count(w().unpushed, "commit not pushed", "commits not pushed"),
+                deletesBranch() && !w().merged && `Branch ${w().branch} not merged`,
+              ].filter(Boolean)}
+            >
+              {(loss) => <li>{loss}</li>}
+            </For>
           </ul>
         )}
       </Show>
@@ -411,7 +401,7 @@ export function DeleteSessionDialog(props: {
           when={!worktree()?.branch_kept}
           fallback={<p>Branch {branch()} stays: it was yours before this session.</p>}
         >
-          <label class="dialog-tick" for={tickId}>
+          <label class="dialog-tick ui-row" for={tickId}>
             <input
               id={tickId}
               type="checkbox"

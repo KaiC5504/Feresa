@@ -7,8 +7,6 @@
 }
 
 .devices-column {
-  display: flex;
-  flex-direction: column;
   gap: 16px;
   width: min(560px, 100%);
   margin: 0 auto;
@@ -18,8 +16,6 @@
 .devices-head {
   position: relative;
   isolation: isolate;
-  display: flex;
-  flex-direction: column;
   align-items: center;
   gap: 6px;
   padding: 14px 0 10px;
@@ -54,8 +50,6 @@
 }
 
 .device-row {
-  display: flex;
-  align-items: center;
   gap: 12px;
   min-height: 58px;
 }
@@ -66,22 +60,6 @@
 
 .device-row > .icon {
   color: var(--text-2);
-}
-
-.device-who {
-  display: flex;
-  flex: 1;
-  flex-direction: column;
-  min-width: 0;
-}
-
-.device-name,
-.send-name,
-.send-path,
-.send-about {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .device-name {
@@ -106,8 +84,6 @@
 }
 
 .device-sub {
-  display: flex;
-  align-items: center;
   gap: 7px;
 }
 
@@ -191,8 +167,6 @@
 }
 
 .send-row {
-  display: flex;
-  align-items: center;
   gap: 10px;
   min-height: 44px;
   padding-right: 8px;
@@ -204,11 +178,7 @@
 }
 
 .send-open {
-  display: flex;
-  flex: 1;
-  align-items: center;
   gap: 10px;
-  min-width: 0;
   min-height: 44px;
   text-align: left;
 }
@@ -222,12 +192,6 @@
   rotate: 90deg;
 }
 
-.send-name,
-.send-path {
-  flex: 1;
-  min-width: 0;
-}
-
 .send-about {
   max-width: 68%;
 }
@@ -237,8 +201,6 @@
 }
 
 .send-file {
-  display: flex;
-  align-items: center;
   gap: 10px;
   width: 100%;
   min-height: 32px;
@@ -278,8 +240,6 @@
 }
 
 .send-offer-line {
-  display: flex;
-  align-items: center;
   gap: 10px;
 }
 
@@ -304,8 +264,6 @@
 }
 
 .devices-end {
-  display: flex;
-  flex-direction: column;
   align-items: center;
   gap: 12px;
   text-align: center;
@@ -331,8 +289,6 @@
 }
 
 .code {
-  display: flex;
-  flex-direction: column;
   align-items: center;
   gap: 18px;
   padding: 10px 4px 4px;
@@ -355,8 +311,6 @@
 }
 
 .code-digits i {
-  display: grid;
-  place-items: center;
   width: 44px;
   height: 54px;
   border: 1px solid var(--line-2);
@@ -370,16 +324,12 @@
 }
 
 .pair-help {
-  display: flex;
-  flex-direction: column;
   gap: 14px;
 }
 
 .pair-help ul {
   display: grid;
   gap: 10px;
-  padding: 0;
-  list-style: none;
 }
 
 .pair-help li {

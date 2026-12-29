@@ -342,8 +342,7 @@ export class Simulators {
     simulator_rest: this.on(({ udid, claude = false }: { udid: string; claude?: boolean }) => {
       if (claude) this.claudes.delete(udid);
       else if (this.front === udid) this.front = undefined;
-      const inView = this.front === udid && this.shell.window?.isVisible() && !this.shell.window.isMinimized();
-      if (!inView && !this.claudes.has(udid)) this.rest(udid);
+      if (!(this.front === udid && this.shell.isSeen) && !this.claudes.has(udid)) this.rest(udid);
     }),
     simulator_leave: this.on(({ udid }) => this.close(udid)),
     simulator_watch: ({ ports }: { ports: number[] }) => this.watchCommands(ports.filter(Number.isInteger)),

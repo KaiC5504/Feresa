@@ -17,8 +17,6 @@
 }
 
 .skill-field {
-  display: flex;
-  align-items: center;
   justify-content: space-between;
   gap: 10px;
   width: 100%;
@@ -29,12 +27,6 @@
   background: var(--page);
   color: var(--text);
   text-align: left;
-}
-
-.skill-field > span {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .skill-field > svg {
@@ -60,8 +52,6 @@
 }
 
 .skill-filter {
-  display: flex;
-  align-items: center;
   gap: 8px;
   height: var(--chip-h);
   margin-bottom: 6px;
@@ -91,8 +81,6 @@
 }
 
 .skill-row {
-  display: flex;
-  align-items: center;
   gap: 12px;
   height: 32px;
   padding: 0 10px;
@@ -111,12 +99,9 @@
 }
 
 .skill-about {
-  overflow: hidden;
   min-width: 0;
   color: var(--text-3);
   font-size: 0.9em;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .skill-none {
@@ -125,26 +110,20 @@
 }
 
 .start-settings-head {
-  display: flex;
-  align-items: center;
   justify-content: space-between;
   margin: 18px 0 6px;
 }
 
 .start-settings-files {
   max-height: 222px;
-  padding: 0;
   overflow-y: auto;
   border: 1px solid var(--line);
   border-radius: var(--r-row);
   background: var(--page);
   color: var(--text);
-  list-style: none;
 }
 
 .start-settings-files li {
-  display: flex;
-  align-items: center;
   gap: 10px;
   height: 36px;
   padding: 0 6px 0 12px;
@@ -160,9 +139,6 @@
 
 .start-settings-files code {
   flex: 1;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .start-settings-files .start-settings-none {
@@ -170,9 +146,7 @@
 }
 
 .start-settings-remove {
-  display: grid;
   flex: none;
-  place-items: center;
   width: 24px;
   height: 24px;
   border-radius: var(--r-pill);

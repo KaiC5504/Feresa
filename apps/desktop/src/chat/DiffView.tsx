@@ -74,7 +74,7 @@ function pairs(lines: Numbered[]): Pair[] {
 }
 
 /** Highlighted HTML per line of each hunk, worked out one hunk per task so a long file never stalls typing. */
-function useHighlight(hunks: Numbered[][], path: string, on: boolean) {
+function useHighlight(hunks: Numbered[][], path: string, on = false) {
   const [html, setHtml] = createSignal<(string | undefined)[][]>([]);
   if (on) {
     const lang = path.split(/[\/]/).pop()?.split(".").pop() ?? "";
@@ -113,7 +113,7 @@ function SplitSide(props: { hunks: Numbered[][]; side: "left" | "right"; html(hu
           {(hunk, h) => (
             <For each={pairs(hunk)}>
               {(pair) => {
-                const line = props.side === "left" ? pair.left : pair.right;
+                const line = pair[props.side];
                 const index = line === undefined ? -1 : hunk.indexOf(line);
                 return (
                   <div class={`diff-line diff-line-${line?.kind ?? "none"}`}>
@@ -130,17 +130,22 @@ function SplitSide(props: { hunks: Numbered[][]; side: "left" | "right"; html(hu
   );
 }
 
-function FileView(props: {
-  file: FileDiff;
-  layout: DiffLayout;
-  maxLines: number;
-  cutText: string;
+type Props = {
+  files: FileDiff[];
+  layout?: DiffLayout;
+  maxLines?: number;
+  cutText?: string;
+  /** The session's folder: file names are shown from it. */
   workdir?: string;
-  highlight: boolean;
+  /** Colours the code by the file's extension, as the diff tab does. */
+  highlight?: boolean;
+  /** Opens the file itself, where its name leads to it. */
   onOpen?: (path: string) => void;
-}) {
+};
+
+function FileView(props: Props & { file: FileDiff }) {
   const file = props.file;
-  const shown = shownHunks(file, props.maxLines);
+  const shown = shownHunks(file, props.maxLines ?? MAX_LINES);
   const html = useHighlight(shown.hunks, file.path, props.highlight);
   const named = (path: string) => shownPath(path, props.workdir);
   const full = file.old_path !== undefined ? `${file.old_path} → ${file.path}` : file.path;
@@ -196,39 +201,16 @@ function FileView(props: {
         </div>
       </Show>
       <Show when={file.truncated || shown.cut}>
-        <p class="diff-more">{props.cutText}</p>
+        <p class="diff-more">{props.cutText ?? "The rest of this change is too long to show here."}</p>
       </Show>
     </section>
   );
 }
 
-/** `workdir` is the session's folder: file names are shown from it. */
-export function DiffView(props: {
-  files: FileDiff[];
-  layout?: DiffLayout;
-  maxLines?: number;
-  cutText?: string;
-  workdir?: string;
-  /** Colours the code by the file's extension, as the diff tab does. */
-  highlight?: boolean;
-  /** Opens the file itself, where its name leads to it. */
-  onOpen?: (path: string) => void;
-}) {
+export function DiffView(props: Props) {
   return (
     <div class="diff">
-      <For each={props.files}>
-        {(file) => (
-          <FileView
-            file={file}
-            layout={props.layout ?? "unified"}
-            maxLines={props.maxLines ?? MAX_LINES}
-            cutText={props.cutText ?? "The rest of this change is too long to show here."}
-            workdir={props.workdir}
-            highlight={props.highlight === true}
-            onOpen={props.onOpen}
-          />
-        )}
-      </For>
+      <For each={props.files}>{(file) => <FileView {...props} file={file} />}</For>
     </div>
   );
 }

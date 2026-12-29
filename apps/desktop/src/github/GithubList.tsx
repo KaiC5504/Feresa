@@ -58,13 +58,13 @@ export function Row(props: {
       >
         <GhIcon name={mark().icon} class={`gh-tone-${mark().tone}`} />
         <span class="gh-row-title">{props.summary.title}</span>
-        <span class="gh-row-comments">
+        <span class="gh-row-comments ui-inline">
           <Show when={props.summary.comments > 0}>
             <GhIcon name="comment" />
             <span aria-label={`${props.summary.comments} comments`}>{props.summary.comments}</span>
           </Show>
         </span>
-        <span class="gh-row-meta">
+        <span class="gh-row-meta ui-row">
           <span class="gh-mono">#{props.summary.number}</span>
           <span>
             {props.summary.author} · {ago(props.summary.created_ms, now())}
@@ -74,7 +74,7 @@ export function Row(props: {
           </Show>
           <Labels labels={props.summary.labels} />
           <Show when={props.inSession}>
-            <span class="gh-in-session">
+            <span class="gh-in-session ui-inline">
               <GhIcon name="term" />
               In a session
             </span>
@@ -122,7 +122,7 @@ function Dock(props: { list: HTMLElement; children: JSX.Element }) {
     props.list.style.removeProperty("--gh-dock-h");
   });
   return (
-    <div ref={dock} class="gh-dock">
+    <div ref={dock} class="gh-dock ui-stack">
       {props.children}
     </div>
   );
@@ -254,11 +254,16 @@ export function GithubList(props: {
     if (narrowed()) return "Nothing matches.";
     return `No ${filter().closed ? "closed" : "open"} ${props.kind === "issue" ? "issues" : "pull requests"}.`;
   };
+  const NoRows = (own: { known: boolean }) => (
+    <Show when={own.known} fallback={<SkeletonRows count={6} />}>
+      <p class="gh-note">{nothing()}</p>
+    </Show>
+  );
 
   return (
     <div
       ref={listEl}
-      class="gh-list"
+      class="gh-list ui-stack ui-grow"
       classList={{ "gh-ticking": ticked().length > 0 }}
       onKeyDown={(event) => {
         if (event.key !== "Escape" || event.defaultPrevented || (ticked().length === 0 && said() === undefined)) return;
@@ -268,9 +273,9 @@ export function GithubList(props: {
         clear();
       }}
     >
-      <div class="gh-tools">
+      <div class="gh-tools ui-row">
         <form
-          class="gh-search"
+          class="gh-search ui-row"
           role="search"
           onSubmit={(event) => {
             event.preventDefault();
@@ -294,7 +299,7 @@ export function GithubList(props: {
         <Show when={props.kind === "issue"}>
           <button
             type="button"
-            class="gh-filter-button"
+            class="gh-filter-button ui-inline"
             aria-pressed={filter().priorityFirst}
             title={noPriorities() ? "This project has no priority labels" : "High, medium, low, then the rest"}
             disabled={noPriorities() && !filter().priorityFirst}
@@ -332,7 +337,7 @@ export function GithubList(props: {
         }}
       >
         <Show when={props.kind === "issue" && !filter().closed}>{props.above}</Show>
-        <Show when={list()} fallback={<Show when={knownEmpty()} fallback={<SkeletonRows count={6} />}><p class="gh-note">{nothing()}</p></Show>}>
+        <Show when={list()} fallback={<NoRows known={knownEmpty()} />}>
           {(now) => (
             <>
               <Show when={now().state === "failed" && now().message}>
@@ -341,12 +346,12 @@ export function GithubList(props: {
               <Show
                 when={now().items.length > 0}
                 fallback={
-                  <Show when={now().folded === undefined && now().more === undefined && (now().state === "ready" || (now().state === "loading" && knownEmpty()))} fallback={<Show when={now().folded === undefined && now().more === undefined && now().state === "loading"}><SkeletonRows count={6} /></Show>}>
-                    <p class="gh-note">{nothing()}</p>
+                  <Show when={now().folded === undefined && now().more === undefined && now().state !== "failed"}>
+                    <NoRows known={now().state === "ready" || knownEmpty()} />
                   </Show>
                 }
               >
-                <ul class="gh-rows" aria-label={words().many}>
+                <ul class="gh-rows ui-stack ui-list" aria-label={words().many}>
                   <For each={now().items}>
                     {row}
                   </For>
@@ -357,7 +362,7 @@ export function GithubList(props: {
                   <>
                     <button
                       type="button"
-                      class="gh-fold"
+                      class="gh-fold ui-row"
                       aria-expanded={folded().open}
                       onClick={() => props.store.fold(props.projectId, props.kind, folded().open)}
                     >
@@ -366,7 +371,7 @@ export function GithubList(props: {
                       {folded().atLeast ? "+" : ""} rare
                     </button>
                     <Show when={folded().items.length > 0}>
-                      <ul class="gh-rows" aria-label="Rare">
+                      <ul class="gh-rows ui-stack ui-list" aria-label="Rare">
                         <For each={folded().items}>{row}</For>
                       </ul>
                     </Show>
@@ -396,7 +401,7 @@ export function GithubList(props: {
             )}
           </Show>
           <Show when={ticked().length > 0}>
-            <div class="gh-startbar" role="toolbar" aria-label="Ticked issues" aria-busy={starting()}>
+            <div class="gh-startbar ui-row" role="toolbar" aria-label="Ticked issues" aria-busy={starting()}>
               <span class="gh-startbar-count">{ticked().length} selected</span>
               <GhButton kind="ghost" onClick={selectAll}>Select all</GhButton>
               <GhButton kind="ghost" onClick={clear}>Clear</GhButton>

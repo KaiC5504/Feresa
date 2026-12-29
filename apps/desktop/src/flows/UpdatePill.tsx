@@ -42,7 +42,7 @@ export function UpdatePill(props: { at: PillPlace; children: JSX.Element }) {
     <Portal>
       <div class="app-update-room" classList={{ "is-placed": props.at.place() !== undefined }} style={tracks()}>
         <div
-          class="banner app-update"
+          class="banner app-update ui-inline"
           classList={{ "is-held": props.at.held() }}
           role="status"
           title="Drag to move, right-click to put back"

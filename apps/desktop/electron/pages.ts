@@ -4,7 +4,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { app, type Input, session, type Session, type WebContents, webContents, type WebPreferences } from "electron";
 import type { Area, PageAction, Rect, Settled } from "../src/browser/shell";
 import { Downloads } from "./downloads";
-import type { DownloadsNative, KeptPage, KeptPages, Matches } from "./kept";
+import type { KeptPage, KeptPages, Matches } from "./kept";
 import { native } from "./native";
 import { Ads } from "./pages/ads";
 import { Asking } from "./pages/asking";
@@ -73,7 +73,7 @@ export class Pages {
   readonly asking: Asking;
   private readonly boxes: Boxes;
   private readonly popups: Popups;
-  private readonly downloads: Downloads;
+  readonly downloads: Downloads;
   readonly stores: Stores;
   private readonly carried: Carried;
   private kept: SiteZooms | undefined;
@@ -150,20 +150,6 @@ export class Pages {
       popups: this.popups.keep(),
       downloads: this.downloads.keep(),
     };
-  }
-
-  /** From the program before, once nothing is under way there. */
-  takeDownloads() {
-    this.downloads.takeOver();
-  }
-
-  downloadsWith(native: unknown) {
-    return this.downloads.isWith(native as DownloadsNative);
-  }
-
-  /** For an interface that may not have heard what pages ask the owner. */
-  asksAgain() {
-    this.asking.tellAgain();
   }
 
   all(): OpenPage[] {
@@ -309,7 +295,7 @@ export class Pages {
     heard.on("context-menu", (_event, at) => contextMenu(page, at, shell, (url, from) => this.popups.openTab(page, url, true, from)));
     heard.on("before-input-event", (event, input) => {
       if (input.type !== "keyDown") return;
-      if (page.work.presses) page.pressedByClaude();
+      if (page.work.presses) page.claudeAt = Date.now();
       else if (this.key(page, input, event.defaultPrevented)) event.preventDefault();
     });
     heard.on("input-event", (_event, input) => {
@@ -318,10 +304,11 @@ export class Pages {
       if (input.type !== "mouseDown") return;
       if (page.work.clicks) {
         page.work.clicks = false;
-        return page.pressedByClaude();
+        page.claudeAt = Date.now();
+        return;
       }
       const { button, modifiers = [] } = input as Electron.MouseInputEvent;
-      page.pressed(button ?? "left", modifiers.includes("control"), modifiers.includes("shift"));
+      page.press = { button: button ?? "left", ctrl: modifiers.includes("control"), shift: modifiers.includes("shift"), at: Date.now() };
       shell.emit("feresa://browser/pressed", null);
     });
     if (this.popups.has(page) || !isInDocument)
@@ -344,7 +331,7 @@ export class Pages {
   private key(page: OpenPage, input: Input, isKept: boolean): boolean {
     const { code, control, meta, shift, alt, isAutoRepeat } = input;
     const command = process.platform === "darwin" ? meta : control;
-    if (!isKept) page.keyPressed();
+    if (!isKept) page.keyAt = Date.now();
     if (isFeresas(input)) {
       if (!isAutoRepeat) this.shell.emit("feresa://browser/key", { page: page.id, code, ctrl: control, shift, alt });
       return true;

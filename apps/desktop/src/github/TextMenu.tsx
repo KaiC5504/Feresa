@@ -46,7 +46,7 @@ export function TextMenu(props: {
   };
 
   return (
-    <span class="gh-text-tools">
+    <span class="gh-text-tools ui-inline">
       <span class="gh-text-said" role="status">
         {said()}
       </span>

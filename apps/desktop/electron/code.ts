@@ -197,9 +197,9 @@ function run(life: Life, starter: Starter, kept: Kept | undefined): Running {
   const own: Old = { native, isBusy: () => asked > 0 };
   life.every(SWEEPS_EVERY, () => {
     if (updates.isProving) return;
-    browser?.pages.takeDownloads();
+    browser?.pages.downloads.takeOver();
     for (const old of olds) {
-      if (old.isBusy() || browser?.pages.downloadsWith(old.native)) continue;
+      if (old.isBusy() || browser?.pages.downloads.isWith(old.native)) continue;
       olds.delete(old);
       old.native.close();
     }

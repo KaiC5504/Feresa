@@ -6,14 +6,6 @@ type Named = { id: string };
 export const withItem = <T extends Named>(list: T[], item: T): T[] =>
   list.some((it) => it.id === item.id) ? list.map((it) => (it.id === item.id ? item : it)) : [...list, item];
 
-export function findIn<T extends Named>(lists: Record<string, T[]>, id: string): T | undefined {
-  for (const list of Object.values(lists)) {
-    const hit = list.find((it) => it.id === id);
-    if (hit !== undefined) return hit;
-  }
-  return undefined;
-}
-
 export function createList<T extends Named>() {
   const [list, set] = createSignal<T[]>([]);
   return {
@@ -23,6 +15,17 @@ export function createList<T extends Named>() {
     has: (id: string) => list().some((it) => it.id === id),
     upsert: (item: T) => void set((all) => withItem(all, item)),
     drop: (id: string) => void set((all) => all.filter((it) => it.id !== id)),
+  };
+}
+
+/** A list of what sessions have, such as their chats. */
+export function createOwned<T extends Named & { session_id: string }>() {
+  const all = createList<T>();
+  return {
+    ...all,
+    of: (sessionId: string) => all.list().filter((it) => it.session_id === sessionId),
+    /** Puts `now` in the place of what the session has. */
+    replace: (sessionId: string, now: T[]) => void all.set((before) => [...before.filter((it) => it.session_id !== sessionId), ...now]),
   };
 }
 

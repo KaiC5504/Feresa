@@ -1,5 +1,6 @@
 import { type Accessor, createEffect, createMemo, createSignal, on, onCleanup } from "solid-js";
 import { type Connection, RpcFailure } from "../client/connection";
+import { count } from "../flows/losses";
 import type { Attempt } from "../flows/Notice";
 import { detectHost, type NextCore, type UpdateReady, type UpdateShell } from "../shell/host";
 import { type AppState, messageOf } from "./app";
@@ -9,13 +10,14 @@ import { readStored, writeStored } from "./stored";
 
 /** "2 agents working, 1 session moving, 1 terminal", for the confirm before the core restarts. */
 export function runningSummary(agents: number, terminals: number, moves = 0, deletes = 0, files = 0): string {
-  const parts: string[] = [];
-  if (agents > 0) parts.push(`${agents} ${agents === 1 ? "agent" : "agents"} working`);
-  if (moves > 0) parts.push(`${moves} ${moves === 1 ? "session" : "sessions"} moving`);
-  if (files > 0) parts.push(`${files} ${files === 1 ? "file transfer" : "file transfers"}`);
-  if (terminals > 0) parts.push(`${terminals} ${terminals === 1 ? "terminal" : "terminals"}`);
-  if (deletes > 0) parts.push(`${deletes} ${deletes === 1 ? "session" : "sessions"} being deleted`);
-  return parts.join(", ");
+  const parts = [
+    agents > 0 && `${count(agents, "agent")} working`,
+    moves > 0 && `${count(moves, "session")} moving`,
+    files > 0 && count(files, "file transfer"),
+    terminals > 0 && count(terminals, "terminal"),
+    deletes > 0 && `${count(deletes, "session")} being deleted`,
+  ];
+  return parts.filter(Boolean).join(", ");
 }
 
 /** What the window shows that nothing else keeps, handed to the window an update starts. */

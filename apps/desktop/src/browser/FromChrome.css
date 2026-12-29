@@ -31,9 +31,7 @@
 }
 
 .from-chrome-copy {
-  display: flex;
   grid-column: 2;
-  align-items: center;
   gap: 8px;
   min-width: 0;
 }

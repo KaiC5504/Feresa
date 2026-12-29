@@ -49,7 +49,7 @@ export function Meters(props: { store: Pick<ThreadStore, "thread" | "meta">; lim
   return (
     <Show when={context() !== undefined || limits().length > 0}>
       <div
-        class="meters"
+        class="meters in-row"
         ref={root}
         onKeyDown={(event) => {
           if (event.key !== "Escape" || open() === undefined) return;
@@ -89,7 +89,7 @@ export function Meters(props: { store: Pick<ThreadStore, "thread" | "meta">; lim
         <Show when={open() === CONTEXT && context()}>{(use) => <ContextDetails use={use()} store={report()} />}</Show>
         <Show when={openLimit()}>
           {(limit) => (
-            <div class="popover meter-pop" role="dialog" aria-label={limit().label}>
+            <div class="popover meter-pop calm" role="dialog" aria-label={limit().label}>
               <p class="meter-pop-title">
                 Claude · {limit().label}: {Math.round(limit().used_percent)}%
               </p>
@@ -115,7 +115,7 @@ function Meter(props: { name?: string; title: string; percent: number; open: boo
       onClick={props.onClick}
     >
       <span class="meter-bar">
-        <i style={{ width: `${Math.min(100, props.percent)}%` }} />
+        <i class="calm" style={{ width: `${Math.min(100, props.percent)}%` }} />
       </span>
       <span>{props.children}</span>
     </button>
@@ -124,7 +124,7 @@ function Meter(props: { name?: string; title: string; percent: number; open: boo
 
 function ContextDetails(props: { use: ContextUse; store?: ContextStore }) {
   return (
-    <div class="popover meter-pop" role="dialog" aria-label="Context">
+    <div class="popover meter-pop calm" role="dialog" aria-label="Context">
       <p class="meter-pop-title meter-row">
         <span>
           Context: {props.use.used} of {props.use.limit} tokens

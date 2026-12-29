@@ -32,12 +32,12 @@ export function RightPanel(props: {
       toggle={props.toggle}
     >
       <props.size.Handle label="Resize right panel" class="panel-resize" />
-      <aside class="right-panel-column" aria-label="Session details">
+      <aside class="right-panel-column ui-stack" aria-label="Session details">
         <Show when={head()}>
           <div class="right-panel-head motion-piece">{head()}</div>
         </Show>
         <Show when={props.session} keyed>
-          {(sessionId) => <div class="right-panel motion-pieces">{props.children(sessionId)}</div>}
+          {(sessionId) => <div class="right-panel motion-pieces ui-stack">{props.children(sessionId)}</div>}
         </Show>
         {props.foot}
       </aside>

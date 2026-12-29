@@ -7,6 +7,7 @@ import { ImageCard } from "../chat/ImageCard";
 import { Menu, type Point } from "../flows/Menu";
 import type { GithubLink } from "../protocol/GithubLink";
 import type { Project } from "../protocol/Project";
+import { below } from "../shell/menuPoint";
 import { messageOf } from "../state/app";
 import { Alert } from "../ui/Alert";
 import { GhIcon } from "./icons";
@@ -85,13 +86,13 @@ function Picker(props: {
   return (
     <div>
       <span class="gh-field-label">{props.name}</span>
-      <div class="gh-picker" role="group" aria-label={props.name}>
+      <div class="gh-picker ui-row" role="group" aria-label={props.name}>
         <For each={props.picked}>
           {(name) => (
-            <span class="gh-picked">
+            <span class="gh-picked ui-inline">
               <Show when={colorOf(name)}>{(color) => <i style={{ background: labelColor(color()) }} />}</Show>
               {name}
-              <button type="button" aria-label={`Remove ${name}`} onClick={() => props.onChange(props.picked.filter((x) => x !== name))}>
+              <button type="button" class="ui-center" aria-label={`Remove ${name}`} onClick={() => props.onChange(props.picked.filter((x) => x !== name))}>
                 <GhIcon name="cross" />
               </button>
             </span>
@@ -99,14 +100,11 @@ function Picker(props: {
         </For>
         <button
           type="button"
-          class="gh-add-chip"
+          class="gh-add-chip ui-inline"
           aria-label={`Add ${props.one}`}
           aria-haspopup="menu"
           disabled={props.all.length === 0}
-          onClick={(event) => {
-            const box = event.currentTarget.getBoundingClientRect();
-            setAt({ x: box.left, y: box.bottom + 6 });
-          }}
+          onClick={(event) => setAt(below(event.currentTarget, 0, 6))}
         >
           <GhIcon name="tag" />
           Add
@@ -267,13 +265,13 @@ export function NewIssue(props: { store: GithubStore; project: Project; onBack()
   }
 
   return (
-    <div class="gh-scroll">
+    <div class="gh-scroll ui-grow">
       <div class="gh-in">
         <Crumb kind="issue" project={props.project.name} onBack={props.onBack} />
         <h2 class="gh-item-title gh-form-title">{page().parent === undefined ? "New issue" : "New sub-issue"}</h2>
         <Show when={page().loose}>
           {(loose) => (
-            <div class="gh-problem gh-loose" role={loose().problem === undefined ? "status" : "alert"}>
+            <div class="gh-problem gh-loose ui-row" role={loose().problem === undefined ? "status" : "alert"}>
               <span>
                 {loose().problem === undefined
                   ? `#${loose().issue.number} is created. Putting it under #${loose().parent.number}…`
@@ -297,7 +295,7 @@ export function NewIssue(props: { store: GithubStore; project: Project; onBack()
         </Show>
         <Show when={page().parent}>
           {(parent) => (
-            <p class="gh-parent">
+            <p class="gh-parent ui-row">
               <GhIcon name="subs" />
               <span>
                 Goes under #{parent().number} {parent().title}
@@ -306,7 +304,7 @@ export function NewIssue(props: { store: GithubStore; project: Project; onBack()
             </p>
           )}
         </Show>
-        <div class="gh-form">
+        <div class="gh-form ui-stack">
           <div class="gh-ask">
             <Show when={page().files.length > 0}>
               <div class="gh-ask-files">
@@ -344,7 +342,7 @@ export function NewIssue(props: { store: GithubStore; project: Project; onBack()
               {/* One button for both, so focus stays on it when Write turns into Stop and back. */}
               <button
                 type="button"
-                class="gh-pill"
+                class="gh-pill ui-inline"
                 classList={{ "gh-primary": !writing() }}
                 aria-label={writing() ? "Stop writing" : undefined}
                 disabled={!writing() && !canWrite()}
@@ -357,14 +355,14 @@ export function NewIssue(props: { store: GithubStore; project: Project; onBack()
               </button>
             </div>
             {/* Always there, as a screen reader announces only what changes inside it. */}
-            <p class="gh-ask-status" aria-live="polite">
+            <p class="gh-ask-status ui-row" aria-live="polite">
               <Show when={writing()}>
                 <ClaudeMark size={16} />
                 Claude is writing the issue…
               </Show>
             </p>
           </div>
-          <div class="gh-or">or write it yourself</div>
+          <div class="gh-or ui-row">or write it yourself</div>
           <label>
             <span class="gh-field-label">Title</span>
             <input class="gh-input" value={form().title} readOnly={writing()} onInput={(event) => change({ title: event.currentTarget.value })} />
@@ -391,7 +389,7 @@ export function NewIssue(props: { store: GithubStore; project: Project; onBack()
               />
             </Show>
           </div>
-          <div class="gh-foot">
+          <div class="gh-foot ui-row">
             <Alert as="span" class="gh-error" text={page().problem} />
             <GhButton
               kind="ghost"

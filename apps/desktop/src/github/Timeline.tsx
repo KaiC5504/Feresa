@@ -8,12 +8,13 @@ import type { GithubReviewComment } from "../protocol/GithubReviewComment";
 import type { LineKind } from "../protocol/LineKind";
 import type { TimelineEntry } from "../protocol/TimelineEntry";
 import { useNow } from "../state/clock";
+import { Each, idOf } from "../ui/Each";
 import { Avatar } from "./Avatar";
 import { ago, associationWord } from "./format";
 import type { GithubItem } from "./applied";
 import { GhIcon, type GhIconName } from "./icons";
 import { BODY, focusIfLost, type ItemTools, TITLE } from "./itemTools";
-import { Each, Label } from "./parts";
+import { Label } from "./parts";
 import { TextBody, TextEditor, type Written } from "./TextBody";
 import { TextMenu } from "./TextMenu";
 
@@ -37,7 +38,7 @@ function TextCard(props: {
     <article class="gh-entry" aria-label={`${props.text.author} ${props.verb}`}>
       <Avatar name={props.text.author} url={props.text.avatar_url} />
       <div class="gh-card">
-        <div class="gh-card-head">
+        <div class="gh-card-head ui-row">
           <b>{props.text.author}</b> {props.verb} {ago(props.at, now())}
           <Show when={props.text.around.edited}> · edited</Show>
           {props.tag}
@@ -50,79 +51,58 @@ function TextCard(props: {
   );
 }
 
-const eventIcons: Record<GithubEvent["kind"], GhIconName> = {
-  labeled: "tag",
-  unlabeled: "tag",
-  assigned: "person",
-  unassigned: "person",
-  closed: "issueDone",
-  reopened: "issue",
-  referenced: "link",
-  connected: "link",
-  merged: "merged",
-  review_requested: "eye",
-  renamed: "pencil",
-  milestoned: "flag",
-  demilestoned: "flag",
-  locked: "lock",
-  unlocked: "lock",
-  pinned: "pin",
-  unpinned: "pin",
-  sub_issue_added: "subs",
-  sub_issue_removed: "subs",
+/** What each says before its subject, how the subject shows, and what comes after it. */
+const events: Record<GithubEvent["kind"], { icon: GhIconName; words: string; subject?: "bold" | "label" | "plain"; after?: string }> = {
+  labeled: { icon: "tag", words: "added ", subject: "label" },
+  unlabeled: { icon: "tag", words: "removed ", subject: "label" },
+  assigned: { icon: "person", words: "assigned ", subject: "bold" },
+  unassigned: { icon: "person", words: "unassigned ", subject: "bold" },
+  closed: { icon: "issueDone", words: "closed this" },
+  reopened: { icon: "issue", words: "reopened this" },
+  referenced: { icon: "link", words: "mentioned this in ", subject: "plain" },
+  connected: { icon: "link", words: "linked ", subject: "plain" },
+  merged: { icon: "merged", words: "merged this" },
+  review_requested: { icon: "eye", words: "asked ", subject: "bold", after: " for a review" },
+  renamed: { icon: "pencil", words: "renamed this to ", subject: "bold" },
+  milestoned: { icon: "flag", words: "put this in the milestone ", subject: "bold" },
+  demilestoned: { icon: "flag", words: "took this out of the milestone ", subject: "bold" },
+  locked: { icon: "lock", words: "locked the conversation" },
+  unlocked: { icon: "lock", words: "unlocked the conversation" },
+  pinned: { icon: "pin", words: "pinned this" },
+  unpinned: { icon: "pin", words: "unpinned this" },
+  sub_issue_added: { icon: "subs", words: "added the sub-issue ", subject: "plain" },
+  sub_issue_removed: { icon: "subs", words: "took out the sub-issue ", subject: "plain" },
 };
 /** One closed for another reason than that the work is done says which. */
-const iconOf = (event: GithubEvent): GhIconName => (event.kind === "closed" && event.subject !== undefined ? "issueSkipped" : eventIcons[event.kind]);
+const closedAs = { icon: "issueSkipped", words: "closed this as ", subject: "plain", after: undefined } as const;
+const told = (event: GithubEvent) => (event.kind === "closed" && event.subject !== undefined ? closedAs : events[event.kind]);
 
 function EventWords(props: { event: GithubEvent }) {
   const subject = () => props.event.subject ?? "";
-  const label = () => <Label label={{ name: subject(), color: props.event.color ?? "" }} />;
-  const self = () => props.event.subject !== undefined && props.event.subject === props.event.actor;
+  const self = () => props.event.kind === "assigned" && props.event.subject !== undefined && props.event.subject === props.event.actor;
   return (
-    <Switch>
-      <Match when={props.event.kind === "labeled"}>added {label()}</Match>
-      <Match when={props.event.kind === "unlabeled"}>removed {label()}</Match>
-      <Match when={props.event.kind === "assigned" && self()}>assigned themselves</Match>
-      <Match when={props.event.kind === "assigned"}>
-        assigned <b>{subject()}</b>
-      </Match>
-      <Match when={props.event.kind === "unassigned"}>
-        unassigned <b>{subject()}</b>
-      </Match>
-      <Match when={props.event.kind === "closed" && props.event.subject}>closed this as {subject()}</Match>
-      <Match when={props.event.kind === "closed"}>closed this</Match>
-      <Match when={props.event.kind === "reopened"}>reopened this</Match>
-      <Match when={props.event.kind === "referenced"}>mentioned this in {subject()}</Match>
-      <Match when={props.event.kind === "connected"}>linked {subject()}</Match>
-      <Match when={props.event.kind === "merged"}>merged this</Match>
-      <Match when={props.event.kind === "review_requested"}>
-        asked <b>{subject()}</b> for a review
-      </Match>
-      <Match when={props.event.kind === "renamed"}>
-        renamed this to <b>{subject()}</b>
-      </Match>
-      <Match when={props.event.kind === "milestoned"}>
-        put this in the milestone <b>{subject()}</b>
-      </Match>
-      <Match when={props.event.kind === "demilestoned"}>
-        took this out of the milestone <b>{subject()}</b>
-      </Match>
-      <Match when={props.event.kind === "locked"}>locked the conversation</Match>
-      <Match when={props.event.kind === "unlocked"}>unlocked the conversation</Match>
-      <Match when={props.event.kind === "pinned"}>pinned this</Match>
-      <Match when={props.event.kind === "unpinned"}>unpinned this</Match>
-      <Match when={props.event.kind === "sub_issue_added"}>added the sub-issue {subject()}</Match>
-      <Match when={props.event.kind === "sub_issue_removed"}>took out the sub-issue {subject()}</Match>
-    </Switch>
+    <Show when={!self()} fallback="assigned themselves">
+      {told(props.event).words}
+      <Switch>
+        <Match when={told(props.event).subject === "bold"}>
+          <b>{subject()}</b>
+        </Match>
+        <Match when={told(props.event).subject === "label"}>
+          <Label label={{ name: subject(), color: props.event.color ?? "" }} />
+        </Match>
+        <Match when={told(props.event).subject}>{subject()}</Match>
+      </Switch>
+      {told(props.event).after}
+    </Show>
   );
 }
 
 function EventRow(props: { event: GithubEvent }) {
   const now = useNow();
   return (
-    <div class="gh-event">
-      <span class="gh-event-icon">
-        <GhIcon name={iconOf(props.event)} />
+    <div class="gh-event ui-row">
+      <span class="gh-event-icon ui-center">
+        <GhIcon name={told(props.event).icon} />
       </span>
       <Show when={props.event.actor}>
         {(actor) => <Avatar name={actor()} url={props.event.avatar_url} small />}
@@ -209,11 +189,11 @@ function ReviewCard(props: { review: GithubReview; projectId: string; tools: Ite
       text={props.review}
       verb="reviewed"
       at={props.review.submitted_ms}
-      tag={<span class={`gh-review-tag gh-review-${props.review.state}`}>{reviewWords[props.review.state]}</span>}
+      tag={<span class={`gh-review-tag ui-inline gh-review-${props.review.state}`}>{reviewWords[props.review.state]}</span>}
       projectId={props.projectId}
       tools={props.tools}
     >
-      <Each of={props.review.comments} key={(comment) => comment.id}>
+      <Each of={props.review.comments} key={idOf}>
         {(comment) => <ReviewThread comment={comment()} projectId={props.projectId} tools={props.tools} />}
       </Each>
     </TextCard>
