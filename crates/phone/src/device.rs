@@ -10,8 +10,8 @@ use std::time::Duration;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use feresa_phone_protocol::{
-    Answer, Answered, AppInfo, ChatPage, LogLevel, MOST_PICTURE_BYTES, MOST_PICTURES, NewSession,
-    OtherDevice, PushSetup, Reply, Request, SentPicture, StartOptions,
+    Answer, Answered, AppInfo, ChatPage, MOST_PICTURE_BYTES, MOST_PICTURES, NewSession, PushSetup,
+    Reply, Request, SentPicture, StartOptions,
     card::{self, Card},
 };
 use tokio::runtime::Handle;
@@ -24,11 +24,11 @@ use crate::door::Door;
 use crate::drive::Driver;
 use crate::link::What;
 use crate::messages::{NEW_SESSION, SavedMessage};
-use crate::saved::{self, Pairing};
+use crate::saved;
 use crate::state::{Clock, Need, Shared};
 use crate::{
-    HomeView, LinkState, NewPicture, PairedDevice, PhoneError, SessionPicks, TakenBack,
-    UnsentAnswer, WaitingMessage, broken, failed, files, for_ever, lock,
+    LinkState, NewPicture, PairedDevice, PhoneError, SessionPicks, broken, failed, files, for_ever,
+    lock,
 };
 
 /// A longer one would not fit one frame.
@@ -169,7 +169,6 @@ impl Device {
     }
 
     pub fn view(&self) -> Option<PairedDevice> {
-        let now_ms = self.shared.now_ms();
         let state = self.shared.lock();
         let pairing = state.pairing.as_ref()?;
         Some(PairedDevice {
@@ -178,7 +177,7 @@ impl Device {
             laptop: pairing.laptop,
             link: state.link_state,
             current: state.is_current(),
-            seen_ms: state.seen(now_ms),
+            seen_ms: state.seen(),
         })
     }
 
@@ -191,23 +190,10 @@ impl Device {
         }
     }
 
-    pub fn has_open(&self, thread_id: &str) -> bool {
-        self.shared.lock().is_open(thread_id)
-    }
-
-    /// Another device told how it is reached now.
-    pub fn hear_of(&self, told: &OtherDevice, from: &str) {
-        self.shared.with(|state| state.hear_of(told, from));
-    }
-
-    /// `false` when no device that is left tells of it, and its code was not read here.
-    pub fn is_still_told_of(&self, gone_from: &str) -> bool {
-        self.shared.with(|state| state.told_no_more(gone_from))
-    }
-
-    /// Whether anything still says that this device takes the phone, of those that are `paired`.
-    pub fn has_teller(&self, paired: &[String]) -> bool {
-        self.shared.with(|state| state.keep_tellers(paired))
+    /// Forgets those that told of this device but the ones to `keep`; `false` when that leaves
+    /// none, and its code was not read here.
+    pub fn keep_tellers(&self, keep: impl Fn(&String) -> bool) -> bool {
+        self.shared.with(|state| state.keep_tellers(keep))
     }
 
     /// Ends the pairing without a word to the device, and deletes what is kept of it.
@@ -216,26 +202,10 @@ impl Device {
         self.shared.forget(epoch);
     }
 
-    pub fn pair_as(&self, pairing: Pairing) {
-        self.shared.pair(pairing);
-    }
-
-    pub fn push_setup(&self) -> Option<PushSetup> {
-        self.shared.lock().push_to_save().map(|push| push.setup)
-    }
-
-    pub fn saved_chat(&self, thread_id: &str) -> Option<ChatPage> {
-        self.shared.saved_chat(thread_id)
-    }
-
     pub fn keep_moving(&self, on: bool) {
         let need = on.then(|| self.shared.need());
         let before = std::mem::replace(&mut *lock(&self.moving), need);
         drop(before);
-    }
-
-    pub fn home(&self) -> HomeView {
-        self.shared.lock().home_view(self.shared.now_ms())
     }
 
     /// What the Live card shows for the Home held now; `name` is the device's, when there are several.
@@ -283,21 +253,11 @@ impl Device {
         });
     }
 
-    /// Writes a line to the log that goes to the PC. Ids, sizes, times and states, never what a
-    /// chat says, a command, a key or a token. `at_ms` is for something that happened earlier.
-    pub fn log(&self, level: LogLevel, part: &str, text: &str, at_ms: Option<i64>) {
-        self.shared.with(|state| {
-            state.log.add(at_ms, level, part, text);
-            state.log_to_disk();
-        });
-    }
-
     /// Off also forgets what waits. `version` goes with every line from here on.
     pub fn keep_log(&self, on: bool, version: String) {
         self.shared.with(|state| {
             state.log.set(on, version);
-            state.unsaved.log = true;
-            state.unsaved.urgent = true;
+            state.log_to_disk();
         });
     }
 
@@ -333,10 +293,6 @@ impl Device {
         .await
     }
 
-    pub fn close_chat(&self, thread_id: &str) {
-        self.shared.with(|state| state.close_chat(thread_id));
-    }
-
     /// Connects if need be. `OutOfReach` after `within_ms`: the answer is then kept, and goes
     /// again by itself on the next connection.
     pub async fn answer(
@@ -348,21 +304,15 @@ impl Device {
     ) -> Result<Answered, PhoneError> {
         self.attempt(|shared| async move {
             let _need = shared.need();
-            let now_ms = shared.now_ms();
             let answered = shared.with(|state| {
                 if state.pairing.is_none() {
                     return Err(PhoneError::NotPaired);
                 }
-                Ok(state.keep_answer(thread_id, item_id, answer, now_ms))
+                Ok(state.keep_answer(thread_id, item_id, answer))
             })?;
             within(&shared, Duration::from_millis(within_ms), answered).await
         })
         .await
-    }
-
-    /// Answers the PC has not confirmed, the ones on their way included.
-    pub fn unsent(&self) -> Vec<UnsentAnswer> {
-        self.shared.lock().unsent()
     }
 
     /// Returns once the PC has the message, or with `OutOfReach` after `within_ms`: it then goes
@@ -435,16 +385,6 @@ impl Device {
             saved::put_start(&self.shared.dir, &options);
         }
         Ok(options)
-    }
-
-    /// The chat's messages its page does not show yet, oldest first.
-    pub fn waiting_messages(&self, thread_id: &str) -> Vec<WaitingMessage> {
-        self.shared.lock().waiting_messages(thread_id)
-    }
-
-    /// Takes a message that `can_change` out of the chat, to be written anew.
-    pub fn take_back(&self, send_id: &str) -> Option<TakenBack> {
-        self.shared.with(|state| state.take_back(send_id))
     }
 
     /// A picture in a chat, kept on the phone once it has come.

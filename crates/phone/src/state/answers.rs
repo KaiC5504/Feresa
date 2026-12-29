@@ -16,7 +16,6 @@ impl State {
         thread_id: String,
         item_id: String,
         answer: Answer,
-        now_ms: i64,
     ) -> oneshot::Receiver<Result<Answered, PhoneError>> {
         let (tx, rx) = oneshot::channel();
         let of_item = item_id.clone();
@@ -39,7 +38,7 @@ impl State {
                         thread_id,
                         item_id,
                         answer,
-                        at_ms: now_ms,
+                        at_ms: self.now_ms(),
                     },
                     due: Due::Now,
                     sent: false,

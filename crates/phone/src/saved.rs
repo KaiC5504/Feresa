@@ -265,7 +265,7 @@ pub fn keep_saving(shared: Arc<Shared>, dir: PathBuf) {
         let disk = lock(&shared.disk);
         let (work, over) = {
             let mut state = shared.lock();
-            (Work::take(&mut state, shared.now_ms()), state.over)
+            (Work::take(&mut state), state.over)
         };
         work.write(&dir);
         drop(disk);
@@ -289,12 +289,12 @@ struct Work {
 }
 
 impl Work {
-    fn take(state: &mut State, now_ms: i64) -> Self {
+    fn take(state: &mut State) -> Self {
         let unsaved = std::mem::take(&mut state.unsaved);
         Self {
             forget: unsaved.forget,
             pairing: unsaved.pairing.then(|| state.pairing.clone()),
-            home: unsaved.home.then(|| state.home_to_save(now_ms)),
+            home: unsaved.home.then(|| state.home_to_save()),
             outbox: unsaved.outbox.then(|| state.outbox_to_save()),
             push: unsaved.push.then(|| state.push_to_save()),
             messages: unsaved.messages.then(|| state.messages_to_save()),

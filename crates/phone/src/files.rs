@@ -337,7 +337,13 @@ impl State {
         self.files_changed();
     }
 
-    fn drop_transfer(&mut self, id: &str) {
+    pub fn took_in(&mut self, id: &str) {
+        if self.change_transfer(id, |kept| kept.fresh = false) {
+            self.files_changed();
+        }
+    }
+
+    pub fn drop_transfer(&mut self, id: &str) {
         let kept = &mut self.files.saved.kept;
         let Some(at) = kept.iter().position(|kept| kept.id == id) else {
             return;
@@ -922,18 +928,6 @@ impl Device {
     ) -> Result<String, PhoneError> {
         self.attempt(|shared| async move { take_in(&shared, files, folder, id) })
             .await
-    }
-
-    pub fn drop_transfer(&self, id: &str) {
-        self.shared.with(|state| state.drop_transfer(id));
-    }
-
-    pub fn took_in(&self, id: &str) {
-        self.shared.with(|state| {
-            if state.change_transfer(id, |kept| kept.fresh = false) {
-                state.files_changed();
-            }
-        });
     }
 }
 

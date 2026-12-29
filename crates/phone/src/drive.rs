@@ -182,11 +182,10 @@ impl Driver {
         };
         link.ask(hello, What::Hello);
         let began = tokio::time::Instant::now();
-        let now_ms = self.shared.now_ms();
         let wanted = self.shared.with(|state| {
             let wanted = state.wants(epoch);
             if wanted {
-                state.link_up(link.clone(), now_ms);
+                state.link_up(link.clone());
             }
             wanted
         });

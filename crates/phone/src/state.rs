@@ -432,30 +432,19 @@ impl State {
         }
     }
 
-    /// That device no longer tells of this one; `false` once none does.
-    pub fn told_no_more(&mut self, by: &str) -> bool {
+    /// Forgets those that told of this device but the ones to `keep`; `false` when that leaves
+    /// none, and its code was not read here.
+    pub fn keep_tellers(&mut self, keep: impl Fn(&String) -> bool) -> bool {
         let Some(via) = self.pairing.as_mut().and_then(|it| it.via.as_mut()) else {
             return true;
         };
         let before = via.len();
-        via.retain(|it| it != by);
+        via.retain(keep);
         self.unsaved.pairing |= via.len() != before;
         !via.is_empty()
     }
 
-    /// Forgets those that told of this device and are not `paired` any more; `false` when that
-    /// leaves none.
-    pub fn keep_tellers(&mut self, paired: &[String]) -> bool {
-        let Some(via) = self.pairing.as_mut().and_then(|it| it.via.as_mut()) else {
-            return true;
-        };
-        let before = via.len();
-        via.retain(|it| paired.contains(it));
-        self.unsaved.pairing |= via.len() != before;
-        !via.is_empty()
-    }
-
-    pub fn home_view(&self, now_ms: i64) -> HomeView {
+    pub fn home_view(&self) -> HomeView {
         HomeView {
             on: HashMap::new(),
             devices: Vec::new(),
@@ -466,7 +455,7 @@ impl State {
                 .as_ref()
                 .map(|pairing| pairing.name.clone())
                 .unwrap_or_default(),
-            seen_ms: self.seen(now_ms),
+            seen_ms: self.seen(),
             current: self.is_current(),
             waiting: self.all_waiting(),
         }
@@ -476,9 +465,9 @@ impl State {
         self.home_told && matches!(self.link_state, LinkState::Connected { .. })
     }
 
-    pub fn seen(&self, now_ms: i64) -> Option<i64> {
+    pub fn seen(&self) -> Option<i64> {
         match self.is_current() {
-            true => Some(now_ms),
+            true => Some(self.now_ms()),
             false => self.seen_ms,
         }
     }
@@ -548,7 +537,8 @@ impl State {
     }
 
     /// A new connection, whose `Hello` is on its way: everything the PC must have or tell again.
-    pub fn link_up(&mut self, link: Arc<Link>, now_ms: i64) {
+    pub fn link_up(&mut self, link: Arc<Link>) {
+        let now_ms = self.now_ms();
         for kept in &mut self.outbox {
             kept.due = Due::Now;
         }
@@ -1078,10 +1068,10 @@ impl State {
 
     // What the saver writes
 
-    pub fn home_to_save(&self, now_ms: i64) -> SavedHome {
+    pub fn home_to_save(&self) -> SavedHome {
         SavedHome {
             sessions: self.home.clone(),
-            seen_ms: self.seen(now_ms),
+            seen_ms: self.seen(),
         }
     }
 
