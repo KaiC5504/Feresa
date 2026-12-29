@@ -1,4 +1,4 @@
-/* Those beside .card only set their own padding. */
+/* The frame alone: each of those beside .card sets its own size and padding. */
 .card,
 .agent-task,
 .compact-live,

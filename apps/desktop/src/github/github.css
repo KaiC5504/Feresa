@@ -1077,6 +1077,7 @@
   padding: 12px;
 }
 
+/* In line with the texts of the cards. */
 .gh-orphan,
 .gh-subs {
   position: relative;
@@ -1158,8 +1159,6 @@
 .gh-mark-icon {
   display: grid;
 }
-
-/* The issues under this one, in line with the texts. */
 
 .gh-subs .gh-card-head > .gh-icon-button {
   margin: -5px -8px -5px auto;

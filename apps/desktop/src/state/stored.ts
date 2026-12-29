@@ -13,6 +13,6 @@ export function writeStored(key: string, text: string | undefined) {
     if (text === undefined) localStorage.removeItem(key);
     else localStorage.setItem(key, text);
   } catch {
-    // A full or blocked storage only forgets it for the next start: this window goes on with what it holds.
+    // A full or blocked storage is no error for the owner: it only does not keep this.
   }
 }
