@@ -123,7 +123,7 @@ export function ScreenTab(props: Props) {
     >
       {/* Before the screen, which keeps the Tab key for itself. */}
       <div
-        class="screen-pill"
+        class="screen-pill calm"
         classList={{ "is-up": pill.isUp() }}
         style={{ bottom: `${pillBottom()}px` }}
         role="toolbar"

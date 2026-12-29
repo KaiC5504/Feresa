@@ -275,13 +275,3 @@
     margin-left: 26px;
   }
 }
-
-@media (prefers-reduced-motion: reduce) {
-  .question-card,
-  .question-option,
-  .question-preview,
-  .question-fold .icon {
-    animation: none;
-    transition: none;
-  }
-}

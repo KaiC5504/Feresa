@@ -120,15 +120,3 @@
   color: var(--del);
   font-size: 12.5px;
 }
-
-@media (prefers-reduced-motion: reduce) {
-  .waits-fold,
-  .waits-rows,
-  .waits-top .icon {
-    transition: none;
-  }
-
-  .waits-rises:not(.waits-gone) {
-    animation: none;
-  }
-}

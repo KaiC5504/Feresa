@@ -31,7 +31,7 @@ export function RewindTool(props: { store: ThreadStore; threadId: string; itemId
   const [asking, setAsking] = createSignal(false);
   return (
     <>
-      <button type="button" class="message-tool" onClick={() => setAsking(true)}>
+      <button type="button" class="message-tool calm" onClick={() => setAsking(true)}>
         <ChatIcon name="back" />
         Rewind
       </button>

@@ -68,7 +68,7 @@ export function DownloadRow(props: { download: ListedDownload; browsing: Browsin
           aria-label={name()}
           aria-valuenow={Math.round(share()! * 100)}
         >
-          <i style={{ transform: `scaleX(${share()})` }} />
+          <i class="calm" style={{ transform: `scaleX(${share()})` }} />
         </div>
       </Show>
     </div>

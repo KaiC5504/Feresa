@@ -102,12 +102,6 @@
   font-size: 12px;
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .page-full > .popover {
-    transition: none;
-  }
-}
-
 /* Under the menus and dialogs, and over the rest, as the page it stands in for is. */
 .page-still {
   position: fixed;

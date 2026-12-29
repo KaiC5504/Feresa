@@ -248,7 +248,7 @@ export function WorkLogo(props: {
       {(work) => (
         <button
           type="button"
-          class="work-logo round"
+          class="work-logo round calm"
           classList={{ "is-apart": props.apart, "is-taken": work().taken }}
           aria-label="Show Claude's card"
           title={work().what}

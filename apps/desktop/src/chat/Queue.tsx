@@ -150,7 +150,7 @@ export function Queue(props: {
             <button
               type="button"
               class="chat-tool"
-              classList={{ "queue-move": move }}
+              classList={{ "queue-move calm": move }}
               aria-label={label}
               disabled={disabled}
               onClick={onClick}
@@ -212,7 +212,7 @@ export function Queue(props: {
       <Show when={store.queued().length > SHOWN}>
         <button type="button" class="queue-more" aria-expanded={!folded()} onClick={() => setAll(folded())}>
           {folded() ? `Show all ${store.queued().length} queued` : "Show fewer"}
-          <ChatIcon name="chev-d" />
+          <ChatIcon name="chev-d" class="calm" />
         </button>
       </Show>
     </div>

@@ -179,7 +179,7 @@ export function QuestionCard(props: { store: ThreadStore; id: string }) {
   const isPicked = (label: string) => picked()[step()]?.includes(label) ?? false;
 
   return (
-    <section class="question-card" tabindex="-1" aria-label="Claude is asking" ref={card} data-folded={folded() ? "" : undefined}>
+    <section class="question-card calm" tabindex="-1" aria-label="Claude is asking" ref={card} data-folded={folded() ? "" : undefined}>
       <div
         class="question-head"
         onClick={(event) => {
@@ -213,7 +213,7 @@ export function QuestionCard(props: { store: ThreadStore; id: string }) {
             title={folded() ? undefined : "Esc"}
             onClick={() => fold(!folded())}
           >
-            <ChatIcon name="chev-d" />
+            <ChatIcon name="chev-d" class="calm" />
           </button>
           {control("Close without answering", "close", closeUnanswered)}
         </div>
@@ -234,7 +234,7 @@ export function QuestionCard(props: { store: ThreadStore; id: string }) {
                       return (
                         <button
                           type="button"
-                          class="question-option"
+                          class="question-option calm"
                           role={prompts()[at]!.multi_select ? "checkbox" : "radio"}
                           aria-checked={isPicked(option().label)}
                           onClick={() => pick(i)}
@@ -258,7 +258,7 @@ export function QuestionCard(props: { store: ThreadStore; id: string }) {
                           </Show>
                           <Show when={option().preview}>
                             {(preview) => (
-                              <span class="question-preview">
+                              <span class="question-preview calm">
                                 <span>
                                   <code>{unfenced(preview())}</code>
                                 </span>

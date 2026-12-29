@@ -34,6 +34,7 @@
   opacity: 0.5;
 }
 
+/* Kept still, the light rests on the branch's end. */
 .issue-mark-light {
   animation: issue-mark-travel 1.9s linear infinite;
   stroke: #eaf6ff;
@@ -47,13 +48,6 @@
   }
   to {
     stroke-dashoffset: -10;
-  }
-}
-
-/* The light rests on the branch's end. */
-@media (prefers-reduced-motion: reduce) {
-  .issue-mark-light {
-    animation: none;
   }
 }
 

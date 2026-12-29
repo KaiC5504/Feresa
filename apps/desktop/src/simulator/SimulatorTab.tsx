@@ -217,7 +217,7 @@ function Phone(props: Props & { one: UsedSimulator; onAnother(): void }) {
         <div class="sim-room">
           <div
             ref={phone}
-            class="sim-phone"
+            class="sim-phone calm"
             role="application"
             aria-label={`${name}, its screen`}
             tabindex="0"

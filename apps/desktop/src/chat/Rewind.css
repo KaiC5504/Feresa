@@ -139,9 +139,3 @@
 .strip-place + .rewound-place > .rewound {
   border-radius: 0;
 }
-
-@media (prefers-reduced-motion: reduce) {
-  .message-tool {
-    transition: none;
-  }
-}

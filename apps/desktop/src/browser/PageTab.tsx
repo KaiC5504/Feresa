@@ -281,7 +281,7 @@ function LeaveFull(props: { pages: Pages }) {
     >
       <button
         type="button"
-        class="popover"
+        class="popover calm"
         classList={{ "is-shown": isShown() }}
         tabindex="-1"
         aria-keyshortcuts="F11"

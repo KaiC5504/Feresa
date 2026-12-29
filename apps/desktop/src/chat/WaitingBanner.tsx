@@ -54,7 +54,7 @@ export function WaitingBanner(props: { cards: WaitingCard[]; onGoTo(itemId: stri
 
   return (
     <Show when={shown().length > 0}>
-      <div class="waits-fold" classList={{ "waits-gone": going(), "waits-rises": rises() }} inert={going()}>
+      <div class="waits-fold calm" classList={{ "waits-gone": going(), "waits-rises": rises() }} inert={going()}>
         <div>
           <section class="waits" classList={{ "waits-open": open() }} aria-label="Waits for you">
             <button
@@ -65,9 +65,9 @@ export function WaitingBanner(props: { cards: WaitingCard[]; onGoTo(itemId: stri
             >
               <StatusMark status="needs_you" />
               <span>{wordsFor(shown())}</span>
-              <ChatIcon name="chev-d" />
+              <ChatIcon name="chev-d" class="calm" />
             </button>
-            <div class="waits-rows" inert={!open()}>
+            <div class="waits-rows calm" inert={!open()}>
               <ul>
                 <For each={ids()}>
                   {(itemId) => (

@@ -98,7 +98,7 @@ export function PullMark(props: {
           <path d="M6 8.2v7.6M18 15.8V10a3 3 0 0 0-3-3h-4" />
           <path d="m13 4.5-2.5 2.5L13 9.5" />
           {props.checks === "pending" && (
-            <path class="issue-mark-light" pathLength="10" d="M18 20.4V10a3 3 0 0 0-3-3H6v13.4" />
+            <path class="issue-mark-light calm" pathLength="10" d="M18 20.4V10a3 3 0 0 0-3-3H6v13.4" />
           )}
         </>
       )}
@@ -108,7 +108,7 @@ export function PullMark(props: {
 
 export function ExternalMark() {
   return (
-    <Mark>
+    <Mark class="">
       <path d="M14 5h5v5M19 5l-8 8M18 14v4a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h4" />
     </Mark>
   );

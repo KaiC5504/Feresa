@@ -109,10 +109,3 @@
 [data-viewer-source] {
   opacity: 0;
 }
-
-@media (prefers-reduced-motion: reduce) {
-  .viewer-close,
-  .viewer-arrow {
-    transition: none;
-  }
-}

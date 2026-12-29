@@ -85,6 +85,9 @@
   opacity: 0;
   pointer-events: none;
   translate: -50% 10px;
+  transition:
+    opacity 180ms,
+    translate 420ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .screen-pill.is-up,
@@ -132,13 +135,5 @@
   6%,
   90% {
     opacity: 1;
-  }
-}
-
-@media (prefers-reduced-motion: no-preference) {
-  .screen-pill {
-    transition:
-      opacity 180ms,
-      translate 420ms cubic-bezier(0.22, 1, 0.36, 1);
   }
 }

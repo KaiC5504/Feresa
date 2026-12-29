@@ -62,9 +62,3 @@
 .download-bar-still > i {
   background: var(--text-3);
 }
-
-@media (prefers-reduced-motion: reduce) {
-  .download-bar > i {
-    transition: none;
-  }
-}

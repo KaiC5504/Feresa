@@ -55,6 +55,7 @@
     0 0 0 calc(var(--bezel) + 1.5px) #4a4a4a,
     0 24px 44px -14px #000;
   translate: -50% -50%;
+  transition: rotate 420ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .is-turned .sim-phone {
@@ -66,12 +67,6 @@
     0 0 0 var(--bezel) #0a0a0a,
     0 0 0 calc(var(--bezel) + 1.5px) #7a7a7a,
     0 24px 44px -14px #000;
-}
-
-@media (prefers-reduced-motion: no-preference) {
-  .sim-phone {
-    transition: rotate 420ms cubic-bezier(0.22, 1, 0.36, 1);
-  }
 }
 
 .sim-phone > canvas {

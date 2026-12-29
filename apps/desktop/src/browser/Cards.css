@@ -87,6 +87,7 @@
   flex: none;
   width: 32px;
   height: 32px;
+  animation: work-logo 180ms;
 }
 
 .work-logo:hover {
@@ -115,12 +116,6 @@
   height: 7px;
   border-radius: var(--r-pill);
   background: var(--warn);
-}
-
-@media (prefers-reduced-motion: no-preference) {
-  .work-logo {
-    animation: work-logo 180ms;
-  }
 }
 
 @keyframes work-logo {

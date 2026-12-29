@@ -27,6 +27,14 @@
   border-radius: var(--r-pill);
 }
 
+/* Moves only for its looks: still where the owner asked for less motion, whatever its own rule says. */
+@media (prefers-reduced-motion: reduce) {
+  .calm {
+    animation: none !important;
+    transition: none !important;
+  }
+}
+
 /* The box around it shows where it is. */
 .bare-input,
 .page-search > input {

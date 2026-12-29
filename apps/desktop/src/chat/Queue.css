@@ -169,10 +169,3 @@
     display: none;
   }
 }
-
-@media (prefers-reduced-motion: reduce) {
-  .queue-move,
-  .queue-more .icon {
-    transition: none;
-  }
-}
