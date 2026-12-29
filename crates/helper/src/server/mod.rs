@@ -630,26 +630,8 @@ impl Session {
                 let why = "a second Hello".to_string();
                 Some(error(None, codes::BAD_MESSAGE, why))
             }
-            Ok(ToHelper::Spawn(spawn)) => {
-                let key = spawn.key.clone();
-                let engine = engine.clone();
-                // Awaited before any record goes out, so Spawned comes before the child's first.
-                Some(
-                    match tokio::task::spawn_blocking(move || engine.spawn(spawn)).await {
-                        Ok(Ok((child, pid))) => FromHelper::Spawned { key, child, pid },
-                        Ok(Err(err)) => FromHelper::SpawnFailed {
-                            key,
-                            message: err.message,
-                            not_found: err.not_found,
-                        },
-                        Err(err) => FromHelper::SpawnFailed {
-                            key,
-                            message: format!("the start failed: {err}"),
-                            not_found: false,
-                        },
-                    },
-                )
-            }
+            // Awaited before any record goes out, so Spawned comes before the child's first.
+            Ok(ToHelper::Spawn(spawn)) => Some(engine.start(spawn).await),
             Ok(ToHelper::Detach) => return Some(End::Detached),
             Ok(ToHelper::HandOver) => return Some(End::HandOver),
             Ok(ToHelper::TakeMainName) => {

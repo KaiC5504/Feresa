@@ -23,6 +23,7 @@ use feresa_helper_protocol::{
 use tokio::sync::{mpsc, watch};
 
 use self::delivery::Delivery;
+use self::helper::Outbox;
 
 pub use feresa_helper_protocol::{ChildInfo, Mode, Record, RecordBody};
 pub use helper::{HelperHost, HelperOptions, TakenOver, connect_or_start, helper_build, take_over};
@@ -118,12 +119,6 @@ pub fn tape_path(tapes: &Path, key: &ChildKey) -> PathBuf {
     tapes.join(format!("{}.tape", key.0))
 }
 
-/// Where a child's commands go: the helper's pipe, or an engine in this process.
-pub(crate) trait Outbox: Send + Sync {
-    /// False once nothing more can be sent.
-    fn send(&self, message: ToHelper) -> bool;
-}
-
 /// Commands for one child. Cheap to clone; every clone drives the same child.
 #[derive(Clone)]
 pub struct ChildControl {
@@ -132,7 +127,7 @@ pub struct ChildControl {
 
 pub(crate) struct ChildShared {
     child: u64,
-    outbox: Arc<dyn Outbox>,
+    outbox: Arc<Outbox>,
     state: Mutex<ChildState>,
     exited: watch::Sender<bool>,
 }
@@ -150,7 +145,7 @@ pub(crate) struct ChildState {
 }
 
 impl ChildShared {
-    pub(crate) fn new(child: u64, outbox: Arc<dyn Outbox>, state: ChildState) -> Arc<ChildShared> {
+    pub(crate) fn new(child: u64, outbox: Arc<Outbox>, state: ChildState) -> Arc<ChildShared> {
         Arc::new(ChildShared {
             child,
             outbox,
@@ -328,7 +323,7 @@ pub(crate) fn started(
     pid: u32,
     key: ChildKey,
     tape: Option<(TapeWriter, PathBuf)>,
-    outbox: Arc<dyn Outbox>,
+    outbox: Arc<Outbox>,
 ) -> (Delivery, Child) {
     hold(child, pid, key, 0, None, tape, outbox)
 }
@@ -341,7 +336,7 @@ fn hold(
     after: u64,
     exit_seq: Option<u64>,
     tape: Option<(TapeWriter, PathBuf)>,
-    outbox: Arc<dyn Outbox>,
+    outbox: Arc<Outbox>,
 ) -> (Delivery, Child) {
     let (tape, tape_file) = tape.unzip();
     let state = ChildState {
@@ -369,7 +364,7 @@ pub(crate) fn adopt(
     key: ChildKey,
     from_seq: u64,
     tapes: Option<&Path>,
-    outbox: Arc<dyn Outbox>,
+    outbox: Arc<Outbox>,
 ) -> (Delivery, Child) {
     let tape = tapes.and_then(|tapes| {
         let path = tape_path(tapes, &key);

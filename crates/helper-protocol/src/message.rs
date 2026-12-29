@@ -246,6 +246,20 @@ struct ErrorBody<S> {
 }
 
 impl ToHelper {
+    /// The child it is for, or 0.
+    pub fn child(&self) -> u64 {
+        match *self {
+            ToHelper::Write { child, .. }
+            | ToHelper::CloseStdin { child }
+            | ToHelper::Resize { child, .. }
+            | ToHelper::Kill { child }
+            | ToHelper::Replay { child, .. }
+            | ToHelper::Consumed { child, .. }
+            | ToHelper::Saved { child, .. } => child,
+            _ => 0,
+        }
+    }
+
     pub fn to_frame(&self) -> Frame {
         match *self {
             ToHelper::Hello(ref hello) => json_frame(kind::HELLO, 0, hello),
