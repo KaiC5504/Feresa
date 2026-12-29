@@ -3,6 +3,7 @@ import { fileName } from "../chat/fileDrop";
 import { RpcFailure } from "../client/connection";
 import { pick } from "../picker/request";
 import { messageOf } from "../state/app";
+import { Alert } from "../ui/Alert";
 import { Button } from "../ui/Button";
 import { Icon } from "../ui/Icon";
 import type { PhoneStore } from "./store";
@@ -78,12 +79,6 @@ export function PushKeyCard(props: { store: PhoneStore }) {
     }
   }
 
-  const chooseButton = () => (
-    <Button ref={change} kind={key() === undefined ? "tone" : "ghost"} disabled={store.away() || saving()} label={key() === undefined ? undefined : "Change push key"} onClick={() => void choose()}>
-      {key() === undefined ? "Choose a key" : "Change"}
-    </Button>
-  );
-
   return (
     <>
       <div class="phone-row phone-key">
@@ -114,7 +109,9 @@ export function PushKeyCard(props: { store: PhoneStore }) {
               Send a test
             </Button>
           </Show>
-          {chooseButton()}
+          <Button ref={change} kind={key() === undefined ? "tone" : "ghost"} disabled={store.away() || saving()} label={key() === undefined ? undefined : "Change push key"} onClick={() => void choose()}>
+            {key() === undefined ? "Choose a key" : "Change"}
+          </Button>
         </div>
       </div>
       <Show when={unnamed()} keyed>
@@ -131,13 +128,7 @@ export function PushKeyCard(props: { store: PhoneStore }) {
           />
         )}
       </Show>
-      <Show when={problem() !== key()?.problem && problem()}>
-        {(message) => (
-          <p class="flow-error phone-note" role="alert">
-            {message()}
-          </p>
-        )}
-      </Show>
+      <Alert class="flow-error phone-note" text={problem() !== key()?.problem && problem()} />
       <div role="status">
         <Show when={said()}>{(text) => <p class="phone-note">{text()}</p>}</Show>
       </div>

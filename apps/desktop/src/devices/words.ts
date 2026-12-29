@@ -26,15 +26,17 @@ export function megabytes(bytes: number): number {
   return bytes === 0 ? 0 : Math.max(1, Math.round(bytes / 1_000_000));
 }
 
+const counted = (n: number, what: string) => `${n} ${what}${n === 1 ? "" : "s"}`;
+
 function doneFirst({ agents, moves, commands, files, screens }: AtWork): string {
-  const counted = [
+  const work = [
     [agents, "agent"],
     [moves, "move"],
     [commands, "command"],
     [files, "transfer"],
     [screens, "shown screen"],
   ] as const;
-  const parts = counted.flatMap(([n, what]) => (n === 0 ? [] : [`${n} ${what}${n === 1 ? "" : "s"}`]));
+  const parts = work.flatMap(([n, what]) => (n === 0 ? [] : [counted(n, what)]));
   if (parts.length === 0) return "it is idle";
   return `${parts.join(" and ")} ${agents + moves + commands + files + screens === 1 ? "is" : "are"} done`;
 }
@@ -53,8 +55,6 @@ export function updateWords({ built_ms, state }: DeviceUpdate, now = Date.now())
       return `The ${version} could not be sent. ${state.why}`;
   }
 }
-
-const counted = (n: number, what: string) => `${n} ${what}${n === 1 ? "" : "s"}`;
 
 const FILE_STATES: Record<LocalFileState, string> = {
   new: "Not there yet",
@@ -132,10 +132,10 @@ export function filesWords({ count, to, whole_project, state }: FilesSent, devic
   }
 }
 
-export function minutesLeft(until: number, now: number): string {
-  const seconds = Math.max(0, Math.ceil((until - now) / 1000));
-  return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
-}
+/** "1:58". */
+export const clock = (seconds: number) => `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
+
+export const minutesLeft = (until: number, now: number) => clock(Math.max(0, Math.ceil((until - now) / 1000)));
 
 /** What stopping Feresa on this device does to a move under way. */
 export function whenStopped({ title, device, arriving, handing }: Going): string {

@@ -6,6 +6,7 @@ import { Modal } from "../flows/Modal";
 import type { Project } from "../protocol/Project";
 import type { DiskEntry, DiskListing, OpenedPicker, PickerShell, PlaceKind } from "../shell/host";
 import { messageOf } from "../state/app";
+import { Alert } from "../ui/Alert";
 import { Button } from "../ui/Button";
 import { Icon } from "../ui/Icon";
 import { crumbs, firstSort, keptEntries, matched, parentOf, samePath, shownDate, shownSize, type Sort, type SortBy, sorted } from "./listing";
@@ -45,10 +46,8 @@ type RailItem = { label: string; path: string; icon: ChatIconName };
  * about changes: rebuilding them shows as a blink.
  */
 export function FilePicker(props: { disk: PickerShell; request: PickRequest; projects: Project[] }) {
-  const files = props.request.kind === "files";
-  const one = props.request.one;
-  const within = props.request.within;
-  const { sending, landing } = props.request;
+  const { kind, one, within, sending, landing } = props.request;
+  const files = kind === "files";
   const title = within?.title ?? one?.title ?? (sending && `Files to send to ${sending.to}`) ?? (landing && `A folder on ${landing.on}`) ?? (files ? "Attach" : "Add project folder");
   const titleId = createUniqueId();
   const listId = createUniqueId();
@@ -194,7 +193,7 @@ export function FilePicker(props: { disk: PickerShell; request: PickRequest; pro
 
   async function open() {
     try {
-      const answer = await props.disk.openPicker(props.request.kind);
+      const answer = await props.disk.openPicker(kind);
       if (gone) return void props.disk.closePicker(answer.id).catch(() => {});
       setOpened(answer);
       const newest = [...props.projects].sort((a, b) => b.created_ms - a.created_ms)[0];
@@ -253,11 +252,10 @@ export function FilePicker(props: { disk: PickerShell; request: PickRequest; pro
   };
   const action = () => {
     if (one !== undefined) return one.action;
-    if (sending !== undefined) return ticks().size > 1 ? `Send ${ticks().size}` : "Send";
     if (landing !== undefined) return "Use this folder";
     if (!files) return `Add ${crumbs(path()).at(-1)?.name ?? "folder"}`;
-    if (within !== undefined) return ticks().size > 1 ? `Add ${ticks().size}` : "Add";
-    return ticks().size > 1 ? `Attach ${ticks().size}` : "Attach";
+    const does = sending !== undefined ? "Send" : within !== undefined ? "Add" : "Attach";
+    return ticks().size > 1 ? `${does} ${ticks().size}` : does;
   };
 
   async function finish() {
@@ -597,11 +595,7 @@ export function FilePicker(props: { disk: PickerShell; request: PickRequest; pro
             </Show>
           </div>
         </div>
-        <Show when={refused()}>
-          <p class="flow-error disk-refused" role="alert">
-            {refused()}
-          </p>
-        </Show>
+        <Alert class="flow-error disk-refused" text={refused()} />
         <div class="disk-foot">
           <span class="disk-picked" data-truncate>
             <Show when={waiting()} fallback={<Picked ask={ask} files={files} paths={picked()} />}>
