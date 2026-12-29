@@ -8,11 +8,8 @@ use std::time::Duration;
 
 use feresa_protocol::{AppKind, AppPrograms};
 
-use super::{follow, words};
+use super::{LOOKS_AGAIN, follow, words};
 use crate::Core;
-
-/// Windows can say that a program ended before it counts as ended.
-const LOOKS_AGAIN: Duration = Duration::from_secs(2);
 
 /// The app a program's file is, by its name: `Godot_v4.7.1-stable_win64_console.exe` too.
 pub(crate) fn app_of(file: &str) -> Option<AppKind> {
@@ -59,15 +56,12 @@ pub(crate) async fn keep_telling(core: Arc<Core>) {
     loop {
         changes.mark_unchanged();
         let programs = core.programs.apps();
-        let any = !programs.is_empty();
-        core.browser.tell_apps(AppPrograms { programs });
-        let changed = match any {
-            true => tokio::time::timeout(LOOKS_AGAIN, changes.changed()).await,
-            false => Ok(changes.changed().await),
+        let again = match programs.is_empty() {
+            true => Duration::MAX,
+            false => LOOKS_AGAIN,
         };
-        if matches!(changed, Ok(Err(_))) {
-            return;
-        }
+        core.browser.tell_apps(AppPrograms { programs });
+        let _ = tokio::time::timeout(again, changes.changed()).await;
     }
 }
 
