@@ -281,24 +281,18 @@ pub(crate) enum Ordered {
 }
 
 impl Ordered {
-    fn table(self) -> &'static str {
+    fn table_and_column(self) -> (&'static str, &'static str) {
         match self {
-            Ordered::Projects => "projects",
-            Ordered::Sessions | Ordered::Pinned => "sessions",
-        }
-    }
-
-    fn column(self) -> &'static str {
-        match self {
-            Ordered::Projects | Ordered::Sessions => "position",
-            Ordered::Pinned => "pinned_position",
+            Ordered::Projects => ("projects", "position"),
+            Ordered::Sessions => ("sessions", "position"),
+            Ordered::Pinned => ("sessions", "pinned_position"),
         }
     }
 }
 
 /// The position that puts a new row before every other.
 pub(crate) fn first_position(db: &Connection, ordered: Ordered) -> anyhow::Result<i64> {
-    let (table, column) = (ordered.table(), ordered.column());
+    let (table, column) = ordered.table_and_column();
     Ok(db.query_row(
         &format!("SELECT coalesce(min({column}) - 1, 0) FROM {table}"),
         [],
@@ -314,7 +308,7 @@ pub(crate) fn reorder(
     ordered: Ordered,
     ids: &[String],
 ) -> anyhow::Result<Vec<String>> {
-    let (table, column) = (ordered.table(), ordered.column());
+    let (table, column) = ordered.table_and_column();
     let mut held: Vec<(String, i64)> = Vec::with_capacity(ids.len());
     let mut select = db.prepare(&format!(
         "SELECT {column} FROM {table} WHERE id = ?1 AND {column} IS NOT NULL"
