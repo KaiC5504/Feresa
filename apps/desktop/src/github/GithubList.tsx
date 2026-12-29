@@ -254,6 +254,11 @@ export function GithubList(props: {
     if (narrowed()) return "Nothing matches.";
     return `No ${filter().closed ? "closed" : "open"} ${props.kind === "issue" ? "issues" : "pull requests"}.`;
   };
+  const NoRows = (own: { known: boolean }) => (
+    <Show when={own.known} fallback={<SkeletonRows count={6} />}>
+      <p class="gh-note">{nothing()}</p>
+    </Show>
+  );
 
   return (
     <div
@@ -332,7 +337,7 @@ export function GithubList(props: {
         }}
       >
         <Show when={props.kind === "issue" && !filter().closed}>{props.above}</Show>
-        <Show when={list()} fallback={<Show when={knownEmpty()} fallback={<SkeletonRows count={6} />}><p class="gh-note">{nothing()}</p></Show>}>
+        <Show when={list()} fallback={<NoRows known={knownEmpty()} />}>
           {(now) => (
             <>
               <Show when={now().state === "failed" && now().message}>
@@ -341,8 +346,8 @@ export function GithubList(props: {
               <Show
                 when={now().items.length > 0}
                 fallback={
-                  <Show when={now().folded === undefined && now().more === undefined && (now().state === "ready" || (now().state === "loading" && knownEmpty()))} fallback={<Show when={now().folded === undefined && now().more === undefined && now().state === "loading"}><SkeletonRows count={6} /></Show>}>
-                    <p class="gh-note">{nothing()}</p>
+                  <Show when={now().folded === undefined && now().more === undefined && now().state !== "failed"}>
+                    <NoRows known={now().state === "ready" || knownEmpty()} />
                   </Show>
                 }
               >

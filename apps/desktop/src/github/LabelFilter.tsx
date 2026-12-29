@@ -1,6 +1,8 @@
 import { createMemo, createSignal, For, onMount, Show } from "solid-js";
 import { Menu, type Point } from "../flows/Menu";
 import type { GithubKind } from "../protocol/GithubKind";
+import { below } from "../shell/menuPoint";
+import { IconButton } from "../ui/IconButton";
 import { GhIcon } from "./icons";
 import { labelColor, Problem } from "./parts";
 import type { GithubStore } from "./store";
@@ -31,10 +33,8 @@ export function LabelFilter(props: { store: GithubStore; projectId: string; kind
             <span class="gh-filter-label ui-inline">
               <Dot name={name} />
               <span class="ui-cut" data-truncate>{name}</span>
-              <button
-                type="button"
-                class="icon-button"
-                aria-label={`Clear ${name}`}
+              <IconButton
+                label={`Clear ${name}`}
                 title="Clear"
                 onClick={() => {
                   drop(name);
@@ -42,7 +42,7 @@ export function LabelFilter(props: { store: GithubStore; projectId: string; kind
                 }}
               >
                 <GhIcon name="cross" />
-              </button>
+              </IconButton>
             </span>
           )}
         </For>
@@ -57,8 +57,7 @@ export function LabelFilter(props: { store: GithubStore; projectId: string; kind
           title={none() ? "This project has no labels" : "Filter by label"}
           disabled={none()}
           onClick={() => {
-            const box = button.getBoundingClientRect();
-            setAt({ x: box.left, y: box.bottom + 6 });
+            setAt(below(button, 0, 6));
             props.store.ensureMeta(props.projectId);
           }}
           // Labels still on their way must not open the menu over what the focus went to.

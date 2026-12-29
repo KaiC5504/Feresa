@@ -7,6 +7,7 @@ import { ImageCard } from "../chat/ImageCard";
 import { Menu, type Point } from "../flows/Menu";
 import type { GithubLink } from "../protocol/GithubLink";
 import type { Project } from "../protocol/Project";
+import { below } from "../shell/menuPoint";
 import { messageOf } from "../state/app";
 import { Alert } from "../ui/Alert";
 import { GhIcon } from "./icons";
@@ -103,10 +104,7 @@ function Picker(props: {
           aria-label={`Add ${props.one}`}
           aria-haspopup="menu"
           disabled={props.all.length === 0}
-          onClick={(event) => {
-            const box = event.currentTarget.getBoundingClientRect();
-            setAt({ x: box.left, y: box.bottom + 6 });
-          }}
+          onClick={(event) => setAt(below(event.currentTarget, 0, 6))}
         >
           <GhIcon name="tag" />
           Add

@@ -19,7 +19,7 @@ const capital = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
 /** More people than this get a search field. */
 const FEW = 8;
 
-type MenuParts = { entries: MenuEntry[]; search?: MenuSearch; many?: boolean; note?: string; onOpen?(): void };
+type MenuParts = { entries(): MenuEntry[]; search?(): MenuSearch | undefined; many?: boolean; note(): string | undefined; onOpen(): void };
 
 /** One detail: its name, what it is now, and the plus that opens what it can be. */
 function Detail(props: { title: string; change: string; canChange: boolean; menu(ask: (change: GithubChange) => void): MenuParts; tools: ItemTools; children: JSX.Element }) {
@@ -37,7 +37,7 @@ function Detail(props: { title: string; change: string; canChange: boolean; menu
             class="gh-plus"
             open={at() !== undefined}
             onClick={(event) => {
-              menu.onOpen?.();
+              menu.onOpen();
               setAt(pointAt(event.currentTarget));
             }}
           />
@@ -51,10 +51,10 @@ function Detail(props: { title: string; change: string; canChange: boolean; menu
           <Menu
             at={point()}
             label={props.title}
-            entries={menu.entries}
+            entries={menu.entries()}
             many={menu.many}
-            search={menu.search}
-            note={menu.note}
+            search={menu.search?.()}
+            note={menu.note()}
             problem={ask.problem()}
             onClose={() => setAt()}
           />
@@ -93,10 +93,10 @@ export function SideColumn(props: {
   const mayChange = () => props.item.details.can_manage && !props.tools.frozen();
   const issue = () => ("sub_issues" in props.item && !local() ? props.item : undefined);
   const linked = () => ("linked" in props.item ? props.item.linked : []);
-  onMount(() => props.store.ensureMeta(props.projectId));
   // Memos, so a fresh answer that says the same does not draw an open menu anew under the focus.
   const known = createMemo(() => meta()?.value);
   const read = () => props.store.ensureMeta(props.projectId);
+  onMount(read);
   const waiting = () => {
     if (known() !== undefined) return undefined;
     return meta()?.state === "failed" ? `${meta()?.message ?? "GitHub did not answer."} Open this again to retry.` : "Loading…";
@@ -141,17 +141,13 @@ export function SideColumn(props: {
     });
     return {
       many: true,
-      search: { label: "Find a label", onInput: setWords },
+      search: () => ({ label: "Find a label", onInput: setWords }),
       onOpen() {
         setWords("");
         read();
       },
-      get entries() {
-        return entries();
-      },
-      get note() {
-        return waiting() ?? (entries().length > 0 ? undefined : words().trim() === "" ? "This project has no labels." : "No label found.");
-      },
+      entries,
+      note: () => waiting() ?? (entries().length > 0 ? undefined : words().trim() === "" ? "This project has no labels." : "No label found."),
     };
   }
 
@@ -173,19 +169,13 @@ export function SideColumn(props: {
     );
     return {
       many: true,
-      get search() {
-        return logins().split("\n").length > FEW ? { label: "Find a person", onInput: setWords } : undefined;
-      },
+      search: () => (logins().split("\n").length > FEW ? { label: "Find a person", onInput: setWords } : undefined),
       onOpen() {
         setWords("");
         read();
       },
-      get entries() {
-        return entries();
-      },
-      get note() {
-        return waiting() ?? (entries().length === 0 ? "Nobody found." : undefined);
-      },
+      entries,
+      note: () => waiting() ?? (entries().length === 0 ? "Nobody found." : undefined),
     };
   }
 
@@ -205,12 +195,8 @@ export function SideColumn(props: {
     });
     return {
       onOpen: read,
-      get entries() {
-        return entries();
-      },
-      get note() {
-        return waiting() ?? (entries().length === 1 ? "No open milestone." : undefined);
-      },
+      entries,
+      note: () => waiting() ?? (entries().length === 1 ? "No open milestone." : undefined),
     };
   }
 

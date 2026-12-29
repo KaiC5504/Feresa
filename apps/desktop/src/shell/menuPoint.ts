@@ -9,7 +9,7 @@ export const menuPoint = (event: MouseEvent & { currentTarget: HTMLElement }, ri
     ? below(event.currentTarget, right, down)
     : { x: event.clientX, y: event.clientY };
 
-function below(element: HTMLElement, right: number, down: number): Point {
+export function below(element: HTMLElement, right: number, down: number): Point {
   const box = element.getBoundingClientRect();
   return { x: box.left + right, y: box.bottom + down };
 }

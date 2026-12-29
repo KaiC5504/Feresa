@@ -4,7 +4,7 @@ import type { GithubKind } from "../protocol/GithubKind";
 import type { GithubPage } from "../protocol/GithubPage";
 import type { GithubSummary } from "../protocol/GithubSummary";
 import { messageOf } from "../state/app";
-import { withMember } from "../state/collections";
+import { getOrMake, withMember } from "../state/collections";
 import { keepSame } from "./same";
 
 /**
@@ -66,6 +66,21 @@ type Reading = {
   stopped?: { cursor: string; upTo: number; began: number; message: string };
 };
 
+/** One project's open or closed items, as they are read. */
+type Half = {
+  projectId: string;
+  kind: GithubKind;
+  closed: boolean;
+  /** Its reading's. */
+  key: string;
+  /** Goes up with each read, as only the newest one's answers count. */
+  turn: number;
+  /** When the last finished read began: everything changed before then is known. */
+  readFrom?: number;
+  /** How many more items were known than GitHub counted after the last whole read. */
+  surplus?: number;
+};
+
 /** GitHub's answer to a filter the known items cannot answer alone. */
 type Answer = {
   state: "loading" | "ready" | "failed";
@@ -81,7 +96,6 @@ type Items = ReadonlyMap<number, GithubSummary>;
 const NONE: Items = new Map();
 
 const pairKey = (projectId: string, kind: GithubKind) => `${projectId}\n${kind}`;
-const readingKey = (projectId: string, kind: GithubKind, closed: boolean) => `${projectId}\n${kind}\n${closed}`;
 const itemKey = (projectId: string, kind: GithubKind, number: number) => `${projectId}\n${kind}\n${number}`;
 const listKey = (projectId: string, kind: GithubKind, filter: ListFilter) =>
   [projectId, kind, filter.closed, filter.priorityFirst, filter.query, ...filter.labels].join("\n");
@@ -111,13 +125,9 @@ export function createLists(conn: Connection, fetchAhead: (projectId: string, ki
   const [filters, setFilters] = createSignal<Record<string, ListFilter>>({});
   const [shown, setShown] = createSignal<Record<string, number>>({});
   const [unfolded, setUnfolded] = createSignal<ReadonlySet<string>>(new Set());
-  const reads = new Map<string, number>();
-  // Lists opened again while their items are still being read, so what changed since is asked after.
-  const again = new Set<string>();
-  // When the last finished read began: everything changed before then is known.
-  const readFrom = new Map<string, number>();
-  // How many more items were known than GitHub counted after the last whole read.
-  const surplus = new Map<string, number>();
+  const halves = new Map<string, Half>();
+  // Those opened again while their items are still being read, so what changed since is asked after.
+  const again = new Set<Half>();
   // When an item was made, closed or reopened here, which GitHub's search may not show yet.
   const moved = new Map<string, number>();
   const fetched = new Map<string, number>();
@@ -126,6 +136,10 @@ export function createLists(conn: Connection, fetchAhead: (projectId: string, ki
   const freshNow = (key: string) => Date.now() - (fetched.get(key) ?? -Infinity) < FRESH_FOR_MS;
   const filter = (projectId: string, kind: GithubKind): ListFilter =>
     filters()[pairKey(projectId, kind)] ?? { closed: false, query: "", labels: [], priorityFirst: false };
+  function halfOf(projectId: string, kind: GithubKind, closed: boolean) {
+    const key = `${projectId}\n${kind}\n${closed}`;
+    return getOrMake(halves, key, (): Half => ({ projectId, kind, closed, key, turn: 0 }));
+  }
   const known = (projectId: string, kind: GithubKind) => items()[pairKey(projectId, kind)] ?? NONE;
   const setReading = (key: string, change: Partial<Reading>) =>
     setReadings((now) => ({ ...now, [key]: { ...(now[key] ?? { state: "loading", known: false, complete: false, going: false }), ...change } }));
@@ -148,7 +162,7 @@ export function createLists(conn: Connection, fetchAhead: (projectId: string, ki
    * Takes in a page of the whole list, newest first, and forgets the items of its stretch it does not
    * name: they were closed, reopened, moved or deleted. Returns where the next page's stretch begins.
    */
-  function takePage(projectId: string, kind: GithubKind, closed: boolean, page: GithubPage, upTo: number): number {
+  function takePage({ projectId, kind, closed }: Half, page: GithubPage, upTo: number): number {
     const named = new Set(page.items.map((summary) => summary.number));
     const last = page.items.at(-1)?.created_ms ?? upTo;
     const downTo = page.cursor === undefined && page.total <= SEARCH_MOST ? -Infinity : last;
@@ -168,15 +182,13 @@ export function createLists(conn: Connection, fetchAhead: (projectId: string, ki
    * Reads a project's open or closed items: every page the first time or with `whole`, after that the
    * first page and what changed. What is known stays shown meanwhile.
    */
-  async function read(projectId: string, kind: GithubKind, closed: boolean, whole = false, recount = false): Promise<void> {
-    const key = readingKey(projectId, kind, closed);
-    const mine = (reads.get(key) ?? 0) + 1;
-    const live = () => reads.get(key) === mine;
+  async function read(half: Half, whole = false, recount = false): Promise<void> {
+    const { projectId, kind, closed, key, readFrom } = half;
+    const mine = ++half.turn;
+    const live = () => half.turn === mine;
     const began = Date.now();
     const now = readings()[key];
-    const from = readFrom.get(key);
-    const changesOnly = !whole && from !== undefined;
-    reads.set(key, mine);
+    const changesOnly = !whole && readFrom !== undefined;
     setReading(key, { state: "loading", message: undefined, going: true, stopped: undefined });
 
     const params = { project_id: projectId, kind, closed, query: "" };
@@ -192,7 +204,7 @@ export function createLists(conn: Connection, fetchAhead: (projectId: string, ki
         () => {},
       );
     const changed = async (inClosed: boolean) => {
-      const query = `updated:>=${new Date(from! - OVERLAP_MS).toISOString().slice(0, 19)}Z`;
+      const query = `updated:>=${new Date(readFrom! - OVERLAP_MS).toISOString().slice(0, 19)}Z`;
       const found: GithubSummary[] = [];
       let cursor: string | undefined;
       do {
@@ -212,70 +224,63 @@ export function createLists(conn: Connection, fetchAhead: (projectId: string, ki
       let upTo = Infinity;
       batch(() => {
         merge(projectId, kind, changes.flat());
-        upTo = takePage(projectId, kind, closed, first, upTo);
+        upTo = takePage(half, first, upTo);
         setReading(key, { state: "ready", known: true });
       });
       fetched.set(key, Date.now());
       for (const s of first.items.slice(0, AHEAD_ROWS)) fetchAhead(projectId, s.kind, s.number);
       // An item deleted or moved to another project is in no answer; only the count tells.
-      const matches = now?.complete !== true || extra(projectId, kind, closed, first.total) === surplus.get(key);
-      if (changesOnly && matches) finish(projectId, kind, closed, began);
-      else await readOn(projectId, kind, closed, mine, began, first, upTo, recount);
+      const matches = now?.complete !== true || extra(half, first.total) === half.surplus;
+      if (changesOnly && matches) finish(half, began);
+      else await readOn(half, mine, began, first, upTo, recount);
     } catch (error) {
       if (!live()) return;
-      again.delete(key);
+      again.delete(half);
       setReading(key, { state: "failed", going: false, message: messageOf(error) });
     }
   }
 
-  function extra(projectId: string, kind: GithubKind, closed: boolean, total: number) {
-    let count = 0;
-    for (const summary of known(projectId, kind).values()) if (isClosed(summary) === closed) count += 1;
-    return count - total;
-  }
+  const extra = ({ projectId, kind, closed }: Half, total: number) =>
+    [...known(projectId, kind).values()].filter((summary) => isClosed(summary) === closed).length - total;
 
   /** Reads the pages after `page` to the last one. */
-  async function readOn(projectId: string, kind: GithubKind, closed: boolean, mine: number, began: number, page: GithubPage, upTo: number, recount = false): Promise<void> {
-    const key = readingKey(projectId, kind, closed);
+  async function readOn(half: Half, mine: number, began: number, page: GithubPage, upTo: number, recount = false): Promise<void> {
+    const { projectId, kind, closed, key } = half;
     while (page.cursor !== undefined) {
       const cursor = page.cursor;
       try {
         page = await conn.request("github.list", { project_id: projectId, kind, closed, query: "", cursor });
       } catch (error) {
-        if (reads.get(key) !== mine) return;
-        again.delete(key);
+        if (half.turn !== mine) return;
+        again.delete(half);
         setReading(key, { going: false, stopped: { cursor, upTo, began, message: messageOf(error) } });
         return;
       }
-      if (reads.get(key) !== mine) return;
-      upTo = takePage(projectId, kind, closed, page, upTo);
+      if (half.turn !== mine) return;
+      upTo = takePage(half, page, upTo);
     }
     const complete = page.total <= SEARCH_MOST;
-    const over = extra(projectId, kind, closed, page.total);
+    const over = extra(half, page.total);
     // The pages shift up when an item closes while they are read, which skips one. Only once, as
     // GitHub's count can stay ahead of what it lists.
-    if (complete && over < 0 && !recount) return read(projectId, kind, closed, true, true);
-    surplus.set(key, over);
+    if (complete && over < 0 && !recount) return read(half, true, true);
+    half.surplus = over;
     setReading(key, { complete });
-    finish(projectId, kind, closed, began);
+    finish(half, began);
   }
 
-  function finish(projectId: string, kind: GithubKind, closed: boolean, began: number) {
-    const key = readingKey(projectId, kind, closed);
-    readFrom.set(key, began);
-    setReading(key, { going: false });
-    if (again.delete(key)) void read(projectId, kind, closed);
+  function finish(half: Half, began: number) {
+    half.readFrom = began;
+    setReading(half.key, { going: false });
+    if (again.delete(half)) void read(half);
   }
 
   /** Goes on from the page a read stopped at. */
-  function resume(projectId: string, kind: GithubKind, closed: boolean, stopped: NonNullable<Reading["stopped"]>) {
-    const key = readingKey(projectId, kind, closed);
-    const mine = (reads.get(key) ?? 0) + 1;
-    reads.set(key, mine);
-    setReading(key, { going: true, stopped: undefined });
+  function resume(half: Half, { cursor, upTo, began }: NonNullable<Reading["stopped"]>) {
+    setReading(half.key, { going: true, stopped: undefined });
     // The pages read before the stop may have changed since.
-    again.add(key);
-    void readOn(projectId, kind, closed, mine, stopped.began, { items: [], total: 0, cursor: stopped.cursor }, stopped.upTo);
+    again.add(half);
+    void readOn(half, ++half.turn, began, { items: [], total: 0, cursor }, upTo);
   }
 
   /** Whether only GitHub can say everything that matches. */
@@ -353,14 +358,15 @@ export function createLists(conn: Connection, fetchAhead: (projectId: string, ki
 
   function list(projectId: string, kind: GithubKind): List | undefined {
     const f = filter(projectId, kind);
-    const now = readings()[readingKey(projectId, kind, f.closed)];
+    const half = halfOf(projectId, kind, f.closed);
+    const now = readings()[half.key];
     if (now === undefined) return undefined;
     const key = listKey(projectId, kind, f);
     const { rows: found, rare, open } = laidOut(projectId, kind, f);
     const room = shown()[key] ?? ROWS;
     const others = open ? found.length - rare : found.length;
     // Until a project is read once, each page would change the count and move the line.
-    const held = rare > 0 && !open && now.going && !now.complete && !readFrom.has(readingKey(projectId, kind, f.closed));
+    const held = rare > 0 && !open && now.going && !now.complete && half.readFrom === undefined;
     const rows = {
       items: found.slice(0, Math.min(room, others)),
       // Under rows still to come, the line would move away from the pointer.
@@ -385,12 +391,13 @@ export function createLists(conn: Connection, fetchAhead: (projectId: string, ki
   /** Asks for what a list lacks: on a change of filter only what is not fresh, on Refresh everything. */
   function ask(projectId: string, kind: GithubKind, why: "filter" | "open" | "refresh") {
     const f = filter(projectId, kind);
-    const key = readingKey(projectId, kind, f.closed);
+    const half = halfOf(projectId, kind, f.closed);
+    const { key } = half;
     const answer = listKey(projectId, kind, f);
-    if (why === "refresh") void read(projectId, kind, f.closed, true);
+    if (why === "refresh") void read(half, true);
     else if (readings()[key]?.going === true) {
-      if (why === "open") again.add(key);
-    } else if (why === "open" || readings()[key]?.state === "failed" || !freshNow(key)) void read(projectId, kind, f.closed);
+      if (why === "open") again.add(half);
+    } else if (why === "open" || readings()[key]?.state === "failed" || !freshNow(key)) void read(half);
     if (!needsAnswer(f, readings()[key]?.complete === true)) {
       for (const s of list(projectId, kind)?.items.slice(0, AHEAD_ROWS) ?? []) fetchAhead(projectId, s.kind, s.number);
       return;
@@ -413,7 +420,8 @@ export function createLists(conn: Connection, fetchAhead: (projectId: string, ki
     more(projectId: string, kind: GithubKind) {
       const f = filter(projectId, kind);
       const key = listKey(projectId, kind, f);
-      const now = readings()[readingKey(projectId, kind, f.closed)];
+      const half = halfOf(projectId, kind, f.closed);
+      const now = readings()[half.key];
       if (now === undefined) return;
       const found = laidOut(projectId, kind, f).rows.length;
       const room = shown()[key] ?? ROWS;
@@ -425,7 +433,7 @@ export function createLists(conn: Connection, fetchAhead: (projectId: string, ki
         askAnswer(projectId, kind, f, answer.cursor);
       } else if (now.stopped !== undefined || (now.going && now.known && !now.complete)) {
         if (found === room) showMore(key);
-        if (now.stopped !== undefined) resume(projectId, kind, f.closed, now.stopped);
+        if (now.stopped !== undefined) resume(half, now.stopped);
       }
     },
     /** Opens the rare issues in place, or folds them again. */
@@ -454,7 +462,7 @@ export function createLists(conn: Connection, fetchAhead: (projectId: string, ki
       [...known(projectId, kind).values()].sort((a, b) => Number(isClosed(a)) - Number(isClosed(b)) || newestFirst(a, b)),
     /** Takes in items read apart from any list. */
     take: (projectId: string, kind: GithubKind, fresh: GithubSummary[]) => merge(projectId, kind, fresh),
-    readOpen: (projectId: string, kind: GithubKind) => void read(projectId, kind, false),
+    readOpen: (projectId: string, kind: GithubKind) => void read(halfOf(projectId, kind, false)),
     /** Changes an item in its project's lists; another project's #12 is another item. */
     change(projectId: string, kind: GithubKind, number: number, change: (summary: GithubSummary) => GithubSummary) {
       const old = known(projectId, kind).get(number);
