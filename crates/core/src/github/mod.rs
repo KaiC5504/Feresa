@@ -467,26 +467,19 @@ pub async fn pull_files(core: &Core, params: &GithubItemParams) -> Result<Vec<Fi
     // Pages after the first are asked as soon as their count is known, all at once.
     let rest = async {
         let count = changed_files(core, project_id, &repo, number).await;
-        let pages = count
-            .map_or(1, |count| (count as usize).div_ceil(FILES_PER_PAGE))
-            .clamp(1, MAX_FILE_PAGES);
-        let rest = futures_util::future::try_join_all((2..=pages).map(page)).await?;
-        Ok::<_, RpcError>((pages, rest))
+        let count = count.unwrap_or_default() as usize;
+        let known = count.div_ceil(FILES_PER_PAGE).min(MAX_FILE_PAGES);
+        futures_util::future::try_join_all((2..=known).map(page)).await
     };
-    let (first, (mut pages, rest)) = tokio::try_join!(page(1), rest)?;
-    let mut full = first.len() == FILES_PER_PAGE;
-    let mut files = first;
-    for more in rest {
-        full = more.len() == FILES_PER_PAGE;
-        files.extend(more);
-    }
+    let (first, rest) = tokio::try_join!(page(1), rest)?;
+    let mut pages = vec![first];
+    pages.extend(rest);
+    let is_full = |page: &Vec<FileDiff>| page.len() == FILES_PER_PAGE;
     // The count was unknown or old: go on while pages come back full.
-    while full && pages < MAX_FILE_PAGES {
-        pages += 1;
-        let more = page(pages).await?;
-        full = more.len() == FILES_PER_PAGE;
-        files.extend(more);
+    while pages.last().is_some_and(is_full) && pages.len() < MAX_FILE_PAGES {
+        pages.push(page(pages.len() + 1).await?);
     }
+    let files: Vec<FileDiff> = pages.into_iter().flatten().collect();
     remembered::write(core, key(), &files).await;
     Ok(files)
 }
