@@ -245,11 +245,10 @@ export function createElements(ask: Ask) {
       }
       case "DOM.childNodeInserted": {
         const { previousNodeId, node: added } = told as { previousNodeId: number; node: DomNode };
-        const parent = nodes.get(of.parentNodeId!)!;
-        parent.children ??= [];
-        parent.children.splice(parent.children.findIndex((child) => child.nodeId === previousNodeId) + 1, 0, added);
-        parent.childNodeCount = parent.children.length;
-        know(added, parent.nodeId);
+        node.children ??= [];
+        node.children.splice(node.children.findIndex((child) => child.nodeId === previousNodeId) + 1, 0, added);
+        node.childNodeCount = node.children.length;
+        know(added, node.nodeId);
         break;
       }
       case "DOM.childNodeRemoved": {
