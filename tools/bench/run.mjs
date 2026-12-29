@@ -233,4 +233,4 @@ const newAt = (says, text, selector, ms) =>
     look();
   });
 
-export { isEmpty, under };
+export { has, under };
