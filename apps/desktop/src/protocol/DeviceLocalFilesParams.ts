@@ -2,4 +2,8 @@
 import type { DeviceId } from "./DeviceId";
 import type { ProjectId } from "./ProjectId";
 
-export type DeviceLocalFilesParams = { device_id: DeviceId, project_id: ProjectId, };
+export type DeviceLocalFilesParams = { device_id: DeviceId, project_id: ProjectId, 
+/**
+ * A key or sign-in file the owner has picked, compared from now on.
+ */
+pick?: string, };

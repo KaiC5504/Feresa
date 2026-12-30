@@ -808,6 +808,11 @@ async fn work_out(core: &Arc<Core>, from: DeviceId, ask: Ask, stream: &mut Strea
     let answering = async move {
         match ask {
             Ask::Compare(asking) => files::answer(&asked, from, asking).await,
+            Ask::DefaultBranch {
+                called,
+                project,
+                update,
+            } => files::branch_here(&asked, &called, &project, update).await,
             Ask::Folders { path } => files::folders_here(path).await,
             Ask::Phones(told) => asked.phones.compared(&asked, &from, *told).await,
             ask => moving::answer(asked, from, ask).await,

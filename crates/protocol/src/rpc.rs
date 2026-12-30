@@ -5,20 +5,20 @@ use crate::{
     AgentKind, AppAsked, AppPrograms, AppUseParams, AtWork, Bookmark, BrowserAnswerParams,
     BrowserAsked, BrowserForgetParams, BrowserHistoryParams, BrowserSetBookmarkParams,
     BrowserSuggestParams, BrowserUseParams, BrowserVisitParams, Changes, ChatPrograms,
-    ContextReport, Decision, DeleteCheck, DeviceCheckProjectParams, DeviceFolders,
-    DeviceFoldersParams, DeviceLocalFilesParams, DevicePairAddressParams, DevicePairConfirmParams,
-    DevicePairPickParams, DeviceRenameParams, DeviceRunEnded, DeviceRunOutput, DeviceRunParams,
-    DeviceSendFilesParams, DeviceSendProjectParams, DeviceSetRunsFolderParams,
-    DeviceStopFilesParams, DeviceTaskStopParams, DeviceTasks, DeviceTasksWatchParams,
-    DeviceUnpairParams, Devices, DownloadRecord, DraftCreateParams, DraftIdParams,
-    DraftUpdateParams, FileAskParams, FileAsked, FileAttachment, FileDiff, FileRead,
-    FileReadParams, FileWriteParams, FileWritten, FilesFolderParams, FilesNamedParams,
-    FolderChecks, FolderListing, GithubChangeIssueParams, GithubChangeParams, GithubChangedIssue,
-    GithubComment, GithubCommentParams, GithubCounts, GithubCreateIssueParams,
-    GithubCreatePrParams, GithubImageParams, GithubIssue, GithubItemParams, GithubLink,
-    GithubListParams, GithubMeta, GithubPage, GithubPrPreviewParams, GithubProjectParams,
-    GithubPull, GithubPullChecks, GithubReadParams, GithubSetStateParams, GithubStatus,
-    GithubSummary, GithubSummaryParams, GithubText, GithubWriteIssueParams,
+    ContextReport, Decision, DefaultBranches, DeleteCheck, DeviceCheckProjectParams,
+    DeviceDefaultBranchParams, DeviceFolders, DeviceFoldersParams, DeviceLocalFilesParams,
+    DevicePairAddressParams, DevicePairConfirmParams, DevicePairPickParams, DeviceRenameParams,
+    DeviceRunEnded, DeviceRunOutput, DeviceRunParams, DeviceSendFilesParams,
+    DeviceSendProjectParams, DeviceSetRunsFolderParams, DeviceStopFilesParams,
+    DeviceTaskStopParams, DeviceTasks, DeviceTasksWatchParams, DeviceUnpairParams, Devices,
+    DownloadRecord, DraftCreateParams, DraftIdParams, DraftUpdateParams, FileAskParams, FileAsked,
+    FileAttachment, FileDiff, FileRead, FileReadParams, FileWriteParams, FileWritten,
+    FilesFolderParams, FilesNamedParams, FolderChecks, FolderListing, GithubChangeIssueParams,
+    GithubChangeParams, GithubChangedIssue, GithubComment, GithubCommentParams, GithubCounts,
+    GithubCreateIssueParams, GithubCreatePrParams, GithubImageParams, GithubIssue,
+    GithubItemParams, GithubLink, GithubListParams, GithubMeta, GithubPage, GithubPrPreviewParams,
+    GithubProjectParams, GithubPull, GithubPullChecks, GithubReadParams, GithubSetStateParams,
+    GithubStatus, GithubSummary, GithubSummaryParams, GithubText, GithubWriteIssueParams,
     GithubWriteIssueStopParams, IssueDraft, IssueSoFar, Item, ItemId, Load, LocalFiles,
     LocalIssueChanged, LocalIssueFollowParams, LocalIssuePostParams, LocalIssueText,
     LocalIssueUpdateParams, LocalIssuesReadParams, MacClosed, MacCommands, MadeSize, Move,
@@ -1154,6 +1154,8 @@ methods! {
     DeviceUnpair = "device.unpair": DeviceUnpairParams => Empty;
     /// Compares what git does not carry of a project with the same project on a paired device.
     DeviceLocalFiles = "device.local_files": DeviceLocalFilesParams => LocalFiles;
+    /// Asks `origin`, so it can take a while.
+    DeviceDefaultBranch = "device.default_branch": DeviceDefaultBranchParams => DefaultBranches;
     /// Answers once they are on their way; the device's `files` say how it goes. One batch at a
     /// time for each device, and a file there that `replaces` does not name is never replaced.
     DeviceSendFiles = "device.send_files": DeviceSendFilesParams => Empty;

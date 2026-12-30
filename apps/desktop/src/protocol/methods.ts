@@ -20,8 +20,10 @@ import type { ChangesListParams } from "./ChangesListParams";
 import type { ChatPrograms } from "./ChatPrograms";
 import type { ContextReport } from "./ContextReport";
 import type { CoreHandoverParams } from "./CoreHandoverParams";
+import type { DefaultBranches } from "./DefaultBranches";
 import type { DeleteCheck } from "./DeleteCheck";
 import type { DeviceCheckProjectParams } from "./DeviceCheckProjectParams";
+import type { DeviceDefaultBranchParams } from "./DeviceDefaultBranchParams";
 import type { DeviceFolders } from "./DeviceFolders";
 import type { DeviceFoldersParams } from "./DeviceFoldersParams";
 import type { DeviceLocalFilesParams } from "./DeviceLocalFilesParams";
@@ -402,6 +404,7 @@ export interface Methods {
   "device.set_runs_folder": { params: DeviceSetRunsFolderParams; result: Empty };
   "device.unpair": { params: DeviceUnpairParams; result: Empty };
   "device.local_files": { params: DeviceLocalFilesParams; result: LocalFiles };
+  "device.default_branch": { params: DeviceDefaultBranchParams; result: DefaultBranches };
   "device.send_files": { params: DeviceSendFilesParams; result: Empty };
   "device.send_project": { params: DeviceSendProjectParams; result: Empty };
   "device.stop_files": { params: DeviceStopFilesParams; result: Empty };

@@ -3,4 +3,4 @@
 /**
  * How a file that only this device's git leaves out compares with the one on another device.
  */
-export type LocalFileState = "new" | "newer" | "older" | "both" | "different";
+export type LocalFileState = "new" | "newer" | "older" | "both" | "different" | "not_compared" | "refused";

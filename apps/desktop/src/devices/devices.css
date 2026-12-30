@@ -196,6 +196,17 @@
   max-width: 68%;
 }
 
+.send-branch {
+  margin: -8px 8px 0 26px;
+  padding-bottom: 10px;
+  color: var(--text-3);
+  font-size: 12.5px;
+}
+
+.send-branch + .send-branch {
+  margin-top: -6px;
+}
+
 .send-files {
   margin: 0 0 8px 16px;
 }
@@ -209,7 +220,7 @@
   text-align: left;
 }
 
-.send-file:hover {
+.send-file:hover:enabled {
   background: var(--tone);
 }
 
