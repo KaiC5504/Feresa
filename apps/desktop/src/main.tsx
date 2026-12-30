@@ -12,6 +12,7 @@ import { createFakeUpdates } from "./dev/fakeUpdates";
 import { fixtures, startPicks } from "./dev/fixtures";
 import type { Dial } from "./devices/hub";
 import { pick } from "./picker/request";
+import { restCaret } from "./shell/caret";
 import { closeHost, detectHost } from "./shell/host";
 import { askForPages, hostPages } from "./shell/electronHost";
 import { begin } from "./shell/inPlace";
@@ -77,6 +78,7 @@ async function show(ends: (() => void)[]) {
     dial = (deviceId) =>
       createWsConnection(async () => ({ ...(await host.coreEndpoint()), path: `/device/${deviceId}` }), "desktop");
     ends.push(hidePointerWhileTyping(() => host.hidesPointerWhileTyping()));
+    ends.push(restCaret());
   }
 
   const isBrought = await host?.broughtByUpdate();

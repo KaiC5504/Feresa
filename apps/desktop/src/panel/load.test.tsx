@@ -1,4 +1,4 @@
-import { cleanup, render, within } from "@solidjs/testing-library";
+import { cleanup, fireEvent, render, within } from "@solidjs/testing-library";
 import { createSignal, Show } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ConnectionContext } from "../client/connection";
@@ -67,7 +67,7 @@ describe("PC load", () => {
   });
 
   it("the_details_name_the_threads_the_sizes_and_the_drive_of_temporary_files", async () => {
-    const { conn, view } = setup(load);
+    const { conn, view, readout } = setup(load);
     await settle();
     const rows = () => [...view.getByRole("tooltip", { hidden: true }).children].map((row) => [...row.children].map((c) => c.textContent));
     expect(rows()).toEqual([
@@ -76,9 +76,22 @@ describe("PC load", () => {
       ["D: (this session)", "535 GB left of 787 GB"],
       ["C: (temporary files)", "277 GB left of 476 GB"],
     ]);
-    conn.emit("load.changed", { ...load, temp_drive: "D" });
+    // Out of sight they stay as they are, and seen they are of now.
+    conn.emit("load.changed", { ...load, cpu: 60, temp_drive: "D" });
     await settle();
+    expect(rows().map(([, value]) => value)).toContain("14% of 24 threads");
+    fireEvent.pointerEnter(readout());
     expect(rows().map(([name]) => name)).toEqual(["CPU", "RAM", "D: (this session)"]);
+    expect(rows()[0]![1]).toBe("60% of 24 threads");
+    conn.emit("load.changed", { ...load, cpu: 61 });
+    await settle();
+    expect(rows()[0]![1]).toBe("61% of 24 threads");
+    fireEvent.pointerLeave(readout());
+    conn.emit("load.changed", { ...load, cpu: 62 });
+    await settle();
+    expect(rows()[0]![1]).toBe("61% of 24 threads");
+    readout().focus();
+    expect(rows()[0]![1]).toBe("62% of 24 threads");
   });
 
   it("asks_for_readings_only_while_it_is_shown", async () => {

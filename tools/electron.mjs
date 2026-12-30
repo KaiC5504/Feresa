@@ -4,6 +4,7 @@
 //   node tools/electron.mjs pack             the window again, around the programs that are there
 //   node tools/electron.mjs check [names]    the checks in tools/electron/checks, off the screen
 //   node tools/electron.mjs measure [runs]   start time, typing delay, memory and size, off the screen
+//   node tools/electron.mjs rest [seconds]   the processor time while nothing happens, off the screen
 //   node tools/electron.mjs open             opens it to try by hand
 
 import { spawn } from "node:child_process";
@@ -13,6 +14,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { refuseBesideFeresaDev, repo, sleep } from "./e2e-lib.mjs";
 import { App, build, fail, pack, packed, PROGRAMS, serve, target, withApp } from "./electron/app.mjs";
+import { rest } from "./electron/rest.mjs";
 
 const median = (list) => [...list].sort((a, b) => a - b)[Math.floor(list.length / 2)];
 const round = (n) => Math.round(n * 10) / 10;
@@ -159,8 +161,9 @@ const work = {
   pack,
   check: () => check(more),
   measure: () => measure(more[0] === undefined ? undefined : Number(more[0])),
+  rest: () => rest(more[0] === undefined ? undefined : Number(more[0])),
   open: openByHand,
 }[what];
-if (work === undefined) fail("say build, pack, check, measure or open");
+if (work === undefined) fail("say build, pack, check, measure, rest or open");
 await work();
 process.exit(0);

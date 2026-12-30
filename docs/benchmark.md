@@ -47,7 +47,7 @@ Against the targets:
 | Typing while 5 stream under 45 ms | 10 ms at the 95th percentile | met |
 | Typing never above Claude Code alone | 7 ms against 1 ms at the median, 10 ms against 18 ms at the 95th percentile | open: its terminal's drawing is not counted |
 | A chat of 2,000 messages under 60 ms | 33 ms | met |
-| Idle CPU under 0.2 % | 8 %; under 1 % since the load rings no longer ease (a test of its own: 11.5 % before, 0.9 % after, on a busy PC) | missed (#366) |
+| Idle CPU under 0.2 % | 8 %; about 0.5 % since the load rings no longer ease and the text cursor rests (`node tools/electron.mjs rest 60`, on a PC in use) | missed (#366): any redraw takes some 4 ms, and the load is a new one every 2 s |
 | Under 3 MB for each extra chat | 0.7 MB | met |
 | Lighter than every web-built app | 137 MB, the next one 474 MB | met |
 | Agent killed, network cut: goes on by itself | both; after a kill it is the only one that does | met |

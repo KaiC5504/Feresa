@@ -1,4 +1,4 @@
-import { For, Show } from "solid-js";
+import { createMemo, createSignal, Index, Show } from "solid-js";
 import { useConnection } from "../client/connection";
 import { shownSize } from "../picker/listing";
 import type { Drive } from "../protocol/Drive";
@@ -47,7 +47,11 @@ export function LoadRings(props: { folder: FolderHere | undefined }) {
   const percent = (value: number | undefined) => (value === undefined ? undefined : `${value}%`);
   const used = (drive: Drive | undefined) => drive && share(drive.total - drive.free, drive.total);
   const left = (drive: Drive) => `${shownSize(drive.free)} left of ${shownSize(drive.total)}`;
-  const details = () => {
+  const [pointed, setPointed] = createSignal(false);
+  const [focused, setFocused] = createSignal(false);
+  // Unseen until asked for, they keep what they said: each change would have the page laid out again.
+  const details = createMemo<string[][]>((before) => {
+    if (before.length > 0 && !pointed() && !focused()) return before;
     const now = load();
     if (now === undefined) return [];
     const rows = [
@@ -58,25 +62,35 @@ export function LoadRings(props: { folder: FolderHere | undefined }) {
     if (here) rows.push([`${here.letter}: (this ${props.folder!.of})`, left(here)]);
     if (files && files.letter !== here?.letter) rows.push([`${files.letter}: (temporary files)`, left(files)]);
     return rows;
-  };
+  }, []);
 
   return (
     <div class="load motion-piece">
-      <div class="load-parts" role="group" aria-label="PC load" aria-describedby="load-details" tabindex="0">
+      <div
+        class="load-parts"
+        role="group"
+        aria-label="PC load"
+        aria-describedby="load-details"
+        tabindex="0"
+        onPointerEnter={() => setPointed(true)}
+        onPointerLeave={() => setPointed(false)}
+        onFocus={() => setFocused(true)}
+        onBlur={() => setFocused(false)}
+      >
         <Ring name="CPU" percent={load()?.cpu} value={percent(load()?.cpu)} high={load()?.cpu_high} />
         <Ring name="RAM" percent={ram()} value={percent(ram())} high={load()?.ram_high} />
         <Ring name="Disk" percent={used(disk())} value={shownSize(disk()?.free) || undefined} high={disk()?.low} />
       </div>
       <Show when={load()}>
         <div class="load-details" id="load-details" role="tooltip">
-          <For each={details()}>
-            {([name, value]) => (
+          <Index each={details()}>
+            {(row) => (
               <div>
-                <span>{name}</span>
-                <span>{value}</span>
+                <span>{row()[0]}</span>
+                <span>{row()[1]}</span>
               </div>
             )}
-          </For>
+          </Index>
         </div>
       </Show>
     </div>
