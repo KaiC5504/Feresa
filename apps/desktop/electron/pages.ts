@@ -54,11 +54,15 @@ export function guard(preferences: WebPreferences): WebPreferences {
   });
 }
 
-/** As Chrome names itself: some sites, Google's sign-in among them, refuse a browser they do not know. */
+/** As Chrome names itself: some sites refuse a browser they do not know. */
 function plainUserAgent(own: string): string {
   const [system] = own.match(/\([^)]*\)/) ?? ["(Windows NT 10.0; Win64; x64)"];
   return `Mozilla/5.0 ${system} AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${process.versions.chrome.split(".")[0]}.0.0.0 Safari/537.36`;
 }
+
+/** Google's sign-in refuses a browser that says it is Chrome and is not, and takes one that says it is Electron. */
+const GOOGLES_SIGN_IN = "https://accounts.google.com/*";
+const asElectron = (userAgent: string) => userAgent.replace(" Safari/", ` Electron/${process.versions.electron} Safari/`);
 
 type Search = { text: string; found: Matches; turn: Promise<unknown> };
 
@@ -195,6 +199,10 @@ export class Pages {
         () => answer({ cancel: true }),
       );
     });
+    const userAgent = asElectron(pages.getUserAgent());
+    pages.webRequest.onBeforeSendHeaders({ urls: [GOOGLES_SIGN_IN] }, ({ requestHeaders }, answer) =>
+      answer({ requestHeaders: { ...requestHeaders, "User-Agent": userAgent } }),
+    );
     this.shell.life.every(TICK, () => this.tick());
     this.shell.life.every(FILES_EVERY, () => {
       const page = this.front === undefined ? undefined : this.find(this.front);
