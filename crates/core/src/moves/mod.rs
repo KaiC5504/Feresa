@@ -6,7 +6,7 @@ mod check;
 pub mod conversations;
 pub(crate) mod exchange;
 pub mod ignored;
-mod latest;
+pub(crate) mod latest;
 mod plan;
 mod receive;
 pub mod records;
@@ -60,9 +60,12 @@ pub(crate) async fn answer(core: Arc<Core>, from: DeviceId, ask: Ask) -> Answer 
         Ask::Cancel { move_id } => undo::cancel(&core, &from, &move_id).await,
         Ask::WhatOf { move_id } => what_of(&core, &from, move_id).await,
         Ask::Epochs(theirs) => recover::compare(&core, &from, theirs).await,
-        Ask::Hello(_) | Ask::Room | Ask::Compare(_) | Ask::Folders { .. } | Ask::Phones(_) => {
-            Answer::Refused("The other device cannot answer that.".into())
-        }
+        Ask::Hello(_)
+        | Ask::Room
+        | Ask::Compare(_)
+        | Ask::DefaultBranch { .. }
+        | Ask::Folders { .. }
+        | Ask::Phones(_) => Answer::Refused("The other device cannot answer that.".into()),
     }
 }
 
@@ -306,7 +309,9 @@ pub(crate) fn is_sign_in_file(path: &Path) -> bool {
     })
 }
 
-/// What a file is that is never sent, going by its whole path; `None` for any other.
+/// What a file is that is never sent, going by its whole path; `None` for any other. Only from
+/// one of the owner's computers to another can such a file go, and only one the owner has ticked
+/// (`crate::devices::files`).
 pub(crate) fn never_sent(path: &Path) -> Option<&'static str> {
     if is_signing_key(path) {
         Some("a key or certificate")

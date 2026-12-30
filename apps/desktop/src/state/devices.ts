@@ -179,7 +179,11 @@ export function createDevices(conn: Connection) {
     setRunsFolder: (folder: string) => tell("device.set_runs_folder", { folder }),
     unpair: (deviceId: string) => tell("device.unpair", { device_id: deviceId }),
     /** What git leaves out of a project here, against the same project there. */
-    localFiles: (deviceId: string, projectId: string) => conn.request("device.local_files", { device_id: deviceId, project_id: projectId }),
+    localFiles: (deviceId: string, projectId: string, pick?: string) =>
+      conn.request("device.local_files", { device_id: deviceId, project_id: projectId, pick }),
+    /** How the project's default branch is on both against GitHub's, brought up to date first with `update`. */
+    defaultBranch: (deviceId: string, projectId: string, update: boolean) =>
+      conn.request("device.default_branch", { device_id: deviceId, project_id: projectId, update }),
     /** Resolves once they are on their way; the device's `files` say how it goes. */
     sendFiles: (params: DeviceSendFilesParams) => tell("device.send_files", params),
     /** Puts a project there that the device does not have; as with files, its `files` say how it goes. */

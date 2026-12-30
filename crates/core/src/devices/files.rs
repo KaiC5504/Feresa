@@ -5,13 +5,14 @@
 //! `Answer::SendThem`, each file's bytes with its hash behind them, `Reply::Received`, `Place`,
 //! and `Answer::Placed`. A project of its own is one file, a git bundle. Hanging up before `Place` leaves the other device as it was.
 
+mod branch;
 mod folders;
 mod local;
 mod project;
 mod send;
 mod take;
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -22,6 +23,7 @@ use feresa_protocol::{Device, DeviceId, Project, ProjectId, RpcError};
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 
+pub(crate) use branch::{compare as compare_branch, here as branch_here};
 pub(crate) use folders::{ask as folders, of_this_device as folders_here};
 pub(crate) use local::{answer, compare};
 pub(crate) use project::send as send_project;
@@ -57,6 +59,10 @@ pub struct Compare {
     /// The device that asks knows `Answer::NotThere`. Any other is told in words.
     #[serde(default)]
     pub knows_not_there: bool,
+    /// The keys and sign-in files among them, each picked by the owner. A device that says so
+    /// knows `Answer::ComparedAll`.
+    #[serde(default)]
+    pub picked: Option<BTreeSet<String>>,
 }
 
 /// Announces a batch.
@@ -97,6 +103,9 @@ pub struct Coming {
     pub modified_ms: Option<u64>,
     /// The hash of the one there it may replace.
     pub replaces: Option<String>,
+    /// It is a key or sign-in file, and the owner ticked it on the device that sends it.
+    #[serde(default)]
+    pub picked: bool,
 }
 
 /// Follows the bytes of a file.
@@ -216,8 +225,29 @@ fn are_same(
     Ok(before)
 }
 
+const KEYS: &str = "files.keys.";
+
+/// The keys and sign-in files of the project that the owner has picked for the device, with `new`
+/// from now on.
+fn picked_keys(
+    db: &Connection,
+    device: &DeviceId,
+    project: &ProjectId,
+    new: Option<String>,
+) -> anyhow::Result<BTreeSet<String>> {
+    let key = format!("{KEYS}{}.{}", device.0, project.0);
+    let mut picked: BTreeSet<String> = prefs::get(db, &key)?.unwrap_or_default();
+    if let Some(new) = new
+        && picked.insert(new)
+    {
+        prefs::set(db, &key, &picked)?;
+    }
+    Ok(picked)
+}
+
 pub(super) fn forget(db: &Connection, device: &DeviceId) -> anyhow::Result<()> {
-    prefs::remove_all(db, &format!("{SAME}{}.", device.0))
+    prefs::remove_all(db, &format!("{SAME}{}.", device.0))?;
+    prefs::remove_all(db, &format!("{KEYS}{}.", device.0))
 }
 
 #[cfg(test)]
@@ -230,6 +260,7 @@ mod tests {
         let asked = format!(r#"{{"called":"Laptop","project":{marks},"files":{{}}}}"#);
         let asked: Compare = serde_json::from_str(&asked).unwrap();
         assert!(!asked.knows_not_there);
+        assert_eq!(asked.picked, None);
     }
 
     #[test]

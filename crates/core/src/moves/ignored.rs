@@ -25,6 +25,8 @@ pub struct Picked {
     pub files: Vec<PathBuf>,
     /// Each with why, such as `cert.pem (a key or certificate)`.
     pub left_out: Vec<String>,
+    /// The keys and sign-in files, where they are asked for apart from what is left out.
+    pub keys: Vec<String>,
     /// The wholly ignored folders, such as `node_modules`, which stay behind and can be made
     /// again there.
     pub folders: Vec<String>,
@@ -32,15 +34,15 @@ pub struct Picked {
 
 /// The ignored files that go along, and what does not.
 pub async fn pick(folder: &Path) -> anyhow::Result<Picked> {
-    pick_within(folder, &LIMITS).await
+    pick_within(folder, &LIMITS, false).await
 }
 
-/// As `pick`, however large the files are.
+/// As `pick`, however large the files are, and with the keys apart.
 pub(crate) async fn pick_all(folder: &Path) -> anyhow::Result<Picked> {
-    pick_within(folder, &Limits::NONE).await
+    pick_within(folder, &Limits::NONE, true).await
 }
 
-async fn pick_within(folder: &Path, limits: &Limits) -> anyhow::Result<Picked> {
+async fn pick_within(folder: &Path, limits: &Limits, keys_apart: bool) -> anyhow::Result<Picked> {
     let args = [
         "-c",
         "core.longpaths=true",
@@ -56,6 +58,7 @@ async fn pick_within(folder: &Path, limits: &Limits) -> anyhow::Result<Picked> {
     let mut picked = Picked {
         files: Vec::new(),
         left_out: Vec::new(),
+        keys: Vec::new(),
         folders: Vec::new(),
     };
     let mut room = limits.room();
@@ -95,6 +98,10 @@ async fn pick_within(folder: &Path, limits: &Limits) -> anyhow::Result<Picked> {
         } else if !about.is_file() {
             continue;
         } else if let Some(what) = never_sent(&folder.join(path)) {
+            if keys_apart {
+                picked.keys.push((*path).to_owned());
+                continue;
+            }
             what.to_owned()
         } else if let Err(over) = room.take(about.len()) {
             over

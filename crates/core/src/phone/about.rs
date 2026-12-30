@@ -24,6 +24,11 @@ pub(super) fn about(
     let is_claude = thread.agent == AgentKind::Claude;
     About {
         can_stop: here && !at_rest,
+        starting: here
+            && matches!(
+                thread.status,
+                ThreadStatus::Starting | ThreadStatus::Resuming
+            ),
         can_retry: here && thread.status == ThreadStatus::Failed,
         plan: plan.iter().map(step).collect(),
         tasks: meta.background_tasks.iter().filter_map(task).collect(),

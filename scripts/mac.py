@@ -5,6 +5,8 @@
     mac.py sim --pair CODE    the debug app against a PC by the text of its code: pairs, allows the first command that
                               waits and opens its chat
     mac.py sim --chats [N]    opens long chats that arrive late N times each, and checks that they stand at their end
+    mac.py sim --chats --only TEST
+                              one of ChatCheck's tests
     mac.py sim --home [TEST]  scrolls Home, writes in a chat and a new session, and films it (home.mp4)
     mac.py sim --files        a picture from the PC goes into Photos, is opened, picked again and shared from Photos
     mac.py sim --pc-files CODE FOLDER
@@ -168,7 +170,7 @@ check PairCheck "paired, allowed and followed"
 CHATS = CHECK + r"""
 export TEST_RUNNER_ROUNDS=__ROUNDS__
 : > "$HERE/shots/times.txt"
-check ChatCheck "every chat stood at its end"
+check ChatCheck__TEST__ "every chat held"
 """
 
 HOME_PAGE = CHECK + r"""
@@ -231,6 +233,7 @@ def main() -> None:
     sim.add_argument("--text-size", default="large", help="a simctl content size, such as accessibility-large")
     sim.add_argument("--pair", metavar="CODE")
     sim.add_argument("--chats", metavar="N", type=int, nargs="?", const=5)
+    sim.add_argument("--only", metavar="TEST", help="with --chats, only this one of ChatCheck's tests")
     sim.add_argument("--home", metavar="TEST", nargs="?", const="", help="only this one of HomeCheck's tests")
     sim.add_argument("--files", action="store_true")
     sim.add_argument("--pc-files", metavar=("CODE", "FOLDER"), nargs=2)
@@ -256,7 +259,7 @@ def main() -> None:
     if args.pair:
         steps = PAIR.replace("__CODE__", shlex.quote(args.pair))
     elif args.chats:
-        steps = CHATS.replace("__ROUNDS__", str(args.chats))
+        steps = CHATS.replace("__ROUNDS__", str(args.chats)).replace("__TEST__", f"/{args.only}" if args.only else "")
     elif args.home is not None:
         steps = HOME_PAGE.replace("__TEST__", f"/{args.home}" if args.home else "")
     elif args.pc_files:

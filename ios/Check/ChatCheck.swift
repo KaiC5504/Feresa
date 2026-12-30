@@ -147,6 +147,50 @@ final class ChatCheck: XCTestCase {
         XCTAssertEqual(now?.minY ?? 0, seen.at.minY, accuracy: 2)
     }
 
+    /// The PC of these chats answers a press after 4 seconds.
+    @MainActor
+    func testSendNowShowsThatItWasTaken() throws {
+        try launch()
+        let send = app.buttons["Send now"].firstMatch
+        let next = app.staticTexts["Claude reads this next"].firstMatch
+        let waits = app.staticTexts["Waiting for its turn"].firstMatch
+        func press(_ name: String) throws {
+            row(name).tap()
+            XCTAssert(waits.waitForExistence(timeout: 5), "\(name) has no message that waits")
+            try picture("send-now-\(name)-before")
+            send.tap()
+            XCTAssert(next.waitForExistence(timeout: 2), "nothing showed at once in \(name)")
+            XCTAssertFalse(send.exists || waits.exists, "\(name) still offers Send now")
+            try picture("send-now-\(name)-pressed")
+        }
+
+        try press("queued-0")
+        back()
+        row("queued-0").tap()
+        XCTAssert(next.waitForExistence(timeout: 5), "forgotten after a visit to Home")
+        XCTAssertFalse(send.exists)
+        sleep(5)
+        XCTAssert(next.exists, "forgotten once the PC took it")
+        back()
+
+        try press("queued-150")
+        XCTAssert(send.waitForExistence(timeout: 8), "a refused press did not bring the button back")
+        XCTAssert(waits.exists)
+        XCTAssert(app.staticTexts["Claude is still starting. Try again in a moment."].exists, "no reason shows")
+        try picture("send-now-refused")
+        back()
+
+        try press("queued-600")
+        XCTAssert(send.waitForExistence(timeout: 10), "a message its agent left unread can't be sent again")
+        send.tap()
+        XCTAssert(next.waitForExistence(timeout: 2), "the second press did nothing")
+    }
+
+    @MainActor
+    private func picture(_ name: String) throws {
+        try XCUIScreen.main.screenshot().pngRepresentation.write(to: shots.appending(path: "chats-\(name).png"))
+    }
+
     // MARK: What is on screen
 
     private struct Line {
