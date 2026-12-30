@@ -23,6 +23,7 @@ mod talk;
 mod tell;
 #[cfg(test)]
 mod tests;
+mod trouble;
 mod turn_back;
 mod waits;
 
@@ -119,6 +120,8 @@ pub(crate) struct Phones {
     pulls: pulls::Pulls,
     files: files::Files,
     everywhere: everywhere::Everywhere,
+    /// Told whenever what stands in the way of a notification may have changed.
+    troubles: watch::Sender<()>,
 }
 
 #[derive(Default)]
@@ -140,6 +143,8 @@ struct Known {
     standing: Standing,
     /// The newest last.
     conns: Vec<Connection>,
+    /// Pushes in a row that did not reach Apple.
+    missed: u32,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -202,6 +207,7 @@ impl Phones {
             phone,
             standing: Standing::NoKey,
             conns: Vec::new(),
+            missed: 0,
         };
         self.lock().phones = phones.into_iter().map(known).collect();
         if let Err(err) = self.read_keys(core).await {
@@ -409,6 +415,9 @@ impl Phones {
                     last_seen_ms: known.phone.last_seen_ms,
                     link: known.conns.last().map_or(PhoneLink::Away, link::link_of),
                     files: self.files.shown(&known.phone.id),
+                    notify_trouble: state
+                        .trouble(known, apple.is_some())
+                        .and_then(trouble::shown),
                 })
                 .collect(),
             push_key: apple.map(|key| PushKey {
@@ -431,6 +440,7 @@ impl Phones {
                 Ok(status)
             })
             .await;
+        self.troubles.send_replace(());
         told.unwrap_or_else(|err| {
             tracing::error!("telling the window about phones failed: {err:#}");
             self.status()
@@ -624,6 +634,9 @@ impl Phones {
         let changed = {
             let mut state = self.lock();
             let changed = state.push_problem != problem;
+            if changed && let Some(why) = &problem {
+                tracing::warn!("Apple refused the push key: {why}");
+            }
             state.push_problem = problem;
             changed
         };

@@ -225,6 +225,7 @@ impl Phones {
                 phone,
                 standing: Standing::Paired,
                 conns: Vec::new(),
+                missed: 0,
             });
             replaced
         };

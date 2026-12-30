@@ -5,10 +5,10 @@ use std::time::SystemTime;
 use feresa_phone_protocol::{
     About, Ask, AskKind, AskState, ChangedFile, ChatLink, ChatPage, Choice, Compacted, Compacting,
     ContextUse, Diff, DiffLine, FileChange, Group, HomeSession, Hunk, Limit, LineKind, Mark,
-    ModelChoice, NoticeKind, OpenIssue, Outcome, PcCard, PcCardKind, PcFolders, PcPlace, PlanState,
-    PlanStep, Prompt, PromptOption, PullMark, PullState, ReadMark, RewindCheck, RewindFile,
-    Rewound, Row, RowBody, RunningTask, StartOptions, StartProject, Step, StepState, TaskKind,
-    Worked, card,
+    ModelChoice, NoticeKind, NotifyTrouble, OpenIssue, Outcome, PcCard, PcCardKind, PcFolders,
+    PcPlace, PlanState, PlanStep, Prompt, PromptOption, PullMark, PullState, ReadMark, RewindCheck,
+    RewindFile, Rewound, Row, RowBody, RunningTask, StartOptions, StartProject, Step, StepState,
+    TaskKind, Worked, card,
 };
 
 use crate::{
@@ -40,7 +40,7 @@ pub struct Demo {
 }
 
 /// `needs_you`, `working`, `quiet`, `away`, `laptop_off`, `chat`, `question`, `plan`, `unsent`,
-/// `cards`, `turns`, `thinking`, `compacting` or `rewound`; anything else is as `needs_you`.
+/// `cards`, `turns`, `thinking`, `compacting`, `rewound` or `no_notify`; anything else is as `needs_you`.
 #[uniffi::export]
 pub fn demo(scene: String) -> Demo {
     let now = state::ms(SystemTime::now());
@@ -79,6 +79,11 @@ pub fn demo(scene: String) -> Demo {
         link,
         current: matches!(link, LinkState::Connected { .. }),
         seen_ms: Some(seen_ms),
+        notify_trouble: match (scene.as_str(), id) {
+            ("no_notify", PC) => Some(NotifyTrouble::NoKey),
+            ("no_notify", _) => Some(NotifyTrouble::AppleAway),
+            _ => None,
+        },
     };
     let (laptop_link, laptop_seen_ms) = match scene.as_str() {
         "laptop_off" => (LinkState::Away, now - 3 * HOUR),
@@ -1094,5 +1099,14 @@ mod tests {
         let off = demo("laptop_off".into()).home;
         assert_eq!(off.devices[1].link, LinkState::Away);
         assert!(off.on.values().any(|device| *device == off.devices[1].id));
+        let silent = demo("no_notify".into()).home;
+        assert!(silent.devices.iter().all(|it| it.notify_trouble.is_some()));
+        assert!(
+            quiet
+                .home
+                .devices
+                .iter()
+                .all(|it| it.notify_trouble.is_none())
+        );
     }
 }

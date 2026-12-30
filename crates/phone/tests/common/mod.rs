@@ -15,10 +15,10 @@ use feresa_phone::{
 };
 use feresa_phone_protocol::{
     Answer, Answered, AppInfo, AppleService, Ask, AskKind, AskState, CLOSE_NOT_PAIRED, ChatPage,
-    Event, Failure, Group, HomeSession, LogLine, Mark, NewSession, OpenIssue, OtherDevice,
-    PAIR_ALPN, PHONE_ALPN, PICTURE_PART, PairCode, PairReply, PairRequest, PcFrame, Reply, Request,
-    RequestFrame, Row, RowBody, SentPicture, StartOptions, StartProject, VERSION, body_length,
-    decode, encode,
+    Event, Failure, Group, HomeSession, LogLine, Mark, NewSession, NotifyTrouble, OpenIssue,
+    OtherDevice, PAIR_ALPN, PHONE_ALPN, PICTURE_PART, PairCode, PairReply, PairRequest, PcFrame,
+    Reply, Request, RequestFrame, Row, RowBody, SentPicture, StartOptions, StartProject, VERSION,
+    body_length, decode, encode,
 };
 use iroh::endpoint::{Connection, RecvStream, SendStream, VarInt, presets};
 use iroh::{Endpoint, EndpointId, RelayMode, SecretKey};
@@ -48,6 +48,8 @@ impl Off {
 pub struct Said {
     pub name: String,
     pub others: Vec<OtherDevice>,
+    /// What `WatchNotify` gives; `None` is a PC too old to say.
+    pub trouble: Option<Option<NotifyTrouble>>,
     /// Each request with the connection it came on, counted from 1.
     pub requests: Vec<(u32, Request)>,
     pub connections: u32,
@@ -102,6 +104,7 @@ impl Pc {
         let said = Said {
             name: "Desk".into(),
             others: Vec::new(),
+            trouble: Some(None),
             requests: Vec::new(),
             connections: 0,
             open_now: 0,
@@ -468,6 +471,10 @@ impl Pc {
             Request::WatchFiles {} => Reply::Offered { files: None },
             Request::WatchDevices {} => Reply::Devices {
                 devices: said.others.clone(),
+            },
+            Request::WatchNotify {} => match said.trouble {
+                Some(trouble) => Reply::Notify { trouble },
+                None => failed(Failure::Unsupported),
             },
             Request::Folders { .. }
             | Request::BringFiles { .. }

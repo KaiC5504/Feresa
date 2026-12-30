@@ -8,8 +8,8 @@ use serde_json::Value;
 
 use crate::{
     About, Answer, Answered, AppInfo, ChangedFile, ChatPage, Diff, FileInfo, HomeSession, LogLine,
-    Mark, NewSession, OfferedFiles, OpenIssue, OtherDevice, PcFolders, PushSetup, RewindCheck, Row,
-    StartOptions, Worked,
+    Mark, NewSession, NotifyTrouble, OfferedFiles, OpenIssue, OtherDevice, PcFolders, PushSetup,
+    RewindCheck, Row, StartOptions, Worked,
 };
 
 /// The most one frame may hold.
@@ -197,6 +197,8 @@ pub enum Request {
     WatchFiles {},
     /// Answers `Devices`, then `Event::Devices` follows for as long as the connection lasts.
     WatchDevices {},
+    /// Answers `Notify`, then `Event::Notify` follows for as long as the connection lasts.
+    WatchNotify {},
     /// A part of an offered file, from byte `at` on; answers `FilePart`.
     FetchPart {
         batch_id: String,
@@ -288,6 +290,11 @@ pub enum Reply {
     Devices {
         devices: Vec<OtherDevice>,
     },
+    /// Why the PC cannot notify this phone now; absent when it can.
+    Notify {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        trouble: Option<NotifyTrouble>,
+    },
     Done {},
     Failed {
         code: Failure,
@@ -358,6 +365,11 @@ pub enum Event {
     /// Every other device that takes this phone now, in place of those told before.
     Devices {
         devices: Vec<OtherDevice>,
+    },
+    /// Why the PC cannot notify this phone now, in place of what it said before.
+    Notify {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        trouble: Option<NotifyTrouble>,
     },
 }
 
@@ -445,7 +457,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::{NoticeKind, PairCode, RowBody, StepState};
+    use crate::{NoticeKind, NotifyLeave, PairCode, RowBody, StepState};
 
     #[test]
     fn a_frame_survives_the_wire_and_a_huge_one_is_refused() {
@@ -555,6 +567,45 @@ mod tests {
         assert_eq!(page.read, None);
         let about = page.about.unwrap();
         assert!(about.can_stop && !about.can_rewind && about.rewound.is_none());
+    }
+
+    #[test]
+    fn a_push_setup_of_another_age_is_read() {
+        let read = |setup: Value| serde_json::from_value::<PushSetup>(setup).unwrap();
+        let old = json!({
+            "device_token": "ab", "start_token": null, "card": null, "cards_allowed": true,
+            "notify": true, "sound": false, "show_card": true,
+        });
+        let setup = read(old.clone());
+        assert_eq!((setup.leave, setup.notify), (None, true));
+        // Nor does an older PC find anything new in one that says nothing of it.
+        assert_eq!(serde_json::to_value(&setup).unwrap(), old);
+        for (word, leave) in [
+            ("allowed", NotifyLeave::Allowed),
+            ("denied", NotifyLeave::Denied),
+            ("not_asked", NotifyLeave::NotAsked),
+            ("quietly", NotifyLeave::Unknown),
+        ] {
+            assert_eq!(read(json!({ "leave": word })).leave, Some(leave));
+        }
+    }
+
+    #[test]
+    fn a_trouble_of_a_newer_pc_is_still_one() {
+        let event = |data: Value| {
+            let event = json!({ "body": { "event": "notify", "data": data } });
+            match decode_pc(&serde_json::to_vec(&event).unwrap()).unwrap() {
+                Some(PcFrame::Event {
+                    body: Event::Notify { trouble },
+                }) => trouble,
+                other => panic!("not read: {other:?}"),
+            }
+        };
+        assert_eq!(event(json!({})), None);
+        let no_key = event(json!({ "trouble": "no_key" }));
+        assert_eq!(no_key, Some(NotifyTrouble::NoKey));
+        let newer = event(json!({ "trouble": "moon_in_the_way" }));
+        assert_eq!(newer, Some(NotifyTrouble::Unknown));
     }
 
     #[test]

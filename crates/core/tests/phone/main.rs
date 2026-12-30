@@ -23,6 +23,7 @@ mod strangers;
 )]
 #[path = "../common/tools.rs"]
 mod tools;
+mod troubles;
 mod turn_back;
 
 use std::net::UdpSocket;

@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::fmt;
 
 use feresa_phone_protocol::card::Card;
-use feresa_phone_protocol::{Answer, CardToken, ChatPage, HomeSession, IssueLink};
+use feresa_phone_protocol::{Answer, CardToken, ChatPage, HomeSession, IssueLink, NotifyTrouble};
 
 /// What Swift is told. Calls come one at a time, off the main thread, and never while a call
 /// into `Phone` holds anything, so a listener may call back.
@@ -131,6 +131,8 @@ pub struct PairedDevice {
     pub current: bool,
     /// When it last said how things are there.
     pub seen_ms: Option<i64>,
+    /// Why it cannot notify this phone, as it last said; `None` when it can or has not said.
+    pub notify_trouble: Option<NotifyTrouble>,
 }
 
 /// The Live card of one device.

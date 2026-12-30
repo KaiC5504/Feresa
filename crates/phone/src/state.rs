@@ -10,8 +10,8 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use feresa_phone_protocol::{
-    Answered, ChatPage, Event, Failure, HomeSession, LogLevel, OtherDevice, PushSetup, Reply,
-    Request, VERSION,
+    Answered, ChatPage, Event, Failure, HomeSession, LogLevel, NotifyTrouble, OtherDevice,
+    PushSetup, Reply, Request, VERSION,
 };
 use tokio::sync::{oneshot, watch};
 use tokio::time::Instant;
@@ -117,6 +117,7 @@ pub struct State {
     pub messages: Vec<Outgoing>,
     push: Option<Push>,
     pushes: u64,
+    pub notify_trouble: Option<NotifyTrouble>,
     pub log: Log,
     pub files: Files,
     clock: Clock,
@@ -285,6 +286,7 @@ impl State {
                 waiters: Vec::new(),
             }),
             pushes: 0,
+            notify_trouble: None,
             log: Log::new(&saved.log, own.app.version.clone(), own.clock.clone()),
             files: Files::default(),
             clock: own.clock.clone(),
@@ -506,6 +508,7 @@ impl State {
         self.home.clear();
         self.seen_ms = None;
         self.home_told = false;
+        self.notify_trouble = None;
         for kept in self.outbox.drain(..) {
             tell(kept.waiters, &Err(PhoneError::NotPaired));
         }
@@ -552,6 +555,7 @@ impl State {
         self.ask(Request::WatchHome {}, What::Home);
         self.ask(Request::WatchFiles {}, What::Offered);
         self.ask(Request::WatchDevices {}, What::Devices);
+        self.ask(Request::WatchNotify {}, What::Notify);
     }
 
     /// `last_ms` is when the PC was surely still there.
@@ -854,6 +858,19 @@ impl State {
             }),
             Event::Offered { files } => self.take_offer(files),
             Event::Devices { devices } => self.news.others = Some(devices),
+            Event::Notify { trouble } => self.take_trouble(trouble),
+        }
+    }
+
+    fn take_trouble(&mut self, trouble: Option<NotifyTrouble>) {
+        if self.notify_trouble != trouble {
+            self.notify_trouble = trouble;
+            self.news.home = true;
+            let (level, text) = match trouble {
+                Some(why) => (LogLevel::Warn, format!("the PC cannot notify: {why:?}")),
+                None => (LogLevel::Info, "the PC can notify".to_owned()),
+            };
+            self.note(level, "push", &text);
         }
     }
 
@@ -1015,6 +1032,9 @@ impl State {
             }
             (What::Offered, Reply::Offered { files }) => self.take_offer(files),
             (What::Devices, Reply::Devices { devices }) => self.news.others = Some(devices),
+            (What::Notify, Reply::Notify { trouble }) => self.take_trouble(trouble),
+            // One too old to say.
+            (What::Notify, _) => self.take_trouble(None),
             (What::File(tell), reply) => {
                 let _ = tell.send(reply);
             }

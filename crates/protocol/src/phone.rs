@@ -42,6 +42,27 @@ pub struct PairedPhone {
     /// The files that wait for it or are on their way, or how the last ones went.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub files: Option<FilesSent>,
+    /// Why this device cannot notify it now; absent when it can.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notify_trouble: Option<NotifyTrouble>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum NotifyTrouble {
+    /// The owner switched notifications off on the phone; no fault.
+    SwitchedOff,
+    NoKey,
+    /// Apple does not take the push key; `PushKey::problem` says why.
+    KeyRefused,
+    /// iOS does not let Feresa notify.
+    Denied,
+    /// The owner has not answered iOS yet.
+    NotAsked,
+    /// The phone has not said where to send them.
+    NoToken,
+    /// Apple has not been reached for a while; it is tried again by itself.
+    AppleAway,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]

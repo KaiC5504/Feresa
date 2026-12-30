@@ -181,6 +181,19 @@ impl Apple {
         judge(reply, app.apple, push.body.len())
     }
 
+    /// Whether Apple can be reached: it turns this down, but only a service that is there does.
+    pub async fn answers(&self, service: AppleService) -> bool {
+        let asked = self.client.get(self.base(service)).send().await;
+        asked.is_ok_and(|answer| !answer.status().is_server_error())
+    }
+
+    fn base(&self, service: AppleService) -> &str {
+        self.base.as_deref().unwrap_or(match service {
+            AppleService::Test => "https://api.sandbox.push.apple.com",
+            AppleService::Live => "https://api.push.apple.com",
+        })
+    }
+
     async fn post(
         &self,
         app: &AppInfo,
@@ -188,10 +201,7 @@ impl Apple {
         push: &Push,
         signed: &str,
     ) -> Result<Reply, PushError> {
-        let base = self.base.as_deref().unwrap_or(match app.apple {
-            AppleService::Test => "https://api.sandbox.push.apple.com",
-            AppleService::Live => "https://api.push.apple.com",
-        });
+        let base = self.base(app.apple);
         let (kind, suffix) = match push.kind {
             Kind::Card => ("liveactivity", ".push-type.liveactivity"),
             Kind::Banner => ("alert", ""),

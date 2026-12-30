@@ -7,8 +7,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use feresa_phone_protocol::{
-    AppInfo, CLOSE_NOT_PAIRED, Event, Failure, MAX_FRAME, MOST_FILES, OfferedFiles, OtherDevice,
-    PcFrame, Reply, Request, VERSION, decode_request,
+    AppInfo, CLOSE_NOT_PAIRED, Event, Failure, MAX_FRAME, MOST_FILES, NotifyTrouble, OfferedFiles,
+    OtherDevice, PcFrame, Reply, Request, VERSION, decode_request,
 };
 use feresa_protocol::{
     ItemId, PhoneLink, RpcError, Thread, ThreadClose, ThreadCloseParams, ThreadEventData, ThreadId,
@@ -110,6 +110,9 @@ struct Talk {
     others_changed: watch::Receiver<()>,
     /// The other devices as they were last told, once the phone watches them.
     others: Option<Vec<OtherDevice>>,
+    troubles_changed: watch::Receiver<()>,
+    /// Why the phone cannot be notified as it was last told, once it watches that.
+    trouble: Option<Option<NotifyTrouble>>,
 }
 
 /// A chat the phone asked for: on its way, with the events that came meanwhile, or open.
@@ -161,6 +164,8 @@ impl Talk {
             offered: None,
             others_changed: core.phones.everywhere.changes(),
             others: None,
+            troubles_changed: core.phones.troubles.subscribe(),
+            trouble: None,
         };
         let stalled = talk.client.conn.clone();
         let mut paths = conn.path_events();
@@ -192,6 +197,9 @@ impl Talk {
                 }
                 Ok(()) = talk.others_changed.changed(), if talk.others.is_some() => {
                     talk.tell_devices()
+                }
+                Ok(()) = talk.troubles_changed.changed(), if talk.trouble.is_some() => {
+                    talk.tell_trouble()
                 }
                 () = tokio::time::sleep_until(talk.due.unwrap_or_else(Instant::now)), if talk.due.is_some() => {
                     talk.tell()
@@ -389,6 +397,11 @@ impl Talk {
                 self.others = Some(devices.clone());
                 self.reply(id, Reply::Devices { devices })?;
             }
+            Request::WatchNotify {} => {
+                let trouble = self.core.phones.trouble(&self.phone);
+                self.trouble = Some(trouble);
+                self.reply(id, Reply::Notify { trouble })?;
+            }
             request => {
                 let conn = &self.client.conn;
                 let asked = acts::act(&self.core, conn, request).or_else(|other| {
@@ -411,6 +424,15 @@ impl Talk {
         if files != self.offered {
             self.offered.clone_from(&files);
             self.out.event(Event::Offered { files })?;
+        }
+        Ok(())
+    }
+
+    fn tell_trouble(&mut self) -> Result<(), End> {
+        let trouble = self.core.phones.trouble(&self.phone);
+        if self.trouble != Some(trouble) {
+            self.trouble = Some(trouble);
+            self.out.event(Event::Notify { trouble })?;
         }
         Ok(())
     }
@@ -818,6 +840,7 @@ fn is_brief(request: &Request) -> bool {
         Request::WatchHome {}
         | Request::WatchFiles {}
         | Request::WatchDevices {}
+        | Request::WatchNotify {}
         | Request::StartOptions {}
         | Request::Unpair {} => true,
     }
