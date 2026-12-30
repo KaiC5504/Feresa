@@ -246,6 +246,7 @@ impl Device {
             state.send_due();
             state.front = false;
             state.leave_chats();
+            state.look_away();
             state.unsaved.home |= state.pairing.is_some();
             state.unsaved.urgent = true;
         });

@@ -11,7 +11,8 @@ use std::time::{Duration, Instant, SystemTime};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use feresa_phone::{
-    HomeView, LinkState, Listener, Phone, PhoneError, Surroundings, Transfer, new_key,
+    HomeView, LinkState, Listener, PagePicture, PagesView, Phone, PhoneError, Surroundings,
+    TerminalsView, Transfer, new_key,
 };
 use feresa_phone_protocol::{
     Answer, Answered, AppInfo, AppleService, Ask, AskKind, AskState, CLOSE_NOT_PAIRED, ChatPage,
@@ -342,6 +343,17 @@ impl Pc {
                 }
                 Reply::Answered(said.answers[&answer_id].clone())
             }
+            Request::Look { .. }
+            | Request::TerminalInput { .. }
+            | Request::EndTerminal { .. }
+            | Request::UsePage { .. }
+            | Request::PictureSeen { .. } => Reply::Done {},
+            Request::StartTerminal { .. } => Reply::Terminal {
+                terminal_id: "new".into(),
+            },
+            Request::OpenPage { .. } => Reply::Page {
+                page_id: "new".into(),
+            },
             Request::Unpair {} if !said.lets_go => failed(Failure::Unavailable),
             Request::PicturePart {
                 picture_id,
@@ -598,6 +610,9 @@ pub struct Ears {
     pub links: Mutex<Vec<LinkState>>,
     pub refused: Mutex<Vec<(String, PhoneError)>>,
     pub unsent: Mutex<Vec<(String, PhoneError)>>,
+    pub terminals: Mutex<Vec<TerminalsView>>,
+    pub web: Mutex<Vec<PagesView>>,
+    pub pictures: Mutex<Vec<Option<PagePicture>>>,
 }
 
 impl Listener for Ears {
@@ -617,6 +632,15 @@ impl Listener for Ears {
         self.unsent.lock().unwrap().push((thread_id, error));
     }
     fn transfers_changed(&self, _: Vec<Transfer>) {}
+    fn terminals_changed(&self, terminals: TerminalsView) {
+        self.terminals.lock().unwrap().push(terminals);
+    }
+    fn pages_changed(&self, pages: PagesView) {
+        self.web.lock().unwrap().push(pages);
+    }
+    fn picture_changed(&self, picture: Option<PagePicture>) {
+        self.pictures.lock().unwrap().push(picture);
+    }
     fn answer_refused(&self, _: String, item_id: String, error: PhoneError) {
         self.refused.lock().unwrap().push((item_id, error));
     }

@@ -5,7 +5,7 @@ use feresa_phone_protocol as phone;
 use feresa_phone_protocol::card::{called, visible};
 use feresa_phone_protocol::{
     Ask, AskKind, AskState, Mark, PcCard, PcCardKind, Prompt, PromptOption, Row, RowBody, Step,
-    StepState,
+    StepKind, StepState,
 };
 use feresa_protocol::{
     Approval, Compacted, Decision, DraftState, FileAttachment, GithubLink, IssueDraft, Item,
@@ -496,7 +496,28 @@ fn step(body: &ItemBody) -> Option<Step> {
         detail: detail.map(|detail| cut(&detail, STEP_CHARS)),
         state,
         thought: matches!(body, ItemBody::Thinking { .. }),
+        kind: step_kind(body),
     })
+}
+
+/// By what the PC picks the step's icon by.
+fn step_kind(body: &ItemBody) -> StepKind {
+    match body {
+        ItemBody::Thinking { .. } => StepKind::Thought,
+        ItemBody::Subagent { .. } => StepKind::Agent,
+        ItemBody::Todo { .. } => StepKind::Plan,
+        ItemBody::ToolStep(step) => match step.kind {
+            ToolKind::Command => StepKind::Command,
+            ToolKind::Read => StepKind::Read,
+            ToolKind::Edit => StepKind::Edit,
+            ToolKind::Write => StepKind::Write,
+            ToolKind::Search => StepKind::Search,
+            ToolKind::WebFetch | ToolKind::WebSearch => StepKind::Web,
+            ToolKind::Mcp => StepKind::Mcp,
+            ToolKind::Other => StepKind::Other,
+        },
+        _ => StepKind::Other,
+    }
 }
 
 fn step_state(body: &ItemBody) -> StepState {

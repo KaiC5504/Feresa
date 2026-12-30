@@ -9,6 +9,7 @@ mod everywhere;
 pub(crate) mod files;
 mod home;
 mod link;
+mod live;
 mod log;
 mod once;
 mod out;
@@ -21,10 +22,12 @@ mod secrets;
 mod starts;
 mod talk;
 mod tell;
+mod terminals;
 #[cfg(test)]
 mod tests;
 mod turn_back;
 mod waits;
+mod web;
 
 use std::future::Future;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
