@@ -5,6 +5,7 @@ import { IconButton } from "../ui/IconButton";
 import { Skeleton } from "../ui/Skeleton";
 import { kindWords } from "./format";
 import { GhIcon, type GhIconName } from "./icons";
+import { inOrder } from "./lists";
 
 /** A label's own colour when GitHub gave a proper one; GitHub keeps it as six hex digits. */
 export const labelColor = (color: string) => (/^[0-9a-f]{6}$/i.test(color) ? `#${color}` : undefined);
@@ -19,7 +20,7 @@ export function Label(props: { label: GithubLabel }) {
 }
 
 export function Labels(props: { labels: GithubLabel[] }) {
-  return <For each={props.labels}>{(label) => <Label label={label} />}</For>;
+  return <For each={inOrder(props.labels)}>{(label) => <Label label={label} />}</For>;
 }
 
 export function GhButton(props: {
