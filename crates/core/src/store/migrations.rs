@@ -340,6 +340,26 @@ pub const MIGRATIONS: &[&str] = &[
         PRIMARY KEY (session_id, repo, number)
     );
     ",
+    // 25: whose the commits are that no default branch has, `author` being null for the owner's,
+    // and the code that a command is about to bring
+    "
+    CREATE TABLE outside_commits (
+        id TEXT PRIMARY KEY,
+        repo TEXT NOT NULL,
+        number INTEGER NOT NULL,
+        author TEXT,
+        written TEXT NOT NULL
+    ) WITHOUT ROWID;
+    CREATE INDEX outside_commits_written ON outside_commits (written);
+    CREATE TABLE outside_coming (
+        session_id TEXT NOT NULL REFERENCES sessions (id) ON DELETE CASCADE,
+        repo TEXT NOT NULL,
+        number INTEGER NOT NULL,
+        call TEXT NOT NULL,
+        json TEXT NOT NULL,
+        PRIMARY KEY (session_id, repo, number)
+    );
+    ",
 ];
 
 /// The steps after this many only add, so a core that knows at least these can go on with the
@@ -425,7 +445,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_older_database_moves_up_with_every_session_here() {
-        for schema in [9, 11, 12, 13, 16, 18, 20, 21, 22, 23] {
+        for schema in [9, 11, 12, 13, 16, 18, 20, 21, 22, 23, 24] {
             moves_up_from(schema).await;
         }
     }

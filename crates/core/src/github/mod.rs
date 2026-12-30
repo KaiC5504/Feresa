@@ -591,6 +591,56 @@ pub(crate) async fn pull_of_branch(core: &Core, repo: &GithubRepo, branch: &str)
     u32::try_from(said["number"].as_u64()?).ok()
 }
 
+/// A push to a branch, or another way it got to a commit.
+pub(crate) struct Push {
+    pub at: String,
+    pub before: String,
+    pub after: String,
+    /// Empty when GitHub does not say.
+    pub by: String,
+}
+
+/// The pushes to a branch, as GitHub saw them: a commit itself can name anybody.
+pub(crate) async fn pushes(
+    core: &Core,
+    repo: &GithubRepo,
+    branch: &str,
+) -> Result<Vec<Push>, RpcError> {
+    let path = format!("repos/{}/{}/activity", repo.owner, repo.repo);
+    let named = format!("ref=refs/heads/{branch}");
+    let args = ["api", "--paginate", "-X", "GET", &path, "-f", &named];
+    let args = args.into_iter().chain(["-F", "per_page=100"]);
+    let said = run(core, args.map(str::to_owned).collect(), None).await?;
+    // Some versions of GitHub CLI print each page as a list of its own.
+    let pages = serde_json::Deserializer::from_slice(&said).into_iter::<Vec<Value>>();
+    let pages: Result<Vec<_>, _> = pages.collect();
+    let said = pages.map_err(|err| unreadable(err.into()))?.concat();
+    let text = |value: &Value| value.as_str().unwrap_or_default().to_owned();
+    let pushes = said.iter().map(|push| Push {
+        at: text(&push["timestamp"]),
+        before: text(&push["before"]),
+        after: text(&push["after"]),
+        by: text(&push["actor"]["login"]),
+    });
+    Ok(pushes.collect())
+}
+
+/// The repository this one is a fork of, and its default branch.
+pub(crate) async fn parent(
+    core: &Core,
+    repo: &GithubRepo,
+) -> Result<Option<(GithubRepo, String)>, RpcError> {
+    let path = format!("repos/{}/{}", repo.owner, repo.repo);
+    let said = run(core, vec!["api".to_owned(), path], None).await?;
+    let said: Value = serde_json::from_slice(&said).map_err(|err| unreadable(err.into()))?;
+    let parent = &said["parent"];
+    let named = parent["full_name"]
+        .as_str()
+        .and_then(crate::guard::github_repo);
+    let branch = parent["default_branch"].as_str().map(str::to_owned);
+    Ok(named.zip(branch))
+}
+
 /// The paths a pull request of any repository changes, and how.
 pub(crate) async fn changed_paths(
     core: &Core,

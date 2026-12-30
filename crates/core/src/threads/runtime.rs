@@ -989,6 +989,7 @@ impl ThreadTask {
             HookPoint::AfterTool | HookPoint::AfterFailure => {
                 core.commands.end(&core, &self.id, workdir, &ask).await;
                 core.programs.answered(&self.id, &ask);
+                outside::code::ended(&core, &self.session_id, &ask).await;
                 warning = self.load_warning(ask.agent_id.as_deref()).await;
                 let closed = core.browser.take_closed(&self.id);
                 let told: Vec<String> = closed.into_iter().chain(warning.clone()).collect();
@@ -2045,7 +2046,8 @@ impl ThreadTask {
         // The driver begins such a question with why the command was held.
         let detail = asked.detail.as_deref().unwrap_or_default();
         let its = |held: &Held| detail.starts_with(&held.why);
-        let Some(at) = self.held_code.iter().position(its) else {
+        // An older one with the same words can be of a command whose card is gone.
+        let Some(at) = self.held_code.iter().rposition(its) else {
             return Vec::new();
         };
         let held = self.held_code.remove(at);

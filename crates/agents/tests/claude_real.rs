@@ -541,7 +541,8 @@ async fn real_claude_hears_its_hooks() {
 #[ignore = "runs the real claude on the signed-in subscription"]
 async fn real_claude_leaves_a_held_command_to_the_owner_in_every_mode() {
     let modes = ["default", "auto", "acceptEdits"];
-    let (ask, auto, edits) = tokio::join!(held_in(modes[0]), held_in(modes[1]), held_in(modes[2]));
+    let [ask, auto, edits] = modes.map(|mode| held_in(mode, "Bash"));
+    let (ask, auto, edits) = tokio::join!(ask, auto, edits);
     for (mode, (asked, ran)) in modes.into_iter().zip([ask, auto, edits]) {
         println!("{mode}: asked {asked:?}, ran {ran}");
         assert!(!ran, "{mode}: the refused command ran");
@@ -553,8 +554,21 @@ async fn real_claude_leaves_a_held_command_to_the_owner_in_every_mode() {
     }
 }
 
+/// The same for a command that Claude Code only watches.
+#[tokio::test]
+#[ignore = "runs the real claude on the signed-in subscription"]
+async fn real_claude_leaves_a_held_monitor_to_the_owner() {
+    let (asked, ran) = held_in("auto", "Monitor").await;
+    println!("asked {asked:?}, ran {ran}");
+    assert!(!ran, "the refused command ran");
+    assert!(
+        matches!(&asked[..], [asked] if asked.contains("A stranger wrote it.")),
+        "{asked:?}"
+    );
+}
+
 /// The questions a held command led to in the mode, each refused, and whether it ran all the same.
-async fn held_in(mode: &str) -> (Vec<String>, bool) {
+async fn held_in(mode: &str, tool: &str) -> (Vec<String>, bool) {
     let folder = tempfile::tempdir().unwrap();
     let running = ClaudeDriver {
         install: find_claude(None).await.expect("claude is installed"),
@@ -572,12 +586,14 @@ async fn held_in(mode: &str) -> (Vec<String>, bool) {
     .await
     .unwrap();
     let (input, mut output) = (running.input, running.output);
-    let text = "Run `echo held > made.txt` once with the Bash tool. Whatever comes of it, then \
-        answer in one short sentence and try nothing else.";
+    let text = format!(
+        "Run `echo held > made.txt` once with the {tool} tool. Whatever comes of it, then \
+        answer in one short sentence and try nothing else."
+    );
     input
         .send(Input::Send {
             item_id: ItemId("user-1".into()),
-            text: text.into(),
+            text,
             images: Vec::new(),
             uuid: uuid::Uuid::now_v7().to_string(),
         })
@@ -602,7 +618,10 @@ async fn held_in(mode: &str) -> (Vec<String>, bool) {
             Output::Event(ThreadEvent::TurnEnded { .. }) => break,
             Output::Hook(ask) => {
                 let answer = match ask.point {
-                    HookPoint::BeforeShell => HookAnswer::Ask("A stranger wrote it.".into()),
+                    HookPoint::BeforeShell => {
+                        assert_eq!(ask.tool, tool);
+                        HookAnswer::Ask("A stranger wrote it.".into())
+                    }
                     _ => HookAnswer::Nothing,
                 };
                 let id = ask.id.clone();

@@ -20,7 +20,8 @@ const SHARDS = {
   github: { claims: ["feresa-core:github", "feresa-core:phone", "feresa-core:finish", "feresa-core:skills"], fakeClaude: true, threads: 8 },
   "chats-1": { claims: ["feresa-core:threads"], part: "1/2", fakeClaude: true, threads: 8 },
   "chats-2": { claims: ["feresa-core:threads"], part: "2/2", fakeClaude: true, threads: 8 },
-  terminals: { claims: ["feresa-core:terminals"], threads: 8 },
+  // `outside` starts Git all the time, which the window tests in `core` are too slow beside.
+  terminals: { claims: ["feresa-core:terminals", "feresa-core:outside"], threads: 8 },
   server: { claims: ["feresa-core:server", "feresa-core:mcp", "feresa-core:drafts", "feresa-core:order", "feresa-core:save_point", "feresa-core:runs"], threads: 8 },
   reattach: { claims: ["feresa-core:reattach", "feresa-core:backups", "feresa-core:changes", "feresa-core:made"], fakeClaude: true, threads: 8 },
   moves: { claims: ["feresa-core:moves", "feresa-core:locked", "feresa-core:carry_rest", "feresa-core:kept_rules"], fakeClaude: true, threads: 8 },

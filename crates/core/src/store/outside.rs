@@ -94,7 +94,8 @@ pub struct Pull {
     pub number: u32,
     /// Empty when GitHub could not say.
     pub author: String,
-    /// The commit it was at, empty when that is not known.
+    /// The commit it was at, or several with a space between when none stands on another. Empty
+    /// when that is not known.
     pub head: String,
     /// What it changes of the files that run by themselves; `None` when that is not known.
     pub files: Option<Vec<String>>,
@@ -104,8 +105,7 @@ pub struct Pull {
     pub allowed: bool,
 }
 
-/// Keeps that the session has the code, which counts as a text read too. What the owner allowed
-/// stays allowed only while the commit is the same.
+/// Keeps that the session has the code, which counts as a text read too.
 pub fn take_code(db: &Connection, id: &SessionId, pull: &Pull) -> anyhow::Result<()> {
     has_read(db, id)?;
     let files = pull.files.as_ref().map(serde_json::to_string).transpose()?;
@@ -113,7 +113,7 @@ pub fn take_code(db: &Connection, id: &SessionId, pull: &Pull) -> anyhow::Result
                    (session_id, repo, number, author, head, files, here, allowed)
                SELECT id, ?2, ?3, ?4, ?5, ?6, ?7, ?8 FROM sessions WHERE id = ?1
                ON CONFLICT (session_id, repo, number) DO UPDATE SET
-                   allowed = allowed AND head = excluded.head AND head <> '',
+                   allowed = excluded.allowed,
                    author = excluded.author,
                    head = excluded.head,
                    files = excluded.files,
@@ -160,14 +160,184 @@ pub fn waiting_code(db: &Connection, id: &SessionId) -> anyhow::Result<Vec<Pull>
     Ok(code)
 }
 
-/// What was only printed is in the files now.
-pub fn code_lands(db: &Connection, id: &SessionId) -> anyhow::Result<()> {
-    let sql = "UPDATE outside_code SET here = 1 WHERE session_id = ?1";
-    exec(db, sql, [&id.0])
+/// It turned out to be the owner's.
+pub fn forget_code(db: &Connection, id: &SessionId, pull: &Pull) -> anyhow::Result<()> {
+    let sql = "DELETE FROM outside_code WHERE session_id = ?1 AND repo = ?2 AND number = ?3";
+    exec(db, sql, params![id.0, pull.repo, pull.number])
 }
 
+/// Who brought a commit that the project's default branch does not have.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Whose {
+    pub repo: String,
+    /// 0 for one that came with no pull request.
+    pub number: u32,
+    /// Empty when GitHub could not say.
+    pub author: String,
+}
+
+/// A commit with whose it is, `None` for the owner's.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Known {
+    pub id: String,
+    pub whose: Option<Whose>,
+    /// Who wrote it and when.
+    pub written: String,
+}
+
+/// The owner's stay theirs. A pull request tells better than a branch whose code it is, and the
+/// first one that brought it stays.
+pub fn keep_commits(db: &Connection, commits: &[Known]) -> anyhow::Result<()> {
+    let sql = "INSERT INTO outside_commits (id, repo, number, author, written)
+               VALUES (?1, ?2, ?3, ?4, ?5)
+               ON CONFLICT (id) DO UPDATE SET
+                   repo = excluded.repo, number = excluded.number, author = excluded.author
+               WHERE outside_commits.author IS NOT NULL AND outside_commits.number = 0
+                   AND excluded.number > 0";
+    for Known { id, whose, written } in commits {
+        let (repo, number, author) = match whose {
+            Some(it) => (it.repo.as_str(), it.number, Some(&it.author)),
+            None => ("", 0, None),
+        };
+        exec(db, sql, params![id, repo, number, author, written])?;
+    }
+    Ok(())
+}
+
+fn known(row: &rusqlite::Row) -> rusqlite::Result<Known> {
+    let author: Option<String> = row.get(3)?;
+    let (repo, number) = (row.get(1)?, row.get(2)?);
+    let whose = author.map(|author| Whose {
+        repo,
+        number,
+        author,
+    });
+    Ok(Known {
+        id: row.get(0)?,
+        whose,
+        written: row.get(4)?,
+    })
+}
+
+/// The commits of the code the session has.
+pub fn commits_in(db: &Connection, id: &SessionId) -> anyhow::Result<Vec<Known>> {
+    let sql = "SELECT id, repo, number, its.author, written FROM outside_commits AS its
+               JOIN outside_code USING (repo, number)
+               WHERE session_id = ?1 AND its.author IS NOT NULL ORDER BY id";
+    rows(db, sql, [&id.0], known)
+}
+
+/// The ones that are known of these commits. One that was rebased or picked has another id by now,
+/// and is kept as whose it was.
+pub fn whose_are(
+    db: &Connection,
+    commits: Vec<Known>,
+) -> anyhow::Result<HashMap<String, Option<Whose>>> {
+    let ids: Vec<&str> = commits.iter().map(|it| it.id.as_str()).collect();
+    let sql = "SELECT id, repo, number, author, written FROM outside_commits
+               WHERE id IN (SELECT value FROM json_each(?1))";
+    let its = rows(db, sql, [serde_json::to_string(&ids)?], known)?;
+    let its = its.into_iter().map(|it| (it.id, it.whose));
+    let mut found: HashMap<String, Option<Whose>> = its.collect();
+    let new = commits.into_iter().filter(|it| !found.contains_key(&it.id));
+    let new: Vec<Known> = new.collect();
+    let written: Vec<&str> = new.iter().map(|it| it.written.as_str()).collect();
+    let sql = "SELECT id, repo, number, author, written FROM outside_commits
+               WHERE author IS NOT NULL AND written IN (SELECT value FROM json_each(?1))";
+    let before = rows(db, sql, [serde_json::to_string(&written)?], known)?;
+    let before = before.into_iter().map(|it| (it.written, it.whose));
+    let before: HashMap<String, Option<Whose>> = before.collect();
+    let again = new.into_iter().filter_map(|it| {
+        let whose = before.get(&it.written)?.clone();
+        Some(Known { whose, ..it })
+    });
+    let again: Vec<Known> = again.collect();
+    keep_commits(db, &again)?;
+    found.extend(again.into_iter().map(|it| (it.id, it.whose)));
+    Ok(found)
+}
+
+/// How a command that has not ended brings code into a session.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum How {
+    Fetched {
+        /// The branch the pull request is for.
+        onto: String,
+        /// Its commit was in the repository before.
+        was_there: bool,
+    },
+    /// By a commit that is in the repository already.
+    Named {
+        /// The command only moves HEAD there, so HEAD tells whether it did.
+        moves: bool,
+    },
+    /// As a patch that was printed.
+    Applied,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Coming {
+    pub pull: Pull,
+    pub how: How,
+    /// Where the command puts it, empty when its text does not tell.
+    pub folder: String,
+}
+
+/// Keeps what the command may bring, in place of what an earlier one never did.
+pub fn comes(db: &Connection, id: &SessionId, call: &str, coming: &Coming) -> anyhow::Result<()> {
+    let sql = "INSERT OR REPLACE INTO outside_coming (session_id, repo, number, call, json)
+               SELECT id, ?2, ?3, ?4, ?5 FROM sessions WHERE id = ?1";
+    let Pull { repo, number, .. } = &coming.pull;
+    let json = serde_json::to_string(coming)?;
+    exec(db, sql, params![id.0, repo, number, call, json])
+}
+
+/// With the call of the command that brings each.
+pub fn coming(db: &Connection, id: &SessionId) -> anyhow::Result<Vec<(String, Coming)>> {
+    let sql = "SELECT call, json FROM outside_coming WHERE session_id = ?1 ORDER BY rowid";
+    let found = rows(db, sql, [&id.0], |row| {
+        Ok((row.get(0)?, row.get::<_, String>(1)?))
+    })?;
+    let read = |(call, json): (String, String)| Ok((call, serde_json::from_str(&json)?));
+    found.into_iter().map(read).collect()
+}
+
+pub fn no_longer_comes(
+    db: &Connection,
+    id: &SessionId,
+    call: &str,
+    pull: &Pull,
+) -> anyhow::Result<()> {
+    let sql = "DELETE FROM outside_coming
+               WHERE session_id = ?1 AND call = ?2 AND repo = ?3 AND number = ?4";
+    exec(db, sql, params![id.0, call, pull.repo, pull.number])
+}
+
+/// The owner lets it run, as it is here or as it is about to come.
 pub fn allow_code(db: &Connection, id: &SessionId, pull: &Pull) -> anyhow::Result<()> {
-    let sql = "UPDATE outside_code SET allowed = 1
-               WHERE session_id = ?1 AND repo = ?2 AND number = ?3 AND head = ?4";
-    exec(db, sql, params![id.0, pull.repo, pull.number, pull.head])
+    let allowed = Pull {
+        allowed: true,
+        ..pull.clone()
+    };
+    if pull.here {
+        let is_newer =
+            |it: &Pull| (&it.repo, it.number) == (&pull.repo, pull.number) && it.head != pull.head;
+        // The owner was asked about what it was before.
+        if waiting_code(db, id)?.iter().any(is_newer) {
+            return Ok(());
+        }
+        let had = code_of(db, id)?.into_iter().find(is_newer);
+        let head = match had {
+            Some(had) => format!("{} {}", pull.head, had.head),
+            None => pull.head.clone(),
+        };
+        return take_code(db, id, &Pull { head, ..allowed });
+    }
+    for (call, one) in coming(db, id)? {
+        if one.pull == *pull {
+            let pull = allowed.clone();
+            comes(db, id, &call, &Coming { pull, ..one })?;
+        }
+    }
+    Ok(())
 }

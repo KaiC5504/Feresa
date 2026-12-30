@@ -24,7 +24,7 @@ use crate::made::{CLAUDES_OWN, Kind, list, present};
 use crate::outside;
 use crate::store::{made as store, projects, refused, sessions, work_through};
 use crate::worktrees::path_key;
-pub(crate) use code::{Code, Runs, Taken, github_repo};
+pub(crate) use code::{By, Code, Named, Runs, Taken, github_repo, pull_ref, repo_at};
 use instead::Instead;
 use merge::Merges;
 pub(crate) use reader::Added;
@@ -245,11 +245,14 @@ pub(crate) async fn refuses(core: &Core, id: &SessionId, ask: &HookAsk) -> Optio
             if reads {
                 outside::was_read(core, id).await;
             }
-            if let Err(err) = outside::takes(core, id, repo.as_deref(), code).await {
-                tracing::error!(session = %id.0, "whose code a command brings is not kept: {err:#}");
-                return Some(NOT_KEPT.into());
+            match outside::takes(core, id, repo.as_deref(), code, ask).await {
+                Ok(None) => merge::held(core, id, merges).await,
+                Ok(refusal) => refusal,
+                Err(err) => {
+                    tracing::error!(session = %id.0, "whose code a command brings is not kept: {err:#}");
+                    Some(NOT_KEPT.into())
+                }
             }
-            merge::held(core, id, merges).await
         }
         Ok((refusal, wanted, ..)) => {
             if !wanted.is_empty() {

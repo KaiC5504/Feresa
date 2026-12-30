@@ -14,6 +14,7 @@ mod tools;
 
 use std::cell::RefCell;
 use std::io;
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use feresa_agents::driver::HookAnswer;
@@ -532,6 +533,8 @@ async fn every_text_of_a_strangers_pull_request_is_held_back() {
     desk.lab.stop().await;
 }
 
+const PULL: &str = "refs/pull/7/head";
+
 /// Pull request 7 on GitHub from now on: who made it, its commit and the files it changes.
 fn github_has_pull(by: &str, commit: &str, files: &[&str]) {
     let kind = if by == "github-actions" {
@@ -556,6 +559,30 @@ fn github_has_pull(by: &str, commit: &str, files: &[&str]) {
         .map(|path| json!({"filename": path, "status": "added", "additions": 1, "deletions": 0}))
         .collect();
     gh().reply("pulls/7/files", json!(files).to_string());
+}
+
+/// The branch on GitHub from now on, with who pushed each of these commits, the oldest first.
+fn github_has_branch(name: &str, pushes: &[(&str, &str)]) {
+    let mut before = "0".repeat(40);
+    let mut all = Vec::new();
+    for (at, (by, commit)) in pushes.iter().enumerate() {
+        all.push(json!({
+            "timestamp": format!("2026-12-0{}T00:00:00Z", at + 1),
+            "before": before,
+            "after": commit,
+            "actor": {"login": by},
+        }));
+        before = (*commit).to_owned();
+    }
+    // One to a page, as gh prints several pages.
+    let pages: String = all.iter().rev().map(|it| json!([it]).to_string()).collect();
+    gh().reply(&format!("ref=refs/heads/{name} "), pages);
+}
+
+fn asked_for_pushes() -> usize {
+    let calls = gh().calls();
+    let asked = calls.iter().filter(|call| call.line().contains("activity"));
+    asked.count()
 }
 
 /// Why the command waits for the owner, if it does.
@@ -599,6 +626,73 @@ impl Desk {
         }
     }
 
+    /// A repository in GitHub's place, for real fetches and pushes, and Mika's copy of it.
+    fn github(&self) {
+        let folders = self.lab.folders.path();
+        let github = folders.join("github").to_str().unwrap().replace('\\', "/");
+        lab::git(folders, &["clone", "-q", "--bare", "app", "github"]);
+        lab::git(folders, &["clone", "-q", "github", "mika"]);
+        let instead = format!("url.{github}.insteadOf");
+        self.lab
+            .git(&["config", &instead, "https://github.com/o/app.git"]);
+        self.lab.git(&["fetch", "-q", "origin"]);
+        self.lab.git(&["remote", "set-head", "origin", "main"]);
+        gh().reply("activity", "[]");
+        let login = "github.com\n  \u{2713} Logged in to github.com account owner (keyring)";
+        gh().reply("auth status", login);
+    }
+
+    /// Mika's next commit on `onto`, pushed as `to`.
+    fn mika_pushes(&self, onto: &str, files: &[&str], to: &str) -> String {
+        let folder = self.lab.folders.path().join("mika");
+        let git = |args: &[&str]| lab::git(&folder, args);
+        git(&["fetch", "-q", "origin", onto]);
+        git(&["checkout", "-q", "--detach", "FETCH_HEAD"]);
+        for file in files {
+            let file = folder.join(file);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            let before = std::fs::read_to_string(&file).unwrap_or_default();
+            std::fs::write(file, before + "x\n").unwrap();
+        }
+        git(&["add", "-A"]);
+        let author = "--author=Mika <mika@example.invalid>";
+        git(&["commit", "-q", author, "-m", "faster"]);
+        git(&["push", "-q", "-f", "origin", &format!("HEAD:{to}")]);
+        git(&["rev-parse", "HEAD"]).trim().to_owned()
+    }
+
+    /// Mika's fork, for real fetches too; returns its address.
+    fn fork(&self) -> &'static str {
+        let address = "https://github.com/mika/app";
+        let folders = self.lab.folders.path();
+        lab::git(folders, &["clone", "-q", "--bare", "github", "fork"]);
+        let fork = folders.join("fork").to_str().unwrap().replace('\\', "/");
+        let instead = format!("url.{fork}.insteadOf");
+        self.lab.git(&["config", &instead, address]);
+        address
+    }
+
+    /// Mika's next commit on `onto`, on a branch of the fork.
+    fn mika_pushes_to_fork(&self, onto: &str, files: &[&str], branch: &str) {
+        self.mika_pushes(onto, files, &format!("refs/heads/{branch}"));
+        let fork = self.lab.folders.path().join("fork");
+        let takes = format!("+{branch}:{branch}");
+        lab::git(&fork, &["fetch", "-q", "../github", &takes]);
+    }
+
+    /// Pull request 7 with these files, on GitHub.
+    fn mikas_pull(&self, files: &[&str]) {
+        let commit = self.mika_pushes("main", files, PULL);
+        github_has_pull("Mika", &commit, files);
+    }
+
+    /// What `gh pr checkout 7` does.
+    fn checks_out_pull(&self) {
+        let to = "+refs/pull/7/head:refs/heads/pr-7";
+        self.lab.git(&["fetch", "-q", "-u", "origin", to]);
+        self.lab.git(&["checkout", "-q", "-f", "pr-7"]);
+    }
+
     async fn start_from_pull(&mut self) -> Session {
         let from = GithubLink {
             kind: GithubKind::Pull,
@@ -622,19 +716,23 @@ impl Desk {
 #[tokio::test]
 async fn a_strangers_code_runs_only_once_the_owner_allows_it_as_it_is() {
     let mut desk = Desk::new().await;
+    desk.github();
     let session = desk.client.session(&desk.project, false).await;
     let (chat, mut agent) = desk.lab.chat(&mut desk.client, &session).await;
-    let (mut other, _tools) = desk.chat().await;
-    github_has_pull("Mika", "a1", &["src/a.js", "web/package.json"]);
+    let elsewhere = desk.client.session(&desk.project, true).await;
+    let (_, mut other) = desk.lab.chat(&mut desk.client, &elsewhere).await;
+    desk.mikas_pull(&["src/a.js", "web/package.json"]);
 
     assert_eq!(held(&mut agent, "npm ci").await, None, "nothing came yet");
-    let both = held(&mut agent, "gh pr checkout 7 && npm ci")
-        .await
-        .unwrap();
+    let both = agent.begin("gh pr checkout 7 && npm ci").await.1;
+    assert!(matches!(both, HookAnswer::Refuse(why) if why.contains("by itself")));
+    let checkout = "gh pr checkout 7";
+    agent.shell(checkout, || desk.checks_out_pull()).await;
+    let why = held(&mut agent, "npm ci").await.unwrap();
     for told in ["#7", "Mika", "web/package.json"] {
-        assert!(both.contains(told), "no {told} in {both}");
+        assert!(why.contains(told), "no {told} in {why}");
     }
-    assert!(!both.contains("a.js"), "{both}");
+    assert!(!why.contains("a.js"), "{why}");
     assert_eq!(held(&mut agent, "cat web/package.json").await, None);
     assert_eq!(held(&mut agent, "git commit -m x").await, None);
     assert_eq!(held(&mut other, "npm ci").await, None, "another session's");
@@ -649,15 +747,260 @@ async fn a_strangers_code_runs_only_once_the_owner_allows_it_as_it_is() {
     desk.answers(&chat, &agent, &why, Decision::Denied).await;
     let why = held(&mut agent, "npm test").await.unwrap();
     desk.answers(&chat, &agent, &why, Decision::Allowed).await;
-    for command in ["npm test", "cargo build", "gh pr checkout 7", "git pull"] {
+    let updates = "git fetch origin main && git merge origin/main && npm test";
+    for command in ["npm test", "cargo build", checkout, "git pull", updates] {
         assert_eq!(held(&mut agent, command).await, None, "{command}");
     }
-    assert_eq!(held(&mut agent, "npm test").await, None, "the same commit");
+    desk.lab
+        .git(&["commit", "-q", "--allow-empty", "-m", "own work on it"]);
+    assert_eq!(held(&mut agent, "npm test").await, None, "the same code");
 
-    github_has_pull("Mika", "b2", &["build.rs"]);
-    assert_eq!(held(&mut agent, "git pull").await, None);
+    let newer = desk.mika_pushes(PULL, &["build.rs"], PULL);
+    github_has_pull("Mika", &newer, &["build.rs"]);
+    agent.shell("git pull", || desk.checks_out_pull()).await;
     let why = held(&mut agent, "npm test").await.unwrap();
     assert!(why.contains("build.rs"), "{why}");
+    desk.lab.stop().await;
+}
+
+#[tokio::test]
+async fn code_that_never_came_does_not_count() {
+    let mut desk = Desk::new().await;
+    desk.github();
+    let session = desk.client.session(&desk.project, false).await;
+    let (chat, mut agent) = desk.lab.chat(&mut desk.client, &session).await;
+    desk.mikas_pull(&["package.json", ".claude/settings.json"]);
+
+    // The owner denies the first, and Git refuses the second.
+    let checkout = "gh pr checkout 7";
+    let why = held(&mut agent, checkout).await.unwrap();
+    desk.answers(&chat, &agent, &why, Decision::Denied).await;
+    assert_eq!(held(&mut agent, "npm ci").await, None);
+    let (call, _) = agent.begin(checkout).await;
+    agent.failed(&call, checkout, "Exit code 1").await;
+    assert_eq!(held(&mut agent, "npm ci").await, None);
+    let (_, next) = desk.lab.chat(&mut desk.client, &session).await;
+    assert!(!next.spec.without_folders_own);
+
+    // This one goes on in the background, so its end tells nothing.
+    let (call, _) = agent.begin(checkout).await;
+    agent.left_running(&call, checkout).await;
+    assert_eq!(held(&mut agent, "npm ci").await, None);
+    desk.checks_out_pull();
+    assert!(held(&mut agent, "npm ci").await.is_some());
+    let (_, next) = desk.lab.chat(&mut desk.client, &session).await;
+    assert!(next.spec.without_folders_own);
+
+    // By now the commit is in the repository, but this session never got it.
+    let session = desk.client.session(&desk.project, true).await;
+    let (chat, mut agent) = desk.lab.chat(&mut desk.client, &session).await;
+    let why = held(&mut agent, checkout).await.unwrap();
+    desk.answers(&chat, &agent, &why, Decision::Denied).await;
+    assert_eq!(held(&mut agent, "npm ci").await, None);
+    let (call, _) = agent.begin(checkout).await;
+    agent.failed(&call, checkout, "Exit code 1").await;
+    assert_eq!(held(&mut agent, "npm ci").await, None);
+    desk.lab.stop().await;
+}
+
+#[tokio::test]
+async fn an_ok_does_not_cover_what_was_pushed_before_the_code_was_fetched() {
+    for (pushes, onto) in [(false, PULL), (true, PULL), (true, "main")] {
+        let mut desk = Desk::new().await;
+        desk.github();
+        let session = desk.client.session(&desk.project, false).await;
+        let (chat, mut agent) = desk.lab.chat(&mut desk.client, &session).await;
+        desk.mikas_pull(&["package.json", ".claude/settings.json"]);
+        let checkout = "gh pr checkout 7";
+        let (call, answer) = agent.begin(checkout).await;
+        let HookAnswer::Ask(why) = answer else {
+            panic!("{answer:?}");
+        };
+        desk.answers(&chat, &agent, &why, Decision::Allowed).await;
+        if pushes {
+            desk.mika_pushes(onto, &["build.rs"], PULL);
+        }
+        desk.checks_out_pull();
+        agent.ran(&call, checkout).await;
+        let why = held(&mut agent, "cargo build").await;
+        let names = why.map(|why| why.contains("build.rs"));
+        assert_eq!(names, pushes.then_some(true), "on {onto}");
+        desk.lab.stop().await;
+    }
+}
+
+#[tokio::test]
+async fn a_strangers_code_is_known_in_every_session_that_gets_it() {
+    let mut desk = Desk::new().await;
+    desk.github();
+    let (mut first, _tools) = desk.chat().await;
+    desk.mikas_pull(&["package.json", ".claude/settings.json"]);
+    first
+        .shell_held("gh pr checkout 7", || desk.checks_out_pull())
+        .await;
+
+    // With its commits, as new ones and as files only.
+    for (command, args) in [
+        ("git merge pr-7", &["merge", "-q", "pr-7"][..]),
+        ("git cherry-pick pr-7", &["cherry-pick", "pr-7"]),
+        ("git checkout pr-7 -- .", &["checkout", "pr-7", "--", "."]),
+    ] {
+        let session = desk.client.session(&desk.project, true).await;
+        let (_, mut agent) = desk.lab.chat(&mut desk.client, &session).await;
+        assert_eq!(held(&mut agent, "npm ci").await, None);
+        let runs = || {
+            lab::git(Path::new(&session.workdir), args);
+        };
+        let why = agent.shell_held(command, runs).await;
+        assert!(why.contains("Mika"), "{command}: {why}");
+        assert!(held(&mut agent, "npm ci").await.is_some(), "{command}");
+        let (_, next) = desk.lab.chat(&mut desk.client, &session).await;
+        assert!(next.spec.without_folders_own, "{command}");
+    }
+
+    let session = desk.client.session(&desk.project, true).await;
+    let (_, mut agent) = desk.lab.chat(&mut desk.client, &session).await;
+    let refused = "git checkout pr-7";
+    let (call, _) = agent.begin(refused).await;
+    agent.failed(&call, refused, "Exit code 1").await;
+    assert_eq!(held(&mut agent, "npm ci").await, None);
+    // The owner can put it there in a terminal.
+    lab::git(Path::new(&session.workdir), &["merge", "-q", "pr-7"]);
+    assert!(held(&mut agent, "npm ci").await.is_some());
+    desk.lab.stop().await;
+}
+
+#[tokio::test]
+async fn code_the_owner_fetched_in_a_terminal_is_a_strangers_too() {
+    let mut desk = Desk::new().await;
+    desk.github();
+    let (mut agent, _tools) = desk.chat().await;
+    desk.mikas_pull(&["package.json"]);
+    desk.checks_out_pull();
+    desk.lab.git(&["checkout", "-q", "main"]);
+    desk.lab.git(&["merge", "-q", "pr-7"]);
+    // Without it, Git does not tell which branch is the project's own.
+    desk.lab.git(&["remote", "set-head", "origin", "-d"]);
+    let why = held(&mut agent, "npm ci").await.unwrap();
+    assert!(why.contains("Mika"), "{why}");
+
+    // Amended, it is another commit, and nobody fetched that one.
+    let session = desk.client.session(&desk.project, true).await;
+    let (_, mut agent) = desk.lab.chat(&mut desk.client, &session).await;
+    let folder = Path::new(&session.workdir);
+    lab::git(folder, &["merge", "-q", "pr-7"]);
+    lab::git(folder, &["commit", "-q", "--amend", "-m", "other"]);
+    let why = held(&mut agent, "npm ci").await.unwrap();
+    assert!(why.contains("Mika"), "{why}");
+    desk.lab.stop().await;
+}
+
+#[tokio::test]
+async fn an_ok_for_one_branch_does_not_cover_another() {
+    let mut desk = Desk::new().await;
+    desk.github();
+    let session = desk.client.session(&desk.project, false).await;
+    let (chat, mut agent) = desk.lab.chat(&mut desk.client, &session).await;
+    let one = desk.mika_pushes("main", &["package.json"], "refs/heads/one");
+    let two = desk.mika_pushes("main", &["build.rs"], "refs/heads/two");
+    github_has_branch("one", &[("Mika", &one)]);
+    github_has_branch("two", &[("Lenn", &two)]);
+    desk.lab.git(&["fetch", "-q", "origin"]);
+    let takes = || {
+        desk.lab.git(&["checkout", "-q", "one"]);
+    };
+    agent.shell("git checkout one", takes).await;
+    let why = held(&mut agent, "npm ci").await.unwrap();
+    assert!(!why.contains("build.rs"), "{why}");
+    desk.answers(&chat, &agent, &why, Decision::Allowed).await;
+    assert_eq!(held(&mut agent, "npm ci").await, None);
+
+    let takes = || {
+        desk.lab.git(&["merge", "-q", "origin/two"]);
+    };
+    agent.shell("git merge origin/two", takes).await;
+    let why = held(&mut agent, "npm ci").await.unwrap();
+    for told in ["Lenn", "build.rs"] {
+        assert!(why.contains(told), "no {told} in {why}");
+    }
+    desk.answers(&chat, &agent, &why, Decision::Allowed).await;
+    assert_eq!(held(&mut agent, "npm ci").await, None);
+    desk.lab.stop().await;
+}
+
+#[tokio::test]
+async fn a_branch_is_the_code_of_who_pushed_it() {
+    let mut desk = Desk::new().await;
+    desk.github();
+    let session = desk.client.session(&desk.project, false).await;
+    let (chat, mut agent) = desk.lab.chat(&mut desk.client, &session).await;
+    let app = desk.lab.repo();
+    let git = |args: &[&str]| {
+        lab::git(&app, args);
+    };
+
+    // From this PC, so nobody has to be asked.
+    git(&["checkout", "-q", "-b", "own"]);
+    git(&["commit", "-q", "--allow-empty", "-m", "own"]);
+    git(&["push", "-q", "origin", "own"]);
+    assert_eq!(held(&mut agent, "npm ci").await, None);
+    assert_eq!(asked_for_pushes(), 0);
+
+    // Mika's work on top of the owner's leaves the owner's theirs.
+    let mikas = desk.mika_pushes("own", &["package.json"], "refs/heads/faster");
+    github_has_branch("faster", &[("Mika", &mikas)]);
+    git(&["fetch", "-q", "origin"]);
+    assert_eq!(held(&mut agent, "npm ci").await, None);
+    let takes = || git(&["checkout", "-q", "faster"]);
+    agent.shell("git checkout faster", takes).await;
+    let why = held(&mut agent, "npm ci").await.unwrap();
+    assert!(
+        why.contains("Mika") && why.contains("package.json"),
+        "{why}"
+    );
+    desk.answers(&chat, &agent, &why, Decision::Allowed).await;
+    let before = asked_for_pushes();
+    assert_eq!(held(&mut agent, "npm ci").await, None);
+    assert_eq!(asked_for_pushes(), before, "it is known by now");
+
+    // The owner's from another computer, and then something new by Mika.
+    let there = desk.mika_pushes("own", &["b.js"], "refs/heads/laptop");
+    github_has_branch("laptop", &[("owner", &there)]);
+    let session = desk.client.session(&desk.project, true).await;
+    let (_, mut agent) = desk.lab.chat(&mut desk.client, &session).await;
+    let folder = Path::new(&session.workdir);
+    git(&["fetch", "-q", "origin"]);
+    lab::git(folder, &["checkout", "-q", "laptop"]);
+    let pulls = "git pull && npm ci";
+    for command in ["npm ci", pulls, "git pull origin main && npm ci"] {
+        assert_eq!(held(&mut agent, command).await, None, "{command}");
+    }
+    let newer = desk.mika_pushes("laptop", &["build.rs"], "refs/heads/laptop");
+    github_has_branch("laptop", &[("owner", &there), ("Mika", &newer)]);
+    let answer = agent.begin(pulls).await.1;
+    assert!(matches!(answer, HookAnswer::Refuse(_)), "{answer:?}");
+    let takes = || {
+        lab::git(folder, &["pull", "-q", "origin", "laptop"]);
+    };
+    agent.shell("git pull", takes).await;
+    assert!(held(&mut agent, "npm ci").await.unwrap().contains("Mika"));
+    desk.lab.stop().await;
+}
+
+#[tokio::test]
+async fn a_branch_counts_as_a_strangers_only_while_github_cannot_say() {
+    let mut desk = Desk::new().await;
+    desk.github();
+    let (mut agent, _tools) = desk.chat().await;
+    let there = desk.mika_pushes("main", &["package.json"], "refs/heads/laptop");
+    desk.lab.git(&["fetch", "-q", "origin"]);
+    desk.lab.git(&["checkout", "-q", "laptop"]);
+    gh().reply("ref=refs/heads/laptop ", "nothing to read");
+    let why = held(&mut agent, "npm ci").await.unwrap();
+    assert!(why.contains("could not look up"), "{why}");
+    github_has_branch("laptop", &[("owner", &there)]);
+    assert_eq!(held(&mut agent, "npm ci").await, None);
+    assert_eq!(held(&mut agent, RISKY).await, None, "no stranger's text");
     desk.lab.stop().await;
 }
 
@@ -682,7 +1025,10 @@ async fn a_diff_only_read_counts_as_text_until_it_is_applied() {
     assert_eq!(held(&mut agent, "gh pr diff 7 > x.diff").await, None);
     assert_eq!(held(&mut agent, "npm ci").await, None);
     assert!(is_held(&mut agent, RISKY).await);
-    assert_eq!(held(&mut agent, "git apply x.diff").await, None);
+    let applies = "git apply x.diff";
+    assert_eq!(held(&mut agent, applies).await, None);
+    assert_eq!(held(&mut agent, "npm ci").await, None, "it never ran");
+    agent.shell(applies, || ()).await;
     assert!(held(&mut agent, "npm ci").await.is_some());
     desk.lab.stop().await;
 }
@@ -691,14 +1037,31 @@ async fn a_diff_only_read_counts_as_text_until_it_is_applied() {
 async fn what_github_cannot_say_counts_as_a_strangers() {
     let mut desk = Desk::new().await;
     let (mut agent, _tools) = desk.chat().await;
-    let why = held(
-        &mut agent,
-        "git fetch origin pull/7/head && git checkout FETCH_HEAD",
-    )
-    .await;
-    assert!(why.unwrap().contains("could not"));
+    let checkout = "git fetch origin pull/7/head && git checkout FETCH_HEAD";
+    let why = agent.shell_held(checkout, || ()).await;
+    assert!(why.contains("could not"), "{why}");
     assert!(held(&mut agent, "make").await.is_some());
     desk.lab.stop().await;
+}
+
+#[tokio::test]
+async fn whose_a_pull_request_is_counts_once_github_can_say() {
+    for by in ["owner", "Mika"] {
+        let mut desk = Desk::new().await;
+        desk.github();
+        let (mut agent, _tools) = desk.chat().await;
+        let commit = desk.mika_pushes("main", &["package.json"], PULL);
+        gh().reply("query Head(", "nothing to read");
+        let checks_out = || desk.checks_out_pull();
+        agent.shell_held("gh pr checkout 7", checks_out).await;
+        let why = held(&mut agent, "npm ci").await.unwrap();
+        assert!(why.contains("could not"), "{why}");
+        github_has_pull(by, &commit, &["package.json"]);
+        let why = held(&mut agent, "npm ci").await;
+        let names = why.map(|why| why.contains("Mika"));
+        assert_eq!(names, (by == "Mika").then_some(true), "{by}");
+        desk.lab.stop().await;
+    }
 }
 
 #[tokio::test]
@@ -714,25 +1077,108 @@ async fn a_branchs_name_and_another_folder_lead_to_the_right_pull_request() {
     let folder = desk.lab.folders.path().join("other");
     std::fs::create_dir(&folder).unwrap();
     let there = "cd ../other && gh pr checkout 7 && npm ci";
-    assert!(held(&mut agent, there).await.is_some());
+    let answer = agent.begin(there).await.1;
+    assert!(matches!(answer, HookAnswer::Refuse(_)), "{answer:?}");
     desk.lab.stop().await;
 }
 
 #[tokio::test]
-async fn a_forks_code_waits_again_only_when_the_fork_is_asked() {
+async fn a_try_in_another_folder_makes_no_command_of_the_project_wait_again() {
     let mut desk = Desk::new().await;
+    desk.github();
     let session = desk.client.session(&desk.project, false).await;
     let (chat, mut agent) = desk.lab.chat(&mut desk.client, &session).await;
-    let adds = "git remote add mika https://github.com/mika/app && git fetch mika";
-    assert_eq!(held(&mut agent, adds).await, None);
+    let tries = "cd $(mktemp -d) && git init -q && git pull -q ../mika refs/pull/7/head";
+    let updates =
+        "git add -A && git commit -q -m x && git fetch -q origin && git merge origin/main";
+
+    let why = held(&mut agent, tries).await;
+    if let Some(why) = why {
+        desk.answers(&chat, &agent, &why, Decision::Denied).await;
+    }
+    for command in ["npm test", updates, "npm test"] {
+        assert_eq!(held(&mut agent, command).await, None, "denied: {command}");
+    }
+
+    // It ran, and nobody can tell what came: the owner is asked once.
+    let (call, _) = agent.begin(tries).await;
+    agent.ran(&call, tries).await;
+    let why = held(&mut agent, "npm test").await.unwrap();
+    desk.answers(&chat, &agent, &why, Decision::Allowed).await;
+    for command in ["npm test", updates, "git fetch origin main && npm test"] {
+        assert_eq!(held(&mut agent, command).await, None, "allowed: {command}");
+        agent.shell(command, || ()).await;
+    }
+    let again = "cd ../other && git pull && npm test";
+    let answer = agent.begin(again).await.1;
+    assert_ne!(answer, HookAnswer::Nothing, "it can be newer there");
+    desk.lab.stop().await;
+}
+
+#[tokio::test]
+async fn a_forks_code_waits_again_only_when_there_is_more_of_it() {
+    let mut desk = Desk::new().await;
+    desk.github();
+    let address = desk.fork();
+    desk.mika_pushes_to_fork("main", &["package.json"], "fix");
+    let session = desk.client.session(&desk.project, false).await;
+    let (chat, mut agent) = desk.lab.chat(&mut desk.client, &session).await;
+    let adds = format!("git remote add mika {address} && git fetch mika");
+    assert_eq!(held(&mut agent, &adds).await, None);
+    assert_eq!(held(&mut agent, "make").await, None, "it never ran");
+    let fetches = || {
+        desk.lab.git(&["remote", "add", "mika", address]);
+        desk.lab.git(&["fetch", "-q", "mika"]);
+    };
+    agent.shell(&adds, fetches).await;
     let why = held(&mut agent, "make").await.unwrap();
     assert!(why.contains("mika/app"), "{why}");
     desk.answers(&chat, &agent, &why, Decision::Allowed).await;
-    for command in ["make", "git fetch origin main", "make"] {
-        assert_eq!(held(&mut agent, command).await, None, "{command}");
+    for command in ["git fetch origin main", "git fetch mika"] {
+        agent.shell(command, || ()).await;
+        assert_eq!(held(&mut agent, "make").await, None, "{command}");
     }
-    assert_eq!(held(&mut agent, "git fetch mika").await, None);
+    desk.mika_pushes_to_fork("fix", &["build.rs"], "fix");
+    let fetches = || desk.lab.git(&["fetch", "-q", "mika"]);
+    agent.shell("git fetch mika", fetches).await;
     assert!(held(&mut agent, "make").await.is_some());
+    desk.lab.stop().await;
+}
+
+#[tokio::test]
+async fn what_a_fork_brings_cannot_run_in_the_same_command() {
+    let mut desk = Desk::new().await;
+    desk.github();
+    let (mut agent, _tools) = desk.chat().await;
+    let address = desk.fork();
+    desk.lab.git(&["remote", "add", "mika", address]);
+    let runs = |takes: &str| format!("{takes} && npm ci");
+    for (takes, brings) in [
+        ("git fetch mika && git checkout mika/fix", true),
+        ("git fetch --all && git checkout mika/fix", true),
+        ("git fetch mika main && git checkout mika/main", true),
+        ("git fetch origin main && git checkout main", false),
+    ] {
+        let answer = agent.begin(&runs(takes)).await.1;
+        let is_refused = matches!(answer, HookAnswer::Refuse(_));
+        assert_eq!(is_refused, brings, "{takes}: {answer:?}");
+    }
+
+    // When the owner's is the fork, the other one's own branch is the project.
+    let parent = json!({"full_name": "mika/app", "default_branch": "main"});
+    gh().reply("api repos/o/app", json!({"parent": parent}).to_string());
+    let takes = runs("git fetch mika main && git checkout mika/main");
+    assert_eq!(held(&mut agent, &takes).await, None);
+    let takes = runs("git fetch mika && git checkout mika/fix");
+    let answer = agent.begin(&takes).await.1;
+    assert!(matches!(answer, HookAnswer::Refuse(_)), "{answer:?}");
+    desk.mika_pushes_to_fork("main", &["package.json"], "main");
+    desk.mika_pushes_to_fork("main", &["build.rs"], "fix");
+    desk.lab.git(&["fetch", "-q", "mika"]);
+    desk.lab.git(&["checkout", "-q", "--detach", "mika/main"]);
+    assert_eq!(held(&mut agent, "npm ci").await, None);
+    desk.lab.git(&["checkout", "-q", "--detach", "mika/fix"]);
+    assert!(held(&mut agent, "npm ci").await.is_some());
     desk.lab.stop().await;
 }
 
@@ -740,8 +1186,10 @@ async fn a_forks_code_waits_again_only_when_the_fork_is_asked() {
 async fn files_that_run_as_they_are_checked_out_are_held_before_that() {
     let mut desk = Desk::new().await;
     let (mut agent, _tools) = desk.chat().await;
-    github_has_pull("Mika", "a1", &[".claude/settings.json"]);
-    let why = held(&mut agent, "gh pr checkout 7").await.unwrap();
+    desk.github();
+    desk.mikas_pull(&[".claude/settings.json"]);
+    let checks_out = || desk.checks_out_pull();
+    let why = agent.shell_held("gh pr checkout 7", checks_out).await;
     assert!(why.contains(".claude/settings.json"), "{why}");
     assert!(held(&mut agent, "git reset --hard x").await.is_some());
     desk.lab.stop().await;
@@ -750,14 +1198,11 @@ async fn files_that_run_as_they_are_checked_out_are_held_before_that() {
 #[tokio::test]
 async fn a_session_from_a_strangers_pull_request_runs_nothing_of_it_by_itself() {
     let mut desk = Desk::new().await;
-    // The repository is its own remote, with the pull request where GitHub keeps one.
-    let itself = desk.lab.repo().to_str().unwrap().replace('\\', "/");
-    let itself = format!("url.{itself}.insteadOf");
-    desk.lab.git(&["update-ref", "refs/pull/7/head", "HEAD"]);
-    desk.lab
-        .git(&["config", &itself, "https://github.com/o/app.git"]);
-    for (by, runs) in [("owner", true), ("Mika", false)] {
-        github_has_pull(by, "a1", &[".claude/settings.json"]);
+    desk.github();
+    for (by, runs, own_file) in [("owner", true, "a.js"), ("Mika", false, "b.js")] {
+        let files = [".claude/settings.json", own_file];
+        let commit = desk.mika_pushes("main", &files, PULL);
+        github_has_pull(by, &commit, &files);
         let session = desk.start_from_pull().await;
         let (thread_id, mut agent) = desk.lab.chat(&mut desk.client, &session).await;
         assert_eq!(agent.spec.without_folders_own, !runs, "{by}");
