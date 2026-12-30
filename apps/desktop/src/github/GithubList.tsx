@@ -144,6 +144,7 @@ export function GithubList(props: {
   openCount?: number;
   /** Given, the issues can be ticked and started from the list; resolves to the ones that did not start. */
   onStartIssues?(issues: GithubLink[], together: boolean): Promise<StartFailure[]>;
+  startStep?: string;
   /** A session a start made but not its first chat, whose issues can be ticked to start again. */
   leftover?(sessionId: string): boolean;
 }) {
@@ -406,7 +407,7 @@ export function GithubList(props: {
           </Show>
           <Show when={ticked().length > 0}>
             <div class="gh-startbar ui-row" role="toolbar" aria-label="Ticked issues" aria-busy={starting()}>
-              <span class="gh-startbar-count">{ticked().length} selected</span>
+              <span class="gh-startbar-count" role="status">{props.startStep ?? `${ticked().length} selected`}</span>
               <GhButton kind="ghost" onClick={selectAll}>Select all</GhButton>
               <GhButton kind="ghost" onClick={clear}>Clear</GhButton>
               <span class="gh-startbar-line" />

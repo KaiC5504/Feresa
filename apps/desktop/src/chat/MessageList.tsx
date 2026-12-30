@@ -504,7 +504,7 @@ export function MessageList(props: {
                 if (id === WAITING_ROW)
                   return plain(
                     <Show when={waiting()}>
-                      {(since) => <WaitingRow since={since()} agent={store.thread()?.agent === "codex" ? "Codex" : "Claude"} />}
+                      {(since) => <WaitingRow since={since()} doing={store.making()} agent={store.thread()?.agent === "codex" ? "Codex" : "Claude"} />}
                     </Show>,
                   );
                 if (id === QUEUE_ROW) return plain(<Queue store={store} threadId={props.threadId} settle={settle} />);

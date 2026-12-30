@@ -17,10 +17,13 @@ use crate::git;
 use crate::meanwhile::{Moment, reached};
 use crate::moves::exchange::gone;
 use crate::router::{conflict, unavailable};
+use crate::starts::Start;
 
 const FETCH_TIMEOUT: Duration = Duration::from_secs(20);
 /// A pull request's head can be far from anything fetched before.
 const PULL_FETCH_TIMEOUT: Duration = Duration::from_secs(60);
+/// Checking out a big repository takes long while files are copied for another session.
+const ADD_TIMEOUT: Duration = Duration::from_secs(60);
 /// A big repository's first status, with nothing in the disk cache, takes far longer than the next.
 const STATUS_TIMEOUT: Duration = Duration::from_secs(60);
 /// A worktree can hold a build folder or `node_modules` of hundreds of thousands of files.
@@ -44,15 +47,21 @@ pub struct Made {
 
 /// Adds a worktree for `project` on a new dated branch, next to the project folder. It starts
 /// from the default branch, or with `from_own` from what is checked out in the project folder.
-pub async fn create(project: &Project, now_ms: i64, from_own: bool) -> anyhow::Result<Made> {
+pub async fn create(
+    project: &Project,
+    now_ms: i64,
+    from_own: bool,
+    going: &Start,
+) -> anyhow::Result<Made> {
     let repo = Path::new(&project.path);
     let base = if from_own {
         let known = known_base(repo).await?;
         known.context("the project folder has no current branch")?
     } else {
-        base(repo).await?
+        base(repo, going).await?
     };
     let start = if from_own { "HEAD" } else { &base };
+    let _turn = going.adding().await;
     add_dated(repo, &[], now_ms, base.clone(), start).await
 }
 
@@ -62,10 +71,13 @@ pub async fn create_at(
     now_ms: i64,
     commit: &str,
     is_strangers: bool,
+    going: &Start,
 ) -> anyhow::Result<Made> {
     let options = if is_strangers { NO_HOOKS } else { &[] };
     let repo = Path::new(&project.path);
-    add_dated(repo, options, now_ms, base(repo).await?, commit).await
+    let base = base(repo, going).await?;
+    let _turn = going.adding().await;
+    add_dated(repo, options, now_ms, base, commit).await
 }
 
 async fn add_dated(
@@ -102,7 +114,7 @@ async fn add_new(
 ) -> anyhow::Result<Made> {
     let folder = path_text(&path)?;
     let args = ["worktree", "add", track, "-b", &branch, folder, start];
-    git::run(repo, &[options, &args].concat()).await?;
+    git::run_within(repo, &[options, &args].concat(), ADD_TIMEOUT).await?;
     Ok(Made {
         path,
         branch,
@@ -161,13 +173,14 @@ pub async fn create_for(
     project: &Project,
     from: &GithubLink,
     head: Option<&PullHead>,
+    going: &Start,
 ) -> anyhow::Result<Made> {
     let repo = Path::new(&project.path);
     let root = worktrees_root(repo)?;
     let n = from.number;
     let head = match (from.kind, head) {
         (GithubKind::Issue, _) => {
-            return from_default_branch(repo, &root, &format!("issue-{n}")).await;
+            return from_default_branch(repo, &root, &format!("issue-{n}"), going).await;
         }
         (GithubKind::Pull, Some(head)) => head,
         (GithubKind::Pull, None) => anyhow::bail!("pull request #{n} came without its head"),
@@ -176,8 +189,9 @@ pub async fn create_for(
     // Explicit destinations, so a clone that fetches only one branch still gets these.
     let spec = |branch| format!("+refs/heads/{branch}:refs/remotes/origin/{branch}");
     let base_spec = spec(&head.base);
+    going.fetching();
     if head.cross_repo {
-        return from_pull_ref(repo, &root, n, head, base_spec, base).await;
+        return from_pull_ref(repo, &root, n, head, (base_spec, base), going).await;
     }
     let remote = format!("origin/{}", head.branch);
     if let Some(said) = try_fetch(repo, &[spec(&head.branch), base_spec.clone()]).await? {
@@ -187,8 +201,9 @@ pub async fn create_for(
         if !remote_branch_missing(repo, &head.branch).await {
             return Err(FetchFailed(said).into());
         }
-        return from_pull_ref(repo, &root, n, head, base_spec, base).await;
+        return from_pull_ref(repo, &root, n, head, (base_spec, base), going).await;
     }
+    let _turn = going.adding().await;
     if !branch_exists(repo, &head.branch).await? {
         let new = (head.branch.clone(), free_folder(&root, &head.branch));
         return add_new(repo, head.options(), "--track", new, &remote, base).await;
@@ -196,7 +211,7 @@ pub async fn create_for(
     if !checked_out(repo, &head.branch).await? && catch_up(repo, &head.branch).await? {
         let path = free_folder(&root, &head.branch);
         let add = ["worktree", "add", path_text(&path)?, &head.branch];
-        git::run(repo, &[head.options(), &add].concat()).await?;
+        git::run_within(repo, &[head.options(), &add].concat(), ADD_TIMEOUT).await?;
         return Ok(Made {
             path,
             branch: head.branch.clone(),
@@ -231,14 +246,25 @@ fn issues_branch(numbers: &[u32]) -> String {
 /// Adds a worktree for one session started from several issues: a new branch named by
 /// [`issues_branch`], from the default branch (`-2` and on when taken). Like `issue-<n>`, it is
 /// never renamed after the chat's title.
-pub async fn create_for_issues(project: &Project, numbers: &[u32]) -> anyhow::Result<Made> {
+pub async fn create_for_issues(
+    project: &Project,
+    numbers: &[u32],
+    going: &Start,
+) -> anyhow::Result<Made> {
     let repo = Path::new(&project.path);
-    from_default_branch(repo, &worktrees_root(repo)?, &issues_branch(numbers)).await
+    let root = worktrees_root(repo)?;
+    from_default_branch(repo, &root, &issues_branch(numbers), going).await
 }
 
 /// A worktree on a new branch `name`, or `name-2` and on, from the default branch.
-async fn from_default_branch(repo: &Path, root: &Path, name: &str) -> anyhow::Result<Made> {
-    let base = base(repo).await?;
+async fn from_default_branch(
+    repo: &Path,
+    root: &Path,
+    name: &str,
+    going: &Start,
+) -> anyhow::Result<Made> {
+    let base = base(repo, going).await?;
+    let _turn = going.adding().await;
     let new = free_branch(repo, root, name).await?;
     add_new(repo, &[], NO_TRACK, new, &base.clone(), base).await
 }
@@ -249,9 +275,10 @@ async fn from_pull_ref(
     root: &Path,
     n: u32,
     head: &PullHead,
-    base_spec: String,
-    base: String,
+    (base_spec, base): (String, String),
+    going: &Start,
 ) -> anyhow::Result<Made> {
+    let _turn = going.adding().await;
     let (branch, path) = free_branch(repo, root, &format!("pr-{n}")).await?;
     let specs = [
         format!("+refs/pull/{n}/head:refs/heads/{branch}"),
@@ -261,7 +288,7 @@ async fn from_pull_ref(
         return Err(FetchFailed(said).into());
     }
     let add = ["worktree", "add", path_text(&path)?, &branch];
-    git::run(repo, &[head.options(), &add].concat()).await?;
+    git::run_within(repo, &[head.options(), &add].concat(), ADD_TIMEOUT).await?;
     Ok(Made {
         path,
         branch,
@@ -451,21 +478,24 @@ async fn remote_branch_missing(repo: &Path, branch: &str) -> bool {
 }
 
 /// `origin`'s default branch, fetched first; the current branch when there is no `origin`.
-async fn base(repo: &Path) -> anyhow::Result<String> {
+async fn base(repo: &Path, going: &Start) -> anyhow::Result<String> {
     let origin = git::output(repo, &["remote", "get-url", "origin"]).await?;
     if origin.status.success()
         && let Some(remote_head) = origin_head(repo).await?
     {
         let branch = remote_head.strip_prefix("origin/").unwrap_or(&remote_head);
         // A failed fetch leaves the local copy of the remote branch, which is still a base.
-        match git::output_within(repo, &["fetch", "origin", branch], FETCH_TIMEOUT).await {
-            Ok(fetch) if fetch.status.success() => {}
-            Ok(fetch) => tracing::info!(
-                "fetching {branch} failed: {}",
-                String::from_utf8_lossy(&fetch.stderr).trim()
-            ),
-            Err(err) => tracing::info!("{err:#}"),
-        }
+        let fetch = async {
+            match git::output_within(repo, &["fetch", "origin", branch], FETCH_TIMEOUT).await {
+                Ok(fetch) if fetch.status.success() => {}
+                Ok(fetch) => tracing::info!(
+                    "fetching {branch} failed: {}",
+                    String::from_utf8_lossy(&fetch.stderr).trim()
+                ),
+                Err(err) => tracing::info!("{err:#}"),
+            }
+        };
+        going.fetch_once(fetch).await;
         return Ok(remote_head);
     }
     git::current_branch(repo)
@@ -1534,7 +1564,7 @@ mod tests {
     }
 
     async fn worktree_session(project: &Project) -> Session {
-        let made = create(project, crate::store::now_ms(), false)
+        let made = create(project, crate::store::now_ms(), false, &Start::alone())
             .await
             .unwrap();
         Session {
@@ -1651,7 +1681,9 @@ mod tests {
             state: None,
             head: None,
         };
-        let made = create_for(&project, &from, None).await.unwrap();
+        let made = create_for(&project, &from, None, &Start::alone())
+            .await
+            .unwrap();
         assert_eq!(made.branch, "issue-58");
         let mut session = worktree_session(&project).await;
         session.workdir = made.path.to_str().unwrap().into();
@@ -1668,7 +1700,9 @@ mod tests {
         let folders = tempfile::tempdir().unwrap();
         let project = project_in(folders.path());
         let repo = Path::new(&project.path);
-        let made = create_for_issues(&project, &[4, 2, 3]).await.unwrap();
+        let made = create_for_issues(&project, &[4, 2, 3], &Start::alone())
+            .await
+            .unwrap();
         assert_eq!(
             (made.branch.as_str(), made.base.as_str()),
             ("issues-2-3-4", "main")
@@ -1688,7 +1722,9 @@ mod tests {
             ""
         );
 
-        let again = create_for_issues(&project, &[2, 3, 4]).await.unwrap();
+        let again = create_for_issues(&project, &[2, 3, 4], &Start::alone())
+            .await
+            .unwrap();
         assert_eq!(again.branch, "issues-2-3-4-2");
         assert_ne!(again.path, made.path);
     }

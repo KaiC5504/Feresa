@@ -4,21 +4,23 @@ use std::sync::Arc;
 
 use feresa_protocol::{
     DeleteCheck, Empty, GithubKind, GithubLink, MadeCheck, MadeSize, OnSessionChanged,
-    OnSessionRemoved, OnThreadChanged, Project, ProjectId, RpcError, Session, SessionCreate,
-    SessionCreateParams, SessionDelete, SessionDeleteCheck, SessionDeleteCheckParams,
-    SessionDeleteParams, SessionDeleted, SessionFinish, SessionFromOwn, SessionId, SessionList,
-    SessionListParams, SessionMadeSizes, SessionRemoved, SessionReorder, SessionReorderParams,
-    SessionUpdate, SessionUpdateParams, WorktreeCheck,
+    OnSessionMaking, OnSessionRemoved, OnThreadChanged, Project, ProjectId, RpcError, Session,
+    SessionCreate, SessionCreateParams, SessionDelete, SessionDeleteCheck,
+    SessionDeleteCheckParams, SessionDeleteParams, SessionDeleted, SessionFinish, SessionFromOwn,
+    SessionId, SessionList, SessionListParams, SessionMadeSizes, SessionMaking, SessionRemoved,
+    SessionReorder, SessionReorderParams, SessionUpdate, SessionUpdateParams, WorktreeCheck,
 };
 use futures_util::future::join_all;
 
 use super::{each_once, ensure_git, images, title};
+use crate::events::Outbox;
 use crate::local_issues::{is_local, with_title_of_now};
 use crate::router::{
     Ctx, Router, bad_request, conflict, github_unavailable, internal, no_such_project, not_found,
     refuse, unavailable,
 };
 use crate::session_work::on_the_move;
+use crate::starts::Start;
 use crate::store::outside::{Pull, take_code};
 use crate::store::sessions::{self as store, Place};
 use crate::store::{made as made_store, new_id, now_ms, projects, threads};
@@ -144,19 +146,20 @@ async fn make_from(
     outside::may_start(core, &project, starts_from).await?;
     let in_folder = !project.is_git && params.from.as_ref().is_some_and(is_local);
     let mut code = None;
+    let start = begin(core, &project, params.from.clone());
     let place = if !in_folder && (params.worktree || params.from.is_some()) {
         ensure_git(&project)?;
         let made = match &params.from {
             Some(from) => {
-                let made = worktree_for(core, &project, from, &params.more_issues).await?;
+                let made = worktree_for(core, &project, from, &params.more_issues, &start).await?;
                 code = made.1;
                 made.0
             }
-            None => worktrees::create(&project, now_ms(), from_own)
+            None => worktrees::create(&project, now_ms(), from_own, &start)
                 .await
                 .map_err(internal)?,
         };
-        with_its_files(core, &project, made).await?
+        with_its_files(core, &project, made, &start).await?
     } else {
         Place::Folder {
             branch: folder_branch(Path::new(&project.path)).await,
@@ -189,6 +192,21 @@ async fn make_from(
     })
     .await?
     .ok_or_else(no_such_project)
+}
+
+/// A session of `project` about to get a worktree; its steps are told until it is dropped.
+pub(super) fn begin(core: &Core, project: &Project, from: Option<GithubLink>) -> Start {
+    let (events, project_id) = (core.events.clone(), project.id.clone());
+    let tell = move |step| {
+        let mut out = Outbox::default();
+        out.broadcast::<OnSessionMaking>(&SessionMaking {
+            project_id: project_id.clone(),
+            from: from.clone(),
+            step,
+        });
+        events.publish(out);
+    };
+    core.starts.begin(Path::new(&project.path), Box::new(tell))
 }
 
 /// A chat without a project, in a folder of its own.
@@ -229,6 +247,7 @@ async fn worktree_for(
     project: &Project,
     from: &GithubLink,
     more_issues: &[GithubLink],
+    start: &Start,
 ) -> Result<(Made, Option<Pull>), RpcError> {
     let mut code = None;
     let head = match from.kind {
@@ -242,11 +261,11 @@ async fn worktree_for(
         }
     };
     let made = if more_issues.is_empty() {
-        worktrees::create_for(project, from, head.as_ref()).await
+        worktrees::create_for(project, from, head.as_ref(), start).await
     } else {
         let issues = std::iter::once(from).chain(more_issues);
         let numbers: Vec<u32> = issues.map(|issue| issue.number).collect();
-        worktrees::create_for_issues(project, &numbers).await
+        worktrees::create_for_issues(project, &numbers, start).await
     };
     let made = made.map_err(|err| match err.downcast_ref::<FetchFailed>() {
         Some(FetchFailed(said)) => unavailable(format!(
@@ -264,11 +283,13 @@ pub(super) async fn with_its_files(
     core: &Core,
     project: &Project,
     made: Made,
+    start: &Start,
 ) -> Result<Place, RpcError> {
     let id = project.id.clone();
     let copied = async {
         let settings = core.store.call(move |db| start_settings::get(db, &id));
-        copied::into_worktree(Path::new(&project.path), &made.path, &settings.await?.files).await
+        let files = settings.await?.files;
+        copied::into_worktree(Path::new(&project.path), &made.path, &files, start).await
     };
     if let Err(err) = copied.await {
         tracing::error!("copying into {} failed: {err:#}", made.path.display());

@@ -969,6 +969,23 @@ async fn a_new_worktree_gets_the_projects_untracked_files() {
 }
 
 #[tokio::test]
+async fn a_session_being_made_tells_its_steps() {
+    let core = TestCore::start().await;
+    let folders = feresa_testing::tempdir().unwrap();
+    let mut client = core.client().await;
+    let repo = repo_with_untracked_files(folders.path()).await;
+    let project = client.add_project(&repo).await.unwrap().id;
+    copy_into_worktrees(&mut client, &project, &[".env", "kept"]).await;
+    worktree_session(&mut client, &project).await;
+    // It has no remote to fetch from, and the repository in `kept` is not copied.
+    for step in [MakingStep::Adding, MakingStep::Copying { files: 3 }] {
+        let told = client.next_event::<OnSessionMaking>().await;
+        assert_eq!((told.project_id, told.step), (project.clone(), step));
+    }
+    core.stop().await;
+}
+
+#[tokio::test]
 async fn a_copy_never_replaces_what_the_branch_has() {
     let core = TestCore::start().await;
     let folders = feresa_testing::tempdir().unwrap();

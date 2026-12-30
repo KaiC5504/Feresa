@@ -25,6 +25,7 @@ import type { Thread } from "../protocol/Thread";
 import type { ThreadMeta } from "../protocol/ThreadMeta";
 import { listen } from "../ui/listen";
 import { createOwned, withEntry, withMember } from "./collections";
+import { createMaking } from "./making";
 import { type Activity, createActivity } from "./idle";
 import { createJournal, mergeReply } from "./journal";
 import { firstPosition, reorder } from "./order";
@@ -391,14 +392,26 @@ export function createAppState(
   }
 
   // A session being started gets its first chat from the start, not from opening it empty. Its
-  // project is marked until the core names the session.
+  // project is marked until the core names the session, once for each one.
   const starting = new Set<string>();
+  const startingInProject = new Map<string, number>();
+  function markProject(projectId: string) {
+    const change = (by: number) => startingInProject.set(projectId, (startingInProject.get(projectId) ?? 0) + by);
+    change(1);
+    let marked = true;
+    return () => {
+      if (marked) change(-1);
+      marked = false;
+    };
+  }
   const startingIn = (sessionId: string) => {
     const projectId = sessions.get(sessionId)?.project_id;
-    return starting.has(sessionId) || (projectId !== undefined && starting.has(projectId));
+    return starting.has(sessionId) || (projectId !== undefined && (startingInProject.get(projectId) ?? 0) > 0);
   };
   // Sessions whose first chat could not be made. A later start linking exactly the same uses one;
   // one that shares only some of its issues is deleted first, so no issue ends up in two sessions.
+  const making = createMaking(conn);
+  const [bulk, setBulk] = createSignal<ReadonlyMap<string, GithubLink[]>>(new Map());
   const [unstarted, setUnstarted] = createSignal<ReadonlySet<string>>(new Set());
   const leftover = (sessionId: string) => unstarted().has(sessionId) && threads.list(sessionId).length === 0;
 
@@ -633,7 +646,8 @@ export function createAppState(
 
   function createSession(projectId: string, worktree: boolean, from?: GithubLink, more: GithubLink[] = []) {
     const params = { project_id: projectId, worktree: from !== undefined || worktree || undefined, from, more_issues: more.length > 0 ? more : undefined };
-    return change(() => conn.request("session.create", params), sessions.upsert);
+    making.begun(projectId, from);
+    return change(() => conn.request("session.create", params), sessions.upsert).finally(() => making.ended(projectId, from));
   }
 
   const createChat = (on: Connection, sessionId: string, agent: AgentKind) =>
@@ -646,7 +660,7 @@ export function createAppState(
 
   /** Makes a session, here or on another device, and its first chat. The caller takes the session out of `starting`. */
   async function makeWithChat(projectId: string, agent: AgentKind, make: () => Promise<{ session: Session; conn: Connection }>) {
-    starting.add(projectId);
+    const unmark = markProject(projectId);
     let made: Session | undefined;
     let isHere = false;
     try {
@@ -654,7 +668,7 @@ export function createAppState(
       made = session;
       isHere = there === conn;
       starting.add(session.id);
-      if (isHere) starting.delete(projectId);
+      if (isHere) unmark();
       return { session, thread: await createChat(there, session.id, agent) };
     } catch (error) {
       if (made !== undefined) {
@@ -663,7 +677,7 @@ export function createAppState(
       }
       throw error;
     } finally {
-      starting.delete(projectId);
+      unmark();
     }
   }
 
@@ -979,6 +993,7 @@ export function createAppState(
         meta: start.meta ?? latestMeta(),
         workdir,
         sentAt: now,
+        making: () => (start.on === undefined ? making.words(projectId, start.from) : undefined),
         real,
         onGone: () =>
           queueMicrotask(() => {
@@ -1073,13 +1088,13 @@ export function createAppState(
      */
     async startIssues(projectId: string, issues: GithubLink[], together: boolean, picks: IssuePicks, onUnsent: Unsent) {
       const sorted = [...issues].sort((a, b) => a.number - b.number);
-      // One after another, so git never adds two worktrees to the repository at once; the highest
-      // number is made last, so it lands at the top of the sidebar as it is at the top of the list.
+      // Each begins once the one before has the newest code, which it then goes by too. The core has
+      // git add the worktrees one by one and copies files in that order, so the highest number is made
+      // last and lands at the top of the sidebar as it is at the top of the list.
       const groups = together ? [sorted] : sorted.map((issue) => [issue]);
-      const failed: StartFailure[] = [];
       const none: StartSettings = { skill_ready: false, files: [] };
       const settings = await conn.request("project.start_settings", { project_id: projectId }).catch(() => none);
-      for (const group of groups) {
+      const start = async (group: GithubLink[]): Promise<StartFailure[]> => {
         try {
           const { session, thread } = await makeWithChat(projectId, picks.agent, () => makeHere(projectId, group, true));
           try {
@@ -1090,11 +1105,30 @@ export function createAppState(
           } finally {
             starting.delete(session.id);
           }
+          return [];
         } catch (error) {
-          failed.push(...group.map((link) => ({ link, message: messageOf(error) })));
+          return group.map((link) => ({ link, message: messageOf(error) }));
+        } finally {
+          making.ended(projectId, group[0]);
+          setBulk((now) => withEntry(now, projectId, now.get(projectId)?.filter((first) => first !== group[0])));
         }
+      };
+      setBulk((now) => withEntry(now, projectId, groups.map((group) => group[0]!)));
+      const starts: Promise<StartFailure[]>[] = [];
+      for (const group of groups) {
+        const fetched = making.fetched(projectId, group[0]);
+        const started = start(group);
+        starts.push(started);
+        await Promise.race([started, fetched]);
       }
-      return failed;
+      return (await Promise.all(starts)).flat();
+    },
+    /** What the start of picked issues in a project is at, of the first session that is not there yet. */
+    startStep(projectId: string): string | undefined {
+      const left = bulk().get(projectId) ?? [];
+      const words = left[0] && making.words(projectId, left[0]);
+      if (words === undefined || left.length === 1) return words;
+      return `${words}, ${left.length} sessions to go`;
     },
 
     renameSession: (sessionId: string, title: string) => updateSession({ session_id: sessionId, title }),

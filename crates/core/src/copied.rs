@@ -6,6 +6,8 @@ use std::collections::{HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
+use std::thread;
 use std::time::{Duration, UNIX_EPOCH};
 
 use anyhow::Context;
@@ -14,11 +16,14 @@ use sha2::{Digest, Sha256};
 
 use crate::git;
 use crate::moves::wire::hex;
+use crate::starts::Start;
 
 /// In the worktree's git folder, which goes with the worktree.
 const RECORD: &str = "feresa-copied.json";
 /// A project can hold a build folder of hundreds of thousands of files.
 const LIST_TIMEOUT: Duration = Duration::from_secs(60);
+/// More at a time were slower on an SSD.
+const COPIERS: usize = 8;
 
 /// Copies what git does not track of `wanted`, files and folders named from the project's folder,
 /// into its new worktree. A file the branch has stays as it is, and a repository inside a folder
@@ -27,13 +32,20 @@ pub async fn into_worktree(
     project: &Path,
     worktree: &Path,
     wanted: &[String],
+    start: &Start,
 ) -> anyhow::Result<()> {
     if wanted.is_empty() {
         return Ok(());
     }
     let mut args = vec!["--others", "--"];
     args.extend(wanted.iter().map(String::as_str));
-    let names = listed(project, &args).await?;
+    let mut names = listed(project, &args).await?;
+    // Git names a repository of its own as a folder.
+    names.retain(|name| !name.ends_with('/'));
+    if names.is_empty() {
+        return Ok(());
+    }
+    let _turn = start.copying(names.len()).await;
     let (from, to) = (project.to_path_buf(), worktree.to_path_buf());
     let copied = tokio::task::spawn_blocking(move || copy_all(&from, &to, names)).await??;
     if copied.is_empty() {
@@ -153,23 +165,52 @@ async fn record_of(worktree: &Path) -> anyhow::Result<PathBuf> {
     Ok(Path::new(String::from_utf8_lossy(&dir).trim()).join(RECORD))
 }
 
-/// The fingerprint of each file copied, by its name.
+/// The fingerprint of each file copied, by its name. Several are copied at a time: a folder can
+/// hold tens of thousands of small files, and each one waits for the virus scanner.
 fn copy_all(from: &Path, to: &Path, names: Vec<String>) -> anyhow::Result<HashMap<String, String>> {
-    let mut copied = HashMap::new();
+    let mut folders = HashMap::new();
+    let mut files = Vec::new();
     for name in names {
-        // Git names a repository of its own as a folder.
-        if name.ends_with('/') {
-            continue;
+        let folder = name.rsplit_once('/').map_or("", |(folder, _)| folder);
+        if !folders.contains_key(folder) {
+            let made = make_folder(to, folder).with_context(|| name.clone())?;
+            folders.insert(folder.to_owned(), made);
         }
-        if let Some(hash) = copy(&from.join(&name), to, &name).with_context(|| name.clone())? {
-            copied.insert(name, hash);
+        if folders[folder] {
+            files.push(name);
         }
     }
-    Ok(copied)
+    let next = AtomicUsize::new(0);
+    let failed = AtomicBool::new(false);
+    let copy_some = || {
+        let mut copied = Vec::new();
+        while !failed.load(Relaxed)
+            && let Some(name) = files.get(next.fetch_add(1, Relaxed))
+        {
+            match copy(&from.join(name), &to.join(name)) {
+                Ok(Some(hash)) => copied.push((name.clone(), hash)),
+                Ok(None) => {}
+                Err(err) => {
+                    failed.store(true, Relaxed);
+                    return Err(err).with_context(|| name.clone());
+                }
+            }
+        }
+        Ok(copied)
+    };
+    thread::scope(|scope| {
+        let copiers = 0..COPIERS.min(files.len());
+        let copiers: Vec<_> = copiers.map(|_| scope.spawn(copy_some)).collect();
+        let mut all = HashMap::with_capacity(files.len());
+        for copier in copiers {
+            all.extend(copier.join().expect("a copier does not panic")?);
+        }
+        Ok(all)
+    })
 }
 
 /// `None` when there is nothing to copy, or something in its place.
-fn copy(source: &Path, worktree: &Path, name: &str) -> io::Result<Option<String>> {
+fn copy(source: &Path, target: &Path) -> io::Result<Option<String>> {
     let about = match fs::metadata(source) {
         Ok(about) if about.is_file() => about,
         Ok(_) => return Ok(None),
@@ -178,14 +219,7 @@ fn copy(source: &Path, worktree: &Path, name: &str) -> io::Result<Option<String>
         Err(err) => return Err(err),
     };
     let input = File::open(source)?;
-    let Some(target) = place_for(worktree, name)? else {
-        return Ok(None);
-    };
-    let output = match OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&target)
-    {
+    let output = match OpenOptions::new().write(true).create_new(true).open(target) {
         Ok(output) => output,
         Err(err) if err.kind() == ErrorKind::AlreadyExists => return Ok(None),
         // A folder of that name.
@@ -194,30 +228,26 @@ fn copy(source: &Path, worktree: &Path, name: &str) -> io::Result<Option<String>
     };
     let hash = pass_on(input, &output)?;
     #[cfg(unix)]
-    fs::set_permissions(&target, about.permissions())?;
+    fs::set_permissions(target, about.permissions())?;
     #[cfg(not(unix))]
     let _ = about;
     Ok(Some(hash))
 }
 
-/// Where the file goes, its folders made. `None` where the branch has a file or a link in place of
-/// one of them: writing through a link would leave the worktree.
-fn place_for(worktree: &Path, name: &str) -> io::Result<Option<PathBuf>> {
+/// Makes `folder` in the worktree, `""` being the worktree itself. `false` where the branch has a
+/// file or a link in place of a part of it: writing through a link would leave the worktree.
+fn make_folder(worktree: &Path, folder: &str) -> io::Result<bool> {
     let mut at = worktree.to_path_buf();
-    let mut parts = name.split('/').peekable();
-    while let Some(part) = parts.next() {
+    for part in folder.split('/').filter(|part| !part.is_empty()) {
         at.push(part);
-        if parts.peek().is_none() {
-            break;
-        }
         match fs::symlink_metadata(&at) {
             Ok(there) if there.is_dir() => {}
-            Ok(_) => return Ok(None),
+            Ok(_) => return Ok(false),
             Err(err) if err.kind() == ErrorKind::NotFound => fs::create_dir(&at)?,
             Err(err) => return Err(err),
         }
     }
-    Ok(Some(at))
+    Ok(true)
 }
 
 /// Writes all of `input` to `output`; answers with its fingerprint.

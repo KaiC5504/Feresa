@@ -169,6 +169,7 @@ import type { SessionDeleted } from "./SessionDeleted";
 import type { SessionFinishParams } from "./SessionFinishParams";
 import type { SessionFromOwnParams } from "./SessionFromOwnParams";
 import type { SessionListParams } from "./SessionListParams";
+import type { SessionMaking } from "./SessionMaking";
 import type { SessionMoveCancelParams } from "./SessionMoveCancelParams";
 import type { SessionMoveCheckParams } from "./SessionMoveCheckParams";
 import type { SessionMoveParams } from "./SessionMoveParams";
@@ -453,6 +454,7 @@ export interface Events {
   "thread.changed": Thread;
   "session.changed": Session;
   "project.changed": Project;
+  "session.making": SessionMaking;
   "session.removed": SessionRemoved;
   "project.removed": ProjectRemoved;
   "terminal.output": TerminalOutput;
