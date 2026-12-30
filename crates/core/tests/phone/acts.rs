@@ -12,8 +12,8 @@ use feresa_agents::{AgentDriver, ClaudeDriver, Input, Running, ThreadStart, find
 use feresa_core::TAPES_DIR;
 use feresa_phone::{NewPicture, Phone, PhoneError, Surroundings, new_key};
 use feresa_phone_protocol::{
-    About, ChatPage, Failure, FileChange, LineKind, Mark, PICTURE_PART, PlanState, Reply, Request,
-    RowBody,
+    About, ChatPage, Failure, FileChange, HomeSession, LineKind, Mark, PICTURE_PART, PlanState,
+    Reply, Request, RowBody,
 };
 use feresa_protocol::*;
 use feresa_testing::until;
@@ -449,6 +449,32 @@ fn steps(states: [TodoStatus; 2]) -> Item {
     });
     let entries = entries.collect();
     item("plan", ItemBody::Todo { entries })
+}
+
+#[tokio::test]
+async fn home_tells_how_far_the_agent_is_until_it_is_through() {
+    let mut lab = Lab::new().await;
+    let (_, agent) = lab.chat("Steps").await;
+    agent.begins("turn").await;
+    agent
+        .put(steps([TodoStatus::InProgress, TodoStatus::Pending]))
+        .await;
+    let (_phone, mut link) = lab.phone().await;
+    let mut home = link.watch_home().await;
+    let is = |plan: Option<(u32, u32)>| {
+        move |home: &[HomeSession]| {
+            let told = home.iter().map(|session| session.plan);
+            told.map(|it| it.map(|it| (it.done, it.steps))).eq([plan])
+        }
+    };
+    link.home_until(&mut home, is(Some((0, 2)))).await;
+    agent
+        .put(steps([TodoStatus::Done, TodoStatus::InProgress]))
+        .await;
+    link.home_until(&mut home, is(Some((1, 2)))).await;
+    agent.put(steps([TodoStatus::Done, TodoStatus::Done])).await;
+    link.home_until(&mut home, is(None)).await;
+    lab.stop().await;
 }
 
 #[tokio::test]
