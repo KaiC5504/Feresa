@@ -33,8 +33,8 @@ use windows_sys::Win32::System::SystemInformation::GetTickCount;
 use windows_sys::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
 use windows_sys::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, GetLastInputInfo, LASTINPUTINFO, VK_LBUTTON, VK_LWIN, VK_MBUTTON, VK_MENU,
-    VK_RBUTTON, VK_RWIN,
+    GetAsyncKeyState, GetLastInputInfo, INPUT, INPUT_MOUSE, LASTINPUTINFO, SendInput, VK_LBUTTON,
+    VK_LWIN, VK_MBUTTON, VK_MENU, VK_RBUTTON, VK_RWIN,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CHILDID_SELF, DispatchMessageW, EVENT_OBJECT_SHOW, EVENT_SYSTEM_FOREGROUND, EnumWindows,
@@ -1238,11 +1238,24 @@ fn bring_to_front(window: HWND) -> bool {
     true
 }
 
-/// Windows lets only the program in front give the front away, so this thread joins that one's
-/// input for the moment. That waits for both programs, which a starting one makes long.
+/// Windows lets only some programs give the front away: the one that sent the last input, and the
+/// one in front. So this sends one of the mouse that does nothing, and should that not be enough,
+/// this thread joins the input of the one in front for the moment. That waits for both programs,
+/// which a starting one makes long.
 fn force_to_front(window: HWND) -> bool {
     if !answers(window) {
         return false;
+    }
+    let nothing = INPUT {
+        r#type: INPUT_MOUSE,
+        ..INPUT::default()
+    };
+    // SAFETY: `nothing` is live and given with its size; the window may be gone, which is no error.
+    unsafe {
+        SendInput(1, &nothing, size_of::<INPUT>() as i32);
+        if SetForegroundWindow(window) != 0 && GetForegroundWindow() == window {
+            return true;
+        }
     }
     // SAFETY: the windows may be gone, which these answer with 0; what is joined is taken apart.
     unsafe {
