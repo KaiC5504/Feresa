@@ -146,12 +146,19 @@ function branchWords({ branch, remote, state }: DefaultBranch, where: string): s
 }
 
 /** What keeps the default branch from being the same everywhere, a line each. */
-export function branchLines(branches: DefaultBranches | string, device: string): string[] {
-  if (typeof branches === "string") return [branches];
+export function branchLines(branches: DefaultBranches | string | undefined, local: LocalFiles | undefined, device: string): string[] {
+  if (branches === undefined || local === undefined || local.missing_project !== undefined) return [];
+  // What keeps the files from being compared mostly keeps the branch from it too.
+  if (typeof branches === "string") return local.problem === undefined ? [branches] : [];
   const { here, there } = branches;
   if (here.state.type === "no_remote" && there.state.type === "no_remote") return ["Not on GitHub, so its commits were not compared"];
   return [...branchWords(there, device), ...branchWords(here, "this PC")];
 }
+
+/** Whether the default branch stays behind on either device for a reason. */
+export const isHeld = (branches: DefaultBranches | string | undefined) =>
+  typeof branches === "object" &&
+  [branches.here, branches.there].some(({ state }) => state.type === "behind" && state.held !== undefined);
 
 /** Whether an update would bring the default branch forward on either device. */
 export const canUpdate = (branches: DefaultBranches | string | undefined) =>

@@ -554,11 +554,31 @@ async fn what_is_only_there_is_named() {
     write(&two.there, "app.key", "theirs");
     write(&two.there, "new.txt", "theirs");
     write(&two.there, "out/built.txt", "made again");
+    write(&two.there, "inner/b.txt", "theirs");
+    git(&two.there.join("inner"), &["init", "-q"]);
     write(&two.here, "new.txt", "mine");
     git(&two.here, &["add", "new.txt"]);
     let compared = two.compare().await;
     assert_eq!(compared.files, []);
-    assert_eq!(compared.only_there, [".env", "app.key"]);
+    assert_eq!(compared.only_there, [".env", "app.key", "inner"]);
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn a_file_that_cannot_be_read_is_not_taken_for_the_same() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let mut two = two(plenty).await;
+    for folder in [&two.here, &two.there] {
+        write(folder, ".env", "same");
+    }
+    let mut open = std::fs::OpenOptions::new();
+    let held = open.read(true).share_mode(0).open(two.here.join(".env"));
+    let held = held.unwrap();
+    let compared = two.compare().await;
+    assert_eq!(compared.files, []);
+    assert_eq!(compared.left_out, [".env (could not be read)"]);
+    drop(held);
+    assert_eq!(two.compare().await, LocalFiles::default());
 }
 
 #[tokio::test]
@@ -712,7 +732,11 @@ async fn a_project_goes_there_whole() {
     let compared = two.compare().await;
     assert_eq!(compared.missing_project, None);
     assert_eq!(compared.left_out, Vec::<String>::new());
-    assert_eq!(two.states().await, [(".env".into(), LocalFileState::New)]);
+    let left = [
+        (".env".into(), LocalFileState::New),
+        ("app.key".into(), LocalFileState::NotCompared),
+    ];
+    assert_eq!(two.states().await, left);
     let again = two.dir.path().join("laptop/again");
     two.send_project(&again).await.unwrap();
     let why = two.failed().await;

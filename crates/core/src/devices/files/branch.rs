@@ -11,7 +11,8 @@ use super::{no_answer, project_with, reachable};
 use crate::Core;
 use crate::moves::wire::{Answer, Ask, ProjectMarks, Reply, one_line};
 use crate::moves::{latest, marks, project_like};
-use crate::router::internal;
+use crate::router::{conflict, internal};
+use crate::{git, worktrees};
 
 pub(crate) async fn compare(
     core: &Arc<Core>,
@@ -24,12 +25,19 @@ pub(crate) async fn compare(
     } = params;
     let device = reachable(core, &device_id)?;
     let project = project_with(core, project_id).await?;
+    let folder = Path::new(&project.path);
+    let has_commits = git::is_repo(folder)
+        && worktrees::commit_exists(folder, "HEAD")
+            .await
+            .map_err(internal)?;
+    if !has_commits {
+        return Err(conflict("This project has no commits to compare."));
+    }
     let ask = Ask::DefaultBranch {
         called: device.name.clone(),
         project: marks(&project).await.map_err(internal)?,
         update,
     };
-    let folder = Path::new(&project.path);
     let (here, there) = tokio::join!(
         one_at_a_time(core, folder, update),
         core.devices.ask(&device_id, ask)

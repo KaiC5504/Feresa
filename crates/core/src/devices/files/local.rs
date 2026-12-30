@@ -247,16 +247,23 @@ pub(crate) async fn compare(
             key: Some((*what).to_owned()),
         })
     });
-    let files = differs.chain(secret).collect();
+    let differing = differs.chain(secret).collect();
+    // Without a hash nothing says that both have the same.
+    let unread = files.keys().filter(|path| !here.contains_key(*path));
+    let unread = unread.map(|path| format!("{path} (could not be read)"));
+    let mut left_out = nothing.left_out;
+    left_out.extend(unread);
     let is_not_here = |path: &String| {
         let missing = |err: std::io::Error| err.kind() == ErrorKind::NotFound;
         is_inside(path) && folder.join(path).symlink_metadata().is_err_and(missing)
     };
     let others = others.unwrap_or_default().into_iter();
     Ok(LocalFiles {
-        files,
+        files: differing,
         only_there: others.filter(is_not_here).collect(),
-        ..nothing
+        left_out,
+        folders: nothing.folders,
+        ..LocalFiles::default()
     })
 }
 
@@ -302,7 +309,13 @@ pub(crate) async fn answer(core: &Arc<Core>, from: DeviceId, asked: Compare) -> 
         None => None,
         Some(_) => match local(&folder).await {
             Ok(local) => {
+                // Each with why it is left out, and a repository of its own as a folder.
+                let left_out = local.left_out.into_iter().map(|said| {
+                    let path = said.rsplit_once(" (").map_or(&*said, |(path, _)| path);
+                    path.trim_end_matches('/').to_owned()
+                });
                 let all = local.files.into_keys().chain(local.keys.into_keys());
+                let all = all.chain(left_out);
                 let others = all.filter(|path| !sent.contains_key(path));
                 Some(others.take(MOST).collect())
             }

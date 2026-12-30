@@ -194,6 +194,11 @@ describe("sending files to a device", () => {
       same,
       "main on Laptop could not be compared with GitHub: Update Feresa on Laptop first",
     ]);
+    const many = "Git leaves out 3000 files here, too many to compare.";
+    expect(await said({ problem: many }, SAME, branch({ type: "behind", commits: 591 }))).toEqual([
+      `${many}Update`,
+      "main is 591 commits behind GitHub on Laptop",
+    ]);
     const alone = branch({ type: "no_remote" });
     expect(await said({}, alone, alone)).toEqual([same, "Not on GitHub, so its commits were not compared"]);
   });
@@ -243,6 +248,37 @@ describe("sending files to a device", () => {
     expect(box(/app\.key/).getAttribute("aria-checked")).toBe("true");
     await press("Send CanvasAlert's files");
     expect(sent()).toMatchObject([{ files: [{ path: "app.key" }] }]);
+  });
+
+  it("updating_one_project_holds_the_others_back", async () => {
+    const behind = { here: SAME, there: branch({ type: "behind", commits: 2 }) };
+    const both = { feresa: behind, canvasalert: behind };
+    const { conn, view, press, sent } = await openPage(laptop(), { feresa: LOCAL.feresa!, canvasalert: NOTHING }, [], both);
+    await press("Send files to Laptop");
+    await settle();
+    const request = conn.request.bind(conn);
+    let answer = () => {};
+    conn.request = async (method, params) => {
+      if (method === "device.default_branch") await new Promise<void>((done) => (answer = done));
+      return request(method, params);
+    };
+    await press("Update CanvasAlert");
+    const other = () => view.getByRole<HTMLButtonElement>("button", { name: "Update Feresa" });
+    expect(other().disabled).toBe(true);
+    answer();
+    await waitFor(() => expect(other().disabled).toBe(false));
+    expect(rows()).toContain("CanvasAlertUp to date");
+    expect(sent()).toEqual([]);
+  });
+
+  it("two_keys_picked_in_a_row_are_both_ticked", async () => {
+    const { view, press } = await canvas({ files: [KEY, { ...KEY, path: "b.key" }] });
+    await press(/^CanvasAlert/);
+    const box = (name: RegExp) => view.getByRole("checkbox", { name });
+    fireEvent.click(box(/app\.key/));
+    expect(box(/app\.key/).textContent).toContain("Comparing…");
+    fireEvent.click(box(/b\.key/));
+    for (const name of [/app\.key/, /b\.key/]) await waitFor(() => expect(box(name).getAttribute("aria-checked")).toBe("true"));
   });
 
   it("a_key_an_older_feresa_refuses_cannot_be_ticked", async () => {
