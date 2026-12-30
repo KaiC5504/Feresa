@@ -8,6 +8,7 @@
     mac.py sim --chats --only TEST
                               one of ChatCheck's tests
     mac.py sim --home [TEST]  scrolls Home, writes in a chat and a new session, and films it (home.mp4)
+    mac.py sim --live [TEST]  types, taps, drags and swipes in a session's terminal and browser
     mac.py sim --files        a picture from the PC goes into Photos, is opened, picked again and shared from Photos
     mac.py sim --pc-files CODE FOLDER
                               the debug app against a PC: a picture comes from it and goes back into its folder
@@ -215,6 +216,11 @@ trap 'kill -INT $film 2>/dev/null; wait $film || true' EXIT
 check HomeCheck__TEST__ "Home, the chat and the new session held"
 """
 
+LIVE = CHECK + r"""
+check RulesCheck "the rules held"
+check LiveCheck__TEST__ "the terminal and the browser held"
+"""
+
 FILES = CHECK + r"""
 check FilesCheck "it went into Photos, and came back by the picker and by the share button"
 """
@@ -270,6 +276,7 @@ def main() -> None:
     sim.add_argument("--chats", metavar="N", type=int, nargs="?", const=5)
     sim.add_argument("--only", metavar="TEST", help="with --chats, only this one of ChatCheck's tests")
     sim.add_argument("--home", metavar="TEST", nargs="?", const="", help="only this one of HomeCheck's tests")
+    sim.add_argument("--live", metavar="TEST", nargs="?", const="", help="only this one of LiveCheck's tests")
     sim.add_argument("--files", action="store_true")
     sim.add_argument("--pc-files", metavar=("CODE", "FOLDER"), nargs=2)
     commands.add_parser("phone")
@@ -297,6 +304,8 @@ def main() -> None:
         steps = CHATS.replace("__ROUNDS__", str(args.chats)).replace("__TEST__", f"/{args.only}" if args.only else "")
     elif args.home is not None:
         steps = HOME_PAGE.replace("__TEST__", f"/{args.home}" if args.home else "")
+    elif args.live is not None:
+        steps = LIVE.replace("__TEST__", f"/{args.live}" if args.live else "")
     elif args.pc_files:
         code, folder = map(shlex.quote, args.pc_files)
         steps = PC_FILES.replace("__CODE__", code).replace("__FOLDER__", folder)

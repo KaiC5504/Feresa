@@ -46,6 +46,8 @@ nonisolated enum IconName: CaseIterable {
     case draft
     /// edit in apps/desktop/src/chat/icons.tsx
     case edit
+    /// enter in apps/desktop/src/chat/icons.tsx
+    case enter
     /// eye in apps/desktop/src/chat/icons.tsx
     case eye
     /// file in apps/desktop/src/chat/icons.tsx
@@ -80,6 +82,8 @@ nonisolated enum IconName: CaseIterable {
     case phone
     /// own drawing in tools/phone-icons.mjs
     case phoneOff
+    /// pick in apps/desktop/src/ui/Icon.tsx
+    case pick
     /// play in apps/desktop/src/ui/Icon.tsx
     case play
     /// plug in apps/desktop/src/chat/icons.tsx
@@ -144,6 +148,7 @@ nonisolated enum IconName: CaseIterable {
         case .download: "M12 4 L12 15 M7 11 L12 16 L17 11 M5 20 L19 20"
         case .draft: "M20 12 C20 13.07 19.785 14.13 19.368 15.115 M17.657 17.657 C16.9 18.414 15.999 19.011 15.007 19.413 M12 20 C10.93 20 9.87 19.785 8.885 19.368 M6.343 17.657 C5.586 16.9 4.989 15.999 4.587 15.007 M4 12 C4 10.93 4.215 9.87 4.632 8.885 M6.343 6.343 C7.1 5.586 8.001 4.989 8.993 4.587 M12 4 C13.07 4 14.13 4.215 15.115 4.632 M17.657 6.343 C18.414 7.1 19.011 8.001 19.413 8.993"
         case .edit: "M4 20 L8 20 L19 9 L15 5 L4 16 Z"
+        case .enter: "M19 6 L19 13 L6 13 M10 9 L6 13 L10 17"
         case .eye: "M2.5 12 C2.5 12 6 5.5 12 5.5 C18 5.5 21.5 12 21.5 12 C21.5 12 18 18.5 12 18.5 C6 18.5 2.5 12 2.5 12 Z M12 15 C13.657 15 15 13.657 15 12 C15 10.343 13.657 9 12 9 C10.343 9 9 10.343 9 12 C9 13.657 10.343 15 12 15 Z"
         case .file: "M14 3 L6 3 L6 21 L18 21 L18 7 Z M14 3 L14 7 L18 7"
         case .find: "M11 4 C7.134 4 4 7.134 4 11 C4 14.866 7.134 18 11 18 C14.866 18 18 14.866 18 11 C18 7.134 14.866 4 11 4 Z M20 20 L16 16"
@@ -161,6 +166,7 @@ nonisolated enum IconName: CaseIterable {
         case .more: "M5.5 12 L6.5 12 M11.5 12 L12.5 12 M17.5 12 L18.5 12"
         case .phone: "M8 3 L16 3 C17.105 3 18 3.895 18 5 L18 19 C18 20.105 17.105 21 16 21 L8 21 C6.895 21 6 20.105 6 19 L6 5 C6 3.895 6.895 3 8 3 Z M11 18 L13 18"
         case .phoneOff: "M8 3 L16 3 C17.105 3 18 3.895 18 5 L18 19 C18 20.105 17.105 21 16 21 L8 21 C6.895 21 6 20.105 6 19 L6 5 C6 3.895 6.895 3 8 3 Z M2.5 5.5 L21.5 18.5"
+        case .pick: "M5 5 L10 19 L12.5 12.5 L19 10 Z"
         case .play: "M8 5.5 L8 18.5 L18.5 12 Z"
         case .plug: "M9 3 L9 8 M15 3 L15 8 M6 8 L18 8 L18 11 C18 14.314 15.314 17 12 17 C8.686 17 6 14.314 6 11 Z M12 17 L12 21"
         case .plus: "M12 5 L12 19 M5 12 L19 12"

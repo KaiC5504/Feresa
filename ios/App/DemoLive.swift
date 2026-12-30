@@ -1,0 +1,201 @@
+#if DEBUG
+import FeresaLink
+import SwiftUI
+import UIKit
+
+/// Stands in for the PC's terminals and pages on made-up data: it does what is typed and touched, and
+/// `live-acts` tells the UI checks what arrived.
+final class DemoLive {
+    static let shared = DemoLive()
+
+    private var size = CGSize(width: 402, height: 700)
+    private var scale: CGFloat = 3
+    private var scrolled: CGFloat = 0
+    private var typed = ""
+    private var field: PageField?
+    private var made = 0
+    private var acts: [String] = []
+    private weak var told: UILabel?
+    /// `-Terminals none`, `-Pages none|closed`, `-Lines 500`.
+    private let settings = UserDefaults.standard
+
+    // MARK: Terminals
+
+    func look(at place: Look?, _ model: Model) {
+        guard let demo = model.demo, let place else { return }
+        switch place {
+        case .terminal(_, let terminal):
+            if model.terminals == nil {
+                var view = demo.terminals
+                if settings.string(forKey: "Terminals") == "none" { (view.tabs, view.shown) = ([], nil) }
+                let lines = settings.integer(forKey: "Lines")
+                if lines > 0, var page = view.shown {
+                    page.commands[1].lines = (1...lines).map { line("\($0)  Compiling part \($0) of the uploads, with a name long enough to wrap") }
+                    view.shown = page
+                }
+                model.terminals = view
+            }
+            if let terminal, terminal != model.terminals?.shown?.terminalId {
+                model.terminals?.shown = TerminalPage(
+                    terminalId: terminal, folder: "D:\\Work\\lighthouse", commands: [], screen: nil)
+            }
+        case .page(_, let page, let width, let height, let scale):
+            size = CGSize(width: CGFloat(width), height: CGFloat(height))
+            self.scale = CGFloat(scale)
+            tell("look \(width)x\(height)@\(Int(scale))")
+            if model.pages == nil {
+                var view = demo.pages
+                if settings.string(forKey: "Pages") == "none" { (view.pages?.tabs, view.pages?.shown) = ([], nil) }
+                if settings.string(forKey: "Pages") == "closed" { view.pages = WebPages(window: false, tabs: [], shown: nil) }
+                model.pages = view
+            }
+            if let page { model.pages?.pages?.shown = page }
+            draw(model)
+        }
+    }
+
+    func startTerminal(_ model: Model) -> String {
+        made += 1
+        let id = "demo-new-\(made)"
+        model.terminals?.tabs?.append(TerminalTab(id: id, title: "Terminal \((model.terminals?.tabs?.count ?? 0) + 1)", host: nil, ended: false))
+        return id
+    }
+
+    func endTerminal(_ terminal: String, _ model: Model) -> String? {
+        model.terminals?.tabs?.removeAll { $0.id == terminal }
+        if model.terminals?.shown?.terminalId == terminal { model.terminals?.shown = nil }
+        return nil
+    }
+
+    func type(_ data: String, _ model: Model) -> String? {
+        tell("keys " + data.unicodeScalars.map { $0.value < 32 || $0.value == 127 ? "<\($0.value)>" : String($0) }.joined())
+        guard var page = model.terminals?.shown, page.screen == nil else { return nil }
+        let now = Int64(Date.now.timeIntervalSince1970 * 1000)
+        if let last = page.commands.indices.last, page.commands[last].endedMs == nil {
+            if data.contains(Keys.interrupt) {
+                (page.commands[last].endedMs, page.commands[last].exitCode) = (now, 130)
+            } else {
+                page.commands[last].lines.append(line(data.replacingOccurrences(of: "\r", with: "")))
+            }
+        } else {
+            page.commands.append(FeresaLink.Command(
+                number: (page.commands.last?.number ?? 0) + 1, text: data.replacingOccurrences(of: "\r", with: ""),
+                startedMs: now, endedMs: now + 120, exitCode: 0, cut: 0, lines: [line("ok")], page: nil))
+        }
+        model.terminals?.shown = page
+        return nil
+    }
+
+    private func line(_ text: String) -> TermLine {
+        TermLine(runs: [TermRun(text: text, color: nil, behind: nil, bold: false, dim: false, italic: false, underline: false)])
+    }
+
+    // MARK: Pages
+
+    func openPage(_ url: String, _ model: Model) -> String {
+        made += 1
+        let id = "demo-new-\(made)"
+        tell("open \(url)")
+        model.pages?.pages?.tabs.append(PageTab(
+            id: id, title: "New page", url: url, loading: false, canBack: false, canForward: false, claude: nil, taken: false,
+            pointer: nil, field: nil, trouble: nil))
+        return id
+    }
+
+    func use(_ page: String, _ act: PageAct, _ model: Model) async -> String? {
+        try? await Task.sleep(for: .milliseconds(40))
+        guard let at = model.pages?.pages?.tabs.firstIndex(where: { $0.id == page }), var tab = model.pages?.pages?.tabs[at] else { return nil }
+        switch act {
+        case .tap(let x, let y):
+            tell("tap \(Int(x)),\(Int(y))")
+            field = searchBox.contains(CGPoint(x: CGFloat(x), y: CGFloat(y) + scrolled)) ? .search : nil
+        case .scroll(_, _, _, let dy):
+            tell("scroll")
+            scrolled = min(max(scrolled - CGFloat(dy), 0), 700)
+        case .type(let text):
+            tell("type \(text)")
+            typed += text
+        case .press(let key):
+            tell("press \(key)")
+            if key == .backspace { typed = String(typed.dropLast()) } else if key == .enter { field = nil }
+        case .go(let url):
+            tell("go \(url)")
+            tab.url = url
+        case .back:
+            tell("back")
+            (tab.canBack, tab.canForward) = (false, true)
+        case .forward:
+            tell("forward")
+            (tab.canBack, tab.canForward) = (true, false)
+        case .reload: tell("reload")
+        case .close:
+            model.pages?.pages?.tabs.remove(at: at)
+            model.pages?.pages?.shown = model.pages?.pages?.tabs.first?.id
+            return nil
+        case .takeOver: tab.taken = true
+        case .giveBack: (tab.taken, field) = (false, nil)
+        }
+        tab.field = field
+        model.pages?.pages?.tabs[at] = tab
+        draw(model)
+        return nil
+    }
+
+    private let searchBox = CGRect(x: 24, y: 172, width: 330, height: 48)
+
+    private func draw(_ model: Model) {
+        guard let page = model.pages?.pages?.shown else { return }
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = scale
+        let picture = UIGraphicsImageRenderer(size: size, format: format).image { canvas in
+            UIColor(red: 0.96, green: 0.945, blue: 0.91, alpha: 1).setFill()
+            canvas.fill(CGRect(origin: .zero, size: size))
+            canvas.cgContext.translateBy(x: 0, y: -scrolled)
+            sheet(docs: page != "demo-page")
+        }
+        guard let data = picture.jpegData(compressionQuality: 0.85) else { return }
+        model.pagePicture = PagePicture(pageId: page, width: Float(size.width), height: Float(size.height), data: data)
+    }
+
+    private func sheet(docs: Bool) {
+        let ink = UIColor(white: 0.12, alpha: 1), soft = UIColor(white: 0.42, alpha: 1)
+        func put(_ text: String, _ x: CGFloat, _ y: CGFloat, _ size: CGFloat, _ weight: UIFont.Weight = .regular, _ color: UIColor? = nil) {
+            (text as NSString).draw(at: CGPoint(x: x, y: y), withAttributes: [
+                .font: UIFont.systemFont(ofSize: size, weight: weight), .foregroundColor: color ?? ink,
+            ])
+        }
+        func box(_ rect: CGRect, _ color: UIColor, _ radius: CGFloat) {
+            color.setFill()
+            UIBezierPath(roundedRect: rect, cornerRadius: radius).fill()
+        }
+        put("Lighthouse", 24, 58, 17, .semibold)
+        put(docs ? "Retry strategies" : "Uploads", 24, 96, 38, .bold)
+        put(docs ? "When to try again, and when to stop" : "3 waiting, 1 on its way", 24, 144, 16, .regular, soft)
+        box(searchBox, .white, 14)
+        put(typed.isEmpty ? "Search" : typed, 40, 186, 16, .regular, typed.isEmpty ? soft : ink)
+        for row in 0..<14 {
+            let y = 244 + CGFloat(row) * 92
+            box(CGRect(x: 24, y: y, width: size.width - 48, height: 80), .white, 18)
+            box(CGRect(x: 40, y: y + 16, width: 48, height: 48), UIColor(hue: CGFloat(row) / 14, saturation: 0.35, brightness: 0.8, alpha: 1), 12)
+            put(["Harbor at night.jpg", "Wool throw, moss.png", "Lamp 2.mov", "Notes.pdf"][row % 4], 104, y + 20, 17, .semibold)
+            put(row == 0 ? "64 % · 12 s left" : "Waiting", 104, y + 43, 14, .regular, soft)
+        }
+    }
+
+    // MARK: For the checks
+
+    /// A label of UIKit's own, as nothing of the app's should know of it.
+    private func tell(_ act: String) {
+        if act != acts.last || act != "scroll" { acts.append(act) }
+        if told == nil, let window = UIApplication.shared.connectedScenes.compactMap({ ($0 as? UIWindowScene)?.keyWindow }).first {
+            let label = UILabel(frame: CGRect(x: 0, y: 0, width: 2, height: 2))
+            label.accessibilityIdentifier = "live-acts"
+            label.isAccessibilityElement = true
+            label.textColor = .clear
+            window.addSubview(label)
+            told = label
+        }
+        told?.accessibilityLabel = acts.suffix(40).joined(separator: "|")
+    }
+}
+#endif
