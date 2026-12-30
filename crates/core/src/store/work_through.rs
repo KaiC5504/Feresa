@@ -1,6 +1,8 @@
 use std::collections::HashMap;
 
-use feresa_protocol::{ProjectId, RateLimit, SessionId, ThreadId, WorkThrough};
+use feresa_protocol::{
+    ProjectId, RateLimit, SessionId, ThreadId, WorkIssue, WorkPick, WorkState, WorkThrough,
+};
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 
@@ -10,9 +12,63 @@ use super::{exec, json, jsons, row};
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Kept {
     pub shown: WorkThrough,
-    /// By issue number, once its session has a chat.
+    /// By the number of its session's first issue here, once the session has a chat.
     #[serde(default)]
     pub chats: HashMap<u32, Chat>,
+    /// Tells one picking of Claude's from the next.
+    #[serde(default)]
+    pub pick_id: String,
+    /// Issues the owner took out, which Claude does not pick again.
+    #[serde(default)]
+    pub without: Vec<u32>,
+    /// The issues Claude last found nothing to pick among, so that it is not asked again until
+    /// there is another one.
+    #[serde(default)]
+    pub passed: Vec<u32>,
+    /// How often in a row the picking failed.
+    #[serde(default)]
+    pub failures: u8,
+}
+
+impl Kept {
+    pub fn new(shown: WorkThrough) -> Kept {
+        Kept {
+            shown,
+            chats: HashMap::new(),
+            pick_id: String::new(),
+            without: Vec::new(),
+            passed: Vec::new(),
+            failures: 0,
+        }
+    }
+
+    pub fn is_picking(&self) -> bool {
+        self.shown.pick.as_ref().is_some_and(|pick| pick.under_way)
+    }
+
+    /// Whether Claude picks more once these are done.
+    pub fn picks_on(&self) -> bool {
+        let without_end = |pick: &WorkPick| pick.how_many.is_none();
+        self.shown.state == WorkState::On && self.shown.pick.as_ref().is_some_and(without_end)
+    }
+
+    /// The issues that share a session with this one, itself among them.
+    pub fn together(&self, number: u32) -> impl Iterator<Item = &WorkIssue> {
+        let of = |it: &WorkIssue| it.group.as_ref().map(|group| group.number);
+        let mut issues = self.shown.issues.iter();
+        let group = issues.find(|it| it.link.number == number).and_then(of);
+        self.shown
+            .issues
+            .iter()
+            .filter(move |it| it.link.number == number || (group.is_some() && of(it) == group))
+    }
+
+    /// What `chats` has the session of this issue by.
+    pub fn first_of(&self, number: u32) -> u32 {
+        self.together(number)
+            .next()
+            .map_or(number, |issue| issue.link.number)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

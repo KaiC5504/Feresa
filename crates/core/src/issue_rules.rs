@@ -25,9 +25,9 @@ pub(crate) const CATEGORIES: [&str; 9] = [
     "QUESTION",
 ];
 
-const LOW: &str = PRIORITIES[2];
+pub(crate) const LOW: &str = PRIORITIES[2];
 /// Folds an issue away under the others in the window's list (`RARE` in `github/lists.ts`).
-const RARE: &str = "rare";
+pub(crate) const RARE: &str = "rare";
 
 /// GitHub's own label for what is a feature or an improvement here.
 const ENHANCEMENT: &str = "enhancement";

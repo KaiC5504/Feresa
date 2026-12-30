@@ -139,6 +139,9 @@ fn main() -> ExitCode {
                 );
                 return ExitCode::SUCCESS;
             }
+            if arg(&args, "--json-schema").is_some_and(|schema| schema.contains("sessions")) {
+                return pick_issues(prompt);
+            }
             let live = args.iter().any(|a| a == "--include-partial-messages");
             let effort = arg(&args, "--effort").unwrap_or("no");
             return write_issue(prompt, effort, arg(&args, "--add-dir"), live);
@@ -216,6 +219,30 @@ fn refuse_to_resume(id: &str) -> ExitCode {
     }));
     eprintln!("{why}");
     ExitCode::from(1)
+}
+
+/// Picks the first issues of the list it is given, as many as asked; the first two share a session.
+fn pick_issues(prompt: &str) -> ExitCode {
+    let asked = prompt.split_whitespace().nth(1);
+    let asked = asked.and_then(|many| many.parse().ok()).unwrap_or(1);
+    let numbers = prompt.lines().filter_map(|line| {
+        let (number, _) = line.strip_prefix("## #")?.split_once(':')?;
+        number.parse::<u32>().ok()
+    });
+    let issues: Vec<Value> = numbers
+        .take(asked)
+        .map(|number| json!({"number": number, "why": "The fake takes them in their order"}))
+        .collect();
+    let (together, alone) = issues.split_at(issues.len().min(2));
+    let session = |why: &str, issues: &[Value]| json!({"why": why, "issues": issues});
+    let mut sessions = vec![session("The fake puts the first two together", together)];
+    sessions.extend(alone.chunks(1).map(|one| session("By itself", one)));
+    let picks = json!({"sessions": sessions});
+    emit(
+        &json!({"type": "result", "subtype": "success", "is_error": false,
+        "result": picks.to_string(), "structured_output": picks}),
+    );
+    ExitCode::SUCCESS
 }
 
 /// The rest of the issue writer's run as `--output-format stream-json --verbose` prints it: the

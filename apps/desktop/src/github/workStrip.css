@@ -44,6 +44,34 @@
   font-size: 13px;
 }
 
+.work-who + .work-part {
+  padding-top: 0;
+  border-top: 0;
+}
+
+.work-switch {
+  padding: 2px;
+  border-radius: var(--r-pill);
+  background: var(--tone);
+}
+
+.work-switch button {
+  height: 26px;
+  padding: 0 12px;
+  border-radius: var(--r-pill);
+  color: var(--text-2);
+}
+
+.work-switch button:hover {
+  color: var(--text);
+}
+
+.work-switch button[aria-pressed="true"] {
+  background: var(--tab-on);
+  color: var(--tab-on-text);
+  font-weight: 550;
+}
+
 .work-chips {
   display: flex;
   flex-wrap: wrap;
@@ -84,6 +112,50 @@
 
 .work-choose {
   padding: 0 5px 8px 7px;
+}
+
+.work-list.work-blocks {
+  max-height: none;
+  padding: 0;
+}
+
+.work-blocks ul {
+  padding: 0;
+  list-style: none;
+}
+
+.work-block {
+  padding: 10px 5px 7px 7px;
+}
+
+.work-block + .work-block {
+  border-top: 1px solid var(--line);
+}
+
+.work-together {
+  padding: 0 8px 2px;
+  color: var(--text-3);
+  font-size: 12.5px;
+}
+
+.work-together b {
+  margin-right: 5px;
+  color: var(--text-2);
+  font-weight: 600;
+}
+
+.work-blocks .work-row {
+  row-gap: 1px;
+  padding-block: 5px;
+}
+
+.work-why {
+  color: var(--text-3);
+  font-size: 12.5px;
+}
+
+.work-row > .work-why {
+  grid-column: 3 / -1;
 }
 
 .work-row {
@@ -129,11 +201,22 @@ button.work-row:focus-visible {
 
 .work-foot {
   flex: none;
+  flex-wrap: wrap;
   justify-content: space-between;
-  gap: 12px;
+  gap: 6px 12px;
   padding: 8px 8px 8px 15px;
   border-top: 1px solid var(--line);
   font-size: 12.5px;
+}
+
+.work-buttons {
+  display: flex;
+  flex: none;
+  gap: 6px;
+}
+
+.work-foot > :last-child {
+  margin-left: auto;
 }
 
 .work-foot .gh-pill {

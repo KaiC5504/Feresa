@@ -20,6 +20,7 @@ pub mod github;
 mod guard;
 mod handlers;
 pub mod instance;
+pub mod issue_picker;
 mod issue_rules;
 pub mod issue_writer;
 mod leftovers;
@@ -90,6 +91,7 @@ use crate::github::{GhRunner, SystemGh};
 use crate::handlers::files::FilesListed;
 use crate::instance::InstanceFile;
 pub use crate::instance::InstanceLock;
+use crate::issue_picker::{IssuePicker, NoIssuePicker};
 use crate::issue_writer::{IssueWriter, NoIssueWriter};
 use crate::live::{LiveChildren, TakingBack};
 use crate::load::{LoadMonitor, LoadSource};
@@ -137,6 +139,8 @@ pub struct CoreConfig {
     pub titler: Arc<dyn Titler>,
     /// Writes an issue from the owner's words on the New issue page.
     pub issue_writer: Arc<dyn IssueWriter>,
+    /// Picks which open issues Claude works on by itself.
+    pub issue_picker: Arc<dyn IssuePicker>,
     /// Reviews a skill Claude proposes, before the owner approves it.
     pub skill_reviewer: Arc<dyn SkillReviewer>,
     /// Asked about a stranger's text on GitHub.
@@ -233,6 +237,7 @@ impl CoreConfig {
             policy: Policy::default(),
             titler: Arc::new(NoTitler),
             issue_writer: Arc::new(NoIssueWriter),
+            issue_picker: Arc::new(NoIssuePicker),
             skill_reviewer: Arc::new(NoSkillReviewer),
             outside_advisor: Arc::new(NoOutsideAdvisor),
             skill_lock: Arc::new(NoSkillLock),

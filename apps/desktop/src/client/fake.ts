@@ -65,6 +65,8 @@ import type { Item } from "../protocol/Item";
 import type { ThreadEvent } from "../protocol/ThreadEvent";
 import type { ThreadSnapshot } from "../protocol/ThreadSnapshot";
 import type { UntrackedEntry } from "../protocol/UntrackedEntry";
+import type { WorkIssue } from "../protocol/WorkIssue";
+import type { WorkPick } from "../protocol/WorkPick";
 import type { WorkThrough } from "../protocol/WorkThrough";
 import type { WorktreeCheck } from "../protocol/WorktreeCheck";
 import { firstPosition, groupOf, reorder } from "../state/order";
@@ -109,7 +111,7 @@ export type FakeGithub = {
 const PAGE = 30;
 const CODE_MS = 5 * 60_000;
 
-/** How long each phase of a move, or the other device's yes while pairing, takes. */
+/** How long each phase of a move, the other device's yes while pairing, or a step of Claude picking issues takes. */
 const STEP_MS = 600;
 /** The other device's disk. */
 const THERE = "C:\\Users\\laptop";
@@ -1472,6 +1474,58 @@ export function createFakeConnection(seed: {
           })),
       };
       works = [...works.filter((w) => w.project_id !== project_id), now];
+      changed("work_through.changed", { project_id, now });
+      return now;
+    },
+    "work_through.pick": ({ project_id, how_many, low_too, at_once, without }) => {
+      const free = pages.issue.filter((s) => s.state === "open" && s.session_id === undefined && !without.includes(s.number));
+      const low = free.filter((s) => s.labels.some((label) => ["priority: low", "rare"].includes(label.name)));
+      const offered = low_too ? free : free.filter((s) => !low.includes(s));
+      const pick: WorkPick = { ...(how_many === undefined ? {} : { how_many }), low_too, under_way: true, left_out: 0 };
+      const begun: WorkThrough = { project_id, state: "proposed", at_once, issues: [], pick };
+      const counted = { ...begun, pick: { ...pick, picked_from: offered.length, left_out: free.length - offered.length } };
+      const issues = offered.slice(0, how_many ?? 5).map(({ kind, number, title, url, labels }, at): WorkIssue => {
+        const together = at % 3 < 2;
+        return {
+          link: { kind, number, title, url },
+          labels,
+          state: "waiting",
+          why: together && at % 3 === 1 ? "Same code as the one before, so one change does both" : "You run into it every day, and the cause is clear in the code",
+          group: {
+            number: Math.floor(at / 3) * 2 + (together ? 1 : 2),
+            why: together ? "Both change how the list is read" : "Touches nothing the others do",
+          },
+        };
+      });
+      const picked: WorkThrough = {
+        ...counted,
+        issues,
+        pick: { ...counted.pick, under_way: false },
+        ...(issues.length === 0 ? { held: "No open issue of yours is free." } : {}),
+      };
+      const next = (from: WorkThrough, to: WorkThrough, then?: () => void) =>
+        setTimeout(() => {
+          if (!works.includes(from)) return;
+          works = works.map((w) => (w === from ? to : w));
+          changed("work_through.changed", { project_id, now: to });
+          then?.();
+        }, STEP_MS);
+      works = [...works.filter((w) => w.project_id !== project_id), begun];
+      changed("work_through.changed", { project_id, now: begun });
+      next(begun, counted, () => next(counted, picked));
+      return begun;
+    },
+    "work_through.start_picked": ({ project_id, issues }) => {
+      const list = works.find((w) => w.project_id === project_id && w.state === "proposed");
+      if (list === undefined) throw new RpcFailure("conflict", "Claude has not picked any issues.");
+      const kept = list.issues.filter((i) => issues.includes(i.link.number));
+      const groups = [...new Set(kept.map((i) => i.group?.number))].slice(0, list.at_once);
+      const now: WorkThrough = {
+        ...list,
+        state: "on",
+        issues: kept.map((i) => ({ ...i, state: groups.includes(i.group?.number) ? "working" : "waiting" })),
+      };
+      works = works.map((w) => (w === list ? now : w));
       changed("work_through.changed", { project_id, now });
       return now;
     },

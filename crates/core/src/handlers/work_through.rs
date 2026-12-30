@@ -1,5 +1,6 @@
 use feresa_protocol::{
-    WorkThroughClear, WorkThroughIssues, WorkThroughList, WorkThroughStart, WorkThroughStop,
+    WorkThroughClear, WorkThroughIssues, WorkThroughList, WorkThroughPick, WorkThroughStart,
+    WorkThroughStartPicked, WorkThroughStop,
 };
 
 use crate::router::Router;
@@ -12,6 +13,12 @@ pub(super) fn register(router: &mut Router) {
     router.on::<WorkThroughList, _, _>(async |ctx, _| work_through::list(&ctx.core).await);
     router.on::<WorkThroughStart, _, _>(async |ctx, params| {
         work_through::start(&ctx.core, params).await
+    });
+    router.on::<WorkThroughPick, _, _>(async |ctx, params| {
+        work_through::pick(&ctx.core, params).await
+    });
+    router.on::<WorkThroughStartPicked, _, _>(async |ctx, params| {
+        work_through::start_picked(&ctx.core, params).await
     });
     router.on::<WorkThroughStop, _, _>(async |ctx, params| {
         work_through::stop(&ctx.core, params.project_id).await
