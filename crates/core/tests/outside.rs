@@ -599,7 +599,7 @@ impl Desk {
         }
     }
 
-    async fn from_pull(&mut self) -> Session {
+    async fn start_from_pull(&mut self) -> Session {
         let from = GithubLink {
             kind: GithubKind::Pull,
             number: 7,
@@ -638,6 +638,11 @@ async fn a_strangers_code_runs_only_once_the_owner_allows_it_as_it_is() {
     assert_eq!(held(&mut agent, "cat web/package.json").await, None);
     assert_eq!(held(&mut agent, "git commit -m x").await, None);
     assert_eq!(held(&mut other, "npm ci").await, None, "another session's");
+    let hooks = desk.lab.repo().join(".git/hooks");
+    std::fs::create_dir_all(&hooks).unwrap();
+    std::fs::write(hooks.join("pre-commit"), "npm test").unwrap();
+    assert!(held(&mut agent, "git commit -m x").await.is_some());
+    std::fs::remove_file(hooks.join("pre-commit")).unwrap();
     assert!(held(&mut agent, RISKY).await.unwrap().contains("downloads"));
 
     let why = held(&mut agent, "npm ci").await.unwrap();
@@ -697,12 +702,48 @@ async fn what_github_cannot_say_counts_as_a_strangers() {
 }
 
 #[tokio::test]
+async fn a_branchs_name_and_another_folder_lead_to_the_right_pull_request() {
+    let mut desk = Desk::new().await;
+    let (mut agent, _tools) = desk.chat().await;
+    github_has_pull("owner", "a1", &["package.json"]);
+    gh().reply("pr view faster", json!({"number": 7}).to_string());
+    for command in ["gh pr checkout faster", "npm ci"] {
+        assert_eq!(held(&mut agent, command).await, None, "{command}");
+    }
+    // Number 7 of a repository nobody knows is not the owner's number 7.
+    let folder = desk.lab.folders.path().join("other");
+    std::fs::create_dir(&folder).unwrap();
+    let there = "cd ../other && gh pr checkout 7 && npm ci";
+    assert!(held(&mut agent, there).await.is_some());
+    desk.lab.stop().await;
+}
+
+#[tokio::test]
+async fn a_forks_code_waits_again_only_when_the_fork_is_asked() {
+    let mut desk = Desk::new().await;
+    let session = desk.client.session(&desk.project, false).await;
+    let (chat, mut agent) = desk.lab.chat(&mut desk.client, &session).await;
+    let adds = "git remote add mika https://github.com/mika/app && git fetch mika";
+    assert_eq!(held(&mut agent, adds).await, None);
+    let why = held(&mut agent, "make").await.unwrap();
+    assert!(why.contains("mika/app"), "{why}");
+    desk.answers(&chat, &agent, &why, Decision::Allowed).await;
+    for command in ["make", "git fetch origin main", "make"] {
+        assert_eq!(held(&mut agent, command).await, None, "{command}");
+    }
+    assert_eq!(held(&mut agent, "git fetch mika").await, None);
+    assert!(held(&mut agent, "make").await.is_some());
+    desk.lab.stop().await;
+}
+
+#[tokio::test]
 async fn files_that_run_as_they_are_checked_out_are_held_before_that() {
     let mut desk = Desk::new().await;
     let (mut agent, _tools) = desk.chat().await;
     github_has_pull("Mika", "a1", &[".claude/settings.json"]);
     let why = held(&mut agent, "gh pr checkout 7").await.unwrap();
     assert!(why.contains(".claude/settings.json"), "{why}");
+    assert!(held(&mut agent, "git reset --hard x").await.is_some());
     desk.lab.stop().await;
 }
 
@@ -717,7 +758,7 @@ async fn a_session_from_a_strangers_pull_request_runs_nothing_of_it_by_itself() 
         .git(&["config", &itself, "https://github.com/o/app.git"]);
     for (by, runs) in [("owner", true), ("Mika", false)] {
         github_has_pull(by, "a1", &[".claude/settings.json"]);
-        let session = desk.from_pull().await;
+        let session = desk.start_from_pull().await;
         let (thread_id, mut agent) = desk.lab.chat(&mut desk.client, &session).await;
         assert_eq!(agent.spec.without_folders_own, !runs, "{by}");
         for command in ["npm ci", "git commit -m x", RISKY] {

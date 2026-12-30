@@ -1,16 +1,21 @@
 //! The code of pull requests by anybody but the owner. It runs in a session only once the owner
 //! allows it, and what of it would run by itself as an agent starts is left out until then.
 
+use std::path::Path;
+use std::time::Duration;
+
 use feresa_agents::driver::HookAsk;
 use feresa_protocol::{FileChange, GithubRepo, SessionId};
+
+use tokio::time::{Instant, timeout_at};
 
 use super::risky::is_invisible;
 use super::{repo_key, risky};
 use crate::commands::Shell;
-use crate::guard::{self, Code, Runs, github_repo};
+use crate::guard::{self, Code, Runs, Taken, github_repo};
 use crate::store::outside::{self as store, Pull};
 use crate::worktrees::PullHead;
-use crate::{Core, github};
+use crate::{Core, git, github};
 
 /// Files that a build, a test run or an install runs or takes its commands from.
 const BUILDS: &str = "
@@ -46,6 +51,8 @@ const BUILD_ENDINGS: [&str; 12] = [
 /// Folders of Git's hooks that projects keep among their files.
 const HOOK_FOLDERS: [&str; 4] = [".husky", ".githooks", ".git-hooks", "githooks"];
 
+/// Claude Code waits 30 s for a word on a command, and runs none that got none.
+const LOOK_UP: Duration = Duration::from_secs(20);
 const MOST_NAMED: usize = 6;
 const LONGEST_NAME: usize = 80;
 
@@ -185,9 +192,8 @@ pub(crate) async fn of(
     })
 }
 
-/// Looks up whose code it is; what GitHub cannot say counts as a stranger's.
-async fn looked_up(core: &Core, repo: &str, number: u32, is_own: bool) -> Option<Pull> {
-    let unknown = Pull {
+fn unknown(repo: &str, number: u32) -> Pull {
+    Pull {
         repo: repo.to_lowercase(),
         number,
         author: String::new(),
@@ -195,17 +201,59 @@ async fn looked_up(core: &Core, repo: &str, number: u32, is_own: bool) -> Option
         files: None,
         here: true,
         allowed: false,
-    };
-    let Some(named) = github_repo(repo) else {
-        return Some(unknown);
-    };
-    match github::pull_head(core, &named, number).await {
-        Ok(head) => of(core, &named, number, &head, is_own).await,
-        Err(err) => {
-            tracing::warn!("pull request #{number} is not known: {}", err.message);
-            Some(unknown)
-        }
     }
+}
+
+/// Looks up whose code it is; what GitHub cannot say in time counts as a stranger's.
+async fn looked_up(
+    core: &Core,
+    named: &GithubRepo,
+    number: u32,
+    is_own: bool,
+    until: Instant,
+) -> Option<Pull> {
+    let look = async {
+        match github::pull_head(core, named, number).await {
+            Ok(head) => of(core, named, number, &head, is_own).await,
+            Err(err) => {
+                tracing::warn!("pull request #{number} is not known: {}", err.message);
+                Some(unknown(&repo_key(named), number))
+            }
+        }
+    };
+    let found = timeout_at(until, look).await;
+    found.unwrap_or_else(|_| Some(unknown(&repo_key(named), number)))
+}
+
+/// What a command is about to take in; `None` for the owner's own.
+async fn found(core: &Core, own: Option<&str>, it: Taken, until: Instant) -> Option<Pull> {
+    let named = match (&it.repo, &it.folder) {
+        (Some(repo), _) => github_repo(repo),
+        (None, None) => own.and_then(github_repo),
+        (None, Some(folder)) if folder.is_empty() => None,
+        (None, Some(folder)) => git::github_origin(Path::new(folder)).await,
+    };
+    let here = it.here;
+    let kept = |pull: Pull| Pull { here, ..pull };
+    let Some(named) = named else {
+        return Some(kept(unknown("", it.number.unwrap_or(0))));
+    };
+    let mut number = it.number;
+    if let Some(branch) = &it.branch {
+        let look = github::pull_of_branch(core, &named, branch);
+        number = timeout_at(until, look).await.ok().flatten();
+    }
+    let key = repo_key(&named);
+    let is_own = own.is_some_and(|own| own.eq_ignore_ascii_case(&key));
+    match number {
+        Some(number) => looked_up(core, &named, number, is_own, until).await,
+        None if is_own || it.branch.is_some() => Some(unknown(&key, 0)),
+        None => Some(Pull {
+            author: named.owner.clone(),
+            ..unknown(&key, 0)
+        }),
+    }
+    .map(kept)
 }
 
 /// Keeps what code of others a command is about to bring into the session.
@@ -215,55 +263,41 @@ pub(crate) async fn takes(
     own: Option<&str>,
     code: Code,
 ) -> anyhow::Result<()> {
+    let applies = code.applies.get();
+    let (updates, updates_forks) = (code.updates.get(), code.updates_forks.get());
     let taken = code.taken.into_inner();
+    if taken.is_empty() && !updates && !applies {
+        return Ok(());
+    }
+    let until = Instant::now() + LOOK_UP;
+    let session = id.clone();
+    let had = core.store.call(move |db| store::code_of(db, &session));
+    let had = had.await?;
     let mut pulls: Vec<Pull> = Vec::new();
     for it in taken {
-        let is_own = it.repo.is_none();
-        let Some(repo) = it.repo.as_deref().or(own) else {
-            continue;
-        };
-        let pull = match it.number {
-            Some(number) => looked_up(core, repo, number, is_own).await,
-            None => Some(Pull {
-                repo: repo.to_lowercase(),
-                number: 0,
-                author: match is_own {
-                    true => String::new(),
-                    false => repo.split('/').next().unwrap_or_default().to_owned(),
-                },
-                head: String::new(),
-                files: None,
-                here: it.here,
-                allowed: false,
-            }),
-        };
-        pulls.extend(pull.map(|pull| Pull {
-            here: it.here,
-            ..pull
-        }));
+        pulls.extend(found(core, own, it, until).await);
     }
-    if code.updates.get() {
-        let session = id.clone();
-        let had = core.store.call(move |db| store::code_of(db, &session));
-        for had in had.await? {
-            let is_new = |pull: &Pull| (&pull.repo, pull.number) == (&had.repo, had.number);
-            if !had.here || pulls.iter().any(is_new) {
-                continue;
-            }
+    let is_same = |a: &Pull, b: &Pull| (&a.repo, a.number) == (&b.repo, b.number);
+    for had in had.iter().filter(|had| updates && had.here) {
+        if pulls.iter().any(|pull| is_same(pull, had)) {
+            continue;
+        }
+        if had.number > 0 {
             let is_own = own.is_some_and(|own| own.eq_ignore_ascii_case(&had.repo));
-            let now = match had.number {
-                0 => Some(Pull {
-                    head: String::new(),
-                    ..had
-                }),
-                number => looked_up(core, &had.repo, number, is_own).await,
-            };
-            pulls.extend(now);
+            pulls.extend(match github_repo(&had.repo) {
+                Some(named) => looked_up(core, &named, had.number, is_own, until).await,
+                None => Some(unknown("", had.number)),
+            });
+        } else if updates_forks || had.author.is_empty() {
+            pulls.push(had.clone());
         }
     }
-    let applies = code.applies.get();
-    if pulls.is_empty() && !applies {
-        return Ok(());
+    // Who it was by and what it changes is still the best answer when GitHub gives none.
+    for pull in pulls.iter_mut().filter(|pull| pull.author.is_empty()) {
+        if let Some(had) = had.iter().find(|had| is_same(pull, had)) {
+            pull.author.clone_from(&had.author);
+            pull.files.clone_from(&had.files);
+        }
     }
     let session = id.clone();
     let keep = move |db: &mut rusqlite::Connection| {
@@ -277,6 +311,36 @@ pub(crate) async fn takes(
         Ok(tx.commit()?)
     };
     core.store.call(keep).await
+}
+
+/// Whether the repository has hooks of its own, which can start what the code changes. The owner's
+/// hooks for all their repositories are none of them.
+async fn has_hooks(folder: &Path) -> bool {
+    let ask = [
+        "rev-parse",
+        "--show-toplevel",
+        "--git-common-dir",
+        "--git-path",
+        "hooks",
+    ];
+    let Ok(said) = git::text(folder, &ask).await else {
+        return false;
+    };
+    let [top, common, hooks] = said.lines().collect::<Vec<_>>()[..] else {
+        return false;
+    };
+    let among_its_files = Path::new(hooks)
+        .is_relative()
+        .then(|| Path::new(top).join(hooks));
+    let mut folders = among_its_files
+        .into_iter()
+        .chain([folder.join(common).join("hooks")]);
+    folders.any(|folder| {
+        let files = std::fs::read_dir(folder).into_iter().flatten().flatten();
+        // Git's own examples end in `.sample`.
+        let mut names = files.map(|file| file.file_name());
+        names.any(|name| !name.to_string_lossy().contains('.'))
+    })
 }
 
 /// Why the owner has to decide on a command, and whose code runs once they allow it.
@@ -317,6 +381,7 @@ pub(crate) async fn holds(core: &Core, id: &SessionId, ask: &HookAsk) -> Option<
     };
     match runs {
         Runs::Nothing => code.clear(),
+        Runs::Hooks if !code.is_empty() && has_hooks(&ask.cwd).await => {}
         Runs::Hooks => code.retain(|pull| pull.has(is_agents) || pull.has(is_hook)),
         Runs::Code => {}
     }
@@ -353,29 +418,33 @@ pub(crate) async fn allow(core: &Core, id: &SessionId, code: Vec<Pull>) {
     }
 }
 
-/// Whether an agent that starts in the session has to leave out what its folder tells Claude Code.
-pub(crate) async fn changes_agents(core: &Core, id: &SessionId) -> bool {
+/// Whether an agent that starts beside this code has to leave out what its folder tells Claude Code.
+pub(crate) fn changes_agents_in(code: &[Pull]) -> bool {
+    let mut waiting = code.iter().filter(|pull| pull.here && !pull.allowed);
+    waiting.any(|pull| pull.has(is_agents))
+}
+
+/// The code in the session that the owner has not let run; `None` when that is not known.
+pub(crate) async fn waiting(core: &Core, id: &SessionId) -> Option<Vec<Pull>> {
     let session = id.clone();
     let waiting = core.store.call(move |db| store::waiting_code(db, &session));
-    match waiting.await {
-        Ok(waiting) => waiting.iter().any(|pull| pull.has(is_agents)),
-        Err(err) => {
-            tracing::error!(session = %id.0, "whose code a session has is not known: {err:#}");
-            true
-        }
+    let waiting = waiting.await;
+    if let Err(err) = &waiting {
+        tracing::error!(session = %id.0, "whose code a session has is not known: {err:#}");
     }
+    waiting.ok()
+}
+
+pub(crate) async fn changes_agents(core: &Core, id: &SessionId) -> bool {
+    let waiting = waiting(core, id).await;
+    waiting.is_none_or(|waiting| changes_agents_in(&waiting))
 }
 
 /// Why the session's project must not run in an app's tab, for Claude to read.
 pub(crate) async fn app_held(core: &Core, id: &SessionId) -> Option<String> {
-    let session = id.clone();
-    let waiting = core.store.call(move |db| store::waiting_code(db, &session));
-    let whose = match waiting.await {
-        Ok(waiting) => waiting.first()?.named(),
-        Err(err) => {
-            tracing::error!(session = %id.0, "whose code a session has is not known: {err:#}");
-            "somebody Feresa could not look up".into()
-        }
+    let whose = match waiting(core, id).await {
+        Some(waiting) => waiting.first()?.named(),
+        None => "somebody Feresa could not look up".into(),
     };
     Some(format!(
         "Feresa stopped this: the session has the code of {whose}, and the owner has not let it run. Run the project's import or tests on the command line first: that asks the owner, and once they allow it this opens too."

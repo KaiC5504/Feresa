@@ -24,7 +24,7 @@ use crate::made::{CLAUDES_OWN, Kind, list, present};
 use crate::outside;
 use crate::store::{made as store, projects, refused, sessions, work_through};
 use crate::worktrees::path_key;
-pub(crate) use code::{Code, Runs, github_repo};
+pub(crate) use code::{Code, Runs, Taken, github_repo};
 use instead::Instead;
 use merge::Merges;
 pub(crate) use reader::Added;

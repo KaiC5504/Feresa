@@ -133,7 +133,7 @@ pub fn initialize() -> Value {
         "perTaskStopAffordance": true,
         "hooks": {
             "PreToolUse": [{
-                "matcher": "Bash|PowerShell",
+                "matcher": "Bash|PowerShell|Monitor",
                 "hookCallbackIds": [BEFORE_SHELL],
                 "timeout": 30,
             }, {

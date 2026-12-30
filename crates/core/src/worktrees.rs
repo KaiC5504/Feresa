@@ -53,16 +53,28 @@ pub async fn create(project: &Project, now_ms: i64, from_own: bool) -> anyhow::R
         base(repo).await?
     };
     let start = if from_own { "HEAD" } else { &base };
-    add_dated(repo, now_ms, base.clone(), start).await
+    add_dated(repo, &[], now_ms, base.clone(), start).await
 }
 
 /// `create` from the default branch, but with the branch starting at `commit`.
-pub async fn create_at(project: &Project, now_ms: i64, commit: &str) -> anyhow::Result<Made> {
+pub async fn create_at(
+    project: &Project,
+    now_ms: i64,
+    commit: &str,
+    is_strangers: bool,
+) -> anyhow::Result<Made> {
+    let options = if is_strangers { NO_HOOKS } else { &[] };
     let repo = Path::new(&project.path);
-    add_dated(repo, now_ms, base(repo).await?, commit).await
+    add_dated(repo, options, now_ms, base(repo).await?, commit).await
 }
 
-async fn add_dated(repo: &Path, now_ms: i64, base: String, start: &str) -> anyhow::Result<Made> {
+async fn add_dated(
+    repo: &Path,
+    options: &[&str],
+    now_ms: i64,
+    base: String,
+    start: &str,
+) -> anyhow::Result<Made> {
     let root = worktrees_root(repo)?;
     let dated = format!("{BRANCH_PREFIX}{}", local_stamp(now_ms)?);
     for branch in numbered(&dated) {
@@ -70,7 +82,7 @@ async fn add_dated(repo: &Path, now_ms: i64, base: String, start: &str) -> anyho
         if path.exists() || branch_exists(repo, &branch).await? {
             continue;
         }
-        return add_new(repo, &[], NO_TRACK, (branch, path), start, base).await;
+        return add_new(repo, options, NO_TRACK, (branch, path), start, base).await;
     }
     unreachable!("the numbered names never run out")
 }
@@ -99,6 +111,10 @@ async fn add_new(
     })
 }
 
+/// For a worktree with a stranger's code: a project can keep its hooks among its files, and Git
+/// would run them as it checks them out.
+const NO_HOOKS: &[&str] = &["-c", "core.hooksPath=/dev/null"];
+
 /// Where a pull request's head lives, as GitHub tells it.
 pub struct PullHead {
     pub branch: String,
@@ -114,11 +130,10 @@ pub struct PullHead {
 }
 
 impl PullHead {
-    /// Git's options for a worktree with its code. A project can keep its hooks among its files,
-    /// and Git would run a stranger's as it checks them out.
+    /// Git's options for a worktree with its code.
     fn options(&self) -> &'static [&'static str] {
         match self.by {
-            Some(_) => &["-c", "core.hooksPath=/dev/null"],
+            Some(_) => NO_HOOKS,
             None => &[],
         }
     }

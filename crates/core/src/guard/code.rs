@@ -7,16 +7,20 @@ use std::cell::{Cell, RefCell};
 use feresa_protocol::GithubRepo;
 
 use super::instead::{full_name, given, subcommand};
-use super::reader::{Reader, UNKNOWN};
+use super::reader::{Place, Reader, UNKNOWN};
 use crate::commands::{Shell, Word, is_shell};
 
 /// Code that a command takes in or prints.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Taken {
-    /// `owner/repo`; `None` for the project's own repository.
+    /// `owner/repo`; `None` for the one of the folder the command runs in.
     pub repo: Option<String>,
+    /// That folder, when it is not one of the session's own.
+    pub folder: Option<String>,
     /// `None` when the text does not tell it, or for a fork's branch.
     pub number: Option<u32>,
+    /// The branch that stands for the number.
+    pub branch: Option<String>,
     /// It lands in the repository, and is not only printed.
     pub here: bool,
 }
@@ -27,6 +31,8 @@ pub(crate) struct Code {
     pub taken: RefCell<Vec<Taken>>,
     /// Newer code of what was taken in before can come with it.
     pub updates: Cell<bool>,
+    /// The same for a fork, which has a remote of its own.
+    pub updates_forks: Cell<bool>,
     /// Patches are applied, so that what was only printed lands too.
     pub applies: Cell<bool>,
     pub runs: Cell<Runs>,
@@ -52,13 +58,13 @@ const HARMLESS: &str = "
     move ren ln chmod chown install shred unlink mktemp truncate dd split csplit xxd od hexdump
     strings base64 md5sum sha1sum sha256sum sha512sum cksum shasum
     zip unzip tar gzip gunzip zcat bzip2 xz 7z curl wget robocopy xcopy
-    export set unset local declare typeset readonly read readarray mapfile shift getopts trap
+    export set unset local declare typeset readonly read readarray mapfile shift getopts
     alias unalias hash type which where whereis command whoami hostname uname id env printenv locale
-    history jobs fg bg disown kill pkill killall taskkill tasklist ps top uptime free lsof netstat ss
+    history jobs fg bg disown default kill pkill killall taskkill tasklist ps top uptime free lsof netstat ss
     ping nslookup dig ipconfig ifconfig cls clear tput stty umask ulimit let expr bc numfmt shopt
-    gh git xargs eval iex invoke-expression
+    cygpath nproc tabs gh git xargs eval iex invoke-expression
     ? % gc gci gi gp gm gu sls select sort group measure where foreach-object ft fl fw oh out-host
-    ogv sc ac clc ni ri mi ci cpi rni rvpa sl gl gps spps iwr irm tee-object sleep write
+    ogv sc ac clc ni ri mi ci cpi rni rvpa sl gl gps spps iwr irm invoke-webrequest invoke-restmethod tee-object sleep write
 ";
 
 /// What a cmdlet that runs nothing out of the folder begins with.
@@ -112,28 +118,20 @@ const LOADERS: [&str; 7] = [
     "foreach-parallel",
 ];
 
-/// What Git runs no hook for.
+/// What Git runs no hook for and that leaves the files as they are.
 const QUIET_GIT: &str = "
     status log diff show branch rev-parse rev-list ls-files ls-tree ls-remote cat-file blame annotate
-    grep describe config remote fetch tag stash reflog shortlog symbolic-ref for-each-ref merge-base
+    grep describe config remote fetch tag reflog shortlog symbolic-ref for-each-ref merge-base
     merge-tree check-ignore check-attr count-objects name-rev diff-tree diff-index diff-files show-ref
     show-branch var help version archive range-diff cherry whatchanged bundle hash-object update-index
-    write-tree read-tree add reset restore rm mv clean clone init notes update-ref gc prune fsck repack
-    maintenance apply format-patch sparse-checkout patch-id verify-commit verify-tag
+    write-tree add rm mv clean clone init notes update-ref gc prune fsck repack
+    maintenance format-patch patch-id verify-commit verify-tag
 ";
-const HOOKED_GIT: [&str; 11] = [
-    "commit",
-    "checkout",
-    "switch",
-    "merge",
-    "pull",
-    "push",
-    "rebase",
-    "cherry-pick",
-    "revert",
-    "am",
-    "worktree",
-];
+/// What can run Git's hooks, or put files there that Claude Code runs by itself.
+const HOOKED_GIT: &str = "
+    commit checkout switch merge pull push rebase cherry-pick revert am worktree
+    apply reset restore read-tree stash sparse-checkout checkout-index
+";
 
 fn is_in(list: &str, name: &str) -> bool {
     list.split_whitespace().any(|it| it == name)
@@ -146,6 +144,13 @@ impl Reader<'_> {
         code.runs
             .set(code.runs.get().max(self.runs(first, program, rest)));
         match program {
+            "gh" if rest.first().is_some_and(|word| word.text == "co") => {
+                // GitHub CLI's own short form of it.
+                let mut words = rest.to_vec();
+                words[0].text = "pr".into();
+                words.insert(1, rest[0].clone());
+                self.gh_takes(&words);
+            }
             "git" => self.git_takes(rest, fed),
             "gh" => self.gh_takes(rest),
             "patch" => code.applies.set(true),
@@ -156,7 +161,13 @@ impl Reader<'_> {
     fn runs(&self, first: &Word, program: &str, rest: &[Word]) -> Runs {
         let text = first.text.to_lowercase();
         let powershell = self.shell == Shell::PowerShell;
-        if text.is_empty() || text.starts_with('#') {
+        let after = |at: usize| {
+            let (first, rest) = rest.get(at..)?.split_first()?;
+            Some(self.runs(first, &crate::commands::program(first), rest))
+        };
+        let is_function = self.made.contains(&first.text) || text.ends_with("()");
+        // An option is what is left of `command -v`.
+        if text.is_empty() || is_function || (!powershell && text.starts_with('-')) {
             return Runs::Nothing;
         }
         let has = |parts: &[&str]| {
@@ -166,8 +177,15 @@ impl Reader<'_> {
                 .any(|word| parts.iter().any(|part| word.contains(part)))
         };
         if powershell && !first.called {
+            // One entry of a `@{…}`.
+            if rest.first().is_some_and(|word| word.text == "=") {
+                return after(1).unwrap_or_default();
+            }
+            if text.contains('=') && text.starts_with(char::is_alphabetic) {
+                return Runs::Nothing;
+            }
             let is_expression = first.quoted
-                || text.starts_with(['$', '@', '[', '(', '-', ',', '+', '='])
+                || text.starts_with(['$', '@', '[', '(', '-', ',', '+', '=', '!'])
                 || text.starts_with(|c: char| c.is_ascii_digit())
                 || (text.len() > 1 && text.starts_with('.') && !text.contains(['/', '\\']));
             if is_expression {
@@ -189,12 +207,28 @@ impl Reader<'_> {
         let given = |options: &[&str]| rest.iter().any(|word| options.contains(&&*word.text));
         match program {
             "git" => self.git_runs(rest),
+            "return" | "throw" if powershell => after(0).unwrap_or_default(),
+            "function" => {
+                let body = rest.iter().position(|word| word.text == "{");
+                body.and_then(|at| after(at + 1)).unwrap_or_default()
+            }
+            "find" => {
+                let execs = rest.iter().enumerate().filter(|(_, word)| {
+                    matches!(&*word.text, "-exec" | "-execdir" | "-ok" | "-okdir")
+                });
+                let runs = execs.filter_map(|(at, _)| after(at + 1));
+                runs.max().unwrap_or_default()
+            }
             "fd" | "rg"
                 if has(&["--exec", "--pre"]) || (program == "fd" && given(&["-x", "-X"])) =>
             {
                 Runs::Code
             }
-            "awk" | "gawk" | "mawk" if has(&["system(", "getline", "| \"", "|\""]) => Runs::Code,
+            "awk" | "gawk" | "mawk"
+                if has(&["system(", "getline", "| \"", "|\""]) || given(&["-f", "--file"]) =>
+            {
+                Runs::Code
+            }
             "gh" if matches!(
                 rest.first().map(|word| &*word.text),
                 Some("extension" | "ext" | "alias" | "codespace")
@@ -204,23 +238,9 @@ impl Reader<'_> {
             }
             // Its files can be ones that something runs by itself.
             "gh" if given(&["checkout", "co"]) => Runs::Hooks,
-            "pwsh" | "powershell" => {
-                match rest
-                    .iter()
-                    .any(|word| word.text.to_lowercase().starts_with("-c"))
-                {
-                    true => Runs::Nothing,
-                    false => Runs::Code,
-                }
-            }
             "cmd" => Runs::Code,
             _ if is_shell(program) => {
-                let is_line = |word: &Word| {
-                    word.text.starts_with('-')
-                        && !word.text.starts_with("--")
-                        && word.text.ends_with('c')
-                };
-                match rest.iter().any(is_line) {
+                match gives_line(rest, matches!(program, "pwsh" | "powershell")) {
                     true => Runs::Nothing,
                     false => Runs::Code,
                 }
@@ -244,19 +264,42 @@ impl Reader<'_> {
         let runs_line = |word: &Word| word.text == "-x" || word.text.starts_with("--exec");
         match sub {
             "rebase" if rest.iter().any(runs_line) => Runs::Code,
-            _ if HOOKED_GIT.contains(&sub) => Runs::Hooks,
+            _ if is_in(HOOKED_GIT, sub) => Runs::Hooks,
             _ if is_in(QUIET_GIT, sub) => Runs::Nothing,
             _ => Runs::Code,
         }
     }
 
-    fn takes(&self, repo: Option<String>, number: Option<u32>, here: bool) {
+    /// The folder, when it is not one of the session's own.
+    fn elsewhere(&self, folder: &str) -> Option<String> {
+        match self.place(folder) {
+            Place::At(at) if self.protected.own().any(|own| at.starts_with(&own)) => None,
+            Place::At(at) => {
+                let path = at.join("/");
+                Some(if path.contains(':') {
+                    path
+                } else {
+                    format!("/{path}")
+                })
+            }
+            // Its repository cannot be looked up.
+            Place::Somewhere(_) | Place::InTmp(_) => Some(String::new()),
+        }
+    }
+
+    fn takes(&self, folder: &str, mut taken: Taken) {
         let own = self.protected.instead.repo.as_deref();
-        let is_own = |repo: &String| own.is_some_and(|own| own.eq_ignore_ascii_case(repo));
-        let taken = Taken {
-            repo: repo.filter(|repo| !is_own(repo) && !repo.contains([UNKNOWN, '$'])),
-            number,
-            here,
+        taken.folder = match &taken.repo {
+            None => self.elsewhere(folder),
+            Some(repo) if repo.contains([UNKNOWN, '$', '{']) => {
+                taken.repo = None;
+                self.elsewhere(folder)
+            }
+            Some(repo) if own.is_some_and(|own| own.eq_ignore_ascii_case(repo)) => {
+                taken.repo = None;
+                None
+            }
+            Some(_) => None,
         };
         let mut all = self.protected.code.taken.borrow_mut();
         if !all.contains(&taken) {
@@ -265,7 +308,7 @@ impl Reader<'_> {
     }
 
     fn git_takes(&self, words: &[Word], fed: &[String]) {
-        let Some((_, sub, rest)) = self.git_at(words, fed) else {
+        let Some((folder, sub, rest)) = self.git_at(words, fed) else {
             return;
         };
         let code = &self.protected.code;
@@ -280,9 +323,27 @@ impl Reader<'_> {
         }
         let values = self.values(rest, fed);
         let place = values.iter().find_map(|value| repo_at(value));
+        let remote = values.iter().find(|value| !value.starts_with('-'));
+        let updates_forks = match (sub, remote) {
+            ("fetch", None) => values.iter().any(|it| it == "--all" || it == "--multiple"),
+            ("pull", None) => true,
+            (_, remote) => remote.is_some_and(|remote| remote != "origin"),
+        };
+        if code.updates.get() && updates_forks {
+            code.updates_forks.set(true);
+        }
         for value in &values {
             if let Some(number) = pull_ref(value) {
-                self.takes(place.clone(), number, true);
+                let repo = place.clone();
+                self.takes(
+                    &folder,
+                    Taken {
+                        repo,
+                        number,
+                        here: true,
+                        ..Taken::default()
+                    },
+                );
             }
         }
         // A fork by its address is the other way to a pull request's code.
@@ -290,7 +351,15 @@ impl Reader<'_> {
         if let (Some(place), Some(own)) = (place, own)
             && is_fork(&place, own)
         {
-            self.takes(Some(place), None, true);
+            let repo = Some(place);
+            self.takes(
+                &folder,
+                Taken {
+                    repo,
+                    here: true,
+                    ..Taken::default()
+                },
+            );
         }
     }
 
@@ -307,6 +376,7 @@ impl Reader<'_> {
                 if here {
                     self.protected.code.updates.set(true);
                 }
+                let repo = named.clone();
                 let at = rest.iter().position(|word| *word == sub).unwrap_or(0);
                 let mut after = rest[at + 1..].iter();
                 let mut asked = None;
@@ -322,24 +392,37 @@ impl Reader<'_> {
                         }
                     }
                 }
-                match asked {
-                    // The pull request of the branch checked out, whose code is here already.
-                    None if !here => {}
-                    None => self.takes(named, None, here),
-                    Some(asked) => {
-                        let page = crate::outside::github_page(asked).map(|page| page.repo);
-                        let number = asked.trim_start_matches('#').parse().ok();
-                        let number = number.or_else(|| pull_ref(asked).flatten());
-                        self.takes(page.or(named), number, here);
-                    }
-                }
+                // Without one it asks which, or prints the pull request of the branch that is here.
+                let Some(asked) = asked else {
+                    return;
+                };
+                let page = crate::outside::github_page(asked).map(|page| page.repo);
+                let number = asked.trim_start_matches('#').parse().ok();
+                let number = number.or_else(|| pull_ref(asked).flatten());
+                let is_told = number.is_none() && !asked.contains([UNKNOWN, '$']);
+                let taken = Taken {
+                    repo: page.or(repo),
+                    number,
+                    branch: is_told.then(|| asked.to_owned()),
+                    here,
+                    ..Taken::default()
+                };
+                self.takes(self.cwd(), taken);
             }
             ("repo", Some("clone")) => {
                 let own = self.protected.instead.repo.as_deref();
                 let forks = rest.iter().filter(|word| word.contains('/'));
                 for fork in forks.map(|word| full_name(word)) {
                     if own.is_some_and(|own| is_fork(&fork, own)) {
-                        self.takes(Some(fork), None, true);
+                        let repo = Some(fork);
+                        self.takes(
+                            self.cwd(),
+                            Taken {
+                                repo,
+                                here: true,
+                                ..Taken::default()
+                            },
+                        );
                     }
                 }
             }
@@ -354,13 +437,48 @@ impl Reader<'_> {
                     let repo = owner
                         .zip(name)
                         .map(|(owner, name)| format!("{owner}/{name}"));
-                    let repo = repo.filter(|repo| !repo.contains('{'));
-                    self.takes(repo, number.parse().ok(), false);
+                    let number = number.parse().ok();
+                    self.takes(
+                        self.cwd(),
+                        Taken {
+                            repo,
+                            number,
+                            ..Taken::default()
+                        },
+                    );
                 }
             }
             _ => {}
         }
     }
+}
+
+/// Whether a shell is given its commands as a text, which is read by itself, and not a script.
+fn gives_line(words: &[Word], powershell: bool) -> bool {
+    let mut words = words.iter().map(|word| word.text.to_lowercase());
+    while let Some(word) = words.next() {
+        if !word.starts_with(['-', '+']) {
+            return false;
+        }
+        if powershell {
+            let valued = ["-ex", "-ep", "-in", "-ou", "-wi", "-w", "-ve", "-se", "-ps"];
+            match &*word {
+                word if word.starts_with("-c") => return true,
+                word if valued.iter().any(|it| word.starts_with(it)) => _ = words.next(),
+                word if word.starts_with("-no")
+                    || matches!(word, "-mta" | "-sta" | "-l" | "-login") => {}
+                _ => return false,
+            }
+        } else if !word.starts_with("--") {
+            if word.starts_with('-') && word.ends_with('c') {
+                return true;
+            }
+            if word.ends_with('o') {
+                words.next();
+            }
+        }
+    }
+    false
 }
 
 /// The number in a `refs/pull/5/head` or an address of the pull request; `Some(None)` when it
@@ -411,6 +529,7 @@ mod tests {
                 browser: false,
                 repo: Some("Owner/App".into()),
             },
+            own: vec!["q:/repos/app".into()],
             ..Protected::default()
         };
         judge(command, shell, r"Q:\Repos\app", &protected);
@@ -452,6 +571,16 @@ mod tests {
             "fd -e js -x node",
             "gh pr checkout 5 && npm ci",
             "cmd //c build.bat",
+            "bash build.sh -c",
+            "bash -o pipefail build.sh",
+            "function build { npm ci; }",
+            "build() { npm ci; }; build",
+            "trap 'npm ci' EXIT",
+            "awk -f x.awk a",
+            "find . -exec grep y {} \\; -exec node {} \\;",
+            "case $x in a) ls;; b) npm ci;; esac",
+            "echo $(( $(npm ci) + 1 ))",
+            "files=($(npm ls))",
         ] {
             let runs = read(command, Shell::Bash).runs.get();
             assert_eq!(runs, Runs::Code, "{command}");
@@ -471,6 +600,12 @@ mod tests {
             "pwsh -Command \"npm ci\"",
             "iex 'npm ci'",
             "Get-ChildItem *.js | % { node $_.FullName }",
+            "pwsh -File build.ps1 -Clean",
+            "powershell -ExecutionPolicy Bypass -File build.ps1 -CI",
+            "pwsh build.ps1 -c",
+            "function build { npm ci }",
+            "return npm ci",
+            "$h = @{ a = npm ls }",
         ] {
             let runs = read(command, Shell::PowerShell).runs.get();
             assert_eq!(runs, Runs::Code, "{command}");
@@ -498,6 +633,16 @@ mod tests {
             "awk '{print $1}' a | tr a b",
             "echo \"$(cat a)\"",
             "sleep 5 && ps",
+            "command -v node",
+            "echo $((1+2)); sed -n \"$((N-5)),$((N+5))p\" a.rs",
+            "((i++)); for ((i=0;i<3;i++)); do echo $i; done",
+            "files=(a b c); echo ${files[0]}",
+            "case $x in a) echo 1;; b) echo 2;; *) echo 3;; esac",
+            "cygpath -w a",
+            "log() { echo \"$1\"; }; log x",
+            "function log { echo x; }; log y",
+            "bash -lc 'ls'",
+            "bash -o pipefail -c 'ls | cat'",
         ] {
             let runs = read(command, Shell::Bash).runs.get();
             assert_eq!(runs, Runs::Nothing, "{command}");
@@ -510,6 +655,13 @@ mod tests {
             "(Get-Content a).Count",
             "foreach ($f in 'a', 'b') { Get-Content $f }",
             "New-Item -ItemType Directory x | Out-Null",
+            "ls | Select-Object @{n='S';e={$_.Length}}",
+            "if (!(Test-Path a)) { 'no' }; if (!$x) { 'no' }",
+            "[PSCustomObject]@{ Name = $x }",
+            "$h = @{ a = 1; b = 'x' }",
+            "switch ($x) { 'a' { 'b' } default { 'c' } }",
+            "Invoke-WebRequest https://example.invalid -OutFile a",
+            "powershell -NoProfile -ExecutionPolicy Bypass -Command \"ls\"",
         ] {
             let runs = read(command, Shell::PowerShell).runs.get();
             assert_eq!(runs, Runs::Nothing, "{command}");
@@ -520,6 +672,9 @@ mod tests {
             "git worktree add ../x pr-5",
             "gh pr checkout 5",
             "git pull && git push",
+            "git reset --hard FETCH_HEAD",
+            "gh pr diff 5 | git apply",
+            "git restore --source FETCH_HEAD -- .",
         ] {
             let runs = read(command, Shell::Bash).runs.get();
             assert_eq!(runs, Runs::Hooks, "{command}");
@@ -542,6 +697,7 @@ mod tests {
                 "gh pr checkout 5 -R other/thing",
                 of("other/thing", Some(5), true),
             ),
+            ("gh co 5", own(5, true)),
             ("gh pr checkout mika:patch-1", (None, None, true)),
             ("gh pr diff 5 | head -200", own(5, false)),
             ("gh api repos/owner/app/pulls/5/files", own(5, false)),
@@ -602,6 +758,27 @@ mod tests {
                 read(command, Shell::Bash).taken.take().is_empty(),
                 "{command}"
             );
+        }
+        let one = |command: &str| read(command, Shell::Bash).taken.take().remove(0);
+        assert_eq!(one("gh pr checkout fix").branch.as_deref(), Some("fix"));
+        assert_eq!(one("gh pr checkout 5").folder, None);
+        for (command, folder) in [
+            ("cd ../other && gh pr checkout 5", "q:/repos/other"),
+            ("git -C ../other fetch origin pull/5/head", "q:/repos/other"),
+            ("cd $X && gh pr checkout 5", ""),
+        ] {
+            assert_eq!(one(command).folder.as_deref(), Some(folder), "{command}");
+        }
+        for (command, updates) in [
+            ("git fetch origin main", false),
+            ("git fetch", false),
+            ("git fetch mika", true),
+            ("git fetch --all", true),
+            ("git pull", true),
+        ] {
+            let code = read(command, Shell::Bash);
+            assert!(code.updates.get());
+            assert_eq!(code.updates_forks.get(), updates, "{command}");
         }
         assert!(read("git pull", Shell::Bash).updates.get());
         assert!(!read("git status", Shell::Bash).updates.get());

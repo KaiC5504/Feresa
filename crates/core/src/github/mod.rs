@@ -544,6 +544,17 @@ pub async fn pull_files(core: &Core, params: &GithubItemParams) -> Result<Vec<Fi
     Ok(files)
 }
 
+/// The number of the pull request that GitHub CLI finds by its branch.
+pub(crate) async fn pull_of_branch(core: &Core, repo: &GithubRepo, branch: &str) -> Option<u32> {
+    let named = format!("{}/{}", repo.owner, repo.repo);
+    let args = ["pr", "view", branch, "-R", &named, "--json", "number"];
+    let said = run(core, args.map(str::to_owned).to_vec(), None)
+        .await
+        .ok()?;
+    let said: Value = serde_json::from_slice(&said).ok()?;
+    u32::try_from(said["number"].as_u64()?).ok()
+}
+
 /// The paths a pull request of any repository changes, and how.
 pub(crate) async fn changed_paths(
     core: &Core,

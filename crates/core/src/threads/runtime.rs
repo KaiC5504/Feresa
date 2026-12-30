@@ -1017,10 +1017,13 @@ impl ThreadTask {
                     HookAnswer::Refuse(reason)
                 } else {
                     let held = outside::holds(&core, &self.session_id, &ask).await;
-                    core.commands
-                        .begin(&core, &self.session_id, &self.id, workdir, &ask)
-                        .await;
-                    core.programs.asked(&self.id, &ask);
+                    // Claude Code tells of no end of a Monitor.
+                    if ask.tool != "Monitor" {
+                        core.commands
+                            .begin(&core, &self.session_id, &self.id, workdir, &ask)
+                            .await;
+                        core.programs.asked(&self.id, &ask);
+                    }
                     held.map_or(HookAnswer::Nothing, |held| {
                         let why = held.why.clone();
                         if !held.code.is_empty() {
