@@ -18,6 +18,7 @@ use feresa_helper_protocol::{
 };
 use windows_sys::Win32::Foundation::{
     DUPLICATE_SAME_ACCESS, DuplicateHandle, HANDLE, HANDLE_FLAG_INHERIT, SetHandleInformation,
+    WAIT_OBJECT_0,
 };
 use windows_sys::Win32::System::Console::{GetStdHandle, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE};
 use windows_sys::Win32::System::Threading::{
@@ -327,11 +328,20 @@ pub struct Successor {
 
 impl Successor {
     fn end(&self) {
+        self.terminate();
+        self.ended_within(ANSWER);
+    }
+
+    fn terminate(&self) {
         // SAFETY: the handle is this helper's own of a program it started.
-        unsafe {
-            TerminateProcess(self.process.as_raw_handle(), 1);
-            WaitForSingleObject(self.process.as_raw_handle(), ANSWER.as_millis() as u32);
-        }
+        unsafe { TerminateProcess(self.process.as_raw_handle(), 1) };
+    }
+
+    fn ended_within(&self, wait: Duration) -> bool {
+        // SAFETY: as above.
+        let waited =
+            unsafe { WaitForSingleObject(self.process.as_raw_handle(), wait.as_millis() as u32) };
+        waited == WAIT_OBJECT_0
     }
 
     fn answer(&self) -> Result<Pass, String> {
@@ -340,6 +350,52 @@ impl Successor {
             Ok(pass) => Ok(pass),
             Err(RecvTimeoutError::Timeout) => Err("it did not answer in time".to_string()),
             Err(RecvTimeoutError::Disconnected) => Err("it ended".to_string()),
+        }
+    }
+}
+
+/// A new helper that waits for the children. It ends with this, unless they are handed to it.
+pub struct Prepared(Option<(Successor, File)>);
+
+impl Prepared {
+    /// Does all of a hand-over that takes time and touches no child.
+    pub fn start(exe: &Path, args: &[String]) -> Result<Prepared, String> {
+        console::parts_hold()?;
+        Prepared::started(exe, args)
+    }
+
+    fn started(exe: &Path, args: &[String]) -> Result<Prepared, String> {
+        let (process, pid, to, from) =
+            start_beside(exe, args).map_err(|err| format!("it cannot be started: {err}"))?;
+        let successor = Successor {
+            process: Arc::new(process),
+            pid,
+            passes: listen(from),
+            gap: Duration::ZERO,
+        };
+        let prepared = Prepared(Some((successor, to)));
+        let (successor, _) = prepared.0.as_ref().expect("just made");
+        match successor.answer()? {
+            Pass::Ready(ready) if negotiate(ready.versions, HANDOVER).is_some() => Ok(prepared),
+            Pass::Ready(ready) => Err(format!("it speaks {:?}", ready.versions)),
+            other => Err(format!("it began with {other:?}")),
+        }
+    }
+
+    pub fn pid(&self) -> Option<u32> {
+        self.0.as_ref().map(|(successor, _)| successor.pid)
+    }
+
+    fn taken(mut self) -> Option<(Successor, File)> {
+        self.0
+            .take_if(|(successor, _)| !successor.ended_within(Duration::ZERO))
+    }
+}
+
+impl Drop for Prepared {
+    fn drop(&mut self) {
+        if let Some((successor, _)) = &self.0 {
+            successor.terminate();
         }
     }
 }
@@ -384,26 +440,25 @@ pub enum StoodBy {
 }
 
 impl Engine {
-    /// Starts `exe` and gives it every child. On an error nothing has changed. After it the pipe's
-    /// name and the lock are to be let go, then `stand_by` called.
-    pub fn hand_over(&self, exe: &Path, args: &[String], token: &str) -> Result<Successor, String> {
-        let consoles = {
-            let state = self.inner.lock();
-            let mut handles = state.children.values().filter_map(|it| it.handles.as_ref());
-            handles.any(|handles| handles.pty.is_some())
-        };
-        if consoles {
+    /// Gives every child to `prepared`, or to an `exe` started now. On an error nothing has
+    /// changed. After it the pipe's name and the lock are to be let go, then `stand_by` called.
+    pub fn hand_over(
+        &self,
+        prepared: Option<Prepared>,
+        exe: &Path,
+        args: &[String],
+        token: &str,
+    ) -> Result<Successor, String> {
+        let ready = prepared.and_then(Prepared::taken);
+        if ready.is_none() && self.has_consoles() {
             console::parts_hold()?;
         }
         self.freed()?;
-        let (process, pid, mut to, from) =
-            start_beside(exe, args).map_err(|err| format!("it cannot be started: {err}"))?;
-        let mut successor = Successor {
-            process: Arc::new(process),
-            pid,
-            passes: listen(from),
-            gap: Duration::ZERO,
+        let ready = match ready {
+            Some(ready) => Some(ready),
+            None => Prepared::started(exe, args)?.taken(),
         };
+        let (mut successor, mut to) = ready.ok_or("it ended")?;
         let overseer = Overseer::of(successor.process.clone());
         let passed = self.pass_all(&mut successor, &mut to, token);
         drop(overseer);
@@ -427,6 +482,12 @@ impl Engine {
                 Err(why)
             }
         }
+    }
+
+    fn has_consoles(&self) -> bool {
+        let state = self.inner.lock();
+        let mut handles = state.children.values().filter_map(|it| it.handles.as_ref());
+        handles.any(|handles| handles.pty.is_some())
     }
 
     /// Waits until the helper before this one has written all it had begun, then lets it go.
@@ -453,11 +514,6 @@ impl Engine {
         token: &str,
     ) -> Result<(), String> {
         let failed = |err: io::Error| format!("it cannot be given the children: {err}");
-        match successor.answer()? {
-            Pass::Ready(ready) if negotiate(ready.versions, HANDOVER).is_some() => {}
-            Pass::Ready(ready) => return Err(format!("it speaks {:?}", ready.versions)),
-            other => return Err(format!("it began with {other:?}")),
-        }
         let process = successor.process.as_raw_handle();
         // The bulk goes while the children are still read, so little is left for the gap.
         let ids: Vec<u64> = self.inner.lock().children.keys().copied().collect();

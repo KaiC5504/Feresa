@@ -66,6 +66,10 @@ const HAND_OVER_WAIT: Duration = Duration::from_secs(40);
 const NAMED_AGAIN: Duration = Duration::from_secs(15);
 /// The first version in which a helper can hand its children over.
 const HANDS_OVER: u32 = 2;
+/// The first in which it can start the next helper ahead of that.
+const PREPARES: u32 = 3;
+/// How long the next helper may take to start: past it the hand-over starts one itself.
+const PREPARE_WAIT: Duration = Duration::from_secs(12);
 const READ_BUFFER: usize = 64 << 10;
 
 #[derive(Debug, Clone)]
@@ -230,6 +234,41 @@ async fn reach_again(opts: &HelperOptions, slot: Slot) -> Result<Arc<Conn>, (Slo
                 return Err((slot, gone));
             }
             _ => tokio::time::sleep(NAMED_LOOK).await,
+        }
+    }
+}
+
+/// The installed helper, started beside a running one of another build, so that chats stand still
+/// only while it is given the children. Kept until `take_over` is done: it ends with this unless
+/// it has them by then.
+pub struct NextHelper(#[allow(dead_code)] NamedPipeClient);
+
+impl NextHelper {
+    /// `None` when the running helper stays or cannot start another ahead of time. The core that
+    /// is connected to it notices nothing.
+    pub async fn start(opts: &HelperOptions) -> io::Result<Option<NextHelper>> {
+        let build = helper_build(&opts.helper_exe)?;
+        // The second is always the later one, whose children are handed over.
+        let mut link = find(opts, Slot::Second).await?;
+        if link.is_none() {
+            link = find(opts, Slot::Main).await?;
+        }
+        let Some(Link { mut pipe, file, .. }) = link else {
+            return Ok(None);
+        };
+        if file.build == build || file.protocol[1] < PREPARES {
+            return Ok(None);
+        }
+        let prepare = ToHelper::Prepare(hello(opts, file.token));
+        write_frame_async(&mut pipe, &prepare.to_frame()).await?;
+        pipe.flush().await?;
+        let answer = tokio::time::timeout(PREPARE_WAIT, read_frame_async(&mut pipe))
+            .await?
+            .map_err(io::Error::other)?;
+        match FromHelper::from_frame(answer) {
+            Ok(FromHelper::Prepared) => Ok(Some(NextHelper(pipe))),
+            Ok(FromHelper::Error { message, .. }) => Err(io::Error::other(message)),
+            _ => Err(io::Error::other("it did not answer with Prepared")),
         }
     }
 }
@@ -901,7 +940,9 @@ impl ConnShared {
                 state.leaving = true;
                 state.replaced = true;
             }
-            FromHelper::Welcome(_) => tracing::debug!("a second Welcome from the helper"),
+            FromHelper::Welcome(_) | FromHelper::Prepared => {
+                tracing::debug!("an answer from the helper to nothing asked");
+            }
         }
     }
 
@@ -1528,6 +1569,15 @@ struct Greeted {
     server: Server,
 }
 
+fn hello(opts: &HelperOptions, token: String) -> Hello {
+    Hello {
+        magic: MAGIC.into(),
+        versions: PROTOCOL,
+        token,
+        data_dir: opts.data_dir.to_string_lossy().into_owned(),
+    }
+}
+
 /// Hello, then Welcome.
 async fn say_hello(opts: &HelperOptions, link: Link) -> io::Result<Greeted> {
     let Link {
@@ -1537,12 +1587,7 @@ async fn say_hello(opts: &HelperOptions, link: Link) -> io::Result<Greeted> {
     } = link;
     let (read, mut write) = tokio::io::split(pipe);
     let mut read = BufReader::with_capacity(READ_BUFFER, read);
-    let hello = ToHelper::Hello(Hello {
-        magic: MAGIC.into(),
-        versions: PROTOCOL,
-        token: file.token,
-        data_dir: opts.data_dir.to_string_lossy().into_owned(),
-    });
+    let hello = ToHelper::Hello(hello(opts, file.token));
     write_frame_async(&mut write, &hello.to_frame()).await?;
     write.flush().await?;
     let answer = tokio::time::timeout(WELCOME_WAIT, read_frame_async(&mut read))

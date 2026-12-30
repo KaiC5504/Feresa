@@ -240,6 +240,7 @@ fn to_helper_messages() -> Vec<(ToHelper, u16)> {
         (ToHelper::Shutdown, 13),
         (ToHelper::HandOver, 18),
         (ToHelper::TakeMainName, 19),
+        (ToHelper::Prepare(fixed_hello()), 20),
     ]
 }
 
@@ -294,6 +295,7 @@ fn from_helper_messages() -> Vec<(FromHelper, u16)> {
             14,
         ),
         (FromHelper::Replaced, 15),
+        (FromHelper::Prepared, 21),
     ];
     for (record, kind) in some_records().into_iter().zip([258, 257, 257, 258, 16, 17]) {
         messages.push((FromHelper::Record { child: 7, record }, kind));

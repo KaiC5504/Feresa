@@ -44,8 +44,9 @@ The core sends Hello first; the helper answers Welcome, or Error then closes the
 
 No common version: Error `version`. Wrong magic, token or calling program: Error `refused`.
 
-This build speaks `PROTOCOL = [1, 2]`. Version 2 added HandOver and TakeMainName; everything else is
-as in 1, and a core sends neither to a helper that answered version 1. Every core speaks the current helper protocol and the one
+This build speaks `PROTOCOL = [1, 3]`. Version 2 added HandOver and TakeMainName, version 3 Prepare
+and Prepared; everything else is as in 1, and a core sends none of them to a helper that does not
+speak their version. Every core speaks the current helper protocol and the one
 before, so an ordinary update never waits for the helper.
 
 ## Core to helper
@@ -64,6 +65,7 @@ before, so an ordinary update never waits for the helper.
 | 13 | Shutdown | 0 | `{}`: end every child, wait up to 5 s per tree, exit |
 | 18 | HandOver | 0 | `{}`, since 2: pass every child to the helper in the core's install folder |
 | 19 | TakeMainName | 0 | `{}`, since 2: the helper with the main name is gone, so take it |
+| 20 | Prepare | 0 | as Hello and in its place, since 3: start the next helper now, for a HandOver to come |
 | 256 | Write | child | header `{"after","tag","last"}`, payload: the bytes for stdin |
 
 Spawn fields:
@@ -91,6 +93,7 @@ so the core rejoins them the same way (`ChunkJoiner`).
 | 15 | Replaced | 0 | `{}`: another core connected; this connection ends |
 | 16 | StdinClosed | child | record `{"seq","at_ms"}` |
 | 17 | Exit | child | record `{"seq","at_ms","code","stderr_tail"}`; `code` is `null` when there is none |
+| 21 | Prepared | 0 | `{}`, since 3: the next helper runs and waits |
 | 257 | Out | child | header `{"seq","at_ms","offset"}`, payload: stdout bytes |
 | 258 | In | child | header `{"seq","at_ms","after","tag","last"}`, payload: the bytes written |
 
@@ -142,6 +145,12 @@ Nothing is ever dropped at a limit: reading pauses and the child waits.
   left the core sends it Shutdown, then TakeMainName to the newer one.
 
 ## Handing over to another build
+
+A core that waits for its turn beside the running one (`--next`) and brings another helper sends
+Prepare on a connection of its own, which does not replace the running core. Step 1 below, the start
+of the new program and its Ready are then over before any chat stands still. The new helper waits for
+as long as that connection is open; when it closes without a hand-over, the helper ends it. Without
+Prepare, or when the prepared one has died, HandOver does all of it.
 
 A core whose own build differs from the running helper's sends HandOver. The helper starts the
 `feresa-helper.exe` itself, with `--successor`, and speaks to it over that program's stdin and

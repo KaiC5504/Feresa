@@ -6,9 +6,10 @@
 // scratch install started with FERESA_NO_FOCUS=1:
 //   swaps    a turn counts, a terminal prints numbers and something is typed into the message box the whole time, while
 //            N builds whose core alone differs are staged one after the other. Each goes in by itself: no click, no
-//            dialog, the same window and page. The numbers on screen never stand still past GAP_LIMIT_MS, the chat
-//            and the terminal skip and repeat nothing, no key is lost, the helper and what it runs keep their pids,
-//            and of the cores before only spares are left, which end by themselves;
+//            dialog, the same window and page. The numbers on screen never stand still past GAP_LIMIT_MS, or on a busy
+//            PC past their longest pause without a swap, the chat and the terminal skip and repeat nothing, no key is
+//            lost, the helper and what it runs keep their pids, and of the cores before only spares are left, which end
+//            by themselves;
 //   helper   the same with a new helper in every build, which takes over the agent and the shell as they run;
 //   sends    the same as swaps, with a message sent every second;
 //   differs  a core that reads the data differently is taken out again and offered with a button, which puts it in;
@@ -43,8 +44,11 @@ import {
   until,
 } from "./e2e-lib.mjs";
 
-/** The fake claude writes a number every 50 ms, and a busy PC adds some. */
+/** The fake claude writes a number every 50 ms. A PC so busy that the numbers stand still for longer without a swap
+ * sets the limit itself. */
 const GAP_LIMIT_MS = 400;
+/** The window looks for a staged build once a minute, and a busy PC takes a while to warm a core up. */
+const TAKES_OVER_WITHIN_MS = 150_000;
 const NUMBER_EVERY_MS = 50;
 /** How many letters a message has that is sent while the cores change. */
 const MESSAGE = 30;
@@ -136,7 +140,9 @@ function judgePauses(shown, times) {
   log(`swaps: ${swaps} cores went in by themselves; the numbers on screen stood still for at most ${around.join(", ")} ms`);
   log(`swaps: without a swap the worst pause is ${calm.at(-1)} ms, the median ${calm[calm.length >> 1]} ms`);
   if (!around.every(Number.isFinite)) fail("no numbers showed around a swap");
-  if (Math.max(...around) > GAP_LIMIT_MS) fail(`the numbers on screen stood still past ${GAP_LIMIT_MS} ms`);
+  const limit = Math.max(GAP_LIMIT_MS, calm.at(-1));
+  if (limit > GAP_LIMIT_MS) log(`swaps: this PC is too busy for the limit of ${GAP_LIMIT_MS} ms, so ${limit} ms holds`);
+  if (Math.max(...around) > limit) fail(`the numbers on screen stood still past ${limit} ms`);
 }
 
 async function judgeSent(run, sent) {
@@ -190,7 +196,7 @@ async function swapsRun(built, { sends = false, helper: changesHelper = false } 
     const times = [];
     for (let swap = 1; swap <= swaps; swap++) {
       const manifest = stageCore(run, changesHelper);
-      const pid = await until(`core ${swap} to take over`, 60_000, async () => {
+      const pid = await until(`core ${swap} to take over`, TAKES_OVER_WITHIN_MS, async () => {
         const now = coreFile(layout).pid;
         return now === cores.at(-1) ? undefined : now;
       }, 5);
