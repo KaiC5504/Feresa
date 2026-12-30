@@ -290,7 +290,8 @@ def main() -> None:
     args = parser.parse_args()
 
     if args.command == "stop":
-        must_on_mac("sim", STOP)
+        # Not "sim": the Mac refuses that on a low battery, when a simulator should go most of all.
+        must_on_mac("plain", STOP)
         return
     if args.command in ("phone", "build"):
         push()
