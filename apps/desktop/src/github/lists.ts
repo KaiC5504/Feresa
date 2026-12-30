@@ -42,6 +42,12 @@ export const isLow = (summary: GithubSummary) => has(summary, LOW);
 /** One for each category a title starts with, which the core sets by the title. */
 export const CATEGORY_LABELS = ["bug", "performance", "feature", "improvement", "design", "security", "tests", "documentation", "question"];
 
+/** The category, then the priority, then the rest as GitHub gave them. */
+export function inOrder<L extends { name: string }>(labels: L[]): L[] {
+  const place = ({ name }: L) => (CATEGORY_LABELS.includes(name.toLowerCase()) ? 0 : PRIORITIES.includes(name.toLowerCase()) ? 1 : 2);
+  return [...labels].sort((a, b) => place(a) - place(b));
+}
+
 /** Rows shown at first, and added each time the end is reached. */
 const ROWS = 30;
 /** GitHub's search never gives more than this many, however many match. */
