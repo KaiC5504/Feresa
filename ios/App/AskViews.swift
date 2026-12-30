@@ -10,6 +10,8 @@ struct CommandText: View {
             .type(14, .regular, .monospaced)
             .foregroundStyle(Color(hex: 0xdddddd))
             .textSelection(.enabled)
+            // With large text the room can come out a line short, and the end of what is allowed would be cut.
+            .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 12)
             .padding(.vertical, 10)
