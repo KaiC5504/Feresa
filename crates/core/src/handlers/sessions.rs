@@ -197,6 +197,10 @@ async fn make_from(
 /// A session of `project` about to get a worktree; its steps are told until it is dropped.
 pub(super) fn begin(core: &Core, project: &Project, from: Option<GithubLink>) -> Start {
     let (events, project_id) = (core.events.clone(), project.id.clone());
+    let name = match &from {
+        Some(from) => format!("{} #{}", project.name, from.number),
+        None => project.name.clone(),
+    };
     let tell = move |step| {
         let mut out = Outbox::default();
         out.broadcast::<OnSessionMaking>(&SessionMaking {
@@ -206,7 +210,8 @@ pub(super) fn begin(core: &Core, project: &Project, from: Option<GithubLink>) ->
         });
         events.publish(out);
     };
-    core.starts.begin(Path::new(&project.path), Box::new(tell))
+    core.starts
+        .begin(Path::new(&project.path), name, Box::new(tell))
 }
 
 /// A chat without a project, in a folder of its own.

@@ -3,7 +3,7 @@
     reason = "in a test, a pipe end one of these takes only delays a child's exit"
 )]
 
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -976,11 +976,40 @@ async fn a_session_being_made_tells_its_steps() {
     let repo = repo_with_untracked_files(folders.path()).await;
     let project = client.add_project(&repo).await.unwrap().id;
     copy_into_worktrees(&mut client, &project, &[".env", "kept"]).await;
+    let mut window = core.client().await;
     worktree_session(&mut client, &project).await;
     // It has no remote to fetch from, and the repository in `kept` is not copied.
     for step in [MakingStep::Adding, MakingStep::Copying { files: 3 }] {
-        let told = client.next_event::<OnSessionMaking>().await;
+        let told = window.next_event::<OnSessionMaking>().await;
         assert_eq!((told.project_id, told.step), (project.clone(), step));
+    }
+    core.stop().await;
+}
+
+#[tokio::test]
+async fn sessions_made_at_once_each_get_a_worktree_with_all_files() {
+    let core = TestCore::start().await;
+    let folders = feresa_testing::tempdir().unwrap();
+    let mut client = core.client().await;
+    let repo = repo_with_untracked_files(folders.path()).await;
+    for n in 0..250 {
+        write(&repo, &format!("many/{}/{n}.txt", n % 7), &n.to_string());
+    }
+    let project = client.add_project(&repo).await.unwrap().id;
+    copy_into_worktrees(&mut client, &project, &["many"]).await;
+    let (mut second, mut third) = (core.client().await, core.client().await);
+    let (a, b, c) = tokio::join!(
+        worktree_session(&mut client, &project),
+        worktree_session(&mut second, &project),
+        worktree_session(&mut third, &project),
+    );
+    let made: HashSet<&str> = [&a, &b, &c].map(|one| one.workdir.as_str()).into();
+    assert_eq!(made.len(), 3);
+    for folder in made {
+        for n in 0..250 {
+            let file = Path::new(folder).join(format!("many/{}/{n}.txt", n % 7));
+            assert_eq!(std::fs::read_to_string(file).unwrap(), n.to_string());
+        }
     }
     core.stop().await;
 }

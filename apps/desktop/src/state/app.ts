@@ -408,10 +408,11 @@ export function createAppState(
     const projectId = sessions.get(sessionId)?.project_id;
     return starting.has(sessionId) || (projectId !== undefined && (startingInProject.get(projectId) ?? 0) > 0);
   };
+  const making = createMaking(conn);
+  // By project, the first issue of each session a start of picked issues still has to make.
+  const [bulk, setBulk] = createSignal<ReadonlyMap<string, GithubLink[]>>(new Map());
   // Sessions whose first chat could not be made. A later start linking exactly the same uses one;
   // one that shares only some of its issues is deleted first, so no issue ends up in two sessions.
-  const making = createMaking(conn);
-  const [bulk, setBulk] = createSignal<ReadonlyMap<string, GithubLink[]>>(new Map());
   const [unstarted, setUnstarted] = createSignal<ReadonlySet<string>>(new Set());
   const leftover = (sessionId: string) => unstarted().has(sessionId) && threads.list(sessionId).length === 0;
 
@@ -1116,6 +1117,7 @@ export function createAppState(
       setBulk((now) => withEntry(now, projectId, groups.map((group) => group[0]!)));
       const starts: Promise<StartFailure[]>[] = [];
       for (const group of groups) {
+        making.begun(projectId, group[0]);
         const fetched = making.fetched(projectId, group[0]);
         const started = start(group);
         starts.push(started);

@@ -23,7 +23,8 @@ const keyOf = (projectId: string, from?: GithubLink) =>
 /** What the core is at with the sessions this window has it make, by the project and what each starts from. */
 export function createMaking(conn: Connection) {
   const [steps, setSteps] = createSignal<ReadonlyMap<string, MakingStep>>(new Map());
-  const asked = new Set<string>();
+  // Two chats started without an issue in one project cannot be told apart, so they share a key.
+  const asked = new Map<string, number>();
   const waiting = new Map<string, () => void>();
 
   onEvent(conn, "session.making", ({ project_id, from, step }) => {
@@ -38,12 +39,17 @@ export function createMaking(conn: Connection) {
       const step = steps().get(keyOf(projectId, from));
       return step && stepWords(step);
     },
-    begun: (projectId: string, from?: GithubLink) => void asked.add(keyOf(projectId, from)),
+    begun(projectId: string, from?: GithubLink) {
+      const key = keyOf(projectId, from);
+      asked.set(key, (asked.get(key) ?? 0) + 1);
+    },
     /** Resolves once the newest code is there for this one, and so for the next. */
     fetched: (projectId: string, from?: GithubLink) =>
       new Promise<void>((resolve) => waiting.set(keyOf(projectId, from), resolve)),
     ended(projectId: string, from?: GithubLink) {
       const key = keyOf(projectId, from);
+      const others = (asked.get(key) ?? 1) - 1;
+      if (others > 0) return void asked.set(key, others);
       asked.delete(key);
       waiting.delete(key);
       setSteps((now) => withEntry(now, key, undefined));

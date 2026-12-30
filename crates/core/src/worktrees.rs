@@ -189,12 +189,12 @@ pub async fn create_for(
     // Explicit destinations, so a clone that fetches only one branch still gets these.
     let spec = |branch| format!("+refs/heads/{branch}:refs/remotes/origin/{branch}");
     let base_spec = spec(&head.base);
-    going.fetching();
     if head.cross_repo {
         return from_pull_ref(repo, &root, n, head, (base_spec, base), going).await;
     }
     let remote = format!("origin/{}", head.branch);
-    if let Some(said) = try_fetch(repo, &[spec(&head.branch), base_spec.clone()]).await? {
+    let specs = [spec(&head.branch), base_spec.clone()];
+    if let Some(said) = going.fetch(try_fetch(repo, &specs)).await? {
         // A merged pull request's branch is usually deleted; GitHub keeps its head under
         // `refs/pull`. Any other refusal is passed on, so an open pull request's session never
         // ends up on a `pr-<n>` whose pushes miss the pull request.
@@ -278,15 +278,16 @@ async fn from_pull_ref(
     (base_spec, base): (String, String),
     going: &Start,
 ) -> anyhow::Result<Made> {
-    let _turn = going.adding().await;
+    let mut turn = going.adding().await;
     let (branch, path) = free_branch(repo, root, &format!("pr-{n}")).await?;
     let specs = [
         format!("+refs/pull/{n}/head:refs/heads/{branch}"),
         base_spec,
     ];
-    if let Some(said) = try_fetch(repo, &specs).await? {
+    if let Some(said) = going.fetch(try_fetch(repo, &specs)).await? {
         return Err(FetchFailed(said).into());
     }
+    turn.goes_on();
     let add = ["worktree", "add", path_text(&path)?, &branch];
     git::run_within(repo, &[head.options(), &add].concat(), ADD_TIMEOUT).await?;
     Ok(Made {
