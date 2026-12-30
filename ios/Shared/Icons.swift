@@ -10,8 +10,6 @@ nonisolated enum IconName: CaseIterable {
     case back
     /// own drawing in tools/phone-icons.mjs
     case batch
-    /// bell in apps/desktop/src/ui/Icon.tsx
-    case bell
     /// branch in apps/desktop/src/chat/icons.tsx
     case branch
     /// bulb in apps/desktop/src/chat/icons.tsx
@@ -36,8 +34,6 @@ nonisolated enum IconName: CaseIterable {
     case desktop
     /// devices in apps/desktop/src/ui/Icon.tsx
     case devices
-    /// dot in apps/desktop/src/chat/icons.tsx
-    case dot
     /// down in apps/desktop/src/chat/icons.tsx
     case down
     /// download in apps/desktop/src/ui/Icon.tsx
@@ -84,8 +80,6 @@ nonisolated enum IconName: CaseIterable {
     case phoneOff
     /// pick in apps/desktop/src/ui/Icon.tsx
     case pick
-    /// play in apps/desktop/src/ui/Icon.tsx
-    case play
     /// plug in apps/desktop/src/chat/icons.tsx
     case plug
     /// plus in apps/desktop/src/ui/Icon.tsx
@@ -104,8 +98,6 @@ nonisolated enum IconName: CaseIterable {
     case send
     /// skill in apps/desktop/src/chat/icons.tsx
     case skill
-    /// own drawing in tools/phone-icons.mjs
-    case sliders
     /// stop in apps/desktop/src/chat/icons.tsx
     case stop
     /// terminal in apps/desktop/src/chat/icons.tsx
@@ -130,7 +122,6 @@ nonisolated enum IconName: CaseIterable {
         case .attach: "M20 11.5 L12.5 19 C10.509 20.493 7.724 20.295 5.964 18.536 C4.205 16.776 4.007 13.991 5.5 12 L13 4.5 C14.298 3.202 16.402 3.202 17.7 4.5 C18.998 5.798 18.998 7.902 17.7 9.2 L10.2 16.7 C9.527 17.298 8.505 17.268 7.869 16.631 C7.232 15.995 7.202 14.973 7.8 14.3 L14.8 7.3"
         case .back: "M15 6 L9 12 L15 18"
         case .batch: "M9 18 C12.314 18 15 15.314 15 12 C15 8.686 12.314 6 9 6 C5.686 6 3 8.686 3 12 C3 15.314 5.686 18 9 18 Z M14.5 6.6 C16.57 7.603 17.885 9.7 17.885 12 C17.885 14.3 16.57 16.397 14.5 17.4"
-        case .bell: "M6 17 L6 11 C6 7.686 8.686 5 12 5 C15.314 5 18 7.686 18 11 L18 17 Z M4 17 L20 17 M10.5 20.5 L13.5 20.5"
         case .branch: "M8 5 L8 14 M8 19 C9.105 19 10 18.105 10 17 C10 15.895 9.105 15 8 15 C6.895 15 6 15.895 6 17 C6 18.105 6.895 19 8 19 Z M16 9 C17.105 9 18 8.105 18 7 C18 5.895 17.105 5 16 5 C14.895 5 14 5.895 14 7 C14 8.105 14.895 9 16 9 Z M16 9 C16 13.5 8 11.5 8 15"
         case .bulb: "M9 18 L15 18 M10 21 L14 21 M12 3 C9.379 2.984 7.051 4.67 6.25 7.166 C5.449 9.661 6.36 12.388 8.5 13.9 C9.1 14.4 9.5 15.1 9.5 16 L14.5 16 C14.5 15.1 14.9 14.4 15.5 13.9 C17.64 12.388 18.551 9.661 17.75 7.166 C16.949 4.67 14.621 2.984 12 3 Z"
         case .chat: "M5 5 L19 5 L19 15 L11 15 L7 19 L7 15 L5 15 Z"
@@ -143,7 +134,6 @@ nonisolated enum IconName: CaseIterable {
         case .copy: "M9 9 L20 9 L20 20 L9 20 Z M5 15 L5 4 L16 4"
         case .desktop: "M3 5 L21 5 L21 17 L3 17 Z M9 21 L15 21 M12 17 L12 21"
         case .devices: "M10 16 L3 16 L3 5 L19 5 L19 9 M6 20 L10 20 M14 13 L21 13 L21 20 L14 20 Z"
-        case .dot: "M12 20 C16.418 20 20 16.418 20 12 C20 7.582 16.418 4 12 4 C7.582 4 4 7.582 4 12 C4 16.418 7.582 20 12 20 Z M12 13 C12.552 13 13 12.552 13 12 C13 11.448 12.552 11 12 11 C11.448 11 11 11.448 11 12 C11 12.552 11.448 13 12 13 Z"
         case .down: "M12 5 L12 19 M6 13 L12 19 L18 13"
         case .download: "M12 4 L12 15 M7 11 L12 16 L17 11 M5 20 L19 20"
         case .draft: "M20 12 C20 13.07 19.785 14.13 19.368 15.115 M17.657 17.657 C16.9 18.414 15.999 19.011 15.007 19.413 M12 20 C10.93 20 9.87 19.785 8.885 19.368 M6.343 17.657 C5.586 16.9 4.989 15.999 4.587 15.007 M4 12 C4 10.93 4.215 9.87 4.632 8.885 M6.343 6.343 C7.1 5.586 8.001 4.989 8.993 4.587 M12 4 C13.07 4 14.13 4.215 15.115 4.632 M17.657 6.343 C18.414 7.1 19.011 8.001 19.413 8.993"
@@ -167,7 +157,6 @@ nonisolated enum IconName: CaseIterable {
         case .phone: "M8 3 L16 3 C17.105 3 18 3.895 18 5 L18 19 C18 20.105 17.105 21 16 21 L8 21 C6.895 21 6 20.105 6 19 L6 5 C6 3.895 6.895 3 8 3 Z M11 18 L13 18"
         case .phoneOff: "M8 3 L16 3 C17.105 3 18 3.895 18 5 L18 19 C18 20.105 17.105 21 16 21 L8 21 C6.895 21 6 20.105 6 19 L6 5 C6 3.895 6.895 3 8 3 Z M2.5 5.5 L21.5 18.5"
         case .pick: "M5 5 L10 19 L12.5 12.5 L19 10 Z"
-        case .play: "M8 5.5 L8 18.5 L18.5 12 Z"
         case .plug: "M9 3 L9 8 M15 3 L15 8 M6 8 L18 8 L18 11 C18 14.314 15.314 17 12 17 C8.686 17 6 14.314 6 11 Z M12 17 L12 21"
         case .plus: "M12 5 L12 19 M5 12 L19 12"
         case .pull: "M6 8.2 C7.215 8.2 8.2 7.215 8.2 6 C8.2 4.785 7.215 3.8 6 3.8 C4.785 3.8 3.8 4.785 3.8 6 C3.8 7.215 4.785 8.2 6 8.2 Z M6 20.2 C7.215 20.2 8.2 19.215 8.2 18 C8.2 16.785 7.215 15.8 6 15.8 C4.785 15.8 3.8 16.785 3.8 18 C3.8 19.215 4.785 20.2 6 20.2 Z M18 20.2 C19.215 20.2 20.2 19.215 20.2 18 C20.2 16.785 19.215 15.8 18 15.8 C16.785 15.8 15.8 16.785 15.8 18 C15.8 19.215 16.785 20.2 18 20.2 Z M6 8.2 L6 15.8 M18 15.8 L18 10 C18 8.343 16.657 7 15 7 L11 7 M13 4.5 L10.5 7 L13 9.5"
@@ -177,7 +166,6 @@ nonisolated enum IconName: CaseIterable {
         case .rewind: "M9 14 L4 9 L9 4 M4 9 L14 9 C17.314 9 20 11.686 20 15 C20 18.314 17.314 21 14 21 L11 21"
         case .send: "M4 12 L20 4 L14 20 L11 13 Z"
         case .skill: "M12 3 L14.2 8.4 L20 9 L15.6 12.8 L17 19 L12 15.8 L7 19 L8.4 12.8 L4 9 L9.8 8.4 Z"
-        case .sliders: "M4 8 L12 8 M17 8 L20 8 M14.5 10.5 C15.881 10.5 17 9.381 17 8 C17 6.619 15.881 5.5 14.5 5.5 C13.119 5.5 12 6.619 12 8 C12 9.381 13.119 10.5 14.5 10.5 Z M4 16 L6.5 16 M11.5 16 L20 16 M9 18.5 C10.381 18.5 11.5 17.381 11.5 16 C11.5 14.619 10.381 13.5 9 13.5 C7.619 13.5 6.5 14.619 6.5 16 C6.5 17.381 7.619 18.5 9 18.5 Z"
         case .stop: "M7 7 L17 7 L17 17 L7 17 Z"
         case .terminal: "M5 7 L10 12 L5 17 M13 17 L19 17"
         case .tool: "M14.5 6.5 C12.981 5.806 11.191 6.13 10.01 7.31 C8.83 8.491 8.506 10.281 9.2 11.8 L4 17 L4 20 L7 20 L12.2 14.8 C13.719 15.494 15.509 15.17 16.69 13.99 C17.87 12.809 18.194 11.019 17.5 9.5 L14.9 12.1 L12.5 11.5 L11.9 9.1 Z"
