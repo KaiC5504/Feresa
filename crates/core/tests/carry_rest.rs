@@ -1012,7 +1012,11 @@ async fn records_round_trip() {
         number: 7,
         author: "Mika".into(),
     };
-    let commits = vec![("abc".to_owned(), Some(whose))];
+    let commits = vec![outside::Known {
+        id: "abc".into(),
+        whose: Some(whose),
+        written: "mika@example.com 1".into(),
+    }];
     let its = commits.clone();
     let mark = move |db: &mut rusqlite::Connection| {
         outside::keep_commits(db, &its)?;
@@ -1023,6 +1027,7 @@ async fn records_round_trip() {
     assert_eq!(marked.outside_code, [code]);
     assert_eq!(marked.outside_commits, commits);
     (sent.read_outside, sent.outside_code) = (marked.read_outside, marked.outside_code);
+    sent.outside_commits = marked.outside_commits;
     assert_eq!(sent.threads.len(), 2);
     assert!(sent.threads.iter().all(|thread| thread.cut_off));
     assert_eq!(sent.drafts.len(), 2);

@@ -54,6 +54,8 @@ pub(crate) struct Code {
     pub updates: Cell<bool>,
     /// The same for a fork, which has a remote of its own.
     pub updates_forks: Cell<bool>,
+    /// The remotes it asks by their names: an empty one for what Git takes by itself, `*` for all.
+    pub remotes: RefCell<Vec<String>>,
     /// Patches are applied, so that what was only printed lands too.
     pub applies: Cell<bool>,
     pub named: RefCell<Vec<Named>>,
@@ -362,6 +364,14 @@ impl Reader<'_> {
         if code.updates.get() && updates_forks {
             code.updates_forks.set(true);
         }
+        let is_all = values.iter().any(|it| it == "--all" || it == "--multiple");
+        let asked = match sub {
+            "fetch" | "pull" if is_all => Some("*".to_owned()),
+            "fetch" | "pull" => Some(remote.cloned().unwrap_or_default()),
+            "remote" if remote.is_some_and(|it| it == "update") => Some("*".to_owned()),
+            _ => None,
+        };
+        code.remotes.borrow_mut().extend(asked);
         for value in &values {
             if let Some(number) = pull_ref(value) {
                 let repo = place.clone();
@@ -548,7 +558,7 @@ fn gives_line(words: &[Word], powershell: bool) -> bool {
 
 /// The number in a `refs/pull/5/head` or an address of the pull request; `Some(None)` when it
 /// names all of them or one the text does not tell.
-fn pull_ref(text: &str) -> Option<Option<u32>> {
+pub(crate) fn pull_ref(text: &str) -> Option<Option<u32>> {
     let at = text.starts_with("pull/").then_some(5);
     let at = at.or_else(|| text.find("/pull/").map(|at| at + 6))?;
     let number = text[at..].split(['/', ':', '?', '#']).next();
@@ -866,6 +876,16 @@ mod tests {
             let found: Vec<_> = named.iter().map(|it| (&*it.name, it.by)).collect();
             let expected: Vec<_> = names.iter().map(|name| (*name, by)).collect();
             assert_eq!(found, expected, "{command}");
+        }
+        for (command, remotes) in [
+            ("git fetch", &[""][..]),
+            ("git pull --rebase mika fix", &["mika"]),
+            ("git fetch --all", &["*"]),
+            ("git remote update", &["*"]),
+            ("git remote -v", &[]),
+        ] {
+            let asked = read(command, Shell::Bash).remotes.take();
+            assert_eq!(asked, remotes, "{command}");
         }
         for (command, pulls, moves) in [
             ("git pull && npm ci", true, true),

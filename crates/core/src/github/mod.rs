@@ -600,7 +600,7 @@ pub(crate) struct Push {
     pub by: String,
 }
 
-/// The newest hundred pushes to a branch, as GitHub saw them: a commit itself can name anybody.
+/// The pushes to a branch, as GitHub saw them: a commit itself can name anybody.
 pub(crate) async fn pushes(
     core: &Core,
     repo: &GithubRepo,
@@ -608,18 +608,13 @@ pub(crate) async fn pushes(
 ) -> Result<Vec<Push>, RpcError> {
     let path = format!("repos/{}/{}/activity", repo.owner, repo.repo);
     let named = format!("ref=refs/heads/{branch}");
-    let args = [
-        "api",
-        "-X",
-        "GET",
-        &path,
-        "-f",
-        &named,
-        "-F",
-        "per_page=100",
-    ];
-    let said = run(core, args.map(str::to_owned).to_vec(), None).await?;
-    let said: Vec<Value> = serde_json::from_slice(&said).map_err(|err| unreadable(err.into()))?;
+    let args = ["api", "--paginate", "-X", "GET", &path, "-f", &named];
+    let args = args.into_iter().chain(["-F", "per_page=100"]);
+    let said = run(core, args.map(str::to_owned).collect(), None).await?;
+    // Some versions of GitHub CLI print each page as a list of its own.
+    let pages = serde_json::Deserializer::from_slice(&said).into_iter::<Vec<Value>>();
+    let pages: Result<Vec<_>, _> = pages.collect();
+    let said = pages.map_err(|err| unreadable(err.into()))?.concat();
     let text = |value: &Value| value.as_str().unwrap_or_default().to_owned();
     let pushes = said.iter().map(|push| Push {
         at: text(&push["timestamp"]),

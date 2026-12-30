@@ -347,8 +347,10 @@ pub const MIGRATIONS: &[&str] = &[
         id TEXT PRIMARY KEY,
         repo TEXT NOT NULL,
         number INTEGER NOT NULL,
-        author TEXT
+        author TEXT,
+        written TEXT NOT NULL
     ) WITHOUT ROWID;
+    CREATE INDEX outside_commits_written ON outside_commits (written);
     CREATE TABLE outside_coming (
         session_id TEXT NOT NULL REFERENCES sessions (id) ON DELETE CASCADE,
         repo TEXT NOT NULL,

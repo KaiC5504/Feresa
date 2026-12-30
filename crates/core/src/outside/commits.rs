@@ -6,12 +6,12 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use feresa_protocol::{GithubRepo, RpcError};
-use futures_util::future::try_join_all;
+use futures_util::stream::{self, StreamExt, TryStreamExt};
 use tokio::time::{Instant, timeout_at};
 
 use crate::github::{self, Push};
-use crate::guard::github_repo;
-use crate::store::outside::{self as store, Pull, Whose};
+use crate::guard;
+use crate::store::outside::{self as store, Known, Pull, Whose};
 use crate::{Core, git, worktrees};
 
 const REMOTES: &str = "refs/remotes/";
@@ -19,6 +19,9 @@ const NO_COMMIT: &str = "0000000000000000000000000000000000000000";
 const WORKFLOW: &str = "github-actions[bot]";
 /// Git takes this many names in one call before Windows finds the line too long.
 const MOST_NAMES: usize = 200;
+/// Programs started side by side, and branches GitHub is asked about at most.
+const AT_ONCE: usize = 6;
+const MOST_ASKED: usize = 40;
 
 /// The commit it names, and nothing when it names none or the folder is in no repository.
 pub(super) async fn commit(folder: &Path, rev: &str) -> anyhow::Result<Option<String>> {
@@ -45,8 +48,14 @@ async fn base(folder: &Path) -> anyhow::Result<Option<String>> {
     {
         return Ok(Some(id));
     }
+    // A branch here can have a stranger's code merged in, so it only stands in without a remote.
+    let has_origin = remotes(folder).await?.iter().any(|(it, _)| it == "origin");
+    let at = match has_origin {
+        true => "refs/remotes/origin/",
+        false => "refs/heads/",
+    };
     for branch in ["main", "master"] {
-        if let Some(id) = commit(folder, &format!("refs/heads/{branch}")).await? {
+        if let Some(id) = commit(folder, &format!("{at}{branch}")).await? {
             return Ok(Some(id));
         }
     }
@@ -56,6 +65,18 @@ async fn base(folder: &Path) -> anyhow::Result<Option<String>> {
 struct Commit {
     id: String,
     parents: Vec<String>,
+    /// Who wrote it and when, which stays as it is rebased or picked.
+    written: String,
+}
+
+impl Commit {
+    fn known(&self, whose: Option<Whose>) -> Known {
+        Known {
+            id: self.id.clone(),
+            whose,
+            written: self.written.clone(),
+        }
+    }
 }
 
 /// What these have and the project's own code does not, newest first.
@@ -63,18 +84,24 @@ async fn beyond(folder: &Path, tips: &[String], without: &[String]) -> anyhow::R
     let mut found: Vec<Commit> = Vec::new();
     let mut seen = HashSet::new();
     for tips in tips.chunks(MOST_NAMES) {
-        let mut args = vec!["rev-list", "--topo-order", "--parents", "--ignore-missing"];
+        let format = "--format=%H%x1f%P%x1f%ae %at";
+        let mut args = vec!["rev-list", "--topo-order", "--ignore-missing", format];
         args.extend(tips.iter().map(String::as_str));
         args.push("--not");
         args.extend(without.iter().map(String::as_str));
         args.push("--");
         for line in git::text(folder, &args).await?.lines() {
-            let mut ids = line.split(' ').map(str::to_owned);
-            if let Some(id) = ids.next().filter(|id| !id.is_empty())
-                && seen.insert(id.clone())
-            {
-                let parents = ids.collect();
-                found.push(Commit { id, parents });
+            // Git writes a line of its own before each of these.
+            let parts: Vec<&str> = line.splitn(3, '\u{1f}').collect();
+            let [id, parents, written] = parts[..] else {
+                continue;
+            };
+            if seen.insert(id.to_owned()) {
+                found.push(Commit {
+                    id: id.to_owned(),
+                    parents: parents.split_whitespace().map(str::to_owned).collect(),
+                    written: written.to_owned(),
+                });
             }
         }
     }
@@ -124,7 +151,7 @@ async fn remotes(folder: &Path) -> anyhow::Result<Vec<(String, Option<GithubRepo
     Ok(remotes)
 }
 
-async fn origin(folder: &Path) -> Option<GithubRepo> {
+pub(super) async fn origin(folder: &Path) -> Option<GithubRepo> {
     let remotes = remotes(folder).await.ok()?;
     let origin = remotes.into_iter().find(|(name, _)| name == "origin");
     origin?.1
@@ -222,107 +249,168 @@ async fn pushed_by(
     commits: &[&Commit],
     until: Instant,
 ) -> anyhow::Result<HashMap<String, Option<Whose>>> {
-    let all: HashSet<String> = commits.iter().map(|it| it.id.clone()).collect();
-    let mut branches = branches(folder, &roots(commits)).await?;
-    branches.retain(|branch| branch.repo.is_some());
-    let mut log = Vec::new();
+    let mut with = branches(folder, &roots(commits)).await?;
+    with.retain(|branch| branch.repo.is_some());
+    let logs: Vec<_> = with.iter().map(|branch| events(folder, branch)).collect();
+    let logs = stream::iter(logs).buffered(AT_ONCE);
+    let log: Vec<Vec<Event>> = logs.try_collect().await?;
     let mut fetched = Vec::new();
-    for branch in branches {
-        let events = events(folder, &branch).await?;
-        let is_fetched = events.iter().any(|event| !event.pushed);
-        log.extend(events);
-        if is_fetched {
+    for (events, branch) in log.iter().zip(with) {
+        if events.iter().any(|event| !event.pushed) {
             fetched.push(branch);
         }
     }
     if fetched.is_empty() {
         return Ok(HashMap::new());
     }
+    let mut log: Vec<Event> = log.into_iter().flatten().collect();
     log.sort_by_key(|event| event.at);
     let log = log.into_iter().map(|event| (event.tip, event.pushed));
+    let all = commits.iter().map(|it| it.id.clone()).collect();
     let came = first_with(folder, base, all, log.collect()).await?;
     let came = came.into_iter().filter(|(_, pushed)| !pushed);
-    let came: HashSet<String> = came.map(|(id, _)| id).collect();
+    let mut came: HashSet<String> = came.map(|(id, _)| id).collect();
     if came.is_empty() {
         return Ok(HashMap::new());
     }
-    let asked = timeout_at(until, pushes_of(core, folder, &fetched)).await;
-    let (pushes, is_known) = match asked {
-        Ok(Ok(pushes)) => (pushes, true),
-        Ok(Err(err)) => {
-            tracing::warn!("who pushed a branch is not known: {}", err.message);
-            (Vec::new(), false)
+    let own = origin(folder).await;
+    let mut found = HashMap::new();
+    // The project the owner's is a fork of is as much its own code as their default branch.
+    if let Ok(Some(tip)) = timeout_at(until, parents_tip(core, folder, own.as_ref())).await {
+        for commit in beyond(folder, &[tip], base).await? {
+            if came.remove(&commit.id) {
+                found.insert(commit.id, None);
+            }
         }
-        Err(_) => (Vec::new(), false),
-    };
-    let mut found = first_with(folder, base, came.clone(), pushes).await?;
-    if !is_known {
-        found.clear();
     }
-    let repo = fetched[0].repo.as_ref().map(super::repo_key);
+    if came.is_empty() {
+        return Ok(found);
+    }
+    let left: Vec<&Commit> = commits
+        .iter()
+        .filter(|it| came.contains(&it.id))
+        .copied()
+        .collect();
+    let mut with = branches(folder, &roots(&left)).await?;
+    with.retain(|branch| fetched.iter().any(|it| it.reference == branch.reference));
+    let (pushes, failed) = pushes_of(core, &with, own.as_ref(), until).await;
+    let by = first_with(folder, base, came.clone(), pushes).await?;
+    // Somebody may have pushed these there before anybody GitHub did tell of.
+    let not_told = match failed.is_empty() {
+        true => Vec::new(),
+        false => beyond(folder, &failed, base).await?,
+    };
+    let not_told: HashSet<String> = not_told.into_iter().map(|it| it.id).collect();
+    let repo = own.as_ref().or(fetched[0].repo.as_ref());
     let unsure = Whose {
-        repo: repo.unwrap_or_default(),
+        repo: repo.map(super::repo_key).unwrap_or_default(),
         number: 0,
         author: String::new(),
     };
     for id in came {
-        found.entry(id).or_insert_with(|| Some(unsure.clone()));
+        let whose = match by.get(&id) {
+            Some(None) if !not_told.contains(&id) => None,
+            Some(Some(whose)) => Some(whose.clone()),
+            _ => Some(unsure.clone()),
+        };
+        found.insert(id, whose);
     }
     Ok(found)
 }
 
-/// Every push to these branches, the oldest first, with whose it was.
+/// Where the default branch is of the repository that the owner's is a fork of, when it is a
+/// remote here.
+async fn parents_tip(core: &Core, folder: &Path, own: Option<&GithubRepo>) -> Option<String> {
+    let (remote, default) = parent(core, folder, own?).await?;
+    let tip = commit(folder, &format!("{REMOTES}{remote}/{default}")).await;
+    tip.ok().flatten()
+}
+
+/// The remote with the repository that the owner's is a fork of, and its default branch.
+async fn parent(core: &Core, folder: &Path, own: &GithubRepo) -> Option<(String, String)> {
+    let mut others = remotes(folder).await.ok()?;
+    others.retain(|(_, repo)| is_other(repo.as_ref(), own));
+    if others.is_empty() {
+        return None;
+    }
+    let (parent, default) = match github::parent(core, own).await {
+        Ok(parent) => parent?,
+        Err(err) => {
+            tracing::warn!("whose fork a repository is, is not known: {}", err.message);
+            return None;
+        }
+    };
+    others.retain(|(_, repo)| !is_other(repo.as_ref(), &parent));
+    let (remote, _) = others.into_iter().next()?;
+    Some((remote, default))
+}
+
+/// Whether it is a repository on GitHub and not this one.
+fn is_other(repo: Option<&GithubRepo>, than: &GithubRepo) -> bool {
+    repo.is_some_and(|repo| super::repo_key(repo) != super::repo_key(than))
+}
+
+/// The repository a branch is in and the pushes to it, if GitHub tells them in time.
+async fn asked_pushes(
+    core: &Core,
+    branch: &Branch,
+    until: Instant,
+) -> Option<(String, Vec<github::Push>)> {
+    let repo = branch.repo.as_ref()?;
+    match timeout_at(until, github::pushes(core, repo, &branch.name)).await {
+        Ok(Ok(pushes)) => Some((super::repo_key(repo), pushes)),
+        Ok(Err(err)) => {
+            tracing::warn!("who pushed a branch is not known: {}", err.message);
+            None
+        }
+        Err(_) => None,
+    }
+}
+
+/// Every push to these branches, the oldest first, with whose it was, and the newest commits of
+/// the branches GitHub did not tell about.
 async fn pushes_of(
     core: &Core,
-    folder: &Path,
     branches: &[Branch],
-) -> Result<Vec<(String, Option<Whose>)>, RpcError> {
-    let own = origin(folder).await;
-    let own = own.as_ref().map(super::repo_key);
-    let viewer = viewer(core).await?;
-    let on_github = || {
-        let named = branches.iter();
-        named.filter_map(|branch| Some((branch, branch.repo.as_ref()?)))
+    own: Option<&GithubRepo>,
+    until: Instant,
+) -> (Vec<(String, Option<Whose>)>, Vec<String>) {
+    let tips = |of: &[Branch]| of.iter().map(|branch| branch.tip.clone()).collect();
+    let Ok(Ok(viewer)) = timeout_at(until, viewer(core)).await else {
+        return (Vec::new(), tips(branches));
     };
+    let (asked, too_many) = branches.split_at(branches.len().min(MOST_ASKED));
+    let mut failed: Vec<String> = tips(too_many);
+    let own = own.map(super::repo_key);
     let mut steps = Vec::new();
-    let is_own = |repo: &GithubRepo| own.as_ref() == Some(&super::repo_key(repo));
-    if let Some(own) = own.as_deref().and_then(github_repo)
-        && on_github().any(|(_, repo)| !is_own(repo))
-        && let Some((parent, default)) = github::parent(core, &own).await?
-    {
-        // The project the owner's is a fork of is as much its own code as their default branch.
-        let its = on_github().filter(|(branch, repo)| {
-            super::repo_key(repo) == super::repo_key(&parent) && branch.name == default
-        });
-        steps.extend(its.map(|(branch, _)| (String::new(), branch.tip.clone(), None)));
-    }
-    let asked = on_github().map(async |(branch, repo)| {
-        let pushes = github::pushes(core, repo, &branch.name).await?;
-        Ok::<_, RpcError>((repo, pushes))
-    });
-    for (repo, pushes) in try_join_all(asked).await? {
-        let earlier = pushes.iter().min_by(|a, b| a.at.cmp(&b.at));
+    let answers = asked.iter().map(|branch| asked_pushes(core, branch, until));
+    let answers = stream::iter(answers.collect::<Vec<_>>()).buffered(AT_ONCE);
+    let answers: Vec<_> = answers.collect().await;
+    for (branch, answer) in asked.iter().zip(answers) {
+        let Some((repo, pushes)) = answer else {
+            failed.push(branch.tip.clone());
+            continue;
+        };
+        let by = |author: &str| Whose {
+            repo: repo.clone(),
+            number: 0,
+            author: author.to_owned(),
+        };
+        let earliest = pushes.iter().min_by(|a, b| a.at.cmp(&b.at));
         // What was there before the first push GitHub tells of is nobody's it can name.
-        if let Some(first) = earlier.filter(|push| push.before != NO_COMMIT) {
-            let whose = Whose {
-                repo: super::repo_key(repo),
-                number: 0,
-                author: String::new(),
-            };
-            steps.push((first.at.clone(), first.before.clone(), Some(whose)));
+        if let Some(first) = earliest.filter(|push| push.before != NO_COMMIT) {
+            steps.push((first.at.clone(), first.before.clone(), Some(by(""))));
         }
         for push in pushes {
-            let whose = (!is_owners(&push, &viewer, is_own(repo))).then(|| Whose {
-                repo: super::repo_key(repo),
-                number: 0,
-                author: push.by.clone(),
-            });
+            let is_own = is_owners(&push, &viewer, own.as_ref() == Some(&repo));
+            let whose = (!is_own).then(|| by(&push.by));
             steps.push((push.at, push.after, whose));
         }
     }
     steps.sort_by(|a, b| a.0.cmp(&b.0));
     let steps = steps.into_iter().filter(|(_, tip, _)| tip != NO_COMMIT);
-    Ok(steps.map(|(_, tip, whose)| (tip, whose)).collect())
+    let steps = steps.map(|(_, tip, whose)| (tip, whose)).collect();
+    (steps, failed)
 }
 
 async fn viewer(core: &Core) -> Result<String, RpcError> {
@@ -356,6 +444,46 @@ pub(super) async fn has_news(core: &Core, folder: &Path, names: &[String], until
     };
     // The next command tells, once the branch is there.
     matches!(timeout_at(until, look).await, Ok(Ok(true)) | Err(_))
+}
+
+/// Whether a fetch from these remotes can bring code of a fork. An empty name stands for the one
+/// that Git takes by itself, and `*` for all of them.
+pub(super) async fn reaches_forks(
+    core: &Core,
+    folder: &Path,
+    from: &[String],
+    names: &[String],
+    until: Instant,
+) -> bool {
+    let Some(own) = origin(folder).await else {
+        return false;
+    };
+    let args = ["rev-parse", "--abbrev-ref", "@{upstream}"];
+    let upstream = git::text(folder, &args).await.unwrap_or_default();
+    let is_asked = |remote: &str| {
+        let is_upstreams = || {
+            let branch = upstream.strip_prefix(remote);
+            branch.is_some_and(|branch| branch.starts_with('/'))
+        };
+        from.iter().any(|it| match it.as_str() {
+            "*" => true,
+            "" => is_upstreams(),
+            name => name == remote,
+        })
+    };
+    let mut forks = remotes(folder).await.unwrap_or_default();
+    forks.retain(|(name, repo)| is_asked(name) && is_other(repo.as_ref(), &own));
+    if forks.is_empty() {
+        return false;
+    }
+    let parent = timeout_at(until, parent(core, folder, &own)).await;
+    let Some((parent, default)) = parent.ok().flatten() else {
+        return true;
+    };
+    let at_parent = format!("{parent}/");
+    let is_default =
+        |name: &String| *name == parent || name.strip_prefix(&at_parent).unwrap_or(name) == default;
+    forks.iter().any(|(name, _)| *name != parent) || !names.iter().all(is_default)
 }
 
 /// The branch of `origin` that a bare `git pull` takes, and the default one, by their names.
@@ -410,15 +538,15 @@ pub(super) async fn keep(
             own.into_iter().map(|it| it.id).collect()
         }
     };
-    let ids = commits.into_iter().map(|it| it.id);
-    let its: Vec<_> = ids
-        .filter(|id| !own.contains(id))
-        .map(|id| (id, Some(whose.clone())))
-        .collect();
-    remember(core, its).await
+    let its = commits.iter().filter(|it| !own.contains(&it.id));
+    let its = its.map(|it| it.known(Some(whose.clone())));
+    remember(core, its.collect()).await
 }
 
-async fn remember(core: &Core, commits: Vec<(String, Option<Whose>)>) -> anyhow::Result<()> {
+async fn remember(core: &Core, commits: Vec<Known>) -> anyhow::Result<()> {
+    if commits.is_empty() {
+        return Ok(());
+    }
     let keep = move |db: &mut rusqlite::Connection| {
         let tx = db.transaction()?;
         store::keep_commits(&tx, &commits)?;
@@ -427,8 +555,128 @@ async fn remember(core: &Core, commits: Vec<(String, Option<Whose>)>) -> anyhow:
     core.store.call(keep).await
 }
 
-/// The code by others in what `rev` stands for, each with its newest commit there. Without
-/// `until`, GitHub is not asked for the ones that are not known yet.
+/// Whose these commits are as far as that is kept.
+async fn known_of(
+    core: &Core,
+    commits: &[Commit],
+) -> anyhow::Result<HashMap<String, Option<Whose>>> {
+    let asked: Vec<Known> = commits.iter().map(|it| it.known(None)).collect();
+    let find = move |db: &mut rusqlite::Connection| {
+        let tx = db.transaction()?;
+        let known = store::whose_are(&tx, asked)?;
+        tx.commit()?;
+        Ok(known)
+    };
+    core.store.call(find).await
+}
+
+async fn log_of(folder: &Path, branch: &str) -> anyhow::Result<String> {
+    let args = ["reflog", "show", "--format=%H %gs", branch, "--"];
+    git::text(folder, &args).await
+}
+
+/// Pull requests that were fetched into a branch here outside of any session, by what Git logged
+/// of it, with the commit each brought.
+async fn fetched_here(
+    folder: &Path,
+    commits: &[&Commit],
+) -> anyhow::Result<Vec<(GithubRepo, u32, String)>> {
+    let roots = roots(commits);
+    let mut args = vec!["for-each-ref", "--format=%(refname)"];
+    if roots.len() <= MOST_NAMES {
+        args.extend(roots.iter().flat_map(|id| ["--contains", id]));
+    }
+    args.push("refs/heads/");
+    let branches = git::text(folder, &args).await?;
+    let logs = branches.lines().map(|branch| log_of(folder, branch));
+    let logs = stream::iter(logs.collect::<Vec<_>>()).buffered(AT_ONCE);
+    let logs: Vec<String> = logs.try_collect().await?;
+    let remotes = remotes(folder).await?;
+    let mut found: Vec<(GithubRepo, u32, String)> = Vec::new();
+    for line in logs.iter().flat_map(|log| log.lines()) {
+        let Some((tip, what)) = line.split_once(' ') else {
+            continue;
+        };
+        let words: Vec<&str> = what.split_whitespace().collect();
+        if !matches!(words.first(), Some(&("fetch" | "pull"))) {
+            continue;
+        }
+        let number = words
+            .iter()
+            .find_map(|word| guard::pull_ref(word).flatten());
+        let named = |word: &&str| {
+            let remote = remotes.iter().find(|(name, _)| name == word);
+            let remote = remote.and_then(|(_, repo)| repo.clone());
+            remote.or_else(|| super::code::repo_of(word))
+        };
+        let (Some(number), Some(repo)) = (number, words.iter().find_map(named)) else {
+            continue;
+        };
+        // A merge is made here, and only its second parent came.
+        let tip = match what.contains("Merge made") {
+            true => format!("{tip}^2"),
+            false => tip.to_owned(),
+        };
+        found.push((repo, number, tip));
+    }
+    Ok(found)
+}
+
+/// Whose the pull requests are that somebody fetched outside of any session.
+async fn look_up_fetched(
+    core: &Core,
+    folder: &Path,
+    base: &[String],
+    commits: &[&Commit],
+    until: Instant,
+) -> anyhow::Result<HashMap<String, Option<Whose>>> {
+    let own = origin(folder).await.as_ref().map(super::repo_key);
+    let mut left: HashSet<&str> = commits.iter().map(|it| it.id.as_str()).collect();
+    let mut found = HashMap::new();
+    for (repo, number, tip) in fetched_here(folder, commits).await? {
+        let Some(tip) = commit(folder, &tip).await? else {
+            continue;
+        };
+        let mut its = beyond(folder, std::slice::from_ref(&tip), base).await?;
+        its.retain(|it| left.contains(it.id.as_str()));
+        if its.is_empty() {
+            continue;
+        }
+        let key = super::repo_key(&repo);
+        let is_own = own.as_ref() == Some(&key);
+        let looked_up = super::code::looked_up(core, &repo, number, is_own, until).await;
+        let mut known = HashMap::new();
+        match looked_up {
+            Some((pull, _)) if pull.author.is_empty() => {
+                let whose = Whose {
+                    repo: key,
+                    number,
+                    author: String::new(),
+                };
+                known.extend(its.iter().map(|it| (it.id.clone(), Some(whose.clone()))));
+            }
+            Some((pull, onto)) => {
+                let whose = Whose {
+                    repo: key,
+                    number,
+                    author: pull.author,
+                };
+                keep(core, folder, &[tip], whose, &onto).await?;
+                known = known_of(core, &its).await?;
+            }
+            None => {
+                remember(core, its.iter().map(|it| it.known(None)).collect()).await?;
+                known.extend(its.iter().map(|it| (it.id.clone(), None)));
+            }
+        }
+        left.retain(|id| !known.contains_key(*id));
+        found.extend(known);
+    }
+    Ok(found)
+}
+
+/// The code by others in what `rev` stands for. Without `until`, GitHub is not asked for the
+/// commits that are not known yet.
 pub(super) async fn whose(
     core: &Core,
     folder: &Path,
@@ -443,56 +691,101 @@ pub(super) async fn whose(
     if commits.is_empty() {
         return Ok(Vec::new());
     }
-    let ids: Vec<String> = commits.iter().map(|it| it.id.clone()).collect();
-    let mut known = core
-        .store
-        .call(move |db| store::whose_are(db, &ids))
-        .await?;
-    let new: Vec<&Commit> = commits
-        .iter()
-        .filter(|it| !known.contains_key(&it.id))
-        .collect();
-    if let Some(until) = until.filter(|_| !new.is_empty()) {
-        let found = pushed_by(core, folder, &base, &new, until).await?;
-        let is_sure = |whose: &Option<Whose>| whose.as_ref().is_none_or(|it| !it.author.is_empty());
-        let sure = found.iter().filter(|(_, whose)| is_sure(whose));
-        let sure: Vec<_> = sure.map(|(id, it)| (id.clone(), it.clone())).collect();
-        remember(core, sure).await?;
-        known.extend(found);
+    let mut known = known_of(core, &commits).await?;
+    if let Some(until) = until {
+        let unknown = not_in(&commits, &known);
+        if !unknown.is_empty() {
+            let found = pushed_by(core, folder, &base, &unknown, until).await?;
+            let is_sure = |it: &&Option<Whose>| it.as_ref().is_none_or(|it| !it.author.is_empty());
+            let sure = unknown.iter().filter_map(|it| {
+                let whose = found.get(&it.id).filter(is_sure)?;
+                Some(it.known(whose.clone()))
+            });
+            remember(core, sure.collect()).await?;
+            known.extend(found);
+        }
+        let unknown = not_in(&commits, &known);
+        if !unknown.is_empty() {
+            let found = look_up_fetched(core, folder, &base, &unknown, until).await?;
+            known.extend(found);
+        }
     }
-    let mut pulls: Vec<(Pull, Vec<&str>)> = Vec::new();
-    for commit in &commits {
+    let mut found = Vec::new();
+    for (whose, ids) in by_whom(&commits, &known) {
+        let mut authors: Vec<&str> = Vec::new();
+        for id in &ids {
+            if let Some(Some(whose)) = known.get(*id)
+                && !whose.author.is_empty()
+                && !authors.contains(&whose.author.as_str())
+            {
+                authors.push(&whose.author);
+            }
+        }
+        found.push(Pull {
+            repo: whose.repo.clone(),
+            number: whose.number,
+            author: authors.join(", "),
+            head: newest(&commits, &ids).join(" "),
+            files: Some(touched(folder, &ids).await?),
+            here: true,
+            allowed: false,
+        });
+    }
+    Ok(found)
+}
+
+fn not_in<'a>(commits: &'a [Commit], known: &HashMap<String, Option<Whose>>) -> Vec<&'a Commit> {
+    let new = commits.iter().filter(|it| !known.contains_key(&it.id));
+    new.collect()
+}
+
+/// The commits of others by the pull request or repository they are of.
+fn by_whom<'a>(
+    commits: &'a [Commit],
+    known: &'a HashMap<String, Option<Whose>>,
+) -> Vec<(&'a Whose, Vec<&'a str>)> {
+    let mut found: Vec<(&Whose, Vec<&str>)> = Vec::new();
+    for commit in commits {
         let Some(Some(whose)) = known.get(&commit.id) else {
             continue;
         };
-        let is_it =
-            |(pull, _): &&mut (Pull, _)| (&pull.repo, pull.number) == (&whose.repo, whose.number);
-        if let Some((pull, ids)) = pulls.iter_mut().find(is_it) {
-            ids.push(&commit.id);
-            if !pull.author.split(", ").any(|by| by == whose.author) && !whose.author.is_empty() {
-                let by = [pull.author.as_str(), &whose.author];
-                let by = by.into_iter().filter(|by| !by.is_empty());
-                pull.author = by.collect::<Vec<_>>().join(", ");
-            }
-            continue;
+        let its = found
+            .iter_mut()
+            .find(|(it, _)| (&it.repo, it.number) == (&whose.repo, whose.number));
+        match its {
+            Some((_, ids)) => ids.push(&commit.id),
+            None => found.push((whose, vec![&commit.id])),
         }
-        let pull = Pull {
-            repo: whose.repo.clone(),
-            number: whose.number,
-            author: whose.author.clone(),
-            head: commit.id.clone(),
-            files: None,
-            here: true,
-            allowed: false,
-        };
-        pulls.push((pull, vec![&commit.id]));
     }
-    let mut found = Vec::new();
-    for (pull, ids) in pulls {
-        let files = Some(touched(folder, &ids).await?);
-        found.push(Pull { files, ..pull });
+    found
+}
+
+/// The ones of these ids that no other of them stands on. The commits come newest first.
+fn newest<'a>(commits: &'a [Commit], ids: &[&str]) -> Vec<&'a str> {
+    let ids: HashSet<&str> = ids.iter().copied().collect();
+    let mut below: HashSet<&str> = HashSet::new();
+    let mut newest = Vec::new();
+    for commit in commits {
+        let id = commit.id.as_str();
+        if ids.contains(id) && !below.contains(id) {
+            newest.push(id);
+        }
+        if ids.contains(id) || below.contains(id) {
+            below.extend(commit.parents.iter().map(String::as_str));
+        }
     }
-    Ok(found)
+    newest
+}
+
+/// The files at these commits that something runs by itself, of what the project does not have.
+pub(super) async fn files_at(folder: &Path, tips: &[String]) -> anyhow::Result<Vec<String>> {
+    let base: Vec<String> = base(folder).await?.into_iter().collect();
+    let commits = beyond(folder, tips, &base).await?;
+    let ids: Vec<&str> = commits.iter().map(|it| it.id.as_str()).collect();
+    match ids.is_empty() {
+        true => Ok(Vec::new()),
+        false => touched(folder, &ids).await,
+    }
 }
 
 /// The files the commits change that something runs by itself. Of a merge only what it changes

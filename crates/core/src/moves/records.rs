@@ -47,7 +47,7 @@ pub struct Records {
     #[serde(default)]
     pub outside_code: Vec<outside::Pull>,
     #[serde(default)]
-    pub outside_commits: Vec<(String, Option<outside::Whose>)>,
+    pub outside_commits: Vec<outside::Known>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

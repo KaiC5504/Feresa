@@ -218,7 +218,7 @@ fn unknown(repo: &str, number: u32) -> Pull {
 }
 
 /// Looks up whose code it is; what GitHub cannot say in time counts as a stranger's.
-async fn looked_up(
+pub(super) async fn looked_up(
     core: &Core,
     named: &GithubRepo,
     number: u32,
@@ -307,6 +307,7 @@ pub(crate) async fn takes(
     let (updates, updates_forks) = (code.updates.get(), code.updates_forks.get());
     let runs_at_once = code.runs.get() == Runs::Code && code.moves.get();
     let pulls_its_own = code.pulls.get();
+    let remotes = code.remotes.into_inner();
     let (taken, mut named) = (code.taken.into_inner(), code.named.into_inner());
     named.retain(|it| it.by != By::Printing || applies);
     if taken.is_empty() && named.is_empty() && !updates && !applies {
@@ -318,10 +319,20 @@ pub(crate) async fn takes(
     let had = had.await?;
     let mut printed: Vec<Pull> = Vec::new();
     let mut coming: Vec<Coming> = Vec::new();
-    let fetched = |(pull, onto): (Pull, String), folder: String| Coming {
-        pull,
-        how: How::Fetched { onto },
-        folder,
+    let fetched = async |(pull, onto): (Pull, String), folder: String| {
+        let was_there = match pull.head.is_empty() || folder.is_empty() {
+            true => None,
+            false => {
+                let there = commits::commit(Path::new(&folder), &pull.head).await;
+                there.ok().flatten()
+            }
+        };
+        let was_there = was_there.is_some();
+        Coming {
+            pull,
+            how: How::Fetched { onto, was_there },
+            folder,
+        }
     };
     for it in taken {
         let Some(found) = found(core, own, &it, until).await else {
@@ -335,8 +346,9 @@ pub(crate) async fn takes(
             true => String::new(),
             false => folder_of(it.folder.as_ref(), ask),
         };
-        coming.push(fetched(found, folder));
+        coming.push(fetched(found, folder).await);
     }
+    let mut is_new = !coming.is_empty();
     let own_folder = || folder_of(None, ask);
     for had in had.iter().filter(|had| updates && had.here) {
         if coming.iter().any(|it| is_same(&it.pull, had)) {
@@ -348,24 +360,30 @@ pub(crate) async fn takes(
                 Some(named) => looked_up(core, &named, had.number, is_own, until).await,
                 None => Some((unknown("", had.number), String::new())),
             };
-            coming.extend(found.map(|found| fetched(found, own_folder())));
+            let Some(found) = found else {
+                if had.author.is_empty() {
+                    forget(core, id, had).await?;
+                }
+                continue;
+            };
+            is_new |= pulls_its_own || !has_head(had, &found.0.head);
+            coming.push(fetched(found, own_folder()).await);
         } else if updates_forks || had.author.is_empty() {
             let pull = Pull {
                 here: false,
                 allowed: false,
                 ..had.clone()
             };
-            coming.push(fetched((pull, String::new()), own_folder()));
+            coming.push(fetched((pull, String::new()), own_folder()).await);
         }
     }
-    if runs_at_once && (!coming.is_empty() || updates) {
-        let brings = !coming.is_empty() || {
-            let names = named.iter().map(|it| it.name.as_str()).collect();
-            brings_news(core, &ask.cwd, names, pulls_its_own, until).await
-        };
-        if brings {
-            return Ok(Some(ONE_BY_ONE.into()));
-        }
+    if runs_at_once && updates && !is_new {
+        let names: Vec<String> = named.iter().map(|it| it.name.clone()).collect();
+        is_new = commits::reaches_forks(core, &ask.cwd, &remotes, &names, until).await
+            || brings_news(core, &ask.cwd, names, pulls_its_own, until).await;
+    }
+    if runs_at_once && is_new {
+        return Ok(Some(ONE_BY_ONE.into()));
     }
     // Who it was by and what it changes is still the best answer when GitHub gives none.
     let pulls = coming.iter_mut().map(|it| &mut it.pull);
@@ -387,13 +405,22 @@ pub(crate) async fn takes(
     for it in named.iter().take(MOST_NAMES) {
         let named = by_name(core, &had, it, folder_of(it.folder.as_ref(), ask), until).await?;
         for one in named {
-            if !coming.iter().any(|it| is_same(&it.pull, &one.pull)) {
-                coming.push(one);
+            match coming.iter_mut().find(|it| is_same(&it.pull, &one.pull)) {
+                Some(it) => join(&mut it.pull, one.pull),
+                None => coming.push(one),
             }
         }
     }
     // Claude Code tells of no end of a Monitor.
-    let is_followed = ask.tool != "Monitor";
+    if ask.tool == "Monitor" {
+        for one in std::mem::take(&mut coming) {
+            let here = Pull {
+                here: true,
+                ..one.pull
+            };
+            take(core, id, Path::new(&one.folder), here).await?;
+        }
+    }
     // What is in the folder stays what it was, however new the text.
     printed.retain(|pull| !had.iter().any(|had| had.here && is_same(had, pull)));
     let (session, call) = (id.clone(), call_of(ask).to_owned());
@@ -403,15 +430,7 @@ pub(crate) async fn takes(
             store::take_code(&tx, &session, pull)?;
         }
         for one in coming {
-            if is_followed {
-                store::comes(&tx, &session, &call, &one)?;
-            } else {
-                let here = Pull {
-                    here: true,
-                    ..one.pull
-                };
-                store::take_code(&tx, &session, &here)?;
-            }
+            store::comes(&tx, &session, &call, &one)?;
         }
         Ok(tx.commit()?)
     };
@@ -423,17 +442,17 @@ pub(crate) async fn takes(
 async fn brings_news(
     core: &Core,
     folder: &Path,
-    mut names: Vec<&str>,
+    mut names: Vec<String>,
     pulls_its_own: bool,
     until: Instant,
 ) -> bool {
     let (upstream, default) = commits::pulled(folder).await;
     if pulls_its_own {
-        names.extend(upstream.as_deref());
+        names.extend(upstream);
     }
     let names = names.into_iter().map(|name| {
-        let name = name.strip_prefix("origin/").unwrap_or(name);
-        name.to_owned()
+        let short = name.strip_prefix("origin/").map(str::to_owned);
+        short.unwrap_or(name)
     });
     let mut names: Vec<String> = names
         .filter(|name| name != "origin" && Some(name) != default.as_ref())
@@ -482,13 +501,82 @@ async fn by_name(
     Ok(coming)
 }
 
+fn has_head(pull: &Pull, head: &str) -> bool {
+    !head.is_empty() && pull.head.split(' ').any(|it| it == head)
+}
+
 /// Whether the session is known to have this code, or a newer state of it.
 async fn is_covered(folder: &Path, had: &[Pull], pull: &Pull) -> bool {
     let its = had.iter().find(|it| it.here && is_same(it, pull));
     match its {
-        Some(it) if !it.head.is_empty() => commits::is_in(folder, &pull.head, &it.head).await,
-        _ => false,
+        Some(it) => stands_on(folder, it, pull).await,
+        None => false,
     }
+}
+
+/// Whether all of `below` is part of what `pull` is at.
+async fn stands_on(folder: &Path, pull: &Pull, below: &Pull) -> bool {
+    for head in below.head.split(' ') {
+        let mut is_there = has_head(pull, head);
+        for of in pull.head.split(' ').filter(|of| !of.is_empty()) {
+            is_there = is_there || (!head.is_empty() && commits::is_in(folder, head, of).await);
+        }
+        if !is_there {
+            return false;
+        }
+    }
+    true
+}
+
+fn join(pull: &mut Pull, more: Pull) {
+    for head in more.head.split(' ').filter(|it| !it.is_empty()) {
+        if !has_head(pull, head) {
+            pull.head = format!("{} {head}", pull.head).trim().to_owned();
+        }
+    }
+    for by in more.author.split(", ").filter(|by| !by.is_empty()) {
+        if !pull.author.split(", ").any(|it| it == by) {
+            let all = [pull.author.as_str(), by];
+            let all = all.into_iter().filter(|it| !it.is_empty());
+            pull.author = all.collect::<Vec<_>>().join(", ");
+        }
+    }
+    pull.files = match (pull.files.take(), more.files) {
+        (Some(mut files), Some(more)) => {
+            files.extend(more);
+            files.sort();
+            files.dedup();
+            Some(files)
+        }
+        _ => None,
+    };
+}
+
+/// Takes the code in beside what the session has of it at another commit: one OK must not cover
+/// what its card did not name.
+async fn take(core: &Core, id: &SessionId, folder: &Path, mut pull: Pull) -> anyhow::Result<()> {
+    let session = id.clone();
+    let had = core.store.call(move |db| store::code_of(db, &session));
+    let mut had = had.await?.into_iter();
+    let had = had.find(|it| it.here && !it.head.is_empty() && is_same(it, &pull));
+    if let Some(had) = had {
+        if !pull.allowed && stands_on(folder, &had, &pull).await {
+            return Ok(());
+        }
+        if !stands_on(folder, &pull, &had).await {
+            pull.allowed &= had.allowed;
+            join(&mut pull, had);
+        }
+    }
+    let session = id.clone();
+    let keep = move |db: &mut rusqlite::Connection| store::take_code(db, &session, &pull);
+    core.store.call(keep).await
+}
+
+async fn forget(core: &Core, id: &SessionId, pull: &Pull) -> anyhow::Result<()> {
+    let (session, pull) = (id.clone(), pull.clone());
+    let forget = move |db: &mut rusqlite::Connection| store::forget_code(db, &session, &pull);
+    core.store.call(forget).await
 }
 
 /// What a command that fetches has brought.
@@ -499,7 +587,15 @@ enum Came {
     Unknown,
 }
 
-async fn came(folder: &str, pull: &Pull) -> anyhow::Result<Came> {
+/// Looks where Git keeps what it fetched last. That the commit is in the repository proves it only
+/// when it was not there before (`was_there`), or once the command ran well: another session can
+/// have fetched it. `failed` is `None` while the command has not ended.
+async fn came(
+    folder: &str,
+    pull: &Pull,
+    was_there: bool,
+    failed: Option<bool>,
+) -> anyhow::Result<Came> {
     if folder.is_empty() {
         return Ok(Came::Unknown);
     }
@@ -510,13 +606,13 @@ async fn came(folder: &str, pull: &Pull) -> anyhow::Result<Came> {
     };
     let is_forks = pull.number == 0 && !pull.author.is_empty();
     let head = match pull.head.as_str() {
-        "" => None,
+        head if head.is_empty() || is_forks => None,
         head => commits::commit(folder, head).await?,
     };
     let said = tokio::fs::read(folder.join(file)).await.unwrap_or_default();
-    let said = String::from_utf8_lossy(&said).into_owned();
     let mut tips = Vec::new();
-    for line in said.lines() {
+    let mut is_told = false;
+    for line in String::from_utf8_lossy(&said).lines() {
         let Some((tip, what)) = line.split_once('\t') else {
             continue;
         };
@@ -530,23 +626,27 @@ async fn came(folder: &str, pull: &Pull) -> anyhow::Result<Came> {
                     && its_repo.is_none_or(|it| pull.repo.is_empty() || it == pull.repo)
             }
         };
-        let is_older = match &head {
-            Some(head) => commits::is_in(folder, tip, head).await,
-            None => false,
-        };
-        if is_its && !is_older {
-            tips.push(tip.to_owned());
+        match &head {
+            Some(head) if tip == head => is_told = true,
+            Some(head) if is_its && commits::is_in(folder, tip, head).await => is_told = true,
+            _ if is_its => tips.push(tip.to_owned()),
+            _ => {}
         }
     }
     if is_forks {
-        tips.extend(commits::tips_of(folder, &pull.repo).await?);
+        if failed == Some(false) {
+            tips.extend(commits::tips_of(folder, &pull.repo).await?);
+        }
+    } else if let Some(head) = head {
+        let is_here = is_told
+            || failed.is_some_and(|failed| !failed || !was_there)
+            || commits::is_in(folder, &head, "HEAD").await;
+        tips.extend(is_here.then_some(head));
     }
-    let is_looked_for = head.is_some() || !pull.head.is_empty() || is_forks;
-    tips.extend(head);
-    Ok(match (tips.is_empty(), is_looked_for) {
+    Ok(match (tips.is_empty(), pull.head.is_empty() && !is_forks) {
         (false, _) => Came::At(tips),
-        (true, true) => Came::Nothing,
-        (true, false) => Came::Unknown,
+        (true, false) => Came::Nothing,
+        (true, true) => Came::Unknown,
     })
 }
 
@@ -559,6 +659,16 @@ async fn landed(
     pull: &Pull,
     onto: &str,
 ) -> anyhow::Result<Vec<Pull>> {
+    if pull.author.is_empty() {
+        // Not kept for other sessions, as GitHub may tell later that it is the owner's.
+        return Ok(vec![Pull {
+            head: tips.first().cloned().unwrap_or_default(),
+            files: Some(commits::files_at(folder, tips).await?),
+            here: true,
+            allowed: pull.allowed && tips.first() == Some(&pull.head),
+            ..pull.clone()
+        }]);
+    }
     let whose = Whose {
         repo: pull.repo.clone(),
         number: pull.number,
@@ -568,9 +678,13 @@ async fn landed(
     let mut found: Vec<Pull> = Vec::new();
     for tip in tips {
         for its in commits::whose(core, folder, tip, None).await? {
-            if !found.iter().any(|it| is_same(it, &its)) {
-                let allowed = pull.allowed && is_same(&its, pull) && *tip == pull.head;
-                found.push(Pull { allowed, ..its });
+            let allowed = pull.allowed && is_same(&its, pull) && *tip == pull.head;
+            match found.iter_mut().find(|it| is_same(it, &its)) {
+                Some(it) => {
+                    it.allowed &= allowed;
+                    join(it, its);
+                }
+                None => found.push(Pull { allowed, ..its }),
             }
         }
     }
@@ -608,11 +722,8 @@ async fn settle(
     not: Option<&str>,
 ) -> anyhow::Result<()> {
     let session = id.clone();
-    let known = core
-        .store
-        .call(move |db| Ok((store::coming(db, &session)?, store::code_of(db, &session)?)));
-    let (coming, had) = known.await?;
-    for (call, one) in coming {
+    let coming = core.store.call(move |db| store::coming(db, &session));
+    for (call, one) in coming.await? {
         let is_asked = match ended {
             Some((ended, ..)) => call == ended,
             None => Some(call.as_str()) != not,
@@ -626,42 +737,35 @@ async fn settle(
             ..pull.clone()
         };
         let here: Vec<Pull> = match (&how, ended) {
-            (How::Fetched { onto }, _) => match (came(&folder, &pull).await?, ended) {
-                (Came::At(tips), _) => landed(core, Path::new(&folder), &tips, &pull, onto).await?,
-                (Came::Unknown, Some(_)) => vec![whole],
-                (Came::Nothing, Some((_, _, false))) => Vec::new(),
-                (Came::Nothing | Came::Unknown, _) => continue,
-            },
+            (How::Fetched { onto, was_there }, _) => {
+                let failed = ended.map(|(_, failed, _)| failed);
+                match (came(&folder, &pull, *was_there, failed).await?, ended) {
+                    (Came::At(tips), _) => {
+                        landed(core, Path::new(&folder), &tips, &pull, onto).await?
+                    }
+                    (Came::Unknown, Some(_)) => vec![whole],
+                    (Came::Nothing, Some((_, _, false))) => Vec::new(),
+                    (Came::Nothing | Came::Unknown, _) => continue,
+                }
+            }
             (_, None) => continue,
             (How::Applied, Some(_)) => vec![whole],
             (How::Named { moves }, Some((_, failed, goes_on))) => {
                 let was_refused = *moves && failed && !goes_on;
-                let head = commits::commit(Path::new(&folder), "HEAD").await?;
-                let is_at = match head {
-                    Some(head) => commits::is_in(Path::new(&folder), &pull.head, &head).await,
-                    None => false,
-                };
-                let is_here = is_at || !was_refused;
+                let mut is_here = !was_refused;
+                for head in pull.head.split(' ') {
+                    is_here |= commits::is_in(Path::new(&folder), head, "HEAD").await;
+                }
                 is_here.then_some(whole).into_iter().collect()
             }
         };
-        let at = Path::new(&folder);
-        let mut new = Vec::new();
         for it in here {
-            if it.allowed || !is_covered(at, &had, &it).await {
-                new.push(it);
-            }
+            take(core, id, Path::new(&folder), it).await?;
         }
         let session = id.clone();
-        let keep = move |db: &mut rusqlite::Connection| {
-            let tx = db.transaction()?;
-            for it in &new {
-                store::take_code(&tx, &session, it)?;
-            }
-            store::no_longer_comes(&tx, &session, &call, &pull)?;
-            Ok(tx.commit()?)
-        };
-        core.store.call(keep).await?;
+        let forget =
+            move |db: &mut rusqlite::Connection| store::no_longer_comes(db, &session, &call, &pull);
+        core.store.call(forget).await?;
     }
     Ok(())
 }
@@ -679,6 +783,14 @@ async fn waiting_in(
     let session = id.clone();
     let had = core.store.call(move |db| store::code_of(db, &session));
     let had = had.await?;
+    let is_unknown = |it: &&Pull| {
+        it.here && !it.allowed && it.author.is_empty() && it.number > 0 && !it.head.is_empty()
+    };
+    if let Some(folder) = folders.first() {
+        for pull in had.iter().filter(is_unknown) {
+            look_up_again(core, id, folder, pull, until).await?;
+        }
+    }
     let mut unsure = Vec::new();
     for folder in folders {
         for pull in commits::whose(core, folder, "HEAD", Some(until)).await? {
@@ -690,20 +802,45 @@ async fn waiting_in(
                 unsure.push(pull);
                 continue;
             }
-            let session = id.clone();
-            let keep = move |db: &mut rusqlite::Connection| store::take_code(db, &session, &pull);
-            core.store.call(keep).await?;
+            take(core, id, folder, pull).await?;
         }
     }
     let session = id.clone();
     let waiting = core.store.call(move |db| store::waiting_code(db, &session));
     let mut waiting = waiting.await?;
-    for pull in unsure {
-        if !waiting.iter().any(|it| is_same(it, &pull)) {
-            waiting.push(pull);
-        }
-    }
+    waiting.extend(unsure);
     Ok(waiting)
+}
+
+/// GitHub could not say before whose pull request this is.
+async fn look_up_again(
+    core: &Core,
+    id: &SessionId,
+    folder: &Path,
+    had: &Pull,
+    until: Instant,
+) -> anyhow::Result<()> {
+    let Some(repo) = github_repo(&had.repo) else {
+        return Ok(());
+    };
+    let own = commits::origin(folder).await.as_ref().map(repo_key);
+    let is_own = own.as_ref() == Some(&had.repo);
+    let found = looked_up(core, &repo, had.number, is_own, until).await;
+    let Some((pull, onto)) = found else {
+        return forget(core, id, had).await;
+    };
+    if pull.author.is_empty() {
+        return Ok(());
+    }
+    let tips: Vec<String> = had.head.split(' ').map(str::to_owned).collect();
+    let there = landed(core, folder, &tips, &pull, &onto).await?;
+    if !there.is_empty() {
+        forget(core, id, had).await?;
+    }
+    for it in there {
+        take(core, id, folder, it).await?;
+    }
+    Ok(())
 }
 
 /// Whether the repository has hooks of its own, which can start what the code changes. The owner's
@@ -784,7 +921,12 @@ pub(crate) async fn holds(core: &Core, id: &SessionId, ask: &HookAsk) -> Option<
         ));
     }
     if !code.is_empty() {
-        let told: Vec<String> = code.iter().map(Pull::told).collect();
+        let mut told: Vec<String> = Vec::new();
+        for one in code.iter().map(Pull::told) {
+            if !told.contains(&one) {
+                told.push(one);
+            }
+        }
         why.push(format!(
             "This command can run {}\nIf you allow it, this session may run that code without asking until it changes.",
             told.join("\nIt can also run ")
@@ -811,9 +953,8 @@ async fn would_run(core: &Core, id: &SessionId, ask: &HookAsk) -> anyhow::Result
         let pull = one.pull;
         let its = had.iter().find(|it| is_same(it, &pull));
         let is_allowed =
-            its.is_some_and(|it| it.allowed && !pull.head.is_empty() && it.head == pull.head);
+            its.is_some_and(|it| it.allowed && pull.head.split(' ').all(|head| has_head(it, head)));
         if !is_allowed {
-            code.retain(|it| !is_same(it, &pull));
             code.push(pull);
         }
     }
