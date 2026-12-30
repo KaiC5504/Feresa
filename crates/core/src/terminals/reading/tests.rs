@@ -187,6 +187,38 @@ fn a_command_that_draws_from_the_top_shows_what_is_there() {
 }
 
 #[test]
+fn output_starts_below_a_command_whose_line_end_comes_late() {
+    let mut reading = reading();
+    reading.take(&("PS> it".to_owned() + &starts(1, "it")));
+    assert_eq!(page(&mut reading).commands[0].lines, []);
+    reading.take("\r\n");
+    assert_eq!(page(&mut reading).commands[0].lines, []);
+    reading.take("one\r\n");
+    assert_eq!(said(&page(&mut reading).commands[0]), ["one"]);
+}
+
+#[test]
+fn another_size_leaves_what_was_said_as_it_was() {
+    let long = "w".repeat(90);
+    let mut reading = reading();
+    reading.take(&(starts(1, "old") + &long + "\r\nend\r\n" + &ends(2, 0) + "PS> it\r\n"));
+    reading.take(&(starts(3, "it") + "a\r\n" + &long + "\r\nb\r\n"));
+    let before = page(&mut reading).commands;
+    assert_eq!(said(&before[1]), ["a", &long, "b"]);
+    for size in [(20, 10), (100, 30), (60, 4), (40, 10)] {
+        reading.take(&hook::size("word", size));
+        assert_eq!(page(&mut reading).commands, before, "{size:?}");
+    }
+    reading.take(&hook::size("word", (100, 10)));
+    reading.take("c\r\n\x1b[?1049hfull");
+    reading.take(&hook::size("word", (50, 5)));
+    assert_eq!(page(&mut reading).screen.unwrap().cols, 50);
+    reading.take("\x1b[?1049lafter\r\n");
+    let said = said(&page(&mut reading).commands[1]);
+    assert_eq!(said.last().unwrap(), "after");
+}
+
+#[test]
 fn a_flood_keeps_its_last_lines_and_counts_the_rest() {
     let mut reading = reading();
     reading.take(&starts(1, "flood"));
@@ -272,7 +304,8 @@ fn only_pages_of_this_pc_are_found() {
 #[test]
 fn a_command_is_known_after_its_start_left_the_scrollback() {
     let mut scrollback = Scrollback::default();
-    scrollback.push(&(reads(1) + &starts(2, "flood")));
+    let size = hook::size("word", (120, 10));
+    scrollback.push(&(reads(1) + &starts(2, "flood") + &size));
     let line = format!("{}\r\n", "z".repeat(98));
     for _ in 0..25_000 {
         scrollback.push(&line);
@@ -282,6 +315,7 @@ fn a_command_is_known_after_its_start_left_the_scrollback() {
     first.take(&scrollback.text());
     let running = page(&mut first).commands.remove(0);
     assert_eq!((running.text.as_str(), running.ended_ms), ("flood", None));
+    assert_eq!(first.term.columns(), 120);
 
     scrollback.push("the last");
     assert_eq!(scrollback.after(at), Some("the last"));

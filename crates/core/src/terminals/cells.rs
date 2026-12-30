@@ -40,9 +40,9 @@ pub(super) fn plain(line: &TermLine) -> TermLine {
     TermLine { runs: vec![run] }
 }
 
-/// Whether nothing is seen in the row.
-pub(super) fn is_blank(row: &Row<Cell>, columns: usize) -> bool {
-    (0..columns).all(|at| is_empty(&row[Column(at)]))
+/// Whether nothing is seen in the row from column `skip` on.
+pub(super) fn is_blank(row: &Row<Cell>, columns: usize, skip: usize) -> bool {
+    (skip..columns).all(|at| is_empty(&row[Column(at)]))
 }
 
 pub(super) fn wraps(row: &Row<Cell>, columns: usize) -> bool {

@@ -18,7 +18,6 @@ pub(crate) struct Following {
     moved: watch::Receiver<()>,
     /// Away only while it reads.
     reading: Option<Reading>,
-    size: (u16, u16),
     /// How much of the output it has read.
     at: u64,
     /// How long the last reading took.
@@ -44,7 +43,6 @@ impl Terminals {
             moved: term.moved.subscribe(),
             term,
             reading: None,
-            size: (0, 0),
             at: 0,
             took: Duration::ZERO,
         })
@@ -73,10 +71,12 @@ impl Terminals {
         (lock(&self.typed).replace(over), typed)
     }
 
-    /// Whether its shell is gone and typing in it is what starts another.
+    /// Whether it had a shell, which is gone.
     pub(crate) fn has_ended(&self, id: &TerminalId) -> bool {
-        self.get(id)
-            .is_ok_and(|term| term.exited() && !term.restored())
+        self.get(id).is_ok_and(|term| {
+            let run = lock(&term.run);
+            run.shell.is_none() && run.generation > 0
+        })
     }
 }
 
@@ -95,7 +95,7 @@ impl Following {
     pub async fn page(&mut self) -> Result<TerminalPage, RpcError> {
         self.moved.borrow_and_update();
         let size = lock(&self.term.run).size;
-        let kept = self.reading.take().filter(|_| size == self.size);
+        let kept = self.reading.take();
         let (term, at) = (self.term.clone(), self.at);
         let started = Instant::now();
         let (reading, at, page) = blocking(move || {
@@ -106,7 +106,7 @@ impl Following {
             };
             let (mut reading, more, end) = match (kept, more) {
                 (Some(reading), Some(more)) => (reading, more, end),
-                // Too much came since, or the lines are laid out anew: from the start.
+                // The first time, or too much came since: from the start.
                 _ => {
                     let out = lock(&term.out);
                     let nonce = hook::nonce(&term.stored.id);
@@ -120,7 +120,7 @@ impl Following {
         })
         .await?;
         self.took = started.elapsed();
-        (self.reading, self.size, self.at) = (Some(reading), size, at);
+        (self.reading, self.at) = (Some(reading), at);
         Ok(page)
     }
 }

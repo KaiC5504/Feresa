@@ -221,6 +221,20 @@ async fn a_terminal_shows_what_it_did_before_the_phone_came_and_before_a_restart
     does(&mut link, look(&chat, None)).await;
     let before = shown.command(&mut link, "echo before", ended).await;
     assert_eq!(shown.page.terminal_id, first, "not the one used last");
+    let sizes = [(57, 20), (140, 35)];
+    for (cols, rows) in sizes {
+        let resize = lab.window.call::<TerminalResize>(TerminalResizeParams {
+            terminal_id: TerminalId(first.clone()),
+            cols,
+            rows,
+        });
+        resize.await.unwrap();
+        let echo = format!("echo at-{cols}");
+        does(&mut link, typing(&chat, &first, &format!("{echo}\r"))).await;
+        let at = shown.command(&mut link, &echo, ended).await;
+        assert_eq!(said(&at), [format!("at-{cols}")]);
+    }
+    let commands = shown.page.commands.clone();
     does(&mut link, Request::Look { at: None }).await;
 
     let mut lab = lab.restart().await;
@@ -232,6 +246,7 @@ async fn a_terminal_shows_what_it_did_before_the_phone_came_and_before_a_restart
     shown.until(&mut link, |it| it.whole > 0).await;
     let kept = shown.command(&mut link, "echo before", ended).await;
     assert_eq!(kept, before);
+    assert_eq!(shown.page.commands, commands);
     does(&mut link, typing(&chat, &first, "echo after\r")).await;
     let after = shown.command(&mut link, "echo after", ended).await;
     assert_eq!(said(&after), ["after"]);

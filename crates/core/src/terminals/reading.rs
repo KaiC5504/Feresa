@@ -71,7 +71,14 @@ struct Running {
     over: Option<i64>,
 }
 
+#[derive(PartialEq)]
 struct Size(usize, usize);
+
+impl Size {
+    fn of((cols, rows): (u16, u16)) -> Size {
+        Size(cols.clamp(2, 1_000).into(), rows.clamp(1, 500).into())
+    }
+}
 
 impl Dimensions for Size {
     fn total_lines(&self) -> usize {
@@ -88,8 +95,9 @@ impl Dimensions for Size {
 }
 
 impl Reading {
-    pub fn new(nonce: String, (cols, rows): (u16, u16)) -> Reading {
-        let size = Size(cols.clamp(2, 1_000).into(), rows.clamp(1, 500).into());
+    /// `size` is that of output from before the first mark that says it.
+    pub fn new(nonce: String, size: (u16, u16)) -> Reading {
+        let size = Size::of(size);
         let config = Config {
             scrolling_history: ROWS_ROOM,
             ..Config::default()
@@ -168,7 +176,7 @@ impl Reading {
             self.parser.stop_sync(&mut self.term);
             self.let_go();
         }
-        self.speaks |= !matches!(mark, Mark::Ends { .. });
+        self.speaks |= !matches!(mark, Mark::Ends { .. } | Mark::Size { .. });
         match mark {
             Mark::Prompt { ms } => {
                 let end = self.cursor();
@@ -199,7 +207,64 @@ impl Reading {
                 });
             }
             Mark::Ends { ms, code } => self.finish(ms, code),
+            Mark::Size { cols, rows } => self.resize(&Size::of((cols, rows))),
         }
+    }
+
+    /// Wraps the lines anew, and finds the start of the running command's output again by how many
+    /// lines are below it.
+    fn resize(&mut self, size: &Size) {
+        if *size == Size(self.term.columns(), self.term.screen_lines()) {
+            return;
+        }
+        let resized = Size(size.0, size.1);
+        if self.on_alt() {
+            self.term.resize(resized);
+            if let Some(running) = &mut self.running {
+                // Its rows are out of reach: what the screen has afterwards is taken for its own.
+                running.start = (u64::MAX, 0);
+            }
+            return;
+        }
+        let Some(mut running) = self.running.take() else {
+            self.term.resize(resized);
+            self.let_go();
+            return;
+        };
+        let (row, col) = running.start;
+        let own = self.line_start(row);
+        let within = (row - own) as usize * self.term.columns() + col;
+        let below = (row + 1..=self.last_row())
+            .filter(|&row| self.line_start(row) == row)
+            .count();
+        self.term.resize(resized);
+        let mut start = self.line_start(self.last_row());
+        for _ in 0..below {
+            start = self.line_start(start.saturating_sub(1).max(self.gone));
+        }
+        let columns = self.term.columns();
+        running.start = (start + (within / columns) as u64, within % columns);
+        self.running = Some(running);
+        self.let_go();
+    }
+
+    /// The first row of the line that a row is of.
+    fn line_start(&self, mut row: u64) -> u64 {
+        let columns = self.term.columns();
+        while row > self.gone && cells::wraps(self.row(row - 1), columns) {
+            row -= 1;
+        }
+        row
+    }
+
+    /// The last row with anything on it, the cursor included.
+    fn last_row(&self) -> u64 {
+        let columns = self.term.columns();
+        let rows = self.cursor().0 + 1..self.gone + self.term.total_lines() as u64;
+        let last = rows
+            .rev()
+            .find(|&row| !cells::is_blank(self.row(row), columns, 0));
+        last.unwrap_or(self.cursor().0)
     }
 
     fn finish(&mut self, ms: i64, code: Option<i32>) {
@@ -208,11 +273,7 @@ impl Reading {
         };
         if running.over.is_none() {
             // The prompt came unannounced: the command put another in place of the hook's.
-            let columns = self.term.columns();
-            let mut row = self.cursor().0;
-            while row > running.start.0 && cells::wraps(self.row(row - 1), columns) {
-                row -= 1;
-            }
+            let row = self.line_start(self.cursor().0);
             self.read_lines(&mut running, Some((row, 0)));
         }
         let mut command = running.command;
@@ -310,9 +371,13 @@ impl Reading {
             Some((row, _)) => row + 1,
             None => all,
         };
-        let (first, skip) = running.start;
+        let (mut first, mut skip) = running.start;
         let mut end = end.clamp(first, all);
-        while end > first && cells::is_blank(self.row(end - 1), columns) {
+        // The console can send the end of the command's own line after its mark.
+        if skip > 0 && end > first && cells::is_blank(self.row(first), columns, skip) {
+            (first, skip) = (first + 1, 0);
+        }
+        while end > first && cells::is_blank(self.row(end - 1), columns, 0) {
             end -= 1;
         }
         let new_line = |row: &u64| *row == first || !cells::wraps(self.row(row - 1), columns);
@@ -382,7 +447,7 @@ impl Reading {
         let rows = self.gone..self.gone + self.term.total_lines() as u64;
         let columns = self.term.columns();
         rows.into_iter()
-            .all(|row| cells::is_blank(self.row(row), columns))
+            .all(|row| cells::is_blank(self.row(row), columns, 0))
     }
 
     fn screen(&self) -> TerminalScreen {

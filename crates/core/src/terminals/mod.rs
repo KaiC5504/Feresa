@@ -504,7 +504,7 @@ struct Term {
     log_removed: Mutex<bool>,
     /// When it was typed in last; 0 when this core has not seen it.
     typed_ms: AtomicI64,
-    /// Told when there is more output, or another size.
+    /// Told when there is more output.
     moved: watch::Sender<()>,
     changes: Arc<watch::Sender<()>>,
 }
@@ -638,13 +638,23 @@ impl Term {
     }
 
     fn resize(&self, cols: u16, rows: u16) {
-        let mut run = lock(&self.run);
-        run.size = (cols, rows);
-        if let Some(shell) = run.shell() {
-            shell.resize(cols, rows);
+        let is_new = {
+            let mut run = lock(&self.run);
+            let before = mem::replace(&mut run.size, (cols, rows));
+            if let Some(shell) = run.shell() {
+                shell.resize(cols, rows);
+            }
+            run.shell().is_some() && before != run.size
+        };
+        // A shell that starts later says its size then.
+        if is_new {
+            self.say_size((cols, rows));
         }
-        drop(run);
-        self.moved.send_replace(());
+    }
+
+    fn say_size(&self, size: (u16, u16)) {
+        let mark = hook::size(&hook::nonce(&self.stored.id), size);
+        self.push_output(|out| out.pending.push_str(&mark));
     }
 
     /// The scrollback so far; `conn` gets every `terminal.output` after it.
@@ -788,6 +798,7 @@ impl Term {
 
         let key = ChildKey(uuid::Uuid::now_v7().to_string());
         let answer = self.cursor_answer(rows);
+        self.say_size((cols, rows));
         {
             let mut out = lock(&self.out);
             out.key = Some(key.clone());
@@ -1168,13 +1179,13 @@ impl Utf8Decoder {
 }
 
 /// The last `SCROLLBACK_CHARS` characters of output, from a line start. Up to twice that is
-/// held, so trimming is not paid for on every push. The mark of a command that still runs stays in
-/// front of it when what it is in goes.
+/// held, so trimming is not paid for on every push. The marks that still count stay in front
+/// of it when what they are in goes.
 #[derive(Default)]
 struct Scrollback {
     text: String,
     chars: usize,
-    /// How many bytes were ever pushed, and how many in front of the text are a mark kept back.
+    /// How many bytes were ever pushed, and how many in front of the text are marks kept back.
     end: u64,
     led: usize,
 }
@@ -1186,8 +1197,7 @@ impl Scrollback {
         self.end += data.len() as u64;
         if self.chars > 2 * SCROLLBACK_CHARS {
             let start = self.kept_from();
-            let mark = hook::still_runs(&self.text[..start]).unwrap_or_default();
-            let mark = mark.to_owned();
+            let mark = hook::still_count(&self.text[..start]);
             self.chars -= self.text[..start].chars().count();
             self.chars += mark.chars().count();
             self.led = mark.len();
@@ -1197,8 +1207,7 @@ impl Scrollback {
 
     fn text(&self) -> String {
         let (gone, kept) = self.text.split_at(self.kept_from());
-        let mark = hook::still_runs(gone).unwrap_or_default();
-        [mark, kept].concat()
+        hook::still_count(gone) + kept
     }
 
     /// What was pushed after the first `at` bytes, while it is all still held.

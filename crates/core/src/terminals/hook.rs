@@ -1,7 +1,8 @@
 //! How a shell here says where a command starts and ends: `ESC ] 133 ; <mark> BEL`, which every
 //! terminal skips. The marks are the usual ones with more in them: `A` before the prompt, `B` with
 //! the folder before it reads a command, `C` with the command as it starts, and `D` with its exit
-//! code. Each has the terminal's own word in it, so what a program prints is never taken for one.
+//! code. Feresa itself adds `S` where the console gets another size, as what a console sends only
+//! reads right at its size. Each has the terminal's own word in it, so what a program prints is never taken for one.
 
 use std::path::Path;
 
@@ -34,6 +35,10 @@ pub(super) enum Mark {
         ms: i64,
         code: Option<i32>,
     },
+    Size {
+        cols: u16,
+        rows: u16,
+    },
 }
 
 /// The same for every shell of a terminal, so marks in its kept output still count after a restart.
@@ -62,6 +67,10 @@ pub(super) fn ended(nonce: &str, code: i32, ms: i64) -> String {
     format!("{MARK}A;{nonce};{ms};{MARK_END}{MARK}D;{code};{nonce};{ms};{MARK_END}")
 }
 
+pub(super) fn size(nonce: &str, (cols, rows): (u16, u16)) -> String {
+    format!("{MARK}S;{nonce};{cols};{rows}{MARK_END}")
+}
+
 /// Reads what is between `MARK` and its end.
 pub(super) fn read(mark: &str, nonce: &str) -> Option<Mark> {
     let mut fields = mark.split(';');
@@ -72,6 +81,13 @@ pub(super) fn read(mark: &str, nonce: &str) -> Option<Mark> {
     };
     if fields.next()? != nonce {
         return None;
+    }
+    if kind == "S" {
+        let mut number = || fields.next()?.parse().ok();
+        return Some(Mark::Size {
+            cols: number()?,
+            rows: number()?,
+        });
     }
     let ms = fields.next()?.parse().ok()?;
     let mut text = || {
@@ -90,11 +106,19 @@ pub(super) fn read(mark: &str, nonce: &str) -> Option<Mark> {
     })
 }
 
-/// The last mark in `output`, when it says that a command started, which then still runs.
-pub(super) fn still_runs(output: &str) -> Option<&str> {
-    let last = &output[output.rfind(MARK)?..];
-    let end = last.find(MARK_END)?;
-    last[MARK.len()..].starts_with("C;").then(|| &last[..=end])
+/// The marks of `output` that still count after it: the console's size, and the start of a command
+/// that has not ended.
+pub(super) fn still_count(output: &str) -> String {
+    let mark = |at: usize| {
+        let mark = &output[at..];
+        mark.find(MARK_END).map(|end| &mark[..=end])
+    };
+    let is = |mark: &str, kind: &str| mark[MARK.len()..].starts_with(kind);
+    let marks = || output.rmatch_indices(MARK).filter_map(|(at, _)| mark(at));
+    let size = marks().find(|mark| is(mark, "S;")).unwrap_or_default();
+    let last = marks().find(|mark| !is(mark, "S;"));
+    let runs = last.filter(|mark| is(mark, "C;")).unwrap_or_default();
+    [size, runs].concat()
 }
 
 #[cfg(test)]
