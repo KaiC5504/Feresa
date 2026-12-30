@@ -7,7 +7,7 @@
 //   swaps    a turn counts, a terminal prints numbers and something is typed into the message box the whole time, while
 //            N builds whose core alone differs are staged one after the other. Each goes in by itself: no click, no
 //            dialog, the same window and page. The numbers on screen never stand still past GAP_LIMIT_MS, or on a busy
-//            PC past their longest pause without a swap, the chat and the terminal skip and repeat nothing, no key is
+//            PC past what it does without a swap (limitHere), the chat and the terminal skip and repeat nothing, no key is
 //            lost, the helper and what it runs keep their pids, and of the cores before only spares are left, which end
 //            by themselves;
 //   helper   the same with a new helper in every build, which takes over the agent and the shell as they run;
@@ -44,9 +44,10 @@ import {
   until,
 } from "./e2e-lib.mjs";
 
-/** The fake claude writes a number every 50 ms. A PC so busy that the numbers stand still for longer without a swap
- * sets the limit itself. */
+/** The fake claude writes a number every 50 ms. */
 const GAP_LIMIT_MS = 400;
+/** How far around a swap its pause is looked for. */
+const AROUND_MS = 1_000;
 /** The window looks for a staged build once a minute, and a busy PC takes a while to warm a core up. */
 const TAKES_OVER_WITHIN_MS = 150_000;
 const NUMBER_EVERY_MS = 50;
@@ -133,14 +134,27 @@ const watchPage = (page) =>
 /** Stages a build whose core alone differs. */
 const stageCore = (run, helper = false) => stage(run.layout, { desktop: false, core: true, helper, window: run.name });
 
-function judgePauses(shown, times) {
+/** On a busy PC the numbers stand still without a swap too. The limit is then what nine in ten stretches as long as the
+ * one around a swap stay under, apart from those in which an update warms up. */
+function limitHere(pauses, swapTimes, stagedTimes) {
+  const worst = new Map();
+  for (const { at, ms } of pauses) {
+    if (swapTimes.some((swap, i) => at > stagedTimes[i] && at < swap + AROUND_MS)) continue;
+    const stretch = Math.floor(at / (2 * AROUND_MS));
+    worst.set(stretch, Math.max(ms, worst.get(stretch) ?? 0));
+  }
+  const sorted = [...worst.values()].sort((a, b) => a - b);
+  return Math.max(GAP_LIMIT_MS, sorted[Math.floor(sorted.length * 0.9)] ?? 0);
+}
+
+function judgePauses(shown, times, staged) {
   const pauses = shown.slice(1).map((at, i) => ({ at, ms: at - shown[i] }));
-  const around = times.map((time) => Math.max(...pauses.filter(({ at }) => at > time - 1_000 && at < time + 1_000).map(({ ms }) => ms)));
-  const calm = pauses.filter(({ at }) => times.every((time) => Math.abs(at - time) > 1_000)).map(({ ms }) => ms).sort((a, b) => a - b);
+  const around = times.map((time) => Math.max(...pauses.filter(({ at }) => at > time - AROUND_MS && at < time + AROUND_MS).map(({ ms }) => ms)));
+  const calm = pauses.filter(({ at }) => times.every((time) => Math.abs(at - time) > AROUND_MS)).map(({ ms }) => ms).sort((a, b) => a - b);
   log(`swaps: ${swaps} cores went in by themselves; the numbers on screen stood still for at most ${around.join(", ")} ms`);
   log(`swaps: without a swap the worst pause is ${calm.at(-1)} ms, the median ${calm[calm.length >> 1]} ms`);
   if (!around.every(Number.isFinite)) fail("no numbers showed around a swap");
-  const limit = Math.max(GAP_LIMIT_MS, calm.at(-1));
+  const limit = limitHere(pauses, times, staged);
   if (limit > GAP_LIMIT_MS) log(`swaps: this PC is too busy for the limit of ${GAP_LIMIT_MS} ms, so ${limit} ms holds`);
   if (Math.max(...around) > limit) fail(`the numbers on screen stood still past ${limit} ms`);
 }
@@ -194,7 +208,9 @@ async function swapsRun(built, { sends = false, helper: changesHelper = false } 
 
     const cores = [run.core];
     const times = [];
+    const staged = [];
     for (let swap = 1; swap <= swaps; swap++) {
+      staged.push(Date.now());
       const manifest = stageCore(run, changesHelper);
       const pid = await until(`core ${swap} to take over`, TAKES_OVER_WITHIN_MS, async () => {
         const now = coreFile(layout).pid;
@@ -212,7 +228,7 @@ async function swapsRun(built, { sends = false, helper: changesHelper = false } 
 
     const { shown, said } = await page.evaluate(() => window.__seen);
     // The queue pushes the count out of the window, which then no longer draws it.
-    if (!sends) judgePauses(shown, times);
+    if (!sends) judgePauses(shown, times, staged);
     const text = await box.evaluate((e) => e.value ?? e.innerText);
     if (text !== typed) fail(`"${typed}" was typed, and "${text}" is there`);
     const strange = said.filter((it) => it !== "Updated, nothing was stopped");

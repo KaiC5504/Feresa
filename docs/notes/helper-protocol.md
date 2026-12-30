@@ -31,7 +31,8 @@ renamed within a protocol version.
 
 ## Handshake and versions
 
-The core sends Hello first; the helper answers Welcome, or Error then closes the pipe.
+The core sends Hello first; the helper answers Welcome, or Error then closes the pipe. A core that
+only waits for its turn sends Prepare instead ("Handing over to another build"), answered by Prepared.
 
 - **Hello** (kind 1, child 0): `{"magic":"feresa-helper","versions":[min,max],"token":"…","data_dir":"…"}`.
   `token` is the one in `helper.json`.
@@ -159,8 +160,8 @@ sent in the first message. Code: `crates/helper-protocol/src/handover.rs` for th
 to 45, 288 and 289, plus the records, CloseStdin and Saved as above), `crates/helper/src/engine/pass.rs`
 for what they do.
 
-1. Each side first rebuilds a pseudoconsole of its own from its three handles and uses it (the old
-   one only when a child has a console). When that fails nothing is passed.
+1. Each side first rebuilds a pseudoconsole of its own from its three handles and uses it. When that
+   fails nothing is passed.
 2. New: Ready with its versions and build. Old: Child with copies of the child's handles, and its
    unsaved records, while it still reads.
 3. Old: parks its readers, then sends the records made since, Rest (offset, size, last seq), the

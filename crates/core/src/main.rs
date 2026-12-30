@@ -360,7 +360,6 @@ fn not_started(err: StartError) -> ExitCode {
     ExitCode::FAILURE
 }
 
-/// `feresa-helper.exe` beside this program.
 fn helper_options(args: &Args, data_dir: &Path) -> HelperOptions {
     HelperOptions {
         data_dir: data_dir.to_owned(),
@@ -382,6 +381,7 @@ async fn start_next_helper(opts: HelperOptions) -> Option<NextHelper> {
     }
 }
 
+/// `feresa-helper.exe` beside this program.
 fn helper_exe() -> PathBuf {
     let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("feresa-core.exe"));
     exe.with_file_name("feresa-helper.exe")

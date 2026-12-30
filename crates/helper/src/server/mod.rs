@@ -140,10 +140,17 @@ impl Shared {
     }
 
     fn hand_over(&self) -> Result<Successor, String> {
-        let prepared = self.prepared().take();
-        let args = self.successor_args();
-        self.engine
-            .hand_over(prepared, &self.successor, &args, &self.token)
+        let ahead = self.prepared().take();
+        if let Some(ahead) = ahead {
+            match self.engine.hand_over(ahead, &self.token) {
+                Ok(successor) => return Ok(successor),
+                Err(why) => self.log.line(format_args!(
+                    "the helper started ahead cannot take over, so another is started: {why}"
+                )),
+            }
+        }
+        let fresh = Prepared::start(&self.successor, &self.successor_args())?;
+        self.engine.hand_over(fresh, &self.token)
     }
 }
 

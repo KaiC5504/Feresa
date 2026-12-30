@@ -378,6 +378,43 @@ async fn a_helper_that_cannot_hand_over_keeps_its_children_beside_the_new_one() 
 }
 
 #[tokio::test]
+async fn the_newer_of_two_helpers_starts_the_next_one_ahead() {
+    let mut place = Place::new(1);
+    let host = place.core().await;
+    let mut first = Echo::start(&host, "a").await;
+    host.detach().await;
+    place.speaks(3);
+    place.install_new();
+    let host = place.core().await;
+    let newer = host.helper_pid();
+    first.attach(&host).await;
+    let mut second = Echo::start(&host, "b").await;
+
+    place.install_new();
+    let next = NextHelper::start(&place.options()).await.unwrap();
+    assert!(next.is_some());
+    host.detach().await;
+    let host = place.core().await;
+    drop(next);
+    let pid = host.helper_pid();
+    assert_ne!(pid, newer);
+    let log = fs::read_to_string(place.data.path().join("logs").join("helper.log")).unwrap();
+    assert!(
+        log.contains(&format!("started the helper {pid} for")),
+        "{log}"
+    );
+    first.attach(&host).await;
+    second.attach(&host).await;
+    second.say("over;");
+    second.hear("over;").await;
+    first.end().await;
+    let named = || HelperFile::read(place.data.path()).is_ok_and(|file| file.pid == pid);
+    until("the newest takes the main name", named).await;
+    second.end().await;
+    host.shutdown().await;
+}
+
+#[tokio::test]
 async fn a_quit_ends_both_helpers() {
     let mut place = Place::new(1);
     let host = place.core().await;

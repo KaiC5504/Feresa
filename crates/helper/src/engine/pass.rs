@@ -354,10 +354,6 @@ impl Prepared {
     /// Does all of a hand-over that takes time and touches no child.
     pub fn start(exe: &Path, args: &[String]) -> Result<Prepared, String> {
         console::parts_hold()?;
-        Prepared::started(exe, args)
-    }
-
-    fn started(exe: &Path, args: &[String]) -> Result<Prepared, String> {
         let (process, pid, to, from) =
             start_beside(exe, args).map_err(|err| format!("it cannot be started: {err}"))?;
         let successor = Successor {
@@ -428,29 +424,10 @@ pub enum StoodBy {
 }
 
 impl Engine {
-    /// Gives every child to `prepared`, or to an `exe` started now. On an error nothing has
-    /// changed. After it the pipe's name and the lock are to be let go, then `stand_by` called.
-    pub fn hand_over(
-        &self,
-        prepared: Option<Prepared>,
-        exe: &Path,
-        args: &[String],
-        token: &str,
-    ) -> Result<Successor, String> {
+    /// Gives every child to the new helper. On an error nothing has changed. After it the pipe's
+    /// name and the lock are to be let go, then `stand_by` called.
+    pub fn hand_over(&self, mut prepared: Prepared, token: &str) -> Result<Successor, String> {
         self.freed()?;
-        // One that waited may have died meanwhile, which a fresh one makes up for.
-        if let Some(prepared) = prepared
-            && let Ok(successor) = self.give_all(prepared, token)
-        {
-            return Ok(successor);
-        }
-        if self.has_consoles() {
-            console::parts_hold()?;
-        }
-        self.give_all(Prepared::started(exe, args)?, token)
-    }
-
-    fn give_all(&self, mut prepared: Prepared, token: &str) -> Result<Successor, String> {
         let (mut successor, mut to) = prepared.0.take().ok_or("it was given away")?;
         let overseer = Overseer::of(successor.process.clone());
         let passed = self.pass_all(&mut successor, &mut to, token);
@@ -475,12 +452,6 @@ impl Engine {
                 Err(why)
             }
         }
-    }
-
-    fn has_consoles(&self) -> bool {
-        let state = self.inner.lock();
-        let mut handles = state.children.values().filter_map(|it| it.handles.as_ref());
-        handles.any(|handles| handles.pty.is_some())
     }
 
     /// Waits until the helper before this one has written all it had begun, then lets it go.
