@@ -40,16 +40,18 @@ final class LiveCheck: XCTestCase {
         launch("terminal")
         let field = app.textFields["Answer it"]
         XCTAssert(field.waitForExistence(timeout: 20), "no field for the command that runs")
-        app.buttons["Stop"].firstMatch.tap()
+        // The chat behind has one too.
+        let stop = app.buttons.matching(identifier: "Stop").allElementsBoundByIndex.first { $0.frame.maxY < field.frame.minY && $0.isHittable }
+        try XCTUnwrap(stop, "no way to stop it").tap()
         waits("Stop did not press Ctrl and C") { acts.contains("keys <3>") }
         XCTAssert(app.textFields["Type a command"].waitForExistence(timeout: 5), "the command did not end")
         app.buttons["git status --short"].firstMatch.tap()
         waits("the keyboard did not come up") { app.keyboards.count > 0 }
-        app.typeText(" \"it's\"--x")
+        app.typeText(" \"it's\" --x")
         try keep("typing")
         app.buttons["Send"].firstMatch.tap()
         // Straight quotes and two dashes: iOS would have made others of them.
-        waits("the command did not arrive as typed") { acts.contains("keys git status --short \"it's\"--x<13>") }
+        waits("the command did not arrive as typed") { acts.contains("keys git status --short \"it's\" --x<13>") }
     }
 
     @MainActor

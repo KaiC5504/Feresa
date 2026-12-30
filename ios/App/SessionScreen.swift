@@ -23,7 +23,9 @@ struct SessionScreen: View {
         let place = place
         ZStack {
             Color.page.ignoresSafeArea()
-            ChatScreen(thread: thread, shown: place == .chat, barFolded: $folded, toEndAsked: toNewest)
+            // Behind another place it has no say in that one's bar.
+            ChatScreen(
+                thread: thread, shown: place == .chat, barFolded: place == .chat ? $folded : .constant(folded), toEndAsked: toNewest)
                 .underTitle()
                 // Kept, so that it stands where it was left.
                 .opacity(place == .chat ? 1 : 0)

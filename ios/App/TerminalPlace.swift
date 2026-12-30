@@ -404,7 +404,9 @@ struct Waiting: View {
     @State private var long = false
 
     var body: some View {
-        Group {
+        ZStack {
+            // Takes its room and starts its wait before there is anything to show.
+            Color.clear
             if let words {
                 Text(words).type(16).foregroundStyle(Color.text2).multilineTextAlignment(.center).padding(.horizontal, 36)
             } else if long {

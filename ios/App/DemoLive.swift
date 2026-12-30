@@ -14,6 +14,7 @@ final class DemoLive {
     private var typed = ""
     private var field: PageField?
     private var made = 0
+    private var looks = 0
     private var acts: [String] = []
     private weak var told: UILabel?
     /// `-Terminals none`, `-Pages none|closed`, `-Lines 500`.
@@ -22,6 +23,16 @@ final class DemoLive {
     // MARK: Terminals
 
     func look(at place: Look?, _ model: Model) {
+        looks += 1
+        let mine = looks
+        // The PC's answer never comes while the page that asks is still being drawn.
+        Task {
+            try? await Task.sleep(for: .milliseconds(60))
+            if mine == looks { answer(place, model) }
+        }
+    }
+
+    private func answer(_ place: Look?, _ model: Model) {
         guard let demo = model.demo, let place else {
             (model.terminals, model.pages, model.pagePicture) = (nil, nil, nil)
             return
