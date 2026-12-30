@@ -10,6 +10,7 @@ import type { StepStatus } from "../protocol/StepStatus";
 import { messageOf } from "../state/app";
 import { useSeconds } from "../state/clock";
 import { Button } from "../ui/Button";
+import { fallIn } from "../ui/fallIn";
 import { countWords, signsOf, verdictWord } from "./findings";
 import { SkillFiles, type Spot } from "./SkillFiles";
 import { skillsOf } from "./skillsStore";
@@ -88,7 +89,9 @@ function Verdict(props: { review: SkillReview }) {
   return (
     <div class="skill-verdict">
       <div class={`skill-word ui-row skill-word-${look().tone}`}>
-        <ChatIcon name={look().icon} />
+        <span class="skill-mark" onAnimationStart={(event) => void fallIn(event.currentTarget)}>
+          <ChatIcon name={look().icon} />
+        </span>
         {look().words}
       </div>
       <p>{look().why}</p>

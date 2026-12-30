@@ -46,8 +46,32 @@
   color: var(--accent-text);
 }
 
-.skill-word-busy .icon {
-  animation: skill-twinkle 1.6s ease-in-out infinite;
+.skill-mark {
+  display: flex;
+  flex: none;
+}
+
+.skill-word-busy .skill-mark {
+  animation: skill-twinkle 1.6s infinite;
+  /* ease-in-out in 16 steps: a smooth one has the window drawn at the full rate of the monitor. */
+  animation-timing-function: linear(
+    0 0% 6.25%,
+    0.008 6.25% 12.5%,
+    0.031 12.5% 18.75%,
+    0.072 18.75% 25%,
+    0.129 25% 31.25%,
+    0.204 31.25% 37.5%,
+    0.293 37.5% 43.75%,
+    0.393 43.75% 50%,
+    0.5 50% 56.25%,
+    0.607 56.25% 62.5%,
+    0.707 62.5% 68.75%,
+    0.796 68.75% 75%,
+    0.871 75% 81.25%,
+    0.928 81.25% 87.5%,
+    0.969 87.5% 93.75%,
+    0.992 93.75% 100%
+  );
 }
 
 @keyframes skill-twinkle {
@@ -57,7 +81,7 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .skill-word-busy .icon {
+  .skill-word-busy .skill-mark {
     animation: none;
   }
 }

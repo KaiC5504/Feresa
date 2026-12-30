@@ -53,7 +53,7 @@ Against the targets:
 | Agent killed, network cut: goes on by itself | both; after a kill it is the only one that does | met |
 | Every follow-up arrives, the box never locks | 3 of 3, never | met |
 
-No target covers it, but the CPU while chats stream was high too: about one core, most of it for the stars that twinkle beside working sessions. Since #320 it is 17 to 26 %, against 87 % before in the same short run (five chats streaming for 15 s, twelve stars), and 6 % with the stars standing still. The light on a pull request's running checks and the pulsar of what runs were the same (#363): in headless Chrome with one light, the window took 34 % of a core and takes 5 %, with five pulsars 17 % and 6 %, against 2 % with everything still.
+No target covers it, but the CPU while chats stream was high too: about one core, most of it for the stars that twinkle beside working sessions. Since #320 it is 17 to 26 %, against 87 % before in the same short run (five chats streaming for 15 s, twelve stars), and 6 % with the stars standing still. The light on a pull request's running checks and the pulsar of what runs were the same (#363): in headless Chrome with one light, the window took 34 % of a core and takes 5 %, with five pulsars 17 % and 6 %, against 2 % with everything still. A skill's review mark took 20 to 36 % and takes 13 %, and two sizes a dialog still works out 55 to 70 % and 12 % (#391), on a busy PC, against 3 % with everything still.
 
 ## Beside ADEMark's own table
 

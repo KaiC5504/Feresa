@@ -4,28 +4,55 @@
   white-space: pre;
 }
 
+.size-text-loading {
+  position: relative;
+  display: inline-block;
+  --blurred: "000 MB";
+  /* Room for the blur at the sides. The list around it scrolls, and has just this much there before it would. */
+  --glow: 10px;
+}
+
+/* Gives the place its size. */
 .size-text-loading::before {
-  content: attr(data-blurred);
-  background: linear-gradient(90deg, var(--size-dim) 40%, var(--text) 50%, var(--size-dim) 60%) 100% 0 / 400% 100%;
+  content: var(--blurred);
+  visibility: hidden;
+}
+
+.size-text-window {
+  position: absolute;
+  inset: 0 calc(-1 * var(--glow));
+  overflow: hidden;
+}
+
+.size-text-places {
+  display: flex;
+  animation: size-text-sweep 1.6s steps(32) infinite;
+}
+
+.size-text-place {
+  flex: 0 0 100%;
+  box-sizing: border-box;
+  padding: 0 var(--glow);
+}
+
+.size-text-place::before {
+  content: var(--blurred);
+  display: inline-block;
+  background: linear-gradient(90deg, var(--size-dim) 40%, var(--text) 50%, var(--size-dim) 60%) var(--sweep) 0 / 400% 100%;
   background-clip: text;
   color: transparent;
   filter: blur(4px);
-  animation: size-text-sweep 1.6s linear infinite;
   --size-dim: color-mix(in srgb, var(--text-3) 60%, var(--surface));
 }
 
-.size-text-loading::before,
 .size-text-char {
   display: inline-block;
-}
-
-.size-text-char {
   animation: size-text-pop 500ms cubic-bezier(0.34, 1.45, 0.64, 1) backwards;
 }
 
 @keyframes size-text-sweep {
   to {
-    background-position: 0 0;
+    transform: translateX(-3200%);
   }
 }
 
@@ -38,7 +65,7 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .size-text-loading::before,
+  .size-text-places,
   .size-text-char {
     animation: none;
   }

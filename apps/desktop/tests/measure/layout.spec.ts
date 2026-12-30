@@ -5,6 +5,7 @@ import { type Browser, chromium, type Page } from "playwright-core";
 import { preview, type PreviewServer } from "vite";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { FakeConnection } from "../../src/client/fake";
+import type { SkillProposal } from "../../src/protocol/SkillProposal";
 
 const SCALES = [1, 1.25, 1.5, 1.75];
 const WIDTH = 1440;
@@ -876,6 +877,8 @@ describe("the marks that never stop moving", () => {
     { animation: "twinkle", moved: "twinkle", least: 3 },
     { animation: "pulsar", moved: "pulsar-ring", least: 2 },
     { animation: "issue-mark-travel", moved: "issue-mark-places", least: 1 },
+    { animation: "skill-twinkle", moved: "skill-mark", least: 1 },
+    { animation: "size-text-sweep", moved: "size-text-places", least: 1 },
   ];
 
   it("run on the compositor alone, all in the same steps", async () => {
@@ -892,8 +895,26 @@ describe("the marks that never stop moving", () => {
       const checks = { state: "pending" as const, passed: 1, failed: 0, pending: 2 };
       const summary = { ...pull, state: "open", draft: false, author: "KaiC5504", created_ms: 0, updated_ms: 0, comments: 0, labels: [], checks };
       const request = fake.request.bind(fake) as (method: string, params: unknown) => Promise<unknown>;
-      fake.request = (async (method: string, params: unknown) =>
-        method === "github.summary" ? summary : request(method, params)) as unknown as typeof fake.request;
+      const skill: SkillProposal = {
+        id: "s-1",
+        revision: 1,
+        thread_id: "",
+        name: "pdf-tables",
+        source: "github.com/acme/skills",
+        state: "open",
+        files: [],
+        fingerprint: "ab",
+        signs: [],
+        review: { type: "running", started_ms: Date.now() },
+      };
+      const made = [{ path: "D:\\Temp\\toast", kind: "temp", uncommitted: 0, unbranched: 0 }];
+      fake.request = (async (method: string, params: unknown) => {
+        if (method === "github.summary") return summary;
+        if (method === "skill.get") return skill;
+        if (method === "session.made_sizes") return new Promise(() => {});
+        const answer = await request(method, params);
+        return method === "session.delete_check" ? { ...(answer as object), made } : answer;
+      }) as unknown as typeof fake.request;
       for (const session of await fake.request("session.list", {})) fake.emit("session.changed", { ...session, pull });
       const background_tasks = [{ id: "t1", kind: "command" as const, name: "Start the dev server", started_ms: Date.now() }];
       const entries = [{ text: "Draft the filter", status: "in_progress" as const }];
@@ -902,8 +923,15 @@ describe("the marks that never stop moving", () => {
         const { seq, meta } = await fake.request("thread.open", { thread_id });
         fake.emit("thread.event", { thread_id, seq: seq + 1, event: { type: "upsert", item } });
         fake.emit("thread.event", { thread_id, seq: seq + 2, event: { type: "meta", meta: { ...meta, background_tasks } } });
+        const card = { type: "skill_card" as const, skill_id: skill.id, name: skill.name, status: "done" as const };
+        fake.emit("thread.event", { thread_id, seq: seq + 3, event: { type: "upsert", item: { id: "skill", at_ms: Date.now(), body: card } } });
       }
+      const row = [...document.querySelectorAll(".sidebar-row")].find((r) => r.textContent?.includes("Windows toast when done"))!;
+      row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 120, clientY: 300 }));
     });
+    await page.getByRole("menuitem", { name: "Delete session" }).click();
+    await page.locator(".size-text-places").waitFor();
+    await page.locator(".skill-word-busy").waitFor();
     await page.locator(".panel-step-in_progress").waitFor();
     await page.locator(".pulsar").first().waitFor();
     await page.locator(".issue-mark-checks-pending").first().waitFor();
