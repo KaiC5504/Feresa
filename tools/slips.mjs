@@ -8,7 +8,7 @@ import { createInterface } from "node:readline";
 const days = Number(process.argv[2] ?? 14);
 const root = process.argv[3] ?? join(homedir(), ".claude", "projects");
 const since = Date.now() - days * 86_400_000;
-const BEGINS = /^.{0,60}?Feresa (?:stopped this: |held this (?:call|command); nothing is wrong with it\. )(.*)/s;
+const BEGINS = /^.{0,200}?Feresa (?:stopped this: |held this (?:call|command); nothing is wrong with it\. )(.*)/s;
 const BROWSER = /^mcp__(?!feresa__).*browser/;
 
 const files = readdirSync(root, { recursive: true })

@@ -475,19 +475,21 @@ async fn a_chat_may_not_delete_what_is_not_its_sessions() {
         assert!(matches!(answer, HookAnswer::Refuse(_)), "{command}");
     }
     let other = "mcp__terminator__run_command";
-    for (run, stops) in [
+    let delete = format!("rm -rf '{their_folder}'");
+    let by_powershell = format!("Remove-Item -Recurse -Force '{their_folder}'");
+    let nested = json!({"arguments": {"run": delete, "shell": "bash"}});
+    for (input, stops) in [
+        (json!({ "run": by_powershell }), true),
+        (json!({ "run": delete }), true),
         (
-            format!("Remove-Item -Recurse -Force '{their_folder}'"),
+            json!({ "command": "rm", "args": ["-rf", their_folder] }),
             true,
         ),
-        (format!("rm -rf '{their_folder}'"), true),
-        (format!("ls '{their_folder}'"), false),
+        (json!({ "steps": [nested] }), true),
+        (json!({ "run": format!("ls '{their_folder}'") }), false),
     ] {
-        let answer = on.agent.calls_other(other, json!({ "run": run })).await;
-        assert_eq!(matches!(answer, HookAnswer::Refuse(_)), stops, "{run}");
-        let steps = json!({"steps": [{"arguments": {"run": run, "shell": "bash"}}]});
-        let answer = on.agent.calls_other(other, steps).await;
-        assert!(stops || answer == HookAnswer::Nothing, "{run}: {answer:?}");
+        let answer = on.agent.calls_other(other, input.clone()).await;
+        assert_eq!(matches!(answer, HookAnswer::Refuse(_)), stops, "{input}");
     }
     for command in [
         format!("rm -rf '{at}/mine'"),

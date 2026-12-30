@@ -35,19 +35,18 @@ fn look_in(ask: &HookAsk, value: &Value, found: &mut Vec<HookAsk>) {
                 if is_code {
                     continue;
                 }
-                let commands: Vec<&str> = match value {
-                    Value::String(command) => vec![command],
-                    Value::Array(all) => all.iter().filter_map(Value::as_str).collect(),
-                    _ => Vec::new(),
-                };
-                for command in commands {
+                let args = ["args", "arguments"].iter().find_map(|it| fields.get(*it));
+                for command in spelled(value, args) {
                     for tool in shells(said("shell")) {
-                        found.push(HookAsk {
+                        let one = HookAsk {
                             tool: (*tool).into(),
                             input: serde_json::json!({ "command": command }),
                             cwd: folder.clone(),
                             ..ask.clone()
-                        });
+                        };
+                        if !found.contains(&one) {
+                            found.push(one);
+                        }
                     }
                 }
                 if value.is_object() || value.is_array() {
@@ -56,6 +55,38 @@ fn look_in(ask: &HookAsk, value: &Value, found: &mut Vec<HookAsk>) {
             }
         }
         _ => {}
+    }
+}
+
+/// The commands a field holds: one, a list of them, or one as a list of its words, which may stand
+/// in `args` too.
+fn spelled(value: &Value, args: Option<&Value>) -> Vec<String> {
+    let texts = |value: &Value| -> Vec<String> {
+        let all = value.as_array().into_iter().flatten();
+        all.filter_map(Value::as_str).map(str::to_owned).collect()
+    };
+    let args = args.map(texts).unwrap_or_default();
+    let mut found = texts(value);
+    let words = match value.as_str() {
+        Some(command) => {
+            found.push(command.to_owned());
+            args
+        }
+        None => found.iter().skip(1).cloned().chain(args).collect(),
+    };
+    if let Some(first) = found.first().filter(|_| !words.is_empty()) {
+        let quoted = words.iter().map(|word| quoted(word));
+        let whole: Vec<String> = std::iter::once(first.clone()).chain(quoted).collect();
+        found.push(whole.join(" "));
+    }
+    found
+}
+
+fn quoted(word: &str) -> String {
+    let plain = |c: char| c.is_ascii_alphanumeric() || "-_./:=".contains(c);
+    match !word.is_empty() && word.chars().all(plain) || word.contains('\'') {
+        true => word.to_owned(),
+        false => format!("'{word}'"),
     }
 }
 
@@ -109,7 +140,20 @@ mod tests {
             {"steps": [{"tool_name": "run_command", "arguments": {"run": "ls", "shell": "sh"}}]},
         ]});
         assert_eq!(found(steps), [one("Bash", "ls", r"Q:\app")]);
-        assert_eq!(found(json!({"commands": ["a", "b"]})).len(), 4);
+        let all = found(json!({"commands": ["a", "b"], "shell": "bash"}));
+        let commands: Vec<&str> = all.iter().map(|it| it.1.as_str()).collect();
+        assert_eq!(commands, ["a", "b", "a b"]);
+        for words in [
+            json!({"command": ["rm", "-rf", r"Q:\b c"], "shell": "bash"}),
+            json!({"command": "rm", "args": ["-rf", r"Q:\b c"], "shell": "bash"}),
+        ] {
+            let whole = found(words).pop().unwrap();
+            assert_eq!(whole.1, r"rm -rf 'Q:\b c'");
+        }
+        assert_eq!(
+            found(json!({"steps": [{"run": "ls"}, {"run": "ls"}]})).len(),
+            2
+        );
         assert_eq!(found(json!({"run": "return 1", "engine": "js"})), []);
         assert_eq!(found(json!({"text": "rm -rf ."})), []);
     }

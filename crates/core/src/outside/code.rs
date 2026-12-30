@@ -416,8 +416,8 @@ pub(crate) async fn takes(
             }
         }
     }
-    // Claude Code tells of no end of a Monitor.
-    if ask.tool == "Monitor" {
+    // Claude Code tells of no end of a Monitor, and is not asked for that of another server's tool.
+    if ask.tool == "Monitor" || ask.point == HookPoint::BeforeOther {
         for one in std::mem::take(&mut coming) {
             let here = Pull {
                 here: true,

@@ -10,7 +10,7 @@ use feresa_protocol::{Item, ItemBody, ItemId, MCP_SERVER, McpServer};
 const FIRST: u32 = 5;
 /// The tool calls after which one that did not change is asked about.
 const STALE: u32 = 15;
-/// The calls after which it is reminded, a little before the next would be refused.
+/// The calls after which it is reminded, a little before one is refused.
 const SOON_FIRST: u32 = 4;
 const SOON_STALE: u32 = 12;
 /// Calls made together are refused together; one this much later is a new try.
@@ -96,9 +96,10 @@ impl Steps {
         Some(text)
     }
 
-    /// What to refuse the main agent's next call with, given the servers its Claude named.
+    /// What to refuse the main agent's next call with, given the servers its Claude named. One not
+    /// reminded yet is let go, for `remind` to come first.
     pub fn hold(&mut self, servers: &[McpServer], now: Instant) -> Option<&'static str> {
-        if !self.can_set(servers) {
+        if !self.reminded || !self.can_set(servers) {
             return None;
         }
         let text = match self.listed {
@@ -138,7 +139,9 @@ mod tests {
         for _ in 0..calls {
             steps.calls += 1;
         }
-        steps.hold(&servers("connected"), Instant::now())
+        let there = servers("connected");
+        steps.remind(&there);
+        steps.hold(&there, Instant::now())
     }
 
     fn new() -> Steps {
@@ -174,8 +177,9 @@ mod tests {
         ] {
             steps.calls = soon - 1;
             assert_eq!(steps.remind(&there), None);
-            steps.calls = soon;
+            steps.calls = held;
             assert_eq!(steps.hold(&there, Instant::now()), None);
+            steps.calls = soon;
             assert_eq!(steps.remind(&servers("failed")), None);
             assert_eq!(steps.remind(&there), Some(text));
             steps.calls = held;
